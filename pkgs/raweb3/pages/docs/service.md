@@ -40,6 +40,11 @@ file from `networking.ranet3.settings`, and gives the control socket a
 }
 ```
 
+An enabled [sourced policy](routing.md#sourced-routing-on-linux) that exceeds
+its initial admission bounds refuses startup before kernel writes, so the unit
+fails instead of starting with a partial policy. A newly up link has no
+unconditional admission time bound.
+
 `settings` is written to the store and is world readable there, so the key and
 the trust document are named by path rather than carried inline. A config file
 that must stay out of the store entirely is named by `configFile` instead.
