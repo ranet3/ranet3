@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What ranet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-11-25
+updated: 2026-11-29
 order: 10
 ---
 
@@ -1093,7 +1093,7 @@ can configure are in
 | Replaced Child SA awaiting the peer's Delete           | up to 30 seconds, then this end deletes it                                                                                                                | Every Child SA rekey in either direction, and a peer's IKE SA rekey, is refused meanwhile                                     |
 | Replaced IKE SA awaiting the peer's Delete             | up to 2 minutes after this end replaced it, and no longer than its lifetime, or as long as it keeps an answer for the peer's resends                      | It is dropped, and a later rekey of the current IKE SA, the peer's or this end's, drops it sooner                             |
 | Answer kept for the peer's resends of its IKE SA rekey | 1 a session, up to the later of 542 seconds after it went out and 2 minutes after this end replaced the IKE SA, and no longer than that IKE SA's lifetime | A resend draws nothing                                                                                                        |
-| Peer's IKE SA of a crossing rekey                      | as long as this end's own rekey of the same IKE SA runs, then up to 2 minutes, and no longer than its lifetime                                            | It is dropped. A peer's IKE SA rekey is answered `TEMPORARY_FAILURE` meanwhile                                                |
+| Peer's IKE SA of a crossing rekey                      | as long as this end's own rekey of the same IKE SA runs, then up to 2 minutes, and no longer than its lifetime                                            | Dropped. A peer's IKE SA rekey draws `TEMPORARY_FAILURE` while held. [Crossing rekeys](protocol-deviations.md#rekeying)       |
 | Replaced IKE SA past this end's lost Delete            | the earlier of its lifetime and 2 minutes after the rekey, answering requests, or as long as it keeps an answer for the peer's resends                    | It is dropped, and a later rekey of the current IKE SA, the peer's or this end's, drops it sooner                             |
 | Messages in reassembly                                 | 1 for each direction of an IKE SA, beside the repeats below                                                                                               | A fragment of another message drops the fragments held                                                                        |
 | Fragments of 1 message in reassembly                   | 16 KiB of charged datagrams, descriptor capacity and map storage                                                                                          | The IKE SA ends, and a dial fails                                                                                             |

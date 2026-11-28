@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"ranet3.com/pkgs/ranet3/esp"
+	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/internal/bubble"
 	"ranet3.com/pkgs/ranet3/internal/logtest"
 	"ranet3.com/pkgs/ranet3/transport"
@@ -51,6 +52,11 @@ const (
 	crossingSettled = busyRequestBudget + retainedContextDeadline
 	// crossingESPEvery is how often authenticated ESP passes each way, well inside the liveness interval
 	crossingESPEvery = defaultDPDInterval / 4
+	// crossingExpiryLifetime makes a held peer candidate expire after both Run-owned rekeys start
+	crossingExpiryLifetime = 11 * time.Second
+	crossingExpiryMargin   = 10 * time.Second
+	// crossingExpiryGap separates the peer candidates' lifetimes while both rekeys wait for answers
+	crossingExpiryGap = 5 * time.Second
 )
 
 // crossingPacket is the inner packet the test passes under the Child SAs, an IPv4 header between two documentation addresses
@@ -98,6 +104,424 @@ func testSimultaneousRekeyWithAnswersLostPastTheCollisionRetentionConverges(t *t
 	time.Sleep(crossingSettled)
 	synctest.Wait()
 	c.converged(t)
+}
+
+// both Run loops rekey the same IKE SA and answer the other's request before either answer arrives
+// once both peer candidates expire, neither end may install its own unshared candidate
+func TestRunOwnedExpiredCrossingClosesBothSessions(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		responderEvents := &recorder{}
+		h := newResponderHarness(t, nil, responderEvents.record)
+		path := &crossingPath{}
+		cfg := h.peerConfig()
+		initiatorEvents := &recorder{}
+		cfg.Events = initiatorEvents.record
+		cfg.RemotePort = path.listen(t, h.remotePort)
+		cfg.IKERekeyInterval, cfg.RekeyMargin = crossingExpiryLifetime, crossingExpiryMargin
+		initiator, responder := dialPaused(t, h, cfg)
+		path.responderSession.Store(responder)
+		responder.timing = cfg.RekeyTiming
+		ends := [2]*Session{initiator, responder}
+		old := initiator.currentContext()
+		children := [2]ChildSA{initiator.Child(), responder.Child()}
+		draws := [2]*crossingDraws{{}, {}}
+		for i, s := range ends {
+			draws[i].arm(crossingNonce(byte(i+1)), crossingNonce(byte(i+3)))
+			s.ikeRekeyNonce = draws[i].draw
+			if children[i].LocalSPI == 0 {
+				t.Fatal("the handshake installed no Child SA")
+			}
+		}
+		path.holdRekeys(true)
+		path.holdAnswers()
+		runs := [2]<-chan error{runSession(t, initiator), runSession(t, responder)}
+		time.Sleep(2 * crossingStep)
+		synctest.Wait()
+		for i, s := range ends {
+			s.stateMu.RLock()
+			local := s.localRekey
+			s.stateMu.RUnlock()
+			if local == nil || local.old.spiI != old.spiI {
+				t.Fatalf("end %d did not start its scheduled IKE SA rekey", i)
+			}
+		}
+		path.holdRekeys(false)
+		synctest.Wait()
+		var expiry time.Time
+		for i, s := range ends {
+			s.stateMu.RLock()
+			collision, by := s.collision, s.collisionBy
+			s.stateMu.RUnlock()
+			if collision == nil || collision.ownDelete || !old.established.Before(collision.established) || by.IsZero() {
+				t.Fatalf("end %d did not answer and retain the peer's newer candidate", i)
+			}
+			if by.After(expiry) {
+				expiry = by
+			}
+		}
+		time.Sleep(time.Until(expiry.Add(time.Nanosecond)))
+		synctest.Wait()
+		path.mu.Lock()
+		held := path.answers[0] != nil && path.answers[1] != nil
+		path.mu.Unlock()
+		if !held {
+			t.Fatal("the path did not hold both successful rekey answers through expiry")
+		}
+		for i, s := range ends {
+			s.stateMu.RLock()
+			collision, local := s.collision, s.localRekey
+			s.stateMu.RUnlock()
+			if collision != nil || local == nil || s.Mux().IsClosed() {
+				t.Fatalf("end %d lost its pending rekey or session before the held answer arrived", i)
+			}
+		}
+		path.releaseAnswers()
+		time.Sleep(crossingStep)
+		synctest.Wait()
+		if !initiator.Mux().IsClosed() && !responder.Mux().IsClosed() {
+			if same, where := crossingCurrent(initiator, responder); !same {
+				t.Errorf("two open sessions have different current IKE SAs: %s", where)
+			}
+		}
+		for i, run := range runs {
+			if err := endedWithin(t, run, fmt.Sprintf("end %d after expired crossing", i)); err == nil {
+				t.Errorf("end %d closed without a failure", i)
+			}
+		}
+		for i, s := range ends {
+			if !s.Mux().IsClosed() {
+				t.Errorf("end %d kept the session open", i)
+			}
+		}
+		expired := false
+		for _, events := range []*recorder{initiatorEvents, responderEvents} {
+			for _, line := range events.recorded() {
+				if !strings.HasPrefix(line, "ike.sa.closed ") {
+					continue
+				}
+				if strings.Contains(line, "reason=collision expired") {
+					expired = true
+				}
+				if strings.Contains(line, "reason=lifetime") {
+					t.Errorf("the session closed on lifetime instead of crossing expiry: %s", line)
+				}
+			}
+		}
+		if !expired {
+			t.Error("neither session recorded the expired crossing as its close reason")
+		}
+	})(t)
+}
+
+// a Delete of the old SA must not make an abandoned candidate current at the peer
+func TestOneSidedExpiredCrossingDeletesCandidateBeforeClosing(t *testing.T) {
+	testOneSidedExpiredCrossing(t, crossingExpiryCase{})
+}
+
+// a lost candidate Delete must not license the peer to adopt the abandoned SA from an old-SA Delete
+func TestUnansweredCandidateDeleteDoesNotSignalAdoption(t *testing.T) {
+	testOneSidedExpiredCrossing(t, crossingExpiryCase{loseCandidate: true})
+}
+
+func TestUnansweredCandidateDeleteWithChildExpiryDoesNotSignalAdoption(t *testing.T) {
+	testOneSidedExpiredCrossing(t, crossingExpiryCase{loseCandidate: true, childExpiry: true})
+}
+
+func TestUnansweredCandidateDeleteWithDataplaneFailureDoesNotSignalAdoption(t *testing.T) {
+	testOneSidedExpiredCrossing(t, crossingExpiryCase{loseCandidate: true, dataplaneFailure: true})
+}
+
+func TestUnansweredCandidateDeleteWithFailureBeforeAnswerReportsNoDelete(t *testing.T) {
+	testOneSidedExpiredCrossing(t, crossingExpiryCase{loseCandidate: true, dataplaneFailure: true, failureBeforeAnswer: true})
+}
+
+func TestUnansweredCandidateDeleteWithChildExpiryAndCallerDeleteDoesNotSignalAdoption(t *testing.T) {
+	testOneSidedExpiredCrossing(t, crossingExpiryCase{loseCandidate: true, childExpiry: true, callerDelete: true})
+}
+
+func TestUnansweredCandidateDeleteWithIndependentCallerDeleteDoesNotSignalAdoption(t *testing.T) {
+	testOneSidedExpiredCrossing(t, crossingExpiryCase{loseCandidate: true, callerDelete: true, manualRekey: true})
+}
+
+type crossingExpiryCase struct {
+	loseCandidate       bool
+	childExpiry         bool
+	dataplaneFailure    bool
+	failureBeforeAnswer bool
+	callerDelete        bool
+	manualRekey         bool
+}
+
+func testOneSidedExpiredCrossing(t *testing.T, c crossingExpiryCase) {
+	bubble.Run(func(t *testing.T) {
+		loseCandidate := c.loseCandidate
+		var lines *lineRecorder
+		if c.childExpiry || c.dataplaneFailure {
+			lines = recordLines(t)
+		}
+		responderEvents := &recorder{}
+		h := newResponderHarness(t, nil, responderEvents.record)
+		path := &crossingPath{}
+		cfg := h.peerConfig()
+		cfg.RemotePort = path.listen(t, h.remotePort)
+		cfg.IKERekeyInterval, cfg.RekeyMargin = crossingExpiryLifetime, crossingExpiryMargin
+		if loseCandidate {
+			cfg.IKERekeyInterval = 20 * time.Second
+			cfg.RekeyMargin = cfg.IKERekeyInterval - crossingStep
+		}
+		if c.childExpiry {
+			cfg.ChildRekeyInterval = 25 * time.Second
+		}
+		initiatorEvents := &recorder{}
+		var initiator *Session
+		callerDeleteResult := make(chan error, 1)
+		cfg.Events = func(local, remote identity.Identity, kind string, attrs ...slog.Attr) {
+			initiatorEvents.record(local, remote, kind, attrs...)
+			if c.callerDelete && kind == "ike.sa.retired" {
+				for _, attr := range attrs {
+					if attr.Key != "reason" || attr.Value.String() != "unanswered" {
+						continue
+					}
+					// Run has not yet returned the failed candidate Delete to the rekey
+					started := make(chan struct{})
+					go func() {
+						initiator.startClosing()
+						close(started)
+						callerDeleteResult <- initiator.DeleteIKE()
+					}()
+					<-started
+				}
+			}
+		}
+		initiator, responder := dialPaused(t, h, cfg)
+		path.responderSession.Store(responder)
+		responder.timing = cfg.RekeyTiming
+		oldSPI := initiator.currentContext().spiI
+		path.holdRekeys(true)
+		path.holdAnswers()
+		if c.manualRekey {
+			// Run still serves exchanges, but a caller owns this end's rekey and can observe its failure before Run closes
+			initiator.timing.IKERekeyInterval = 0
+		}
+		runs := [2]<-chan error{runSession(t, initiator), runSession(t, responder)}
+		var manualRekey <-chan error
+		if c.manualRekey {
+			synctest.Wait()
+			initiator.timing.IKERekeyInterval = cfg.IKERekeyInterval
+			result := make(chan error, 1)
+			go func() { result <- initiator.RekeyIKE() }()
+			manualRekey = result
+		}
+		time.Sleep(2 * crossingStep)
+		synctest.Wait()
+		path.holdRekeysFrom(true, false)
+		synctest.Wait()
+		initiator.stateMu.RLock()
+		first, firstBy := initiator.collision, initiator.collisionBy
+		initiator.stateMu.RUnlock()
+		if first == nil || firstBy.IsZero() {
+			t.Fatal("the initiator did not answer the responder's scheduled rekey")
+		}
+		gap := crossingExpiryGap
+		if loseCandidate {
+			// the peer must still hold the candidate after the unanswered Delete's retransmission budget
+			gap += 8 * crossingStep
+		}
+		time.Sleep(gap)
+		path.holdRekeys(false)
+		synctest.Wait()
+		responder.stateMu.RLock()
+		second, secondBy, pending := responder.collision, responder.collisionBy, responder.localRekey
+		responder.stateMu.RUnlock()
+		if second == nil || pending == nil || !firstBy.Before(secondBy) {
+			t.Fatal("the responder did not retain a later crossing candidate while its rekey waited")
+		}
+		initiator.stateMu.RLock()
+		local := initiator.localRekey
+		initiator.stateMu.RUnlock()
+		if local == nil || second.spiI != local.spiI {
+			t.Fatal("the responder did not retain the initiator's candidate")
+		}
+		path.mu.Lock()
+		held := path.answers[0] != nil && path.answers[1] != nil
+		path.mu.Unlock()
+		if !held {
+			t.Fatal("the path did not hold both crossing answers")
+		}
+		time.Sleep(time.Until(firstBy.Add(time.Nanosecond)))
+		synctest.Wait()
+		initiator.stateMu.RLock()
+		expired, local := initiator.collision, initiator.localRekey
+		initiator.stateMu.RUnlock()
+		responder.stateMu.RLock()
+		peer, peerRekey := responder.collision, responder.localRekey
+		responder.stateMu.RUnlock()
+		if expired != nil || local == nil || !local.collisionExpired || peer != second || peerRekey == nil || !time.Now().Before(secondBy) {
+			t.Fatal("the first candidate did not expire while the peer still held the second")
+		}
+		if loseCandidate {
+			path.mu.Lock()
+			path.lostCandidateSPI = second.spiI
+			path.mu.Unlock()
+		}
+		var dataplaneFailure error
+		if c.failureBeforeAnswer {
+			if initiator.oldDeleteBlocked.Load() {
+				t.Fatal("the candidate Delete was already pending before the answer passed")
+			}
+			dataplaneFailure = errors.New("the ESP dataplane failed before the crossing answer")
+			initiator.childFailed <- dataplaneFailure
+			synctest.Wait()
+		}
+		path.releaseAnswer(false)
+		if c.dataplaneFailure && !c.failureBeforeAnswer {
+			synctest.Wait()
+			path.mu.Lock()
+			lost := path.lostCandidateSends
+			path.mu.Unlock()
+			if lost == 0 {
+				t.Fatal("the candidate Delete was not lost before the dataplane failed")
+			}
+			dataplaneFailure = errors.New("the ESP dataplane failed during the candidate Delete")
+			initiator.childFailed <- dataplaneFailure
+			synctest.Wait()
+		}
+		if c.callerDelete {
+			time.Sleep(8 * crossingStep)
+		} else {
+			synctest.Wait()
+		}
+		if loseCandidate {
+			if c.dataplaneFailure {
+				err := endedWithin(t, runs[0], "dataplane failure during lost candidate Delete")
+				if !errors.Is(err, dataplaneFailure) {
+					t.Errorf("the session ended with %v instead of its earlier dataplane failure %v", err, dataplaneFailure)
+				}
+			} else if c.manualRekey {
+				err := endedWithin(t, manualRekey, "caller-owned expired rekey")
+				if ended, ok := errors.AsType[*saEnding](err); !ok || ended.reason != "collision expired" || !ended.noDelete {
+					t.Errorf("the caller-owned rekey did not fail closed after the unanswered candidate Delete: %v", err)
+				}
+			} else if err := endedWithin(t, runs[0], "expired end after lost candidate Delete"); err == nil {
+				t.Error("the expired end closed without a failure")
+			}
+		} else {
+			time.Sleep(crossingStep)
+		}
+		synctest.Wait()
+		if c.callerDelete {
+			err := endedWithin(t, callerDeleteResult, "the concurrent DeleteIKE")
+			if err == nil {
+				t.Error("the concurrent DeleteIKE succeeded without a confirmed candidate Delete")
+			} else if c.manualRekey && !errors.Is(err, errOldDeleteBlocked) {
+				t.Errorf("the concurrent DeleteIKE was not refused while its old SA was still open: %v", err)
+			}
+		}
+		if c.manualRekey {
+			initiator.Mux().Close()
+			_ = endedWithin(t, runs[0], "caller-owned session closed after its failed rekey")
+		}
+		if loseCandidate {
+			path.mu.Lock()
+			lost := path.lostCandidateSends
+			path.mu.Unlock()
+			if lost == 0 {
+				t.Error("the path lost no candidate Delete request")
+			}
+			if !initiator.Mux().IsClosed() {
+				t.Error("the expired end did not close after its candidate Delete went unanswered")
+			}
+			if responder.Mux().IsClosed() {
+				t.Error("the peer closed despite receiving no candidate Delete")
+			} else if got := responder.currentContext().spiI; got != oldSPI {
+				t.Errorf("the peer adopted the abandoned candidate %016x instead of retaining old SA %016x", got, oldSPI)
+			}
+			responder.stateMu.RLock()
+			held := responder.collision == second
+			responder.stateMu.RUnlock()
+			if !held {
+				t.Error("the peer did not retain the candidate whose Delete requests were lost")
+			}
+			select {
+			case err := <-runs[1]:
+				t.Errorf("the peer's session ended while its rekey was pending: %v", err)
+			default:
+			}
+			if c.childExpiry {
+				expiredChild := false
+				for _, line := range initiatorEvents.recorded() {
+					if strings.HasPrefix(line, "ike.sa.expired ") && strings.Contains(line, " sa=child ") {
+						expiredChild = true
+					}
+				}
+				if !expiredChild {
+					t.Errorf("the Child SA did not expire during the candidate Delete: %q", initiatorEvents.recorded())
+				}
+			}
+		} else {
+			if !initiator.Mux().IsClosed() || !responder.Mux().IsClosed() {
+				t.Fatalf("the expired end closed %v, the peer holding its abandoned candidate closed %v", initiator.Mux().IsClosed(), responder.Mux().IsClosed())
+			}
+			for i, run := range runs {
+				if err := endedWithin(t, run, fmt.Sprintf("end %d after one-sided expiry", i)); err == nil {
+					t.Errorf("end %d closed without a failure", i)
+				}
+			}
+			retired := false
+			for _, line := range responderEvents.recorded() {
+				if strings.HasPrefix(line, "ike.sa.retired ") && strings.Contains(line, fmt.Sprintf("spi=%016x", second.spiI)) && strings.Contains(line, "reason=deleted") {
+					retired = true
+				}
+			}
+			if !retired {
+				t.Errorf("the peer did not retire the abandoned candidate: %q", responderEvents.recorded())
+			}
+		}
+		if !c.manualRekey {
+			wantReason := "reason=collision expired"
+			if c.childExpiry {
+				wantReason = "reason=lifetime"
+			} else if c.dataplaneFailure {
+				wantReason = "reason=local failure"
+			}
+			if got := strings.Join(initiatorEvents.recorded(), "\n"); !strings.Contains(got, "ike.sa.closed ") || !strings.Contains(got, wantReason) {
+				t.Errorf("the expired end did not record its cause %s: %s", wantReason, got)
+			}
+			if lines != nil {
+				reason := "lifetime"
+				if c.dataplaneFailure {
+					reason = "local failure"
+				}
+				if c.failureBeforeAnswer {
+					got := lines.said(slog.LevelWarn, "ike deleting the IKE SA", "reason")
+					if len(got) != 1 || got[0].String() != reason {
+						t.Errorf("the earlier %s ending warned of a planned Delete %v, want once", reason, got)
+					}
+				} else {
+					got := lines.said(slog.LevelWarn, "ike closing the IKE SA, candidate Delete unconfirmed", "reason")
+					if len(got) != 1 || got[0].String() != reason {
+						t.Errorf("the earlier %s ending warned of an unconfirmed candidate Delete %v, want once", reason, got)
+					}
+				}
+				if loseCandidate {
+					got := lines.said(slog.LevelWarn, "ike closing the IKE SA without a Delete", "reason")
+					if len(got) != 1 || got[0].String() != "collision expired" {
+						t.Errorf("the no-Delete close warned %v, want once with reason collision expired", got)
+					}
+				}
+			}
+		}
+		if loseCandidate {
+			time.Sleep(busyRequestBudget + 2*crossingStep)
+			synctest.Wait()
+			if err := endedWithin(t, runs[1], "peer after unanswered rekey"); err == nil {
+				t.Error("the peer's unanswered rekey ended without a failure")
+			}
+			if !responder.Mux().IsClosed() {
+				t.Error("the peer stayed open after its unanswered rekey")
+			}
+		}
+	})(t)
 }
 
 // the responder wins a crossing and decides first, since its answer passes, while the path loses its answers to the initiator's resends and its Delete of the crossed SA, for longer than it keeps that SA after its unanswered Delete
@@ -824,7 +1248,7 @@ func crossingESP(t *testing.T, a, b *Session) func() error {
 }
 
 // crossingPath carries UDP between the initiator and the responder
-// it loses the answers to rekeys sent to either end as loseAnswers says, holds the rekey requests from each end as holdRekeysFrom says, and loses the responder's INFORMATIONAL requests on any IKE SA but its current one while loseStaleRequests is set
+// it holds rekeys and their answers, loses selected rekey answers, and can lose the initiator's requests on one candidate or the responder's requests on an SA other than its current one
 type crossingPath struct {
 	responderSession atomic.Pointer[Session]
 	conn             *transport.MemoryConn
@@ -834,9 +1258,14 @@ type crossingPath struct {
 	initiator                *net.UDPAddr
 	toInitiator, toResponder bool
 	// holding says whether the path holds the rekey requests from the initiator and from the responder
-	holding [2]bool
-	stale   bool
-	held    []crossingDatagram
+	holding            [2]bool
+	stale              bool
+	lostCandidateSPI   uint64
+	lostCandidateSends int
+	// answers holds one successful answer from each end while a crossing's requests stay pending
+	answerHolding bool
+	answers       [2]*crossingDatagram
+	held          []crossingDatagram
 }
 
 // crossingDatagram is a datagram the path holds, with where it goes on to and whether it came from the initiator
@@ -900,12 +1329,22 @@ func (p *crossingPath) keeps(fromInitiator bool, datagram []byte, to *net.UDPAdd
 	defer p.mu.Unlock()
 	switch {
 	case header.ExchangeType == CREATE_CHILD_SA && header.IsResponse():
+		if p.answerHolding {
+			from := crossingFrom(fromInitiator)
+			if p.answers[from] == nil {
+				p.answers[from] = &crossingDatagram{bytes.Clone(datagram), to, fromInitiator}
+			}
+			return true
+		}
 		if fromInitiator {
 			return p.toResponder
 		}
 		return p.toInitiator
 	case header.ExchangeType == CREATE_CHILD_SA && p.holding[crossingFrom(fromInitiator)]:
 		p.held = append(p.held, crossingDatagram{bytes.Clone(datagram), to, fromInitiator})
+		return true
+	case fromInitiator && p.lostCandidateSPI != 0 && !header.IsResponse() && header.ExchangeType == INFORMATIONAL && header.SPIInitiator == p.lostCandidateSPI:
+		p.lostCandidateSends++
 		return true
 	case !fromInitiator && p.stale && !header.IsResponse() && header.ExchangeType == INFORMATIONAL && header.SPIInitiator != current:
 		return true
@@ -918,6 +1357,37 @@ func (p *crossingPath) loseAnswers(toInitiator, toResponder bool) {
 	p.mu.Lock()
 	p.toInitiator, p.toResponder = toInitiator, toResponder
 	p.mu.Unlock()
+}
+
+// holdAnswers keeps the first answer from each end until releaseAnswers sends both
+func (p *crossingPath) holdAnswers() {
+	p.mu.Lock()
+	p.answerHolding = true
+	p.mu.Unlock()
+}
+
+func (p *crossingPath) releaseAnswer(fromInitiator bool) {
+	p.mu.Lock()
+	from := crossingFrom(fromInitiator)
+	answer := p.answers[from]
+	p.answers[from] = nil
+	p.mu.Unlock()
+	if answer != nil {
+		_, _ = p.conn.WriteToUDP(answer.raw, answer.to)
+	}
+}
+
+func (p *crossingPath) releaseAnswers() {
+	p.mu.Lock()
+	p.answerHolding = false
+	answers := p.answers
+	p.answers = [2]*crossingDatagram{}
+	p.mu.Unlock()
+	for _, answer := range answers {
+		if answer != nil {
+			_, _ = p.conn.WriteToUDP(answer.raw, answer.to)
+		}
+	}
 }
 
 // holdRekeys sets whether the path holds the rekey requests either way, as holdRekeysFrom does for both ends

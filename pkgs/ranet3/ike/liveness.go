@@ -29,6 +29,8 @@ var errPeerDeletedIKE = errors.New("ike: the peer deleted the IKE SA")
 
 var errInitialContact = errors.New("ike: the peer's INITIAL_CONTACT on a newer IKE SA of this path ended the IKE SA without a Delete")
 
+var errOldDeleteBlocked = errors.New("ike: the old IKE SA cannot be deleted while the peer may hold its abandoned rekey candidate")
+
 type localRequest struct {
 	exchange ExchangeType
 	inner    []RawPayload
@@ -499,7 +501,7 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			err = fmt.Errorf("%w, and the session ended before its Delete was answered: %v", ErrPRFUnlisted, err)
 		}
 	}()
-	end := func(schedule *rekeySchedule, reason string, err error) {
+	end := func(schedule *rekeySchedule, reason string, err error, noDelete bool) {
 		ending = err
 		s.keepReason(err)
 		s.startClosing()
@@ -508,7 +510,13 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		if s.mux.IsClosed() {
 			return
 		}
-		slog.Warn("ike deleting the IKE SA", "sa", schedule.name, "reason", reason, "err", err)
+		message := "ike deleting the IKE SA"
+		if noDelete {
+			message = "ike closing the IKE SA without a Delete"
+		} else if s.oldDeleteBlocked.Load() {
+			message = "ike closing the IKE SA, candidate Delete unconfirmed"
+		}
+		slog.Warn(message, "sa", schedule.name, "reason", reason, "err", err)
 		s.emit("ike.sa.closed", slog.String("sa", schedule.sa), slog.String("reason", reason), slog.String("err", err.Error()))
 	}
 	// RFC 7296 section 2.4: "In this case, an IKE endpoint SHOULD send a Delete payload indicating that it has closed the IKE SA unless the other endpoint is no longer responding."
@@ -517,10 +525,10 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			return
 		}
 		if ended, ok := errors.AsType[*saEnding](err); ok {
-			end(schedule, ended.reason, err)
+			end(schedule, ended.reason, err, ended.noDelete)
 			return
 		}
-		end(schedule, "local failure", err)
+		end(schedule, "local failure", err, false)
 	}
 	resuiteDue := false
 	startDueRekey := func() {
@@ -546,7 +554,7 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 				return
 			}
 			if err := s.rearm(schedule); err != nil {
-				end(schedule, "local failure", err)
+				end(schedule, "local failure", err, false)
 				return
 			}
 		}
@@ -674,11 +682,19 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		select {
 		case result := <-rekeyResult:
 			running = nil
-			// a rekey that failed as a saEnding ends the IKE SA with the teardown's Delete
-			// while a replacement for a PRF the lists left out is under way, its Delete is that one
+			// once the candidate Delete went unanswered, even an earlier ending or a replacement must close without an old-SA Delete
 			if ended, ok := errors.AsType[*saEnding](result.err); ok {
-				if ending == nil && !replacing {
-					end(result.schedule, ended.reason, result.err)
+				earlier := ending != nil || replacing
+				if !earlier {
+					end(result.schedule, ended.reason, result.err, ended.noDelete)
+				}
+				if ended.noDelete {
+					if earlier {
+						slog.Warn("ike closing the IKE SA without a Delete", "sa", result.schedule.name, "reason", ended.reason, "err", result.err)
+					}
+					s.keepReason(result.err)
+					s.mux.Close()
+					return s.endedBy
 				}
 				continue
 			}
@@ -710,7 +726,7 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 				if schedule.lastErr != nil {
 					err = fmt.Errorf("%w: %w", err, schedule.lastErr)
 				}
-				end(schedule, reason, err)
+				end(schedule, reason, err, false)
 			}
 		}
 		startDueRekey()
@@ -722,6 +738,10 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		}
 		// the replacement's Delete ends the IKE SA in place of this one
 		if ending != nil && running == nil && pending == nil && ender == nil && !replacing {
+			if s.oldDeleteBlocked.Load() {
+				s.mux.Close()
+				return s.endedBy
+			}
 			started, err := s.startRequest(&localRequest{exchange: INFORMATIONAL, inner: deleteIKEPayloads(), result: make(chan requestResult, 1), teardown: true})
 			if err != nil {
 				s.mux.Close()
@@ -740,6 +760,8 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 					closeSignal = nil
 				}
 				switch {
+				case deletes && s.oldDeleteBlocked.Load() && (req.context == nil || req.context == s.currentContext()):
+					err = errOldDeleteBlocked
 				case deleted:
 					err = errors.New("ike: the IKE SA's Delete was sent")
 				// an expired IKE SA still carries its Delete, which while replacing is the replacement's
@@ -1620,6 +1642,9 @@ func (s *Session) startClosing() {
 func (s *Session) sendUnansweredRequest(inner []RawPayload) error {
 	s.requestMu.Lock()
 	defer s.requestMu.Unlock()
+	if deletesIKE(inner) && s.oldDeleteBlocked.Load() {
+		return errOldDeleteBlocked
+	}
 	ctx := s.currentContext()
 	ctx.localMIDMu.Lock()
 	defer ctx.localMIDMu.Unlock()

@@ -5,7 +5,7 @@
 title: "Deliberate protocol deviations"
 description: "Where ranet3 departs from the IKEv2, ESP, Babel, IPv6, ICMP and NAT specifications on purpose."
 created: 2026-08-23
-updated: 2026-11-25
+updated: 2026-11-29
 order: 20
 ---
 
@@ -538,33 +538,42 @@ lifetime, a peer's rekey is answered with an SA, and the 4 nonces settle the
 crossing, until this end's own rekey has taken its decision. This end holds the
 SA the peer's crossing rekey made for as long as its own rekey runs, however
 long its request is resent, and then until 2 minutes after that rekey ends, but
-no longer than that SA's lifetime, so a late answer to either request still
-finds the crossing. The peer's Delete of that SA, or a request on it that ends
-it alone, ends it sooner. Where the peer's Delete of the IKE SA both rekeys
-replace reaches this end while its own rekey still runs, this end takes the
-peer's SA, since section 2.8.2 says the end that noticed the crossing "can
-forget its own rekey attempt", and its own rekey ends as one that lost the
-crossing ends. The decision follows the answer to this end's `CREATE_CHILD_SA`
-and its key exchange, and, for a rekey without an additional key exchange, the
-derivation of the new SA's keys. A rekey with one derives them after its
-`IKE_FOLLOWUP_KE`, past the decision. A peer's rekey answered before this end
-reads the answer to its own gets an SA, since that answer is read after the
-reply goes out. A peer's rekey placed after this end's rekey won its decision is
-answered `TEMPORARY_FAILURE`, even where the check before it found nothing
-taken, for as long as this end keeps the old IKE SA, as [limits](limits.md#ike)
-gives, after which a rekey on that SA draws nothing. One placed after this end's
-rekey lost its decision draws no refusal for it. Where this end's rekey with an
-additional key exchange wins its decision against a peer's rekey that completed
-before it, and its `IKE_FOLLOWUP_KE` then draws `STATE_NOT_FOUND`, the peer
-having dropped this end's rekey, this end takes the peer's SA where the peer's
-rekey ran an additional key exchange whose `IKE_FOLLOWUP_KE` this end answered,
-even where that answer is the third in a row, since a peer runs that exchange
-only where its rekey did not give way. A peer's rekey without one crosses such a
-rekey only where the two ends' lists differ, and is not taken then: this end
-stays on the old IKE SA and records `ike.rekey.failed`. The peer's Delete of the
-old IKE SA makes the peer's SA current where it comes while this end's rekey
-still runs, and one that comes after that ends the session. Where it is lost the
-two ends run on different IKE SAs until liveness ends the session.
+no longer than that SA's lifetime, so an answer before expiry still finds the
+crossing. The peer's Delete of that SA, or a request on it that ends it alone,
+ends it sooner. If that candidate expires while this end's rekey is still
+outstanding, this end first deletes any candidate its own rekey made. It sends
+the old-SA teardown Delete only after that candidate's Delete is answered (or
+where no candidate was made). Otherwise it closes its IKE SA and Child SAs
+locally without the old-SA Delete, including when a Child SA lifetime already
+started closing the session or a caller began a Delete in parallel: a peer still
+holding the abandoned candidate could adopt it from that Delete. A peer already
+running on a different candidate may stay open until liveness or a new handshake
+ends its session. The peer's Delete of the crossing candidate does not require
+this closure. Where the peer's Delete of the IKE SA both rekeys replace reaches
+this end while its own rekey still runs, this end takes the peer's SA, since
+section 2.8.2 says the end that noticed the crossing "can forget its own rekey
+attempt", and its own rekey ends as one that lost the crossing ends. The
+decision follows the answer to this end's `CREATE_CHILD_SA` and its key
+exchange, and, for a rekey without an additional key exchange, the derivation of
+the new SA's keys. A rekey with one derives them after its `IKE_FOLLOWUP_KE`,
+past the decision. A peer's rekey answered before this end reads the answer to
+its own gets an SA, since that answer is read after the reply goes out. A peer's
+rekey placed after this end's rekey won its decision is answered
+`TEMPORARY_FAILURE`, even where the check before it found nothing taken, for as
+long as this end keeps the old IKE SA, as [limits](limits.md#ike) gives, after
+which a rekey on that SA draws nothing. One placed after this end's rekey lost
+its decision draws no refusal for it. Where this end's rekey with an additional
+key exchange wins its decision against a peer's rekey that completed before it,
+and its `IKE_FOLLOWUP_KE` then draws `STATE_NOT_FOUND`, the peer having dropped
+this end's rekey, this end takes the peer's SA where the peer's rekey ran an
+additional key exchange whose `IKE_FOLLOWUP_KE` this end answered, even where
+that answer is the third in a row, since a peer runs that exchange only where
+its rekey did not give way. A peer's rekey without one crosses such a rekey only
+where the two ends' lists differ, and is not taken then: this end stays on the
+old IKE SA and records `ike.rekey.failed`. The peer's Delete of the old IKE SA
+makes the peer's SA current where it comes while this end's rekey still runs,
+and one that comes after that ends the session. Where it is lost the two ends
+run on different IKE SAs until liveness ends the session.
 [Section 2.8.2](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.8.2) asks
 that answer for an IKE SA an end "has already successfully rekeyed", and
 [RFC 9370 section 2.2.4](https://www.rfc-editor.org/rfc/rfc9370.html#section-2.2.4)
@@ -741,7 +750,7 @@ leaves the IKE SA uncreated without a Delete.
 [RFC 7296 section 2.4](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)
 asks an end that closes an IKE SA to send a Delete for it "unless the other
 endpoint is no longer responding". A node does so wherever the peer may still
-answer, except in 5 cases where it closes without one:
+answer, except in 6 cases where it closes without one:
 
 - This end's Message ID space is spent. A Delete is a request and needs one.
 - A request or a response cannot be built. A Delete is encrypted the same way,
@@ -764,6 +773,10 @@ answer, except in 5 cases where it closes without one:
   [`preferred`](../control-socket.md#requests-and-answers) rule, and leaves its
   sessions on the peer's other paths for dead peer detection or the peer's own
   new handshakes to end.
+- This end's IKE SA rekey crossed the peer's, but the peer's candidate expired
+  while this end's own rekey was outstanding. This end's Delete of its own
+  candidate went unanswered. A Delete of the old IKE SA could make a peer still
+  holding that candidate adopt it, as [Rekeying](#rekeying) gives.
 
 One close comes near these. An answer to this end's own request that does not
 decode after its integrity check closes the IKE SA of that request without a

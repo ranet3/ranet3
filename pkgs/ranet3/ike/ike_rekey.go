@@ -15,10 +15,13 @@ import (
 	"time"
 )
 
-// saEnding is a rekey failure after which the IKE SA goes with a Delete, the one Run's teardown sends, and reason names why as ike.sa.closed does
+// saEnding is a rekey failure that ends the IKE SA
+// reason names why as ike.sa.closed does
+// noDelete forbids the old-SA teardown Delete when the candidate's Delete went unanswered
 type saEnding struct {
-	reason string
-	err    error
+	reason   string
+	err      error
+	noDelete bool
 }
 
 func (e *saEnding) Error() string { return e.err.Error() }
@@ -26,7 +29,7 @@ func (e *saEnding) Unwrap() error { return e.err }
 
 // RekeyIKE replaces the IKE SA while retaining the current Child SAs
 // Run must be serving the IKE requests it sends
-// a failure it returns as a *saEnding ends the IKE SA with a Delete
+// a failure it returns as a *saEnding ends the IKE SA, with a Delete unless the candidate's went unanswered
 // it fails while the peer's rekey of either SA runs its additional key exchange
 func (s *Session) RekeyIKE() (err error) {
 	s.requestMu.Lock()
@@ -184,7 +187,22 @@ func (s *Session) RekeyIKE() (err error) {
 		s.stateMu.Unlock()
 		// RFC 7296 section 2.8.2: "If the peer that did notice the simultaneous rekey gets the delete request from the other peer for the old IKE SA, it knows that the other peer did not detect the simultaneous rekey, and the first peer can forget its own rekey attempt."
 		// the peer's SA is current already, and the SA this end's exchange made goes as a redundant one
-		return s.yieldIKERekey(old, candidate, nil, nil)
+		_ = s.yieldIKERekey(old, candidate, nil, nil)
+		return nil
+	}
+	if local.collisionExpired {
+		// requestMu excludes a caller's Delete until the candidate's Delete is confirmed
+		s.oldDeleteBlocked.Store(true)
+		s.stateMu.Unlock()
+		deleted := s.yieldIKERekey(old, candidate, nil, nil)
+		if deleted == nil {
+			s.oldDeleteBlocked.Store(false)
+		}
+		return &saEnding{
+			reason:   "collision expired",
+			err:      errors.New("ike: peer IKE SA rekey candidate expired before the crossing was settled"),
+			noDelete: deleted != nil,
+		}
 	}
 	collision, chain := s.collision, s.peerChain
 	// a peer's chain opened as this rekey started collides with it only where it rekeys the IKE SA
@@ -206,8 +224,9 @@ func (s *Session) RekeyIKE() (err error) {
 	if lost {
 		slog.Info("ike simultaneous rekey selected peer candidate")
 		// the peer's SA is current from here where its exchange made it, so the rekey has taken effect whatever the Delete of this end's does
-		if err := s.yieldIKERekey(old, candidate, collision, local); err != nil || collision != nil {
-			return err
+		_ = s.yieldIKERekey(old, candidate, collision, local)
+		if collision != nil {
+			return nil
 		}
 		// RFC 9370 section 2.2.4: "if additional key exchanges are negotiated in the CREATE_CHILD_SA exchange in which the smallest nonce is used, then, because there is nothing to delete yet, the initiator of this exchange just stops the rekeying process, and it MUST NOT initiate the IKE_FOLLOWUP_KE exchange."
 		// the winner is the peer's chain, which makes its SA at its IKE_FOLLOWUP_KE, and Run starts nothing on old until then, since strongSwan destroys an IKE SA that takes any other request while it waits for IKE_FOLLOWUP_KE
@@ -318,6 +337,7 @@ func (s *Session) replaceLocked(old, replacement *ikeContext) {
 // yieldIKERekey ends this end's rekey of old in favor of a peer's rekey of it, making winner current where it is the SA the peer's exchange made
 // candidate is the SA this end's exchange made at the peer, nil where its additional key exchange never ran, and it goes with a Delete of its own
 // local is this end's rekey, which holds the peer's rekey that made winner, nil with no winner
+// it returns the candidate Delete's outcome. Outside a closing session, a failed Delete does not undo the winning rekey
 func (s *Session) yieldIKERekey(old, candidate, winner *ikeContext, local *ikeRekey) error {
 	// the winner and the redundant context both stay visible to dispatch while the Delete is outstanding
 	s.stateMu.Lock()
@@ -345,7 +365,7 @@ func (s *Session) yieldIKERekey(old, candidate, winner *ikeContext, local *ikeRe
 	// released only while nothing else routes by it
 	// unregistering the SA the session is current on leaves the control channel deaf while ESP flows
 	s.retireOwn(candidate, deleted)
-	return nil
+	return deleted
 }
 
 // sendOwnDeleteLocked is called with requestMu held

@@ -170,6 +170,8 @@ type Session struct {
 	// quiet is set while this end's IKE SA rekey may run an additional key exchange, or waits for the peer's after losing a simultaneous rekey, and Run starts no request of its own meanwhile
 	// strongSwan destroys an IKE SA that takes any other request while it waits for IKE_FOLLOWUP_KE (ike_rekey.c)
 	quiet atomic.Bool
+	// oldDeleteBlocked stays set after an unanswered Delete of this end's expired-crossing candidate: a Delete on the old SA could make the peer adopt that candidate
+	oldDeleteBlocked atomic.Bool
 
 	requestMu sync.Mutex // IKEv2 permits only one outstanding local request.
 	requests  chan *localRequest
@@ -309,6 +311,8 @@ type ikeRekey struct {
 	chain, lost bool
 	// adopted is set once the peer's Delete of old made the peer's candidate current, which settles the crossing as a lost one does, and stateMu guards it
 	adopted bool
+	// collisionExpired marks expiry of the peer's candidate while this rekey was outstanding, not its Delete, and stateMu guards it
+	collisionExpired bool
 }
 
 func (s *Session) Mux() *transport.Mux { return s.mux }
@@ -474,6 +478,9 @@ func (s *Session) expireRetainedContexts(now time.Time) {
 				reason = retiredLifetime
 			}
 			s.queueRetiredLocked(held.ctx, held.out == &s.collision, reason, "")
+			if held.ctx == s.crossing && s.localRekey != nil {
+				s.localRekey.collisionExpired = true
+			}
 			fromAnswer := held.out == &s.old && recordTo == "" && !held.ctx.kept && !held.ctx.ownDelete && !held.ctx.replacedAt.IsZero() && held.by.After(held.ctx.replacedAt.Add(retainedContextDeadline))
 			dropped, *held.out = append(dropped, drop{held.ctx, keptTo, recordTo, held.out == &s.collision && !held.ctx.ownDelete, fromAnswer}), nil
 		}

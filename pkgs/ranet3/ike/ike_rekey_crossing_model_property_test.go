@@ -7,6 +7,7 @@ package ike
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"testing"
 	"testing/synctest"
@@ -342,8 +343,15 @@ func (m crossingModel) step(end int, action crossingModelAction) (crossingModel,
 		if e.phase != crossingResponseSeen || next.chained && e.localChain != crossingChainComplete {
 			return m, false
 		}
-		winner := next.survivor(end)
 		e.decisionHadCandidate = e.collision != crossingNone
+		if e.peerCandidateExpired {
+			// an expired peer candidate cannot win a crossing
+			e.decisionChoice, e.collision, e.deleteTarget = crossingNone, own, own
+			e.hold[own] = 1
+			e.phase = crossingDecidedLose
+			break
+		}
+		winner := next.survivor(end)
 		e.decisionChoice = winner
 		if winner == own {
 			e.old, e.current, e.childOwner = crossingOriginal, own, own
@@ -414,7 +422,11 @@ func (m crossingModel) step(end int, action crossingModelAction) (crossingModel,
 			e.retired |= crossingModelMask(wire.sa)
 			e.registered &^= crossingModelMask(wire.sa)
 		}
-		e.pending, e.phase = crossingModelPending{}, crossingFinished
+		if e.peerCandidateExpired && wire.sa == own {
+			e.close()
+		} else {
+			e.pending, e.phase = crossingModelPending{}, crossingFinished
+		}
 		*wire = crossingModelMessage{}
 	case crossingRetryDelete:
 		if wire.kind != crossingDeleteRequest || e.pending.kind != crossingDeleteRequest || e.pending.sends != 1 || wire.stage == crossingAnswerKept {
@@ -433,7 +445,11 @@ func (m crossingModel) step(end int, action crossingModelAction) (crossingModel,
 			e.retired |= crossingModelMask(wire.sa)
 			e.registered &^= crossingModelMask(wire.sa)
 		}
-		e.pending, e.phase = crossingModelPending{}, crossingFinished
+		if e.peerCandidateExpired && wire.sa == own {
+			e.close()
+		} else {
+			e.pending, e.phase = crossingModelPending{}, crossingFinished
+		}
 		*wire = crossingModelMessage{}
 	case crossingRetainOld:
 		if e.old == crossingNone || e.hold[e.old] != 0 {
@@ -602,7 +618,7 @@ func TestCrossingPeerCandidateDeadlineDoesNotGrowAtReturn(t *testing.T) {
 	}
 }
 
-func TestCrossingExpiredPeerCandidatesLeaveDistinctCurrentIKESAs(t *testing.T) {
+func TestCrossingExpiredPeerCandidatesCloseWithoutAdoption(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		c := newIKECrossingAfter(t, false, 0, func(c *ikeCrossing) {
 			c.a.s.timing.IKERekeyInterval = 2 * time.Second
@@ -659,31 +675,49 @@ func TestCrossingExpiredPeerCandidatesLeaveDistinctCurrentIKESAs(t *testing.T) {
 				t.Fatal("held answer no longer matches the reference rekey request")
 			}
 			m, enabled = m.step(side, crossingDecide)
-			if !enabled || m.end[side].decisionHadCandidate || m.end[side].decisionChoice != crossingModelOwn(side) {
-				t.Fatal("expired candidate was restored at the reference decision")
+			if !enabled || m.end[side].decisionHadCandidate || m.end[side].decisionChoice != crossingNone ||
+				m.end[side].current != crossingOriginal || m.end[side].collision != crossingModelOwn(side) {
+				t.Fatal("expired crossing selected a current candidate instead of deleting its own")
 			}
-			if got := e.s.currentContext().spiI; got != offers[m.end[side].decisionChoice] {
-				t.Fatalf("end %d current SPI %016x, released reference transition selects %016x", side, got, offers[m.end[side].decisionChoice])
+			if !e.ended {
+				t.Fatal("the local rekey did not return after deleting its candidate")
+			}
+			if ended, ok := errors.AsType[*saEnding](e.outcome); !ok || ended.reason != "collision expired" {
+				t.Fatalf("the expired crossing did not fail closed: %v", e.outcome)
+			}
+			if got := e.s.currentContext(); got != e.old {
+				t.Fatalf("end %d adopted an abandoned candidate instead of keeping the old SA until close", side)
+			}
+			if e.s.mux.IsClosed() {
+				t.Fatal("the fixture closed the mux before checking candidate SPI release")
+			}
+			for _, spi := range offers[crossingA:] {
+				if err := e.other.RegisterIKE(spi); err != nil {
+					t.Errorf("end %d retained an abandoned candidate SPI %016x: %v", side, spi, err)
+				} else {
+					e.other.UnregisterIKE(spi)
+				}
 			}
 		}
-		for _, e := range []*ikeCrossingEnd{c.a, c.b} {
-			select {
-			case <-e.s.mux.Done():
-				t.Fatal("session closed instead of retaining its local candidate")
-			default:
+		for side, e := range []*ikeCrossingEnd{c.a, c.b} {
+			for _, action := range []crossingModelAction{crossingQueueDelete, crossingSendDelete, crossingRetryDelete, crossingExhaustDelete} {
+				var enabled bool
+				m, enabled = m.step(side, action)
+				if !enabled {
+					t.Fatalf("end %d cannot complete the expired candidate's Delete transition %d", side, action)
+				}
+				if err := m.check(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// the fixture owns the rekeys, so mirror Run's close after checking their saEnding results
+			e.s.mux.Close()
+			if !e.s.mux.IsClosed() || m.end[side].phase != crossingClosed {
+				t.Fatalf("end %d remained open after its expired crossing", side)
 			}
 		}
-		a, b := c.a.s.currentContext(), c.b.s.currentContext()
-		if a.spiI == b.spiI || a.spiR == b.spiR {
-			t.Fatalf("observed current SPIs unexpectedly agree: %016x:%016x and %016x:%016x", a.spiI, a.spiR, b.spiI, b.spiR)
-		}
-		if err := c.a.other.RegisterIKE(a.spiI); err == nil {
-			c.a.other.UnregisterIKE(a.spiI)
-			t.Fatal("local candidate lost its routing entry")
-		}
-		if err := c.b.other.RegisterIKE(b.spiI); err == nil {
-			c.b.other.UnregisterIKE(b.spiI)
-			t.Fatal("peer candidate lost its routing entry")
+		if a, b := c.a.s.currentContext(), c.b.s.currentContext(); a.spiI != b.spiI || a.spiR != b.spiR {
+			t.Fatalf("expired crossing left different current SPIs before closure: %016x:%016x and %016x:%016x", a.spiI, a.spiR, b.spiI, b.spiR)
 		}
 	})(t)
 }
@@ -929,6 +963,18 @@ func crossingCompareSession(t *testing.T, c *ikeCrossing, m crossingModel, pairs
 		keptAnswer := end.old.lastPeer.response != nil
 		end.s.stateMu.RUnlock()
 		want := m.end[side]
+		if want.phase == crossingClosed {
+			if !end.s.mux.IsClosed() {
+				t.Fatalf("end %d has not closed after the reference retired its IKE SAs", side)
+			}
+			for sa := crossingOriginal; sa <= crossingB; sa++ {
+				if err := end.other.RegisterIKE(pairs[sa].spiI); err != nil {
+					t.Fatalf("end %d still routes closed SA %d: %v", side, sa, err)
+				}
+				end.other.UnregisterIKE(pairs[sa].spiI)
+			}
+			continue
+		}
 		gotCurrent := crossingPairOf(t, current, pairs)
 		gotOld := crossingPairOf(t, old, pairs)
 		gotCollision := crossingPairOf(t, collision, pairs)
@@ -969,7 +1015,7 @@ func crossingCompareSession(t *testing.T, c *ikeCrossing, m crossingModel, pairs
 	}
 }
 
-func TestCrossingExpiredCandidatePrefixesMatchSessions(t *testing.T) {
+func TestCrossingCandidatePrefixesMatchSurvivorOrClosedSessions(t *testing.T) {
 	for lowest := range 4 {
 		for first := range 2 {
 			t.Run(fmt.Sprintf("lowest=%d/first=%d", lowest, first), bubble.Run(func(t *testing.T) {
@@ -1020,12 +1066,77 @@ func TestCrossingExpiredCandidatePrefixesMatchSessions(t *testing.T) {
 						t.Fatal("saved answer did not match the pending reference rekey")
 					}
 					m, ok = m.step(side, crossingDecide)
+					if !ok || m.end[side].decisionChoice != crossingNone || m.end[side].current != crossingOriginal {
+						t.Fatal("expired candidate selected a survivor instead of deleting its own")
+					}
+					m, ok = m.step(side, crossingQueueDelete)
 					if !ok {
-						t.Fatal("reference rekey could not decide")
+						t.Fatal("expired candidate Delete could not be queued")
+					}
+					m, ok = m.step(side, crossingSendDelete)
+					if !ok {
+						t.Fatal("expired candidate Delete could not be sent")
 					}
 					crossingCompareSession(t, c, m, pairs, lifetime)
 				}
 				c.finish(t)
+				for _, side := range [2]int{first, 1 - first} {
+					if ended, ok := errors.AsType[*saEnding](ends[side].outcome); !ok || ended.reason != "collision expired" {
+						t.Fatalf("end %d retained the expired crossing: %v", side, ends[side].outcome)
+					}
+					if got := ends[side].s.currentContext(); got != ends[side].old {
+						t.Fatalf("end %d adopted an abandoned candidate", side)
+					}
+					for _, action := range []crossingModelAction{crossingRetryDelete, crossingExhaustDelete} {
+						var ok bool
+						m, ok = m.step(side, action)
+						if !ok {
+							t.Fatalf("end %d cannot finish expired candidate Delete transition %d", side, action)
+						}
+					}
+				}
+				for _, end := range ends {
+					end.s.mux.Close()
+				}
+				crossingCompareSession(t, c, m, pairs, lifetime)
+				if m.end[0].phase != crossingClosed || m.end[1].phase != crossingClosed {
+					t.Fatal("expired crossing left a reference session open")
+				}
+
+				// the same nonce and answer order without expiry must still map every prefix to the shared survivor
+				survivor := newIKECrossingAfter(t, false, lowest, func(c *ikeCrossing) {
+					c.a.s.timing.IKERekeyInterval = lifetime
+					c.b.s.timing.IKERekeyInterval = lifetime
+				})
+				rawSurvivorA, atSurvivorB := survivor.sealed(t, survivor.a, survivor.b)
+				toSurvivorA := survivor.deliver(t, survivor.b, atSurvivorB, rawSurvivorA)
+				rawSurvivorB, atSurvivorA := survivor.sealed(t, survivor.b, survivor.a)
+				toSurvivorB := survivor.deliver(t, survivor.a, atSurvivorA, rawSurvivorB)
+				toSurvivor := [2][]RawPayload{toSurvivorA, toSurvivorB}
+				normal := crossingModelSeed(t, lowestSA, false, true, true, ikeCrossingRequestsFirst)
+				survivorPairs := [4]crossingObservedPair{
+					{}, {survivor.a.old.spiI, survivor.a.old.spiR},
+					{binary.BigEndian.Uint64(offerOf(t, survivor.a.pending.inner)[0].SPI), survivor.b.s.collision.spiR},
+					{binary.BigEndian.Uint64(offerOf(t, survivor.b.pending.inner)[0].SPI), survivor.a.s.collision.spiR},
+				}
+				chosen := normal.survivor(0)
+				crossingCompareSession(t, survivor, normal, survivorPairs, lifetime)
+				survivorEnds := [2]*ikeCrossingEnd{survivor.a, survivor.b}
+				for _, side := range [2]int{first, 1 - first} {
+					survivor.takes(t, survivorEnds[side], toSurvivor[side])
+					var ok bool
+					normal, ok = normal.step(side, crossingDeliverAnswer)
+					if !ok {
+						t.Fatal("surviving answer did not match the pending reference rekey")
+					}
+					normal, ok = normal.step(side, crossingDecide)
+					if !ok || normal.end[side].decisionChoice != chosen {
+						t.Fatalf("end %d did not choose the shared survivor", side)
+					}
+					crossingCompareSession(t, survivor, normal, survivorPairs, lifetime)
+				}
+				survivor.finish(t)
+				survivor.keepOne(t, survivorPairs[chosen].spiI, survivorPairs[crossingA].spiI, survivorPairs[crossingB].spiI)
 			}))
 		}
 	}

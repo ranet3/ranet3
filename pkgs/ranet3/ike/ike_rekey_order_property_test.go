@@ -39,6 +39,7 @@ type ikeCrossingEnd struct {
 	// pending is the request the rekey waits on, nil while it waits on nothing the test carries or once it ended
 	pending *localRequest
 	ended   bool
+	outcome error
 	// other is a second mux on the session's hub, which alone tells an SPI the session holds from one it released
 	other *transport.Mux
 	// beforeAnswer runs once, before the session draws the Nr of its answer to the peer's rekey
@@ -81,7 +82,7 @@ func (c *ikeCrossing) settle() {
 		}
 		select {
 		case e.pending = <-e.s.requests:
-		case <-e.done:
+		case e.outcome = <-e.done:
 			e.ended = true
 		default:
 		}
@@ -230,6 +231,95 @@ func testTwoEndsCrossingIKESARekeysKeepOneSA(t *testing.T, chained bool, order, 
 	}
 	c.finish(t)
 	c.keepOne(t, survivor, ownSPI, peerSPI)
+}
+
+// both ends answer a crossing rekey while their own requests are outstanding
+// the retained-context sweep expires each peer candidate before either held answer reaches its initiator
+// neither end may install a different local candidate after that loss of collision state
+func TestExpiredCrossingCandidatesDoNotSplitIKESA(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		const lifetime = 11 * time.Second
+		c := newIKECrossingAfter(t, false, 0, func(c *ikeCrossing) {
+			for _, e := range []*ikeCrossingEnd{c.a, c.b} {
+				e.s.timing.IKERekeyInterval = lifetime
+				e.s.timing.RekeyMargin = 10 * time.Second
+			}
+		})
+		ownSPI := binary.BigEndian.Uint64(offerOf(t, c.a.pending.inner)[0].SPI)
+		peerSPI := binary.BigEndian.Uint64(offerOf(t, c.b.pending.inner)[0].SPI)
+		toA, toB := c.answer(t, c.a, c.b), c.answer(t, c.b, c.a)
+		expiry := c.a.s.collisionBy
+		if c.b.s.collisionBy.After(expiry) {
+			expiry = c.b.s.collisionBy
+		}
+		for _, e := range []*ikeCrossingEnd{c.a, c.b} {
+			e.s.expireRetainedContexts(expiry.Add(time.Nanosecond))
+		}
+		for _, e := range []*ikeCrossingEnd{c.a, c.b} {
+			e.s.stateMu.RLock()
+			collision, local := e.s.collision, e.s.localRekey
+			e.s.stateMu.RUnlock()
+			if collision != nil || local == nil || e.pending == nil {
+				t.Fatalf("expiry did not remove the candidate while the local request remained outstanding: collision %p, rekey %p, request %p", collision, local, e.pending)
+			}
+		}
+		c.takes(t, c.a, toA)
+		c.takes(t, c.b, toB)
+		synctest.Wait()
+		for _, e := range []*ikeCrossingEnd{c.a, c.b} {
+			if e.pending == nil || !deletesIKE(e.pending.inner) {
+				t.Fatal("the expired crossing sent no Delete of its local candidate")
+			}
+		}
+		c.carry(t, c.a, c.b)
+		c.carry(t, c.b, c.a)
+		if first, second := c.a.s.currentContext(), c.b.s.currentContext(); first.spiI != second.spiI || first.spiR != second.spiR {
+			t.Errorf("both sessions are open on different IKE SAs: %016x and %016x", first.spiI, second.spiI)
+		}
+		for _, e := range []*ikeCrossingEnd{c.a, c.b} {
+			if e.s.mux.IsClosed() {
+				t.Fatal("the fixture closed the mux before the SPI release checks")
+			}
+			if err := e.other.RegisterIKE(ownSPI); err != nil {
+				t.Errorf("expired crossing left the first local candidate registered: %v", err)
+			}
+			if err := e.other.RegisterIKE(peerSPI); err != nil {
+				t.Errorf("expired crossing left the second local candidate registered: %v", err)
+			}
+		}
+		c.settle()
+		for _, e := range []*ikeCrossingEnd{c.a, c.b} {
+			if !e.ended {
+				t.Error("the local rekey did not return after its candidate Delete")
+			} else if _, closed := errors.AsType[*saEnding](e.outcome); !closed {
+				t.Errorf("the expired crossing candidate did not end the IKE SA: %v", e.outcome)
+			}
+		}
+	})(t)
+}
+
+// the peer's Delete of its crossing candidate is not evidence that it expired
+func TestPeerDeletedCrossingCandidateKeepsLocalRekey(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		c := newIKECrossing(t, false, 2)
+		ownSPI := binary.BigEndian.Uint64(offerOf(t, c.a.pending.inner)[0].SPI)
+		peerSPI := binary.BigEndian.Uint64(offerOf(t, c.b.pending.inner)[0].SPI)
+		toA, toB := c.answer(t, c.a, c.b), c.answer(t, c.b, c.a)
+		c.takes(t, c.b, toB)
+		if c.b.pending == nil || !deletesIKE(c.b.pending.inner) {
+			t.Fatal("the losing end did not delete its candidate")
+		}
+		c.carry(t, c.b, c.a)
+		if c.a.s.collision != nil {
+			t.Fatal("the peer's Delete did not remove the crossing candidate")
+		}
+		c.takes(t, c.a, toA)
+		c.finish(t)
+		if err := c.a.outcome; err != nil {
+			t.Fatalf("the remaining local rekey failed: %v", err)
+		}
+		c.keepOne(t, ownSPI, ownSPI, peerSPI)
+	})(t)
 }
 
 // a peer's rekey this end refuses while the refused SA is still current is resent until the refusal or this end's Delete reaches the peer, so once this end's own rekey replaces that SA the refusal is kept as the record of it, as one sent on the replaced SA is

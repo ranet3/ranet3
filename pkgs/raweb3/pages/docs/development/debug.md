@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-11-25
+updated: 2026-11-29
 order: 30
 ---
 
@@ -818,22 +818,36 @@ message passed the reassembly limit [limits](../design/limits.md#ike) gives,
 3 ending it without a Delete as
 [closing SAs](../design/protocol-deviations.md#closing-sas) describes, and
 `local failure` when this node failed on its own side, as when its dataplane
-refused a change to a Child SA. An IKE SA rekey of this node's that runs
-`IKE_FOLLOWUP_KE` adds 3 more: `rekey answer refused` when this node refused the
-peer's answer that selected an additional key exchange or carried its link,
-`kex rejected` when the peer's ML-KEM ciphertext was refused, and
-`state not found` when 3 rekeys in a row drew `STATE_NOT_FOUND` with no SA of
-the peer's crossing rekey with an additional key exchange held to take. Each
-closes the IKE SA with a Delete. `err` says what ended it, and the
-`ike.session.ended` that follows carries it as well. A peer whose crossing rekey
-this node refused holds this node's SA undecided until the kept refusal reaches
-it and answers this node's Child SA rekey on that SA with `TEMPORARY_FAILURE`
-meanwhile, so where such a rekey starts as a loss of that refusal does,
-`temporary failure` ends the session once the loss outlasts the peer's resend
-316 seconds after its rekey first reached this node, with the rekey's retries
-unjittered, a bound a probe measured at 283 seconds at the most jitter they
-draw, and the peer's session then ends with its resends unanswered, as
-[Rekeying](../design/protocol-deviations.md#rekeying) gives. While a session
+refused a change to a Child SA, and `collision expired` when the peer's SA of a
+crossing rekey reached its lifetime before this node settled that rekey. An IKE
+SA rekey of this node's that runs `IKE_FOLLOWUP_KE` adds 3 more:
+`rekey answer refused` when this node refused the peer's answer that selected an
+additional key exchange or carried its link, `kex rejected` when the peer's
+ML-KEM ciphertext was refused, and `state not found` when 3 rekeys in a row drew
+`STATE_NOT_FOUND` with no SA of the peer's crossing rekey with an additional key
+exchange held to take. Each closes the IKE SA with a Delete, except
+`invalid syntax`, `fragment limit`, `initial contact` and an expired crossing
+whose candidate Delete went unanswered. Then no old-SA Delete goes out,
+regardless of which reason first ended the session. Without an earlier ending,
+`ike.sa.closed` records `reason=collision expired` and the warning says
+`ike closing the IKE SA without a Delete`. With an earlier Child SA lifetime,
+sequence-space limit or dataplane failure, `ike.sa.closed` keeps
+`reason=lifetime`, `reason=sequence space` or `reason=local failure`. Its
+warning says `ike deleting the IKE SA` if it preceded the candidate Delete, or
+`ike closing the IKE SA, candidate Delete unconfirmed` if the candidate Delete
+was already outstanding. That warning records the intent before the candidate
+Delete's outcome is known. Once it goes unanswered, a later
+`ike closing the IKE SA without a Delete` warning with
+`reason=collision expired` records the actual close. `err` says what ended it,
+and the `ike.session.ended` that follows carries it as well. A peer whose
+crossing rekey this node refused holds this node's SA undecided until the kept
+refusal reaches it and answers this node's Child SA rekey on that SA with
+`TEMPORARY_FAILURE` meanwhile, so where such a rekey starts as a loss of that
+refusal does, `temporary failure` ends the session once the loss outlasts the
+peer's resend 316 seconds after its rekey first reached this node, with the
+rekey's retries unjittered, a bound a probe measured at 283 seconds at the most
+jitter they draw, and the peer's session then ends with its resends unanswered,
+as [Rekeying](../design/protocol-deviations.md#rekeying) gives. While a session
 deletes its IKE SA for a new handshake, after an `ike.suite.unlisted` with
 `action=replace`, an `ike.sa.closed` recorded before that Delete is answered
 sends no Delete of its own. The `ike.session.ended` that follows carries the
