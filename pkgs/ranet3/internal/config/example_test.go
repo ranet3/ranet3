@@ -27,11 +27,9 @@ import (
 // written next to the change.
 var examples = map[string]struct {
 	path string
-	// commented matches the optional lines the file documents, so the test can
-	// enable all of them at once. Removing the marker and nothing else has to
-	// leave a configuration that still loads, or the documentation is wrong
-	// about what it says an operator may turn on. It is nil where the format
-	// has no comment syntax and so documents nothing.
+	// commented matches every optional line in the file. Profile markers in
+	// the examples distinguish a node offering an exit from one using it.
+	// Both profiles together must enable every line this selector matches.
 	commented *regexp.Regexp
 	enabled   string
 }{
@@ -48,39 +46,78 @@ var examples = map[string]struct {
 	"json": {path: filepath.Join("..", "..", "examples", "config.json")},
 }
 
-// The extensions whose format carries no comment, so their example documents
-// no optional line and the half of TestShippedExamplesParse that enables one
-// has nothing to work on. Named here rather than read off a nil commented
-// pattern, because a yaml entry that lost its pattern would then skip that
-// half without saying so.
+// A format without comments has no optional profile variants to enable.
 var uncommentable = map[string]bool{"json": true}
 
-// readExample reads one shipped example
-// with every optional line it documents switched on when options is set
-func readExample(t *testing.T, name string, options bool) string {
+var yamlOptionalCap = regexp.MustCompile(`^#   [a-z_]+:`)
+
+type exampleProfile string
+
+const (
+	exampleOffer exampleProfile = "offer-only"
+	exampleUse   exampleProfile = "use-only"
+)
+
+// readExample leaves the shipped file alone with no profile. Otherwise it
+// removes the existing optional marker for every line compatible with profile.
+func readExample(t *testing.T, name string, profile exampleProfile) string {
+	t.Helper()
+	body, _ := profileExample(t, name, profile)
+	return body
+}
+
+func profileExample(t *testing.T, name string, profile exampleProfile) (string, []bool) {
 	t.Helper()
 	example := examples[name]
 	body, err := os.ReadFile(example.path)
 	if err != nil {
 		t.Fatalf("read the example: %v", err)
 	}
-	if !options {
-		return string(body)
+	if profile == "" {
+		return string(body), nil
 	}
-	enabled := example.commented.ReplaceAll(body, []byte(example.enabled))
-	if string(enabled) == string(body) {
-		t.Errorf("%s documents no optional line, so half of this test proves nothing", name)
+	lines := strings.SplitAfter(string(body), "\n")
+	enabled := make([]bool, len(lines))
+	group := exampleProfile("")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "# [cap.") || strings.HasPrefix(line, "# [[cap.") ||
+			name == "yaml" && yamlOptionalCap.MatchString(line) {
+			group = ""
+			switch {
+			case strings.Contains(line, "# offer-only"):
+				group = exampleOffer
+			case strings.Contains(line, "# use-only"):
+				group = exampleUse
+			}
+		}
+		if !example.commented.MatchString(line) {
+			continue
+		}
+		if group != "" && group != profile || strings.Contains(line, "# offer-only") && profile != exampleOffer ||
+			strings.Contains(line, "# use-only") && profile != exampleUse {
+			continue
+		}
+		lines[i] = example.commented.ReplaceAllString(line, example.enabled)
+		enabled[i] = true
 	}
-	return string(enabled)
+	return strings.Join(lines, ""), enabled
 }
 
-// Both the shipped defaults and the optional lines get copied into real
-// configurations, so neither may hide an invalid field or a duplicate block.
+// Each annotated choice is loaded with every compatible option, including an
+// exit node and a node using an exit. No optional line may escape both profiles.
 func TestShippedExamplesParse(t *testing.T) {
 	for name := range examples {
-		variants := map[string]string{"shipped": readExample(t, name, false)}
+		variants := map[string]string{"shipped": readExample(t, name, "")}
 		if !uncommentable[name] {
-			variants["all options enabled"] = readExample(t, name, true)
+			offer, offered := profileExample(t, name, exampleOffer)
+			use, used := profileExample(t, name, exampleUse)
+			variants["offering an exit"] = offer
+			variants["using an exit"] = use
+			for i, line := range strings.SplitAfter(variants["shipped"], "\n") {
+				if examples[name].commented.MatchString(line) && !offered[i] && !used[i] {
+					t.Errorf("%s optional line %d is enabled in neither profile: %s", name, i+1, line)
+				}
+			}
 		}
 		for which, variant := range variants {
 			t.Run(name+" "+which, func(t *testing.T) {
@@ -88,8 +125,25 @@ func TestShippedExamplesParse(t *testing.T) {
 				if err != nil {
 					t.Fatalf("the example no longer loads: %v", err)
 				}
-				if which == "shipped" && len(cfg.Auth.Revoked) != 0 {
-					t.Fatalf("shipped example revokes %d authority keys", len(cfg.Auth.Revoked))
+				switch which {
+				case "shipped":
+					if len(cfg.Auth.Revoked) != 0 {
+						t.Fatalf("shipped example revokes %d authority keys", len(cfg.Auth.Revoked))
+					}
+					if !reflect.DeepEqual(cfg.Cap, Caps{}) {
+						t.Fatalf("shipped example activates capabilities: %+v", cfg.Cap)
+					}
+					if cfg.Border() != nil {
+						t.Fatal("shipped example enables the antispoof filter through overlay")
+					}
+				case "offering an exit":
+					if cfg.Cap.Egress == nil || cfg.Cap.Exit != nil {
+						t.Fatalf("offering profile has egress %v and exit mode %v", cfg.Cap.Egress, cfg.Cap.Exit)
+					}
+				case "using an exit":
+					if cfg.Cap.Exit == nil || cfg.Cap.Egress != nil || cfg.Cap.Exit.Fallback != kernel.FallbackNone || len(cfg.Cap.Exit.Via) == 0 {
+						t.Fatalf("using profile has egress %v and exit mode %+v", cfg.Cap.Egress, cfg.Cap.Exit)
+					}
 				}
 			})
 		}
@@ -99,7 +153,7 @@ func TestShippedExamplesParse(t *testing.T) {
 func TestShippedExamplesLoadWithoutAuthority(t *testing.T) {
 	for name := range examples {
 		t.Run(name, func(t *testing.T) {
-			body := readExample(t, name, false)
+			body := readExample(t, name, "")
 			var withAuthority string
 			switch name {
 			case "toml":
@@ -124,16 +178,16 @@ func TestShippedExamplesLoadWithoutAuthority(t *testing.T) {
 	}
 }
 
-// an example writes an option beside the value the node runs without it
-// a default changed where the code sets it and not where the example says it leaves every operator who copied the line running another node
-// link.mtu, the speaker's two intervals and its cost, the reconcile interval, the capture grace, an exit's share of flows, the replay window and the four cap.crypto lists are the ones documented
+// An example writes an option beside the value the node runs without it.
+// The offering profile includes the documented defaults of cap.table,
+// cap.egress and cap.crypto, even when another profile uses an exit instead.
 func TestExamplesDocumentTheDefaultsTheNodeRuns(t *testing.T) {
 	for name := range examples {
 		if uncommentable[name] {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
-			cfg, err := load(t, "."+name, readExample(t, name, true))
+			cfg, err := load(t, "."+name, readExample(t, name, exampleOffer))
 			if err != nil {
 				t.Fatalf("the example with its options on does not load: %v", err)
 			}
@@ -163,15 +217,15 @@ func TestExamplesDocumentTheDefaultsTheNodeRuns(t *testing.T) {
 	}
 }
 
-// every auth.aliases table an example documents holds its entry once enabled
-// a key toml has to quote is a line the pattern above has to take, or the table is enabled empty and its entry never loads
+// Every auth.aliases table an example documents holds its entry once enabled.
+// A TOML key that needs quotes must load with its table in the offering profile.
 func TestExamplesDocumentEveryAliasTable(t *testing.T) {
 	for name := range examples {
 		if uncommentable[name] {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
-			cfg, err := load(t, "."+name, readExample(t, name, true))
+			cfg, err := load(t, "."+name, readExample(t, name, exampleOffer))
 			if err != nil {
 				t.Fatalf("the example with its options on does not load: %v", err)
 			}
@@ -264,12 +318,9 @@ func rendered(t *testing.T, cfg *Config) string {
 // spelling this file accepts that the examples do not use, so it is checked
 // against the example rather than against a fixture of its own.
 func TestExampleTakesTheIntervalsTheHarnessWrites(t *testing.T) {
-	body, err := os.ReadFile(examples["yaml"].path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rewritten := strings.NewReplacer("hello: 4s", "hello: 500ms", "update: 16s", "update: 1s").Replace(string(body))
-	if rewritten == string(body) {
+	body := readExample(t, "yaml", exampleOffer)
+	rewritten := strings.NewReplacer("hello: 4s", "hello: 500ms", "update: 16s", "update: 1s").Replace(body)
+	if rewritten == body {
 		t.Fatal("the example no longer spells the intervals the way this test rewrites")
 	}
 	cfg, err := loadYAML(t, rewritten)
@@ -282,7 +333,7 @@ func TestExampleTakesTheIntervalsTheHarnessWrites(t *testing.T) {
 
 	// Every other duration in this file takes a bare zero for "leave the
 	// default alone", and the two decoders have to agree about that too.
-	zeroed := strings.Replace(string(body), "hello: 4s", "hello: 0", 1)
+	zeroed := strings.Replace(body, "hello: 4s", "hello: 0", 1)
 	cfg, err = loadYAML(t, zeroed)
 	if err != nil {
 		t.Fatalf("a zero interval was refused: %v", err)
@@ -294,7 +345,7 @@ func TestExampleTakesTheIntervalsTheHarnessWrites(t *testing.T) {
 	// A duration is a scalar. Reading Value off a mapping or a sequence gives
 	// the empty string, and `invalid duration ""` names neither the line nor
 	// what was written there.
-	sequence := strings.Replace(string(body), "hello: 4s", "hello: [4s]", 1)
+	sequence := strings.Replace(body, "hello: 4s", "hello: [4s]", 1)
 	_, err = loadYAML(t, sequence)
 	if err == nil {
 		t.Fatal("a sequence was accepted as a duration")

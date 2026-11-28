@@ -5,7 +5,7 @@
 title: "Configuration"
 description: "The configuration file: the node, its links, and the capabilities it turns on."
 created: 2026-08-17
-updated: 2026-11-12
+updated: 2026-11-28
 order: 30
 ---
 
@@ -97,9 +97,6 @@ endpoints = [{ serial = "0", family = "ip4" }]
 
 [dial]
 to = ["example/gateway:0"]
-
-[cap.route]
-announce = ["203.0.113.10/32"]    # this node's own mesh address
 ```
 
 These keys are required:

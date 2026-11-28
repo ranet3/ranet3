@@ -13,6 +13,8 @@
 # An optional line starts with "# " followed by a key or a table header. Enable
 # one by removing the "# " and nothing else, together with the headers above
 # it.
+# The optional lines marked offer-only describe an exit node, and those
+# marked use-only describe a node using one. Enable either set, never both.
 
 # Who this node is, organization/name, a node the document auth.trust names. A
 # byte outside letters, digits, "-", ".", "_" and "~" is written as % and two
@@ -108,16 +110,15 @@ endpoints = [{ serial = "0", family = "ip4" }]
 # same address family.
 to = ["example/gateway:0"]
 
-# What this node puts into the mesh. A node that announces nothing consumes
-# routes and originates none.
-[cap.route]
+# Optionally announce this node's own address, or a prefix and the source it
+# is reachable from. A node that leaves this block out announces nothing.
+# [cap.route]
 # Either a bare prefix or a prefix and the source it is reachable from, such as
 # { prefix = "::/0", from = "2001:db8:1::/48" }, a default for 1 source prefix
-# alone. A prefix that counts as a default, this one among them, makes this
-# node an exit. linux only, refused elsewhere at the start and on a reload.
-# cap.egress below announces an exit's prefixes with no source. An ordinary
-# node announces its own address and nothing else, as this file does.
-announce = ["203.0.113.10/32"]
+# alone. A prefix that counts as a default makes this node an exit. linux only,
+# refused elsewhere at the start and on a reload. cap.egress below announces
+# an exit's prefixes with no source. Do not enable a default alongside cap.exit.
+# announce = ["203.0.113.10/32"]
 
 # Relay the routes this node learns. A node that does carries other nodes'
 # packets in plaintext, each decrypted from one session and sealed again onto
@@ -125,14 +126,13 @@ announce = ["203.0.113.10/32"]
 # writes the block, which has no key.
 # [cap.transit]
 
-# The babel speaker's own timers, costs and switching margin. Omitted, hello and
-# update keep the defaults RFC 8966 Appendix B and BIRD use, and each key below
-# them gives its own default. margin is ranet3's own, from neither. The two
-# written out here are those defaults, so a node that deletes them runs the
-# same speaker.
-[cap.babel]
-hello = "4s"
-update = "16s"
+# The babel speaker's own timers, costs and switching margin. With the block
+# omitted, hello and update keep the defaults RFC 8966 Appendix B and BIRD
+# use. Each key below gives its own default. margin is ranet3's own, from
+# neither. Enable this block only to change a value.
+# [cap.babel]
+# hello = "4s"
+# update = "16s"
 
 # How a link's Hello loss becomes a cost, RFC 8966 Appendix A.2, spelled the
 # way BIRD spells it: "etx", or "none" to leave this node's own Hello loss out
@@ -192,6 +192,30 @@ update = "16s"
 # overlay while a node is down", unless ranet3 disable reconciler stopped
 # the reconciler first. darwin installs no policy rule.
 
+# Use a mesh exit for this node's own traffic. Writing this block turns exit
+# mode on, on linux and macOS only. It needs overlay above and cap.table above,
+# even if that table has no keys. Do not enable this block on a node offering an
+# exit through cap.egress, a default under cap.route, or an egress segment.
+# [cap.exit] # use-only
+# With no via, an unwritten fallback means "uplink": while no mesh exit is live,
+# the host uses its own default. "none" instead keeps the kill switch in place
+# whether an exit is live or not. Either value may be written explicitly.
+# fallback = "none"
+# forward = ["docker0"]              # linux only: forwarded traffic from these links follows exit mode
+# inbound = ["22/tcp"]               # linux only, with fallback = "none": services whose replies may leave by the uplink
+# lan = ["198.51.100.0/24"]         # with fallback = "none": connected LAN beyond the usual private ranges
+# via = ["3fff:b:0:206::3"]         # optional mode 3: SIDs in visit order, ending at another node's egress segment
+#
+# With via, an unwritten fallback means "none", not "uplink". To use the
+# host's default while the path is down, write fallback = "uplink". A via
+# path also needs an IPv6 overlay, an outer source from cap.segment source or
+# an IPv6 cap.table address inside overlay, and reachable SIDs whose last
+# entry is an exit's egress segment admitting that source and the inner sources.
+# A cap.exit block without via instead selects the mesh default of lowest
+# metric. On macOS forward and inbound are refused. On mobile and BSD the
+# whole block is refused. See the configuration reference's cap.exit section
+# for the kill switch and platform behavior.
+
 # Segment routing, RFC 8986, performed in this process rather than by a kernel,
 # so steering works the same on every platform: darwin has no segment routing
 # and a mobile tunnel provider has no forwarding table at all, and neither needs
@@ -223,7 +247,7 @@ update = "16s"
 # local = [
 #   { sid = "3fff:b:0:106::1", behavior = "End.DT46" },
 #   { sid = "3fff:b:0:106::2", behavior = "End" },
-#   { sid = "3fff:b:0:106::3", behavior = "End.DT46", deliver = "egress", allow = ["3fff:a::/32", "203.0.113.0/24"] },
+#   { sid = "3fff:b:0:106::3", behavior = "End.DT46", deliver = "egress", allow = ["3fff:a::/32", "203.0.113.0/24"] }, # offer-only
 # ]
 
 # Which of this node's own packets go through a segment list. from and to
@@ -309,7 +333,7 @@ update = "16s"
 # its family is ready, as the exit nodes page's Readiness section lists, so an
 # exit that cannot translate stops attracting traffic it would drop. Do not name
 # one of these under cap.route as well, which would announce it either way.
-# [cap.egress]
+# [cap.egress] # offer-only
 # advertise = ["198.51.100.0/24", "2001:db8:2::/48"]
 
 # The address a translated packet leaves under, by class of its source: a

@@ -273,7 +273,7 @@ func TestSourcedAssignedAnnouncement(t *testing.T) {
 
 func TestSourcedExamples(t *testing.T) {
 	for _, name := range []string{"toml", "yaml"} {
-		cfg, err := load(t, "."+name, readExample(t, name, true))
+		cfg, err := load(t, "."+name, readExample(t, name, exampleOffer))
 		if err != nil {
 			t.Fatalf("%s with options enabled: %v", name, err)
 		}

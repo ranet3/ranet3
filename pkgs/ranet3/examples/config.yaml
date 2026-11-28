@@ -7,12 +7,14 @@
 # deployment that prefers YAML writes this and one that prefers TOML writes
 # examples/config.toml.
 #
-# Every key is documented there. This file is the short form: what a node that
-# joins a mesh and announces one address has to say about itself.
+# Every key is documented there. This file is the short form: what a node
+# that joins a mesh has to say about itself, with capabilities left off.
 #
 # An optional YAML line starts with "# " followed by a lowercase key or a list
 # item, possibly indented. Enable one by removing only "# ", keeping the
 # remaining indentation, and enable its parent keys together with it.
+# The optional lines marked offer-only describe an exit node, and those
+# marked use-only describe a node using one. Enable either set, never both.
 
 # Who this node is, organization/name, a node the document auth.trust names.
 node: example/my-laptop
@@ -63,66 +65,84 @@ dial:
   to:
     - example/gateway:0
 
-# Everything this node does. A block written here turns that capability on.
-cap:
-  route:
-    # Either a bare prefix or a prefix and the source it is reachable from,
-    # such as { prefix: "::/0", from: "2001:db8:1::/48" }, a default for 1
-    # source prefix alone. A prefix that counts as a default, this one among
-    # them, makes this node an exit. linux only, refused elsewhere at the start
-    # and on a reload. cap.egress below announces an exit's prefixes with no
-    # source.
-    announce:
-      - "203.0.113.10/32"
-      # - { prefix: "::/0", from: "2001:db8:1::/48" }
-  # Off when left out, and on when written, with no key under it.
-  # transit: {}
-  babel:
-    hello: 4s
-    update: 16s
-    # quality: etx
-    # margin: 4   # a route replaces the selected one where its cost is lower and its smoothed cost lower by more than this
-    # cost:
-    #   rx: 96
-    #   rtt: { weight: 1024, min: 10ms, max: 1024ms }
-    #   extra: { foreign: 1024, org: { other: 2048 }, node: { "example/gateway": 300 } }   # added to a neighbor's cost, by node, else org, else foreign
-  # table:
-  #   id: 200
-  #   proto: 155
-  #   addresses: ["203.0.113.10/32"]
-  #   assign_announced: false
-  #   reconcile: 30s
-  #   capture_grace: 10s          # how long an announced default outlives the last live session, 1s floor
-  #   sourced: { to: ["2001:db8:ffff::/48"], id: 300 }
-  # segment:
-  #   source: "3fff:b:0:100::1"
-  #   local:
-  #     - { sid: "3fff:b:0:106::1", behavior: "End.DT46" }
-  #   steer:
-  #     - { from: "3fff:a::203:0:113:10/128", to: "2001:db8:2::/48", via: ["3fff:b:0:206::1"] }
-  # crypto:
-  #   replay: 4096
-  #   rekey:
-  #     child: 1h
-  #     ike: 3h
-  #     margin: 5m
-  #     jitter: 1m
-  #     retry: { first: 5s, max: 5m }
-  #   ike:
-  #     cipher: [aes256gcm, aes128gcm, chacha20poly1305]
-  #     prf: [sha384, sha256]
-  #     kex: [x25519+mlkem768, x25519, p384, p256]
-  #   esp:
-  #     cipher: [aes256gcm, aes128gcm, chacha20poly1305]
-  # egress:
-  #   advertise: ["198.51.100.0/24", "2001:db8:2::/48"]
-  #   translate:
-  #     - { from: "3fff:a::/32", to: none }
-  #     - { from: "0.0.0.0/0", to: auto }
-  #     - { from: "::/0", to: auto }
-  #   return: true
-  #   flows_per_source: 4096
-  #   sweep: 30s
-  # antispoof:                    # the filter runs wherever overlay is written, and this block only exempts prefixes inside it
-  #   exempt: ["203.0.113.128/25"]
-  #   interface: { eth1: { exempt: ["3fff:a::/48"] }, "wl*": { exempt: ["203.0.113.64/26"] } }
+# Everything this node does. Enable a block with its parent cap key to turn
+# that capability on. The shipped file has no active capabilities.
+# cap:
+#   route:
+#     Either a bare prefix or a prefix and the source it is reachable from.
+#     A default makes this node an exit, on linux only. Do not enable a default
+#     alongside cap.exit. With no route block, this node announces nothing.
+#     announce:
+#       - "203.0.113.10/32"
+#       - { prefix: "::/0", from: "2001:db8:1::/48" } # offer-only
+#   Off when left out, and on when written, with no key under it.
+#   transit: {}
+#   Babel uses its default timers when this block is absent.
+#   babel:
+#     hello: 4s
+#     update: 16s
+#     quality: etx
+#     margin: 4   # a route replaces the selected one where its cost is lower and its smoothed cost lower by more than this
+#     cost:
+#       rx: 96
+#       rtt: { weight: 1024, min: 10ms, max: 1024ms }
+#       extra: { foreign: 1024, org: { other: 2048 }, node: { "example/gateway": 300 } }   # added to a neighbor's cost, by node, else org, else foreign
+#   table:
+#     id: 200
+#     proto: 155
+#     addresses: ["203.0.113.10/32"]
+#     assign_announced: false
+#     reconcile: 30s
+#     capture_grace: 10s          # how long an announced default outlives the last live session, 1s floor
+#     sourced: { to: ["2001:db8:ffff::/48"], id: 300 }
+#   To use a mesh exit for this node's own traffic, enable overlay above,
+#   table above and this block together. Do not enable it on a node offering
+#   an exit through cap.egress, a default under cap.route or an egress segment.
+#   Linux and macOS only. Without via, an unwritten fallback means uplink:
+#   the host uses its own default while no mesh exit is live. Explicit none
+#   keeps the kill switch in place whether an exit is live or not.
+#   exit: # use-only
+#     fallback: none
+#     forward: [docker0]                # linux only, forwarded traffic from these links follows exit mode
+#     inbound: ["22/tcp"]              # linux only, with fallback none, allows service replies on the uplink
+#     lan: ["198.51.100.0/24"]        # with fallback none, connected LAN beyond the usual private ranges
+#     via: ["3fff:b:0:206::3"]        # optional mode 3, SIDs in visit order ending at another node's egress segment
+#   With via, unwritten fallback means none. Write fallback: uplink to use
+#   the host's default while the path is down. Via needs an IPv6 overlay and
+#   an outer source from cap.segment source or an IPv6 cap.table address inside
+#   overlay, and reachable SIDs ending at an exit that admits the outer and
+#   inner sources. Without via, the mesh default of lowest metric is selected.
+#   macOS refuses forward and inbound. Mobile and BSD refuse the whole block.
+#   The configuration reference's cap.exit section covers the kill switch.
+#   segment:
+#     source: "3fff:b:0:100::1"
+#     local:
+#       - { sid: "3fff:b:0:106::1", behavior: "End.DT46" }
+#     steer:
+#       - { from: "3fff:a::203:0:113:10/128", to: "2001:db8:2::/48", via: ["3fff:b:0:206::1"] }
+#   crypto:
+#     replay: 4096
+#     rekey:
+#       child: 1h
+#       ike: 3h
+#       margin: 5m
+#       jitter: 1m
+#       retry: { first: 5s, max: 5m }
+#     ike:
+#       cipher: [aes256gcm, aes128gcm, chacha20poly1305]
+#       prf: [sha384, sha256]
+#       kex: [x25519+mlkem768, x25519, p384, p256]
+#     esp:
+#       cipher: [aes256gcm, aes128gcm, chacha20poly1305]
+#   egress: # offer-only
+#     advertise: ["198.51.100.0/24", "2001:db8:2::/48"]
+#     translate:
+#       - { from: "3fff:a::/32", to: none }
+#       - { from: "0.0.0.0/0", to: auto }
+#       - { from: "::/0", to: auto }
+#     return: true
+#     flows_per_source: 4096
+#     sweep: 30s
+#   antispoof:                    # the filter runs wherever overlay is written, and this block only exempts prefixes inside it
+#     exempt: ["203.0.113.128/25"]
+#     interface: { eth1: { exempt: ["3fff:a::/48"] }, "wl*": { exempt: ["203.0.113.64/26"] } }

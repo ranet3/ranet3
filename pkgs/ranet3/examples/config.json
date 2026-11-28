@@ -13,9 +13,5 @@
   },
   "dial": {
     "to": ["example/gateway:0"]
-  },
-  "cap": {
-    "route": { "announce": ["203.0.113.10/32"] },
-    "babel": { "hello": "4s", "update": "16s" }
   }
 }
