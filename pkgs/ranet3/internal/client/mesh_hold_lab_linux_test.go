@@ -451,11 +451,17 @@ func TestNodeGoingDownHoldsTheOverlayAgainstEachOperatorRoute(t *testing.T) {
 				return down == 2*form.held && overlay == 0 && d.node.Status().Kernel.Held == form.held
 			})
 			var line strings.Builder
-			control.RenderStatus(&line, d.node.Status())
-			// a count of none prints nothing
-			if says := strings.Contains(line.String(), fmt.Sprintf(", %d refused while down", form.held)); says != (form.held > 0) ||
-				form.held == 0 && strings.Contains(line.String(), "refused while down") {
-				t.Errorf("down: the status of %d overlay prefixes refused reads:\n%s", form.held, line.String())
+			control.RenderStatusLong(&line, d.node.Status())
+			text := line.String()
+			detailAt := strings.LastIndex(text, "\nKernel: ")
+			if detailAt < 0 {
+				t.Fatalf("the long status has no kernel detail:\n%s", text)
+			}
+			detail := text[detailAt:]
+			// the detail omits a zero count, though the summary always prints it
+			if says := strings.Contains(detail, fmt.Sprintf(", %d refused while down", form.held)); says != (form.held > 0) ||
+				form.held == 0 && strings.Contains(detail, "refused while down") {
+				t.Errorf("down: the status of %d overlay prefixes refused reads:\n%s", form.held, text)
 			}
 			read(3, 2*form.held)
 			if _, err := d.node.SetSubsystem(context.Background(), control.SubsystemReconciler, false); err != nil {

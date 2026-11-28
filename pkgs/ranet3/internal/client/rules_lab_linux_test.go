@@ -401,7 +401,7 @@ func TestTUNDerivedRulesSendEachSocketWhereModeOffSays(t *testing.T) {
 				return slices.Equal(status.Kernel.Taken, arm.taken)
 			})
 			var line, scrape strings.Builder
-			control.RenderStatus(&line, status)
+			control.RenderStatusLong(&line, status)
 			node.Metrics(&scrape)
 			t.Logf("lookups %+v, status %s", routes.Stats().Lookups, line.String())
 			if arm.wgQuick {
