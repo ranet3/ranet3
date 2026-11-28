@@ -3,7 +3,7 @@
 
 //go:build (linux && !android) || (darwin && !ios)
 
-package registry
+package underlay
 
 import (
 	"context"
@@ -13,12 +13,10 @@ import (
 	"slices"
 	"syscall"
 
-	"ranet3.com/pkgs/ranet3/internal/underlay"
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
-// PrefersGo is whether endpoint names are looked up through Go's own resolver
-// whatever the build, and never through the C library
+// PrefersGo reports whether endpoint names use Go's own resolver
 const PrefersGo = true
 
 // resolverFor looks endpoint names up through Go's own resolver. prepare
@@ -28,7 +26,7 @@ const PrefersGo = true
 // routing.md's "Where a lookup ends on Linux" gives where each query ends on
 // Linux. A link-local nameserver lies outside every overlay the loader takes,
 // so its query is readied.
-func resolverFor(overlay []schema.Prefix, prepare underlay.Prepare) *net.Resolver {
+func ResolverFor(overlay []schema.Prefix, prepare Prepare) *net.Resolver {
 	return &net.Resolver{PreferGo: PrefersGo, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 		nameserver, err := netip.ParseAddrPort(address)
 		if err != nil {

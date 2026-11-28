@@ -3,7 +3,7 @@
 
 //go:build (linux && !android) || (darwin && !ios)
 
-package registry
+package underlay
 
 import (
 	"net/netip"

@@ -233,23 +233,7 @@ func (e Endpoint) ResolveRemote(ctx context.Context, overlay []schema.Prefix, pr
 	if e.Address == nil {
 		return nil, fmt.Errorf("registry: endpoint %s has no address", e.SerialNumber)
 	}
-	if ip := net.ParseIP(*e.Address); ip != nil {
-		if !addressFamilyMatches(e.AddressFamily, ip) {
-			return nil, fmt.Errorf("registry: endpoint %s address %s does not match declared family %s", e.SerialNumber, *e.Address, e.AddressFamily)
-		}
-		return ip, nil
-	}
-	// Validate admits only ip4 and ip6, which are Go network names
-	ips, err := resolverFor(overlay, prepare).LookupIP(ctx, e.AddressFamily, *e.Address)
-	if err != nil {
-		return nil, fmt.Errorf("registry: resolve %s: %w", *e.Address, err)
-	}
-	for _, ip := range ips {
-		if addressFamilyMatches(e.AddressFamily, ip) {
-			return ip, nil
-		}
-	}
-	return nil, fmt.Errorf("registry: %s has no %s address", *e.Address, e.AddressFamily)
+	return underlay.ResolveRemote(ctx, e.AddressFamily, *e.Address, e.SerialNumber, overlay, prepare)
 }
 
 // Dialable reports whether this endpoint could ever be reached, deciding it

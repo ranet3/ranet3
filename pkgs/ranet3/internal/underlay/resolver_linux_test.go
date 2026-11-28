@@ -3,7 +3,7 @@
 
 //go:build linux && !android
 
-package registry
+package underlay
 
 import (
 	"context"
@@ -15,7 +15,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
-	"ranet3.com/pkgs/ranet3/internal/underlay"
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
@@ -49,7 +48,7 @@ func TestResolverSocketsCarryTheUnderlayMark(t *testing.T) {
 		{"inside the overlay", overlayOf("192.0.2.0/24", "127.0.0.0/8"), 0},
 	} {
 		for _, network := range []string{"udp", "tcp"} {
-			conn, err := resolverFor(overlay.prefixes, underlay.Marked()).Dial(context.Background(), network, listener.Addr().String())
+			conn, err := ResolverFor(overlay.prefixes, Marked()).Dial(context.Background(), network, listener.Addr().String())
 			if err != nil {
 				t.Fatalf("dial %s: %v", network, err)
 			}

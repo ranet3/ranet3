@@ -3,7 +3,7 @@
 
 //go:build (linux && !android) || (darwin && !ios)
 
-package registry
+package underlay
 
 import (
 	"context"
@@ -99,7 +99,7 @@ func TestResolverPreparesOnlyQueriesOutsideTheOverlay(t *testing.T) {
 			}
 			return nil
 		}
-		resolver := resolverFor(test.overlay, prepare)
+		resolver := ResolverFor(test.overlay, prepare)
 		if !resolver.PreferGo || resolver.Dial == nil {
 			t.Fatalf("the resolver prefers go %t with a dial %t, want Go's own resolver dialing through the prepare", resolver.PreferGo, resolver.Dial != nil)
 		}
@@ -130,7 +130,7 @@ func TestResolverFailsAQueryItsPrepareRefuses(t *testing.T) {
 	loopbackReady(t)
 	listener := listenTCP(t, "127.0.0.1:0")
 	nameserver := listener.Addr().String()
-	resolver := resolverFor(overlayOf("192.0.2.0/24"), func(string, netip.AddrPort, syscall.RawConn) error { return errRefusedByTheTest })
+	resolver := ResolverFor(overlayOf("192.0.2.0/24"), func(string, netip.AddrPort, syscall.RawConn) error { return errRefusedByTheTest })
 	for _, network := range []string{"udp", "tcp"} {
 		conn, err := resolver.Dial(context.Background(), network, nameserver)
 		if err == nil {

@@ -3,7 +3,7 @@
 
 //go:build linux && !android
 
-package registry
+package underlay
 
 import (
 	"context"
@@ -13,7 +13,6 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"ranet3.com/pkgs/ranet3/internal/dnstest"
-	"ranet3.com/pkgs/ranet3/internal/underlay"
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
@@ -26,16 +25,13 @@ var handoverNameservers = []string{"127.0.0.53", "::1", "::1%lo"}
 const handoverLookup = 5 * time.Second
 
 // The query ResolveRemote sends to each nameserver resolv.conf lists carries no
-// mark where the overlay it is handed holds that nameserver, and the underlay's
-// mark where it does not or there is none. Go's resolver reads the resolv.conf
-// this test binds in its own mount namespace, so the query goes where the
-// daemon's would. Each asks for its endpoint's declared family alone. It runs
-// as root under unshare -rmn.
+// mark where the overlay holds that nameserver, and the underlay's mark where
+// it does not. Go's resolver reads the resolv.conf this test binds in its
+// own mount namespace. It runs as root under unshare -rmn.
 func TestResolverQueryFollowsTheOverlayResolveRemoteIsHanded(t *testing.T) {
 	nameserver := dnstest.Start(t, handoverNameservers...)
-	name := "gateway.example."
 	for family, question := range map[string]dnsmessage.Type{"ip4": dnsmessage.TypeA, "ip6": dnsmessage.TypeAAAA} {
-		endpoint := Endpoint{SerialNumber: "1", AddressFamily: family, Address: &name, Port: 13000}
+		address := "gateway.example."
 		for _, test := range []struct {
 			name    string
 			overlay []schema.Prefix
@@ -46,7 +42,7 @@ func TestResolverQueryFollowsTheOverlayResolveRemoteIsHanded(t *testing.T) {
 			{"outside the overlay", overlayOf("192.0.2.0/24", "3fff::/20"), schema.UnderlayMark},
 		} {
 			ctx, cancel := context.WithTimeout(context.Background(), handoverLookup)
-			_, err := endpoint.ResolveRemote(ctx, test.overlay, underlay.Marked())
+			_, err := ResolveRemote(ctx, family, address, "1", test.overlay, Marked())
 			cancel()
 			queries := nameserver.Take()
 			if len(queries) != len(handoverNameservers) {

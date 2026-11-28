@@ -3,7 +3,7 @@
 
 //go:build darwin && !ios
 
-package registry
+package underlay
 
 import (
 	"context"
@@ -13,8 +13,6 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
-
-	"ranet3.com/pkgs/ranet3/internal/underlay"
 )
 
 // A query's fallback over TCP to a nameserver outside the overlay is scoped to
@@ -25,7 +23,7 @@ func TestResolverScopesAQueryOverTCPToTheSelectedInterface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolver := resolverFor(overlayOf("192.0.2.0/24", "3fff::/20"), underlay.Bound(func(netip.Addr) (int, uint64) { return loopback.Index, 1 }))
+	resolver := ResolverFor(overlayOf("192.0.2.0/24", "3fff::/20"), Bound(func(netip.Addr) (int, uint64) { return loopback.Index, 1 }))
 	for _, test := range []struct {
 		listener      string
 		level, option int

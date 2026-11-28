@@ -16,7 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ranet3.com/pkgs/ranet3/control"
-	"ranet3.com/pkgs/ranet3/internal/registry"
+	"ranet3.com/pkgs/ranet3/internal/underlay"
 	"ranet3.com/pkgs/ranet3/internal/version"
 )
 
@@ -73,7 +73,7 @@ func (c *Client) DebugRuntime() control.RuntimeInfo {
 	if build, ok := debug.ReadBuildInfo(); ok {
 		settings = build.Settings
 	}
-	info.Resolver = resolver(registry.PrefersGo, settings, os.Getenv("GODEBUG"))
+	info.Resolver = resolver(underlay.PrefersGo, settings, os.Getenv("GODEBUG"))
 	return info
 }
 

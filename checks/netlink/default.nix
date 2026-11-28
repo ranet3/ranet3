@@ -28,7 +28,7 @@ let
       go test -c -o netstack-tests ./internal/netstack/
       go test -c -o client-tests ./internal/client/
       go test -c -o transport-tests ./transport/
-      go test -c -o registry-tests ./internal/registry/
+      go test -c -o underlay-tests ./internal/underlay/
       go test -c -o daemon-tests ./cmd/ranet3/
       go test -c -o netnstest-tests ./internal/netnstest/
       go test -c -o socket-tests ./internal/netlink/
@@ -41,7 +41,7 @@ let
       install -Dm755 netstack-tests "$out/bin/netstack-tests"
       install -Dm755 client-tests "$out/bin/client-tests"
       install -Dm755 transport-tests "$out/bin/transport-tests"
-      install -Dm755 registry-tests "$out/bin/registry-tests"
+      install -Dm755 underlay-tests "$out/bin/underlay-tests"
       install -Dm755 daemon-tests "$out/bin/daemon-tests"
       install -Dm755 netnstest-tests "$out/bin/netnstest-tests"
       install -Dm755 socket-tests "$out/bin/socket-tests"
@@ -118,7 +118,7 @@ testers.runNixOSTest {
         "netstack-tests": ("${netlinkTests}/bin/netstack-tests", "${ranet3.src}/internal/netstack"),
         "client-tests": ("${netlinkTests}/bin/client-tests", "${ranet3.src}/internal/client"),
         "transport-tests": ("${netlinkTests}/bin/transport-tests", "${ranet3.src}/transport"),
-        "registry-tests": ("${netlinkTests}/bin/registry-tests", "${ranet3.src}/internal/registry"),
+        "underlay-tests": ("${netlinkTests}/bin/underlay-tests", "${ranet3.src}/internal/underlay"),
         "daemon-tests": ("${netlinkTests}/bin/daemon-tests", "${ranet3.src}/cmd/ranet3"),
         "netnstest-tests": ("${netlinkTests}/bin/netnstest-tests", "${ranet3.src}/internal/netnstest"),
         "socket-tests": ("${netlinkTests}/bin/socket-tests", "${ranet3.src}/internal/netlink"),
@@ -176,13 +176,13 @@ testers.runNixOSTest {
     claims = "unshare -n client-tests -test.run '^TestNode(GoingDown|RestartedWhileDown)|^TestSession(MovedUnderTheFloorHandsItsFragmentingOver|LowersItsBudgetAtTheRefusalOfItsOwnData)|^TestDialerTheHostHasNoRouteForDialsAtOnceWhenWoken$'"
     # Go's resolver reads /etc/resolv.conf from whatever thread looks a name up, so each resolver test binds its own over it
     # in a mount namespace the whole process runs in, beside a network namespace for its nameserver on lo, and refuses init's
-    resolvers = ["unshare -mn registry-tests -test.run '^TestResolver'", "unshare -mn client-tests -test.run '^TestEndpointQueryFollowsTheOverlayInForceAcrossReloads$'"]
+    resolvers = ["unshare -mn underlay-tests -test.run '^TestResolver'", "unshare -mn client-tests -test.run '^TestEndpointQueryFollowsTheOverlayInForceAcrossReloads$'"]
     ran(f"client-tests -test.skip '{pattern(claims)}|{pattern(resolvers[1])}'")
     ran(claims)
     # the daemon claims the process's namespace too
     ran("unshare -n daemon-tests")
     resolv = machine.succeed("cat /etc/resolv.conf")
-    ran(f"registry-tests -test.skip '{pattern(resolvers[0])}'")
+    ran(f"underlay-tests -test.skip '{pattern(resolvers[0])}'")
     for command in resolvers:
         ran(command)
     assert machine.succeed("cat /etc/resolv.conf") == resolv, "a resolver test's resolv.conf reached the host's mount namespace"
