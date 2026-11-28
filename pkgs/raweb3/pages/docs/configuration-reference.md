@@ -23,12 +23,12 @@ nest the same names. A key not listed here is refused when the file loads.
 - **At startup**: when the daemon starts. These checks need the platform or the
   trust document. A file that names a Linux-only key loads on macOS, and the
   daemon there refuses to start on it.
-- **On reload**: a reload runs the checks of `node`, `auth.key` and
-  `link.endpoints` against the trust document again, and refuses a file that
-  fails them. It refuses a key the platform lacks, and a `cap.route` entry equal
-  to a `cap.egress.advertise` prefix, as a startup does. It logs a peer the
-  trust document cannot support, and an `auth.aliases` entry naming what the
-  document lacks, instead of refusing the file.
+- **On reload**: the same ordered trust load reads the new authority and
+  compromise lists, with the held membership retained on a refused reload. A
+  load can persist newly declared compromises before a later refusal, so a
+  refusal does not promise unchanged store bytes. Membership and keyless-entry
+  checks are in [trust order](trust.md#order-and-refusals). The platform and
+  capability checks run again.
 
 ## Spellings
 
@@ -60,7 +60,10 @@ nest the same names. A key not listed here is refused when the file loads.
 - `node` names a node. An endpoint name is refused. This node's endpoints are
   `link.endpoints`.
 - At startup and on every reload, the selected signed document must name the
-  node. The public half of `auth.key` must match that node's `key`.
+  node and list this node's `link.endpoints` in their configured families. The
+  public half of `auth.key` must match that node's `key`.
+  [Trust order](trust.md#order-and-refusals) gives which snapshot is checked and
+  when a refusal stops the load.
 - `overlay` is a top-level key, so TOML writes it above the first table. Every
   platform loads it. Written, it turns on [the antispoof filter](antispoof.md),
   which [`cap.antispoof`](#capantispoof) only exempts from. On macOS it turns pf
@@ -111,7 +114,7 @@ nest the same names. A key not listed here is refused when the file loads.
 
 | Key         | Value | Default  | Meaning                                            |
 | ----------- | ----- | -------- | -------------------------------------------------- |
-| `key`       | path  | required | This node's private key, a PKCS8 PEM Ed25519 file  |
+| `key`       | path  | required | This node's private PKCS8 PEM Ed25519 key          |
 | `trust`     | path  | required | A signed [trust snapshot](trust.md) in COSE_Sign1  |
 | `authority` | list  | none     | Public keys eligible to sign the snapshot          |
 | `revoked`   | list  | none     | Compromised authority keys with recovery heights   |
@@ -132,22 +135,34 @@ describes.
 `auth.authority` is a list of public keys as canonical, padded base64 of
 canonical DER SubjectPublicKeyInfo. The accepted algorithms are Ed25519, ECDSA
 P-256 and ECDSA P-384. An Ed25519 key must encode a curve point of non-small
-order. Duplicate keys are refused.
+order. Duplicate keys are refused. File parsing accepts an absent or empty list,
+but daemon start, reload and stopped-daemon reset reject it at trust load step
+1, before store access. No signing-key fallback exists.
 
 ### Revoked keys
 
-`auth.revoked` is a list of objects with a `key` in the same public-key form and
-a `height` from 1 to 9007199254740991 inclusive. A key cannot appear twice in
-this list or also in `auth.authority`. At most 64 entries are accepted. Omitted
-or empty lists are accepted.
+`auth.revoked` is a list of objects with `key` in the same public-key form and
+`height` from 1 to 9007199254740991 inclusive. A key cannot appear twice here or
+also in `auth.authority`. At most 64 entries are accepted here. The union with
+distinct keys already recorded in the stored compromise list is also capped
+at 64. The daemon reads this list from the same configuration file as every
+other key and cannot tell who wrote it. Produce it from an input that only those
+allowed to declare an authority key compromised can change, apart from whatever
+writes the rest of the configuration. The daemon does not add entries on its
+own. These entries do not expire after a month and must remain in reinstall and
+rollback generations to prevent lost stored state from silently restoring a
+compromised signer.
 
 The TOML shape is `authority = ["<public key>"]` and
 `revoked = [{ key = "<other public key>", height = 1 }]` inside `[auth]`. YAML
 and JSON use the same `auth` keys with a string array and an array of
 `key`/`height` objects. Replace the angle-bracket placeholders with canonical
-base64 DER keys. The
+padded base64 DER public keys. The
 [signed document rules](trust.md#signed-documents-and-running-nodes) describe
 how the daemon uses eligible and compromised keys.
+[Trust order](trust.md#order-and-refusals) describes which keys verify the
+configured file and the stored image, and the refusals for a keyless or missing
+record.
 
 ### `auth.aliases`
 

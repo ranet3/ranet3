@@ -103,6 +103,12 @@ unshare -rmn go test ./internal/underlay -run '^TestResolverQueryFollowsTheOverl
 unshare -rmn go test ./internal/client -run '^TestEndpointQueryFollowsTheOverlayInForceAcrossReloads$'
 ```
 
+The signed-trust format, store, loader, public consumer, concurrent publication
+and adoption checks own separate assertions. Isolated local membership and reset
+tests are not running-daemon or signed Nix evidence. Peak-memory measurements
+are separate from the design's sizing estimates. No root, native, Nix artifact
+or platform test result follows from an offline unit test.
+
 ## The exit behavior suite
 
 `internal/egress/egresstest` holds what every exit backend owes a leaf, whatever

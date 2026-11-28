@@ -1601,12 +1601,28 @@ as often as a session sends a liveness check.
 ### Configuration bounds
 
 [The configuration reference](../configuration-reference.md) gives the range of
-every setting. These 2 bounds have consequences the ranges do not show:
+every setting. These bounds have consequences the ranges do not show:
 
 | Setting           | Bound                                  | Consequence                                                                                     |
 | ----------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `cap.babel.hello` | up to 655.35 seconds                   | IKE liveness checks follow their [own schedule](#ike)                                           |
 | `link.port`       | not checked against the trust document | Peers dial the port the trust document lists, so a mismatch leaves the node unreachable by them |
+
+The signed trust file is at most 64 MiB, checked before reading the whole file.
+An authored canonical JSON document is at most 256 MiB for each signer, never
+the daemon's input. Each node and endpoint array holds at most 131,072 entries.
+The stored image is capped at 64 MiB plus 16 KiB. These are input bounds, not
+resident-memory limits.
+
+A historical probe with different record types measured 127.9 MiB in outer
+payload copies and 473.6 MiB in decoded records for its 63.97 MiB file. Roughly
+256 MiB pre-signature copying versus roughly 128 MiB with slices are inferred
+figures. Roughly 0.9 to 1.1 GiB for a held and offered snapshot is a sizing
+estimate before index and runtime headroom, not a measured peak or a
+small-device budget. The actual worst-file `trust.Index` measure and
+start-with-store and two-snapshot reload peaks remain unmeasured.
+[Trust residual tradeoffs](trust-residual-tradeoffs.md) separates those
+estimates from the other availability and security risks.
 
 For NAT traversal, see
 [protocol deviations](protocol-deviations.md#nat-traversal-and-ports).

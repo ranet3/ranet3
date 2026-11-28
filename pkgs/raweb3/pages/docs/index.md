@@ -15,10 +15,10 @@ speaker chooses the route to every prefix. Local applications reach the mesh
 through the tun, a TUN device on Linux or a utun on macOS, over the kernel's own
 TCP/IP stack.
 
-A node dials the peers `dial.to` names. With `dial.all` it also dials every
-other node in the trust document. With `link.listen` it also answers peers that
-dial it. The trust document names every node of the mesh, its endpoints and the
-Ed25519 key it signs with.
+A node dials keyed peers `dial.to` names. With `dial.all` it also dials every
+other keyed node in the held trust snapshot. With `link.listen` it answers peers
+that dial it. The signed trust document names nodes and endpoints. Records
+without an Ed25519 device key remain inert for authentication.
 
 ## Protocols
 
@@ -73,12 +73,14 @@ to the config file and the trust document without a restart.
 
 ## Where to read next
 
-- [Getting started](getting-started.md): building the binary and running a node
-  by hand.
+- [Getting started](getting-started.md): building the binary and the signed
+  trust prerequisites.
 - [Configuration](configuration.md) and
   [the configuration reference](configuration-reference.md): the config file and
   every key it takes.
 - [The trust document](trust.md): who may join the mesh, and the key files.
+- [Trust residual tradeoffs](design/trust-residual-tradeoffs.md): security and
+  availability limits of signed membership and the stored snapshot.
 - [Running it as a service](service.md): the NixOS and nix-darwin modules.
 - [Routing](routing.md): Babel, link costs, transit and the route reconciler.
 - [Exit nodes and subnet routers](exit-nodes.md): translating traffic at an

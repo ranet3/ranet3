@@ -39,15 +39,17 @@ that leaves the job loaded as it was runs it, as
 The table lists every key of the configuration file. The
 [configuration reference](configuration-reference.md) gives each key's default.
 A key marked "refused when its effective value changes" can be written out as
-its default, or reordered, without a restart. A refused reload changes nothing,
-as [what a reload refuses](#what-a-reload-refuses) describes.
+its default, or reordered, without a restart. A refused reload keeps the serving
+membership and configuration, but an ordered trust load can already have changed
+the compromise list or its store image. See
+[trust order](trust.md#order-and-refusals) for those effects.
 
 | Key                                                            | Reload                                   | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | -------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `node`                                                         | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `auth.key`                                                     | refused when the key changes             | A new path to a file holding the same key is applied.                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `auth.trust`                                                   | applied                                  | The path and signed candidate, selected against the stored snapshot as [trust](trust.md#signed-documents-and-running-nodes) describes.                                                                                                                                                                                                                                                                                                                 |
-| `auth.authority`, `auth.revoked`                               | applied                                  | Eligible signers and compromised keys for the signed snapshot.                                                                                                                                                                                                                                                                                                                                                                                         |
+| `auth.authority`, `auth.revoked`                               | applied                                  | Eligible signers and compromised keys for the signed snapshot. The ordered loader checks authority and compromise changes against the held and offered snapshots. An empty authority list refuses at step 1. A refused reload can retain a step-9 compromise change.                                                                                                                                                                                   |
 | `auth.aliases.remote`, `auth.aliases.local`                    | applied                                  | To the handshakes after the reload. A session already up keeps its peer. An empty table and none are the same.                                                                                                                                                                                                                                                                                                                                         |
 | `link.port`                                                    | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `link.endpoints`                                               | refused                                  | Compared as a set, so a new order is no change.                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -84,12 +86,13 @@ equal explicit derived ID compare equal.
 
 A reload closes with a Delete every session whose authenticated peer the
 selected trust document no longer names, or whose node entry now holds another
-key than the one that verified the session.
+key than the one that verified the session. A keyless node is not an eligible
+peer.
 
 The log line `peer <path>: <reason>, closing the session` and an
-`ike.session.revoked` event say which and why. A trust document read mid-write
-fails to parse and refuses the reload, so the sweep never runs against half a
-file.
+`ike.session.revoked` event say which and why. A refused or unverified offered
+file is never published or swept against. A read of a partly written signed file
+does not publish its membership.
 
 A handshake that began under the old document is checked against the new one
 when its session is installed. A revoked peer cannot slip in between the sweep
@@ -402,10 +405,16 @@ The rekey and replay settings are captured by a session when it is created.
 Applying them to new sessions alone would run 2 policies at once, so a change to
 them needs a restart.
 
-A refused reload leaves the trust document, the dialers, the announcements, the
-speaker, the segment tables, the tun, the responder and the table as they were.
-The only exception is a tun that refuses its new MTU after the rest has applied,
-which happens only to a device on its way out.
+A refusal before publication retains the prior serving membership and
+configuration. The later dialer, speaker, segment-table, tun and responder
+reconciliation does not run. The trust loader may still have updated its
+in-memory compromise list or the store at step 9b. Retable and reborder act on
+policy before publication. On a reborder failure the daemon tries to restore the
+prior border and table, but restoration can fail and is reported with the reload
+error. A prepublication refusal does not guarantee unchanged kernel policy or
+persistent state. A durable image can also be left unapplied by a later
+prepublication failure. A postpublication `SetMTU` failure leaves the published
+result live.
 
 ### Checks on the file
 
@@ -441,26 +450,35 @@ A reload is refused when the selected trust document:
 - does not list one of this node's `link.endpoints`, or lists it in another
   family
 
+The ordered [trust load](trust.md#order-and-refusals) runs these checks against
+the membership it would serve, and rejects an empty authority list before
+reading the store. An entry of `cost.extra`, `auth.aliases` or explicit
+`dial.to` naming a keyless node is logged and ignored on startup and reload. A
+genuinely missing node or endpoint has a distinct startup refusal or reload
+diagnostic.
+
+An equal offered snapshot retains the held read time and clears a prior refusal.
+An older one retains the held membership, applies the rest of a valid
+configuration and reports the mismatch. A verified snapshot with a conflicting
+digest, wrong parent or another mesh refuses the reload whole. An absent or
+unverified configured file fails reload while the old held snapshot remains
+serving. A start with a usable stored snapshot can run with a warning instead. A
+failed write or a failed `retable` or `reborder` before publication can report
+persistence or apply failure without publishing the offered snapshot. The reset
+and recovery cases, including D24 readiness, are defined by the same
+[order](trust.md#order-and-refusals).
+
 ### Peers the trust document cannot support
 
-A reload logs a peer the new trust document cannot support. The warning reads
+A reload logs a configured peer or endpoint the held document cannot support.
+The warning reads
 `reload: <reason>, each dialer toward it gives up at the next pass that finds it unsupported`.
-A dialer asks before each dial whether the document supports its pair, and gives
-up when it does not. Each later reload of a node that is not down starts again
-each dialer that gave up whose pair `dial.to` or `dial.all` still names, and
-that dialer dials where the new document supports its pair and gives up again at
-its first pass where it does not. An attempt a dialer began before the reload
-may still be sent and may still be answered. A session such an answer makes over
-a removed endpoint stands, as any session over a removed endpoint does. A
-session such an answer makes with a node the document no longer names is
-refused.
-[Sessions the trust document no longer admits](#sessions-the-trust-document-no-longer-admits)
-describes both. At startup, some of the same peers refuse the start: a `dial.to`
-node the document does not name, a pinned endpoint it does not list, and a
-pinned endpoint in a family this node has no endpoint in. The
-[trust document](trust.md) page describes the document itself.
+A dialer asks before each dial whether the published snapshot supports its pair.
+An attempt started before a reload may still be answered, but adoption is
+checked against the newly published membership. Sessions whose authenticated
+peer is no longer admitted are closed, including one made by an in-flight
+handshake.
 
-An `auth.aliases` entry naming a node the new document does not name, or an
-endpoint it does not list, is logged the same way and the reload applies. The
-warning reads `reload: <reason>, so no handshake can use it`. At startup the
-same entry refuses the start.
+An `auth.aliases` entry naming a node or endpoint absent from the document is
+logged with `reload: <reason>, so no handshake can use it`. At startup the
+corresponding missing entry retains its refusal.

@@ -46,20 +46,19 @@ its initial admission bounds refuses startup before kernel writes, so the unit
 fails instead of starting with a partial policy. A newly up link has no
 unconditional admission time bound.
 
-`settings` is written to the store and is world readable there, so the key and
-the trust document are named by path rather than carried inline. A config file
-that must stay out of the store entirely is named by `configFile` instead.
+`settings` is written to the store and world readable there, so the private key
+and signed distribution file are named by path, not included inline. A config
+file that must stay out of the store is named by `configFile` instead.
 
 Replace the sample public authority key with the key that signed the deployed
 document. The private authority key stays outside the Nix store.
 
-`systemctl reload ranet3` runs `ranet3 reload`. It re-reads the config file and
-the trust document it names without a restart, and it fails when the daemon
-refuses what it read. A session closes when the new trust document drops its
-peer or holds another key for it. A session this node dialed also closes when
-the new file stops dialing that peer. A file that turns `link.listen` off closes
-every session this node answered. Every other session stays. A restart drops
-every session.
+`systemctl reload ranet3` requests a reload without restarting the daemon. The
+ordered [trust load](trust.md#order-and-refusals) can retain the held snapshot,
+reject the whole reload or apply a new snapshot. A new published membership
+closes sessions it no longer admits, while unchanged eligible sessions stay. A
+refusal can still persist compromised-key facts before publication. A restart
+drops every session.
 
 When `extraArgs` moves the control socket with `--control`, `ranet3 reload` asks
 the socket the last `--control` names, the one the daemon binds. `--control ""`
@@ -152,11 +151,15 @@ writes, which keeps a node taken off the mesh off it through
 [taking a node off the mesh](control-socket.md#taking-a-node-off-the-mesh)
 describes.
 
-The directory also holds `trust.store`, the last persisted signed snapshot and
-compromised authority record. On restart, an older file at `auth.trust` cannot
-replace that snapshot.
+The directory also holds `trust.store`, the last persisted signed snapshot, its
+recorded verifying signer and compromised authority record. On restart, an older
+file at `auth.trust` replaces that snapshot only by recovery, which needs a
+compromised stored signer with a nonzero recorded floor and a file that verifies
+in the same mesh at or above the greater of that floor and the signer's
+configured height. Unlike the Babel state, an unreadable trust store refuses a
+start without replacing its bytes.
 [Trust document and keys](trust.md#signed-documents-and-running-nodes) describes
-the selection.
+the selection, and [trust order](trust.md#order-and-refusals) the refusals.
 
 It also holds `babel.json`, which keeps the node's Babel router id through
 restarts, crashes and reboots. A restarted node is then the speaker it was to
@@ -213,11 +216,11 @@ The unit starts the daemon with `/etc/ranet3/config.toml`, which the module
 links to the file it generated from `settings`. A `configFile` is linked in its
 place, and the link keeps the file's extension, so a YAML file is at
 `/etc/ranet3/config.yaml`. A change to `settings` changes that link and the
-unit's reload triggers, so a switch runs `ranet3 reload` where it would
-otherwise restart the daemon. A trust document built in the store and named by
-its store path in `settings.auth.trust` is one such change, and every session
-the new document still names stays. The store is readable by every user of the
-host.
+unit's reload triggers, so a switch requests a reload where it would otherwise
+restart the daemon. The selected signed distribution file is named by
+`settings.auth.trust`. A changed path or authority list can trigger a reload,
+but the ordered loader still checks the new file and the store. The Nix store is
+readable by every user of the host.
 
 A change the daemon refuses to reload, such as a new port or key, fails the
 switch with status 4, and the daemon's reason is in the unit's log. The daemon

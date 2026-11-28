@@ -13,7 +13,8 @@ and their Ed25519 public keys. The daemon reads a signed snapshot from
 `auth.trust`, verifies its signer against `auth.authority`, and keeps the
 snapshot it serves in `trust.store` under `--state-dir`. A handshake succeeds
 only when the selected document admits the peer and its signature verifies under
-that peer's key.
+that peer's key. A keyless record cannot authenticate, dial or answer. A node's
+private key is separate from the keys that sign snapshots.
 
 ## Signed documents and running nodes
 
@@ -25,21 +26,61 @@ snapshot. Put its public key in `auth.authority` on every node that should
 accept that signature. [Signed trust commands](cli.md#signed-trust-commands)
 gives the flags and file checks.
 
+An authored document is canonical JSON with a `nodes` array. The signed payload
+carries a height, an optional previous payload digest, the document and a mesh
+ID. The digest is SHA-256 of the payload, not of the signed file. Signing a
+snapshot again at the same height does not create a new height. The mesh ID is a
+UUIDv7 created for a first snapshot and copied from a verified parent by
+successor signing. It is not a configuration setting. The snapshot has no
+expiry.
+
 At startup the daemon checks `trust.store` and the signed file named by
 `auth.trust`. A stored verified snapshot outranks an older signed file, even
 across a restart. A valid successor can replace the stored snapshot after its
 own membership checks and a successful store write. Reload also compares the
-candidate to the snapshot in force. A refused candidate does not replace the
-serving document. Keep `trust.store` with the node's state directory, not with
-the authored JSON or the signed file. [Reloading](reloading.md) describes which
-sessions a newly selected snapshot closes.
+candidate to the snapshot in force. Keep `trust.store` with the node's state
+directory, not with the authored JSON or the signed file.
+[Reloading](reloading.md) describes which sessions a newly selected snapshot
+closes.
+
+At startup and reload, the daemon reads one ordered trust load before using the
+membership. It verifies the configured file under eligible `auth.authority` keys
+before decoding its payload. The signed file is not a `registry.json` reader,
+and neither the old unsigned format nor a stored-file migration is accepted. The
+first verified snapshot pins the mesh. Later membership must name that mesh. The
+accepted snapshot and its verifying signer are stored with the list of
+compromised authority keys in `<state dir>/trust.store`. The daemon serves one
+published, immutable held snapshot. A refused or equal offered file never
+replaces its held document.
+
+The [signed trust commands](cli.md#signed-trust-commands) inspect or produce
+files without contacting the daemon. `trust show` and `trust verify`
+authenticate the file under the explicitly selected authority source before
+reporting facts. Only `trust show` renders the verified document. Both signing
+verbs publish to a previously absent output path, without replacement.
 
 `auth.revoked` identifies compromised authority keys and recovery heights. The
 daemon keeps their record in `trust.store`. `trust reset` targets a stopped
 daemon's existing store. It refuses an absent store or one without a stored
 signer listed as compromised, checks the configured signed file and its local
-membership, and requires the expected digest before replacing the store. It does
-not contact or stop a running daemon.
+membership, and requires the expected digest before replacing the store. It
+retains the store's compromise list. It does not contact or stop a running
+daemon, and it does not repair a general foreign-mesh or malformed-store
+refusal.
+
+Reset's refusal has empty stdout and this stderr grammar:
+`reset refused: config <selected file>, store <state dir>/trust.store: <reason>`.
+The reason names a malformed `--digest`, an absent or unreadable configuration
+or store, an absent configured file, a configured file that cannot be read or
+does not verify (`not verified`), a missing or uncompromised stored signer, a
+digest mismatch or
+`the configuration refuses the replacement: load step <step>, <diagnostic>`. A
+persistence failure uses
+`reset failed <stage>: config <selected file>, store <state dir>/trust.store: <reason>`.
+The stage is `while writing`, `at the file sync`, `at the rename` or
+`at the directory sync`. The first three report `store unchanged`. Directory
+sync reports `replacement not durable`, even if the replacement is at the path.
+These are command diagnostics, not D24's running-daemon event grammar.
 
 ## Format
 
@@ -56,6 +97,15 @@ member order, with no extra spaces or trailing newline. They sign the document
 into a binary COSE_Sign1 file, not another JSON file. `trust show` prints the
 verified document as canonical JSON.
 
+This synthetic vector is byte-for-byte the canonical render checked by
+`trust.TestDocumentJSON`. The authored bytes are the single line inside the
+block, without its fence or a trailing newline. The public key is a test value,
+and these endpoints omit `id`, so they have no wire identity.
+
+```text
+{"nodes":[{"endpoints":[{"address":"gateway.example.org","family":"ip6","port":13000},{"address":"192.0.2.1","family":"ip4","port":13000}],"key":"MCowBQYDK2VwAyEAO2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik=","name":"example/gateway"},{"endpoints":[],"name":"example/my-laptop"}]}
+```
+
 ### Node
 
 | Field       | Meaning                                                    |
@@ -63,6 +113,9 @@ verified document as canonical JSON.
 | `name`      | The canonical `organization/name` of the node              |
 | `key`       | Its Ed25519 public key as padded base64 DER SPKI, optional |
 | `endpoints` | The node's endpoints, including ones no peer can dial      |
+
+The top-level object has exactly one member, `nodes`, present even when empty.
+Each node has a present `endpoints` array. No key may equal an authority key.
 
 Give each device its own key. For community peers that still authenticate
 several nodes under one shared key, put equal `key` values in those nodes'
@@ -86,6 +139,13 @@ without a key cannot authenticate. A node's full name follows
 
 An endpoint without an `id` has no wire identity. An endpoint with an `id` but
 no address can authenticate an incoming connection, but no peer dials it.
+
+An endpoint `id`, when present, has 1 to 64 characters of the PrintableString
+set (ASCII letters, digits, space and `'()+,-./:=?`), without leading, trailing
+or doubled spaces, unique in its node under ASCII case folding. An endpoint
+without an `id` is left out of the dialer and responder's answers. The order of
+nodes and endpoints is kept in the signed document. The whole document is
+bounded by the [input limits](design/limits.md#configuration-bounds).
 
 - A literal address of another family is refused.
 - A hostname is resolved on every dial, filtered to the endpoint's family. On
@@ -137,6 +197,52 @@ apply where the trust order requires it, retaining the serving snapshot.
 [Signed documents and running nodes](#signed-documents-and-running-nodes)
 describes the stored selection.
 
+## Order and refusals
+
+Every startup and reload uses the same ordered load. The configuration must
+parse and name at least one authority key before store access or any tun
+construction. A key in both `auth.authority` (K) and `auth.revoked` (E) is
+refused before a store read. A present unreadable or unsupported-layout store
+refuses a start byte for byte unchanged, before checking whether E would exceed
+the stored list's 64-key cap. The store's held snapshot S verifies under its
+recorded signer k, not under K. The configured file F verifies under K excluding
+the union of the stored compromised-key list L and proposed E. A key of K equal
+to a record key in S or authenticated F refuses the configuration. Only a
+signature-verified F has its payload decoded. Only a fully verified F
+contributes offered height and digest to diagnostics.
+
+The loader checks the rest of the configuration against the snapshot it would
+serve. A failing local node, key, endpoint or other membership check refuses the
+load, without publishing F. A valid older F leaves S serving while the rest of a
+valid reload applies, with a refusal diagnostic. An equal F keeps S, including
+its read time, and clears an earlier refusal. A conflicting digest at the same
+height, wrong previous digest or verified file of another mesh fails a reload
+whole. A foreign-mesh file also refuses a start while leaving S on disk. An
+absent or unverified F with a stored S can still allow a start on S with a
+warning, but fails a reload. A start refused by these rules has no running
+status or debug view.
+
+The compromise list grows only at loads reaching its update step. Its keys are
+excluded from F's authority selection even before its write becomes durable. A
+compromised stored signer with a nonzero recorded floor can recover under a
+verified file of the same mesh at or above the greater of that floor and its
+configured height. Otherwise D24 retains S where allowed and reports its floor,
+stored height, file-mesh and reset-readiness facts. A verified foreign-mesh
+offer at D24 refuses a start and fails reload. An entry expected to outlive a
+node's absence has no time-based expiry.
+
+A failed write, rename, directory sync or prepublication apply can leave
+membership unchanged and a persistence or apply diagnostic. A failed directory
+sync can leave a renamed image not known durable. A later `retable` or
+`reborder` failure can leave a durable store image that was never published to
+the running node. Neither case promises that the old image remains at the path.
+The next start reads the image it finds and applies the ordered rules again. A
+reload publishes its route and border changes before publishing a new serving
+record, then fences session adoption and sweeps sessions the new document does
+not admit. The remainder of [reloading](reloading.md) describes what else a
+reload changes. The [residual tradeoffs](design/trust-residual-tradeoffs.md)
+include restoration, first pin, persistence and memory limits.
+
 ## How a node uses it
 
 At startup and on every reload, a node checks itself against the selected
@@ -149,11 +255,17 @@ document:
 - Every node and endpoint `auth.aliases` names must be in the document. One it
   lacks refuses the start, and a reload logs it instead.
 
-A reload closes every session whose peer the selected document drops or lists
-under a different key. [Reloading](reloading.md) describes the rest.
+A configuration entry for `cost.extra`, `auth.aliases` or explicit `dial.to`
+naming a keyless node is ignored with a log line at startup and reload. Other
+missing peers and endpoints retain their distinct startup refusals and reload
+diagnostics.
 
-The `ranet3 status` command shows the signed snapshot's height, node and
-organization counts, and whether a candidate was refused.
+A reload closes every session whose peer the selected document drops or lists
+under a different key, and an in-flight handshake cannot install a session
+against the old membership. [Reloading](reloading.md) describes the rest.
+
+`ranet3 status` reports the held snapshot's height and node, organization and
+shared-key counts, with separate refusal and persistence facts.
 
 ### IDs on the wire
 
@@ -229,9 +341,11 @@ names that endpoint by several IDs.
 `auth.key` is this node's Ed25519 private key in a PKCS8 PEM `PRIVATE KEY`
 block. Its public half must match the `key` in this node's document entry.
 `auth.authority` holds the public key of a signer of the COSE_Sign1 file, not
-the node's private key. [Signed trust commands](cli.md#signed-trust-commands)
-describes generating an authority key and signing the initial document and its
-successor.
+the node's private key. Its keys are canonical padded base64 DER
+SubjectPublicKeyInfo of type Ed25519, P-256 or P-384, as the
+[configuration reference](configuration-reference.md#authority-keys) describes.
+[Signed trust commands](cli.md#signed-trust-commands) describes generating an
+authority key and signing the initial document and its successor.
 
 OpenSSL writes a node's key and its public half:
 
@@ -247,5 +361,6 @@ Encode `pub.der` as padded base64 for the node's `key` field.
 Store both private keys with mode 0600 outside version control. The
 [NixOS and nix-darwin modules](service.md) refuse a `settings.auth.key` in the
 Nix store. The signed file and `trust.store` contain no private key, but can
-expose node names and addresses. The repository ignores `trust.cose` and PEM
-files at its root. Do not commit a real signed document or state directory.
+expose node names and addresses. The repository's `.gitignore` excludes
+`trust.cose` and root-level `.pem` files, not arbitrary copies at other paths.
+Do not commit a real signed document or state directory.

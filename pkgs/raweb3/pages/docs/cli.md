@@ -125,6 +125,8 @@ fields under `kernel`.
   buffers, the packets marked CE and those of an unused ECN combination.
   `--json` carries them under `esp`, as [metrics](metrics.md#series) counts
   them.
+- `peers` reports `trust` as the source of generated peers from the held
+  snapshot. A keyless node does not generate a dial target.
 - `status` on a node with `cap.egress` names, on its `Egress` line, the families
   the exit is [ready](exit-nodes.md#readiness) for and, for a family that is
   not, the reason, such as on Linux
@@ -184,7 +186,8 @@ fields under `kernel`.
 These commands use local files, not the control socket. The daemon verifies
 files of the same signed format at startup and reload, as
 [signed documents and running nodes](trust.md#signed-documents-and-running-nodes)
-describes.
+describes. [Trust order](trust.md#order-and-refusals) describes what the daemon
+takes.
 
 | Command                      | Help                                               | Flags                                                     |
 | ---------------------------- | -------------------------------------------------- | --------------------------------------------------------- |
@@ -201,29 +204,34 @@ describes.
   output.
 - `trust show` and `trust verify` each take exactly 1 signed file and require
   `--authority` or `--config`. `--authority` takes a padded base64 DER
-  SubjectPublicKeyInfo and may be repeated. `--config` loads the eligible keys
-  from `auth.authority`. When both flags are given, the explicit keys select
-  verification, but the configuration is still loaded and checked.
+  SubjectPublicKeyInfo and may be repeated. `--config` loads its authority list.
+  When both flags are given, the explicit keys select verification, but the
+  configuration is still loaded and checked.
 - `trust show` prints canonical document JSON to standard output and the
   verified height, previous digest (or `none`), payload digest, signature
-  algorithm and signing-key fingerprint to standard error. `--mesh` also prints
-  the mesh identifier there. `trust verify` prints those facts to standard error
-  without the document or a `--mesh` flag. A signature that does not verify
-  yields no decoded document.
+  algorithm and signing-key fingerprint to standard error. Only
+  `trust show --mesh` prints the mesh identifier, after verification.
+  `trust verify` prints verified facts to standard error, without the document
+  or a `--mesh` flag. Neither prints an unverified payload.
 - `trust init <document.json>` requires `--key` (an authority private key) and
-  `--out` (an absent signed-output file). It creates a mesh identifier and signs
-  height 1. `trust sign <document.json>` requires `--key`, `--previous` (a
-  signed parent file), `--out` and `--authority` or `--config` to verify that
-  parent. It keeps the parent's mesh identifier, increments its height and
-  records its payload digest as `previous`. Both commands require the input JSON
-  bytes to match the canonical render, write an absent output at mode 0600, and
-  print signed-file facts and the output path to standard error.
+  `--out` (an absent signed-output path). It creates a UUIDv7 mesh identifier
+  and signs height 1. `trust sign <document.json>` requires `--key`, a verified
+  `--previous` signed parent, `--out`, and an explicitly selected parent
+  authority source through `--authority` or `--config`. It copies the parent's
+  mesh, increments its height and records its payload digest as `previous`. Both
+  compare the input bytes against the canonical render, self-verify the signed
+  output under the signing key, and publish durably to a previously absent path
+  without replacing an existing file, even in a race. Neither has a force or
+  overwrite flag.
 - `trust reset` takes no arguments. `--digest` is a required 64-character
   lowercase SHA-256 payload digest. `--config` defaults to
   `/etc/ranet3/config.toml` and `--state-dir` to `/var/lib/ranet3` on Linux or
-  `/var/db/ranet3` on macOS. Its
-  [store checks and scope](trust.md#signed-documents-and-running-nodes) apply
-  even though it never contacts a daemon.
+  `/var/db/ranet3` on macOS. It does not discover a daemon's overridden flags.
+  It targets only a stopped daemon's selected store and does not contact or stop
+  one. Its success has empty stdout and a path-bearing
+  `reset done: config <selected file>, store <state dir>/trust.store` diagnostic
+  on stderr. Refusals and persistence failures use the path-bearing grammar in
+  [trust order](trust.md#order-and-refusals).
 
 ## Acting on the node
 
@@ -269,6 +277,7 @@ it. [Debugging](development/debug.md) describes each command and the events.
 | `debug egress`                         | Show the exit's state and readiness                                    | none                                                                                                                  |
 | `debug segments`                       | Show local segments and steering                                       | none                                                                                                                  |
 | `debug runtime`                        | Show daemon runtime state                                              | none                                                                                                                  |
+| `debug trust`                          | Show the held verified trust snapshot and last refusal                 | none                                                                                                                  |
 | `debug updown`                         | Show whether the node is on the mesh                                   | none                                                                                                                  |
 | `debug trace`                          | Show each packet's forwarding decision                                 | `--src`, `--dst`, `--proto`, `--decision`, `--peer`, `--rate` (1000), `--payload` (0), `--pcap`, `--for` (30 seconds) |
 

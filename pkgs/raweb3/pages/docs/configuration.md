@@ -14,9 +14,11 @@ A node reads 3 files:
 - The **configuration file**, which this page describes. The `ranet3 daemon`
   command reads `/etc/ranet3/config.toml` unless `--config` names another.
 - The **trust document**, a signed snapshot of the nodes that may join and the
-  key each uses to authenticate. [Trust document and keys](trust.md) describes
-  its authority and stored-snapshot selection.
-- The node's **private key**, a PKCS8 PEM Ed25519 file.
+  key each uses to authenticate, named by `auth.trust`. The config also names
+  its public authority keys. [Trust document and keys](trust.md) describes its
+  authority and stored-snapshot selection.
+- The node's **private key**, a PKCS8 PEM Ed25519 file. Its authority keys are
+  distinct.
 
 [The configuration reference](configuration-reference.md) lists every key with
 its default and what it refuses.
@@ -289,5 +291,7 @@ scalar spellings (duration, prefix, address, table and announcement) live in
 
 The trust document and the private key identify and authenticate a real node.
 Never commit real copies of either, the authority's private key or
-`trust.store`. The repository ignores root-level `.pem` files and files named
-`trust.cose`. Only synthetic fixtures are committed.
+`trust.store`. A signed snapshot contains public membership, including endpoint
+addresses, which may also be sensitive. The repository ignores root-level `.pem`
+files and files named `trust.cose`, not every copied key or snapshot path. Only
+synthetic fixtures are committed.

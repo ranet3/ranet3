@@ -37,7 +37,7 @@ recorded events and then with each later event as the node records it. No answer
 of a debug path of the control socket but `probe` and `trace` carries key
 material. `probe` and `trace` return live results and are outside that promise.
 
-The daemon serves 12 debug paths:
+The daemon serves 13 debug paths:
 
 | Path                 | Commands                     |
 | -------------------- | ---------------------------- |
@@ -51,8 +51,19 @@ The daemon serves 12 debug paths:
 | `/v0/debug/runtime`  | `debug runtime`              |
 | `/v0/debug/segments` | `debug segments`             |
 | `/v0/debug/sender`   | `debug sender`               |
+| `/v0/debug/trust`    | `debug trust`                |
 | `/v0/debug/trace`    | `debug trace`                |
 | `/v0/debug/updown`   | `debug updown`               |
+
+`/v0/debug/trust` and `debug trust` show only verified held snapshot facts:
+height, previous digest if present, payload digest, signing algorithm and
+fingerprint, read time and counts. The JSON answer also includes the held
+document. A refusal adds its reason and time, and offered height only when the
+offered file verified. Only the JSON answer adds that offered digest. With no
+held snapshot the views show the path and `no snapshot`, not zero counts or
+unverified document contents. The
+[status answer](../control-socket.md#requests-and-answers) carries the paired
+held snapshot and persistence facts.
 
 A debug request the daemon does not answer with 200 gets one of these statuses:
 
@@ -589,6 +600,8 @@ connections to the reads.
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `daemon.started`, `daemon.stopping`   | the node is up, and its shutdown has begun                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `daemon.reload`                       | the file and trust document were read again, with what applied or the error                                                                                                                                                                                                                                                                                                                                                                                       |
+| `trust.accepted`, `trust.refused`     | a verified snapshot was published, or an offered snapshot was refused                                                                                                                                                                                                                                                                                                                                                                                             |
+| `trust.persistence_failed`            | a store update failed at a named stage, independently of whether membership changed                                                                                                                                                                                                                                                                                                                                                                               |
 | `daemon.ttl`                          | a reload could not read the host's default TTL, or the exit could not read its hop limit at its start or a reload                                                                                                                                                                                                                                                                                                                                                 |
 | `daemon.memory`                       | a reload weighed the node's heap past what a given Go memory limit leaves the userspace exit                                                                                                                                                                                                                                                                                                                                                                      |
 | `node.down`, `node.up`                | the node went off the mesh or came back, by a request or from its flag                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -669,6 +682,19 @@ connections to the reads.
 | `netstack.icmp.withheld`              | an ICMP rate limit withheld answers, at most once every 30 seconds per limit                                                                                                                                                                                                                                                                                                                                                                                      |
 | `netstack.ecn.unused`                 | an `End.DT46` took packets out of ECN pairs no tunnel sends, at most every 30 seconds                                                                                                                                                                                                                                                                                                                                                                             |
 | `netstack.answer.source`              | a router-id or the answer SID `debug pmtu` shows moved                                                                                                                                                                                                                                                                                                                                                                                                            |
+
+`trust.accepted` records the path and, after publication, the verified held
+height and digest, with the previous digest where present. A recovery's
+`trust.accepted` has no `height`, `digest` or `previous` keys. Its `reason` is
+`recovery`, and `held_height`, `held_digest`, `offered_height` and
+`offered_digest` give the prior held and the offered heights and digests.
+`trust.refused` records the path, reason and verified-only offered height and
+digest, and held facts where present. A D24 refusal adds floor, stored-height
+and file-mesh qualifiers when applicable and exactly one reset-readiness value.
+`trust.persistence_failed` names the store path, stage and an encoded array of
+compromised keys not persisted. It need not imply publication. The status and
+[trust order](../trust.md#order-and-refusals) describe their relation to the
+serving snapshot.
 
 `egress.pass`, `egress.ready` and `egress.refused` are recorded on Linux by the
 kernel exit and on macOS by the userspace exit, whose `egress.pass` carries
@@ -1054,6 +1080,12 @@ reload's new pairs among them. Every other withdrawal such a stop runs records a
 with `taken=false` for each lookup the reconciler last found taken. The pass
 that puts the routes back records a `kernel.cover` or `kernel.underlay` only for
 what differs from the last pass before the stop.
+
+A step-1 refused reload records `daemon.reload` with its error, without
+fabricating a `trust.refused` or `trust.accepted` row event. A prepublication
+failure at `retable` or `reborder` gives that stage on `daemon.reload` and no
+accepted event. An error after publication leaves the accepted membership live
+and adds no prepublication stage.
 
 A `daemon.ttl` is recorded when a reload cannot read the host's default TTL,
 `net.ipv4.ip_default_ttl` on Linux or `net.inet.ip.ttl` on macOS. Its `ttl` is

@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: 2026 Yifei Sun
 # SPDX-License-Identifier: MIT AND CC-BY-4.0
 title: "Getting started"
-description: "Building the binary, the binary cache, and running a node by hand."
+description: "Building the binary, the binary cache and prerequisites for running a node."
 created: 2026-08-17
 updated: 2026-11-29
 order: 20
@@ -35,62 +35,26 @@ the daemon cannot create stops the start instead.
 
 ## Running
 
-With nix, from the flake:
+A runnable configuration needs the node's private key, an explicitly configured
+public authority and a signed trust snapshot naming the node. An unsigned
+membership file or an empty authority list cannot start the daemon.
+[Trust order](trust.md#order-and-refusals) states the startup refusals. The
+[signed trust commands](cli.md#signed-trust-commands) name the local-file
+interfaces and [configuration](configuration.md) describes the settings. These
+pages do not supply an activation procedure for unqualified trust deployments.
 
-```sh
-sudo nix run github:ranet3/ranet3 -- daemon --config /etc/ranet3/config.toml
-```
-
-Or with the binary built above:
-
-```sh
-sudo ./ranet3 daemon --config /etc/ranet3/config.toml
-```
-
-`--config` defaults to `/etc/ranet3/config.toml`. The config file names the
-node, its key and trust document, its port and endpoints, and the peers it
-dials.
+`--config` defaults to `/etc/ranet3/config.toml`.
 [`examples/config.toml`](https://github.com/ranet3/ranet3/blob/master/pkgs/ranet3/examples/config.toml)
-is an annotated example, with the same schema in
+is an annotated configuration with the same schema in
 [YAML](https://github.com/ranet3/ranet3/blob/master/pkgs/ranet3/examples/config.yaml)
 and
 [JSON](https://github.com/ranet3/ranet3/blob/master/pkgs/ranet3/examples/config.json).
-[The configuration reference](configuration-reference.md) lists every key, and
-[command line](cli.md) lists the daemon's flags.
 
-On startup the daemon logs the tun's name. The device is `ranet3` on Linux
-unless `link.tun` names another (see [Configuration](configuration.md)). On
-macOS it is the utun unit the daemon got, such as `utun6`.
-
-Without a `cap.table` block, the line ends in
-`configure its addresses and kernel routes externally`. Traffic won't flow until
-you configure them, for example on Linux:
-
-```sh
-ip addr add 203.0.113.10/32 dev ranet3
-ip route add 203.0.113.0/24 dev ranet3
-```
-
-With `cap.table`, the node installs its routes itself. It assigns the addresses
-`cap.table.addresses` lists, and with `cap.table.localize` the prefixes it
-announces, but for one written with its family's unspecified address, such as a
-default. On Linux the routes go into table `cap.table.id`, 200 unless set. The
-node writes the policy rules the host reads that table through itself. The
-top-level `overlay` names the prefixes the mesh numbers its nodes from. On Linux
-a lookup bound to no device for one of their addresses then ends as rows L1 to
-L5 of [where a lookup ends](routing.md#where-a-lookup-ends-on-linux) give, and
-[the antispoof filter](antispoof.md) drops such a source arriving from outside
-the mesh. TOML takes it above the first table:
-
-```toml
-overlay = ["203.0.113.0/24"]
-
-[cap.table]
-addresses = ["203.0.113.10/32"]
-```
-
-The line then names where the node reconciles, such as `table 200 protocol 155`
-on Linux or `interface utun6` on macOS.
+On startup the daemon logs the tun's name. Without `cap.table`, the host must
+assign addresses and routes outside the daemon. With `cap.table`, it assigns the
+configured addresses and reconciles routes. The
+[configuration reference](configuration-reference.md) gives the capability's
+inputs. [Routing](routing.md) gives the host-facing effects.
 
 `daemon` is the node. Most other subcommands speak to a running daemon over its
 control socket, and they ship in the same binary. Most of them ask a question,
