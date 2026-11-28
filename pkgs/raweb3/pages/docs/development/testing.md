@@ -460,6 +460,7 @@ nix build .#checks.x86_64-linux.go-lint -L
 nix build .#checks.x86_64-linux.tree -L
 nix build .#checks.x86_64-linux.wireguard -L
 nix build .#checks.x86_64-linux.netlink -L
+nix build .#checks.x86_64-linux.userspace-exit -L
 nix build .#checks.x86_64-linux.start-bound -L
 nix build .#checks.x86_64-linux.start-bound-teardown -L
 nix build .#checks.x86_64-linux.modules -L
@@ -477,6 +478,7 @@ have commands of their own.
 | `raweb3`               | all 3   | all 3                            | a check of the kernel exit's rows of protocol deviations and limits, as [the exit behavior suite](#the-exit-behavior-suite) says, then `go vet ./...` and `go test ./...` in `pkgs/raweb3`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `modules`              | Linux   | `x86_64-linux`, `aarch64-linux`  | an evaluation of the NixOS module with networkd on, on with `ManageForeignRoutingPolicyRules` set by the host, and off, and of the `networkd.conf` it writes with networkd on, and of the nix-darwin module beside a stand-in for the nix-darwin options it reads and sets, which declares each `serviceConfig` key the module sets with nix-darwin's type: its job's command line and its `/etc` entry for a TOML and a YAML file, its `serviceConfig` rendered as a plist, its 2 assertions, its reload past a secrets step at `mkAfter` in 3 module orders, and its activation steps against stand-ins for `ranet3` and `launchctl` in 9 activations                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `netlink`              | Linux   | `x86_64-linux`                   | the Linux root tests, as root in a VM                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `userspace-exit`       | Linux   | none                             | 51 selected root-only tests in a VM, with ICMP extension and jumbogram truncation marked `NOT COVERED` on the pinned guest, plus a separately run flow-cost test                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `start-bound`          | Linux   | `x86_64-linux`                   | a VM test with four machines, where `live` starts, `unbootable` fails its start at once, and the starts of `mute` and `stuck` never return, `stuck`'s process exiting and `mute`'s living without a QMP greeting. It asserts that the start fails 30 to 40 seconds in. It asserts a line that names `mute` and `stuck` as never ran, `live` as ran and `unbootable` as failed. It asserts a line for each of `mute` and `stuck` that says where its start is blocked. It asserts a line that says `unbootable` failed to start. It asserts that `mute`'s start process and the child `stuck`'s start left behind end. It asserts that `live`'s process still runs. It asserts that a process of another session in `stuck`'s state directory still runs. It asserts that a child `mute`'s start put in a session of its own still runs. It asserts that the bound armed the driver's end for a teardown past 60 seconds. It asserts that the script's disarm stopped it. It asserts that the bound's failure arms nothing in a driver marked interactive. It asserts that a driver marked interactive names `live` as started before the call and goes on. It asserts that a second `start_machines()` with `live` running fails at once with a line that names `live` |
 | `start-bound-teardown` | Linux   | `x86_64-linux`                   | a VM test whose machine's start never returns, with a bound of 5 seconds, a driver's end after 2 seconds and a script that goes on past both. It asserts that the run fails with exit code 1. It asserts the line of the driver's end and a stack of its threads in the run's log. It asserts that the run never reaches the line after its wait                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `integration-*`        | Linux   | `x86_64-linux`                   | the VM tests below                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -512,9 +514,11 @@ the script of a member of `legacyPackages.aarch64-linux.profile`, or of an
 `checks/start-bound/start.py`, never calls `start_machines()` at the head of a
 line after it, or holds `start_all(` after it.
 
-The `netlink` check runs the test binary of each package that holds Linux root
-tests, whole, as root, in its package's directory of the source it was built
-from.
+The `netlink` check runs the test binaries it lists, whole, as root, in each
+package's source directory. The `internal/egress/userspace` root tests run in
+the optional `userspace-exit` check instead. The privileged `internal/underlay`
+SO_MARK branch is not covered by either VM check. `go-test` exercises its
+unprivileged no-mark branch.
 [`checks/netlink/default.nix`](https://github.com/ranet3/ranet3/blob/master/checks/netlink/default.nix)
 lists the binaries and the tests it names. `cmd/ranet3`'s binary runs under
 `unshare -n`, and so do the `internal/client` tests above that take the
@@ -527,6 +531,31 @@ runs and is not named. Each name carries the reason its test passes in no run.
 It also checks that no rule, link or nftables table of theirs is left on the
 host, and that the host's own tables and its `/etc/resolv.conf` are as they
 were.
+
+The optional `userspace-exit` check selects 51 root-only tests on
+`x86_64-linux`. 48 of them, including the Android-profile child through its
+parent, run in a fresh network namespace. The 3 echo-mapping tests that need
+ICMP datagram sockets and do not allow them in their namespace run in a fresh
+network namespace of their own, whose `ping_group_range` admits root's group. It
+runs the flow-cost test separately. Its binary has no race detector, so none of
+these tests runs under one. It compares each namespace's final links, addresses,
+routes, rules and nftables ruleset with an independent reference, and checks the
+guest's network state after all runs, where a change of nftables counter values
+alone does not fail it. `atelier.toml` excludes this check from CI.
+
+This VM result is a partial pass when either selected test is `NOT COVERED`. The
+check does not credit either test as passed. It prints `NOT COVERED` for
+`TestEveryErrorOfADestinationReachesTheLeafsSocket/extension` when the guest
+kernel lacks either ICMP extension sysctl.
+
+An independent guest probe confirms whether a full valid IPv6 jumbogram reaches
+a UDP socket but a short receive drops the same packet and counts a UDP checksum
+error. Only on such a guest does the check accept the exact timeout failure
+block from `TestJumbogramReplyIsDroppedAsTruncated` and print `NOT COVERED`. The
+probe does not establish the cause of that test's timeout. Truncation coverage
+needs a target where its assertion can run. Every other selected test must pass.
+Any additional failure, error in that failure block, or unexpected skip fails
+the check.
 
 A real kernel takes the `nf_tables` encoding in the `netlink` check and in every
 integration check that sets `cap.egress` or `overlay`. Elsewhere the encoding

@@ -1,0 +1,384 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+import difflib
+import json
+import re
+import shlex
+from sys import argv
+
+MAIN = (
+    "TestUserspaceExitPassesTheExitBehaviorSuite",
+    "TestUserspaceExitPassesTheSuiteOverALoopbackCarrier",
+    "TestEchoRequestTheHostRefusesIsCounted",
+    "TestEchoRequestTheHostFindsNoWayForIsAnswered",
+    "TestEchoMappingLastsFromTheRequestThatLeft",
+    "TestEchoMappingKeepsTheTimeOfARequestThatLeftPastARefusal",
+    "TestEchoMappingTimeMovesOnlyOn",
+    "TestEchoMappingOutlivesAPassAsItsRequestLeaves",
+    "TestEchoMappingEndsAMinuteAfterItsLastEcho",
+    "TestEchoReplyTooLargeForItsBufferIsDropped",
+    "TestIdleEchoMappingsHoldNoBuffer",
+    "TestEchoReplyKeepsAMappingNoRequestLeftFrom",
+    "TestFragmentedEchoWithATCPFlowOpenReachesTheRelayOnce",
+    "TestServersErrorReachesTheLeafsSocket",
+    "TestEveryErrorOfADestinationReachesTheLeafsSocket",
+    "TestLeafErrorReachesTheServerThroughRaw",
+    "TestUserspaceExitUnderAndroidsProfileFailsOnlyItsLimits",
+    "TestICMPv6ErrorOfUnknownTypeReachesTheLeaf",
+    "TestExtensionIsPayloadWhereTheKernelLacksTheOption",
+    "TestLeafConnectionIsRelayedBothWaysThroughPrepare",
+    "TestWithdrawalResetsEachRelayedConnection",
+    "TestMappingUnderAutoIsKeptForEachRoutesSource",
+    "TestServersCloseReachesTheLeafPastASoftError",
+    "TestErrorBeforeTheDialsQueueClosesEndsNothing",
+    "TestResetBeforeTheDialsQueueClosesIsWhatTheCloseReturns",
+    "TestResetAfterASoftErrorIsWhatTheCloseReturns",
+    "TestResetAfterBytesAndFINBeforeTheDialsQueueClosesIsWhatTheCloseReturns",
+    "TestResetAfterTheCloseTookALiveErrnoIsWhatItReturns",
+    "TestEndedConnectionWhoseCloseReturnsAPortTakenErrnoIsNotDialedAgain",
+    "TestAbortedTimeWaitResetIsDroppedByTheLeafInSynSent",
+    "TestReconnectInTimeWaitCompletesBeforeItsSynTimesOut",
+    "TestLeafDatagramsAreRelayedThroughPrepare",
+    "TestDatagramWithDFIsAnsweredTooBigPastThePath",
+    "TestIPv6DatagramIsFragmentedOnlyWhereItsLeafFragmentedIt",
+    "TestDestinationReadsOnPastEveryReceiveError",
+    "TestDatagramLeavesPastAPendingError",
+    "TestDatagramTheHostRefusesIsWrittenTwice",
+    "TestDatagramTheHostsFirewallRejectsIsWrittenOnce",
+    "TestRefusedDatagramsErrorQuotesItsOwnLength",
+    "TestJumbogramReplyIsDroppedAsTruncated",
+    "TestWithdrawalEndsEveryMapping",
+    "TestMappingKeepsALowPortLowWithinItsSearch",
+    "TestHairpinComesFromTheSendersOwnAddress",
+    "TestMappingUnderAutoLeavesEachLinkFromItsOwnAddress",
+    "TestMappingWhoseAddressTheHostGaveUpEndsAtItsNextSendAlone",
+    "TestMappingWhoseAddressTheHostHoldsLivesPastARefusedSend",
+    "TestMappingOnAClassAddressTheHostGaveUpEndsByItsTimer",
+    "TestMappingsAreTheModelsAcrossTwoRoutesAddresses",
+    "TestDatagramPastThePathIsWrittenOnce",
+    "TestDatagramIsWrittenNoMoreThanFourTimes",
+    "TestReaderWaitingPastAReceiveErrorHoldsNoBuffer",
+)
+PHONE = "TestUserspaceExitPassesTheSuiteUnderAndroidsProfile"
+FLOW = "TestFlowHoldsAtMostItsBoundsAtRestAndRelayed"
+EXTENSION = "TestEveryErrorOfADestinationReachesTheLeafsSocket/extension"
+JUMBOGRAM = "TestJumbogramReplyIsDroppedAsTruncated"
+# selected tests that open ICMP datagram sockets without letting the namespace allow them, so they run in a namespace of
+# their own that allows root's group, and the main namespace stays as the other tests need it
+ECHO = (
+    "TestEchoMappingEndsAMinuteAfterItsLastEcho",
+    "TestEchoReplyTooLargeForItsBufferIsDropped",
+    "TestIdleEchoMappingsHoldNoBuffer",
+)
+EXTENSION_SYSCTLS = (
+    "/proc/sys/net/ipv4/icmp_errors_extension_mask",
+    "/proc/sys/net/ipv6/icmp/errors_extension_mask",
+)
+EXCLUDED = {
+    "TestUserspaceExitPassesTheSuiteOverTheCarrier": "requires the two-host rig's carrier and control descriptors",
+    "TestUserspaceExitHostOverTheCarrier": "requires the rig's link and peer variables",
+    **{name: "requires RANET3_EXIT_BENCH and a root TUN rig" for name in (
+        "TestBenchOneFlowAtTheWindow",
+        "TestBenchBytesPerConnection",
+        "TestBenchBytesPerUDPFlow",
+        "TestBenchBytesPerTimeWait",
+        "TestBenchResidentAtFullRate",
+        "TestBenchCopiesWhileDialing",
+        "TestBenchTrickleIntoClosedWindow",
+        "TestBenchConnectionRate",
+    )},
+}
+OPTIONAL_SKIPS = {
+    "TestEchoRequestWhoseMappingClosedIsRefusedAsWithdrawn": "non-root may lack ICMP datagram sockets",
+    "TestEchoIdentifiersAreTheModels": "non-root may lack ICMP datagram sockets",
+    "TestFlowsLineFiguresAreWhatAdmissionHolds": "non-root may lack ICMP datagram sockets",
+}
+
+
+
+def guest_command(*args):
+    return "python3 " + shlex.quote(guest) + " " + " ".join(shlex.quote(arg) for arg in args)
+
+
+FLOW_COST_LINE = (r"(ipv[46]): a flow carrying a mapping holds at rest \d+ bytes of heap and \d+ of stack, "
+                  r"\d+ in all, and once its readers relayed \d+ and \d+, \d+ in all")
+TIME = r"\d+(?:\.\d+)?(?:ns|\u00b5s|ms|s)"
+GO_MESSAGES = {
+    "carrier_linux_test.go": r"rig: carrier echo after " + TIME,
+    "limit.go": (r"the spare address opened its \d+ flows 128 at a time in " + TIME
+                 + r", its longest batch in " + TIME + r" of the 5s a batch may take"),
+    "mappings.go": (r"declared in RFC 5382 section 4\.3 \(REQ-3\), RFC 5382 section 7\.2 \(REQ-8\), "
+                    r"RFC 5382 section 4\.2 \(REQ-2a\): the exit ends the leaf's TCP and opens its own toward "
+                    r"the server, so no connection from outside reaches a leaf"),
+    "nat.go": (r"(?:declared in RFC 5382 section 4\.3 \(REQ-4\), RFC 5382 section 4\.2 \(REQ-2a\): "
+               r"a SYN from outside meets the host's own TCP, which resets a port no socket holds"
+               r"|declared in RFC 4787 section 4\.2\.1 \(REQ-3\): an app may bind no port below 1024, "
+               r"so a mapping takes one the host gives)"),
+    "phone_linux_test.go": r"the phone arm's process:",
+    "rows.go": (r"(?:declared in RFC 6888 section 3 \(REQ-1\), RFC 5508 section 6 \(REQ-8\), "
+                r"RFC 4443 section 3\.1: the exit carries TCP, UDP and echo through its own sockets "
+                r"and answers every other protocol with code 13"
+                r"|declared in RFC 5508 section 4\.2\.2 \(REQ-5\): an app opens no raw socket, "
+                r"so the exit cannot send a leaf's error from the mapping's address)"),
+    "timers.go": r"[\d.hms]+ left, (?:no phase|established|closing)",
+    "timewait_linux_test.go": (
+        r"(?:reconnect \d+ port \d+: (?:"
+        r"endpoint TIME-WAIT " + TIME + r" after the close, leaf FIN seq \d+ \(seen true\), "
+        r"new SYN seq \d+ after it true, endpoint at the SYN TIME-WAIT aborted true, "
+        r"reset toward the leaf 1 with ack \d+ \(FIN plus one true\), "
+        r"|TIME_WAIT " + TIME + r" after the close, )second connection <nil> in " + TIME + r" with 1 SYNs"
+        r"|summary: 20 of 20 second connections completed within 900ms, "
+        r"20 on one SYN, 20 drew a reset acking the FIN plus one)"
+    ),
+    "udp_read_linux_test.go": FLOW_COST_LINE,
+}
+EGRESS_LOG = re.compile(
+    r"\s*\d{4}/\d\d/\d\d \d\d:\d\d:\d\d (?:"
+    r"INFO egress (?:userspace exit started (?:steered=false advertise=\d+ lanes=\d+ window=\d+ flows=\d+|again)"
+    r"|ready family=ipv[46]|not ready family=ipv[46] detail=\"the exit is (?:stopping|stopped)\""
+    r"|advertisement changed prefixes=\d+ was=\d+ detail=\"a family is advertised only while it is ready, as ranet3 status says\")"
+    r"|WARN egress advertisement changed prefixes=\d+ was=\d+ "
+    r"detail=\"a family is advertised only while it is ready, as ranet3 status says\")"
+)
+
+
+def accept_result(mode, names, missing, short_receive, status, out):
+    lines = out.splitlines()
+    while lines and lines[-1] == "":
+        lines.pop()
+    started = set()
+    results = {}
+    summary = None
+    jumbo = None
+    reason = 0
+    phone_summary = False
+    allowed = set(names) | ({PHONE} if mode == "main" else set())
+    for number, line in enumerate(lines, 1):
+        if jumbo:
+            if jumbo == "start" and re.fullmatch(
+                r"    udp_linux_test.go:\d+: no jumbogram counted truncated within 5s", line
+            ):
+                assert mode == "main" and short_receive == "checksum_error", "unsupported jumbogram failure"
+                jumbo = "timeout"
+                continue
+            match = re.fullmatch(r"--- (PASS|FAIL): " + JUMBOGRAM + r" \(\d+(?:\.\d+)?s\)", line)
+            assert match and match[1] == ("FAIL" if jumbo == "timeout" else "PASS"), \
+                f"unexpected jumbogram output at line {number}"
+            results[JUMBOGRAM] = match[1]
+            jumbo = None
+            continue
+        if summary is not None:
+            raise AssertionError(f"unexpected trailer at line {number}")
+        if line == "        PASS":
+            assert mode == "main" and results.get(PHONE) == "PASS" \
+                and started - results.keys() and not phone_summary, "unexpected phone summary"
+            phone_summary = True
+            continue
+        if line in ("PASS", "FAIL"):
+            summary = line
+            continue
+        match = re.fullmatch(r"\s*=== RUN   (\S+)", line)
+        if match:
+            name = match[1]
+            assert name.split("/", 1)[0] in allowed and name not in started, f"unexpected test start at line {number}"
+            started.add(name)
+            if name == JUMBOGRAM:
+                jumbo = "start"
+            continue
+        match = re.fullmatch(r"\s*--- (PASS|SKIP|FAIL): (\S+) \(\d+(?:\.\d+)?s\)", line)
+        if match:
+            kind, name = match[1], match[2]
+            assert name in started and name not in results, f"unexpected test result at line {number}"
+            assert kind == "PASS" or (kind == "SKIP" and mode == "main" and missing
+                                      and name == EXTENSION and reason == 1), \
+                f"unexpected {kind} at line {number}"
+            results[name] = kind
+            continue
+        match = re.fullmatch(r"\s+([a-z0-9_]+\.go):\d+: (.+)", line)
+        if match:
+            source, message = match[1], match[2]
+            if source == "errors_linux_test.go":
+                assert mode == "main" and missing and EXTENSION in started and EXTENSION not in results, \
+                    "unexpected extension diagnostic"
+                path = missing[0]
+                assert message == f"set {path}: open {path}: no such file or directory" and reason == 0, \
+                    "unexpected extension diagnostic"
+                reason = 1
+            else:
+                assert started - results.keys() and source in GO_MESSAGES \
+                    and re.fullmatch(GO_MESSAGES[source], message), f"unexpected test log at line {number}"
+            continue
+        assert started - results.keys() and EGRESS_LOG.fullmatch(line), f"unexpected test output at line {number}"
+    assert jumbo is None and summary is not None and results.keys() == started, "incomplete test run"
+    assert phone_summary == (PHONE in results), "missing phone summary"
+    expected_skips = ({EXTENSION} if mode == "main" and missing
+                       and EXTENSION.split("/", 1)[0] in names else set())
+    assert {name for name, kind in results.items() if kind == "SKIP"} == expected_skips, f"{mode} skipped a test"
+    assert reason == len(expected_skips), "missing extension diagnostic"
+    not_covered = {JUMBOGRAM} if results.get(JUMBOGRAM) == "FAIL" else set()
+    assert {name for name, kind in results.items() if kind == "FAIL"} == not_covered
+    expected_passes = set(names) - not_covered
+    assert {name for name in names if results.get(name) == "PASS"} == expected_passes, \
+        f"{mode} did not pass all selected tests"
+    assert summary == ("FAIL" if not_covered else "PASS") and status == (1 if not_covered else 0), \
+        f"{mode} invocation exited with {status}"
+    return not_covered
+
+
+def check_inventory(listed, skipped):
+    covered = set(MAIN) | {PHONE, FLOW}
+    assert covered | EXCLUDED.keys() <= listed, f"missing userspace tests: {(covered | EXCLUDED.keys()) - listed}"
+    unclaimed = skipped - covered - EXCLUDED.keys() - OPTIONAL_SKIPS.keys()
+    assert not unclaimed, f"unclaimed userspace test skips: {sorted(unclaimed)}"
+    stale = {name: reason for name, reason in EXCLUDED.items() if name not in skipped}
+    assert not stale, f"excluded userspace tests no longer skip: {stale}"
+
+
+def self_test_acceptance():
+    block = (f"=== RUN   {JUMBOGRAM}\n"
+             "    udp_linux_test.go:735: no jumbogram counted truncated within 5s\n"
+             f"--- FAIL: {JUMBOGRAM} (5.01s)\n")
+    plain = block + "FAIL\n"
+    later = block + "=== RUN   TestLater\n--- PASS: TestLater (0.01s)\nFAIL\n"
+    assert accept_result("main", (JUMBOGRAM,), [], "checksum_error", 1, plain) == {JUMBOGRAM}
+    assert accept_result("main", (JUMBOGRAM,), [], "checksum_error", 1, plain + "\n") == {JUMBOGRAM}
+    assert accept_result("main", (JUMBOGRAM, "TestLater"), [], "checksum_error", 1, later) == {JUMBOGRAM}
+    listed = set(MAIN) | {PHONE, FLOW} | EXCLUDED.keys()
+    check_inventory(listed, set(EXCLUDED))
+    try:
+        check_inventory(listed | {"TestNewRoot"}, set(EXCLUDED) | {"TestNewRoot"})
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("accepted an unclaimed root test skip")
+    try:
+        accept_result("main", (JUMBOGRAM,), [], "checksum_error", 3, plain)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("accepted a namespace comparison failure")
+    echo = "".join(f"=== RUN   {name}\n--- PASS: {name} (0.01s)\n" for name in ECHO) + "PASS\n"
+    assert accept_result("echo", ECHO, [], "checksum_error", 0, echo) == set()
+    refused = echo.replace(f"--- PASS: {ECHO[0]} (0.01s)",
+                           f"    echo_linux_test.go:585: no echo socket for this process: permission denied\n"
+                           f"--- SKIP: {ECHO[0]} (0.00s)")
+    for output, status in ((refused, 0), (echo, 3), (f"=== RUN   {PHONE}\n--- PASS: {PHONE} (0.01s)\n" + echo, 0)):
+        try:
+            accept_result("echo", ECHO, [], "checksum_error", status, output)
+        except AssertionError:
+            continue
+        raise AssertionError("accepted an echo run with a skip, a namespace comparison failure or an unselected test")
+    rejected = (
+        (block.replace("\n--- FAIL:", "\n    tcp_test.go:259: close: broken pipe\n--- FAIL:") + "FAIL\n", (JUMBOGRAM,)),
+        (later.replace("--- PASS: TestLater (0.01s)\n", "--- PASS: TestLater (0.01s)\nunexpected error\n"),
+         (JUMBOGRAM, "TestLater")),
+        (block + "=== RUN   TestLater\n--- FAIL: TestLater (0.01s)\nFAIL\n", (JUMBOGRAM, "TestLater")),
+        (block + "=== RUN   TestLater\n--- SKIP: TestLater (0.01s)\nFAIL\n", (JUMBOGRAM, "TestLater")),
+        (plain, (JUMBOGRAM, "TestLater")),
+        ("unexpected error\n" + plain, (JUMBOGRAM,)),
+        (plain + "unexpected error\n", (JUMBOGRAM,)),
+    )
+    for output, names in rejected:
+        try:
+            accept_result("main", names, [], "checksum_error", 1, output)
+        except AssertionError:
+            continue
+        raise AssertionError("accepted an unexpected test output line")
+
+
+def run_batch(mode, names, missing, short_receive, setup):
+    assert names, f"{mode} selects no test"
+    pattern = "^(?:" + "|".join(re.escape(name) for name in names) + ")$"
+    cmd = "unshare -n " + guest_command(
+        "run", mode, binary, source, pattern, "/tmp/userspace-empty.json", f"/tmp/userspace-{mode}.json", setup
+    )
+    status, out = machine.execute(cmd)
+    print(out)
+    return accept_result(mode, names, missing, short_receive, status, out), out
+
+
+def checked(mode, names, missing, short_receive):
+    listed = machine.succeed(f"{shlex.quote(binary)} -test.list '.'").splitlines()
+    assert PHONE in listed and FLOW in listed, "phone child or flow test is not listed"
+    assert len(names) == len(set(names)), f"{mode} has duplicate selected names"
+    assert set(names) <= set(listed), f"{mode} names not listed: {set(names) - set(listed)}"
+    if mode == "main":
+        output = machine.succeed(
+            f"cd {shlex.quote(source)} && "
+            "unshare -n sh -c 'ip link set lo up && exec \"$@\"' sh "
+            f"timeout -k 15s 4m setpriv --reuid=65534 --regid=65534 --clear-groups "
+            f"{shlex.quote(binary)} -test.v -test.count=1"
+        )
+        skipped = set(re.findall(r"^--- SKIP: (\S+) \(", output, re.M))
+        check_inventory(set(listed), skipped)
+        not_covered, out = run_batch(
+            mode, tuple(name for name in names if name not in ECHO), missing, short_receive, "empty"
+        )
+        assert len(re.findall(r"^\s*--- PASS: " + PHONE + r" \(", out, re.M)) == 1, \
+            "phone child did not pass exactly once"
+        if missing:
+            print(f"NOT COVERED: {EXTENSION} (guest kernel lacks {', '.join(missing)})")
+        if JUMBOGRAM in not_covered:
+            print(f"NOT COVERED: {JUMBOGRAM} (guest kernel drops valid jumbograms on short receive and counts UDP checksum errors)")
+        run_batch("echo", tuple(name for name in names if name in ECHO), missing, short_receive, "echo")
+    else:
+        _, out = run_batch(mode, names, missing, short_receive, "empty")
+        measured = re.findall(FLOW_COST_LINE, out)
+        assert sorted(measured) == ["ipv4", "ipv6"], f"flow cost did not measure both families: {measured}"
+
+
+self_test_acceptance()
+if argv[1:] == ["selftest"]:
+    raise SystemExit(0)
+
+
+start_machines()
+machine.wait_for_unit("multi-user.target")
+machine.wait_until_succeeds(guest_command("settled"), timeout=30)
+assert len(MAIN) == 51 and set(ECHO) <= set(MAIN)
+before = json.loads(machine.succeed(guest_command("snapshot")))
+try:
+    machine.succeed("unshare -Urn true")
+    machine.succeed("unshare -n " + guest_command("preflight"))
+    missing = []
+    for path in EXTENSION_SYSCTLS:
+        status, _ = machine.execute(f"test -e {path}")
+        assert status in (0, 1), f"check {path} exited with {status}"
+        if status:
+            missing.append(path)
+    short_receive = json.loads(machine.succeed("unshare -n " + guest_command("jumbogram_receive")))["short_receive"]
+    empty = machine.succeed("unshare -n " + guest_command("snapshot"))
+    machine.succeed(f"printf %s {shlex.quote(empty)} > /tmp/userspace-empty.json")
+    for mode in ("main", "flow", "echo"):
+        reference = machine.succeed("unshare -n " + guest_command("reference", mode))
+        machine.succeed(f"printf %s {shlex.quote(reference)} > /tmp/userspace-{mode}.json")
+    failures = []
+    for mode, names in (("main", MAIN), ("flow", (FLOW,))):
+        try:
+            checked(mode, names, missing, short_receive)
+        except AssertionError as error:
+            failures.append(str(error))
+    assert not failures, "userspace-exit mode failures:\n" + "\n".join(failures)
+finally:
+    after = json.loads(machine.succeed(guest_command("snapshot")))
+    if after["nft"] != before["nft"]:
+        changes = list(difflib.unified_diff(
+            before["nft"].splitlines(), after["nft"].splitlines(),
+            fromfile="before nft structure", tofile="after nft structure", lineterm="",
+        ))
+        print("nft structural difference, counter values excluded, at most 32 lines, addresses masked:",
+              flush=True)
+        for line in changes[:32]:
+            line = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "<ip>", line)
+            line = re.sub(r"\b[0-9a-f]{2}(?::[0-9a-f]{2}){5}\b", "<mac>", line, flags=re.I)
+            line = re.sub(r"(?<![0-9a-f:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![0-9a-f:])",
+                          "<ip6>", line, flags=re.I)
+            print(line[:240], flush=True)
+        if len(changes) > 32:
+            print(f"... {len(changes) - 32} additional structural diff lines omitted", flush=True)
+    if after["nftCounters"] != before["nftCounters"]:
+        print("nft counter values changed, a change that is not structural and does not fail the check", flush=True)
+    changed = [key for key in before
+               if key != "nftCounters" and after[key] != before[key]]
+    assert not changed, f"guest changed: {changed}"
