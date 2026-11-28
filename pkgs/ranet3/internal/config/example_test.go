@@ -145,42 +145,18 @@ func TestShippedExamplesParse(t *testing.T) {
 						t.Fatalf("using profile has egress %v and exit mode %+v", cfg.Cap.Egress, cfg.Cap.Exit)
 					}
 				}
+				if which == "shipped" && (len(cfg.Auth.Authority) != 1 || cfg.Auth.Authority[0] != testAuthority ||
+					cfg.Auth.Trust != "/etc/ranet3/trust.cose") {
+					t.Fatalf("shipped example needs the synthetic authority and signed document: %+v", cfg.Auth)
+				}
 			})
 		}
 	}
 }
 
-func TestShippedExamplesLoadWithoutAuthority(t *testing.T) {
-	for name := range examples {
-		t.Run(name, func(t *testing.T) {
-			body := readExample(t, name, "")
-			var withAuthority string
-			switch name {
-			case "toml":
-				withAuthority = "authority = [\"" + testAuthority + "\"]\n"
-			case "yaml":
-				withAuthority = "  authority: [\"" + testAuthority + "\"]\n"
-			case "json":
-				withAuthority = ",\n    \"authority\": [\n      \"" + testAuthority + "\"\n    ]"
-			}
-			withoutAuthority := strings.Replace(body, withAuthority, "", 1)
-			if body == withoutAuthority {
-				t.Fatal("example has no authority entry to remove")
-			}
-			cfg, err := load(t, "."+name, withoutAuthority)
-			if err != nil {
-				t.Fatalf("example without authority keys: %v", err)
-			}
-			if len(cfg.Auth.Authority) != 0 {
-				t.Fatalf("loaded authority keys: %q", cfg.Auth.Authority)
-			}
-		})
-	}
-}
-
-// An example writes an option beside the value the node runs without it.
-// The offering profile includes the documented defaults of cap.table,
-// cap.egress and cap.crypto, even when another profile uses an exit instead.
+// an example writes an option beside the value the node runs without it
+// the offering profile includes the documented defaults of cap.table, cap.egress and cap.crypto, even when another profile uses an exit
+// link.mtu, the speaker's two intervals and its cost, the reconcile interval, the capture grace, an exit's share of flows, the replay window and the four cap.crypto lists are the ones documented
 func TestExamplesDocumentTheDefaultsTheNodeRuns(t *testing.T) {
 	for name := range examples {
 		if uncommentable[name] {

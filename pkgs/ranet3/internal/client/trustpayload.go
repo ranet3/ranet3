@@ -13,8 +13,8 @@ import (
 	"slices"
 	"time"
 
+	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
-	"ranet3.com/pkgs/ranet3/internal/statefile"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
@@ -95,13 +95,16 @@ func (r *TrustResult) finishTrust(distributionPath, storePath string, absent boo
 		refused("stored signer compromised")
 		attrs["stored_signer"] = keyFingerprint(before.Verified.Key.DER)
 		if floor == 0 {
-			attrs["floor_status"] = "floor not yet recorded"
+			r.FloorStatus = "floor not yet recorded"
+			attrs["floor_status"] = r.FloorStatus
 		}
 		if entry != 0 && before.Verified.Payload.Height > entry {
-			attrs["stored_height_status"] = "stored height above the entry's"
+			r.StoredHeightStatus = "stored height above the entry's"
+			attrs["stored_height_status"] = r.StoredHeightStatus
 		}
 		if r.Offered != nil && before.Verified.Payload.Mesh != r.Offered.Verified.Payload.Mesh {
-			attrs["file_mesh_status"] = "file of another mesh"
+			r.FileMeshStatus = "file of another mesh"
+			attrs["file_mesh_status"] = r.FileMeshStatus
 		}
 		if r.ResetReady != "" {
 			attrs["reset_ready"] = r.ResetReady
@@ -112,6 +115,11 @@ func (r *TrustResult) finishTrust(distributionPath, storePath string, absent boo
 		r.Refused = &TrustRefusal{Reason: "config error", At: time.Now().UTC()}
 	case trustdoc.D19:
 		r.Refused = &TrustRefusal{Reason: "reload error", At: time.Now().UTC()}
+		if r.Offered != nil {
+			height := r.Offered.Verified.Payload.Height
+			r.Refused.Height = &height
+			r.Refused.Digest = hex.EncodeToString(r.Offered.Verified.Digest[:])
+		}
 	case trustdoc.D15:
 		if !(r.Start && r.CanFallback && (r.Decision == trustdoc.D3 || r.Decision == trustdoc.D20)) {
 			r.Refused = &TrustRefusal{Reason: r.Failure, At: time.Now().UTC()}
@@ -154,62 +162,6 @@ func trustReadiness(marker *TrustMarker, held *TrustHeld, notPersisted []trustdo
 	return keyFingerprint(held.Verified.Key.DER), ""
 }
 
-// TrustStatus is constructed for later rendering, not published to a daemon.
-type TrustStatus struct {
-	Path          string             `json:"path,omitempty"`
-	Height        *uint64            `json:"height,omitempty"`
-	Previous      string             `json:"previous,omitempty"`
-	Digest        string             `json:"digest,omitempty"`
-	Nodes         *int               `json:"nodes,omitempty"`
-	Organizations *int               `json:"organizations,omitempty"`
-	Shared        *int               `json:"shared,omitempty"`
-	ReadAt        string             `json:"read_at,omitempty"`
-	Compromised   []TrustCompromised `json:"compromised"`
-	NotPersisted  *TrustUnpersisted  `json:"not_persisted,omitempty"`
-	Reset         *TrustReset        `json:"reset,omitempty"`
-	Refused       *TrustRefusalView  `json:"refused,omitempty"`
-}
-
-type TrustCompromised struct {
-	Key   string  `json:"key"`
-	Floor *uint64 `json:"floor,omitempty"`
-	Entry any     `json:"entry"`
-}
-
-type TrustUnpersisted struct {
-	Keys  []string        `json:"keys"`
-	Stage statefile.Stage `json:"stage"`
-}
-
-type TrustReset struct {
-	Ready string `json:"ready,omitempty"`
-	Waits string `json:"waits,omitempty"`
-}
-
-type TrustRefusalView struct {
-	Reason     string  `json:"reason"`
-	At         string  `json:"at"`
-	Height     *uint64 `json:"height,omitempty"`
-	Digest     string  `json:"digest,omitempty"`
-	HeldHeight *uint64 `json:"held_height,omitempty"`
-	HeldDigest string  `json:"held_digest,omitempty"`
-}
-
-type TrustDebug struct {
-	Path          string             `json:"path,omitempty"`
-	Height        *uint64            `json:"height,omitempty"`
-	Previous      string             `json:"previous,omitempty"`
-	Digest        string             `json:"digest,omitempty"`
-	Algorithm     string             `json:"algorithm,omitempty"`
-	Key           string             `json:"key,omitempty"`
-	ReadAt        string             `json:"read_at,omitempty"`
-	Nodes         *int               `json:"nodes,omitempty"`
-	Organizations *int               `json:"organizations,omitempty"`
-	Shared        *int               `json:"shared,omitempty"`
-	Document      *trustdoc.Document `json:"document,omitempty"`
-	Refused       *TrustRefusalView  `json:"refused,omitempty"`
-}
-
 func trustCounts(document trustdoc.Document) (nodes, organizations, shared int) {
 	keys := make(map[string]int)
 	orgs := make(map[string]struct{})
@@ -234,7 +186,7 @@ func trustCounts(document trustdoc.Document) (nodes, organizations, shared int) 
 	}
 	return
 }
-func (r TrustResult) Status(cfg *config.Config) *TrustStatus {
+func (r TrustResult) Status(cfg *config.Config) *control.TrustStatus {
 	held := r.Held
 	if r.Prepared != nil {
 		held = r.Prepared
@@ -245,7 +197,7 @@ func (r TrustResult) Status(cfg *config.Config) *TrustStatus {
 	if r.Start && (r.Row == trustdoc.C1 || r.Row == trustdoc.D1 || r.Row == trustdoc.D5 || r.Row == trustdoc.D6 || r.Row == trustdoc.D12 || r.Row == trustdoc.D14 || r.Row == trustdoc.D16 || r.Row == trustdoc.D19 || r.Row == trustdoc.D23 || r.Row == trustdoc.D15 && !r.CanFallback) {
 		return nil
 	}
-	status := &TrustStatus{Path: cfg.Auth.Trust, Compromised: make([]TrustCompromised, 0)}
+	status := &control.TrustStatus{Path: cfg.Auth.Trust, Compromised: make([]control.TrustCompromised, 0)}
 	if held != nil {
 		verified := held.Verified
 		height := verified.Payload.Height
@@ -260,14 +212,14 @@ func (r TrustResult) Status(cfg *config.Config) *TrustStatus {
 	}
 	if r.Record != nil {
 		for _, item := range r.Record.List {
-			entry := TrustCompromised{Key: base64.StdEncoding.EncodeToString(item.Key.DER), Entry: "removed"}
+			entry := control.TrustCompromised{Key: base64.StdEncoding.EncodeToString(item.Key.DER)}
 			if item.Floor != 0 {
 				floor := item.Floor
 				entry.Floor = &floor
 			}
 			for _, configured := range cfg.Auth.Revoked {
 				if configured.Key == entry.Key {
-					entry.Entry = configured.Height
+					entry.Entry = control.TrustEntry(configured.Height)
 					break
 				}
 			}
@@ -279,18 +231,19 @@ func (r TrustResult) Status(cfg *config.Config) *TrustStatus {
 		for _, entry := range r.NotPersisted {
 			keys = append(keys, base64.StdEncoding.EncodeToString(entry.Key.DER))
 		}
-		status.NotPersisted = &TrustUnpersisted{Keys: keys, Stage: r.FailureStage}
+		status.NotPersisted = &control.TrustUnpersisted{Keys: keys, Stage: string(r.FailureStage)}
 	}
 	if r.Row == trustdoc.D24 {
-		status.Reset = &TrustReset{Ready: r.ResetReady, Waits: r.ResetWaits}
+		status.Reset = &control.TrustReset{Ready: r.ResetReady, Waits: r.ResetWaits}
+		status.FloorStatus, status.StoredHeightStatus, status.FileMeshStatus = r.FloorStatus, r.StoredHeightStatus, r.FileMeshStatus
 	}
 	if r.Refused != nil {
-		status.Refused = &TrustRefusalView{Reason: r.Refused.Reason, At: r.Refused.At.UTC().Format(time.RFC3339), Height: r.Refused.Height, Digest: r.Refused.Digest}
+		status.Refused = &control.TrustRefusalView{Reason: r.Refused.Reason, At: r.Refused.At.UTC().Format(time.RFC3339), Height: r.Refused.Height, Digest: r.Refused.Digest}
 	}
 	return status
 }
 
-func (r TrustResult) Debug(cfg *config.Config) *TrustDebug {
+func (r TrustResult) Debug(cfg *config.Config) *control.TrustDebug {
 	status := r.Status(cfg)
 	if status == nil {
 		return nil
@@ -299,7 +252,7 @@ func (r TrustResult) Debug(cfg *config.Config) *TrustDebug {
 	if r.Prepared != nil {
 		held = r.Prepared
 	}
-	debug := &TrustDebug{
+	debug := &control.TrustDebug{
 		Path: status.Path, Height: status.Height, Previous: status.Previous,
 		Digest: status.Digest, ReadAt: status.ReadAt, Nodes: status.Nodes,
 		Organizations: status.Organizations, Shared: status.Shared, Refused: status.Refused,
@@ -332,6 +285,8 @@ func (r *TrustResult) ApplyFailure(stage string) {
 	r.Row = trustdoc.D15
 	r.ClearRefusal = false
 	r.Prepared = nil
+	r.Applies = false
+	r.Index = nil
 	r.CanFallback = false
 	r.Failure = "apply failed: " + stage
 	r.Refused = &TrustRefusal{Reason: r.Failure, At: time.Now().UTC()}

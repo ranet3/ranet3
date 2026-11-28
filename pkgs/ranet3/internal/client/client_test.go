@@ -9,9 +9,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -42,10 +43,10 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/internal/packet"
-	"ranet3.com/pkgs/ranet3/internal/registry"
 	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/srv6"
 	"ranet3.com/pkgs/ranet3/transport"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // the mesh New opens reads only the sources this node owns on every platform but Linux, Android among them, which is a GOOS of its own
@@ -144,7 +145,7 @@ func TestInboundBatchOrderKeepsEachResultsOuterECN(t *testing.T) {
 	<-emitterDone
 }
 
-func runtimeFixture(t testing.TB) (*config.Config, ed25519.PrivateKey, registry.Registry) {
+func runtimeFixture(t testing.TB) (*config.Config, ed25519.PrivateKey, trustdoc.Document) {
 	t.Helper()
 	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -154,20 +155,33 @@ func runtimeFixture(t testing.TB) (*config.Config, ed25519.PrivateKey, registry.
 	if err != nil {
 		t.Fatal(err)
 	}
-	publicPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
-	reg := registry.Registry{{
-		Organization: "example", PublicKey: publicPEM,
-		Nodes: []registry.Node{
-			{CommonName: "local", Endpoints: []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip4", Port: 13000}}},
-			{CommonName: "gateway", Endpoints: []registry.Endpoint{{SerialNumber: "1", AddressFamily: "ip4", Port: 13000}}},
-		},
+	key := base64.StdEncoding.EncodeToString(der)
+	localID, gatewayID := "0", "1"
+	document := trustdoc.Document{Nodes: []trustdoc.Node{
+		{Name: "example/local", Key: &key, Endpoints: []trustdoc.Endpoint{{ID: &localID, Family: "ip4", Port: 13000}}},
+		{Name: "example/gateway", Key: &key, Endpoints: []trustdoc.Endpoint{{ID: &gatewayID, Family: "ip4", Port: 13000}}},
 	}}
 	cfg := &config.Config{
 		Node: identity.MustParse("example/local"),
 		Link: config.Link{Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}}},
 		Dial: config.Dial{To: []identity.Identity{identity.MustParse("example/gateway:1")}},
 	}
-	return cfg, privateKey, reg
+	return cfg, privateKey, document
+}
+
+// signedRuntimeFixture supplies a real signed start to tests of LoadTrust.
+func signedRuntimeFixture(t *testing.T, cfg *config.Config, key ed25519.PrivateKey, document trustdoc.Document) string {
+	t.Helper()
+	dir := t.TempDir()
+	if cfg.Link.Port == 0 {
+		cfg.Link.Port = 13000
+	}
+	cfg.Auth.Key = filepath.Join(dir, "key.pem")
+	cfg.Auth.Trust = filepath.Join(dir, "trust.cose")
+	cfg.Auth.Authority = []string{syntheticAuthority(t)}
+	writeKey(t, cfg.Auth.Key, key)
+	firstSignedRoster(t, cfg.Auth.Trust, document)
+	return dir
 }
 
 // testClientOn is testClient recording on bus, for a test whose other parts record there already
@@ -177,24 +191,24 @@ func testClientOn(tb testing.TB, bus *events.Bus) *Client {
 	return buildTestClient(tb, cfg, privateKey, reg, netstack.NewRoutesOnly(), bus)
 }
 
-// testClientOf is testClient built from the configuration, key and registry a test holds
-func testClientOf(tb testing.TB, cfg *config.Config, privateKey ed25519.PrivateKey, reg registry.Registry) *Client {
+// testClientOf is testClient built from the configuration, key and signed-document content a test holds
+func testClientOf(tb testing.TB, cfg *config.Config, privateKey ed25519.PrivateKey, document trustdoc.Document) *Client {
 	tb.Helper()
-	return buildTestClient(tb, cfg, privateKey, reg, netstack.NewRoutesOnly(), events.New())
+	return buildTestClient(tb, cfg, privateKey, document, netstack.NewRoutesOnly(), events.New())
 }
 
 // buildTestClient is newClient around mesh recording on bus, closed and its loops waited for when the test ends
 // its hub listens on a port of the host's choosing whatever cfg's link.port, which the client still holds, since a reload refuses a
 // change of the port and two tests listening on one would collide
-func buildTestClient(tb testing.TB, cfg *config.Config, privateKey ed25519.PrivateKey, reg registry.Registry, mesh *netstack.Mesh, bus *events.Bus) *Client {
+func buildTestClient(tb testing.TB, cfg *config.Config, privateKey ed25519.PrivateKey, document trustdoc.Document, mesh *netstack.Mesh, bus *events.Bus) *Client {
 	tb.Helper()
 	ephemeral := *cfg
 	ephemeral.Link.Port = 0
-	c, err := newClient(&ephemeral, privateKey, trust(tb, reg), mesh, nil, bus)
+	c, err := newClient(&ephemeral, privateKey, trust(tb, document), mesh, nil, bus)
 	if err != nil {
 		tb.Fatal(err)
 	}
-	c.cfg.Store(cfg)
+	setServingConfig(c, cfg)
 	hub, network := c.hub, c.network
 	tb.Cleanup(func() {
 		c.Close()
@@ -208,32 +222,104 @@ func buildTestClient(tb testing.TB, cfg *config.Config, privateKey ed25519.Priva
 	return c
 }
 
-// unusedKeyPEM is a key no test signs with, for a block that names nodes no handshake reaches
-var unusedKeyPEM = keyPEM(seeded(0))
-
-// keyPEM is the PEM SubjectPublicKeyInfo a trust document holds key as
-func keyPEM(key ed25519.PublicKey) string {
-	der, err := x509.MarshalPKIXPublicKey(key)
-	if err != nil {
-		panic(err)
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
-}
-
-// trust indexes a document a test wrote, a block without a key given unusedKeyPEM, since the index parses every key
-func trust(t testing.TB, document registry.Registry) *registry.Index {
+// trust indexes synthetic document content under its raw node keys.
+func trust(t testing.TB, document trustdoc.Document) *trustdoc.Index {
 	t.Helper()
-	document = slices.Clone(document)
-	for i := range document {
-		if document[i].PublicKey == "" {
-			document[i].PublicKey = unusedKeyPEM
-		}
-	}
-	x, err := registry.New(document)
+	index, err := trustdoc.NewIndex(document)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return x
+	return index
+}
+
+func syntheticNode(name string, endpoints ...trustdoc.Endpoint) trustdoc.Node {
+	if endpoints == nil {
+		endpoints = []trustdoc.Endpoint{}
+	}
+	organization, _, _ := strings.Cut(name, "/")
+	seed := sha256.Sum256([]byte(organization))
+	der, err := x509.MarshalPKIXPublicKey(ed25519.NewKeyFromSeed(seed[:]).Public())
+	if err != nil {
+		panic(err)
+	}
+	key := base64.StdEncoding.EncodeToString(der)
+	return trustdoc.Node{Name: name, Key: &key, Endpoints: endpoints}
+}
+
+func syntheticEndpoint(serial, family string, address *string, port uint32) trustdoc.Endpoint {
+	return trustdoc.Endpoint{ID: &serial, Family: family, Address: address, Port: port}
+}
+
+func publicKeyText(public ed25519.PublicKey) string {
+	der, err := x509.MarshalPKIXPublicKey(public)
+	if err != nil {
+		panic(err)
+	}
+	return base64.StdEncoding.EncodeToString(der)
+}
+
+func syntheticAuthority(t testing.TB) string {
+	t.Helper()
+	der, err := x509.MarshalPKIXPublicKey(syntheticSigner().Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(der)
+}
+
+func syntheticSigner() ed25519.PrivateKey {
+	return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x55}, ed25519.SeedSize))
+}
+
+func writeSignedTrust(t testing.TB, path string, payload trustdoc.Payload) {
+	t.Helper()
+	signed, err := trustdoc.SignPayload(payload, syntheticSigner())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, signed, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func firstSignedRoster(t testing.TB, path string, document trustdoc.Document) {
+	t.Helper()
+	writeSignedTrust(t, path, trustdoc.Payload{
+		Height: 1, Mesh: trustdoc.MeshID{6: 0x70, 8: 0x80}, Document: document,
+	})
+}
+
+func signedSuccessor(t testing.TB, path string, held *TrustHeld, document trustdoc.Document) {
+	t.Helper()
+	payload := held.Verified.Payload
+	digest := held.Verified.Digest
+	payload.Height++
+	payload.Previous = &digest
+	payload.Document = document
+	writeSignedTrust(t, path, payload)
+}
+
+func setSignedServing(c *Client, cfg *config.Config, dir string, loaded TrustResult) {
+	c.stateDir = dir
+	c.setInitialTrust(cfg, dir, loaded)
+}
+
+func setServingConfig(c *Client, cfg *config.Config) {
+	view := &servingState{}
+	if previous := c.serving.Load(); previous != nil {
+		*view = *previous
+	}
+	view.cfg = cfg
+	c.serving.Store(view)
+}
+
+func setServingIndex(c *Client, index *trustdoc.Index) {
+	view := &servingState{}
+	if previous := c.serving.Load(); previous != nil {
+		*view = *previous
+	}
+	view.index = index
+	c.serving.Store(view)
 }
 
 // testHub is a hub on a memory network of its own, where a dial reaches nothing, closed when the test ends
@@ -276,35 +362,40 @@ func seeded(b byte) ed25519.PublicKey {
 	return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{b}, ed25519.SeedSize)).Public().(ed25519.PublicKey)
 }
 
-func dialTo(t testing.TB, cfg *config.Config, peer identity.Identity) dial {
+func dialTo(t testing.TB, cfg *config.Config, index *trustdoc.Index, peer identity.Identity) dial {
 	t.Helper()
 	named := *cfg
 	named.Dial = config.Dial{To: []identity.Identity{peer}}
-	return dials(&named, nil)[0]
+	return dials(&named, index)[0]
 }
 
-func TestValidateRuntimeConfig(t *testing.T) {
-	cfg, privateKey, reg := runtimeFixture(t)
-	if err := validateRuntimeConfig(cfg, privateKey, trust(t, reg)); err != nil {
-		t.Fatal(err)
+func TestLoadTrustValidatesRuntimeConfig(t *testing.T) {
+	cfg, privateKey, document := runtimeFixture(t)
+	dir := signedRuntimeFixture(t, cfg, privateKey, document)
+	result, err := LoadTrust(cfg, dir, nil, nil, nil)
+	if err != nil || !result.Applies {
+		t.Fatalf("valid start: %+v, %v", result, err)
 	}
 	_, wrongKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := validateRuntimeConfig(cfg, wrongKey, trust(t, reg)); err == nil {
+	dir = signedRuntimeFixture(t, cfg, wrongKey, document)
+	result, err = LoadTrust(cfg, dir, nil, nil, nil)
+	if err == nil && result.Applies {
 		t.Fatal("accepted a private key from another organization")
 	}
 	cfg.Dial.To[0] = cfg.Dial.To[0].At("missing")
-	if err := validateRuntimeConfig(cfg, privateKey, trust(t, reg)); err == nil {
-		t.Fatal("accepted a peer endpoint missing from the registry")
+	dir = signedRuntimeFixture(t, cfg, privateKey, document)
+	result, err = LoadTrust(cfg, dir, nil, nil, nil)
+	if err == nil && result.Applies {
+		t.Fatal("accepted a peer endpoint missing from the signed document")
 	}
 }
 
 func TestEachLocalEndpointMatchesTheTrustDocumentsEndpointOfItsSerial(t *testing.T) {
-	cfg, privateKey, reg := runtimeFixture(t)
-	reg[0].Nodes[0].Endpoints = append(reg[0].Nodes[0].Endpoints, registry.Endpoint{SerialNumber: "1", AddressFamily: "ip6", Port: 13000})
-	x := trust(t, reg)
+	cfg, privateKey, document := runtimeFixture(t)
+	document.Nodes[0].Endpoints = append(document.Nodes[0].Endpoints, syntheticEndpoint("1", "ip6", nil, 13000))
 	for _, tc := range []struct {
 		name     string
 		second   config.Endpoint
@@ -316,57 +407,56 @@ func TestEachLocalEndpointMatchesTheTrustDocumentsEndpointOfItsSerial(t *testing
 	} {
 		named := *cfg
 		named.Link.Endpoints = []config.Endpoint{cfg.Link.Endpoints[0], tc.second}
-		if _, err := validateLocalConfig(&named, privateKey, x); (err == nil) != tc.accepted {
-			t.Errorf("%s: link.endpoints %v answered %v", tc.name, named.Link.Endpoints, err)
+		dir := signedRuntimeFixture(t, &named, privateKey, document)
+		result, err := LoadTrust(&named, dir, nil, nil, nil)
+		if (err == nil && result.Applies) != tc.accepted {
+			t.Errorf("%s: link.endpoints %v answered %+v, %v", tc.name, named.Link.Endpoints, result, err)
 		}
 	}
 }
 
-// A community registry holds nodes reachable over one address family only, so
-// a v4-only host always finds peers it cannot dial. Refusing to start over
-// them leaves that host no way to run at all, with one fatal error for each
-// such peer. The peer is skipped and named instead, while a peer the registry
-// does not name stays fatal.
+// A signed document may hold nodes reachable over one address family only,
+// so a v4-only host finds peers it cannot dial. Skipping such a peer leaves
+// the node running, while a peer the document does not name stays fatal.
 func TestStartupSkipsAPeerNoLocalFamilyCanDial(t *testing.T) {
-	cfg, privateKey, reg := runtimeFixture(t)
-	reg[0].Nodes = append(reg[0].Nodes, registry.Node{
-		CommonName: "v6only",
-		Endpoints:  []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip6", Port: 13000}},
-	})
+	cfg, privateKey, document := runtimeFixture(t)
+	document.Nodes = append(document.Nodes, trustdoc.Node{Name: "example/v6only", Key: document.Nodes[0].Key,
+		Endpoints: []trustdoc.Endpoint{syntheticEndpoint("0", "ip6", nil, 13000)}})
 	cfg.Dial.To = append(cfg.Dial.To, identity.MustParse("example/v6only"))
-	if err := validateRuntimeConfig(cfg, privateKey, trust(t, reg)); err != nil {
-		t.Fatalf("a v6-only peer stopped a v4-only node from starting: %v", err)
+	dir := signedRuntimeFixture(t, cfg, privateKey, document)
+	result, err := LoadTrust(cfg, dir, nil, nil, nil)
+	if err != nil || !result.Applies {
+		t.Fatalf("a v6-only peer stopped a v4-only node from starting: %+v, %v", result, err)
 	}
 
 	// The same peer named by a serial is somebody writing the wrong thing
-	// down rather than the shape of the registry, and still refuses.
+	// down rather than the shape of the document, and still refuses.
 	cfg.Dial.To[len(cfg.Dial.To)-1] = cfg.Dial.To[len(cfg.Dial.To)-1].At("0")
-	if err := validateRuntimeConfig(cfg, privateKey, trust(t, reg)); err == nil {
+	dir = signedRuntimeFixture(t, cfg, privateKey, document)
+	result, err = LoadTrust(cfg, dir, nil, nil, nil)
+	if err == nil && result.Applies {
 		t.Error("a peer endpoint named by serial in a family this node has not is accepted")
 	}
 
-	// And a node the registry has never heard of still refuses.
+	// And a node the document has never named still refuses.
 	cfg.Dial.To[len(cfg.Dial.To)-1] = identity.MustParse("example/absent")
-	if err := validateRuntimeConfig(cfg, privateKey, trust(t, reg)); err == nil {
-		t.Error("a peer the registry does not name is accepted")
+	dir = signedRuntimeFixture(t, cfg, privateKey, document)
+	result, err = LoadTrust(cfg, dir, nil, nil, nil)
+	if err == nil && result.Applies {
+		t.Error("a peer the document does not name is accepted")
 	}
 }
 
 // The fleet's BIRD exports only its own directly connected routes, so a node
 // hears about a prefix from the node that originates it or not at all. Dialing
 // a few exits and relying on transit reaches those exits and nothing behind
-// them, which is why ranet dials every node in the registry and why this has
-// to as well.
-func TestFullMeshDialsEveryNodeTheRegistryNames(t *testing.T) {
+// them, which is why a full mesh dials every node the signed document names.
+func TestFullMeshDialsEveryNodeTheTrustDocumentNames(t *testing.T) {
 	cfg, _, reg := runtimeFixture(t)
-	reg[0].Nodes = append(reg[0].Nodes, registry.Node{
-		CommonName: "other",
-		Endpoints:  []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip4", Port: 13000}},
-	})
-	reg = append(reg, registry.Organization{
-		Organization: "elsewhere", PublicKey: reg[0].PublicKey,
-		Nodes: []registry.Node{{CommonName: "far", Endpoints: []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip4", Port: 13000}}}},
-	})
+	reg.Nodes = append(reg.Nodes,
+		trustdoc.Node{Name: "example/other", Key: reg.Nodes[0].Key, Endpoints: []trustdoc.Endpoint{syntheticEndpoint("0", "ip4", nil, 13000)}},
+		syntheticNode("elsewhere/far", syntheticEndpoint("0", "ip4", nil, 13000)),
+	)
 
 	x := trust(t, reg)
 	if got := effectivePeers(cfg, x); len(got) != 1 || got[0].Node() != identity.MustParse("example/gateway") {
@@ -389,8 +479,8 @@ func TestFullMeshDialsEveryNodeTheRegistryNames(t *testing.T) {
 	if got[0] != identity.MustParse("example/gateway:1") {
 		t.Errorf("the configured entry lost its pinned serial, got %s", got[0])
 	}
-	// Every organization, not only this node's own: the registry is the trust
-	// root for the whole community and ranet dials all of it.
+	// Every organization, not only this node's own: the signed document is
+	// the trust root for the whole mesh and dial.all includes all of it.
 	for _, peer := range got {
 		if peer.Node() == cfg.Node {
 			t.Error("dial.all dialed this node itself")
@@ -491,7 +581,7 @@ func TestSyncPeersStartsAndStopsDialers(t *testing.T) {
 	c := testClient(t)
 	// a memory hub, so the dialers' handshakes to a port nothing answers on never reach the host's sockets
 	c.hub = testHub(t)
-	c.cfg.Store(&config.Config{
+	setServingConfig(c, &config.Config{
 		Node: identity.MustParse("example/node"),
 		Link: config.Link{Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}}},
 		Dial: config.Dial{To: []identity.Identity{
@@ -499,18 +589,18 @@ func TestSyncPeersStartsAndStopsDialers(t *testing.T) {
 			identity.MustParse("example/b"),
 		}},
 	})
-	// Both nodes are in the registry carrying an address, so each dialer stays
+	// Both nodes are in the signed document carrying an address, so each dialer stays
 	// in its retry loop against a port nothing answers on rather than giving
 	// up and taking itself out of the map. An endpoint with no address at all
 	// is one no dial can use, which a dialer now reports and stands down from,
 	// and the bookkeeping this tests would then race that goroutine. What is
 	// under test is the bookkeeping, not the dialing.
 	unreachable := "127.0.0.1"
-	reg := registry.Registry{{Organization: "example", Nodes: []registry.Node{
-		{CommonName: "a", Endpoints: []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip4", Address: &unreachable, Port: 13000}}},
-		{CommonName: "b", Endpoints: []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip4", Address: &unreachable, Port: 13000}}},
-	}}}
-	c.storeIndex(trust(t, reg))
+	reg := trustdoc.Document{Nodes: []trustdoc.Node{
+		syntheticNode("example/a", syntheticEndpoint("0", "ip4", &unreachable, 13000)),
+		syntheticNode("example/b", syntheticEndpoint("0", "ip4", &unreachable, 13000)),
+	}}
+	setServingIndex(c, trust(t, reg))
 
 	c.syncPeers()
 	if got := dialerCount(c); got != 2 {
@@ -521,7 +611,7 @@ func TestSyncPeersStartsAndStopsDialers(t *testing.T) {
 	}
 
 	// Dropping one peer stops exactly that dialer and leaves the other alone.
-	c.cfg.Store(&config.Config{
+	setServingConfig(c, &config.Config{
 		Node: identity.MustParse("example/node"),
 		Link: config.Link{Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}}},
 		Dial: config.Dial{To: []identity.Identity{identity.MustParse("example/a")}},
@@ -652,7 +742,7 @@ func TestReloadRefusesChangesItCannotApply(t *testing.T) {
 // SpeakerConfig, so a node started from a config that omits them compares
 // against zero. Writing out the value already running, which is the value
 // examples/config.yaml ships, then reads as a change and refuses this reload
-// and every later one, and with it every registry the node would have picked
+// and every later one, and with it every signed document the node would have picked
 // up.
 // a reload that writes them out applies no cap.babel, and a changed interval does
 func TestReloadTakesABabelDefaultWrittenOut(t *testing.T) {
@@ -737,21 +827,19 @@ func TestReloadRefusesARotatedPrivateKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg := registry.Registry{{
-		Organization: "example",
-		PublicKey:    string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})),
-		Nodes: []registry.Node{{CommonName: "laptop",
-			Endpoints: []registry.Endpoint{{SerialNumber: "1", AddressFamily: "ip4", Port: 13000}}}},
-	}}
-	registryPath := filepath.Join(dir, "registry.json")
-	writeRegistry(t, registryPath, reg)
+	key := base64.StdEncoding.EncodeToString(der)
+	reg := trustdoc.Document{Nodes: []trustdoc.Node{{
+		Name: "example/laptop", Key: &key, Endpoints: []trustdoc.Endpoint{syntheticEndpoint("1", "ip4", nil, 13000)},
+	}}}
+	trustPath := filepath.Join(dir, "trust.cose")
+	firstSignedRoster(t, trustPath, reg)
 	keyPath := filepath.Join(dir, "key.pem")
 	writeKey(t, keyPath, privateKey)
 	configPath := filepath.Join(dir, "config.json")
 	body := fmt.Sprintf(`{"node":"example/laptop",
-		"auth":{"key":%q,"trust":%q},
+		"auth":{"key":%q,"trust":%q,"authority":[%q]},
 		"dial":{"all":true},
-		"link":{"port":13000,"endpoints":[{"serial":"1","family":"ip4"}]}}`, keyPath, registryPath)
+		"link":{"port":13000,"endpoints":[{"serial":"1","family":"ip4"}]}}`, keyPath, trustPath, syntheticAuthority(t))
 	if err := os.WriteFile(configPath, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -759,7 +847,14 @@ func TestReloadRefusesARotatedPrivateKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	loaded, err := LoadTrust(cfg, dir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
+		return ValidateTrustReplacement(cfg, privateKey, index)
+	}})
+	if err != nil || !loaded.Applies {
+		t.Fatalf("signed initial trust: %+v, %v", loaded, err)
+	}
 	c := testClientOf(t, cfg, privateKey, reg)
+	setSignedServing(c, cfg, dir, loaded)
 
 	if err := c.ReloadFrom(configPath); err != nil {
 		t.Fatalf("reloading on the key this node started with: %v", err)
@@ -803,11 +898,20 @@ func reloadFixtureOf(t *testing.T, start func(*config.Config)) (*Client, string)
 	dir := t.TempDir()
 	cfg.Link.Port = 13000
 	cfg.Auth.Key = filepath.Join(dir, "key.pem")
-	cfg.Auth.Trust = filepath.Join(dir, "registry.json")
+	cfg.Auth.Trust = filepath.Join(dir, "trust.cose")
+	cfg.Auth.Authority = []string{syntheticAuthority(t)}
 	writeKey(t, cfg.Auth.Key, privateKey)
-	writeRegistry(t, cfg.Auth.Trust, reg)
+	firstSignedRoster(t, cfg.Auth.Trust, reg)
 	start(cfg)
-	return testClientOf(t, cfg, privateKey, reg), filepath.Join(dir, "config.yaml")
+	loaded, err := LoadTrust(cfg, dir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
+		return ValidateTrustReplacement(cfg, privateKey, index)
+	}})
+	if err != nil || !loaded.Applies {
+		t.Fatalf("signed initial trust: %+v, %v", loaded, err)
+	}
+	c := testClientOf(t, cfg, privateKey, reg)
+	setSignedServing(c, cfg, dir, loaded)
+	return c, filepath.Join(dir, "config.yaml")
 }
 
 func TestMetricsExposesBabelAndSessionState(t *testing.T) {
@@ -1111,22 +1215,22 @@ func TestSessionSetKeepsActivePreferredSession(t *testing.T) {
 	}
 }
 
-// A dialer that gives up on its own must not leave its entry behind. The
-// registry is rewritten whenever any node joins the mesh, so a peer that is
+// A dialer that gives up on its own must not leave its entry behind. A signed
+// document can change when a node joins the mesh, so a peer that is
 // briefly not in it is ordinary, and an entry that still says "running"
 // makes every later reload skip that peer until the process restarts.
 func TestSyncPeersRestartsDialerThatGaveUp(t *testing.T) {
 	c := testClient(t)
 	// a memory hub, so the dialer's handshakes to a port nothing answers on never reach the host's sockets
 	c.hub = testHub(t)
-	// A pinned serial the empty registry lacks is refused at the dialer's first
+	// A pinned serial the empty document lacks is refused at the dialer's first
 	// pass, which returns rather than looping.
-	c.cfg.Store(&config.Config{
+	setServingConfig(c, &config.Config{
 		Node: identity.MustParse("example/node"),
 		Link: config.Link{Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}}},
 		Dial: config.Dial{To: []identity.Identity{identity.MustParse("example/a:1")}},
 	})
-	c.storeIndex(trust(t, registry.Registry{}))
+	setServingIndex(c, trust(t, trustdoc.Document{Nodes: []trustdoc.Node{}}))
 
 	c.syncPeers()
 	c.peers.Wait()
@@ -1134,20 +1238,17 @@ func TestSyncPeersRestartsDialerThatGaveUp(t *testing.T) {
 		t.Fatalf("a dialer that returned left %d entries behind", remaining)
 	}
 
-	// The registry now names the node, carrying an address, and a reload has
+	// The document now names the node, carrying an address, and a reload has
 	// to pick it up. The address holds the count below still: a dialer with
 	// nowhere to dial gives up at its first pass and drops its own entry,
 	// so a run that read the map after that goroutine was scheduled read one.
 	// It is also the difference the entry had to be dropped for, since an
 	// entry still reading "running" makes this reload skip the peer outright.
 	loopback := "127.0.0.1"
-	named := registry.Registry{{Organization: "example", Nodes: []registry.Node{{
-		CommonName: "a",
-		Endpoints: []registry.Endpoint{
-			{SerialNumber: "1", AddressFamily: "ip4", Address: &loopback, Port: 13000},
-		},
-	}}}}
-	c.storeIndex(trust(t, named))
+	named := trustdoc.Document{Nodes: []trustdoc.Node{
+		syntheticNode("example/a", syntheticEndpoint("1", "ip4", &loopback, 13000)),
+	}}
+	setServingIndex(c, trust(t, named))
 	c.syncPeers()
 	if started := dialerCount(c); started != 1 {
 		t.Errorf("a reload started %d dialers for a peer that had given up, want 1", started)
@@ -1176,21 +1277,16 @@ func TestSyncPeersNoticesChangedSerialNumber(t *testing.T) {
 	// dial can use, which runPeer reports, and its dialer gives up at its first
 	// pass and drops its own entry out from under the read below.
 	loopback := "127.0.0.1"
-	reg := registry.Registry{{
-		Organization: "example",
-		Nodes: []registry.Node{{
-			CommonName: "a",
-			Endpoints: []registry.Endpoint{
-				{SerialNumber: "1", AddressFamily: "ip4", Address: &loopback, Port: 13000},
-				{SerialNumber: "2", AddressFamily: "ip4", Address: &loopback, Port: 13000},
-			},
-		}},
+	reg := trustdoc.Document{Nodes: []trustdoc.Node{
+		syntheticNode("example/a",
+			syntheticEndpoint("1", "ip4", &loopback, 13000),
+			syntheticEndpoint("2", "ip4", &loopback, 13000)),
 	}}
-	c.storeIndex(trust(t, reg))
-	c.cfg.Store(base("1"))
+	setServingIndex(c, trust(t, reg))
+	setServingConfig(c, base("1"))
 	c.syncPeers()
 
-	c.cfg.Store(base("2"))
+	setServingConfig(c, base("2"))
 	c.syncPeers()
 	c.dialersMu.Lock()
 	_, old := c.dialers["example/a:1@0"]
@@ -1209,36 +1305,44 @@ func TestSyncPeersNoticesChangedSerialNumber(t *testing.T) {
 // A node joining the mesh must cost one dialer rather than a restart of every
 // other node's dataplane, which Reload exists for. This drives it through
 // a file on disk, the way SIGHUP does.
-func TestReloadAppliesRegistryPeersAndOriginations(t *testing.T) {
+func TestReloadAppliesTrustPeersAndOriginations(t *testing.T) {
 	cfg, privateKey, reg := runtimeFixture(t)
 	// Every endpoint carries an address, so the dialers this starts stay in
 	// their retry loops. The fixture's endpoints carry none, and a dialer with
 	// nowhere to dial gives up at its first pass and drops its own entry,
 	// so the count of dialers shrinks under the read at the end of this test.
 	loopback := "127.0.0.1"
-	for i := range reg[0].Nodes {
-		for j := range reg[0].Nodes[i].Endpoints {
-			reg[0].Nodes[i].Endpoints[j].Address = &loopback
+	for i := range reg.Nodes {
+		for j := range reg.Nodes[i].Endpoints {
+			reg.Nodes[i].Endpoints[j].Address = &loopback
 		}
 	}
 	dir := t.TempDir()
-	registryPath := filepath.Join(dir, "registry.json")
-	writeRegistry(t, registryPath, reg)
-	cfg.Auth.Trust = registryPath
+	trustPath := filepath.Join(dir, "trust.cose")
+	firstSignedRoster(t, trustPath, reg)
+	cfg.Auth.Trust = trustPath
+	cfg.Auth.Authority = []string{syntheticAuthority(t)}
 	cfg.Cap.Route = &babel.Routes{Announce: announce("fd00:1::/64")}
 	// Load validates the whole file, so the fixture has to be a config a node
 	// could actually run.
 	cfg.Link.Port = 13000
 	cfg.Auth.Key = filepath.Join(dir, "key.pem")
 	writeKey(t, cfg.Auth.Key, privateKey)
+	loaded, err := LoadTrust(cfg, dir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
+		return ValidateTrustReplacement(cfg, privateKey, index)
+	}})
+	if err != nil || !loaded.Applies {
+		t.Fatalf("signed initial trust: %+v, %v", loaded, err)
+	}
 
 	c := testClientOf(t, cfg, privateKey, reg)
+	setSignedServing(c, cfg, dir, loaded)
 	// a memory hub, so the dialers' handshakes to a port nothing answers on never reach the host's sockets
 	c.hub = testHub(t)
 	c.syncPeers()
 
 	// A second node joins and this node starts announcing another prefix,
-	// the shape of a registry rewrite together with a config edit.
+	// the shape of a signed-document update together with a config edit.
 	next := *cfg
 	next.Dial.To = append(slices.Clone(cfg.Dial.To),
 		identity.MustParse("example/third:1"))
@@ -1249,12 +1353,10 @@ func TestReloadAppliesRegistryPeersAndOriginations(t *testing.T) {
 		{Prefix: schema.MustPrefix("fd00:2::/64")},
 		{Prefix: schema.MustPrefix("fd00:3::/64"), From: schema.MustPrefix("fd00:a::/64")},
 	}}
-	grown := slices.Clone(reg)
-	grown[0].Nodes = append(slices.Clone(reg[0].Nodes), registry.Node{
-		CommonName: "third",
-		Endpoints:  []registry.Endpoint{{SerialNumber: "1", AddressFamily: "ip4", Address: &loopback, Port: 13000}},
-	})
-	writeRegistry(t, registryPath, grown)
+	grown := reg
+	grown.Nodes = append(slices.Clone(reg.Nodes), trustdoc.Node{Name: "example/third", Key: reg.Nodes[0].Key,
+		Endpoints: []trustdoc.Endpoint{syntheticEndpoint("1", "ip4", &loopback, 13000)}})
+	signedSuccessor(t, trustPath, c.serving.Load().held, grown)
 	configPath := filepath.Join(dir, "config.yaml")
 	writeConfig(t, configPath, &next)
 
@@ -1265,7 +1367,7 @@ func TestReloadAppliesRegistryPeersAndOriginations(t *testing.T) {
 		t.Errorf("the reloaded config has %d peers, want 2", got)
 	}
 	if _, err := c.index().Key(identity.MustParse("example/third")); err != nil {
-		t.Error("the reloaded registry does not have the node that just joined")
+		t.Error("the reloaded trust document does not have the node that just joined")
 	}
 	// And the announcements reached the speaker, rather than only the copy of
 	// the configuration the client holds. A reload that stored the new set and
@@ -1279,30 +1381,6 @@ func TestReloadAppliesRegistryPeersAndOriginations(t *testing.T) {
 	if dialers != 2 {
 		t.Errorf("%d dialers after the reload, want one per peer", dialers)
 	}
-}
-
-func writeRegistry(t *testing.T, path string, reg registry.Registry) {
-	t.Helper()
-	body, err := json.Marshal(reg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, body, 0600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func readRegistry(t *testing.T, path string) registry.Registry {
-	t.Helper()
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var reg registry.Registry
-	if err := json.Unmarshal(body, &reg); err != nil {
-		t.Fatal(err)
-	}
-	return reg
 }
 
 func writeConfig(t *testing.T, path string, cfg *config.Config) {
@@ -1559,31 +1637,35 @@ func TestRegistrationCannotOutliveItsSession(t *testing.T) {
 
 // A node decommissioned elsewhere leaves an entry behind in this node's peers
 // list. Refusing the whole reload over it would mean this node never sees
-// another registry, and every node that joins afterward is unreachable from
+// another trust document, and every node that joins afterward is unreachable
 // here, over a peer that is unreachable either way.
-func TestReloadSkipsPeerRegistryNoLongerNames(t *testing.T) {
+func TestReloadSkipsPeerTrustNoLongerNames(t *testing.T) {
 	cfg, privateKey, reg := runtimeFixture(t)
 	dir := t.TempDir()
-	registryPath := filepath.Join(dir, "registry.json")
-	cfg.Auth.Trust = registryPath
+	trustPath := filepath.Join(dir, "trust.cose")
+	cfg.Auth.Trust = trustPath
+	cfg.Auth.Authority = []string{syntheticAuthority(t)}
 	cfg.Link.Port = 13000
 	cfg.Auth.Key = filepath.Join(dir, "key.pem")
 	writeKey(t, cfg.Auth.Key, privateKey)
 	// Two peers to start with, so the reload below can be seen to keep one.
 	cfg.Dial.To = append(slices.Clone(cfg.Dial.To),
 		identity.MustParse("example/third:1"))
-	joined := slices.Clone(reg)
-	joined[0].Nodes = append(slices.Clone(reg[0].Nodes), registry.Node{
-		CommonName: "third",
-		Endpoints:  []registry.Endpoint{{SerialNumber: "1", AddressFamily: "ip4", Port: 13000}},
-	})
-	writeRegistry(t, registryPath, joined)
-
+	joined := reg
+	joined.Nodes = append(slices.Clone(reg.Nodes), trustdoc.Node{Name: "example/third", Key: reg.Nodes[0].Key,
+		Endpoints: []trustdoc.Endpoint{syntheticEndpoint("1", "ip4", nil, 13000)}})
+	firstSignedRoster(t, trustPath, joined)
+	loaded, err := LoadTrust(cfg, dir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
+		return ValidateTrustReplacement(cfg, privateKey, index)
+	}})
+	if err != nil || !loaded.Applies {
+		t.Fatalf("signed initial trust: %+v, %v", loaded, err)
+	}
 	c := testClientOf(t, cfg, privateKey, joined)
-	// A live session for the node the rewrite below drops. The registry is the
-	// trust root, so a reload has to close it: refusing the next handshake
-	// leaves the tunnel it already holds carrying traffic until every other
-	// node restarts.
+	setSignedServing(c, cfg, dir, loaded)
+	// A live session for the node the signed successor drops. Reloading must
+	// close it. Refusing only its next handshake leaves the existing tunnel
+	// carrying traffic until every other node restarts.
 	c.sessions.endpoint = func(*ike.Session) string { return "198.51.100.7:4500" }
 	var revoked []*ike.Session
 	c.sessions.close = func(sess *ike.Session) { revoked = append(revoked, sess) }
@@ -1597,12 +1679,10 @@ func TestReloadSkipsPeerRegistryNoLongerNames(t *testing.T) {
 
 	// "third" is decommissioned and a fourth node joins in the same rewrite.
 	// Nothing about this node's own configuration changed.
-	shrunk := slices.Clone(reg)
-	shrunk[0].Nodes = append(slices.Clone(reg[0].Nodes), registry.Node{
-		CommonName: "fourth",
-		Endpoints:  []registry.Endpoint{{SerialNumber: "1", AddressFamily: "ip4", Port: 13000}},
-	})
-	writeRegistry(t, registryPath, shrunk)
+	shrunk := reg
+	shrunk.Nodes = append(slices.Clone(reg.Nodes), trustdoc.Node{Name: "example/fourth", Key: reg.Nodes[0].Key,
+		Endpoints: []trustdoc.Endpoint{syntheticEndpoint("1", "ip4", nil, 13000)}})
+	signedSuccessor(t, trustPath, c.serving.Load().held, shrunk)
 	configPath := filepath.Join(dir, "config.yaml")
 	writeConfig(t, configPath, cfg)
 
@@ -1613,7 +1693,7 @@ func TestReloadSkipsPeerRegistryNoLongerNames(t *testing.T) {
 		t.Error("the node that joined in the same rewrite never reached this node")
 	}
 	if _, err := c.index().Key(thirdID.Node()); err == nil {
-		t.Error("the decommissioned node is still in the registry this node holds")
+		t.Error("the decommissioned node is still in the signed document this node holds")
 	}
 	if len(revoked) != 1 || revoked[0] != third {
 		t.Errorf("the reload closed %d sessions, want the one whose node it dropped", len(revoked))
@@ -1664,7 +1744,7 @@ func TestDialerStandsDownForSessionPeerOpened(t *testing.T) {
 	loopback := "127.0.0.1"
 	// A port nothing listens on, so a dial that happens anyway cannot succeed
 	// and cannot be mistaken for the stand-down.
-	reg[0].Nodes[1].Endpoints[0].Address = &loopback
+	reg.Nodes[1].Endpoints[0].Address = &loopback
 	c := testClientOf(t, cfg, privateKey, reg)
 	ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
 	defer cancel()
@@ -1677,7 +1757,7 @@ func TestDialerStandsDownForSessionPeerOpened(t *testing.T) {
 	}
 
 	start := time.Now()
-	err := c.connectPeer(ctx, dialTo(t, cfg, cfg.Dial.To[0]), slog.LevelInfo)
+	err := c.connectPeer(ctx, dialTo(t, cfg, c.index(), cfg.Dial.To[0]), slog.LevelInfo)
 	if !errors.Is(err, errSessionEstablished) {
 		t.Fatalf("the dialer reported %v, want the stand-down", err)
 	}
@@ -1696,14 +1776,14 @@ func TestDialerStandsDownBehindAPreferredSessionUntilItEnds(t *testing.T) {
 	cfg, privateKey, reg := runtimeFixture(t)
 	loopback := "127.0.0.1"
 	// a port nothing listens on, so the dial once the session ends fails without a session
-	reg[0].Nodes[1].Endpoints[0].Address = &loopback
+	reg.Nodes[1].Endpoints[0].Address = &loopback
 	c := testClientOf(t, cfg, privateKey, reg)
 	ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
 	defer cancel()
 	c.sessions.close = func(*ike.Session) {}
 	// the session the gateway dialed has stopped proving the gateway is there, as after the gateway restarted
 	c.sessions.active = func(*ike.Session) bool { return false }
-	d := dialTo(t, cfg, cfg.Dial.To[0])
+	d := dialTo(t, cfg, c.index(), cfg.Dial.To[0])
 	if preferInitiator(d.localID, identity.MustParse("example/gateway:1")) {
 		t.Fatal("the fixture's own name comes first, so its dial is the preferred one and this proves nothing")
 	}
@@ -1731,7 +1811,7 @@ func TestDialerStandsDownBehindAPreferredSessionUntilItEnds(t *testing.T) {
 }
 
 // A peer this local endpoint cannot reach must not be dialed, whether that is
-// because the registry no longer names the node or because the node has no
+// because the signed document no longer names the node or because the node has no
 // endpoint in this address family, and whether or not the peer pins a serial.
 // Without the check the dialer enters the retry loop and logs the same failure
 // every reconnect delay for the life of the process.
@@ -1740,10 +1820,8 @@ func TestDialerGivesUpOnAPeerItCannotReach(t *testing.T) {
 	// "wrong family" is a node that exists and simply cannot be reached from
 	// this local endpoint, which on a dual-stack node with single-stack peers
 	// is the ordinary configuration rather than a mistake.
-	reg[0].Nodes = append(reg[0].Nodes, registry.Node{
-		CommonName: "v6only",
-		Endpoints:  []registry.Endpoint{{SerialNumber: "1", AddressFamily: "ip6", Port: 13000}},
-	})
+	reg.Nodes = append(reg.Nodes, trustdoc.Node{Name: "example/v6only", Key: reg.Nodes[0].Key,
+		Endpoints: []trustdoc.Endpoint{syntheticEndpoint("1", "ip6", nil, 13000)}})
 	c := testClientOf(t, cfg, privateKey, reg)
 	ctx := c.ctx
 	for name, peer := range map[string]identity.Identity{
@@ -1754,12 +1832,12 @@ func TestDialerGivesUpOnAPeerItCannotReach(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			done := make(chan struct{})
-			d := dialTo(t, cfg, peer)
+			d := dialTo(t, cfg, c.index(), peer)
 			go func() { defer close(done); c.runPeer(ctx, d, &dialer{}) }()
 			select {
 			case <-done:
 			case <-time.After(2 * time.Second):
-				t.Fatal("the dialer is still retrying a node the registry does not name")
+				t.Fatal("the dialer is still retrying a node the signed document does not name")
 			}
 		})
 	}
@@ -1885,7 +1963,7 @@ func TestMetricsLabelsUseOnlyTheEscapesTheFormatDefines(t *testing.T) {
 }
 
 // the sweep closes every session whose peer's node the trust in force no longer admits, since the handshake check refuses only the next session
-func TestReloadClosesASessionTheRegistryNoLongerNames(t *testing.T) {
+func TestReloadClosesASessionTheTrustDocumentNoLongerNames(t *testing.T) {
 	set := newSessionSet()
 	var closed []*ike.Session
 	set.close = func(sess *ike.Session) { closed = append(closed, sess) }
@@ -1916,7 +1994,7 @@ func TestReloadClosesASessionTheRegistryNoLongerNames(t *testing.T) {
 		t.Error("the revoked session is still live, so it still carries traffic")
 	}
 	if _, held := set.live["example/keeper:0@0"]; !held {
-		t.Error("the sweep took a session the registry still names")
+		t.Error("the sweep took a session the signed document still names")
 	}
 	want := map[string]string{"reason": "reload", "peer": "example/gone:0", "endpoint": "198.51.100.7:4500", "err": "example/gone is not admitted"}
 	if got := recorded(set.events, "ike.session.revoked"); len(got) != 1 || got[0].Peer != "example/gone:0@0" || !maps.Equal(got[0].Attrs, want) {
@@ -1957,22 +2035,21 @@ func TestRepeatedDialFailuresAreSpacedThroughAChangingReason(t *testing.T) {
 }
 
 // A dialer that keeps failing says so once rather than every reconnect delay,
-// since a registry with peers whose names do not resolve would otherwise fill
-// the log. RFC 7686 keeps .onion names out of DNS, and Go's own resolver
-// refuses a rooted one without a query, where an unrooted one would still be
-// asked under each search domain, so on linux the failure comes at once
-// whatever the host's nameserver does.
+// since a signed document with peers whose names do not resolve would otherwise
+// fill the log. The document requires an unrooted host name, and refusing
+// the resolver's prepare keeps this test's retry from querying DNS.
 func TestDialerRepeatingOneFailureSaysItOnce(t *testing.T) {
 	cfg, privateKey, reg := runtimeFixture(t)
-	unresolvable := "gateway.onion."
-	reg[0].Nodes[1].Endpoints[0].Address = &unresolvable
+	unresolvable := "gateway.invalid"
+	reg.Nodes[1].Endpoints[0].Address = &unresolvable
 	c := testClientOf(t, cfg, privateKey, reg)
+	c.prepare = nil
 	c.dialRetry = time.Millisecond
 
 	written := capturedLog(t)
 
 	done := make(chan struct{})
-	d := dialTo(t, cfg, cfg.Dial.To[0])
+	d := dialTo(t, cfg, c.index(), cfg.Dial.To[0])
 	go func() { c.runPeer(c.ctx, d, &dialer{}); close(done) }()
 	deadline := time.Now().Add(2 * time.Second)
 	for written.count("reconnecting in") == 0 && time.Now().Before(deadline) {
@@ -2032,7 +2109,7 @@ func (b *syncBuffer) lines(phrase string) []string {
 	return found
 }
 
-// a serial is no part of whether a peer may stay, since it selects which endpoint a dial uses and renumbering one is a registry edit
+// a serial is no part of whether a peer may stay, since it selects which endpoint a dial uses and renumbering one is a signed-document edit
 func TestRenumberedSerialDoesNotRevokeASession(t *testing.T) {
 	set := newSessionSet()
 	set.close = func(*ike.Session) {}
@@ -2150,12 +2227,12 @@ func revocations(t *testing.T, bus *events.Bus, want map[string]string, paths ..
 }
 
 // An endpoint with no address says where a node listens, not where to reach
-// it, and most of a community registry is that shape, so a retry for each
+// it, and most of a community trust document is that shape, so a retry for each
 // would fill the log. resolveEndpoint refuses such an endpoint on every pass
 // until a reload gives it an address, so the dialer has to recognize it before
 // it dials.
 func TestDialerGivesUpOnAPeerWithNoAddress(t *testing.T) {
-	// The registry names the node and the address family matches this local
+	// The signed document names the node and the address family matches this local
 	// endpoint. Only the address is absent.
 	for name, peer := range map[string]string{
 		"pinned to a serial": "example/gateway:1",
@@ -2168,7 +2245,7 @@ func TestDialerGivesUpOnAPeerWithNoAddress(t *testing.T) {
 			c.dialRetry = longDialRetry
 			dialed := func() int { return len(recorded(c.events, "dial.attempt")) + len(recorded(c.events, "dial.failed")) }
 			done := make(chan struct{})
-			d := dialTo(t, cfg, identity.MustParse(peer))
+			d := dialTo(t, cfg, c.index(), identity.MustParse(peer))
 			go func() { c.runPeer(c.ctx, d, &dialer{}); close(done) }()
 			waitFor(t, convergeBudget, "the dialer to end or dial", func() bool { return isClosed(done) || dialed() > 0 })
 			if got := dialed(); got != 0 {
@@ -2183,18 +2260,17 @@ func TestDialerGivesUpOnAPeerWithNoAddress(t *testing.T) {
 // of them.
 func TestResolveEndpointAnswersWithTheAddress(t *testing.T) {
 	address := "192.0.2.7"
-	x := trust(t, registry.Registry{{Organization: "example", Nodes: []registry.Node{{CommonName: "gateway", Endpoints: []registry.Endpoint{
-		{SerialNumber: "0", AddressFamily: "ip6", Port: 13000},
-		{SerialNumber: "1", AddressFamily: "ip4", Address: &address, Port: 13000},
-	}}}}})
+	x := trust(t, trustdoc.Document{Nodes: []trustdoc.Node{syntheticNode("example/gateway",
+		syntheticEndpoint("0", "ip6", nil, 13000),
+		syntheticEndpoint("1", "ip4", &address, 13000))}})
 	for name, peer := range map[string]string{"pinned to a serial": "example/gateway:1", "unpinned": "example/gateway"} {
 		t.Run(name, func(t *testing.T) {
 			endpoint, resolved, err := resolveEndpoint(context.Background(), x, nil, testPrepare(), identity.MustParse(peer), "ip4", &names{})
 			if err != nil {
 				t.Fatalf("resolving an endpoint carrying a literal: %v", err)
 			}
-			if endpoint.SerialNumber != "1" {
-				t.Errorf("resolved endpoint %q, want the one of the local family", endpoint.SerialNumber)
+			if endpoint.ID != identity.MustParse("example/gateway:1") {
+				t.Errorf("resolved endpoint %q, want the one of the local family", endpoint.ID)
 			}
 			if got := resolved.String(); got != address {
 				t.Errorf("resolved to %s, want %s", got, address)
@@ -2206,11 +2282,11 @@ func TestResolveEndpointAnswersWithTheAddress(t *testing.T) {
 // A dial notes each endpoint name whose lookup failed, which the switch's
 // status names, and leaves a literal and a name that resolved out of it
 func TestResolveEndpointNotesEachNameThatFails(t *testing.T) {
-	literal, unresolvable := "192.0.2.7", "gateway..example.org"
-	x := trust(t, registry.Registry{{Organization: "example", Nodes: []registry.Node{
-		{CommonName: "gateway", Endpoints: []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip4", Address: &unresolvable, Port: 13000}}},
-		{CommonName: "relay", Endpoints: []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip4", Address: &literal, Port: 13000}}},
-	}}})
+	literal, unresolvable := "192.0.2.7", "gateway.invalid"
+	x := trust(t, trustdoc.Document{Nodes: []trustdoc.Node{
+		syntheticNode("example/gateway", syntheticEndpoint("0", "ip4", &unresolvable, 13000)),
+		syntheticNode("example/relay", syntheticEndpoint("0", "ip4", &literal, 13000)),
+	}})
 	var failed names
 	if _, _, err := resolveEndpoint(context.Background(), x, nil, testPrepare(), identity.MustParse("example/gateway"), "ip4", &failed); err == nil {
 		t.Fatalf("%s resolved", unresolvable)
@@ -2232,21 +2308,13 @@ func TestResolveEndpointNotesEachNameThatFails(t *testing.T) {
 // then follow it into its own tunnel. It holds the literals of every endpoint
 // a dialer would accept, and nothing else.
 func TestUnderlayHoldsTheEndpointsADialerWouldTake(t *testing.T) {
-	literal, name, empty := "198.51.100.9", "gateway.example", ""
-	wrongFamily := "2001:db8::1"
-	reg := registry.Registry{{Organization: "example", Nodes: []registry.Node{{
-		CommonName: "gateway",
-		Endpoints: []registry.Endpoint{
-			{SerialNumber: "0", AddressFamily: "ip4", Address: &literal, Port: 13000},
-			{SerialNumber: "1", AddressFamily: "ip4", Address: &name, Port: 13000},
-			{SerialNumber: "2", AddressFamily: "ip4", Address: &empty, Port: 13000},
-			{SerialNumber: "3", AddressFamily: "ip4", Port: 13000},
-			// Parses, and no dialer will take it, so the transport never has
-			// to reach it either. The set and the dialers ask one question.
-			{SerialNumber: "4", AddressFamily: "ip4", Address: &wrongFamily, Port: 13000},
-		},
-	}}}}
-	cfg, privateKey, _ := runtimeFixture(t)
+	literal, name := "198.51.100.9", "gateway.example"
+	cfg, privateKey, reg := runtimeFixture(t)
+	reg.Nodes[1].Endpoints = []trustdoc.Endpoint{
+		syntheticEndpoint("0", "ip4", &literal, 13000),
+		syntheticEndpoint("1", "ip4", &name, 13000),
+		syntheticEndpoint("2", "ip4", nil, 13000),
+	}
 	got := testClientOf(t, cfg, privateKey, reg).Underlay()
 	if len(got) != 1 || got[0].String() != literal {
 		t.Errorf("the underlay set is %v, want just %s: a name needs a resolver and the rest cannot be dialed", got, literal)
@@ -2266,7 +2334,7 @@ const (
 func dialedClient(t *testing.T, address string) (*Client, *config.Config, *atomic.Int32) {
 	t.Helper()
 	cfg, privateKey, reg := runtimeFixture(t)
-	reg[0].Nodes[1].Endpoints[0].Address = &address
+	reg.Nodes[1].Endpoints[0].Address = &address
 	c := testClientOf(t, cfg, privateKey, reg)
 	c.dialRetry = dialedPoll
 	c.sessions.close = func(*ike.Session) {}
@@ -2288,7 +2356,7 @@ func TestDialedAddressJoinsTheUnderlayAndWakesTheReconcilerOnce(t *testing.T) {
 		t.Run(c.address, func(t *testing.T) {
 			client, cfg, wakes := dialedClient(t, c.address)
 			resolved := netip.MustParseAddr(c.resolved)
-			d := dialTo(t, cfg, cfg.Dial.To[0])
+			d := dialTo(t, cfg, client.index(), cfg.Dial.To[0])
 			for dial := 1; dial <= 2; dial++ {
 				if err := client.connectPeer(t.Context(), d, slog.LevelInfo); !errors.Is(err, errSessionEstablished) {
 					t.Fatalf("dial %d reported %v, want the stand-down past the resolution", dial, err)
@@ -2327,14 +2395,14 @@ func TestDialerThatEndsTakesItsAddressOutOfTheUnderlay(t *testing.T) {
 	c, cfg, wakes := dialedClient(t, "localhost")
 	resolved := netip.MustParseAddr("127.0.0.1")
 	done := make(chan struct{})
-	go func() { c.runPeer(c.ctx, dialTo(t, cfg, cfg.Dial.To[0]), &dialer{}); close(done) }()
+	go func() { c.runPeer(c.ctx, dialTo(t, cfg, c.index(), cfg.Dial.To[0]), &dialer{}); close(done) }()
 	for deadline := time.Now().Add(dialedWait); !slices.Contains(c.Underlay(), resolved) || wakes.Load() == 0; time.Sleep(dialedPoll) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the dialer put no %s in the underlay set with a wake within %s: %v, woken %d times", resolved, dialedWait, c.Underlay(), wakes.Load())
 		}
 	}
 	woken := wakes.Load()
-	c.storeIndex(trust(t, registry.Registry{}))
+	setServingIndex(c, trust(t, trustdoc.Document{Nodes: []trustdoc.Node{}}))
 	select {
 	case <-done:
 	case <-time.After(dialedWait):
@@ -2384,7 +2452,7 @@ func TestEndedSessionWakesTheReconciler(t *testing.T) {
 	// bravo ends among the live sends between that one's mux closing and its release
 	quiet := *alpha.cfg
 	quiet.Dial.To = nil
-	alpha.client.cfg.Store(&quiet)
+	setServingConfig(alpha.client, &quiet)
 	// emptied counts the wakes that found alpha's set empty, and stale those that found an ended session in it
 	var emptied, stale atomic.Int32
 	alpha.client.SetReconciler(Reconciler{Endpoints: func() {
@@ -2446,33 +2514,33 @@ func TestAnsweredSessionWakesTheReconciler(t *testing.T) {
 	}
 }
 
-// A peer whose registry entry carries no address is said once, where the
+// A peer whose trust-document entry carries no address is said once, where the
 // operator can act on it, rather than by the dialer every reconnect delay.
-func TestValidatePeersReportsAnEndpointWithNoAddress(t *testing.T) {
-	cfg, _, reg := runtimeFixture(t)
-	families := map[string]struct{}{"ip4": {}}
-	for name, peers := range map[string][]identity.Identity{
-		"pinned to a serial": cfg.Dial.To,
-		"unpinned":           {identity.MustParse("example/gateway")},
+func TestLoadTrustReportsAnEndpointWithNoAddress(t *testing.T) {
+	cfg, privateKey, document := runtimeFixture(t)
+	for name, tc := range map[string]struct {
+		peers []identity.Identity
+		want  string
+	}{
+		"pinned to a serial": {cfg.Dial.To, "config: peer endpoint example/gateway:1 carries no address"},
+		"unpinned":           {[]identity.Identity{identity.MustParse("example/gateway")}, "config: peer example/gateway has no endpoint carrying an address"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			named := *cfg
-			named.Dial.To = peers
-			refuse, skip := validatePeers(named.Dial.To, trust(t, reg), families)
-			if len(refuse) != 0 {
-				t.Errorf("a peer the registry describes but cannot reach stopped the startup: %v", refuse)
+			named.Dial.To = tc.peers
+			dir := signedRuntimeFixture(t, &named, privateKey, document)
+			result, err := LoadTrust(&named, dir, nil, nil, nil)
+			if err != nil || !result.Applies {
+				t.Fatalf("a peer the signed document describes but cannot reach stopped the startup: %+v, %v", result, err)
 			}
-			if len(skip) != 1 {
-				t.Fatalf("a peer with no address drew %d reports, want one", len(skip))
-			}
-			if !strings.Contains(skip[0].Error(), "address") {
-				t.Errorf("the report does not say what is wrong: %v", skip[0])
+			if got := result.skippedPeers; len(got) != 1 || got[0].Error() != tc.want {
+				t.Fatalf("the selected signed snapshot skipped %v, want %q", got, tc.want)
 			}
 		})
 	}
 }
 
-// A node taken out of the registry while its dialer is running stops being
+// A node taken out of the signed document while its dialer is running stops being
 // dialed. The first pass covers a node that was already gone.
 // This one covers the reload that removes it afterward, and without it the
 // dialer logs the same lookup failure every reconnect delay for the life of
@@ -2480,34 +2548,34 @@ func TestValidatePeersReportsAnEndpointWithNoAddress(t *testing.T) {
 func TestDialerGivesUpOnANodeAReloadRemoved(t *testing.T) {
 	cfg, privateKey, reg := runtimeFixture(t)
 	// a name the dialer takes, so each pass is one attempt and then the reconnect delay, and the dial never reaches the transport
-	// an endpoint the registry itself disqualifies is given up on at the first pass, which is the case above this one
+	// an endpoint the document itself disqualifies is given up on at the first pass, which is the case above this one
 	unresolvable := "gateway.invalid"
-	reg[0].Nodes[1].Endpoints[0].Address = &unresolvable
+	reg.Nodes[1].Endpoints[0].Address = &unresolvable
 	c := testClientOf(t, cfg, privateKey, reg)
 	c.dialRetry = time.Millisecond
 	// with no prepare the resolution is refused before any lookup, so an attempt never asks the host
 	c.prepare = nil
 
-	d := dialTo(t, cfg, cfg.Dial.To[0])
+	d := dialTo(t, cfg, c.index(), cfg.Dial.To[0])
 	if _, err := c.index().Key(d.peer.Node()); err != nil {
-		t.Fatal("the fixture's own peer is not in its registry, so this proves nothing")
+		t.Fatal("the fixture's own peer is not in its signed document, so this proves nothing")
 	}
 	done := make(chan struct{})
 	go func() { c.runPeer(c.ctx, d, &dialer{}); close(done) }()
 
-	// Still dialing while the registry names it.
+	// Still dialing while the signed document names it.
 	select {
 	case <-done:
-		t.Fatal("the dialer gave up on a node the registry still names")
+		t.Fatal("the dialer gave up on a node the signed document still names")
 	case <-time.After(100 * time.Millisecond):
 	}
 
 	// The reload takes the node out, and the next pass of the loop notices.
-	c.storeIndex(trust(t, registry.Registry{}))
+	setServingIndex(c, trust(t, trustdoc.Document{Nodes: []trustdoc.Node{}}))
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Error("the dialer kept retrying a node the registry no longer names")
+		t.Error("the dialer kept retrying a node the signed document no longer names")
 	}
 }
 
@@ -2518,25 +2586,25 @@ func TestDialerGivesUpOnANodeAReloadRemoved(t *testing.T) {
 func TestDialerGivesUpOnAPeerAReloadLeftUndialable(t *testing.T) {
 	for name, tc := range map[string]struct {
 		peer identity.Identity
-		edit func(*registry.Node)
+		edit func(*trustdoc.Node)
 	}{
-		"no endpoint left in its family": {identity.MustParse("example/gateway"), func(node *registry.Node) { node.Endpoints = node.Endpoints[1:] }},
-		"endpoint loses its address":     {identity.MustParse("example/gateway"), func(node *registry.Node) { node.Endpoints[0].Address = nil }},
-		"pinned endpoint removed":        {identity.MustParse("example/gateway:1"), func(node *registry.Node) { node.Endpoints = node.Endpoints[1:] }},
+		"no endpoint left in its family": {identity.MustParse("example/gateway"), func(node *trustdoc.Node) { node.Endpoints = node.Endpoints[1:] }},
+		"endpoint loses its address":     {identity.MustParse("example/gateway"), func(node *trustdoc.Node) { node.Endpoints[0].Address = nil }},
+		"pinned endpoint removed":        {identity.MustParse("example/gateway:1"), func(node *trustdoc.Node) { node.Endpoints = node.Endpoints[1:] }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, privateKey, reg := runtimeFixture(t)
-			// with no prepare the ip4 endpoint's name is refused before any lookup, and the ip6 endpoint keeps the node in the registry once the ip4 one goes
+			// with no prepare the ip4 endpoint's name is refused before any lookup, and the ip6 endpoint keeps the node in the document once the ip4 one goes
 			unresolvable, other := "gateway.invalid", "2001:db8::1"
-			reg[0].Nodes[1].Endpoints = []registry.Endpoint{
-				{SerialNumber: "1", AddressFamily: "ip4", Address: &unresolvable, Port: 13000},
-				{SerialNumber: "2", AddressFamily: "ip6", Address: &other, Port: 13000},
+			reg.Nodes[1].Endpoints = []trustdoc.Endpoint{
+				syntheticEndpoint("1", "ip4", &unresolvable, 13000),
+				syntheticEndpoint("2", "ip6", &other, 13000),
 			}
 			c := testClientOf(t, cfg, privateKey, reg)
 			c.dialRetry = longDialRetry
 			c.prepare = nil
 
-			d := dialTo(t, cfg, tc.peer)
+			d := dialTo(t, cfg, c.index(), tc.peer)
 			if err := refuseDial(c.index(), d); err != nil {
 				t.Fatalf("the fixture's own peer is refused (%v), so this proves nothing", err)
 			}
@@ -2545,11 +2613,11 @@ func TestDialerGivesUpOnAPeerAReloadLeftUndialable(t *testing.T) {
 			failed := func() int { return len(recorded(c.events, "dial.failed")) }
 			waitFor(t, convergeBudget, "the dialer's first pass", func() bool { return failed() == 1 })
 
-			edited := slices.Clone(reg)
-			edited[0].Nodes = slices.Clone(reg[0].Nodes)
-			edited[0].Nodes[1].Endpoints = slices.Clone(reg[0].Nodes[1].Endpoints)
-			tc.edit(&edited[0].Nodes[1])
-			c.storeIndex(trust(t, edited))
+			edited := reg
+			edited.Nodes = slices.Clone(reg.Nodes)
+			edited.Nodes[1].Endpoints = slices.Clone(reg.Nodes[1].Endpoints)
+			tc.edit(&edited.Nodes[1])
+			setServingIndex(c, trust(t, edited))
 			if err := refuseDial(c.index(), d); err == nil {
 				t.Fatal("the edited document still leaves the dialer a target, so this proves nothing")
 			}

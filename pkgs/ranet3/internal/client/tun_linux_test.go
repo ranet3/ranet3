@@ -68,7 +68,7 @@ func TestTUNClampsTheMSSOfASYNArrivingThroughASession(t *testing.T) {
 		}
 		// as New installs the table of cap.segment
 		mesh.SetSegments(segments)
-		bravo.client.cfg.Store(&cfg)
+		setServingConfig(bravo.client, &cfg)
 		// the IPv4 destinations below are bravo's own, as a prefix it announced would make them, so its mesh writes them to the tun
 		mesh.Routes.Set(netip.Prefix{}, netip.MustParsePrefix("192.0.2.0/24"), netstack.Local)
 		run(t, alpha, bravo)
@@ -238,7 +238,7 @@ func startOnTUN(t *testing.T, change func(*config.Config)) (*Client, string) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("the configuration the node starts on is refused: %v", err)
 	}
-	c, err := New(&cfg, events.New())
+	c, err := New(&cfg, t.TempDir(), events.New())
 	if err != nil {
 		t.Fatalf("start the node: %v", err)
 	}

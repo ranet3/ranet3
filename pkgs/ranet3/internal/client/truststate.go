@@ -37,8 +37,9 @@ type TrustMarker struct {
 // TrustRecord belongs to the loader, not the serving node. A failed reload
 // cannot roll back either its compromised keys or its disk marker.
 type TrustRecord struct {
-	List   []trustdoc.CompromisedKey
-	Marker *TrustMarker
+	List         []trustdoc.CompromisedKey
+	Marker       *TrustMarker
+	FailureStage statefile.Stage
 }
 
 type TrustRefusal struct {
@@ -61,6 +62,8 @@ type TrustResult struct {
 	Prepared           *TrustHeld
 	Offered            *TrustHeld
 	Record             *TrustRecord
+	Index              *trustdoc.Index
+	Applies            bool
 	Refused            *TrustRefusal
 	ClearRefusal       bool
 	Events             []TrustEvent
@@ -68,9 +71,16 @@ type TrustResult struct {
 	Failure            string
 	PersistenceFailure string
 	FailureStage       statefile.Stage
+	FloorStatus        string
+	StoredHeightStatus string
+	FileMeshStatus     string
 	ResetReady         string
 	ResetWaits         string
 	CanFallback        bool
+	skippedPeers       []error
+
+	// failureErr preserves the refusal cause for errors.Is while Failure is diagnostic
+	failureErr error
 }
 
 func readTrustBytes(path string, limit int) ([]byte, error) {
@@ -288,6 +298,13 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 		}
 		return TrustResult{}, err
 	}
+	if len(cfg.Auth.Authority) == 0 {
+		result.Failure = "config: auth.authority must contain at least one key"
+		if !start {
+			result.Refused = &TrustRefusal{Reason: "config error", At: time.Now().UTC()}
+		}
+		return result, nil
+	}
 	if start {
 		previous = &TrustRecord{}
 		image, present, err := readTrustStore(path)
@@ -373,21 +390,34 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 		if err != nil {
 			input.ConfigChecksRefused = true
 			result.Failure = err.Error()
+			result.failureErr = err
 		}
 	}
+	var heldIndex, offeredIndex *trustdoc.Index
+	var heldSkip, offeredSkip []error
 	checkMembership := func(target *TrustHeld) error {
 		index, err := trustdoc.NewIndex(target.Verified.Payload.Document)
 		if err != nil {
 			return err
 		}
+		var skip []error
 		if checks != nil && checks.Members != nil {
-			return checks.Members(index)
+			err = checks.Members(index)
+		} else {
+			key, keyErr := trustdoc.LoadPrivateKey(cfg.Auth.Key)
+			if keyErr != nil {
+				return keyErr
+			}
+			skip, err = checkTrustMembership(cfg, key, index)
 		}
-		key, err := trustdoc.LoadPrivateKey(cfg.Auth.Key)
-		if err != nil {
-			return err
+		if err == nil {
+			if target == result.Offered {
+				offeredIndex, offeredSkip = index, skip
+			} else {
+				heldIndex, heldSkip = index, skip
+			}
 		}
-		return checkTrustMembership(cfg, key, index)
+		return err
 	}
 	provisional := trustdoc.Order(input)
 	if !input.ConfigChecksRefused && !input.Overlap && (rowTakesOffered(provisional) || !rowRefuses(provisional, start, result.Held, result.Offered, floor, entryHeight)) {
@@ -399,6 +429,7 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 			if err := checkMembership(target); err != nil {
 				input.ConfigChecksRefused = true
 				result.Failure = err.Error()
+				result.failureErr = err
 			}
 		}
 	}
@@ -444,7 +475,30 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 			result.Prepared = result.Offered
 		}
 	}
+	// A later step-1 refusal cannot reconstruct the failed stage from the
+	// marker, so keep it with the loader only while a write remains owed.
+	previous.FailureStage = ""
+	if result.FailureStage != "" && (previous.Marker != nil && !previous.Marker.Synced ||
+		len(notPersisted(previous.List, previous.Marker)) != 0) {
+		previous.FailureStage = result.FailureStage
+	}
 	result.finishTrust(cfg.Auth.Trust, path, absent, floor, entryHeight, result.Held)
+	result.Applies = result.Row != trustdoc.D15 && !rowRefuses(result.Row, start, result.Held, result.Offered, floor, entryHeight) ||
+		start && result.Row == trustdoc.D15 && result.CanFallback && result.Held != nil
+	if result.Applies {
+		if result.Prepared != nil {
+			result.Index = offeredIndex
+		} else {
+			result.Index = heldIndex
+		}
+		if start {
+			if result.Prepared != nil {
+				result.skippedPeers = offeredSkip
+			} else {
+				result.skippedPeers = heldSkip
+			}
+		}
+	}
 	return result, nil
 }
 

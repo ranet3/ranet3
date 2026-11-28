@@ -32,10 +32,10 @@ node = "example/my-laptop"
 # overlay = ["3fff::/20", "203.0.113.0/24"]
 
 [auth]
-# This node's own key, a PKCS8 PEM Ed25519 file, and the document saying who
-# may join, which is a ranet registry.json today.
+# This node's PKCS8 PEM Ed25519 key, and a signed COSE trust snapshot naming
+# who may join, verified against the explicitly selected authority key.
 key = "/etc/ranet3/key.pem"
-trust = "/etc/ranet3/trust.json"
+trust = "/etc/ranet3/trust.cose"
 # Replace this example public SPKI with the deployed authority key.
 authority = ["MCowBQYDK2VwAyEA7vRDY0q9Dah4orYnH+P9+VDDuev6ghmNsdhocuu9duc="]
 # revoked = [{ key = "MCowBQYDK2VwAyEAZ+47jCA4V9l+XpsxLQFHj0OW8zzog0Iw09LCmjad3YY=", height = 1 }]

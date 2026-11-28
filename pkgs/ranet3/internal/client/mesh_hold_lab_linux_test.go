@@ -211,7 +211,7 @@ func startHoldDaemon(t *testing.T, leaf *netnstest.Thread, dir string, live bool
 	cfg := holdConfig(t)
 	d := &holdDaemon{}
 	if err := leaf.Do(func() (err error) {
-		d.node, err = New(cfg, events.New())
+		d.node, err = New(cfg, dir, events.New())
 		return err
 	}); err != nil {
 		t.Fatalf("start the leaf: %v", err)

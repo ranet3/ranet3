@@ -43,6 +43,9 @@ func resetTrust(configPath, dir, digest string, replace func(string, []byte) err
 		}
 		return step("1", err.Error())
 	}
+	if len(cfg.Auth.Authority) == 0 {
+		return step("1", "config: auth.authority must contain at least one key")
+	}
 	image, present, err := readTrustStore(path)
 	if err != nil {
 		return refuse("the store is unreadable")
@@ -96,7 +99,7 @@ func resetTrust(configPath, dir, digest string, replace func(string, []byte) err
 	if err != nil {
 		return step("8b", err.Error())
 	}
-	if err := checkTrustMembership(cfg, key, index); err != nil {
+	if _, err := checkTrustMembership(cfg, key, index); err != nil {
 		return step("8b", err.Error())
 	}
 	replacement := trustdoc.StoreImage{Signed: body, Signer: verified.Key, Verified: &verified, Compromised: image.Compromised}

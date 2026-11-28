@@ -59,9 +59,8 @@ nest the same names. A key not listed here is refused when the file loads.
 
 - `node` names a node. An endpoint name is refused. This node's endpoints are
   `link.endpoints`.
-- At startup and on every reload, the trust document must name the node. The
-  public half of `auth.key` must be the key of the organization block that lists
-  the node.
+- At startup and on every reload, the selected signed document must name the
+  node. The public half of `auth.key` must match that node's `key`.
 - `overlay` is a top-level key, so TOML writes it above the first table. Every
   platform loads it. Written, it turns on [the antispoof filter](antispoof.md),
   which [`cap.antispoof`](#capantispoof) only exempts from. On macOS it turns pf
@@ -110,17 +109,23 @@ nest the same names. A key not listed here is refused when the file loads.
 
 ## `auth`
 
-| Key         | Value | Default  | Meaning                                                 |
-| ----------- | ----- | -------- | ------------------------------------------------------- |
-| `key`       | path  | required | This node's private key, a PKCS8 PEM Ed25519 file       |
-| `trust`     | path  | required | The [trust document](trust.md), a ranet `registry.json` |
-| `authority` | list  | none     | Public keys available to the signed-file tools          |
-| `revoked`   | list  | none     | Compromised authority keys with recovery heights        |
-| `aliases`   | table | none     | IDs other than a DN, for a peer that is not RANet3      |
+| Key         | Value | Default  | Meaning                                            |
+| ----------- | ----- | -------- | -------------------------------------------------- |
+| `key`       | path  | required | This node's private key, a PKCS8 PEM Ed25519 file  |
+| `trust`     | path  | required | A signed [trust snapshot](trust.md) in COSE_Sign1  |
+| `authority` | list  | none     | Public keys eligible to sign the snapshot          |
+| `revoked`   | list  | none     | Compromised authority keys with recovery heights   |
+| `aliases`   | table | none     | IDs other than a DN, for a peer that is not RANet3 |
 
 - At startup the daemon waits for the files `key` and `trust` name to exist, as
   [restarts and the network](service.md#restarts-and-the-network) describes. A
   reload never waits for either.
+
+At least 1 `auth.authority` key is required to start. The daemon verifies the
+signed file against eligible keys, selects it against its stored snapshot and
+persists the one it serves, as
+[signed documents and running nodes](trust.md#signed-documents-and-running-nodes)
+describes.
 
 ### Authority keys
 
@@ -141,8 +146,8 @@ The TOML shape is `authority = ["<public key>"]` and
 and JSON use the same `auth` keys with a string array and an array of
 `key`/`height` objects. Replace the angle-bracket placeholders with canonical
 base64 DER keys. The
-[signed document boundary](trust.md#signed-documents-and-running-nodes)
-distinguishes load-time checks from what the running node uses.
+[signed document rules](trust.md#signed-documents-and-running-nodes) describe
+how the daemon uses eligible and compromised keys.
 
 ### `auth.aliases`
 
@@ -374,10 +379,10 @@ node = { "example/gateway" = 300 }  # by organization/name
   An organization is written as the trust document writes it. A node is
   `organization/name`, with no serial. A node of this node's own organization
   may be named. This node itself is refused.
-- A node key is only as strong as its organization's key. IKE proves the
-  organization a peer belongs to, and the name inside it is asserted: every
-  holder of that organization's key can claim any of its names, and so take the
-  amount set for another of them.
+- IKE verifies a peer against the key in that node's own entry of the
+  [trust document](trust.md#node). Only peers whose entries share a key can
+  claim one another's names and take the amounts set for those names, subject to
+  the responder's [own-node refusal](trust.md#node).
 - A reload applies a change, as [reloading](reloading.md) describes for
   `cap.babel`.
 
@@ -715,9 +720,9 @@ rekey that offers no such entry is refused with `NO_PROPOSAL_CHOSEN`. Once a
 reload leaves the SA's entry out, a rekey may run any entry of `kex`. An IKE SA
 rekey this node starts runs its key exchange in the SA's group while one of the
 entries it may run has that group, and a peer's rekey whose key exchange is in
-the SA's group keeps the SA's entry while `kex` holds it. `ranet3 sessions` and
-the `ike.session.established` event name the transforms each session runs, an
-IKE SA's joined entry with its `+`, such as `x25519+mlkem768`.
+the SA's group keeps the SA's entry while `kex` holds it. The `ranet3 sessions`
+command and the `ike.session.established` event name the transforms each session
+runs, an IKE SA's joined entry with its `+`, such as `x25519+mlkem768`.
 
 A reload applies the lists to the next exchange, as
 [reloading](reloading.md#capcrypto) describes. An SA holding a cipher or a kex

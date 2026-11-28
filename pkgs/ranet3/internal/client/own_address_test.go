@@ -12,6 +12,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // a node started on a table hands its mesh the addresses cap.table assigns as those its tun holds, so a read to one goes back into the tun
@@ -21,15 +22,23 @@ func TestNodeHandsTheMeshTheAddressesItsTunHolds(t *testing.T) {
 	dir := t.TempDir()
 	cfg.Link.Port = freeUDPPort(t)
 	cfg.Auth.Key = filepath.Join(dir, "key.pem")
-	cfg.Auth.Trust = filepath.Join(dir, "registry.json")
+	cfg.Auth.Trust = filepath.Join(dir, "trust.cose")
+	cfg.Auth.Authority = []string{syntheticAuthority(t)}
 	writeKey(t, cfg.Auth.Key, privateKey)
-	writeRegistry(t, cfg.Auth.Trust, reg)
+	firstSignedRoster(t, cfg.Auth.Trust, reg)
 	cfg.Cap.Table = tableOf("192.0.2.5/32", "3fff:1::5/128")
 	cfg.Cap.Route = &babel.Routes{Announce: announce("192.0.2.0/24", "3fff:1::/48")}
-	c, err := newClient(cfg, privateKey, trust(t, reg), netstack.NewRoutesOnly(), nil, events.New())
+	loaded, err := LoadTrust(cfg, dir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
+		return ValidateTrustReplacement(cfg, privateKey, index)
+	}})
+	if err != nil || !loaded.Applies {
+		t.Fatalf("signed initial trust: %+v, %v", loaded, err)
+	}
+	c, err := newClient(cfg, privateKey, loaded.Index, netstack.NewRoutesOnly(), nil, events.New())
 	if err != nil {
 		t.Fatal(err)
 	}
+	setSignedServing(c, cfg, dir, loaded)
 	t.Cleanup(func() { c.Close() })
 	c.SetReconciler(Reconciler{Table: (&reconcilerStandIn{}).setTable})
 	c.Republish()

@@ -901,7 +901,7 @@ func TestEntryLabCrashHelper(t *testing.T) {
 	leaf := netnstest.JoinThread(t, path)
 	cfg := rulesConfig(t)
 	if err := leaf.Do(func() error {
-		node, err := New(cfg, events.New())
+		node, err := New(cfg, t.TempDir(), events.New())
 		if err != nil {
 			return err
 		}
@@ -1017,7 +1017,7 @@ func TestTUNEntryTableOutlivesAKilledNode(t *testing.T) {
 	var node *Client
 	var border *kernelexit.BorderFilter
 	if err := leaf.Do(func() (err error) {
-		if node, err = New(rulesConfig(t), bus); err != nil {
+		if node, err = New(rulesConfig(t), t.TempDir(), bus); err != nil {
 			return err
 		}
 		border, err = kernelexit.NewBorderFilter(node.config().Border(), node.BorderRuntime())

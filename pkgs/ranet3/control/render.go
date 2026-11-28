@@ -52,7 +52,7 @@ func RenderStatus(w io.Writer, s Status) {
 		{"TUN", fmt.Sprintf("%s MTU %d queues %d", s.TUN, s.MTU, s.Queues)},
 		{"Role", role(s)},
 		{"Forwarding", fmt.Sprintf("IPv4 %s IPv6 %s", onOffUnknown(s.ForwardsIPv4), onOffUnknown(s.ForwardsIPv6))},
-		{"Registry", fmt.Sprintf("%s, %d nodes in %d organizations", s.Registry.Path, s.Registry.Nodes, s.Registry.Organizations)},
+		{"Trust", trustLine(s.Trust)},
 		{"Kernel", kernelLine(s.Kernel)},
 		{"Egress", egressLine(s.Egress)},
 		{"Dialers", fmt.Sprintf("%d running", s.Counts.Dialers)},
@@ -79,6 +79,7 @@ func RenderStatus(w io.Writer, s Status) {
 		rows = slices.Insert(rows, 1, []string{"Down", downLine(*s.Down)})
 	}
 	pairs(w, rows)
+	renderTrustNotes(w, s.Trust)
 	for _, peer := range s.BabelNeighborsDown[:min(len(s.BabelNeighborsDown), statusNeighborNotes)] {
 		fmt.Fprintf(w, "Sessions: Babel neighbor down for %s\n", peer)
 	}
@@ -841,7 +842,7 @@ func onOffUnknown(on *bool) string {
 
 func source(generated bool) string {
 	if generated {
-		return "registry"
+		return "trust"
 	}
 	return "config"
 }

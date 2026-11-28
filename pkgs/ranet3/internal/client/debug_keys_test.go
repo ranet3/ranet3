@@ -366,7 +366,7 @@ func TestDebugViewsCarryNoKeyOfALiveSession(t *testing.T) {
 	// bravo answers and never dials, so both ends hold the one session alpha dials
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	relay := newDeleteRelay(t, alpha, bravo)
 	run(t, alpha, bravo)
 	waitFor(t, convergeBudget, "each node forwarding to the other's prefix", func() bool {
@@ -455,6 +455,7 @@ func TestDebugViewsCarryNoKeyOfALiveSession(t *testing.T) {
 				control.PathDebugSegments: c.DebugSegments(),
 				control.PathDebugSender:   c.DebugSender(""),
 				control.PathDebugUpDown:   c.DebugUpDown(),
+				control.PathDebugTrust:    c.DebugTrust(),
 			}
 			// an end holds the replaced SA from before the walk, drops it once
 			// and never takes it back, so one held after the reads was held

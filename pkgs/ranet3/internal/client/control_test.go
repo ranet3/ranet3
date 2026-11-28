@@ -29,9 +29,9 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
-	"ranet3.com/pkgs/ranet3/internal/registry"
 	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/srv6"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // countedMesh is a mesh whose every transit and segment counter holds a count no other holds
@@ -594,20 +594,23 @@ func TestStatusReportsTheMeshAddressesTheEgressTakes(t *testing.T) {
 // dual-stack node dials a peer reachable over its second family alone
 func TestStatusSaysInitiatorOfANodeWithAPeerToDial(t *testing.T) {
 	address, v6 := "192.0.2.7", "2001:db8::7"
-	beside := func(endpoint registry.Endpoint) registry.Registry {
-		return registry.Registry{{Organization: "example", Nodes: []registry.Node{{CommonName: "node"}, {CommonName: "gateway", Endpoints: []registry.Endpoint{endpoint}}}}}
+	beside := func(endpoint trustdoc.Endpoint) trustdoc.Document {
+		return trustdoc.Document{Nodes: []trustdoc.Node{
+			syntheticNode("example/node"),
+			syntheticNode("example/gateway", endpoint),
+		}}
 	}
-	alone := registry.Registry{{Organization: "example", Nodes: []registry.Node{{CommonName: "node"}}}}
-	dialable := beside(registry.Endpoint{SerialNumber: "1", AddressFamily: "ip4", Address: &address, Port: 13000})
-	otherFamily := beside(registry.Endpoint{SerialNumber: "1", AddressFamily: "ip6", Address: &v6, Port: 13000})
-	unaddressed := beside(registry.Endpoint{SerialNumber: "1", AddressFamily: "ip4", Port: 13000})
+	alone := trustdoc.Document{Nodes: []trustdoc.Node{syntheticNode("example/node")}}
+	dialable := beside(syntheticEndpoint("1", "ip4", &address, 13000))
+	otherFamily := beside(syntheticEndpoint("1", "ip6", &v6, 13000))
+	unaddressed := beside(syntheticEndpoint("1", "ip4", nil, 13000))
 	pinned := config.Dial{To: []identity.Identity{identity.MustParse("example/gateway:1")}}
 	node := config.Dial{To: []identity.Identity{identity.MustParse("example/gateway")}}
 	v4, dualStack := []config.Endpoint{{Serial: "0", Family: "ip4"}}, []config.Endpoint{{Serial: "0", Family: "ip4"}, {Serial: "1", Family: "ip6"}}
 	for name, test := range map[string]struct {
 		local []config.Endpoint
 		dial  config.Dial
-		trust registry.Registry
+		trust trustdoc.Document
 		want  bool
 	}{
 		"listening alone":                                                       {local: v4, trust: dialable},
@@ -626,8 +629,8 @@ func TestStatusSaysInitiatorOfANodeWithAPeerToDial(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := writable(t)
-			c.cfg.Store(&config.Config{Node: identity.MustParse("example/node"), Link: config.Link{Listen: true, Endpoints: test.local}, Dial: test.dial})
-			c.storeIndex(trust(t, test.trust))
+			setServingConfig(c, &config.Config{Node: identity.MustParse("example/node"), Link: config.Link{Listen: true, Endpoints: test.local}, Dial: test.dial})
+			setServingIndex(c, trust(t, test.trust))
 			if got := c.Status().Initiator; got != test.want {
 				t.Errorf("the status reports initiator %v, want %v", got, test.want)
 			}
@@ -647,7 +650,7 @@ func TestSessionsReportTheRoleOfEachEndAndThePreferenceOfBoth(t *testing.T) {
 			}
 			quiet := *answerer.cfg
 			quiet.Dial.To = nil
-			answerer.client.cfg.Store(&quiet)
+			setServingConfig(answerer.client, &quiet)
 			run(t, alpha, bravo)
 			var dialed, answered []control.Session
 			waitFor(t, convergeBudget, "one session at each end", func() bool {
@@ -669,20 +672,20 @@ func TestSessionsReportTheRoleOfEachEndAndThePreferenceOfBoth(t *testing.T) {
 
 // a dial.all peer is dialed at its node and held at the endpoint that answered, so its row is connected through the session's node and local endpoint
 func TestPeersMatchSessionsByNodeAndLocalEndpoint(t *testing.T) {
-	endpoints := func(serials ...string) []registry.Endpoint {
-		var out []registry.Endpoint
+	endpoints := func(serials ...string) []trustdoc.Endpoint {
+		var out []trustdoc.Endpoint
 		for i, serial := range serials {
-			out = append(out, registry.Endpoint{SerialNumber: serial, AddressFamily: []string{"ip4", "ip6"}[i], Port: 13000})
+			out = append(out, syntheticEndpoint(serial, []string{"ip4", "ip6"}[i], nil, 13000))
 		}
 		return out
 	}
 	c := testClient(t)
-	c.storeIndex(trust(t, registry.Registry{{Organization: "example", Nodes: []registry.Node{
-		{CommonName: "local", Endpoints: endpoints("0", "1")},
-		{CommonName: "gateway", Endpoints: endpoints("1", "2")},
-		{CommonName: "other", Endpoints: endpoints("0", "3")},
-	}}}))
-	c.cfg.Store(&config.Config{
+	setServingIndex(c, trust(t, trustdoc.Document{Nodes: []trustdoc.Node{
+		syntheticNode("example/local", endpoints("0", "1")...),
+		syntheticNode("example/gateway", endpoints("1", "2")...),
+		syntheticNode("example/other", endpoints("0", "3")...),
+	}}))
+	setServingConfig(c, &config.Config{
 		Node: identity.MustParse("example/local"),
 		Link: config.Link{Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}, {Serial: "1", Family: "ip6"}}},
 		Dial: config.Dial{To: []identity.Identity{identity.MustParse("example/gateway:1")}, All: true},

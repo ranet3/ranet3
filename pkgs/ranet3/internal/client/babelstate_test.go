@@ -21,7 +21,7 @@ import (
 func stateNode(t *testing.T, name, dir string) (*Client, *events.Bus) {
 	t.Helper()
 	c := writable(t)
-	c.cfg.Store(&config.Config{Node: identity.MustParse("example/" + name)})
+	setServingConfig(c, &config.Config{Node: identity.MustParse("example/" + name)})
 	if err := c.SetStateDir(dir); err != nil {
 		t.Fatal(err)
 	}

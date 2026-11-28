@@ -15,13 +15,12 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/egress"
-	kernelexit "ranet3.com/pkgs/ranet3/internal/egress/kernel"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
-	"ranet3.com/pkgs/ranet3/internal/registry"
 	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/srv6"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
@@ -33,7 +32,8 @@ func (c *Client) syncPeers() (stopped []*dialer) {
 	c.dialersMu.Lock()
 	defer c.dialersMu.Unlock()
 	// read under the lock, since Run and every SIGHUP may call this at once and a set read before it may be stale when installed
-	cfg := c.config()
+	view := c.serving.Load()
+	cfg := view.cfg
 	if !c.onMeshLocked() {
 		for path, running := range c.dialers {
 			running.cancel()
@@ -43,7 +43,7 @@ func (c *Client) syncPeers() (stopped []*dialer) {
 		return stopped
 	}
 	wanted := make(map[string]struct{})
-	for _, d := range dials(cfg, c.index()) {
+	for _, d := range dials(cfg, view.index) {
 		wanted[d.path] = struct{}{}
 		if _, running := c.dialers[d.path]; running {
 			continue
@@ -84,6 +84,7 @@ func (c *Client) ReloadFrom(path string) (err error) {
 		return err
 	}
 	var applied []string
+	var stage string
 	defer func() {
 		attrs := []slog.Attr{slog.String("path", path)}
 		if len(applied) > 0 {
@@ -91,47 +92,64 @@ func (c *Client) ReloadFrom(path string) (err error) {
 		}
 		if err != nil {
 			attrs = append(attrs, slog.String("err", err.Error()))
+			if stage != "" {
+				attrs = append(attrs, slog.String("stage", stage))
+			}
 		}
 		c.events.Emit("daemon.reload", "", attrs...)
 	}()
+	oldView := c.serving.Load()
+	old := oldView.cfg
 	cfg, err := config.Load(path)
 	if err != nil {
+		c.refusedTrust(TrustResult{Record: c.loader, Refused: &TrustRefusal{Reason: "config error", At: time.Now().UTC()}})
 		return err
 	}
-	x, err := registry.Load(cfg.Auth.Trust)
+	var tun tunPlan
+	var validation membershipProblems
+	result, err := LoadTrust(cfg, c.trustDir, c.loader, oldView.held, &TrustChecks{
+		Base: func(next *config.Config) error {
+			if err := c.sameIdentityKey(next.Auth.Key); err != nil {
+				return err
+			}
+			if err := c.borderRefusal(next.Border()); err != nil {
+				return err
+			}
+			if err := refuseForwardedHere(next, c.Mesh.Name, c.network); err != nil {
+				return err
+			}
+			if err := reloadable(old, next); err != nil {
+				return err
+			}
+			var err error
+			tun, err = c.planTUN(old, next)
+			return err
+		},
+		Members: func(index *trustdoc.Index) error {
+			var err error
+			validation, err = checkMembership(cfg, c.privateKey, trustMembers{index})
+			return err
+		},
+	})
 	if err != nil {
+		c.refusedTrust(TrustResult{Record: c.loader, Refused: &TrustRefusal{Reason: "config error", At: time.Now().UTC()}})
 		return err
 	}
-	if err := c.sameIdentityKey(cfg.Auth.Key); err != nil {
-		return err
+	if result.Record != nil {
+		c.loader = result.Record
 	}
-	validation, err := checkMembership(cfg, c.privateKey, registryMembers{x})
-	if err != nil {
-		return err
+	if !result.Applies || result.Index == nil {
+		c.refusedTrust(result)
+		emitTrustEvents(c.events, result)
+		if result.Row == trustdoc.D19 && result.failureErr != nil {
+			return fmt.Errorf("trust: reload refused: %s: %w", result.Row, result.failureErr)
+		}
+		return fmt.Errorf("trust: reload refused: %s: %s", result.Row, result.Failure)
 	}
-	if err := refuseEgressAdvertisedUnconditionally(cfg); err != nil {
-		return err
-	}
-	if err := refuseExitModeHere(cfg); err != nil {
-		return err
-	}
-	if err := refuseExitUnentered(cfg, kernelexit.EntryRuns, carriesEgress); err != nil {
-		return err
-	}
-	// ahead of retable, the last refusal, so a refused file changes nothing
-	if err := c.borderRefusal(cfg.Border()); err != nil {
-		return err
-	}
-	if err := refuseForwardedHere(cfg, c.Mesh.Name, c.network); err != nil {
-		return err
-	}
-	old := c.config()
-	if err := reloadable(old, cfg); err != nil {
-		return err
-	}
-	tun, err := c.planTUN(old, cfg)
-	if err != nil {
-		return err
+	x := result.Index
+	held := result.Prepared
+	if held == nil {
+		held = result.Held
 	}
 	// The reconciler commits only after the keyed policy reads back. If the
 	// border still refuses its handoff, restore the prior kernel capability
@@ -139,6 +157,10 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	retabled := false
 	if !sameTable(old, cfg) || cfg.Cap.Table != nil && (!sameOverlay(old, cfg) || !sameExit(old, cfg) || !sameExitMode(old, cfg) || !sameExitPath(old, cfg)) {
 		if err := c.retable(old, cfg); err != nil {
+			stage = "retable"
+			result.ApplyFailure(stage)
+			c.refusedTrust(result)
+			emitTrustEvents(c.events, result)
 			return err
 		}
 		retabled = true
@@ -160,8 +182,12 @@ func (c *Client) ReloadFrom(path string) (err error) {
 			restoreErr = errors.Join(restoreErr, c.retable(cfg, old))
 		}
 		if restoreErr != nil {
-			return fmt.Errorf("config: reload failed and the old policy could not be restored: %w", errors.Join(err, restoreErr))
+			err = fmt.Errorf("config: reload failed and the old policy could not be restored: %w", errors.Join(err, restoreErr))
 		}
+		stage = "reborder"
+		result.ApplyFailure(stage)
+		c.refusedTrust(result)
+		emitTrustEvents(c.events, result)
 		return err
 	}
 	// a peer the trust document cannot support is skipped rather than refused
@@ -169,15 +195,15 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	peers := effectivePeers(cfg, x)
 	warnReloadMembership(validation)
 
-	literals := !slices.Equal(c.index().Underlay(), x.Underlay())
-	c.storeIndex(x)
+	literals := !slices.Equal(oldView.index.Underlay(), x.Underlay())
+	c.sessions.publishAndRevoke(func() {
+		c.serving.Store(&servingState{cfg: cfg, held: held, index: x, result: frozenTrust(result, held)})
+	})
 	if literals {
 		c.endpointsChanged()
 	}
-	c.cfg.Store(cfg)
-	// the trust document decides who may connect
-	// so it decides who may stay
-	c.sessions.revoke()
+	warnKeyless(cfg, x)
+	emitTrustEvents(c.events, result)
 	// every exchange from here reads the cap.crypto lists just stored
 	// and every live session checks the SAs it holds against them
 	c.sessions.resuite()
@@ -216,7 +242,7 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	if tunErr != nil {
 		return tunErr
 	}
-	_, nodes := x.Size()
+	nodes := len(x.Nodes())
 	applied = changedCapabilities(old, cfg)
 	slog.Info(fmt.Sprintf("reloaded %s: %d peers, %d nodes in the trust document", path, len(peers), nodes))
 	warnUnbordered(cfg.Border(), hostForwarding)

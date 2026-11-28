@@ -130,22 +130,26 @@ func TestStartupRefusesAnAliasTheTrustDocumentCannotBack(t *testing.T) {
 			`config: auth.aliases.local "example/gateway:9" names example/gateway:9, an endpoint the trust document does not list`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cfg, privateKey, reg := runtimeFixture(t)
+			cfg, privateKey, document := runtimeFixture(t)
 			cfg.Auth.Aliases = test.aliases
-			if err := validateRuntimeConfig(cfg, privateKey, trust(t, reg)); err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("the start was answered %v, want a refusal naming %q", err, test.want)
+			dir := signedRuntimeFixture(t, cfg, privateKey, document)
+			result, err := LoadTrust(cfg, dir, nil, nil, nil)
+			if result.Applies || err != nil || !strings.Contains(result.Failure, test.want) {
+				t.Fatalf("the start was answered %+v, %v, want a refusal naming %q", result, err, test.want)
 			}
 		})
 	}
-	cfg, privateKey, reg := runtimeFixture(t)
+	cfg, privateKey, document := runtimeFixture(t)
 	cfg.Auth.Aliases = ike.Aliases{
 		Remote: ike.RemoteAliases{FQDN: map[string]identity.Identity{
 			"gw.example.net": identity.MustParse("example/gateway:1"), "laptop.example.net": identity.MustParse("example/local:0"),
 		}},
 		Local: map[string]ike.LocalAlias{"example/gateway": {FQDN: "laptop.example.net"}, "example/gateway:1": {Email: "ops@example.net"}},
 	}
-	if err := validateRuntimeConfig(cfg, privateKey, trust(t, reg)); err != nil {
-		t.Errorf("aliases naming what the trust document holds stopped the start: %v", err)
+	dir := signedRuntimeFixture(t, cfg, privateKey, document)
+	result, err := LoadTrust(cfg, dir, nil, nil, nil)
+	if err != nil || !result.Applies {
+		t.Errorf("aliases naming what the trust document holds stopped the start: %+v, %v", result, err)
 	}
 }
 

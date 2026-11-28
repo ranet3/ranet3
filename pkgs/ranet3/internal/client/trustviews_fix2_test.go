@@ -7,12 +7,15 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
@@ -164,6 +167,28 @@ func TestTrustLoadedD24QualifiersFromVerifiedSnapshots(t *testing.T) {
 			status := result.Status(f.cfg)
 			if !equalTrustAttrs(result.Events[0].Attrs, attrs) || status == nil || status.Reset == nil || status.Reset.Ready != keyFingerprint(f.oldKey.DER) || status.Reset.Waits != "" || status.Refused == nil || status.Refused.Reason != "stored signer compromised" {
 				t.Fatalf("D24 fields: %+v, status %+v, want %+v", result.Events, status, attrs)
+			}
+			if status.FileMeshStatus != "file of another mesh" ||
+				tc.field == "floor_status" && (status.FloorStatus != tc.value || status.StoredHeightStatus != "") ||
+				tc.field == "stored_height_status" && (status.StoredHeightStatus != tc.value || status.FloorStatus != "") {
+				t.Fatalf("status lost the D24 qualifiers: %+v", status)
+			}
+			encoded, err := json.Marshal(control.Status{Trust: status})
+			if err != nil || !bytes.Contains(encoded, []byte(`"`+tc.field+`"`)) ||
+				!bytes.Contains(encoded, []byte(`"file_mesh_status"`)) {
+				t.Fatalf("D24 qualifiers missing from the status JSON: %s, %v", encoded, err)
+			}
+			var received control.Status
+			if err := json.Unmarshal(encoded, &received); err != nil {
+				t.Fatal(err)
+			}
+			var text bytes.Buffer
+			control.RenderStatus(&text, received)
+			for _, phrase := range []string{"Trust: " + tc.value, "Trust: file of another mesh",
+				"Trust: reset store ready for " + keyFingerprint(f.oldKey.DER)} {
+				if !strings.Contains(text.String(), phrase) {
+					t.Errorf("status text %q omitted %q", text.String(), phrase)
+				}
 			}
 		})
 	}

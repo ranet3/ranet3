@@ -4,7 +4,7 @@
 title: "Repository layout"
 description: "Where everything lives in the repository."
 created: 2026-10-03
-updated: 2026-11-19
+updated: 2026-11-29
 order: 10
 ---
 
@@ -20,7 +20,8 @@ REUSE.toml              the licenses of flake.lock and the test keys, which carr
 readme.md               the front page of the repository
 .envrc                  direnv's entry to the flake's default dev shell
 .gitattributes          line endings and diff drivers by file type
-.gitignore              build results, test binaries, local keys and registries
+.gitignore              build results, test binaries, root-level PEM files
+                        and files named trust.cose
 .github/workflows/      ci.yaml runs the flake through atelier, merge.yaml merges bot
                         pull requests whose checks pass, pages.yaml deploys raweb3
 .github/dependabot.yaml weekly updates of the actions and the flake inputs
@@ -48,8 +49,8 @@ pkgs/templ/             templ, built with go_latest
 
 The Go module has 1 dependency set. Its packages at the top of `pkgs/ranet3` are
 the ones another program can import: `control`, `esp`, `identity`, `ike`,
-`sadr`, `schema`, `srv6` and `transport`. Everything under `internal/` is this
-program's own. Go commands run from `pkgs/ranet3`.
+`sadr`, `schema`, `srv6`, `transport` and `trust`. Everything under `internal/`
+is this program's own. Go commands run from `pkgs/ranet3`.
 
 | Directory                    | What it holds                                                                                                                                                                                                 |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -62,6 +63,7 @@ program's own. Go commands run from `pkgs/ranet3`.
 | `schema`                     | the scalar spellings a config file is written in, and which routes count as a default                                                                                                                         |
 | `srv6`                       | SRv6 in userspace: the routing header (RFC 8754), H.Encaps, End and End.DT46 (RFC 8986)                                                                                                                       |
 | `transport`                  | the UDP sockets on 1 port for both IKE and ESP                                                                                                                                                                |
+| `trust`                      | the signed trust document, authorities, snapshot order and on-disk store                                                                                                                                      |
 | `examples`                   | `config.toml`, `config.json` and `config.yaml`, which the `internal/config` tests parse                                                                                                                       |
 | `internal/babel`             | the Babel speaker (RFC 8966)                                                                                                                                                                                  |
 | `internal/bubble`            | runs a test in a `testing/synctest` bubble bounded in real time, imported by test files alone                                                                                                                 |
@@ -88,7 +90,6 @@ program's own. Go commands run from `pkgs/ranet3`.
 | `internal/packet`            | checks and edits the IP packets the dataplane forwards: the IP envelope, an IPv4 header's checks, TTL and options, ECN fields, fragments of either family, ICMPv4 errors and the addresses no router forwards |
 | `internal/pbt`               | the settings every property test runs under                                                                                                                                                                   |
 | `internal/pf`                | writes and reads back, through `pfctl`, the antispoof filter's rules and table in a pf anchor on macOS, and holds the reference that keeps pf on                                                              |
-| `internal/registry`          | reads ranet's `registry.json` and Ed25519 key files, with a fixture in `testdata`                                                                                                                             |
 | `internal/statefile`         | the file lock and the whole-file write of the daemon's state files: the record of the pf reference, the control socket's lock, the down flag and the Babel state                                              |
 | `internal/underlay`          | the one way each platform keeps a socket out of the mesh, the `Prepare` the transport, the resolver and the userspace exit take from their caller                                                             |
 | `internal/version`           | the build's version and revision                                                                                                                                                                              |

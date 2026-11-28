@@ -226,7 +226,7 @@ func TestForwardRefusesTheTunAndTheUplinkAtStartAndAtReload(t *testing.T) {
 		next := *c.config()
 		next.Cap.Exit = cfg.Cap.Exit
 		writeConfig(t, path, &next)
-		if err := c.ReloadFrom(path); err == nil || says == nil || err.Error() != says.Error() {
+		if err := c.ReloadFrom(path); err == nil || says == nil || err.Error() != "trust: reload refused: D19: "+says.Error() {
 			t.Errorf("a reload forwarding %s was refused with %v, want %v", entry, err, says)
 		}
 		if len(reconciler.tables) != 0 || c.config().Cap.Exit != nil {

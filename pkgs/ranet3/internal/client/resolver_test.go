@@ -33,8 +33,8 @@ var errRefusedByTheTest = errors.New("refused by the test's prepare")
 // toward. The prepare refuses every socket, so no query leaves the host.
 func TestEndpointQueryTakesTheNodesPrepare(t *testing.T) {
 	cfg, privateKey, reg := runtimeFixture(t)
-	name := "gateway.example.org."
-	reg[0].Nodes[1].Endpoints[0].Address = &name
+	name := "gateway.example.org"
+	reg.Nodes[1].Endpoints[0].Address = &name
 	c := testClientOf(t, cfg, privateKey, reg)
 	ctx, cancel := context.WithTimeout(c.ctx, refusedDials)
 	defer cancel()
@@ -52,7 +52,7 @@ func TestEndpointQueryTakesTheNodesPrepare(t *testing.T) {
 	bus := c.events
 	for _, peer := range []identity.Identity{cfg.Dial.To[0], cfg.Dial.To[0].Node()} {
 		before := len(readied)
-		if err := c.connectPeer(ctx, dialTo(t, cfg, peer), slog.LevelInfo); err == nil {
+		if err := c.connectPeer(ctx, dialTo(t, cfg, c.index(), peer), slog.LevelInfo); err == nil {
 			t.Fatalf("dialing %s resolved %s with every query refused", peer, name)
 		}
 		if len(readied) == before {

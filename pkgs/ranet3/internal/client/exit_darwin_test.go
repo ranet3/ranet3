@@ -7,7 +7,6 @@ package client
 
 import (
 	"log/slog"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/logtest"
 	"ranet3.com/pkgs/ranet3/schema"
-	"ranet3.com/pkgs/ranet3/srv6"
 )
 
 // macExitStart is a node running the reconciler, with an IPv6 address inside
@@ -43,11 +41,17 @@ func TestExitModeRefusesWhatThisBuildLacksAtTheStartAndAtReload(t *testing.T) {
 		{kernel.ExitMode{Fallback: kernel.FallbackNone, Inbound: []string{"22/tcp"}}, inbound},
 		{kernel.ExitMode{Via: macVia, Inbound: []string{"22/tcp"}, LAN: []schema.Prefix{schema.MustPrefix("198.51.100.0/24")}}, inbound},
 	} {
-		cfg, privateKey, reg := runtimeFixture(t)
+		cfg, privateKey, document := runtimeFixture(t)
 		macExitStart(cfg)
 		cfg.Cap.Exit = &c.mode
-		if err := validateRuntimeConfig(cfg, privateKey, trust(t, reg)); err == nil || err.Error() != c.want {
-			t.Errorf("the start under %+v was refused with %v, want %q", c.mode, err, c.want)
+		dir := signedRuntimeFixture(t, cfg, privateKey, document)
+		result, err := LoadTrust(cfg, dir, nil, nil, nil)
+		reason := result.Failure
+		if err != nil {
+			reason = err.Error()
+		}
+		if result.Applies || reason != c.want {
+			t.Errorf("the start under %+v was refused with %+v, %v, want %q", c.mode, result, err, c.want)
 		}
 
 		node, path, reconciler, _ := reloadOf(t, macExitStart)
@@ -76,11 +80,13 @@ func TestExitModeThisBuildHasStartsAndReloads(t *testing.T) {
 		{Via: macVia, Fallback: kernel.FallbackUplink},
 		{Via: macVia},
 	} {
-		cfg, privateKey, reg := runtimeFixture(t)
+		cfg, privateKey, document := runtimeFixture(t)
 		macExitStart(cfg)
 		cfg.Cap.Exit = &mode
-		if err := validateRuntimeConfig(cfg, privateKey, trust(t, reg)); err != nil {
-			t.Errorf("the start under %+v was refused: %v", mode, err)
+		dir := signedRuntimeFixture(t, cfg, privateKey, document)
+		result, err := LoadTrust(cfg, dir, nil, nil, nil)
+		if err != nil || !result.Applies {
+			t.Errorf("the start under %+v was refused: %+v, %v", mode, result, err)
 		}
 
 		node, path, reconciler, _ := reloadOf(t, macExitStart)
@@ -151,18 +157,16 @@ func TestForwardingMacUnderTheModeIsWarnedAtTheStartAndAtReload(t *testing.T) {
 		logtest.SetDefault(t, slog.New(slog.NewTextHandler(&started, nil)))
 		cfg, privateKey, reg := runtimeFixture(t)
 		start(cfg)
-		dir := t.TempDir()
-		cfg.Auth.Key, cfg.Auth.Trust = filepath.Join(dir, "key.pem"), filepath.Join(dir, "registry.json")
-		writeKey(t, cfg.Auth.Key, privateKey)
-		writeRegistry(t, cfg.Auth.Trust, reg)
-		cfg.Cap.Segment = &srv6.Segments{Steer: []srv6.Steer{{}}}
-		bus := events.New()
-		if node, err := New(cfg, bus); err == nil {
-			node.Close()
-			t.Fatalf("case %d: a node steering by an entry selecting nothing started", i)
-		} else if !strings.Contains(err.Error(), "cap.segment steer") {
-			t.Fatalf("case %d: the start was refused before the warnings with %v", i, err)
+		dir := signedRuntimeFixture(t, cfg, privateKey, reg)
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("case %d: the start configuration is invalid: %v", i, err)
 		}
+		result, err := LoadTrust(cfg, dir, nil, nil, nil)
+		if err != nil || !result.Applies || result.Index == nil {
+			t.Fatalf("case %d: signed start refused before the warnings: %+v, %v", i, result, err)
+		}
+		bus := events.New()
+		warnStart(cfg, &result, bus)
 		check("the start", &started, bus)
 
 		var reloaded syncBuffer

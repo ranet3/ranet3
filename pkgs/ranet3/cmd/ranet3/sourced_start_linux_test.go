@@ -41,7 +41,7 @@ func TestSourcedStartRefusesForeignOccupancyBeforeConstructors(t *testing.T) {
 				}
 				return errors.New("kernel: foreign sourced occupant")
 			}
-			s.node = func(*config.Config, *events.Bus) (*client.Client, error) {
+			s.node = func(*config.Config, string, *events.Bus) (*client.Client, error) {
 				constructed++
 				return nil, errors.New("node constructed after refusal")
 			}
@@ -66,7 +66,7 @@ func TestKeylessStartDoesNotPreflightSourcedOwnership(t *testing.T) {
 		t.Error("keyless start read sourced ownership")
 		return errors.New("unexpected sourced preflight")
 	}
-	s.node = func(*config.Config, *events.Bus) (*client.Client, error) {
+	s.node = func(*config.Config, string, *events.Bus) (*client.Client, error) {
 		constructed++
 		return nil, errors.New("node constructed for the keyless start")
 	}

@@ -7,6 +7,8 @@ package client
 
 import (
 	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/base64"
 	"fmt"
 	"maps"
 	"slices"
@@ -17,14 +19,14 @@ import (
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/pbt"
-	"ranet3.com/pkgs/ranet3/internal/registry"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // trustPool is the nodes the sessions of these properties are with, in two organizations that both name a node a
 var trustPool = [...]struct{ org, name string }{{"alpha", "a"}, {"alpha", "b"}, {"bravo", "a"}, {"bravo", "c"}}
 
 // trustKeys is the keys a trust holds a node under and a session was verified with
-var trustKeys = []ed25519.PublicKey{seeded(1), seeded(2), seeded(3)}
+var trustKeys = []ed25519.PublicKey{seeded(1), seeded(2), seeded(3), seeded(4), seeded(5), seeded(6)}
 
 // what a reload does to one node of the pool
 const (
@@ -48,7 +50,7 @@ type trustedNode struct {
 func (node trustedNode) refusal(key int) string {
 	switch {
 	case !node.listed:
-		return fmt.Sprintf("registry: %s/%s is not in the trust document", node.org, node.name)
+		return fmt.Sprintf("trust: %s/%s is not in the document", node.org, node.name)
 	case node.key != key:
 		return fmt.Sprintf("the trust document holds another key for %s/%s", node.org, node.name)
 	}
@@ -59,11 +61,15 @@ func (node trustedNode) refusal(key int) string {
 func drawReload(ht *hegel.T) (before, after []trustedNode) {
 	rotation := hegel.Draw(ht, pbt.Spanning(0, reloadChanges-1))
 	for i, node := range trustPool {
-		was := trustedNode{org: node.org, name: node.name, listed: true, key: hegel.Draw(ht, pbt.Spanning(0, len(trustKeys)-1)), serials: []string{"0", "1"}}
+		first := 0
+		if node.org == "bravo" {
+			first = 3
+		}
+		was := trustedNode{org: node.org, name: node.name, listed: true, key: first + hegel.Draw(ht, pbt.Spanning(0, 2)), serials: []string{"0", "1"}}
 		now := was
 		switch (i + rotation) % reloadChanges {
 		case changesKey:
-			now.key = (was.key + hegel.Draw(ht, pbt.Spanning(1, len(trustKeys)-1))) % len(trustKeys)
+			now.key = first + (was.key-first+hegel.Draw(ht, pbt.Spanning(1, 2)))%3
 		case dropsNode:
 			now.listed = false
 		case renumbersSerial:
@@ -75,19 +81,25 @@ func drawReload(ht *hegel.T) (before, after []trustedNode) {
 }
 
 // indexOf is the trust document holding nodes as they say, one block for each node it lists
-func indexOf(ht *hegel.T, nodes []trustedNode) *registry.Index {
-	var document registry.Registry
+func indexOf(ht *hegel.T, nodes []trustedNode) *trustdoc.Index {
+	var document trustdoc.Document
 	for _, node := range nodes {
 		if !node.listed {
 			continue
 		}
-		listed := registry.Node{CommonName: node.name}
-		for _, serial := range node.serials {
-			listed.Endpoints = append(listed.Endpoints, registry.Endpoint{SerialNumber: serial, AddressFamily: "ip4", Port: 13000})
+		der, err := x509.MarshalPKIXPublicKey(trustKeys[node.key])
+		if err != nil {
+			ht.Fatal(err)
 		}
-		document = append(document, registry.Organization{Organization: node.org, PublicKey: keyPEM(trustKeys[node.key]), Nodes: []registry.Node{listed}})
+		key := base64.StdEncoding.EncodeToString(der)
+		listed := trustdoc.Node{Name: node.org + "/" + node.name, Key: &key}
+		for _, serial := range node.serials {
+			id := serial
+			listed.Endpoints = append(listed.Endpoints, trustdoc.Endpoint{ID: &id, Family: "ip4", Port: 13000})
+		}
+		document.Nodes = append(document.Nodes, listed)
 	}
-	x, err := registry.New(document)
+	x, err := trustdoc.NewIndex(document)
 	if err != nil {
 		ht.Fatalf("%v", err)
 	}

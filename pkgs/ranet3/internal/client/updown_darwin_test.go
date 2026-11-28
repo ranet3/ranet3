@@ -26,7 +26,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
-	"ranet3.com/pkgs/ranet3/internal/registry"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // The first two tests here run a darwin node on the recorded machine of daemon_darwin_test.go and need no privilege
@@ -69,17 +69,23 @@ func tryDownable(t *testing.T, host *recordedKernel, stateDir string) (*daemon, 
 	t.Helper()
 	cfg := newDaemonFile(t).load(t, true)
 	cfg.Dial = config.Dial{}
-	reg, err := registry.Load(cfg.Auth.Trust)
-	if err != nil {
-		t.Fatal(err)
+	// A zero-dial node must listen to pass validation, and its responder sends nothing unless contacted.
+	cfg.Link.Listen = true
+	key := daemonIdentity(t, cfg)
+	loaded, err := LoadTrust(cfg, stateDir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
+		return ValidateTrustReplacement(cfg, key, index)
+	}})
+	if err != nil || !loaded.Applies {
+		t.Fatalf("signed initial trust: %+v, %v", loaded, err)
 	}
 	mesh := netstack.NewRoutesOnly()
 	mesh.Name = "mesh0"
 	t.Cleanup(mesh.Close)
-	node, err := newClient(cfg, daemonIdentity(t, cfg), reg, mesh, host, events.New())
+	node, err := newClient(cfg, key, loaded.Index, mesh, host, events.New())
 	if err != nil {
 		return nil, err
 	}
+	setSignedServing(node, cfg, stateDir, loaded)
 	t.Cleanup(node.Close)
 	if err := node.SetStateDir(stateDir); err != nil {
 		t.Fatal(err)
@@ -259,12 +265,13 @@ func startUTUN(t *testing.T, stateDir string) *utunNode {
 	t.Helper()
 	keepSwitchRejects(t)
 	dir := t.TempDir()
-	keyPath, trustPath, path := filepath.Join(dir, "key.pem"), filepath.Join(dir, "registry.json"), filepath.Join(dir, "config.yaml")
+	keyPath, trustPath, path := filepath.Join(dir, "key.pem"), filepath.Join(dir, "trust.cose"), filepath.Join(dir, "config.yaml")
 	port := freeUDPPort(t)
 	body := fmt.Sprintf(`node: example/laptop
 auth:
   key: %s
   trust: %s
+  authority: [%q]
 link:
   port: %d
   listen: true
@@ -278,7 +285,7 @@ cap:
   table:
     localize: true
     reconcile: 1s
-`, keyPath, trustPath, port, utunAddress.String())
+`, keyPath, trustPath, syntheticAuthority(t), port, utunAddress.String())
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +294,7 @@ cap:
 	if err != nil {
 		t.Fatalf("the configuration this test writes does not load: %v", err)
 	}
-	node, err := New(cfg, events.New())
+	node, err := New(cfg, stateDir, events.New())
 	if err != nil {
 		t.Fatalf("start a node on a utun: %v", err)
 	}

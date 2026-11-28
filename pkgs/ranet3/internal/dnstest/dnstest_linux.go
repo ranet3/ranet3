@@ -30,11 +30,12 @@ import (
 
 // Query is one query the nameserver read: the address it was sent to, the
 // mark it arrived with, all ones where the kernel handed no mark, and its
-// question's type, zero where the query holds no question
+// question's type and name, zero values where the query holds no question
 type Query struct {
 	To   netip.Addr
 	Mark uint32
 	Type dnsmessage.Type
+	Name string
 }
 
 // Nameserver answers every query on port 53 of its addresses with SERVFAIL, so
@@ -148,6 +149,7 @@ func (n *Nameserver) serve(conn *net.UDPConn, address netip.Addr) {
 		if _, err := parser.Start(buf[:size]); err == nil {
 			if question, err := parser.Question(); err == nil {
 				query.Type = question.Type
+				query.Name = question.Name.String()
 			}
 		}
 		n.mu.Lock()

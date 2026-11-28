@@ -11,10 +11,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/x509"
 	"encoding/binary"
-	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -41,9 +38,9 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
-	"ranet3.com/pkgs/ranet3/internal/registry"
 	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/srv6"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 const (
@@ -1195,11 +1192,8 @@ func startLab(t *testing.T, specs []labSpec, links []labLink) []*labNode {
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := x509.MarshalPKIXPublicKey(public)
-	if err != nil {
-		t.Fatal(err)
-	}
-	org := registry.Organization{PublicKey: string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})), Organization: "example"}
+	key := publicKeyText(public)
+	document := trustdoc.Document{Nodes: make([]trustdoc.Node, 0, len(specs))}
 	mesh := meshCounter.Add(1)
 	nodes := make([]*labNode, len(specs))
 	// serials[i][j] is the serial of i's endpoint on its link to j
@@ -1221,33 +1215,28 @@ func startLab(t *testing.T, specs []labSpec, links []labLink) []*labNode {
 		}); err != nil {
 			t.Fatalf("set %s's forwarding: %v", nodes[i].name, err)
 		}
-		org.Nodes = append(org.Nodes, registry.Node{CommonName: nodes[i].name})
+		document.Nodes = append(document.Nodes, trustdoc.Node{Name: "example/" + nodes[i].name, Key: &key, Endpoints: []trustdoc.Endpoint{}})
 	}
 	for _, link := range links {
 		for side, place := range link.places {
-			serial := strconv.Itoa(len(org.Nodes[place].Endpoints))
+			serial := strconv.Itoa(len(document.Nodes[place].Endpoints))
 			serials[place][link.places[1-side]] = serial
 			address := link.ends[side].Addr().String()
-			org.Nodes[place].Endpoints = append(org.Nodes[place].Endpoints, registry.Endpoint{SerialNumber: serial, AddressFamily: "ip4", Address: &address, Port: labMeshPort})
+			document.Nodes[place].Endpoints = append(document.Nodes[place].Endpoints, syntheticEndpoint(serial, "ip4", &address, labMeshPort))
 		}
 	}
 	dir := t.TempDir()
-	registryPath, keyPath := filepath.Join(dir, "registry.json"), filepath.Join(dir, "key.pem")
-	document, err := json.Marshal(registry.Registry{org})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(registryPath, document, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	trustPath, keyPath := filepath.Join(dir, "trust.cose"), filepath.Join(dir, "key.pem")
+	firstSignedRoster(t, trustPath, document)
 	writeKey(t, keyPath, private)
 
 	for i, spec := range specs {
 		node := nodes[i]
 		var body strings.Builder
-		fmt.Fprintf(&body, "node: example/%s\nauth:\n  key: %s\n  trust: %s\nlink:\n  port: %d\n  endpoints:\n", node.name, keyPath, registryPath, labMeshPort)
-		for _, endpoint := range org.Nodes[i].Endpoints {
-			fmt.Fprintf(&body, "    - serial: %q\n      family: ip4\n", endpoint.SerialNumber)
+		fmt.Fprintf(&body, "node: example/%s\nauth:\n  key: %s\n  trust: %s\n  authority: [%q]\nlink:\n  port: %d\n  endpoints:\n",
+			node.name, keyPath, trustPath, syntheticAuthority(t), labMeshPort)
+		for _, endpoint := range document.Nodes[i].Endpoints {
+			fmt.Fprintf(&body, "    - serial: %q\n      family: ip4\n", *endpoint.ID)
 		}
 		body.WriteString("  listen: true\n")
 		if len(spec.dial) != 0 {
@@ -1326,10 +1315,19 @@ func startLab(t *testing.T, specs []labSpec, links []labLink) []*labNode {
 			t.Fatalf("address %s's tun: %v", nodes[i].name, err)
 		}
 	}
-	x := trust(t, registry.Registry{org})
 	for i, node := range nodes {
+		stateDir := filepath.Join(dir, node.name)
+		if err := os.MkdirAll(stateDir, stateDirMode); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := LoadTrust(node.cfg, stateDir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
+			return ValidateTrustReplacement(node.cfg, private, index)
+		}})
+		if err != nil || !loaded.Applies {
+			t.Fatalf("%s: signed initial trust: %+v, %v", node.name, loaded, err)
+		}
 		if err := node.ns.Do(func() (err error) {
-			node.client, err = newClient(node.cfg, private, x, meshes[i], nil, node.events)
+			node.client, err = newClient(node.cfg, private, loaded.Index, meshes[i], nil, node.events)
 			return err
 		}); err != nil {
 			for _, built := range nodes[:i] {
@@ -1337,6 +1335,7 @@ func startLab(t *testing.T, specs []labSpec, links []labLink) []*labNode {
 			}
 			t.Fatalf("build %s: %v", node.name, err)
 		}
+		setSignedServing(node.client, node.cfg, stateDir, loaded)
 		node.client.probeTimeout, node.client.confirmEvery = holeProbeTimeout, holeConfirm
 	}
 	return nodes

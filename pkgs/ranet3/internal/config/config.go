@@ -96,7 +96,7 @@ func Family(spelling string) ike.Family {
 type Auth struct {
 	// Key is this node's own private key, a PKCS8 PEM Ed25519 file.
 	Key string `yaml:"key" json:"key" toml:"key"`
-	// Trust is the document naming who may join, a ranet registry.json today.
+	// Trust is the path of a signed COSE trust snapshot naming who may join.
 	Trust string `yaml:"trust" json:"trust" toml:"trust"`
 	// Authority is the list of public keys eligible to sign a trust document.
 	Authority []string `yaml:"authority,omitempty" json:"authority,omitempty" toml:"authority,omitempty"`
@@ -511,8 +511,7 @@ func decodeYAML(body []byte, c *Config) error {
 	// second document after it. A file assembled by concatenation, or half
 	// pasted below a stray "---", otherwise starts on the first half alone and
 	// validates cleanly, so a node comes up with the listener off or the wrong
-	// peer set and nothing says so. registry.Load refuses the identical case
-	// in JSON.
+	// peer set and nothing says so.
 	//
 	// Read to the end rather than one document further. A file whose first
 	// half ends in a separator decodes to an empty document between the two,

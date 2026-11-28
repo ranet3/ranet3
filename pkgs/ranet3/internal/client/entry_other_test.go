@@ -17,12 +17,17 @@ import (
 // a cap.route announcement that counts as a default is refused at the start and at a reload, naming the prefix, the platform and what this build carries,
 // and a refused reload keeps the announcements in force
 func TestCountedAnnouncementIsRefusedHereAtTheStartAndAtReload(t *testing.T) {
-	cfg, privateKey, reg := runtimeFixture(t)
+	cfg, privateKey, document := runtimeFixture(t)
 	cfg.Cap.Route = &babel.Routes{Announce: announce("::/0")}
-	err := validateRuntimeConfig(cfg, privateKey, trust(t, reg))
+	dir := signedRuntimeFixture(t, cfg, privateKey, document)
+	result, err := LoadTrust(cfg, dir, nil, nil, nil)
+	reason := result.Failure
+	if err != nil {
+		reason = err.Error()
+	}
 	for _, want := range []string{"cap.route announces ::/0", runtime.GOOS, carriedText(carriesEgress)} {
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("the start refused announcing ::/0 with %v, which does not name %q", err, want)
+		if result.Applies || !strings.Contains(reason, want) {
+			t.Errorf("the start refused announcing ::/0 with %+v, %v, which does not name %q", result, err, want)
 		}
 	}
 

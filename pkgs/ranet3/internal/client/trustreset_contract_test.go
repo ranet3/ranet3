@@ -61,6 +61,13 @@ func TestTrustResetClosedPrewriteRefusals(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "the store does not exist"},
+		{"empty authority before unreadable store", func(t *testing.T, f *localTrustFixture, _ *string) {
+			f.cfg.Auth.Authority = nil
+			writeConfig(t, f.configPath, f.cfg)
+			if err := os.WriteFile(filepath.Join(f.dir, trustStoreName), []byte{0xa0}, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}, "the configuration refuses the replacement: load step 1, config: auth.authority must contain at least one key"},
 		{"store unreadable", func(t *testing.T, f *localTrustFixture, _ *string) {
 			if err := os.WriteFile(filepath.Join(f.dir, trustStoreName), []byte{0xa0}, 0600); err != nil {
 				t.Fatal(err)

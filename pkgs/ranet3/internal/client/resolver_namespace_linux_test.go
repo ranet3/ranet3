@@ -33,8 +33,8 @@ func TestEndpointQueryFollowsTheOverlayInForceAcrossReloads(t *testing.T) {
 	nameservers := []string{"127.0.0.53", "::1", "::1%lo"}
 	nameserver := dnstest.Start(t, nameservers...)
 	cfg, privateKey, reg := runtimeFixture(t)
-	name := "gateway.example."
-	reg[0].Nodes[1].Endpoints[0].Address = &name
+	name := "gateway.example"
+	reg.Nodes[1].Endpoints[0].Address = &name
 	inside := *cfg
 	inside.Overlay = []schema.Prefix{
 		schema.PrefixFrom(netip.MustParsePrefix("127.0.0.0/8")),
@@ -45,7 +45,7 @@ func TestEndpointQueryFollowsTheOverlayInForceAcrossReloads(t *testing.T) {
 	defer cancel()
 	// the endpoint and its node, which resolveEndpoint resolves on two paths
 	for _, peer := range []identity.Identity{inside.Dial.To[0], inside.Dial.To[0].Node()} {
-		d := dialTo(t, &inside, peer)
+		d := dialTo(t, &inside, c.index(), peer)
 		// each step stores its config as the one in force, the one without overlay as a restart leaves it, since a reload refuses dropping it
 		for _, step := range []struct {
 			name string
@@ -56,7 +56,7 @@ func TestEndpointQueryFollowsTheOverlayInForceAcrossReloads(t *testing.T) {
 			{"after a reload dropping the overlay", cfg, schema.UnderlayMark},
 			{"after a reload naming the overlay again", &inside, 0},
 		} {
-			c.cfg.Store(step.cfg)
+			setServingConfig(c, step.cfg)
 			err := c.connectPeer(ctx, d, slog.LevelInfo)
 			queries := nameserver.Take()
 			if len(queries) != len(nameservers) {
@@ -65,6 +65,9 @@ func TestEndpointQueryFollowsTheOverlayInForceAcrossReloads(t *testing.T) {
 			for _, query := range queries {
 				if query.Mark != step.want {
 					t.Errorf("dialing %s %s: the query to %s carried mark %#x, want %#x", peer, step.name, query.To, query.Mark, step.want)
+				}
+				if want := name + "."; query.Name != want {
+					t.Errorf("dialing %s %s: the query to %s asked for %q, want absolute %q", peer, step.name, query.To, query.Name, want)
 				}
 			}
 		}

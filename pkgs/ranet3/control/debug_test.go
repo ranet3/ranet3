@@ -79,6 +79,10 @@ func (egressSource) DebugEgress() EgressInfo { return EgressInfo{} }
 
 func (segmentsSource) DebugSegments() SegmentsInfo { return SegmentsInfo{} }
 
+type trustSource struct{ fakeSource }
+
+func (trustSource) DebugTrust() TrustDebug { return TrustDebug{Path: "synthetic.cose"} }
+
 // debugCall is how a test asks one debug path, of a source that serves it
 type debugCall struct {
 	src                 Source
@@ -101,6 +105,7 @@ func TestEveryDebugPathAnswersACallerOtherThanRoot(t *testing.T) {
 		PathDebugSegments: {src: segmentsSource{}},
 		PathDebugSender:   {src: senderSource{asked: make(chan string, 1)}, query: "peer=example%2Fbravo"},
 		PathDebugTrace:    {src: newTraceSource()},
+		PathDebugTrust:    {src: trustSource{}},
 		PathDebugUpDown:   {src: upDownSource{}},
 	}
 	paths := maps.Clone(daemon)

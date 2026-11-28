@@ -11,6 +11,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
@@ -49,9 +50,9 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/internal/nftables"
-	"ranet3.com/pkgs/ranet3/internal/registry"
 	"ranet3.com/pkgs/ranet3/sadr"
 	"ranet3.com/pkgs/ranet3/schema"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // the tests in this file start the daemon as runDaemon does, its tun, its sockets, its nftables and its netlink opened from
@@ -106,9 +107,25 @@ func claimNamespace(t *testing.T) {
 // daemonFiles is a node's files and flags in a directory of the test's own, and the socket its one peer's endpoint is, which
 // counts each datagram the node sends it
 type daemonFiles struct {
-	opts  options
-	peer  net.PacketConn
-	dials atomic.Int64
+	opts      options
+	peer      net.PacketConn
+	dials     atomic.Int64
+	document  trustdoc.Document
+	authority string
+	signer    ed25519.PrivateKey
+}
+
+func signDaemonTrust(t *testing.T, path string, signer ed25519.PrivateKey, document trustdoc.Document) {
+	t.Helper()
+	signed, err := trustdoc.SignPayload(trustdoc.Payload{
+		Height: 1, Mesh: trustdoc.MeshID{6: 0x70, 8: 0x80}, Document: document,
+	}, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, signed, 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // leafCaps is a node under cap.exit fallback = "none", whose start waits for the reconciler's first pass
@@ -139,7 +156,12 @@ func writeDaemon(t *testing.T, caps string) *daemonFiles {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &daemonFiles{}
+	f := &daemonFiles{signer: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x55}, ed25519.SeedSize))}
+	authorityDER, err := x509.MarshalPKIXPublicKey(f.signer.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.authority = base64.StdEncoding.EncodeToString(authorityDER)
 	if f.peer, err = net.ListenPacket("udp4", "127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
@@ -153,28 +175,27 @@ func writeDaemon(t *testing.T, caps string) *daemonFiles {
 			f.dials.Add(1)
 		}
 	}()
-	loopback := "127.0.0.1"
-	org := registry.Organization{PublicKey: string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})), Organization: "example"}
-	for name, port := range map[string]int{"start": daemonPort, "peer": f.peer.LocalAddr().(*net.UDPAddr).Port} {
-		org.Nodes = append(org.Nodes, registry.Node{CommonName: name,
-			Endpoints: []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip4", Address: &loopback, Port: uint16(port)}}})
-	}
-	raw, err := json.Marshal(registry.Registry{org})
-	if err != nil {
-		t.Fatal(err)
+	loopback, serial := "127.0.0.1", "0"
+	key := base64.StdEncoding.EncodeToString(der)
+	for _, name := range []string{"start", "peer"} {
+		port := daemonPort
+		if name == "peer" {
+			port = f.peer.LocalAddr().(*net.UDPAddr).Port
+		}
+		f.document.Nodes = append(f.document.Nodes, trustdoc.Node{Name: "example/" + name, Key: &key,
+			Endpoints: []trustdoc.Endpoint{{ID: &serial, Family: "ip4", Address: &loopback, Port: uint32(port)}}})
 	}
 	dir := t.TempDir()
-	trust, key := filepath.Join(dir, "trust.json"), filepath.Join(dir, "key.pem")
-	if err := os.WriteFile(trust, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+	trust, keyPath := filepath.Join(dir, "trust.cose"), filepath.Join(dir, "key.pem")
+	signDaemonTrust(t, trust, f.signer, f.document)
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	body := fmt.Sprintf(`node: example/start
 auth:
   key: %s
   trust: %s
+  authority: [%q]
 link:
   port: %d
   tun: %s
@@ -187,7 +208,7 @@ overlay: [203.0.113.0/24, 3fff:a::/36]
 cap:
   table:
     addresses: [203.0.113.10/32, 3fff:a::10/128]
-%s`, key, trust, daemonPort, daemonTUN, caps)
+%s`, keyPath, trust, f.authority, daemonPort, daemonTUN, caps)
 	f.opts = options{
 		configPath:  filepath.Join(dir, "config.yaml"),
 		pprofAddr:   fmt.Sprintf("127.0.0.1:%d", daemonPprofPort),
@@ -217,9 +238,9 @@ func unforced(s stages) stages {
 // watched is production, unforced, with the node's bus kept, so a test reads what the daemon recorded
 func watched(bus *atomic.Pointer[events.Bus]) stages {
 	s := unforced(production)
-	s.node = func(cfg *config.Config, b *events.Bus) (*client.Client, error) {
+	s.node = func(cfg *config.Config, dir string, b *events.Bus) (*client.Client, error) {
 		bus.Store(b)
-		return client.New(cfg, b)
+		return client.New(cfg, dir, b)
 	}
 	return s
 }
@@ -386,7 +407,7 @@ func TestDaemonRefusedAtEachPartLeavesNothingRunningOrBound(t *testing.T) {
 				f.opts.controlPath = filepath.Join(dir, "file", "control.sock")
 				want = filepath.Join(dir, "file") + "/"
 			case "node":
-				s.node = func(*config.Config, *events.Bus) (*client.Client, error) { return nil, refused }
+				s.node = func(*config.Config, string, *events.Bus) (*client.Client, error) { return nil, refused }
 			case "state":
 				// a file where the state directory goes, which a real start refuses
 				if err := os.WriteFile(f.opts.stateDir, nil, 0o600); err != nil {
@@ -430,8 +451,8 @@ func TestDaemonHandsItsReconcilerTheAntispoofFiltersRouteSource(t *testing.T) {
 	f := writeDaemon(t, exitCaps)
 	s := production
 	var node *client.Client
-	s.node = func(cfg *config.Config, bus *events.Bus) (*client.Client, error) {
-		c, err := production.node(cfg, bus)
+	s.node = func(cfg *config.Config, dir string, bus *events.Bus) (*client.Client, error) {
+		c, err := production.node(cfg, dir, bus)
 		node = c
 		return c, err
 	}
@@ -995,15 +1016,8 @@ func TestDaemonSourcedOfficeDatagramReachesReceivingPeer(t *testing.T) {
 	}
 	netnstest.OutsideAutomaticRange(t, peerPort, receivePort)
 	peerNS := netnstest.StartThread(t)
-	trustPath := filepath.Join(filepath.Dir(f.opts.configPath), "trust.json")
-	trustBytes, err := os.ReadFile(trustPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var document registry.Registry
-	if err := json.Unmarshal(trustBytes, &document); err != nil {
-		t.Fatal(err)
-	}
+	trustPath := filepath.Join(filepath.Dir(f.opts.configPath), "trust.cose")
+	document := trustdoc.Document{Nodes: slices.Clone(f.document.Nodes)}
 	peerPublic, peerPrivate, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -1020,44 +1034,38 @@ func TestDaemonSourcedOfficeDatagramReachesReceivingPeer(t *testing.T) {
 	if err := os.WriteFile(peerKeyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: peerKeyDER}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var peerNode registry.Node
+	var peerNode trustdoc.Node
 	peerIP, daemonIP := "198.51.100.2", "198.51.100.1"
 	foundPeer, foundDaemon := false, false
-	for i := range document[0].Nodes {
-		switch document[0].Nodes[i].CommonName {
-		case "peer":
-			peerNode = document[0].Nodes[i]
+	for i := range document.Nodes {
+		switch document.Nodes[i].Name {
+		case "example/peer":
+			peerNode = document.Nodes[i]
+			peerNode.Endpoints = slices.Clone(peerNode.Endpoints)
 			peerNode.Endpoints[0].Address = &peerIP
 			peerNode.Endpoints[0].Port = peerPort
+			peerKey := base64.StdEncoding.EncodeToString(peerDER)
+			peerNode.Key = &peerKey
 			foundPeer = true
-		case "start":
-			document[0].Nodes[i].Endpoints[0].Address = &daemonIP
+		case "example/start":
+			document.Nodes[i].Endpoints = slices.Clone(document.Nodes[i].Endpoints)
+			document.Nodes[i].Endpoints[0].Address = &daemonIP
 			foundDaemon = true
 		}
 	}
 	if !foundPeer || !foundDaemon {
 		t.Fatal("the fixture trust document does not name both endpoints")
 	}
-	document[0].Nodes = slices.DeleteFunc(document[0].Nodes, func(node registry.Node) bool {
-		return node.CommonName == "peer"
-	})
-	document = append(document, registry.Organization{
-		Organization: document[0].Organization,
-		PublicKey:    string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: peerDER})),
-		Nodes:        []registry.Node{peerNode},
-	})
-	trustBytes, err = json.Marshal(document)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(trustPath, trustBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	document.Nodes = append(slices.DeleteFunc(document.Nodes, func(node trustdoc.Node) bool {
+		return node.Name == "example/peer"
+	}), peerNode)
+	signDaemonTrust(t, trustPath, f.signer, document)
 	peerConfig := filepath.Join(filepath.Dir(f.opts.configPath), "receiver.yaml")
 	peerBody := fmt.Sprintf(`node: example/peer
 auth:
   key: %s
   trust: %s
+  authority: [%q]
 link:
   port: %d
   tun: receive0
@@ -1074,7 +1082,7 @@ cap:
     announce:
       - prefix: %s
         from: %s
-`, peerKeyPath, trustPath, peerPort, destination, office)
+`, peerKeyPath, trustPath, f.authority, peerPort, destination, office)
 	if err := os.WriteFile(peerConfig, []byte(peerBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1121,7 +1129,7 @@ cap:
 	var receiving *client.Client
 	was := before(t)
 	if err := peerNS.Do(func() (err error) {
-		receiving, err = client.New(cfg, events.New())
+		receiving, err = client.New(cfg, t.TempDir(), events.New())
 		if err != nil {
 			return err
 		}
@@ -1347,9 +1355,9 @@ func TestDaemonSourcedOversizeRefusesBeforeConstructingTheTun(t *testing.T) {
 	}
 	routes := ownRoutes(t)
 	s := unforced(production)
-	s.node = func(cfg *config.Config, bus *events.Bus) (*client.Client, error) {
+	s.node = func(cfg *config.Config, dir string, bus *events.Bus) (*client.Client, error) {
 		t.Error("oversized sourced config constructed a tun before refusal")
-		return client.New(cfg, bus)
+		return client.New(cfg, dir, bus)
 	}
 	if code := startDaemon(f.opts, s); code != 1 {
 		t.Errorf("oversized sourced start returned exit code %d", code)

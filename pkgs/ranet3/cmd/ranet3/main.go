@@ -202,7 +202,7 @@ type stages struct {
 	preflight func(kernel.Table, []netip.Prefix, string) error
 
 	load   func(path string) (*config.Config, error)
-	node   func(*config.Config, *events.Bus) (*client.Client, error)
+	node   func(*config.Config, string, *events.Bus) (*client.Client, error)
 	border func(*egress.Border, egress.BorderRuntime) (*kernelexit.BorderFilter, error)
 	exit   func(*config.Config, *client.Client, *events.Bus) (egress.Exit, error)
 	kernel func(kernel.Table, kernel.Runtime, kernel.RouteSource) (*kernel.Reconciler, error)
@@ -226,9 +226,9 @@ func notifySignals() daemonSignals {
 	// one registration and one reader for the stop, so a burst of two signals
 	// is held by the buffer: the first stops and the second forces the exit
 	signal.Notify(s.stop, os.Interrupt, syscall.SIGTERM)
-	// SIGHUP reconciles rather than restarts. The registry is rewritten every
-	// time any node joins the mesh, and a restart to pick that up would drop
-	// every SA this node is carrying.
+	// SIGHUP reconciles rather than restarts. The signed trust snapshot can
+	// change when a node joins the mesh. A restart would drop every SA this
+	// node is carrying.
 	signal.Notify(s.reload, syscall.SIGHUP)
 	// SIGUSR1 writes the mesh's forwarding table to the log whole, which no
 	// control socket view lists, so a node serving no socket has it too
@@ -344,7 +344,7 @@ func (d *daemon) build(s stages, asked <-chan struct{}) (err error) {
 			return fmt.Errorf("metrics: %w", err)
 		}
 	}
-	if d.node, err = s.node(d.cfg, d.bus); err != nil {
+	if d.node, err = s.node(d.cfg, d.opts.stateDir, d.bus); err != nil {
 		return err
 	}
 	// The reload verb re-reads the file this daemon was started with, so the

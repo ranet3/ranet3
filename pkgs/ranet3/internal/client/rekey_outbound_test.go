@@ -305,7 +305,7 @@ func TestServedSessionHoldsTheChildSAOfAPeersRekey(t *testing.T) {
 	// bravo answers and never dials, so both ends hold the one session alpha dials
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	relay := newHoldRelay(t, alpha, bravo)
 	run(t, alpha, bravo)
 	waitFor(t, convergeBudget, "each node forwarding to the other's prefix", func() bool {

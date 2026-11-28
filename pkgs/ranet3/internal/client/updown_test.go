@@ -24,7 +24,6 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/goldentest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
-	"ranet3.com/pkgs/ranet3/internal/registry"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
@@ -76,7 +75,7 @@ func flagOf(c *Client) string { return filepath.Join(c.stateDir, downFlag) }
 func downable(t *testing.T, dir string) (*Client, *switchRecord, *switchRecord) {
 	t.Helper()
 	c := writable(t)
-	c.cfg.Store(&config.Config{Node: identity.MustParse("example/node")})
+	setServingConfig(c, &config.Config{Node: identity.MustParse("example/node")})
 	if err := c.SetStateDir(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -426,16 +425,20 @@ func restartNode(t *testing.T, node *loopbackNode) *Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg, err := registry.Load(cfg.Auth.Trust)
-	if err != nil {
-		t.Fatal(err)
+	dir := node.client.stateDir
+	loaded, err := LoadTrust(cfg, dir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
+		return ValidateTrustReplacement(cfg, key, index)
+	}})
+	if err != nil || !loaded.Applies {
+		t.Fatalf("signed restart trust: %+v, %v", loaded, err)
 	}
 	var restarted *Client
 	retryPort(t, "bind again", func() (err error) {
 		node.events = events.New()
-		restarted, err = newClient(cfg, key, reg, netstack.NewRoutesOnly(), nil, node.events)
+		restarted, err = newClient(cfg, key, loaded.Index, netstack.NewRoutesOnly(), nil, node.events)
 		return err
 	})
+	setSignedServing(restarted, cfg, dir, loaded)
 	node.client = restarted
 	t.Cleanup(restarted.Close)
 	return restarted
@@ -473,7 +476,7 @@ func TestDownTellsThePeerOnceAndUpPutsTheNodeBack(t *testing.T) {
 	// no resolution leaves alpha between two sessions when down comes, since only bravo dials
 	quiet := *alpha.cfg
 	quiet.Dial.To = nil
-	alpha.client.cfg.Store(&quiet)
+	setServingConfig(alpha.client, &quiet)
 	bravo.client.dialRetry = shortDialRetry
 	run(t, alpha, bravo)
 	waitFor(t, convergeBudget, "one session at each end and each node forwarding to the other's prefix", func() bool {

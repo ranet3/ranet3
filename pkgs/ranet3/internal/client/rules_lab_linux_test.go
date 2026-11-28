@@ -306,7 +306,7 @@ func TestTUNDerivedRulesSendEachSocketWhereModeOffSays(t *testing.T) {
 	cfg := rulesConfig(t)
 	var node *Client
 	if err := leaf.Do(func() (err error) {
-		node, err = New(cfg, events.New())
+		node, err = New(cfg, t.TempDir(), events.New())
 		return err
 	}); err != nil {
 		t.Fatalf("start the leaf: %v", err)

@@ -14,7 +14,7 @@ import (
 
 // A missing preparer must refuse even a literal endpoint, before a lookup
 // could open a socket that the caller cannot keep on the underlay.
-var errUnprepared = errors.New("registry: no Prepare to keep the resolver's sockets out of the mesh")
+var errUnprepared = errors.New("trust: no Prepare to keep the resolver's sockets out of the mesh")
 
 // ResolveRemote resolves a dial target in its declared address family.
 func ResolveRemote(ctx context.Context, family, address, endpoint string, overlay []schema.Prefix, prepare Prepare) (net.IP, error) {
@@ -23,20 +23,20 @@ func ResolveRemote(ctx context.Context, family, address, endpoint string, overla
 	}
 	if ip := net.ParseIP(address); ip != nil {
 		if !addressFamilyMatches(family, ip) {
-			return nil, fmt.Errorf("registry: endpoint %s address %s does not match declared family %s", endpoint, address, family)
+			return nil, fmt.Errorf("trust: endpoint %s address %s does not match declared family %s", endpoint, address, family)
 		}
 		return ip, nil
 	}
 	ips, err := ResolverFor(overlay, prepare).LookupIP(ctx, family, address)
 	if err != nil {
-		return nil, fmt.Errorf("registry: resolve %s: %w", address, err)
+		return nil, fmt.Errorf("trust: resolve %s: %w", address, err)
 	}
 	for _, ip := range ips {
 		if addressFamilyMatches(family, ip) {
 			return ip, nil
 		}
 	}
-	return nil, fmt.Errorf("registry: %s has no %s address", address, family)
+	return nil, fmt.Errorf("trust: %s has no %s address", address, family)
 }
 
 func addressFamilyMatches(family string, ip net.IP) bool {

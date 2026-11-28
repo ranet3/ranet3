@@ -25,7 +25,6 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/internal/packet"
-	"ranet3.com/pkgs/ranet3/internal/registry"
 	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/srv6"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
@@ -78,30 +77,6 @@ func refuseForwardedHere(cfg *config.Config, tun string, network networkSource) 
 	return cfg.Cap.Exit.RefuseNamed(tun, state)
 }
 
-// validateRuntimeConfig keeps the registry startup refusal policy.
-func validateRuntimeConfig(cfg *config.Config, privateKey ed25519.PrivateKey, x *registry.Index) error {
-	if err := refuseExitModeHere(cfg); err != nil {
-		return err
-	}
-	if err := refuseExitUnentered(cfg, kernelexit.EntryRuns, carriesEgress); err != nil {
-		return err
-	}
-	if err := kernelexit.RefuseBorder(cfg.Border()); err != nil {
-		return err
-	}
-	result, err := checkMembership(cfg, privateKey, registryMembers{x})
-	if err != nil {
-		return err
-	}
-	if err := refuseEgressAdvertisedUnconditionally(cfg); err != nil {
-		return err
-	}
-	for _, problem := range result.skip {
-		slog.Warn(problem.Error())
-	}
-	return errors.Join(append(result.refuse, result.aliases...)...)
-}
-
 func checkTrustBase(cfg *config.Config) error {
 	if err := refuseExitModeHere(cfg); err != nil {
 		return err
@@ -116,20 +91,21 @@ func checkTrustBase(cfg *config.Config) error {
 }
 
 // ValidateTrustReplacement checks a verified candidate with startup's
-// membership refusal policy without changing the running registry index.
+// membership refusal policy without changing the running serving state.
 func ValidateTrustReplacement(cfg *config.Config, key ed25519.PrivateKey, x *trustdoc.Index) error {
 	if err := checkTrustBase(cfg); err != nil {
 		return err
 	}
-	return checkTrustMembership(cfg, key, x)
+	_, err := checkTrustMembership(cfg, key, x)
+	return err
 }
 
-func checkTrustMembership(cfg *config.Config, key ed25519.PrivateKey, x *trustdoc.Index) error {
+func checkTrustMembership(cfg *config.Config, key ed25519.PrivateKey, x *trustdoc.Index) ([]error, error) {
 	result, err := checkMembership(cfg, key, trustMembers{x})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return errors.Join(append(result.refuse, result.aliases...)...)
+	return result.skip, errors.Join(append(result.refuse, result.aliases...)...)
 }
 
 type memberTarget struct {
@@ -139,21 +115,12 @@ type memberTarget struct {
 
 type members interface {
 	Key(identity.Identity) (ed25519.PublicKey, error)
+	Keyless(identity.Identity) bool
 	Nodes() []identity.Identity
 	Targets(identity.Identity) []memberTarget
 }
 
-type registryMembers struct{ *registry.Index }
 type trustMembers struct{ *trustdoc.Index }
-
-func (x registryMembers) Targets(id identity.Identity) []memberTarget {
-	targets := x.Index.Targets(id)
-	out := make([]memberTarget, 0, len(targets))
-	for _, target := range targets {
-		out = append(out, memberTarget{target.AddressFamily, target.Dialable()})
-	}
-	return out
-}
 
 func (x trustMembers) Targets(id identity.Identity) []memberTarget {
 	targets := x.Index.Targets(id)
@@ -192,10 +159,33 @@ func warnReloadMembership(problems membershipProblems) {
 	}
 }
 
+// warnKeyless reports ignored configuration entries once per start or reload.
+// A present node without a key is not an absent node or a usable IKE peer.
+func warnKeyless(cfg *config.Config, x *trustdoc.Index) {
+	for _, node := range cfg.Babel().Cost.Extra.Nodes() {
+		if x.Keyless(node) {
+			slog.Warn(fmt.Sprintf("trust: ignoring cap.babel.cost.extra for keyless node %s", node))
+		}
+	}
+	for entry, named := range cfg.Auth.Aliases.Entries() {
+		if x.Keyless(named) {
+			slog.Warn(fmt.Sprintf("trust: ignoring %s for keyless node %s", entry, named.Node()))
+		}
+	}
+	for _, peer := range cfg.Dial.To {
+		if x.Keyless(peer) {
+			slog.Warn(fmt.Sprintf("trust: ignoring dial.to %s for keyless node %s", peer, peer.Node()))
+		}
+	}
+}
+
 func checkAliases(aliases ike.Aliases, x members) []error {
 	var problems []error
 	for entry, named := range aliases.Entries() {
 		if _, err := x.Key(named.Node()); err != nil {
+			if x.Keyless(named) {
+				continue
+			}
 			problems = append(problems, fmt.Errorf("config: %s names %s, a node the trust document does not name", entry, named))
 			continue
 		}
@@ -206,12 +196,8 @@ func checkAliases(aliases ike.Aliases, x members) []error {
 	return problems
 }
 
-// validateLocalConfig checks what this node says about itself, and reports the address families its own endpoints cover
-// each refusal is fatal on a reload too, since a node the trust document no longer names, or whose key no longer matches, should not carry on with a new one
-func validateLocalConfig(cfg *config.Config, privateKey ed25519.PrivateKey, x *registry.Index) (map[string]struct{}, error) {
-	return checkLocalMembership(cfg, privateKey, registryMembers{x})
-}
-
+// checkLocalMembership rejects a node or local endpoint absent from the trust
+// document and reports the address families its endpoints cover.
 func checkLocalMembership(cfg *config.Config, privateKey ed25519.PrivateKey, x members) (map[string]struct{}, error) {
 	publicKey, err := x.Key(cfg.Node)
 	if err != nil {
@@ -249,6 +235,9 @@ func checkExtraCost(cfg *config.Config, x members) error {
 	}
 	for _, node := range extra.Nodes() {
 		if _, err := x.Key(node); err != nil {
+			if x.Keyless(node) {
+				continue
+			}
 			return fmt.Errorf("config: cap.babel cost.extra node %s is not a node of the trust document", node)
 		}
 	}
@@ -368,23 +357,50 @@ func directedBroadcast(prefix netip.Prefix) bool {
 
 // effectivePeers is who this node dials: the configured list, or when all is set that list followed by every other node the trust document names
 // this node is never in it, and the document's order is kept, so one pair of files gives one order on every start
-func effectivePeers(cfg *config.Config, x *registry.Index) []identity.Identity {
-	return effectiveMemberPeers(cfg, registryMembers{x})
+func effectivePeers(cfg *config.Config, x *trustdoc.Index) []identity.Identity {
+	return effectiveMemberPeers(cfg, trustMembers{x})
 }
 
 func effectiveMemberPeers(cfg *config.Config, x members) []identity.Identity {
-	if !cfg.Dial.All {
-		return cfg.Dial.To
+	peers, _ := memberPeers(cfg, x)
+	return peers
+}
+
+func memberPeers(cfg *config.Config, x members) ([]identity.Identity, int) {
+	explicit := cfg.Dial.To
+	var peers []identity.Identity
+	filtered := false
+	for i, peer := range explicit {
+		if x.Keyless(peer) {
+			if !filtered {
+				peers = make([]identity.Identity, 0, len(explicit)+len(x.Nodes()))
+				peers = append(peers, explicit[:i]...)
+				filtered = true
+			}
+			continue
+		}
+		if filtered {
+			peers = append(peers, peer)
+		}
 	}
-	peers := slices.Clone(cfg.Dial.To)
+	if !filtered {
+		peers = explicit
+	}
+	explicitCount := len(peers)
+	if !cfg.Dial.All {
+		return peers, explicitCount
+	}
+	if !filtered {
+		peers = slices.Clone(peers)
+	}
 	for _, node := range x.Nodes() {
 		// an explicit entry wins for its node, since it can pin a serial and a generated one would dial every endpoint
-		if node == cfg.Node || slices.ContainsFunc(cfg.Dial.To, func(peer identity.Identity) bool { return peer.Node() == node }) {
+		if node == cfg.Node || x.Keyless(node) || slices.ContainsFunc(explicit, func(peer identity.Identity) bool { return peer.Node() == node }) {
 			continue
 		}
 		peers = append(peers, node)
 	}
-	return peers
+	return peers, explicitCount
 }
 
 type dial struct {
@@ -398,27 +414,27 @@ type dial struct {
 	generated bool
 }
 
-func dials(cfg *config.Config, x *registry.Index) []dial {
-	peers, locals := effectivePeers(cfg, x), cfg.LocalEndpoints()
+func dials(cfg *config.Config, x *trustdoc.Index) []dial {
+	peers, explicit := memberPeers(cfg, trustMembers{x})
+	locals := cfg.LocalEndpoints()
 	out := make([]dial, 0, len(cfg.Link.Endpoints)*len(peers))
 	for i, local := range cfg.Link.Endpoints {
 		for j, peer := range peers {
 			out = append(out, dial{path: identity.Path(peer, locals[i]), local: local, localID: locals[i],
-				peer: peer, generated: j >= len(cfg.Dial.To)})
+				peer: peer, generated: j >= explicit})
 		}
 	}
 	return out
 }
 
-// validatePeers splits the peers the trust document cannot support into what a startup refuses and what it only logs, and a reload logs both
-// a node with no endpoint in a local family is only logged, or a v4-only host could never start against a document holding v6-only nodes
-func validatePeers(peers []identity.Identity, x *registry.Index, localFamilies map[string]struct{}) (refuse, skip []error) {
-	return checkPeers(peers, registryMembers{x}, localFamilies)
-}
-
+// checkPeers refuses explicit peers the document cannot support and reports
+// peers with no usable endpoint for a local address family.
 func checkPeers(peers []identity.Identity, x members, localFamilies map[string]struct{}) (refuse, skip []error) {
 	for _, peer := range peers {
 		if _, err := x.Key(peer.Node()); err != nil {
+			if x.Keyless(peer) {
+				continue
+			}
 			refuse = append(refuse, fmt.Errorf("config: peer node %s not found", peer.Node()))
 			continue
 		}

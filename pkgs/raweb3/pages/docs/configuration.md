@@ -11,11 +11,11 @@ order: 30
 
 A node reads 3 files:
 
-- The **configuration file**, which this page describes. `ranet3 daemon` reads
-  `/etc/ranet3/config.toml` unless `--config` names another.
-- The **trust document**, which names every node that may join and the key each
-  of them signs with. It is a ranet `registry.json`, described in
-  [trust document and keys](trust.md).
+- The **configuration file**, which this page describes. The `ranet3 daemon`
+  command reads `/etc/ranet3/config.toml` unless `--config` names another.
+- The **trust document**, a signed snapshot of the nodes that may join and the
+  key each uses to authenticate. [Trust document and keys](trust.md) describes
+  its authority and stored-snapshot selection.
 - The node's **private key**, a PKCS8 PEM Ed25519 file.
 
 [The configuration reference](configuration-reference.md) lists every key with
@@ -88,8 +88,9 @@ A node that only joins the mesh writes `node`, `auth`, `link` and `dial`:
 node = "example/my-laptop"
 
 [auth]
-key = "/etc/ranet3/key.pem"       # this node's private key
-trust = "/etc/ranet3/trust.json"  # the trust document
+key = "/etc/ranet3/key.pem"        # this node's private key
+trust = "/etc/ranet3/trust.cose"   # the signed trust snapshot
+authority = ["MCowBQYDK2VwAyEA7vRDY0q9Dah4orYnH+P9+VDDuev6ghmNsdhocuu9duc="]
 
 [link]
 port = 13000
@@ -102,7 +103,7 @@ to = ["example/gateway:0"]
 These keys are required:
 
 - `node`
-- `auth.key` and `auth.trust`
+- `auth.key`, `auth.trust` and at least 1 `auth.authority` key
 - `link.port` and at least 1 `link.endpoints` entry
 - at least 1 `dial.to` entry, unless `link.listen` or `dial.all` is set
 
@@ -287,6 +288,6 @@ scalar spellings (duration, prefix, address, table and announcement) live in
 ## Keep secrets out of version control
 
 The trust document and the private key identify and authenticate a real node.
-Never commit real copies of either. The repository's `.gitignore` excludes the
-`.pem` files at its root and every `registry.json` but the synthetic fixture in
-`internal/registry/testdata`. Only synthetic fixtures are committed.
+Never commit real copies of either, the authority's private key or
+`trust.store`. The repository ignores root-level `.pem` files and files named
+`trust.cose`. Only synthetic fixtures are committed.

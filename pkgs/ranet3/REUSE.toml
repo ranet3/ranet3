@@ -12,12 +12,6 @@ precedence = "override"
 SPDX-FileCopyrightText = ["2026 Nick Cao", "2026 Yifei Sun"]
 SPDX-License-Identifier = "MIT AND FSL-1.1-ALv2"
 
-[[annotations]]
-path = "internal/registry/testdata/registry.json"
-precedence = "override"
-SPDX-FileCopyrightText = "2026 Nick Cao"
-SPDX-License-Identifier = "MIT"
-
 # a golden file holds output byte for byte, so it has no room for a header
 [[annotations]]
 path = [

@@ -22,9 +22,9 @@ import (
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/config"
-	"ranet3.com/pkgs/ranet3/internal/registry"
 	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/srv6"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // writable builds a node with all three subsystems configured, so a test below
@@ -41,7 +41,7 @@ func writable(t *testing.T) *Client {
 	}
 	c := testClient(t)
 	c.Mesh.SetSteering(steering)
-	c.cfg.Store(&config.Config{Node: identity.MustParse("example/node"), Link: config.Link{Listen: true}})
+	setServingConfig(c, &config.Config{Node: identity.MustParse("example/node"), Link: config.Link{Listen: true}})
 	c.SetReconciler(Reconciler{Enable: func(bool) error { return nil }})
 	return c
 }
@@ -135,7 +135,7 @@ func TestSubsystemRefusesWhatThisNodeDoesNotRun(t *testing.T) {
 	}
 
 	bare := testClient(t)
-	bare.cfg.Store(&config.Config{})
+	setServingConfig(bare, &config.Config{})
 	for name, want := range map[control.Subsystem]string{
 		control.SubsystemReconciler: "cap.table",
 		control.SubsystemSteering:   "cap.segment",
@@ -161,7 +161,7 @@ func TestSteeringStopLeavesCapExitViaPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	bare := testClient(t)
-	bare.cfg.Store(&config.Config{})
+	setServingConfig(bare, &config.Config{})
 	bare.Mesh.SetSteering(pathOnly)
 	if _, err := bare.SetSubsystem(context.Background(), control.SubsystemSteering, false); err == nil {
 		t.Error("steering was stopped on a node holding cap.exit via's path and no steer entry")
@@ -396,23 +396,23 @@ func TestDialerWakesBeforeItsReconnectDelay(t *testing.T) {
 	// a name the dialer takes, so each pass is one attempt and then the wait this test is about
 	// RFC 6761 reserves .invalid for a name that names no host
 	unresolvable := "gateway.invalid"
-	reg[0].Nodes[1].Endpoints[0].Address = &unresolvable
+	reg.Nodes[1].Endpoints[0].Address = &unresolvable
 	c := testClientOf(t, cfg, privateKey, reg)
 	c.dialRetry = time.Hour
 	// with no prepare the resolution is refused before any lookup, so an attempt never asks the host
 	c.prepare = nil
 	wake := make(chan struct{}, 1)
 	done := make(chan struct{})
-	d := dialTo(t, cfg, cfg.Dial.To[0])
+	d := dialTo(t, cfg, c.index(), cfg.Dial.To[0])
 	go func() {
 		c.runPeer(c.ctx, d, &dialer{wake: wake})
 		close(done)
 	}()
 
 	// the loop records its attempt's failure on its way into the wait
-	// and taking the node out of the registry ends it on its next pass, so whether it came round is observable without a counter
+	// and taking the node out of the trust document ends it on its next pass, so whether it came round is observable without a counter
 	waitFor(t, convergeBudget, "the dialer's first attempt to fail", func() bool { return len(recorded(c.events, "dial.failed")) > 0 })
-	c.storeIndex(trust(t, registry.Registry{}))
+	setServingIndex(c, trust(t, trustdoc.Document{Nodes: []trustdoc.Node{}}))
 	select {
 	case <-done:
 		t.Fatal("the dialer came round with no wake, so this measures nothing about one")
@@ -653,7 +653,7 @@ func TestRekeyVerbOnALiveSessionSaysWhatEachAskCameTo(t *testing.T) {
 	// bravo answers and never dials, so alpha holds the one session it dials
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	run(t, alpha, bravo)
 	waitFor(t, convergeBudget, "the session alpha dials at both ends", func() bool {
 		return len(alpha.client.Sessions()) == 1 && len(bravo.client.Sessions()) == 1

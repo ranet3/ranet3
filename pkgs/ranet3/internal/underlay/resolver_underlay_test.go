@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -148,6 +149,18 @@ func TestResolverFailsAQueryItsPrepareRefuses(t *testing.T) {
 	if conn, err := listener.Accept(); err == nil {
 		_ = conn.Close()
 		t.Errorf("a refused query connected to %s", nameserver)
+	}
+}
+
+// An invalid nameserver address is refused before creating a socket.
+func TestResolverMalformedNameserverNamesTrust(t *testing.T) {
+	resolver := ResolverFor(nil, func(string, netip.AddrPort, syscall.RawConn) error {
+		t.Error("malformed nameserver opened a socket")
+		return errRefusedByTheTest
+	})
+	conn, err := resolver.Dial(context.Background(), "udp", "not an address")
+	if conn != nil || err == nil || !strings.HasPrefix(err.Error(), "trust: nameserver \"not an address\":") {
+		t.Fatalf("malformed nameserver: %v, %v", conn, err)
 	}
 }
 

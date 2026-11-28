@@ -22,6 +22,9 @@ func TestResolveRemoteRefusesNilPrepareBeforeLiteralOrLookup(t *testing.T) {
 			t.Errorf("nil Prepare for %s: %v, %v, want only the unprepared refusal", address, ip, err)
 		}
 	}
+	if errUnprepared.Error() != "trust: no Prepare to keep the resolver's sockets out of the mesh" {
+		t.Fatalf("outdated nil-Prepare diagnostic: %v", errUnprepared)
+	}
 }
 
 func TestResolveRemoteLiteralNeedsNoSocketWithPrepare(t *testing.T) {
@@ -32,5 +35,16 @@ func TestResolveRemoteLiteralNeedsNoSocketWithPrepare(t *testing.T) {
 	ip, err := ResolveRemote(context.Background(), "ip4", "192.0.2.7", "1", nil, prepare)
 	if err != nil || !ip.Equal(net.ParseIP("192.0.2.7")) {
 		t.Fatalf("prepared literal: %v, %v", ip, err)
+	}
+}
+
+func TestResolveRemoteMisdeclaredLiteralNamesTrust(t *testing.T) {
+	prepare := func(string, netip.AddrPort, syscall.RawConn) error {
+		t.Error("misdeclared literal opened a socket")
+		return errUnprepared
+	}
+	ip, err := ResolveRemote(context.Background(), "ip6", "192.0.2.7", "1", nil, prepare)
+	if ip != nil || err == nil || err.Error() != "trust: endpoint 1 address 192.0.2.7 does not match declared family ip6" {
+		t.Fatalf("misdeclared signed endpoint: %v, %v", ip, err)
 	}
 }

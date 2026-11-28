@@ -187,8 +187,8 @@ type Missed struct {
 type Sink interface {
 	// SetSubsystem stops or starts one subsystem. The state lives in the
 	// process, so a restart returns to whatever the file says and a reload
-	// leaves it as an operator set it: a registry rewrite arrives on every
-	// node that joins the mesh, and re-enabling on one would undo a decision
+	// leaves it as an operator set it. A signed trust document can change as
+	// nodes join the mesh, and re-enabling on one would undo a decision
 	// made minutes earlier.
 	SetSubsystem(ctx context.Context, name Subsystem, on bool) (Result, error)
 	// Redial drops the sessions this node holds for one peer, or every
@@ -264,7 +264,7 @@ type Status struct {
 	// ForwardsIPv4 and ForwardsIPv6 are the kernel's forwarding, per family, null where the node could not read the setting
 	ForwardsIPv4 *bool        `json:"forwards_ipv4"`
 	ForwardsIPv6 *bool        `json:"forwards_ipv6"`
-	Registry     RegistryInfo `json:"registry"`
+	Trust        *TrustStatus `json:"trust"`
 	Kernel       KernelStatus `json:"kernel"`
 	Egress       EgressStatus `json:"egress"`
 	// Border is absent on a node that runs no antispoof filter and writes no overlay
@@ -416,15 +416,6 @@ func (c TransitCounters) Drops() []TransitDrop {
 type TransitDrop struct {
 	Label, Words string
 	Packets      uint64
-}
-
-// RegistryInfo is the trust root as this node last read it. A reload replaces
-// it, so ReadAt tells a stale registry from one that never loaded.
-type RegistryInfo struct {
-	Path          string    `json:"path"`
-	Organizations int       `json:"organizations"`
-	Nodes         int       `json:"nodes"`
-	ReadAt        time.Time `json:"read_at"`
 }
 
 // KernelStatus is the route reconciler: what it was configured to own, and
@@ -984,7 +975,7 @@ type Peer struct {
 	Peer string `json:"peer"`
 	// Connected is whether a session holds this path, from either direction.
 	Connected bool `json:"connected"`
-	// Generated marks a peer that full_mesh derived from the registry rather
-	// than one written in the config file.
+	// Generated marks a peer that dial.all derived from the signed trust
+	// document rather than one written in the config file.
 	Generated bool `json:"generated"`
 }

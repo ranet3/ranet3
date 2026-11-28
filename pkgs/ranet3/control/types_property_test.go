@@ -195,3 +195,63 @@ func TestEveryWireTypeRoundTripsThroughJSON(t *testing.T) {
 		})
 	}
 }
+
+// compromised entries keep a numeric height exact beyond float64's range, or
+// say "removed" on the wire when the authority is no longer in auth.revoked
+func TestTrustCompromisedEntryWireForms(t *testing.T) {
+	for _, test := range []struct {
+		name, wire, text string
+		entry            TrustEntry
+	}{
+		{"removed", `"removed"`, "removed", 0},
+		{"first height", "1", "1", 1},
+		{"height", "18446744073709551615", "18446744073709551615", TrustEntry(math.MaxUint64)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			want := TrustCompromised{Key: "key", Entry: test.entry}
+			body, err := json.Marshal(want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, expected := string(body), `{"key":"key","entry":`+test.wire+`}`; got != expected {
+				t.Errorf("entry %s encoded as %s, want %s", test.name, got, expected)
+			}
+			var decoded TrustCompromised
+			if err := json.Unmarshal(body, &decoded); err != nil || decoded != want {
+				t.Errorf("entry %s decoded as %+v, %v, want %+v", test.name, decoded, err, want)
+			}
+			if got := decoded.Entry.String(); got != test.text {
+				t.Errorf("entry %s renders as %q, want %q", test.name, got, test.text)
+			}
+		})
+	}
+}
+
+func TestTrustEntryDecodesEscapedRemovedInStatus(t *testing.T) {
+	var status Status
+	const incoming = `{"trust":{"compromised":[{"key":"key","entry":"rem\u006fved"}]}}`
+	if err := json.Unmarshal([]byte(incoming), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.Trust == nil || len(status.Trust.Compromised) != 1 || status.Trust.Compromised[0] != (TrustCompromised{Key: "key"}) {
+		t.Fatalf("decoded escaped removal as %+v, want the removed key", status.Trust)
+	}
+	body, err := json.Marshal(status.Trust.Compromised[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(body), `{"key":"key","entry":"removed"}`; got != want {
+		t.Errorf("escaped removal re-encoded as %s, want %s", got, want)
+	}
+}
+
+func TestTrustEntryRefusesOtherWireForms(t *testing.T) {
+	for _, wire := range []string{`0`, `null`, `-1`, `1.5`, `"removed "`, `"unknown"`, `18446744073709551616`} {
+		t.Run(wire, func(t *testing.T) {
+			var entry TrustCompromised
+			if err := json.Unmarshal([]byte(`{"key":"key","entry":`+wire+`}`), &entry); err == nil {
+				t.Errorf("accepted entry %s as %+v", wire, entry)
+			}
+		})
+	}
+}

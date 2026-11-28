@@ -36,10 +36,10 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
-	"ranet3.com/pkgs/ranet3/internal/registry"
 	"ranet3.com/pkgs/ranet3/internal/underlay"
 	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/srv6"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // reconcilerStandIn is the reconciler a reload hands cap.table to, answering with refusal
@@ -317,33 +317,6 @@ func TestCountedAdvertisementIsWarnedOf(t *testing.T) {
 	}
 }
 
-// A node starting with an advertisement that counts as a default logs it
-// before it opens a device, and here a steering entry selecting nothing then
-// refuses the start.
-func TestNewLogsAnAdvertisementThatCountsAsADefault(t *testing.T) {
-	requireEntryRule(t)
-	cfg, privateKey, reg := runtimeFixture(t)
-	dir := t.TempDir()
-	cfg.Link.Port = 13000
-	cfg.Auth.Key, cfg.Auth.Trust = filepath.Join(dir, "key.pem"), filepath.Join(dir, "registry.json")
-	writeKey(t, cfg.Auth.Key, privateKey)
-	writeRegistry(t, cfg.Auth.Trust, reg)
-	cfg.Cap.Route = &babel.Routes{Announce: announce("fd00::/8")}
-	cfg.Cap.Segment = &srv6.Segments{Steer: []srv6.Steer{{}}}
-	written := capturedLog(t)
-	c, err := New(cfg, events.New())
-	if err == nil {
-		c.Close()
-		t.Fatal("a node steering by an entry selecting nothing started")
-	}
-	if !strings.Contains(err.Error(), "cap.segment steer") {
-		t.Fatalf("the start was refused before the warnings with %v", err)
-	}
-	if got := written.count(countedWarning("cap.route", "fd00::/8")); got != 1 {
-		t.Errorf("the start logged the warning %d times, want once", got)
-	}
-}
-
 // A reload logs each advertisement that counts as a default and is not one
 // once it applies the file, and a refused reload logs none.
 func TestReloadLogsAnAdvertisementThatCountsAsADefault(t *testing.T) {
@@ -424,6 +397,7 @@ func TestKernelRuntimeCarriesTheTranslateClasses(t *testing.T) {
 		egressNode(cfg)
 		cfg.Cap.Segment = nil
 		cfg.Cap.Egress.Translate = classes
+		cfg.Cap.Egress.Advertise = []schema.Prefix{schema.MustPrefix("192.0.2.0/24")}
 	})
 	c.Mesh = netstack.NewRoutesOnly()
 	if got := c.KernelRuntime().Classes; !slices.Equal(got, classes) {
@@ -654,12 +628,13 @@ func TestOverlappingReloadsLeaveTheReconcilerOnTheStoredTable(t *testing.T) {
 // joinedAndAnnounced is a reload that would change the trust document, the peers dialed and the announcements, as well as whatever the case changes
 func joinedAndAnnounced(t *testing.T, c *Client, next *config.Config) {
 	t.Helper()
-	grown := readRegistry(t, c.config().Auth.Trust)
-	grown[0].Nodes = append(slices.Clone(grown[0].Nodes), registry.Node{
-		CommonName: "third",
-		Endpoints:  []registry.Endpoint{{SerialNumber: "1", AddressFamily: "ip4", Port: 13000}},
-	})
-	writeRegistry(t, next.Auth.Trust, grown)
+	view := c.serving.Load()
+	document := view.held.Verified.Payload.Document
+	document.Nodes = slices.Clone(document.Nodes)
+	id := "1"
+	document.Nodes = append(document.Nodes, trustdoc.Node{Name: "example/third", Key: document.Nodes[0].Key,
+		Endpoints: []trustdoc.Endpoint{{ID: &id, Family: "ip4", Port: 13000}}})
+	signedSuccessor(t, next.Auth.Trust, view.held, document)
 	next.Dial.To = append(slices.Clone(next.Dial.To), identity.MustParse("example/third:1"))
 	next.Cap.Route = &babel.Routes{Announce: announce("fd00:9::/64")}
 }
@@ -692,6 +667,22 @@ func unsupportedSourcedRefusal() string {
 	return "kernel: cap.table.sourced is refused on " + platform + ", where this build writes no policy rules"
 }
 
+// sourcedReloadOf is reloadOf with table as cap.table
+// off linux a signed start refuses sourced, so there the start is signed without it and the serving configuration then takes table, the state a reload from sourced policy starts in
+func sourcedReloadOf(t *testing.T, table *kernel.Table) (*Client, string, *reconcilerStandIn, *events.Bus) {
+	t.Helper()
+	if runtime.GOOS == "linux" || table == nil || table.Sourced == nil {
+		return reloadOf(t, func(cfg *config.Config) { cfg.Cap.Table = table })
+	}
+	unsourced := *table
+	unsourced.Sourced = nil
+	c, path, reconciler, bus := reloadOf(t, func(cfg *config.Config) { cfg.Cap.Table = &unsourced })
+	served := *c.config()
+	served.Cap.Table = table
+	setServingConfig(c, &served)
+	return c, path, reconciler, bus
+}
+
 func TestReloadRefusesMovingTheTableByName(t *testing.T) {
 	for name, move := range map[string]struct {
 		old, next *kernel.Table
@@ -708,7 +699,7 @@ func TestReloadRefusesMovingTheTableByName(t *testing.T) {
 		"the block taken out": {&kernel.Table{}, nil, "cap.table removed"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, path, reconciler, bus := reloadOf(t, func(old *config.Config) { old.Cap.Table = move.old })
+			c, path, reconciler, bus := sourcedReloadOf(t, move.old)
 			old := c.config()
 			next := *old
 			next.Cap.Table = move.next
@@ -718,7 +709,7 @@ func TestReloadRefusesMovingTheTableByName(t *testing.T) {
 			if name == "another sourced id" && runtime.GOOS != "linux" {
 				want = unsupportedSourcedRefusal()
 			}
-			if err := c.ReloadFrom(path); err == nil || (name == "another sourced id" && err.Error() != want) || (name != "another sourced id" && !strings.Contains(err.Error(), want)) {
+			if err := c.ReloadFrom(path); err == nil || (name == "another sourced id" && err.Error() != "trust: reload refused: D19: "+want) || (name != "another sourced id" && !strings.Contains(err.Error(), want)) {
 				t.Fatalf("the reload was refused with %v, want it to say %q", err, want)
 			}
 			if len(reconciler.tables) != 0 {
@@ -736,16 +727,14 @@ func TestReloadKeepsEqualSourcedIDAndRemovesTheKey(t *testing.T) {
 		"key removal":      nil,
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, path, reconciler, bus := reloadOf(t, func(old *config.Config) {
-				old.Cap.Table = &kernel.Table{Sourced: &kernel.Sourced{To: destination}}
-			})
+			c, path, reconciler, bus := sourcedReloadOf(t, &kernel.Table{Sourced: &kernel.Sourced{To: destination}})
 			old := c.config()
 			next := *old
 			next.Cap.Table = &kernel.Table{Sourced: replacement}
 			writeConfig(t, path, &next)
 			err := c.ReloadFrom(path)
 			if name == "equal derived id" && runtime.GOOS != "linux" {
-				if want := unsupportedSourcedRefusal(); err == nil || err.Error() != want {
+				if want := unsupportedSourcedRefusal(); err == nil || err.Error() != "trust: reload refused: D19: "+want {
 					t.Fatalf("the sourced reload was refused with %v, want %q", err, want)
 				}
 				if len(reconciler.tables) != 0 {
@@ -813,6 +802,71 @@ func TestReloadTheReconcilerRefusesChangesNothing(t *testing.T) {
 	defer c.dialersMu.Unlock()
 	if c.responder != nil {
 		t.Error("the refused reload started the responder")
+	}
+}
+
+func TestReloadRetableRefusalKeepsTheSignedServingSnapshot(t *testing.T) {
+	c, path, reconciler, bus := reloadOf(t, func(cfg *config.Config) {
+		cfg.Cap.Table = &kernel.Table{}
+	})
+	old := c.serving.Load()
+	document := old.held.Verified.Payload.Document
+	document.Nodes = append(slices.Clone(document.Nodes), syntheticNode("example/third"))
+	signedSuccessor(t, old.cfg.Auth.Trust, old.held, document)
+	next := *old.cfg
+	next.Cap.Table = &kernel.Table{Reconcile: schema.Duration(time.Minute)}
+	writeConfig(t, path, &next)
+	// the fixture uses New's initial trust assignment without SetStateDir
+	c.stateDir = ""
+	reconciler.refusal = errors.New("kernel: retable refused")
+	if err := c.ReloadFrom(path); !errors.Is(err, reconciler.refusal) {
+		t.Fatalf("reload answered %v, want retable refusal", err)
+	}
+	stored, _, err := readTrustStore(filepath.Join(c.trustDir, trustStoreName))
+	if err != nil || stored.Verified == nil || stored.Verified.Payload.Height != 2 {
+		t.Fatalf("signed successor was not prepared before retable refused: %+v, %v", stored, err)
+	}
+	view := c.serving.Load()
+	if view.cfg != old.cfg || view.held != old.held || view.index != old.index ||
+		view.result.Refused == nil || view.result.Refused.Reason != "apply failed: retable" {
+		t.Fatalf("retable refusal published a different serving view: %+v", view)
+	}
+	if _, err := c.index().Key(identity.MustParse("example/third")); err == nil {
+		t.Error("retable refusal admitted the new signed node")
+	}
+	status := c.Status().Trust
+	if status == nil || status.Height == nil || *status.Height != 1 ||
+		status.Nodes == nil || *status.Nodes != 2 ||
+		status.Refused == nil || status.Refused.Height == nil || *status.Refused.Height != 2 ||
+		status.Refused.Digest != fmt.Sprintf("%x", stored.Verified.Digest) ||
+		status.Refused.Reason != "apply failed: retable" {
+		t.Fatalf("status did not retain the serving snapshot and refused successor: %+v", status)
+	}
+	reload := lastReload(t, bus)
+	if len(reconciler.tables) != 1 || reload["stage"] != "retable" || reload["err"] != reconciler.refusal.Error() ||
+		len(recorded(bus, "trust.accepted")) != 0 {
+		t.Fatalf("retable stage and acceptance events: tables %d, reload %v, accepted %v",
+			len(reconciler.tables), reload, recorded(bus, "trust.accepted"))
+	}
+}
+
+func TestInitialTrustServingUsesTheStartDirectoryOnReload(t *testing.T) {
+	c, path := reloadFixture(t)
+	dir := filepath.Dir(path)
+	first := c.serving.Load()
+	signedSuccessor(t, first.cfg.Auth.Trust, first.held, first.held.Verified.Payload.Document)
+	writeConfig(t, path, first.cfg)
+	// the fixture supplies a state directory for its other callers, but New does not call SetStateDir
+	c.stateDir = ""
+	if err := c.ReloadFrom(path); err != nil {
+		t.Fatalf("signed successor reload without SetStateDir: %v", err)
+	}
+	stored, _, err := readTrustStore(filepath.Join(dir, trustStoreName))
+	view := c.serving.Load()
+	if err != nil || stored.Verified == nil || stored.Verified.Payload.Height != 2 ||
+		view.held == nil || view.held.Verified.Digest != stored.Verified.Digest {
+		t.Fatalf("reload did not retain the signed successor in the start directory: stored %+v, serving %+v, %v",
+			stored.Verified, view.held, err)
 	}
 }
 
@@ -1109,10 +1163,10 @@ func writeListenConfig(t *testing.T, node *listenNode, listen bool) *config.Conf
 	if node.dualStack {
 		second = "    - serial: \"1\"\n      family: ip6\n"
 	}
-	fmt.Fprintf(&body, "node: %s/%s\nauth:\n  key: %s\n  trust: %s\n%s"+
+	fmt.Fprintf(&body, "node: %s/%s\nauth:\n  key: %s\n  trust: %s\n  authority: [%q]\n%s"+
 		"link:\n  port: %d\n  endpoints:\n    - serial: \"0\"\n      family: ip4\n%s  listen: %t\n"+
 		"cap:\n  babel:\n    hello: 200ms\n    update: 400ms\n",
-		node.org, node.name, node.keyPath, node.trustPath, listenAliases(node), node.port, second, listen)
+		node.org, node.name, node.keyPath, node.trustPath, syntheticAuthority(t), listenAliases(node), node.port, second, listen)
 	if node.foreign != 0 {
 		fmt.Fprintf(&body, "    cost:\n      extra:\n        foreign: %d\n", node.foreign)
 	}
@@ -1169,38 +1223,45 @@ func tryListenMesh(t *testing.T, nodes []*listenNode) error {
 	t.Helper()
 	mesh := meshCounter.Add(1)
 	loopback, loopback6 := "127.0.0.1", "::1"
-	var document registry.Registry
+	document := trustdoc.Document{Nodes: make([]trustdoc.Node, 0, len(nodes))}
 	keys := make(map[string]ed25519.PrivateKey)
+	publicKeys := make(map[string]string)
 	for _, node := range nodes {
 		node.org = cmp.Or(node.org, "example")
 		node.name = fmt.Sprintf("%s-%d", strings.SplitN(node.name, "-", 2)[0], mesh)
 		node.port = freeUDPPort(t)
-		block := slices.IndexFunc(document, func(org registry.Organization) bool { return org.Organization == node.org })
-		if block < 0 {
+		if _, ok := keys[node.org]; !ok {
 			public, private, err := ed25519.GenerateKey(rand.Reader)
 			if err != nil {
 				t.Fatal(err)
 			}
 			keys[node.org] = private
-			document = append(document, registry.Organization{PublicKey: keyPEM(public), Organization: node.org})
-			block = len(document) - 1
+			publicKeys[node.org] = publicKeyText(public)
 		}
-		endpoints := []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip4", Address: &loopback, Port: node.port}}
+		endpoints := []trustdoc.Endpoint{syntheticEndpoint("0", "ip4", &loopback, uint32(node.port))}
 		if node.dualStack {
-			endpoints = append(endpoints, registry.Endpoint{SerialNumber: "1", AddressFamily: "ip6", Address: &loopback6, Port: node.port})
+			endpoints = append(endpoints, syntheticEndpoint("1", "ip6", &loopback6, uint32(node.port)))
 		}
-		document[block].Nodes = append(document[block].Nodes, registry.Node{CommonName: node.name, Endpoints: endpoints})
+		key := publicKeys[node.org]
+		document.Nodes = append(document.Nodes, trustdoc.Node{Name: node.org + "/" + node.name, Key: &key, Endpoints: endpoints})
 	}
 	dir := t.TempDir()
-	trustPath := filepath.Join(dir, "registry.json")
-	writeRegistry(t, trustPath, document)
+	trustPath := filepath.Join(dir, "trust.cose")
+	firstSignedRoster(t, trustPath, document)
 	for org, private := range keys {
 		writeKey(t, filepath.Join(dir, org+".pem"), private)
 	}
 	for i, node := range nodes {
 		node.configPath, node.keyPath, node.trustPath = filepath.Join(dir, node.name+".yaml"), filepath.Join(dir, node.org+".pem"), trustPath
 		node.events = events.New()
-		client, err := newClient(writeListenConfig(t, node, node.listen), keys[node.org], trust(t, document), netstack.NewRoutesOnly(), nil, node.events)
+		cfg := writeListenConfig(t, node, node.listen)
+		loaded, err := LoadTrust(cfg, dir, nil, nil, &TrustChecks{
+			Members: func(index *trustdoc.Index) error { return ValidateTrustReplacement(cfg, keys[node.org], index) },
+		})
+		if err != nil || !loaded.Applies {
+			t.Fatalf("%s: signed initial trust: %+v, %v", node.name, loaded, err)
+		}
+		client, err := newClient(cfg, keys[node.org], loaded.Index, netstack.NewRoutesOnly(), nil, node.events)
 		if err != nil {
 			for _, built := range nodes[:i] {
 				built.client.Close()
@@ -1208,6 +1269,7 @@ func tryListenMesh(t *testing.T, nodes []*listenNode) error {
 			return fmt.Errorf("%s: %w", node.name, err)
 		}
 		node.client = client
+		setSignedServing(client, cfg, dir, loaded)
 		t.Cleanup(client.Close)
 	}
 	return nil
@@ -1329,13 +1391,17 @@ func writeListenPath(t *testing.T, node *listenNode, listen bool) string {
 }
 
 // droppedFrom indexes the trust document node read with peer's node taken out, as a reload that dropped peer stores it
-func droppedFrom(t *testing.T, node, peer *listenNode) *registry.Index {
+func droppedFrom(t *testing.T, node, peer *listenNode) *trustdoc.Index {
 	t.Helper()
-	document := readRegistry(t, node.trustPath)
-	for i := range document {
-		document[i].Nodes = slices.DeleteFunc(document[i].Nodes, func(listed registry.Node) bool { return listed.CommonName == peer.name })
+	document := node.client.serving.Load().held.Verified.Payload.Document
+	document.Nodes = slices.DeleteFunc(slices.Clone(document.Nodes), func(listed trustdoc.Node) bool {
+		return listed.Name == peer.org+"/"+peer.name
+	})
+	index, err := trustdoc.NewIndex(document)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return trust(t, document)
+	return index
 }
 
 // a responder asks the trust document in force on each handshake, so one a reload stored refuses the next handshake of a node it dropped
@@ -1346,7 +1412,7 @@ func TestResponderAnswersEachHandshakeUnderTheStoredDocument(t *testing.T) {
 	runListen(t, a, h)
 	// a redial before a adopts its session finds none to close, and the wake waits until that session ends
 	heldAtBothEnds(t, a, h)
-	h.client.storeIndex(droppedFrom(t, h, a))
+	setServingIndex(h.client, droppedFrom(t, h, a))
 	if _, err := a.client.Redial(t.Context(), h.name, false); err != nil {
 		t.Fatal(err)
 	}
@@ -1399,41 +1465,38 @@ func newReloadMesh(t *testing.T, to ...string) reloadMesh {
 	for _, peer := range to {
 		cfg.Dial.To = append(cfg.Dial.To, identity.MustParse(peer))
 	}
-	cfg.Auth.Trust, cfg.Auth.Key = filepath.Join(dir, "registry.json"), filepath.Join(dir, "key.pem")
+	cfg.Auth.Trust, cfg.Auth.Key = filepath.Join(dir, "trust.cose"), filepath.Join(dir, "key.pem")
+	cfg.Auth.Authority = []string{syntheticAuthority(t)}
 	m := reloadMesh{cfg: cfg, key: private, public: public, configPath: filepath.Join(dir, "config.yaml")}
 	writeKey(t, cfg.Auth.Key, private)
 	writeConfig(t, m.configPath, cfg)
-	writeRegistry(t, cfg.Auth.Trust, m.document(t))
+	firstSignedRoster(t, cfg.Auth.Trust, m.document(t))
 	return m
 }
 
 // document is the trust document without each node or endpoint drop names, and a name it does not hold fails the test
-func (m reloadMesh) document(t *testing.T, drop ...string) registry.Registry {
+func (m reloadMesh) document(t *testing.T, drop ...string) trustdoc.Document {
 	t.Helper()
-	dual := func(ip4, ip6 string) []registry.Endpoint {
-		return []registry.Endpoint{
-			{SerialNumber: "1", AddressFamily: "ip4", Address: &ip4, Port: 13000},
-			{SerialNumber: "2", AddressFamily: "ip6", Address: &ip6, Port: 13000},
+	dual := func(ip4, ip6 string) []trustdoc.Endpoint {
+		return []trustdoc.Endpoint{
+			syntheticEndpoint("1", "ip4", &ip4, 13000),
+			syntheticEndpoint("2", "ip6", &ip6, 13000),
 		}
 	}
-	reg := registry.Registry{
-		{Organization: "example", PublicKey: keyPEM(m.public), Nodes: []registry.Node{
-			{CommonName: "local", Endpoints: []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip4", Port: 13000}, {SerialNumber: "1", AddressFamily: "ip6", Port: 13000}}},
-			{CommonName: "a", Endpoints: dual("192.0.2.1", "2001:db8::1")},
-			{CommonName: "b", Endpoints: dual("192.0.2.2", "2001:db8::2")},
-		}},
-		{Organization: "other", PublicKey: keyPEM(seeded(5)), Nodes: []registry.Node{
-			{CommonName: "f", Endpoints: dual("198.51.100.6", "2001:db8:1::6")},
-		}},
-	}
+	key := publicKeyText(m.public)
+	other := publicKeyText(seeded(5))
+	document := trustdoc.Document{Nodes: []trustdoc.Node{
+		{Name: "example/local", Key: &key, Endpoints: []trustdoc.Endpoint{
+			syntheticEndpoint("0", "ip4", nil, 13000), syntheticEndpoint("1", "ip6", nil, 13000)}},
+		{Name: "example/a", Key: &key, Endpoints: dual("192.0.2.1", "2001:db8::1")},
+		{Name: "example/b", Key: &key, Endpoints: dual("192.0.2.2", "2001:db8::2")},
+		{Name: "other/f", Key: &other, Endpoints: dual("198.51.100.6", "2001:db8:1::6")},
+	}}
 	held := make(map[string]bool)
-	for _, org := range reg {
-		for _, node := range org.Nodes {
-			name := org.Organization + "/" + node.CommonName
-			held[name] = true
-			for _, endpoint := range node.Endpoints {
-				held[name+":"+endpoint.SerialNumber] = true
-			}
+	for _, node := range document.Nodes {
+		held[node.Name] = true
+		for _, endpoint := range node.Endpoints {
+			held[node.Name+":"+*endpoint.ID] = true
 		}
 	}
 	for _, name := range drop {
@@ -1441,23 +1504,34 @@ func (m reloadMesh) document(t *testing.T, drop ...string) registry.Registry {
 			t.Fatalf("the document holds no %s to leave out", name)
 		}
 	}
-	for i := range reg {
-		org := reg[i].Organization
-		reg[i].Nodes = slices.DeleteFunc(reg[i].Nodes, func(node registry.Node) bool { return slices.Contains(drop, org+"/"+node.CommonName) })
-		for j := range reg[i].Nodes {
-			name := org + "/" + reg[i].Nodes[j].CommonName
-			reg[i].Nodes[j].Endpoints = slices.DeleteFunc(reg[i].Nodes[j].Endpoints, func(endpoint registry.Endpoint) bool {
-				return slices.Contains(drop, name+":"+endpoint.SerialNumber)
-			})
-		}
+	document.Nodes = slices.DeleteFunc(document.Nodes, func(node trustdoc.Node) bool {
+		return slices.Contains(drop, node.Name)
+	})
+	for i := range document.Nodes {
+		node := &document.Nodes[i]
+		node.Endpoints = slices.DeleteFunc(node.Endpoints, func(endpoint trustdoc.Endpoint) bool {
+			return slices.Contains(drop, node.Name+":"+*endpoint.ID)
+		})
 	}
-	return reg
+	return document
 }
 
-// client is a node on reg resolving through prepare, where nil refuses every resolution, whose dials go into a memory network that answers nothing, and whose dialers wait out longDialRetry, with only a wake starting another pass
-func (m reloadMesh) client(t *testing.T, reg registry.Registry, prepare underlay.Prepare) *Client {
+// client is a node on document resolving through prepare, where nil refuses every resolution, whose dials go into a memory network that answers nothing, and whose dialers wait out longDialRetry, with only a wake starting another pass
+func (m reloadMesh) client(t *testing.T, document trustdoc.Document, prepare underlay.Prepare) *Client {
 	t.Helper()
-	c := testClientOf(t, m.cfg, m.key, reg)
+	return m.clientAt(t, m.cfg, filepath.Dir(m.cfg.Auth.Trust), document, prepare)
+}
+
+func (m reloadMesh) clientAt(t *testing.T, cfg *config.Config, dir string, document trustdoc.Document, prepare underlay.Prepare) *Client {
+	t.Helper()
+	loaded, err := LoadTrust(cfg, dir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
+		return ValidateTrustReplacement(cfg, m.key, index)
+	}})
+	if err != nil || !loaded.Applies {
+		t.Fatalf("signed initial trust: %+v, %v", loaded, err)
+	}
+	c := testClientOf(t, cfg, m.key, document)
+	setSignedServing(c, cfg, dir, loaded)
 	c.hub = testHub(t)
 	c.prepare = prepare
 	c.dialRetry = longDialRetry
@@ -1467,7 +1541,7 @@ func (m reloadMesh) client(t *testing.T, reg registry.Registry, prepare underlay
 // reload writes the document without drop and reloads c from the files
 func (m reloadMesh) reload(t *testing.T, c *Client, drop ...string) {
 	t.Helper()
-	writeRegistry(t, m.cfg.Auth.Trust, m.document(t, drop...))
+	signedSuccessor(t, m.cfg.Auth.Trust, c.serving.Load().held, m.document(t, drop...))
 	if err := c.ReloadFrom(m.configPath); err != nil {
 		t.Fatalf("the reload without %q was refused: %v", drop, err)
 	}
@@ -1477,10 +1551,11 @@ func (m reloadMesh) reload(t *testing.T, c *Client, drop ...string) {
 func (m reloadMesh) fresh(t *testing.T, drop ...string) []string {
 	t.Helper()
 	reg := m.document(t, drop...)
-	if err := validateRuntimeConfig(m.cfg, m.key, trust(t, reg)); err != nil {
-		t.Fatalf("a start on the document without %q is refused (%v), so there is no fresh start to compare with", drop, err)
-	}
-	c := m.client(t, reg, nil)
+	cfg := *m.cfg
+	dir := t.TempDir()
+	cfg.Auth.Trust = filepath.Join(dir, "trust.cose")
+	firstSignedRoster(t, cfg.Auth.Trust, reg)
+	c := m.clientAt(t, &cfg, dir, reg, nil)
 	c.syncPeers()
 	for _, d := range dials(m.cfg, c.index()) {
 		if refuseDial(c.index(), d) != nil {
@@ -1618,15 +1693,17 @@ func TestReloadKeepsADialedSessionOverAnEndpointItTakes(t *testing.T) {
 	if len(before) != 1 {
 		t.Fatalf("a holds %d underlay records, want its dialer's alone, so this proves nothing", len(before))
 	}
-	document := readRegistry(t, a.trustPath)
-	for i := range document {
-		for j := range document[i].Nodes {
-			if document[i].Nodes[j].CommonName == h.name {
-				document[i].Nodes[j].Endpoints = slices.DeleteFunc(document[i].Nodes[j].Endpoints, func(endpoint registry.Endpoint) bool { return endpoint.SerialNumber == "0" })
-			}
+	view := a.client.serving.Load()
+	document := view.held.Verified.Payload.Document
+	document.Nodes = slices.Clone(document.Nodes)
+	for i := range document.Nodes {
+		if document.Nodes[i].Name == h.org+"/"+h.name {
+			document.Nodes[i].Endpoints = slices.DeleteFunc(slices.Clone(document.Nodes[i].Endpoints), func(endpoint trustdoc.Endpoint) bool {
+				return endpoint.ID != nil && *endpoint.ID == "0"
+			})
 		}
 	}
-	writeRegistry(t, a.trustPath, document)
+	signedSuccessor(t, a.trustPath, view.held, document)
 	session := held(a, h)
 	if session == nil {
 		t.Fatal("no dialed session held before reload")
@@ -1683,7 +1760,7 @@ func TestSessionAdoptedAfterAReloadsSweepAnswersToTheStoredDocument(t *testing.T
 	if len(set.live) != 0 {
 		t.Fatalf("h holds %d sessions while its first waits in adopt, want none for a sweep to reach", len(set.live))
 	}
-	h.client.storeIndex(droppedFrom(t, h, a))
+	setServingIndex(h.client, droppedFrom(t, h, a))
 	unlock()
 	waitFor(t, convergeBudget, "h to adopt or refuse the session", func() bool {
 		return len(sessionEvents(h, a, "ike.session.established")) > 0 || len(sessionEvents(a, h, "ike.session.ended")) > 0
@@ -1692,7 +1769,7 @@ func TestSessionAdoptedAfterAReloadsSweepAnswersToTheStoredDocument(t *testing.T
 		t.Error("h holds a session from a node the document it stored had dropped")
 	}
 	want := map[string]string{"reason": "handshake", "peer": "example/" + a.name + ":0",
-		"endpoint": netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), a.port).String(), "err": "registry: example/" + a.name + " is not in the trust document"}
+		"endpoint": netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), a.port).String(), "err": "trust: example/" + a.name + " is not in the document"}
 	if got := sessionEvents(h, a, "ike.session.revoked"); len(got) != 1 || !maps.Equal(got[0].Attrs, want) {
 		t.Errorf("h recorded %v, want one revocation with %v", got, want)
 	}
@@ -1785,9 +1862,9 @@ func TestListenTurnedOffRightAfterOnLeavesTheHubRefusing(t *testing.T) {
 	off := c.config()
 	on := *off
 	on.Link.Listen = true
-	c.cfg.Store(&on)
+	setServingConfig(c, &on)
 	c.syncResponder()
-	c.cfg.Store(off)
+	setServingConfig(c, off)
 	c.syncResponder()
 
 	sender, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -1809,11 +1886,13 @@ func TestReloadWakesTheReconcilerForTheLiteralEndpointsItChanges(t *testing.T) {
 	var wakes atomic.Int32
 	c.SetReconciler(Reconciler{Table: reconciler.setTable, Endpoints: func() { wakes.Add(1) }})
 	writeConfig(t, path, c.config())
-	reg := readRegistry(t, c.config().Auth.Trust)
-	literal := "192.0.2.77"
-	reg[0].Nodes = append(reg[0].Nodes, registry.Node{CommonName: "relay",
-		Endpoints: []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip4", Address: &literal, Port: 13000}}})
-	writeRegistry(t, c.config().Auth.Trust, reg)
+	view := c.serving.Load()
+	document := view.held.Verified.Payload.Document
+	document.Nodes = slices.Clone(document.Nodes)
+	literal, id := "192.0.2.77", "0"
+	document.Nodes = append(document.Nodes, trustdoc.Node{Name: "example/relay", Key: document.Nodes[0].Key,
+		Endpoints: []trustdoc.Endpoint{{ID: &id, Family: "ip4", Address: &literal, Port: 13000}}})
+	signedSuccessor(t, c.config().Auth.Trust, view.held, document)
 	for reload := 1; reload <= 2; reload++ {
 		if err := c.ReloadFrom(path); err != nil {
 			t.Fatalf("reload %d was refused: %v", reload, err)

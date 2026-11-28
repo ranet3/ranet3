@@ -11,41 +11,53 @@
 
 let
   organization = "testorg";
-  publicKey = builtins.readFile ../../fixtures/org-pub.pem;
+  publicKey =
+    builtins.replaceStrings
+      [ "-----BEGIN PUBLIC KEY-----" "-----END PUBLIC KEY-----" "\n" ]
+      [ "" "" "" ]
+      (builtins.readFile ../../fixtures/org-pub.pem);
+  authority = "MCowBQYDK2VwAyEAxoImN8fTEOxXYnvgC6JZ0lN0n0qvZERwz/vlOjX3MkI=";
+  signer = ../../fixtures/authority-key.pem;
 
-  # a documentation address, since nothing dials this node
+  # documentation addresses: neither node dials the other
   member = serial: name: {
-    common_name = name;
+    name = "${organization}/${name}";
+    key = publicKey;
     endpoints = [
       {
-        serial_number = serial;
-        address_family = "ip4";
+        id = serial;
+        family = "ip4";
         address = "192.0.2.${serial}";
         port = 14000;
       }
     ];
-    remarks = { };
   };
 
-  # built in the store and named by its store path in the settings, so a new
-  # document is a new path and a change the module has to notice
-  trust =
-    members:
-    pkgs.writeText "trust.json" (
-      builtins.toJSON [
-        {
-          public_key = publicKey;
-          inherit organization;
-          nodes = members;
-        }
-      ]
-    );
+  # Each store path is a new signed document the module notices on a switch.
+  initialDocument = pkgs.writeText "ranet3-reload-initial.json" (
+    builtins.toJSON { nodes = [ (member "1" "machine") ]; }
+  );
+  appliedDocument = pkgs.writeText "ranet3-reload-applied.json" (
+    builtins.toJSON {
+      nodes = [
+        (member "1" "machine")
+        (member "2" "other")
+      ];
+    }
+  );
+  ranet3 = inputs.self.legacyPackages.${pkgs.stdenv.hostPlatform.system}.ranet3;
+  signedTrust = pkgs.runCommand "ranet3-reload-signed-trust" { nativeBuildInputs = [ ranet3 ]; } ''
+    mkdir "$out"
+    ranet3 trust init --key ${signer} --out "$out/initial.cose" ${initialDocument}
+    ranet3 trust sign --key ${signer} --previous "$out/initial.cose" --authority ${authority} --out "$out/applied.cose" ${appliedDocument}
+  '';
 
   settings = {
     node = "${organization}/machine";
     auth = {
       key = "/etc/ranet3/key.pem";
-      trust = "${trust [ (member "1" "machine") ]}";
+      trust = "${signedTrust}/initial.cose";
+      authority = [ authority ];
     };
     link = {
       port = 14000;
@@ -64,10 +76,7 @@ let
   # what a reload applies, an announced prefix and a trust document that
   # names a second node
   applied = lib.recursiveUpdate settings {
-    auth.trust = "${trust [
-      (member "1" "machine")
-      (member "2" "other")
-    ]}";
+    auth.trust = "${signedTrust}/applied.cose";
     cap.route.announce = [ "fd00:2::/64" ];
   };
 
@@ -158,7 +167,7 @@ testers.runNixOSTest {
       pid = main_pid()
       state = status()
       assert announced(state) == ["fd00:1::/64"], state["originate"]
-      assert state["registry"]["nodes"] == 1, state["registry"]
+      assert state["trust"]["nodes"] == 1, state["trust"]
       assert state["port"] == 14000, state["port"]
       machine.wait_until_succeeds(listening(14000), timeout=timeout)
 
@@ -182,7 +191,7 @@ testers.runNixOSTest {
       assert main_pid() == pid, "the switch restarted the daemon"
       state = status()
       assert announced(state) == ["fd00:2::/64"], state["originate"]
-      assert state["registry"]["nodes"] == 2, state["registry"]
+      assert state["trust"]["nodes"] == 2, state["trust"]
 
       # a change it refuses fails the switch with the daemon's reason, and
       # nothing of the new file is applied
@@ -195,7 +204,7 @@ testers.runNixOSTest {
       state = status()
       assert state["port"] == 14000, state["port"]
       assert announced(state) == ["fd00:2::/64"], state["originate"]
-      assert state["registry"]["nodes"] == 2, state["registry"]
+      assert state["trust"]["nodes"] == 2, state["trust"]
       machine.succeed(listening(14000))
       machine.fail(listening(14001))
 
@@ -206,7 +215,8 @@ testers.runNixOSTest {
       state = status()
       assert state["port"] == 14001, state["port"]
       assert announced(state) == ["fd00:1::/64"], state["originate"]
-      assert state["registry"]["nodes"] == 1, state["registry"]
+      assert state["trust"]["nodes"] == 2, state["trust"]
+      assert state["trust"]["height"] == 2, state["trust"]
       machine.wait_until_succeeds(listening(14001), timeout=timeout)
 
       # extraArgs that move the control socket restart the daemon on it
@@ -220,7 +230,8 @@ testers.runNixOSTest {
       pid = main_pid()
       state = status("--control ${movedSocket}")
       assert announced(state) == ["fd00:1::/64"], state["originate"]
-      assert state["registry"]["nodes"] == 1, state["registry"]
+      assert state["trust"]["nodes"] == 2, state["trust"]
+      assert state["trust"]["height"] == 2, state["trust"]
 
       # a change a reload applies reaches the daemon through the moved socket
       status_code, output = switch("moved-applied")
@@ -231,7 +242,7 @@ testers.runNixOSTest {
       assert main_pid() == pid, "the switch restarted the daemon"
       state = status("--control ${movedSocket}")
       assert announced(state) == ["fd00:2::/64"], state["originate"]
-      assert state["registry"]["nodes"] == 2, state["registry"]
+      assert state["trust"]["nodes"] == 2, state["trust"]
 
       # down leaves its flag in the unit's state directory, which root alone reads
       # and a restart comes up down from it, down since the same moment

@@ -8,16 +8,22 @@ import (
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
+	"ranet3.com/pkgs/ranet3/internal/babel"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 func TestTrustReplacementUsesStartupMembershipRefusals(t *testing.T) {
-	cfg, privateKey, registryDoc := runtimeFixture(t)
+	cfg, privateKey, _ := runtimeFixture(t)
 	der, err := x509.MarshalPKIXPublicKey(privateKey.Public())
 	if err != nil {
 		t.Fatal(err)
@@ -36,8 +42,10 @@ func TestTrustReplacementUsesStartupMembershipRefusals(t *testing.T) {
 	if err := ValidateTrustReplacement(cfg, privateKey, x); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateRuntimeConfig(cfg, privateKey, trust(t, registryDoc)); err != nil {
-		t.Fatal(err)
+	dir := signedRuntimeFixture(t, cfg, privateKey, document)
+	result, err := LoadTrust(cfg, dir, nil, nil, nil)
+	if err != nil || !result.Applies {
+		t.Fatalf("valid signed start: %+v, %v", result, err)
 	}
 	for _, test := range []struct {
 		name   string
@@ -68,10 +76,10 @@ func TestTrustReplacementUsesStartupMembershipRefusals(t *testing.T) {
 }
 
 func TestTrustMembershipDistinguishesReloadWarnings(t *testing.T) {
-	cfg, privateKey, registryDoc := runtimeFixture(t)
+	cfg, privateKey, document := runtimeFixture(t)
 	cfg.Dial.To = []identity.Identity{identity.MustParse("example/missing"), identity.MustParse("example/gateway:missing"), identity.MustParse("example/gateway:1")}
 	cfg.Auth.Aliases = ike.Aliases{Remote: ike.RemoteAliases{FQDN: map[string]identity.Identity{"missing.example.net": identity.MustParse("example/missing")}}}
-	problems, err := checkMembership(cfg, privateKey, registryMembers{trust(t, registryDoc)})
+	problems, err := checkMembership(cfg, privateKey, trustMembers{trust(t, document)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +99,99 @@ func TestTrustMembershipDistinguishesReloadWarnings(t *testing.T) {
 		}
 	}
 	wrong := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x72}, ed25519.SeedSize))
-	if _, err := checkMembership(cfg, wrong, registryMembers{trust(t, registryDoc)}); err == nil {
+	if _, err := checkMembership(cfg, wrong, trustMembers{trust(t, document)}); err == nil {
 		t.Error("a reload accepted a mismatched local key")
+	}
+}
+
+func TestKeylessMembershipAndResetAcceptNamedEntries(t *testing.T) {
+	f := localTrustFixtureOf(t)
+	device, _ := localAuthority(t, 0x44)
+	keyless := identity.MustParse("example/keyless")
+	payload := f.newProof.Payload
+	keylessID := "1"
+	payload.Document.Nodes = append(slices.Clone(payload.Document.Nodes), trustdoc.Node{Name: keyless.String(), Endpoints: []trustdoc.Endpoint{{ID: &keylessID, Family: "ip4", Port: 13000}}})
+	index, err := trustdoc.NewIndex(payload.Document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.Dial.To = append(f.cfg.Dial.To, keyless)
+	f.cfg.Dial.All = true
+	f.cfg.Auth.Aliases = ike.Aliases{Remote: ike.RemoteAliases{FQDN: map[string]identity.Identity{"keyless.example.net": keyless.At(keylessID)}}}
+	f.cfg.Cap.Babel = &babel.Config{Cost: babel.CostOptions{Extra: babel.ExtraCost{Node: map[string]uint16{keyless.String(): 10}}}}
+	if err := ValidateTrustReplacement(f.cfg, device, index); err != nil {
+		t.Fatalf("keyless entries rejected: %v", err)
+	}
+	problems, err := checkMembership(f.cfg, device, trustMembers{index})
+	if err != nil || len(problems.refuse) != 0 || len(problems.aliases) != 0 {
+		t.Fatalf("keyless entries reported as missing: %+v, %v", problems, err)
+	}
+	peers, explicit := memberPeers(f.cfg, trustMembers{index})
+	if explicit != 1 || !slices.Equal(peers, []identity.Identity{identity.MustParse("example/gateway:1")}) {
+		t.Fatalf("keyless explicit or generated dial: %v, %d explicit", peers, explicit)
+	}
+	f.cfg.Auth.Authority = []string{base64.StdEncoding.EncodeToString(f.newKey.DER)}
+	writeConfig(t, f.configPath, f.cfg)
+	f.writeStore(t, f.oldKey, f.first, f.firstProof, []trustdoc.CompromisedKey{{Key: f.oldKey}})
+	signed, err := trustdoc.SignPayload(payload, f.newPrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.cfg.Auth.Trust, signed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	verified, err := trustdoc.VerifySignedFile(signed, []trustdoc.AuthorityKey{f.newKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := ResetTrust(f.configPath, f.dir, hex.EncodeToString(verified.Digest[:]))
+	if err != nil || message == "" {
+		t.Fatalf("reset under keyless entries: %q, %v (store %s)", message, err, filepath.Join(f.dir, trustStoreName))
+	}
+}
+
+type countedDialMembers struct {
+	members
+	nodeReads int
+}
+
+func (x *countedDialMembers) Nodes() []identity.Identity {
+	x.nodeReads++
+	return x.members.Nodes()
+}
+
+func TestDialAllBuildsKeyedPeersWithoutPerPeerNodeScans(t *testing.T) {
+	cfg, _, first := runtimeFixture(t)
+	cfg.Dial.To = nil
+	cfg.Dial.All = true
+	for _, count := range []int{256, 2048} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			document := first
+			document.Nodes = slices.Clone(first.Nodes)
+			for i := range count {
+				node := trustdoc.Node{Name: fmt.Sprintf("example/peer%d", i), Key: first.Nodes[0].Key, Endpoints: []trustdoc.Endpoint{}}
+				if i%7 == 0 {
+					node.Key = nil
+				}
+				document.Nodes = append(document.Nodes, node)
+			}
+			index := trust(t, document)
+			counted := &countedDialMembers{members: trustMembers{index}}
+			peers, explicit := memberPeers(cfg, counted)
+			want := 1 + count - (count+6)/7
+			if explicit != 0 || len(peers) != want || counted.nodeReads != 1 {
+				t.Fatalf("dial.all selected %d peers (%d explicit), read the node list %d times; want %d peers and one read",
+					len(peers), explicit, counted.nodeReads, want)
+			}
+			dialed := dials(cfg, index)
+			if len(dialed) != want {
+				t.Fatalf("dial.all produced %d dials, want %d", len(dialed), want)
+			}
+			for i, dial := range dialed {
+				if !dial.generated || dial.peer != peers[i] || index.Keyless(dial.peer) {
+					t.Fatalf("dial %d selected a non-generated or keyless peer: %+v", i, dial)
+				}
+			}
+		})
 	}
 }

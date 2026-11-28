@@ -11,7 +11,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
-	"encoding/json"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -31,7 +31,6 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
-	"ranet3.com/pkgs/ranet3/internal/registry"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
@@ -151,9 +150,12 @@ func startDaemon(t *testing.T, exit bool, host *recordedKernel) *daemon {
 func tryDaemon(t *testing.T, cfg *config.Config, host *recordedKernel) (*daemon, error) {
 	t.Helper()
 	privateKey := daemonIdentity(t, cfg)
-	reg, err := registry.Load(cfg.Auth.Trust)
-	if err != nil {
-		t.Fatal(err)
+	dir := filepath.Dir(cfg.Auth.Trust)
+	loaded, err := LoadTrust(cfg, dir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
+		return ValidateTrustReplacement(cfg, privateKey, index)
+	}})
+	if err != nil || !loaded.Applies {
+		t.Fatalf("signed initial trust: %+v, %v", loaded, err)
 	}
 	mesh := netstack.NewRoutesOnly()
 	// The device the mesh actually got, which the file cannot say and which
@@ -161,10 +163,11 @@ func tryDaemon(t *testing.T, cfg *config.Config, host *recordedKernel) (*daemon,
 	mesh.Name = "mesh0"
 	t.Cleanup(mesh.Close)
 
-	node, err := newClient(cfg, privateKey, reg, mesh, host, nil)
+	node, err := newClient(cfg, privateKey, loaded.Index, mesh, host, nil)
 	if err != nil {
 		return nil, err
 	}
+	setSignedServing(node, cfg, dir, loaded)
 	t.Cleanup(node.Close)
 	// A session counts as live only when the set says so, and standing up two
 	// real SAs measures something else.
@@ -811,7 +814,7 @@ func newDaemonFile(t *testing.T) *daemonFile {
 	t.Helper()
 	dir := t.TempDir()
 	f := &daemonFile{path: filepath.Join(dir, "config.yaml"), keyPath: filepath.Join(dir, "key.pem"),
-		trustPath: filepath.Join(dir, "registry.json"), port: freeUDPPort(t)}
+		trustPath: filepath.Join(dir, "trust.cose"), port: freeUDPPort(t)}
 	writeDaemonIdentity(t, f.keyPath, f.trustPath, f.port)
 	return f
 }
@@ -830,6 +833,7 @@ overlay:
 auth:
   key: %s
   trust: %s
+  authority: [%q]
 link:
   port: %d
   endpoints:
@@ -847,7 +851,7 @@ cap:
     localize: true
     reconcile: 1s
     grace: 1s
-`, f.keyPath, f.trustPath, f.port, mode, announcedAddress.String(), announcedAddress4.String())
+`, f.keyPath, f.trustPath, syntheticAuthority(t), f.port, mode, announcedAddress.String(), announcedAddress4.String())
 	if err := os.WriteFile(f.path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -891,21 +895,13 @@ func writeDaemonIdentity(t *testing.T, keyPath, trustPath string, port uint16) {
 		t.Fatal(err)
 	}
 	endpoint := peerEndpoint.String()
-	reg := registry.Registry{{
-		Organization: "example",
-		PublicKey:    string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})),
-		Nodes: []registry.Node{
-			{CommonName: "laptop", Endpoints: []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip4", Port: port}}},
-			{CommonName: "gateway", Endpoints: []registry.Endpoint{{SerialNumber: "1", AddressFamily: "ip4", Address: &endpoint, Port: port}}},
-		},
+	key := base64.StdEncoding.EncodeToString(der)
+	serialLocal, serialPeer := "0", "1"
+	document := trustdoc.Document{Nodes: []trustdoc.Node{
+		{Name: "example/laptop", Key: &key, Endpoints: []trustdoc.Endpoint{{ID: &serialLocal, Family: "ip4", Port: uint32(port)}}},
+		{Name: "example/gateway", Key: &key, Endpoints: []trustdoc.Endpoint{{ID: &serialPeer, Family: "ip4", Address: &endpoint, Port: uint32(port)}}},
 	}}
-	raw, err := json.Marshal(reg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(trustPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSignedTrust(t, trustPath, trustdoc.Payload{Height: 1, Mesh: trustdoc.MeshID{6: 0x70, 8: 0x80}, Document: document})
 }
 
 // daemonIdentity reads back the key the file names, the way client.New does.

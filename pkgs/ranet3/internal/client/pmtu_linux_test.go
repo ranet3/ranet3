@@ -362,7 +362,7 @@ func TestSessionLowersItsBudgetAtTheRefusalOfItsOwnData(t *testing.T) {
 	// a session made after that starts at the narrowed budget, which no event reports
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	run(t, alpha, bravo)
 	waitFor(t, convergeBudget, fmt.Sprintf("bravo's session to alpha to settle at %d", netstack.DefaultMTU), func() bool {
 		peer, verdict, _ := bravo.client.Mesh.Routes.Resolve(netip.Addr{}, alphaHost.Addr())

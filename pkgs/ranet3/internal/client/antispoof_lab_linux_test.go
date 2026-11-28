@@ -126,7 +126,7 @@ func (lab *antispoofLab) exempt(t *testing.T, antispoof *egress.Antispoof) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("the lab's exemptions are refused: %v", err)
 	}
-	lab.d.node.cfg.Store(&cfg)
+	setServingConfig(lab.d.node, &cfg)
 	if lab.border == nil {
 		return
 	}
@@ -301,7 +301,7 @@ func TestTUNAntispoofGatewayExemptsItsSiteAndNoOtherNode(t *testing.T) {
 	lab := startAntispoofLab(t, nil)
 	cfg := *lab.d.node.config()
 	cfg.Cap.Route = &babel.Routes{Announce: []schema.Announce{{Prefix: schema.MustPrefix("192.0.2.0/25")}}}
-	lab.d.node.cfg.Store(&cfg)
+	setServingConfig(lab.d.node, &cfg)
 	lab.exempt(t, &egress.Antispoof{Interface: map[string]egress.AntispoofInterface{"carx": {Exempt: []schema.Prefix{schema.MustPrefix("192.0.2.0/25")}}}})
 	lab.holds(t, "accept exempt via carx source 192.0.2.0/25")
 	carved, overlay := borderDropped(t, lab.leaf, lab.border, "drop ipv4 source @carved4"), borderDropped(t, lab.leaf, lab.border, "drop ipv4 source 192.0.2.0/24")

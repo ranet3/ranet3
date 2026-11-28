@@ -15,7 +15,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
+	"os"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -32,7 +34,6 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
-	"ranet3.com/pkgs/ranet3/internal/registry"
 	"ranet3.com/pkgs/ranet3/internal/underlay"
 	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/srv6"
@@ -43,12 +44,13 @@ import (
 type Client struct {
 	Mesh *netstack.Mesh
 
-	// cfg and registryIndex are replaced wholesale by a reload, never mutated, so a reader never sees one half written
-	cfg           atomic.Pointer[config.Config]
-	registryIndex atomic.Pointer[registry.Index]
-	privateKey    ed25519.PrivateKey
-	speaker       *babel.Speaker
-	hub           *transport.Hub
+	// serving is one published configuration, verified snapshot and index.
+	// reloadMu owns loader effects.
+	serving    atomic.Pointer[servingState]
+	loader     *TrustRecord
+	privateKey ed25519.PrivateKey
+	speaker    *babel.Speaker
+	hub        *transport.Hub
 	// closeUnderlay releases whatever the transport's underlay had to open,
 	// which on darwin is the selection and the watcher it shares with the
 	// network watch.
@@ -93,16 +95,14 @@ type Client struct {
 	// stateDir is where the down flag lives, set before the socket or Run can read it
 	// a client nobody gave one refuses down and up
 	stateDir string
+	// trustDir is the directory New selected for trust.store, independent of SetStateDir
+	trustDir string
 	// downSince is when the node went off the mesh, nil while it is on it
 	// down and up move it under reloadMu, and nothing of the mesh starts while it is set
 	downSince atomic.Pointer[time.Time]
 	// lastMove is the last move between up and down, nil before the first
 	lastMove atomic.Pointer[control.UpDownChange]
 
-	// regReadAt is when the registry now installed was read, in unix
-	// nanoseconds, so a diagnostic can tell a registry that reloaded from one
-	// that has been the same since startup.
-	regReadAt atomic.Int64
 	// reconciler is the route reconciler SetReconciler took, nil until then
 	// and nil forever on a node whose routes are configured externally
 	reconciler atomic.Pointer[Reconciler]
@@ -188,8 +188,15 @@ type Client struct {
 	started      time.Time
 }
 
-func (c *Client) config() *config.Config { return c.cfg.Load() }
-func (c *Client) index() *registry.Index { return c.registryIndex.Load() }
+type servingState struct {
+	cfg    *config.Config
+	held   *TrustHeld
+	index  *trustdoc.Index
+	result TrustResult
+}
+
+func (c *Client) config() *config.Config { return c.serving.Load().cfg }
+func (c *Client) index() *trustdoc.Index { return c.serving.Load().index }
 
 // suites is the cap.crypto lists in force
 // each exchange of every session reads them
@@ -201,12 +208,44 @@ func (c *Client) suites() ike.Suites {
 	return suites
 }
 
-func (c *Client) storeIndex(x *registry.Index) {
-	c.registryIndex.Store(x)
-	c.regReadAt.Store(time.Now().UnixNano())
+func frozenTrust(result TrustResult, held *TrustHeld) TrustResult {
+	result.Held, result.Prepared, result.Offered, result.Index, result.Events = held, nil, nil, nil, nil
+	if result.Record != nil {
+		record := *result.Record
+		record.List = slices.Clone(record.List)
+		record.Marker = nil
+		result.Record = &record
+	}
+	result.NotPersisted = slices.Clone(result.NotPersisted)
+	return result
 }
 
-// Underlay is every literal endpoint address in the registry this node could
+func (c *Client) refusedTrust(result TrustResult) {
+	previous := c.serving.Load()
+	if result.Refused == nil {
+		result.Refused = previous.result.Refused
+	}
+	if c.loader != nil && c.loader.FailureStage != "" && result.FailureStage == "" {
+		pending := notPersisted(c.loader.List, c.loader.Marker)
+		if len(pending) != 0 || c.loader.Marker != nil && !c.loader.Marker.Synced {
+			result.NotPersisted = pending
+			result.FailureStage = c.loader.FailureStage
+		}
+	}
+	c.serving.Store(&servingState{cfg: previous.cfg, held: previous.held, index: previous.index, result: frozenTrust(result, previous.held)})
+}
+
+func emitTrustEvents(bus *events.Bus, result TrustResult) {
+	for _, event := range result.Events {
+		attrs := make([]slog.Attr, 0, len(event.Attrs))
+		for _, key := range slices.Sorted(maps.Keys(event.Attrs)) {
+			attrs = append(attrs, slog.String(key, event.Attrs[key]))
+		}
+		bus.Emit(event.Kind, "", attrs...)
+	}
+}
+
+// Underlay is every eligible literal endpoint address in the serving trust document this node could
 // have to reach and each running dialer's last resolved address, a name's
 // among them
 func (c *Client) Underlay() []netip.Addr {
@@ -216,22 +255,29 @@ func (c *Client) Underlay() []netip.Addr {
 // readsOwnedOnly is the mesh's ownedOnly for this build
 const readsOwnedOnly = !kernelexit.EntryRuns
 
-// New builds the node from its configuration, recording what it does on bus
-func New(cfg *config.Config, bus *events.Bus) (_ *Client, err error) {
+// New builds the node from its configuration and selected state directory, recording what it does on bus
+func New(cfg *config.Config, dir string, bus *events.Bus) (_ *Client, err error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if len(cfg.Auth.Authority) == 0 {
+		return nil, fmt.Errorf("config: auth.authority must contain at least one key")
+	}
+	if err := os.MkdirAll(dir, stateDirMode); err != nil {
+		return nil, fmt.Errorf("state: %w", err)
+	}
+	result, err := LoadTrust(cfg, dir, nil, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !result.Applies || result.Index == nil {
+		return nil, fmt.Errorf("trust: start refused: %s: %s", result.Row, result.Failure)
+	}
 	privateKey, err := trustdoc.LoadPrivateKey(cfg.Auth.Key)
 	if err != nil {
 		return nil, err
 	}
-	x, err := registry.Load(cfg.Auth.Trust)
-	if err != nil {
-		return nil, err
-	}
-	if err := validateRuntimeConfig(cfg, privateKey, x); err != nil {
-		return nil, err
-	}
-	warnUnbordered(cfg.Border(), hostForwarding)
-	warnForwardedUnderExit(cfg, hostForwarding, bus)
-	warnCountedAdvertisements(cfg)
+	warnStart(cfg, &result, bus)
 	// Before the tun exists, so a segment this node could not answer for
 	// refuses the startup without a device to clean up.
 	segments, steering, err := cfg.SegmentTables()
@@ -260,7 +306,36 @@ func New(cfg *config.Config, bus *events.Bus) (_ *Client, err error) {
 			mesh.Close()
 		}
 	}()
-	return newClient(cfg, privateKey, x, mesh, nil, bus)
+	c, err := newClient(cfg, privateKey, result.Index, mesh, nil, bus)
+	if err != nil {
+		return nil, err
+	}
+	c.setInitialTrust(cfg, dir, result)
+	warnKeyless(cfg, result.Index)
+	emitTrustEvents(bus, result)
+	return c, nil
+}
+
+// warnStart reports the selected trust's skipped peers and the platform's
+// startup warnings after validation and trust loading, before opening a device.
+func warnStart(cfg *config.Config, result *TrustResult, bus *events.Bus) {
+	for _, problem := range result.skippedPeers {
+		slog.Warn(problem.Error())
+	}
+	result.skippedPeers = nil
+	warnUnbordered(cfg.Border(), hostForwarding)
+	warnForwardedUnderExit(cfg, hostForwarding, bus)
+	warnCountedAdvertisements(cfg)
+}
+
+func (c *Client) setInitialTrust(cfg *config.Config, dir string, result TrustResult) {
+	held := result.Prepared
+	if held == nil {
+		held = result.Held
+	}
+	c.trustDir = dir
+	c.loader = result.Record
+	c.serving.Store(&servingState{cfg: cfg, held: held, index: result.Index, result: frozenTrust(result, held)})
 }
 
 // steeredMTU is the device MTU for sessions carrying packets of up to largest bytes
@@ -279,7 +354,7 @@ func steeredMTU(largest int, steering *srv6.SteerTable) (int, error) {
 // around a mesh it built itself rather than a privileged TUN. host is the
 // machine the underlay reads and writes, nil for the one this process is
 // running on, as New passes and as a deployment gets.
-func newClient(cfg *config.Config, privateKey ed25519.PrivateKey, x *registry.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus) (_ *Client, err error) {
+func newClient(cfg *config.Config, privateKey ed25519.PrivateKey, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus) (_ *Client, err error) {
 	ttl, err := defaultTTL()
 	if err != nil {
 		return nil, err
@@ -350,8 +425,7 @@ func newClient(cfg *config.Config, privateKey ed25519.PrivateKey, x *registry.In
 	c.sessions.trust = liveTrust{c}
 	c.sessions.steering = mesh.Steering()
 	c.dropReported.Store(-int64(espDropReportInterval))
-	c.cfg.Store(cfg)
-	c.storeIndex(x)
+	c.serving.Store(&servingState{cfg: cfg, index: x})
 	mesh.SetAnswerSources(answerSources(cfg))
 	startDecision(mesh, cfg)
 	return c, nil

@@ -48,7 +48,7 @@ func TestSessionsCountTheInvalidSPIReportsSent(t *testing.T) {
 	// bravo answers and never dials, so the one session is alpha's and no resolution replaces it
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	run(t, alpha, bravo)
 	waitFor(t, convergeBudget, "one session at each end", func() bool {
 		return len(alpha.client.sessions.paths()) == 1 && len(bravo.client.sessions.paths()) == 1

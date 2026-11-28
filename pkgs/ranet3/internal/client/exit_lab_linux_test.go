@@ -179,7 +179,7 @@ func startExitDaemon(t *testing.T, leaf *netnstest.Thread) *exitDaemon {
 	cfg := rulesConfig(t)
 	d := &exitDaemon{}
 	if err := leaf.Do(func() (err error) {
-		d.node, err = New(cfg, events.New())
+		d.node, err = New(cfg, t.TempDir(), events.New())
 		return err
 	}); err != nil {
 		t.Fatalf("start the leaf: %v", err)

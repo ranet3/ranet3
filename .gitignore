@@ -26,5 +26,4 @@ Thumbs.db
 ehthumbs.db
 
 /*.pem
-registry.json
-!pkgs/ranet3/internal/registry/testdata/registry.json
+trust.cose

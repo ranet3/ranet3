@@ -116,7 +116,7 @@ func TestTUNExitEgressesBothModesThroughItsOneTun(t *testing.T) {
 	bus := events.New()
 	var node *Client
 	if err := exit.Do(func() (err error) {
-		node, err = New(cfg, bus)
+		node, err = New(cfg, t.TempDir(), bus)
 		return err
 	}); err != nil {
 		t.Fatalf("start the exit: %v", err)

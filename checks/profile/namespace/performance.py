@@ -584,42 +584,43 @@ protocol babel {
         "iperf-server",
         gateway=True,
     )
-    public = (args.fixtures / "org-pub.pem").read_text()
-    registry = args.output / "registry.json"
-    registry.write_text(
+    public = (args.fixtures / "org-pub.pem").read_text().splitlines()[1]
+    authority = "MCowBQYDK2VwAyEAxoImN8fTEOxXYnvgC6JZ0lN0n0qvZERwz/vlOjX3MkI="
+    document = args.output / "document.json"
+    document.write_text(
         json.dumps(
-            [
-                {
-                    "organization": "testorg",
-                    "public_key": public,
-                    "nodes": [
-                        {
-                            "common_name": "client",
-                            "endpoints": [
-                                {
-                                    "serial_number": "2",
-                                    "address_family": "ip4",
-                                    "address": "10.200.0.1",
-                                    "port": 14000,
-                                }
-                            ],
-                        },
-                        {
-                            "common_name": "server",
-                            "endpoints": [
-                                {
-                                    "serial_number": "1",
-                                    "address_family": "ip4",
-                                    "address": "10.200.0.2",
-                                    "port": 13000,
-                                }
-                            ],
-                        },
-                    ],
-                }
-            ]
+            {
+                "nodes": [
+                    {
+                        "name": "testorg/client",
+                        "key": public,
+                        "endpoints": [
+                            {
+                                "id": "2",
+                                "family": "ip4",
+                                "address": "10.200.0.1",
+                                "port": 14000,
+                            }
+                        ],
+                    },
+                    {
+                        "name": "testorg/server",
+                        "key": public,
+                        "endpoints": [
+                            {
+                                "id": "1",
+                                "family": "ip4",
+                                "address": "10.200.0.2",
+                                "port": 13000,
+                            }
+                        ],
+                    },
+                ]
+            }
         )
     )
+    trust = args.output / "trust.cose"
+    run([args.client, "trust", "init", "--key", args.fixtures / "authority-key.pem", "--out", trust, document])
     if ranet_peer:
         # The same trust document and organization key, a second identity, and
         # nothing to dial: this instance only answers. Its tunnel addresses are
@@ -632,7 +633,8 @@ protocol babel {
                     "node": "testorg/server",
                     "auth": {
                         "key": str(args.fixtures / "org-key.pem"),
-                        "trust": str(registry),
+                        "trust": str(trust),
+                        "authority": [authority],
                     },
                     "link": {
                         "port": 13000,
@@ -691,7 +693,8 @@ protocol babel {
                 "node": "testorg/client",
                 "auth": {
                     "key": str(args.fixtures / "org-key.pem"),
-                    "trust": str(registry),
+                    "trust": str(trust),
+                    "authority": [authority],
                 },
                 "link": {
                     "port": 14000,

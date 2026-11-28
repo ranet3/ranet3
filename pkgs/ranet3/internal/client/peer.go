@@ -21,9 +21,9 @@ import (
 
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
-	"ranet3.com/pkgs/ranet3/internal/registry"
 	"ranet3.com/pkgs/ranet3/internal/underlay"
 	"ranet3.com/pkgs/ranet3/schema"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // reconnectDelay is how long a dialer waits between attempts. A test that has
@@ -51,14 +51,14 @@ func (c *Client) unroutedDelay(err error, last time.Duration) time.Duration {
 var errNoEndpointInFamily = errors.New("no endpoint carrying an address in this address family")
 
 // refuseDial is why runPeer sends d no IKE_SA_INIT under the trust document x, and nil where it dials
-func refuseDial(x *registry.Index, d dial) error {
+func refuseDial(x *trustdoc.Index, d dial) error {
 	if _, err := x.Key(d.peer.Node()); err != nil {
 		return errors.New("node not found")
 	}
 	targets := x.Targets(d.peer)
 	if d.peer == d.peer.Node() {
-		if !slices.ContainsFunc(targets, func(target registry.Target) bool {
-			return target.AddressFamily == d.local.Family && target.Dialable()
+		if !slices.ContainsFunc(targets, func(target trustdoc.Target) bool {
+			return target.Family == d.local.Family && target.Address != nil
 		}) {
 			return errNoEndpointInFamily
 		}
@@ -67,9 +67,9 @@ func refuseDial(x *registry.Index, d dial) error {
 	switch {
 	case len(targets) == 0:
 		return fmt.Errorf("endpoint %s not found", d.peer)
-	case targets[0].AddressFamily != d.local.Family:
-		return fmt.Errorf("endpoint %s is %s, not %s", d.peer, targets[0].AddressFamily, d.local.Family)
-	case !targets[0].Dialable():
+	case targets[0].Family != d.local.Family:
+		return fmt.Errorf("endpoint %s is %s, not %s", d.peer, targets[0].Family, d.local.Family)
+	case targets[0].Address == nil:
 		return fmt.Errorf("endpoint %s carries no address", d.peer)
 	}
 	return nil
@@ -178,10 +178,16 @@ func (f *repeatedFailure) alreadySaid(err error) bool {
 // resolving a name again costs a resolver round trip, and notes in failed
 // whether each name it looked up failed. On linux and darwin prepare readies
 // the resolver's sockets toward a nameserver outside the overlay.
-func resolveEndpoint(ctx context.Context, x *registry.Index, overlay []schema.Prefix, prepare underlay.Prepare, peer identity.Identity, family string, failed *names) (registry.Target, net.IP, error) {
-	resolve := func(target registry.Target) (net.IP, error) {
-		address, err := target.ResolveRemote(ctx, overlay, prepare)
-		if target.Address != nil && net.ParseIP(*target.Address) == nil && ctx.Err() == nil {
+func resolveEndpoint(ctx context.Context, x *trustdoc.Index, overlay []schema.Prefix, prepare underlay.Prepare, peer identity.Identity, family string, failed *names) (trustdoc.Target, net.IP, error) {
+	resolve := func(target trustdoc.Target) (net.IP, error) {
+		if prepare == nil {
+			return nil, errors.New("trust: no Prepare to keep the resolver's sockets out of the mesh")
+		}
+		if target.Address == nil {
+			return nil, fmt.Errorf("trust: endpoint %s has no address", target.ID)
+		}
+		address, err := underlay.ResolveRemote(ctx, target.Family, *target.Address, target.ID.String(), overlay, prepare)
+		if net.ParseIP(*target.Address) == nil && ctx.Err() == nil {
 			failed.note(*target.Address, err != nil)
 		}
 		return address, err
@@ -189,26 +195,26 @@ func resolveEndpoint(ctx context.Context, x *registry.Index, overlay []schema.Pr
 	targets := x.Targets(peer)
 	if peer != peer.Node() {
 		if len(targets) == 0 {
-			return registry.Target{}, nil, fmt.Errorf("no endpoint %s", peer)
+			return trustdoc.Target{}, nil, fmt.Errorf("no endpoint %s", peer)
 		}
-		if targets[0].AddressFamily != family {
-			return registry.Target{}, nil, fmt.Errorf("endpoint %s is %s, want %s", peer, targets[0].AddressFamily, family)
+		if targets[0].Family != family {
+			return trustdoc.Target{}, nil, fmt.Errorf("endpoint %s is %s, want %s", peer, targets[0].Family, family)
 		}
 		address, err := resolve(targets[0])
 		if err != nil {
-			return registry.Target{}, nil, err
+			return trustdoc.Target{}, nil, err
 		}
 		return targets[0], address, nil
 	}
 	for _, target := range targets {
-		if target.AddressFamily != family || !target.Dialable() {
+		if target.Family != family || target.Address == nil {
 			continue
 		}
 		if address, err := resolve(target); err == nil {
 			return target, address, nil
 		}
 	}
-	return registry.Target{}, nil, fmt.Errorf("no endpoint currently resolves to an address")
+	return trustdoc.Target{}, nil, fmt.Errorf("no endpoint currently resolves to an address")
 }
 
 // names is a set of endpoint names, safe for concurrent use
@@ -309,7 +315,8 @@ func (c *Client) connectPeer(ctx context.Context, d dial, level slog.Level) (err
 			c.events.Emit("dial.failed", path, slog.String("err", err.Error()))
 		}
 	}()
-	cfg, x := c.config(), c.index()
+	view := c.serving.Load()
+	cfg, x := view.cfg, view.index
 	crypto := cfg.Crypto()
 	ep, remoteIP, err := resolveEndpoint(ctx, x, cfg.Overlay, c.prepare, d.peer, d.local.Family, &c.unresolved)
 	if err != nil {

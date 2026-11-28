@@ -244,7 +244,7 @@ func TestRepublishWaitingOnAnotherPublishesTheConfigurationStoredMeanwhile(t *te
 	time.Sleep(unorderedWait)
 	next := *c.config()
 	next.Cap.Segment = &srv6.Segments{Local: []srv6.Segment{egressSegment(moved, "3fff:a::/32")}}
-	c.cfg.Store(&next)
+	setServingConfig(c, &next)
 	close(h.release)
 	joined(t, "the held republish", held)
 	joined(t, "the readiness change", waiting)

@@ -9,10 +9,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/x509"
 	"encoding/binary"
-	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -31,7 +28,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
-	"ranet3.com/pkgs/ranet3/internal/registry"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // the tests in this file write into a kernel, two nodes on real tuns
@@ -267,14 +264,6 @@ func newKernelMesh(t *testing.T) (alpha, bravo *kernelNode) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := x509.MarshalPKIXPublicKey(public)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyDER, err := x509.MarshalPKCS8PrivateKey(private)
-	if err != nil {
-		t.Fatal(err)
-	}
 	netnstest.OutsideAutomaticRange(t, alphaPort, bravoPort)
 	mesh := meshCounter.Add(1)
 	alpha = &kernelNode{
@@ -287,40 +276,34 @@ func newKernelMesh(t *testing.T) (alpha, bravo *kernelNode) {
 	}
 	nodes := []*kernelNode{alpha, bravo}
 	loopback := "127.0.0.1"
-	org := registry.Organization{PublicKey: string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})), Organization: "example"}
+	key := publicKeyText(public)
+	document := trustdoc.Document{Nodes: make([]trustdoc.Node, 0, len(nodes))}
 	for _, node := range nodes {
-		org.Nodes = append(org.Nodes, registry.Node{
-			CommonName: node.name,
-			Endpoints:  []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip4", Address: &loopback, Port: node.port}},
+		document.Nodes = append(document.Nodes, trustdoc.Node{
+			Name: "example/" + node.name, Key: &key,
+			Endpoints: []trustdoc.Endpoint{syntheticEndpoint("0", "ip4", &loopback, uint32(node.port))},
 		})
 	}
-	raw, err := json.Marshal(registry.Registry{org})
-	if err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
-	registryPath, keyPath := filepath.Join(dir, "registry.json"), filepath.Join(dir, "key.pem")
-	if err := os.WriteFile(registryPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	trustPath, keyPath := filepath.Join(dir, "trust.cose"), filepath.Join(dir, "key.pem")
+	firstSignedRoster(t, trustPath, document)
+	writeKey(t, keyPath, private)
 	for i, node := range nodes {
 		node.configPath = filepath.Join(dir, node.name+".yaml")
 		node.stateDir = filepath.Join(dir, node.name)
-		writeKernelConfig(t, node, nodes[1-i], keyPath, registryPath)
+		writeKernelConfig(t, node, nodes[1-i], keyPath, trustPath)
 	}
 	return alpha, bravo
 }
 
 // writeKernelConfig writes the file of node, which dials peer and reconciles into its own table on its own tun
-func writeKernelConfig(t *testing.T, node, peer *kernelNode, keyPath, registryPath string) {
+func writeKernelConfig(t *testing.T, node, peer *kernelNode, keyPath, trustPath string) {
 	t.Helper()
 	body := fmt.Sprintf(`node: example/%s
 auth:
   key: %s
   trust: %s
+  authority: [%q]
 link:
   port: %d
   tun: %s
@@ -342,7 +325,7 @@ cap:
     id: %d
     proto: %d
     localize: true
-`, node.name, keyPath, registryPath, node.port, node.tun, peer.name, kernelHello, 2*kernelHello,
+`, node.name, keyPath, trustPath, syntheticAuthority(t), node.port, node.tun, peer.name, kernelHello, 2*kernelHello,
 		node.prefix.String(), node.table, node.protocol)
 	if err := os.WriteFile(node.configPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -358,7 +341,7 @@ func (n *kernelNode) start(t *testing.T) {
 		t.Fatalf("%s: %v", n.name, err)
 	}
 	n.cfg, n.events = cfg, events.New()
-	node, err := New(cfg, n.events)
+	node, err := New(cfg, n.stateDir, n.events)
 	if err != nil {
 		t.Fatalf("%s: %v", n.name, err)
 	}

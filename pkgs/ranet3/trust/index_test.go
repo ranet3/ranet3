@@ -44,6 +44,11 @@ func TestIndexSkipsKeylessAndUnidentifiedEndpoints(t *testing.T) {
 	}
 	idle := identity.MustParse("example/idle")
 	live := identity.MustParse("example/live")
+	if !index.Keyless(idle) || !index.Keyless(idle.At(a)) ||
+		index.Keyless(live) || index.Keyless(live.At(a)) ||
+		index.Keyless(identity.MustParse("example/missing")) {
+		t.Fatal("keyless lookup confused keyed, absent, and keyless nodes")
+	}
 	if _, err := index.Key(idle); err == nil || index.Targets(idle) != nil || index.Targets(idle.At(a)) != nil {
 		t.Fatal("keyless record admitted or dialed")
 	}

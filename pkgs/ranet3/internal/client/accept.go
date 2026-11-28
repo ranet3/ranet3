@@ -16,7 +16,7 @@ import (
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/config"
-	"ranet3.com/pkgs/ranet3/internal/registry"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // acceptPeers answers peers that dial us until ctx ends or the hub's socket is gone
@@ -82,12 +82,16 @@ func (t liveTrust) Key(id identity.Identity) (ed25519.PublicKey, ike.Family, err
 }
 
 // indexTrust is one version of the trust document
-type indexTrust struct{ x *registry.Index }
+type indexTrust struct{ x *trustdoc.Index }
 
 func (t indexTrust) Key(id identity.Identity) (ed25519.PublicKey, ike.Family, error) {
 	key, err := t.x.Key(id)
 	if err != nil || id == id.Node() {
 		return key, 0, err
 	}
-	return key, config.Family(t.x.Targets(id)[0].AddressFamily), nil
+	targets := t.x.Targets(id)
+	if len(targets) == 0 {
+		return nil, 0, fmt.Errorf("trust: endpoint %s has no target", id)
+	}
+	return key, config.Family(targets[0].Family), nil
 }

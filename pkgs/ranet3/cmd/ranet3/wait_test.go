@@ -170,7 +170,7 @@ func logTo(t *testing.T) *lockedLog {
 func waitingStart(t *testing.T, field string) (opts options, missing string, s stages, reached <-chan *config.Config) {
 	t.Helper()
 	dir := t.TempDir()
-	files := map[string]string{"auth.key": filepath.Join(dir, "key.pem"), "auth.trust": filepath.Join(dir, "trust.json")}
+	files := map[string]string{"auth.key": filepath.Join(dir, "key.pem"), "auth.trust": filepath.Join(dir, "trust.cose")}
 	for name, path := range files {
 		if name == field {
 			continue
@@ -183,6 +183,7 @@ func waitingStart(t *testing.T, field string) (opts options, missing string, s s
 auth:
   key: %s
   trust: %s
+  authority: ["MCowBQYDK2VwAyEAxoImN8fTEOxXYnvgC6JZ0lN0n0qvZERwz/vlOjX3MkI="]
 link:
   port: 14000
   listen: true
@@ -196,12 +197,31 @@ link:
 	}
 	built := make(chan *config.Config, 1)
 	s = production
-	s.node = func(cfg *config.Config, _ *events.Bus) (*client.Client, error) {
+	s.node = func(cfg *config.Config, _ string, _ *events.Bus) (*client.Client, error) {
 		built <- cfg
 		return nil, errors.New("refused once built for the test")
 	}
 	s.force = func() {}
 	return opts, files[field], s, built
+}
+
+func TestDaemonPassesSelectedStateDirectoryToNode(t *testing.T) {
+	opts, missing, s, _ := waitingStart(t, "auth.key")
+	if err := os.WriteFile(missing, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	s.node = func(_ *config.Config, dir string, _ *events.Bus) (*client.Client, error) {
+		called = true
+		if dir != opts.stateDir {
+			t.Errorf("node received directory %q, want %q", dir, opts.stateDir)
+		}
+		return nil, errors.New("stop before opening a node")
+	}
+	d := &daemon{opts: opts}
+	if err := d.build(s, make(chan struct{})); err == nil || err.Error() != "stop before opening a node" || !called {
+		t.Fatalf("build with injected node: %v, called %t", err, called)
+	}
 }
 
 // rewrite replaces each old of pairs with the new after it in the file at path
@@ -721,7 +741,7 @@ func TestDaemonStoppedInTheKeyWaitBuildsNoNode(t *testing.T) {
 func TestDaemonGoesOnPastAKeyItCannotStat(t *testing.T) {
 	logged := logTo(t)
 	opts, missing, s, reached := waitingStart(t, "auth.key")
-	under := filepath.Join(filepath.Dir(missing), "trust.json", "key.pem")
+	under := filepath.Join(filepath.Dir(missing), "trust.cose", "key.pem")
 	rewrite(t, opts.configPath, missing, under)
 	code := make(chan int, 1)
 	go func() { code <- startDaemon(opts, s) }()

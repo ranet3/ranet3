@@ -13,8 +13,8 @@ import (
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/internal/config"
-	"ranet3.com/pkgs/ranet3/internal/registry"
 	"ranet3.com/pkgs/ranet3/transport"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // budgetedExit is an exit sized within a budget, whose Go limit holds it
@@ -38,12 +38,13 @@ func noLimit(t *testing.T) {
 // dials it, so the node may hold one session more
 func joinedThird(t *testing.T, c *Client, next *config.Config) {
 	t.Helper()
-	grown := readRegistry(t, c.config().Auth.Trust)
-	grown[0].Nodes = append(slices.Clone(grown[0].Nodes), registry.Node{
-		CommonName: "third",
-		Endpoints:  []registry.Endpoint{{SerialNumber: "1", AddressFamily: "ip4", Port: 13000}},
-	})
-	writeRegistry(t, next.Auth.Trust, grown)
+	view := c.serving.Load()
+	document := view.held.Verified.Payload.Document
+	document.Nodes = slices.Clone(document.Nodes)
+	id := "1"
+	document.Nodes = append(document.Nodes, trustdoc.Node{Name: "example/third", Key: document.Nodes[0].Key,
+		Endpoints: []trustdoc.Endpoint{{ID: &id, Family: "ip4", Port: 13000}}})
+	signedSuccessor(t, next.Auth.Trust, view.held, document)
 	next.Dial.To = append(slices.Clone(next.Dial.To), identity.MustParse("example/third:1"))
 }
 
@@ -124,9 +125,11 @@ func TestReloadPastTheGivenLimitIsTakenAndRecorded(t *testing.T) {
 // paths it dials where it is off, each holding an ESP queue in N
 func TestPathCeilingCountsWhatConfigAndTrustAllow(t *testing.T) {
 	cfg, _, reg := runtimeFixture(t)
-	reg[0].Nodes = append(reg[0].Nodes, registry.Node{CommonName: "third", Endpoints: []registry.Endpoint{
-		{SerialNumber: "1", AddressFamily: "ip4", Port: 13000}, {SerialNumber: "2", AddressFamily: "ip6", Port: 13000},
-	}})
+	reg.Nodes = append(reg.Nodes, trustdoc.Node{Name: "example/third", Key: reg.Nodes[0].Key,
+		Endpoints: []trustdoc.Endpoint{
+			syntheticEndpoint("1", "ip4", nil, 13000),
+			syntheticEndpoint("2", "ip6", nil, 13000),
+		}})
 	cfg.Link.Endpoints = append(cfg.Link.Endpoints, config.Endpoint{Serial: "5", Family: "ip6"})
 	x := trust(t, reg)
 	for _, c := range []struct {

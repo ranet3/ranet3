@@ -30,7 +30,7 @@ func ResolverFor(overlay []schema.Prefix, prepare Prepare) *net.Resolver {
 	return &net.Resolver{PreferGo: PrefersGo, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 		nameserver, err := netip.ParseAddrPort(address)
 		if err != nil {
-			return nil, fmt.Errorf("registry: nameserver %q: %w", address, err)
+			return nil, fmt.Errorf("trust: nameserver %q: %w", address, err)
 		}
 		var dialer net.Dialer
 		if preparesQueryTo(nameserver.Addr(), overlay) {

@@ -542,8 +542,8 @@ func TestReloadRefusesRemovingTheOverlay(t *testing.T) {
 }
 
 // a reload whose exemption names an interface the filter's backend cannot
-// write is refused ahead of the reconciler's table, the last refusal, so the
-// refused file changes nothing
+// write is refused ahead of the reconciler's table, leaving the file unapplied
+// on macOS D19 refuses the unsupported pf anchor before the filter handoff
 func TestReloadRefusesAnInterfaceNameTheFilterCannotWriteAheadOfTheTable(t *testing.T) {
 	c, path, reconciler, bus := reloadOf(t, func(cfg *config.Config) {
 		cfg.Cap.Table = &kernel.Table{}
@@ -566,7 +566,12 @@ func TestReloadRefusesAnInterfaceNameTheFilterCannotWriteAheadOfTheTable(t *test
 	next.Cap.Table = &kernel.Table{Reconcile: schema.Duration(time.Minute)}
 	next.Cap.Antispoof = &egress.Antispoof{Interface: map[string]egress.AntispoofInterface{"br-lan": {Exempt: overlayOf("3fff:a::/36")}}}
 	writeConfig(t, path, &next)
-	if err := c.ReloadFrom(path); !errors.Is(err, refusal) {
+	err := c.ReloadFrom(path)
+	if runtime.GOOS == "darwin" {
+		if err == nil || !strings.HasPrefix(err.Error(), "trust: reload refused: D19: "+refusal.Error()) || handed != nil {
+			t.Fatalf("the reload answered %v, want D19's pf refusal before filter handoff, handed %+v", err, handed)
+		}
+	} else if !errors.Is(err, refusal) || handed == nil {
 		t.Fatalf("the reload answered %v, want the filter's refusal of br-lan, handed %+v", err, handed)
 	}
 	if len(reconciler.tables) != 0 {
@@ -617,15 +622,20 @@ func TestStartRefusesAnInterfaceNameTheFilterCannotWrite(t *testing.T) {
 			cfg.Cap.Route = &babel.Routes{Announce: announce("fe80:1:2::/48")}
 		}, ""},
 	} {
-		cfg, privateKey, reg := runtimeFixture(t)
+		cfg, privateKey, document := runtimeFixture(t)
 		test.set(cfg)
-		err := validateRuntimeConfig(cfg, privateKey, trust(t, reg))
+		dir := signedRuntimeFixture(t, cfg, privateKey, document)
+		result, err := LoadTrust(cfg, dir, nil, nil, nil)
 		refused := test.named != "" && runtime.GOOS == "darwin"
 		if want := kernelexit.RefuseBorder(cfg.Border()); (want != nil) != refused {
 			t.Fatalf("%s: this platform's refusal answers %v", name, want)
 		}
-		if (err != nil) != refused || refused && !strings.Contains(err.Error(), test.named) {
-			t.Errorf("%s: the start answered %v, want it refused %v naming %s", name, err, refused, test.named)
+		reason := result.Failure
+		if err != nil {
+			reason = err.Error()
+		}
+		if (err != nil || !result.Applies) != refused || refused && !strings.Contains(reason, test.named) {
+			t.Errorf("%s: the start answered %+v, %v, want it refused %v naming %s", name, result, err, refused, test.named)
 		}
 	}
 }
@@ -771,7 +781,7 @@ func TestStatusReportsTheBorderOnlyWhereItRuns(t *testing.T) {
 	}
 	written := *c.config()
 	written.Overlay = overlayOf("3fff::/20", "198.18.0.0/15")
-	c.cfg.Store(&written)
+	setServingConfig(c, &written)
 	unenforced := c.Status().Border
 	runs := kernelexit.Filters(written.Border())
 	if runs && unenforced != nil {
@@ -840,7 +850,7 @@ func TestMetricsExposeTheBorderOnlyWhereItRuns(t *testing.T) {
 	// do not write
 	written := *c.config()
 	written.Overlay = overlayOf("3fff::/20")
-	c.cfg.Store(&written)
+	setServingConfig(c, &written)
 	c.SetBorder(&borderRecord{pf: &egress.BorderPF{Anchor: "com.apple/ranet3", Listed: true, Called: true}})
 	var pf strings.Builder
 	c.Metrics(&pf)
@@ -928,7 +938,7 @@ func TestDebugRulesSortsEveryRuleByOwnerAndNamesTheMissing(t *testing.T) {
 	}
 	written := *c.config()
 	written.Overlay = overlayOf("3fff::/20")
-	c.cfg.Store(&written)
+	setServingConfig(c, &written)
 	unenforced := c.DebugRules().Border
 	runs := kernelexit.Filters(written.Border())
 	if runs && unenforced != nil {

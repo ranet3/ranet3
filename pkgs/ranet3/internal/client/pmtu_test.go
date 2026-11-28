@@ -444,7 +444,7 @@ func TestSteeringReloadWarnsASessionItLeavesTooNarrow(t *testing.T) {
 	// bravo answers and never dials, so its one session is the one alpha dials
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	run(t, alpha, bravo)
 	var d *pathDriver
 	waitFor(t, convergeBudget, "bravo's session to alpha to carry link.mtu", func() bool {
@@ -550,7 +550,7 @@ func steeredFromStart(t *testing.T, steering *srv6.SteerTable) *loopbackNode {
 	alpha, bravo := newLoopbackMeshOn(t, mesh)
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	run(t, alpha, bravo)
 	return bravo
 }

@@ -22,7 +22,7 @@ import (
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/logtest"
-	"ranet3.com/pkgs/ranet3/internal/registry"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // redialAfter is the reconnect delay of a test that waits for a node to dial again
@@ -46,11 +46,11 @@ func TestLoopbackRecordsDialSessionAndNeighborInOrder(t *testing.T) {
 	// so every session is the one alpha dials
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	unpinned := *alpha.cfg
 	unpinned.Dial.To = slices.Clone(alpha.cfg.Dial.To)
 	unpinned.Dial.To[0] = unpinned.Dial.To[0].Node()
-	alpha.client.cfg.Store(&unpinned)
+	setServingConfig(alpha.client, &unpinned)
 	if alpha.client.sessions.events != alpha.events || alpha.client.KernelRuntime().Events != alpha.events {
 		t.Error("the session set or the reconciler records somewhere other than the node's bus")
 	}
@@ -156,7 +156,7 @@ func TestLosingSessionIsNeverRecordedEstablished(t *testing.T) {
 	// alpha answers and never dials, and holds a session both ends prefer on bravo's path, so every session bravo dials loses
 	quiet := *alpha.cfg
 	quiet.Dial.To = nil
-	alpha.client.cfg.Store(&quiet)
+	setServingConfig(alpha.client, &quiet)
 	held := &ike.Session{}
 	closeSession := alpha.client.sessions.close
 	alpha.client.sessions.close = func(sess *ike.Session) {
@@ -192,15 +192,15 @@ func TestCanceledDialIsNoFailure(t *testing.T) {
 	}
 	defer silent.Close()
 	loopback := "127.0.0.1"
-	reg[0].Nodes[1].Endpoints[0].Address = &loopback
-	reg[0].Nodes[1].Endpoints[0].Port = uint16(silent.LocalAddr().(*net.UDPAddr).Port)
+	reg.Nodes[1].Endpoints[0].Address = &loopback
+	reg.Nodes[1].Endpoints[0].Port = uint32(silent.LocalAddr().(*net.UDPAddr).Port)
 	c := testClientOf(t, cfg, privateKey, reg)
 	bus := c.events
 	ctx, cancel := context.WithCancel(c.ctx)
 	defer cancel()
 
 	done := make(chan error, 1)
-	d := dialTo(t, cfg, cfg.Dial.To[0])
+	d := dialTo(t, cfg, c.index(), cfg.Dial.To[0])
 	go func() { done <- c.connectPeer(ctx, d, slog.LevelInfo) }()
 	waitFor(t, convergeBudget, "the handshake to start", func() bool { return len(recorded(bus, "dial.attempt")) == 1 })
 	cancel()
@@ -218,7 +218,7 @@ func TestEndedSessionIsNoFailedDial(t *testing.T) {
 	// bravo answers and never dials, so the session alpha holds is one alpha dialed
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	alpha.client.dialRetry = redialAfter
 	run(t, alpha, bravo)
 	waitFor(t, convergeBudget, "alpha's neighbor to come up", func() bool {
@@ -242,15 +242,16 @@ func TestFailedDialIsRecordedUnderTheSessionPath(t *testing.T) {
 	alpha, bravo := newLoopbackMesh(t)
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	unpinned := *alpha.cfg
 	unpinned.Dial.To = slices.Clone(alpha.cfg.Dial.To)
 	unpinned.Dial.To[0] = unpinned.Dial.To[0].Node()
-	alpha.client.cfg.Store(&unpinned)
+	setServingConfig(alpha.client, &unpinned)
 	alpha.client.dialRetry = redialAfter
 	// bravo no longer trusts alpha, so alpha's handshake fails after its endpoint resolved
-	bravo.client.storeIndex(trust(t, registry.Registry{{Organization: "example", Nodes: []registry.Node{{CommonName: bravo.name,
-		Endpoints: []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip4", Port: bravo.port}}}}}}))
+	setServingIndex(bravo.client, trust(t, trustdoc.Document{Nodes: []trustdoc.Node{
+		bravo.client.serving.Load().held.Verified.Payload.Document.Nodes[1],
+	}}))
 	run(t, alpha, bravo)
 	waitFor(t, convergeBudget, "alpha's dial to fail", func() bool { return len(recorded(alpha.events, "dial.failed")) > 0 })
 	session := fmt.Sprintf("example/%s:0@0", bravo.name)
@@ -274,20 +275,20 @@ func TestFailedDialIsRecordedUnderTheSessionPath(t *testing.T) {
 func TestDialerRecordsFailuresAndWakes(t *testing.T) {
 	cfg, privateKey, reg := runtimeFixture(t)
 	unresolvable := "gateway.invalid"
-	reg[0].Nodes[1].Endpoints[0].Address = &unresolvable
+	reg.Nodes[1].Endpoints[0].Address = &unresolvable
 	c := testClientOf(t, cfg, privateKey, reg)
 	c.dialRetry = time.Hour
 	// with no prepare the resolution is refused before any lookup, so an attempt never asks the host
 	c.prepare = nil
-	_, refusal := reg[0].Nodes[1].Endpoints[0].ResolveRemote(t.Context(), nil, nil)
+	_, _, refusal := resolveEndpoint(t.Context(), c.index(), nil, nil, cfg.Dial.To[0], "ip4", &c.unresolved)
 	if refusal == nil {
-		t.Fatal("the registry resolved an endpoint with no prepare")
+		t.Fatal("the trust endpoint resolved with no prepare")
 	}
 	bus := c.events
 
 	wake := make(chan struct{}, 1)
 	done := make(chan struct{})
-	d := dialTo(t, cfg, cfg.Dial.To[0])
+	d := dialTo(t, cfg, c.index(), cfg.Dial.To[0])
 	go func() { c.runPeer(c.ctx, d, &dialer{wake: wake}); close(done) }()
 	waitFor(t, convergeBudget, "the first dial to fail", func() bool { return len(recorded(bus, "dial.failed")) == 1 })
 	wake <- struct{}{}
@@ -317,21 +318,22 @@ func TestDialerSaysAChangeOfOutcomeAtInfoAndARepeatAtDebug(t *testing.T) {
 	alpha, bravo := newLoopbackMesh(t)
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	alpha.client.dialRetry = redialAfter
 	trusting := bravo.client.index()
 	// bravo no longer trusts alpha, so alpha's handshake fails after its endpoint resolved
-	refusing := trust(t, registry.Registry{{Organization: "example", Nodes: []registry.Node{{CommonName: bravo.name,
-		Endpoints: []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip4", Port: bravo.port}}}}}})
-	bravo.client.storeIndex(refusing)
+	refusing := trust(t, trustdoc.Document{Nodes: []trustdoc.Node{
+		bravo.client.serving.Load().held.Verified.Payload.Document.Nodes[1],
+	}})
+	setServingIndex(bravo.client, refusing)
 	run(t, alpha, bravo)
 	waitFor(t, convergeBudget, "alpha's third dial to fail", func() bool { return len(recorded(alpha.events, "dial.failed")) >= 3 })
-	bravo.client.storeIndex(trusting)
+	setServingIndex(bravo.client, trusting)
 	// bravo asks the trust in force again as it adopts the session it answered, which can come after alpha holds it
 	waitFor(t, convergeBudget, "the session at both ends", func() bool {
 		return len(alpha.client.sessions.snapshot()) == 1 && len(bravo.client.sessions.snapshot()) == 1
 	})
-	bravo.client.storeIndex(refusing)
+	setServingIndex(bravo.client, refusing)
 	failed := len(recorded(alpha.events, "dial.failed"))
 	// a dial's end is said after its dial.failed is recorded, at info or as a repeat at debug
 	ends := func() int { return written.count("reconnecting in") + written.count("peer dial failed again") }
@@ -374,7 +376,7 @@ func TestDialerSaysItsDialAfterAStandingSessionAtInfo(t *testing.T) {
 	alpha, bravo := newLoopbackMesh(t)
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	// alpha dials only when woken
 	alpha.client.dialRetry = time.Hour
 	wake := func() {
@@ -388,17 +390,18 @@ func TestDialerSaysItsDialAfterAStandingSessionAtInfo(t *testing.T) {
 	}
 	trusting := bravo.client.index()
 	// bravo no longer trusts alpha, so alpha's handshake fails after its endpoint resolved
-	refusing := trust(t, registry.Registry{{Organization: "example", Nodes: []registry.Node{{CommonName: bravo.name,
-		Endpoints: []registry.Endpoint{{SerialNumber: "0", AddressFamily: "ip4", Port: bravo.port}}}}}})
-	bravo.client.storeIndex(refusing)
+	refusing := trust(t, trustdoc.Document{Nodes: []trustdoc.Node{
+		bravo.client.serving.Load().held.Verified.Payload.Document.Nodes[1],
+	}})
+	setServingIndex(bravo.client, refusing)
 	ctx, _ := run(t, alpha, bravo)
 	waitFor(t, convergeBudget, "alpha's first dial to fail", func() bool { return len(recorded(alpha.events, "dial.failed")) == 1 })
 	wake()
 	waitFor(t, convergeBudget, "alpha's second dial to fail", func() bool { return len(recorded(alpha.events, "dial.failed")) == 2 })
 
 	// bravo opens the session, and alpha's woken dialer stands down behind it
-	bravo.client.storeIndex(trusting)
-	go bravo.client.connectPeer(ctx, dialTo(t, bravo.cfg, bravo.cfg.Dial.To[0]), slog.LevelInfo)
+	setServingIndex(bravo.client, trusting)
+	go bravo.client.connectPeer(ctx, dialTo(t, bravo.cfg, bravo.client.index(), bravo.cfg.Dial.To[0]), slog.LevelInfo)
 	// bravo asks the trust in force again as it adopts the session it dialed, which can come after alpha holds it
 	waitFor(t, convergeBudget, "bravo's session at both ends", func() bool {
 		return len(alpha.client.sessions.snapshot()) == 1 && len(bravo.client.sessions.snapshot()) == 1
@@ -410,7 +413,7 @@ func TestDialerSaysItsDialAfterAStandingSessionAtInfo(t *testing.T) {
 	wake()
 	waitFor(t, convergeBudget, "alpha's dialer to stand down", func() bool { return len(recorded(alpha.events, "dial.woken")) > woken+1 })
 
-	bravo.client.storeIndex(refusing)
+	setServingIndex(bravo.client, refusing)
 	held := alpha.client.sessions.snapshot()
 	if len(held) != 1 {
 		t.Fatalf("alpha holds %d sessions once both ends held the one bravo dialed, want 1", len(held))
@@ -455,18 +458,18 @@ func TestDialLineBracketsAnIPv6Endpoint(t *testing.T) {
 	}
 	defer silent.Close()
 	loopback := "::1"
-	for i := range reg[0].Nodes {
-		reg[0].Nodes[i].Endpoints[0].AddressFamily = "ip6"
+	for i := range reg.Nodes {
+		reg.Nodes[i].Endpoints[0].Family = "ip6"
 	}
-	reg[0].Nodes[1].Endpoints[0].Address = &loopback
-	reg[0].Nodes[1].Endpoints[0].Port = uint16(silent.LocalAddr().(*net.UDPAddr).Port)
+	reg.Nodes[1].Endpoints[0].Address = &loopback
+	reg.Nodes[1].Endpoints[0].Port = uint32(silent.LocalAddr().(*net.UDPAddr).Port)
 	cfg.Link.Endpoints[0].Family = "ip6"
 	c := testClientOf(t, cfg, privateKey, reg)
 	bus := c.events
 	ctx, cancel := context.WithCancel(c.ctx)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- c.connectPeer(ctx, dialTo(t, cfg, cfg.Dial.To[0]), slog.LevelInfo) }()
+	go func() { done <- c.connectPeer(ctx, dialTo(t, cfg, c.index(), cfg.Dial.To[0]), slog.LevelInfo) }()
 	waitFor(t, convergeBudget, "the handshake to start", func() bool { return len(recorded(bus, "dial.attempt")) == 1 })
 	cancel()
 	<-done

@@ -7,7 +7,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/json"
+	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -31,7 +32,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
-	"ranet3.com/pkgs/ranet3/internal/registry"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 var meshCounter atomic.Uint64
@@ -50,26 +51,24 @@ type loopbackNode struct {
 // pointAlphaAt stores in alpha a trust index that names port in place of bravo's endpoint, so it must run before either node does
 func pointAlphaAt(t *testing.T, alpha, bravo *loopbackNode, port int) {
 	t.Helper()
-	raw, err := os.ReadFile(alpha.cfg.Auth.Trust)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var document registry.Registry
-	if err := json.Unmarshal(raw, &document); err != nil {
-		t.Fatal(err)
-	}
+	view := alpha.client.serving.Load()
+	document := view.held.Verified.Payload.Document
+	document.Nodes = slices.Clone(document.Nodes)
 	moved := false
-	for _, organization := range document {
-		for _, node := range organization.Nodes {
-			if node.CommonName == bravo.name {
-				node.Endpoints[0].Port, moved = uint16(port), true
-			}
+	for i := range document.Nodes {
+		if document.Nodes[i].Name == "example/"+bravo.name {
+			document.Nodes[i].Endpoints = slices.Clone(document.Nodes[i].Endpoints)
+			document.Nodes[i].Endpoints[0].Port = uint32(port)
+			moved = true
 		}
 	}
 	if !moved {
 		t.Fatalf("alpha's trust document names no %s", bravo.name)
 	}
-	alpha.client.storeIndex(trust(t, document))
+	signedSuccessor(t, alpha.cfg.Auth.Trust, view.held, document)
+	if err := alpha.client.ReloadFrom(alpha.configPath); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // freeUDPPort asks the kernel for a port and gives it straight back, the only way to name one in a config before the hub binds it
@@ -153,7 +152,7 @@ func newLoopbackMeshOn(t *testing.T, mesh *netstack.Mesh) (alpha, bravo *loopbac
 	return alpha, bravo
 }
 
-// newLoopbackMeshKeyed is newLoopbackMesh with each node on a private key of its own and a registry entry of its own that lists that key's public key, both entries of the one organization
+// newLoopbackMeshKeyed is newLoopbackMesh with each node on a private key of its own and an entry for each key in their shared signed document
 func newLoopbackMeshKeyed(t *testing.T) (alpha, bravo *loopbackNode) {
 	t.Helper()
 	mesh := netstack.NewRoutesOnly()
@@ -166,10 +165,16 @@ func newLoopbackMeshKeyed(t *testing.T) (alpha, bravo *loopbackNode) {
 
 func tryLoopbackMesh(t *testing.T, bravoMesh *netstack.Mesh, keyed bool) (_, _ *loopbackNode, err error) {
 	t.Helper()
-	nodes, keys, reg := writeKeyedMesh(t, [2]uint16{freeUDPPort(t), freeUDPPort(t)}, [2]string{"127.0.0.1", "127.0.0.1"}, keyed)
+	nodes, keys, _ := writeKeyedMesh(t, [2]uint16{freeUDPPort(t), freeUDPPort(t)}, [2]string{"127.0.0.1", "127.0.0.1"}, keyed)
 	meshes := []*netstack.Mesh{netstack.NewRoutesOnly(), bravoMesh}
 	for i, node := range nodes {
-		client, err := newClient(node.cfg, keys[i], trust(t, reg), meshes[i], nil, node.events)
+		loaded, err := LoadTrust(node.cfg, filepath.Dir(node.configPath), nil, nil, &TrustChecks{
+			Members: func(index *trustdoc.Index) error { return ValidateTrustReplacement(node.cfg, keys[i], index) },
+		})
+		if err != nil || !loaded.Applies {
+			t.Fatalf("%s: signed initial trust: %+v, %v", node.name, loaded, err)
+		}
+		client, err := newClient(node.cfg, keys[i], loaded.Index, meshes[i], nil, node.events)
 		if err != nil {
 			for _, built := range nodes[:i] {
 				built.client.Close()
@@ -177,75 +182,70 @@ func tryLoopbackMesh(t *testing.T, bravoMesh *netstack.Mesh, keyed bool) (_, _ *
 			return nil, nil, fmt.Errorf("%s: %w", node.name, err)
 		}
 		node.client = client
+		setSignedServing(client, node.cfg, filepath.Dir(node.configPath), loaded)
 	}
 	return nodes[0], nodes[1], nil
 }
 
 // writeMesh makes the organization key of a two node mesh, alpha and bravo, and the files their clients read
 // each node takes its port from ports
-// it has one endpoint in the registry, at its address in addresses and its port
-// it writes the registry and the key to a directory of the test's own
+// it has one endpoint in the trust document, at its address in addresses and its port
+// it writes the signed document and the key to a directory of the test's own
 // it then writes and loads each node's config, which dials the other node
-// it returns the nodes without their clients, and the organization's private key and registry a client is built from
-func writeMesh(t *testing.T, ports [2]uint16, addresses [2]string) ([]*loopbackNode, ed25519.PrivateKey, registry.Registry) {
+// it returns the nodes without their clients, their private key and document.
+func writeMesh(t *testing.T, ports [2]uint16, addresses [2]string) ([]*loopbackNode, ed25519.PrivateKey, trustdoc.Document) {
 	t.Helper()
-	nodes, keys, reg := writeKeyedMesh(t, ports, addresses, false)
-	return nodes, keys[0], reg
+	nodes, keys, document := writeKeyedMesh(t, ports, addresses, false)
+	return nodes, keys[0], document
 }
 
-// writeKeyedMesh is writeMesh, where keyed gives each node a private key of its own, a key file of its own and a registry entry of its own that lists that key's public key, both entries of the one organization
-// it returns each node's private key, the one key twice where keyed is false
-func writeKeyedMesh(t *testing.T, ports [2]uint16, addresses [2]string, keyed bool) ([]*loopbackNode, [2]ed25519.PrivateKey, registry.Registry) {
+// writeKeyedMesh is writeMesh, where keyed gives each node its own private key
+// and the signed document names each node's corresponding public key.
+func writeKeyedMesh(t *testing.T, ports [2]uint16, addresses [2]string, keyed bool) ([]*loopbackNode, [2]ed25519.PrivateKey, trustdoc.Document) {
 	t.Helper()
 	var keys [2]ed25519.PrivateKey
-	var publicPEMs [2]string
+	var publicKeys [2]string
 	for i := range keys {
 		if i > 0 && !keyed {
-			keys[i], publicPEMs[i] = keys[0], publicPEMs[0]
+			keys[i], publicKeys[i] = keys[0], publicKeys[0]
 			continue
 		}
 		public, private, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			t.Fatal(err)
 		}
-		keys[i], publicPEMs[i] = private, keyPEM(public)
+		der, err := x509.MarshalPKIXPublicKey(public)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[i], publicKeys[i] = private, base64.StdEncoding.EncodeToString(der)
 	}
 
 	// Names are unique per mesh in a test process, not per role. A port the
 	// kernel handed back can be handed out again once a hub closes. A node
 	// another test of the process left retransmitting can then reach a node of
 	// this mesh on that port, under a common name no entry of this mesh's
-	// registry lists. Each mesh also has keys of its own.
+	// signed document lists. Each mesh also has keys of its own.
 	mesh := meshCounter.Add(1)
 	nodes := []*loopbackNode{
 		{name: fmt.Sprintf("alpha-%d", mesh), port: ports[0], prefix: netip.MustParsePrefix("fd00:a::/64")},
 		{name: fmt.Sprintf("bravo-%d", mesh), port: ports[1], prefix: netip.MustParsePrefix("fd00:b::/64")},
 	}
-	var reg registry.Registry
+	document := trustdoc.Document{Nodes: make([]trustdoc.Node, 0, len(nodes))}
 	for i, node := range nodes {
-		if i == 0 || keyed {
-			reg = append(reg, registry.Organization{PublicKey: publicPEMs[i], Organization: "example"})
-		}
-		org := &reg[len(reg)-1]
-		org.Nodes = append(org.Nodes, registry.Node{
-			CommonName: node.name,
-			Endpoints: []registry.Endpoint{{
-				SerialNumber: "0", AddressFamily: "ip4", Address: &addresses[i], Port: node.port,
+		id := "0"
+		document.Nodes = append(document.Nodes, trustdoc.Node{
+			Name: "example/" + node.name, Key: &publicKeys[i],
+			Endpoints: []trustdoc.Endpoint{{
+				ID: &id, Family: "ip4", Address: &addresses[i], Port: uint32(node.port),
 			}},
 		})
 	}
 
-	// Written to disk as well, because Reload reads the file rather than
-	// taking a struct, and that is the path a SIGHUP takes.
+	// Reload reads the signed file named by the configuration.
 	dir := t.TempDir()
-	registryPath := filepath.Join(dir, "registry.json")
-	raw, err := json.Marshal(reg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(registryPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	trustPath := filepath.Join(dir, "trust.cose")
+	firstSignedRoster(t, trustPath, document)
 	for i, node := range nodes {
 		peer := nodes[1-i]
 		keyPath := filepath.Join(dir, "key.pem")
@@ -254,21 +254,22 @@ func writeKeyedMesh(t *testing.T, ports [2]uint16, addresses [2]string, keyed bo
 		}
 		writeKey(t, keyPath, keys[i])
 		node.configPath = filepath.Join(dir, node.name+".yaml")
-		node.cfg = writeLoopbackConfig(t, node, peer, keyPath, registryPath, []string{node.prefix.String()})
+		node.cfg = writeLoopbackConfig(t, node, peer, keyPath, trustPath, []string{node.prefix.String()})
 		node.events = events.New()
 	}
-	return nodes, keys, reg
+	return nodes, keys, document
 }
 
 // writeLoopbackConfig writes one node's config file and loads it back, so the
 // running client and the file a reload reads can never drift apart.
-func writeLoopbackConfig(t *testing.T, node, peer *loopbackNode, keyPath, registryPath string, originate []string) *config.Config {
+func writeLoopbackConfig(t *testing.T, node, peer *loopbackNode, keyPath, trustPath string, originate []string) *config.Config {
 	t.Helper()
 	var body strings.Builder
 	fmt.Fprintf(&body, `node: example/%s
 auth:
   key: %s
   trust: %s
+  authority: [%q]
 link:
   port: %d
   endpoints:
@@ -286,7 +287,7 @@ cap:
     update: 400ms
   route:
     announce:
-`, node.name, keyPath, registryPath, node.port, peer.name)
+`, node.name, keyPath, trustPath, syntheticAuthority(t), node.port, peer.name)
 	for _, prefix := range originate {
 		fmt.Fprintf(&body, "      - %q\n", prefix)
 	}
@@ -480,7 +481,7 @@ func TestStoppedResponderRefusesLiveHandshakes(t *testing.T) {
 	// too, a session would form in the other direction whatever that check did.
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	// each refused handshake sends alpha back to this delay
 	alpha.client.dialRetry = 200 * time.Millisecond
 	if _, err := bravo.client.SetSubsystem(context.Background(), control.SubsystemResponder, false); err != nil {
@@ -598,7 +599,7 @@ func TestRefusedFirstChildSADeletesTheIKESA(t *testing.T) {
 	for _, node := range []*loopbackNode{alpha, bravo} {
 		quiet := *node.cfg
 		quiet.Dial.To = nil
-		node.client.cfg.Store(&quiet)
+		setServingConfig(node.client, &quiet)
 	}
 	ctx, _ := run(t, alpha, bravo)
 	sess, local, remote, key := dialOnce(t, ctx, alpha, nil)
@@ -653,7 +654,7 @@ func TestSessionsCarryTheLinkMTUOfTheirOwnNode(t *testing.T) {
 	for _, end := range ends {
 		cfg := *end.node.client.config()
 		cfg.Link.MTU = end.mtu
-		end.node.client.cfg.Store(&cfg)
+		setServingConfig(end.node.client, &cfg)
 	}
 	run(t, alpha, bravo)
 	for _, end := range ends {
@@ -677,7 +678,7 @@ func TestReloadHandsALiveSessionTheNewLinkMTU(t *testing.T) {
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
 	quiet.Link.MTU = started
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	run(t, alpha, bravo)
 	var peer *netstack.Peer
 	waitFor(t, convergeBudget, "bravo forwarding to alpha's prefix", func() bool {
@@ -711,7 +712,7 @@ func TestReloadLeavingOutTheSessionPRFDialsAgainAtOnce(t *testing.T) {
 	// so every session is one alpha dials
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	// a dial after the reconnect delay comes after this test gives up
 	// so only one the replacement starts at once passes
 	alpha.client.dialRetry = 2 * convergeBudget
@@ -760,7 +761,7 @@ func TestReloadAtTheAnsweringEndDialsAgainAtOnce(t *testing.T) {
 	// and the one it dials once woken is the one the preference rule keeps
 	quiet := *alpha.cfg
 	quiet.Dial.To = nil
-	alpha.client.cfg.Store(&quiet)
+	setServingConfig(alpha.client, &quiet)
 	// a dial after the reconnect delay comes after this test gives up
 	// so only a dialer woken at once passes
 	alpha.client.dialRetry = 2 * convergeBudget
@@ -796,13 +797,13 @@ func TestHybridSessionRekeysItsIKESAThroughFollowupExchanges(t *testing.T) {
 	hybrid := &ike.Crypto{IKE: ike.IKESuites{Kex: []string{"x25519+mlkem768"}}}
 	dialing := *alpha.cfg
 	dialing.Cap.Crypto = hybrid
-	alpha.client.cfg.Store(&dialing)
+	setServingConfig(alpha.client, &dialing)
 	// bravo answers and never dials
 	// so every session is one alpha dials
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
 	quiet.Cap.Crypto = hybrid
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	run(t, alpha, bravo)
 	established := func(node *loopbackNode) []control.Event { return recorded(node.events, "ike.session.established") }
 	waitFor(t, convergeBudget, "the session alpha dials at both ends", func() bool {
@@ -850,13 +851,13 @@ func TestReloadLeavingOutTheHybridEntryRekeysTheIKESA(t *testing.T) {
 	rekey := ike.Rekey{Jitter: durationOf(time.Millisecond)}
 	dialing := *alpha.cfg
 	dialing.Cap.Crypto = &ike.Crypto{IKE: ike.IKESuites{Kex: []string{"x25519+mlkem768", "x25519"}}, Rekey: rekey}
-	alpha.client.cfg.Store(&dialing)
+	setServingConfig(alpha.client, &dialing)
 	// bravo answers and never dials
 	// so every session is one alpha dials
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
 	quiet.Cap.Crypto = &ike.Crypto{IKE: ike.IKESuites{Kex: []string{"x25519+mlkem768", "x25519"}}, Rekey: rekey}
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	writeConfig(t, bravo.configPath, &quiet)
 	// a dial after the reconnect delay comes after this test gives up
 	// so a second session in the budget is one a reload started at once
@@ -926,7 +927,7 @@ func TestSessionAdoptedDuringAReloadTakesTheStoredLinkMTU(t *testing.T) {
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
 	quiet.Link.MTU = started
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	set := bravo.client.sessions
 	unlock := lockAfterDecision(set)
 	defer unlock()
@@ -937,7 +938,7 @@ func TestSessionAdoptedDuringAReloadTakesTheStoredLinkMTU(t *testing.T) {
 	}
 	next := quiet
 	next.Link.MTU = 0
-	bravo.client.cfg.Store(&next)
+	setServingConfig(bravo.client, &next)
 	unlock()
 	var peer *netstack.Peer
 	waitFor(t, convergeBudget, "bravo forwarding to alpha's prefix", func() bool {

@@ -17,7 +17,7 @@ go test ./... -race
 ```
 
 macOS has no mount namespace to bind a resolv.conf of a test's own in, so the
-resolver tests of `internal/registry` and `internal/client` there stop at a
+resolver tests of `internal/underlay` and `internal/client` there stop at a
 query's socket rather than a whole lookup, and need no root.
 
 ## Tests on a fake clock
@@ -87,7 +87,7 @@ way:
 unshare -rn go test ./cmd/ranet3 -run '^TestDaemon'
 ```
 
-`internal/registry`'s `TestResolverQueryFollowsTheOverlayResolveRemoteIsHanded`
+`internal/underlay`'s `TestResolverQueryFollowsTheOverlayResolveRemoteIsHanded`
 and `internal/client`'s `TestEndpointQueryFollowsTheOverlayInForceAcrossReloads`
 look a name up through Go's resolver as the daemon does, and check the mark of
 each query by the overlay the lookup is handed. Each starts a nameserver on lo
@@ -99,7 +99,7 @@ refuse to start in init's network or mount namespace. Run them in namespaces of
 their own:
 
 ```sh
-unshare -rmn go test ./internal/registry -run '^TestResolver'
+unshare -rmn go test ./internal/underlay -run '^TestResolverQueryFollowsTheOverlayResolveRemoteIsHanded$'
 unshare -rmn go test ./internal/client -run '^TestEndpointQueryFollowsTheOverlayInForceAcrossReloads$'
 ```
 
@@ -212,7 +212,7 @@ it. `TestDarwinBoundNameserverSocketLeavesByTheSelectedInterface` dials a socket
 with the daemon's prepare toward a nameserver beyond the LAN, while the switch
 passes, while it holds and after the crash, and toward one only a second utun
 routes. That the resolver's own dial hands each query's socket toward a
-nameserver outside the overlay that prepare is checked by `internal/registry`'s
+nameserver outside the overlay that prepare is checked by `internal/underlay`'s
 unit tests. Each test ends by deleting any reject an arm left at the switch's or
 the overlay's keys, and checks that the host's table and defaults are as they
 were.
@@ -663,7 +663,7 @@ Run as an ordinary user with unprivileged user namespaces available. With the
 default `--peer strongswan`, `performance.py` creates private client and gateway
 network namespaces, a private `/run`, strongSwan, BIRD, and a real TUN and XFRM
 tunnel using the synthetic test keys in `checks/fixtures`. `--peer ranet3`
-answers with a second RANet3 instead. It records binary identity, CPU affinity,
+answers with another RANet3 node. It records binary identity, CPU affinity,
 iperf3 JSON, CPU profiles, socket drops, and key-free XFRM counters in a new
 output directory. All processes and interfaces are removed when the namespaces
 exit.

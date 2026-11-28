@@ -516,7 +516,7 @@ func (s *sessionSet) liveCount() int {
 }
 
 // refuses is why a session with remote is not admitted, asked under mu: remote names no peer, or the trust in force no longer admits remote's node under key, the key that verified it
-// it asks about the node alone, since a serial selects which endpoint a dial uses and renumbering one is a registry edit rather than a revocation
+// it asks about the node alone, since a serial selects which endpoint a dial uses and renumbering one is a trust-document edit rather than a revocation
 func (s *sessionSet) refuses(remote identity.Identity, key ed25519.PublicKey) error {
 	if remote.IsZero() {
 		return errors.New("the session names no peer")
@@ -533,13 +533,20 @@ func (s *sessionSet) refuses(remote identity.Identity, key ed25519.PublicKey) er
 
 // revoke closes every live session refuses turns away, one naming no peer or whose peer's node the trust in force no longer admits under the key that verified it
 // a reload is the only moment this node learns a node left the mesh or took another key, and the handshake check alone refuses only the next session
-func (s *sessionSet) revoke() {
+func (s *sessionSet) revoke() { s.publishAndRevoke(nil) }
+
+// publishAndRevoke excludes adoption between publication and the revocation sweep
+// closes run after the lock is released because they may block on peer I/O
+func (s *sessionSet) publishAndRevoke(publish func()) {
 	type refused struct {
 		path string
 		live *liveSession
 		err  error
 	}
 	s.mu.Lock()
+	if publish != nil {
+		publish()
+	}
 	var gone []refused
 	for path, live := range s.live {
 		if err := s.refuses(live.peer, live.key); err != nil {

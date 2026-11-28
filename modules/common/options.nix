@@ -43,7 +43,8 @@ in
           node = "example/gateway";
           auth = {
             key = "/var/lib/ranet3/key.pem";
-            trust = "/var/lib/ranet3/trust.json";
+            trust = "/var/lib/ranet3/trust.cose";
+            authority = [ "MCowBQYDK2VwAyEA7vRDY0q9Dah4orYnH+P9+VDDuev6ghmNsdhocuu9duc=" ];
           };
           link = {
             port = 13000;

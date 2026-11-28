@@ -28,7 +28,7 @@ import (
 func pmtuClient(t *testing.T, d *pathDriver, link uint16) *Client {
 	t.Helper()
 	c := testClientOn(t, d.events)
-	c.cfg.Store(&config.Config{Link: config.Link{MTU: link}})
+	setServingConfig(c, &config.Config{Link: config.Link{MTU: link}})
 	c.sessions.live[d.peer.ID] = &liveSession{pmtu: d}
 	return c
 }

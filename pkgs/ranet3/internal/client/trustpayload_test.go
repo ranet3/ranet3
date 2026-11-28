@@ -66,7 +66,7 @@ func TestTrustPersistenceEventKeysAreCompactJSONArrayString(t *testing.T) {
 		t.Fatalf("persistence attributes %+v, want %+v", got, want)
 	}
 	status := result.Status(f.cfg)
-	if status == nil || status.NotPersisted == nil || status.NotPersisted.Stage != statefile.StageRename || len(status.NotPersisted.Keys) != 1 {
+	if status == nil || status.NotPersisted == nil || status.NotPersisted.Stage != string(statefile.StageRename) || len(status.NotPersisted.Keys) != 1 {
 		t.Fatalf("status persistence fields: %+v", status)
 	}
 	debug, err := json.Marshal(result.Debug(f.cfg))
@@ -87,5 +87,21 @@ func TestTrustResetStep2RefusalPreservesStore(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(f.dir, trustStoreName))
 	if err != nil || !bytes.Equal(got, before) {
 		t.Fatalf("step 2 changed store: %x, %v", got, err)
+	}
+}
+
+func TestTrustStatusCountsOnlyRecordsWithSharedKeys(t *testing.T) {
+	cfg, privateKey, document := runtimeFixture(t)
+	document.Nodes = append(document.Nodes, syntheticNode("other/third"))
+	dir := signedRuntimeFixture(t, cfg, privateKey, document)
+	result, err := LoadTrust(cfg, dir, nil, nil, nil)
+	if err != nil || !result.Applies {
+		t.Fatalf("signed start: %+v, %v", result, err)
+	}
+	status := result.Status(cfg)
+	if status == nil || status.Shared == nil || *status.Shared != 2 ||
+		status.Nodes == nil || *status.Nodes != 3 ||
+		status.Organizations == nil || *status.Organizations != 2 {
+		t.Fatalf("two records share one key and a third has its own key: %+v", status)
 	}
 }

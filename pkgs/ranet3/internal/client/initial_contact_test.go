@@ -130,7 +130,7 @@ func TestNodeThatLostItsSessionGetsThePathBackInOneHandshake(t *testing.T) {
 			if !dials {
 				// the loser dials the first session alone and not again, and the keeper dials once the test asks
 				quiet.Dial.To = nil
-				keeper.client.cfg.Store(&quiet)
+				setServingConfig(keeper.client, &quiet)
 				loser.client.dialRetry = longDialRetry
 			}
 			run(t, alpha, bravo)
@@ -151,7 +151,7 @@ func TestNodeThatLostItsSessionGetsThePathBackInOneHandshake(t *testing.T) {
 				set.mu.Lock()
 				set.active = func(sess *ike.Session) bool { return sess != stale.session }
 				set.mu.Unlock()
-				keeper.client.cfg.Store(keeper.cfg)
+				setServingConfig(keeper.client, keeper.cfg)
 				keeper.client.syncPeers()
 			}
 
@@ -181,7 +181,7 @@ func TestInitialContactWaitsForTheMuxOfEveryHandshakeToThePeer(t *testing.T) {
 	for _, node := range []*loopbackNode{alpha, bravo} {
 		quiet := *node.cfg
 		quiet.Dial.To = nil
-		node.client.cfg.Store(&quiet)
+		setServingConfig(node.client, &quiet)
 	}
 	set := alpha.client.sessions
 	var mu sync.Mutex
@@ -251,7 +251,7 @@ func TestCrossingSessionTakenAfterTheNoticeStartedStays(t *testing.T) {
 	}
 	quiet := *keeper.cfg
 	quiet.Dial.To = nil
-	keeper.client.cfg.Store(&quiet)
+	setServingConfig(keeper.client, &quiet)
 	set := keeper.client.sessions
 	decide := set.contact
 	held, release := make(chan *ike.Session, 1), make(chan struct{})
@@ -274,7 +274,7 @@ func TestCrossingSessionTakenAfterTheNoticeStartedStays(t *testing.T) {
 	case <-time.After(convergeBudget):
 		t.Fatal("the loser's first handshake never reached keeper's decision")
 	}
-	keeper.client.cfg.Store(keeper.cfg)
+	setServingConfig(keeper.client, keeper.cfg)
 	keeper.client.syncPeers()
 	var crossing *ike.Session
 	waitFor(t, convergeBudget, "keeper's crossing session holding the path", func() bool {

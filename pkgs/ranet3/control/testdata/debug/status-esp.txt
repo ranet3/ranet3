@@ -11,7 +11,7 @@ Endpoints   0/ip4 1/ip6
 TUN         ranet3 MTU 1400 queues 4
 Role        initiator, responder, transit
 Forwarding  IPv4 on IPv6 on
-Registry    /etc/ranet3/registry.json, 12 nodes in 1 organizations
+Trust       /etc/ranet3/trust.cose, height 1, 12 nodes in 1 organizations, 0 sharing a key
 Kernel      ready, 0 installed, 0 skipped, 0 refused while down, 0 writes owed
 Egress      off, this node carries no traffic for others
 Dialers     0 running

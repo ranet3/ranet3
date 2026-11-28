@@ -8,100 +8,86 @@ updated: 2026-11-30
 order: 38
 ---
 
-The trust document names every node that may join the mesh, its endpoints, and
-the key it signs with. Every node reads it from `auth.trust`. A handshake
-succeeds only between nodes the document names, each proving it holds the key of
-the block that lists it.
-
-The format is the `registry.json` of ranet: a JSON array of organizations.
+The trust document names the nodes allowed to join the mesh, their endpoints,
+and their Ed25519 public keys. The daemon reads a signed snapshot from
+`auth.trust`, verifies its signer against `auth.authority`, and keeps the
+snapshot it serves in `trust.store` under `--state-dir`. A handshake succeeds
+only when the selected document admits the peer and its signature verifies under
+that peer's key.
 
 ## Signed documents and running nodes
 
-The running node reads the JSON array described in [Format](#format) from
-`auth.trust` at startup and reload. It does not select a signed snapshot, read
-or write `trust.store`, or use `auth.authority` and `auth.revoked` to
-authenticate peers. The configuration loader parses and validates
-[authority keys](configuration-reference.md#authority-keys) and
-[revoked keys](configuration-reference.md#revoked-keys) on every file read.
+The `ranet3 trust init` command signs an initial COSE_Sign1 snapshot at height 1
+with a new mesh identifier. The `ranet3 trust sign --previous` command verifies
+a signed parent, preserves its mesh identifier, increments its height and
+records the parent's payload digest. The authority private key signs each
+snapshot. Put its public key in `auth.authority` on every node that should
+accept that signature. [Signed trust commands](cli.md#signed-trust-commands)
+gives the flags and file checks.
 
-The separate [signed trust commands](cli.md#signed-trust-commands) operate on
-signed files without a daemon. `trust init` and `trust sign` take authored JSON
-as an object with a `nodes` list, not the array below. Each node has a `name`,
-an optional Ed25519 `key` and `endpoints`. Each endpoint has `family` and
-`port`, with optional `id` and `address`. `trust init` and `trust sign` produce
-signed COSE_Sign1 snapshots. `trust show` and `trust verify` verify them under
-the selected authority keys before using their contents.
+At startup the daemon checks `trust.store` and the signed file named by
+`auth.trust`. A stored verified snapshot outranks an older signed file, even
+across a restart. A valid successor can replace the stored snapshot after its
+own membership checks and a successful store write. Reload also compares the
+candidate to the snapshot in force. A refused candidate does not replace the
+serving document. Keep `trust.store` with the node's state directory, not with
+the authored JSON or the signed file. [Reloading](reloading.md) describes which
+sessions a newly selected snapshot closes.
 
-The standalone trust loader can evaluate signed snapshots and maintain a
-`trust.store`, but neither daemon startup nor reload calls it. `trust reset`
-targets a stopped daemon's existing store. It refuses an absent store or one
-without a stored signer listed as compromised, checks the configured signed file
-and its local membership and requires the expected digest before replacing the
-store. It does not contact or stop a running daemon.
+`auth.revoked` identifies compromised authority keys and recovery heights. The
+daemon keeps their record in `trust.store`. `trust reset` targets a stopped
+daemon's existing store. It refuses an absent store or one without a stored
+signer listed as compromised, checks the configured signed file and its local
+membership, and requires the expected digest before replacing the store. It does
+not contact or stop a running daemon.
 
 ## Format
 
-```json
-[
-  {
-    "organization": "example",
-    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA...\n-----END PUBLIC KEY-----",
-    "nodes": [
-      {
-        "common_name": "gateway",
-        "endpoints": [
-          {
-            "serial_number": "0",
-            "address_family": "ip4",
-            "address": "192.0.2.1",
-            "port": 13000
-          },
-          {
-            "serial_number": "1",
-            "address_family": "ip6",
-            "address": "gateway.example.net",
-            "port": 13000
-          }
-        ],
-        "remarks": {}
-      }
-    ]
-  }
-]
+The input to `trust init` and `trust sign` is a JSON object with a `nodes` list.
+For example, this is a single canonical JSON line:
+
+```text
+{"nodes":[{"endpoints":[{"address":"192.0.2.1","family":"ip4","id":"0","port":13000}],"key":"MCowBQYDK2VwAyEAO2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik=","name":"example/gateway"}]}
 ```
 
-### Organization
-
-| Field          | Meaning                                                                                 |
-| -------------- | --------------------------------------------------------------------------------------- |
-| `organization` | The organization's name, the first half of every node name                              |
-| `public_key`   | The Ed25519 public key every node of this block signs with, as a PEM `PUBLIC KEY` block |
-| `nodes`        | The nodes of this organization                                                          |
-
-An organization may appear in more than 1 block, each with its own key. A node
-is verified with the key of the block that lists it.
+The example key is a synthetic node key. An actual node's `auth.key` must match
+the public key in its entry. The commands require the input bytes in canonical
+member order, with no extra spaces or trailing newline. They sign the document
+into a binary COSE_Sign1 file, not another JSON file. `trust show` prints the
+verified document as canonical JSON.
 
 ### Node
 
-| Field         | Meaning                                                        |
-| ------------- | -------------------------------------------------------------- |
-| `common_name` | The node's name within its organization                        |
-| `endpoints`   | The addresses peers dial this node at                          |
-| `remarks`     | Any JSON value, with members of any name, which RANet3 ignores |
+| Field       | Meaning                                                    |
+| ----------- | ---------------------------------------------------------- |
+| `name`      | The canonical `organization/name` of the node              |
+| `key`       | Its Ed25519 public key as padded base64 DER SPKI, optional |
+| `endpoints` | The node's endpoints, including ones no peer can dial      |
 
-The node's full name is `organization/common_name`, written as
-[configuration](configuration.md#names) describes.
+Give each device its own key. For community peers that still authenticate
+several nodes under one shared key, put equal `key` values in those nodes'
+separate records. Keep the shared key only to maintain those community links,
+and only while that peering continues. When it ends, give those nodes distinct
+device keys. This is a wire-compatibility deviation, not an organization record
+or a flag. A key cannot be shared across organizations. The responder refuses an
+initiator claiming its own node even when the key is shared. The `ranet3 status`
+output counts every node record whose key appears in more than 1 record. A node
+without a key cannot authenticate. A node's full name follows
+[configuration](configuration.md#names).
 
 ### Endpoint
 
-| Field            | Meaning                                                               |
-| ---------------- | --------------------------------------------------------------------- |
-| `serial_number`  | The endpoint's name within its node, the part after `:`               |
-| `address_family` | `ip4` or `ip6`                                                        |
-| `address`        | A literal address, a hostname, or `null` for an endpoint nobody dials |
-| `port`           | The UDP port peers dial                                               |
+| Field     | Meaning                                         |
+| --------- | ----------------------------------------------- |
+| `id`      | The endpoint's serial within its node, optional |
+| `family`  | `ip4` or `ip6`                                  |
+| `address` | A literal address or hostname, optional         |
+| `port`    | The UDP port peers dial                         |
 
-- A literal address of another family is never dialed.
+An endpoint without an `id` has no wire identity. An endpoint with an `id` but
+no address can authenticate an incoming connection, but no peer dials it.
+
+- A literal address of another family is refused.
 - A hostname is resolved on every dial, filtered to the endpoint's family. On
   Linux and macOS Go's own resolver answers it. On macOS it reads `/etc/hosts`
   and then asks the nameservers `/etc/resolv.conf` lists, and on Linux the hosts
@@ -128,49 +114,46 @@ The node's full name is `organization/common_name`, written as
   [`overlay`](configuration-reference.md#top-level) refuses a link-local prefix,
   so its query carries the mark where the process may set it.
   [Sharing a host](coexistence.md#the-underlays-mark) describes the mark.
-- An endpoint with no address, an empty one, or a name holding `:`, `/` or a
-  space is never dialed. Its node can still dial out and be answered.
+- An endpoint with no address is never dialed. An empty address, or a name
+  holding `:`, `/` or a space is refused. A node with no dialable endpoint can
+  still dial out and be answered.
 - Peers dial the `port` listed here. Keep it equal to the node's own
   `link.port`, which RANet3 does not check.
 
 ## What is refused
 
-The whole document is refused, and the daemon does not start or reload, when:
+The authored document is refused when its JSON is not an object with a `nodes`
+list, a member is unknown or duplicated, any JSON value is `null`, or a node or
+endpoint violates the field rules above. Node names must be canonical and unique
+under ASCII case folding. An endpoint's `id` must be a PrintableString and
+unique within its node under ASCII case folding. Keys must be canonical padded
+base64 DER SPKI for valid Ed25519 points, and ports must be between 1 and 65535.
+A literal address must be canonical and match its endpoint's family.
 
-- It is not a JSON array of organizations, or carries a field this page does not
-  list. A field is named exactly as this page writes it, so another case or
-  spelling is a field this page does not list.
-- An object anywhere in the document, inside `remarks` too, names a member
-  twice.
-- A string or a member name, inside `remarks` too, is not valid UTF-8, or holds
-  an escaped surrogate that is not half of a pair.
-- Anything follows the array.
-- An organization has no name, or its `public_key` is not an Ed25519 key in PEM,
-  is not a canonical encoding, encodes no point of the curve
-  ([RFC 8032 section 5.1.3](https://www.rfc-editor.org/rfc/rfc8032#section-5.1.3)),
-  or is a point whose order divides 8, under which a signature no private key
-  made verifies.
-- A node has no `common_name`, or its name appears twice in 1 organization,
-  across all of that organization's blocks.
-- An endpoint has no `serial_number`, a `port` of 0, or an `address_family`
-  other than `ip4` and `ip6`.
-- 2 endpoints of 1 node share a `serial_number`.
+The running daemon also refuses to start without an eligible authority, a
+verified snapshot or a local identity the selected snapshot admits. It refuses
+an unreadable `trust.store`. A reload refuses a candidate it cannot verify or
+apply where the trust order requires it, retaining the serving snapshot.
+[Signed documents and running nodes](#signed-documents-and-running-nodes)
+describes the stored selection.
 
 ## How a node uses it
 
-At startup and on every reload, a node checks itself against the document:
+At startup and on every reload, a node checks itself against the selected
+document:
 
-- The document must name `node`.
-- The public half of `auth.key` must be the key the document holds for the node.
-- Each `link.endpoints` entry must be an endpoint the document lists for the
-  node, in the same family.
+- The document must name `node` with a key.
+- The public half of `auth.key` must match that node's `key`.
+- Each `link.endpoints` entry must match an identified endpoint the document
+  lists for that node, in the same family.
 - Every node and endpoint `auth.aliases` names must be in the document. One it
   lacks refuses the start, and a reload logs it instead.
 
-A reload reads the document again. It closes every session whose peer the new
-document drops or lists under a different key. [Reloading](reloading.md)
-describes the rest. `ranet3 status` shows how many organization blocks and nodes
-the document holds.
+A reload closes every session whose peer the selected document drops or lists
+under a different key. [Reloading](reloading.md) describes the rest.
+
+The `ranet3 status` command shows the signed snapshot's height, node and
+organization counts, and whether a candidate was refused.
 
 ### IDs on the wire
 
@@ -243,24 +226,26 @@ names that endpoint by several IDs.
 
 ## Key files
 
-`auth.key` is the node's private key: an Ed25519 key in a PKCS8 PEM
-`PRIVATE KEY` block. Every node of an organization block holds the same key.
+`auth.key` is this node's Ed25519 private key in a PKCS8 PEM `PRIVATE KEY`
+block. Its public half must match the `key` in this node's document entry.
+`auth.authority` holds the public key of a signer of the COSE_Sign1 file, not
+the node's private key. [Signed trust commands](cli.md#signed-trust-commands)
+describes generating an authority key and signing the initial document and its
+successor.
 
-OpenSSL writes both halves:
+OpenSSL writes a node's key and its public half:
 
 ```sh
 openssl genpkey -algorithm ed25519 -out key.pem
-openssl pkey -in key.pem -pubout -out pub.pem
-jq -Rs . pub.pem    # the public key as a JSON string for public_key
+openssl pkey -in key.pem -pubout -outform DER > pub.der
 ```
+
+Encode `pub.der` as padded base64 for the node's `key` field.
 
 ## Keep it private
 
-The private key authenticates every node of its organization. Store it with mode
-0600, outside any version-controlled tree, and pass it to the node by path. The
+Store both private keys with mode 0600 outside version control. The
 [NixOS and nix-darwin modules](service.md) refuse a `settings.auth.key` in the
-Nix store.
-
-The trust document holds no secret, but it lists every node's address. The
-repository's `.gitignore` excludes every `registry.json` except the synthetic
-fixture in `internal/registry/testdata`.
+Nix store. The signed file and `trust.store` contain no private key, but can
+expose node names and addresses. The repository ignores `trust.cose` and PEM
+files at its root. Do not commit a real signed document or state directory.

@@ -10,7 +10,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
-	"encoding/pem"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,7 +26,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/internal/pbt"
-	"ranet3.com/pkgs/ranet3/internal/registry"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 const (
@@ -79,7 +79,6 @@ type upDownRig struct {
 	file       int
 	peerCounts [2]int
 	key        ed25519.PrivateKey
-	reg        registry.Registry
 	client     *Client
 	stop       func()
 	reconciler *switchRecord
@@ -100,25 +99,27 @@ func newUpDownRig(ht *hegel.T) *upDownRig {
 	}
 	mesh := meshCounter.Add(1)
 	loopback := "127.0.0.1"
-	org := registry.Organization{Organization: "example", PublicKey: string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))}
+	key := base64.StdEncoding.EncodeToString(der)
 	local := fmt.Sprintf("local-%d", mesh)
 	names := []string{local, fmt.Sprintf("p1-%d", mesh), fmt.Sprintf("p2-%d", mesh), fmt.Sprintf("p3-%d", mesh)}
+	document := trustdoc.Document{Nodes: make([]trustdoc.Node, 0, len(names))}
 	ports := make([]uint16, len(names))
 	for i, name := range names {
 		ports[i] = freeUDPPort(t)
-		org.Nodes = append(org.Nodes, registry.Node{CommonName: name, Endpoints: []registry.Endpoint{{
-			SerialNumber: "0", AddressFamily: "ip4", Address: &loopback, Port: ports[i],
+		serial := "0"
+		document.Nodes = append(document.Nodes, trustdoc.Node{Name: "example/" + name, Key: &key, Endpoints: []trustdoc.Endpoint{{
+			ID: &serial, Family: "ip4", Address: &loopback, Port: uint32(ports[i]),
 		}}})
 	}
 	dir := t.TempDir()
-	r := &upDownRig{ht: ht, dir: filepath.Join(dir, "state"), key: private, reg: registry.Registry{org}, peerCounts: [2]int{2, 3}}
-	keyPath, trustPath := filepath.Join(dir, "key.pem"), filepath.Join(dir, "registry.json")
+	r := &upDownRig{ht: ht, dir: filepath.Join(dir, "state"), key: private, peerCounts: [2]int{2, 3}}
+	keyPath, trustPath := filepath.Join(dir, "key.pem"), filepath.Join(dir, "trust.cose")
 	writeKey(t, keyPath, private)
-	writeRegistry(t, trustPath, r.reg)
+	writeSignedTrust(t, trustPath, trustdoc.Payload{Height: 1, Mesh: trustdoc.MeshID{6: 0x70, 8: 0x80}, Document: document})
 	for i, count := range r.peerCounts {
 		cfg := &config.Config{
 			Node: identity.MustParse("example/" + local),
-			Auth: config.Auth{Key: keyPath, Trust: trustPath},
+			Auth: config.Auth{Key: keyPath, Trust: trustPath, Authority: []string{syntheticAuthority(t)}},
 			Link: config.Link{Port: ports[0], Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}}, Listen: true},
 		}
 		for _, peer := range names[1 : 1+count] {
@@ -136,7 +137,19 @@ func (r *upDownRig) open() error {
 	if err != nil {
 		r.ht.Fatalf("%v", err)
 	}
-	r.client, err = newClient(cfg, r.key, trust(r.ht.T, r.reg), netstack.NewRoutesOnly(), nil, events.New())
+	if err := os.MkdirAll(r.dir, stateDirMode); err != nil {
+		r.ht.Fatalf("%v", err)
+	}
+	loaded, err := LoadTrust(cfg, r.dir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
+		return ValidateTrustReplacement(cfg, r.key, index)
+	}})
+	if err != nil || !loaded.Applies {
+		r.ht.Fatalf("signed initial trust: %+v, %v", loaded, err)
+	}
+	r.client, err = newClient(cfg, r.key, loaded.Index, netstack.NewRoutesOnly(), nil, events.New())
+	if err == nil {
+		setSignedServing(r.client, cfg, r.dir, loaded)
+	}
 	return err
 }
 

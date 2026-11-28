@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/internal/config"
+	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/statefile"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
@@ -230,5 +231,42 @@ func TestTrustConflictAndParentRefuseAtStartAndReload(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTrustLoadRequiresAuthorityBeforeStore(t *testing.T) {
+	f := localTrustFixtureOf(t)
+	path := filepath.Join(f.dir, trustStoreName)
+	if err := os.WriteFile(path, []byte{0xa0}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.Auth.Authority = nil
+	result, err := LoadTrust(f.cfg, f.dir, nil, nil, nil)
+	if err != nil || result.Failure != "config: auth.authority must contain at least one key" || result.Record != nil || result.Held != nil || result.Refused != nil || len(result.Events) != 0 {
+		t.Fatalf("step 1 before unreadable store: %+v, %v", result, err)
+	}
+	if body, err := os.ReadFile(path); err != nil || !bytes.Equal(body, []byte{0xa0}) {
+		t.Fatalf("step 1 changed store: %x, %v", body, err)
+	}
+}
+
+func TestNodeStartRequiresAuthorityBeforeSelectedStore(t *testing.T) {
+	f := localTrustFixtureOf(t)
+	dir := filepath.Join(f.dir, "selected-state")
+	if err := os.MkdirAll(dir, stateDirMode); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, trustStoreName)
+	before := []byte{0xa0}
+	if err := os.WriteFile(path, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.Auth.Authority = nil
+	node, err := New(f.cfg, dir, events.New())
+	if node != nil || err == nil || err.Error() != "config: auth.authority must contain at least one key" {
+		t.Fatalf("start against unreadable selected store: %v, %v", node, err)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("start changed selected store: %x, %v", after, err)
 	}
 }

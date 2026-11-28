@@ -8,17 +8,17 @@ updated: 2026-11-29
 order: 70
 ---
 
-`SIGHUP` re-reads the config file and the trust document and reconciles instead
-of restarting. A reload applies the trust document, the peers dialed,
-`auth.aliases`, the prefixes originated, `cap.babel`, `cap.segment`, the
-transform lists of `cap.crypto`, `link.listen`, `link.mtu` and most of
-`cap.table`. A node joining or leaving the mesh then starts or stops the dialers
-toward that node, and every other session this node carries stays up. This
-matters because the trust document is rewritten every time any node joins.
+`SIGHUP` re-reads the config file and evaluates its signed trust snapshot
+against the snapshot in force. A reload applies an accepted trust document, the
+peers dialed, `auth.aliases`, the prefixes originated, `cap.babel`,
+`cap.segment`, the transform lists of `cap.crypto`, `link.listen`, `link.mtu`
+and most of `cap.table`. A node joining or leaving the mesh then starts or stops
+the dialers toward that node, and every other session this node carries stays
+up. The document can change when a node joins.
 
 ## Asking for a reload
 
-`ranet3 reload` asks for the same reload over the
+The `ranet3 reload` command asks for the same reload over the
 [control socket](control-socket.md). Both re-read the file the daemon was
 started with. When the daemon refuses the reload, `ranet3 reload` prints the
 refusal and exits 1. After `SIGHUP`, a reload that fails goes to the log as the
@@ -46,7 +46,8 @@ as [what a reload refuses](#what-a-reload-refuses) describes.
 | -------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `node`                                                         | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `auth.key`                                                     | refused when the key changes             | A new path to a file holding the same key is applied.                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `auth.trust`                                                   | applied                                  | The path and the document. The new document is checked as [checks against the trust document](#checks-against-the-trust-document) describes.                                                                                                                                                                                                                                                                                                           |
+| `auth.trust`                                                   | applied                                  | The path and signed candidate, selected against the stored snapshot as [trust](trust.md#signed-documents-and-running-nodes) describes.                                                                                                                                                                                                                                                                                                                 |
+| `auth.authority`, `auth.revoked`                               | applied                                  | Eligible signers and compromised keys for the signed snapshot.                                                                                                                                                                                                                                                                                                                                                                                         |
 | `auth.aliases.remote`, `auth.aliases.local`                    | applied                                  | To the handshakes after the reload. A session already up keeps its peer. An empty table and none are the same.                                                                                                                                                                                                                                                                                                                                         |
 | `link.port`                                                    | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `link.endpoints`                                               | refused                                  | Compared as a set, so a new order is no change.                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -81,11 +82,9 @@ equal explicit derived ID compare equal.
 
 ## Sessions the trust document no longer admits
 
-A reload also decides which sessions stay. It closes with a Delete every session
-whose authenticated peer the new trust document no longer names, or names under
-another key than the one that verified the session. A node taken out of the
-document stops being carried, and so does one whose organization now holds
-another key.
+A reload closes with a Delete every session whose authenticated peer the
+selected trust document no longer names, or whose node entry now holds another
+key than the one that verified the session.
 
 The log line `peer <path>: <reason>, closing the session` and an
 `ike.session.revoked` event say which and why. A trust document read mid-write
@@ -116,8 +115,10 @@ seconds for the answer, and closes with a Delete the session that answer opened
 on the peer. When no answer comes in that time it sends nothing more, and the
 peer's session ends once its liveness check goes unanswered.
 
-Revocation tests whether the organization still names the node and still gives
-it the key the session was verified under, not which endpoint the peer asserted.
+Revocation tests whether the document still names the peer node and still gives
+that node the key the session was verified under, not which endpoint the peer
+asserted.
+
 Renumbering a peer's serial is an edit, not a revocation, and the peer keeps the
 session it is carrying. Renumbering this node's own endpoints refuses the
 reload, as
@@ -247,12 +248,12 @@ A reload applies the lists of `cap.crypto.ike` and `cap.crypto.esp` in place.
 Every exchange after it, a new handshake or a rekey of a live session, offers
 and accepts what the new lists hold, and a new order changes which transform an
 answering node takes. `cap.crypto.replay` and `cap.crypto.rekey` need a restart,
-as [what a reload refuses](#what-a-reload-refuses) describes. `ranet3 sessions`
-shows the transforms each session runs, and a reload can be seen taking hold
-there. Its column for the Child SA names the cipher, followed by the kex entry
-of the Child SA's own key exchanges where it ran any, as the `suite` of an
-`ike.suite.unlisted` does, which the session records once a reload left that
-entry out.
+as [what a reload refuses](#what-a-reload-refuses) describes. The
+`ranet3 sessions` command shows the transforms each session runs, and a reload
+can be seen taking hold there. Its column for the Child SA names the cipher,
+followed by the kex entry of the Child SA's own key exchanges where it ran any,
+as the `suite` of an `ike.suite.unlisted` does, which the session records once a
+reload left that entry out.
 
 Each live session then checks its SAs against the new lists. An SA whose cipher
 or kex entry they leave out is rekeyed under them, and the session records an
@@ -339,10 +340,10 @@ A node `ranet3 down` took off the mesh applies a reload and stays down. Its
 dialers, its responder and its speaker start at `ranet3 up` as the new file
 describes them, the dialer of a peer the reload added included, and the
 reconciler takes a changed `cap.table` as a stopped one does and installs it at
-`ranet3 up`. `ranet3 down` withdraws the kill switch with the rest, as a clean
-stop does, so a node taken off the mesh sends its traffic by its own default
-until `ranet3 up`, but on Linux with `cap.table` its traffic to `overlay` meets
-the down set of
+`ranet3 up`. The `ranet3 down` command withdraws the kill switch with the rest,
+as a clean stop does, so a node taken off the mesh sends its traffic by its own
+default until `ranet3 up`, but on Linux with `cap.table` its traffic to
+`overlay` meets the down set of
 [the overlay while a node is down](routing.md#the-overlay-while-a-node-is-down)
 unless `ranet3 disable reconciler` stopped the reconciler first.
 
@@ -433,10 +434,10 @@ an unknown key is refused whole. The checks across blocks run again:
 
 ### Checks against the trust document
 
-A reload is refused when the new trust document:
+A reload is refused when the selected trust document:
 
-- does not name this node
-- holds a key for this node's organization other than the one `auth.key` holds
+- does not name this node with a key
+- holds a different key for this node than the public half of `auth.key`
 - does not list one of this node's `link.endpoints`, or lists it in another
   family
 

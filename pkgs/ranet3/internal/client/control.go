@@ -32,8 +32,8 @@ func Forwarding() (v4, v6 bool) { return forwardsUnlessOff(forwardingEnabled()) 
 func forwardsUnlessOff(v4, v6 *bool) (bool, bool) { return v4 == nil || *v4, v6 == nil || *v6 }
 
 func (c *Client) Status() control.Status {
-	cfg, x := c.config(), c.index()
-	organizations, nodes := x.Size()
+	view := c.serving.Load()
+	cfg, x := view.cfg, view.index
 	stats, alive, sessions, neighborsDown := c.routingStatus()
 	forwardsV4, forwardsV6 := forwardingEnabled()
 	endpoints := make([]string, 0, len(cfg.Link.Endpoints))
@@ -61,15 +61,10 @@ func (c *Client) Status() control.Status {
 		NoTransit:    !cfg.Transits(),
 		ForwardsIPv4: forwardsV4,
 		ForwardsIPv6: forwardsV6,
-		Registry: control.RegistryInfo{
-			Path:          cfg.Auth.Trust,
-			Organizations: organizations,
-			Nodes:         nodes,
-			ReadAt:        c.registryReadAt(),
-		},
-		Kernel: c.kernelWithResolvers(),
-		Egress: c.exitStatus(),
-		Border: c.borderStatus(),
+		Trust:        view.result.Status(cfg),
+		Kernel:       c.kernelWithResolvers(),
+		Egress:       c.exitStatus(),
+		Border:       c.borderStatus(),
 		Counts: control.Counts{
 			Dialers:        c.dialerCount(),
 			Sessions:       sessions,
@@ -100,8 +95,13 @@ func (c *Client) Status() control.Status {
 	}
 }
 
+func (c *Client) DebugTrust() control.TrustDebug {
+	view := c.serving.Load()
+	return *view.result.Debug(view.cfg)
+}
+
 func (c *Client) routingStatus() (stats babel.Stats, alive, sessions int, neighborsDown []string) {
-	// adoption changes both registries under the session lock
+	// adoption changes both session and neighbor state under the session lock
 	c.sessions.mu.Lock()
 	defer c.sessions.mu.Unlock()
 	stats = c.speaker.Stats()
@@ -329,13 +329,6 @@ func borderPF(pf *egress.BorderPF) *control.BorderPF {
 	return &control.BorderPF{Anchor: pf.Anchor, Token: pf.Token, PID: pf.PID, Listed: pf.Listed, Called: pf.Called}
 }
 
-func (c *Client) registryReadAt() time.Time {
-	if at := c.regReadAt.Load(); at != 0 {
-		return time.Unix(0, at)
-	}
-	return time.Time{}
-}
-
 func (c *Client) dialerCount() int {
 	c.dialersMu.Lock()
 	defer c.dialersMu.Unlock()
@@ -448,8 +441,8 @@ func ikeRole(dialed bool) string {
 }
 
 func (c *Client) Peers() []control.Peer {
-	cfg := c.config()
-	live, wanted := c.sessions.snapshot(), dials(cfg, c.index())
+	view := c.serving.Load()
+	live, wanted := c.sessions.snapshot(), dials(view.cfg, view.index)
 	out := make([]control.Peer, 0, len(wanted))
 	for _, d := range wanted {
 		out = append(out, control.Peer{Path: d.path, Peer: d.peer.String(), Connected: connected(live, d), Generated: d.generated})

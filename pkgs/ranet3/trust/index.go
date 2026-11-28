@@ -66,6 +66,12 @@ func NewIndex(document Document) (*Index, error) {
 	return index, nil
 }
 
+// Keyless reports a named node with no raw key, including its endpoint names.
+func (x *Index) Keyless(id identity.Identity) bool {
+	node, ok := x.nodes[id.Node()]
+	return ok && len(node.key) == 0
+}
+
 // Key admits a node under its raw key, and an endpoint only if it has an id.
 func (x *Index) Key(id identity.Identity) (ed25519.PublicKey, error) {
 	node, ok := x.nodes[id.Node()]

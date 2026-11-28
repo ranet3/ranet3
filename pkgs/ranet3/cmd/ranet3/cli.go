@@ -84,8 +84,8 @@ peer.`,
 				return emit(w, asJSON, sessions, func() { control.RenderSessions(w, sessions) })
 			}),
 		r.command("peers", "Show peers and their connection state", `The peers are the nodes this node dials, named in the config file or
-taken from the registry. The State column says whether a session holds
-the path.`,
+taken from its signed trust document. The State column says whether a
+session holds the path.`,
 			func(c *control.Client, w io.Writer, asJSON bool) error {
 				peers, err := c.Peers()
 				if err != nil {

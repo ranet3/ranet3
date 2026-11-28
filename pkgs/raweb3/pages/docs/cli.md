@@ -8,9 +8,10 @@ updated: 2026-11-30
 order: 75
 ---
 
-`ranet3` is 1 binary. `ranet3 daemon` runs the node. Most other commands ask a
-running node through its [control socket](control-socket.md), and fail when no
-daemon answers there.
+The RANet3 executable is `ranet3`. Its `daemon` subcommand runs the node.
+
+Most other commands ask a running node through its
+[control socket](control-socket.md), and fail when no daemon answers there.
 
 These commands run without a daemon:
 
@@ -28,7 +29,8 @@ with the commands spelled within 2 edits of it.
 
 ## Running the node
 
-`ranet3 daemon` runs the node ("Run the ranet3 node"). It takes no arguments.
+The `ranet3 daemon` command runs the node (`Run the ranet3 node`). It takes no
+arguments.
 
 | Flag                    | Default                                               | Sets                                                                                                                                                                                |
 | ----------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -94,7 +96,7 @@ exits 1. The page of each writer gives what a refusal leaves of it:
 | `exit list`       | List exit nodes and the one in use        | `--control`, `--json`           |
 | `bugreport`       | Print node state for a bug report         | `--control`                     |
 | `metrics`         | Print metrics in Prometheus format        | `--control`                     |
-| `version`         | Print ranet3 version                      | `--daemon`, `--control`         |
+| `version`         | `Print ranet3 version`                    | `--daemon`, `--control`         |
 
 `--control` names the socket to read, `/var/run/ranet3/control.sock` by default.
 `--json` prints JSON instead of the table. `status --long` keeps the same
@@ -179,9 +181,10 @@ fields under `kernel`.
 
 ## Signed trust commands
 
-These commands use local files, not the control socket.
-[Signed documents and running nodes](trust.md#signed-documents-and-running-nodes)
-distinguishes their files from the document the daemon currently reads.
+These commands use local files, not the control socket. The daemon verifies
+files of the same signed format at startup and reload, as
+[signed documents and running nodes](trust.md#signed-documents-and-running-nodes)
+describes.
 
 | Command                      | Help                                               | Flags                                                     |
 | ---------------------------- | -------------------------------------------------- | --------------------------------------------------------- |
@@ -320,7 +323,7 @@ elapsed day of 24 hours. For example, `1d2h` is 26 hours.
 | `licenses`                   | Print open source license information |
 | `completion bash\|zsh\|fish` | Generate shell completion scripts     |
 | `help [command]`             | Show help for any command             |
-| `--version`                  | Print ranet3 version                  |
+| `--version`                  | `Print ranet3 version`                |
 
 ## Exit status
 
@@ -347,8 +350,8 @@ plain text instead.
 
 ## Shell completion
 
-`ranet3 completion bash`, `ranet3 completion zsh` or `ranet3 completion fish`
-writes the script for that shell to standard output.
+Each of `ranet3 completion bash`, `ranet3 completion zsh` and
+`ranet3 completion fish` writes the script for that shell to standard output.
 
 These complete without a daemon:
 

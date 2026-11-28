@@ -23,7 +23,8 @@ file from `networking.ranet3.settings`, and gives the control socket a
       node = "example/gateway";
       auth = {
         key = "/var/lib/ranet3/key.pem";
-        trust = "/var/lib/ranet3/trust.json";
+        trust = "/var/lib/ranet3/trust.cose";
+        authority = [ "MCowBQYDK2VwAyEA7vRDY0q9Dah4orYnH+P9+VDDuev6ghmNsdhocuu9duc=" ];
       };
       link = {
         port = 13000;
@@ -48,6 +49,9 @@ unconditional admission time bound.
 `settings` is written to the store and is world readable there, so the key and
 the trust document are named by path rather than carried inline. A config file
 that must stay out of the store entirely is named by `configFile` instead.
+
+Replace the sample public authority key with the key that signed the deployed
+document. The private authority key stays outside the Nix store.
 
 `systemctl reload ranet3` runs `ranet3 reload`. It re-reads the config file and
 the trust document it names without a restart, and it fails when the daemon
@@ -148,6 +152,12 @@ writes, which keeps a node taken off the mesh off it through
 [taking a node off the mesh](control-socket.md#taking-a-node-off-the-mesh)
 describes.
 
+The directory also holds `trust.store`, the last persisted signed snapshot and
+compromised authority record. On restart, an older file at `auth.trust` cannot
+replace that snapshot.
+[Trust document and keys](trust.md#signed-documents-and-running-nodes) describes
+the selection.
+
 It also holds `babel.json`, which keeps the node's Babel router id through
 restarts, crashes and reboots. A restarted node is then the speaker it was to
 the rest of the mesh, and its routes carry a seqno past every one it sent
@@ -194,8 +204,8 @@ well. Its routes are then unfeasible for up to 3 minutes wherever a far node
 holds a newer source entry. Removing `babel.json` before such a start costs the
 router id alone, as a missing file does.
 
-`ranet3 debug updown` shows the router id, the seqno and the limit the file
-holds, as [debugging](development/debug.md#commands) describes.
+The `ranet3 debug updown` command shows the router id, the seqno and the limit
+the file holds, as [debugging](development/debug.md#commands) describes.
 
 ## What a switch does
 

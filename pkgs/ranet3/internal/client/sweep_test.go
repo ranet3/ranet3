@@ -12,7 +12,7 @@ import (
 
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/config"
-	"ranet3.com/pkgs/ranet3/internal/registry"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // sweepHeld is how long a test watches a sweep that has a dialer still to wait for, which it must not return within
@@ -22,8 +22,8 @@ const sweepHeld = 200 * time.Millisecond
 // a dialer ending late, as one unwinding a session does, holds the sweep until it has
 func TestSweepWaitsForEveryDialerItStops(t *testing.T) {
 	c := testClient(t)
-	c.cfg.Store(&config.Config{})
-	c.storeIndex(trust(t, registry.Registry{}))
+	setServingConfig(c, &config.Config{})
+	setServingIndex(c, trust(t, trustdoc.Document{Nodes: []trustdoc.Node{}}))
 	release := make(chan struct{})
 	dialing, stop := context.WithCancel(c.ctx)
 	slow := &dialer{cancel: stop, wake: make(chan struct{}, 1), done: make(chan struct{})}
@@ -107,7 +107,7 @@ func TestShutdownSweepStopsEveryLoopBeforeTheContextGoes(t *testing.T) {
 	// bravo answers and never dials, so the one session alpha sweeps is the one it dialed and no resolution replaces it meanwhile
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
-	bravo.client.cfg.Store(&quiet)
+	setServingConfig(bravo.client, &quiet)
 	run(t, alpha, bravo)
 	waitFor(t, convergeBudget, "both ends established", func() bool {
 		return len(alpha.client.sessions.paths()) == 1 && len(bravo.client.sessions.paths()) == 1

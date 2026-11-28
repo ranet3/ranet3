@@ -242,7 +242,11 @@ let
   nestedV6 = "fd00:99::101";
   gatewayFQDN = "server.testorg.example";
   clientFQDN = "client.testorg.example";
-  publicKey = builtins.readFile ../../fixtures/org-pub.pem;
+  publicKey =
+    builtins.replaceStrings
+      [ "-----BEGIN PUBLIC KEY-----" "-----END PUBLIC KEY-----" "\n" ]
+      [ "" "" "" ]
+      (builtins.readFile ../../fixtures/org-pub.pem);
   # strongSwan proposes the stronger of each pair first
   # so a choice ranet3's lists did not narrow comes out as the stronger one
   swanProposals = [ "aes256gcm16-aes128gcm16-prfsha384-prfsha256-ecp384-ecp256" ];
@@ -790,41 +794,53 @@ testers.runNixOSTest {
     client =
       { nodes, ... }:
       let
-        # the registry this node trusts, with each end's endpoint in family
-        registry =
+        # The signer is a fixed synthetic authority, distinct from the node key.
+        authority = "MCowBQYDK2VwAyEAxoImN8fTEOxXYnvgC6JZ0lN0n0qvZERwz/vlOjX3MkI=";
+        signer = ../../fixtures/authority-key.pem;
+        document =
           family:
-          builtins.toJSON [
-            {
-              public_key = publicKey;
-              organization = "testorg";
-              nodes = [
-                {
-                  common_name = "client";
-                  endpoints = [
-                    {
-                      serial_number = "2";
-                      address_family = family;
-                      address = underlayAddress nodes.client family;
-                      port = 14000;
-                    }
-                  ];
-                  remarks = { };
-                }
-                {
-                  common_name = "server";
-                  endpoints = [
-                    {
-                      serial_number = "1";
-                      address_family = family;
-                      address = underlayAddress nodes.gateway family;
-                      port = 13000;
-                    }
-                  ];
-                  remarks = { };
-                }
-              ];
-            }
-          ];
+          builtins.toJSON {
+            nodes = [
+              {
+                name = "testorg/client";
+                key = publicKey;
+                endpoints = [
+                  {
+                    id = "2";
+                    inherit family;
+                    address = underlayAddress nodes.client family;
+                    port = 14000;
+                  }
+                ];
+              }
+              {
+                name = "testorg/server";
+                key = publicKey;
+                endpoints = [
+                  {
+                    id = "1";
+                    inherit family;
+                    address = underlayAddress nodes.gateway family;
+                    port = 13000;
+                  }
+                ];
+              }
+            ];
+          };
+        ip6 = pkgs.writeText "ranet3-ip6-document.json" (document "ip6");
+        ip4 = pkgs.writeText "ranet3-ip4-document.json" (document "ip4");
+        ranet3 = inputs.self.legacyPackages.${pkgs.stdenv.hostPlatform.system}.ranet3;
+        signedTrust = pkgs.runCommand "ranet3-synthetic-signed-trust" { nativeBuildInputs = [ ranet3 ]; } ''
+          mkdir "$out"
+          ranet3 trust init --key ${signer} --out "$out/ip6.cose" ${ip6}
+          ranet3 trust sign --key ${signer} --previous "$out/ip6.cose" --authority ${authority} --out "$out/ip4-after-ip6.cose" ${ip4}
+          ranet3 trust init --key ${signer} --out "$out/ip4.cose" ${ip4}
+        '';
+        trustFile =
+          family:
+          "${signedTrust}/${
+            if fragment then (if family == "ip6" then "ip6.cose" else "ip4-after-ip6.cose") else "ip4.cose"
+          }";
       in
       {
         imports = [
@@ -842,7 +858,7 @@ testers.runNixOSTest {
               phase:
               lib.nameValuePair phase.name {
                 configuration = {
-                  environment.etc."ranet3/registry.json".text = lib.mkForce (registry phase.family);
+                  environment.etc."ranet3/trust.cose".source = lib.mkForce (trustFile phase.family);
                   networking.ranet3.settings = {
                     link.endpoints = lib.mkForce [
                       {
@@ -966,7 +982,7 @@ testers.runNixOSTest {
 
         environment.etc = {
           "ranet3/key.pem".source = ../../fixtures/org-key.pem;
-          "ranet3/registry.json".text = registry underlay;
+          "ranet3/trust.cose".source = trustFile underlay;
         };
 
         networking.ranet3 = {
@@ -984,7 +1000,8 @@ testers.runNixOSTest {
             node = "testorg/client";
             auth = {
               key = "/etc/ranet3/key.pem";
-              trust = "/etc/ranet3/registry.json";
+              trust = "/etc/ranet3/trust.cose";
+              authority = [ authority ];
             }
             # the gateway names itself by the FQDN of its own id and this node
             # by the FQDN of its remote id

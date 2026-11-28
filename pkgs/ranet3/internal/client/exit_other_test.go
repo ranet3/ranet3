@@ -21,16 +21,20 @@ func TestExitModeIsRefusedHereAtTheStartAndAtReload(t *testing.T) {
 		old.Cap.Table = &kernel.Table{}
 		old.Overlay = []schema.Prefix{schema.MustPrefix("192.0.2.0/24"), schema.MustPrefix("3fff::/20")}
 	}
-	cfg, privateKey, reg := runtimeFixture(t)
+	cfg, privateKey, document := runtimeFixture(t)
 	start(cfg)
 	cfg.Cap.Exit = &kernel.ExitMode{}
-	err := validateRuntimeConfig(cfg, privateKey, trust(t, reg))
+	dir := signedRuntimeFixture(t, cfg, privateKey, document)
+	result, err := LoadTrust(cfg, dir, nil, nil, nil)
+	reason := result.Failure
+	if err != nil {
+		reason = err.Error()
+	}
 	for _, want := range []string{"cap.exit", runtime.GOOS} {
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("the start refused cap.exit with %v, which does not name %q", err, want)
+		if result.Applies || !strings.Contains(reason, want) {
+			t.Errorf("the start refused cap.exit with %+v, %v, which does not name %q", result, err, want)
 		}
 	}
-
 	c, path, reconciler, _ := reloadOf(t, start)
 	next := *c.config()
 	next.Cap.Exit = &kernel.ExitMode{}

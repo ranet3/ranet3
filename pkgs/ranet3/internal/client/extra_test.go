@@ -26,14 +26,15 @@ func TestStartupRefusesExtraCostNamingWhatTheTrustDocumentLacks(t *testing.T) {
 		"known names":                    {babel.ExtraCost{Foreign: 9, Org: map[string]uint16{"example": 1}, Node: map[string]uint16{"example/gateway": 2}}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cfg, privateKey, reg := runtimeFixture(t)
+			cfg, privateKey, document := runtimeFixture(t)
 			cfg.Cap.Babel = &babel.Config{Cost: babel.CostOptions{Extra: test.extra}}
-			err := validateRuntimeConfig(cfg, privateKey, trust(t, reg))
+			dir := signedRuntimeFixture(t, cfg, privateKey, document)
+			result, err := LoadTrust(cfg, dir, nil, nil, nil)
 			switch {
-			case test.names == "" && err != nil:
-				t.Errorf("names the trust document holds were refused: %v", err)
-			case test.names != "" && (err == nil || !strings.Contains(err.Error(), test.names)):
-				t.Errorf("the startup was answered with %v, want a refusal naming %s", err, test.names)
+			case test.names == "" && (err != nil || !result.Applies):
+				t.Errorf("names the trust document holds were refused: %+v, %v", result, err)
+			case test.names != "" && (result.Applies || err != nil || !strings.Contains(result.Failure, test.names)):
+				t.Errorf("the startup was answered with %+v, %v, want a refusal naming %s", result, err, test.names)
 			}
 		})
 	}

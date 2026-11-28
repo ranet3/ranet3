@@ -55,8 +55,8 @@ func Parse(text string) (Identity, error) {
 }
 
 // MustParse is Parse for a text known to be canonical, and panics on any other.
-// Only tests call it, those of identity, ike, internal/babel, internal/client,
-// internal/config and internal/registry.
+// Only tests call it, including identity, ike, internal/babel, internal/client
+// and trust.
 func MustParse(text string) Identity {
 	id, err := Parse(text)
 	if err != nil {

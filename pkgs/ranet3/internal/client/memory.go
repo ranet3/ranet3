@@ -13,8 +13,8 @@ import (
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
-	"ranet3.com/pkgs/ranet3/internal/registry"
 	"ranet3.com/pkgs/ranet3/transport"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // budgeted is an exit sized within a memory budget B, which shares Go's memory limit L with the node's own heap N
@@ -42,15 +42,16 @@ func (m *memoryLimit) unlimited() bool {
 // NodeHeap is N, the most Go heap the node holds outside an exit: transport.HeldBytes for each session config and the trust document allow at once, the receive storage one mux's batches hold, and the mesh's pools
 // the socket buffers are the kernel's and not in it
 func (c *Client) NodeHeap() int64 {
-	return nodeHeap(c.config(), c.index(), c.Mesh)
+	view := c.serving.Load()
+	return nodeHeap(view.cfg, view.index, c.Mesh)
 }
 
-func nodeHeap(cfg *config.Config, x *registry.Index, mesh *netstack.Mesh) int64 {
+func nodeHeap(cfg *config.Config, x *trustdoc.Index, mesh *netstack.Mesh) int64 {
 	return int64(pathCeiling(cfg, x))*transport.HeldBytes + mesh.PoolBytes()
 }
 
 // pathCeiling is the most sessions cfg and x allow at once, one a path: each local endpoint with each endpoint of every other node x names where link.listen is on, since any of them may dial in, else the paths this node dials
-func pathCeiling(cfg *config.Config, x *registry.Index) int {
+func pathCeiling(cfg *config.Config, x *trustdoc.Index) int {
 	if !cfg.Link.Listen {
 		return len(dials(cfg, x))
 	}

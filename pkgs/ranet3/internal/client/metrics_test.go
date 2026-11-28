@@ -347,7 +347,7 @@ func TestMetricsExposesWhatTheEgressCapabilityIsWithholding(t *testing.T) {
 	// the gauge is the exit's judgment, which a border whose chain is missing does not narrow
 	cfg := &config.Config{}
 	egressNode(cfg, egressSegment("3fff:b:0:106::3", "3fff:a::/32"))
-	c.cfg.Store(cfg)
+	setServingConfig(c, cfg)
 	c.SetBorder(&borderRecord{missing: true})
 	c.SetExit(&fakeExit{status: egress.Status{Ready6: true}})
 	var ready strings.Builder
@@ -429,17 +429,23 @@ func TestMetricsOfTheUserspaceExitBoundingHostPortsWriteTheConnectionsItHolds(t 
 func TestCookieAnswerMetricSurvivesResponderReload(t *testing.T) {
 	cfg, privateKey, document := runtimeFixture(t)
 	// dial.all keeps listen-off valid, with no remote node to dial or resolve
-	document[0].Nodes = document[0].Nodes[:1]
+	document.Nodes = document.Nodes[:1]
 	cfg.Dial = config.Dial{All: true}
 	cfg.Link.Port = 13000
 	cfg.Link.Listen = true
 	cfg.Cap.Crypto = &ike.Crypto{IKE: ike.IKESuites{Kex: []string{"x25519"}}}
 	dir := t.TempDir()
 	cfg.Auth.Key = filepath.Join(dir, "key.pem")
-	cfg.Auth.Trust = filepath.Join(dir, "registry.json")
+	cfg.Auth.Trust = filepath.Join(dir, "trust.cose")
+	cfg.Auth.Authority = []string{syntheticAuthority(t)}
 	writeKey(t, cfg.Auth.Key, privateKey)
-	writeRegistry(t, cfg.Auth.Trust, document)
+	firstSignedRoster(t, cfg.Auth.Trust, document)
+	loaded, err := LoadTrust(cfg, dir, nil, nil, nil)
+	if err != nil || !loaded.Applies {
+		t.Fatalf("signed initial trust: %+v, %v", loaded, err)
+	}
 	c := testClientOf(t, cfg, privateKey, document)
+	setSignedServing(c, cfg, dir, loaded)
 	path := filepath.Join(dir, "config.yaml")
 	if err := c.hub.Close(); err != nil {
 		t.Fatal(err)

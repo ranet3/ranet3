@@ -258,7 +258,7 @@ func startBorderLab(t *testing.T, classes ...egress.Class) *borderLab {
 	}
 	bus := events.New()
 	if err := lab.exit.Do(func() (err error) {
-		lab.node, err = New(cfg, bus)
+		lab.node, err = New(cfg, t.TempDir(), bus)
 		return err
 	}); err != nil {
 		t.Fatalf("start the exit: %v", err)
