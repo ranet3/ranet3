@@ -152,6 +152,77 @@ func TestUnknownMandatoryExtensionsAreRejected(t *testing.T) {
 	}
 }
 
+func TestDuplicateSourcePrefixInvalidatesEnclosingTLV(t *testing.T) {
+	dest := netip.MustParsePrefix("2001:db8:1::/64")
+	source := netip.MustParsePrefix("2001:db8:2::/64")
+	valid := routeKey{dest: netip.MustParsePrefix("2001:db8:3::/64"), source: netip.MustParsePrefix("2001:db8:4::/64")}
+	for _, test := range []struct {
+		name string
+		tlv  RawTLV
+	}{
+		{"Update", EncodeUpdate(Update{AE: AEIPv6, Plen: dest.Bits(), Prefix: dest.Addr().AsSlice(), Interval: 6000, Seqno: 1, Metric: 64, SourcePrefix: source})},
+		{"RouteRequest", EncodeRouteRequest(RouteRequest{AE: AEIPv6, Prefix: dest, SourcePrefix: source})},
+		{"SeqnoRequest", EncodeSeqnoRequest(SeqnoRequest{AE: AEIPv6, Prefix: dest, SourcePrefix: source, Seqno: 1, HopCount: 8, RouterID: [8]byte{1}})},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			baseline := test.tlv
+			duplicate := RawTLV{Type: baseline.Type, Body: append(append([]byte(nil), baseline.Body...), encodeSourcePrefix(AEIPv6, source)...)}
+			packet := EncodePacket([]RawTLV{duplicate})
+			framed, err := DecodePacket(packet)
+			if err != nil || len(framed) != 1 {
+				t.Fatalf("duplicate TLV did not frame: %v, %d entries", err, len(framed))
+			}
+			switch baseline.Type {
+			case TLVUpdate:
+				u, err := (&PrefixDecoder{}).Decode(baseline.Body)
+				if err != nil || u.Ignore || u.SourcePrefix != source {
+					t.Fatalf("baseline Update = %+v, %v", u, err)
+				}
+				u, err = (&PrefixDecoder{}).Decode(framed[0].Body)
+				if err != nil || !u.Ignore {
+					t.Fatalf("duplicate Update = %+v, %v, want ignored", u, err)
+				}
+				s, neighbor, _ := captureSpeaker(t, Config{})
+				makeNeighborReachable(neighbor)
+				s.handlePacket(neighbor, EncodePacket([]RawTLV{
+					EncodeRouterID([8]byte{1}), duplicate,
+					EncodeUpdate(Update{AE: AEIPv6, Plen: valid.dest.Bits(), Prefix: valid.dest.Addr().AsSlice(),
+						Interval: 6000, Seqno: 1, Metric: 64, SourcePrefix: valid.source}),
+				}))
+				for _, key := range []routeKey{{dest: dest, source: source}, {dest: dest}} {
+					if entry := s.routes.entries[key]; entry != nil {
+						t.Errorf("duplicate Update installed %v: %+v", key, entry)
+					}
+					if peer, ok := entryAt(s.mesh, key); ok {
+						t.Errorf("duplicate Update forwarded %v through %v", key, peerName(peer))
+					}
+				}
+				if entry := s.routes.entries[valid]; entry == nil || entry.selected.neighbor != neighbor {
+					t.Errorf("following Update not selected: %+v", entry)
+				}
+			case TLVRouteRequest:
+				r, err := DecodeRouteRequest(baseline.Body)
+				if err != nil || r.Prefix != dest || r.SourcePrefix != source {
+					t.Fatalf("baseline Route Request = %+v, %v", r, err)
+				}
+				r, err = DecodeRouteRequest(framed[0].Body)
+				if err == nil || r != (RouteRequest{}) {
+					t.Errorf("duplicate Route Request = %+v, %v, want error and zero value", r, err)
+				}
+			case TLVSeqnoRequest:
+				r, err := DecodeSeqnoRequest(baseline.Body)
+				if err != nil || r.Prefix != dest || r.SourcePrefix != source {
+					t.Fatalf("baseline Seqno Request = %+v, %v", r, err)
+				}
+				r, err = DecodeSeqnoRequest(framed[0].Body)
+				if err == nil || r != (SeqnoRequest{}) {
+					t.Errorf("duplicate Seqno Request = %+v, %v, want error and zero value", r, err)
+				}
+			}
+		})
+	}
+}
+
 // RFC 8966 section 4.6.9: an Update's interval "MUST NOT be 0". Honoring one
 // would expire the route in the pass that learned it, which collapses the
 // section 3.5.4 hold that keeps a retracted prefix from following a covering

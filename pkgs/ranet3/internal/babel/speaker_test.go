@@ -469,6 +469,54 @@ func TestWildcardUpdateRetractsEveryRouteFromNeighbor(t *testing.T) {
 	}
 }
 
+func TestWildcardRetractionWithdrawsSourceSpecificRoutes(t *testing.T) {
+	speaker, first, _ := captureSpeaker(t, Config{})
+	makeNeighborReachable(first)
+	secondPeer := addReachablePeer(t, speaker, "second", reachableLinkCost)
+	second := speaker.neighbors[secondPeer.ID]
+	makeNeighborReachable(second)
+
+	keys := []routeKey{
+		{dest: netip.MustParsePrefix("2001:db8:1::/64"), source: netip.MustParsePrefix("2001:db8:11::/64")},
+		{dest: netip.MustParsePrefix("2001:db8:2::/64"), source: netip.MustParsePrefix("2001:db8:12::/64")},
+		{dest: netip.MustParsePrefix("2001:db8:3::/64"), source: netip.MustParsePrefix("2001:db8:13::/64")},
+	}
+	for i, key := range keys {
+		n := first
+		if i == 2 {
+			n = second
+		}
+		speaker.handlePacket(n, updatePacket(byte(i+1), key, 64, time.Minute))
+		entry := speaker.routes.entries[key]
+		if entry == nil || entry.selected.neighbor != n {
+			t.Fatalf("route %v was not selected from %s", key, n.peer.ID)
+		}
+		if peer, ok := entryAt(speaker.mesh, key); !ok || peer != n.peer {
+			t.Fatalf("forwarding entry %v = %v, %v before retraction", key, peerName(peer), ok)
+		}
+	}
+
+	speaker.handlePacket(first, EncodePacket([]RawTLV{wildcardRetraction()}))
+	for _, key := range keys[:2] {
+		route := speaker.routes.route(first, key)
+		if route == nil || route.rxMetric != MetricInfinity {
+			t.Errorf("route %v from first peer was not held at infinity: %+v", key, route)
+		}
+		if entry := speaker.routes.entries[key]; entry == nil || entry.selected.neighbor != nil {
+			t.Errorf("route %v remains selected after retraction: %+v", key, entry)
+		}
+		if peer, ok := entryAt(speaker.mesh, key); !ok || peer != netstack.Unreachable {
+			t.Errorf("forwarding entry %v = %v, %v, want unreachable hold", key, peerName(peer), ok)
+		}
+	}
+	if entry := speaker.routes.entries[keys[2]]; entry == nil || entry.selected.neighbor != second {
+		t.Errorf("second peer's route was withdrawn: %+v", entry)
+	}
+	if peer, ok := entryAt(speaker.mesh, keys[2]); !ok || peer != second.peer {
+		t.Errorf("second peer's forwarding entry = %v, %v", peerName(peer), ok)
+	}
+}
+
 func TestAcknowledgmentUsesUnicastDestination(t *testing.T) {
 	mesh := &netstack.Mesh{Routes: netstack.NewRouteTable()}
 	speaker, err := New(Config{}, Routes{}, Runtime{}, mesh)

@@ -5,6 +5,7 @@
 package babel
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"net/netip"
@@ -347,6 +348,49 @@ func TestIgnoredNextHopStillSetsTheParserState(t *testing.T) {
 	})))
 	if got, _, _ := s.mesh.Routes.Resolve(src, dest.Addr()); got != a {
 		t.Error("the update after an ignored next hop was dropped, so the whole packet's IPv4 routes go with it")
+	}
+}
+
+func TestUnknownTLVLeavesFollowingUpdatesIntact(t *testing.T) {
+	s, neighbor, _ := captureSpeaker(t, Config{})
+	makeNeighborReachable(neighbor)
+	keys := []routeKey{
+		{dest: netip.MustParsePrefix("2001:db8:1::/64"), source: netip.MustParsePrefix("2001:db8:11::/64")},
+		{dest: netip.MustParsePrefix("2001:db8:2::/64"), source: netip.MustParsePrefix("2001:db8:12::/64")},
+		{dest: netip.MustParsePrefix("2001:db8:3::/64"), source: netip.MustParsePrefix("2001:db8:13::/64")},
+	}
+	update := func(key routeKey) RawTLV {
+		return EncodeUpdate(Update{AE: AEIPv6, Plen: key.dest.Bits(), Prefix: key.dest.Addr().AsSlice(),
+			Interval: 6000, Seqno: 1, Metric: 64, SourcePrefix: key.source})
+	}
+	const unknown TLVType = 127
+	body := update(keys[2]).Body
+	packet := EncodePacket([]RawTLV{
+		EncodeRouterID([8]byte{1}), update(keys[0]), {Type: unknown, Body: body}, update(keys[1]),
+	})
+	tlvs, err := DecodePacket(packet)
+	if err != nil || len(tlvs) != 4 {
+		t.Fatalf("packet framing = %d TLVs, %v, want four", len(tlvs), err)
+	}
+	if tlvs[2].Type != unknown || !bytes.Equal(tlvs[2].Body, body) {
+		t.Fatalf("unknown TLV = %+v, want type %d and body %x", tlvs[2], unknown, body)
+	}
+	s.handlePacket(neighbor, packet)
+	for _, key := range keys[:2] {
+		if entry := s.routes.entries[key]; entry == nil || entry.selected.neighbor != neighbor {
+			t.Errorf("valid Update %v not selected: %+v", key, entry)
+		}
+		if peer, ok := entryAt(s.mesh, key); !ok || peer != neighbor.peer {
+			t.Errorf("forwarding entry %v = %v, %v", key, peerName(peer), ok)
+		}
+	}
+	for _, key := range []routeKey{keys[2], {dest: keys[2].dest}} {
+		if entry := s.routes.entries[key]; entry != nil {
+			t.Errorf("unknown body installed route %v: %+v", key, entry)
+		}
+		if peer, ok := entryAt(s.mesh, key); ok {
+			t.Errorf("unknown body installed forwarding entry %v through %v", key, peerName(peer))
+		}
 	}
 }
 
