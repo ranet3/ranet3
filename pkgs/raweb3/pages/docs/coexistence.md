@@ -53,7 +53,11 @@ reconciler a table of its own. The check counts unicast routes only.
 
 The reconciler writes its rules in 2 blocks, 5100 to 5190 and 5400 to 5490, on
 either side of Tailscale's 5210 to 5270, which Tailscale uses at its default
-base of 5200, as [routing](routing.md#policy-rules-on-linux) lists them.
+base of 5200, as [routing](routing.md#policy-rules-on-linux) lists them. With
+[`cap.table.sourced`](routing.md#sourced-routing-on-linux) it also writes 1 IPv6
+rule ahead of the second block, at 5399, which sends an unmarked lookup arriving
+on the tun to 5410, past the sourced rules at 5401 to 5404. It stands while 5410
+does and the tun is up.
 [Where a lookup ends](routing.md#where-a-lookup-ends-on-linux) gives where each
 lookup ends while no rule of another program is in the policy database. While a
 node is down, and after a stop, the reconciler holds the rules of the down set
@@ -260,7 +264,8 @@ instead, as row L9 gives, and where it is a throw, the lookup goes on past 5420
 and 5430 to main at 32766, as row L10 gives, and main reaches the neighbor.
 
 A rule `from <its sources> lookup main` between the reconciler's 2 blocks, at a
-priority from 5191 to 5399, keeps those sessions on main:
+priority from 5191 to 5398, ahead of the rule `cap.table.sourced` writes at
+5399, keeps those sessions on main:
 
 ```sh
 ip -4 rule add priority 5300 from 192.0.2.1 lookup main
