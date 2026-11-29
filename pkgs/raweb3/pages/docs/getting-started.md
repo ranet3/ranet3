@@ -59,6 +59,26 @@ configured addresses and reconciles routes. The
 [configuration reference](configuration-reference.md) gives the capability's
 inputs. [Routing](routing.md) gives the host-facing effects.
 
+For example, assign and announce the node's address:
+
+```toml
+overlay = ["203.0.113.0/24"]
+
+[cap.table]
+addresses = ["203.0.113.10/32"]
+
+[cap.route]
+announce = ["203.0.113.10/32"]
+```
+
+`cap.route.announce` puts the address into the mesh. An address `cap.table`
+assigns, or one added outside the daemon, is not announced, and the other nodes
+route only to the prefixes a node announces, as
+[what a node announces](routing.md#what-a-node-announces) gives. A session alone
+therefore carries nothing to this node's address. A site's prefix, such as a LAN
+behind the node, goes in `announce` as well, as
+[a gateway's site](antispoof.md#a-gateways-site) shows.
+
 `daemon` is the node. Most other subcommands speak to a running daemon over its
 control socket, and they ship in the same binary. Most of them ask a question,
 while `disable`, `enable`, `redial`, `rekey`, `reload`, `down` and `up` act on
