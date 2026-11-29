@@ -75,6 +75,8 @@ to the config file and the trust document without a restart.
 
 - [Getting started](getting-started.md): building the binary and the signed
   trust prerequisites.
+- [Quick start](quick-start.md): 2 NixOS hosts joined into one mesh, from their
+  keys to a session.
 - [Configuration](configuration.md) and
   [the configuration reference](configuration-reference.md): the config file and
   every key it takes.
