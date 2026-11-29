@@ -77,7 +77,7 @@ route only to the prefixes a node announces, as
 [what a node announces](routing.md#what-a-node-announces) gives. A session alone
 therefore carries nothing to this node's address. A site's prefix, such as a LAN
 behind the node, goes in `announce` as well, as
-[a gateway's site](antispoof.md#a-gateways-site) shows.
+[a site behind each node](sites.md) walks through.
 
 `daemon` is the node. Most other subcommands speak to a running daemon over its
 control socket, and they ship in the same binary. Most of them ask a question,
