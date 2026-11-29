@@ -4,7 +4,7 @@
 title: "Repository layout"
 description: "Where everything lives in the repository."
 created: 2026-10-03
-updated: 2026-11-29
+updated: 2026-12-02
 order: 10
 ---
 
@@ -183,7 +183,7 @@ also a dev shell of the same name.
 | `checks.<system>.wireguard`                                         | the vet and the tests of `pkgs/wireguard`, on every system                                                                                                                                              |
 | `checks.<system>.raweb3`                                            | the vet and the tests of the generator in `pkgs/raweb3`, on every system                                                                                                                                |
 | `checks.<system>.modules`                                           | an evaluation of the NixOS module's networkd default and of the nix-darwin module with its activation steps, on Linux                                                                                   |
-| `checks.<system>.netlink`, `.integration-*`                         | the VM tests, on Linux                                                                                                                                                                                  |
+| `checks.<system>.netlink`, `.integration-*`, `.walkthrough`         | the VM tests, on Linux                                                                                                                                                                                  |
 | `devShells.<system>.default`                                        | deno, git, nixfmt-tree and taplo                                                                                                                                                                        |
 | `devShells.<system>.ranet3`                                         | the default shell, the build inputs of `ranet3`, go-tools, gomod2nix, gopls, pprof, Python and shellcheck, and on Linux BIRD, strongSwan, iproute2, iputils, ethtool, util-linux and `iperf3-benchmark` |
 | `devShells.<system>.raweb3`                                         | the default shell, the build inputs of the generator, go-tools, gomod2nix, gopls and Tailwind                                                                                                           |
