@@ -9,6 +9,9 @@ updated: 2026-11-29
 order: 20
 ---
 
+[Quick start](quick-start.md) joins 2 NixOS hosts into one mesh, from their keys
+to a session between them. This page builds the binary and runs a node by hand.
+
 ## Building
 
 ```sh
