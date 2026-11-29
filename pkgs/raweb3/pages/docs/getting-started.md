@@ -35,13 +35,13 @@ the daemon cannot create stops the start instead.
 
 ## Running
 
-A runnable configuration needs the node's private key, an explicitly configured
-public authority and a signed trust snapshot naming the node. An unsigned
-membership file or an empty authority list cannot start the daemon.
+Before the first start, write the configuration and place the node's private
+key and signed trust snapshot it names. Configure the public authority that
+signed the snapshot. An unsigned membership file or an empty authority list
+cannot start the daemon.
 [Trust order](trust.md#order-and-refusals) states the startup refusals. The
 [signed trust commands](cli.md#signed-trust-commands) name the local-file
-interfaces and [configuration](configuration.md) describes the settings. These
-pages do not supply an activation procedure for unqualified trust deployments.
+interfaces and [configuration](configuration.md) describes the settings.
 
 `--config` defaults to `/etc/ranet3/config.toml`.
 [`examples/config.toml`](https://github.com/ranet3/ranet3/blob/master/pkgs/ranet3/examples/config.toml)
