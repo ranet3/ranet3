@@ -48,6 +48,9 @@ its initial admission bounds refuses startup before kernel writes, so the unit
 fails instead of starting with a partial policy. A newly up link has no
 unconditional admission time bound.
 
+`inputs` is the inputs of the host's own flake, as
+[the host's flake](#the-hosts-flake) shows.
+
 A node answers a dial only with `link.listen` on, so a session forms only where
 one end dials and the other listens. The example sets it, as every node that
 other nodes dial does. A leaf, which has no address another node could dial, may
@@ -74,6 +77,45 @@ When `extraArgs` moves the control socket with `--control`, `ranet3 reload` asks
 the socket the last `--control` names, the one the daemon binds. `--control ""`
 turns the socket off and leaves a reload nothing to ask. The module refuses that
 at evaluation unless `systemd.services.ranet3.reloadTriggers` is empty.
+
+## The host's flake
+
+The example reads the module from `inputs`, the inputs of the host's own flake.
+A host whose configuration is not a flake yet gets one in
+`/etc/nixos/flake.nix`, beside its `configuration.nix`:
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+    ranet3.url = "github:ranet3/ranet3";
+  };
+
+  outputs =
+    { nixpkgs, ... }@inputs:
+    {
+      nixosConfigurations.gateway = nixpkgs.lib.nixosSystem {
+        specialArgs = { inherit inputs; };
+        modules = [ ./configuration.nix ];
+      };
+    };
+}
+```
+
+`specialArgs` hands `inputs` to every module, so `configuration.nix` names it
+among its arguments, as in `{ config, pkgs, inputs, ... }:`, and holds the
+example above. With flakes turned on, as
+[enabling flakes](https://wiki.nixos.org/wiki/Flakes#NixOS) gives, the host
+switches to the configuration its flake names `gateway` under
+`nixosConfigurations`:
+
+```sh
+sudo nixos-rebuild switch --flake /etc/nixos#gateway
+```
+
+[Defining NixOS as a flake](https://wiki.nixos.org/wiki/NixOS_system_configuration#Defining_NixOS_as_a_flake)
+describes such a host further. Whatever nixpkgs the host follows, the module
+runs the `ranet3` package this flake builds unless `package` names another.
 
 ## Options
 
