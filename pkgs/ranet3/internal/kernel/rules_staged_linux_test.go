@@ -1199,9 +1199,17 @@ func stagedRun(t *testing.T, block stagedBlock) {
 	}
 }
 
-func TestNetlinkStagedRunModeOff(t *testing.T)           { stagedRun(t, stagedOff) }
-func TestNetlinkStagedRunUplinkLiveDefault(t *testing.T) { stagedRun(t, stagedUpLive) }
-func TestNetlinkStagedRunUplinkNoDefault(t *testing.T)   { stagedRun(t, stagedUpNone) }
+func TestNetlinkStagedRunModeOff(t *testing.T) {
+	netnstest.RunIsolated(t, func(t *testing.T) { stagedRun(t, stagedOff) })
+}
+
+func TestNetlinkStagedRunUplinkLiveDefault(t *testing.T) {
+	netnstest.RunIsolated(t, func(t *testing.T) { stagedRun(t, stagedUpLive) })
+}
+
+func TestNetlinkStagedRunUplinkNoDefault(t *testing.T) {
+	netnstest.RunIsolated(t, func(t *testing.T) { stagedRun(t, stagedUpNone) })
+}
 
 // a pass whose route writes move an overlay prefix's hold while its 5110 is staged deletes that 5110 ahead of them, and puts it
 // back only once a reread of the routes shows the hold: a carve-out of the whole IPv4 prefix replaces its hold by a
@@ -1724,65 +1732,67 @@ const stagedReachBudget = 30 * time.Second
 // writes, which wakes no pass: with the sweep an hour off the derived set stands whole and the down set is gone within
 // stagedReachBudget, every write the faults armed met
 func TestNetlinkStagedStartThroughRunWaitsOnNoOwnRouteWrite(t *testing.T) {
-	l := newStagedLab(t, stagedOff)
-	l.references(t)
-	l.tbl.Reconcile = schema.Duration(time.Hour)
-	l.r = l.reconciler()
-	first := l.releaseOrder()[0]
-	holdFails, addFails, delFails := 1, 1, 1
-	l.plat.set(func(p *stagedPlatform) {
-		p.failRoute = func(route Route) bool {
-			if holdFails > 0 && route.Unreachable && slices.Contains(SchemaPrefixes(stagedOverlay), route.Destination) {
-				holdFails--
-				return true
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		l := newStagedLab(t, stagedOff)
+		l.references(t)
+		l.tbl.Reconcile = schema.Duration(time.Hour)
+		l.r = l.reconciler()
+		first := l.releaseOrder()[0]
+		holdFails, addFails, delFails := 1, 1, 1
+		l.plat.set(func(p *stagedPlatform) {
+			p.failRoute = func(route Route) bool {
+				if holdFails > 0 && route.Unreachable && slices.Contains(SchemaPrefixes(stagedOverlay), route.Destination) {
+					holdFails--
+					return true
+				}
+				return false
 			}
-			return false
-		}
-		p.failAdd = func(rule Rule) bool {
-			if addFails > 0 && rule == first {
-				addFails--
-				return true
+			p.failAdd = func(rule Rule) bool {
+				if addFails > 0 && rule == first {
+					addFails--
+					return true
+				}
+				return false
 			}
-			return false
-		}
-		p.failDel = func(rule Rule) bool {
-			if delFails > 0 && rule.Priority == priorityDownRefused && isDownRule(rule) {
-				delFails--
-				return true
+			p.failDel = func(rule Rule) bool {
+				if delFails > 0 && rule.Priority == priorityDownRefused && isDownRule(rule) {
+					delFails--
+					return true
+				}
+				return false
 			}
-			return false
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- l.r.Run(ctx) }()
+		t.Cleanup(func() {
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(stagedRunWait):
+				t.Error("run did not return after its cancel")
+			}
+		})
+		deadline := time.Now().Add(stagedReachBudget)
+		running := func() bool {
+			held := rulesNow(t)
+			return !slices.ContainsFunc(downRules(stagedOverlay), func(rule Rule) bool { return holding(held, rule) }) &&
+				!slices.ContainsFunc(l.set, func(rule Rule) bool { return !holding(held, rule) })
 		}
+		for !running() && time.Now().Before(deadline) {
+			time.Sleep(stagedPoll)
+		}
+		if !running() {
+			t.Fatalf("the start through Run did not run within %s, the sweep an hour off", stagedReachBudget)
+		}
+		l.plat.mu.Lock()
+		left := holdFails + addFails + delFails
+		l.plat.mu.Unlock()
+		if left != 0 {
+			t.Errorf("%d of the three armed failures were never met", left)
+		}
+		l.plat.set(func(p *stagedPlatform) { p.failRoute, p.failAdd, p.failDel = nil, nil, nil })
 	})
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- l.r.Run(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case <-done:
-		case <-time.After(stagedRunWait):
-			t.Error("run did not return after its cancel")
-		}
-	})
-	deadline := time.Now().Add(stagedReachBudget)
-	running := func() bool {
-		held := rulesNow(t)
-		return !slices.ContainsFunc(downRules(stagedOverlay), func(rule Rule) bool { return holding(held, rule) }) &&
-			!slices.ContainsFunc(l.set, func(rule Rule) bool { return !holding(held, rule) })
-	}
-	for !running() && time.Now().Before(deadline) {
-		time.Sleep(stagedPoll)
-	}
-	if !running() {
-		t.Fatalf("the start through Run did not run within %s, the sweep an hour off", stagedReachBudget)
-	}
-	l.plat.mu.Lock()
-	left := holdFails + addFails + delFails
-	l.plat.mu.Unlock()
-	if left != 0 {
-		t.Errorf("%d of the three armed failures were never met", left)
-	}
-	l.plat.set(func(p *stagedPlatform) { p.failRoute, p.failAdd, p.failDel = nil, nil, nil })
 }
 
 func TestNetlinkStagedDebtModeOff(t *testing.T)           { stagedDebt(t, stagedOff) }

@@ -1155,15 +1155,20 @@ func TestInOwnNetworkRunsInPlaceOnlyWhereItHasNone(t *testing.T) {
 	}
 }
 
-// TestMain readies the loopback the package's servers listen on before any
-// test runs, so that no test depends on another having brought it up: where the
-// process is root and the loopback is down, as unshare -rn leaves it, it claims
-// the namespace as claim does, and it leaves an up loopback as it is
-func TestMain(m *testing.M) {
+func TestMain(m *testing.M) { netnstest.Main(loopbackReadied{m}) }
+
+// loopbackReadied readies the loopback the package's servers listen on before
+// any test runs, in the process that runs them, so that no test depends on
+// another having brought it up: where the process is root and the loopback is
+// down, as unshare -rn leaves it, it claims the namespace as claim does, and it
+// leaves an up loopback as it is
+type loopbackReadied struct{ *testing.M }
+
+func (m loopbackReadied) Run() int {
 	if lo, err := net.InterfaceByName("lo"); os.Getuid() == 0 && err == nil && lo.Flags&net.FlagUp == 0 {
 		claimOnce.Do(func() { claimSkip, claimErr = claimProcess() })
 	}
-	m.Run()
+	return m.M.Run()
 }
 
 // queuedConnection is a socket connected to server with its error queue on,

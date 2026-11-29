@@ -45,73 +45,74 @@ const synPort = 443
 // with every byte but the MSS and the checksum as alpha sent it
 // and bravo counts the clamp, at the session for a SYN it carries bare and at the End.DT46 for a steered one
 func TestTUNClampsTheMSSOfASYNArrivingThroughASession(t *testing.T) {
-	const session = 1300
-	netnstest.EnterEmpty(t)
-	mesh, err := netstack.NewNamed(0, "synclamp0", false, nil)
-	if err != nil {
-		t.Fatalf("open bravo's mesh: %v", err)
-	}
-	t.Cleanup(mesh.Close)
-	capture := captureInbound(t, mesh.Name)
-	alpha, bravo := newLoopbackMeshOn(t, mesh)
-	exit := netip.MustParseAddr("fd00:b::d7")
-	cfg := *bravo.client.config()
-	// no resolution closes the peer the SYNs go to, since only alpha dials
-	cfg.Dial.To = nil
-	cfg.Link.MTU = session
-	cfg.Cap.Segment = &srv6.Segments{Local: []srv6.Segment{{SID: schema.AddrFrom(exit), Behavior: srv6.BehaviorEndDT46}}}
-	// holding the headend's outer source below
-	cfg.Overlay = overlayOf(alpha.prefix.Masked().String())
-	segments, _, err := cfg.SegmentTables()
-	if err != nil {
-		t.Fatalf("build bravo's segment table: %v", err)
-	}
-	// as New installs the table of cap.segment
-	mesh.SetSegments(segments)
-	bravo.client.cfg.Store(&cfg)
-	// the IPv4 destinations below are bravo's own, as a prefix it announced would make them, so its mesh writes them to the tun
-	mesh.Routes.Set(netip.Prefix{}, netip.MustParsePrefix("192.0.2.0/24"), netstack.Local)
-	run(t, alpha, bravo)
-	var peer *netstack.Peer
-	waitFor(t, convergeBudget, "alpha forwarding to bravo's prefix", func() bool {
-		found, verdict, _ := alpha.client.Mesh.Routes.Resolve(netip.Addr{}, bravo.prefix.Addr().Next())
-		peer = found
-		return verdict == netstack.RoutePeer && found != nil
-	})
-	headend := alpha.prefix.Addr().Next()
-	for _, arm := range []struct {
-		name                string
-		source, destination netip.Addr
-		nextHeader          byte
-		mss                 uint16
-		steered             bool
-	}{
-		{"IPv4", netip.MustParseAddr("203.0.113.2"), netip.MustParseAddr("192.0.2.1"), esp.NextHeaderIPv4, session - 40, false},
-		{"IPv6", headend, bravo.prefix.Addr().Next(), esp.NextHeaderIPv6, session - 60, false},
-		{"IPv4 steered to an End.DT46 SID", netip.MustParseAddr("203.0.113.2"), netip.MustParseAddr("192.0.2.11"), esp.NextHeaderIPv4, session - 40, true},
-		{"IPv6 steered to an End.DT46 SID", headend, netip.MustParseAddr("fd00:b::11"), esp.NextHeaderIPv6, session - 60, true},
-	} {
-		t.Run(arm.name, func(t *testing.T) {
-			syn := synTo(arm.source, arm.destination, 1460)
-			send, nextHeader := syn, arm.nextHeader
-			if arm.steered {
-				outer, err := srv6.Encapsulate(syn, headend, []netip.Addr{exit})
-				if err != nil {
-					t.Fatalf("encapsulate the SYN toward %s: %v", exit, err)
-				}
-				send, nextHeader = outer, esp.NextHeaderIPv6
-			}
-			clamped := mesh.MSSClamped()
-			got := sendUntilCaptured(t, peer, send, nextHeader, capture, arm.destination)
-			if want := withMSS(syn, arm.mss); !bytes.Equal(got, want) {
-				t.Errorf("a SYN from %s with an MSS of 1460 reached bravo's tun with an MSS of %d, want %d, as %x where %x was wanted",
-					arm.source, binary.BigEndian.Uint16(got[tcpOffset(got)+22:]), arm.mss, got, want)
-			}
-			if mesh.MSSClamped() == clamped {
-				t.Errorf("bravo lowered the MSS of a SYN from %s and counted no clamp", arm.source)
-			}
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		const session = 1300
+		mesh, err := netstack.NewNamed(0, "synclamp0", false, nil)
+		if err != nil {
+			t.Fatalf("open bravo's mesh: %v", err)
+		}
+		t.Cleanup(mesh.Close)
+		capture := captureInbound(t, mesh.Name)
+		alpha, bravo := newLoopbackMeshOn(t, mesh)
+		exit := netip.MustParseAddr("fd00:b::d7")
+		cfg := *bravo.client.config()
+		// no resolution closes the peer the SYNs go to, since only alpha dials
+		cfg.Dial.To = nil
+		cfg.Link.MTU = session
+		cfg.Cap.Segment = &srv6.Segments{Local: []srv6.Segment{{SID: schema.AddrFrom(exit), Behavior: srv6.BehaviorEndDT46}}}
+		// holding the headend's outer source below
+		cfg.Overlay = overlayOf(alpha.prefix.Masked().String())
+		segments, _, err := cfg.SegmentTables()
+		if err != nil {
+			t.Fatalf("build bravo's segment table: %v", err)
+		}
+		// as New installs the table of cap.segment
+		mesh.SetSegments(segments)
+		bravo.client.cfg.Store(&cfg)
+		// the IPv4 destinations below are bravo's own, as a prefix it announced would make them, so its mesh writes them to the tun
+		mesh.Routes.Set(netip.Prefix{}, netip.MustParsePrefix("192.0.2.0/24"), netstack.Local)
+		run(t, alpha, bravo)
+		var peer *netstack.Peer
+		waitFor(t, convergeBudget, "alpha forwarding to bravo's prefix", func() bool {
+			found, verdict, _ := alpha.client.Mesh.Routes.Resolve(netip.Addr{}, bravo.prefix.Addr().Next())
+			peer = found
+			return verdict == netstack.RoutePeer && found != nil
 		})
-	}
+		headend := alpha.prefix.Addr().Next()
+		for _, arm := range []struct {
+			name                string
+			source, destination netip.Addr
+			nextHeader          byte
+			mss                 uint16
+			steered             bool
+		}{
+			{"IPv4", netip.MustParseAddr("203.0.113.2"), netip.MustParseAddr("192.0.2.1"), esp.NextHeaderIPv4, session - 40, false},
+			{"IPv6", headend, bravo.prefix.Addr().Next(), esp.NextHeaderIPv6, session - 60, false},
+			{"IPv4 steered to an End.DT46 SID", netip.MustParseAddr("203.0.113.2"), netip.MustParseAddr("192.0.2.11"), esp.NextHeaderIPv4, session - 40, true},
+			{"IPv6 steered to an End.DT46 SID", headend, netip.MustParseAddr("fd00:b::11"), esp.NextHeaderIPv6, session - 60, true},
+		} {
+			t.Run(arm.name, func(t *testing.T) {
+				syn := synTo(arm.source, arm.destination, 1460)
+				send, nextHeader := syn, arm.nextHeader
+				if arm.steered {
+					outer, err := srv6.Encapsulate(syn, headend, []netip.Addr{exit})
+					if err != nil {
+						t.Fatalf("encapsulate the SYN toward %s: %v", exit, err)
+					}
+					send, nextHeader = outer, esp.NextHeaderIPv6
+				}
+				clamped := mesh.MSSClamped()
+				got := sendUntilCaptured(t, peer, send, nextHeader, capture, arm.destination)
+				if want := withMSS(syn, arm.mss); !bytes.Equal(got, want) {
+					t.Errorf("a SYN from %s with an MSS of 1460 reached bravo's tun with an MSS of %d, want %d, as %x where %x was wanted",
+						arm.source, binary.BigEndian.Uint16(got[tcpOffset(got)+22:]), arm.mss, got, want)
+				}
+				if mesh.MSSClamped() == clamped {
+					t.Errorf("bravo lowered the MSS of a SYN from %s and counted no clamp", arm.source)
+				}
+			})
+		}
+	})
 }
 
 // a reload moves the tun New opened to link.mtu less the longest steering list, read back from the kernel

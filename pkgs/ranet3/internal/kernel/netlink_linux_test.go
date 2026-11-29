@@ -988,109 +988,111 @@ func (p *retryNetlink) DelRule(r Rule) error {
 // dump. A route-dump failure and a separate failed add each cause a retry.
 // Neither lets the pass withdraw the foreign route or rule.
 func TestNetlinkReconcileRetryLeavesForeignRouteAndRule(t *testing.T) {
-	const device = "ranetorder0"
-	owned := rootRulePlatform(t, device)
-	setLinkFlags(t, owned.conn.(*nlConn), owned.index, unix.IFF_UP)
-	conn, err := dialNetlink()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	foreign := &netlinkPlatform{
-		table: Table{ID: DefaultTable, Proto: DefaultProtocol + 1},
-		rt:    Runtime{Interface: device}, index: owned.index, conn: conn,
-	}
-	rule := Rule{Family: FamilyIPv4, Priority: 7000, action: actionUnreachable}
-	if err := foreign.AddRule(rule); err != nil {
-		t.Fatal(err)
-	}
-	overlay := downOverlay
-	for _, down := range downRules(overlay) {
-		if err := owned.AddRule(down); err != nil {
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		const device = "ranetorder0"
+		owned := rootRulePlatform(t, device)
+		setLinkFlags(t, owned.conn.(*nlConn), owned.index, unix.IFF_UP)
+		conn, err := dialNetlink()
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	stale := Route{Destination: prefix("198.51.100.0/25")}
-	contested := Route{Destination: prefix("198.51.100.128/25")}
-	other := Route{Destination: prefix("203.0.113.0/25")}
-	if err := owned.AddRoute(stale); err != nil {
-		t.Fatal(err)
-	}
-	platform := &retryNetlink{
-		netlinkPlatform: owned, foreign: foreign, contested: contested, other: other,
-	}
-	platform.failDump.Store(true)
-	platform.failAdd.Store(true)
-	source := netstack.NewRouteTable()
-	source.Set(netip.Prefix{}, contested.Destination, nil)
-	source.Set(netip.Prefix{}, other.Destination, nil)
-	tbl := (Table{Reconcile: schema.Duration(time.Minute)}).Normalized()
-	reconciler := newReconciler(tbl, Runtime{Interface: device, Overlay: overlay}, nil, source, platform)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- reconciler.Run(ctx) }()
-	running := true
-	t.Cleanup(func() {
-		if running {
-			cancel()
-			<-done
+		t.Cleanup(func() { _ = conn.Close() })
+		foreign := &netlinkPlatform{
+			table: Table{ID: DefaultTable, Proto: DefaultProtocol + 1},
+			rt:    Runtime{Interface: device}, index: owned.index, conn: conn,
+		}
+		rule := Rule{Family: FamilyIPv4, Priority: 7000, action: actionUnreachable}
+		if err := foreign.AddRule(rule); err != nil {
+			t.Fatal(err)
+		}
+		overlay := downOverlay
+		for _, down := range downRules(overlay) {
+			if err := owned.AddRule(down); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stale := Route{Destination: prefix("198.51.100.0/25")}
+		contested := Route{Destination: prefix("198.51.100.128/25")}
+		other := Route{Destination: prefix("203.0.113.0/25")}
+		if err := owned.AddRoute(stale); err != nil {
+			t.Fatal(err)
+		}
+		platform := &retryNetlink{
+			netlinkPlatform: owned, foreign: foreign, contested: contested, other: other,
+		}
+		platform.failDump.Store(true)
+		platform.failAdd.Store(true)
+		source := netstack.NewRouteTable()
+		source.Set(netip.Prefix{}, contested.Destination, nil)
+		source.Set(netip.Prefix{}, other.Destination, nil)
+		tbl := (Table{Reconcile: schema.Duration(time.Minute)}).Normalized()
+		reconciler := newReconciler(tbl, Runtime{Interface: device, Overlay: overlay}, nil, source, platform)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- reconciler.Run(ctx) }()
+		running := true
+		t.Cleanup(func() {
+			if running {
+				cancel()
+				<-done
+			}
+		})
+		waitFor(t, func() bool {
+			stats := reconciler.Stats()
+			return !stats.At.IsZero() && stats.Err == "" && stats.Skipped == 1 &&
+				!platform.failDump.Load() && !platform.failAdd.Load() && platform.inserted.Load()
+		})
+		routes, err := owned.Routes()
+		if err != nil || !slices.Contains(routes, other) || slices.Contains(routes, contested) || slices.Contains(routes, stale) {
+			t.Fatalf("owned routes %v, err %v", routes, err)
+		}
+		for _, hold := range overlay {
+			if !slices.ContainsFunc(routes, func(r Route) bool {
+				return r.Destination == hold.Prefix && r.Unreachable
+			}) {
+				t.Errorf("missing owned overlay hold %s: %v", hold, routes)
+			}
+		}
+		ownRules, err := owned.Rules()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, down := range downRules(overlay) {
+			if slices.Contains(ownRules, down) {
+				t.Errorf("down rule released without staged replacement: %s", down)
+			}
+		}
+		for _, hold := range overlay {
+			if !slices.ContainsFunc(ownRules, func(r Rule) bool {
+				return r.Priority == 5110 && r.To.Prefix == hold.Prefix
+			}) {
+				t.Errorf("missing staged overlay lookup %s: %v", hold, ownRules)
+			}
+		}
+		if got, err := foreign.Routes(); err != nil || !slices.Contains(got, contested) {
+			t.Fatalf("foreign route %v, err %v", got, err)
+		}
+		if got, err := foreign.Rules(); err != nil || !slices.Contains(got, rule) {
+			t.Fatalf("foreign rule %v, err %v", got, err)
+		}
+		before, attempts, at := platform.landed.Load(), platform.contestedAdds.Load(), reconciler.Stats().At
+		reconciler.network <- struct{}{}
+		waitFor(t, func() bool { return reconciler.Stats().At.After(at) })
+		if platform.landed.Load() != before || reconciler.Stats().Skipped != 1 ||
+			platform.contestedAdds.Load() != attempts+1 {
+			t.Errorf("settled pass landed %d writes, retried %d occupied routes and skipped %d",
+				platform.landed.Load()-before, platform.contestedAdds.Load()-attempts, reconciler.Stats().Skipped)
+		}
+		cancel()
+		running = false
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if got, err := foreign.Routes(); err != nil || !slices.Contains(got, contested) {
+			t.Fatalf("foreign route after cleanup %v, err %v", got, err)
+		}
+		if got, err := foreign.Rules(); err != nil || !slices.Contains(got, rule) {
+			t.Fatalf("foreign rule after cleanup %v, err %v", got, err)
 		}
 	})
-	waitFor(t, func() bool {
-		stats := reconciler.Stats()
-		return !stats.At.IsZero() && stats.Err == "" && stats.Skipped == 1 &&
-			!platform.failDump.Load() && !platform.failAdd.Load() && platform.inserted.Load()
-	})
-	routes, err := owned.Routes()
-	if err != nil || !slices.Contains(routes, other) || slices.Contains(routes, contested) || slices.Contains(routes, stale) {
-		t.Fatalf("owned routes %v, err %v", routes, err)
-	}
-	for _, hold := range overlay {
-		if !slices.ContainsFunc(routes, func(r Route) bool {
-			return r.Destination == hold.Prefix && r.Unreachable
-		}) {
-			t.Errorf("missing owned overlay hold %s: %v", hold, routes)
-		}
-	}
-	ownRules, err := owned.Rules()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, down := range downRules(overlay) {
-		if slices.Contains(ownRules, down) {
-			t.Errorf("down rule released without staged replacement: %s", down)
-		}
-	}
-	for _, hold := range overlay {
-		if !slices.ContainsFunc(ownRules, func(r Rule) bool {
-			return r.Priority == 5110 && r.To.Prefix == hold.Prefix
-		}) {
-			t.Errorf("missing staged overlay lookup %s: %v", hold, ownRules)
-		}
-	}
-	if got, err := foreign.Routes(); err != nil || !slices.Contains(got, contested) {
-		t.Fatalf("foreign route %v, err %v", got, err)
-	}
-	if got, err := foreign.Rules(); err != nil || !slices.Contains(got, rule) {
-		t.Fatalf("foreign rule %v, err %v", got, err)
-	}
-	before, attempts, at := platform.landed.Load(), platform.contestedAdds.Load(), reconciler.Stats().At
-	reconciler.network <- struct{}{}
-	waitFor(t, func() bool { return reconciler.Stats().At.After(at) })
-	if platform.landed.Load() != before || reconciler.Stats().Skipped != 1 ||
-		platform.contestedAdds.Load() != attempts+1 {
-		t.Errorf("settled pass landed %d writes, retried %d occupied routes and skipped %d",
-			platform.landed.Load()-before, platform.contestedAdds.Load()-attempts, reconciler.Stats().Skipped)
-	}
-	cancel()
-	running = false
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if got, err := foreign.Routes(); err != nil || !slices.Contains(got, contested) {
-		t.Fatalf("foreign route after cleanup %v, err %v", got, err)
-	}
-	if got, err := foreign.Rules(); err != nil || !slices.Contains(got, rule) {
-		t.Fatalf("foreign rule after cleanup %v, err %v", got, err)
-	}
 }

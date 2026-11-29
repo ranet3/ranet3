@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
-	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -234,147 +233,143 @@ const addressWakeBudget = time.Second
 // in mode 2 another writer's overlay address of either family on the tun brings the family's catch-all for the host in, and taking it
 // off takes it out, each on a pass the address's own notification wakes, long before the periodic sweep
 func TestNetlinkFollowsAnotherWritersAddressOnTheTun(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("the real netlink path needs root on linux")
-	}
-	netnstest.EnterEmpty(t)
-	conn, err := dialNetlink()
-	if err != nil {
-		t.Fatalf("dial rtnetlink: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	const device = "ranetaddr0"
-	createTUN(t, device)
-
-	bus := events.New()
-	overlay := []schema.Prefix{schema.MustPrefix("192.0.2.0/24"), schema.MustPrefix("3fff::/20")}
-	r, err := New(Table{}.WithMode(&ExitMode{}), Runtime{Interface: device, Overlay: overlay, Events: bus, Sessions: func() int { return 1 }}, netstack.NewRouteTable())
-	if err != nil {
-		t.Fatalf("start the reconciler: %v", err)
-	}
-	plat := r.plat.(*netlinkPlatform)
-	// read through a socket of the test's own, since the loop owns the platform's
-	catchAll := func() []string {
-		replies, err := conn.execute(unix.RTM_GETRULE, unix.NLM_F_DUMP, make([]byte, sizeofFibRuleHdr))
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		conn, err := dialNetlink()
 		if err != nil {
-			t.Fatalf("dump rules: %v", err)
+			t.Fatalf("dial rtnetlink: %v", err)
 		}
-		var out []string
-		for _, reply := range replies {
-			if rule, ok := plat.decodeRule(reply); ok && rule.Priority == priorityCatchAll {
-				out = append(out, string(rule.Family)+" iif "+rule.IIF)
+		t.Cleanup(func() { _ = conn.Close() })
+		const device = "ranetaddr0"
+		createTUN(t, device)
+
+		bus := events.New()
+		overlay := []schema.Prefix{schema.MustPrefix("192.0.2.0/24"), schema.MustPrefix("3fff::/20")}
+		r, err := New(Table{}.WithMode(&ExitMode{}), Runtime{Interface: device, Overlay: overlay, Events: bus, Sessions: func() int { return 1 }}, netstack.NewRouteTable())
+		if err != nil {
+			t.Fatalf("start the reconciler: %v", err)
+		}
+		plat := r.plat.(*netlinkPlatform)
+		// read through a socket of the test's own, since the loop owns the platform's
+		catchAll := func() []string {
+			replies, err := conn.execute(unix.RTM_GETRULE, unix.NLM_F_DUMP, make([]byte, sizeofFibRuleHdr))
+			if err != nil {
+				t.Fatalf("dump rules: %v", err)
+			}
+			var out []string
+			for _, reply := range replies {
+				if rule, ok := plat.decodeRule(reply); ok && rule.Priority == priorityCatchAll {
+					out = append(out, string(rule.Family)+" iif "+rule.IIF)
+				}
+			}
+			slices.Sort(out)
+			return out
+		}
+		trigger := func() string {
+			passes := bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "kernel.pass" }, 0)
+			if len(passes) == 0 {
+				return ""
+			}
+			return passes[len(passes)-1].Attrs["trigger"]
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+		t.Cleanup(func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("the reconciler stopped with %v", err)
+			}
+		})
+		waitFor(t, func() bool { return trigger() == "start" })
+		if got := catchAll(); len(got) != 0 {
+			t.Fatalf("with no overlay address on the tun the catch-all reads %v, want none", got)
+		}
+
+		v4, v6 := netip.MustParsePrefix("192.0.2.1/32"), netip.MustParsePrefix("3fff::1/128")
+		for _, step := range []struct {
+			what    string
+			kind    uint16
+			address netip.Prefix
+			want    []string
+		}{
+			{"another writer's IPv4 overlay address added", unix.RTM_NEWADDR, v4, []string{"ipv4 iif lo"}},
+			{"the IPv4 address taken off", unix.RTM_DELADDR, v4, nil},
+			{"another writer's IPv6 overlay address added", unix.RTM_NEWADDR, v6, []string{"ipv6 iif lo"}},
+			{"the IPv6 address taken off", unix.RTM_DELADDR, v6, nil},
+		} {
+			flags := uint16(unix.NLM_F_ACK)
+			if step.kind == unix.RTM_NEWADDR {
+				flags |= unix.NLM_F_CREATE | unix.NLM_F_EXCL
+			}
+			if _, err := conn.execute(step.kind, flags, plat.addrMessage(step.address)); err != nil {
+				t.Fatalf("%s: %v", step.what, err)
+			}
+			changed := time.Now()
+			waitFor(t, func() bool { return slices.Equal(catchAll(), step.want) && trigger() == "kernel" })
+			if took := time.Since(changed); took > addressWakeBudget {
+				t.Errorf("%s: the catch-all followed in %s, want at most %s", step.what, took, addressWakeBudget)
 			}
 		}
-		slices.Sort(out)
-		return out
-	}
-	trigger := func() string {
-		passes := bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "kernel.pass" }, 0)
-		if len(passes) == 0 {
-			return ""
-		}
-		return passes[len(passes)-1].Attrs["trigger"]
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- r.Run(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("the reconciler stopped with %v", err)
-		}
 	})
-	waitFor(t, func() bool { return trigger() == "start" })
-	if got := catchAll(); len(got) != 0 {
-		t.Fatalf("with no overlay address on the tun the catch-all reads %v, want none", got)
-	}
-
-	v4, v6 := netip.MustParsePrefix("192.0.2.1/32"), netip.MustParsePrefix("3fff::1/128")
-	for _, step := range []struct {
-		what    string
-		kind    uint16
-		address netip.Prefix
-		want    []string
-	}{
-		{"another writer's IPv4 overlay address added", unix.RTM_NEWADDR, v4, []string{"ipv4 iif lo"}},
-		{"the IPv4 address taken off", unix.RTM_DELADDR, v4, nil},
-		{"another writer's IPv6 overlay address added", unix.RTM_NEWADDR, v6, []string{"ipv6 iif lo"}},
-		{"the IPv6 address taken off", unix.RTM_DELADDR, v6, nil},
-	} {
-		flags := uint16(unix.NLM_F_ACK)
-		if step.kind == unix.RTM_NEWADDR {
-			flags |= unix.NLM_F_CREATE | unix.NLM_F_EXCL
-		}
-		if _, err := conn.execute(step.kind, flags, plat.addrMessage(step.address)); err != nil {
-			t.Fatalf("%s: %v", step.what, err)
-		}
-		changed := time.Now()
-		waitFor(t, func() bool { return slices.Equal(catchAll(), step.want) && trigger() == "kernel" })
-		if took := time.Since(changed); took > addressWakeBudget {
-			t.Errorf("%s: the catch-all followed in %s, want at most %s", step.what, took, addressWakeBudget)
-		}
-	}
 }
 
 // systemd-networkd deletes every rule it did not ask for whenever it configures a link
 // the reconciler puts its own back within the settle window and one pass, long before the periodic sweep
 func TestNetlinkRestoresADeletedRuleWithinASecond(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("the real netlink path needs root on linux")
-	}
-	netnstest.EnterEmpty(t)
-	conn, err := dialNetlink()
-	if err != nil {
-		t.Fatalf("dial rtnetlink: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	const device = "ranetrule0"
-	createTUN(t, device)
-
-	// the rules derived from an overlay of each family
-	overlay := []schema.Prefix{schema.MustPrefix("198.18.0.0/15"), schema.MustPrefix("3fff::/20")}
-	installed := derivedRules(DefaultTable, overlay, nil, exitView{})
-	r, err := New(Table{}, Runtime{Interface: device, Overlay: overlay}, netstack.NewRouteTable())
-	if err != nil {
-		t.Fatalf("start the reconciler: %v", err)
-	}
-	plat := r.plat.(*netlinkPlatform)
-	// read through a socket of the test's own, since the loop owns the platform's
-	holds := func(rule Rule) func() bool {
-		return func() bool {
-			replies, err := conn.execute(unix.RTM_GETRULE, unix.NLM_F_DUMP, make([]byte, sizeofFibRuleHdr))
-			if err != nil {
-				t.Fatalf("dump rules: %v", err)
-			}
-			return slices.ContainsFunc(replies, func(reply netlink.Message) bool {
-				got, ok := plat.decodeRule(reply)
-				return ok && got == rule
-			})
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		conn, err := dialNetlink()
+		if err != nil {
+			t.Fatalf("dial rtnetlink: %v", err)
 		}
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- r.Run(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("the reconciler stopped with %v", err)
+		t.Cleanup(func() { _ = conn.Close() })
+		const device = "ranetrule0"
+		createTUN(t, device)
+
+		// the rules derived from an overlay of each family
+		overlay := []schema.Prefix{schema.MustPrefix("198.18.0.0/15"), schema.MustPrefix("3fff::/20")}
+		installed := derivedRules(DefaultTable, overlay, nil, exitView{})
+		r, err := New(Table{}, Runtime{Interface: device, Overlay: overlay}, netstack.NewRouteTable())
+		if err != nil {
+			t.Fatalf("start the reconciler: %v", err)
+		}
+		plat := r.plat.(*netlinkPlatform)
+		// read through a socket of the test's own, since the loop owns the platform's
+		holds := func(rule Rule) func() bool {
+			return func() bool {
+				replies, err := conn.execute(unix.RTM_GETRULE, unix.NLM_F_DUMP, make([]byte, sizeofFibRuleHdr))
+				if err != nil {
+					t.Fatalf("dump rules: %v", err)
+				}
+				return slices.ContainsFunc(replies, func(reply netlink.Message) bool {
+					got, ok := plat.decodeRule(reply)
+					return ok && got == rule
+				})
+			}
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+		t.Cleanup(func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("the reconciler stopped with %v", err)
+			}
+		})
+		for _, rule := range installed {
+			waitFor(t, holds(rule))
+		}
+
+		for _, rule := range installed {
+			if _, err := conn.execute(unix.RTM_DELRULE, unix.NLM_F_ACK, plat.ruleMessage(rule)); err != nil {
+				t.Fatalf("delete %s as networkd would: %v", rule, err)
+			}
+			deleted := time.Now()
+			waitFor(t, holds(rule))
+			if took := time.Since(deleted); took > ruleRestoreBudget {
+				t.Errorf("the deleted rule %s took %s to come back, want at most %s", rule, took, ruleRestoreBudget)
+			}
 		}
 	})
-	for _, rule := range installed {
-		waitFor(t, holds(rule))
-	}
-
-	for _, rule := range installed {
-		if _, err := conn.execute(unix.RTM_DELRULE, unix.NLM_F_ACK, plat.ruleMessage(rule)); err != nil {
-			t.Fatalf("delete %s as networkd would: %v", rule, err)
-		}
-		deleted := time.Now()
-		waitFor(t, holds(rule))
-		if took := time.Since(deleted); took > ruleRestoreBudget {
-			t.Errorf("the deleted rule %s took %s to come back, want at most %s", rule, took, ruleRestoreBudget)
-		}
-	}
 }
 
 // passCounter is the reconciler's own platform counting its passes, each of which lists the table once, and failing the next
@@ -423,12 +418,11 @@ const routeRestoreBudget = time.Second
 // settle window and the pass that failed
 const routeRetryBudget = 3 * minRetryInterval
 
-// countedReconciler runs a reconciler on a tun named device in a network namespace of the test's own, with an hour between
-// its periodic passes, on a platform counting its passes, and answers whether the reconciler's table holds a route to a
-// destination, read through a socket of the test's own
+// countedReconciler runs a reconciler on a tun named device in the network namespace RunIsolated made for the test, with an
+// hour between its periodic passes, on a platform counting its passes, and answers whether the reconciler's table holds a
+// route to a destination, read through a socket of the test's own
 func countedReconciler(t *testing.T, device string) (*passCounter, *netstack.RouteTable, *nlConn, func(netip.Prefix) bool) {
 	t.Helper()
-	netnstest.EnterEmpty(t)
 	conn, err := dialNetlink()
 	if err != nil {
 		t.Fatalf("dial rtnetlink: %v", err)
@@ -478,70 +472,67 @@ func countedReconciler(t *testing.T, device string) (*passCounter, *netstack.Rou
 
 // each route the reconciler writes or deletes takes one pass, its own notification waking none after it
 func TestNetlinkRouteChangeRunsOnePass(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("the real netlink path needs root on linux")
-	}
-	counter, routes, _, holds := countedReconciler(t, "ranetpass0")
-	time.Sleep(secondPassWindow)
-	for _, step := range []struct {
-		destination netip.Prefix
-		add         bool
-	}{{prefix("2001:db8:1::/48"), true}, {prefix("192.0.2.0/24"), true}, {prefix("2001:db8:1::/48"), false}, {prefix("192.0.2.0/24"), false}} {
-		before := counter.lists.Load()
-		if step.add {
-			routes.Set(netip.Prefix{}, step.destination, nil)
-		} else {
-			routes.Remove(netip.Prefix{}, step.destination)
-		}
-		waitFor(t, func() bool { return holds(step.destination) == step.add })
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		counter, routes, _, holds := countedReconciler(t, "ranetpass0")
 		time.Sleep(secondPassWindow)
-		if passes := counter.lists.Load() - before; passes != 1 {
-			t.Errorf("a route to %s, added %t, took %d passes, want 1", step.destination, step.add, passes)
+		for _, step := range []struct {
+			destination netip.Prefix
+			add         bool
+		}{{prefix("2001:db8:1::/48"), true}, {prefix("192.0.2.0/24"), true}, {prefix("2001:db8:1::/48"), false}, {prefix("192.0.2.0/24"), false}} {
+			before := counter.lists.Load()
+			if step.add {
+				routes.Set(netip.Prefix{}, step.destination, nil)
+			} else {
+				routes.Remove(netip.Prefix{}, step.destination)
+			}
+			waitFor(t, func() bool { return holds(step.destination) == step.add })
+			time.Sleep(secondPassWindow)
+			if passes := counter.lists.Load() - before; passes != 1 {
+				t.Errorf("a route to %s, added %t, took %d passes, want 1", step.destination, step.add, passes)
+			}
 		}
-	}
+	})
 }
 
 // another writer's delete of a route of the reconciler's wakes the pass that writes it back, long before the periodic one
 func TestNetlinkRestoresAnotherWritersDeletedRouteWithinASecond(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("the real netlink path needs root on linux")
-	}
-	counter, routes, conn, holds := countedReconciler(t, "ranetroute0")
-	for _, destination := range []netip.Prefix{prefix("2001:db8:1::/48"), prefix("192.0.2.0/24")} {
-		routes.Set(netip.Prefix{}, destination, nil)
-		waitFor(t, func() bool { return holds(destination) })
-		if _, err := conn.execute(unix.RTM_DELROUTE, unix.NLM_F_ACK, counter.routeMessage(Route{Destination: destination}, true)); err != nil {
-			t.Fatalf("delete %s as another writer: %v", destination, err)
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		counter, routes, conn, holds := countedReconciler(t, "ranetroute0")
+		for _, destination := range []netip.Prefix{prefix("2001:db8:1::/48"), prefix("192.0.2.0/24")} {
+			routes.Set(netip.Prefix{}, destination, nil)
+			waitFor(t, func() bool { return holds(destination) })
+			if _, err := conn.execute(unix.RTM_DELROUTE, unix.NLM_F_ACK, counter.routeMessage(Route{Destination: destination}, true)); err != nil {
+				t.Fatalf("delete %s as another writer: %v", destination, err)
+			}
+			deleted := time.Now()
+			waitFor(t, func() bool { return holds(destination) })
+			if took := time.Since(deleted); took > routeRestoreBudget {
+				t.Errorf("the deleted route to %s took %s to come back, want at most %s", destination, took, routeRestoreBudget)
+			}
 		}
-		deleted := time.Now()
-		waitFor(t, func() bool { return holds(destination) })
-		if took := time.Since(deleted); took > routeRestoreBudget {
-			t.Errorf("the deleted route to %s took %s to come back, want at most %s", destination, took, routeRestoreBudget)
-		}
-	}
+	})
 }
 
 // a route write the kernel refuses fails its pass, whose retry writes it, alone and beside a route whose write lands
 func TestNetlinkRetriesAFailedRouteWrite(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("the real netlink path needs root on linux")
-	}
-	counter, routes, _, holds := countedReconciler(t, "ranetretry0")
-	for _, step := range []struct {
-		failing, beside netip.Prefix
-	}{{failing: prefix("2001:db8:1::/48")}, {failing: prefix("2001:db8:2::/48"), beside: prefix("2001:db8:3::/48")}} {
-		counter.failNext(step.failing, 1)
-		changed := time.Now()
-		routes.Set(netip.Prefix{}, step.failing, nil)
-		if step.beside.IsValid() {
-			routes.Set(netip.Prefix{}, step.beside, nil)
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		counter, routes, _, holds := countedReconciler(t, "ranetretry0")
+		for _, step := range []struct {
+			failing, beside netip.Prefix
+		}{{failing: prefix("2001:db8:1::/48")}, {failing: prefix("2001:db8:2::/48"), beside: prefix("2001:db8:3::/48")}} {
+			counter.failNext(step.failing, 1)
+			changed := time.Now()
+			routes.Set(netip.Prefix{}, step.failing, nil)
+			if step.beside.IsValid() {
+				routes.Set(netip.Prefix{}, step.beside, nil)
+			}
+			waitFor(t, func() bool { return holds(step.failing) })
+			if took := time.Since(changed); took > routeRetryBudget {
+				t.Errorf("the route to %s whose write failed took %s to be written, want at most %s", step.failing, took, routeRetryBudget)
+			}
+			if step.beside.IsValid() && !holds(step.beside) {
+				t.Errorf("the route to %s beside it is not written", step.beside)
+			}
 		}
-		waitFor(t, func() bool { return holds(step.failing) })
-		if took := time.Since(changed); took > routeRetryBudget {
-			t.Errorf("the route to %s whose write failed took %s to be written, want at most %s", step.failing, took, routeRetryBudget)
-		}
-		if step.beside.IsValid() && !holds(step.beside) {
-			t.Errorf("the route to %s beside it is not written", step.beside)
-		}
-	}
+	})
 }

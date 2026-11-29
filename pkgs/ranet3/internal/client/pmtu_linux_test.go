@@ -65,107 +65,108 @@ var (
 // then the hole narrows to 1360 under a stream, and the confirmations the stream's data brings move the budget to inner(1360) and the stream goes on
 // alpha holds the test's network namespace and bravo one of its own, joined by a veth pair whose far end drops what it cannot take
 // a veth passes a segmented send whole whatever the size of its segments, so the near end takes one segment at a time and linux cuts a segmented send into datagrams first
-// the searches read their routes on threads outside both namespaces, where a read fails or names another path, and either leaves the target past what the hole carries
+// the searches read their routes in the test's namespace, where alpha's names its end of the pair and bravo's fails or names another path, and either leaves the target past what the hole carries
 func TestTUNStreamKeepsFlowingThroughABlackHole(t *testing.T) {
-	netnstest.EnterEmpty(t)
-	far := netnstest.StartThread(t)
-	alpha, bravo, farLink := newHoleMesh(t, far)
-	t.Cleanup(func() { t.Logf("alpha's search: %q", searchRecord(alpha.events)) })
-	run(t, alpha, bravo)
-	waitFor(t, convergeBudget, "alpha forwarding to bravo's prefix and bravo to alpha's", func() bool {
-		found, verdict, _ := alpha.client.Mesh.Routes.Resolve(netip.Addr{}, bravoHost.Addr())
-		back, backVerdict, _ := bravo.client.Mesh.Routes.Resolve(netip.Addr{}, alphaHost.Addr())
-		return verdict == netstack.RoutePeer && found != nil && backVerdict == netstack.RoutePeer && back != nil
-	})
-	// looked up on every poll, since a simultaneous open replaces the first session and its peer with it
-	settledAt := func(mtu int) func() bool {
-		return func() bool {
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		far := netnstest.StartThread(t)
+		alpha, bravo, farLink := newHoleMesh(t, far)
+		t.Cleanup(func() { t.Logf("alpha's search: %q", searchRecord(alpha.events)) })
+		run(t, alpha, bravo)
+		waitFor(t, convergeBudget, "alpha forwarding to bravo's prefix and bravo to alpha's", func() bool {
 			found, verdict, _ := alpha.client.Mesh.Routes.Resolve(netip.Addr{}, bravoHost.Addr())
-			return verdict == netstack.RoutePeer && found != nil && found.MTU() == mtu
+			back, backVerdict, _ := bravo.client.Mesh.Routes.Resolve(netip.Addr{}, alphaHost.Addr())
+			return verdict == netstack.RoutePeer && found != nil && backVerdict == netstack.RoutePeer && back != nil
+		})
+		// looked up on every poll, since a simultaneous open replaces the first session and its peer with it
+		settledAt := func(mtu int) func() bool {
+			return func() bool {
+				found, verdict, _ := alpha.client.Mesh.Routes.Resolve(netip.Addr{}, bravoHost.Addr())
+				return verdict == netstack.RoutePeer && found != nil && found.MTU() == mtu
+			}
 		}
-	}
-	settled := esp.Inner(holeWire, 20)
-	waitFor(t, convergeBudget, fmt.Sprintf("alpha's session to bravo to settle at %d", settled), settledAt(settled))
+		settled := esp.Inner(holeWire, 20)
+		waitFor(t, convergeBudget, fmt.Sprintf("alpha's session to bravo to settle at %d", settled), settledAt(settled))
 
-	var listener net.Listener
-	if err := far.Do(func() (err error) {
-		listener, err = net.Listen("tcp6", netip.AddrPortFrom(bravoHost.Addr(), streamPort).String())
-		return err
-	}); err != nil {
-		t.Fatalf("listen on bravo's end of the stream: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	var arrived atomic.Int64
-	total := make(chan int64, 1)
-	go func() {
-		conn, err := listener.Accept()
+		var listener net.Listener
+		if err := far.Do(func() (err error) {
+			listener, err = net.Listen("tcp6", netip.AddrPortFrom(bravoHost.Addr(), streamPort).String())
+			return err
+		}); err != nil {
+			t.Fatalf("listen on bravo's end of the stream: %v", err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		var arrived atomic.Int64
+		total := make(chan int64, 1)
+		go func() {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			buf := make([]byte, streamChunk)
+			for {
+				n, err := conn.Read(buf)
+				arrived.Add(int64(n))
+				if err != nil {
+					total <- arrived.Load()
+					return
+				}
+			}
+		}()
+		conn, err := net.DialTimeout("tcp6", netip.AddrPortFrom(bravoHost.Addr(), streamPort).String(), streamWait)
 		if err != nil {
-			return
+			t.Fatalf("dial bravo's end of the stream: %v", err)
 		}
-		defer conn.Close()
-		buf := make([]byte, streamChunk)
-		for {
-			n, err := conn.Read(buf)
-			arrived.Add(int64(n))
-			if err != nil {
-				total <- arrived.Load()
-				return
+		t.Cleanup(func() { _ = conn.Close() })
+		var written atomic.Int64
+		stop, wrote := make(chan struct{}), make(chan error, 1)
+		go func() {
+			chunk := make([]byte, streamChunk)
+			for {
+				select {
+				case <-stop:
+					wrote <- conn.(*net.TCPConn).CloseWrite()
+					return
+				default:
+				}
+				if err := conn.SetWriteDeadline(time.Now().Add(streamWait)); err != nil {
+					wrote <- err
+					return
+				}
+				n, err := conn.Write(chunk)
+				written.Add(int64(n))
+				if err != nil {
+					wrote <- err
+					return
+				}
 			}
+		}()
+		flowing := func(what string) {
+			t.Helper()
+			from := arrived.Load()
+			waitFor(t, streamWait, what, func() bool { return arrived.Load() >= from+streamFlowing })
 		}
-	}()
-	conn, err := net.DialTimeout("tcp6", netip.AddrPortFrom(bravoHost.Addr(), streamPort).String(), streamWait)
-	if err != nil {
-		t.Fatalf("dial bravo's end of the stream: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	var written atomic.Int64
-	stop, wrote := make(chan struct{}), make(chan error, 1)
-	go func() {
-		chunk := make([]byte, streamChunk)
-		for {
-			select {
-			case <-stop:
-				wrote <- conn.(*net.TCPConn).CloseWrite()
-				return
-			default:
-			}
-			if err := conn.SetWriteDeadline(time.Now().Add(streamWait)); err != nil {
-				wrote <- err
-				return
-			}
-			n, err := conn.Write(chunk)
-			written.Add(int64(n))
-			if err != nil {
-				wrote <- err
-				return
-			}
-		}
-	}()
-	flowing := func(what string) {
-		t.Helper()
-		from := arrived.Load()
-		waitFor(t, streamWait, what, func() bool { return arrived.Load() >= from+streamFlowing })
-	}
-	flowing("the stream to carry a mebibyte through the hole")
+		flowing("the stream to carry a mebibyte through the hole")
 
-	if err := far.Do(func() error { return netnstest.SetLinkMTU(farLink, holeNarrowed-vlanSlack) }); err != nil {
-		t.Fatalf("narrow the hole: %v", err)
-	}
-	narrowed := esp.Inner(holeNarrowed, 20)
-	waitFor(t, streamWait, fmt.Sprintf("alpha's session to bravo to settle at %d under the stream", narrowed), settledAt(narrowed))
-	flowing("the stream to carry another mebibyte through the narrowed hole")
-	close(stop)
-	if err := <-wrote; err != nil {
-		t.Fatalf("the stream's writer stopped on %v", err)
-	}
-	select {
-	case got := <-total:
-		if got != written.Load() {
-			t.Errorf("the stream carried %d of the %d bytes written", got, written.Load())
+		if err := far.Do(func() error { return netnstest.SetLinkMTU(farLink, holeNarrowed-vlanSlack) }); err != nil {
+			t.Fatalf("narrow the hole: %v", err)
 		}
-	case <-time.After(streamWait):
-		t.Errorf("the stream's end had read %d of the %d bytes written and no end of it after %s", arrived.Load(), written.Load(), streamWait)
-	}
+		narrowed := esp.Inner(holeNarrowed, 20)
+		waitFor(t, streamWait, fmt.Sprintf("alpha's session to bravo to settle at %d under the stream", narrowed), settledAt(narrowed))
+		flowing("the stream to carry another mebibyte through the narrowed hole")
+		close(stop)
+		if err := <-wrote; err != nil {
+			t.Fatalf("the stream's writer stopped on %v", err)
+		}
+		select {
+		case got := <-total:
+			if got != written.Load() {
+				t.Errorf("the stream carried %d of the %d bytes written", got, written.Load())
+			}
+		case <-time.After(streamWait):
+			t.Errorf("the stream's end had read %d of the %d bytes written and no end of it after %s", arrived.Load(), written.Load(), streamWait)
+		}
+	})
 }
 
 // newHoleMesh builds alpha on a tun in the test's namespace and bravo on a tun in far's, joined by the veth pair holePair makes
