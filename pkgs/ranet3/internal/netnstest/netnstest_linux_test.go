@@ -6,7 +6,9 @@
 package netnstest
 
 import (
+	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -68,6 +70,62 @@ func TestRunIsolatedRunsTheGoroutinesOfItsBodyInItsNamespace(t *testing.T) {
 			t.Fatalf("a goroutine the body started runs in %s, and the body in %s", escaped, own)
 		}
 	})
+}
+
+// refusal is a testing.TB whose Fatal and Fatalf keep what they were told and end the goroutine, as a test's do
+type refusal struct {
+	testing.TB
+	told string
+}
+
+func (r *refusal) Helper()        {}
+func (r *refusal) Cleanup(func()) {}
+func (r *refusal) Fatal(args ...any) {
+	r.told = fmt.Sprint(args...)
+	runtime.Goexit()
+}
+func (r *refusal) Fatalf(format string, args ...any) {
+	r.told = fmt.Sprintf(format, args...)
+	runtime.Goexit()
+}
+
+// under root a process Main did not start outside the namespace its run started in refuses every way into a network
+// namespace, before it moves a thread or reads the namespace
+func TestEnterEmptyAndItsSiblingsRefuseUnderRootOutsideMain(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the refusal holds under root alone")
+	}
+	was := fenced
+	fenced = false
+	t.Cleanup(func() { fenced = was })
+	for name, enter := range map[string]func(testing.TB){
+		"EnterEmpty":             EnterEmpty,
+		"EnterEmptyLoopbackDown": EnterEmptyLoopbackDown,
+		"StartThread":            func(tb testing.TB) { StartThread(tb) },
+		"JoinThread":             func(tb testing.TB) { JoinThread(tb, threadNamespace) },
+		"EnterEmptyNetwork": func(tb testing.TB) {
+			runtime.LockOSThread()
+			if err := EnterEmptyNetwork(); err != nil {
+				tb.Fatal(err)
+			}
+		},
+		"ClaimProcess": func(tb testing.TB) {
+			if _, err := ClaimProcess(); err != nil {
+				tb.Fatal(err)
+			}
+		},
+	} {
+		r := &refusal{}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			enter(r)
+		}()
+		<-done
+		if !strings.Contains(r.told, "refusing a network namespace under root in a process netnstest.Main did not start") {
+			t.Errorf("%s outside Main was told %q, want the refusal", name, r.told)
+		}
+	}
 }
 
 // the refusal of a namespace that holds a route is the only such check of the root tests that enter through EnterEmpty

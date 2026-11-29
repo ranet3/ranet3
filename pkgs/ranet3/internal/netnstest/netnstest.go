@@ -446,6 +446,9 @@ func EnterEmptyNetwork() error {
 // enterNew is EnterEmptyNetwork with the loopback left down
 // its route check runs before any loopback is up, since an up loopback holds local routes
 func enterNew() error {
+	if err := unfenced(); err != nil {
+		return err
+	}
 	var before, after unix.Stat_t
 	if err := unix.Stat("/proc/thread-self/ns/net", &before); err != nil {
 		return fmt.Errorf("stat this thread's network namespace: %w", err)
@@ -471,6 +474,9 @@ func enterNew() error {
 func ClaimProcess() (skip string, err error) {
 	if os.Getuid() != 0 {
 		return "writing tuns, routes and rules needs root, as unshare -rn gives in a network namespace of its own", nil
+	}
+	if err := unfenced(); err != nil {
+		return "", err
 	}
 	links, err := net.Interfaces()
 	if err != nil {
@@ -582,6 +588,9 @@ func StartThread(t testing.TB) *Thread {
 // JoinThread is a Thread in the network namespace at path, such as a Thread's Path in another process
 func JoinThread(t testing.TB, path string) *Thread {
 	t.Helper()
+	if err := unfenced(); err != nil {
+		t.Fatal(err)
+	}
 	n := &Thread{Path: path, work: make(chan func())}
 	started := make(chan error, 1)
 	go func() {
