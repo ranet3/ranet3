@@ -166,8 +166,11 @@ testers.runNixOSTest {
         """the -test.run pattern of command"""
         return re.findall(r"-test\.run '([^']*)'", command)[0]
 
-    for binary in ["netlink-tests", "egress-tests", "nftables-tests", "suite-tests", "netstack-tests", "transport-tests", "netnstest-tests", "socket-tests", "tun-tests"]:
+    for binary in ["netlink-tests", "egress-tests", "nftables-tests", "suite-tests", "netstack-tests", "transport-tests", "netnstest-tests", "socket-tests"]:
         ran(binary)
+    # tun-tests makes real tuns and cannot import ranet3's netnstest, so it runs in a network namespace unshare makes or
+    # not at all, and the tuns it left are read there before the namespace goes with it
+    ran("unshare -n sh -c ' tun-tests ; status=$? ; if ip -br link | grep wgt ; then echo a wireguard test tun outlived its test ; exit 1 ; fi ; exit $status'")
 
     # every goroutine of a node of these opens sockets and tuns, so the whole process runs in a namespace of its own
     claims = "unshare -n client-tests -test.run '^TestNode(GoingDown|RestartedWhileDown)|^TestSession(MovedUnderTheFloorHandsItsFragmentingOver|LowersItsBudgetAtTheRefusalOfItsOwnData)|^TestDialerTheHostHasNoRouteForDialsAtOnceWhenWoken$'"
@@ -208,7 +211,7 @@ testers.runNixOSTest {
     machine.fail("ip link show gsocap0")
     machine.fail("ip link show ranet3")
     links = machine.succeed("ip -br link")
-    assert "wgt" not in links, f"a wireguard test tun outlived its test:\n{links}"
+    assert "wgt" not in links, f"a wireguard test tun reached the namespace the machine started in:\n{links}"
     tables = machine.succeed("nft list tables")
     assert "ranet3" not in tables, f"a table outlived the namespace it was written in:\n{tables}"
     # And nothing of the host's went with it: the tests write into a namespace
