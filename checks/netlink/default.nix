@@ -134,6 +134,7 @@ testers.runNixOSTest {
             "TestKillSwitchLabCrashHelper": crash,
             "TestSaveFailsWhereTheStateDirectoryWillNotSync": "root reads a directory whatever its mode, so the sync the test needs refused succeeds, and the test skips",
         },
+        "netnstest-tests": {"TestFenceHelper": "a helper, which runs in a process a test of its package starts and skips anywhere else"},
     }
     # the subtests a step of these binaries stands on, which the cover of top-level tests leaves out
     subtests = {

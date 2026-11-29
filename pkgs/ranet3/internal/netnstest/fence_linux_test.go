@@ -1,0 +1,205 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//go:build linux && !android
+
+package netnstest
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	// fenceHelper names the part TestFenceHelper plays in a process a test of this file starts
+	fenceHelper = "RANET3_FENCE_HELPER"
+)
+
+// TestFenceHelper plays the part fenceHelper names in a process a test of this file starts, and skips anywhere else
+func TestFenceHelper(t *testing.T) {
+	role := os.Getenv(fenceHelper)
+	switch role {
+	case "":
+		t.Skip("a helper, which runs in a process a test of its file starts and skips anywhere else")
+	case "says where its run started":
+		fmt.Printf("fence helper: the run started in %s\n", runOrigin)
+	case "waits":
+		time.Sleep(time.Minute)
+	case "starts a helper in the initial network namespace":
+		startInInitialNamespace(t)
+	case "is killed":
+		if err := syscall.Kill(os.Getpid(), syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		t.Fatal("the process outlived its kill")
+	case "says whether it is fenced":
+		fmt.Printf("fence helper: fenced %v\n", fenced)
+	default:
+		RunIsolated(t, func(t *testing.T) {
+			switch role {
+			case "fails":
+				t.Error("the body fails")
+			case "fails after a pass line":
+				fmt.Printf("--- PASS: %s (0.00s)\n", t.Name())
+				t.Error("the body fails")
+			case "skips":
+				t.Skip("the body skips")
+			default:
+				t.Fatalf("no part %q", role)
+			}
+		})
+	}
+}
+
+// runHelper runs TestFenceHelper as role in a process of this binary, made with attr, and answers its output and its
+// exit status. A fresh process carries none of this run's markers and starts a run of its own, and any other is a
+// process of this run.
+func runHelper(t *testing.T, role string, fresh bool, attr *syscall.SysProcAttr) (string, int) {
+	t.Helper()
+	helper := exec.CommandContext(t.Context(), "/proc/self/exe", "-test.run=^TestFenceHelper$", "-test.count=1", "-test.v")
+	helper.SysProcAttr = attr
+	for _, variable := range os.Environ() {
+		if !fresh || !strings.HasPrefix(variable, "RANET3_NETNS_") {
+			helper.Env = append(helper.Env, variable)
+		}
+	}
+	helper.Env = append(helper.Env, fenceHelper+"="+role)
+	out, err := helper.CombinedOutput()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return string(out), 0
+	case errors.As(err, &exit):
+		return string(out), exit.ExitCode()
+	case attr != nil:
+		t.Skipf("no process was made for the helper that %s (%v)", role, err)
+	}
+	t.Fatalf("run the helper that %s: %v", role, err)
+	return "", 0
+}
+
+// under root a process that cannot trace the origin marker back to the process that started its run fences nothing,
+// and the refusal stands: a marker naming the namespace the process runs in, one naming a namespace its process does
+// not run in, one naming this process or no process, one naming init, which runs another executable, and one naming
+// no process at all. A process outside the initial user namespace that may not read init takes init's marker for
+// traced, as it takes any ancestor it may not read, and runs in place in a namespace its own user namespace owns. The
+// marker Main set fences the process.
+func TestMainFencesNoProcessThatCannotTraceTheOriginMarker(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the fence holds under root alone")
+	}
+	here := namespaceOf(t)
+	marker := os.Getenv(originNamespace)
+	if _, _, traced := tracedOrigin(here); !traced {
+		t.Fatalf("the marker %q Main set does not fence %s", marker, here)
+	}
+	origin, starter, _ := strings.Cut(marker, " ")
+	initial, err := initialNamespace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, readInit := os.Stat("/proc/1/exe")
+	initUnread := errors.Is(readInit, os.ErrPermission) && outsideInitialUser()
+	was := fenced
+	t.Cleanup(func() { fenced = was })
+	for name, forged := range map[string]string{
+		"the namespace the process runs in":       here + " " + starter,
+		"a namespace its process does not run in": "net:[1] " + starter,
+		"this process":                        origin + " " + strconv.Itoa(os.Getpid()),
+		"no process":                          origin + " 0",
+		"init, which runs another executable": initial + " 1",
+		"no process at all":                   origin,
+	} {
+		t.Setenv(originNamespace, forged)
+		_, _, fenced = tracedOrigin(here)
+		refusal := unfenced()
+		if forged == initial+" 1" && initUnread {
+			if refusal != nil {
+				t.Errorf("under the marker %q, %s, which this process may not read, the refusal reads %v, want none", forged, name, refusal)
+			}
+			continue
+		}
+		if refusal == nil || !strings.Contains(refusal.Error(), "refusing a network namespace under root") {
+			t.Errorf("under the marker %q, %s, the refusal reads %v", forged, name, refusal)
+		}
+	}
+}
+
+// a marker for the test that the parent of this process did not set runs no body here, and RunIsolated refuses it:
+// one naming the process that started the run, which runs where the run started, one naming a namespace its process
+// does not run in, one naming this process, and one naming no process
+func TestRunIsolatedRefusesAMarkerItsParentDidNotSet(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("RunIsolated runs a body under root alone")
+	}
+	here := namespaceOf(t)
+	origin, _, _ := strings.Cut(os.Getenv(originNamespace), " ")
+	// the first thread of a process has the process's pid for its id
+	parent := strconv.Itoa(os.Getppid()) + " " + strconv.Itoa(os.Getppid())
+	for name, forged := range map[string]string{
+		"the process that started the run":        origin + " " + parent + " " + t.Name(),
+		"a namespace its process does not run in": "net:[1] " + parent + " " + t.Name(),
+		"this process": here + " " + strconv.Itoa(os.Getpid()) + " " + strconv.Itoa(unix.Gettid()) + " " + t.Name(),
+		"no process":   t.Name(),
+	} {
+		t.Setenv(isolatedTest, forged)
+		if link, err := isolatedBy(t.Name(), here); err == nil || !strings.HasPrefix(err.Error(), "refusing the marker") {
+			t.Errorf("the marker %q, %s, was answered %q and %v, want a refusal", forged, name, link, err)
+		}
+	}
+}
+
+// RunIsolated fails its test unless the process it starts passed it: where the body failed, where the body failed after
+// printing a line that reads as the test's pass, and where the body skipped, which leaves that process's exit well
+func TestRunIsolatedFailsUnlessItsProcessPassedTheTest(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("RunIsolated runs a body under root alone")
+	}
+	failed := regexp.MustCompile(`(?m)^--- FAIL: TestFenceHelper \(`)
+	for role, want := range map[string]string{
+		"fails":                   "the run in a network namespace of its own ended with exit status 1",
+		"fails after a pass line": "the run in a network namespace of its own ended with exit status 1",
+		"skips":                   "the run in a network namespace of its own passed no TestFenceHelper",
+	} {
+		out, code := runHelper(t, role, false, nil)
+		if code != 1 || !failed.MatchString(out) || !strings.Contains(out, want) {
+			t.Errorf("the helper whose body %s exited %d, want 1 with its test failed on %q:\n%s", role, code, want, out)
+		}
+	}
+}
+
+// a signal that ends the process Main starts ends the run with 128 and the signal's number, as a shell gives, and Main
+// names the signal
+func TestMainExitsWith128AndTheNumberOfTheSignalThatEndedTheTests(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("Main starts a process under root alone")
+	}
+	out, code := runHelper(t, "is killed", true, nil)
+	if want := 128 + int(syscall.SIGKILL); code != want || !strings.Contains(out, "ended on killed (signal 9)") {
+		t.Errorf("the helper a SIGKILL ended exited %d, want %d with the signal named:\n%s", code, want, out)
+	}
+}
+
+// a process of the run that a test starts in a user namespace of its own, as root there, may read nothing of the
+// process that started the run, and runs its tests in place, fenced, rather than in a network namespace Main makes
+func TestMainRunsAProcessOfItsRunInAUserNamespaceInPlace(t *testing.T) {
+	out, code := runHelper(t, "says whether it is fenced", false, &syscall.SysProcAttr{
+		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNET,
+		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
+		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
+	})
+	if code != 0 || !strings.Contains(out, "fence helper: fenced true") || strings.Contains(out, "netnstest: the tests run in") {
+		t.Errorf("the helper in a user namespace of its own exited %d, want 0 with its tests run in place and fenced:\n%s", code, out)
+	}
+}

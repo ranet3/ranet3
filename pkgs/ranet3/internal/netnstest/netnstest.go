@@ -8,19 +8,32 @@
 // netlink requests that make links, addresses and routes there. Test files and
 // the test-support packages internal/egress/egresstest, internal/dnstest and
 // internal/kubetest import it, and nothing the binary links does.
+//
+// A network namespace belongs to a thread, and a goroutine runs on any thread
+// of the process, so the goroutines a test or the code under test starts run
+// in the namespace of the process, whatever namespace the test's thread
+// entered. Every package whose root tests use it runs them through Main, and a
+// test whose code under test opens sockets, tuns, netlink or nftables from its
+// own goroutines runs through RunIsolated.
 package netnstest
 
 import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -32,28 +45,388 @@ const (
 	VethPeer = 1
 	// portRangePath holds the namespace's automatic range, its first and last port
 	portRangePath = "/proc/sys/net/ipv4/ip_local_port_range"
+	// threadNamespace is the network namespace of the calling thread, which an unlocked goroutine shares with the
+	// process, since a thread moved into another namespace stays locked to its goroutine
+	threadNamespace = "/proc/thread-self/ns/net"
+	// originNamespace names, in every process of a run of a test binary, the network namespace of the run's first
+	// process and that process's pid, which every other process of the run traces back to (tracedOrigin)
+	originNamespace = "RANET3_NETNS_ORIGIN"
+	// startedLoopback tells the process Main starts whether the loopback was up where Main started it
+	startedLoopback = "RANET3_NETNS_LOOPBACK"
+	// isolatedTest names, in the process RunIsolated starts, the network namespace, the pid and the thread of the
+	// process that started it and the test it runs
+	isolatedTest = "RANET3_NETNS_TEST"
+	// isolatedMargin is the part of a test's time left to it past the timeout of the process RunIsolated starts, to
+	// read that process's end and report it
+	isolatedMargin = 5 * time.Second
+	// initialLink is the link of the initial network namespace, whose inode Linux fixes from 6.17 on
+	// (include/uapi/linux/nsfs.h), and stands in for init's where a process may not read that, as from a user
+	// namespace of its own
+	initialLink = "net:[4026531833]"
+	// initialUserLink is the link of the initial user namespace, whose inode Linux has fixed since 3.8
+	// (PROC_USER_INIT_INO of include/linux/proc_ns.h)
+	initialUserLink = "user:[4026531837]"
+	// ancestryLimit bounds the walk from a process up through its parents to the process that started its run
+	ancestryLimit = 64
 )
+
+var (
+	// fenced is set in a process that runs outside the network namespace its run started in, as it traces the run's
+	// first process to show
+	fenced bool
+	// runOrigin is the network namespace the run started in
+	runOrigin string
+	// isolated is set in the process RunIsolated starts once the namespace the process runs in is the test's own
+	isolated bool
+)
+
+// Main runs the package's tests, a TestMain's m, and exits with their status. Under root it runs none itself: it
+// starts the binary again with its arguments in a process that clone made in a new network namespace, with the
+// loopback up where it is up here, exits with that process's status, or with 128 and the number of the signal that
+// ended it, and fails the run where no such process is made. A process whose run started in another network
+// namespace, as that one and every process it starts, and a process without root run the tests in place. A process
+// takes its run to have started elsewhere only where it traces the marker of the run's first process back to that
+// process (tracedOrigin), and runs as the first of a run where it does not.
+func Main(m interface{ Run() int }) {
+	os.Exit(run(m))
+}
+
+func run(m interface{ Run() int }) int {
+	here, err := os.Readlink(threadNamespace)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "netnstest: read the network namespace of the run: %v\n", err)
+		return 1
+	}
+	origin, starter, traced := tracedOrigin(here)
+	fenced = traced
+	if !fenced {
+		origin, starter = here, os.Getpid()
+		if err := os.Setenv(originNamespace, origin+" "+strconv.Itoa(starter)); err != nil {
+			fmt.Fprintf(os.Stderr, "netnstest: name the network namespace of the run: %v\n", err)
+			return 1
+		}
+	}
+	runOrigin = origin
+	loopback, started := os.LookupEnv(startedLoopback)
+	if started {
+		if err := os.Unsetenv(startedLoopback); err != nil {
+			fmt.Fprintf(os.Stderr, "netnstest: %v\n", err)
+			return 1
+		}
+		// the process Main starts is a child of the run's first process, outside that process's namespace
+		if !fenced || os.Getppid() != starter {
+			fmt.Fprintf(os.Stderr, "netnstest: refusing to run the tests in %s, since Main started this process in no new network namespace\n", here)
+			return 1
+		}
+		if loopback == "up" {
+			if err := BringUp("lo"); err != nil {
+				fmt.Fprintf(os.Stderr, "netnstest: %v\n", err)
+				return 1
+			}
+		}
+		fmt.Fprintf(os.Stderr, "netnstest: the tests run in %s, a new network namespace, and the run started in %s\n", here, origin)
+	}
+	if !fenced && os.Getuid() == 0 {
+		return runFenced(here)
+	}
+	return m.Run()
+}
+
+// runFenced runs the binary again with its arguments in a process that clone makes in a new network namespace and
+// answers that process's exit status
+func runFenced(here string) int {
+	lo, err := net.InterfaceByName("lo")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "netnstest: read the loopback of %s: %v\n", here, err)
+		return 1
+	}
+	loopback := "down"
+	if lo.Flags&net.FlagUp != 0 {
+		loopback = "up"
+	}
+	// the death signal follows the thread that starts the process, which stays locked to this goroutine
+	runtime.LockOSThread()
+	child := exec.Command("/proc/self/exe", os.Args[1:]...)
+	child.Args[0] = os.Args[0]
+	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+	child.Env = append(os.Environ(), startedLoopback+"="+loopback)
+	child.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET, Pdeathsig: syscall.SIGKILL}
+	if err := child.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "netnstest: refusing to run the tests under root in %s, the network namespace the run started in, since no process was made in a new one: %v\n", here, err)
+		return 1
+	}
+	err = child.Wait()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0
+	case !errors.As(err, &exit):
+	case exit.Exited():
+		return exit.ExitCode()
+	default:
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			// a shell's status for a command a signal ended
+			code := 128 + int(status.Signal())
+			fmt.Fprintf(os.Stderr, "netnstest: the process running the tests in a new network namespace ended on %v (signal %d), and this one exits with %d, 128 and its number\n", status.Signal(), int(status.Signal()), code)
+			return code
+		}
+	}
+	fmt.Fprintf(os.Stderr, "netnstest: the process running the tests in a new network namespace ended with %v\n", err)
+	return 1
+}
+
+// tracedOrigin answers the network namespace the run started in and the pid of the process that started it there,
+// where this process, which runs in here, traces the origin marker back to that process: the marker names a namespace
+// other than here and a live ancestor of this process that runs this executable in that namespace still, and here is
+// not the initial network namespace. A marker an environment carried in from elsewhere names no such process, and
+// the process that holds one runs as the first of a run.
+func tracedOrigin(here string) (string, int, bool) {
+	origin, pid, found := strings.Cut(os.Getenv(originNamespace), " ")
+	starter, err := strconv.Atoi(pid)
+	if !found || err != nil || origin == here || descends(starter) != nil {
+		return "", 0, false
+	}
+	// the process that started the run runs no test, so no thread of it entered another namespace, and /proc names
+	// the namespace of its first thread for it
+	err = runsThisExecutable(starter)
+	link := ""
+	if err == nil {
+		link, err = os.Readlink(fmt.Sprintf("/proc/%d/ns/net", starter))
+	}
+	switch {
+	// a process in a user namespace of its own may read nothing of the ancestor outside it, and holds no capability
+	// over the namespaces of the initial user namespace, the host's among them
+	case errors.Is(err, fs.ErrPermission) && outsideInitialUser():
+	case err != nil || link != origin:
+		return "", 0, false
+	}
+	if initial, err := initialNamespace(); err != nil || initial == here {
+		return "", 0, false
+	}
+	return origin, starter, true
+}
+
+// outsideInitialUser says whether this process runs in a user namespace other than the initial one
+func outsideInitialUser() bool {
+	link, err := os.Readlink("/proc/self/ns/user")
+	return err == nil && link != initialUserLink
+}
+
+// descends fails unless process pid is an ancestor of this process, read up through the parents /proc names
+func descends(pid int) error {
+	parent := os.Getppid()
+	for range ancestryLimit {
+		if parent == pid {
+			return nil
+		}
+		if parent <= 1 {
+			break
+		}
+		var err error
+		if parent, err = parentOf(parent); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("process %d is no ancestor of this one", pid)
+}
+
+// parentOf reads the parent of process pid from its stat, past its command name, which may hold spaces and parentheses
+func parentOf(pid int) (int, error) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, err
+	}
+	stat := string(raw)
+	fields := strings.Fields(stat[strings.LastIndexByte(stat, ')')+1:])
+	if len(fields) < 2 {
+		return 0, fmt.Errorf("read the parent of process %d from %q", pid, stat)
+	}
+	return strconv.Atoi(fields[1])
+}
+
+// runsThisExecutable fails unless process pid runs the executable this process runs
+func runsThisExecutable(pid int) error {
+	self, err := os.Stat("/proc/self/exe")
+	if err != nil {
+		return err
+	}
+	other, err := os.Stat(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(self, other) {
+		return fmt.Errorf("process %d runs another executable", pid)
+	}
+	return nil
+}
+
+// initialNamespace reads the initial network namespace, init's, or answers its fixed link where this process may not
+// read init's
+func initialNamespace() (string, error) {
+	link, err := os.Readlink("/proc/1/ns/net")
+	if errors.Is(err, fs.ErrPermission) {
+		return initialLink, nil
+	}
+	return link, err
+}
+
+// unfenced refuses a network namespace under root in a process Main did not start outside the namespace its run
+// started in, where the goroutines a test starts would run
+func unfenced() error {
+	if os.Getuid() == 0 && !fenced {
+		return errors.New("refusing a network namespace under root in a process netnstest.Main did not start in one of its own, which the package's TestMain runs")
+	}
+	return nil
+}
+
+// RunIsolated runs body as t in a process of its own that clone made in a new network namespace, which held no route
+// before its loopback came up, so every goroutine body and the code under test start runs there, and EnterEmpty in
+// body leaves the test there. Without root it skips as EnterEmpty does. Under root it starts that process, fails t
+// unless the process passed t, and never runs body itself.
+func RunIsolated(t *testing.T, body func(t *testing.T)) {
+	t.Helper()
+	if os.Getuid() != 0 {
+		t.Skip("a network namespace of its own needs root on linux")
+	}
+	if err := unfenced(); err != nil {
+		t.Fatal(err)
+	}
+	here, err := os.Readlink(threadNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := isolatedBy(t.Name(), here)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parent != "" {
+		if err := holdsNoRoute(); err != nil {
+			t.Fatal(err)
+		}
+		if err := BringUp("lo"); err != nil {
+			t.Fatal(err)
+		}
+		isolated = true
+		t.Logf("the body runs in %s, a new network namespace, and the process that started it in %s", here, parent)
+		body(t)
+		return
+	}
+	args := []string{"-test.run=" + exactly(t.Name()), "-test.count=1", "-test.v"}
+	if deadline, ok := t.Deadline(); ok {
+		args = append(args, "-test.timeout="+max(time.Until(deadline)-isolatedMargin, time.Second).String())
+	}
+	child := exec.Command("/proc/self/exe", args...)
+	child.Args[0] = os.Args[0]
+	child.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET, Pdeathsig: syscall.SIGKILL}
+	// the death signal follows the thread that starts the process, and the marker names that thread, which runs in
+	// here while /proc may name for the process the namespace of a test's thread that stayed in its own
+	runtime.LockOSThread()
+	child.Env = append(os.Environ(), fmt.Sprintf("%s=%s %d %d %s", isolatedTest, here, os.Getpid(), unix.Gettid(), t.Name()))
+	out, err := child.CombinedOutput()
+	runtime.UnlockOSThread()
+	passed := regexp.MustCompile(`(?m)^\s*--- PASS: ` + regexp.QuoteMeta(t.Name()) + ` \(`)
+	var exit *exec.ExitError
+	switch {
+	case err != nil && !errors.As(err, &exit):
+		t.Fatalf("refusing to run %s in %s, since no process of its own was made in a new network namespace: %v", t.Name(), here, err)
+	case err != nil:
+		t.Fatalf("the run in a network namespace of its own ended with %v:\n%s", err, out)
+	case !passed.Match(out):
+		t.Fatalf("the run in a network namespace of its own passed no %s:\n%s", t.Name(), out)
+	}
+	t.Logf("the run in a network namespace of its own passed:\n%s", out)
+}
+
+// exactly is the -test.run pattern that matches the test name and nothing else
+func exactly(name string) string {
+	levels := strings.Split(name, "/")
+	for i, level := range levels {
+		levels[i] = "^" + regexp.QuoteMeta(level) + "$"
+	}
+	return strings.Join(levels, "/")
+}
+
+// isolatedBy reads the marker RunIsolated puts on the process it starts, and answers the network namespace of the
+// process that started this one where the marker is for the test name. It answers nothing where there is no marker or
+// the marker is for another test, and refuses one for name that the parent of this process did not set.
+func isolatedBy(name, here string) (string, error) {
+	value, marked := os.LookupEnv(isolatedTest)
+	if !marked {
+		return "", nil
+	}
+	fields := strings.SplitN(value, " ", 4)
+	if len(fields) == 4 && fields[3] != name {
+		return "", nil
+	}
+	if len(fields) != 4 {
+		return "", fmt.Errorf("refusing the marker %q, which names no namespace, process, thread and test", value)
+	}
+	if err := setByParent(fields[0], fields[1], fields[2], here); err != nil {
+		return "", fmt.Errorf("refusing the marker %q for %s: %w", value, name, err)
+	}
+	return fields[0], nil
+}
+
+// setByParent fails unless parent, pid and tid, the network namespace, the process and the thread a marker names, are
+// this process's parent, which runs this executable, and the namespace of the parent's thread tid, which is neither the
+// one the run started in, where RunIsolated starts nothing, nor here, the namespace of this process
+func setByParent(parent, pid, tid, here string) error {
+	n, err := strconv.Atoi(pid)
+	if err != nil || n != os.Getppid() {
+		return fmt.Errorf("process %s is not the parent of this one", pid)
+	}
+	if err := runsThisExecutable(n); err != nil {
+		return err
+	}
+	thread, err := strconv.Atoi(tid)
+	if err != nil {
+		return fmt.Errorf("%q names no thread", tid)
+	}
+	link, err := os.Readlink(fmt.Sprintf("/proc/%d/task/%d/ns/net", n, thread))
+	switch {
+	case err != nil:
+		return err
+	case link != parent:
+		return fmt.Errorf("the parent runs in %s", link)
+	case parent == runOrigin:
+		return fmt.Errorf("the parent runs in %s, the network namespace the run started in, where RunIsolated starts nothing", parent)
+	case parent == here:
+		return fmt.Errorf("this process runs in %s, the network namespace of the process that started it", here)
+	}
+	return nil
+}
 
 // EnterEmpty moves the test's thread into a network namespace of its own and brings its loopback up
 // and refuses to go on unless that namespace is new and held no route before its loopback came up
 // the tun, the sockets and the capture a test opens on its own goroutine live there
 // the thread stays locked
 // and the runtime retires it with the test rather than run another goroutine in the namespace
+// in a body RunIsolated runs, the namespace of the process is that one already, and the thread stays in it
 func EnterEmpty(t testing.TB) {
 	t.Helper()
-	enterEmpty(t, EnterEmptyNetwork)
+	enterEmpty(t, true)
 }
 
 // EnterEmptyLoopbackDown is EnterEmpty with the loopback down, as unshare leaves it
 func EnterEmptyLoopbackDown(t testing.TB) {
 	t.Helper()
-	enterEmpty(t, enterNew)
+	enterEmpty(t, false)
 }
 
-func enterEmpty(t testing.TB, enter func() error) {
+func enterEmpty(t testing.TB, loopback bool) {
 	t.Helper()
 	if os.Getuid() != 0 {
 		t.Skip("a network namespace of its own needs root on linux")
+	}
+	if isolated {
+		if !loopback {
+			t.Fatal("refusing a loopback down in the network namespace RunIsolated made, whose loopback is up")
+		}
+		return
+	}
+	enter := enterNew
+	if loopback {
+		enter = EnterEmptyNetwork
 	}
 	runtime.LockOSThread()
 	if err := enter(); err != nil {
