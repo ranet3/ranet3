@@ -19,6 +19,7 @@ file from `networking.ranet3.settings`, and gives the control socket a
   networking.ranet3 = {
     enable = true;
     group = "ranet3";
+    openFirewall = true;
     settings = {
       node = "example/gateway";
       auth = {
@@ -51,6 +52,9 @@ A node answers a dial only with `link.listen` on, so a session forms only where
 one end dials and the other listens. The example sets it, as every node that
 other nodes dial does. A leaf, which has no address another node could dial, may
 leave it off and dial out alone.
+
+A node that other nodes dial takes their IKE and ESP on UDP `link.port`, which
+`openFirewall` lets in through `networking.firewall`.
 
 `settings` is written to the store and world readable there, so the private key
 and signed distribution file are named by path, not included inline. A config
