@@ -416,8 +416,10 @@ interval are in [sourced routing](routing.md#sourced-routing-on-linux).
 - macOS has 1 forwarding table and no route protocol. It refuses at startup an
   `id` or `proto` other than the default.
 - On Linux the reconciler derives its policy rules from `overlay`, this node's
-  own prefixes and `cap.exit`, and no key writes a rule.
-  [Routing](routing.md#policy-rules-on-linux) lists them. macOS installs none.
+  own prefixes, `cap.exit` and `sourced`, and no key writes an arbitrary rule of
+  the operator's choosing. [Routing](routing.md#policy-rules-on-linux) lists
+  them, and [sourced routing](routing.md#sourced-routing-on-linux) describes the
+  IPv6 rules `sourced` adds. macOS installs none.
 - An `addresses` entry is assigned when missing and removed at shutdown or when
   a reload drops it. The reconciler removes only addresses it added. Each entry
   needs a length above 0.
