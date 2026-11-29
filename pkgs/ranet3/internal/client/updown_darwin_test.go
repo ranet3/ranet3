@@ -276,7 +276,7 @@ cap:
     announce:
       - %q
   table:
-    assign_announced: true
+    localize: true
     reconcile: 1s
 `, keyPath, trustPath, port, utunAddress.String())
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {

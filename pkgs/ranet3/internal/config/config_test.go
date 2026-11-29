@@ -364,6 +364,136 @@ func TestLinkUnderlayIsRefusedAtLoadAsAnUnknownKey(t *testing.T) {
 	}
 }
 
+// capBlock is one block of cap, each entry a key and a value written the same
+// in every format the loader reads
+type capBlock struct {
+	name    string
+	entries [][2]string
+}
+
+// capDocument is the node with blocks under cap, in the format of extension,
+// one entry a line, so a line the YAML decoder names is its entry's
+func capDocument(extension string, blocks ...capBlock) string {
+	var body strings.Builder
+	switch extension {
+	case ".toml":
+		body.WriteString(nodeTOML)
+		for _, one := range blocks {
+			body.WriteString("[cap." + one.name + "]\n")
+			for _, entry := range one.entries {
+				body.WriteString(entry[0] + " = " + entry[1] + "\n")
+			}
+		}
+	case ".yaml":
+		body.WriteString(nodeYAML + "cap:\n")
+		for _, one := range blocks {
+			body.WriteString("  " + one.name + ":\n")
+			for _, entry := range one.entries {
+				body.WriteString("    " + entry[0] + ": " + entry[1] + "\n")
+			}
+		}
+	default:
+		body.WriteString(`{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json"},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"to":["example/gateway"]},"cap":{`)
+		for i, one := range blocks {
+			if i > 0 {
+				body.WriteString(",")
+			}
+			body.WriteString("\n\"" + one.name + "\":{")
+			for j, entry := range one.entries {
+				if j > 0 {
+					body.WriteString(",")
+				}
+				body.WriteString("\n\"" + entry[0] + "\":" + entry[1])
+			}
+			body.WriteString("}")
+		}
+		body.WriteString("}}\n")
+	}
+	return body.String()
+}
+
+// A spelling below is no key of the file. Each decoder refuses it by that
+// spelling, the YAML one at its line, whether it is written alone or after the
+// key that is one, and that key alone loads the value it wrote. Every other
+// entry is valid, so no other refusal answers in its place.
+func TestSpellingsThatAreNoKeyAreRefusedByThatSpelling(t *testing.T) {
+	for _, one := range []struct {
+		block, key, unknown, value string
+		// before holds the entries the block needs to load, written ahead of the two
+		before [][2]string
+		// decoder is the type the YAML decoder names in its refusal
+		decoder   string
+		effective func(*Config) any
+		want      any
+	}{
+		{
+			block: "table", key: "localize", unknown: "assign_announced", value: "true", decoder: "kernel.Table",
+			effective: func(c *Config) any { return c.Cap.Table.Normalized().AssignAnnounced }, want: true,
+		},
+	} {
+		for _, extension := range []string{".toml", ".yaml", ".json"} {
+			for name, entries := range map[string][][2]string{
+				"alone":            append(slices.Clone(one.before), [2]string{one.unknown, one.value}),
+				"after " + one.key: append(slices.Clone(one.before), [2]string{one.key, one.value}, [2]string{one.unknown, one.value}),
+			} {
+				t.Run(one.unknown+"/"+extension+"/"+name, func(t *testing.T) {
+					body := capDocument(extension, capBlock{one.block, entries})
+					want := fmt.Sprintf("unknown field %q", "cap."+one.block+"."+one.unknown)
+					if extension != ".toml" {
+						line := 1 + strings.Count(body[:strings.Index(body, one.unknown)], "\n")
+						want = fmt.Sprintf("line %d: field %s not found in type %s", line, one.unknown, one.decoder)
+					}
+					if _, err := load(t, extension, body); err == nil || !strings.Contains(err.Error(), want) {
+						t.Fatalf("answered with %v, want a refusal reading %q", err, want)
+					}
+				})
+			}
+			t.Run(one.key+"/"+extension, func(t *testing.T) {
+				entries := append(slices.Clone(one.before), [2]string{one.key, one.value})
+				cfg, err := load(t, extension, capDocument(extension, capBlock{one.block, entries}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := one.effective(cfg); got != one.want {
+					t.Errorf("%s %s loaded as %v, want %v", one.block, one.key, got, one.want)
+				}
+			})
+		}
+	}
+}
+
+// localize also assigns the prefixes cap.route announces, but one whose address
+// is unspecified, a default among them, and the addresses cap.table writes are
+// assigned whatever it says. Left out it is false.
+func TestLocalizeAssignsTheAnnouncedPrefixesBesideTheWrittenAddresses(t *testing.T) {
+	written, announced := netip.MustParsePrefix("192.0.2.7/24"), netip.MustParsePrefix("2001:db8:1::7/64")
+	route := capBlock{"route", [][2]string{{"announce", `["2001:db8:1::7/64", "::/0", "::/1", "0.0.0.0/1"]`}}}
+	for _, extension := range []string{".toml", ".yaml", ".json"} {
+		for name, one := range map[string]struct {
+			localize string
+			want     []netip.Prefix
+		}{
+			"true":     {"true", []netip.Prefix{written, announced}},
+			"false":    {"false", []netip.Prefix{written}},
+			"left out": {"", []netip.Prefix{written}},
+		} {
+			t.Run(extension+"/"+name, func(t *testing.T) {
+				table := capBlock{"table", [][2]string{{"addresses", `["192.0.2.7/24"]`}}}
+				if one.localize != "" {
+					table.entries = append(table.entries, [2]string{"localize", one.localize})
+				}
+				cfg, err := load(t, extension, capDocument(extension, table, route))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := cfg.Cap.Table.Assigned(cfg.Routes().Announced()); !slices.Equal(got, one.want) {
+					t.Errorf("the node assigns %v, want %v", got, one.want)
+				}
+			})
+		}
+	}
+}
+
 // What the node itself has to say, and what it may not say twice.
 func TestNodeFactsAreRefusedWhenTheyCannotBeActedOn(t *testing.T) {
 	for name, body := range map[string]string{

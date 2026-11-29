@@ -382,7 +382,7 @@ func platformFor(device string) (Table, Runtime) {
 	return Table{ID: DefaultTable, Proto: DefaultProtocol}, Runtime{Interface: device}
 }
 
-// assign_announced puts what cap.route announces on the device as well, and a
+// localize puts what cap.route announces on the device as well, and a
 // prefix announced twice, or announced and written out, is one address. An
 // exit announces a default from its transit prefix, and a default is announced
 // and never assigned: AddAddr would be called with "::/0" on every pass and

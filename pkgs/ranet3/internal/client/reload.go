@@ -573,7 +573,7 @@ func tableMoved(old, next *kernel.Table) string {
 
 // sameTable reports that next gives the reconciler the capability it runs
 // the two are compared as New resolves one, so a field spelled out as its own default is no change
-// the addresses are compared as assign_announced expands cap.route into them
+// the addresses are compared as localize expands cap.route into them
 func sameTable(old, next *config.Config) bool {
 	if (old.Cap.Table == nil) != (next.Cap.Table == nil) {
 		return false

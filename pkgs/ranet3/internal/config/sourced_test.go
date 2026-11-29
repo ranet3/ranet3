@@ -250,7 +250,7 @@ func TestSourcedAssignedAnnouncement(t *testing.T) {
 		{"broader announcement assigned", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := nodeTOML + fmt.Sprintf("[cap.table]\nassign_announced = %t\nsourced = { to = [\"2001:db8:ffff::/48\"] }\n[cap.route]\nannounce = [\"2001:db8:ffff::1/32\"]\n", tc.assign)
+			body := nodeTOML + fmt.Sprintf("[cap.table]\nlocalize = %t\nsourced = { to = [\"2001:db8:ffff::/48\"] }\n[cap.route]\nannounce = [\"2001:db8:ffff::1/32\"]\n", tc.assign)
 			cfg, err := loadTOML(t, body)
 			if tc.assign {
 				if err == nil || !strings.Contains(err.Error(), "holds this node's own 2001:db8:ffff::1/128") {

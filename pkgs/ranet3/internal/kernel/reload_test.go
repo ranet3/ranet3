@@ -154,7 +154,7 @@ func TestReloadGivingAnAddressAnotherLengthOnAPlatformKeyingByAddressKeepsIt(t *
 	}
 }
 
-// the addresses assign_announced expands cap.route into follow the announcements a reload hands over
+// the addresses localize expands cap.route into follow the announcements a reload hands over
 func TestReloadAssignsWhatTheNewAnnouncementsExpandInto(t *testing.T) {
 	first, second := prefix("2001:db8:1::1/64"), prefix("2001:db8:2::1/64")
 	r, _, fake := harness(t, Table{AssignAnnounced: true}, Runtime{Announced: []netip.Prefix{first}})

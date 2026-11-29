@@ -175,7 +175,7 @@ to = ["example/gateway:0"]
 # id = 200
 # proto = 155
 # addresses = ["203.0.113.10/32"]  # assigned to the device, removed at exit
-# assign_announced = false         # also assign what cap.route announces
+# localize = false                 # also assign this node's nondefault locally announced prefixes as addresses on the tunnel interface
 # reconcile = "30s"
 # capture_grace = "10s"            # how long an announced default outlives the last live session, 1s floor
 # Sourced routing is Linux-only and refuses start or reload on other platforms.

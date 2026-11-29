@@ -69,7 +69,7 @@ func connectedRefusal(assigned []netip.Prefix, overlay []schema.Prefix, classes 
 }
 
 // An exit whose overlay, classes of none and auto and assigned prefixes,
-// addresses and an announced prefix assign_announced assigns, are drawn inside
+// addresses and an announced prefix localize assigns, are drawn inside
 // one of assignedUniverses is refused where the model finds an address of an
 // assigned network outside the overlay whose longest covering class is none,
 // naming the first such prefix and that class, and loads everywhere else.

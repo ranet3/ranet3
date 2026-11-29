@@ -449,9 +449,9 @@ func TestLocalSegmentOnOneOfThisNodesAddressesIsRefused(t *testing.T) {
 		t.Errorf("a segment beside an unrelated address was refused: %v", err)
 	}
 
-	// assign_announced puts every announced prefix on the device too, so the
-	// check covers everything the reconciler assigns rather than the addresses
-	// list alone.
+	// localize puts the announced prefixes on the device too, but one whose
+	// address is unspecified, so the check covers everything the reconciler
+	// assigns rather than the addresses list alone.
 	cfg.Cap.Table.AssignAnnounced = true
 	cfg.Cap.Route = &babel.Routes{Announce: announce("3fff:b:0:106::1/128")}
 	if err := cfg.Validate(); err == nil {

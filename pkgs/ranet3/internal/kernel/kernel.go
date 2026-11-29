@@ -126,7 +126,7 @@ type Table struct {
 	// AssignAnnounced assigns every prefix cap.route announces as well, which
 	// is the locally originated address an operator otherwise configures by
 	// hand. A default is announced and never assigned, so it is skipped.
-	AssignAnnounced bool `yaml:"assign_announced,omitempty" json:"assign_announced,omitempty" toml:"assign_announced,omitempty"`
+	AssignAnnounced bool `yaml:"localize,omitempty" json:"localize,omitempty" toml:"localize,omitempty"`
 	// Reconcile is the periodic sweep correcting drift nothing announced.
 	// Zero uses DefaultReconcileInterval, and any other value under
 	// schema.MinPassInterval is refused.

@@ -341,7 +341,7 @@ cap:
   table:
     id: %d
     proto: %d
-    assign_announced: true
+    localize: true
 `, node.name, keyPath, registryPath, node.port, node.tun, peer.name, kernelHello, 2*kernelHello,
 		node.prefix.String(), node.table, node.protocol)
 	if err := os.WriteFile(node.configPath, []byte(body), 0o600); err != nil {

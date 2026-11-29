@@ -79,7 +79,7 @@ var (
 	// laterWitness is the witness of a second held-back route in one test
 	laterWitness = netip.MustParsePrefix("2001:db8:4::/64")
 	// announcedAddress is the prefix this node originates, which
-	// assign_announced puts on the mesh device.
+	// localize puts on the mesh device.
 	announcedAddress = netip.MustParsePrefix("2001:db8:1::1/128")
 	// announcedAddress4 is the IPv4 one, so the mesh device holds an overlay
 	// address of each family and cap.exit covers both
@@ -844,7 +844,7 @@ cap:
       - %q
       - %q
   table:
-    assign_announced: true
+    localize: true
     reconcile: 1s
     capture_grace: 1s
 `, f.keyPath, f.trustPath, f.port, mode, announcedAddress.String(), announcedAddress4.String())

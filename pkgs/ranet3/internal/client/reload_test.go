@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	yaml "go.yaml.in/yaml/v3"
+
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
@@ -108,6 +110,72 @@ func TestReloadHandsTheReconcilerWhatAssignAnnouncedExpandsInto(t *testing.T) {
 				t.Errorf("the reconciler was handed the announcements %v, want %v once", reconciler.announced, next.Routes().Announced())
 			}
 		})
+	}
+}
+
+// A reload of a file writing a spelling that is no key is refused by that
+// spelling, alone or beside the key that is one, and applies nothing else the
+// file changes: the node keeps the configuration it runs and the reconciler is
+// handed nothing.
+func TestReloadRefusesASpellingThatIsNoKeyAndAppliesNothing(t *testing.T) {
+	for _, one := range []struct {
+		block, key, unknown string
+		value               any
+		// with holds the entries the block needs to load beside the two
+		with map[string]any
+	}{
+		{block: "table", key: "localize", unknown: "assign_announced", value: true},
+	} {
+		for name, beside := range map[string]bool{"alone": false, "beside " + one.key: true} {
+			t.Run(one.unknown+"/"+name, func(t *testing.T) {
+				c, path, reconciler, bus := reloadOf(t, func(old *config.Config) {
+					old.Cap.Table = &kernel.Table{}
+					old.Cap.Route = &babel.Routes{Announce: announce("fd00:1::1/64")}
+				})
+				running := c.config()
+				next := *running
+				next.Cap.Table = &kernel.Table{Reconcile: schema.Duration(time.Minute)}
+				next.Cap.Route = &babel.Routes{Announce: announce("fd00:2::1/64")}
+				body, err := yaml.Marshal(&next)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var written map[string]any
+				if err := yaml.Unmarshal(body, &written); err != nil {
+					t.Fatal(err)
+				}
+				caps := written["cap"].(map[string]any)
+				entries, _ := caps[one.block].(map[string]any)
+				if entries == nil {
+					entries = map[string]any{}
+					caps[one.block] = entries
+				}
+				maps.Copy(entries, one.with)
+				entries[one.unknown] = one.value
+				if beside {
+					entries[one.key] = one.value
+				}
+				if body, err = yaml.Marshal(written); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, body, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				want := fmt.Sprintf("field %s not found in type", one.unknown)
+				if err := c.ReloadFrom(path); err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("the reload was answered with %v, want a refusal reading %q", err, want)
+				}
+				if c.config() != running {
+					t.Error("the refused reload replaced the configuration the node runs")
+				}
+				if len(reconciler.tables) != 0 {
+					t.Errorf("the refused reload handed the reconciler %+v", reconciler.tables)
+				}
+				if applied, ok := lastReload(t, bus)["applied"]; ok {
+					t.Errorf("the refused reload applied %s", applied)
+				}
+			})
+		}
 	}
 }
 
@@ -461,7 +529,7 @@ func TestReloadHandsTheReconcilerNothingWhileTheAssignedAddressesStay(t *testing
 		},
 		"a table assigning nothing": {&kernel.Table{}, nil, announce("fd00:4::/64")},
 		"no table":                  {nil, nil, announce("fd00:4::/64")},
-		"assign_announced off":      {&kernel.Table{Addresses: []schema.Prefix{schema.MustPrefix("10.66.0.5/32")}}, announce("fd00:1::1/64"), announce("fd00:4::/64")},
+		"localize off":              {&kernel.Table{Addresses: []schema.Prefix{schema.MustPrefix("10.66.0.5/32")}}, announce("fd00:1::1/64"), announce("fd00:4::/64")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, path, reconciler, bus := reloadOf(t, func(old *config.Config) {
