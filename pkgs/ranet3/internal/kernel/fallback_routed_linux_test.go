@@ -456,6 +456,9 @@ func routedSwitch(t *testing.T) (*netlinkPlatform, *nlConn, map[string]int, map[
 		if err != nil {
 			t.Fatal(err)
 		}
+		if name == "ranetup0" {
+			writeBatchSysctl(t, "ipv6/conf/"+name+"/accept_dad", "0")
+		}
 		setLinkFlags(t, conn, link.index, unix.IFF_UP)
 		indices[name] = link.index
 		if name == "ranetup0" {

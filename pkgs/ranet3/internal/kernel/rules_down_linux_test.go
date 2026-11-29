@@ -489,7 +489,7 @@ func TestStagedStartDeletesA5110AheadOfTheMeshsRouteItRestsOn(t *testing.T) {
 // would follow the exit's default into the mesh
 func TestNetlinkLookupOfAnAssignedAddressAnUplinkHoldsMeetsTheUplink(t *testing.T) {
 	plat := rootRulePlatform(t, stagedMesh)
-	for _, path := range []string{"ipv6/conf/all/accept_dad", "ipv6/conf/default/accept_dad"} {
+	for _, path := range []string{"ipv6/conf/all/accept_dad", "ipv6/conf/default/accept_dad", "ipv6/conf/" + stagedMesh + "/accept_dad"} {
 		writeBatchSysctl(t, path, "0")
 	}
 	conn, err := dialNetlink()

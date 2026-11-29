@@ -362,7 +362,8 @@ func newStagedLab(t *testing.T, block stagedBlock) *stagedLab {
 	})
 	for path, value := range map[string]string{
 		"ipv4/ip_forward": "1", "ipv6/conf/all/forwarding": "1", "ipv6/conf/all/accept_dad": "0", "ipv6/conf/default/accept_dad": "0",
-		"ipv4/conf/all/rp_filter": "0", "ipv4/conf/default/rp_filter": "0",
+		"ipv6/conf/" + stagedMesh + "/accept_dad": "0",
+		"ipv4/conf/all/rp_filter":                 "0", "ipv4/conf/default/rp_filter": "0",
 	} {
 		writeBatchSysctl(t, path, value)
 	}

@@ -41,6 +41,7 @@ func TestNetlinkRouteGetNamesTheMatchedRouteAndTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("look up %s: %v", device, err)
 	}
+	writeBatchSysctl(t, "ipv6/conf/"+device+"/accept_dad", "0")
 	setLinkFlags(t, conn, tun.index, unix.IFF_UP)
 	tbl, rt := platformFor(device)
 	opened, err := newPlatform(tbl, rt)
