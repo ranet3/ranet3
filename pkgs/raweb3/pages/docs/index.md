@@ -5,7 +5,7 @@
 title: "RANet3"
 description: "What RANet3 is, and where each part of it is documented."
 created: 2026-08-17
-updated: 2026-11-30
+updated: 2026-12-02
 order: 10
 ---
 
@@ -82,6 +82,8 @@ to the config file and the trust document without a restart.
 - [Trust residual tradeoffs](design/trust-residual-tradeoffs.md): security and
   availability limits of signed membership and the stored snapshot.
 - [Running it as a service](service.md): the NixOS and nix-darwin modules.
+- [A site behind each node](sites.md): carrying traffic between the LANs behind
+  2 nodes.
 - [Routing](routing.md): Babel, link costs, transit and the route reconciler.
 - [Exit nodes and subnet routers](exit-nodes.md): translating traffic at an
   exit, and routing a subnet behind one.
