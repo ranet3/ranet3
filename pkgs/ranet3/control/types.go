@@ -641,7 +641,7 @@ type EgressStatus struct {
 	Return    bool           `json:"return,omitempty"`
 	Advertise []netip.Prefix `json:"advertise,omitempty"`
 	Announced []netip.Prefix `json:"announced,omitempty"`
-	// FlowsPerSource is cap.egress flows_per_source in force, the share of the
+	// FlowsPerSource is cap.egress share in force, the share of the
 	// flows one source address of one family under a class that translates
 	// holds open through this node: once the exit counts that many of the
 	// source's flows, it refuses the next new one (exit-nodes.md, "Each

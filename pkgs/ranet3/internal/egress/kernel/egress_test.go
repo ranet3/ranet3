@@ -558,8 +558,8 @@ func TestOnlyTranslatedClassesCountAgainstTheLimit(t *testing.T) {
 	}
 }
 
-// Each family's limit is the share cap.egress flows_per_source names, the
-// default where it names none, and Status reports it as the limit in force
+// Each family's limit is the share cap.egress share names, the default where
+// it names none, and Status reports it as the limit in force
 func TestEachFamilysLimitIsTheShareTheCapabilityNames(t *testing.T) {
 	for name, one := range map[string]struct {
 		named uint32

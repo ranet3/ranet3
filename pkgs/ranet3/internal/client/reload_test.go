@@ -126,6 +126,7 @@ func TestReloadRefusesASpellingThatIsNoKeyAndAppliesNothing(t *testing.T) {
 	}{
 		{block: "table", key: "localize", unknown: "assign_announced", value: true},
 		{block: "table", key: "grace", unknown: "capture_grace", value: "20s"},
+		{block: "egress", key: "share", unknown: "flows_per_source", value: 1024, with: map[string]any{"advertise": []string{"198.51.100.0/24"}}},
 	} {
 		for name, beside := range map[string]bool{"alone": false, "beside " + one.key: true} {
 			t.Run(one.unknown+"/"+name, func(t *testing.T) {

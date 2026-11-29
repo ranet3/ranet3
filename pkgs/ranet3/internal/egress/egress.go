@@ -61,7 +61,7 @@ type Egress struct {
 	// host whose connection table holds less than a share for each source it
 	// serves takes a smaller one, and an exit serving a leaf that translates a
 	// LAN behind its one mesh address a larger.
-	FlowsPerSource uint32 `yaml:"flows_per_source,omitempty" json:"flows_per_source,omitempty" toml:"flows_per_source,omitempty"`
+	FlowsPerSource uint32 `yaml:"share,omitempty" json:"share,omitempty" toml:"share,omitempty"`
 	// Sweep is the period of the exit's pass, which reads again what each
 	// family's readiness rests on and announces the families ready, and on the
 	// kernel exit also reinstalls chains somebody removed. Zero uses
@@ -137,7 +137,7 @@ func (e Egress) Validate() error {
 		}
 	}
 	if e.FlowsPerSource > MaxFlowsPerSource {
-		return fmt.Errorf("egress: cap.egress flows_per_source %d is past %d, the most entries the host's connection table can be set to hold, so it would refuse nothing",
+		return fmt.Errorf("egress: cap.egress share %d is past %d, the most entries the host's connection table can be set to hold, so it would refuse nothing",
 			e.FlowsPerSource, MaxFlowsPerSource)
 	}
 	if e.Sweep < 0 {

@@ -201,13 +201,13 @@ func TestExamplesDocumentTheDefaultsTheNodeRuns(t *testing.T) {
 			}
 			table, unwritten := cfg.Cap.Table, kernel.Table{}.Normalized()
 			for what, pair := range map[string][2]any{
-				"link.mtu":                    {cfg.Link.SessionMTU(), Link{}.SessionMTU()},
-				"cap.babel":                   {cfg.Babel().Effective(), babel.Config{}.Effective()},
-				"cap.table reconcile":         {table.Reconcile, unwritten.Reconcile},
-				"cap.table grace":             {table.CaptureGrace, unwritten.CaptureGrace},
-				"cap.egress flows_per_source": {cfg.Cap.Egress.FlowsPerSource, egress.Egress{}.Normalized().FlowsPerSource},
-				"cap.crypto replay":           {cfg.Crypto().ReplayWindow(), ike.Crypto{}.ReplayWindow()},
-				"cap.crypto lists":            {strings.Join(ike.Suites{}.Changed(suites), " "), ""},
+				"link.mtu":            {cfg.Link.SessionMTU(), Link{}.SessionMTU()},
+				"cap.babel":           {cfg.Babel().Effective(), babel.Config{}.Effective()},
+				"cap.table reconcile": {table.Reconcile, unwritten.Reconcile},
+				"cap.table grace":     {table.CaptureGrace, unwritten.CaptureGrace},
+				"cap.egress share":    {cfg.Cap.Egress.FlowsPerSource, egress.Egress{}.Normalized().FlowsPerSource},
+				"cap.crypto replay":   {cfg.Crypto().ReplayWindow(), ike.Crypto{}.ReplayWindow()},
+				"cap.crypto lists":    {strings.Join(ike.Suites{}.Changed(suites), " "), ""},
 			} {
 				if pair[0] != pair[1] {
 					t.Errorf("the example writes %s as %v and a node that leaves it out runs %v", what, pair[0], pair[1])

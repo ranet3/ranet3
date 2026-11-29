@@ -192,7 +192,7 @@ func TestValidateRefusesWhatCannotBeTranslated(t *testing.T) {
 		{
 			"a share past any connection table",
 			Egress{Advertise: prefixes(t, "0.0.0.0/0"), FlowsPerSource: MaxFlowsPerSource + 1},
-			"egress: cap.egress flows_per_source 2147483648 is past 2147483647",
+			"egress: cap.egress share 2147483648 is past 2147483647",
 		},
 	} {
 		t.Run(one.name, func(t *testing.T) {

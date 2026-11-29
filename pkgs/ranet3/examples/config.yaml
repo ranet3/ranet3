@@ -144,7 +144,7 @@ dial:
 #       - { from: "0.0.0.0/0", to: auto }
 #       - { from: "::/0", to: auto }
 #     return: true
-#     flows_per_source: 4096
+#     share: 4096
 #     sweep: 30s
 #   antispoof:                    # the filter runs wherever overlay is written, and this block only exempts prefixes inside it
 #     exempt: ["203.0.113.128/25"]

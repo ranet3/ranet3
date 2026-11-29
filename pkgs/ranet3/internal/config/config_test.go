@@ -339,12 +339,12 @@ func TestBothDecodersRefuseTheSameConfigurations(t *testing.T) {
 			asTOML: "[cap.egress]\nadvertise = [\"0.0.0.0/0\"]\ntranslate = [{ from = \"0.0.0.0/0\", to = \"127.0.0.1\" }]\n",
 		},
 		"a negative share of an exit's flows": {
-			asYAML: "cap:\n  egress:\n    advertise: [\"0.0.0.0/0\"]\n    flows_per_source: -1\n",
-			asTOML: "[cap.egress]\nadvertise = [\"0.0.0.0/0\"]\nflows_per_source = -1\n",
+			asYAML: "cap:\n  egress:\n    advertise: [\"0.0.0.0/0\"]\n    share: -1\n",
+			asTOML: "[cap.egress]\nadvertise = [\"0.0.0.0/0\"]\nshare = -1\n",
 		},
 		"a share of an exit's flows past any connection table": {
-			asYAML: "cap:\n  egress:\n    advertise: [\"0.0.0.0/0\"]\n    flows_per_source: 2147483648\n",
-			asTOML: "[cap.egress]\nadvertise = [\"0.0.0.0/0\"]\nflows_per_source = 2147483648\n",
+			asYAML: "cap:\n  egress:\n    advertise: [\"0.0.0.0/0\"]\n    share: 2147483648\n",
+			asTOML: "[cap.egress]\nadvertise = [\"0.0.0.0/0\"]\nshare = 2147483648\n",
 		},
 	} {
 		// beside an overlay, so a pair writing a local segment is refused for
@@ -447,6 +447,11 @@ func TestSpellingsThatAreNoKeyAreRefusedByThatSpelling(t *testing.T) {
 		{
 			block: "table", key: "grace", unknown: "capture_grace", value: `"20s"`, decoder: "kernel.Table",
 			effective: func(c *Config) any { return c.Cap.Table.Normalized().CaptureGrace.Duration() }, want: 20 * time.Second,
+		},
+		{
+			block: "egress", key: "share", unknown: "flows_per_source", value: "1024", decoder: "egress.Egress",
+			before:    [][2]string{{"advertise", `["0.0.0.0/0"]`}},
+			effective: func(c *Config) any { return c.Cap.Egress.SourceLimit() }, want: 1024,
 		},
 	} {
 		for _, extension := range []string{".toml", ".yaml", ".json"} {
@@ -837,8 +842,8 @@ func TestRefusalsNameTheBlockTheOperatorWrote(t *testing.T) {
 			names: []string{"cap.segment steer", "names no source", "3fff:a::1/128"},
 		},
 		"a share of an exit's flows past any connection table": {
-			body:  "cap:\n  egress:\n    advertise: [\"0.0.0.0/0\"]\n    flows_per_source: 2147483648\n",
-			names: []string{"cap.egress flows_per_source", "2147483648", "2147483647"},
+			body:  "cap:\n  egress:\n    advertise: [\"0.0.0.0/0\"]\n    share: 2147483648\n",
+			names: []string{"cap.egress share", "2147483648", "2147483647"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
