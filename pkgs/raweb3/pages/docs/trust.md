@@ -4,7 +4,7 @@
 title: "Trust document and keys"
 description: "The document naming who may join the mesh, and the key files nodes authenticate with."
 created: 2026-10-16
-updated: 2026-11-30
+updated: 2026-12-02
 order: 38
 ---
 
@@ -352,9 +352,45 @@ OpenSSL writes a node's key and its public half:
 ```sh
 openssl genpkey -algorithm ed25519 -out key.pem
 openssl pkey -in key.pem -pubout -outform DER > pub.der
+openssl base64 -A -in pub.der
 ```
 
-Encode `pub.der` as padded base64 for the node's `key` field.
+The last command prints the padded base64 value for the node's `key` field.
+
+## A document for 2 nodes
+
+The 2 nodes of [a site behind each node](sites.md), `example/alpha` and
+`example/bravo`, read 1 signed snapshot that names both. Each host writes its
+own key with the commands above. Keep `key.pem` at its `auth.key` path. Replace
+each placeholder below with the public key printed on that node's host. Each
+endpoint holds that host's address on the network between the nodes and the
+`link.port` of [the service example](service.md):
+
+```text
+{"nodes":[{"endpoints":[{"address":"192.0.2.1","family":"ip4","id":"0","port":13000}],"key":"<alpha public key>","name":"example/alpha"},{"endpoints":[{"address":"192.0.2.2","family":"ip4","id":"0","port":13000}],"key":"<bravo public key>","name":"example/bravo"}]}
+```
+
+Save that single line as `document.json`, without a trailing newline. On a
+separate signing system, generate an authority key, distinct from both node
+keys, as [signed trust commands](cli.md#signed-trust-commands) describes:
+
+```sh
+ranet3 key generate --type ed25519 --out authority.pem > authority.pub
+```
+
+Sign the authored document and verify the resulting snapshot:
+
+```sh
+ranet3 trust init document.json --key authority.pem --out trust.cose
+ranet3 trust verify trust.cose --authority "$(cat authority.pub)"
+```
+
+The private-key and signed-snapshot output paths must be absent before their
+commands run. Install the same `trust.cose` at both hosts' `auth.trust` paths
+and replace the service example's sample `auth.authority` with the public key in
+`authority.pub`. Keep the authority private key on the signing system, not on
+either node. This initializes a new mesh, not a replacement for an existing
+node's `trust.store`. [Trust order](#order-and-refusals) governs later loads.
 
 ## Keep it private
 

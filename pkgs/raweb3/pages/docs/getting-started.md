@@ -45,7 +45,9 @@ the snapshot. An unsigned membership file or an empty authority list cannot
 start the daemon. [Trust order](trust.md#order-and-refusals) states the startup
 refusals. The [signed trust commands](cli.md#signed-trust-commands) name the
 local-file interfaces and [configuration](configuration.md) describes the
-settings.
+settings. For 2 new nodes,
+[a document for 2 nodes](trust.md#a-document-for-2-nodes) describes the keys,
+initial snapshot and authority to configure before starting.
 
 `--config` defaults to `/etc/ranet3/config.toml`.
 [`examples/config.toml`](https://github.com/ranet3/ranet3/blob/master/pkgs/ranet3/examples/config.toml)
@@ -57,9 +59,11 @@ and
 A node that other nodes dial takes their IKE and ESP on UDP `link.port`, so a
 firewall on the host has to let that port in.
 
-On startup the daemon logs the tun's name. Without `cap.table`, the host must
-assign addresses and routes outside the daemon. With `cap.table`, it assigns the
-configured addresses and reconciles routes. The
+On startup the daemon logs the tun's name. The device is `ranet3` on Linux
+unless `link.tun` names another. Without `cap.table`, the host must assign
+addresses and routes outside the daemon. With `cap.table`, it assigns the
+configured addresses and reconciles routes. The line then names where the node
+reconciles, such as `table 200 protocol 155` on Linux. The
 [configuration reference](configuration-reference.md) gives the capability's
 inputs. [Routing](routing.md) gives the host-facing effects.
 
