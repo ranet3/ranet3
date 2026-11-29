@@ -377,10 +377,12 @@ func TestOneSidedIKERekeyCollisionAdoptsPeersSA(t *testing.T) {
 
 func testOneSidedIKERekeyCollisionAdoptsPeersSA(t *testing.T) {
 	suite := SASuite{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, PRFID: PRF_HMAC_SHA2_256}
-	old := &ikeContext{suite: suite, spiI: 11, spiR: 12, skD: make([]byte, 32), skei: make([]byte, 20), sker: make([]byte, 20)}
-	peerSA := &ikeContext{suite: suite, spiI: 31, spiR: 32, responder: true}
 	mux, _ := lifecycleMuxes(t)
+	old := &ikeContext{suite: suite, spiI: 11, spiR: 12, localSPI: reserveFixedIKESPI(t, 11), skD: make([]byte, 32), skei: make([]byte, 20), sker: make([]byte, 20)}
 	s := &Session{mux: mux, current: old}
+	s.ownIKESPI(old.localSPI)
+	peerSA := &ikeContext{suite: suite, spiI: 31, spiR: 32, localSPI: reserveFixedIKESPI(t, 32), responder: true}
+	s.ownIKESPI(peerSA.localSPI)
 	// Only this end noticed: the peer's new SA is held as the collision
 	// candidate while this end's own rekey is still outstanding.
 	s.collision = peerSA
@@ -399,6 +401,10 @@ func testOneSidedIKERekeyCollisionAdoptsPeersSA(t *testing.T) {
 	if !s.peerDeletedIKE(old) || s.current != peerSA {
 		t.Error("a second Delete for the released SA changed the session")
 	}
+	assertLocalSPI(t, s, old.localSPI, false)
+	assertLocalSPI(t, s, peerSA.localSPI, true)
+	_ = mux.Close()
+	assertLocalSPI(t, s, peerSA.localSPI, false)
 }
 
 // the peer's Delete of an IKE SA is taken by the slot that holds it: a retained SA is retired, an SA no slot holds changes nothing, the current SA gives way to the peer's candidate while this end's own rekey of it runs, and the current SA in any other state ends the session
@@ -613,9 +619,15 @@ func TestRetainedIKESAThePeerNeverDeletesIsGivenUp(t *testing.T) {
 func testRetainedIKESAThePeerNeverDeletesIsGivenUp(t *testing.T) {
 	mine, theirs := lifecycleMuxes(t)
 	suite := SASuite{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, PRFID: PRF_HMAC_SHA2_256}
-	replaced := &ikeContext{suite: suite, spiI: 11, spiR: 12}
-	redundant := &ikeContext{suite: suite, spiI: 21, spiR: 22}
+	replaced := &ikeContext{suite: suite, spiR: 12, localSPI: reserveIKESPI(nil)}
+	replaced.spiI = replaced.localSPI.value
+	redundant := &ikeContext{suite: suite, spiI: 21, localSPI: reserveIKESPI(nil)}
+	redundant.spiR = redundant.localSPI.value
 	s := &Session{mux: mine, current: &ikeContext{suite: suite, spiI: 31, spiR: 32}}
+	s.ownIKESPI(replaced.localSPI)
+	s.ownIKESPI(redundant.localSPI)
+	assertLocalSPI(t, s, replaced.localSPI, true)
+	assertLocalSPI(t, s, redundant.localSPI, true)
 	for _, spi := range []uint64{replaced.spiI, redundant.spiI} {
 		if err := mine.RegisterIKE(spi); err != nil {
 			t.Fatal(err)
@@ -634,11 +646,15 @@ func testRetainedIKESAThePeerNeverDeletesIsGivenUp(t *testing.T) {
 	if s.contextRetired(replaced) || s.contextRetired(redundant) {
 		t.Fatal("an SA was dropped while the peer's Delete could still be outstanding")
 	}
+	assertLocalSPI(t, s, replaced.localSPI, true)
+	assertLocalSPI(t, s, redundant.localSPI, true)
 
 	s.expireRetainedContexts(time.Now().Add(retainedContextDeadline))
 	if !s.contextRetired(replaced) || !s.contextRetired(redundant) {
 		t.Error("an SA the peer never deleted is still held, so every later peer rekey is refused")
 	}
+	assertLocalSPI(t, s, replaced.localSPI, false)
+	assertLocalSPI(t, s, redundant.localSPI, false)
 	for _, spi := range []uint64{replaced.spiI, redundant.spiI} {
 		if err := theirs.RegisterIKE(spi); err != nil {
 			t.Errorf("SPI %016x is still routed to a session that gave up on it: %v", spi, err)

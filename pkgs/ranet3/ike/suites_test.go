@@ -262,6 +262,33 @@ func notifyIn(t testing.TB, payloads []RawPayload) NotifyType {
 	return notify.Type
 }
 
+func TestResponderRefusesUnlistedPRFOnlyOffer(t *testing.T) {
+	h := newResponderHarness(t, nil)
+	mux, err := h.initiator.NewMux(net.ParseIP("127.0.0.1"), h.remotePort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { mux.Close() })
+	const spiI = 103
+	if err := mux.RegisterIKE(spiI); err != nil {
+		t.Fatal(err)
+	}
+	// PRF_HMAC_SHA1 is not among the responder's configured transforms
+	offer := Proposal{Number: 1, Protocol: ProtoIKE, Transforms: []Transform{
+		{Type: TransEncr, ID: ENCR_AES_GCM_16, KeyLengthBits: 128},
+		{Type: TransPRF, ID: 2},
+		{Type: TransDH, ID: DH_CURVE25519},
+	}}
+	raw := statelessAnswer(t, mux, encodeTestSAInit(t, spiI, bytes.Repeat([]byte{1}, 32), offer, nil), "unlisted PRF offer did not answer")
+	msg, err := DecodeMessage(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := firstTestNotify(t, raw).Type; got != N_NO_PROPOSAL_CHOSEN || msg.find(PayloadSA) != nil {
+		t.Errorf("unlisted PRF offer answered notify %d and SA %v, want NO_PROPOSAL_CHOSEN without SA", got, msg.find(PayloadSA))
+	}
+}
+
 // a responder answers an IKE_SA_INIT proposal its lists share no transform of one type with NO_PROPOSAL_CHOSEN
 // RFC 7296 section 3.3.4: "The implementation MUST reject SA proposals that are not authorized by these IKE suite controls."
 func TestResponderRefusesAnIKESAInitItsListsDoNotMeet(t *testing.T) {

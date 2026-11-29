@@ -368,7 +368,13 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	if _, err := rand.Read(nr); err != nil {
 		return nil, Accepted{}, err
 	}
-	spiR := randUint64Nonzero()
+	reservation := reserveIKESPI(nil)
+	defer func() {
+		if reservation != nil {
+			reservation.release()
+		}
+	}()
+	spiR := reservation.value
 	keys, err := DeriveIKEKeys(suite, shared, ni, nr, spiI, spiR)
 	if err != nil {
 		return nil, Accepted{}, err
@@ -411,12 +417,14 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	current := &ikeContext{
 		suite: suite,
 		skD:   keys.SKd, skei: keys.SKei, sker: keys.SKer, skpi: keys.SKpi, skpr: keys.SKpr,
-		spiI: spiI, spiR: spiR, responder: true, answeredAuth: true, established: time.Now(),
+		spiI: spiI, spiR: spiR, localSPI: reservation, responder: true, answeredAuth: true, established: time.Now(),
 		authMID: authMID,
 		// with no EAP the initiator's next request is the one after IKE_AUTH, and this end has made no request of its own
 		nextPeerMID: authMID + 1, nextLocalMID: 0,
 	}
 	session := newSession(mux, current, r.cfg.RekeyTiming, r.cfg.Suites, fragments, r.cfg.pathMTU)
+	session.ownIKESPI(reservation)
+	reservation = nil
 	session.started = started
 	if r.createdHalfOpen != nil {
 		r.createdHalfOpen(session, keys)

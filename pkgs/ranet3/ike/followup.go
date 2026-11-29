@@ -42,6 +42,7 @@ type peerSA interface {
 type peerIKE struct {
 	suite      SASuite
 	spiI, spiR uint64
+	localSPI   *localIKESPI
 }
 
 func (*peerIKE) kind() string { return "ike" }
@@ -122,6 +123,10 @@ func (s *Session) dropChain(why func(c *followupChain) string) {
 	if open := s.peerChain; open != nil {
 		if reason = why(open); reason != "" {
 			c = s.takeChainLocked()
+			if made, ok := c.made.(*peerIKE); ok {
+				s.releaseIKESPI(made.localSPI)
+				made.localSPI = nil
+			}
 		}
 	}
 	s.stateMu.Unlock()
@@ -240,6 +245,10 @@ func (made *peerChild) install(s *Session, ctx *ikeContext, shared, added, ni, n
 // install makes the IKE SA and switches to it, or holds it as the collision's candidate
 // RFC 9370 section 2.2.4: "SKEYSEED = prf(SK_d, SK(0) | Ni | Nr | SK(1) | ... SK(n))"
 func (made *peerIKE) install(s *Session, ctx *ikeContext, shared, added, ni, nr []byte) (bool, error) {
+	s.stateMu.Lock()
+	reservation := made.localSPI
+	made.localSPI = nil
+	s.stateMu.Unlock()
 	newContext, err := rekeyedContext(ctx, made.suite, shared, added, ni, nr, made.spiI, made.spiR, true)
 	if err == nil {
 		// the SPI map is shared by every mux on the hub
@@ -251,9 +260,12 @@ func (made *peerIKE) install(s *Session, ctx *ikeContext, shared, added, ni, nr 
 	defer s.stateMu.Unlock()
 	s.takeChainLocked()
 	if err != nil {
+		s.releaseIKESPI(reservation)
 		return false, err
 	}
-	return s.placePeerIKELocked(ctx, newContext, ni, nr, added != nil), nil
+	newContext.localSPI = reservation
+	placed := s.placePeerIKELocked(ctx, newContext, ni, nr, added != nil)
+	return placed, nil
 }
 
 // awaitPeerRekey waits for the peer's chain on old, which won a simultaneous rekey this end's own lost, to replace old, and fails when the chain ends without replacing it or the IKE SA starts to close

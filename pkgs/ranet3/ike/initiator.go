@@ -79,14 +79,16 @@ type recordDue struct {
 // ikeContext contains the state bound to one IKE SA's SPI pair. During an IKE
 // SA rekey, Session keeps the replaced context until its transition completes.
 type ikeContext struct {
-	suite       SASuite
-	skD         []byte
-	skei        []byte
-	sker        []byte
-	skpi        []byte
-	skpr        []byte
-	spiI        uint64
-	spiR        uint64
+	suite SASuite
+	skD   []byte
+	skei  []byte
+	sker  []byte
+	skpi  []byte
+	skpr  []byte
+	spiI  uint64
+	spiR  uint64
+	// localSPI is the SPI this endpoint chose for this IKE SA
+	localSPI    *localIKESPI
 	responder   bool // local endpoint is the responder for this IKE SA
 	established time.Time
 	// ownDelete marks an IKE SA this end's rekey replaced or left over, whose Delete this end sends, and stateMu guards it
@@ -137,6 +139,11 @@ type Session struct {
 	stateMu sync.RWMutex
 	current *ikeContext
 	old     *ikeContext
+	// localSPIMu guards ownership against closure without Run and rekeys in flight
+	localSPIMu        sync.Mutex
+	localSPIs         []*localIKESPI
+	localSPIEnd       bool
+	localSPICloseHook bool
 	// collision retains the candidate of a simultaneous rekey that is not
 	// current: the peer's while this end's own rekey has yet to settle the
 	// collision, then the losing one, this end's until its own Delete of it
@@ -368,7 +375,11 @@ func (s *Session) releaseSPILocked(spi uint64) {
 // which is the one release nothing in the session asked for.
 // collision says the context was the collision's, and its end is queued for tellRetired, which dispatch and RekeyIKE, the callers that place an IKE SA, run once stateMu is released
 func (s *Session) releaseDisplacedLocked(displaced *ikeContext, collision bool) {
-	if displaced == nil || s.routedLocked(displaced.spiI) {
+	if displaced == nil {
+		return
+	}
+	s.releaseContextSPILocked(displaced)
+	if s.routedLocked(displaced.spiI) {
 		return
 	}
 	s.queueRetiredLocked(displaced, collision, retiredDisplaced, "")
@@ -470,6 +481,7 @@ func (s *Session) expireRetainedContexts(now time.Time) {
 	for _, d := range dropped {
 		s.forgetRecordLocked(d.ctx)
 		s.releaseSPILocked(d.ctx.spiI)
+		s.releaseContextSPILocked(d.ctx)
 	}
 	s.stateMu.Unlock()
 	s.tellRetired()
@@ -545,6 +557,7 @@ func (s *Session) retireRetainedLocked(ctx *ikeContext, reason, failure string) 
 		s.recovery = recoveryRecord{}
 	}
 	s.releaseSPILocked(ctx.spiI)
+	s.releaseContextSPILocked(ctx)
 }
 
 // peerDeletedIKE takes the peer's Delete of ctx, the IKE SA it came on, and reports whether the session lives on
@@ -571,6 +584,7 @@ func (s *Session) peerDeletedIKE(ctx *ikeContext) bool {
 		s.localRekey.adopted = true
 		s.current, s.collision, s.localRekey = s.collision, nil, nil
 		s.releaseSPILocked(ctx.spiI)
+		s.releaseContextSPILocked(ctx)
 		s.stateMu.Unlock()
 		if logged {
 			slog.Info("ike simultaneous rekey selected peer candidate")
@@ -623,6 +637,93 @@ func (s *Session) NoteTraffic() { s.trafficSeen.Store(true) }
 
 // RFC 7296 section 2.6 bounds a cookie to 1..64 octets.
 const maxCookieLength = 64
+
+// RFC 7296 section 2.6 requires locally chosen SPIs to be unique across concurrent IKE SAs
+var localIKESPIs = struct {
+	sync.Mutex
+	held map[uint64]*localIKESPI
+}{held: make(map[uint64]*localIKESPI)}
+
+type localIKESPI struct{ value uint64 }
+
+func reserveIKESPI(draw func() uint64) *localIKESPI {
+	if draw == nil {
+		draw = randUint64Nonzero
+	}
+	for {
+		value := draw()
+		if value == 0 {
+			continue
+		}
+		localIKESPIs.Lock()
+		if localIKESPIs.held[value] == nil {
+			reservation := &localIKESPI{value: value}
+			localIKESPIs.held[value] = reservation
+			localIKESPIs.Unlock()
+			return reservation
+		}
+		localIKESPIs.Unlock()
+	}
+}
+
+func (spi *localIKESPI) release() {
+	localIKESPIs.Lock()
+	if localIKESPIs.held[spi.value] == spi {
+		delete(localIKESPIs.held, spi.value)
+	}
+	localIKESPIs.Unlock()
+}
+
+func (s *Session) ownIKESPI(spi *localIKESPI) {
+	s.localSPIMu.Lock()
+	if s.localSPIEnd {
+		s.localSPIMu.Unlock()
+		spi.release()
+		return
+	}
+	s.localSPIs = append(s.localSPIs, spi)
+	if s.localSPICloseHook || s.mux == nil {
+		s.localSPIMu.Unlock()
+		return
+	}
+	s.localSPICloseHook = true
+	s.localSPIMu.Unlock()
+	s.mux.OnClose(s.releaseIKESPIs)
+}
+
+func (s *Session) releaseIKESPI(spi *localIKESPI) {
+	if spi == nil {
+		return
+	}
+	s.localSPIMu.Lock()
+	for i, held := range s.localSPIs {
+		if held == spi {
+			s.localSPIs[i] = s.localSPIs[len(s.localSPIs)-1]
+			s.localSPIs[len(s.localSPIs)-1] = nil
+			s.localSPIs = s.localSPIs[:len(s.localSPIs)-1]
+			spi.release()
+			break
+		}
+	}
+	s.localSPIMu.Unlock()
+}
+
+// releaseContextSPILocked releases the local SPI when no routed slot retains ctx
+func (s *Session) releaseContextSPILocked(ctx *ikeContext) {
+	if ctx != nil && ctx != s.current && ctx != s.old && ctx != s.collision {
+		s.releaseIKESPI(ctx.localSPI)
+	}
+}
+
+func (s *Session) releaseIKESPIs() {
+	s.localSPIMu.Lock()
+	defer s.localSPIMu.Unlock()
+	s.localSPIEnd = true
+	for _, spi := range s.localSPIs {
+		spi.release()
+	}
+	s.localSPIs = nil
+}
 
 func randUint64Nonzero() uint64 {
 	for {
@@ -685,7 +786,13 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 		}
 	}()
 
-	spiI := randUint64Nonzero()
+	reservation := reserveIKESPI(nil)
+	defer func() {
+		if reservation != nil {
+			reservation.release()
+		}
+	}()
+	spiI := reservation.value
 	lists := current(cfg.Suites)
 	group := lists.kexEntries()[0].group
 
@@ -865,9 +972,11 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	authMID := suite.authMID()
 	current := &ikeContext{suite: suite,
 		skD: keys.SKd, skei: keys.SKei, sker: keys.SKer, skpi: keys.SKpi, skpr: keys.SKpr,
-		spiI: spiI, spiR: spiR, authMID: authMID, nextLocalMID: authMID + 1, established: time.Now()}
+		spiI: spiI, spiR: spiR, localSPI: reservation, authMID: authMID, nextLocalMID: authMID + 1, established: time.Now()}
 	// RFC 7383 section 2.3: "If the responder also supports this extension and is willing to use it, it includes this notification in the response message."
 	sess := newSession(mux, current, cfg.RekeyTiming, cfg.Suites, carriesNotify(resp, N_IKEV2_FRAGMENTATION_SUPPORTED), cfg.pathMTU)
+	sess.ownIKESPI(reservation)
+	reservation = nil
 	sess.events, sess.local, sess.remote = cfg.Events, cfg.Local, cfg.Remote
 	// a cancel during IKE_INTERMEDIATE closes the mux under it, as one during IKE_SA_INIT does, since the responder holds a half-open SA alone
 	chain, err := sess.runIntermediate(ni, nr)

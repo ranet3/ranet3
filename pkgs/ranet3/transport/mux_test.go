@@ -589,6 +589,47 @@ func TestStoppedListenDropsWhatItQueuedAndQueuesNothingUntilListenAgain(t *testi
 	}
 }
 
+func TestMuxOnCloseRunsOnceAndRunsImmediatelyAfterClose(t *testing.T) {
+	for _, closeHub := range []bool{false, true} {
+		name := "mux"
+		if closeHub {
+			name = "hub"
+		}
+		t.Run(name, func(t *testing.T) {
+			server := listenPeer(t, "udp4", "127.0.0.1")
+			address := server.LocalAddr().(*net.UDPAddr)
+			hub, err := NewHub(0, Runtime{Prepare: testPrepare()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer hub.Close()
+			mux, err := hub.NewMux(address.IP, address.Port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			mux.OnClose(func() { calls++ })
+			if closeHub {
+				err = hub.Close()
+			} else {
+				err = mux.Close()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = mux.Close()
+			_ = hub.Close()
+			if calls != 1 {
+				t.Errorf("close callback ran %d times, want 1", calls)
+			}
+			mux.OnClose(func() { calls++ })
+			if calls != 2 {
+				t.Errorf("callback added after close has run %d times in total, want 2", calls)
+			}
+		})
+	}
+}
+
 func TestHubDoneIsClosedOnFailure(t *testing.T) {
 	h, err := NewHub(0, Runtime{Prepare: testPrepare()})
 	if err != nil {

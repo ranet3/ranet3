@@ -59,10 +59,15 @@ func (s *Session) RekeyIKE() (err error) {
 	// neither SPI of the SA being replaced
 	// it stays routed by both until its Delete completes
 	// and the Delete unregisters what it named
-	spiI := randUint64Nonzero()
-	for spiI == old.spiI || spiI == old.spiR {
-		spiI = randUint64Nonzero()
-	}
+	reservation := reserveIKESPI(func() uint64 {
+		spi := randUint64Nonzero()
+		if spi == old.spiI || spi == old.spiR {
+			return 0
+		}
+		return spi
+	})
+	s.ownIKESPI(reservation)
+	spiI := reservation.value
 	local := &ikeRekey{old: old, spiI: spiI, nonce: ni}
 	s.localRekey = local
 	s.stateMu.Unlock()
@@ -71,6 +76,9 @@ func (s *Session) RekeyIKE() (err error) {
 		defer s.stateMu.Unlock()
 		if s.localRekey == local {
 			s.localRekey = nil
+		}
+		if (s.current == nil || s.current.localSPI != reservation) && (s.old == nil || s.old.localSPI != reservation) && (s.collision == nil || s.collision.localSPI != reservation) {
+			s.releaseIKESPI(reservation)
 		}
 		// a candidate left in the slot waits for the peer's Delete from here, and an earlier bound stands
 		if s.collision != nil {
@@ -164,6 +172,7 @@ func (s *Session) RekeyIKE() (err error) {
 		if candidate, err = rekeyedContext(old, answer.suite, answer.shared, nil, ni, answer.nonce, spiI, answer.spiR, false); err != nil {
 			return fmt.Errorf("ike: derive IKE SA rekey keys: %w", err)
 		}
+		candidate.localSPI = reservation
 		if err := s.mux.RegisterIKE(spiI); err != nil {
 			return fmt.Errorf("ike: register rekeyed IKE SA: %w", err)
 		}
@@ -232,6 +241,7 @@ func (s *Session) RekeyIKE() (err error) {
 		if err != nil {
 			return &saEnding{reason: "local failure", err: fmt.Errorf("ike: derive IKE SA rekey keys: %w", err)}
 		}
+		replacement.localSPI = reservation
 		if err := s.mux.RegisterIKE(spiI); err != nil {
 			return fmt.Errorf("ike: register rekeyed IKE SA: %w", err)
 		}
@@ -288,6 +298,7 @@ func (s *Session) retireOwn(ctx *ikeContext, deleted error) {
 		s.forgetRecordLocked(ctx)
 	}
 	s.releaseSPILocked(ctx.spiI)
+	s.releaseContextSPILocked(ctx)
 	s.stateMu.Unlock()
 	s.tellRetired()
 }
@@ -639,7 +650,15 @@ func (s *Session) handleIKERekey(ctx *ikeContext, msgID uint32, inner []RawPaylo
 		return s.refuseIKERekey(ctx, msgID, N_TEMPORARY_FAILURE, nil)
 	}
 	ni := append([]byte(nil), payloads.nonce.Body...)
-	spiR := randUint64Nonzero()
+	reservation := reserveIKESPI(func() uint64 {
+		spi := randUint64Nonzero()
+		if spi == ctx.spiI || spi == ctx.spiR {
+			return 0
+		}
+		return spi
+	})
+	s.ownIKESPI(reservation)
+	spiR := reservation.value
 	spi := make([]byte, 8)
 	binary.BigEndian.PutUint64(spi, spiR)
 	answer := []RawPayload{
@@ -647,7 +666,13 @@ func (s *Session) handleIKERekey(ctx *ikeContext, msgID uint32, inner []RawPaylo
 		{Type: PayloadNonce, Body: EncodeNonce(nr)},
 		{Type: PayloadKE, Body: EncodeKE(group, dh.PublicBytes())},
 	}
-	made := &peerIKE{suite: suite, spiI: spiI, spiR: spiR}
+	made := &peerIKE{suite: suite, spiI: spiI, spiR: spiR, localSPI: reservation}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			s.releaseIKESPI(made.localSPI)
+		}
+	}()
 	// RFC 9370 section 2.2.4: "If the initiator includes any ADDKE Transform Types in the SA payload (along with Transform Type 4), and if the responder agrees to perform additional key exchanges, then the additional key exchanges are performed in a series of new IKE_FOLLOWUP_KE exchanges that follow the CREATE_CHILD_SA exchange."
 	// so the new SA waits for the one IKE_FOLLOWUP_KE of its additional key exchange, and nothing is registered or switched until then
 	if suite.Addition != 0 {
@@ -660,6 +685,7 @@ func (s *Session) handleIKERekey(ctx *ikeContext, msgID uint32, inner []RawPaylo
 		}
 		// the chain dropped above was the last one open, since only Run's goroutine opens one
 		s.peerChain = c
+		handedOff = true
 		// the answer makes no SA until the chain's IKE_FOLLOWUP_KE, which a peer whose chain loses to this end's rekey never sends, so it is marked as a refusal is
 		ctx.refusedRekey, ctx.refusedAt = msgID, time.Now()
 		s.stateMu.Unlock()
@@ -709,6 +735,7 @@ func (s *Session) placePeerIKELocked(ctx, made *ikeContext, ni, nr []byte, chain
 	switch local := s.localRekey; {
 	case s.rekeyTakenLocked(ctx):
 		s.releaseSPILocked(made.spiI)
+		s.releaseContextSPILocked(made)
 		return false
 	case local != nil && local.old == ctx && !local.lost:
 		made.unconfirmed = true

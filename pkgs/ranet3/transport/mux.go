@@ -721,9 +721,13 @@ type Mux struct {
 	espHeld  atomic.Int64
 	done     chan struct{}
 	doneOnce sync.Once
-	doneErr  atomic.Value
-	closed   atomic.Bool
-	ownHub   bool
+
+	onCloseMu sync.Mutex
+	onClose   []func()
+
+	doneErr atomic.Value
+	closed  atomic.Bool
+	ownHub  bool
 	// fragmented is the endpoint Fragment let the host fragment sends to, nil while it lets none
 	fragmentMu sync.Mutex
 	fragmented Endpoint
@@ -779,6 +783,20 @@ func (m *Mux) IsClosed() bool      { return m.closed.Load() || m.hub.closed.Load
 
 // Done is closed when this peer's transport becomes unavailable.
 func (m *Mux) Done() <-chan struct{} { return m.done }
+
+// OnClose calls f once the mux or its hub closes, immediately if already closed
+// f must not close the mux or its hub while the close callback is running
+func (m *Mux) OnClose(f func()) {
+	m.onCloseMu.Lock()
+	select {
+	case <-m.done:
+		m.onCloseMu.Unlock()
+		f()
+	default:
+		m.onClose = append(m.onClose, f)
+		m.onCloseMu.Unlock()
+	}
+}
 
 // RegisterIKE routes packets whose marked IKE header has spi as SPIi to m.
 func (m *Mux) RegisterIKE(spi uint64) error {
@@ -1028,7 +1046,20 @@ var errTimeout = fmt.Errorf("transport: receive timeout")
 // ErrClosed answers a receive or an ESP send on a mux that its own Close or its hub's Close closed, an ESP send the mux closed under, and an SPI registration on any closed mux
 var ErrClosed = errors.New("transport: closed")
 
-func (m *Mux) closeDone(err error) { m.doneOnce.Do(func() { m.doneErr.Store(err); close(m.done) }) }
+func (m *Mux) closeDone(err error) {
+	m.doneOnce.Do(func() {
+		m.doneErr.Store(err)
+		m.onCloseMu.Lock()
+		close(m.done)
+		callbacks := m.onClose
+		m.onClose = nil
+		m.onCloseMu.Unlock()
+		for _, callback := range callbacks {
+			callback()
+		}
+	})
+}
+
 func (m *Mux) doneError() error {
 	err, _ := m.doneErr.Load().(error)
 	return err

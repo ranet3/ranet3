@@ -446,6 +446,8 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 	defer func() {
 		_ = s.mux.Close() // unblock pending exchanges before joining them
 		rekeys.Wait()
+		// a concurrent Close may mark the mux closed before its hook runs
+		s.releaseIKESPIs()
 	}()
 	stop := context.AfterFunc(ctx, func() { _ = s.mux.Close() })
 	defer stop()
