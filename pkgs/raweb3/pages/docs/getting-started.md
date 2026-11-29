@@ -50,6 +50,9 @@ is an annotated configuration with the same schema in
 and
 [JSON](https://github.com/ranet3/ranet3/blob/master/pkgs/ranet3/examples/config.json).
 
+A node that other nodes dial takes their IKE and ESP on UDP `link.port`, so a
+firewall on the host has to let that port in.
+
 On startup the daemon logs the tun's name. Without `cap.table`, the host must
 assign addresses and routes outside the daemon. With `cap.table`, it assigns the
 configured addresses and reconciles routes. The
