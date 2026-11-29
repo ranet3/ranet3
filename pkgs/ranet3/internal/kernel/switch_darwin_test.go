@@ -1540,3 +1540,165 @@ func killEcho(v6 bool) []byte {
 	binary.BigEndian.PutUint16(echo[2:], ^uint16(sum))
 	return echo
 }
+
+// retryDarwin counts landed writes independently of a competing exclusive
+// attempt. Its errors are returned before touching the routing socket.
+type retryDarwin struct {
+	*routePlatform
+	sock                        rtSocket
+	foreign                     int
+	contested, other            netip.Prefix
+	failDump, failAdd, inserted atomic.Bool
+	attempts, landed            atomic.Int64
+}
+
+func (p *retryDarwin) Routes() ([]Route, error) {
+	if p.failDump.CompareAndSwap(true, false) {
+		return nil, errors.New("scripted routing table dump failure")
+	}
+	return p.routePlatform.Routes()
+}
+
+func (p *retryDarwin) AddRoute(r Route) error {
+	p.attempts.Add(1)
+	if r.Destination == p.contested && p.inserted.CompareAndSwap(false, true) {
+		if err := killOut(p.sock, unix.RTM_ADD, p.foreign, p.contested); err != nil {
+			return err
+		}
+	}
+	if r.Destination == p.other && p.failAdd.CompareAndSwap(true, false) {
+		return errors.New("scripted unrelated route add failure")
+	}
+	err := p.routePlatform.AddRoute(r)
+	if err == nil {
+		p.landed.Add(1)
+	}
+	return err
+}
+
+func (p *retryDarwin) DelRoute(r Route) error {
+	err := p.routePlatform.DelRoute(r)
+	if err == nil {
+		p.landed.Add(1)
+	}
+	return err
+}
+
+func (p *retryDarwin) AddAddr(a netip.Prefix) error {
+	err := p.routePlatform.AddAddr(a)
+	if err == nil {
+		p.landed.Add(1)
+	}
+	return err
+}
+
+func (p *retryDarwin) DelAddr(a netip.Prefix) error {
+	err := p.routePlatform.DelAddr(a)
+	if err == nil {
+		p.landed.Add(1)
+	}
+	return err
+}
+
+func (p *retryDarwin) writeFallback(s fallbackSets, remake bool) error {
+	err := p.routePlatform.writeFallback(s, remake)
+	if err == nil {
+		p.landed.Add(1)
+	}
+	return err
+}
+
+func (p *retryDarwin) deleteFallback() error {
+	err := p.routePlatform.deleteFallback()
+	if err == nil {
+		p.landed.Add(1)
+	}
+	return err
+}
+
+// The second test utun takes one unscoped key after M's owned dump. A failed
+// dump and an unrelated failed add are retried without losing the switch,
+// the overlay holds or the other utun's route.
+func TestDarwinReconcileRetryKeepsForeignRoute(t *testing.T) {
+	requireNetTest(t)
+	contested := prefix("203.0.113.128/25")
+	other := prefix("203.0.113.0/25")
+	killLeavesTheHost(t, append(slices.Concat(overlayKeys(killOverlay), rejectKeys), contested, other)...)
+	name, _ := createUTUNWithFD(t)
+	setInterfaceUp(t, name)
+	foreign := interfaceIndex(t, name)
+	if err := (runningKernel{}).Assign(true, name, killOther[0]); err != nil {
+		t.Fatal(err)
+	}
+	waitHoleDAD(t, name)
+	sock := killSocket(t)
+	rig := newKillRig(t, killRigOptions{fallback: FallbackNone, live: 1})
+	platform := &retryDarwin{routePlatform: rig.reconcile.plat.(*routePlatform), sock: sock, foreign: foreign, contested: contested, other: other}
+	platform.failDump.Store(true)
+	platform.failAdd.Store(true)
+	t.Cleanup(func() {
+		if platform.inserted.Load() {
+			if err := killOut(sock, unix.RTM_DELETE, foreign, contested); err != nil {
+				t.Errorf("remove the test-owned foreign route: %v", err)
+			}
+		}
+	})
+	rig.table.Set(netip.Prefix{}, contested, nil)
+	rig.table.Set(netip.Prefix{}, other, nil)
+	rig.reconcile.use(platform)
+	rig.stopped = true
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- rig.reconcile.Run(ctx) }()
+	running := true
+	t.Cleanup(func() {
+		if running {
+			cancel()
+			<-done
+		}
+	})
+	select {
+	case <-rig.reconcile.FirstPass():
+	case <-time.After(killReady):
+		t.Fatalf("the first pass did not finish in %s", killReady)
+	}
+	if got := rig.reconcile.Stats(); got.Err == "" {
+		t.Fatalf("failed route dump reported a clean pass: %+v", got)
+	}
+	if got := switchReads(rig.reconcile); got == string(FallbackNotHolding) || got == "off" {
+		t.Errorf("failed route dump left the requested switch unguarded: %s", got)
+	}
+	waitFor(t, func() bool {
+		stats := rig.reconcile.Stats()
+		return stats.Err == "" && stats.Skipped >= 1 && platform.inserted.Load() && !platform.failAdd.Load()
+	})
+	if !modeHolds(modeRowsOn(t, foreign), contested, false) {
+		t.Fatalf("the second utun lost the contested route at %s", contested)
+	}
+	loops := killLoops(t, interfaceIndex(t, Loopback))
+	killLoopsHold(t, loops, rejectKeys, true, "reject")
+	killLoopsHold(t, loops, overlayKeys(killOverlay), true, "hold")
+	if got := switchReads(rig.reconcile); got == string(FallbackNotHolding) {
+		t.Fatalf("the switch did not read back after the retries: %s", got)
+	}
+	if !modeHolds(modeRowsOn(t, rig.index), other, false) {
+		t.Fatalf("the unrelated route was not installed at %s", other)
+	}
+	landed, attempts, at := platform.landed.Load(), platform.attempts.Load(), rig.reconcile.Stats().At
+	rig.reconcile.network <- struct{}{}
+	waitFor(t, func() bool { return rig.reconcile.Stats().At.After(at) })
+	if platform.landed.Load() != landed {
+		t.Errorf("the terminal pass landed %d writes", platform.landed.Load()-landed)
+	}
+	if platform.attempts.Load() != attempts+1 || rig.reconcile.Stats().Skipped < 1 {
+		t.Errorf("the occupied route was not retried once and skipped")
+	}
+	cancel()
+	running = false
+	if err := <-done; err != nil {
+		t.Errorf("reconciler stop: %v", err)
+	}
+	if !modeHolds(modeRowsOn(t, foreign), contested, false) {
+		t.Errorf("the foreign route was deleted by cleanup")
+	}
+}
