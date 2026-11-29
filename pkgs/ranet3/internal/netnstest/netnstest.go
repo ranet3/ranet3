@@ -68,6 +68,17 @@ const (
 	initialUserLink = "user:[4026531837]"
 	// ancestryLimit bounds the walk from a process up through its parents to the process that started its run
 	ancestryLimit = 64
+	// reconcilerProtocol is the route protocol internal/kernel writes its rules with
+	reconcilerProtocol = 155
+	// downMain and downRefused are the priorities of the down set, the rules internal/kernel leaves when it stops,
+	// which hold the overlay's prefixes until the next start (priorityDownMain and priorityDownRefused there)
+	downMain, downRefused = 32764, 32765
+	// fibRuleHeader is the size of struct fib_rule_hdr of linux/fib_rules.h, which comes before a rule's attributes
+	fibRuleHeader = 12
+	// nfgenmsgSize is the size of struct nfgenmsg of linux/netfilter/nfnetlink.h, which comes before a table's attributes
+	nfgenmsgSize = 4
+	// nftablesWait bounds each wait for the kernel's answer to a dump of the nftables tables
+	nftablesWait = 5 * time.Second
 )
 
 var (
@@ -76,6 +87,8 @@ var (
 	fenced bool
 	// runOrigin is the network namespace the run started in
 	runOrigin string
+	// claimed is set in a process whose namespace a test took for its own through ClaimProcess
+	claimed bool
 	// isolated is set in the process RunIsolated starts once the namespace the process runs in is the test's own
 	isolated bool
 )
@@ -83,10 +96,12 @@ var (
 // Main runs the package's tests, a TestMain's m, and exits with their status. Under root it runs none itself: it
 // starts the binary again with its arguments in a process that clone made in a new network namespace, with the
 // loopback up where it is up here, exits with that process's status, or with 128 and the number of the signal that
-// ended it, and fails the run where no such process is made. A process whose run started in another network
-// namespace, as that one and every process it starts, and a process without root run the tests in place. A process
-// takes its run to have started elsewhere only where it traces the marker of the run's first process back to that
-// process (tracedOrigin), and runs as the first of a run where it does not.
+// ended it, and fails the run where no such process is made. That process, as one RunIsolated starts, fails the run
+// where its tests left in its namespace what checks/netlink reads after every run (leftIn), since the namespace goes
+// with it, and only a namespace a test took for its own may hold the down set a reconciler leaves when it stops. A process whose run started in another network namespace, as that one and every process it starts, and a
+// process without root run the tests in place. A process takes its run to have started elsewhere only where it traces
+// the marker of the run's first process back to that process (tracedOrigin), and runs as the first of a run where it
+// does not.
 func Main(m interface{ Run() int }) {
 	os.Exit(run(m))
 }
@@ -129,7 +144,15 @@ func run(m interface{ Run() int }) int {
 	if !fenced && os.Getuid() == 0 {
 		return runFenced(here)
 	}
-	return m.Run()
+	code := m.Run()
+	// the namespace goes with this process, so no check outside it reads what the tests left there
+	if started || isolated {
+		if err := leftIn(here, isolated || claimed); err != nil {
+			fmt.Fprintf(os.Stderr, "netnstest: %v\n", err)
+			return 1
+		}
+	}
+	return code
 }
 
 // runFenced runs the binary again with its arguments in a process that clone makes in a new network namespace and
@@ -268,6 +291,99 @@ func initialNamespace() (string, error) {
 		return initialLink, nil
 	}
 	return link, err
+}
+
+// leftIn fails where the tests left in here, the network namespace of the calling thread, what checks/netlink reads in
+// the namespace its machine started in after every run: a rule of the reconciler's protocol in either family, a link
+// named gsocap0 or ranet3, or an nftables table whose name holds ranet3. A namespace a test owned, one it took for its
+// own, may hold the reconciler's down set, which a reconciler leaves when it stops, by design.
+func leftIn(here string, owned bool) error {
+	var left []string
+	for _, family := range []struct {
+		number int
+		name   string
+	}{{unix.AF_INET, "ipv4"}, {unix.AF_INET6, "ipv6"}} {
+		rib, err := syscall.NetlinkRIB(unix.RTM_GETRULE, family.number)
+		if err != nil {
+			return fmt.Errorf("dump the %s rules of %s: %w", family.name, here, err)
+		}
+		messages, err := syscall.ParseNetlinkMessage(rib)
+		if err != nil {
+			return fmt.Errorf("parse the %s rules of %s: %w", family.name, here, err)
+		}
+		for _, message := range messages {
+			if message.Header.Type != unix.RTM_NEWRULE || len(message.Data) < fibRuleHeader {
+				continue
+			}
+			var protocol []byte
+			var priority uint32
+			for kind, value := range netlink.Attributes(message.Data[fibRuleHeader:]) {
+				switch {
+				case kind == unix.FRA_PROTOCOL:
+					protocol = value
+				case kind == unix.FRA_PRIORITY && len(value) == 4:
+					priority = binary.NativeEndian.Uint32(value)
+				}
+			}
+			down := priority == downMain || priority == downRefused
+			if len(protocol) == 1 && protocol[0] == reconcilerProtocol && !(owned && down) {
+				left = append(left, fmt.Sprintf("a rule of protocol %d at %s priority %d", reconcilerProtocol, family.name, priority))
+			}
+		}
+	}
+	links, err := net.Interfaces()
+	if err != nil {
+		return fmt.Errorf("list the links of %s: %w", here, err)
+	}
+	for _, link := range links {
+		if link.Name == "gsocap0" || link.Name == "ranet3" {
+			left = append(left, "the link "+link.Name)
+		}
+	}
+	tables, err := nftablesTables()
+	if err != nil {
+		return fmt.Errorf("list the nftables tables of %s: %w", here, err)
+	}
+	for _, table := range tables {
+		if strings.Contains(table, "ranet3") {
+			left = append(left, "the nftables table "+table)
+		}
+	}
+	if len(left) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the tests left %s in %s, the network namespace they ran in, which goes with this process", strings.Join(left, ", "), here)
+}
+
+// nftablesTables lists the names of the nftables tables in the network namespace of the calling thread, and lists none
+// where nf_tables is not a loaded module, since a dump would load it into the kernel every namespace shares
+func nftablesTables() ([]string, error) {
+	if _, err := os.Stat("/sys/module/nf_tables"); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	conn, err := netlink.Dial(unix.NETLINK_NETFILTER, netlink.Options{Timeout: nftablesWait})
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	subsystem := uint16(unix.NFNL_SUBSYS_NFTABLES) << 8
+	// struct nfgenmsg for every family
+	replies, err := conn.Execute(subsystem|unix.NFT_MSG_GETTABLE, unix.NLM_F_DUMP, []byte{unix.AF_UNSPEC, unix.NFNETLINK_V0, 0, 0})
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, reply := range replies {
+		if reply.Kind != subsystem|unix.NFT_MSG_NEWTABLE {
+			continue
+		}
+		for kind, value := range reply.Attributes(nfgenmsgSize) {
+			if kind == unix.NFTA_TABLE_NAME {
+				names = append(names, strings.TrimRight(string(value), "\x00"))
+			}
+		}
+	}
+	return names, nil
 }
 
 // unfenced refuses a network namespace under root in a process Main did not start outside the namespace its run
@@ -494,6 +610,7 @@ func ClaimProcess() (skip string, err error) {
 	if err := holdsNoRoute(); err != nil {
 		return "", err
 	}
+	claimed = true
 	return "", BringUp("lo")
 }
 

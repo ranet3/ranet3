@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -23,6 +24,8 @@ import (
 const (
 	// fenceHelper names the part TestFenceHelper plays in a process a test of this file starts
 	fenceHelper = "RANET3_FENCE_HELPER"
+	// leftPriority is the priority of the rule a helper leaves behind
+	leftPriority = 4321
 )
 
 // TestFenceHelper plays the part fenceHelper names in a process a test of this file starts, and skips anywhere else
@@ -43,6 +46,17 @@ func TestFenceHelper(t *testing.T) {
 		}
 		time.Sleep(time.Minute)
 		t.Fatal("the process outlived its kill")
+	case "leaves a rule":
+		leaveRule(t, leftPriority)
+	case "leaves the down set":
+		leaveRule(t, downMain)
+		leaveRule(t, downRefused)
+	case "claims and leaves the down set":
+		if skip, err := ClaimProcess(); skip != "" || err != nil {
+			t.Fatalf("claim the namespace of the process: %q %v", skip, err)
+		}
+		leaveRule(t, downMain)
+		leaveRule(t, downRefused)
 	case "says whether it is fenced":
 		fmt.Printf("fence helper: fenced %v\n", fenced)
 	default:
@@ -55,10 +69,32 @@ func TestFenceHelper(t *testing.T) {
 				t.Error("the body fails")
 			case "skips":
 				t.Skip("the body skips")
+			case "leaves a rule isolated":
+				leaveRule(t, leftPriority)
+			case "leaves the down set isolated":
+				leaveRule(t, downMain)
+				leaveRule(t, downRefused)
 			default:
 				t.Fatalf("no part %q", role)
 			}
 		})
+	}
+}
+
+// leaveRule writes a rule of the reconciler's protocol at priority in the network namespace of the calling thread and
+// leaves it
+func leaveRule(t *testing.T, priority uint32) {
+	t.Helper()
+	netlink, err := OpenNetlink()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer netlink.Close()
+	// struct fib_rule_hdr, to the main table
+	header := []byte{unix.AF_INET, 0, 0, 0, unix.RT_TABLE_MAIN, 0, 0, unix.FR_ACT_TO_TBL, 0, 0, 0, 0}
+	body := slices.Concat(header, Attr(unix.FRA_PRIORITY, U32(priority)), Attr(unix.FRA_PROTOCOL, []byte{reconcilerProtocol}))
+	if err := netlink.Request(unix.RTM_NEWRULE, unix.NLM_F_CREATE|unix.NLM_F_EXCL, body); err != nil {
+		t.Fatalf("write a rule of protocol %d: %v", reconcilerProtocol, err)
 	}
 }
 
@@ -179,6 +215,23 @@ func TestRunIsolatedFailsUnlessItsProcessPassedTheTest(t *testing.T) {
 	}
 }
 
+// the process Main starts and the process RunIsolated starts each fail the run where its tests passed and left in its
+// network namespace a mark checks/netlink reads, here a rule of the reconciler's protocol, since the namespace goes
+// with the process and no check outside it reads the namespace
+func TestMainAndRunIsolatedFailWhereTheTestsLeaveARule(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("Main and RunIsolated make a network namespace under root alone")
+	}
+	passed := regexp.MustCompile(`(?m)^\s*--- PASS: TestFenceHelper \(`)
+	want := fmt.Sprintf("netnstest: the tests left a rule of protocol %d at ipv4 priority %d", reconcilerProtocol, leftPriority)
+	for role, fresh := range map[string]bool{"leaves a rule": true, "leaves a rule isolated": false} {
+		out, code := runHelper(t, role, fresh, nil)
+		if code != 1 || !passed.MatchString(out) || !strings.Contains(out, want) {
+			t.Errorf("the helper that %s exited %d, want 1 with its test passed and %q:\n%s", role, code, want, out)
+		}
+	}
+}
+
 // a signal that ends the process Main starts ends the run with 128 and the signal's number, as a shell gives, and Main
 // names the signal
 func TestMainExitsWith128AndTheNumberOfTheSignalThatEndedTheTests(t *testing.T) {
@@ -201,5 +254,27 @@ func TestMainRunsAProcessOfItsRunInAUserNamespaceInPlace(t *testing.T) {
 	})
 	if code != 0 || !strings.Contains(out, "fence helper: fenced true") || strings.Contains(out, "netnstest: the tests run in") {
 		t.Errorf("the helper in a user namespace of its own exited %d, want 0 with its tests run in place and fenced:\n%s", code, out)
+	}
+}
+
+// the down set a reconciler leaves when it stops holds the overlay's prefixes by design, so a namespace a test took for
+// its own, RunIsolated's or one ClaimProcess took, may hold it at the end, and the namespace a binary's tests share
+// may not
+func TestOnlyANamespaceATestTookMayHoldTheDownSet(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("Main and RunIsolated make a network namespace under root alone")
+	}
+	// a fresh run in a namespace of its own whose loopback is down, which Main's process mirrors and ClaimProcess takes
+	for role, attr := range map[string]*syscall.SysProcAttr{
+		"leaves the down set isolated":   nil,
+		"claims and leaves the down set": {Cloneflags: syscall.CLONE_NEWNET},
+	} {
+		if out, code := runHelper(t, role, attr != nil, attr); code != 0 {
+			t.Errorf("the helper that %s exited %d, want 0:\n%s", role, code, out)
+		}
+	}
+	want := fmt.Sprintf("netnstest: the tests left a rule of protocol %d at ipv4 priority %d", reconcilerProtocol, downMain)
+	if out, code := runHelper(t, "leaves the down set", true, nil); code != 1 || !strings.Contains(out, want) {
+		t.Errorf("the helper that leaves the down set where the tests share the namespace exited %d, want 1 with %q:\n%s", code, want, out)
 	}
 }

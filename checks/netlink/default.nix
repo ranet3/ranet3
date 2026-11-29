@@ -196,9 +196,14 @@ testers.runNixOSTest {
         missing = [name for name in subtests.get(binary, []) if name not in passed[binary]]
         assert not missing, f"{binary} passed none of these subtests: {missing}"
 
-    # Nothing the tests wrote may outlive them: they run against the host's own
-    # kernel here rather than against a fake, so a rule, a link or a table left
-    # behind is a leak this check is the only thing positioned to see.
+    # Nothing the tests wrote may outlive them. A binary that runs
+    # netnstest.Main runs its tests in a network namespace of its own, which goes
+    # with it, so that process, and each one RunIsolated starts, reads the rules,
+    # links and tables read below in its own namespace before it exits and fails
+    # the run on one, but for the down set a namespace a test took for its own
+    # may hold. tun-tests reads its wgt tuns in a namespace of its own above.
+    # What reached the namespace the machine started in, which outlives every
+    # run, is read here.
     assert "proto 155" not in machine.succeed("ip rule show; ip -6 rule show")
     machine.fail("ip link show gsocap0")
     machine.fail("ip link show ranet3")
