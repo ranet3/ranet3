@@ -5,7 +5,7 @@
 title: "Configuration"
 description: "The configuration file: the node, its links, and the capabilities it turns on."
 created: 2026-08-17
-updated: 2026-11-30
+updated: 2026-12-02
 order: 30
 ---
 
@@ -101,6 +101,10 @@ endpoints = [{ serial = "0", family = "ip4" }]
 [dial]
 to = ["example/gateway:0"]
 ```
+
+The peer it dials, `example/gateway`, answers only with `link.listen` on. This
+node is a leaf, with no address another node could dial, so it leaves `listen`
+off.
 
 These keys are required:
 
