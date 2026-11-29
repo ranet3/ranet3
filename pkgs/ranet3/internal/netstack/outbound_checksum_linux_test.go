@@ -10,6 +10,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net/netip"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -30,10 +32,10 @@ func verifyPeerSegment(t *testing.T, raw []byte, version int, protocol uint8) in
 		transportLen, checksumOffset = 8, 6
 	}
 	if len(raw) < iphLen+transportLen || int(raw[0]>>4) != version {
-		t.Fatalf("peer received a malformed ipv%d segment of %d bytes", version, len(raw))
+		t.Fatalf("peer received a malformed ipv%d segment of %d bytes: %x", version, len(raw), raw)
 	}
-	if field := binary.BigEndian.Uint16(raw[iphLen+checksumOffset:]); field == 0 {
-		t.Fatal("peer received a zero transport checksum")
+	if protocol == 17 && binary.BigEndian.Uint16(raw[iphLen+checksumOffset:]) == 0 {
+		t.Fatalf("peer received a zero UDP checksum: %x", raw)
 	}
 	var src, dst tcpip.Address
 	if version == 4 {
@@ -43,12 +45,63 @@ func verifyPeerSegment(t *testing.T, raw []byte, version int, protocol uint8) in
 	}
 	pseudo := header.PseudoHeaderChecksum(tcpip.TransportProtocolNumber(protocol), src, dst, uint16(len(raw)-iphLen))
 	if got := gvisorChecksum.Checksum(raw[iphLen:], pseudo); got != 0xffff {
-		t.Fatalf("peer segment checksum verifies as %#x, want 0xffff", got)
+		t.Fatalf("peer segment checksum verifies as %#x, want 0xffff: %x", got, raw)
 	}
 	if protocol == 6 {
 		transportLen = int(raw[iphLen+12]>>4) * 4
 	}
 	return len(raw) - iphLen - transportLen
+}
+
+func TestVerifyPeerSegment(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		protocol uint8
+		corrupt  bool
+		failure  string
+	}{
+		{"zero_tcp", 6, false, ""},
+		{"zero_udp", 17, false, "zero UDP checksum"},
+		{"corrupted_tcp", 6, true, "checksum verifies as"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transportLen := 20
+			if tc.protocol == 17 {
+				transportLen = 8
+			}
+			raw := make([]byte, 20+transportLen+2)
+			raw[0] = 0x45
+			copy(raw[12:16], []byte{192, 0, 2, 1})
+			copy(raw[16:20], []byte{198, 51, 100, 1})
+			if tc.protocol == 6 {
+				raw[20+12] = 5 << 4
+			} else {
+				binary.BigEndian.PutUint16(raw[20+4:], uint16(transportLen+2))
+			}
+			src, dst := tcpip.AddrFromSlice(raw[12:16]), tcpip.AddrFromSlice(raw[16:20])
+			pseudo := header.PseudoHeaderChecksum(tcpip.TransportProtocolNumber(tc.protocol), src, dst, uint16(transportLen+2))
+			binary.BigEndian.PutUint16(raw[len(raw)-2:], ^gvisorChecksum.Checksum(raw[20:], pseudo))
+			if tc.corrupt {
+				raw[len(raw)-1] ^= 1
+			}
+			if tc.failure == "" {
+				if n := verifyPeerSegment(t, raw, 4, tc.protocol); n != 2 {
+					t.Fatalf("verified payload is %d bytes, want 2", n)
+				}
+				return
+			}
+			if os.Getenv("RANET3_VERIFY_PEER_SEGMENT_CHILD") == "1" {
+				verifyPeerSegment(t, raw, 4, tc.protocol)
+				t.Fatal("invalid segment accepted")
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestVerifyPeerSegment/"+tc.name+"$")
+			cmd.Env = append(os.Environ(), "RANET3_VERIFY_PEER_SEGMENT_CHILD=1")
+			output, err := cmd.CombinedOutput()
+			if err == nil || !bytes.Contains(output, []byte(tc.failure)) || !bytes.Contains(output, []byte(fmt.Sprintf("%x", raw))) {
+				t.Fatalf("expected rejection with packet bytes, got %v: %s", err, output)
+			}
+		})
+	}
 }
 
 func TestSegmentsSentThroughTheTUNCarryValidChecksums(t *testing.T) {
