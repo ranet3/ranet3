@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-11-30
+updated: 2026-12-02
 order: 40
 ---
 
@@ -34,6 +34,7 @@ file from `networking.ranet3.settings`, and gives the control socket a
             family = "ip4";
           }
         ];
+        listen = true;
       };
       dial.all = true;
     };
@@ -45,6 +46,11 @@ An enabled [sourced policy](routing.md#sourced-routing-on-linux) that exceeds
 its initial admission bounds refuses startup before kernel writes, so the unit
 fails instead of starting with a partial policy. A newly up link has no
 unconditional admission time bound.
+
+A node answers a dial only with `link.listen` on, so a session forms only where
+one end dials and the other listens. The example sets it, as every node that
+other nodes dial does. A leaf, which has no address another node could dial, may
+leave it off and dial out alone.
 
 `settings` is written to the store and world readable there, so the private key
 and signed distribution file are named by path, not included inline. A config

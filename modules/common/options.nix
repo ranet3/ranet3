@@ -49,6 +49,7 @@ in
           link = {
             port = 13000;
             endpoints = [ { serial = "0"; family = "ip4"; } ];
+            listen = true;
           };
           dial.all = true;
         }
