@@ -917,9 +917,9 @@ built once at startup, as the translator is, and a reload refuses it with
 `cap.antispoof` block applies in place, named `overlay` and `cap.antispoof`
 among the capabilities the reload applied: the reload hands both to the filter,
 with the ranges inside the overlay that `cap.route` announces and the node
-addresses of this node, among them each address `cap.table.assign_announced`
-assigns where it is set, and the pass that wakes rewrites chain `antispoof` and
-the carved sets from what the filter was handed, not the file the reload stores
+addresses of this node, among them each address `cap.table.localize` assigns
+where it is set, and the pass that wakes rewrites chain `antispoof` and the
+carved sets from what the filter was handed, not the file the reload stores
 after, with the mesh's table and the host's links as they are then. A reload
 that moves only those ranges or addresses hands them on too. With `cap.table`,
 the reconciler's pass moves the policy rules and holds it derives from the

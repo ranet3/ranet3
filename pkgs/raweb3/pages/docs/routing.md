@@ -1278,8 +1278,8 @@ fails no pass.
 - A failed pass is retried after 1 second, doubling up to the periodic interval.
 - While the last pass wanted a route that
   [counts as a default](#routes-that-count-as-a-default), a pass runs one
-  `cap.table.capture_grace` after the most recent pass that found a session
-  live, so those routes leave on time once no session is live.
+  `cap.table.grace` after the most recent pass that found a session live, so
+  those routes leave on time once no session is live.
 - A reload that changes `cap.table`, the addresses it assigns, `overlay` or
   `cap.exit`, or whose `cap.route` announcements make this node an exit or stop
   making it one, `ranet3 enable reconciler` and `ranet3 disable reconciler`
@@ -1536,11 +1536,11 @@ of RANet3's underlay datagrams without a pin does, falls back to it, as
 [the zero-free cover](#the-zero-free-cover-on-macos) describes.
 
 The reconciler installs a route that counts only after a session has been live.
-It withdraws them all once no session has been live for
-`cap.table.capture_grace` (10 seconds by default, 1 second at least), and
-restores them on the first live session. On macOS under `cap.exit`, in a family
-the tun holds an overlay address of, a route holding its family's zero address
-goes in as the members of the zero-free cover it contains, as
+It withdraws them all once no session has been live for `cap.table.grace` (10
+seconds by default, 1 second at least), and restores them on the first live
+session. On macOS under `cap.exit`, in a family the tun holds an overlay address
+of, a route holding its family's zero address goes in as the members of the
+zero-free cover it contains, as
 [the zero-free cover](#the-zero-free-cover-on-macos) describes.
 
 A session is live for 20 seconds after the last message from its peer that the
@@ -1956,7 +1956,7 @@ switch drops it.
 
 The cover of a family goes in and out whole, with the route it stands in for.
 That route counts as a default, so the cover waits for a live session and leaves
-when no session has been live for `capture_grace`. Each family's cover a pass
+when no session has been live for `cap.table.grace`. Each family's cover a pass
 puts in or takes out logs
 `kernel changed the cover a zero route is installed as` and records a
 `kernel.cover` event, which the withdrawal of `ranet3 down` or

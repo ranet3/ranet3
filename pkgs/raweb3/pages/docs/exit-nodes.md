@@ -42,7 +42,7 @@ advertise = ["198.51.100.0/24"] # an exit node writes ["0.0.0.0/0", "::/0"]
 #   { from = "0.0.0.0/0", to = "198.51.100.7" },
 # ]
 # return = true                   # also translate into the mesh, for a subnet router
-# flows_per_source = 4096
+# share = 4096
 # sweep = "30s"
 ```
 
@@ -335,11 +335,11 @@ whatever nat chain stays.
 
 The translator also writes a filter chain at the forward hook that holds each
 mesh source address under a class that translates to a share of the flows
-through this node. Past `cap.egress.flows_per_source` open flows in a family,
-4096 when left out, such a source's next new flow is refused. The share is per
-source address and family, every protocol's flows together, so a dual-stack leaf
-holds one in each family, and each address of a prefix a subnet router routes
-into the mesh holds its own.
+through this node. Past `cap.egress.share` open flows in a family, 4096 when
+left out, such a source's next new flow is refused. The share is per source
+address and family, every protocol's flows together, so a dual-stack leaf holds
+one in each family, and each address of a prefix a subnet router routes into the
+mesh holds its own.
 
 - **What it judges.** The packet that creates a connection's entry, and nothing
   after it, so a flow admitted before its source reached the share carries on
@@ -835,7 +835,7 @@ IPv4 and administratively prohibited over IPv6, counted, and recorded in an
 A family is ready as [readiness](#readiness) gives for macOS. The bytes and the
 flows the exit holds are bounded by the host's memory and descriptors, as
 [the userspace exit's limits](design/limits.md#the-userspace-exit) give, and
-`flows_per_source` is a share inside those totals. What it does not carry is
+`cap.egress.share` is a share inside those totals. What it does not carry is
 listed in [gaps on macOS](platforms.md#gaps-on-macos), with each deviation in
 [exit translation](design/protocol-deviations.md#exit-translation).
 
@@ -1236,9 +1236,9 @@ whatever readiness says.
 A reload refuses a change to `cap.egress` with
 `config: cap.egress changed, restart to apply`. Reordering `advertise` or
 `translate`, writing a class of `auto` from `0.0.0.0/0` or `::/0`, and writing
-out the default `flows_per_source` or `sweep` are not changes. A reload is also
-refused when `cap.route` or `cap.table` moves a mesh address of a family the
-translator translates, with
+out the default `share` or `sweep` are not changes. A reload is also refused
+when `cap.route` or `cap.table` moves a mesh address of a family the translator
+translates, with
 `config: cap.route or cap.table moved a mesh address cap.egress translates under, restart to apply`,
 since the in rules and the local rules were written from those addresses at
 startup. The first egress segment and the last are a restart, since the families

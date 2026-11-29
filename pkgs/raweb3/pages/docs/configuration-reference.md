@@ -389,14 +389,14 @@ Babel selects into a kernel routing table, through the tun.
 writes no route through the tun and assigns no address, and the tun is yours to
 configure.
 
-| Key                | Value            | Default | Meaning                                                                          |
-| ------------------ | ---------------- | ------- | -------------------------------------------------------------------------------- |
-| `id`               | table            | `200`   | The table the reconciler owns                                                    |
-| `proto`            | integer          | `155`   | Route protocol that marks what the reconciler owns                               |
-| `addresses`        | list of prefixes | none    | Addresses assigned to the tun                                                    |
-| `assign_announced` | boolean          | `false` | Also assign every prefix `cap.route` announces                                   |
-| `reconcile`        | duration         | `"30s"` | Interval of the periodic pass that corrects drift                                |
-| `capture_grace`    | duration         | `"10s"` | How long a route carrying this host's own traffic outlives the last live session |
+| Key         | Value            | Default | Meaning                                                                                            |
+| ----------- | ---------------- | ------- | -------------------------------------------------------------------------------------------------- |
+| `id`        | table            | `200`   | The table the reconciler owns                                                                      |
+| `proto`     | integer          | `155`   | Route protocol that marks what the reconciler owns                                                 |
+| `addresses` | list of prefixes | none    | Addresses assigned to the tun                                                                      |
+| `localize`  | boolean          | `false` | Also assign this node's nondefault locally announced prefixes as addresses on the tunnel interface |
+| `reconcile` | duration         | `"30s"` | Interval of the periodic pass that corrects drift                                                  |
+| `grace`     | duration         | `"10s"` | How long a route carrying this host's own traffic outlives the last live session                   |
 
 `sourced` names IPv6 destinations under `cap.table`, with required `to` and
 optional `id`. An omitted ID derives as the normalized mesh table ID plus one.
@@ -424,13 +424,13 @@ interval are in [sourced routing](routing.md#sourced-routing-on-linux).
   a reload drops it. The reconciler removes only addresses it added. Each entry
   needs a length above 0.
 - An address this block assigns under a length shorter than its own, including a
-  prefix `assign_announced` assigns, is refused at load, on every platform,
-  where its network holds an address outside `overlay` whose longest covering
-  `cap.egress` class is `none`. On Linux the kernel itself routes that network
-  into the tun, and [the entry chain's order](antispoof.md#the-entry-chain) does
-  not reach that route. The refusal ends once the address is assigned at its
-  full length or not at all, or once no address of its network outside `overlay`
-  has `none` as its longest covering class.
+  prefix `localize` assigns, is refused at load, on every platform, where its
+  network holds an address outside `overlay` whose longest covering `cap.egress`
+  class is `none`. On Linux the kernel itself routes that network into the tun,
+  and [the entry chain's order](antispoof.md#the-entry-chain) does not reach
+  that route. The refusal ends once the address is assigned at its full length
+  or not at all, or once no address of its network outside `overlay` has `none`
+  as its longest covering class.
 - On Linux an IPv4 route through the tun names no source, so the kernel picks
   one of the tun's own IPv4 addresses for a socket bound to no address, or
   another link's address where the tun has none.
@@ -438,15 +438,16 @@ interval are in [sourced routing](routing.md#sourced-routing-on-linux).
   its host route, and announces it only if it originates that route too. A route
   a neighbor offers for that host route never replaces it, as
   [routing](routing.md#what-a-node-announces) describes.
-- A default is announced and never assigned, even with `assign_announced`.
+- A prefix whose address is unspecified, a default among them, is never
+  assigned, even with `localize`.
 - A `reconcile` of `0` takes the default. Any other value under 1 second is
   refused.
 - A route that [counts as a default](routing.md#routes-that-count-as-a-default),
   such as a default or `2000::/3` a neighbor announces, is installed only after
   a session has been live, and its hold never. This node's own prefix that
   counts is never installed, and an [exit](exit-nodes.md#an-exits-own-traffic)
-  installs no such route at all. A `capture_grace` of `0` takes the default. Any
-  other value under 1 second is refused.
+  installs no such route at all. A `grace` of `0` takes the default. Any other
+  value under 1 second is refused.
 - A `cap.segment.local` SID that is also an address this block assigns is
   refused at load.
 
@@ -737,13 +738,13 @@ gives. An Android or iOS build refuses the block at startup.
 [Exit nodes](exit-nodes.md) describes the translation and the return path it
 needs.
 
-| Key                | Value            | Default | Meaning                                                             |
-| ------------------ | ---------------- | ------- | ------------------------------------------------------------------- |
-| `advertise`        | list of prefixes | none    | Prefixes this node offers to carry                                  |
-| `translate`        | list of classes  | none    | What the source of a packet leaving the mesh becomes, by its source |
-| `return`           | boolean          | `false` | Also translate traffic from the advertised prefixes into the mesh   |
-| `flows_per_source` | integer          | `4096`  | The share of flows 1 translated source address holds in a family    |
-| `sweep`            | duration         | `"30s"` | Interval of the periodic pass                                       |
+| Key         | Value            | Default | Meaning                                                             |
+| ----------- | ---------------- | ------- | ------------------------------------------------------------------- |
+| `advertise` | list of prefixes | none    | Prefixes this node offers to carry                                  |
+| `translate` | list of classes  | none    | What the source of a packet leaving the mesh becomes, by its source |
+| `return`    | boolean          | `false` | Also translate traffic from the advertised prefixes into the mesh   |
+| `share`     | integer          | `4096`  | The share of flows 1 translated source address holds in a family    |
+| `sweep`     | duration         | `"30s"` | Interval of the periodic pass                                       |
 
 - `advertise` is required unless the node has an egress segment, where it may be
   empty or left out unless `return` is set. Such a node serves that segment
@@ -808,7 +809,7 @@ needs.
   address of that family. The daemon refuses to start with none or with more
   than 1, and asks for the address as that class's `to`, or, where that class is
   `none`, for exactly 1 such mesh address through `cap.route` and `cap.table`.
-- `flows_per_source` is
+- `share` is
   [each source's share of the flows](exit-nodes.md#each-sources-share-of-the-flows)
   through this node, in each family, every protocol's together: once the exit
   counts that many, its next new flow is refused, except a flow the kernel

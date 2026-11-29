@@ -43,9 +43,9 @@ Other nodes reach a SID through the mesh, so this node announces a prefix
 covering it under `cap.route`, and an `End` SID's own `/128` where another
 node's `cap.exit.via` names it, as
 [the configuration reference](configuration-reference.md#capexit) gives. A SID
-may not be an address `cap.table` assigns to the tun, `assign_announced`
-included. The daemon refuses that at load, because every packet to that address
-would be taken as a segment.
+may not be an address `cap.table` assigns to the tun, `localize` included. The
+daemon refuses that at load, because every packet to that address would be taken
+as a segment.
 
 Every SID acts only on a packet whose outer source lies in the IPv6 prefixes of
 `overlay`, the per-node list of RFC 8754 section 5.1, and an

@@ -5,7 +5,7 @@
 title: "Getting started"
 description: "Building the binary, the binary cache, and running a node by hand."
 created: 2026-08-17
-updated: 2026-11-05
+updated: 2026-11-29
 order: 20
 ---
 
@@ -72,9 +72,9 @@ ip route add 203.0.113.0/24 dev ranet3
 ```
 
 With `cap.table`, the node installs its routes itself. It assigns the addresses
-`cap.table.addresses` lists, and with `cap.table.assign_announced` the prefixes
-it announces, but for one written with its family's unspecified address, such as
-a default. On Linux the routes go into table `cap.table.id`, 200 unless set. The
+`cap.table.addresses` lists, and with `cap.table.localize` the prefixes it
+announces, but for one written with its family's unspecified address, such as a
+default. On Linux the routes go into table `cap.table.id`, 200 unless set. The
 node writes the policy rules the host reads that table through itself. The
 top-level `overlay` names the prefixes the mesh numbers its nodes from. On Linux
 a lookup bound to no device for one of their addresses then ends as rows L1 to
