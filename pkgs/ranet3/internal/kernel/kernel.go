@@ -137,7 +137,7 @@ type Table struct {
 	// been live and comes back on the next one, so this only sets how long a
 	// node waits before falling back to its own uplink. Zero uses
 	// DefaultCaptureGrace.
-	CaptureGrace schema.Duration `yaml:"capture_grace,omitempty" json:"capture_grace,omitempty" toml:"capture_grace,omitempty"`
+	CaptureGrace schema.Duration `yaml:"grace,omitempty" json:"grace,omitempty" toml:"grace,omitempty"`
 	// Sourced names the IPv6 destinations with a separate table id
 	Sourced *Sourced `yaml:"sourced,omitempty" json:"sourced,omitempty" toml:"sourced,omitempty"`
 
@@ -340,10 +340,10 @@ func (t Table) Validate() error {
 		return fmt.Errorf("kernel: cap.table reconcile %s is shorter than %s", t.Reconcile, schema.MinPassInterval)
 	}
 	if t.CaptureGrace < 0 {
-		return fmt.Errorf("kernel: cap.table capture_grace %s is not an interval", t.CaptureGrace)
+		return fmt.Errorf("kernel: cap.table grace %s is not an interval", t.CaptureGrace)
 	}
 	if t.CaptureGrace > 0 && t.CaptureGrace.Duration() < MinCaptureGrace {
-		return fmt.Errorf("kernel: cap.table capture_grace %s is shorter than %s, which the reconciler cannot honor: the sessions' liveness is sampled once a pass and a pass reads the routing table",
+		return fmt.Errorf("kernel: cap.table grace %s is shorter than %s, which the reconciler cannot honor: the sessions' liveness is sampled once a pass and a pass reads the routing table",
 			t.CaptureGrace, MinCaptureGrace)
 	}
 	if t.Sourced != nil {

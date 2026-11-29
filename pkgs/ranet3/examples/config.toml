@@ -177,7 +177,7 @@ to = ["example/gateway:0"]
 # addresses = ["203.0.113.10/32"]  # assigned to the device, removed at exit
 # localize = false                 # also assign this node's nondefault locally announced prefixes as addresses on the tunnel interface
 # reconcile = "30s"
-# capture_grace = "10s"            # how long an announced default outlives the last live session, 1s floor
+# grace = "10s"                    # how long an announced default outlives the last live session, 1s floor
 # Sourced routing is Linux-only and refuses start or reload on other platforms.
 # to names the protected destination, paired with each eligible source network.
 # sourced = { to = ["2001:db8:ffff::/48"], id = 300 }

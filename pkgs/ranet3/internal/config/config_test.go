@@ -190,16 +190,23 @@ rekey = { child = "1h", retry = { first = "5s", max = "5m" } }
 
 // Every refusal below is a configuration that loads into a node doing
 // something other than what its file says, and both decoders have to make the
-// same one: an operator who picks the other extension gets the same answer.
+// same one: an operator who picks the other extension gets the same answer. A
+// pair writing no unknown key is never refused as one, so a key spelled as no
+// field cannot be refused in place of the value the pair is about.
 func TestBothDecodersRefuseTheSameConfigurations(t *testing.T) {
-	for name, pair := range map[string]struct{ asYAML, asTOML string }{
+	for name, pair := range map[string]struct {
+		asYAML, asTOML string
+		unknown        bool
+	}{
 		"an unknown field": {
-			asYAML: "unknown: true\n",
-			asTOML: "unknown = true\n",
+			asYAML:  "unknown: true\n",
+			asTOML:  "unknown = true\n",
+			unknown: true,
 		},
 		"an unknown capability": {
-			asYAML: "cap:\n  egres:\n    return: true\n",
-			asTOML: "[cap.egres]\nreturn = true\n",
+			asYAML:  "cap:\n  egres:\n    return: true\n",
+			asTOML:  "[cap.egres]\nreturn = true\n",
+			unknown: true,
 		},
 		"a negative hello interval": {
 			asYAML: "cap:\n  babel:\n    hello: -1s\n",
@@ -266,8 +273,8 @@ func TestBothDecodersRefuseTheSameConfigurations(t *testing.T) {
 			asTOML: "[cap.table]\nreconcile = \"-1s\"\n",
 		},
 		"a negative capture grace": {
-			asYAML: "cap:\n  table:\n    capture_grace: -1s\n",
-			asTOML: "[cap.table]\ncapture_grace = \"-1s\"\n",
+			asYAML: "cap:\n  table:\n    grace: -1s\n",
+			asTOML: "[cap.table]\ngrace = \"-1s\"\n",
 		},
 		"a negative rekey interval": {
 			asYAML: "cap:\n  crypto:\n    rekey: { child: -1s }\n",
@@ -306,8 +313,9 @@ func TestBothDecodersRefuseTheSameConfigurations(t *testing.T) {
 			asTOML: "[cap.egress]\nadvertise = [\"::/0\"]\ntranslate = [{ from = \"::/0\", to = \"none\" }]\n",
 		},
 		"an egress class with a field it does not have": {
-			asYAML: "cap:\n  egress:\n    advertise: [\"0.0.0.0/0\"]\n    translate: [{ from: \"198.51.100.0/24\", to: none, via: \"198.51.100.1\" }]\n",
-			asTOML: "[cap.egress]\nadvertise = [\"0.0.0.0/0\"]\ntranslate = [{ from = \"198.51.100.0/24\", to = \"none\", via = \"198.51.100.1\" }]\n",
+			asYAML:  "cap:\n  egress:\n    advertise: [\"0.0.0.0/0\"]\n    translate: [{ from: \"198.51.100.0/24\", to: none, via: \"198.51.100.1\" }]\n",
+			asTOML:  "[cap.egress]\nadvertise = [\"0.0.0.0/0\"]\ntranslate = [{ from = \"198.51.100.0/24\", to = \"none\", via = \"198.51.100.1\" }]\n",
+			unknown: true,
 		},
 		"an egress class naming no to": {
 			asYAML: "cap:\n  egress:\n    advertise: [\"0.0.0.0/0\"]\n    translate: [{ from: \"198.51.100.0/24\" }]\n",
@@ -342,11 +350,17 @@ func TestBothDecodersRefuseTheSameConfigurations(t *testing.T) {
 		// beside an overlay, so a pair writing a local segment is refused for
 		// what it names rather than for the overlay's absence
 		t.Run(name, func(t *testing.T) {
-			if _, err := loadYAML(t, nodeYAML+"overlay: [203.0.113.0/24, 3fff:a::/36]\n"+pair.asYAML); err == nil {
+			_, err := loadYAML(t, nodeYAML+"overlay: [203.0.113.0/24, 3fff:a::/36]\n"+pair.asYAML)
+			if err == nil {
 				t.Errorf("yaml took %q", pair.asYAML)
+			} else if !pair.unknown && strings.Contains(err.Error(), "not found in type") {
+				t.Errorf("yaml refused %q as an unknown key: %v", pair.asYAML, err)
 			}
-			if _, err := loadTOML(t, overlayTOML+nodeTOML+pair.asTOML); err == nil {
+			_, err = loadTOML(t, overlayTOML+nodeTOML+pair.asTOML)
+			if err == nil {
 				t.Errorf("toml took %q", pair.asTOML)
+			} else if !pair.unknown && strings.Contains(err.Error(), "unknown field") {
+				t.Errorf("toml refused %q as an unknown key: %v", pair.asTOML, err)
 			}
 		})
 	}
@@ -429,6 +443,10 @@ func TestSpellingsThatAreNoKeyAreRefusedByThatSpelling(t *testing.T) {
 		{
 			block: "table", key: "localize", unknown: "assign_announced", value: "true", decoder: "kernel.Table",
 			effective: func(c *Config) any { return c.Cap.Table.Normalized().AssignAnnounced }, want: true,
+		},
+		{
+			block: "table", key: "grace", unknown: "capture_grace", value: `"20s"`, decoder: "kernel.Table",
+			effective: func(c *Config) any { return c.Cap.Table.Normalized().CaptureGrace.Duration() }, want: 20 * time.Second,
 		},
 	} {
 		for _, extension := range []string{".toml", ".yaml", ".json"} {

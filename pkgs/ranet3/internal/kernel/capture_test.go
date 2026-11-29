@@ -624,7 +624,7 @@ func TestCaptureGraceBelowTheFloorIsRefused(t *testing.T) {
 			if err == nil {
 				t.Fatal("a grace the reconciler cannot honor was accepted")
 			}
-			if !strings.Contains(err.Error(), "capture_grace") {
+			if !strings.Contains(err.Error(), "cap.table grace") {
 				t.Errorf("the refusal reads %q", err)
 			}
 		})

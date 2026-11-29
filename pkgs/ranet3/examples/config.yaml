@@ -93,7 +93,7 @@ dial:
 #     addresses: ["203.0.113.10/32"]
 #     localize: false
 #     reconcile: 30s
-#     capture_grace: 10s          # how long an announced default outlives the last live session, 1s floor
+#     grace: 10s                  # how long an announced default outlives the last live session, 1s floor
 #   Linux-only sourced routing refuses start and reload on other platforms.
 #   Its to destination is paired with each eligible source network.
 #     sourced: { to: ["2001:db8:ffff::/48"], id: 300 }

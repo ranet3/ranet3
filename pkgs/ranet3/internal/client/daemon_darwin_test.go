@@ -846,7 +846,7 @@ cap:
   table:
     localize: true
     reconcile: 1s
-    capture_grace: 1s
+    grace: 1s
 `, f.keyPath, f.trustPath, f.port, mode, announcedAddress.String(), announcedAddress4.String())
 	if err := os.WriteFile(f.path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
