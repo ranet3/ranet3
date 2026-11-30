@@ -214,6 +214,21 @@ let
       ) config.systemd.network.config.networkConfig
     );
   withNetworkd = host true { };
+  discoveryPort = builtins.head (
+    builtins.head (
+      lib.filter (match: match != null) (
+        map (line: builtins.match ".*DiscoveryPort[[:space:]]*=[[:space:]]*([0-9]+)" line) (
+          lib.splitString "\n" (builtins.readFile ../../pkgs/ranet3/internal/lan/constants.go)
+        )
+      )
+    )
+  );
+  firewall =
+    discover:
+    (host false {
+      networking.ranet3.openFirewall = true;
+      networking.ranet3.settings.link.discover = discover;
+    }).networking.firewall.allowedUDPPorts;
 in
 runCommand "ranet3-modules"
   {
@@ -251,6 +266,9 @@ runCommand "ranet3-modules"
     );
     networkdOff = foreign (host false { });
     networkdConf = withNetworkd.environment.etc."systemd/networkd.conf".text;
+    firewallOff = builtins.toJSON (firewall false);
+    firewallOn = builtins.toJSON (firewall true);
+    inherit discoveryPort;
     meta.platforms = lib.platforms.linux;
   }
   ''
@@ -362,6 +380,8 @@ runCommand "ranet3-modules"
     networkd "a host with networkd" "$networkdOn" '{"ManageForeignRoutingPolicyRules":false}'
     networkd "a host that sets the rules true" "$networkdOverridden" '{"ManageForeignRoutingPolicyRules":true}'
     networkd "a host without networkd" "$networkdOff" '{}'
+    same "discovery firewall off" "$firewallOff" '[13000]'
+    same "discovery firewall port" "$firewallOn" "[13000,$discoveryPort]"
     if ! grep -q -x 'ManageForeignRoutingPolicyRules=false' <<< "$networkdConf"; then
       echo "networkd.conf of a host with networkd reads:" >&2
       echo "$networkdConf" >&2
