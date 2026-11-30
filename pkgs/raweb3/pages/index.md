@@ -1,11 +1,11 @@
 ---
 # SPDX-FileCopyrightText: 2026 Yifei Sun
 # SPDX-License-Identifier: CC-BY-4.0
-title: "ranet3"
+title: "RANet3"
 description: "High performance policy routed IPsec mesh SD-WAN with userspace ESP, IKEv2, an embedded Babel speaker and SRv6 steering."
 created: 2026-10-06
-updated: 2026-11-02
-vetted: 2026-11-02
+updated: 2026-11-30
+vetted: 2026-12-01
 layout: bare
 og:
   title: "Mesh network, reimagined."
@@ -39,7 +39,7 @@ og:
 <details class="fold">
 <summary class="row"><span class="text-mute">01</span><span>Interoperability<small>Peers only need standard IKEv2, ESP, Babel and SRv6.</small></span></summary>
 <div>
-<p class="callout mt-0">Common mesh VPN and SD-WAN tools (Tailscale, NetBird, ZeroTier, Nebula, etc.) admit only nodes that run their own agent, and ranet3 runs beside them on the same host.</p>
+<p class="callout mt-0">Common mesh VPN and SD-WAN tools (Tailscale, NetBird, ZeroTier, Nebula, etc.) admit only nodes that run their own agent, and RANet3 runs beside them on the same host.</p>
 <p class="mt-[1.2em] text-fg2">Interoperability is checked against:</p>
 <dl class="terms">
 <dt>strongSwan</dt>
@@ -47,13 +47,13 @@ og:
 <dt>BIRD</dt>
 <dd>Babel routes with RTT metrics, matched route for route</dd>
 <dt>Linux</dt>
-<dd>Kernel seg6local acts on the SRv6 headers ranet3 writes</dd>
+<dd>Kernel seg6local acts on the SRv6 headers RANet3 writes</dd>
 </dl>
 <p class="note">Any other router or switch that supports IKEv2 with Ed25519 keys, Babel and SRv6 should interoperate as well.</p>
 </div>
 </details>
 <details class="fold">
-<summary class="row"><span class="text-mute">02</span><span>Latency aware routing<small>Babel measures the round trip of every link and routes through a relay whenever the direct link is slower.</small></span></summary>
+<summary class="row"><span class="text-mute">02</span><span>Latency aware routing<small>Babel can derive round-trip samples from qualifying Hello and IHU timestamp exchanges, and routes through a relay when that path's cost is clearly lower than the direct link's, or when the direct link fails and a relay path is usable.</small></span></summary>
 <div>
 <figure class="mt-[.6em]">
 <svg width="100%" height="176" role="img" aria-label="Nodes A and C linked directly at 265 ms and through relay B at 40 ms per hop, with traffic taking the relay" class="block overflow-visible">
@@ -72,7 +72,7 @@ og:
 </svg>
 <figcaption class="mt-[1em] flex flex-wrap gap-x-[3ch] text-fg2"><span><span class="mr-[1ch] inline-block w-[3ch] border-t-2 align-middle border-acc"></span>Chosen path through B, 80 ms</span><span><span class="mr-[1ch] inline-block w-[3ch] border-t-2 align-middle border-dashed border-bar"></span>Direct link, 265 ms</span></figcaption>
 </figure>
-<p class="mt-[1em] text-fg2">RTT is measured continuously, and packet loss and outages count against a link. Traffic always takes the fastest path, moving back to the direct link once it is faster again.</p>
+<p class="mt-[1em] text-fg2">Round-trip time comes from samples taken when a peer's Hello and IHU carry valid timestamps, and packet loss and outages count against a link. While the current path stays usable, traffic moves only when another path's current cost is lower and its smoothed cost is better by more than a margin, so near-equal routes do not flap. A path that fails is replaced by the best usable alternative if one exists, and traffic moves back to the direct link by the same rules.</p>
 </div>
 </details>
 <details class="fold">
