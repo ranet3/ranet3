@@ -457,6 +457,7 @@ func TestDebugViewsCarryNoKeyOfALiveSession(t *testing.T) {
 				control.PathDebugUpDown:   c.DebugUpDown(),
 				control.PathDebugTrust:    c.DebugTrust(),
 			}
+			views[control.PathDebugDiscovery] = c.DebugDiscovery()
 			// an end holds the replaced SA from before the walk, drops it once
 			// and never takes it back, so one held after the reads was held
 			// during them

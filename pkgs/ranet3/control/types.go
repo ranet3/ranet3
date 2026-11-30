@@ -977,5 +977,6 @@ type Peer struct {
 	Connected bool `json:"connected"`
 	// Generated marks a peer that dial.all derived from the signed trust
 	// document rather than one written in the config file.
-	Generated bool `json:"generated"`
+	Generated bool             `json:"generated"`
+	Discovery []DiscoveryEntry `json:"discovery,omitempty"`
 }
