@@ -10,7 +10,7 @@ const PathDebugDNS = PathDebug + "dns"
 func init() { debugRead(PathDebugDNS, "dns", DNSSource.DebugDNS) }
 
 // DNSSource reports the host-only resolver of cap.dns, its answer view and
-// the routing refusal of Q6
+// the membership holds
 type DNSSource interface {
 	DebugDNS() DNSDebug
 }

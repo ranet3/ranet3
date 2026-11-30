@@ -89,7 +89,7 @@ func (c *Client) stopResolver() {
 }
 
 // DebugDNS is the resolver's zone, listeners and answer view as the serving
-// state and the running resolver hold them, and the holds of Q6
+// state and the running resolver hold them, and the membership holds
 func (c *Client) DebugDNS() control.DNSDebug {
 	view := c.serving.Load()
 	var d control.DNSDebug
