@@ -21,8 +21,10 @@ func trustLine(t *TrustStatus) string {
 		}
 		return t.Path + ", no snapshot"
 	}
-	line := fmt.Sprintf("%s, height %d, %d nodes in %d organizations, %d sharing a key",
-		t.Path, *t.Height, *t.Nodes, *t.Organizations, *t.Shared)
+	line := fmt.Sprintf("%s, height %d", t.Path, *t.Height)
+	if t.Nodes != nil && t.Organizations != nil && t.Shared != nil {
+		line += fmt.Sprintf(", %d nodes in %d organizations, %d sharing a key", *t.Nodes, *t.Organizations, *t.Shared)
+	}
 	if t.Refused != nil {
 		if t.Refused.Height != nil {
 			line += fmt.Sprintf(", refused height %d (%s)", *t.Refused.Height, t.Refused.Reason)
@@ -103,8 +105,10 @@ func RenderTrustDebug(w io.Writer, d TrustDebug) {
 			[]string{"Digest", d.Digest},
 			[]string{"Algorithm", fmt.Sprintf("%s (%d)", d.Algorithm, algorithm)},
 			[]string{"Key", d.Key},
-			[]string{"Read at", d.ReadAt},
-			[]string{"Nodes", fmt.Sprintf("%d in %d organizations, %d sharing a key", *d.Nodes, *d.Organizations, *d.Shared)})
+			[]string{"Read at", d.ReadAt})
+		if d.Nodes != nil && d.Organizations != nil && d.Shared != nil {
+			rows = append(rows, []string{"Nodes", fmt.Sprintf("%d in %d organizations, %d sharing a key", *d.Nodes, *d.Organizations, *d.Shared)})
+		}
 	}
 	if d.Refused != nil {
 		refusal := d.Refused.Reason

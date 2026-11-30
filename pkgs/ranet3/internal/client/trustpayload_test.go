@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/statefile"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
@@ -103,5 +104,29 @@ func TestTrustStatusCountsOnlyRecordsWithSharedKeys(t *testing.T) {
 		status.Nodes == nil || *status.Nodes != 3 ||
 		status.Organizations == nil || *status.Organizations != 2 {
 		t.Fatalf("two records share one key and a third has its own key: %+v", status)
+	}
+}
+
+// DebugTrust answers with the configured path alone where the serving result
+// has no debug view, which Status gives only for a refused start
+func TestDebugTrustWithoutDebugViewShowsOnlyThePath(t *testing.T) {
+	cfg := &config.Config{Auth: config.Auth{Trust: "/etc/ranet3/trust.cose"}}
+	result := TrustResult{Start: true, Row: trustdoc.D1}
+	if result.Debug(cfg) != nil {
+		t.Fatal("the result has a debug view, so this measures nothing")
+	}
+	c := &Client{}
+	c.serving.Store(&servingState{cfg: cfg, result: result})
+	var got control.TrustDebug
+	func() {
+		defer func() {
+			if panicked := recover(); panicked != nil {
+				t.Errorf("DebugTrust panicked: %v", panicked)
+			}
+		}()
+		got = c.DebugTrust()
+	}()
+	if want := (control.TrustDebug{Path: cfg.Auth.Trust}); got != want {
+		t.Fatalf("debug view %+v, want %+v", got, want)
 	}
 }
