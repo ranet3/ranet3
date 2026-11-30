@@ -4,7 +4,7 @@
 title: "Path MTU"
 description: "How each session finds the largest packet its path carries, and what happens to a packet that does not fit."
 created: 2026-10-16
-updated: 2026-11-25
+updated: 2026-11-30
 order: 65
 ---
 
@@ -80,7 +80,7 @@ The budget always stays between 1280 bytes and `link.mtu`.
 | Raise interval               | 10 minutes | `PMTU_RAISE_TIMER` of RFC 8899                                  |
 
 RFC 8899 recommends a probe timeout over 15 seconds. A search through 12 sizes
-would then take minutes, so ranet3 waits 6 seconds.
+would then take minutes, so RANet3 waits 6 seconds.
 
 ### Paths under 1280 bytes
 
@@ -123,8 +123,8 @@ the segments [segment routing](segment-routing.md#waypoints-and-packet-size)
 lists with a Packet Too Big about the segment itself.
 
 ICMP answers are held to 2 limits. Their intervals, burst and cap are the Linux
-kernel's defaults, since ranet3 sends what the kernel sent before. The number of
-sources a node keeps buckets for is ranet3's own:
+kernel's defaults, since RANet3 sends what the kernel sent before. The number of
+sources a node keeps buckets for is RANet3's own:
 
 - **Per source**: every ICMP error but Packet Too Big and fragmentation needed,
   such as the Time Exceeded and Parameter Problem a refused segment gets and
@@ -147,7 +147,7 @@ for.
 An answer draws from the limits only once its packet is one an error may answer,
 and is built only once it has drawn. A packet no error may answer, such as an
 ICMP error, spends nothing of either. Neither does a packet to a multicast
-group, which ranet3 answers with no Packet Too Big, as
+group, which RANet3 answers with no Packet Too Big, as
 [the deviations](design/protocol-deviations.md#icmp-answers) list. A flood past
 a limit costs no answer built. The cap is read first, and an answer it holds
 back spends nothing of its source's bucket. A packet that would be answered past
