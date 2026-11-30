@@ -169,6 +169,8 @@ type routePlatform struct {
 	// ours on lo0 at, so one at a prefix a reload took out of the overlay
 	// stays ours to delete. Pruned by every dump, as covering is.
 	holds map[netip.Prefix]bool
+	// members is each key a membership hold refuses, which goes in apart as an overlay hold does
+	members map[netip.Prefix]bool
 }
 
 func newPlatform(t Table, rt Runtime) (platform, error) {
@@ -748,12 +750,17 @@ func standsInForASource(r Route) bool { return r.Source.IsValid() }
 func holdsAgainstTheFIB(r Route) bool { return r.Unreachable }
 
 // heldApart reports an overlay hold, which goes on lo0 in the rejects' shape:
-// a hold with no source at a key of the overlay in force or at one this
-// process held a hold at
+// a hold with no source at a key of the overlay in force, at one a membership
+// hold refuses, or at one this process held a hold at. Scoped beneath the
+// host's default or a longer host route on another interface, a membership
+// hold would leave an unbound send to its address by that route.
 func (p *routePlatform) heldApart(r Route) bool {
 	return r.Unreachable && !r.Scoped && !r.Source.IsValid() &&
-		(p.holds[r.Destination] || p.overlaid[r.Destination])
+		(p.holds[r.Destination] || p.overlaid[r.Destination] || p.members[r.Destination])
 }
+
+// holdApart takes the keys of the membership hold for the pass's scopeRoute
+func (p *routePlatform) holdApart(keys []netip.Prefix) { p.members = keySet(keys) }
 
 // rewritesOwnRoutes stands for XNU's rewrite of a host route out of the tun at
 // an address of the tun's, a hold or a reachable one, scoped or not. In IPv6

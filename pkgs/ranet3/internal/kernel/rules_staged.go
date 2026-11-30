@@ -362,8 +362,9 @@ const (
 // staged under fallback = "none" alone, which stand from the start's entry on, so the host's traffic stays refused at the FIB,
 // where no filter's state decides it: elsewhere 5490 and 5400 go in with the release's first adds and 5450 with its late ones. No
 // staged rule but 5110 at a prefix its hold answers whole looks main or the mesh's table up, and before the commit point no rule of
-// the release looks the mesh's table up, so no destination outside the overlay leaves another way than a completed down sends it,
-// and no take-back can leave 5420 without 5410.
+// the release looks the mesh's table up but 5397 at a host address a membership hold refuses, where 5398, which comes in ahead of
+// it, ends whatever the table leaves unanswered, so no destination outside the overlay leaves another way than a completed down
+// sends it, and no take-back can leave 5420 without 5410.
 var startOrder = []struct {
 	priority uint32
 	step     startStep
@@ -374,6 +375,8 @@ var startOrder = []struct {
 	{priorityOverlay, stepStaged, false},
 	{priorityMeshEnd, stepFirst, true},
 	{priorityUnderlayPastMesh, stepFirst, true},
+	{priorityHeldUnreachable, stepFirst, false},
+	{priorityHeldLookup, stepFirst, false},
 	{priorityUplinkSource, stepFirst, false},
 	{priorityMain, stepFirst, false},
 	{priorityLinkSource, stepFirst, false},

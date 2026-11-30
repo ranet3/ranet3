@@ -2041,7 +2041,8 @@ func TestStartOrderHoldsEveryDerivedPriority(t *testing.T) {
 		{on: true, network: links, forwarded: []string{"eth1"}, fallback: true, own: own, lan: own},
 		{on: true, network: links, forwarded: []string{"eth1"}, fallback: true, unaddressed: []Family{FamilyIPv4, FamilyIPv6}},
 	} {
-		for _, rule := range derivedRules(DefaultTable, downOverlay, own, exit) {
+		held := []netip.Addr{netip.MustParseAddr("192.0.2.9"), netip.MustParseAddr("2001:db8:9::9")}
+		for _, rule := range append(derivedRules(DefaultTable, downOverlay, own, exit), heldRules(DefaultTable, held)...) {
 			seen[rule.Priority] = true
 			for _, refusing := range []bool{false, true} {
 				if stepOf(rule.Priority, refusing) == stepNone {

@@ -58,6 +58,33 @@ import (
 // and 5435 out, so the host's own unmarked lookups from the uplink's addresses
 // and networks meet 5440, 5445 and 5450 rather than main, but for a route of
 // main longer than /0, which 5410 still takes.
+// heldRules is the exact-key pair for each host address a membership hold
+// refuses routing to, in each family: 5398 failing the lookup as unreachable,
+// then 5397 looking the mesh's table up, the order a pass adds them in. A
+// main route longer than /0 covering the address answers at 5410 ahead of the
+// mesh's table, in modes 2 and 3 a lookup from an uplink address answers at
+// 5405, and in IPv6 the sourced block's 5401 looks main up, so the pair stands
+// ahead of all three. While the hold's unreachable route is in the mesh's
+// table 5397 ends the lookup there, and wherever it is missing 5398 ends it,
+// so neither a failed install nor a later delete of the route opens the
+// address to main.
+func heldRules(id schema.TableID, held []netip.Addr) []Rule {
+	var out []Rule
+	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
+		for _, address := range held {
+			if familyOf(address) != family {
+				continue
+			}
+			key := schema.PrefixFrom(netip.PrefixFrom(address, address.BitLen()))
+			out = append(out,
+				Rule{Family: family, Priority: priorityHeldUnreachable, To: key, action: actionUnreachable},
+				Rule{Family: family, Priority: priorityHeldLookup, To: key, Table: id},
+			)
+		}
+	}
+	return out
+}
+
 func derivedRules(id schema.TableID, overlay []schema.Prefix, own []netip.Prefix, exit exitView) []Rule {
 	var out []Rule
 	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {

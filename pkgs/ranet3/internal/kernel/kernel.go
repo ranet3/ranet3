@@ -820,7 +820,11 @@ type Reconciler struct {
 	network, gained chan struct{}
 	// firstPass closes once the loop's first pass or withdrawal has ended
 	firstPass chan struct{}
-	finished  chan struct{}
+	// held is each host address a membership hold refuses routing to, see SetHeld
+	held atomic.Pointer[[]netip.Addr]
+	// holdWake carries a SetHeld's reply to the loop, which answers it after its next pass
+	holdWake chan chan error
+	finished chan struct{}
 	// firstPassErr is published before firstPass closes for synchronous starts.
 	firstPassErr atomic.Pointer[error]
 	// inForce is the last confirmed table as another goroutine reads it.
@@ -1085,6 +1089,7 @@ func newReconciler(t Table, rt Runtime, addresses []netip.Prefix, src RouteSourc
 		network:   make(chan struct{}, 1),
 		gained:    make(chan struct{}, 1),
 		firstPass: make(chan struct{}),
+		holdWake:  make(chan chan error, 1),
 		finished:  make(chan struct{}),
 	}
 	if t.Sourced != nil {
@@ -1274,6 +1279,64 @@ func (r *Reconciler) SetTable(t Table, overlay []schema.Prefix, announced []neti
 	return nil
 }
 
+// SetHeld hands the reconciler each host address a membership hold refuses
+// routing to (Q6), whose exact-key rules every pass derives beside the rest,
+// heldRules's pair, while the mesh's table carries each address's unreachable
+// route from the speaker's hold. Where the reconciler runs it returns once a
+// pass has applied the set and read its rules back, with that pass's error,
+// so a reload guards a key before it publishes the snapshot that allocates
+// it. Where it is off or has not finished its first pass, that pass applies
+// the set.
+func (r *Reconciler) SetHeld(addresses []netip.Addr) error {
+	held := slices.Clone(addresses)
+	slices.SortFunc(held, netip.Addr.Compare)
+	held = slices.Compact(held)
+	r.held.Store(&held)
+	if !r.enabled.Load() {
+		return nil
+	}
+	select {
+	case <-r.firstPass:
+	default:
+		return nil
+	}
+	done := make(chan error, 1)
+	select {
+	case r.holdWake <- done:
+	case <-r.finished:
+		return ErrStopping
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-r.finished:
+		return ErrStopping
+	}
+}
+
+// heldNow is the set SetHeld last handed over
+func (r *Reconciler) heldNow() []netip.Addr {
+	if held := r.held.Load(); held != nil {
+		return *held
+	}
+	return nil
+}
+
+// holder is a platform that keeps a membership hold's keys apart from the
+// rest of its holds, which darwin does
+type holder interface {
+	holdApart(keys []netip.Prefix)
+}
+
+// hostKeys is each address's host prefix
+func hostKeys(addresses []netip.Addr) []netip.Prefix {
+	keys := make([]netip.Prefix, 0, len(addresses))
+	for _, address := range addresses {
+		keys = append(keys, netip.PrefixFrom(address, address.BitLen()))
+	}
+	return keys
+}
+
 // ErrStopping is SetTable's refusal once Run has begun its last withdrawal, which reads the capability it took before then
 var ErrStopping = errors.New("kernel: the reconciler is stopping, so it takes no reloaded cap.table")
 
@@ -1430,6 +1493,8 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	r.trigger = "start"
 	var replied chan error
 	var keptHold bool
+	// heldReply is a SetHeld waiting on the pass the loop runs next
+	var heldReply chan error
 	for ctx.Err() == nil {
 		var firstErr error
 		switch {
@@ -1493,6 +1558,10 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			replied <- firstErr
 			replied = nil
 		}
+		if heldReply != nil {
+			heldReply <- firstErr
+			heldReply = nil
+		}
 		if r.activeReload != nil {
 			if firstErr != nil {
 				firstErr = r.restoreSourcedReload(firstErr)
@@ -1531,6 +1600,8 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			} else if r.enabled.Load() {
 				r.trigger = "enable"
 			}
+		case heldReply = <-r.holdWake:
+			r.trigger = "hold"
 		case <-r.reload:
 			r.trigger = "reload"
 			if r.adopt() {
@@ -1896,7 +1967,7 @@ func (r *Reconciler) applyRules(v *ruleView, own []netip.Prefix, exit exitView, 
 		r.reportRules(v, last)
 		return errors.Join(v.errs...)
 	}
-	ruleSet := derivedRules(r.table.ID, r.rt.Overlay, own, exit)
+	ruleSet := append(derivedRules(r.table.ID, r.rt.Overlay, own, exit), heldRules(r.table.ID, r.heldNow())...)
 	r.derived.Store(&ruleSet)
 	if slices.ContainsFunc(v.rules, isDownRule) {
 		r.applyRulesDown(v, ruleSet)
@@ -1930,6 +2001,9 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 	cover, _ := r.plat.(coverer)
 	if cover != nil {
 		cover.cover(r.rt.Overlay, families, addressless, hosts)
+	}
+	if holds, ok := r.plat.(holder); ok {
+		holds.holdApart(hostKeys(r.heldNow()))
 	}
 	r.routesListed = false
 	actual, err := r.plat.Routes()

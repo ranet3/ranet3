@@ -55,6 +55,17 @@ const (
 	// priorityUnderlayPastMesh is the goto the underlay's mark matches, to
 	// priorityMeshEnd.
 	priorityUnderlayPastMesh = 5400
+	// priorityHeldLookup looks the mesh's table up for each host address a
+	// membership hold refuses routing to, where the hold's unreachable route
+	// answers, ahead of 5405 and 5410, either of which would otherwise answer
+	// the address from main (see SetHeld). It stands ahead of 5399 too, since
+	// in IPv6 the sourced block takes 5399 and 5401 to 5404 and 5401 looks main
+	// up, so an underlay packet to a held address meets it as well.
+	priorityHeldLookup = 5397
+	// priorityHeldUnreachable fails as unreachable every lookup of a held host
+	// address the mesh's table left unanswered, so the hold stands while its
+	// route is missing.
+	priorityHeldUnreachable = 5398
 	// priorityUplinkSource looks main up, in modes 2 and 3, for the host's own
 	// packet from an address of a link outside the mesh.
 	priorityUplinkSource = 5405
