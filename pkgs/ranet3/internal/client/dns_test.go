@@ -333,6 +333,15 @@ func TestAnswerViewSerial(t *testing.T) {
 	if next := answerView(f.cfg, moved, at.Add(time.Minute), first); next.Serial() != first.Serial()+60 {
 		t.Fatalf("serial %d", next.Serial())
 	}
+	// RFC 1982 section 3, a serial past the wrap is greater, and one 2^31-1 behind is smaller
+	late := answerView(f.cfg, x, time.Unix(1<<32-16, 0), nil)
+	if next := answerView(f.cfg, moved, time.Unix(1<<32+5, 0), late); next.Serial() != 5 {
+		t.Fatalf("serial %d past the wrap from %d", next.Serial(), late.Serial())
+	}
+	ahead := answerView(f.cfg, x, at.Add((1<<31-1)*time.Second), nil)
+	if next := answerView(f.cfg, moved, at, ahead); next.Serial() != ahead.Serial()+1 {
+		t.Fatalf("serial %d after %d with the clock 2^31-1 seconds behind", next.Serial(), ahead.Serial())
+	}
 	off := *f.cfg
 	off.Cap.DNS = nil
 	if answerView(&off, x, at, first) != nil || answerView(f.cfg, nil, at, nil) != nil {

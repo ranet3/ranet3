@@ -1408,8 +1408,6 @@ func fullConfig() Config {
 	}
 }
 
-// leafConfig is fullConfig running cap.exit, with what makes fullConfig an exit
-// taken out, since the loader refuses cap.exit on an exit
 // dnsBlock is a cap.dns block where this platform loads one, and nil where it refuses the block
 func dnsBlock() *dns.Config {
 	block := &dns.Config{Zone: "mesh.example.org"}
@@ -1419,6 +1417,8 @@ func dnsBlock() *dns.Config {
 	return block
 }
 
+// leafConfig is fullConfig running cap.exit, with what makes fullConfig an exit
+// taken out, since the loader refuses cap.exit on an exit
 func leafConfig() Config {
 	leaf := fullConfig()
 	leaf.Cap.Egress = nil
@@ -1446,7 +1446,7 @@ func TestEveryWrittenFieldSurvivesEachEncoder(t *testing.T) {
 	every := fullConfig()
 	every.Cap.Exit = leafConfig().Cap.Exit
 	every.Cap.Table.Sourced = &kernel.Sourced{To: []schema.Prefix{schema.MustPrefix("2001:db8:ffff::/48")}, ID: 300}
-	// written where the platform loads it, which dnsBlock decides
+	// the schema check reads the field whether or not this platform loads it
 	every.Cap.DNS = &dns.Config{Zone: "mesh.example.org"}
 	if missing := unwritten(reflect.ValueOf(every), ""); len(missing) > 0 {
 		t.Fatalf("fullConfig and leafConfig leave %d field(s) at zero, so no encoder below is asked to carry them: %s",

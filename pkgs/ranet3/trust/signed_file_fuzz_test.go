@@ -85,7 +85,6 @@ func FuzzSignedFile(f *testing.F) {
 				t.Fatalf("authenticated document did not encode: %v", err)
 			}
 		}
-		// Vary a valid document independently of whether the input is signed.
 		current := payload
 		if len(data) > 0 {
 			current.Document.Nodes = []Node{{Name: "unit/n", Endpoints: []Endpoint{{Family: "ip4", Port: uint32(data[0]) + 1}}}}
