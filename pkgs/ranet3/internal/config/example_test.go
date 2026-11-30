@@ -154,9 +154,9 @@ func TestShippedExamplesParse(t *testing.T) {
 	}
 }
 
-// an example writes an option beside the value the node runs without it
-// the offering profile includes the documented defaults of cap.table, cap.egress and cap.crypto, even when another profile uses an exit
-// link.mtu, the speaker's two intervals and its cost, the reconcile interval, the capture grace, an exit's share of flows, the replay window and the four cap.crypto lists are the ones documented
+// An example writes an option beside the value the node runs without it.
+// The offering profile includes the documented defaults of cap.table,
+// cap.egress and cap.crypto, even when another profile uses an exit instead.
 func TestExamplesDocumentTheDefaultsTheNodeRuns(t *testing.T) {
 	for name := range examples {
 		if uncommentable[name] {
