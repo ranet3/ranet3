@@ -208,6 +208,7 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	if answers != oldView.answers {
 		emitAnswerEvents(c.events, answers)
 	}
+	c.runResolver(cfg)
 	// every exchange from here reads the cap.crypto lists just stored
 	// and every live session checks the SAs it holds against them
 	c.sessions.resuite()

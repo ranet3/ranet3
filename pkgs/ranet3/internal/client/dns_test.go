@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -20,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/internal/babel"
@@ -337,5 +340,115 @@ func TestAnswerViewSerial(t *testing.T) {
 	zone.Cap.DNS = &dns.Config{Zone: "other.example.org"}
 	if next := answerView(&zone, x, at, first); next == first || next.Zone().String() != "other.example.org." {
 		t.Fatalf("a zone change kept the view %+v", next)
+	}
+}
+
+// resolverPort is a port UDP leaves free on 127.0.0.153 and ::1, as far as a probe tells
+func resolverPort(t *testing.T) uint16 {
+	t.Helper()
+	for range 20 {
+		probe, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.153")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := probe.LocalAddr().(*net.UDPAddr).Port
+		probe.Close()
+		if other, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv6loopback, Port: port}); err == nil {
+			other.Close()
+			return uint16(port)
+		}
+	}
+	t.Fatal("no port is free in both families")
+	return 0
+}
+
+// lookup asks the resolver at port for name's A record over UDP, and answers its rcode and addresses
+func lookup(t *testing.T, port uint16, name string) (dnsmessage.RCode, []netip.Addr, error) {
+	t.Helper()
+	builder := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 7})
+	_ = builder.StartQuestions()
+	_ = builder.Question(dnsmessage.Question{Name: dnsmessage.MustNewName(name), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET})
+	query, err := builder.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialUDP("udp", nil, &net.UDPAddr{IP: net.ParseIP("127.0.0.153"), Port: int(port)})
+	if err != nil {
+		return 0, nil, err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
+	if _, err := conn.Write(query); err != nil {
+		return 0, nil, err
+	}
+	buffer := make([]byte, 1232)
+	n, err := conn.Read(buffer)
+	if err != nil {
+		return 0, nil, err
+	}
+	var reply dnsmessage.Message
+	if err := reply.Unpack(buffer[:n]); err != nil {
+		return 0, nil, err
+	}
+	var addresses []netip.Addr
+	for _, answer := range reply.Answers {
+		if a, ok := answer.Body.(*dnsmessage.AResource); ok {
+			addresses = append(addresses, netip.AddrFrom4(a.A))
+		}
+	}
+	return reply.Header.RCode, addresses, nil
+}
+
+func TestResolverFollowsCapDNSAcrossReloads(t *testing.T) {
+	f := newDNSFixture(t)
+	f.c.resolverPort = resolverPort(t)
+	t.Cleanup(f.c.stopResolver)
+	f.c.runResolver(f.cfg)
+	local := []netip.Addr{netip.MustParseAddr("192.0.2.1")}
+	if rcode, got, err := lookup(t, f.c.resolverPort, "local."+dnsTestZone+"."); err != nil || rcode != dnsmessage.RCodeSuccess || !slices.Equal(got, local) {
+		t.Fatalf("local answered %v %v, %v", rcode, got, err)
+	}
+	// an accepted snapshot reaches the running resolver
+	if err := os.WriteFile(f.trustPath, f.successor(t, dnsDocument(f.deviceKey, "192.0.2.2")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.ReloadFrom(f.configPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, err := lookup(t, f.c.resolverPort, "gateway."+dnsTestZone+"."); err != nil || !slices.Equal(got, []netip.Addr{netip.MustParseAddr("192.0.2.2")}) {
+		t.Fatalf("gateway answered %v, %v after its acceptance", got, err)
+	}
+	// a zone change answers under the new zone at once, and the old one is refused
+	moved := *f.cfg
+	moved.Cap.DNS = &dns.Config{Zone: "other.example.org"}
+	writeConfig(t, f.configPath, &moved)
+	if err := f.c.ReloadFrom(f.configPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, err := lookup(t, f.c.resolverPort, "local.other.example.org."); err != nil || !slices.Equal(got, local) {
+		t.Fatalf("local under the new zone answered %v, %v", got, err)
+	}
+	if rcode, _, err := lookup(t, f.c.resolverPort, "local."+dnsTestZone+"."); err != nil || rcode != dnsmessage.RCodeRefused {
+		t.Fatalf("the old zone answered %v, %v", rcode, err)
+	}
+	// removing cap.dns stops the resolver, and adding it back starts one
+	off := moved
+	off.Cap.DNS = nil
+	writeConfig(t, f.configPath, &off)
+	if err := f.c.ReloadFrom(f.configPath); err != nil {
+		t.Fatal(err)
+	}
+	if f.c.serving.Load().answers != nil {
+		t.Fatal("a view outlived cap.dns")
+	}
+	if _, _, err := lookup(t, f.c.resolverPort, "local.other.example.org."); err == nil {
+		t.Fatal("a resolver answered after cap.dns was removed")
+	}
+	writeConfig(t, f.configPath, f.cfg)
+	if err := f.c.ReloadFrom(f.configPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, err := lookup(t, f.c.resolverPort, "local."+dnsTestZone+"."); err != nil || !slices.Equal(got, local) {
+		t.Fatalf("the restarted resolver answered %v, %v", got, err)
 	}
 }

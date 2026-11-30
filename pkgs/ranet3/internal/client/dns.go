@@ -54,3 +54,35 @@ func emitAnswerEvents(bus *events.Bus, view *dns.View) {
 		bus.Emit("dns.owner.withheld", "", slog.String("label", withheld.Label), slog.String("identities", strings.Join(identities, ",")), slog.String("reason", withheld.Reason))
 	}
 }
+
+// runResolver starts the resolver where cfg carries cap.dns and none runs,
+// and stops the running one where cfg carries none. The resolver loads each
+// answer's view from the serving state, so a zone change or an accepted
+// snapshot reaches it with no restart.
+func (c *Client) runResolver(cfg *config.Config) {
+	c.resolverMu.Lock()
+	defer c.resolverMu.Unlock()
+	switch {
+	case cfg.Cap.DNS != nil && c.resolver == nil:
+		port := c.resolverPort
+		if port == 0 {
+			port = dns.Port
+		}
+		c.resolver = dns.NewServer(port, func() *dns.View { return c.serving.Load().answers }, func(kind string, attrs ...slog.Attr) {
+			c.events.Emit(kind, "", attrs...)
+		})
+	case cfg.Cap.DNS == nil && c.resolver != nil:
+		c.resolver.Close()
+		c.resolver = nil
+	}
+}
+
+// stopResolver stops the resolver where one runs
+func (c *Client) stopResolver() {
+	c.resolverMu.Lock()
+	defer c.resolverMu.Unlock()
+	if c.resolver != nil {
+		c.resolver.Close()
+		c.resolver = nil
+	}
+}

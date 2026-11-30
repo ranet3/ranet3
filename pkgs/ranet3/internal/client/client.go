@@ -45,6 +45,13 @@ import (
 type Client struct {
 	Mesh *netstack.Mesh
 
+	// resolver answers cap.dns on this host, nil without the block, and
+	// resolverMu serializes its start and stop, taking no other lock
+	resolverMu sync.Mutex
+	resolver   *dns.Server
+	// resolverPort is the port it listens on, dns.Port where zero, which a test replaces
+	resolverPort uint16
+
 	// serving is one published configuration, verified snapshot and index.
 	// reloadMu owns loader effects.
 	serving    atomic.Pointer[servingState]
@@ -318,6 +325,7 @@ func New(cfg *config.Config, dir string, bus *events.Bus) (_ *Client, err error)
 	warnKeyless(cfg, result.Index)
 	emitTrustEvents(bus, result)
 	emitAnswerEvents(bus, c.serving.Load().answers)
+	c.runResolver(cfg)
 	return c, nil
 }
 
@@ -568,6 +576,7 @@ func (c *Client) syncSpeaker() {
 // the shared watcher are gone before the watcher closes.
 func (c *Client) Close() {
 	c.cancel()
+	c.stopResolver()
 	_ = c.hub.Close()
 	if c.network != nil {
 		_ = c.network.Close()
