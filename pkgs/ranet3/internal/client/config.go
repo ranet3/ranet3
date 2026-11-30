@@ -90,16 +90,6 @@ func checkTrustBase(cfg *config.Config) error {
 	return refuseEgressAdvertisedUnconditionally(cfg)
 }
 
-// ValidateTrustReplacement checks a verified candidate with startup's
-// membership refusal policy without changing the running serving state.
-func ValidateTrustReplacement(cfg *config.Config, key ed25519.PrivateKey, x *trustdoc.Index) error {
-	if err := checkTrustBase(cfg); err != nil {
-		return err
-	}
-	_, err := checkTrustMembership(cfg, key, x)
-	return err
-}
-
 func checkTrustMembership(cfg *config.Config, key ed25519.PrivateKey, x *trustdoc.Index) ([]error, error) {
 	result, err := checkMembership(cfg, key, trustMembers{x})
 	if err != nil {
