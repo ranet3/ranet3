@@ -45,6 +45,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/egress"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
+	"ranet3.com/pkgs/ranet3/internal/lan"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/srv6"
@@ -118,7 +119,8 @@ type Link struct {
 	// never needs it: it has no reachable address to be dialed at, and an open
 	// listener is the one surface an unauthenticated peer can reach. A full
 	// mesh needs it on, since every node both dials and answers.
-	Listen bool `yaml:"listen,omitempty" json:"listen,omitempty" toml:"listen,omitempty"`
+	Listen   bool `yaml:"listen,omitempty" json:"listen,omitempty" toml:"listen,omitempty"`
+	Discover bool `yaml:"discover,omitempty" json:"discover,omitempty" toml:"discover,omitempty"`
 	// TUN names an existing device to attach to, or the device to create when
 	// it does not exist.
 	// empty takes the platform's default, ranet3 on linux and the next free utun on darwin
@@ -900,6 +902,8 @@ func (c *Config) validateNode() error {
 		// encapsulation MUST NOT be done on port 500". A peer on 500 would
 		// read the marker as the start of a header.
 		return errors.New("config: link.port 500 cannot carry UDP-encapsulated IKE, use 4500 or a private port")
+	case c.Link.Port == lan.DiscoveryPort:
+		return fmt.Errorf("config: link.port %d is reserved for link.discover", lan.DiscoveryPort)
 	case len(c.Link.Endpoints) == 0:
 		return errors.New("config: at least one link.endpoints entry is required")
 	case len(c.Auth.Keys) == 0:

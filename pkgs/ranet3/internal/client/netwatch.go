@@ -56,6 +56,7 @@ func (c *Client) followNetwork(ctx context.Context) {
 				c.events.Emit("network.read", "", readAttrs(health)...)
 			}
 		case change := <-c.network.Changes():
+			c.discovery.signal()
 			if wake := c.reconcilerNow().Network; wake != nil {
 				wake(change)
 			}

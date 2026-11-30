@@ -830,9 +830,17 @@ func suite(names ...string) string {
 func RenderPeers(w io.Writer, peers []Peer) {
 	rows := make([][]string, 0, len(peers))
 	for _, p := range peers {
-		rows = append(rows, []string{p.Path, p.Peer, source(p.Generated), upDown(p.Connected)})
+		var found []string
+		for _, entry := range p.Discovery {
+			found = append(found, fmt.Sprintf("%s %s:%d", entry.Link, entry.Address, entry.Port))
+		}
+		lan := "-"
+		if len(found) > 0 {
+			lan = strings.Join(found, ", ")
+		}
+		rows = append(rows, []string{p.Path, p.Peer, source(p.Generated), upDown(p.Connected), lan})
 	}
-	table(w, []string{"Path", "Peer", "From", "State"}, rows)
+	table(w, []string{"Path", "Peer", "From", "State", "LAN"}, rows)
 }
 
 func upDown(up bool) string {

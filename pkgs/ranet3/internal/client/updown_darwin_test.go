@@ -264,6 +264,10 @@ type utunNode struct {
 // its file turns link.listen on, since the loader refuses a node that neither dials nor answers
 // the test fails where lo0 lost a reject the node's reconciler would delete (keepSwitchRejects)
 func startUTUN(t *testing.T, stateDir string) *utunNode {
+	return startUTUNWithMode(t, stateDir, nil)
+}
+
+func startUTUNWithMode(t *testing.T, stateDir string, mode *kernel.ExitMode) *utunNode {
 	t.Helper()
 	keepSwitchRejects(t)
 	dir := t.TempDir()
@@ -305,7 +309,11 @@ cap:
 		t.Fatal(err)
 	}
 	node.Mesh.Routes.Set(netip.Prefix{}, utunRoute, netstack.Unreachable)
-	routes, err := kernel.New(*cfg.Cap.Table, node.KernelRuntime(), node.Mesh.Routes)
+	table := *cfg.Cap.Table
+	if mode != nil {
+		table = table.WithMode(mode)
+	}
+	routes, err := kernel.New(table, node.KernelRuntime(), node.Mesh.Routes)
 	if err != nil {
 		node.Close()
 		t.Fatalf("the reconciler this node described was refused: %v", err)

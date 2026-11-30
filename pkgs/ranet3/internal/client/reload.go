@@ -239,11 +239,15 @@ func (c *Client) ReloadFrom(path string) (err error) {
 			c.republishMu.Lock()
 			defer c.republishMu.Unlock()
 		}
+		c.discovery.mu.Lock()
 		c.serving.Store(&servingState{cfg: cfg, held: held, index: x, result: frozenTrust(result, held)})
+		c.discovery.sync(time.Now())
+		c.discovery.mu.Unlock()
 		if tun.tables {
 			c.Mesh.SetSegments(tun.segments)
 		}
 	})
+	c.discovery.signal()
 	if literals {
 		c.endpointsChanged()
 	}
@@ -348,6 +352,9 @@ func changedCapabilities(old, next *config.Config) []string {
 	}
 	if old.Link.SessionMTU() != next.Link.SessionMTU() {
 		out = append(out, "link.mtu")
+	}
+	if old.Link.Discover != next.Link.Discover {
+		out = append(out, "link.discover")
 	}
 	return out
 }

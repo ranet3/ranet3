@@ -83,6 +83,10 @@ type trustSource struct{ fakeSource }
 
 func (trustSource) DebugTrust() TrustDebug { return TrustDebug{Path: "synthetic.cose"} }
 
+type discoverySource struct{ fakeSource }
+
+func (discoverySource) DebugDiscovery() DiscoveryInfo { return DiscoveryInfo{} }
+
 // debugCall is how a test asks one debug path, of a source that serves it
 type debugCall struct {
 	src                 Source
@@ -108,6 +112,7 @@ func TestEveryDebugPathAnswersACallerOtherThanRoot(t *testing.T) {
 		PathDebugTrust:    {src: trustSource{}},
 		PathDebugUpDown:   {src: upDownSource{}},
 	}
+	daemon[PathDebugDiscovery] = debugCall{src: discoverySource{}}
 	paths := maps.Clone(daemon)
 	for path := range DebugPaths() {
 		switch _, listed := paths[path]; {
