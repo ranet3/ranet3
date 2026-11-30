@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"net/netip"
 	"reflect"
+	"slices"
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/identity"
@@ -80,5 +81,39 @@ func TestIndexRejectsInvalidDocument(t *testing.T) {
 	bad := Document{Nodes: []Node{{Name: "example/live", Endpoints: nil}}}
 	if index, err := NewIndex(bad); err == nil || index != nil {
 		t.Fatalf("indexed missing endpoints: %+v, %v", index, err)
+	}
+}
+
+// a dial pass asks Keyless once per node, so it answers from the node map
+// and a walk of the node order would make the pass quadratic
+func TestIndexKeylessAnswersWithoutNodeOrder(t *testing.T) {
+	key := indexKey(t)
+	a := "a"
+	document := Document{Nodes: []Node{
+		{Name: "example/idle", Endpoints: []Endpoint{{ID: &a, Family: "ip4", Port: 443}}},
+		{Name: "example/live", Key: &key, Endpoints: []Endpoint{{ID: &a, Family: "ip4", Port: 443}}},
+	}}
+	idle, live := identity.MustParse("example/idle"), identity.MustParse("example/live")
+	reversed := func(order []identity.Identity) []identity.Identity {
+		order = slices.Clone(order)
+		slices.Reverse(order)
+		return order
+	}
+	for name, reorder := range map[string]func([]identity.Identity) []identity.Identity{
+		"cleared":  func([]identity.Identity) []identity.Identity { return nil },
+		"reversed": reversed,
+	} {
+		t.Run(name, func(t *testing.T) {
+			index, err := NewIndex(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			index.order = reorder(index.order)
+			if !index.Keyless(idle) || !index.Keyless(idle.At(a)) ||
+				index.Keyless(live) || index.Keyless(live.At(a)) ||
+				index.Keyless(identity.MustParse("example/missing")) {
+				t.Fatal("keyless lookup depends on the node order")
+			}
+		})
 	}
 }
