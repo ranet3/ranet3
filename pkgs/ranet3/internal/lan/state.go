@@ -11,6 +11,7 @@ import (
 	"ranet3.com/pkgs/ranet3/identity"
 )
 
+// Link is owned by one caller at a time. Its maps and schedule are not synchronized.
 // Link keeps one link's schedule and the soft state learned on it.
 type Link struct {
 	next        time.Time
@@ -23,7 +24,7 @@ type Link struct {
 	session     bool
 	peers       map[identity.Identity]Peer
 	backoffs    map[identity.Identity]backoff
-	answers     map[netip.Addr][3]time.Time
+	answers     map[netip.Addr][answerLimit]time.Time
 	lastCleanup time.Time
 }
 
@@ -41,12 +42,25 @@ type backoff struct {
 
 // Start resets the link on a start or a path-changing network change.
 func (l *Link) Start(now time.Time, random *rand.Rand) {
-	*l = Link{burst: 3, peers: make(map[identity.Identity]Peer), backoffs: make(map[identity.Identity]backoff), answers: make(map[netip.Addr][3]time.Time)}
+	*l = Link{burst: 3, peers: make(map[identity.Identity]Peer), backoffs: make(map[identity.Identity]backoff), answers: make(map[netip.Addr][answerLimit]time.Time)}
 	l.next = now.Add(burstMin + time.Duration(random.Int64N(int64(burstMax-burstMin)+1)))
 }
 
 func (l *Link) Next() time.Time { return l.next }
 func (l *Link) Sparse() bool    { return l.isolation || l.quiet }
+
+func (l *Link) drawOrdinary(now time.Time, random *rand.Rand) {
+	l.next = now.Add(ordinaryMin + time.Duration(random.Int64N(int64(ordinaryMax-ordinaryMin)+1)))
+}
+
+func (l *Link) drawSparse(now time.Time, random *rand.Rand) {
+	base := min(sparseInitial<<min(l.sparseStep, 2), SparseCap)
+	if !l.isolation {
+		base = min(base, QuietLinkCap)
+	}
+	l.sparseStep++
+	l.next = now.Add(base*8/10 + time.Duration(random.Int64N(int64(base*4/10)+1)))
+}
 
 // Send reports a due query and draws the next interval. The caller supplies
 // the clock and random source, never a timer or a socket.
@@ -59,30 +73,24 @@ func (l *Link) Send(now time.Time, random *rand.Rand) bool {
 		l.burst--
 		switch l.burst {
 		case 2:
-			l.next = l.next.Add(time.Second)
+			l.next = now.Add(burstFirstGap)
 		case 1:
-			l.next = l.next.Add(2 * time.Second)
+			l.next = now.Add(burstSecondGap)
 		default:
-			l.next = now.Add(ordinaryMin + time.Duration(random.Int64N(int64(ordinaryMax-ordinaryMin)+1)))
+			l.drawOrdinary(now, random)
 		}
 		return true
 	}
 	if !l.Sparse() {
 		l.silence++
-		if l.silence >= 6 {
+		if l.silence >= silentIntervals {
 			l.quiet = true
 		}
 	}
 	if l.Sparse() {
-		base := time.Duration(600<<min(l.sparseStep, 2)) * time.Second
-		base = min(base, SparseCap)
-		if !l.isolation {
-			base = min(base, QuietLinkCap)
-		}
-		l.sparseStep++
-		l.next = now.Add(base*8/10 + time.Duration(random.Int64N(int64(base*4/10)+1)))
+		l.drawSparse(now, random)
 	} else {
-		l.next = now.Add(ordinaryMin + time.Duration(random.Int64N(int64(ordinaryMax-ordinaryMin)+1)))
+		l.drawOrdinary(now, random)
 	}
 	return true
 }
@@ -95,7 +103,7 @@ func (l *Link) Heard(now time.Time, id identity.Identity, m Message, random *ran
 		l.quiet = false
 		if !l.isolation {
 			l.sparseStep = 0
-			l.next = now.Add(ordinaryMin + time.Duration(random.Int64N(int64(ordinaryMax-ordinaryMin)+1)))
+			l.drawOrdinary(now, random)
 		}
 	}
 	if l.peers == nil {
@@ -106,7 +114,7 @@ func (l *Link) Heard(now time.Time, id identity.Identity, m Message, random *ran
 
 // Expire removes expired soft state when the next clock-driven action occurs.
 func (l *Link) Expire(now time.Time) {
-	if !l.lastCleanup.IsZero() && now.Sub(l.lastCleanup) < 10*time.Second {
+	if !l.lastCleanup.IsZero() && now.Sub(l.lastCleanup) < softCleanup {
 		return
 	}
 	for id, entry := range l.peers {
@@ -122,7 +130,7 @@ func (l *Link) Expire(now time.Time) {
 	for addr, times := range l.answers {
 		fresh := false
 		for _, at := range times {
-			if !at.IsZero() && now.Sub(at) < 10*time.Second {
+			if !at.IsZero() && now.Sub(at) < answerWindow {
 				fresh = true
 			}
 		}
@@ -164,17 +172,17 @@ func (l *Link) FailedDial(now time.Time, id identity.Identity, random *rand.Rand
 	l.CanDial(now, id)
 	b := l.backoffs[id]
 	b.failures++
-	pause := time.Duration(62<<min(b.failures-1, 5)) * time.Second
+	pause := holdoffInitial << min(b.failures-1, 5)
 	b.until = now.Add(min(pause, HoldoffCap))
 	b.last = now
 	l.backoffs[id] = b
 	delete(l.peers, id)
 	l.failures++
-	if !l.session && l.failures >= 3 && !l.isolation {
+	if !l.session && l.failures >= isolationFailures && !l.isolation {
 		l.isolation = true
-		l.sparseStep = 1
-		base := 600 * time.Second
-		l.next = now.Add(base*8/10 + time.Duration(random.Int64N(int64(base*4/10)+1)))
+		l.burst = 0
+		l.sparseStep = 0
+		l.drawSparse(now, random)
 	}
 	return b.until
 }
@@ -187,14 +195,14 @@ func (l *Link) Session(now time.Time, id identity.Identity, random *rand.Rand) {
 	if l.Sparse() {
 		l.isolation, l.quiet = false, false
 		l.sparseStep = 0
-		l.next = now.Add(ordinaryMin + time.Duration(random.Int64N(int64(ordinaryMax-ordinaryMin)+1)))
+		l.drawOrdinary(now, random)
 	}
 }
 
 // AnswerAllowed limits answers per link and querier even when the link is sparse.
 func (l *Link) AnswerAllowed(now time.Time, querier netip.Addr) bool {
 	if l.answers == nil {
-		l.answers = make(map[netip.Addr][3]time.Time)
+		l.answers = make(map[netip.Addr][answerLimit]time.Time)
 	}
 	l.Expire(now)
 	times := l.answers[querier]
@@ -204,7 +212,7 @@ func (l *Link) AnswerAllowed(now time.Time, querier netip.Addr) bool {
 			oldest = i
 		}
 	}
-	if !times[oldest].IsZero() && now.Sub(times[oldest]) < 10*time.Second {
+	if !times[oldest].IsZero() && now.Sub(times[oldest]) < answerWindow {
 		return false
 	}
 	times[oldest] = now

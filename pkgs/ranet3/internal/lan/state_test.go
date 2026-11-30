@@ -76,6 +76,32 @@ func TestSchedule(t *testing.T) {
 	}
 }
 
+func TestLateBurstAndIsolationDuringBurst(t *testing.T) {
+	var link Link
+	random := lanRandom()
+	link.Start(lanNow, random)
+	first := link.Next().Add(4 * time.Second)
+	if !link.Send(first, random) || link.Next() != first.Add(time.Second) {
+		t.Fatalf("late first burst collapsed second: %v", link.Next().Sub(first))
+	}
+	for range 3 {
+		link.FailedDial(first.Add(500*time.Millisecond), lanPeer, random)
+	}
+	if !link.Sparse() {
+		t.Fatal("failures did not enter isolation")
+	}
+	next := link.Next()
+	if gap := next.Sub(first.Add(500 * time.Millisecond)); gap < 480*time.Second || gap > 720*time.Second {
+		t.Fatalf("first sparse gap %v", gap)
+	}
+	if !link.Send(next, random) {
+		t.Fatal("first sparse query missing")
+	}
+	if gap := link.Next().Sub(next); gap < 960*time.Second || gap > 1440*time.Second {
+		t.Fatalf("burst resumed in isolation: %v", gap)
+	}
+}
+
 func TestIsolationAndHoldoff(t *testing.T) {
 	random := lanRandom()
 	var link Link
