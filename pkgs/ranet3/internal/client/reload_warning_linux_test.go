@@ -6,6 +6,8 @@
 package client
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"log/slog"
 	"net"
@@ -259,5 +261,48 @@ func TestNewWarnsAfterValidationBeforeOpeningADevice(t *testing.T) {
 		if !slices.Equal(written.atWarning, before) {
 			t.Errorf("the namespace held the links %q at the start warning and %q before New, so New opened a device before it warned", written.atWarning, before)
 		}
+	}
+}
+
+// New reads auth.key once, in the first membership check of its start, here a
+// start that takes F over a stored S and so checks membership twice. The log
+// sink stops New at the start warnings, before it opens a device. Under root
+// the body runs in a process of its own in a new network namespace.
+func TestNewReadsAuthKeyOnce(t *testing.T) {
+	if !startWarningFenced(t) {
+		return
+	}
+	f := localTrustFixtureOf(t)
+	f.writeStore(t, f.oldKey, f.first, f.firstProof, nil)
+	f.cfg.Auth.Authority = append(f.cfg.Auth.Authority, base64.StdEncoding.EncodeToString(f.newKey.DER))
+	if err := os.WriteFile(f.cfg.Auth.Trust, f.replacement, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.Cap.Route = &babel.Routes{Announce: announce("fd00::/8")}
+	reads := 0
+	previous := readAuthKey
+	t.Cleanup(func() { readAuthKey = previous })
+	readAuthKey = func(path string) (ed25519.PrivateKey, error) {
+		reads++
+		return previous(path)
+	}
+	written := &stopAtStartWarning{syncBuffer: &syncBuffer{}, phrase: countedWarning("cap.route", "fd00::/8")}
+	logtest.SetDefault(t, slog.New(slog.NewTextHandler(written, nil)))
+	func() {
+		defer func() {
+			if got := recover(); got != nil {
+				if _, ok := got.(startWarningReached); !ok {
+					panic(got)
+				}
+			}
+		}()
+		node, err := New(f.cfg, f.dir, events.New())
+		if node != nil {
+			node.Close()
+		}
+		t.Fatalf("New returned before the start warning: %+v, %v", node, err)
+	}()
+	if reads != 1 {
+		t.Errorf("New read auth.key %d times on a start that checks membership twice, want once", reads)
 	}
 }
