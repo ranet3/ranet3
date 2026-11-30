@@ -54,7 +54,7 @@ func TestLinkScheduleProperty(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		random := rand.New(rand.NewPCG(1, 2))
 		var link Link
-		model := scheduleReference{burst: 3}
+		model := scheduleReference{burst: burstCount}
 		link.Start(lanNow, random)
 		last := lanNow
 		model.expect(ht, &link, last, 20*time.Millisecond, 120*time.Millisecond)
@@ -74,17 +74,24 @@ func TestLinkScheduleProperty(t *testing.T) {
 				model.failures++
 				entering := !model.session && model.failures >= 3 && !model.isolation
 				if entering {
-					model.isolation, model.burst, model.sparseStep = true, 0, 0
+					model.isolation, model.sparseStep = true, 0
 				}
+				before := link.Next()
 				if until := link.FailedDial(last, lanPeer, random); until != model.until {
 					ht.Fatalf("holdoff %v, want %v", until.Sub(last), pause)
 				}
 				if entering {
-					low, high := model.sparseRange()
-					model.expect(ht, &link, last, low, high)
+					if model.burst != 0 {
+						if link.Next() != before {
+							ht.Fatal("isolation displaced pending burst")
+						}
+					} else {
+						low, high := model.sparseRange()
+						model.expect(ht, &link, last, low, high)
+					}
 				}
 			case i == 7 || i == 21 || (i > 21 && hegel.Draw(ht, pbt.Spanning(0, 9)) == 1):
-				model = scheduleReference{burst: 3}
+				model = scheduleReference{burst: burstCount}
 				link.Start(last, random)
 				model.expect(ht, &link, last, 20*time.Millisecond, 120*time.Millisecond)
 			case i == 11 || (i > 21 && hegel.Draw(ht, pbt.Spanning(0, 9)) == 2):
@@ -92,8 +99,15 @@ func TestLinkScheduleProperty(t *testing.T) {
 				model.backoffFailures, model.lastFailure, model.until = 0, time.Time{}, time.Time{}
 				if model.sparse() {
 					model.isolation, model.quiet, model.sparseStep = false, false, 0
+					before := link.Next()
 					link.Session(last, lanPeer, random)
-					model.expect(ht, &link, last, 240*time.Second, 360*time.Second)
+					if model.burst != 0 {
+						if link.Next() != before {
+							ht.Fatal("session displaced pending burst")
+						}
+					} else {
+						model.expect(ht, &link, last, 240*time.Second, 360*time.Second)
+					}
 				} else {
 					link.Session(last, lanPeer, random)
 				}
@@ -128,7 +142,11 @@ func TestLinkScheduleProperty(t *testing.T) {
 				case 1:
 					low, high = 2*time.Second, 2*time.Second
 				default:
-					low, high = 240*time.Second, 360*time.Second
+					if model.sparse() {
+						low, high = model.sparseRange()
+					} else {
+						low, high = 240*time.Second, 360*time.Second
+					}
 				}
 			} else {
 				if !model.sparse() {
@@ -199,8 +217,10 @@ func TestTwoNodeRecoveryBound(t *testing.T) {
 		}
 		at := lanArrival()
 		at.Source, at.Own = sources[sender], []netip.Addr{sources[receiver]}
-		if v := wires[receiver].Receive(now, at, query[:]); v.Reason != Accepted {
+		if v := wires[receiver].Receive(now, at, query[:]); v.Reason != Accepted || v.Node != ids[sender] {
 			t.Fatalf("query missed receiver: %+v", v)
+		} else {
+			links[receiver].Heard(now, v.Node, v.Message, random[receiver])
 		}
 		if !links[receiver].AnswerAllowed(now, sources[sender]) {
 			t.Fatal("sparse receiver did not answer")
@@ -210,11 +230,19 @@ func TestTwoNodeRecoveryBound(t *testing.T) {
 			t.Fatal(err)
 		}
 		at.Source, at.Own = sources[receiver], []netip.Addr{sources[sender]}
-		if v := wires[sender].Receive(now, at, answer[:]); v.Reason != Accepted {
+		if v := wires[sender].Receive(now, at, answer[:]); v.Reason != Accepted || v.Node != ids[receiver] {
 			t.Fatalf("answer missed sender: %+v", v)
+		} else {
+			links[sender].Heard(now, v.Node, v.Message, random[sender])
 		}
 		if links[sender].CanDial(now, ids[receiver]) && links[receiver].CanDial(now, ids[sender]) {
-			return
+			sendingPeer, sendingOK := links[sender].Peer(now, ids[receiver])
+			receivingPeer, receivingOK := links[receiver].Peer(now, ids[sender])
+			if sendingOK && receivingOK && sendingPeer.Address == sources[receiver] &&
+				receivingPeer.Address == sources[sender] && sendingPeer.Port == 500 && receivingPeer.Port == 500 {
+				return
+			}
+			t.Fatalf("eligible nodes lack dialable live peers: sender %+v %t, receiver %+v %t", sendingPeer, sendingOK, receivingPeer, receivingOK)
 		}
 	}
 	t.Fatal("no eligible two-node dial within recovery bound")
