@@ -14,7 +14,7 @@ import (
 )
 
 // heldAddresses is each host address the snapshot x allocates that cfg's
-// local overlay does not cover, in address order. Q6 refuses routing to each,
+// local overlay does not cover, in address order. Routing to each is refused
 // whether or not cap.dns is set, and a node with no local overlay holds every
 // one.
 func heldAddresses(cfg *config.Config, x *trustdoc.Index) []netip.Addr {

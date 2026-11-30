@@ -151,7 +151,7 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	if held == nil {
 		held = result.Held
 	}
-	// Q6: every host address the snapshot allocates outside the local overlay
+	// every host address the snapshot allocates outside the local overlay
 	// is held before the snapshot is published, the old set kept beside it
 	// until then, so no address is unheld at any point, and a refusal below
 	// gives the old set back
@@ -166,9 +166,7 @@ func (c *Client) ReloadFrom(path string) (err error) {
 			return fmt.Errorf("dns: hold the signed host addresses the local overlay leaves out: %w", err)
 		}
 	}
-	// The reconciler commits only after the keyed policy reads back. If the
-	// border still refuses its handoff, restore the prior kernel capability
-	// before returning a rejected reload.
+	// The reconciler commits only after the keyed policy reads back.
 	retabled := false
 	if !sameTable(old, cfg) || cfg.Cap.Table != nil && (!sameOverlay(old, cfg) || !sameExit(old, cfg) || !sameExitMode(old, cfg) || !sameExitPath(old, cfg)) {
 		if err := c.retable(old, cfg); err != nil {

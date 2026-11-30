@@ -81,7 +81,7 @@ func TestHoldsEndWhereTheLocalOverlayComesToCover(t *testing.T) {
 	if err := f.c.ReloadFrom(f.configPath); err != nil {
 		t.Fatal(err)
 	}
-	// removing cap.dns leaves the hold, which Q6 asks of every node
+	// the hold stands without cap.dns
 	off := *f.cfg
 	off.Cap.DNS = nil
 	writeConfig(t, f.configPath, &off)
