@@ -5,7 +5,7 @@ title: "Contact"
 description: "Email RANet3 for a demo, early access, partnerships or investment."
 created: 2026-10-22
 updated: 2026-11-30
-vetted: 2026-10-22
+vetted: 2026-12-01
 layout: bare
 ---
 
