@@ -153,7 +153,6 @@ type bucket struct {
 
 type verification struct {
 	until time.Time
-	valid bool
 }
 
 func (b *bucket) available(now time.Time, rate float64) bool {
@@ -349,9 +348,6 @@ func (w *Wire) Receive(now time.Time, at Arrival, datagram []byte) Verdict {
 	cached := false
 	if result, ok := w.verified[exact]; ok && now.Before(result.until) {
 		cached = true
-		if !result.valid {
-			return Verdict{Reason: Signature}
-		}
 	} else {
 		if now.Sub(w.lastCleanup) >= cacheCleanup {
 			for packet, result := range w.verified {
@@ -385,11 +381,10 @@ func (w *Wire) Receive(now time.Time, at Arrival, datagram []byte) Verdict {
 		lb.balance--
 		w.buckets[source], w.links[at.Link] = sb, lb
 		payload := signed(datagram[:64])
-		valid := w.verifySignature(r.key, payload[:], datagram[64:])
-		w.verified[exact] = verification{until: now.Add(Skew), valid: valid}
-		if !valid {
+		if !w.verifySignature(r.key, payload[:], datagram[64:]) {
 			return Verdict{Reason: Signature}
 		}
+		w.verified[exact] = verification{until: now.Add(Skew)}
 	}
 	if r.id == w.self {
 		return Verdict{Reason: Self}

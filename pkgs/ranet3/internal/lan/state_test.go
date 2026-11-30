@@ -77,28 +77,77 @@ func TestSchedule(t *testing.T) {
 }
 
 func TestLateBurstAndIsolationDuringBurst(t *testing.T) {
+	for _, failedBeforeFirst := range []bool{true, false} {
+		t.Run(map[bool]string{true: "before first", false: "after first"}[failedBeforeFirst], func(t *testing.T) {
+			var link Link
+			random := lanRandom()
+			link.Start(lanNow, random)
+			first := link.Next()
+			if !failedBeforeFirst {
+				first = first.Add(4 * time.Second)
+				if !link.Send(first, random) || link.Next() != first.Add(burstFirstGap) {
+					t.Fatalf("late first burst collapsed second: %v", link.Next().Sub(first))
+				}
+			}
+			pending := link.Next()
+			failure := first.Add(500 * time.Millisecond)
+			if failedBeforeFirst {
+				failure = lanNow.Add(time.Millisecond)
+			}
+			for range isolationFailures {
+				link.FailedDial(failure, lanPeer, random)
+			}
+			if !link.Sparse() || link.Next() != pending {
+				t.Fatal("isolation displaced pending burst")
+			}
+			if failedBeforeFirst {
+				if !link.Send(pending, random) || link.Next() != pending.Add(burstFirstGap) {
+					t.Fatal("first burst send missing after isolation")
+				}
+			}
+			second := link.Next()
+			if !link.Send(second, random) || link.Next() != second.Add(burstSecondGap) {
+				t.Fatal("second burst send missing after isolation")
+			}
+			third := link.Next()
+			if !link.Send(third, random) {
+				t.Fatal("third burst send missing after isolation")
+			}
+			if gap := link.Next().Sub(third); gap < 480*time.Second || gap > 720*time.Second {
+				t.Fatalf("first sparse gap %v", gap)
+			}
+			next := link.Next()
+			if !link.Send(next, random) {
+				t.Fatal("first sparse query missing")
+			}
+			if gap := link.Next().Sub(next); gap < 960*time.Second || gap > 1440*time.Second {
+				t.Fatalf("second sparse gap %v", gap)
+			}
+		})
+	}
+}
+
+func TestSessionKeepsPendingBurst(t *testing.T) {
 	var link Link
 	random := lanRandom()
 	link.Start(lanNow, random)
-	first := link.Next().Add(4 * time.Second)
-	if !link.Send(first, random) || link.Next() != first.Add(time.Second) {
-		t.Fatalf("late first burst collapsed second: %v", link.Next().Sub(first))
+	first := link.Next()
+	for range isolationFailures {
+		link.FailedDial(lanNow.Add(time.Millisecond), lanPeer, random)
 	}
-	for range 3 {
-		link.FailedDial(first.Add(500*time.Millisecond), lanPeer, random)
+	link.Session(lanNow.Add(2*time.Millisecond), lanPeer, random)
+	if link.Sparse() || link.Next() != first {
+		t.Fatal("session displaced pending startup query")
 	}
-	if !link.Sparse() {
-		t.Fatal("failures did not enter isolation")
+	for range burstCount {
+		at := link.Next()
+		if !link.Send(at, random) {
+			t.Fatal("startup query missing after session")
+		}
 	}
-	next := link.Next()
-	if gap := next.Sub(first.Add(500 * time.Millisecond)); gap < 480*time.Second || gap > 720*time.Second {
-		t.Fatalf("first sparse gap %v", gap)
-	}
-	if !link.Send(next, random) {
-		t.Fatal("first sparse query missing")
-	}
-	if gap := link.Next().Sub(next); gap < 960*time.Second || gap > 1440*time.Second {
-		t.Fatalf("burst resumed in isolation: %v", gap)
+	third := first.Add(burstFirstGap + burstSecondGap)
+	if gap := link.Next().Sub(third); gap < ordinaryMin || gap > ordinaryMax {
+		t.Fatalf("ordinary interval after burst: %v", gap)
 	}
 }
 
