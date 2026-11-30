@@ -86,9 +86,17 @@ func (r *TrustResult) finishTrust(distributionPath, storePath string, absent boo
 	case trustdoc.D12:
 		refused("file of another mesh")
 	case trustdoc.D11, trustdoc.D13:
-		if absent {
+		switch {
+		case absent:
 			refused("configured file absent")
-		} else {
+		case r.duplicate != nil:
+			attrs["family"] = "ipv6"
+			if r.duplicate.Address.Is4() {
+				attrs["family"] = "ipv4"
+			}
+			attrs["owner"], attrs["other"] = r.duplicate.Owner, r.duplicate.Other
+			refused("duplicate_overlay_host")
+		default:
 			refused("not verified")
 		}
 	case trustdoc.D24:

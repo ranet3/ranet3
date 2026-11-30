@@ -16,4 +16,18 @@ const (
 	idleTimeout = 10 * time.Second
 	// acceptRetry is the pause after an accept that failed for another reason than the close
 	acceptRetry = 50 * time.Millisecond
+	// maxZone is the longest zone a label of 63 octets fits under, a name
+	// taking at most 253 octets written out
+	maxZone = 253 - 64
+	// authorityLabel names the resolver itself under the zone, the target of
+	// the zone's NS record and its SOA's MNAME, which no member's label takes
+	authorityLabel = "ns"
+)
+
+// the reasons a record of this node's organization publishes no name
+const (
+	reasonNotSingleLabel  = "not_single_label"
+	reasonReservedHyphens = "reserved_hyphens"
+	reasonDuplicateLabel  = "duplicate_label"
+	reasonReservedLabel   = "reserved_label"
 )

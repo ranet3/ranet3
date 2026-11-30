@@ -31,24 +31,24 @@ func TestHostNameProperty(t *testing.T) {
 		}
 		valid := strings.Join(labels, ".")
 		want := labelsFit && len(valid) <= 253
-		if err := hostName(valid); (err == nil) != want {
+		if err := HostName(valid); (err == nil) != want {
 			ht.Fatalf("ASCII host %q: %v, want valid %v", valid, err, want)
 		}
-		if err := hostName(strings.Join(numbers, ".")); err == nil {
+		if err := HostName(strings.Join(numbers, ".")); err == nil {
 			ht.Fatalf("accepted all-numeric host %q", numbers)
 		}
-		if err := hostName("A" + valid[1:]); err == nil {
+		if err := HostName("A" + valid[1:]); err == nil {
 			ht.Fatalf("accepted mixed-case host %q", valid)
 		}
 		prefix := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "."
 		for _, tail := range [...]int{61, 62} {
 			name := prefix + strings.Repeat("d", tail)
-			if err := hostName(name); (err == nil) != (len(name) == 253) {
+			if err := HostName(name); (err == nil) != (len(name) == 253) {
 				ht.Fatalf("host length %d: %v", len(name), err)
 			}
 		}
 		bad := [...]string{"a..b", "ab--cd", "xn--a"}[hegel.Draw(ht, pbt.Spanning(0, 2))]
-		if err := hostName(bad); err == nil {
+		if err := HostName(bad); err == nil {
 			ht.Fatalf("accepted malformed host %q", bad)
 		}
 	})

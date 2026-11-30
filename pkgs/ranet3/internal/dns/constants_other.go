@@ -5,9 +5,15 @@
 
 package dns
 
-import "net/netip"
+import (
+	"net/netip"
+	"runtime"
+)
 
 const controlSize = 0
+
+// refusal is why cap.dns does not load here
+const refusal = "dns: cap.dns is refused on " + runtime.GOOS + ", where no host-only listener runs"
 
 // listenAddresses is empty where no listener runs
 var listenAddresses []netip.Addr

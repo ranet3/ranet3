@@ -58,7 +58,8 @@ func TestDocumentCBORRefusals(t *testing.T) {
 		"missing nodes":      "a0",
 		"null nodes":         "a101f6",
 		"string label":       "a1656e6f64657380",
-		"unknown label":      "a201800280",
+		"unknown label":      "a201800380",
+		"empty overlay":      "a201800280",
 		"duplicate label":    "a201800180",
 		"missing endpoints":  "a10181a10163612f61",
 		"null node key":      "a10181a30163612f6102f60380",
@@ -66,7 +67,8 @@ func TestDocumentCBORRefusals(t *testing.T) {
 		"missing port":       "a10181a20163612f610381a10263697034",
 		"invalid family":     "a10181a20163612f610381a202636970380401",
 		"null endpoint id":   "a10181a20163612f610381a301f602636970340401",
-		"unknown node label": "a10181a30163612f6103800480",
+		"unknown node label": "a10181a30163612f6103800580",
+		"empty addresses":    "a10181a30163612f6103800480",
 	} {
 		t.Run(name, func(t *testing.T) {
 			body, err := hex.DecodeString(encoded)

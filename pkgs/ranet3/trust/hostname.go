@@ -17,7 +17,8 @@ var hostProfile = idna.New(
 	idna.BidiRule(),
 )
 
-func hostName(name string) error {
+// HostName refuses a name that is not a lowercase IDNA ASCII DNS name, or is all-numeric
+func HostName(name string) error {
 	allNumeric := true
 	for i := range len(name) {
 		switch c := name[i]; {

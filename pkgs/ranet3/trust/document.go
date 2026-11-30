@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"ranet3.com/pkgs/ranet3/identity"
@@ -15,12 +16,32 @@ import (
 // The field order is also the authored JSON member order.
 type Document struct {
 	Nodes []Node `json:"nodes"`
+	// Overlay is the prefixes the mesh numbers its nodes from, signed for every node
+	Overlay []string `json:"overlay,omitempty"`
 }
 
 type Node struct {
-	Endpoints []Endpoint `json:"endpoints"`
-	Key       *string    `json:"key,omitempty"`
-	Name      string     `json:"name"`
+	// Addresses is the node's overlay host addresses, at most one a family
+	Addresses []HostAddress `json:"addresses,omitempty"`
+	Endpoints []Endpoint    `json:"endpoints"`
+	Key       *string       `json:"key,omitempty"`
+	Name      string        `json:"name"`
+}
+
+// HostAddress is one overlay address the document allocates to its node
+type HostAddress struct {
+	Address string `json:"address" cbor:"1,keyasint"`
+}
+
+// DuplicateHostError is a document allocating one overlay address to two
+// nodes, Owner the first of them in document order
+type DuplicateHostError struct {
+	Address      netip.Addr
+	Owner, Other string
+}
+
+func (e *DuplicateHostError) Error() string {
+	return fmt.Sprintf("trust: overlay address %s is allocated to both %q and %q", e.Address, e.Owner, e.Other)
 }
 
 type Endpoint struct {
@@ -34,8 +55,13 @@ func (d Document) Validate() error {
 	if d.Nodes == nil || len(d.Nodes) > MaxEntries {
 		return fmt.Errorf("trust: nodes must be present and have at most %d entries", MaxEntries)
 	}
+	overlay, err := d.overlay()
+	if err != nil {
+		return err
+	}
 	names := make(map[string]bool, len(d.Nodes))
 	keyOwners := make(map[string]string)
+	hostOwners := make(map[netip.Addr]string)
 	for _, node := range d.Nodes {
 		if err := printable(node.Name); err != nil {
 			return fmt.Errorf("trust: node name: %w", err)
@@ -43,6 +69,9 @@ func (d Document) Validate() error {
 		id, err := identity.Parse(node.Name)
 		if err != nil || id.String() != node.Name || id.Node() != id {
 			return fmt.Errorf("trust: invalid canonical node name %q", node.Name)
+		}
+		if err := node.validateAddresses(overlay, hostOwners); err != nil {
+			return err
 		}
 		folded := strings.ToLower(node.Name)
 		if names[folded] {
@@ -83,6 +112,67 @@ func (d Document) Validate() error {
 	return nil
 }
 
+// overlay parses the signed overlay: canonical prefixes with no bits set
+// below their length, none written twice, and nil where the document signs none
+func (d Document) overlay() ([]netip.Prefix, error) {
+	if d.Overlay == nil {
+		return nil, nil
+	}
+	if len(d.Overlay) == 0 || len(d.Overlay) > MaxEntries {
+		return nil, fmt.Errorf("trust: overlay must be omitted or have between 1 and %d prefixes", MaxEntries)
+	}
+	prefixes := make([]netip.Prefix, 0, len(d.Overlay))
+	for _, text := range d.Overlay {
+		prefix, err := netip.ParsePrefix(text)
+		if err != nil || prefix.String() != text || prefix.Masked() != prefix || prefix.Addr().Is4In6() {
+			return nil, fmt.Errorf("trust: overlay prefix %q is not a canonical prefix", text)
+		}
+		if slices.Contains(prefixes, prefix) {
+			return nil, fmt.Errorf("trust: overlay prefix %q is written twice", text)
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
+}
+
+// validateAddresses refuses an address that is not a canonical literal inside
+// a signed overlay prefix of its family, a family written twice, and an
+// address another node already holds, which owners records by address
+func (n Node) validateAddresses(overlay []netip.Prefix, owners map[netip.Addr]string) error {
+	if n.Addresses == nil {
+		return nil
+	}
+	if len(n.Addresses) == 0 || len(n.Addresses) > 2 {
+		return fmt.Errorf("trust: node %q must omit addresses or have one or two", n.Name)
+	}
+	if overlay == nil {
+		return fmt.Errorf("trust: node %q has addresses in a document that signs no overlay", n.Name)
+	}
+	var families [2]bool
+	for _, entry := range n.Addresses {
+		address, err := netip.ParseAddr(entry.Address)
+		if err != nil || address.String() != entry.Address || address.Zone() != "" || address.Is4In6() {
+			return fmt.Errorf("trust: node %q has address %q, which is not a canonical address", n.Name, entry.Address)
+		}
+		family := 0
+		if address.Is6() {
+			family = 1
+		}
+		if families[family] {
+			return fmt.Errorf("trust: node %q has two addresses of one family", n.Name)
+		}
+		families[family] = true
+		if !slices.ContainsFunc(overlay, func(prefix netip.Prefix) bool { return prefix.Contains(address) }) {
+			return fmt.Errorf("trust: node %q has address %s outside the signed overlay", n.Name, address)
+		}
+		if owner, held := owners[address]; held {
+			return &DuplicateHostError{Address: address, Owner: owner, Other: n.Name}
+		}
+		owners[address] = n.Name
+	}
+	return nil
+}
+
 func (e Endpoint) validate() error {
 	if e.Family != "ip4" && e.Family != "ip6" {
 		return fmt.Errorf("trust: invalid endpoint family %q", e.Family)
@@ -118,7 +208,7 @@ func (e Endpoint) validate() error {
 			if addr.Is4In6() || addr.Zone() != "" || addr.String() != *e.Address || addr.Is4() != (e.Family == "ip4") {
 				return fmt.Errorf("trust: noncanonical or mismatched endpoint address %q", *e.Address)
 			}
-		} else if err := hostName(*e.Address); err != nil {
+		} else if err := HostName(*e.Address); err != nil {
 			return err
 		}
 	}

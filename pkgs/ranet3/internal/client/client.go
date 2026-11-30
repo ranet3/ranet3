@@ -29,6 +29,7 @@ import (
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/config"
+	"ranet3.com/pkgs/ranet3/internal/dns"
 	"ranet3.com/pkgs/ranet3/internal/egress"
 	kernelexit "ranet3.com/pkgs/ranet3/internal/egress/kernel"
 	"ranet3.com/pkgs/ranet3/internal/events"
@@ -193,6 +194,9 @@ type servingState struct {
 	held   *TrustHeld
 	index  *trustdoc.Index
 	result TrustResult
+	// answers is the resolver's view of the held snapshot, published with it,
+	// nil without cap.dns or before a snapshot is held
+	answers *dns.View
 }
 
 func (c *Client) config() *config.Config { return c.serving.Load().cfg }
@@ -232,7 +236,7 @@ func (c *Client) refusedTrust(result TrustResult) {
 			result.FailureStage = c.loader.FailureStage
 		}
 	}
-	c.serving.Store(&servingState{cfg: previous.cfg, held: previous.held, index: previous.index, result: frozenTrust(result, previous.held)})
+	c.serving.Store(&servingState{cfg: previous.cfg, held: previous.held, index: previous.index, result: frozenTrust(result, previous.held), answers: previous.answers})
 }
 
 func emitTrustEvents(bus *events.Bus, result TrustResult) {
@@ -313,6 +317,7 @@ func New(cfg *config.Config, dir string, bus *events.Bus) (_ *Client, err error)
 	c.setInitialTrust(cfg, dir, result)
 	warnKeyless(cfg, result.Index)
 	emitTrustEvents(bus, result)
+	emitAnswerEvents(bus, c.serving.Load().answers)
 	return c, nil
 }
 
@@ -335,7 +340,7 @@ func (c *Client) setInitialTrust(cfg *config.Config, dir string, result TrustRes
 	}
 	c.trustDir = dir
 	c.loader = result.Record
-	c.serving.Store(&servingState{cfg: cfg, held: held, index: result.Index, result: frozenTrust(result, held)})
+	c.serving.Store(&servingState{cfg: cfg, held: held, index: result.Index, result: frozenTrust(result, held), answers: answerView(cfg, result.Index, time.Now(), nil)})
 }
 
 // steeredMTU is the device MTU for sessions carrying packets of up to largest bytes

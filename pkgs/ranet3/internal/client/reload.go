@@ -196,14 +196,18 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	warnReloadMembership(validation)
 
 	literals := !slices.Equal(oldView.index.Underlay(), x.Underlay())
+	answers := answerView(cfg, x, time.Now(), oldView.answers)
 	c.sessions.publishAndRevoke(func() {
-		c.serving.Store(&servingState{cfg: cfg, held: held, index: x, result: frozenTrust(result, held)})
+		c.serving.Store(&servingState{cfg: cfg, held: held, index: x, result: frozenTrust(result, held), answers: answers})
 	})
 	if literals {
 		c.endpointsChanged()
 	}
 	warnKeyless(cfg, x)
 	emitTrustEvents(c.events, result)
+	if answers != oldView.answers {
+		emitAnswerEvents(c.events, answers)
+	}
 	// every exchange from here reads the cap.crypto lists just stored
 	// and every live session checks the SAs it holds against them
 	c.sessions.resuite()

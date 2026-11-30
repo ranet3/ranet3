@@ -81,6 +81,8 @@ type TrustResult struct {
 
 	// failureErr preserves the refusal cause for errors.Is while Failure is diagnostic
 	failureErr error
+	// duplicate is an authenticated offer that allocates one overlay address twice
+	duplicate *trustdoc.DuplicateHostError
 }
 
 func readTrustBytes(path string, limit int) ([]byte, error) {
@@ -359,6 +361,8 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 	if authenticated != nil && overlap == nil {
 		if verified, err := authenticated.Validate(); err == nil {
 			result.Offered = &TrustHeld{Signed: body, Verified: verified, ReadAt: time.Now().UTC()}
+		} else {
+			errors.As(err, &result.duplicate)
 		}
 	}
 	raiseFloors(list, entries, result.Offered)

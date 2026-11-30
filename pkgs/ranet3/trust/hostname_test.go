@@ -41,8 +41,8 @@ func TestHostNameProfile(t *testing.T) {
 		{strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 62), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if err := hostName(test.name); (err == nil) != test.want {
-				t.Fatalf("hostName(%q): %v; want valid %v", test.name, err, test.want)
+			if err := HostName(test.name); (err == nil) != test.want {
+				t.Fatalf("HostName(%q): %v; want valid %v", test.name, err, test.want)
 			}
 		})
 	}

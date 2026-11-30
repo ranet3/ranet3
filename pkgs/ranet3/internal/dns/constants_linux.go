@@ -15,6 +15,9 @@ import (
 // controlSize holds the one packet information message of either family
 var controlSize = unix.CmsgSpace(int(max(unsafe.Sizeof(unix.Inet4Pktinfo{}), unsafe.Sizeof(unix.Inet6Pktinfo{}))))
 
+// refusal is why cap.dns does not load here, empty where it does
+const refusal = ""
+
 // listenAddresses is the address a listener binds in each family. Linux
 // holds all of 127.0.0.0/8 on its loopback, and this one is neither of
 // systemd-resolved's stubs, 127.0.0.53 and 127.0.0.54.

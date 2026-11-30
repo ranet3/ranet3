@@ -42,6 +42,7 @@ import (
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/babel"
+	"ranet3.com/pkgs/ranet3/internal/dns"
 	"ranet3.com/pkgs/ranet3/internal/egress"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
@@ -179,6 +180,8 @@ type Caps struct {
 	Antispoof *egress.Antispoof `yaml:"antispoof,omitempty" json:"antispoof,omitempty" toml:"antispoof,omitempty"`
 	// Exit makes the mesh's default this host's default, which the reconciler of cap.table runs, see ReconcilerTable
 	Exit *kernel.ExitMode `yaml:"exit,omitempty" json:"exit,omitempty" toml:"exit,omitempty"`
+	// DNS answers the names of this node's organization to processes on this host, see [dns.Config]
+	DNS *dns.Config `yaml:"dns,omitempty" json:"dns,omitempty" toml:"dns,omitempty"`
 }
 
 // ReconcilerTable is cap.table with cap.exit's mode, which the reconciler runs together, nil without cap.table
@@ -747,6 +750,11 @@ func (c *Config) Validate() error {
 	}
 	if c.Cap.Exit != nil {
 		if err := c.Cap.Exit.Validate(); err != nil {
+			return err
+		}
+	}
+	if c.Cap.DNS != nil {
+		if err := c.Cap.DNS.Validate(); err != nil {
 			return err
 		}
 	}

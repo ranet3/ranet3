@@ -15,6 +15,9 @@ import (
 // controlSize holds the one packet information message of either family
 var controlSize = unix.CmsgSpace(int(max(unsafe.Sizeof(unix.Inet4Pktinfo{}), unsafe.Sizeof(unix.Inet6Pktinfo{}))))
 
+// refusal is why cap.dns does not load here, empty where it does
+const refusal = "dns: cap.dns is refused on darwin until a query a session delivers through the utun is shown refused there"
+
 // listenAddresses is the address a listener binds in each family. darwin's
 // loopback holds 127.0.0.1 and no other address of 127.0.0.0/8 unless one is
 // added to it.

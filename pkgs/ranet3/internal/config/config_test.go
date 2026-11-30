@@ -25,6 +25,7 @@ import (
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/babel"
+	"ranet3.com/pkgs/ranet3/internal/dns"
 	"ranet3.com/pkgs/ranet3/internal/egress"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/schema"
@@ -1317,6 +1318,7 @@ func fullConfig() Config {
 				},
 			},
 			Transit: &babel.Transit{},
+			DNS:     dnsBlock(),
 			Babel: &babel.Config{
 				Hello:   schema.Duration(4 * time.Second),
 				Update:  schema.Duration(16 * time.Second),
@@ -1408,6 +1410,15 @@ func fullConfig() Config {
 
 // leafConfig is fullConfig running cap.exit, with what makes fullConfig an exit
 // taken out, since the loader refuses cap.exit on an exit
+// dnsBlock is a cap.dns block where this platform loads one, and nil where it refuses the block
+func dnsBlock() *dns.Config {
+	block := &dns.Config{Zone: "mesh.example.org"}
+	if block.Validate() != nil {
+		return nil
+	}
+	return block
+}
+
 func leafConfig() Config {
 	leaf := fullConfig()
 	leaf.Cap.Egress = nil
@@ -1435,6 +1446,8 @@ func TestEveryWrittenFieldSurvivesEachEncoder(t *testing.T) {
 	every := fullConfig()
 	every.Cap.Exit = leafConfig().Cap.Exit
 	every.Cap.Table.Sourced = &kernel.Sourced{To: []schema.Prefix{schema.MustPrefix("2001:db8:ffff::/48")}, ID: 300}
+	// written where the platform loads it, which dnsBlock decides
+	every.Cap.DNS = &dns.Config{Zone: "mesh.example.org"}
 	if missing := unwritten(reflect.ValueOf(every), ""); len(missing) > 0 {
 		t.Fatalf("fullConfig and leafConfig leave %d field(s) at zero, so no encoder below is asked to carry them: %s",
 			len(missing), strings.Join(missing, ", "))

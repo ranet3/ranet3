@@ -12,17 +12,21 @@ import (
 	"ranet3.com/pkgs/ranet3/identity"
 )
 
-// Index keeps only keyed nodes' endpoints with a wire identity. It is immutable
-// after construction. A caller must not mutate the document or returned slices.
+// Index keeps only keyed nodes' endpoints with a wire identity, and every
+// node's signed overlay addresses. It is immutable after construction. A
+// caller must not mutate the document or returned slices.
 type Index struct {
 	nodes    map[identity.Identity]indexedNode
 	order    []identity.Identity
 	underlay []netip.Addr
+	overlay  []netip.Prefix
+	hosts    map[netip.Addr]identity.Identity
 }
 
 type indexedNode struct {
-	key     ed25519.PublicKey
-	targets []Target
+	key       ed25519.PublicKey
+	targets   []Target
+	addresses []netip.Addr
 }
 
 // Target names one peer endpoint and carries its address for dialing.
@@ -35,13 +39,22 @@ func NewIndex(document Document) (*Index, error) {
 	if err := document.Validate(); err != nil {
 		return nil, err
 	}
-	index := &Index{nodes: make(map[identity.Identity]indexedNode, len(document.Nodes)), order: make([]identity.Identity, 0, len(document.Nodes))}
+	overlay, err := document.overlay()
+	if err != nil {
+		return nil, err
+	}
+	index := &Index{nodes: make(map[identity.Identity]indexedNode, len(document.Nodes)), order: make([]identity.Identity, 0, len(document.Nodes)), overlay: overlay, hosts: make(map[netip.Addr]identity.Identity)}
 	for _, node := range document.Nodes {
 		id, err := identity.Parse(node.Name)
 		if err != nil {
 			return nil, fmt.Errorf("trust: index node: %w", err)
 		}
 		entry := indexedNode{}
+		for _, host := range node.Addresses {
+			address := netip.MustParseAddr(host.Address)
+			entry.addresses = append(entry.addresses, address)
+			index.hosts[address] = id
+		}
 		if node.Key != nil {
 			key, err := ParseAuthorityKey(*node.Key)
 			if err != nil {
@@ -103,6 +116,18 @@ func (x *Index) Targets(id identity.Identity) []Target {
 }
 
 func (x *Index) Nodes() []identity.Identity { return x.order }
+
+// Overlay is the signed overlay, nil where the document signs none
+func (x *Index) Overlay() []netip.Prefix { return x.overlay }
+
+// Addresses is the signed overlay addresses of a node, in document order
+func (x *Index) Addresses(id identity.Identity) []netip.Addr { return x.nodes[id.Node()].addresses }
+
+// Owner is the node a signed overlay address is allocated to
+func (x *Index) Owner(address netip.Addr) (identity.Identity, bool) {
+	owner, ok := x.hosts[address]
+	return owner, ok
+}
 
 // Underlay returns only the literal addresses of endpoints that may be dialed.
 func (x *Index) Underlay() []netip.Addr { return x.underlay }

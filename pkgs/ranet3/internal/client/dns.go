@@ -1,0 +1,56 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+package client
+
+import (
+	"log/slog"
+	"strings"
+	"time"
+
+	"ranet3.com/pkgs/ranet3/internal/config"
+	"ranet3.com/pkgs/ranet3/internal/dns"
+	"ranet3.com/pkgs/ranet3/internal/events"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
+)
+
+// answerView is the resolver's view of cfg's cap.dns over the snapshot x
+// indexes, nil without cap.dns, and previous where that answers every name
+// alike. A new view's SOA serial is the second it was derived in, moved past
+// previous's in RFC 1982 serial arithmetic where the clock has not, so two
+// acceptances in one second or across a clock step back never share a
+// serial. The snapshot height is no serial, since a recovery acceptance can
+// take a lower height.
+func answerView(cfg *config.Config, x *trustdoc.Index, now time.Time, previous *dns.View) *dns.View {
+	if cfg.Cap.DNS == nil || x == nil {
+		return nil
+	}
+	serial := uint32(now.Unix())
+	if previous != nil && int32(serial-previous.Serial()) <= 0 {
+		serial = previous.Serial() + 1
+	}
+	organization, _ := cfg.Node.NodeParts()
+	if view := dns.NewView(cfg.Cap.DNS.Zone, organization, x, serial); !view.Same(previous) {
+		return view
+	}
+	return previous
+}
+
+// emitAnswerEvents reports each record a newly published view withholds, and
+// a view kept from the previous publication is not reported again
+func emitAnswerEvents(bus *events.Bus, view *dns.View) {
+	if view == nil {
+		return
+	}
+	for _, withheld := range view.Withheld() {
+		if withheld.Label == "" {
+			bus.Emit("dns.owner.withheld", "", slog.String("identity", withheld.Identities[0].String()), slog.String("reason", withheld.Reason))
+			continue
+		}
+		identities := make([]string, 0, len(withheld.Identities))
+		for _, id := range withheld.Identities {
+			identities = append(identities, id.String())
+		}
+		bus.Emit("dns.owner.withheld", "", slog.String("label", withheld.Label), slog.String("identities", strings.Join(identities, ",")), slog.String("reason", withheld.Reason))
+	}
+}

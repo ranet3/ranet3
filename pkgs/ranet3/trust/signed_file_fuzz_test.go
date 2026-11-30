@@ -41,7 +41,7 @@ func FuzzSignedFile(f *testing.F) {
 		f.Fatal(err)
 	}
 	duplicate := append([]byte{0xa4, 0x01, 0x01, 0x01, 0x01}, canonical[3:]...)
-	unknown := append(bytes.Clone(canonical[:4]), 0xa2, 0x01, 0x80, 0x02, 0x80)
+	unknown := append(bytes.Clone(canonical[:4]), 0xa2, 0x01, 0x80, 0x03, 0x80)
 	unknown = append(unknown, canonical[7:]...)
 	for i, body := range [][]byte{duplicate, unknown} {
 		malformed := []byte{0xd2, 0x84}
