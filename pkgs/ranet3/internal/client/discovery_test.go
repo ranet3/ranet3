@@ -1,0 +1,736 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+package client
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/base64"
+	"errors"
+	"log/slog"
+	"math/rand/v2"
+	"net"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/net/ipv4"
+
+	"ranet3.com/pkgs/ranet3/control"
+	"ranet3.com/pkgs/ranet3/identity"
+	"ranet3.com/pkgs/ranet3/internal/config"
+	"ranet3.com/pkgs/ranet3/internal/events"
+	"ranet3.com/pkgs/ranet3/internal/kernel"
+	"ranet3.com/pkgs/ranet3/internal/lan"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
+)
+
+const (
+	discoveryReceiveTimeout = 2 * time.Second
+	discoveryReceivePoll    = 5 * time.Millisecond
+)
+
+var (
+	discoveryNow    = time.Unix(600000, 0)
+	discoverySelf   = identity.MustParse("example/self")
+	discoveryPeer   = identity.MustParse("example/peer")
+	discoverySource = netip.MustParseAddr("192.0.2.10")
+	discoveryRemote = netip.MustParseAddr("192.0.2.11")
+	discoveryPrefix = netip.MustParsePrefix("192.0.2.10/24")
+)
+
+type discoveryNetwork struct{ state kernel.NetworkState }
+
+func (*discoveryNetwork) Changes() <-chan kernel.NetworkChange { return nil }
+func (n *discoveryNetwork) State() (kernel.NetworkState, kernel.NetworkChange) {
+	return n.state, kernel.NetworkChange{}
+}
+func (*discoveryNetwork) Health() kernel.WatchHealth     { return kernel.WatchHealth{} }
+func (*discoveryNetwork) HealthChanged() <-chan struct{} { return nil }
+func (*discoveryNetwork) Close() error                   { return nil }
+
+func discoveryKey(seed byte) ed25519.PrivateKey {
+	return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, ed25519.SeedSize))
+}
+func discoveryIndex(t *testing.T, peerKey ed25519.PrivateKey, shared ...bool) *trustdoc.Index {
+	t.Helper()
+	var nodes []trustdoc.Node
+	for _, entry := range []struct {
+		name string
+		key  ed25519.PrivateKey
+	}{{discoverySelf.String(), discoveryKey(1)}, {discoveryPeer.String(), peerKey}} {
+		if entry.key == nil {
+			continue
+		}
+		der, err := x509.MarshalPKIXPublicKey(entry.key.Public())
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := base64.StdEncoding.EncodeToString(der)
+		endpoint := "0"
+		nodes = append(nodes, trustdoc.Node{Name: entry.name, Key: &text, Endpoints: []trustdoc.Endpoint{{ID: &endpoint, Family: "ip4", Port: 13000}}})
+	}
+	if len(shared) > 0 && shared[0] {
+		other := nodes[1]
+		other.Name = "example/other"
+		nodes = append(nodes, other)
+	}
+	index, err := trustdoc.NewIndex(trustdoc.Document{Nodes: nodes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return index
+}
+
+func discoveryIndexNoKey(t *testing.T) *trustdoc.Index {
+	t.Helper()
+	endpoint := "0"
+	index, err := trustdoc.NewIndex(trustdoc.Document{Nodes: []trustdoc.Node{{Name: discoverySelf.String(), Endpoints: []trustdoc.Endpoint{{ID: &endpoint, Family: "ip4", Port: 13000}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return index
+}
+
+func discoveryView(index *trustdoc.Index, enabled bool) *servingState {
+	return &servingState{cfg: &config.Config{Node: discoverySelf, Link: config.Link{Port: 13000, Discover: enabled, Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}}}, Dial: config.Dial{All: true}}, index: index,
+		held: &TrustHeld{Verified: trustdoc.Verified{Payload: trustdoc.Payload{Mesh: trustdoc.MeshID{6: 0x70, 8: 0x80}}}}}
+}
+
+func discoveryFixture(t *testing.T) (*Client, *discovery, *discoveryNetwork, *lan.Wire) {
+	t.Helper()
+	index := discoveryIndex(t, discoveryKey(2))
+	peer, err := lan.New(index, (discoveryView(index, true)).held.Verified.Payload.Mesh, discoveryPeer, discoveryKey(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	network := &discoveryNetwork{state: kernel.NetworkState{IPv4: kernel.NetworkFamily{Links: []kernel.Link{{Name: "link-a", Prefixes: []netip.Prefix{discoveryPrefix}}}}}}
+	c := &Client{events: events.New(), network: network, privateKey: discoveryKey(1), sessions: newSessionSet()}
+	c.serving.Store(discoveryView(index, true))
+	d := newDiscovery(c)
+	c.discovery = d
+	d.random = rand.New(rand.NewPCG(123, 456))
+	d.interfaceOf = func(name string) (*net.Interface, error) {
+		if name == "link-a" {
+			return &net.Interface{Index: 5, Flags: net.FlagUp | net.FlagBroadcast}, nil
+		}
+		return nil, errors.New("no link")
+	}
+	d.transmit = func([]byte, int, netip.Addr, netip.AddrPort) error { return nil }
+	d.sync(discoveryNow)
+	return c, d, network, peer
+}
+
+func discoveryEvents(bus *events.Bus, kind string) []control.Event {
+	return bus.Recorded(func(k, _ string, _ []slog.Attr) bool { return k == kind }, 0)
+}
+
+func discoveryOffLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	logs := new(bytes.Buffer)
+	original := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(original) })
+	return logs
+}
+
+func discoveryOffWarnings(logs *bytes.Buffer) int {
+	return bytes.Count(logs.Bytes(), []byte(`"msg":"discovery is off"`))
+}
+
+func TestDiscoveryLinksAndReload(t *testing.T) {
+	c, d, network, _ := discoveryFixture(t)
+	if d.links["link-a"] == nil || d.links["link-a"].source != discoverySource {
+		t.Fatal("eligible link missing")
+	}
+	first := d.links["link-a"]
+	initialEvents := len(discoveryEvents(c.events, "discovery.changed"))
+	network.state.IPv4.Links = append(network.state.IPv4.Links, kernel.Link{Name: "elsewhere", Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.4/24")}})
+	d.sync(discoveryNow.Add(time.Second))
+	if d.links["link-a"] != first {
+		t.Fatal("change elsewhere restarted the link")
+	}
+	c.serving.Store(discoveryView(c.index(), true))
+	d.sync(discoveryNow.Add(1500 * time.Millisecond))
+	if got := len(discoveryEvents(c.events, "discovery.changed")); got != initialEvents {
+		t.Fatalf("unchanged enabled state raised %d extra changed events", got-initialEvents)
+	}
+	network.state.IPv4.Links[0].Prefixes = []netip.Prefix{netip.MustParsePrefix("192.0.2.9/31"), discoveryPrefix, netip.MustParsePrefix("192.0.2.12/24")}
+	d.sync(discoveryNow.Add(2 * time.Second))
+	if d.links["link-a"] == first || d.links["link-a"].source != discoverySource {
+		t.Fatal("address move did not start a burst from the first qualifying prefix")
+	}
+	for _, flags := range []net.Flags{net.FlagUp | net.FlagLoopback | net.FlagBroadcast, net.FlagUp | net.FlagPointToPoint | net.FlagBroadcast, net.FlagUp} {
+		d.interfaceOf = func(string) (*net.Interface, error) { return &net.Interface{Index: 5, Flags: flags}, nil }
+		if len(d.selectLinks(network.state.IPv4.Links)) != 0 {
+			t.Fatalf("flags %v admitted discovery", flags)
+		}
+	}
+	d.interfaceOf = func(string) (*net.Interface, error) {
+		return &net.Interface{Index: 5, Flags: net.FlagUp | net.FlagBroadcast}, nil
+	}
+	network.state.IPv4.Links[0].Prefixes = []netip.Prefix{netip.MustParsePrefix("192.0.2.9/31"), netip.MustParsePrefix("192.0.2.10/32")}
+	if d.selectLinks(network.state.IPv4.Links)["link-a"] != nil {
+		t.Fatal("host and point-to-point prefixes admitted discovery")
+	}
+	network.state.IPv4.Links = nil
+	d.sync(discoveryNow.Add(3 * time.Second))
+	if len(d.links) != 0 {
+		t.Fatal("removed link retained a schedule")
+	}
+	c.serving.Store(discoveryView(c.index(), false))
+	d.sync(discoveryNow.Add(4 * time.Second))
+	if d.wire != nil || len(d.links) != 0 {
+		t.Fatal("off retained discovery state")
+	}
+	network.state.IPv4.Links = []kernel.Link{{Name: "link-a", Prefixes: []netip.Prefix{discoveryPrefix}}}
+	c.serving.Store(discoveryView(c.index(), true))
+	d.sync(discoveryNow.Add(5 * time.Second))
+	if d.wire == nil || d.links["link-a"].link.Next().Before(discoveryNow.Add(5*time.Second)) {
+		t.Fatal("on did not start a new burst")
+	}
+	c.serving.Store(discoveryView(c.index(), true))
+	d.sync(discoveryNow.Add(6 * time.Second))
+	if got := len(discoveryEvents(c.events, "discovery.changed")); got != initialEvents+2 {
+		t.Fatalf("unchanged reload raised discovery.changed: %d total", got)
+	}
+}
+
+func TestDiscoveryAnswersExpiryAndTrustChange(t *testing.T) {
+	c, d, _, peer := discoveryFixture(t)
+	var destinations []netip.AddrPort
+	d.transmit = func(packet []byte, index int, source netip.Addr, to netip.AddrPort) error {
+		if index != 5 || source != discoverySource || len(packet) != lan.DatagramSize {
+			t.Fatal("send did not name the discovery link")
+		}
+		destinations = append(destinations, to)
+		return nil
+	}
+	query, err := peer.Send(lan.Query, 13000, discoveryRemote, netip.Addr{}, discoveryNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm := &ipv4.ControlMessage{IfIndex: 5, TTL: 255}
+	d.arrived(discoveryNow, cm, discoveryRemote, 17000, query[:])
+	wrongLink, err := peer.Send(lan.Query, 13000, discoveryRemote, netip.Addr{}, discoveryNow.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.arrived(discoveryNow.Add(time.Second), &ipv4.ControlMessage{IfIndex: 6, TTL: 255}, discoveryRemote, 17000, wrongLink[:])
+	if len(destinations) != 1 || d.links["link-a"].active[discoveryPeer].Last != discoveryNow {
+		t.Fatal("query on an unselected arrival interface reached the link")
+	}
+	if len(destinations) != 1 || destinations[0] != netip.AddrPortFrom(discoveryRemote, 17000) {
+		t.Fatalf("answer destination = %v", destinations)
+	}
+	if got := d.links["link-a"].active[discoveryPeer].Last; got != discoveryNow {
+		t.Fatalf("entry last = %s", got)
+	}
+	d.arrived(discoveryNow.Add(time.Second), cm, discoveryRemote, 17000, query[:])
+	if len(destinations) != 1 || d.links["link-a"].active[discoveryPeer].Last != discoveryNow {
+		t.Fatal("duplicate answered or refreshed an entry")
+	}
+	d.arrived(discoveryNow.Add(2*time.Second), &ipv4.ControlMessage{IfIndex: 5, TTL: 254}, discoveryRemote, 17000, query[:])
+	if d.links["link-a"].refused[lan.Hop] != 1 {
+		t.Fatal("TTL 254 admitted")
+	}
+	d.arrived(discoveryNow.Add(2*time.Second), cm, netip.MustParseAddr("198.51.100.11"), 17000, query[:])
+	if d.links["link-a"].refused[lan.Prefix] != 1 {
+		t.Fatal("outside source admitted")
+	}
+	d.arrived(discoveryNow.Add(2*time.Second), cm, discoveryRemote, 17000, append(query[:], 0))
+	if d.links["link-a"].refused[lan.Malformed] != 1 {
+		t.Fatal("oversized datagram admitted")
+	}
+	bad := query
+	bad[127] ^= 1
+	d.arrived(discoveryNow.Add(3*time.Second), cm, discoveryRemote, 17000, bad[:])
+	if d.links["link-a"].refused[lan.Signature] != 1 {
+		t.Fatal("invalid signature admitted")
+	}
+	if len(destinations) != 1 {
+		t.Fatal("a refused datagram drew an answer")
+	}
+	if len(c.discovery.entries(discoveryPeer, discoveryNow.Add(lan.EntryLife+time.Nanosecond))) != 0 {
+		t.Fatal("debug entry outlived EntryLife")
+	}
+	d.advance(discoveryNow.Add(lan.EntryLife + time.Nanosecond))
+	if len(discoveryEvents(c.events, "discovery.expired")) != 1 {
+		t.Fatal("silence did not expire an entry")
+	}
+	query2, _ := peer.Send(lan.Query, 13000, discoveryRemote, netip.Addr{}, discoveryNow.Add(92*time.Second))
+	d.arrived(discoveryNow.Add(92*time.Second), cm, discoveryRemote, 17000, query2[:])
+	oldWire := d.wire
+	successor := discoveryIndex(t, discoveryKey(2))
+	c.serving.Store(discoveryView(successor, true))
+	d.sync(discoveryNow.Add(93 * time.Second))
+	if d.wire == oldWire || d.wire == nil {
+		t.Fatal("trust successor retained the old wire")
+	}
+	if v := d.wire.Receive(discoveryNow.Add(93*time.Second), d.arrival(discoveryRemote, 255, 5), query2[:]); v.Reason != lan.Accepted || v.Duplicate {
+		t.Fatalf("successor did not verify again: %+v", v)
+	}
+	c.serving.Store(discoveryView(discoveryIndex(t, nil), true))
+	d.sync(discoveryNow.Add(94 * time.Second))
+	if len(d.links["link-a"].active) != 0 {
+		t.Fatal("removed node's entry survived the trust change")
+	}
+	if v := d.wire.Receive(discoveryNow.Add(94*time.Second), d.arrival(discoveryRemote, 255, 5), query2[:]); v.Reason != lan.Unknown {
+		t.Fatalf("removed node's tag survived: %+v", v)
+	}
+	c.serving.Store(discoveryView(discoveryIndex(t, discoveryKey(2)), true))
+	d.sync(discoveryNow.Add(95 * time.Second))
+	d.arrived(discoveryNow.Add(95*time.Second), cm, discoveryRemote, 17000, query2[:])
+	if len(d.links["link-a"].active) != 1 {
+		t.Fatal("restored peer did not return")
+	}
+	c.serving.Store(discoveryView(discoveryIndex(t, discoveryKey(2), true), true))
+	d.sync(discoveryNow.Add(96 * time.Second))
+	if d.wire == nil || len(d.links["link-a"].active) != 0 || len(discoveryEvents(c.events, "discovery.expired")) != 3 {
+		t.Fatal("peer whose key became shared kept its entry")
+	}
+	if v := d.wire.Receive(discoveryNow.Add(96*time.Second), d.arrival(discoveryRemote, 255, 5), query2[:]); v.Reason != lan.Unknown {
+		t.Fatalf("shared peer's tag survived: %+v", v)
+	}
+	c.serving.Store(discoveryView(discoveryIndex(t, discoveryKey(1)), true))
+	d.sync(discoveryNow.Add(97 * time.Second))
+	if d.wire != nil || len(d.links) != 0 {
+		t.Fatal("shared local key kept discovery open")
+	}
+	c.serving.Store(discoveryView(discoveryIndex(t, discoveryKey(2)), true))
+	d.sync(discoveryNow.Add(98 * time.Second))
+	if d.wire == nil || d.links["link-a"] == nil {
+		t.Fatal("clearing shared key did not restart discovery")
+	}
+	before := len(destinations)
+	link := d.links["link-a"]
+	answered := link.answered
+	for i := range 4 {
+		now := discoveryNow.Add(time.Duration(99+i) * time.Second)
+		fresh, err := peer.Send(lan.Query, 13000, discoveryRemote, netip.Addr{}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.arrived(now, cm, discoveryRemote, 17000, fresh[:])
+		want := before + min(i+1, 3)
+		if len(destinations) != want || link.answered != answered+uint64(min(i+1, 3)) || link.active[discoveryPeer].Last != now {
+			t.Fatalf("query %d drew %d answers, total %d, last entry %s", i+1, link.answered-answered, len(destinations), link.active[discoveryPeer].Last)
+		}
+	}
+	t.Run("socket receive", testDiscoveryReceiveDatagrams)
+	t.Run("sparse expiry wake", testDiscoverySparseEntryWakesBeforeNextQuery)
+}
+
+func TestDiscoveryOwnEchoOnly(t *testing.T) {
+	c, d, _, _ := discoveryFixture(t)
+	link := d.links["link-a"]
+	due := link.link.Next()
+	d.advance(due)
+	if !link.querySent || link.sent != 1 {
+		t.Fatal("no signed query to compare with the echo")
+	}
+	cm := &ipv4.ControlMessage{IfIndex: 5, TTL: 255}
+	d.arrived(due, cm, discoverySource, 17000, link.lastQuery[:])
+	if len(link.refused) != 0 || len(discoveryEvents(c.events, "discovery.refused")) != 0 {
+		t.Fatal("our exact query echo was counted as a refusal")
+	}
+	replayed, err := d.wire.Send(lan.Query, 13000, discoverySource, netip.Addr{}, due.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.arrived(due.Add(time.Second), cm, discoverySource, 17000, replayed[:])
+	if link.refused[lan.Self] != 1 || len(discoveryEvents(c.events, "discovery.refused")) != 1 {
+		t.Fatal("another datagram from our signing key was hidden as an echo")
+	}
+}
+
+// A sparse schedule must wake on the entry's expiry rather than its next query.
+func testDiscoverySparseEntryWakesBeforeNextQuery(t *testing.T) {
+	c, d, _, peer := discoveryFixture(t)
+	link := d.links["link-a"]
+	var due time.Time
+	for range 3 {
+		due = link.link.Next()
+		d.advance(due)
+	}
+	for range 3 {
+		link.link.FailedDial(due, discoverySelf, d.random)
+	}
+	if !link.link.Sparse() || !link.link.Next().After(due.Add(lan.EntryLife)) {
+		t.Fatal("the test did not make a sparse link with its next query past entry life")
+	}
+	now := due.Add(time.Second)
+	query, err := peer.Send(lan.Query, 13000, discoveryRemote, netip.Addr{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.arrived(now, &ipv4.ControlMessage{IfIndex: 5, TTL: 255}, discoveryRemote, 17000, query[:])
+	if link.active[discoveryPeer].Last != now {
+		t.Fatal("the sparse link did not learn the peer")
+	}
+	expires := now.Add(lan.EntryLife).Add(time.Nanosecond)
+	if next := d.advance(now); !next.Equal(expires) {
+		t.Fatalf("next wake %s, want entry expiry %s before the next sparse query %s", next, expires, link.link.Next())
+	}
+	d.advance(expires)
+	if _, ok := link.active[discoveryPeer]; ok || len(discoveryEvents(c.events, "discovery.expired")) != 1 {
+		t.Fatal("the expiry wake retained a peer after its entry life")
+	}
+}
+
+// Use a real UDP receive loop, not arrived, so the kernel's datagram length and
+// source are the inputs to the admission checks.
+func testDiscoveryReceiveDatagrams(t *testing.T) {
+	c, d, network, peer := discoveryFixture(t)
+	local := netip.MustParseAddr("127.0.0.1")
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := 0
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagLoopback != 0 && iface.Flags&net.FlagUp != 0 {
+			index = iface.Index
+			break
+		}
+	}
+	if index == 0 {
+		t.Fatal("no up loopback interface for UDP receive")
+	}
+	network.state.IPv4.Links = []kernel.Link{{Name: "link-a", Prefixes: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/8")}}}
+	interfaceReads := 0
+	d.interfaceOf = func(string) (*net.Interface, error) {
+		interfaceReads++
+		return &net.Interface{Index: index, Flags: net.FlagUp | net.FlagBroadcast}, nil
+	}
+	d.sync(discoveryNow.Add(time.Second))
+	interfaceReads = 0
+	receiver, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(local, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer receiver.Close()
+	socket := &discoverySocket{conn: receiver, packet: ipv4.NewPacketConn(receiver)}
+	if err := socket.packet.SetControlMessage(ipv4.FlagTTL|ipv4.FlagInterface, true); err != nil {
+		t.Fatal(err)
+	}
+	sender, err := net.DialUDP("udp4", nil, receiver.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	if err := ipv4.NewPacketConn(sender).SetTTL(255); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		d.receive(socket, d.generation)
+		close(done)
+	}()
+	defer func() {
+		receiver.Close()
+		<-done
+	}()
+	wait := func(reason lan.Reason, expectedReads int) {
+		t.Helper()
+		timer := time.NewTimer(discoveryReceiveTimeout)
+		defer timer.Stop()
+		ticker := time.NewTicker(discoveryReceivePoll)
+		defer ticker.Stop()
+		for {
+			d.mu.Lock()
+			got := d.links["link-a"].refused[reason]
+			active := len(d.links["link-a"].active)
+			reads := interfaceReads
+			d.mu.Unlock()
+			if active != 0 {
+				t.Fatal("a refused UDP datagram became a discovery entry")
+			}
+			if got == 1 {
+				if reads != expectedReads {
+					t.Fatalf("UDP arrival read the interface table %d times, want %d", reads, expectedReads)
+				}
+				return
+			}
+			select {
+			case <-timer.C:
+				t.Fatalf("UDP datagram did not reach discovery.receive as %s", reason)
+			case <-ticker.C:
+			}
+		}
+	}
+	query, err := peer.Send(lan.Query, 13000, local, netip.Addr{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sender.Write(append(query[:], 0)); err != nil {
+		t.Fatal(err)
+	}
+	wait(lan.Malformed, 1)
+	outside, err := peer.Send(lan.Query, 13000, discoveryRemote, netip.Addr{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sender.Write(outside[:]); err != nil {
+		t.Fatal(err)
+	}
+	wait(lan.Source, 2)
+	if len(discoveryEvents(c.events, "discovery.learned")) != 0 {
+		t.Fatal("a refused UDP datagram was reported as learned")
+	}
+}
+
+func TestDiscoveryClosedReasonsAndEventBound(t *testing.T) {
+	c, d, network, peer := discoveryFixture(t)
+	clock := discoveryNow.Add(121 * time.Second)
+	query, err := peer.Send(lan.Query, 13000, discoveryRemote, netip.Addr{}, discoveryNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		d.arrived(clock.Add(time.Duration(i)*time.Second), &ipv4.ControlMessage{IfIndex: 5, TTL: 255}, discoveryRemote, 17000, query[:])
+	}
+	if got := discoveryEvents(c.events, "discovery.skew"); len(got) != 1 || got[0].Attrs["reason"] != "clock behind" || d.links["link-a"].suppressed[discoverySkewEvent] != 2 {
+		t.Fatalf("skew bound and clock reason: %v", got)
+	}
+	d.arrived(clock.Add(3*time.Second), &ipv4.ControlMessage{IfIndex: 5, TTL: 255}, discoveryRemote, 17000, append(query[:], 0))
+	d.arrived(clock.Add(4*time.Second), &ipv4.ControlMessage{IfIndex: 5, TTL: 255}, discoveryRemote, 17000, append(query[:], 0))
+	if got := discoveryEvents(c.events, "discovery.refused"); len(got) != 1 || got[0].Attrs["reason"] != string(lan.Malformed) || d.links["link-a"].suppressed[discoveryRefusedEvent] != 1 {
+		t.Fatalf("refusal bound shared skew's window: %v", got)
+	}
+	d.arrived(clock.Add(11*time.Second), &ipv4.ControlMessage{IfIndex: 5, TTL: 255}, discoveryRemote, 17000, query[:])
+	if got := discoveryEvents(c.events, "discovery.skew"); len(got) != 2 || got[1].Attrs["suppressed"] != "2" {
+		t.Fatalf("suppression count: %v", got)
+	}
+	d.arrived(clock.Add(14*time.Second), &ipv4.ControlMessage{IfIndex: 5, TTL: 255}, discoveryRemote, 17000, append(query[:], 0))
+	if got := discoveryEvents(c.events, "discovery.refused"); len(got) != 2 || got[1].Attrs["suppressed"] != "1" {
+		t.Fatalf("refusal suppression shared skew's count: %v", got)
+	}
+	for _, tc := range []struct {
+		name string
+		held bool
+	}{{"nil signed snapshot", false}, {"nil trust index", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				if failure := recover(); failure != nil {
+					t.Fatalf("%s panicked instead of closing discovery: %v", tc.name, failure)
+				}
+			}()
+			closedClient, closed, _, _ := discoveryFixture(t)
+			view := discoveryView(closedClient.index(), true)
+			if tc.held {
+				view.index = nil
+			} else {
+				view.held = nil
+			}
+			closedClient.serving.Store(view)
+			closed.sync(clock.Add(12 * time.Second))
+			if closed.socket != nil || closed.wire != nil || closed.reason != "missing signed snapshot" {
+				t.Fatalf("%s left discovery open: %s", tc.name, closed.reason)
+			}
+		})
+	}
+	c.serving.Store(discoveryView(discoveryIndex(t, discoveryKey(2)), true))
+	d.open = func() (*discoverySocket, error) { return nil, errors.New("discovery bind refused") }
+	d.transmit = nil
+	d.sync(clock.Add(13 * time.Second))
+	if d.socket != nil || d.wire != nil || d.reason != "discovery bind refused" {
+		t.Fatalf("bind failure: %s", d.reason)
+	}
+	if len(network.state.IPv4.Links) == 0 {
+		t.Fatal("test link disappeared")
+	}
+	if got := len(discoveryEvents(c.events, "discovery.changed")); got != 2 {
+		t.Fatalf("bind failure raised %d state changes, want one on and one off", got)
+	}
+	c.serving.Store(discoveryView(discoveryIndexNoKey(t), true))
+	d.sync(clock.Add(14 * time.Second))
+	if d.wire != nil || d.socket != nil || !strings.Contains(d.reason, "no discovery key") {
+		t.Fatalf("missing key did not close discovery: %s", d.reason)
+	}
+	c.privateKey = discoveryKey(9)
+	c.serving.Store(discoveryView(discoveryIndex(t, discoveryKey(2)), true))
+	d.sync(clock.Add(15 * time.Second))
+	if d.wire != nil || !strings.Contains(d.reason, "signing key does not match") {
+		t.Fatalf("mismatched signing key did not close discovery: %s", d.reason)
+	}
+	c.privateKey = discoveryKey(1)
+	d.transmit = func([]byte, int, netip.Addr, netip.AddrPort) error { return nil }
+	c.serving.Store(discoveryView(discoveryIndex(t, discoveryKey(2)), true))
+	d.sync(clock.Add(16 * time.Second))
+	if d.wire == nil || len(d.links) != 1 {
+		t.Fatalf("fixed key did not restart discovery: %s", d.reason)
+	}
+}
+
+func TestDiscoveryBindRetry(t *testing.T) {
+	c, d, _, _ := discoveryFixture(t)
+	logs := discoveryOffLog(t)
+	at := discoveryNow.Add(20 * time.Second)
+	attempts := 0
+	d.transmit = nil
+	d.open = func() (*discoverySocket, error) {
+		attempts++
+		if attempts <= 3 {
+			return nil, errors.New("discovery bind refused")
+		}
+		conn, err := net.ListenUDP("udp4", nil)
+		if err != nil {
+			return nil, err
+		}
+		return &discoverySocket{conn: conn, packet: ipv4.NewPacketConn(conn)}, nil
+	}
+	t.Cleanup(d.close)
+	initialEvents := len(discoveryEvents(c.events, "discovery.changed"))
+	closed := func(wantAttempts int) {
+		t.Helper()
+		if d.socket != nil || d.wire != nil || d.reason != "discovery bind refused" || attempts != wantAttempts {
+			t.Fatalf("failed bind did not close discovery: %s, %d attempts", d.reason, attempts)
+		}
+		if got := len(discoveryEvents(c.events, "discovery.changed")); got != initialEvents+1 {
+			t.Fatalf("repeated bind failure emitted %d changed events, want one", got-initialEvents)
+		}
+		if got := discoveryOffWarnings(logs); got != 1 {
+			t.Fatalf("repeated bind failure logged %d warnings, want one", got)
+		}
+	}
+	c.serving.Store(discoveryView(c.index(), true))
+	d.sync(at)
+	closed(1)
+	due := at.Add(discoveryBindRetryInterval)
+	if next := d.advance(at); next != due {
+		t.Fatalf("closed discovery has no timed retry: %s, want %s", next, due)
+	}
+	d.sync(due.Add(-time.Nanosecond))
+	if attempts != 1 {
+		t.Fatal("retried the bind before its ordinary deadline")
+	}
+	d.sync(due)
+	closed(2)
+	c.serving.Store(discoveryView(c.index(), true))
+	d.sync(due.Add(time.Second))
+	closed(3)
+	due = due.Add(time.Second + discoveryBindRetryInterval)
+	if next := d.advance(due.Add(-time.Second)); next != due {
+		t.Fatalf("reload did not schedule a new bind retry: %s, want %s", next, due)
+	}
+	d.sync(due.Add(-time.Nanosecond))
+	if attempts != 3 {
+		t.Fatal("retried the reloaded bind before its deadline")
+	}
+	d.sync(due)
+	if attempts != 4 || d.socket == nil || d.wire == nil || d.reason != "" || !d.retryAt.IsZero() {
+		t.Fatalf("timed retry did not reopen discovery: %s, %d attempts", d.reason, attempts)
+	}
+	if got := len(discoveryEvents(c.events, "discovery.changed")); got != initialEvents+2 {
+		t.Fatalf("retry emitted %d changes, want one off and one on", got-initialEvents)
+	}
+	if got := discoveryOffWarnings(logs); got != 1 {
+		t.Fatalf("successful retry logged %d warnings, want one", got)
+	}
+}
+
+func TestDiscoverySharedKeyReloadWarnings(t *testing.T) {
+	c, d, _, _ := discoveryFixture(t)
+	logs := discoveryOffLog(t)
+	initialEvents := len(discoveryEvents(c.events, "discovery.changed"))
+	for i := range 3 {
+		c.serving.Store(discoveryView(discoveryIndex(t, discoveryKey(1)), true))
+		d.sync(discoveryNow.Add(time.Duration(i+1) * time.Second))
+		if d.wire != nil || d.socket != nil || !strings.Contains(d.reason, "shares its key") {
+			t.Fatalf("shared key did not close discovery: %s", d.reason)
+		}
+		if got := len(discoveryEvents(c.events, "discovery.changed")); got != initialEvents+1 {
+			t.Fatalf("shared key reload emitted %d changed events, want one", got-initialEvents)
+		}
+		if got := discoveryOffWarnings(logs); got != i+1 {
+			t.Fatalf("shared key reload logged %d warnings, want %d", got, i+1)
+		}
+	}
+}
+
+func TestDiscoveryReadErrorClosesCurrentSocket(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		t.Run(map[bool]string{false: "current", true: "replaced"}[stale], func(t *testing.T) {
+			c, d, _, _ := discoveryFixture(t)
+			conn, err := net.ListenUDP("udp4", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			socket := &discoverySocket{conn: conn, packet: ipv4.NewPacketConn(conn)}
+			d.socket = socket
+			d.generation++
+			generation := d.generation
+			done := make(chan struct{})
+			go func() {
+				d.receive(socket, generation)
+				close(done)
+			}()
+			if stale {
+				nextConn, err := net.ListenUDP("udp4", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { nextConn.Close() })
+				d.mu.Lock()
+				d.socket = &discoverySocket{conn: nextConn, packet: ipv4.NewPacketConn(nextConn)}
+				d.generation++
+				d.mu.Unlock()
+			}
+			beforeClose := time.Now()
+			conn.Close()
+			select {
+			case <-done:
+			case <-time.After(discoveryReceiveTimeout):
+				t.Fatal("discovery receive did not exit after a read error")
+			}
+			if stale {
+				if d.wire == nil || d.socket == nil || d.reason != "" {
+					t.Fatal("read error from the replaced socket closed current discovery")
+				}
+				if !d.retryAt.IsZero() {
+					t.Fatal("replaced socket read error scheduled a retry")
+				}
+			} else if d.socket != nil || d.wire != nil || len(d.links) != 0 || d.reason == "" || d.reason == "off" {
+				t.Fatalf("read error left discovery open: %s", d.reason)
+			} else if view := c.DebugDiscovery(); view.Enabled || view.Reason != d.reason {
+				t.Fatalf("read error did not appear in debug discovery: %+v", view)
+			}
+			if !stale {
+				afterClose := time.Now()
+				due := d.retryAt
+				if due.Before(beforeClose.Add(discoveryBindRetryInterval)) || due.After(afterClose.Add(discoveryBindRetryInterval)) || d.advance(afterClose) != due {
+					t.Fatalf("read error did not schedule its bind retry: %s", due)
+				}
+				select {
+				case <-d.wake:
+				default:
+					t.Fatal("read error did not wake the retry loop")
+				}
+			}
+		})
+	}
+}
+
+func TestDiscoveryInitialReason(t *testing.T) {
+	c := &Client{events: events.New()}
+	c.discovery = newDiscovery(c)
+	if view := c.DebugDiscovery(); view.Enabled || view.Reason != "off" {
+		t.Fatalf("initial debug discovery omitted its closed reason: %+v", view)
+	}
+}
+
+func TestDiscoveryPeersIncludesGenerated(t *testing.T) {
+	c, d, _, _ := discoveryFixture(t)
+	now := time.Now()
+	link := d.links["link-a"]
+	link.link.Heard(now, discoveryPeer, lan.Message{Source: discoveryRemote, Port: 13000}, d.random)
+	d.observe(link, now)
+	peers := c.Peers()
+	if len(peers) != 1 || !peers[0].Generated || len(peers[0].Discovery) != 1 || peers[0].Discovery[0].Address != discoveryRemote {
+		t.Fatalf("generated peer lost its discovery: %+v", peers)
+	}
+}
