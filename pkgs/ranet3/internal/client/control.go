@@ -95,9 +95,14 @@ func (c *Client) Status() control.Status {
 	}
 }
 
+// DebugTrust is the serving trust's debug view. A result without one, which
+// only a refused start gives, shows the configured path alone.
 func (c *Client) DebugTrust() control.TrustDebug {
 	view := c.serving.Load()
-	return *view.result.Debug(view.cfg)
+	if debug := view.result.Debug(view.cfg); debug != nil {
+		return *debug
+	}
+	return control.TrustDebug{Path: view.cfg.Auth.Trust}
 }
 
 func (c *Client) routingStatus() (stats babel.Stats, alive, sessions int, neighborsDown []string) {
