@@ -31,7 +31,10 @@ let
   capabilities = [
     "CAP_NET_ADMIN"
   ]
-  ++ lib.optional (generated && cfg.settings.link.port < 1024) "CAP_NET_BIND_SERVICE";
+  # binding a port below 1024, link.port's or port 53 of cap.dns's resolver
+  ++ lib.optional (
+    generated && (cfg.settings.link.port < 1024 || lib.hasAttrByPath [ "cap" "dns" ] cfg.settings)
+  ) "CAP_NET_BIND_SERVICE";
   inherit (import ../common/daemon.nix { inherit lib cfg; })
     etcName
     configPath
