@@ -19,8 +19,19 @@ import (
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/babel"
+	"ranet3.com/pkgs/ranet3/internal/config"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
+
+// ValidateTrustReplacement checks a verified candidate with startup's
+// membership refusal policy without changing the running serving state.
+func ValidateTrustReplacement(cfg *config.Config, key ed25519.PrivateKey, x *trustdoc.Index) error {
+	if err := checkTrustBase(cfg); err != nil {
+		return err
+	}
+	_, err := checkTrustMembership(cfg, key, x)
+	return err
+}
 
 func TestTrustReplacementUsesStartupMembershipRefusals(t *testing.T) {
 	cfg, privateKey, _ := runtimeFixture(t)
