@@ -42,7 +42,7 @@ type backoff struct {
 
 // Start resets the link on a start or a path-changing network change.
 func (l *Link) Start(now time.Time, random *rand.Rand) {
-	*l = Link{burst: 3, peers: make(map[identity.Identity]Peer), backoffs: make(map[identity.Identity]backoff), answers: make(map[netip.Addr][answerLimit]time.Time)}
+	*l = Link{burst: burstCount, peers: make(map[identity.Identity]Peer), backoffs: make(map[identity.Identity]backoff), answers: make(map[netip.Addr][answerLimit]time.Time)}
 	l.next = now.Add(burstMin + time.Duration(random.Int64N(int64(burstMax-burstMin)+1)))
 }
 
@@ -59,7 +59,7 @@ func (l *Link) drawSparse(now time.Time, random *rand.Rand) {
 		base = min(base, QuietLinkCap)
 	}
 	l.sparseStep++
-	l.next = now.Add(base*8/10 + time.Duration(random.Int64N(int64(base*4/10)+1)))
+	l.next = now.Add(base*sparseJitterMin/sparseJitterScale + time.Duration(random.Int64N(int64(base*(sparseJitterMax-sparseJitterMin)/sparseJitterScale)+1)))
 }
 
 // Send reports a due query and draws the next interval. The caller supplies
@@ -77,7 +77,11 @@ func (l *Link) Send(now time.Time, random *rand.Rand) bool {
 		case 1:
 			l.next = now.Add(burstSecondGap)
 		default:
-			l.drawOrdinary(now, random)
+			if l.Sparse() {
+				l.drawSparse(now, random)
+			} else {
+				l.drawOrdinary(now, random)
+			}
 		}
 		return true
 	}
@@ -180,9 +184,10 @@ func (l *Link) FailedDial(now time.Time, id identity.Identity, random *rand.Rand
 	l.failures++
 	if !l.session && l.failures >= isolationFailures && !l.isolation {
 		l.isolation = true
-		l.burst = 0
 		l.sparseStep = 0
-		l.drawSparse(now, random)
+		if l.burst == 0 {
+			l.drawSparse(now, random)
+		}
 	}
 	return b.until
 }
@@ -195,7 +200,9 @@ func (l *Link) Session(now time.Time, id identity.Identity, random *rand.Rand) {
 	if l.Sparse() {
 		l.isolation, l.quiet = false, false
 		l.sparseStep = 0
-		l.drawOrdinary(now, random)
+		if l.burst == 0 {
+			l.drawOrdinary(now, random)
+		}
 	}
 }
 

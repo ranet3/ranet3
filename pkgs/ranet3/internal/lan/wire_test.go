@@ -204,11 +204,6 @@ func TestReceiveChecksAndCache(t *testing.T) {
 	if calls != 2 {
 		t.Fatalf("signature checks %d, want 2", calls)
 	}
-	bad := bytes.Clone(packet[:])
-	bad[64] ^= 1
-	if v := self.Receive(lanNow, at, bad); v.Reason != Signature || calls != 2 {
-		t.Fatalf("invalid signature cache missed: %+v, checks %d", v, calls)
-	}
 	if v := self.Receive(lanNow, at, packet[:]); v.Reason != Accepted || !v.Duplicate {
 		t.Fatalf("cache missed verified datagram: %+v", v)
 	}
@@ -236,6 +231,33 @@ func TestReceiveChecksAndCache(t *testing.T) {
 	}
 	if v := self.Receive(lanNow.Add(121*time.Second), at, packet[:]); v.Reason != Clock {
 		t.Fatalf("expired time accepted: %+v", v)
+	}
+}
+
+func TestInvalidSignatureIsNotCached(t *testing.T) {
+	self, peer := lanWires(t)
+	packet, err := peer.Send(Query, 500, lanSource, netip.Addr{}, lanNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := bytes.Clone(packet[:])
+	bad[64] ^= 1
+	var calls int
+	self.verifySignature = func(pub ed25519.PublicKey, text, sig []byte) bool {
+		calls++
+		return ed25519.Verify(pub, text, sig)
+	}
+	for i := range 2 {
+		at := lanNow.Add(time.Duration(i) * time.Second)
+		if v := self.Receive(at, lanArrival(), bad); v.Reason != Signature || v.Duplicate {
+			t.Fatalf("invalid signature repeat %d: %+v", i, v)
+		}
+	}
+	if calls != 2 || len(self.verified) != 0 {
+		t.Fatalf("invalid signatures cached: checks %d, entries %d", calls, len(self.verified))
+	}
+	if v := self.Receive(lanNow.Add(2*time.Second), lanArrival(), packet[:]); v.Reason != Accepted || v.Duplicate {
+		t.Fatalf("valid datagram refused after invalid repeats: %+v", v)
 	}
 }
 

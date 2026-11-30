@@ -32,6 +32,10 @@ const (
 	isolationFailures = 3
 	holdoffInitial    = 62 * time.Second
 	sparseInitial     = 600 * time.Second
+	burstCount        = 3
+	sparseJitterMin   = 80
+	sparseJitterMax   = 120
+	sparseJitterScale = 100
 	burstFirstGap     = time.Second
 	burstSecondGap    = 2 * time.Second
 )
