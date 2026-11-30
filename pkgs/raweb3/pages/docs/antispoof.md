@@ -4,7 +4,7 @@
 title: "The antispoof filter"
 description: "Dropping a mesh source that arrives from outside the mesh, carving an interface's own network out of the overlay, exempting what the operator names, and letting into the mesh only what this node owns."
 created: 2026-10-19
-updated: 2026-11-24
+updated: 2026-11-30
 order: 55
 ---
 
@@ -666,7 +666,7 @@ The lifetime of its chains and sets:
   `antispoof filter is leaving its chains after the mesh failed`. `antispoof`
   keeps dropping forged sources while the supervisor starts the daemon again,
   `entry` passes every packet at its first line with the tun gone, and the next
-  start takes them over as above. While ranet3 stays down, the operator removes
+  start takes them over as above. While RANet3 stays down, the operator removes
   the chains, and with them their drops, by
   `nft delete chain inet ranet3 antispoof` and
   `nft delete chain inet ranet3 entry`, which leave the 6 sets for the next
@@ -674,7 +674,7 @@ The lifetime of its chains and sets:
   translator's by `nft delete table inet ranet3`.
 - After `SIGKILL` they stay, since the table carries no owner flag: the tun goes
   with the process, `entry` passes every packet at its first line, and
-  `antispoof` keeps dropping forged sources until ranet3 starts again and takes
+  `antispoof` keeps dropping forged sources until RANet3 starts again and takes
   them over.
 
 ### The pf anchor on macOS
@@ -755,7 +755,7 @@ The anchor's and the reference's lifetime:
   sources. Its drops spare a utun that went with the process, so an overlay
   source on a utun another program opens under that unit passes until the next
   start rewrites the anchor for its own utun, as
-  [the limits](design/limits.md#the-antispoof-filter) say. While ranet3 stays
+  [the limits](design/limits.md#the-antispoof-filter) say. While RANet3 stays
   down, the operator empties the anchor with the 4 flushes
   [above](#the-pf-anchor-on-macos), each under `-a com.apple/ranet3`, and runs
   `pfctl -X <token>` with the token `pf.json` holds only where

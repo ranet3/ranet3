@@ -4,7 +4,7 @@
 title: "Trust document and keys"
 description: "The document naming who may join the mesh, and the key files nodes authenticate with."
 created: 2026-10-16
-updated: 2026-11-28
+updated: 2026-11-30
 order: 38
 ---
 
@@ -87,7 +87,7 @@ is verified with the key of the block that lists it.
 | ------------- | -------------------------------------------------------------- |
 | `common_name` | The node's name within its organization                        |
 | `endpoints`   | The addresses peers dial this node at                          |
-| `remarks`     | Any JSON value, with members of any name, which ranet3 ignores |
+| `remarks`     | Any JSON value, with members of any name, which RANet3 ignores |
 
 The node's full name is `organization/common_name`, written as
 [configuration](configuration.md#names) describes.
@@ -131,7 +131,7 @@ The node's full name is `organization/common_name`, written as
 - An endpoint with no address, an empty one, or a name holding `:`, `/` or a
   space is never dialed. Its node can still dial out and be answered.
 - Peers dial the `port` listed here. Keep it equal to the node's own
-  `link.port`, which ranet3 does not check.
+  `link.port`, which RANet3 does not check.
 
 ## What is refused
 
@@ -175,14 +175,14 @@ the document holds.
 ### IDs on the wire
 
 On the wire, each side of a handshake names an endpoint in an ID payload. A
-ranet3 node names itself by an X.501 distinguished name of O, CN and
+RANet3 node names itself by an X.501 distinguished name of O, CN and
 serialNumber (`ID_DER_ASN1_DN`), unless `auth.aliases.local` gives it another ID
 toward that peer, and a responder sends back the ID asked for, as below. The
 other side reads the endpoint the ID names, looks it up in the document and
 verifies the signature with that node's key (RFC 7427 with Ed25519, RFC 8420).
 The ID only selects the endpoint, and the key always comes from the document. An
 initiator that refuses the responder's ID or signature says so with
-`AUTHENTICATION_FAILED` in the exchange that follows, and a ranet3 responder
+`AUTHENTICATION_FAILED` in the exchange that follows, and a RANet3 responder
 then ends the session it had opened, or that IKE SA alone where the responder's
 own rekey replaced it and kept it past its Delete, as
 [Rekeying](design/protocol-deviations.md#rekeying) gives.
@@ -238,7 +238,7 @@ verifies, the responder refuses with `AUTHENTICATION_FAILED`:
 A node with 1 IPv4 endpoint therefore refuses a request that reaches it over
 IPv6, with or without an IDr. A request from an IPv4-mapped address counts as
 IPv4. A node with 2 endpoints in 1 family still answers as either of them a peer
-that asks for it in IDr, as a ranet3 peer does unless its `auth.aliases.remote`
+that asks for it in IDr, as a RANet3 peer does unless its `auth.aliases.remote`
 names that endpoint by several IDs.
 
 ## Key files

@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-11-28
+updated: 2026-11-30
 order: 35
 ---
 
@@ -116,7 +116,7 @@ nest the same names. A key not listed here is refused when the file loads.
 | `trust`     | path  | required | The [trust document](trust.md), a ranet `registry.json` |
 | `authority` | list  | none     | Public keys available to the signed-file tools          |
 | `revoked`   | list  | none     | Compromised authority keys with recovery heights        |
-| `aliases`   | table | none     | IDs other than a DN, for a peer that is not ranet3      |
+| `aliases`   | table | none     | IDs other than a DN, for a peer that is not RANet3      |
 
 - At startup the daemon waits for the files `key` and `trust` name to exist, as
   [restarts and the network](service.md#restarts-and-the-network) describes. A
@@ -148,7 +148,7 @@ distinguishes load-time checks from what the running node uses.
 
 The IDs of RFC 7296 section 3.5 other than a DN, for a peer such as strongSwan
 that names itself, or expects this node to be named, by an address, a domain
-name, an email address or a key ID. A ranet3 peer names itself by its DN and
+name, an email address or a key ID. A RANet3 peer names itself by its DN and
 needs no entry. [The trust document](trust.md#ids-on-the-wire) describes how a
 handshake reads an ID.
 
@@ -385,7 +385,7 @@ node = { "example/gateway" = 300 }  # by organization/name
 
 The route reconciler. Writing this block turns it on. It mirrors the routes
 Babel selects into a kernel routing table, through the tun.
-[Routing](routing.md) describes how it behaves. Without this block, ranet3
+[Routing](routing.md) describes how it behaves. Without this block, RANet3
 writes no route through the tun and assigns no address, and the tun is yours to
 configure.
 
@@ -554,7 +554,7 @@ reads the lists of `cap.crypto.ike` and `cap.crypto.esp` at each exchange.
   end of its SA's lifetime could never replace it.
 - Every interval that is on is at least `margin` plus `jitter` plus 1 second, so
   an SA's scheduled rekey comes at least 1 second after the SA is made, the
-  [least spacing](design/limits.md#ike) a ranet3 peer takes between 2 rekeys of
+  [least spacing](design/limits.md#ike) a RANet3 peer takes between 2 rekeys of
   a kind. The shortest `child` or `ike` that loads is 11 seconds, beside a
   `margin` of 10 seconds and a `jitter` of `0`.
 
@@ -806,7 +806,7 @@ needs.
   [a rule that holds forwarded packets](coexistence.md#a-rule-that-holds-forwarded-packets).
   A source under `none` holds none. `0` or leaving it out is the default, and a
   value past 2147483647 is refused. The shares come out of the host's connection
-  tracking table, which ranet3 never sizes, so size the two together.
+  tracking table, which RANet3 never sizes, so size the two together.
 - On macOS the userspace exit's own limits, its host ports among them, also
   refuse a source's new flows, as
   [the userspace exit's limits](design/limits.md#the-userspace-exit) give.

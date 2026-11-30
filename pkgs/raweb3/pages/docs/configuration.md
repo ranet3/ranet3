@@ -5,7 +5,7 @@
 title: "Configuration"
 description: "The configuration file: the node, its links, and the capabilities it turns on."
 created: 2026-08-17
-updated: 2026-11-28
+updated: 2026-11-30
 order: 30
 ---
 
@@ -143,7 +143,7 @@ the block:
 forward = ["docker0", "br-*"]     # names, or patterns as path.Match reads them
 ```
 
-With `fallback = "none"` ranet3 writes
+With `fallback = "none"` RANet3 writes
 [the kill switch](routing.md#the-kill-switch-on-linux), or on macOS
 [its rejects](routing.md#the-kill-switch-on-macos), which hold while no exit is
 live and the switch reads back as written. Its section lists the lines that let
@@ -234,7 +234,7 @@ the serial of this node's own endpoint, such as `example/gateway:0@0`.
 ## The tun device
 
 `link.tun` names the device the mesh runs on. The name the device actually got,
-such as `utun6`, is the one ranet3 logs at startup, shows in `ranet3 status` and
+such as `utun6`, is the one RANet3 logs at startup, shows in `ranet3 status` and
 gives the route reconciler.
 
 On Linux:
@@ -244,7 +244,7 @@ On Linux:
   `ranet3` exists.
 - Any other name is attached to when the device exists, and created when it does
   not. A device systemd-networkd made with `MultiQueue=yes` works.
-- The daemon opens 1 queue per CPU it may use, up to 256. Every device ranet3
+- The daemon opens 1 queue per CPU it may use, up to 256. Every device RANet3
   creates is multiqueue.
 - Under a name other than `ranet3`, a second instance opens queues on the first
   instance's device. Give each instance a `link.tun` of its own.

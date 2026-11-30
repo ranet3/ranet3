@@ -4,7 +4,7 @@
 title: "Platforms"
 description: "What differs between Linux, macOS and other platforms: the tun, the route reconciler, the underlay socket, the sockets connected to 1 peer, moving hosts and path MTU."
 created: 2026-09-21
-updated: 2026-11-22
+updated: 2026-11-30
 order: 100
 ---
 
@@ -24,7 +24,7 @@ setting or skips a route instead.
 | Underlay sockets                                       | 1 per family, batched with `recvmmsg`, `UDP_GRO` and `UDP_SEGMENT`                                                                                                                                                                                                       | 1 per family, 1 datagram per call                                                                                                                                                                                                                              |
 | Sockets connected to 1 peer                            | 1 per busy address pair, up to 256, batched like the shared ones                                                                                                                                                                                                         | 1 per busy address pair, up to 256, 1 datagram per call                                                                                                                                                                                                        |
 | Keeping the underlay out of the mesh                   | [the mark 0x72](coexistence.md#the-underlays-mark) on every underlay socket where the process may set it, which ends a lookup bound to no device at row L1 or L2 of [where a lookup ends](routing.md#where-a-lookup-ends-on-linux)                                       | each datagram names the interface the selection answers or the source its pin holds, see [the underlay's interface](routing.md#the-underlays-interface-on-macos)                                                                                               |
-| Route ownership                                        | the table `cap.table.id` and the protocol `cap.table.proto`                                                                                                                                                                                                              | the utun and the shape of the routes ranet3 installs                                                                                                                                                                                                           |
+| Route ownership                                        | the table `cap.table.id` and the protocol `cap.table.proto`                                                                                                                                                                                                              | the utun and the shape of the routes RANet3 installs                                                                                                                                                                                                           |
 | Policy rules                                           | derived from `overlay` and this node's own prefixes                                                                                                                                                                                                                      | none                                                                                                                                                                                                                                                           |
 | An own prefix this node originates outside the overlay | a throw route, for one that counts as no default, that the mesh can carry and that carries no IPv4 source, row L10 of [where a lookup ends](routing.md#where-a-lookup-ends-on-linux)                                                                                     | nothing, row D2 of [where a lookup ends on macOS](routing.md#where-a-lookup-ends-on-macos) for a socket bound to no interface and no address of the utun                                                                                                       |
 | Hold of each overlay prefix                            | installed for each, but one a carve-out equals, as [carve-outs](antispoof.md#carve-outs) describe                                                                                                                                                                        | the same, as a reject route on `lo0`, unscoped, in every mode, as [the kill switch on macOS](routing.md#the-kill-switch-on-macos) gives                                                                                                                        |
@@ -172,10 +172,10 @@ Its hold of each overlay prefix, and the kill switch under
 `cap.exit.fallback = "none"`, are reject routes on `lo0`, as
 [the kill switch on macOS](routing.md#the-kill-switch-on-macos) gives.
 
-A route belongs to the reconciler when it leaves the utun with the shape ranet3
+A route belongs to the reconciler when it leaves the utun with the shape RANet3
 installs, a prefix route whose gateway is the interface itself, or at full
 length a host route whose gateway is the interface. The reconciler adopts and
-withdraws such a route even when another process installed it, so give ranet3 a
+withdraws such a route even when another process installed it, so give RANet3 a
 utun no other program writes. On `lo0` it owns the reject routes of the switch's
 shape at the switch's keys and the overlay's alone. macOS cannot replace a
 route. A route another program holds under the same key stays, and the
@@ -460,7 +460,7 @@ Sharing the port takes `SO_REUSEPORT` on Linux. The listener binds without it
 and sets it once bound. A socket connected to 1 peer sets it before it binds 1
 address on the port. Linux lets a socket bind a port another socket holds only
 when both set `SO_REUSEPORT` and both belong to the same effective user ID. A
-second ranet3 on the port is refused, and so is any process that binds the port
+second RANet3 on the port is refused, and so is any process that binds the port
 without `SO_REUSEPORT`. A process running as the daemon's own user, which is
 root under the [service](service.md), can still bind the port when it sets
 `SO_REUSEPORT` before its bind. On the wildcard address it takes a share of the

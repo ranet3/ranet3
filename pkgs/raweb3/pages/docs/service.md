@@ -2,9 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Yifei Sun
 # SPDX-License-Identifier: CC-BY-4.0
 title: "Running it as a service"
-description: "Running ranet3 from the NixOS and nix-darwin modules."
+description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-11-25
+updated: 2026-11-30
 order: 40
 ---
 

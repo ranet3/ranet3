@@ -3,13 +3,13 @@
 # SPDX-FileCopyrightText: 2026 Yifei Sun
 # SPDX-License-Identifier: MIT AND CC-BY-4.0
 title: "What it deliberately doesn't do"
-description: "What ranet3 deliberately does not do, and why."
+description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-11-29
+updated: 2026-11-30
 order: 10
 ---
 
-This page covers what ranet3 leaves to the host and the bounds it holds itself
+This page covers what RANet3 leaves to the host and the bounds it holds itself
 to. [Limits by area](#limits-by-area) lists the bounds in tables.
 
 ## Transit
@@ -21,7 +21,7 @@ and the feasibility condition of
 A node that carries transit decrypts other nodes' packets from one session and
 encrypts them again onto the next, so it sees their plaintext.
 
-The one way ranet3 offers to read that plaintext is `ranet3 debug trace`, which
+The one way RANet3 offers to read that plaintext is `ranet3 debug trace`, which
 [the socket's users](../control-socket.md#who-may-use-it) may run. A trace
 record shows a packet's headers, and its bytes only where the trace asked for
 them with `--payload`, as [debugging](../development/debug.md#trace-records)
@@ -79,8 +79,8 @@ source the table routes to another node is `forged`. An operator tunneling a LAN
 through the mesh announces the LAN's prefix, which makes its sources the node's
 own, or carries the tunnel in UDP, which the walk does not open.
 
-**The inner check covers what ranet3's own SIDs decapsulate.** The walk reads
-past every header ranet3's own `End.DT46` passes, an authentication header and
+**The inner check covers what RANet3's own SIDs decapsulate.** The walk reads
+past every header RANet3's own `End.DT46` passes, an authentication header and
 an atomic fragment's header among them, or drops the packet at a routing header
 the edge refuses, and stops at a fragment of a larger packet, which that SID
 drops. An `End.DT46` of another implementation processes the extension headers
@@ -272,7 +272,7 @@ naming a unit no interface holds to whichever utun later takes that unit. Until
 the next start rewrites the anchor for its own utun, an overlay source on a utun
 another program opens under that unit passes as the mesh's own.
 [The anchor's lifetime](../antispoof.md#the-pf-anchor-on-macos) gives the
-commands that clear it while ranet3 stays down.
+commands that clear it while RANet3 stays down.
 
 **On macOS a crash during a take leaves a reference no record names.** The
 daemon takes a reference with `DIOCSTARTREF` and then writes its token into
@@ -412,10 +412,10 @@ as rows B1 and B2 of
 packet to a held subnet outside the overlay leaves by a route of main longer
 than /0 out of the uplink where one covers it. Otherwise, and to an overlay
 address under the overlay's hold, an unmarked one goes over IPv4 onto the
-uplink's link for the destination itself, where before ranet3 it went by main's
+uplink's link for the destination itself, where before RANet3 it went by main's
 route, and a host of that link holding the address receives it, and over IPv6 by
-main's route out of the uplink, where it went before ranet3. A marked one, such
-as ranet3's own paired IPv4 socket, goes by main's route, as rows L2 and B1
+main's route out of the uplink, where it went before RANet3. A marked one, such
+as RANet3's own paired IPv4 socket, goes by main's route, as rows L2 and B1
 give. None of it enters the mesh.
 
 On macOS an overlay prefix's hold on `lo0` does not refuse a send bound to an
@@ -435,7 +435,7 @@ that counts as a default, it leaves by that exit's uplink unless the exit's own
 
 Wherever the mesh's table holds no default, traffic toward a default under
 [exit mode](../routing.md#exit-mode-on-linux), the host's own and a forwarded
-link's, leaves by main under `fallback = "uplink"`, with no rule of ranet3's
+link's, leaves by main under `fallback = "uplink"`, with no rule of RANet3's
 refusing it: before the first session is live, after `capture_grace`, while the
 mesh's defaults are retracted, and after the daemon is killed with `SIGKILL` and
 the tun goes with it, whose rules stay until the next start, while every stop
@@ -559,7 +559,7 @@ has [its own](#the-kill-switch-on-macos).
 - Another VPN's underlay and the host's own IPsec leave by the uplink under
   their own mark or none, Tailscale's `0x80000` among them, so the mark line
   passes none of them and they meet the other lines as the host's own does, and
-  the drop beyond the LAN unless one of them passes them. So does ranet3's own
+  the drop beyond the LAN unless one of them passes them. So does RANet3's own
   underlay where a firewall clears its mark at output with a full restore, so an
   exit whose peer no other line passes cannot be reached and the switch holds
   closed. A kernel tunnel's outer packet, GRE, IPIP, SIT or WireGuard, meets
@@ -615,7 +615,7 @@ has [its own](#the-kill-switch-on-macos).
   refused where no other line passes it, and falls back to its broadcast, and so
   is a DHCPv6 client's message to a server beyond the LAN under Server Unicast,
   which falls back to `ff02::1:2`.
-- The switch holds from ranet3's start, not from boot. What each stop leaves of
+- The switch holds from RANet3's start, not from boot. What each stop leaves of
   it, and how to remove that by hand, is in
   [its lifetime](../routing.md#the-kill-switch-on-linux).
 - A TCP connect the chain refuses waits out its retransmissions rather than
@@ -677,7 +677,7 @@ endpoint name resolves only where its query keeps off them too, as
 [the underlay socket](#the-underlay-socket) gives for Linux and the next
 paragraph for macOS.
 
-On macOS ranet3 resolves an endpoint name with Go's own resolver, as on Linux,
+On macOS RANet3 resolves an endpoint name with Go's own resolver, as on Linux,
 and its query to a nameserver outside `overlay` names the interface
 [the selection](../routing.md#the-underlays-interface-on-macos) answers for that
 nameserver, with `IP_BOUND_IF` or `IPV6_BOUND_IF`. A lookup scoped to that
@@ -690,10 +690,10 @@ itself takes the query on `lo0`, and its own query upstream names no interface,
 so under `cap.exit` it follows the cover, as a stub's does on Linux. A query to
 a nameserver only another program's tun routes names that tun, as the host's own
 route to it does, so it leaves through that program's tunnel. On iOS and Android
-ranet3 prepares no query socket for its endpoint lookups.
+RANet3 prepares no query socket for its endpoint lookups.
 
 Application DNS is not yet kept on the exit, on Linux or macOS. Under `cap.exit`
-the host's DNS settings stay as the host has them, and ranet3 runs no DNS server
+the host's DNS settings stay as the host has them, and RANet3 runs no DNS server
 or forwarder. An application's query leaves as any other packet of the host's
 does, as
 [where a lookup ends on Linux](../routing.md#where-a-lookup-ends-on-linux) and
@@ -768,7 +768,7 @@ prefixes, it has these costs:
   Linux's next start deletes its holds by their protocol.
 - `cap.exit.inbound` is refused, since a service's replies pass or not by its
   protocol and how its socket is bound, and `cap.exit.lan` widens nothing.
-- The switch reports no drops, since ranet3 reads no count of the rejects.
+- The switch reports no drops, since RANet3 reads no count of the rejects.
 
 ## Source-specific routing
 
@@ -892,7 +892,7 @@ later.
 
 ## Dataplane
 
-On Linux, ranet3 opens 1 tun queue per CPU the Go runtime uses, up to 256, and
+On Linux, RANet3 opens 1 tun queue per CPU the Go runtime uses, up to 256, and
 keeps each inner flow on 1 queue. When the Go runtime uses more than 1 CPU, an
 existing named tun must therefore be created with `IFF_MULTI_QUEUE` (for a
 systemd-networkd `.netdev`, set `MultiQueue=yes` in its `[Tun]` section). A
@@ -973,7 +973,7 @@ after the rekey, as [Rekeying](protocol-deviations.md#rekeying) describes.
 
 ## Paths under 1280 bytes
 
-On Linux and macOS ranet3 does not let its own datagrams fragment, outside 1
+On Linux and macOS RANet3 does not let its own datagrams fragment, outside 1
 case. There each session searches its path for the largest packet it carries,
 between 1280 and `link.mtu`, and a larger packet is answered with Packet Too Big
 or fragmentation needed, or cut when it is IPv4 without DF, or dropped where it
@@ -1003,7 +1003,7 @@ a narrow session is lost too, as [segment routing](../segment-routing.md)
 describes.
 
 An IKE message does not wait for the host to fragment it. Where both ends sent
-`IKEV2_FRAGMENTATION_SUPPORTED` in `IKE_SA_INIT`, as ranet3 always does, a
+`IKEV2_FRAGMENTATION_SUPPORTED` in `IKE_SA_INIT`, as RANet3 always does, a
 message larger than the path goes in the fragments of
 [RFC 7383](https://www.rfc-editor.org/rfc/rfc7383.html), each cut to fit the
 threshold: the path MTU the host holds for the peer, or 1280 bytes for IPv6 and
@@ -1206,8 +1206,8 @@ until `Run` moves it, while a responder starts at the `IKE_SA_INIT` source,
 which proved it receives only where this end asked it for a cookie, and adopts
 the `IKE_AUTH` request's source before `Run` can move it. From the origin a
 repeat draws the answer on the request whole as it came or on its fragment 1, at
-most 20 times in each exchange, the bound on the sends of 1 request that ranet3
-counts. Every counted repeat of a peer that resends as ranet3 does is answered,
+most 20 times in each exchange, the bound on the sends of 1 request that RANet3
+counts. Every counted repeat of a peer that resends as RANet3 does is answered,
 the 7 sends of a request that the step cuts for its family's floor among them. A
 probe that cuts nothing resends a request without counting it, which lets a peer
 asked to probe its path many times in 1 exchange send more, and its repeats past
@@ -1306,7 +1306,7 @@ resend a request on the old one: an initiator that lost every answer to its
 rekey, or a peer that lost every refusal of its crossing rekey. Where the end
 that moved answered that rekey and the old IKE SA keeps the answer, the table's
 row for it gives how long a resend still draws it, and the first answer that
-arrives settles that rekey as an answer in time would. Otherwise a ranet3 end
+arrives settles that rekey as an answer in time would. Otherwise a RANet3 end
 ends its session when that request fails, after the sends the next paragraph
 gives a request: 62 seconds after its first send, or 68 where the step to its
 family's floor cuts it again, where the path MTU does not fall during it and no

@@ -4,7 +4,7 @@
 title: "Sharing a host"
 description: "Sharing a host with other routing daemons, firewalls and VPNs."
 created: 2026-09-12
-updated: 2026-11-27
+updated: 2026-11-30
 order: 110
 ---
 
@@ -66,7 +66,7 @@ gives. Another program's rule ahead of 32764 answers first, as
 ### The underlay's mark
 
 Every underlay socket on Linux carries the mark 0x72 where the process may set
-it, so a lookup of ranet3's own ESP and IKE bound to no device ends at row L1 or
+it, so a lookup of RANet3's own ESP and IKE bound to no device ends at row L1 or
 L2 and never follows the mesh's table into its tun. The endpoint resolver marks
 its query to a nameserver outside `overlay` too, where the process may set the
 mark, a nameserver in a subnet another node announces among them, so where
@@ -130,7 +130,7 @@ still meet 0x72, as [another program's rules](#another-programs-rules) gives.
 
 The reconciler leaves another program's rules alone, and they share the policy
 database with its own. The kernel walks the rules in priority order, and a rule
-of another program that the walk meets before the rule of ranet3's that would
+of another program that the walk meets before the rule of RANet3's that would
 answer a lookup it selects changes where the lookup ends:
 
 - A lookup of another table ends at that table's longest match, unless the
@@ -148,7 +148,7 @@ The gotos at 5100 and 5400 jump to the first rule at 5190 and 5490, so another
 program's rule at 5101 to 5189 or 5401 to 5489 meets only unmarked lookups, and
 one at 5190 or 5490 added before the reconciler's `nop` is the rule the `goto`
 lands on. The kernel puts a new rule after those already at its priority, so
-another program's rule comes ahead of ranet3's at the same priority whenever it
+another program's rule comes ahead of RANet3's at the same priority whenever it
 was added first, such as before the reconciler adds its own at a start. A rule
 added with no priority goes to the second rule's priority less one, 5099 while
 no rule sits between local's and 5100.
@@ -207,7 +207,7 @@ that takes it. After each pass that applies without error, among the passes
   [udpv6_sendmsg](https://github.com/torvalds/linux/blob/940de590b839f71d6dc846160534bf202401b8b7/net/ipv6/udp.c#L1683)).
   The lookup is taken when the answer is a route out of the tun, from any table
   but local. Another program's table answering it out of another device is not
-  reported, since ranet3's underlay inside another tunnel is a setup that works.
+  reported, since RANet3's underlay inside another tunnel is a setup that works.
 
 The reconciler reports a lookup when it becomes taken, when a taken one's answer
 changes and when it stops being taken, in the log, on the Kernel line of
@@ -246,7 +246,7 @@ changes and when it stops being taken, in the log, on the Kernel line of
 
 ### A BGP speaker on the same host
 
-A BGP speaker such as BIRD or FRR beside ranet3 often reaches a multihop
+A BGP speaker such as BIRD or FRR beside RANet3 often reaches a multihop
 neighbor by main's default alone. Its sessions are unmarked lookups, so 5410
 skips main's default for them. Where the mesh's longest match for the neighbor
 is a route longer than /7 for IPv4 or /15 for IPv6, 5420 sends the session into
@@ -297,8 +297,8 @@ overlay destination is refused by its hold.
   destination still reaches the mesh at 5110. Tailscale's own sockets, marked
   `0x80000/0xff0000`, leave by main at 5210. The node's underlay skips 5110 to
   5190 and then meets 5270, so it leaves by Tailscale's tun, but toward the
-  uplink's own network, which table 52 throws. This is a case ranet3 cannot
-  hold: while Tailscale uses an exit node, ranet3's sessions to a peer beyond
+  uplink's own network, which table 52 throws. This is a case RANet3 cannot
+  hold: while Tailscale uses an exit node, RANet3's sessions to a peer beyond
   the uplink's network ride inside Tailscale's tunnel and fail with it, and the
   host's traffic follows Tailscale's exit rather than the mesh's. Removing
   `cap.exit` leaves the host's traffic to Tailscale's exit alone, and the
@@ -309,11 +309,11 @@ overlay destination is refused by its hold.
   underlay's datagram leaves the chain with mark 0 and is routed again from the
   uplink's address with `iif lo`, which 5405 sends by main, so the underlay's
   datagrams, UDP as IKE's and an IP protocol with no port as ESP's, reach the
-  far side by the uplink in every state and never enter ranet3's own tun.
+  far side by the uplink in every state and never enter RANet3's own tun.
 - **kube-proxy and Cilium.** kube-proxy's masquerade reads `0x4000` and Cilium's
   rule at 9 reads `0x200/0xf00`, and neither reads a bit of 0x72. The underlay
   leaves by the uplink in every state, the masquerade counts no packet of
-  ranet3's, and the host's own traffic and the bridge's follow the mode.
+  RANet3's, and the host's own traffic and the bridge's follow the mode.
 - **Docker 29.9.1.** Its `DOCKER-FORWARD` chain accepts whatever enters by its
   bridge, so with `forward` naming the bridge the bridge's IPv4 flow enters the
   tun masqueraded to the tun's address by Docker's own
@@ -395,7 +395,7 @@ second block and writes the chains `fallback` and `output` in the table
 - **Tailscale and other VPNs.** Tailscale marks its own sockets `0x80000`, which
   its rule at 5210 sends to main, a kernel WireGuard with a `fwmark` marks its
   own, and the host's own IPsec sends its ESP by the uplink. The mark line
-  passes ranet3's mark 0x72 alone, so it passes none of them. Each, and a kernel
+  passes RANet3's mark 0x72 alone, so it passes none of them. Each, and a kernel
   tunnel's outer packet, GRE, IPIP, SIT or WireGuard, meets output with no input
   link
   ([IPv4](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/ipv4/ip_output.c?id=940de590b839f71d6dc846160534bf202401b8b7#n120),
@@ -408,19 +408,19 @@ second block and writes the chains `fallback` and `output` in the table
   and after `SIGKILL`.
 - **A firewall restoring the conntrack mark with the full mask,**
   `meta mark set ct mark` or `CONNMARK --restore-mark` at output. It sets
-  ranet3's own IKE and ESP to mark 0, so routing sends them into the tun or to
+  RANet3's own IKE and ESP to mark 0, so routing sends them into the tun or to
   5450, and the chains' drop takes what leaves by the uplink beyond the LAN
-  unless another line passes it. Under the switch ranet3 then loses its underlay
+  unless another line passes it. Under the switch RANet3 then loses its underlay
   to each peer beyond the LAN whose packets no other line passes, and no exit
   can be reached by it. A restore that leaves 0x72 alone keeps it: one guarded
   on an unmarked packet, `meta mark 0 meta mark set ct mark`, or one under a
   mask holding none of 0x72's bits,
   `CONNMARK --restore-mark --nfmask 0xff00 --ctmask 0xff00`.
-- **kube-proxy and Cilium.** The chains' mark line passes ranet3's underlay only
+- **kube-proxy and Cilium.** The chains' mark line passes RANet3's underlay only
   while its mark reads 0x72 exactly, so with any other bit set on it the
   underlay meets the other lines, and their drop beyond the LAN unless another
   line passes it. kube-proxy's `0x4000` and Cilium's `0x200/0xf00` go on the
-  packets their rules select, which ranet3's underlay is not, so the mark line
+  packets their rules select, which RANet3's underlay is not, so the mark line
   passes it. A pod's traffic forwarded from a link `forward` leaves out keeps
   its routes and passes the chain's forwarded line toward a destination
   `fib daddr type` does not read local
@@ -446,11 +446,11 @@ from a link `forward` leaves out, of a listed service and of the underlay.
 On macOS there are no tables and no `rt_proto`, so ownership is by interface and
 by shape: a route out of its own utun whose gateway is a link address naming
 that interface. The guarantee holds while nothing else writes routes out of
-ranet3's utun. Tailscale's `100.64.0.0/10` on its own utun has exactly the shape
+RANet3's utun. Tailscale's `100.64.0.0/10` on its own utun has exactly the shape
 described above, so a reconciler pointed at that interface would adopt and
 withdraw it.
 
-The way ranet3 creates its device keeps that from happening. It asks for the
+The way RANet3 creates its device keeps that from happening. It asks for the
 next free utun unit, or for the unit `link.tun` names. Creating a named unit
 fails while another tunnel holds it, so the device is never one another tunnel
 is already using.
@@ -527,13 +527,13 @@ of whatever interface the host was already using outside the mesh's unscoped
 routes, as [where a lookup ends](routing.md#where-a-lookup-ends-on-macos) gives.
 macOS has no `ip rule`: outside the mesh's unscoped routes, selecting a scoped
 route means `bind()` to an address on the tun or `IP_BOUND_IF` to the tun
-itself, per application, and ranet3 provides neither. `cap.exit` takes the
+itself, per application, and RANet3 provides neither. `cap.exit` takes the
 host's own traffic into the mesh unscoped instead, as above.
 
 There is a second-order effect too. On an IPv4-only network the mesh address can
 be the host's only global IPv6 address. The host's own source address selection
 ([RFC 6724 section 5](https://www.rfc-editor.org/rfc/rfc6724.html#section-5))
-picks the source for traffic outside the mesh, and ranet3 takes no part in it. A
+picks the source for traffic outside the mesh, and RANet3 takes no part in it. A
 packet the host sends from the mesh address dies at the first BCP 38 filter, and
 nothing on the host shows why.
 
@@ -803,16 +803,16 @@ counted. Measured with a queue at the forward hook whose reader held the first
 packets, and with one whose reader answered each at once, flows got past the
 share and stayed open, and with no such rule none did.
 
-The kernel exit sets no total of its own. On such a host nothing ranet3 sets
+The kernel exit sets no total of its own. On such a host nothing RANet3 sets
 bounds a source's flows below the maximum of the host's connection tracking
-table, which ranet3 never sizes, so one source can fill that table. A rule that
+table, which RANet3 never sizes, so one source can fill that table. A rule that
 leaves the packets arriving from the mesh's tun unheld leaves
 [the share](exit-nodes.md#each-sources-share-of-the-flows) as it is on a host
 with no such rule.
 
 ### The nftables table
 
-On Linux every nftables chain, set and object ranet3 writes is in the one table
+On Linux every nftables chain, set and object RANet3 writes is in the one table
 `inet ranet3`, which 3 writers share, each owning its own by name:
 
 | Writer                                                                                     | Chains                                                                                                                                                                | Sets and objects                                                                                                                                                                                                  |
@@ -916,7 +916,7 @@ flow of the other that no chain translates gets the kernel's null binding, which
 changes no address, and its port only where 2 flows would share a tuple, as on
 any host with a NAT chain in that family.
 
-An older ranet3 wrote the translator's chains in the tables `ip ranet3` and
+An older RANet3 wrote the translator's chains in the tables `ip ranet3` and
 `ip6 ranet3`, and the kill switch's in `inet ranet3_fallback`. Its clean stop
 withdraws them, so they outlive an upgrade only where the older daemon was
 killed or crashed, and the kill switch's also where it stopped for the mesh's
@@ -1018,7 +1018,7 @@ state as they were when it gives its own back.
   A running filter that finds the call gone reads not ready with the same reason
   and keeps running. Either way the fix is the host's: load the stock ruleset
   again, or keep `anchor "com.apple/*"` with no qualifier in a ruleset of one's
-  own, ahead of any `quick` pass meant to come after ranet3's drops. The daemon
+  own, ahead of any `quick` pass meant to come after RANet3's drops. The daemon
   never edits the main ruleset.
 - A `set skip` naming an interface outside the mesh, loaded with the main
   ruleset, makes pf pass every packet on it before any rule, a forged overlay
@@ -1036,7 +1036,7 @@ state as they were when it gives its own back.
   process, and the reference held. The next start takes both over on its own, or
   gives both back where it has no `overlay`, and
   [the anchor's lifetime](antispoof.md#the-pf-anchor-on-macos) gives the
-  commands that clear them while ranet3 stays down.
+  commands that clear them while RANet3 stays down.
 
 ## What forwarded traffic meets
 

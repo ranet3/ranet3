@@ -2,9 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Yifei Sun
 # SPDX-License-Identifier: CC-BY-4.0
 title: "Command line"
-description: "Every ranet3 command and flag, the signals the daemon takes and the exit status of each command."
+description: "Every RANet3 command and flag, the signals the daemon takes and the exit status of each command."
 created: 2026-10-16
-updated: 2026-11-28
+updated: 2026-11-30
 order: 75
 ---
 
@@ -132,7 +132,7 @@ exits 1. The page of each writer gives what a refusal leaves of it:
   names [the kill switch's](routing.md#the-kill-switch-on-linux) state,
   `holding`, `passing` or `not holding` with the reason, what the last lines of
   both chains dropped, summed, or `drops not read yet` until a read of its
-  chains by this process succeeds, and neither on macOS, where ranet3 reads no
+  chains by this process succeeds, and neither on macOS, where RANet3 reads no
   count of [the rejects](routing.md#the-kill-switch-on-macos), a connected
   network or a part of one left out of the LAN, an endpoint name whose last
   lookup failed and on Linux a DNS server beyond the LAN. `--json` carries them

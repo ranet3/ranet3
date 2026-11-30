@@ -4,7 +4,7 @@
 title: "Segment routing"
 description: "Segment routing and steering, done in this process rather than in the kernel."
 created: 2026-09-21
-updated: 2026-11-22
+updated: 2026-11-30
 order: 60
 ---
 
@@ -378,7 +378,7 @@ fragments it was cut into, and counts them, where the session's budget has no
 room for them, as [the dataplane](design/limits.md#dataplane) drops a tun read's
 packets, or where the session has closed.
 
-A waypoint other than a ranet3 node may answer the steered packet itself
+A waypoint other than a RANet3 node may answer the steered packet itself
 instead, to the headend, as a tunnel's node answers under RFC 2473. A Linux
 `seg6local` waypoint does. The headend writes such an answer into its tun and
 does not turn it into one for the sender of the packet it carries, so path MTU
@@ -397,7 +397,7 @@ Big about itself as above, unless the packet goes to a multicast group or to
   the unspecified address or from a multicast address
 - an IPv6 packet to a multicast group, which RFC 4443 lets no error answer but
   Packet Too Big and the Parameter Problem for an unrecognized option, and which
-  ranet3 answers with no Packet Too Big either, about the packet or about its
+  RANet3 answers with no Packet Too Big either, about the packet or about its
   segment, whatever its source, as
   [the deviations](design/protocol-deviations.md#icmp-answers) list
 - an IPv4 packet whose header fails the checks of RFC 1812 section 5.2.2, a bad
@@ -526,7 +526,7 @@ configures `End`. Unit tests in `srv6` check that an encapsulation copies the
 traffic class, flow label and hop limit as `__seg6_do_srh_encap` does. They also
 check that `End` forwards the reduced header `encap.red` writes.
 
-A Linux host that encapsulates into ranet3's own tun, with an `encap seg6` route
+A Linux host that encapsulates into RANet3's own tun, with an `encap seg6` route
 on the tun device, loses those packets wherever the kernel writes a segment
 routing header. That header is a type 4 routing header, which the tun read's
 checks drop and count `routing_header`, as

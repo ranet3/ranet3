@@ -4,7 +4,7 @@
 title: "Control socket"
 description: "Asking a running node questions, and the verbs that act on one."
 created: 2026-09-21
-updated: 2026-11-24
+updated: 2026-11-30
 order: 80
 ---
 
@@ -192,7 +192,7 @@ it offers the names the recorded events carry.
 - `whois <address>` is a longest prefix match over the Babel route table. It
   prints the prefix that covers the address and the peer this node reaches it
   through, then what the address would fall back to. It names the peer, not the
-  originating node, because Babel carries a router id and no name, and ranet3
+  originating node, because Babel carries a router id and no name, and RANet3
   gives each speaker a random router id. A prefix of this node's own is named as
   originated by this node, or as assigned to it for an address `cap.table`
   assigns.
@@ -461,7 +461,7 @@ its translation's chain and writes a stopped translator's rules in place of its
 own, whose drops [down and up](exit-nodes.md#reloads-down-and-up) gives, while
 on macOS it ends each dial, resets each connection and ends each mapping. The
 daemon, the tun, the control socket, the metrics and the debug views stay, and
-the node still answers every read. A ranet3 peer drops its routes through the
+the node still answers every read. A RANet3 peer drops its routes through the
 node when the Delete arrives, rather than when the Babel neighbor would have
 timed out.
 

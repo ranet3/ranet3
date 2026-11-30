@@ -5,7 +5,7 @@
 title: "Testing"
 description: "The unit and property tests, the root-only tests, the Nix checks and CI, the VM tests and the benchmarks."
 created: 2026-08-17
-updated: 2026-11-20
+updated: 2026-11-30
 order: 20
 ---
 
@@ -485,7 +485,7 @@ The `tree` check fails when an `aarch64-linux` check whose derivation requires
 the `kvm` system feature has no `checks.aarch64-linux.<name>` line in the
 `exclude` list of `atelier.toml`, when such a line names a check that does not
 exist, and when it finds no `aarch64-linux` check that requires `kvm` at all. It
-also fails when a fixed string that a VM test's script greps ranet3's journal
+also fails when a fixed string that a VM test's script greps RANet3's journal
 for and expects absent, or counts through a command that must succeed, is no
 longer in a string literal of a non-test Go file under `pkgs`, since a renamed
 log line would leave that grep passing on nothing and that count at 0. A count
@@ -498,9 +498,9 @@ argument fails only where its string literals hold a count, and is otherwise
 skipped whole, with the count of a bound name in it unread. A name bound to a
 literal is read only as a whole argument, and a count built from one inside an
 expression goes unread. It fails as well on a command a script expects to fail,
-or one that must succeed and counts, that is neither ranet3's journal piped into
+or one that must succeed and counts, that is neither RANet3's journal piped into
 `grep -F` stages of quoted fixed strings, which a count may follow with
-`|| true`, nor a command that reads no journal of ranet3's. It fails too where
+`|| true`, nor a command that reads no journal of RANet3's. It fails too where
 the script of a member of `legacyPackages.aarch64-linux.profile`, or of an
 `aarch64-linux` check that requires `kvm`, does not begin with
 `checks/start-bound/start.py`, never calls `start_machines()` at the head of a
@@ -582,7 +582,7 @@ nix build .#checks.x86_64-linux.integration-reload -L
 The checks give the Child SA a lifetime of 24 seconds and the IKE SA one of 34
 seconds, with a margin of 22 seconds and no jitter, so each SA rekeys soon after
 it is made. The 2 `mlkem-meet` checks give the Child SA 32 seconds. The
-ML-KEM-768 Child SA of strongSwan's rekey thereby lasts until ranet3's own rekey
+ML-KEM-768 Child SA of strongSwan's rekey thereby lasts until RANet3's own rekey
 10 seconds after it is made, past the check of its key exchanges. The margin
 covers the unanswered Delete of a replaced IKE SA, which holds the session's
 next request, and then a rekey's 3 lost sends. The script of
@@ -596,10 +596,10 @@ the drop up to 6 seconds longer until the drop takes one, and fails if the drop
 takes none. The script also asserts that a Child SA rekey completed and that no
 Child SA reached its lifetime. The scripts of the initiator, responder and
 `suites-meet` checks, and of the `mlkem-*` checks except the 2 `mlkem-apart`
-ones, fail whenever ranet3 logs that it stopped ESP on a Child SA past its
+ones, fail whenever RANet3 logs that it stopped ESP on a Child SA past its
 lifetime, whenever its scrape counts an ESP datagram a session dropped or one of
 an SPI no session holds, and whenever strongSwan's journal shows an
-`N(INVAL_SPI)`, an `INVALID_SPI` notify from ranet3, across the rekeys. They
+`N(INVAL_SPI)`, an `INVALID_SPI` notify from RANet3, across the rekeys. They
 read the first in `ranet3_esp_inbound_dropped_total` and the second in
 `ranet3_receive_refused_total{cause="unknown_esp"}`, which
 [metrics](../metrics.md#series) and its
@@ -624,7 +624,7 @@ healthy starts on CI. The bound of 120 seconds stands some fifty times above
 that. The test driver alone waits for a start until the whole test's timeout,
 3600 seconds unless the check sets its own.
 
-The VM console, systemd, strongSwan, BIRD, ranet3, and iperf3 output is streamed
+The VM console, systemd, strongSwan, BIRD, RANet3, and iperf3 output is streamed
 by the Nix test driver. The test also prints strongSwan SA state and BIRD
 neighbors and routes on exit, including after a failed check.
 
@@ -663,7 +663,7 @@ Run as an ordinary user with unprivileged user namespaces available. With the
 default `--peer strongswan`, `performance.py` creates private client and gateway
 network namespaces, a private `/run`, strongSwan, BIRD, and a real TUN and XFRM
 tunnel using the synthetic test keys in `checks/fixtures`. `--peer ranet3`
-answers with a second ranet3 instead. It records binary identity, CPU affinity,
+answers with a second RANet3 instead. It records binary identity, CPU affinity,
 iperf3 JSON, CPU profiles, socket drops, and key-free XFRM counters in a new
 output directory. All processes and interfaces are removed when the namespaces
 exit.
@@ -702,8 +702,8 @@ unchanged.
 | `--gro`           | unchanged         | `on` or `off` for GRO on both ends of the veth pair         |
 | `--delay`         | none              | a netem delay on both ends of the veth pair                 |
 | `--peer`          | `strongswan`      | `strongswan` or `ranet3`                                    |
-| `--peer-cores`    | `--cores`         | GOMAXPROCS of a ranet3 peer                                 |
-| `--peer-affinity` | none              | the CPUs a ranet3 peer runs on                              |
+| `--peer-cores`    | `--cores`         | GOMAXPROCS of a RANet3 peer                                 |
+| `--peer-affinity` | none              | the CPUs a RANet3 peer runs on                              |
 | `--load-affinity` | none              | the CPUs both iperf3 processes run on                       |
 | `--client-port`   | 20000             | the base of the iperf3 client ports                         |
 

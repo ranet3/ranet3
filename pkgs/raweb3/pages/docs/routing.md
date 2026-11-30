@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-11-25
+updated: 2026-11-30
 order: 45
 ---
 
@@ -95,7 +95,7 @@ column, apart from the cost that holds it.
 
 On this node both sums stop at 65534, so the amount alone never makes a usable
 link unreachable here, and a cost that is already infinite stays infinite. The
-neighbor holds no such bound. One that scales by its reception, as ranet3 does
+neighbor holds no such bound. One that scales by its reception, as RANet3 does
 with `cap.babel.quality` at its default `etx`, multiplies the receive cost it is
 sent by its own loss and takes a product past 65534 as infinite: a receive cost
 of 30000 becomes infinite at a neighbor that heard 7 of this node's last 16
@@ -224,7 +224,7 @@ it replaced, then flushed. While it is held, the forwarding entry answers
 "unreachable" (RFC 8966 section 3.5.4). A packet for that prefix is dropped
 instead of following a shorter covering route, such as a default another node
 carries. The [forwarding decision](#transit) answers one a peer sends with
-Destination Unreachable, and ranet3 answers one the tun hands it the same way,
+Destination Unreachable, and RANet3 answers one the tun hands it the same way,
 back into the tun, unless a steering policy takes it or the checks at the mesh's
 edge drop it, as [transit](#transit) says. The reconciler installs the same hold
 in the kernel where [what it installs](#what-it-installs) gives, which is not
@@ -254,7 +254,7 @@ estimated expiry is the route expiry of
 "3.5 times the advertised update interval", counted from when this node built
 that update and taken from the interval it carried, plus 1 Hello interval for it
 to arrive. That covers a neighbor that expires a route at the multiple Appendix
-B suggests, as ranet3 does. RFC 8966 section 3.5.3 lets a neighbor choose "a
+B suggests, as RANet3 does. RFC 8966 section 3.5.3 lets a neighbor choose "a
 small multiple". A shorter update interval set later does not shorten the hold,
 since a neighbor that missed the update built under it still counts toward the
 one before. The prefix stays unreachable for that time even when every neighbor
@@ -282,7 +282,7 @@ and that traffic ends as
 [where a lookup ends on Linux](#where-a-lookup-ends-on-linux) and
 [on macOS](#where-a-lookup-ends-on-macos) give for the routes left: by the
 host's own routes, or by a shorter route of the mesh back into the tun, where
-ranet3 answers it, or drops it at the mesh's edge, as a
+RANet3 answers it, or drops it at the mesh's edge, as a
 [read off the tun](#transit). A leaf holding no other feasible default holds its
 own for its own hold time, 56 seconds at the defaults.
 
@@ -922,19 +922,19 @@ the process that wrote them:
   `ranet3 disable reconciler` or a pass under `"uplink"`, the stop lists nothing
   and logs nothing. Where the file in force asks for no switch it deletes the
   chains as the stops above do. The daemon exits 1 for
-  [the supervisor's restart](service.md#restarts-and-the-network). While ranet3
+  [the supervisor's restart](service.md#restarts-and-the-network). While RANet3
   stays down, the operator deletes the chains left with
   `nft delete chain inet ranet3 routed`, `nft delete chain inet ranet3 fallback`
   and `nft delete chain inet ranet3 output`.
 - After `SIGKILL`, or another stop that withdraws nothing, the chains and the
   rules stay and the tun goes with the process. A start followed by
-  `ranet3 down` withdraws them. With ranet3 stopped, the operator removes the
+  `ranet3 down` withdraws them. With RANet3 stopped, the operator removes the
   switch by deleting the chains and the rules of `cap.table.proto` in both
   families: `nft delete chain inet ranet3 routed`,
   `nft delete chain inet ranet3 fallback`,
   `nft delete chain inet ranet3 output`, `ip rule flush protocol 155` and
   `ip -6 rule flush protocol 155` at the default protocol.
-- Nothing outlives a reboot, so the switch holds from ranet3's start, not from
+- Nothing outlives a reboot, so the switch holds from RANet3's start, not from
   boot.
 
 A pass that asks for the switch reads its chains back, their hooks, priorities,
@@ -1086,7 +1086,7 @@ Where that does not hold, the reconciler does this:
 [Sharing a host](coexistence.md#another-programs-rules) gives how another
 program's rule changes where a lookup ends, with the layouts measured.
 
-- A lookup is marked when its mark is exactly 0x72, which ranet3's underlay
+- A lookup is marked when its mark is exactly 0x72, which RANet3's underlay
   sockets carry where the process may set it, as
   [sharing a host](coexistence.md#the-underlays-mark) says. Any other mark, such
   as kube-proxy's 0x4000, counts as unmarked.
@@ -1179,7 +1179,7 @@ B1 and B2 are a declared limit, also listed in
 [the protocol deviations](design/protocol-deviations.md#updates-and-requests).
 Such a packet never enters the mesh, and an application that binds the uplink's
 device asked for the uplink. Over IPv4 a packet B1 puts on the uplink's link for
-a held destination went by main's route before ranet3, and a host of that link
+a held destination went by main's route before RANet3, and a host of that link
 holding the address receives it.
 
 A pass derives the rules again from what the mesh holds, so a prefix this node
@@ -1492,7 +1492,7 @@ The floors are `/8` and `/16` because a route shorter than either takes a share
 of a host's traffic as a default does, a split internet above all, while the
 subnets a mesh routes outside its overlay are longer. The unspecified address
 counts at any length because a send on macOS that names its interface, as each
-of ranet3's underlay datagrams without a pin does, falls back to it, as
+of RANet3's underlay datagrams without a pin does, falls back to it, as
 [the zero-free cover](#the-zero-free-cover-on-macos) describes.
 
 The reconciler installs a route that counts only after a session has been live.
@@ -1521,7 +1521,7 @@ that ends at it, as
 [where a lookup ends on Linux](#where-a-lookup-ends-on-linux) and
 [on macOS](#where-a-lookup-ends-on-macos) give, while other sessions stay live,
 and a retracted split internet would cut the host off there. The mesh's own
-table keeps the hold, and a packet the tun hands ranet3 for an address inside it
+table keeps the hold, and a packet the tun hands RANet3 for an address inside it
 is answered unreachable rather than following a shorter route (RFC 8966 section
 3.5.4), unless a steering policy takes it or the checks at the mesh's edge drop
 it, as [transit](#transit) says. A peer's packet for such an address never
@@ -1530,7 +1530,7 @@ unreachable. A packet the host sends or forwards for one ends as
 [where a lookup ends on Linux](#where-a-lookup-ends-on-linux) and
 [on macOS](#where-a-lookup-ends-on-macos) give for the routes left: by the
 host's own routes, or by a shorter route of the mesh back into the tun, where
-ranet3 answers or drops it the same way.
+RANet3 answers or drops it the same way.
 [The protocol deviations](design/protocol-deviations.md) list the departure.
 
 A node whose `cap.route` announces, or whose `cap.egress` advertises, a prefix
@@ -1664,13 +1664,13 @@ reason is never cut around such an address. Where a lookup ends:
 
 | Row | Lookup                                                                                                                                                                    | Where it ends                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1  | a socket bound to no interface and no address of the utun                                                                                                                 | the longest unscoped match, so a route of the mesh installed unscoped takes it into the utun wherever no longer route covers the destination, the host's or a hold or reject of ranet3's on `lo0`, as rows D7 and D8 give, but where a route scoped to the utun holds the destination, as row D2 gives                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| D1  | a socket bound to no interface and no address of the utun                                                                                                                 | the longest unscoped match, so a route of the mesh installed unscoped takes it into the utun wherever no longer route covers the destination, the host's or a hold or reject of RANet3's on `lo0`, as rows D7 and D8 give, but where a route scoped to the utun holds the destination, as row D2 gives                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | D2  | a socket bound to no interface and no address of the utun, for a destination under a scoped route of the mesh, a scoped hold among them, or inside this node's own prefix | the scoped route is passed over where the longest unscoped match leaves by another interface, or there is none, and D1 gives the end, but under an overlay prefix holding the destination, where row D7 gives the end. Where that match leaves by the utun, the longest route scoped to the utun that holds the destination answers instead, wider than the match or narrower ([rt_lookup_common](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/net/route.c#L3329-L3386)). The match stays where it is a host route and the scoped answer is not, or, as that source reads, where the scoped answer's destination address is all zeros and the match's is not. A scoped hold that answers ends the send as the paragraph below the table gives                                                                                                                                                                                                                                                           |
 | D3  | a socket bound to the utun                                                                                                                                                | the longest route scoped to the utun that holds the destination answers it, and a scoped hold that answers ends the send as the paragraph below the table gives. Where the longest unscoped match leaves by the utun, that unscoped route answers instead where it is a host route and the scoped answer is not, where the scoped answer's destination address is all zeros and its own is not, or where no route scoped to the utun holds the destination. An overlay prefix's hold on `lo0` is passed over, as a socket scoped to the uplink passes the kill switch's rejects over ([the kill switch on macOS](#the-kill-switch-on-macos)). So for a destination whose unbound send that hold refuses, as row D7 gives, the longest route scoped to the utun that holds it answers, which in mode off may be the mesh's default, and with none the kernel has no route for it                                                                                                                                                    |
-| D4  | ranet3's underlay datagram that names no source, in mode off and under `cap.exit` alike                                                                                   | names the interface [the selection](#the-underlays-interface-on-macos) answers, never the utun, and the kernel's lookup scoped to it gives where it ends                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| D5  | ranet3's underlay datagram answering from the address a peer reached, in mode off and under `cap.exit` alike                                                              | names that address as its source, and an IPv6 one also the interface holding it, or for a link-local one its arrival interface. An IPv6 one leaves by the kernel's lookup scoped to that interface ([selectroute](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/netinet6/in6_src.c#L1021)), an IPv4 one by the interface the kernel takes ([ip_output](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/netinet/ip_output.c#L707)), and either as D4 once the kernel refuses the address or the interface                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| D4  | RANet3's underlay datagram that names no source, in mode off and under `cap.exit` alike                                                                                   | names the interface [the selection](#the-underlays-interface-on-macos) answers, never the utun, and the kernel's lookup scoped to it gives where it ends                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| D5  | RANet3's underlay datagram answering from the address a peer reached, in mode off and under `cap.exit` alike                                                              | names that address as its source, and an IPv6 one also the interface holding it, or for a link-local one its arrival interface. An IPv6 one leaves by the kernel's lookup scoped to that interface ([selectroute](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/netinet6/in6_src.c#L1021)), an IPv4 one by the interface the kernel takes ([ip_output](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/netinet/ip_output.c#L707)), and either as D4 once the kernel refuses the address or the interface                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | D6  | a socket bound to an address of the utun and to no interface                                                                                                              | a route scoped to the utun answers it, a source-specific route whose source prefix holds that address among them, past an overlay prefix's hold on `lo0` but over IPv4 TCP, as [the kill switch on macOS](#the-kill-switch-on-macos) gives with where such a send goes. A scoped hold that answers ends the send as the paragraph below the table gives                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| D7  | a socket bound to no interface and no address of the utun, for an overlay destination no unscoped route of the mesh at or inside its overlay prefix covers                | the overlay prefix's hold on `lo0` refuses it with `ENETUNREACH`, while ranet3 runs and after a crash, as [the kill switch on macOS](#the-kill-switch-on-macos) gives its lifetime, or a reject of the kill switch inside the prefix does. No unscoped route of ours that comes of a route of the mesh shorter than the prefix goes in at or inside it, neither a piece of a cut around the overlay or around an address the underlay sends to, nor a half of a key of the kill switch, nor a member of the zero-free cover, as Linux's hold wins over every such route (row L4), and a route of the mesh at or inside the prefix that goes in scoped, one from a source or a hold, keeps none there, since this lookup passes it over. A route of the mesh at the prefix goes in as its two halves and wins by length, or at a `/32` or `/128` prefix as a host route beside the hold, which the kernel matches first, a route of the mesh inside the prefix wins by length, and a connected network inside it wins by length too |
+| D7  | a socket bound to no interface and no address of the utun, for an overlay destination no unscoped route of the mesh at or inside its overlay prefix covers                | the overlay prefix's hold on `lo0` refuses it with `ENETUNREACH`, while RANet3 runs and after a crash, as [the kill switch on macOS](#the-kill-switch-on-macos) gives its lifetime, or a reject of the kill switch inside the prefix does. No unscoped route of ours that comes of a route of the mesh shorter than the prefix goes in at or inside it, neither a piece of a cut around the overlay or around an address the underlay sends to, nor a half of a key of the kill switch, nor a member of the zero-free cover, as Linux's hold wins over every such route (row L4), and a route of the mesh at or inside the prefix that goes in scoped, one from a source or a hold, keeps none there, since this lookup passes it over. A route of the mesh at the prefix goes in as its two halves and wins by length, or at a `/32` or `/128` prefix as a host route beside the hold, which the kernel matches first, a route of the mesh inside the prefix wins by length, and a connected network inside it wins by length too |
 | D8  | a socket bound to no interface and no address of the utun under `fallback = "none"`, for a destination no route longer than a member of the zero-free cover covers        | while no exit is live, and after a crash, the member's reject on `lo0` refuses it with `ENETUNREACH`, as [the kill switch on macOS](#the-kill-switch-on-macos) gives. While one is live the members' halves out of the utun win by length, and at a key a shorter route of the mesh's holds, that route's halves win at any time, but where a route of the host's as long as that route or longer holds the key. A member inside an overlay prefix with a hold is withheld, and a shorter route's halves at a key inside one whose hold is longer than that route give way to the hold, so there row D7 gives the end                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 A hold scoped to the utun that answers a UDP datagram refuses it with
@@ -1748,7 +1748,7 @@ route of the mesh enters the utun, where the mesh forwards it or answers it as
 
 ### The underlay's interface on macOS
 
-On macOS ranet3's own datagrams keep off the utun by what each names, as Linux's
+On macOS RANet3's own datagrams keep off the utun by what each names, as Linux's
 mark takes its lookup past the mesh's routes
 ([the underlay's mark](coexistence.md#the-underlays-mark)). A datagram sent
 without a pin names the interface the selection answers, in `IP_PKTINFO` or
@@ -1759,7 +1759,7 @@ its source, and an IPv6 one also the interface holding the address, or for a
 link-local one its arrival interface, as the answers below give, and
 [moving hosts](platforms.md#moving-hosts) gives which sends carry a pin. The
 selection's interface is the longest match for the destination among the host's
-unscoped routes, those out of ranet3's utun, the kill switch's rejects and the
+unscoped routes, those out of RANet3's utun, the kill switch's rejects and the
 holds of the overlay in force on `lo0`, cloned routes and multicast and
 broadcast entries left out. Another program's reject route stays a candidate. A
 link-local destination takes the interface its zone names, and a zone that names
@@ -1874,7 +1874,7 @@ halves, so a plain `/0` goes in as twice its family's members, and
 `ranet3 debug route` names a half as a member, as
 [route rows](development/debug.md#route-rows) give. An unscoped `/0` out of the
 utun would collide with the host's own default, and macOS has no route replace.
-A send that names its interface, as each of ranet3's underlay datagrams without
+A send that names its interface, as each of RANet3's underlay datagrams without
 a pin does, falls back to the host's default, which the kernel finds by a lookup
 of its family's zero address
 ([rt_lookup_common](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/net/route.c#L3390)).
@@ -2043,7 +2043,7 @@ next periodic pass.
 
 The hold of each prefix of `overlay` is a reject route of the same shape on
 `lo0`, unscoped, in every mode, so an unbound send to an overlay address no
-route covers is refused while ranet3 runs and after a crash, as Linux's
+route covers is refused while RANet3 runs and after a crash, as Linux's
 `unreachable` route outlives one. A route of the mesh's at a hold's key goes in
 as its two halves, a half at a reject's key as its own two halves in turn, and
 wins by length, and so does a connected network inside the prefix. At a `/32` or
@@ -2117,12 +2117,12 @@ The switch's lifetime:
 - After `SIGKILL`, or another stop that withdraws nothing, the rejects and the
   holds stay, a hold beneath a route of the mesh's at a `/32` or `/128` prefix
   among them, and the utun goes with the process and its routes with it, so the
-  Mac's unbound traffic is refused until ranet3 starts again. A start followed
+  Mac's unbound traffic is refused until RANet3 starts again. A start followed
   by `ranet3 down` deletes them, and so does a start with no `cap.table`, the
   holds at its configuration's prefixes. A hold at a prefix the next
   configuration no longer holds stays, as
   [limits](design/limits.md#the-kill-switch-on-macos) gives.
-- With ranet3 stopped, the operator deletes each with `route -n delete`, such as
+- With RANet3 stopped, the operator deletes each with `route -n delete`, such as
   `route -n delete -net 128.0.0.0/1` and `route -n delete -inet6 -net 8000::/1`.
 - Nothing outlives a reboot.
 
@@ -2173,7 +2173,7 @@ These commands show the routes. [Command line](cli.md) lists their flags.
   [the last read](#the-kill-switch-on-linux) of them, summed, as
   `fallback none holding, 12 packets, 720 B dropped`, or `drops not read yet` in
   place of the counts until a read of the chains by this process succeeds. On
-  macOS it names no drops, since ranet3 reads no count of the rejects. It names
+  macOS it names no drops, since RANet3 reads no count of the rejects. It names
   a connected network left out of the LAN as
   `198.0.0.0/7 left out of the LAN as it captures the machine`, and one the
   private and link-local ranges and `cap.exit.lan` leave out in whole or in

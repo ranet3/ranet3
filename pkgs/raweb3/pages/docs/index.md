@@ -2,10 +2,10 @@
 # SPDX-FileCopyrightText: 2026 Nick Cao
 # SPDX-FileCopyrightText: 2026 Yifei Sun
 # SPDX-License-Identifier: MIT AND CC-BY-4.0
-title: "ranet3"
-description: "What ranet3 is, and where each part of it is documented."
+title: "RANet3"
+description: "What RANet3 is, and where each part of it is documented."
 created: 2026-08-17
-updated: 2026-11-12
+updated: 2026-11-30
 order: 10
 ---
 
@@ -36,7 +36,7 @@ Ed25519 key it signs with.
 
 IKE and ESP share 1 UDP port, `link.port`. ESP always travels in UDP, and every
 IKE message carries the 4-byte Non-ESP Marker from `IKE_SA_INIT` on, whether or
-not a NAT is in the path. The integration checks run ranet3 against strongSwan
+not a NAT is in the path. The integration checks run RANet3 against strongSwan
 as initiator and as responder, against BIRD as a Babel neighbor, and against
 Linux seg6local for SRv6.
 

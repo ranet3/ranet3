@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-11-25
+updated: 2026-11-30
 order: 50
 ---
 
@@ -383,7 +383,7 @@ into the mesh holds its own.
   entries in the same table and are not counted, as
   [limits](design/limits.md#dataplane-and-sockets) lists.
 - **The host's table.** The shares come out of the host's connection tracking
-  table, whose size `net.netfilter.nf_conntrack_max` sets and ranet3 never
+  table, whose size `net.netfilter.nf_conntrack_max` sets and RANet3 never
   writes,
   [its default the kernel's](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_core.c?id=940de590b839f71d6dc846160534bf202401b8b7#n2625).
   Size the shares against it: the shares of the sources an exit serves at once,
