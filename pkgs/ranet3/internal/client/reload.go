@@ -197,8 +197,12 @@ func (c *Client) ReloadFrom(path string) (err error) {
 
 	literals := !slices.Equal(oldView.index.Underlay(), x.Underlay())
 	c.sessions.publishAndRevoke(func() {
+		c.discovery.mu.Lock()
 		c.serving.Store(&servingState{cfg: cfg, held: held, index: x, result: frozenTrust(result, held)})
+		c.discovery.sync(time.Now())
+		c.discovery.mu.Unlock()
 	})
+	c.discovery.signal()
 	if literals {
 		c.endpointsChanged()
 	}
@@ -313,6 +317,9 @@ func changedCapabilities(old, next *config.Config) []string {
 	}
 	if old.Link.SessionMTU() != next.Link.SessionMTU() {
 		out = append(out, "link.mtu")
+	}
+	if old.Link.Discover != next.Link.Discover {
+		out = append(out, "link.discover")
 	}
 	return out
 }

@@ -449,8 +449,10 @@ func (c *Client) Peers() []control.Peer {
 	view := c.serving.Load()
 	live, wanted := c.sessions.snapshot(), dials(view.cfg, view.index)
 	out := make([]control.Peer, 0, len(wanted))
+	now := time.Now()
 	for _, d := range wanted {
 		out = append(out, control.Peer{Path: d.path, Peer: d.peer.String(), Connected: connected(live, d), Generated: d.generated})
+		out[len(out)-1].Discovery = c.discovery.entries(d.peer, now)
 	}
 	slices.SortFunc(out, func(a, b control.Peer) int { return strings.Compare(a.Path, b.Path) })
 	return out

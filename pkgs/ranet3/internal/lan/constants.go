@@ -6,12 +6,13 @@ package lan
 import "time"
 
 const (
-	DatagramSize = 128
-	Skew         = 120 * time.Second
-	EntryLife    = 90 * time.Second
-	BackoffLife  = 3600 * time.Second
-	HoldoffCap   = 1200 * time.Second
-	SparseCap    = 1800 * time.Second
+	DatagramSize  = 128
+	DiscoveryPort = 49472
+	Skew          = 120 * time.Second
+	EntryLife     = 90 * time.Second
+	BackoffLife   = 3600 * time.Second
+	HoldoffCap    = 1200 * time.Second
+	SparseCap     = 1800 * time.Second
 	// QuietLinkCap is the initial cap for links sparse only from silence.
 	QuietLinkCap = 600 * time.Second
 	ordinaryMin  = 240 * time.Second

@@ -11,6 +11,12 @@ import "time"
 // line and the record only have to point at them.
 const espDropReportInterval = 10 * time.Second
 
+// discoveryEventInterval bounds events caused by refused datagrams on a link.
+const discoveryEventInterval = 10 * time.Second
+
+// discoveryBindRetryInterval schedules the next attempt after a failed bind.
+const discoveryBindRetryInterval = 10 * time.Second
+
 const (
 	// defaultReconnectDelay is how long a dialer waits between attempts unless a test shortens it
 	defaultReconnectDelay = 10 * time.Second
