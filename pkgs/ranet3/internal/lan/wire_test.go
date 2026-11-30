@@ -69,11 +69,11 @@ func lanMesh() trust.MeshID { return trust.MeshID{6: 0x70, 8: 0x80, 15: 0x19} }
 func lanWires(t *testing.T) (*Wire, *Wire) {
 	t.Helper()
 	index := lanDocument(t, lanNodes()...)
-	self, err := New(index, lanMesh(), lanSelf, []identity.Identity{lanSelf.At("0")}, lanKey(1))
+	self, err := New(index, lanMesh(), lanSelf, lanKey(1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer, err := New(index, lanMesh(), lanPeer, nil, lanKey(2))
+	peer, err := New(index, lanMesh(), lanPeer, lanKey(2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,9 +177,17 @@ func TestReceiveChecksAndCache(t *testing.T) {
 	}{
 		{"outside", func() Arrival { a := at; a.Underlay = false; return a }(), lanNow, packet[:], Outside},
 		{"ttl", func() Arrival { a := at; a.TTL = 64; return a }(), lanNow, packet[:], Hop},
-		{"prefix", func() Arrival { a := at; a.Connected = nil; return a }(), lanNow, packet[:], Prefix},
+		{"prefix absent", func() Arrival { a := at; a.Connected = nil; return a }(), lanNow, packet[:], Prefix},
+		{"prefix outside", func() Arrival {
+			a := at
+			a.Connected = []netip.Prefix{netip.MustParsePrefix("192.0.2.128/25")}
+			return a
+		}(), lanNow, packet[:], Prefix},
 		{"source", func() Arrival { a := at; a.Source = lanOwn; return a }(), lanNow, packet[:], Source},
-		{"skew", at, lanNow.Add(121 * time.Second), packet[:], Clock},
+		{"past", at, lanNow.Add(121 * time.Second), packet[:], Clock},
+		{"future", at, lanNow.Add(-121 * time.Second), packet[:], Clock},
+		{"fractional past", at, lanNow.Add(Skew + time.Nanosecond), packet[:], Clock},
+		{"fractional future", at, lanNow.Add(-Skew - time.Nanosecond), packet[:], Clock},
 		{"unknown", at, lanNow, func() []byte { b := bytes.Clone(packet[:]); b[16] ^= 1; return b }(), Unknown},
 		{"invalid", at, lanNow, func() []byte { b := bytes.Clone(packet[:]); b[64] ^= 1; return b }(), Signature},
 		{"target", func() Arrival { a := at; a.Own = nil; return a }(), lanNow, packet[:], Target},
@@ -194,6 +202,11 @@ func TestReceiveChecksAndCache(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("signature checks %d, want 2", calls)
+	}
+	bad := bytes.Clone(packet[:])
+	bad[64] ^= 1
+	if v := self.Receive(lanNow, at, bad); v.Reason != Signature || calls != 2 {
+		t.Fatalf("invalid signature cache missed: %+v, checks %d", v, calls)
 	}
 	if v := self.Receive(lanNow, at, packet[:]); v.Reason != Accepted || !v.Duplicate {
 		t.Fatalf("cache missed verified datagram: %+v", v)
@@ -229,7 +242,7 @@ func TestForeignKeyAndOwnRecord(t *testing.T) {
 	self, _ := lanWires(t)
 	at := lanArrival()
 	foreign := lanDocument(t, lanNodes()...)
-	stranger, err := New(foreign, lanMesh(), identity.MustParse("other/stranger"), nil, lanKey(3))
+	stranger, err := New(foreign, lanMesh(), identity.MustParse("other/stranger"), lanKey(3))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +270,7 @@ func TestSharedKeyOmission(t *testing.T) {
 		seed byte
 	}{{"example/self", 1}, {"example/peer", 2}, {"example/sibling", 2}}
 	index := lanDocument(t, entries...)
-	self, err := New(index, lanMesh(), lanSelf, nil, lanKey(1))
+	self, err := New(index, lanMesh(), lanSelf, lanKey(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,12 +289,25 @@ func TestSharedKeyOmission(t *testing.T) {
 		name string
 		seed byte
 	}{{"example/self", 1}, {"example/sibling", 1}, {"example/peer", 2}}...)
-	warned, err := New(selfShared, lanMesh(), lanSelf, nil, lanKey(1))
+	warned, err := New(selfShared, lanMesh(), lanSelf, lanKey(1))
 	if err != nil || warned.Warning == "" {
 		t.Fatalf("no local warning: %v, %v", warned, err)
 	}
 	if _, err := warned.Send(Query, 500, lanOwn, netip.Addr{}, lanNow); err == nil {
 		t.Fatal("shared local key sent discovery")
+	}
+	peer, err := New(selfShared, lanMesh(), lanPeer, lanKey(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	packet, err := peer.Send(Query, 500, lanSource, netip.Addr{}, lanNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, datagram := range [][]byte{packet[:], nil} {
+		if v := warned.Receive(lanNow, lanArrival(), datagram); v.Reason != Disabled {
+			t.Fatalf("shared local key received discovery: %+v", v)
+		}
 	}
 }
 
@@ -368,6 +394,118 @@ func TestVerificationBuckets(t *testing.T) {
 		if v := self.Receive(lanNow, at, packet[:]); v.Reason != want {
 			t.Fatalf("link bucket %d: %+v", i, v)
 		}
+	}
+}
+
+func TestLinkBucketBoundsSourceState(t *testing.T) {
+	self, peer := lanWires(t)
+	at := lanArrival()
+	for i := range 128 {
+		at.Source = netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 30)})
+		packet, err := peer.Send(Query, 500, at.Source, netip.Addr{}, lanNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reason := Accepted
+		if i >= 32 {
+			reason = Limited
+		}
+		if v := self.Receive(lanNow, at, packet[:]); v.Reason != reason {
+			t.Fatalf("link bucket entry %d: %+v", i, v)
+		}
+	}
+	if got := len(self.buckets); got != 32 {
+		t.Fatalf("link limit retained %d source buckets, want 32", got)
+	}
+}
+
+func TestCachedPostVerifyChecks(t *testing.T) {
+	self, peer := lanWires(t)
+	own, err := self.Send(Query, 500, lanSource, netip.Addr{}, lanNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if v := self.Receive(lanNow, lanArrival(), own[:]); v.Reason != Self {
+			t.Fatalf("cached own message accepted: %+v", v)
+		}
+	}
+	answer, err := peer.Send(Answer, 500, lanSource, lanOwn, lanNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := lanArrival()
+	if v := self.Receive(lanNow, at, answer[:]); v.Reason != Accepted {
+		t.Fatal(v)
+	}
+	at.Own = nil
+	if v := self.Receive(lanNow, at, answer[:]); v.Reason != Target {
+		t.Fatalf("cached answer to another address accepted: %+v", v)
+	}
+}
+
+func TestConstructorRefusals(t *testing.T) {
+	index := lanDocument(t, lanNodes()...)
+	keyless, err := trust.NewIndex(trust.Document{Nodes: []trust.Node{{Name: "example/self", Endpoints: []trust.Endpoint{}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name  string
+		index *trust.Index
+		self  identity.Identity
+		key   ed25519.PrivateKey
+		want  string
+	}{
+		{"missing index", nil, lanSelf, lanKey(1), "invalid local identity"},
+		{"invalid identity", index, identity.Identity{}, lanKey(1), "invalid local identity"},
+		{"endpoint identity", index, lanSelf.At("0"), lanKey(1), "invalid local identity"},
+		{"missing key", index, lanSelf, nil, "invalid local identity"},
+		{"foreign signing key", index, lanSelf, lanKey(2), "signing key does not match"},
+		{"absent own record", index, identity.MustParse("example/absent"), lanKey(3), "no discovery key"},
+		{"keyless own record", keyless, lanSelf, lanKey(1), "no discovery key"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := New(tc.index, lanMesh(), tc.self, tc.key); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("New error %v, want %q", err, tc.want)
+			}
+		})
+	}
+	if _, err := New(index, trust.MeshID{}, lanSelf, lanKey(1)); err == nil {
+		t.Fatal("accepted invalid mesh")
+	}
+}
+
+func TestEpochWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		epoch   int64
+		sent    time.Time
+		arrived time.Time
+		want    Reason
+	}{
+		{"previous", epochAt(lanNow) - 1, lanNow.Add(-time.Second), lanNow, Accepted},
+		{"current", epochAt(lanNow), lanNow, lanNow, Accepted},
+		{"next", epochAt(lanNow) + 1, lanNow.Add(600 * time.Second), lanNow.Add(599 * time.Second), Accepted},
+		{"distant past", epochAt(lanNow) - 2, lanNow, lanNow, Unknown},
+		{"distant future", epochAt(lanNow) + 2, lanNow, lanNow, Unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			self, _ := lanWires(t)
+			der, err := x509.MarshalPKIXPublicKey(lanKey(2).Public())
+			if err != nil {
+				t.Fatal(err)
+			}
+			packet, err := Sign(Message{Kind: Query, Port: 500, Time: tc.sent.Unix(), Source: lanSource,
+				Tag: tag(lanMesh(), record{id: lanPeer, der: der}, tc.epoch)}, lanKey(2))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v := self.Receive(tc.arrived, lanArrival(), packet[:]); v.Reason != tc.want {
+				t.Fatalf("epoch %d: %+v, want %s", tc.epoch, v, tc.want)
+			}
+		})
 	}
 }
 
