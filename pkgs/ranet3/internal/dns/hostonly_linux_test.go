@@ -63,6 +63,12 @@ func family(address netip.Addr) int {
 
 func newSite(t *testing.T) *site {
 	t.Helper()
+	return newSiteAnswering(t, func(s *site) answerer { return echo(&s.calls) })
+}
+
+// newSiteAnswering is newSite with its listeners answering through answer
+func newSiteAnswering(t *testing.T, answer func(*site) answerer) *site {
+	t.Helper()
 	if os.Getuid() != 0 {
 		t.Skip("a tun, a veth and port 53 need root, as unshare -rn gives in a network namespace of its own")
 	}
@@ -93,7 +99,7 @@ func newSite(t *testing.T) *site {
 			}
 		}
 		for _, address := range listenAddresses {
-			under, err := listen(netip.AddrPortFrom(address, 53), echo(&s.calls), s.drops)
+			under, err := listen(netip.AddrPortFrom(address, 53), answer(s), s.drops)
 			if err != nil {
 				return err
 			}

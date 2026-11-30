@@ -11,10 +11,13 @@ import (
 	"sync/atomic"
 
 	"golang.org/x/net/dns/dnsmessage"
+
+	"ranet3.com/pkgs/ranet3/identity"
 )
 
-// The native rows query a fixed zone: one member answering A and AAAA, and a
-// name whose answer over UDP is truncated, which sends a client onto TCP
+// The native rows query a fixed zone through the resolver: one member
+// answering A and AAAA, and a name whose answer over UDP is truncated, which
+// sends a client onto TCP
 const fixedZone = "mesh.example.test."
 
 var fixedMember = map[dnsmessage.Type]netip.Addr{
@@ -22,64 +25,41 @@ var fixedMember = map[dnsmessage.Type]netip.Addr{
 	dnsmessage.TypeAAAA: netip.MustParseAddr("2001:db8::7"),
 }
 
-// fixedAnswer answers the fixed zone, counting each query by transport
+// fixedView publishes db and tc, each holding fixedMember's two addresses
+var fixedView = newView(strings.TrimSuffix(fixedZone, "."), 1, []Member{
+	{Identity: identity.MustParse("example/db"), Addresses: []netip.Addr{fixedMember[dnsmessage.TypeA], fixedMember[dnsmessage.TypeAAAA]}},
+	{Identity: identity.MustParse("example/tc"), Addresses: []netip.Addr{fixedMember[dnsmessage.TypeA], fixedMember[dnsmessage.TypeAAAA]}},
+})
+
+// fixedAnswer answers the fixed zone through the resolver, counting each
+// query by transport. Its UDP answer for tc keeps the question and the OPT
+// alone with TC set, as an answer too long for the datagram would leave.
 func fixedAnswer(datagrams, streams *atomic.Int32) answerer {
+	resolver := responder{view: func() *View { return fixedView }, bound: func() []netip.Addr { return listenAddresses }}
 	return func(query []byte, datagram bool) []byte {
-		if datagram {
-			datagrams.Add(1)
-		} else {
+		if !datagram {
 			streams.Add(1)
+			return resolver.respond(query, false)
 		}
-		var parser dnsmessage.Parser
-		header, err := parser.Start(query)
-		if err != nil {
-			return nil
+		datagrams.Add(1)
+		reply := resolver.respond(query, true)
+		var message dnsmessage.Message
+		if reply == nil || message.Unpack(reply) != nil || len(message.Questions) != 1 || asciiLower(message.Questions[0].Name.String()) != "tc."+fixedZone {
+			return reply
 		}
-		question, err := parser.Question()
-		if err != nil {
-			return nil
-		}
-		_ = parser.SkipAllQuestions()
-		_ = parser.SkipAllAnswers()
-		_ = parser.SkipAllAuthorities()
-		edns := false
-		for {
-			additional, err := parser.AdditionalHeader()
-			if err != nil {
-				break
-			}
-			edns = edns || additional.Type == dnsmessage.TypeOPT
-			_ = parser.SkipAdditional()
-		}
-		name := strings.ToLower(question.Name.String())
-		truncated := datagram && name == "tc."+fixedZone
-		reply := dnsmessage.Header{ID: header.ID, Response: true, Authoritative: true, RecursionDesired: header.RecursionDesired, Truncated: truncated}
-		if name != "db."+fixedZone && name != "tc."+fixedZone {
-			reply.RCode = dnsmessage.RCodeNameError
-		}
-		builder := dnsmessage.NewBuilder(nil, reply)
-		builder.EnableCompression()
-		_ = builder.StartQuestions()
-		_ = builder.Question(question)
-		_ = builder.StartAnswers()
-		if address, ok := fixedMember[question.Type]; ok && reply.RCode == dnsmessage.RCodeSuccess && !truncated {
-			resource := dnsmessage.ResourceHeader{Name: question.Name, Class: dnsmessage.ClassINET, TTL: 30}
-			if address.Is4() {
-				_ = builder.AResource(resource, dnsmessage.AResource{A: address.As4()})
-			} else {
-				_ = builder.AAAAResource(resource, dnsmessage.AAAAResource{AAAA: address.As16()})
+		message.Header.Truncated = true
+		message.Answers, message.Authorities = nil, nil
+		var opt []dnsmessage.Resource
+		for _, additional := range message.Additionals {
+			if additional.Header.Type == dnsmessage.TypeOPT {
+				opt = append(opt, additional)
 			}
 		}
-		if edns {
-			_ = builder.StartAdditionals()
-			var opt dnsmessage.ResourceHeader
-			_ = opt.SetEDNS0(1232, dnsmessage.RCodeSuccess, false)
-			_ = builder.OPTResource(opt, dnsmessage.OPTResource{})
-		}
-		message, err := builder.Finish()
+		message.Additionals = opt
+		truncated, err := message.Pack()
 		if err != nil {
 			return nil
 		}
-		return message
+		return truncated
 	}
 }
