@@ -595,7 +595,7 @@ func (s *Speaker) SetAssigned(addresses []netip.Addr) {
 }
 
 // HoldMembers refuses routing to each address, a signed host address the
-// local overlay does not cover (Q6), in place of the set held before. Every
+// local overlay does not cover, in place of the set held before. Every
 // key whose destination is one of them, a sourced key among them, carries
 // netstack.Unreachable while the hold stands: over a selected route, over
 // Babel's own hold and its end, and over the entry of a key this node
