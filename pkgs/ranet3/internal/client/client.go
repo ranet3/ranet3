@@ -114,6 +114,11 @@ type Client struct {
 	// reconciler is the route reconciler SetReconciler took, nil until then
 	// and nil forever on a node whose routes are configured externally
 	reconciler atomic.Pointer[Reconciler]
+	// held is the host addresses a membership hold refuses routing to, see applyHolds
+	held atomic.Pointer[[]netip.Addr]
+	// mismatched is each family whose signed overlay the local one differs
+	// from at the last publication, written at start and under reloadMu
+	mismatched []string
 	// exit carries cap.egress, handed over by the command that built it and
 	// nil on a node with no cap.egress. Its announcement is read on every
 	// republication rather than captured, because an exit withholds a family
@@ -348,7 +353,10 @@ func (c *Client) setInitialTrust(cfg *config.Config, dir string, result TrustRes
 	}
 	c.trustDir = dir
 	c.loader = result.Record
+	// the hold stands before forwarding starts, and the reconciler takes it from SetReconciler
+	_ = c.applyHolds(heldAddresses(cfg, result.Index))
 	c.serving.Store(&servingState{cfg: cfg, held: held, index: result.Index, result: frozenTrust(result, held), answers: answerView(cfg, result.Index, time.Now(), nil)})
+	c.noteOverlayMismatch(cfg, result.Index)
 }
 
 // steeredMTU is the device MTU for sessions carrying packets of up to largest bytes

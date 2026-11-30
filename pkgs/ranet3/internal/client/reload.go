@@ -151,12 +151,28 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	if held == nil {
 		held = result.Held
 	}
+	// Q6: every host address the snapshot allocates outside the local overlay
+	// is held before the snapshot is published, the old set kept beside it
+	// until then, so no address is unheld at any point, and a refusal below
+	// gives the old set back
+	previousHeld, nextHeld := c.heldNow(), heldAddresses(cfg, x)
+	if guard := unionOf(previousHeld, nextHeld); !slices.Equal(guard, previousHeld) {
+		if err := c.applyHolds(guard); err != nil {
+			_ = c.applyHolds(previousHeld)
+			stage = "hold"
+			result.ApplyFailure(stage)
+			c.refusedTrust(result)
+			emitTrustEvents(c.events, result)
+			return fmt.Errorf("dns: hold the signed host addresses the local overlay leaves out: %w", err)
+		}
+	}
 	// The reconciler commits only after the keyed policy reads back. If the
 	// border still refuses its handoff, restore the prior kernel capability
 	// before returning a rejected reload.
 	retabled := false
 	if !sameTable(old, cfg) || cfg.Cap.Table != nil && (!sameOverlay(old, cfg) || !sameExit(old, cfg) || !sameExitMode(old, cfg) || !sameExitPath(old, cfg)) {
 		if err := c.retable(old, cfg); err != nil {
+			_ = c.applyHolds(previousHeld)
 			stage = "retable"
 			result.ApplyFailure(stage)
 			c.refusedTrust(result)
@@ -184,6 +200,7 @@ func (c *Client) ReloadFrom(path string) (err error) {
 		if restoreErr != nil {
 			err = fmt.Errorf("config: reload failed and the old policy could not be restored: %w", errors.Join(err, restoreErr))
 		}
+		_ = c.applyHolds(previousHeld)
 		stage = "reborder"
 		result.ApplyFailure(stage)
 		c.refusedTrust(result)
@@ -208,6 +225,13 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	if answers != oldView.answers {
 		emitAnswerEvents(c.events, answers)
 	}
+	if !slices.Equal(nextHeld, c.heldNow()) {
+		// the published snapshot and overlay hold no more than nextHeld
+		if err := c.applyHolds(nextHeld); err != nil {
+			slog.Warn("dns: release the host addresses the snapshot no longer holds", "err", err)
+		}
+	}
+	c.noteOverlayMismatch(cfg, x)
 	c.runResolver(cfg)
 	// every exchange from here reads the cap.crypto lists just stored
 	// and every live session checks the SAs it holds against them

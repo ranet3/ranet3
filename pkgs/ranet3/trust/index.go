@@ -6,6 +6,7 @@ package trust
 import (
 	"crypto/ed25519"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 
@@ -127,6 +128,11 @@ func (x *Index) Addresses(id identity.Identity) []netip.Addr { return x.nodes[id
 func (x *Index) Owner(address netip.Addr) (identity.Identity, bool) {
 	owner, ok := x.hosts[address]
 	return owner, ok
+}
+
+// Hosts is every host address the snapshot allocates, in address order
+func (x *Index) Hosts() []netip.Addr {
+	return slices.SortedFunc(maps.Keys(x.hosts), netip.Addr.Compare)
 }
 
 // Underlay returns only the literal addresses of endpoints that may be dialed.

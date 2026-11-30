@@ -40,6 +40,8 @@ type Reconciler struct {
 	Holes func(netip.Prefix) (kernel.Hole, bool)
 	// Beneath reports the longest route its last pass scoped beneath a route of the host's holding a destination, for the route view
 	Beneath func(netip.Addr) (kernel.Beneath, bool)
+	// Held hands it the host addresses a membership hold refuses routing to, returning once a pass applied them where it runs
+	Held func([]netip.Addr) error
 }
 
 // ReconcilerOf is routes as the node reads and drives it, every field set
@@ -57,6 +59,7 @@ func ReconcilerOf(routes *kernel.Reconciler) Reconciler {
 		Covers:    routes.CoverInstalled,
 		Holes:     routes.HoleAt,
 		Beneath:   routes.BeneathAt,
+		Held:      routes.SetHeld,
 	}
 }
 
@@ -67,6 +70,10 @@ func (c *Client) SetReconciler(r Reconciler) {
 	c.runningMu.Lock()
 	defer c.runningMu.Unlock()
 	c.reconciler.Store(&r)
+	if r.Held != nil {
+		// ahead of the first pass, which applies it
+		_ = r.Held(c.heldNow())
+	}
 	if r.Enable != nil && c.downSince.Load() != nil {
 		r.Enable(false)
 	}

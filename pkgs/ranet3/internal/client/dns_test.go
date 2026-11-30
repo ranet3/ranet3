@@ -31,6 +31,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/egress"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
+	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/transport"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
@@ -68,7 +69,7 @@ func dnsDocument(key string, gateway ...string) trustdoc.Document {
 	return trustdoc.Document{Overlay: []string{"192.0.2.0/24", "2001:db8::/48"}, Nodes: dnsNodes(key, gateway...)}
 }
 
-func newDNSFixture(t *testing.T) dnsFixture {
+func newDNSFixture(t *testing.T, overlay ...schema.Prefix) dnsFixture {
 	t.Helper()
 	dir := t.TempDir()
 	device := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x44}, ed25519.SeedSize))
@@ -92,9 +93,10 @@ func newDNSFixture(t *testing.T) dnsFixture {
 	keyPath := filepath.Join(dir, "device.pem")
 	writeKey(t, keyPath, device)
 	f.cfg = &config.Config{Node: identity.MustParse("example/local"),
-		Auth: config.Auth{Key: keyPath, Trust: f.trustPath, Authority: []string{base64.StdEncoding.EncodeToString(authority.DER)}},
-		Link: config.Link{Listen: true, Port: 13000, Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}}},
-		Cap:  config.Caps{DNS: &dns.Config{Zone: dnsTestZone}}}
+		Auth:    config.Auth{Key: keyPath, Trust: f.trustPath, Authority: []string{base64.StdEncoding.EncodeToString(authority.DER)}},
+		Link:    config.Link{Listen: true, Port: 13000, Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}}},
+		Cap:     config.Caps{DNS: &dns.Config{Zone: dnsTestZone}},
+		Overlay: overlay}
 	writeConfig(t, f.configPath, f.cfg)
 	initial, err := LoadTrust(f.cfg, dir, nil, nil, nil)
 	if err != nil || !initial.Applies || initial.Index == nil || initial.Prepared == nil {

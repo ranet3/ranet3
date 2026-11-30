@@ -1,0 +1,138 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//go:build linux
+
+package client
+
+import (
+	"errors"
+	"net/netip"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"ranet3.com/pkgs/ranet3/internal/netstack"
+	"ranet3.com/pkgs/ranet3/schema"
+)
+
+func addresses(texts ...string) []netip.Addr {
+	out := make([]netip.Addr, 0, len(texts))
+	for _, text := range texts {
+		out = append(out, netip.MustParseAddr(text))
+	}
+	return out
+}
+
+// heldInMesh is each host address the mesh's table holds unreachable at its host prefix with no source
+func heldInMesh(mesh *netstack.Mesh) []netip.Addr {
+	var out []netip.Addr
+	for _, route := range mesh.Routes.Snapshot() {
+		if !route.Source.IsValid() && route.Destination.IsSingleIP() && route.Value == netstack.Unreachable {
+			out = append(out, route.Destination.Addr())
+		}
+	}
+	slices.SortFunc(out, netip.Addr.Compare)
+	return out
+}
+
+func TestHoldsCoverTheSignedHostsTheLocalOverlayLeavesOut(t *testing.T) {
+	f := newDNSFixture(t)
+	every := addresses("192.0.2.1", "192.0.2.3", "2001:db8::1")
+	if got := f.c.heldNow(); !slices.Equal(got, every) {
+		t.Fatalf("a node with no local overlay holds %v, want every signed host %v", got, every)
+	}
+	if got := heldInMesh(f.c.Mesh); !slices.Equal(got, every) {
+		t.Fatalf("the mesh's table holds %v unreachable, want %v", got, every)
+	}
+	mismatch := recorded(f.bus, "dns.overlay.mismatch")
+	if len(mismatch) != 2 || mismatch[0].Attrs["family"] != "ipv4" || mismatch[1].Attrs["family"] != "ipv6" || mismatch[0].Attrs["routing"] != "refused" {
+		t.Fatalf("mismatch events %+v", mismatch)
+	}
+}
+
+func TestHoldsEndWhereTheLocalOverlayComesToCover(t *testing.T) {
+	f := newDNSFixture(t, schema.MustPrefix("2001:db8::/48"))
+	if got := f.c.heldNow(); !slices.Equal(got, addresses("192.0.2.1", "192.0.2.3")) {
+		t.Fatalf("a node whose local overlay covers IPv6 holds %v", got)
+	}
+	if mismatch := recorded(f.bus, "dns.overlay.mismatch"); len(mismatch) != 1 || mismatch[0].Attrs["family"] != "ipv4" {
+		t.Fatalf("mismatch events %+v", mismatch)
+	}
+	// a local overlay coming to cover the IPv4 prefix ends those holds once the reload is published
+	covered := *f.cfg
+	covered.Overlay = []schema.Prefix{schema.MustPrefix("192.0.2.0/24"), schema.MustPrefix("2001:db8::/48")}
+	writeConfig(t, f.configPath, &covered)
+	if err := f.c.ReloadFrom(f.configPath); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.c.heldNow(); len(got) != 0 {
+		t.Fatalf("held %v once both families are covered", got)
+	}
+	if got := heldInMesh(f.c.Mesh); len(got) != 0 {
+		t.Fatalf("the mesh's table holds %v unreachable once both families are covered", got)
+	}
+	if len(recorded(f.bus, "dns.overlay.mismatch")) != 1 {
+		t.Fatal("a family now matching was reported again")
+	}
+	// the local overlay leaving IPv4 out again holds it again
+	writeConfig(t, f.configPath, f.cfg)
+	if err := f.c.ReloadFrom(f.configPath); err != nil {
+		t.Fatal(err)
+	}
+	// removing cap.dns leaves the hold, which Q6 asks of every node
+	off := *f.cfg
+	off.Cap.DNS = nil
+	writeConfig(t, f.configPath, &off)
+	if err := f.c.ReloadFrom(f.configPath); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.c.heldNow(); !slices.Equal(got, addresses("192.0.2.1", "192.0.2.3")) {
+		t.Fatalf("held %v without cap.dns", got)
+	}
+}
+
+func TestReloadHoldsANewAllocationBeforeItPublishesIt(t *testing.T) {
+	f := newDNSFixture(t)
+	before := f.c.serving.Load()
+	type call struct {
+		held      []netip.Addr
+		published bool
+	}
+	var calls []call
+	fail := false
+	f.c.reconciler.Store(&Reconciler{Held: func(held []netip.Addr) error {
+		calls = append(calls, call{slices.Clone(held), f.c.serving.Load().index != before.index})
+		if fail {
+			return errors.New("scripted pass failure")
+		}
+		return nil
+	}})
+	successor := f.successor(t, dnsDocument(f.deviceKey, "2001:db8::2"))
+	if err := os.WriteFile(f.trustPath, successor, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// a pass that fails refuses the reload and gives the old set back
+	fail = true
+	if err := f.c.ReloadFrom(f.configPath); err == nil || !strings.Contains(err.Error(), "hold the signed host addresses") {
+		t.Fatalf("a failed guard answered %v", err)
+	}
+	if now := f.c.serving.Load(); now.index != before.index || now.held != before.held || now.answers != before.answers || !slices.Equal(f.c.heldNow(), addresses("192.0.2.1", "192.0.2.3", "2001:db8::1")) || slices.Contains(heldInMesh(f.c.Mesh), netip.MustParseAddr("2001:db8::2")) {
+		t.Fatalf("a failed guard published the snapshot or kept its hold: held %v", f.c.heldNow())
+	}
+	calls, fail = nil, false
+	if err := f.c.ReloadFrom(f.configPath); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) == 0 || calls[0].published || !slices.Contains(calls[0].held, netip.MustParseAddr("2001:db8::2")) {
+		t.Fatalf("the reconciler took %+v, want the new allocation held before the publication", calls)
+	}
+	if got := heldInMesh(f.c.Mesh); !slices.Contains(got, netip.MustParseAddr("2001:db8::2")) {
+		t.Fatalf("the mesh's table holds %v, want the new allocation", got)
+	}
+	// the old set lies inside the new one, so the guard was the new set and nothing is left to release
+	if len(calls) != 1 {
+		t.Fatalf("the reconciler took %d sets, want the guard alone", len(calls))
+	}
+}
