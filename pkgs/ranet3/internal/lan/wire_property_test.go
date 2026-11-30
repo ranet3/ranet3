@@ -16,8 +16,8 @@ import (
 )
 
 func TestDatagramMutationProperty(t *testing.T) {
-	self, peer := lanWires(t)
 	pbt.Check(t, func(ht *hegel.T) {
+		self, peer := lanWires(t)
 		kind := Query
 		answer := netip.Addr{}
 		if hegel.Draw(ht, pbt.Spanning(0, 1)) == 1 {
@@ -29,8 +29,8 @@ func TestDatagramMutationProperty(t *testing.T) {
 		}
 		position := hegel.Draw(ht, pbt.Spanning(0, DatagramSize-1))
 		packet[position] ^= 1
-		if v := self.Receive(lanNow, lanArrival(), packet[:]); v.Reason == Accepted {
-			ht.Fatalf("changed octet %d passed with kind %d", position, kind)
+		if v := self.Receive(lanNow, lanArrival(), packet[:]); v.Reason == Accepted || v.Reason == Limited {
+			ht.Fatalf("changed octet %d passed or was rate limited with kind %d: %+v", position, kind, v)
 		}
 	})
 }
@@ -70,6 +70,33 @@ func TestCacheExactDatagramProperty(t *testing.T) {
 		self.Receive(lanNow, lanArrival(), packet[:])
 		if checks != 2 {
 			ht.Fatalf("changed datagram used cache: %d", checks)
+		}
+	})
+}
+
+func TestSignDecodeRoundTripProperty(t *testing.T) {
+	pbt.Check(t, func(ht *hegel.T) {
+		m := Message{
+			Kind:   Query,
+			Port:   uint16(hegel.Draw(ht, pbt.Spanning(1, 65535))),
+			Time:   int64(hegel.Draw(ht, pbt.Spanning(0, 1200000))) - 600000,
+			Source: netip.AddrFrom4([4]byte{192, 0, 2, byte(hegel.Draw(ht, pbt.Spanning(1, 254)))}),
+		}
+		m.Tag[0] = byte(hegel.Draw(ht, pbt.Spanning(0, 255)))
+		if hegel.Draw(ht, pbt.Spanning(0, 1)) == 1 {
+			m.Kind, m.AnswerTo = Answer, lanOwn
+		}
+		packet, err := Sign(m, lanKey(2))
+		if err != nil {
+			ht.Fatal(err)
+		}
+		got, err := Decode(packet[:])
+		if err != nil || got != m {
+			ht.Fatalf("round trip %+v became %+v: %v", m, got, err)
+		}
+		s := signed(packet[:64])
+		if !ed25519.Verify(lanKey(2).Public().(ed25519.PublicKey), s[:], packet[64:]) {
+			ht.Fatal("round trip failed signature verification")
 		}
 	})
 }

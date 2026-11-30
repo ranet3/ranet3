@@ -124,6 +124,7 @@ type record struct {
 	der []byte
 }
 
+// Wire is owned by one caller at a time. Its caches and buckets are not synchronized.
 type Wire struct {
 	self            identity.Identity
 	key             ed25519.PrivateKey
@@ -132,7 +133,7 @@ type Wire struct {
 	mesh            trust.MeshID
 	epoch           int64
 	tags            map[[16]byte]*record
-	verified        map[[DatagramSize]byte]time.Time
+	verified        map[[DatagramSize]byte]verification
 	buckets         map[sourceKey]bucket
 	links           map[string]bucket
 	lastCleanup     time.Time
@@ -150,8 +151,13 @@ type bucket struct {
 	last    time.Time
 }
 
+type verification struct {
+	until time.Time
+	valid bool
+}
+
 func (b *bucket) available(now time.Time, rate float64) bool {
-	if b.last.IsZero() || now.Sub(b.last) >= time.Minute {
+	if b.last.IsZero() || now.Sub(b.last) >= bucketIdle {
 		b.balance = rate
 	} else if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
 		b.balance = min(rate, b.balance+elapsed*rate)
@@ -160,17 +166,12 @@ func (b *bucket) available(now time.Time, rate float64) bool {
 	return b.balance >= 1
 }
 
-func New(index *trust.Index, mesh trust.MeshID, self identity.Identity, local []identity.Identity, key ed25519.PrivateKey) (*Wire, error) {
+func New(index *trust.Index, mesh trust.MeshID, self identity.Identity, key ed25519.PrivateKey) (*Wire, error) {
 	if index == nil || mesh.Validate() != nil || self.IsZero() || self != self.Node() || len(key) != ed25519.PrivateKeySize {
 		return nil, errors.New("lan: invalid local identity, mesh or signing key")
 	}
-	for _, id := range local {
-		if id.Node() != self || id == self {
-			return nil, errors.New("lan: local endpoint belongs to another node")
-		}
-	}
 	w := &Wire{self: self, key: key, mesh: mesh, verifySignature: ed25519.Verify,
-		verified: make(map[[DatagramSize]byte]time.Time), buckets: make(map[sourceKey]bucket), links: make(map[string]bucket)}
+		verified: make(map[[DatagramSize]byte]verification), buckets: make(map[sourceKey]bucket), links: make(map[string]bucket)}
 	organization, _ := self.NodeParts()
 	counts := make(map[[32]byte]int)
 	for _, id := range index.Nodes() {
@@ -227,6 +228,8 @@ func ed25519Key(index *trust.Index, id identity.Identity) (ed25519.PublicKey, bo
 	return pub, ok
 }
 
+// The node name and ASCII ip4 are delimited by a fixed 44-octet Ed25519 SPKI DER.
+// This framing is unambiguous only while records use that key format.
 func tag(mesh trust.MeshID, r record, epoch int64) [16]byte {
 	h := sha256.New()
 	h.Write([]byte("ranet3 lan tag v2"))
@@ -293,6 +296,7 @@ type Reason string
 
 const (
 	Accepted  Reason = ""
+	Disabled  Reason = "local key shared"
 	Outside   Reason = "outside mesh link"
 	Hop       Reason = "wrong ttl"
 	Prefix    Reason = "source outside connected prefix"
@@ -314,6 +318,9 @@ type Verdict struct {
 }
 
 func (w *Wire) Receive(now time.Time, at Arrival, datagram []byte) Verdict {
+	if w.mine.id.IsZero() {
+		return Verdict{Reason: Disabled}
+	}
 	if !at.Underlay || at.Link == "" {
 		return Verdict{Reason: Outside}
 	}
@@ -339,7 +346,7 @@ func (w *Wire) Receive(now time.Time, at Arrival, datagram []byte) Verdict {
 	if m.Source != at.Source {
 		return Verdict{Reason: Source}
 	}
-	if delta := now.Unix() - m.Time; delta < -120 || delta > 120 {
+	if delta := now.Sub(time.Unix(m.Time, 0)); delta < -Skew || delta > Skew {
 		return Verdict{Reason: Clock}
 	}
 	w.table(now)
@@ -349,29 +356,38 @@ func (w *Wire) Receive(now time.Time, at Arrival, datagram []byte) Verdict {
 	}
 	var exact [DatagramSize]byte
 	copy(exact[:], datagram)
-	if expiry, ok := w.verified[exact]; !ok || !now.Before(expiry) {
-		if now.Sub(w.lastCleanup) >= 30*time.Second {
-			for packet, until := range w.verified {
-				if !now.Before(until) {
+	cached := false
+	if result, ok := w.verified[exact]; ok && now.Before(result.until) {
+		cached = true
+		if !result.valid {
+			return Verdict{Reason: Signature}
+		}
+	} else {
+		if now.Sub(w.lastCleanup) >= cacheCleanup {
+			for packet, result := range w.verified {
+				if !now.Before(result.until) {
 					delete(w.verified, packet)
 				}
 			}
 			for key, b := range w.buckets {
-				if now.Sub(b.last) >= time.Minute {
+				if now.Sub(b.last) >= bucketIdle {
 					delete(w.buckets, key)
 				}
 			}
 			for link, b := range w.links {
-				if now.Sub(b.last) >= time.Minute {
+				if now.Sub(b.last) >= bucketIdle {
 					delete(w.links, link)
 				}
 			}
 			w.lastCleanup = now
 		}
+		lb := w.links[at.Link]
+		if !lb.available(now, linkRate) {
+			return Verdict{Reason: Limited}
+		}
 		source := sourceKey{at.Link, at.Source}
 		sb := w.buckets[source]
-		lb := w.links[at.Link]
-		if !sb.available(now, 2) || !lb.available(now, 32) {
+		if !sb.available(now, sourceRate) {
 			w.buckets[source] = sb
 			return Verdict{Reason: Limited}
 		}
@@ -379,17 +395,11 @@ func (w *Wire) Receive(now time.Time, at Arrival, datagram []byte) Verdict {
 		lb.balance--
 		w.buckets[source], w.links[at.Link] = sb, lb
 		payload := signed(datagram[:64])
-		if !w.verifySignature(r.key, payload[:], datagram[64:]) {
+		valid := w.verifySignature(r.key, payload[:], datagram[64:])
+		w.verified[exact] = verification{until: now.Add(Skew), valid: valid}
+		if !valid {
 			return Verdict{Reason: Signature}
 		}
-		w.verified[exact] = now.Add(Skew)
-		if r.id == w.self {
-			return Verdict{Reason: Self}
-		}
-		if m.Kind == Answer && !slices.Contains(at.Own, m.AnswerTo) {
-			return Verdict{Reason: Target}
-		}
-		return Verdict{Message: m, Node: r.id, Reason: Accepted}
 	}
 	if r.id == w.self {
 		return Verdict{Reason: Self}
@@ -397,5 +407,5 @@ func (w *Wire) Receive(now time.Time, at Arrival, datagram []byte) Verdict {
 	if m.Kind == Answer && !slices.Contains(at.Own, m.AnswerTo) {
 		return Verdict{Reason: Target}
 	}
-	return Verdict{Message: m, Node: r.id, Reason: Accepted, Duplicate: true}
+	return Verdict{Message: m, Node: r.id, Reason: Accepted, Duplicate: cached}
 }

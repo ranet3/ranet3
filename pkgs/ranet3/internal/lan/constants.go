@@ -19,3 +19,19 @@ const (
 	burstMin     = 20 * time.Millisecond
 	burstMax     = 120 * time.Millisecond
 )
+
+const (
+	sourceRate        = 2
+	linkRate          = 32
+	bucketIdle        = time.Minute
+	cacheCleanup      = 30 * time.Second
+	softCleanup       = 10 * time.Second
+	answerWindow      = 10 * time.Second
+	answerLimit       = 3
+	silentIntervals   = 6
+	isolationFailures = 3
+	holdoffInitial    = 62 * time.Second
+	sparseInitial     = 600 * time.Second
+	burstFirstGap     = time.Second
+	burstSecondGap    = 2 * time.Second
+)
