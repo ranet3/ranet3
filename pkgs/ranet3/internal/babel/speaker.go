@@ -119,6 +119,8 @@ type Speaker struct {
 	mu        sync.Mutex
 	neighbors map[string]*neighborState
 	originate map[routeKey]struct{}
+	// held is each address a membership hold refuses routing to, see HoldMembers
+	held map[netip.Addr]bool
 	// assigned is the host key of every address cap.table assigns this node,
 	// each owned as an originated key is, and announced only if it is
 	// originated too.
@@ -504,6 +506,11 @@ func (s *Speaker) releaseOwnLocked(key routeKey, now time.Time) bool {
 // route for, unreachable while it is held and none otherwise. A key this node
 // owns keeps the entry its owner wrote, which the end of a hold leaves alone.
 func (s *Speaker) unrouteLocked(key routeKey, held bool) {
+	if s.heldLocked(key) {
+		// a membership hold outlasts Babel's own
+		s.mesh.Routes.Set(key.source, key.dest, netstack.Unreachable)
+		return
+	}
 	if s.ownsLocked(key) {
 		return
 	}
@@ -517,7 +524,11 @@ func (s *Speaker) unrouteLocked(key routeKey, held bool) {
 // ownEntryLocked is the forwarding entry of a key this node owns:
 // Local for one it originates, whether cap.table assigns it too or not, and
 // Assigned for an address cap.table assigns and nothing originates.
+// Unreachable stands in for either while a membership hold covers the key.
 func (s *Speaker) ownEntryLocked(key routeKey) *netstack.Peer {
+	if s.heldLocked(key) {
+		return netstack.Unreachable
+	}
 	if _, originated := s.originate[key]; originated {
 		return netstack.Local
 	}
@@ -581,6 +592,90 @@ func (s *Speaker) SetAssigned(addresses []netip.Addr) {
 	previous := s.assigned
 	s.assigned = wanted
 	s.replaceOwnLocked("assigned", previous, wanted, time.Now())
+}
+
+// HoldMembers refuses routing to each address, a signed host address the
+// local overlay does not cover (Q6), in place of the set held before. Every
+// key whose destination is one of them, a sourced key among them, carries
+// netstack.Unreachable while the hold stands: over a selected route, over
+// Babel's own hold and its end, and over the entry of a key this node
+// originates or cap.table assigns it. A held key with no route at all gets a
+// hold with no source, so a covering route does not carry the address either.
+// No held key is advertised, a neighbor hearing the retraction an unknown
+// route advertises. A key whose hold ends gets back what the route table
+// holds for it: this node's own entry, the selected route, Babel's hold, or
+// none.
+func (s *Speaker) HoldMembers(addresses []netip.Addr) {
+	wanted := make(map[netip.Addr]bool, len(addresses))
+	for _, address := range addresses {
+		wanted[address.Unmap()] = true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := s.held
+	if maps.Equal(previous, wanted) {
+		return
+	}
+	s.held = wanted
+	for address := range previous {
+		if !wanted[address] {
+			for _, key := range s.keysToLocked(address) {
+				s.forwardLocked(key)
+			}
+		}
+	}
+	for address := range wanted {
+		if !previous[address] {
+			for _, key := range s.keysToLocked(address) {
+				s.mesh.Routes.Set(key.source, key.dest, netstack.Unreachable)
+			}
+		}
+	}
+	s.updatePending = true
+	s.wake()
+}
+
+// heldLocked reports a key whose destination is an address a membership hold refuses
+func (s *Speaker) heldLocked(key routeKey) bool {
+	return key.dest.IsSingleIP() && s.held[key.dest.Addr()]
+}
+
+// keysToLocked is every key whose destination is address's host prefix: the
+// one with no source, and each the route table, this node's originations or
+// its assignments hold
+func (s *Speaker) keysToLocked(address netip.Addr) []routeKey {
+	dest := netip.PrefixFrom(address, address.BitLen())
+	keys := []routeKey{{dest: dest}}
+	for _, set := range []map[routeKey]struct{}{s.originate, s.assigned} {
+		for key := range set {
+			if key.dest == dest && key.source.IsValid() {
+				keys = append(keys, key)
+			}
+		}
+	}
+	for key := range s.routes.entries {
+		if key.dest == dest && key.source.IsValid() && !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// forwardLocked writes the forwarding entry the route table holds for key:
+// this node's own for a key it owns, the selected route or Babel's hold for
+// one the table has, and none otherwise
+func (s *Speaker) forwardLocked(key routeKey) {
+	entry := s.routes.entries[key]
+	switch {
+	case s.ownsLocked(key):
+		s.mesh.Routes.Set(key.source, key.dest, s.ownEntryLocked(key))
+	case entry != nil && entry.selected.neighbor != nil:
+		s.mesh.Routes.Set(key.source, key.dest, entry.selected.neighbor.peer)
+	case entry != nil:
+		s.mesh.Routes.Set(key.source, key.dest, netstack.Unreachable)
+	default:
+		s.mesh.Routes.Remove(key.source, key.dest)
+	}
 }
 
 // replaceOwnLocked carries out the change of one set of this node's own keys,
@@ -829,6 +924,12 @@ func (s *Speaker) Run(ctx context.Context) error {
 func (s *Speaker) installRoute(key routeKey, sel routeSelection) {
 	desc := describeRoute(key)
 	peer := ""
+	if s.heldLocked(key) {
+		// a membership hold outranks the selection, which comes back when the hold ends
+		s.mesh.Routes.Set(key.source, key.dest, netstack.Unreachable)
+		slog.Debug("babel route held by membership", "route", desc)
+		return
+	}
 	if sel.neighbor != nil {
 		peer = sel.neighbor.peer.ID
 		s.mesh.Routes.Set(key.source, key.dest, sel.neighbor.peer)

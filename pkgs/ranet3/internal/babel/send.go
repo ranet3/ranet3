@@ -405,6 +405,10 @@ func (s *Speaker) helloAction(n *neighborState, now time.Time) sendAction {
 // advertised and then lost. The second result is the selected route's next
 // hop, which split horizon needs.
 func (s *Speaker) advertisementFor(key routeKey) (advertisement, *neighborState, bool) {
+	if s.heldLocked(key) {
+		// a key a membership hold covers is exported neither as an origination nor as a selected route
+		return advertisement{}, nil, false
+	}
 	if _, local := s.originate[key]; local {
 		// RFC 8966 section 3.7: a locally injected route carries this node's
 		// router-id and sequence number with an arbitrary finite metric.
