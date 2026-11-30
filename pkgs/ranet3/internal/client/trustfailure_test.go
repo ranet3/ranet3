@@ -36,7 +36,7 @@ func TestTrust9bFailureKeepsPriorBytesAndRetriesDirectoryOnly(t *testing.T) {
 		syncDir: statefile.SyncDirectory,
 	}
 	result, err := loadTrust(f.cfg, f.dir, nil, nil, nil, persistence)
-	if err != nil || result.Row != trustdoc.D15 || result.Decision != trustdoc.D3 || result.Refused != nil || result.ClearRefusal || result.FailureStage != statefile.StageDirectorySync || calls != 1 || result.Record.Marker.Synced || len(result.NotPersisted) != 1 {
+	if err != nil || result.Row != trustdoc.D15 || result.Decision != trustdoc.D3 || result.Refused != nil || result.FailureStage != statefile.StageDirectorySync || calls != 1 || result.Record.Marker.Synced || len(result.NotPersisted) != 1 {
 		t.Fatalf("9b failure: row %s stage %s calls %d marker %+v owed %+v error %v", result.Row, result.FailureStage, calls, result.Record.Marker, result.NotPersisted, err)
 	}
 	got, err := os.ReadFile(path)

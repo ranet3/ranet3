@@ -65,7 +65,6 @@ type TrustResult struct {
 	Index              *trustdoc.Index
 	Applies            bool
 	Refused            *TrustRefusal
-	ClearRefusal       bool
 	Events             []TrustEvent
 	NotPersisted       []trustdoc.CompromisedKey
 	Failure            string
