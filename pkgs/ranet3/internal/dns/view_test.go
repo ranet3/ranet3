@@ -149,6 +149,7 @@ func TestViewWithholdsNamesThatPublishNoLabel(t *testing.T) {
 func TestViewWithholdsEveryRecordOfACollisionAndNothingElse(t *testing.T) {
 	db, DB, web := identity.MustParse("example/db"), identity.MustParse("example/DB"), identity.MustParse("example/web")
 	view := newView(testZone, 1, []Member{
+		{Identity: identity.MustParse("example/app"), Addresses: []netip.Addr{netip.MustParseAddr("192.0.2.9")}},
 		{Identity: db, Addresses: []netip.Addr{netip.MustParseAddr("192.0.2.10")}},
 		{Identity: web, Addresses: []netip.Addr{netip.MustParseAddr("192.0.2.11")}},
 		{Identity: DB, Addresses: []netip.Addr{netip.MustParseAddr("192.0.2.12")}},
@@ -156,8 +157,8 @@ func TestViewWithholdsEveryRecordOfACollisionAndNothingElse(t *testing.T) {
 	if want := []Withheld{{Identities: []identity.Identity{db, DB}, Label: "db", Reason: reasonDuplicateLabel}}; !reflect.DeepEqual(view.Withheld(), want) {
 		t.Fatalf("withheld %+v, want %+v", view.Withheld(), want)
 	}
-	if got := labels(view); !slices.Equal(got, []string{"web"}) {
-		t.Fatalf("published %v, want web alone", got)
+	if got := labels(view); !slices.Equal(got, []string{"app", "web"}) {
+		t.Fatalf("published %v, want app and web", got)
 	}
 }
 
