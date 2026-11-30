@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-11-30
+updated: 2026-12-01
 order: 40
 ---
 
@@ -81,7 +81,7 @@ between the two, and so does what `openFirewall` opens.
 | `configFile`         | path                                       | the file written from `settings`                       | A config file to run in place of `settings`.                                                                                                  |
 | `logLevel`           | `"debug"`, `"info"`, `"warn"` or `"error"` | `"info"`                                               | The daemon's `--log-level`.                                                                                                                   |
 | `extraArgs`          | list of strings                            | `[ ]`                                                  | Further arguments to `ranet3 daemon`, such as `[ "--metrics" "127.0.0.1:9669" ]`.                                                             |
-| `openFirewall`       | bool                                       | `false`                                                | On NixOS, opens `settings.link.port` in `networking.firewall`. On nix-darwin, lets the binary through the application firewall.               |
+| `openFirewall`       | bool                                       | `false`                                                | NixOS opens `settings.link.port`, and UDP 49472 when `link.discover` is on. On nix-darwin, lets the binary through the application firewall.  |
 | `group`              | string                                     | `"ranet3"` on NixOS, `"admin"` on nix-darwin           | The group that may use the control socket. NixOS creates it. nix-darwin creates none, and its default, `admin`, is a group macOS already has. |
 | `logFile`            | absolute path outside the store, or `null` | `null` on NixOS, `"/var/log/ranet3.log"` on nix-darwin | Where the daemon's output goes. `null` keeps it in the journal on NixOS and discards it on nix-darwin.                                        |
 
