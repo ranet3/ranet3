@@ -37,10 +37,11 @@ recorded events and then with each later event as the node records it. No answer
 of a debug path of the control socket but `probe` and `trace` carries key
 material. `probe` and `trace` return live results and are outside that promise.
 
-The daemon serves 13 debug paths:
+The daemon serves 14 debug paths:
 
 | Path                 | Commands                     |
 | -------------------- | ---------------------------- |
+| `/v0/debug/dns`      | `debug dns`                  |
 | `/v0/debug/egress`   | `debug egress`               |
 | `/v0/debug/events`   | `debug events`, `debug wait` |
 | `/v0/debug/netmon`   | `debug netmon`               |
@@ -64,6 +65,16 @@ held snapshot the views show the path and `no snapshot`, not zero counts or
 unverified document contents. The
 [status answer](../control-socket.md#requests-and-answers) carries the paired
 held snapshot and persistence facts.
+
+`/v0/debug/dns` and `debug dns` show the resolver of
+[`cap.dns`](../configuration-reference.md#capdns): the zone and serial, each
+family's listen address bound or its bind error, each published label with its
+node and addresses, each withheld node with its reason, and the queries refused
+off-host, with no arrival reported and past the connection limit. Without
+`cap.dns` they say the resolver is off. With it and no verified snapshot they
+say every name answers SERVFAIL. Both also show each family whose signed
+`overlay` the local one differs from and the signed host addresses held, which
+stand without `cap.dns` too.
 
 A debug request the daemon does not answer with 200 gets one of these statuses:
 
@@ -602,6 +613,9 @@ connections to the reads.
 | `daemon.reload`                       | the file and trust document were read again, with what applied or the error                                                                                                                                                                                                                                                                                                                                                                                       |
 | `trust.accepted`, `trust.refused`     | a verified snapshot was published, or an offered snapshot was refused                                                                                                                                                                                                                                                                                                                                                                                             |
 | `trust.persistence_failed`            | a store update failed at a named stage, independently of whether membership changed                                                                                                                                                                                                                                                                                                                                                                               |
+| `dns.owner.withheld`                  | a published view leaves out a node of the organization holding a key and an address, with its `identity` and `reason`, or a shared `label` with its `identities` and `reason`                                                                                                                                                                                                                                                                                     |
+| `dns.overlay.mismatch`                | the signed `overlay` and the local one differ in a `family`, with `routing=refused`                                                                                                                                                                                                                                                                                                                                                                               |
+| `dns.listen.failed`                   | the resolver could not bind a family's listen `address`, with the `err`, once for each run of failures                                                                                                                                                                                                                                                                                                                                                            |
 | `daemon.ttl`                          | a reload could not read the host's default TTL, or the exit could not read its hop limit at its start or a reload                                                                                                                                                                                                                                                                                                                                                 |
 | `daemon.memory`                       | a reload weighed the node's heap past what a given Go memory limit leaves the userspace exit                                                                                                                                                                                                                                                                                                                                                                      |
 | `node.down`, `node.up`                | the node went off the mesh or came back, by a request or from its flag                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -691,6 +705,9 @@ height and digest, with the previous digest where present. A recovery's
 `trust.refused` records the path, reason and verified-only offered height and
 digest, and held facts where present. A D24 refusal adds floor, stored-height
 and file-mesh qualifiers when applicable and exactly one reset-readiness value.
+An authenticated snapshot that gives one overlay address to two nodes is refused
+with `reason=duplicate_overlay_host`, its `family` and the two nodes as `owner`
+and `other`, as [host addresses](../trust.md#host-addresses) gives.
 `trust.persistence_failed` names the store path, stage and an encoded array of
 compromised keys not persisted. It need not imply publication. The status and
 [trust order](../trust.md#order-and-refusals) describe their relation to the

@@ -1017,6 +1017,90 @@ programs' rules do beside them.
   then, are refused ahead of it, since no filter there keeps the host's traffic
   off the uplink.
 
+## `cap.dns`
+
+A resolver for this host alone, answering the names of this node's organization
+under `zone` from the held signed snapshot. Writing this block turns it on, and
+without it the daemon answers no name. The daemon changes no resolver setting of
+the host: each host sends `zone` to the resolver by its own split DNS, as
+[routing the zone to the resolver](#routing-the-zone-to-the-resolver) gives.
+Linux. macOS refuses the block until a query a session delivers through the utun
+is shown refused there, and other platforms refuse it naming the platform.
+
+| Key    | Value    | Default        | Meaning                                                                                                                   |
+| ------ | -------- | -------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `zone` | DNS name | none, required | The name the organization's members are named under, in lowercase IDNA ASCII without the trailing dot, at most 189 octets |
+
+- The resolver listens on UDP and TCP port 53 at `127.0.0.153` and `::1`, and
+  answers only what arrives on the loopback interface. A query from another
+  host, through a session or from the LAN, is never answered, and `debug dns`
+  counts it. A family whose address cannot be bound, as where another resolver
+  holds port 53 there, is recorded as `dns.listen.failed` and tried again every
+  30 seconds. Port 53 takes root or `CAP_NET_BIND_SERVICE`, which the NixOS
+  module grants where the settings it generates write `cap.dns`.
+- A member is a node of this node's organization in the held snapshot with a key
+  and at least one signed address, as [host addresses](trust.md#host-addresses)
+  gives. `<label>.<zone>` answers its A and AAAA records. The label is the
+  node's name component in lowercase, one label of letters, digits and hyphens
+  of at most 63 octets, with no hyphen at either end and not hyphens in both the
+  third and fourth positions. A node whose name publishes no label is withheld
+  with `not_single_label` or `reserved_hyphens`, and one named `ns` with
+  `reserved_label`, each recorded as `dns.owner.withheld`, its membership and
+  sessions as they were. A node of another organization is never answered.
+- `<zone>` answers its SOA and NS records. Both name `ns.<zone>`, which answers
+  A and AAAA with the address the resolver listens on in each family it bound.
+  Another type at a name that exists gets no data and the zone's SOA, a name
+  below the zone that no member holds gets NXDOMAIN and the SOA, and a name
+  outside the zone gets REFUSED. Nothing is forwarded. Before a verified
+  snapshot is held every name of the zone answers SERVFAIL. Answers carry a TTL
+  of 30 seconds, which the SOA's MINIMUM repeats.
+- Names compare without ASCII case, and an answer's owner name keeps the
+  question's case.
+- The SOA serial is the second the answers were derived in, moved past the
+  previous serial where the clock was not. EDNS(0) is answered as RFC 6891
+  gives, with a UDP payload of 1232 octets, and a UDP answer past what the query
+  allows leaves truncated, which sends the client to TCP.
+- A reload turns the resolver on or off or moves the zone, and a new zone
+  answers with the snapshot that reload publishes.
+
+### Routing the zone to the resolver
+
+On Linux with systemd-resolved, send the zone to the resolver on the tun's link:
+
+```sh
+resolvectl dns ranet3 127.0.0.153 ::1
+resolvectl domain ranet3 '~mesh.example.org'
+```
+
+These last as long as the link. A systemd-networkd `.network` file for the tun
+with `DNS=127.0.0.153` and `Domains=~mesh.example.org` keeps them. Without
+systemd-resolved, a stub that forwards one domain to a server, such as dnsmasq's
+`server=/mesh.example.org/127.0.0.153`, does the same.
+
+### Routing to signed host addresses
+
+Wherever the held snapshot signs an `overlay`, every node refuses routing to
+each signed host address its local `overlay` does not cover, with `cap.dns` or
+without it. The mesh's table holds the address unreachable and the node
+advertises no route to it. On Linux with `cap.table` the rules at 5397 and 5398
+of [policy rules on Linux](routing.md#policy-rules-on-linux) refuse it where a
+route of main or a lookup from an uplink address would answer it, and on macOS
+the hold goes on `lo0` unscoped, as an overlay hold does. Where the local
+`overlay` differs from the signed one in a family the daemon records
+`dns.overlay.mismatch` with that `family` and `routing=refused`. A node with no
+local `overlay` covers no signed address, so it holds every one and reaches no
+signed host by its overlay address. A hold ends once the local `overlay` covers
+the address or a snapshot drops it, and a reload holds a new address before it
+publishes the snapshot that signs it.
+
+### Limits of `cap.dns`
+
+- An answer is a signed address, and a route to it that another node relays is
+  not verified to come from the node owning the address, so general release
+  waits for owner origin verification.
+- The host-only rows passed on Linux, in the root tests and the resolver VM
+  check. macOS stays refused until its session-delivery check passes there.
+
 ## Daemon flags
 
 The daemon's own settings are flags, listed on [command line](cli.md).

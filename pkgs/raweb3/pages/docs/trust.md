@@ -113,9 +113,11 @@ and these endpoints omit `id`, so they have no wire identity.
 | `name`      | The canonical `organization/name` of the node              |
 | `key`       | Its Ed25519 public key as padded base64 DER SPKI, optional |
 | `endpoints` | The node's endpoints, including ones no peer can dial      |
+| `addresses` | Its overlay host addresses, at most one a family, optional |
 
-The top-level object has exactly one member, `nodes`, present even when empty.
-Each node has a present `endpoints` array. No key may equal an authority key.
+The top-level object has `nodes`, present even when empty, and an optional
+`overlay`, which [host addresses](#host-addresses) gives. Each node has a
+present `endpoints` array. No key may equal an authority key.
 
 Give each device its own key. For community peers that still authenticate
 several nodes under one shared key, put equal `key` values in those nodes'
@@ -179,6 +181,31 @@ bounded by the [input limits](design/limits.md#configuration-bounds).
   still dial out and be answered.
 - Peers dial the `port` listed here. Keep it equal to the node's own
   `link.port`, which RANet3 does not check.
+
+### Host addresses
+
+`overlay` lists the prefixes the mesh numbers its nodes from, shaped as the
+local [`overlay`](configuration-reference.md#top-level) is: canonical prefixes,
+no bit set below a length, no IPv4-mapped form and none twice. A node's
+`addresses` lists objects carrying one `address` each, at most one a family.
+This canonical line signs both:
+
+```text
+{"nodes":[{"addresses":[{"address":"192.0.2.10"},{"address":"2001:db8::10"}],"endpoints":[],"key":"MCowBQYDK2VwAyEAO2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik=","name":"example/gateway"},{"endpoints":[],"name":"example/my-laptop"}],"overlay":["192.0.2.0/24","2001:db8::/48"]}
+```
+
+Each address is a canonical literal of its family with no zone, port, prefix
+length or IPv4-mapped form, lies inside an `overlay` prefix of its family, and
+belongs to no other node of any organization. An address object holding any
+member but `address` is refused, and so is a document with `addresses` and no
+`overlay`. A daemon offered a signed snapshot that gives one address to two
+nodes refuses it whole and keeps the held one, recording `trust.refused` with
+`reason=duplicate_overlay_host`, the `family` and the two nodes as `owner` and
+`other`. [`cap.dns`](configuration-reference.md#capdns) answers a node's
+addresses under its name, and every node refuses routing to a signed address its
+local `overlay` leaves out, as
+[routing to signed host addresses](configuration-reference.md#routing-to-signed-host-addresses)
+gives.
 
 ## What is refused
 
