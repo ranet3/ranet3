@@ -271,8 +271,7 @@ func (s *site) left(link string, match func([]byte) bool) bool {
 }
 
 // TestListenerAnswersTheHostAtTheLoopbackAddress is the host's own query, over
-// UDP and TCP in each family, as rows Lc1 and Lc2 make it through the native
-// resolver paths
+// UDP and TCP in each family, as the native resolver paths make it
 func TestListenerAnswersTheHostAtTheLoopbackAddress(t *testing.T) {
 	s := newSite(t)
 	for _, address := range listenAddresses {
@@ -313,10 +312,10 @@ func TestListenerAnswersTheHostAtTheLoopbackAddress(t *testing.T) {
 	}
 }
 
-// TestListenerRefusesDatagramsArrivingOffHost is row Lc3: a frame crafted in
-// the LAN host's namespace with the loopback destination and the host's link
-// address, and a session datagram with the loopback destination written into
-// the tun, each of which the capture shows arriving, are never answered
+// A frame crafted in the LAN host's namespace with the loopback destination
+// and the host's link address, and a session datagram with the loopback
+// destination written into the tun, each of which the capture shows arriving,
+// are never answered
 func TestListenerRefusesDatagramsArrivingOffHost(t *testing.T) {
 	s := newSite(t)
 	id := uint16(100)
@@ -347,8 +346,8 @@ func TestListenerRefusesDatagramsArrivingOffHost(t *testing.T) {
 	}
 }
 
-// TestListenerRefusesConnectionsArrivingOffHost is row Lc4: the senders of Lc3
-// each send a SYN to port 53, which the capture shows arriving, and no SYN-ACK leaves
+// Each off-host sender's SYN to port 53, which the capture shows arriving,
+// draws no SYN-ACK
 func TestListenerRefusesConnectionsArrivingOffHost(t *testing.T) {
 	s := newSite(t)
 	port := uint16(41000)
@@ -380,10 +379,10 @@ func TestListenerRefusesConnectionsArrivingOffHost(t *testing.T) {
 	}
 }
 
-// TestListenerRefusesWhatRouteLocalnetLetsIn is Lc3 and Lc4 on a host whose
-// route_localnet has the kernel deliver an IPv4 packet for a loopback address
-// arriving from another link, as another program may set it: the arrival check
-// refuses the datagram and the listener bound to the loopback refuses the SYN
+// On a host whose route_localnet has the kernel deliver an IPv4 packet for a
+// loopback address arriving from another link, as another program may set it,
+// the arrival check still refuses an off-host datagram and the listener bound
+// to the loopback still refuses an off-host SYN
 func TestListenerRefusesWhatRouteLocalnetLetsIn(t *testing.T) {
 	s := newSite(t)
 	s.routeLocalnet(t, "lan0", tunName)

@@ -17,9 +17,8 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-// TestNativeDarwinPathsReachTheLoopbackListener is rows Mc1 and Mc2: dig over
-// UDP and over TCP reaches the listener on each loopback address, on a port of
-// its own standing in for 53, and every query arrives on the loopback
+// dig over UDP and over TCP reaches the listener on each loopback address, on
+// a port of its own standing in for 53, and every query arrives on the loopback
 func TestNativeDarwinPathsReachTheLoopbackListener(t *testing.T) {
 	if os.Getenv("RANET3_DARWIN_NETTEST") != "1" {
 		t.Skip("set RANET3_DARWIN_NETTEST=1 to run the native resolver rows")
