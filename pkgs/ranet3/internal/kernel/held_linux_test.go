@@ -110,6 +110,12 @@ func TestNetlinkHeldPairRefusesTheAddressAheadOfMain(t *testing.T) {
 		if how := bypassed(); how != "" {
 			t.Fatalf("ipv%s with the pair: %s", family, how)
 		}
+		// the hold's unreachable route answers at 5397 ahead of the rule at 5398
+		for _, src := range []netip.Addr{{}, uplinkSource} {
+			if _, err := routeGet(src, held[family], ""); !errors.Is(err, unix.EHOSTUNREACH) {
+				t.Fatalf("ipv%s: a lookup from %s with the hold standing failed with %v, want EHOSTUNREACH from the mesh's table", family, src, err)
+			}
+		}
 		if err := plat.DelRoute(hold); err != nil {
 			t.Fatal(err)
 		}
