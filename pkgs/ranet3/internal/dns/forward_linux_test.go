@@ -104,11 +104,10 @@ func streamExchange(address netip.AddrPort, message []byte) (dnsmessage.Message,
 	return reply, reply.Unpack(body)
 }
 
-// TestListenerForwardsNothingArrivingOffHost is row Lc5: an out-of-zone query
-// by each sender of Lc3 over UDP, and a connection by each over TCP as Lc4
-// opens it, arrives on the capture and is never answered, and no upstream on
-// the host or the LAN hears anything, while the host's own out-of-zone query
-// is refused by the resolver over each transport and forwarded nowhere
+// An out-of-zone query by each off-host sender over UDP, and a connection by
+// each over TCP, arrives on the capture and is never answered, and no upstream
+// on the host or the LAN hears anything, while the host's own out-of-zone
+// query is refused by the resolver over each transport and forwarded nowhere
 func TestListenerForwardsNothingArrivingOffHost(t *testing.T) {
 	s := newSiteAnswering(t, func(s *site) answerer { return counted(&s.calls, testResponder(viewTest).respond) })
 	upstreams := []*upstream{

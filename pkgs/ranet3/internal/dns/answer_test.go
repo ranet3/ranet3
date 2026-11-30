@@ -247,6 +247,36 @@ func TestRespondEDNS(t *testing.T) {
 	twice[11]++
 	if message := parse(t, r.respond(twice, true)); message.Header.RCode != dnsmessage.RCodeFormatError {
 		t.Fatalf("two OPT answered %+v", message.Header)
+	} else if _, ok := extended(message); !ok {
+		t.Fatal("the format error over two OPT carries no OPT")
+	}
+	// an option whose length runs past the OPT's data
+	cut := ask(t, "db."+testZone+".", dnsmessage.TypeA, 4096, 0)
+	cut[len(cut)-1] = 4
+	cut = append(cut, 0, 10, 0, 8)
+	if message := parse(t, r.respond(cut, true)); message.Header.RCode != dnsmessage.RCodeFormatError {
+		t.Fatalf("a cut option answered %+v", message.Header)
+	} else if _, ok := extended(message); !ok {
+		t.Fatal("the format error over a cut option carries no OPT")
+	}
+	// two questions with OPT
+	single := ask(t, "db."+testZone+".", dnsmessage.TypeA, 4096, 0)
+	question := single[12 : len(single)-11]
+	double := append(append(append(append([]byte{}, single[:5]...), 2), single[6:12]...), question...)
+	double = append(append(double, question...), single[len(single)-11:]...)
+	if message := parse(t, r.respond(double, true)); message.Header.RCode != dnsmessage.RCodeFormatError || len(message.Questions) != 0 {
+		t.Fatalf("two questions with OPT answered %+v", message)
+	} else if _, ok := extended(message); !ok {
+		t.Fatal("the format error over two questions carries no OPT")
+	}
+	// RFC 3225 section 3, the DO bit comes back as it went
+	secure := ask(t, "db."+testZone+".", dnsmessage.TypeA, 4096, 0)
+	secure[len(secure)-4] |= 0x80
+	if message := parse(t, r.respond(secure, true)); !message.Additionals[len(message.Additionals)-1].Header.DNSSECAllowed() {
+		t.Fatal("the DO bit did not come back")
+	}
+	if message := parse(t, r.respond(single, true)); message.Additionals[len(message.Additionals)-1].Header.DNSSECAllowed() {
+		t.Fatal("a DO bit came back that the query did not set")
 	}
 }
 
@@ -289,15 +319,16 @@ func TestRespondRefusesMalformedQueries(t *testing.T) {
 		rcode dnsmessage.RCode
 		drop  bool
 	}{
-		"short header":  {good[:11], 0, true},
-		"a response":    {append([]byte{0x12, 0x34, 0x80}, good[3:]...), 0, true},
-		"no question":   {append(append([]byte{}, good[:4]...), 0, 0, 0, 0, 0, 0, 0, 0), dnsmessage.RCodeFormatError, false},
-		"two questions": {append(append(append([]byte{}, good[:5]...), 2), append(good[6:], good[12:]...)...), dnsmessage.RCodeFormatError, false},
-		"cut question":  {good[:len(good)-2], dnsmessage.RCodeFormatError, false},
-		"dotted label":  {append(append(append([]byte{}, good[:12]...), 4, 'd', '.', 'b', 'x'), good[15:]...), dnsmessage.RCodeFormatError, false},
-		"opcode status": {append(append([]byte{}, good[0], good[1], good[2]|2<<3), good[3:]...), dnsmessage.RCodeNotImplemented, false},
-		"class chaos":   {append(append([]byte{}, good[:len(good)-1]...), 3), dnsmessage.RCodeRefused, false},
-		"cut answer":    {append(append([]byte{}, good[:7]...), append([]byte{1}, good[8:]...)...), dnsmessage.RCodeFormatError, false},
+		"short header":               {good[:11], 0, true},
+		"a response":                 {append([]byte{0x12, 0x34, 0x80}, good[3:]...), 0, true},
+		"no question":                {append(append([]byte{}, good[:4]...), 0, 0, 0, 0, 0, 0, 0, 0), dnsmessage.RCodeFormatError, false},
+		"two questions":              {append(append(append([]byte{}, good[:5]...), 2), append(good[6:], good[12:]...)...), dnsmessage.RCodeFormatError, false},
+		"cut question":               {good[:len(good)-2], dnsmessage.RCodeFormatError, false},
+		"dotted label":               {append(append(append([]byte{}, good[:12]...), 4, 'd', '.', 'b', 'x'), good[15:]...), dnsmessage.RCodeFormatError, false},
+		"opcode status":              {append(append([]byte{}, good[0], good[1], good[2]|2<<3), good[3:]...), dnsmessage.RCodeNotImplemented, false},
+		"opcode status, no question": {append(append([]byte{}, good[0], good[1], good[2]|2<<3), append(append([]byte{}, good[3:4]...), 0, 0, 0, 0, 0, 0, 0, 0)...), dnsmessage.RCodeNotImplemented, false},
+		"class chaos":                {append(append([]byte{}, good[:len(good)-1]...), 3), dnsmessage.RCodeRefused, false},
+		"cut answer":                 {append(append([]byte{}, good[:7]...), append([]byte{1}, good[8:]...)...), dnsmessage.RCodeFormatError, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			response := r.respond(test.query, true)
@@ -310,6 +341,10 @@ func TestRespondRefusesMalformedQueries(t *testing.T) {
 			message := parse(t, response)
 			if message.Header.RCode != test.rcode || message.Header.Authoritative || len(message.Answers) != 0 || message.Header.ID != 0x1234 {
 				t.Fatalf("answered %+v, want %v", message.Header, test.rcode)
+			}
+			// RFC 1035 section 4.1.1, OPCODE is copied into the response
+			if want := dnsmessage.OpCode(test.query[2] >> 3 & 0x0f); message.Header.OpCode != want {
+				t.Fatalf("answered opcode %d, want %d", message.Header.OpCode, want)
 			}
 		})
 	}

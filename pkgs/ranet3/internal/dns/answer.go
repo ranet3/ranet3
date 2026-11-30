@@ -38,16 +38,19 @@ func (r responder) respond(message []byte, datagram bool) []byte {
 	}
 	req := request{header: header}
 	questions, err := parser.AllQuestions()
-	if err != nil || len(questions) != 1 {
+	if err != nil {
 		return r.refuse(req, dnsmessage.RCodeFormatError, false, datagram)
 	}
-	req.question = questions[0]
+	if len(questions) == 1 {
+		req.question = questions[0]
+	}
 	if err := parser.SkipAllAnswers(); err != nil {
 		return r.refuse(req, dnsmessage.RCodeFormatError, true, datagram)
 	}
 	if err := parser.SkipAllAuthorities(); err != nil {
 		return r.refuse(req, dnsmessage.RCodeFormatError, true, datagram)
 	}
+	opts := 0
 	for {
 		additional, err := parser.AdditionalHeader()
 		if err == dnsmessage.ErrSectionDone {
@@ -56,24 +59,33 @@ func (r responder) respond(message []byte, datagram bool) []byte {
 		if err != nil {
 			return r.refuse(req, dnsmessage.RCodeFormatError, true, datagram)
 		}
-		if additional.Type == dnsmessage.TypeOPT {
-			// RFC 6891 section 6.1.1, more than one OPT is a format error
-			if req.edns != nil {
-				req.edns = nil
+		if additional.Type != dnsmessage.TypeOPT {
+			if err := parser.SkipAdditional(); err != nil {
 				return r.refuse(req, dnsmessage.RCodeFormatError, true, datagram)
 			}
+			continue
+		}
+		opts++
+		if req.edns == nil {
 			req.edns = &additional
 		}
-		if err := parser.SkipAdditional(); err != nil {
+		// RFC 6891 section 7, an OPT whose options do not parse is a format
+		// error, and the response carries OPT
+		if _, err := parser.OPTResource(); err != nil {
 			return r.refuse(req, dnsmessage.RCodeFormatError, true, datagram)
 		}
 	}
 	switch {
+	case opts > 1:
+		// RFC 6891 section 6.1.1, more than one OPT is a format error
+		return r.refuse(req, dnsmessage.RCodeFormatError, true, datagram)
 	case req.edns != nil && uint8(req.edns.TTL>>16) != 0:
 		// RFC 6891 section 6.1.3, a version this responder does not implement
 		return r.refuse(req, rcodeBadVersion, true, datagram)
 	case header.OpCode != 0:
 		return r.refuse(req, dnsmessage.RCodeNotImplemented, true, datagram)
+	case len(questions) != 1:
+		return r.refuse(req, dnsmessage.RCodeFormatError, true, datagram)
 	case req.question.Class != dnsmessage.ClassINET:
 		return r.refuse(req, dnsmessage.RCodeRefused, true, datagram)
 	case req.question.Type == dnsmessage.TypeAXFR || req.question.Type == typeIXFR:
@@ -227,6 +239,7 @@ func pack(req request, sets rrsets, authoritative, truncated bool) []byte {
 	builder := dnsmessage.NewBuilder(nil, dnsmessage.Header{
 		ID:               req.header.ID,
 		Response:         true,
+		OpCode:           req.header.OpCode,
 		Authoritative:    authoritative,
 		Truncated:        truncated,
 		RecursionDesired: req.header.RecursionDesired,
