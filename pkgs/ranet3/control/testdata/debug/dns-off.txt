@@ -1,0 +1,3 @@
+resolver off, cap.dns not set
+signed overlay differs from the local one in ipv4 and ipv6, routing refused
+held 192.0.2.1 192.0.2.3

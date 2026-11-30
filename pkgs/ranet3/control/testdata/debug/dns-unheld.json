@@ -1,0 +1,15 @@
+{
+  "zone": "mesh.example.org",
+  "snapshot": false,
+  "listeners": [
+    {
+      "address": "127.0.0.153",
+      "bound": true
+    }
+  ],
+  "drops": {
+    "off_host": 0,
+    "unreported": 0,
+    "busy": 0
+  }
+}

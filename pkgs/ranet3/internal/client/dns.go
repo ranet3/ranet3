@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/dns"
 	"ranet3.com/pkgs/ranet3/internal/events"
@@ -85,4 +86,40 @@ func (c *Client) stopResolver() {
 		c.resolver.Close()
 		c.resolver = nil
 	}
+}
+
+// DebugDNS is the resolver's zone, listeners and answer view as the serving
+// state and the running resolver hold them, and the holds of Q6
+func (c *Client) DebugDNS() control.DNSDebug {
+	view := c.serving.Load()
+	var d control.DNSDebug
+	if view.cfg.Cap.DNS != nil {
+		d.Zone = view.cfg.Cap.DNS.Zone
+	}
+	if answers := view.answers; answers != nil {
+		d.Snapshot, d.Serial = true, answers.Serial()
+		for _, member := range answers.Members() {
+			d.Members = append(d.Members, control.DNSMember{Label: member.Label, Identity: member.Identity.String(), Addresses: member.Addresses})
+		}
+		for _, withheld := range answers.Withheld() {
+			entry := control.DNSWithheld{Label: withheld.Label, Reason: withheld.Reason}
+			for _, id := range withheld.Identities {
+				entry.Identities = append(entry.Identities, id.String())
+			}
+			d.Withheld = append(d.Withheld, entry)
+		}
+	}
+	c.resolverMu.Lock()
+	resolver := c.resolver
+	c.resolverMu.Unlock()
+	if resolver != nil {
+		for _, listener := range resolver.Listeners() {
+			d.Listeners = append(d.Listeners, control.DNSListener{Address: listener.Address, Bound: listener.Bound, Error: listener.Error})
+		}
+		drops := resolver.Drops()
+		d.Drops = control.DNSDrops{OffHost: drops.OffHost.Load(), Unreported: drops.Unreported.Load(), Busy: drops.Busy.Load()}
+	}
+	d.Mismatch = overlayMismatch(view.cfg, view.index)
+	d.Held = c.heldNow()
+	return d
 }

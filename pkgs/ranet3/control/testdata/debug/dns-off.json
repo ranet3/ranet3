@@ -1,0 +1,16 @@
+{
+  "snapshot": false,
+  "mismatch": [
+    "ipv4",
+    "ipv6"
+  ],
+  "held": [
+    "192.0.2.1",
+    "192.0.2.3"
+  ],
+  "drops": {
+    "off_host": 0,
+    "unreported": 0,
+    "busy": 0
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "zone": "mesh.example.org",
+  "snapshot": true,
+  "serial": 1800000000,
+  "listeners": [
+    {
+      "address": "127.0.0.153",
+      "bound": true
+    },
+    {
+      "address": "::1",
+      "bound": false,
+      "error": "listen udp [::1]:53: bind: address already in use"
+    }
+  ],
+  "members": [
+    {
+      "label": "db",
+      "identity": "example/db",
+      "addresses": [
+        "192.0.2.10",
+        "2001:db8::10"
+      ]
+    },
+    {
+      "label": "web",
+      "identity": "example/Web",
+      "addresses": [
+        "2001:db8::11"
+      ]
+    }
+  ],
+  "withheld": [
+    {
+      "identities": [
+        "example/ns"
+      ],
+      "reason": "reserved_label"
+    },
+    {
+      "label": "gw",
+      "identities": [
+        "example/gw",
+        "example/GW"
+      ],
+      "reason": "duplicate_label"
+    }
+  ],
+  "mismatch": [
+    "ipv4"
+  ],
+  "held": [
+    "192.0.2.1",
+    "192.0.2.3"
+  ],
+  "drops": {
+    "off_host": 3,
+    "unreported": 1,
+    "busy": 0
+  }
+}

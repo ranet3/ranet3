@@ -79,6 +79,10 @@ func (egressSource) DebugEgress() EgressInfo { return EgressInfo{} }
 
 func (segmentsSource) DebugSegments() SegmentsInfo { return SegmentsInfo{} }
 
+type dnsSource struct{ fakeSource }
+
+func (dnsSource) DebugDNS() DNSDebug { return DNSDebug{} }
+
 type trustSource struct{ fakeSource }
 
 func (trustSource) DebugTrust() TrustDebug { return TrustDebug{Path: "synthetic.cose"} }
@@ -94,6 +98,7 @@ type debugCall struct {
 // a registered path that is neither fails, so a new daemon path joins the map
 func TestEveryDebugPathAnswersACallerOtherThanRoot(t *testing.T) {
 	daemon := map[string]debugCall{
+		PathDebugDNS:      {src: dnsSource{}},
 		PathDebugEgress:   {src: egressSource{}},
 		PathDebugEvents:   {src: &eventSource{}},
 		PathDebugNetmon:   {src: &netmonSource{}},

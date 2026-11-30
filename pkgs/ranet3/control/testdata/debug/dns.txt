@@ -1,0 +1,10 @@
+zone mesh.example.org, serial 1800000000, 2 published, 2 withheld
+  listener 127.0.0.153 udp and tcp bound
+  listener ::1 not bound: listen udp [::1]:53: bind: address already in use
+  db example/db 192.0.2.10 2001:db8::10
+  web example/Web 2001:db8::11
+  withheld example/ns reserved_label
+  withheld label gw example/gw,example/GW duplicate_label
+  refused off-host 3, unreported 1, busy 0
+signed overlay differs from the local one in ipv4, routing refused
+held 192.0.2.1 192.0.2.3

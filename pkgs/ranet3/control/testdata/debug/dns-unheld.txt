@@ -1,0 +1,3 @@
+zone mesh.example.org, no verified snapshot held, every name answers SERVFAIL
+  listener 127.0.0.153 udp and tcp bound
+  refused off-host 0, unreported 0, busy 0
