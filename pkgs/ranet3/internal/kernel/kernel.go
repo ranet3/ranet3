@@ -1280,7 +1280,7 @@ func (r *Reconciler) SetTable(t Table, overlay []schema.Prefix, announced []neti
 }
 
 // SetHeld hands the reconciler each host address a membership hold refuses
-// routing to (Q6), whose exact-key rules every pass derives beside the rest,
+// routing to, whose exact-key rules every pass derives beside the rest,
 // heldRules's pair, while the mesh's table carries each address's unreachable
 // route from the speaker's hold. Where the reconciler runs it returns once a
 // pass has applied the set and read its rules back, with that pass's error,

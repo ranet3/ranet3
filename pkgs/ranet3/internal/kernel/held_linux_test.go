@@ -19,8 +19,7 @@ import (
 // The held pair reads back as written, and a lookup of a held address ends
 // unreachable against a main route longer than /0 covering it and from an
 // uplink source 5405 would send to main, with the hold's route in the mesh's
-// table and with it deleted, which is the probe of Part C2 item 5 in the
-// kernel the reconciler writes
+// table and with it deleted, in the kernel the reconciler writes
 func TestNetlinkHeldPairRefusesTheAddressAheadOfMain(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the real netlink path needs root on linux")

@@ -42,8 +42,9 @@ const (
 
 // The priorities of the policy rules ranet3 derives, in two blocks, one below
 // Tailscale's rules at its default base of 5200, 5210 to 5270, and one above.
-// The first rule of each block is a goto the underlay's mark matches, to the
-// nop that ends the block.
+// Each block opens with a goto the underlay's mark matches, to the nop that
+// ends the block, but for the exact-key pairs of membership holds at 5397 and
+// 5398 and the sourced rule at 5399, which stand ahead of the second block's.
 const (
 	// priorityUnderlayPastOverlay is the goto the underlay's mark matches, to
 	// priorityOverlayEnd.

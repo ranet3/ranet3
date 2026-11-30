@@ -81,8 +81,9 @@ import (
 // of the utun (rewritesOwnRoutes). A route of ours out of the utun at a hold's
 // key goes in as its halves (splitAtKeys), and one at a full-length key, which
 // has no halves, goes in as a host route beside it (routeMessage). A route of
-// that shape on lo0 is this reconciler's at a key of the overlay in force or at
-// one this process held a hold at, and another program's at any other key,
+// that shape on lo0 is this reconciler's at a key of the overlay in force, at
+// one this process held a hold at or at a host key a membership hold refuses
+// routing to, and another program's at any other key,
 // since route add -reject writes the same shape. routing.md's "The kill switch
 // on macOS" gives what a hold refuses.
 type routePlatform struct {
