@@ -138,12 +138,6 @@ func (r *TrustResult) finishTrust(distributionPath, storePath string, absent boo
 	if r.FailureStage != "" && r.Row != trustdoc.D15 && r.Refused == nil {
 		r.Refused = &TrustRefusal{Reason: r.Failure, At: time.Now().UTC()}
 	}
-	if r.FailureStage == "" {
-		switch r.Row {
-		case trustdoc.D2, trustdoc.D3, trustdoc.D7, trustdoc.D8, trustdoc.D9, trustdoc.D20, trustdoc.D21:
-			r.ClearRefusal = true
-		}
-	}
 	if r.Start && (rowRefuses(r.Row, true, before, r.Offered, floor, entry) || r.Row == trustdoc.D15 && !r.CanFallback) {
 		r.Events = nil
 	}
@@ -283,7 +277,6 @@ func (r *TrustResult) ApplyFailure(stage string) {
 		return
 	}
 	r.Row = trustdoc.D15
-	r.ClearRefusal = false
 	r.Prepared = nil
 	r.Applies = false
 	r.Index = nil

@@ -125,7 +125,7 @@ func TestTrustLoadFirstPinAndFreshStore(t *testing.T) {
 	if err != nil || !present || image.Verified == nil || image.Verified.Digest != f.firstProof.Digest || len(image.Compromised) != 0 {
 		t.Fatalf("stored image: %+v, present %t, %v", image, present, err)
 	}
-	if result.Record.Marker == nil || !result.Record.Marker.Synced || len(result.Events) != 1 || result.Events[0].Kind != "trust.accepted" || result.Events[0].Attrs["path"] != f.cfg.Auth.Trust || !result.ClearRefusal {
+	if result.Record.Marker == nil || !result.Record.Marker.Synced || len(result.Events) != 1 || result.Events[0].Kind != "trust.accepted" || result.Events[0].Attrs["path"] != f.cfg.Auth.Trust || result.Refused != nil {
 		t.Fatalf("marker or event: %+v, %+v", result.Record, result.Events)
 	}
 	status := result.Status(f.cfg)
@@ -133,7 +133,7 @@ func TestTrustLoadFirstPinAndFreshStore(t *testing.T) {
 		t.Fatalf("status: %+v", status)
 	}
 	second, err := LoadTrust(f.cfg, f.dir, result.Record, result.Prepared, nil)
-	if err != nil || second.Row != trustdoc.D3 || second.Held != result.Prepared || !second.ClearRefusal {
+	if err != nil || second.Row != trustdoc.D3 || second.Held != result.Prepared || second.Refused != nil {
 		t.Fatalf("same signed copy: %+v, %v", second, err)
 	}
 }
@@ -341,7 +341,7 @@ func TestTrustSuppliedPrepublicationFailureKeepsServingSnapshot(t *testing.T) {
 		t.Fatalf("prepared successor: %+v, %v", next, err)
 	}
 	next.ApplyFailure("retable")
-	if next.Row != trustdoc.D15 || next.Held != first.Prepared || next.Prepared != nil || next.ClearRefusal || next.Failure != "apply failed: retable" || next.Record.Marker.Image.Verified.Digest != f.newProof.Digest {
+	if next.Row != trustdoc.D15 || next.Held != first.Prepared || next.Prepared != nil || next.Refused == nil || next.Failure != "apply failed: retable" || next.Record.Marker.Image.Verified.Digest != f.newProof.Digest {
 		t.Fatalf("unpublished replacement: %+v", next)
 	}
 	for _, event := range next.Events {
