@@ -400,6 +400,24 @@ func TestRecordsOnlyEd25519(t *testing.T) {
 	}
 }
 
+func TestWireHasRecord(t *testing.T) {
+	self, _ := lanWires(t)
+	if !self.HasRecord(lanSelf) || !self.HasRecord(lanPeer) || self.HasRecord(identity.MustParse("other/stranger")) {
+		t.Fatal("wire admission did not match the same-organization records")
+	}
+	index := lanDocument(t, []struct {
+		name string
+		seed byte
+	}{{"example/self", 1}, {"example/peer", 2}, {"example/sibling", 2}}...)
+	shared, err := New(index, lanMesh(), lanSelf, lanKey(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !shared.HasRecord(lanSelf) || shared.HasRecord(lanPeer) || shared.HasRecord(identity.MustParse("example/sibling")) {
+		t.Fatal("wire accessor admitted a shared key")
+	}
+}
+
 func TestMalformedMessages(t *testing.T) {
 	_, peer := lanWires(t)
 	query, err := peer.Send(Query, 500, lanSource, netip.Addr{}, lanNow)

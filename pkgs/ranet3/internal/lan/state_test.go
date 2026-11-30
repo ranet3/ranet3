@@ -243,3 +243,24 @@ func TestSoftStateExpires(t *testing.T) {
 		t.Fatal("expired soft state retained")
 	}
 }
+
+func TestEntriesAndDrop(t *testing.T) {
+	var link Link
+	link.Start(lanNow, lanRandom())
+	link.Heard(lanNow, lanPeer, Message{Source: lanSource, Port: 4500}, lanRandom())
+	entries := link.Entries(lanNow)
+	if entries[lanPeer].Address != lanSource {
+		t.Fatal("live entry missing")
+	}
+	delete(entries, lanPeer)
+	if _, ok := link.Peer(lanNow, lanPeer); !ok {
+		t.Fatal("entries exposed the link's map")
+	}
+	if len(link.Entries(lanNow.Add(EntryLife+time.Nanosecond))) != 0 {
+		t.Fatal("an expired entry was listed")
+	}
+	link.Drop(lanPeer)
+	if _, ok := link.Peer(lanNow, lanPeer); ok {
+		t.Fatal("removed record retained an entry")
+	}
+}

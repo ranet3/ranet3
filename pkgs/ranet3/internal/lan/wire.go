@@ -227,6 +227,16 @@ func ed25519Key(index *trust.Index, id identity.Identity) (ed25519.PublicKey, bo
 	return pub, ok
 }
 
+// HasRecord reports whether the wire admitted a node from the signed index.
+func (w *Wire) HasRecord(id identity.Identity) bool {
+	for _, record := range w.records {
+		if record.id == id {
+			return true
+		}
+	}
+	return false
+}
+
 // The node name and ASCII ip4 are delimited by a fixed 44-octet Ed25519 SPKI DER.
 // This framing is unambiguous only while records use that key format.
 func tag(mesh trust.MeshID, r record, epoch int64) [16]byte {
