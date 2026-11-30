@@ -87,7 +87,7 @@ in
     openFirewall = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Whether to let the mesh's UDP port in: the firewall on NixOS, the application firewall on darwin.";
+      description = "On NixOS, opens `settings.link.port` and, when `link.discover` is on, UDP 49472 in the firewall. On darwin, lets the binary through the application firewall.";
     };
 
     group = lib.mkOption {
