@@ -154,6 +154,22 @@ func (l *Link) Peer(now time.Time, id identity.Identity) (Peer, bool) {
 	return Peer{}, false
 }
 
+// Entries returns a separate map of entries alive at now without changing the schedule.
+func (l *Link) Entries(now time.Time) map[identity.Identity]Peer {
+	live := make(map[identity.Identity]Peer)
+	for id, entry := range l.peers {
+		if now.Sub(entry.Last) <= EntryLife {
+			live[id] = entry
+		}
+	}
+	return live
+}
+
+// Drop removes an entry whose record no longer admits discovery.
+func (l *Link) Drop(id identity.Identity) {
+	delete(l.peers, id)
+}
+
 func (l *Link) DialEnded(id identity.Identity) { delete(l.peers, id) }
 
 func (l *Link) CanDial(now time.Time, id identity.Identity) bool {
