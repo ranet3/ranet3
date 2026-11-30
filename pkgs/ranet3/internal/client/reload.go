@@ -420,11 +420,11 @@ func (c *Client) syncResponder() int {
 }
 
 // sameIdentityKey refuses a reload that would change the key this node signs
-// with. LoadPrivateKey runs once, in New, and the listener captured the
-// result when Run built it, so a new key here would reach the dialers and
-// leave every accepted session signing with the old one. The file is read
-// rather than the path compared, because a rotation is staged by writing the
-// new key where the old one was.
+// with. A start reads auth.key once, in its first membership check, New signs
+// with that value, and the listener captured it when Run built it, so a new
+// key here would reach the dialers and leave every accepted session signing
+// with the old one. The file is read rather than the path compared, because a
+// rotation is staged by writing the new key where the old one was.
 func (c *Client) sameIdentityKey(path string) error {
 	key, err := trustdoc.LoadPrivateKey(path)
 	if err != nil {

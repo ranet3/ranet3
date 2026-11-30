@@ -4,9 +4,11 @@
 package client
 
 import (
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"testing"
@@ -98,5 +100,110 @@ func TestTrustAcceptedReloadViewsUsePreparedUntilApplyFailure(t *testing.T) {
 	status, debug = reload.Status(f.cfg), reload.Debug(f.cfg)
 	if reload.Held != first.Prepared || reload.Prepared != nil || status == nil || status.Height == nil || *status.Height != 1 || status.Digest != hex.EncodeToString(f.firstProof.Digest[:]) || status.Previous != "" || debug == nil || debug.Height == nil || *debug.Height != 1 || debug.Digest != status.Digest || debug.Key != keyFingerprint(f.oldKey.DER) || debug.Refused == nil || debug.Refused.HeldHeight == nil || *debug.Refused.HeldHeight != 1 {
 		t.Fatalf("prepublication views: %+v, %+v", status, debug)
+	}
+}
+
+// A start that takes F over a stored S checks membership twice, F's first and
+// then S's for the fallback. Through the loader New calls, auth.key is read
+// once, both checks compare that value and it is the key returned for signing,
+// though the file holds another key by the time the start prepares F. The
+// skipped peers are F's, which the S check run after it does not replace.
+func TestTrustStartReadsAuthKeyOnceAndSignsWithTheKeyItChecked(t *testing.T) {
+	f := localTrustFixtureOf(t)
+	record := f.firstProof.Payload.Document.Nodes[0].Key
+	moved := func(family string) trustdoc.Node {
+		id := "0"
+		return trustdoc.Node{Name: "example/moved", Key: record, Endpoints: []trustdoc.Endpoint{{ID: &id, Family: family, Port: 13000}}}
+	}
+	held := f.firstProof.Payload
+	held.Document.Nodes = append(slices.Clone(held.Document.Nodes), moved("ip4"))
+	heldSigned, err := trustdoc.SignPayload(held, f.oldPrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heldProof, err := trustdoc.VerifySignedFile(heldSigned, []trustdoc.AuthorityKey{f.oldKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.writeStore(t, f.oldKey, heldSigned, heldProof, nil)
+	offered := held
+	offered.Document.Nodes = append(slices.Clone(f.firstProof.Payload.Document.Nodes), moved("ip6"))
+	digest := heldProof.Digest
+	offered.Height, offered.Previous = 2, &digest
+	offeredSigned, err := trustdoc.SignPayload(offered, f.newPrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.cfg.Auth.Trust, offeredSigned, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.Auth.Authority = append(f.cfg.Auth.Authority, base64.StdEncoding.EncodeToString(f.newKey.DER))
+	f.cfg.Dial.To = append(f.cfg.Dial.To, identity.MustParse("example/moved"))
+
+	var handed []ed25519.PrivateKey
+	previous := readAuthKey
+	t.Cleanup(func() { readAuthKey = previous })
+	readAuthKey = func(path string) (ed25519.PrivateKey, error) {
+		key, err := previous(path)
+		handed = append(handed, key)
+		return key, err
+	}
+	other, _ := localAuthority(t, 0x77)
+	swapped := false
+	persistence := trustPersistence{replace: func(path string, body []byte) error {
+		// F's snapshot is written after both membership checks
+		writeKey(t, f.cfg.Auth.Key, other)
+		swapped = true
+		return statefile.ReplaceSynced(path, body)
+	}, syncDir: statefile.SyncDirectory}
+	result, key, err := loadStartTrust(f.cfg, f.dir, persistence)
+	if err != nil || result.Decision != trustdoc.D7 || result.Row != trustdoc.D7 || result.Prepared == nil || !result.CanFallback || !result.Applies || result.Index == nil || !swapped {
+		t.Fatalf("start taking F over S: row %s, decision %s, prepared %t, fallback %t, applies %t, swapped %t, failure %q, %v",
+			result.Row, result.Decision, result.Prepared != nil, result.CanFallback, result.Applies, swapped, result.Failure, err)
+	}
+	// F's check prepared F and S's check allowed the fallback, and each compares
+	// the key it is handed with the record, so with one read both compared it
+	if len(handed) != 1 {
+		t.Fatalf("the start read auth.key %d times, want once", len(handed))
+	}
+	if publicKeyText(handed[0].Public().(ed25519.PublicKey)) != *record {
+		t.Fatal("the key read is not the one the record holds")
+	}
+	if !key.Equal(handed[0]) {
+		t.Fatal("the key returned for signing is not the one the membership checks compared")
+	}
+	if now, err := trustdoc.LoadPrivateKey(f.cfg.Auth.Key); err != nil || !now.Equal(other) || key.Equal(other) {
+		t.Fatalf("the key returned for signing follows auth.key as written after the checks: %v", err)
+	}
+	var skipped []string
+	for _, problem := range result.skippedPeers {
+		skipped = append(skipped, problem.Error())
+	}
+	const offeredSkip, heldSkip = "config: peer example/moved has no endpoint matching a local address family", "config: peer example/moved has no endpoint carrying an address"
+	if !slices.Contains(skipped, offeredSkip) || slices.Contains(skipped, heldSkip) {
+		t.Fatalf("skipped peers %q, want F's %q and not S's %q", skipped, offeredSkip, heldSkip)
+	}
+}
+
+// The start of TestTrustStartHeldMismatchOnlyClearsTheFallback, through the
+// loader New calls, reads auth.key once: S's fallback check compares the value
+// F's check read, whether F's write succeeds or fails.
+func TestTrustStartHeldMismatchReadsAuthKeyOnce(t *testing.T) {
+	for _, writeFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("offered write fails %t", writeFails), func(t *testing.T) {
+			f, offered := heldRecordsAnotherKey(t)
+			reads := 0
+			previous := readAuthKey
+			t.Cleanup(func() { readAuthKey = previous })
+			readAuthKey = func(path string) (ed25519.PrivateKey, error) {
+				reads++
+				return previous(path)
+			}
+			result, _, err := loadStartTrust(f.cfg, f.dir, heldMismatchPersistence(writeFails))
+			checkHeldMismatch(t, f, offered, writeFails, result, err)
+			if reads != 1 {
+				t.Errorf("the start read auth.key %d times, want once", reads)
+			}
+		})
 	}
 }

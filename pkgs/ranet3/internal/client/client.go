@@ -266,16 +266,12 @@ func New(cfg *config.Config, dir string, bus *events.Bus) (_ *Client, err error)
 	if err := os.MkdirAll(dir, stateDirMode); err != nil {
 		return nil, fmt.Errorf("state: %w", err)
 	}
-	result, err := LoadTrust(cfg, dir, nil, nil, nil)
+	result, privateKey, err := loadStartTrust(cfg, dir, syncedTrustStore)
 	if err != nil {
 		return nil, err
 	}
 	if !result.Applies || result.Index == nil {
 		return nil, fmt.Errorf("trust: start refused: %s: %s", result.Row, result.Failure)
-	}
-	privateKey, err := trustdoc.LoadPrivateKey(cfg.Auth.Key)
-	if err != nil {
-		return nil, err
 	}
 	warnStart(cfg, &result, bus)
 	// Before the tun exists, so a segment this node could not answer for

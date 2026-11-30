@@ -5,6 +5,7 @@ package client
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -277,10 +278,48 @@ type trustPersistence struct {
 type TrustChecks struct {
 	Base    func(*config.Config) error
 	Members func(*trustdoc.Index) error
+
+	// key is the start's auth.key, which New owns so that it signs with the
+	// value the membership checks compared. A load without one reads its own.
+	key *authKey
 }
 
+// authKey is auth.key as one trust load read it. The first membership check
+// that needs the key reads the file, and every later check of the load
+// compares the same value or fails on the same error. No result holds it, so
+// no formatted result or log line carries the key.
+type authKey struct {
+	key  ed25519.PrivateKey
+	err  error
+	read bool
+}
+
+func (k *authKey) load(path string) (ed25519.PrivateKey, error) {
+	if !k.read {
+		k.key, k.err = readAuthKey(path)
+		k.read = true
+	}
+	return k.key, k.err
+}
+
+// readAuthKey is trustdoc.LoadPrivateKey, which a test replaces to count the reads of auth.key
+var readAuthKey = trustdoc.LoadPrivateKey
+
+// syncedTrustStore writes the store as every product load does, through a synced rename
+var syncedTrustStore = trustPersistence{statefile.ReplaceSynced, statefile.SyncDirectory}
+
 func LoadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *TrustHeld, checks *TrustChecks) (TrustResult, error) {
-	return loadTrust(cfg, dir, previous, serving, checks, trustPersistence{statefile.ReplaceSynced, statefile.SyncDirectory})
+	return loadTrust(cfg, dir, previous, serving, checks, syncedTrustStore)
+}
+
+// loadStartTrust is the start's LoadTrust, which New calls. Beside the result
+// it returns the auth.key every membership check of the start compared, read
+// once, and New signs with that key. Wherever the result applies with an index
+// a membership check passed against the key, so it is not nil there.
+func loadStartTrust(cfg *config.Config, dir string, persistence trustPersistence) (TrustResult, ed25519.PrivateKey, error) {
+	key := &authKey{}
+	result, err := loadTrust(cfg, dir, nil, nil, &TrustChecks{key: key}, persistence)
+	return result, key.key, err
 }
 
 func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *TrustHeld, checks *TrustChecks, persistence trustPersistence) (TrustResult, error) {
@@ -394,6 +433,10 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 	}
 	var heldIndex, offeredIndex *trustdoc.Index
 	var heldSkip, offeredSkip []error
+	deviceKey := &authKey{}
+	if checks != nil && checks.key != nil {
+		deviceKey = checks.key
+	}
 	checkMembership := func(target *TrustHeld) error {
 		index, err := trustdoc.NewIndex(target.Verified.Payload.Document)
 		if err != nil {
@@ -403,7 +446,7 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 		if checks != nil && checks.Members != nil {
 			err = checks.Members(index)
 		} else {
-			key, keyErr := trustdoc.LoadPrivateKey(cfg.Auth.Key)
+			key, keyErr := deviceKey.load(cfg.Auth.Key)
 			if keyErr != nil {
 				return keyErr
 			}
