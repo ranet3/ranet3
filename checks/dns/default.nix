@@ -82,7 +82,7 @@ testers.runNixOSTest {
         missing = [address for address in want if address not in out]
         assert not missing, f"{command} answered without {missing}"
 
-    # row Lc1, UDP: nss-resolve, glibc's own stub through nss-dns, resolvectl, and dig at each address
+    # the host's own queries over UDP: nss-resolve, glibc's own stub through nss-dns, resolvectl, and dig at each address
     answers("getent ahosts db.mesh.example.test", member)
     answers("getent -s hosts:dns ahosts db.mesh.example.test", member)
     answers("resolvectl query --cache=no db.mesh.example.test", member)
@@ -90,7 +90,7 @@ testers.runNixOSTest {
         answers(f"dig @{server} +notcp +short +tries=1 db.mesh.example.test A", member[:1])
         answers(f"dig @{server} +notcp +short +tries=1 db.mesh.example.test AAAA", member[1:])
 
-    # row Lc2, TCP: resolved's retry on a truncated answer, glibc's stub with use-vc, and dig +tcp at each address
+    # over TCP: resolved's retry on a truncated answer, glibc's stub with use-vc, and dig +tcp at each address
     answers("resolvectl query --cache=no tc.mesh.example.test", member)
     answers("RES_OPTIONS=use-vc getent -s hosts:dns ahosts db.mesh.example.test", member)
     for server in ["127.0.0.153", "::1"]:
