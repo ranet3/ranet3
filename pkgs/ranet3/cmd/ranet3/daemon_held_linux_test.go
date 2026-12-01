@@ -242,12 +242,12 @@ func heldRuleEvents(t *testing.T, watch *os.File) []heldRuleEvent {
 	}
 }
 
-// heldStands reports whether rules hold the pair of each held address: the unreachable rule at 5398 and the lookup of the mesh's
-// table at 5397, each to the address alone
-func heldStands(rules []kernel.DumpedRule) bool {
+// heldStands reports whether rules hold, for each held address, each rule of priorities to the address alone: the lookup of
+// the mesh's table at 5397 and the unreachable rule at 5398 of its pair
+func heldStands(rules []kernel.DumpedRule, priorities ...uint32) bool {
 	for _, family := range []int{4, 6} {
 		key := netip.PrefixFrom(heldHost[family], heldHost[family].BitLen())
-		for _, priority := range []uint32{5397, 5398} {
+		for _, priority := range priorities {
 			if !slices.ContainsFunc(rules, func(rule kernel.DumpedRule) bool {
 				return rule.Protocol == kernel.DefaultProtocol && rule.Priority == priority && rule.To == key
 			}) {
@@ -498,7 +498,7 @@ func heldRestart(t *testing.T, cell heldCell) {
 	}
 	released := func() bool {
 		dumped := rules()
-		return heldStands(dumped) && !slices.ContainsFunc(dumped, func(rule kernel.DumpedRule) bool {
+		return heldStands(dumped, 5397) && !slices.ContainsFunc(dumped, func(rule kernel.DumpedRule) bool {
 			return rule.Protocol == kernel.DefaultProtocol && (rule.Priority == 32764 || rule.Priority == 32765)
 		})
 	}
@@ -515,6 +515,9 @@ func heldRestart(t *testing.T, cell heldCell) {
 		t.Logf("held %s %s sibling: ipv6 %s from %s: %s", cell.name, state, heldSibling, heldSourceHost.Addr(), heldAnswer(heldSourceHost.Addr(), heldSibling))
 	}
 	waitTill(t, "the first daemon's hold of the signed host addresses", func() bool { return recorded(&bus, "daemon.started") != 0 && released() })
+	if !heldStands(rules(), 5398) {
+		t.Error("the running daemon's rules hold no unreachable rule at 5398 for a held address")
+	}
 	learned("running")
 	for _, sample := range heldAnswers(lookups) {
 		t.Logf("held %s running: %s", cell.name, sample)
@@ -637,6 +640,9 @@ func heldRestart(t *testing.T, cell heldCell) {
 	}
 	learned("restarted")
 	standing := rules()
+	if !heldStands(standing, 5398) {
+		t.Error("the restarted daemon's rules hold no unreachable rule at 5398 for a held address")
+	}
 	for _, family := range []int{4, 6} {
 		if got := heldUplinkSource(standing, family); got != cell.exits() {
 			t.Errorf("ipv%d: 5405 from the uplink's address stands %v after the restart, want %v", family, got, cell.exits())
