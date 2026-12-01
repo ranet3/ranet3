@@ -1290,10 +1290,14 @@ func (r *Reconciler) SetTable(t Table, overlay []schema.Prefix, announced []neti
 // address back standing, and otherwise a *HoldError naming the keys whose
 // refusal it did not (refusalStands), so a reload guards a key before it
 // publishes the snapshot that allocates it. A failure elsewhere in the pass,
-// of a route, an address or another rule, is the retry's and not the hold's,
-// since 5398 refuses the address for as long as the hold stands whatever
-// becomes of the rest. Where it is off or has not finished its first pass,
-// that pass applies the set.
+// of a route, an address or another rule, is the retry's and not the hold's.
+// Where the reconciler writes rules the pair alone refuses the address: 5397
+// ends a lookup only at a route of the mesh's table at the address's host key,
+// where the speaker's hold puts its unreachable route, and 5398 refuses every
+// lookup that meets no route there, whatever else the mesh's table or main
+// holds. Where it writes none, as on darwin, the hold's route is the refusal.
+// Where it is off or has not finished its first pass, that pass applies the
+// set.
 func (r *Reconciler) SetHeld(addresses []netip.Addr) error {
 	held := slices.Clone(addresses)
 	slices.SortFunc(held, netip.Addr.Compare)

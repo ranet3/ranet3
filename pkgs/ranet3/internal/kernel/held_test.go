@@ -18,7 +18,7 @@ func heldPair(address netip.Addr) []Rule {
 	family, key := familyOf(address), schema.PrefixFrom(netip.PrefixFrom(address, address.BitLen()))
 	return []Rule{
 		{Family: family, Priority: priorityHeldUnreachable, To: key, action: actionUnreachable},
-		{Family: family, Priority: priorityHeldLookup, To: key, Table: DefaultTable},
+		{Family: family, Priority: priorityHeldLookup, To: key, Table: DefaultTable, suppress: SuppressUpTo(address.BitLen() - 1)},
 	}
 }
 

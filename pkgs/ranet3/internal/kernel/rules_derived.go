@@ -18,30 +18,42 @@ import (
 )
 
 // heldRules is the exact-key pair for each host address a membership hold
-// refuses routing to, in each family: 5398 failing the lookup as unreachable,
-// then 5397 looking the mesh's table up, the order a pass adds them in. A
-// main route longer than /0 covering the address answers at 5410 ahead of the
-// mesh's table, in modes 2 and 3 a lookup from an uplink address answers at
-// 5405, and in IPv6 the sourced block's 5401 looks main up, so the pair stands
-// ahead of all three. While the hold's unreachable route is in the mesh's
-// table 5397 ends the lookup there, and wherever it is missing 5398 ends it,
-// so neither a failed install nor a later delete of the route opens the
-// address to main.
+// refuses routing to, appendHeldPair's, IPv4 first. A main route longer than
+// /0 covering the address answers at 5410 ahead of the mesh's table, in modes
+// 2 and 3 a lookup from an uplink address answers at 5405, and in IPv6 the
+// sourced block's 5401 looks main up, so the pair stands ahead of all three.
 func heldRules(id schema.TableID, held []netip.Addr) []Rule {
 	var out []Rule
 	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
 		for _, address := range held {
-			if familyOf(address) != family {
-				continue
+			if familyOf(address) == family {
+				out = appendHeldPair(out, id, address)
 			}
-			key := schema.PrefixFrom(netip.PrefixFrom(address, address.BitLen()))
-			out = append(out,
-				Rule{Family: family, Priority: priorityHeldUnreachable, To: key, action: actionUnreachable},
-				Rule{Family: family, Priority: priorityHeldLookup, To: key, Table: id},
-			)
 		}
 	}
 	return out
+}
+
+// appendHeldPair appends address's exact-key pair to out in the order a pass
+// adds it: 5398 failing the lookup as unreachable, then 5397 looking the
+// mesh's table up for a route at the address's host key alone, every shorter
+// one suppressed. While the hold's unreachable route is in the mesh's table
+// 5397 ends the lookup there, and wherever it is missing 5398 ends it, whatever
+// else of the mesh's table covers the address, an exit's default or a peer's
+// prefix, so neither a failed install nor a later delete of the route opens the
+// address to main or to the mesh. The speaker holds every route at a held key
+// unreachable, and a suppression never skips an unreachable, blackhole or
+// prohibit route, so such a route covering the address refuses it at 5397 as
+// well. In IPv6 a source-specific route at the host key keeps a lookup from
+// another source off the hold's route, and the kernel answers that lookup from
+// a shorter destination where the table holds one, which the suppression
+// leaves to 5398 too.
+func appendHeldPair(out []Rule, id schema.TableID, address netip.Addr) []Rule {
+	family, key := familyOf(address), schema.PrefixFrom(netip.PrefixFrom(address, address.BitLen()))
+	return append(out,
+		Rule{Family: family, Priority: priorityHeldUnreachable, To: key, action: actionUnreachable},
+		Rule{Family: family, Priority: priorityHeldLookup, To: key, Table: id, suppress: SuppressUpTo(address.BitLen() - 1)},
+	)
 }
 
 // derivedRules is the policy rules routing.md's "Policy rules on Linux" lists,
