@@ -147,3 +147,60 @@ func TestReloadHoldsANewAllocationBeforeItPublishesIt(t *testing.T) {
 		t.Fatalf("the reconciler took %d sets, want the guard alone", len(calls))
 	}
 }
+
+// A reload is refused before publication in the state where the pass its guard
+// waits on could not delete a peer's route at the new allocation's key, which
+// SetHeld answers with a HoldError naming that key alone (the kernel's
+// TestSetHeldAnswersForALiveRouteAtTheHeldKey), and publishes once a later pass
+// deletes the route and SetHeld answers nil
+func TestReloadIsRefusedWhileALiveRouteStandsAtTheNewAllocation(t *testing.T) {
+	f := newDNSFixture(t)
+	before, old := f.c.serving.Load(), slices.Clone(f.c.heldNow())
+	type call struct {
+		held      []netip.Addr
+		published bool
+	}
+	var calls []call
+	deleted := false
+	f.c.reconciler.Store(&Reconciler{Held: func(held []netip.Addr) error {
+		calls = append(calls, call{slices.Clone(held), f.c.serving.Load().index != before.index})
+		var keys []netip.Prefix
+		for _, address := range held {
+			if !deleted && !slices.Contains(old, address) {
+				keys = append(keys, netip.PrefixFrom(address, address.BitLen()))
+			}
+		}
+		if len(keys) > 0 {
+			return &kernel.HoldError{Keys: keys}
+		}
+		return nil
+	}})
+	successor := f.successor(t, dnsDocument(f.deviceKey, "2001:db8::2"))
+	if err := os.WriteFile(f.trustPath, successor, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.ReloadFrom(f.configPath); err == nil || !strings.Contains(err.Error(), "hold the signed host addresses") {
+		t.Fatalf("a guard whose pass left a peer's route at the new key answered %v", err)
+	}
+	if len(calls) == 0 || calls[0].published || len(calls[0].held) != len(old)+1 {
+		t.Fatalf("the reconciler took %+v, want the guard with the new allocation before any publication", calls)
+	}
+	added := slices.DeleteFunc(slices.Clone(calls[0].held), func(address netip.Addr) bool { return slices.Contains(old, address) })[0]
+	if now := f.c.serving.Load(); now.index != before.index || now.held != before.held || now.answers != before.answers || !slices.Equal(f.c.heldNow(), old) || slices.Contains(heldInMesh(f.c.Mesh), added) {
+		t.Fatalf("a refused reload published the snapshot or kept the new hold: held %v", f.c.heldNow())
+	}
+	// a later pass deletes the peer's route, so SetHeld answers nil and the reload publishes
+	calls, deleted = nil, true
+	if err := f.c.ReloadFrom(f.configPath); err != nil {
+		t.Fatalf("a guard whose pass deleted the peer's route answered %v", err)
+	}
+	if f.c.serving.Load().index == before.index {
+		t.Fatal("the reload kept the old snapshot once the guard held")
+	}
+	if len(calls) == 0 || calls[0].published || !slices.Contains(calls[0].held, added) {
+		t.Fatalf("the reconciler took %+v, want the new allocation held before the publication", calls)
+	}
+	if !slices.Contains(f.c.heldNow(), added) || !slices.Contains(heldInMesh(f.c.Mesh), added) {
+		t.Fatalf("held %v once published, want the new allocation held", f.c.heldNow())
+	}
+}
