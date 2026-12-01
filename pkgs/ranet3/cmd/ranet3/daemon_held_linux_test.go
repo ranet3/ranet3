@@ -6,7 +6,13 @@
 package main
 
 import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -23,6 +29,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"ranet3.com/pkgs/ranet3/control"
+	"ranet3.com/pkgs/ranet3/internal/client"
+	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netlink"
@@ -40,21 +49,78 @@ const (
 var (
 	heldUplinkAddress = map[int]netip.Prefix{4: netip.MustParsePrefix("198.51.100.10/24"), 6: netip.MustParsePrefix("2001:db8:5::10/64")}
 	heldGateway       = map[int]netip.Addr{4: netip.MustParseAddr("198.51.100.1"), 6: netip.MustParseAddr("2001:db8:5::1")}
+	heldDefault       = map[int]netip.Prefix{4: netip.MustParsePrefix("0.0.0.0/0"), 6: netip.MustParsePrefix("::/0")}
 	// heldHost is the address a node of the signed document holds in each family, inside the signed overlay and outside
 	// daemonOverlay, and heldCover the route of main's longer than /0 covering it by the uplink
 	heldHost  = map[int]netip.Addr{4: netip.MustParseAddr("203.0.112.9"), 6: netip.MustParseAddr("3fff:a:f000::9")}
 	heldCover = map[int]netip.Prefix{4: netip.MustParsePrefix("203.0.112.0/24"), 6: netip.MustParsePrefix("3fff:a:f000::/40")}
+	// heldSource is the source prefix of the peer's source-specific routes, heldSourceHost the address of it the namespace
+	// holds on the uplink, and heldSibling an address outside heldCover the peer routes from heldSource as well, which no
+	// hold covers
+	heldSource     = netip.MustParsePrefix("fd5e:db8:20:1::/64")
+	heldSourceHost = netip.MustParsePrefix("fd5e:db8:20:1::1/64")
+	heldSibling    = netip.MustParseAddr("3fff:a:f100::7")
 )
 
-// heldSample is one lookup of a held address: its family, from the uplink's address or from none, and where it ended
-type heldSample struct {
-	family  int
-	sourced bool
-	answer  string
+// heldPeerPort is the port the peer of the sourced cell listens on, and heldPeerTUN its tun in the far namespace
+const (
+	heldPeerPort = 20005
+	heldPeerTUN  = "hpeer0"
+)
+
+// heldCell is one configuration of the daemon restart row: the caps of the node's file, whether main routes each held
+// address by the uplink through heldCover, whether main holds a default by the uplink, and whether a peer the daemon dials
+// announces a source-specific route at the held IPv6 address
+type heldCell struct {
+	name            string
+	caps            string
+	cover, defaults bool
+	sourced         bool
 }
 
-// heldAnswer names where a lookup of a held address from source ends: refused by the hold's unreachable route (Fh) or by an
-// unreachable rule (Fn), out of the uplink by main's route, or anything else as it reads
+// exits reports a cell under cap.exit, mode 2 or 3, where 5405 looks main up for the host's own lookup from the uplink's
+// address
+func (c heldCell) exits() bool { return strings.Contains(c.caps, "exit:") }
+
+// heldLookup is one lookup of a held address: its family, its source, invalid for none, and its destination
+type heldLookup struct {
+	family   int
+	from, to netip.Addr
+}
+
+func (l heldLookup) String() string {
+	from := "none"
+	if l.from.IsValid() {
+		from = l.from.String()
+	}
+	return fmt.Sprintf("ipv%d %s from %s", l.family, l.to, from)
+}
+
+// heldLookups is the cell's lookups of each held address: with no source and from the uplink's address in each family, and
+// in the sourced cell from heldSourceHost too
+func heldLookups(cell heldCell) []heldLookup {
+	var out []heldLookup
+	for _, family := range []int{4, 6} {
+		out = append(out, heldLookup{family: family, to: heldHost[family]},
+			heldLookup{family: family, from: heldUplinkAddress[family].Addr(), to: heldHost[family]})
+	}
+	if cell.sourced {
+		out = append(out, heldLookup{family: 6, from: heldSourceHost.Addr(), to: heldHost[6]})
+	}
+	return out
+}
+
+// heldSample is one lookup and where it ended
+type heldSample struct {
+	heldLookup
+	answer string
+}
+
+func (s heldSample) String() string { return fmt.Sprintf("%s: %s", s.heldLookup, s.answer) }
+
+// heldAnswer names where a lookup from source to destination ends: refused by the hold's unreachable route (Fh) or by an
+// unreachable rule or the lack of any route (Fn), out of the uplink by main's route, into the mesh by the tun, or anything
+// else as it reads
 func heldAnswer(source, destination netip.Addr) string {
 	route, err := kernel.RouteGet(source, destination, "")
 	switch {
@@ -68,40 +134,46 @@ func heldAnswer(source, destination netip.Addr) string {
 		return "Fh"
 	case len(route.NextHops) == 1 && route.NextHops[0].Device == heldUplink && route.Table == unix.RT_TABLE_MAIN:
 		return "main " + route.Prefix.String()
+	case len(route.NextHops) == 1 && route.NextHops[0].Device == daemonTUN:
+		answer := "mesh " + route.Prefix.String()
+		if route.Source.IsValid() {
+			answer += " from " + route.Source.String()
+		}
+		return answer
 	}
 	return fmt.Sprintf("%+v", route)
 }
 
-// heldAnswers is each family's lookup of its held address with no source and from the uplink's address
-func heldAnswers() []heldSample {
-	var out []heldSample
-	for _, family := range []int{4, 6} {
-		for _, sourced := range []bool{false, true} {
-			var source netip.Addr
-			if sourced {
-				source = heldUplinkAddress[family].Addr()
-			}
-			out = append(out, heldSample{family: family, sourced: sourced, answer: heldAnswer(source, heldHost[family])})
-		}
+// heldAnswers is each of lookups as it ends now
+func heldAnswers(lookups []heldLookup) []heldSample {
+	out := make([]heldSample, 0, len(lookups))
+	for _, lookup := range lookups {
+		out = append(out, heldSample{heldLookup: lookup, answer: heldAnswer(lookup.from, lookup.to)})
 	}
 	return out
 }
 
-func (s heldSample) String() string {
-	from := "none"
-	if s.sourced {
-		from = heldUplinkAddress[s.family].Addr().String()
+// heldRefused reports an answer of the hold: its route, or the unreachable rule standing while the route does not answer
+func heldRefused(answer string) bool { return answer == "Fh" || answer == "Fn" }
+
+// heldEnds reports whether answer is where lookup ends in cell once the hold stands: refused, and by the hold's route itself
+// where no route of the host's competes or where the lookup comes from the source of the peer's held route, whose key the
+// hold's route holds. In IPv6 the kernel's lookup of the mesh's table from any other source misses the hold's route at a
+// destination that holds a source-specific route as well, and 5398 refuses it.
+func heldEnds(cell heldCell, lookup heldLookup, answer string) bool {
+	if !cell.cover && !cell.defaults || lookup.from == heldSourceHost.Addr() {
+		return answer == "Fh"
 	}
-	return fmt.Sprintf("ipv%d %s from %s: %s", s.family, heldHost[s.family], from, s.answer)
+	return heldRefused(answer)
 }
 
-// heldRuleEvent is a rule write of the reconciler's protocol the kernel reported: added or deleted, its family, priority
-// and destination
+// heldRuleEvent is a rule write of the reconciler's protocol the kernel reported: added or deleted, its family, priority,
+// source and destination
 type heldRuleEvent struct {
 	added    bool
 	family   int
 	priority uint32
-	to       netip.Prefix
+	from, to netip.Prefix
 }
 
 func (e heldRuleEvent) String() string {
@@ -109,7 +181,14 @@ func (e heldRuleEvent) String() string {
 	if !e.added {
 		kind = "delete"
 	}
-	return fmt.Sprintf("%s ipv%d %d to %s", kind, e.family, e.priority, e.to)
+	out := fmt.Sprintf("%s ipv%d %d", kind, e.family, e.priority)
+	if e.from.IsValid() {
+		out += " from " + e.from.String()
+	}
+	if e.to.IsValid() {
+		out += " to " + e.to.String()
+	}
+	return out
 }
 
 // heldRuleEvents drains watch, a subscription to both families' rule groups, of the rule writes of kernel.DefaultProtocol it
@@ -150,6 +229,10 @@ func heldRuleEvents(t *testing.T, watch *os.File) []heldRuleEvent {
 					if address, ok := netip.AddrFromSlice(value); ok {
 						event.to = netip.PrefixFrom(address, int(message.Data[1]))
 					}
+				case kind == unix.FRA_SRC:
+					if address, ok := netip.AddrFromSlice(value); ok {
+						event.from = netip.PrefixFrom(address, int(message.Data[2]))
+					}
 				}
 			}
 			if ours {
@@ -175,18 +258,156 @@ func heldStands(rules []kernel.DumpedRule) bool {
 	return true
 }
 
+// heldUplinkSource reports whether rules hold 5405's lookup of main from the uplink's address in family
+func heldUplinkSource(rules []kernel.DumpedRule, family int) bool {
+	from := netip.PrefixFrom(heldUplinkAddress[family].Addr(), heldUplinkAddress[family].Addr().BitLen())
+	return slices.ContainsFunc(rules, func(rule kernel.DumpedRule) bool {
+		return rule.Protocol == kernel.DefaultProtocol && rule.Priority == 5405 && rule.From == from
+	})
+}
+
+// startHeldPeer runs, in the far namespace, the peer f's node dials: its endpoint on the far end of the uplink, its key a new
+// one, its local overlay the signed one, so it holds no signed host address, announcing heldHost's IPv6 host prefix and
+// heldSibling's from heldSource. document is the signed document f's node is to read, which it signs with the peer's
+// endpoint and key in it. The peer stops when the test ends.
+func startHeldPeer(t *testing.T, f *daemonFiles, far *netnstest.Thread, document trustdoc.Document) {
+	t.Helper()
+	if err := f.peer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	netnstest.OutsideAutomaticRange(t, heldPeerPort)
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(f.opts.configPath)
+	keyPath := filepath.Join(dir, "peer-key.pem")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	peerIP, daemonIP, key := heldGateway[4].String(), heldUplinkAddress[4].Addr().String(), base64.StdEncoding.EncodeToString(der)
+	for i := range document.Nodes {
+		node := &document.Nodes[i]
+		switch node.Name {
+		case "example/peer":
+			node.Key = &key
+			node.Endpoints = slices.Clone(node.Endpoints)
+			node.Endpoints[0].Address, node.Endpoints[0].Port = &peerIP, heldPeerPort
+		case "example/start":
+			node.Endpoints = slices.Clone(node.Endpoints)
+			node.Endpoints[0].Address = &daemonIP
+		}
+	}
+	trust := filepath.Join(dir, "trust.cose")
+	signDaemonTrust(t, trust, f.signer, document)
+	peerConfig := filepath.Join(dir, "peer.yaml")
+	body := fmt.Sprintf(`node: example/peer
+auth:
+  key: %s
+  trust: %s
+  authority: [%q]
+link:
+  port: %d
+  tun: %s
+  endpoints:
+    - serial: "0"
+      family: ip4
+  listen: true
+overlay: [%s]
+cap:
+  babel:
+    hello: 200ms
+    update: 400ms
+  route:
+    announce:
+      - prefix: %s
+        from: %s
+      - prefix: %s
+        from: %s
+`, keyPath, trust, f.authority, heldPeerPort, heldPeerTUN, strings.Join(document.Overlay, ", "),
+		netip.PrefixFrom(heldHost[6], 128), heldSource, netip.PrefixFrom(heldSibling, 128), heldSource)
+	if err := os.WriteFile(peerConfig, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(peerConfig)
+	if err != nil {
+		t.Fatalf("the peer's node file is refused: %v", err)
+	}
+	var peer *client.Client
+	if err := far.Do(func() error {
+		conn, err := netnstest.OpenNetlink()
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if err := conn.AddAddresses(heldUplinkFar, netip.PrefixFrom(heldGateway[4], heldUplinkAddress[4].Bits())); err != nil {
+			return err
+		}
+		peer, err = client.New(cfg, t.TempDir(), events.New())
+		return err
+	}); err != nil {
+		t.Fatalf("build the peer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- far.Do(func() error { peer.Run(ctx); return nil }) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("the peer failed: %v", err)
+			}
+		case <-time.After(daemonSettle):
+			t.Error("the peer did not stop")
+		}
+	})
+}
+
+// heldLearned reports whether f's daemon's speaker has selected the peer's source-specific route at heldHost's IPv6 host
+// prefix, its next hop the peer, while the peer's route to heldSibling from heldSource reaches the tun
+func heldLearned(f *daemonFiles) (bool, []control.Route) {
+	routes, err := control.Dial(f.opts.controlPath).Routes()
+	if err != nil {
+		return false, nil
+	}
+	held, sibling := netip.PrefixFrom(heldHost[6], 128), netip.PrefixFrom(heldSibling, 128)
+	var keys []control.Route
+	for _, route := range routes {
+		if route.From == heldSource && (route.Destination == held || route.Destination == sibling) {
+			keys = append(keys, route)
+		}
+	}
+	learned := slices.ContainsFunc(keys, func(route control.Route) bool {
+		return route.Destination == held && route.Candidates > 0 && route.Via != ""
+	}) && heldAnswer(heldSourceHost.Addr(), heldSibling) == "mesh "+sibling.String()+" from "+heldSource.String()
+	return learned, keys
+}
+
 // A daemon whose signed document allocates a host address its local overlay leaves out holds that address, and a daemon
 // started again over the same files rebuilds the hold from the document and hands it to its reconciler before the
-// reconciler's first pass. The namespace's main routes the address by the uplink through a route longer than /0, which a
-// lookup with no source and one from the uplink's address meet before any daemon runs. With the first daemon running both
-// are refused. It stops, which leaves the down set, and the lookups go as the stopped node leaves them. The second daemon
-// starts while a subscription records each rule write of the reconciler's protocol as the kernel reports it and a sampler
-// looks both addresses up without pause: the unreachable rule at 5398 and the lookup at 5397 of each held address come in
-// ahead of the first delete of a rule of the down set, the release's commit point, and ahead of 5410's lookup of main, the
-// unreachable rule ahead of the lookup, no rule of the pair is deleted, and once a family's lookups are refused no later
-// sample of it goes by main. Once the start's release has ended every lookup is refused. Each lookup and each rule write
-// is logged as `held <state>: ...` for a script to read.
-func TestDaemonRestartedHoldsASignedHostAheadOfItsFirstPass(t *testing.T) {
+// reconciler's first pass, in each of cell's configurations. Before any daemon runs, each lookup ends as the namespace's own
+// routes leave it. With the first daemon running each is refused by the hold. It stops, which leaves the down set, and each
+// lookup ends as it did before any daemon ran: while ranet3 is stopped, held addresses follow the host's own routes until
+// the next start's release. The second daemon starts while a subscription records each rule write of the reconciler's
+// protocol as the kernel reports it and a sampler runs every lookup without pause: the unreachable rule at 5398 and the
+// lookup at 5397 of each held address come in ahead of the first delete of a rule of the down set, the release's commit
+// point, ahead of 5410's lookup of main and, under cap.exit, ahead of 5405's lookup of main from the uplink's address, the
+// unreachable rule ahead of the lookup, no rule of the pair is deleted, each sample before a lookup's first refusal ends as
+// the stopped node's did, and every sample after it is refused. Once the start's release has ended, every lookup is refused
+// as heldEnds gives. In the sourced cell the daemon's speaker selects the peer's source-specific route at the held IPv6 address
+// while the lookup from its source ends at the hold and the peer's route to heldSibling from the same source reaches the
+// tun, before the stop and after the restart. Each lookup and
+// each rule write is logged as `held <cell> <state>: ...` for a script to read.
+func heldRestart(t *testing.T, cell heldCell) {
 	claimNamespace(t)
 	far := netnstest.StartThread(t)
 	conn, err := netnstest.OpenNetlink()
@@ -206,31 +427,57 @@ func TestDaemonRestartedHoldsASignedHostAheadOfItsFirstPass(t *testing.T) {
 		conn.Close()
 		t.Fatal(err)
 	}
-	err = errors.Join(conn.AddAddresses(heldUplink, heldUplinkAddress[4], heldUplinkAddress[6]), netnstest.BringUp(heldUplink),
+	addresses := []netip.Prefix{heldUplinkAddress[4], heldUplinkAddress[6]}
+	if cell.sourced {
+		addresses = append(addresses, heldSourceHost)
+	}
+	err = errors.Join(conn.AddAddresses(heldUplink, addresses...), netnstest.BringUp(heldUplink),
 		far.Do(func() error { return netnstest.BringUp(heldUplinkFar) }))
 	if err == nil {
 		var link *net.Interface
 		if link, err = net.InterfaceByName(heldUplink); err == nil {
-			err = errors.Join(conn.RouteVia(link.Index, heldCover[4], heldGateway[4]), conn.RouteVia(link.Index, heldCover[6], heldGateway[6]))
+			for _, family := range []int{4, 6} {
+				if cell.cover {
+					err = errors.Join(err, conn.RouteVia(link.Index, heldCover[family], heldGateway[family]))
+				}
+				if cell.defaults {
+					err = errors.Join(err, conn.RouteVia(link.Index, heldDefault[family], heldGateway[family]))
+				}
+			}
 		}
 	}
 	conn.Close()
 	if err != nil {
 		t.Fatalf("give the namespace its uplink and main's routes: %v", err)
 	}
-	for _, sample := range heldAnswers() {
-		t.Logf("held before ranet3: %s", sample)
-		if want := "main " + heldCover[sample.family].String(); sample.answer != want {
+	lookups := heldLookups(cell)
+	before := heldAnswers(lookups)
+	for _, sample := range before {
+		t.Logf("held %s before ranet3: %s", cell.name, sample)
+		want := "Fn"
+		switch {
+		case cell.cover:
+			want = "main " + heldCover[sample.family].String()
+		case cell.defaults:
+			want = "main " + heldDefault[sample.family].String()
+		}
+		if sample.answer != want {
 			t.Fatalf("before ranet3 %s, want %s, so the row shows nothing", sample, want)
 		}
 	}
 
-	f := writeDaemon(t, "")
+	f := writeDaemon(t, cell.caps)
 	key := f.document.Nodes[0].Key
-	f.document.Overlay = []string{"203.0.112.0/23", "3fff:a::/32"}
-	f.document.Nodes = append(f.document.Nodes, trustdoc.Node{Name: "example/held", Key: key, Endpoints: []trustdoc.Endpoint{},
+	document := f.document
+	document.Nodes = slices.Clone(document.Nodes)
+	document.Overlay = []string{"203.0.112.0/23", "3fff:a::/32"}
+	document.Nodes = append(document.Nodes, trustdoc.Node{Name: "example/held", Key: key, Endpoints: []trustdoc.Endpoint{},
 		Addresses: []trustdoc.HostAddress{{Address: heldHost[4].String()}, {Address: heldHost[6].String()}}})
-	signDaemonTrust(t, filepath.Join(filepath.Dir(f.opts.configPath), "trust.cose"), f.signer, f.document)
+	if cell.sourced {
+		startHeldPeer(t, f, far, document)
+	} else {
+		signDaemonTrust(t, filepath.Join(filepath.Dir(f.opts.configPath), "trust.cose"), f.signer, document)
+	}
 
 	var bus atomic.Pointer[events.Bus]
 	code := runAsync(f, watched(&bus))
@@ -255,10 +502,23 @@ func TestDaemonRestartedHoldsASignedHostAheadOfItsFirstPass(t *testing.T) {
 			return rule.Protocol == kernel.DefaultProtocol && (rule.Priority == 32764 || rule.Priority == 32765)
 		})
 	}
+	learned := func(state string) {
+		t.Helper()
+		if !cell.sourced {
+			return
+		}
+		waitWithin(t, "the "+state+" daemon's routes from the peer", daemonPeerWait, func() bool { ok, _ := heldLearned(f); return ok })
+		_, keys := heldLearned(f)
+		for _, route := range keys {
+			t.Logf("held %s %s route: %s from %s via %q, %d candidates, metric %d", cell.name, state, route.Destination, route.From, route.Via, route.Candidates, route.Metric)
+		}
+		t.Logf("held %s %s sibling: ipv6 %s from %s: %s", cell.name, state, heldSibling, heldSourceHost.Addr(), heldAnswer(heldSourceHost.Addr(), heldSibling))
+	}
 	waitTill(t, "the first daemon's hold of the signed host addresses", func() bool { return recorded(&bus, "daemon.started") != 0 && released() })
-	for _, sample := range heldAnswers() {
-		t.Logf("held running: %s", sample)
-		if sample.answer != "Fh" && sample.answer != "Fn" {
+	learned("running")
+	for _, sample := range heldAnswers(lookups) {
+		t.Logf("held %s running: %s", cell.name, sample)
+		if !heldEnds(cell, sample.heldLookup, sample.answer) {
 			t.Errorf("the running daemon leaves %s", sample)
 		}
 	}
@@ -267,9 +527,12 @@ func TestDaemonRestartedHoldsASignedHostAheadOfItsFirstPass(t *testing.T) {
 		t.Fatalf("the first daemon exited %d after SIGTERM", got)
 	}
 	running = false
-	stopped := heldAnswers()
-	for _, sample := range stopped {
-		t.Logf("held stopped: %s", sample)
+	stopped := heldAnswers(lookups)
+	for i, sample := range stopped {
+		t.Logf("held %s stopped: %s", cell.name, sample)
+		if sample.answer != before[i].answer {
+			t.Errorf("the stopped node leaves %s, where the host's own routes end it %s", sample, before[i].answer)
+		}
 	}
 
 	watch, err := netlink.Subscribe("held-restart", unix.NETLINK_ROUTE, uint32(unix.RTMGRP_IPV4_RULE|1<<(unix.RTNLGRP_IPV6_RULE-1)), 1<<20)
@@ -278,7 +541,7 @@ func TestDaemonRestartedHoldsASignedHostAheadOfItsFirstPass(t *testing.T) {
 	}
 	defer watch.Close()
 	var (
-		samples []heldSample
+		samples [][]heldSample
 		mu      sync.Mutex
 		done    = make(chan struct{})
 		sampled sync.WaitGroup
@@ -290,9 +553,9 @@ func TestDaemonRestartedHoldsASignedHostAheadOfItsFirstPass(t *testing.T) {
 				return
 			default:
 			}
-			round := heldAnswers()
+			round := heldAnswers(lookups)
 			mu.Lock()
-			samples = append(samples, round...)
+			samples = append(samples, round)
 			mu.Unlock()
 		}
 	})
@@ -310,17 +573,20 @@ func TestDaemonRestartedHoldsASignedHostAheadOfItsFirstPass(t *testing.T) {
 	}
 	commit := firstAt(func(e heldRuleEvent) bool { return !e.added && (e.priority == 32764 || e.priority == 32765) })
 	for i, e := range writes {
-		t.Logf("held restart write %d: %s", i+1, e)
+		t.Logf("held %s restart write %d: %s", cell.name, i+1, e)
 	}
 	if commit < 0 {
 		t.Error("the restarted daemon deleted no rule of the down set, so its release never passed its commit point")
 	}
 	for _, family := range []int{4, 6} {
 		key := netip.PrefixFrom(heldHost[family], heldHost[family].BitLen())
+		uplink := netip.PrefixFrom(heldUplinkAddress[family].Addr(), heldUplinkAddress[family].Addr().BitLen())
 		unreachable := firstAt(func(e heldRuleEvent) bool { return e.added && e.priority == 5398 && e.to == key })
 		lookup := firstAt(func(e heldRuleEvent) bool { return e.added && e.priority == 5397 && e.to == key })
 		main := firstAt(func(e heldRuleEvent) bool { return e.added && e.family == family && e.priority == 5410 })
-		t.Logf("held restart ipv%d: 5398 at write %d, 5397 at write %d, 5410 at write %d, the commit point at write %d", family, unreachable+1, lookup+1, main+1, commit+1)
+		source := firstAt(func(e heldRuleEvent) bool { return e.added && e.priority == 5405 && e.from == uplink })
+		t.Logf("held %s restart ipv%d: 5398 at write %d, 5397 at write %d, 5405 from the uplink at write %d, 5410 at write %d, the commit point at write %d",
+			cell.name, family, unreachable+1, lookup+1, source+1, main+1, commit+1)
 		switch {
 		case unreachable < 0 || lookup < 0:
 			t.Errorf("ipv%d: the restarted daemon never wrote the pair of %s", family, heldHost[family])
@@ -330,6 +596,14 @@ func TestDaemonRestartedHoldsASignedHostAheadOfItsFirstPass(t *testing.T) {
 			t.Errorf("ipv%d: the pair stood at write %d, past the release's commit point at write %d", family, lookup+1, commit+1)
 		case main >= 0 && lookup > main:
 			t.Errorf("ipv%d: the pair stood at write %d, past 5410's lookup of main at write %d", family, lookup+1, main+1)
+		case source >= 0 && lookup > source:
+			t.Errorf("ipv%d: the pair stood at write %d, past 5405's lookup of main from the uplink's address at write %d", family, lookup+1, source+1)
+		}
+		if cell.exits() && source < 0 {
+			t.Errorf("ipv%d: the restarted daemon wrote no 5405 from %s, so the row does not meet 5405", family, uplink)
+		}
+		if !cell.exits() && source >= 0 {
+			t.Errorf("ipv%d: the restarted daemon in mode off wrote 5405 at write %d", family, source+1)
 		}
 		if slices.ContainsFunc(writes, func(e heldRuleEvent) bool {
 			return !e.added && e.to == key && (e.priority == 5397 || e.priority == 5398)
@@ -337,38 +611,40 @@ func TestDaemonRestartedHoldsASignedHostAheadOfItsFirstPass(t *testing.T) {
 			t.Errorf("ipv%d: the restarted daemon deleted a rule of the pair of %s", family, heldHost[family])
 		}
 	}
-	for _, family := range []int{4, 6} {
-		for _, sourced := range []bool{false, true} {
-			var answers []string
-			for _, sample := range samples {
-				if sample.family == family && sample.sourced == sourced {
-					answers = append(answers, sample.answer)
-				}
+	for i, lookup := range lookups {
+		var answers []string
+		for _, round := range samples {
+			answers = append(answers, round[i].answer)
+		}
+		refused := slices.IndexFunc(answers, heldRefused)
+		t.Logf("held %s restart samples %s: %d lookups, the first refusal at lookup %d, ending %s before it", cell.name, lookup, len(answers), refused+1, stopped[i].answer)
+		if refused < 0 {
+			t.Errorf("%s: no sample of the restart was refused", lookup)
+			continue
+		}
+		for j, answer := range answers[:refused] {
+			if answer != stopped[i].answer {
+				t.Errorf("%s: lookup %d of the restart ended %s ahead of the first refusal, where the stopped node ended it %s", lookup, j+1, answer, stopped[i].answer)
+				break
 			}
-			refused := slices.IndexFunc(answers, func(answer string) bool { return answer == "Fh" || answer == "Fn" })
-			byMain := 0
-			for _, answer := range answers {
-				if strings.HasPrefix(answer, "main ") {
-					byMain++
-				}
-			}
-			label := heldSample{family: family, sourced: sourced}
-			t.Logf("held restart samples %s: %d lookups, %d by main, the first refusal at lookup %d", strings.TrimSuffix(label.String(), ": "), len(answers), byMain, refused+1)
-			if refused < 0 {
-				t.Errorf("%s: no sample of the restart was refused", label)
-				continue
-			}
-			for i, answer := range answers[refused:] {
-				if answer != "Fh" && answer != "Fn" {
-					t.Errorf("%s: lookup %d of the restart ended %s after the first refusal at lookup %d", label, refused+i+1, answer, refused+1)
-					break
-				}
+		}
+		for j, answer := range answers[refused:] {
+			if !heldRefused(answer) {
+				t.Errorf("%s: lookup %d of the restart ended %s after the first refusal at lookup %d", lookup, refused+j+1, answer, refused+1)
+				break
 			}
 		}
 	}
-	for _, sample := range heldAnswers() {
-		t.Logf("held restarted: %s", sample)
-		if sample.answer != "Fh" && sample.answer != "Fn" {
+	learned("restarted")
+	standing := rules()
+	for _, family := range []int{4, 6} {
+		if got := heldUplinkSource(standing, family); got != cell.exits() {
+			t.Errorf("ipv%d: 5405 from the uplink's address stands %v after the restart, want %v", family, got, cell.exits())
+		}
+	}
+	for _, sample := range heldAnswers(lookups) {
+		t.Logf("held %s restarted: %s", cell.name, sample)
+		if !heldEnds(cell, sample.heldLookup, sample.answer) {
 			t.Errorf("the restarted daemon leaves %s", sample)
 		}
 	}
@@ -377,4 +653,45 @@ func TestDaemonRestartedHoldsASignedHostAheadOfItsFirstPass(t *testing.T) {
 		t.Errorf("the restarted daemon exited %d after SIGTERM", got)
 	}
 	running = false
+}
+
+// heldBabel is the cap.babel of the sourced cell, whose timers bring the peer's routes in within a second
+const heldBabel = `
+  babel:
+    hello: 200ms
+    update: 400ms
+`
+
+// TestDaemonRestartedHoldsASignedHostAheadOfItsFirstPass is the row in mode off, main routing each held address through a
+// route longer than /0, which 5410 would answer
+func TestDaemonRestartedHoldsASignedHostAheadOfItsFirstPass(t *testing.T) {
+	heldRestart(t, heldCell{name: "off", cover: true})
+}
+
+// TestDaemonRestartedHoldsASignedHostUnderFallbackUplink is the row in mode 2 under fallback uplink, main holding a default by
+// the uplink as well, so the start derives 5405 for the uplink's address
+func TestDaemonRestartedHoldsASignedHostUnderFallbackUplink(t *testing.T) {
+	heldRestart(t, heldCell{name: "2u", caps: "\n  exit:\n    fallback: uplink\n", cover: true, defaults: true})
+}
+
+// TestDaemonRestartedHoldsASignedHostUnderFallbackNone is the row in mode 2 under fallback none, with main's default
+func TestDaemonRestartedHoldsASignedHostUnderFallbackNone(t *testing.T) {
+	heldRestart(t, heldCell{name: "2n", caps: leafCaps, cover: true, defaults: true})
+}
+
+// TestDaemonRestartedHoldsASignedHostUnderAVia is the row in mode 3, its path a SID inside the overlay, with main's default
+func TestDaemonRestartedHoldsASignedHostUnderAVia(t *testing.T) {
+	heldRestart(t, heldCell{name: "3", caps: "\n  exit:\n    via: [3fff:a:5::1]\n", cover: true, defaults: true})
+}
+
+// TestDaemonRestartedHoldsASignedHostAlone is the row with no route of the host's to either held address, where only the
+// hold's route answers
+func TestDaemonRestartedHoldsASignedHostAlone(t *testing.T) {
+	heldRestart(t, heldCell{name: "alone"})
+}
+
+// TestDaemonRestartedHoldsASignedHostUnderASelectedSourcedRoute is the row in mode off with main's covering route and a peer
+// announcing a source-specific route at the held IPv6 address, which the daemon's speaker selects
+func TestDaemonRestartedHoldsASignedHostUnderASelectedSourcedRoute(t *testing.T) {
+	heldRestart(t, heldCell{name: "sourced", caps: heldBabel, cover: true, sourced: true})
 }
