@@ -156,15 +156,105 @@ func heldAnswers(lookups []heldLookup) []heldSample {
 // heldRefused reports an answer of the hold: its route, or the unreachable rule standing while the route does not answer
 func heldRefused(answer string) bool { return answer == "Fh" || answer == "Fn" }
 
-// heldEnds reports whether answer is where lookup ends in cell once the hold stands: refused, and by the hold's route itself
-// where no route of the host's competes or where the lookup comes from the source of the peer's held route, whose key the
-// hold's route holds. In IPv6 the kernel's lookup of the mesh's table from any other source misses the hold's route at a
-// destination that holds a source-specific route as well, and 5398 refuses it.
+// heldEnds reports whether answer is where lookup ends in cell once the hold stands: refused, by the hold's route itself where
+// no route of the host's competes or where the lookup comes from the source of the peer's held route, whose key the hold's
+// route holds, and in the sourced cell by 5398 for an IPv6 lookup from any other source, which the mesh's table leaves
+// unanswered while it holds the hold's route with no source (heldDuring).
 func heldEnds(cell heldCell, lookup heldLookup, answer string) bool {
-	if !cell.cover && !cell.defaults || lookup.from == heldSourceHost.Addr() {
+	switch {
+	case !cell.cover && !cell.defaults || lookup.from == heldSourceHost.Addr():
 		return answer == "Fh"
+	case cell.sourced && lookup.family == 6:
+		return answer == "Fn"
 	}
 	return heldRefused(answer)
+}
+
+// heldMeshRoute is a route of the mesh's table as a dump reads it: its type, destination and source
+type heldMeshRoute struct {
+	kind        uint8
+	destination netip.Prefix
+	source      netip.Prefix
+}
+
+func (r heldMeshRoute) String() string {
+	from := "none"
+	if r.source.IsValid() {
+		from = r.source.String()
+	}
+	return fmt.Sprintf("type %d to %s from %s", r.kind, r.destination, from)
+}
+
+// heldMeshRoutes dumps the routes the mesh's table holds at address's host prefix
+func heldMeshRoutes(t *testing.T, address netip.Addr) []heldMeshRoute {
+	t.Helper()
+	conn, err := netlink.Dial(unix.NETLINK_ROUTE, netlink.Options{Strict: true})
+	if err != nil {
+		t.Fatalf("dial rtnetlink: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	body := make([]byte, unix.SizeofRtMsg)
+	body[0] = unix.AF_INET6
+	if address.Is4() {
+		body[0] = unix.AF_INET
+	}
+	replies, err := conn.Execute(unix.RTM_GETROUTE, unix.NLM_F_DUMP, netlink.PutAttrU32(body, unix.RTA_TABLE, kernel.DefaultTable))
+	if err != nil {
+		t.Fatalf("dump the mesh's table: %v", err)
+	}
+	host := netip.PrefixFrom(address, address.BitLen())
+	var out []heldMeshRoute
+	for _, message := range replies {
+		// struct rtmsg: family, dst_len, src_len, tos, table, protocol, scope, type, then four bytes of flags
+		if message.Kind != unix.RTM_NEWROUTE || len(message.Data) < unix.SizeofRtMsg {
+			continue
+		}
+		route, table := heldMeshRoute{kind: message.Data[7]}, uint32(message.Data[4])
+		for kind, value := range message.Attributes(unix.SizeofRtMsg) {
+			switch kind {
+			case unix.RTA_TABLE:
+				if len(value) == 4 {
+					table = binary.NativeEndian.Uint32(value)
+				}
+			case unix.RTA_DST:
+				if read, ok := netip.AddrFromSlice(value); ok {
+					route.destination = netip.PrefixFrom(read, int(message.Data[1]))
+				}
+			case unix.RTA_SRC:
+				if read, ok := netip.AddrFromSlice(value); ok {
+					route.source = netip.PrefixFrom(read, int(message.Data[2]))
+				}
+			}
+		}
+		if table == kernel.DefaultTable && route.destination == host {
+			out = append(out, route)
+		}
+	}
+	return out
+}
+
+// heldDuring is each of lookups as it ends now. In the sourced cell it dumps the mesh's table at the held IPv6 address right
+// before the lookups and right after them, and fails the test unless both dumps hold the hold's unreachable route with no
+// source beside the hold's unreachable route from heldSource, so an IPv6 lookup from another source that 5398 refuses is one
+// the mesh's table left unanswered while the hold's route with no source stood in it.
+func heldDuring(t *testing.T, cell heldCell, state string, lookups []heldLookup) []heldSample {
+	t.Helper()
+	if !cell.sourced {
+		return heldAnswers(lookups)
+	}
+	host := netip.PrefixFrom(heldHost[6], 128)
+	before := heldMeshRoutes(t, heldHost[6])
+	samples := heldAnswers(lookups)
+	after := heldMeshRoutes(t, heldHost[6])
+	for _, dump := range [][]heldMeshRoute{before, after} {
+		t.Logf("held %s %s mesh table at %s: %v", cell.name, state, host, dump)
+		for _, want := range []heldMeshRoute{{kind: unix.RTN_UNREACHABLE, destination: host}, {kind: unix.RTN_UNREACHABLE, destination: host, source: heldSource}} {
+			if !slices.Contains(dump, want) {
+				t.Errorf("the %s daemon's mesh table holds %v at %s, without %v", state, dump, host, want)
+			}
+		}
+	}
+	return samples
 }
 
 // heldRuleEvent is a rule write of the reconciler's protocol the kernel reported: added or deleted, its family, priority,
@@ -519,7 +609,7 @@ func heldRestart(t *testing.T, cell heldCell) {
 		t.Error("the running daemon's rules hold no unreachable rule at 5398 for a held address")
 	}
 	learned("running")
-	for _, sample := range heldAnswers(lookups) {
+	for _, sample := range heldDuring(t, cell, "running", lookups) {
 		t.Logf("held %s running: %s", cell.name, sample)
 		if !heldEnds(cell, sample.heldLookup, sample.answer) {
 			t.Errorf("the running daemon leaves %s", sample)
@@ -648,7 +738,7 @@ func heldRestart(t *testing.T, cell heldCell) {
 			t.Errorf("ipv%d: 5405 from the uplink's address stands %v after the restart, want %v", family, got, cell.exits())
 		}
 	}
-	for _, sample := range heldAnswers(lookups) {
+	for _, sample := range heldDuring(t, cell, "restarted", lookups) {
 		t.Logf("held %s restarted: %s", cell.name, sample)
 		if !heldEnds(cell, sample.heldLookup, sample.answer) {
 			t.Errorf("the restarted daemon leaves %s", sample)
