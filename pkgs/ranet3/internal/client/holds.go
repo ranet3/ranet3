@@ -74,7 +74,9 @@ func (c *Client) noteOverlayMismatch(cfg *config.Config, x *trustdoc.Index) {
 }
 
 // applyHolds hands the speaker and the reconciler the held set, and answers
-// the reconciler's error, which comes once a pass has applied the set where it runs
+// the reconciler's error, which comes once a pass has applied the set where it
+// runs, a *kernel.HoldError where that pass did not read the refusal of every
+// address back standing
 func (c *Client) applyHolds(held []netip.Addr) error {
 	c.held.Store(&held)
 	if c.speaker != nil {

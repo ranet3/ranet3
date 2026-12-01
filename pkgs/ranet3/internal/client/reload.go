@@ -154,10 +154,12 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	// every host address the snapshot allocates outside the local overlay
 	// is held before the snapshot is published, the old set kept beside it
 	// until then, so no address is unheld at any point, and a refusal below
-	// gives the old set back
+	// gives the old set back. Only a refusal of the hold refuses the reload:
+	// a failure elsewhere in the pass is the retry's, and ErrStopping comes
+	// from a reconciler whose stop leaves every hold to the host's routes.
 	previousHeld, nextHeld := c.heldNow(), heldAddresses(cfg, x)
 	if guard := unionOf(previousHeld, nextHeld); !slices.Equal(guard, previousHeld) {
-		if err := c.applyHolds(guard); err != nil {
+		if err := c.applyHolds(guard); errors.As(err, new(*kernel.HoldError)) {
 			_ = c.applyHolds(previousHeld)
 			stage = "hold"
 			result.ApplyFailure(stage)
