@@ -342,6 +342,16 @@ func TestAnswerViewSerial(t *testing.T) {
 	if next := answerView(f.cfg, moved, at, ahead); next.Serial() != ahead.Serial()+1 {
 		t.Fatalf("serial %d after %d with the clock 2^31-1 seconds behind", next.Serial(), ahead.Serial())
 	}
+	// the largest step section 3.1 allows, 2^31-1, is taken as the clock reads
+	if next := answerView(f.cfg, moved, at.Add((1<<31-1)*time.Second), first); next.Serial() != first.Serial()+(1<<31-1) {
+		t.Fatalf("serial %d after %d with the clock 2^31-1 seconds ahead", next.Serial(), first.Serial())
+	}
+	// section 3.2 leaves a pair exactly 2^31 apart undefined, and this
+	// server's choice, not the RFC's, is to read such a clock as no greater
+	// and move to previous+1
+	if next := answerView(f.cfg, moved, at.Add((1<<31)*time.Second), first); next.Serial() != first.Serial()+1 {
+		t.Fatalf("serial %d after %d with the clock 2^31 seconds ahead", next.Serial(), first.Serial())
+	}
 	off := *f.cfg
 	off.Cap.DNS = nil
 	if answerView(&off, x, at, first) != nil || answerView(f.cfg, nil, at, nil) != nil {
