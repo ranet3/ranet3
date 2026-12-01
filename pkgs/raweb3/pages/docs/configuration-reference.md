@@ -1090,9 +1090,13 @@ the hold goes on `lo0` unscoped, as an overlay hold does. Where the local
 `dns.overlay.mismatch` with that `family` and `routing=refused`. A node with no
 local `overlay` covers no signed address, so it holds every one and reaches no
 signed host by its overlay address. A hold ends once the local `overlay` covers
-the address or a snapshot drops it, and a reload holds a new address before it
-publishes the snapshot that signs it. While ranet3 is stopped, held addresses
-follow the host's own routes until the next start's release.
+the address or a snapshot drops it. A reload holds a new address before it
+publishes the snapshot that signs it, and refuses the snapshot only where the
+reconciler's pass does not read the address's pair back, or on macOS its hold on
+`lo0`, a failure elsewhere in the pass being left to the retry. While ranet3 is
+stopped or down, or its reconciler is disabled, held addresses follow the host's
+own routes until the next start, `ranet3 up` or `ranet3 enable reconciler`
+brings the pair back.
 
 ### Limits of `cap.dns`
 
