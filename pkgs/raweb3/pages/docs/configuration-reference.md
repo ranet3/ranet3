@@ -1084,8 +1084,11 @@ each signed host address its local `overlay` does not cover, with `cap.dns` or
 without it. The mesh's table holds the address unreachable and the node
 advertises no route to it. On Linux with `cap.table` the rules at 5397 and 5398
 of [policy rules on Linux](routing.md#policy-rules-on-linux) refuse it where a
-route of main or a lookup from an uplink address would answer it, and on macOS
-the hold goes on `lo0` unscoped, as an overlay hold does. Where the local
+route of main, a lookup from an uplink address or a route of the mesh's table
+covering it would answer it, and on macOS the hold goes on `lo0` unscoped, as an
+overlay hold does. On macOS that route is the whole refusal, so while it is
+missing, after a failed install or another program's delete, the address follows
+the longest other route until a pass puts the route back. Where the local
 `overlay` differs from the signed one in a family the daemon records
 `dns.overlay.mismatch` with that `family` and `routing=refused`. A node with no
 local `overlay` covers no signed address, so it holds every one and reaches no
@@ -1093,7 +1096,7 @@ signed host by its overlay address. A hold ends once the local `overlay` covers
 the address or a snapshot drops it. A reload holds a new address before it
 publishes the snapshot that signs it, and refuses the snapshot only where the
 reconciler's pass does not read the address's pair back, or on macOS its hold on
-`lo0`, a failure elsewhere in the pass being left to the retry. While ranet3 is
+`lo0`, a failure elsewhere in the pass being left to the retry. While RANet3 is
 stopped or down, or its reconciler is disabled, held addresses follow the host's
 own routes until the next start, `ranet3 up` or `ranet3 enable reconciler`
 brings the pair back.

@@ -684,18 +684,18 @@ Tailscale's default base the first block sits below its rules at 5210 to 5270,
 and the second above them, as [sharing a host](coexistence.md#routes-on-linux)
 notes. `<table>` is `cap.table.id`.
 
-| Priority | Rule                                                                 | What it does                                                                               |
-| -------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| 5100     | `fwmark 0x72 goto 5190`                                              | a marked lookup skips 5110                                                                 |
-| 5110     | `to <prefix> lookup <table>`, for each prefix of `overlay`           | an overlay destination reads the mesh's table, every length counted                        |
-| 5190     | `nop`                                                                | where the goto at 5100 lands                                                               |
-| 5397     | `to <address> lookup <table>`, for each held signed host address     | the hold in the mesh's table answers it                                                    |
-| 5398     | `to <address> unreachable`, for each held signed host address        | refuses whatever lookup of it the mesh's table leaves unanswered                           |
-| 5400     | `fwmark 0x72 goto 5490`                                              | a marked lookup skips 5410 to 5430                                                         |
-| 5410     | `lookup main suppress_prefixlength 0`                                | main's table, its routes of /0 skipped                                                     |
-| 5420     | `lookup <table> suppress_prefixlength 7` for IPv4, `15` for IPv6     | the mesh's table, its routes of /7 or shorter for IPv4 and /15 or shorter for IPv6 skipped |
-| 5430     | `from <prefix> lookup <table>`, for every own prefix in no other one | the mesh's table for a lookup from this node's own prefixes, every length counted          |
-| 5490     | `nop`                                                                | where the goto at 5400 lands                                                               |
+| Priority | Rule                                                                                                               | What it does                                                                               |
+| -------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| 5100     | `fwmark 0x72 goto 5190`                                                                                            | a marked lookup skips 5110                                                                 |
+| 5110     | `to <prefix> lookup <table>`, for each prefix of `overlay`                                                         | an overlay destination reads the mesh's table, every length counted                        |
+| 5190     | `nop`                                                                                                              | where the goto at 5100 lands                                                               |
+| 5397     | `to <address> lookup <table> suppress_prefixlength 31` for IPv4, `127` for IPv6, for each held signed host address | the mesh's table, only a route at the address itself counted, so the hold answers it       |
+| 5398     | `to <address> unreachable`, for each held signed host address                                                      | refuses whatever lookup of it the mesh's table leaves unanswered                           |
+| 5400     | `fwmark 0x72 goto 5490`                                                                                            | a marked lookup skips 5410 to 5430                                                         |
+| 5410     | `lookup main suppress_prefixlength 0`                                                                              | main's table, its routes of /0 skipped                                                     |
+| 5420     | `lookup <table> suppress_prefixlength 7` for IPv4, `15` for IPv6                                                   | the mesh's table, its routes of /7 or shorter for IPv4 and /15 or shorter for IPv6 skipped |
+| 5430     | `from <prefix> lookup <table>`, for every own prefix in no other one                                               | the mesh's table for a lookup from this node's own prefixes, every length counted          |
+| 5490     | `nop`                                                                                                              | where the goto at 5400 lands                                                               |
 
 A skipped length skips only a route the lookup found, never an `unreachable`,
 `blackhole` or `prohibit` one.
@@ -706,10 +706,11 @@ as
 gives. A route of main longer than /0 covering such an address would answer it
 at 5410, a lookup from an uplink address at 5405, and in IPv6 the sourced block
 at 5401, so the pair comes ahead of all three and of 5400, and refuses a marked
-lookup too. 5398 refuses whatever lookup of the address the mesh's table leaves
-unanswered: one after a failed install or a later delete of the hold's route,
-and in IPv6 one from another source where the mesh's table holds a route with a
-source at the address as well, which keeps that lookup from the hold's route.
+lookup too. 5397 ends a lookup only at a route of the mesh's table at the
+address itself, which the hold makes unreachable whoever announced it, and 5398
+refuses every other lookup of the address, so no route of the mesh's table
+covering it, such as an exit's default or a peer's prefix, answers it, with the
+hold's route in place or not.
 
 This node's own prefixes are every address `cap.table.addresses` writes, and
 every prefix this node originates, such as one `cap.route` announces, that does
