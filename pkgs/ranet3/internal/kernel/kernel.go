@@ -776,6 +776,9 @@ type Reconciler struct {
 	// reported, a window ending with each such listing. Both belong to the reconcile goroutine.
 	standing      []Rule
 	warnedDeleted warnOnce[Rule]
+	// readRules and readRoutes say the pass under way has read back the rules it leaves standing and the routes the kernel
+	// holds, so SetHeld answers from that pass alone. Both belong to the reconcile goroutine.
+	readRules, readRoutes bool
 	// ending guards ended, which Run sets as it takes the last capability SetTable accepted, so a SetTable after it refuses
 	// rather than hand a capability no withdrawal reads
 	ending sync.Mutex
@@ -822,8 +825,8 @@ type Reconciler struct {
 	firstPass chan struct{}
 	// held is each host address a membership hold refuses routing to, see SetHeld
 	held atomic.Pointer[[]netip.Addr]
-	// holdWake carries a SetHeld's reply to the loop, which answers it after its next pass
-	holdWake chan chan error
+	// holdWake carries a SetHeld's wait to the loop, which answers it after its next pass
+	holdWake chan *heldWait
 	finished chan struct{}
 	// firstPassErr is published before firstPass closes for synchronous starts.
 	firstPassErr atomic.Pointer[error]
@@ -1089,7 +1092,7 @@ func newReconciler(t Table, rt Runtime, addresses []netip.Prefix, src RouteSourc
 		network:   make(chan struct{}, 1),
 		gained:    make(chan struct{}, 1),
 		firstPass: make(chan struct{}),
-		holdWake:  make(chan chan error, 1),
+		holdWake:  make(chan *heldWait, 1),
 		finished:  make(chan struct{}),
 	}
 	if t.Sourced != nil {
@@ -1283,10 +1286,14 @@ func (r *Reconciler) SetTable(t Table, overlay []schema.Prefix, announced []neti
 // routing to, whose exact-key rules every pass derives beside the rest,
 // heldRules's pair, while the mesh's table carries each address's unreachable
 // route from the speaker's hold. Where the reconciler runs it returns once a
-// pass has applied the set and read its rules back, with that pass's error,
-// so a reload guards a key before it publishes the snapshot that allocates
-// it. Where it is off or has not finished its first pass, that pass applies
-// the set.
+// pass has applied the set: nil where that pass read the refusal of every
+// address back standing, and otherwise a *HoldError naming the keys whose
+// refusal it did not (refusalStands), so a reload guards a key before it
+// publishes the snapshot that allocates it. A failure elsewhere in the pass,
+// of a route, an address or another rule, is the retry's and not the hold's,
+// since 5398 refuses the address for as long as the hold stands whatever
+// becomes of the rest. Where it is off or has not finished its first pass,
+// that pass applies the set.
 func (r *Reconciler) SetHeld(addresses []netip.Addr) error {
 	held := slices.Clone(addresses)
 	slices.SortFunc(held, netip.Addr.Compare)
@@ -1300,18 +1307,83 @@ func (r *Reconciler) SetHeld(addresses []netip.Addr) error {
 	default:
 		return nil
 	}
-	done := make(chan error, 1)
+	wait := &heldWait{held: held, done: make(chan error, 1)}
 	select {
-	case r.holdWake <- done:
+	case r.holdWake <- wait:
 	case <-r.finished:
 		return ErrStopping
 	}
 	select {
-	case err := <-done:
+	case err := <-wait.done:
 		return err
 	case <-r.finished:
 		return ErrStopping
 	}
+}
+
+// heldWait is a SetHeld waiting on the loop's next pass: the set it handed
+// over, and where the answer goes
+type heldWait struct {
+	held []netip.Addr
+	done chan error
+}
+
+// HoldError is SetHeld's answer where the pass it waited on did not read the
+// refusal of every held address back standing, naming each such address's
+// host prefix. Besides it SetHeld answers only ErrStopping.
+type HoldError struct {
+	Keys []netip.Prefix
+}
+
+func (e *HoldError) Error() string {
+	keys := make([]string, 0, len(e.Keys))
+	for _, key := range e.Keys {
+		keys = append(keys, key.String())
+	}
+	return "kernel: the pass read back no standing refusal of the held " + strings.Join(keys, ", ")
+}
+
+// heldAnswer is the answer to a SetHeld of held once the pass it waited on has
+// ended: nil where the pass was a stopped reconciler's withdrawal, which
+// applies the set as an off reconciler does, or where it read the refusal of
+// every address back standing, and otherwise a *HoldError
+func (r *Reconciler) heldAnswer(held []netip.Addr, withdrew bool) error {
+	if withdrew {
+		return nil
+	}
+	var missing []netip.Prefix
+	for _, address := range held {
+		if !r.refusalStands(address) {
+			missing = append(missing, netip.PrefixFrom(address, address.BitLen()))
+		}
+	}
+	if missing != nil {
+		return &HoldError{Keys: missing}
+	}
+	return nil
+}
+
+// refusalStands reports whether the pass now ending read address's refusal
+// back standing: where the reconciler writes rules both of heldRules's pair
+// among the rules the pass leaves standing, and elsewhere, as on darwin, which
+// keeps it apart on lo0, the hold's route among the routes the kernel holds. A
+// pass that read neither back reads no refusal standing.
+func (r *Reconciler) refusalStands(address netip.Addr) bool {
+	if r.rules != nil {
+		return r.readRules && !slices.ContainsFunc(heldRules(r.table.ID, []netip.Addr{address}), func(rule Rule) bool {
+			return !slices.Contains(r.standing, rule)
+		})
+	}
+	if !r.readRoutes {
+		return false
+	}
+	key := netip.PrefixFrom(address, address.BitLen())
+	for route := range r.installed {
+		if route.Destination == key && route.Unreachable && !route.Source.IsValid() && !route.Scoped {
+			return true
+		}
+	}
+	return false
 }
 
 // heldNow is the set SetHeld last handed over
@@ -1494,11 +1566,13 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	var replied chan error
 	var keptHold bool
 	// heldReply is a SetHeld waiting on the pass the loop runs next
-	var heldReply chan error
+	var heldReply *heldWait
 	for ctx.Err() == nil {
 		var firstErr error
+		withdrew := false
 		switch {
 		case !r.enabled.Load():
+			withdrew = true
 			// Stopped over the control socket. Every pass converges as a
 			// running one does: the withdrawal lists the rules and the routes
 			// and writes what the stop asks now, the down set of the overlay
@@ -1559,7 +1633,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			replied = nil
 		}
 		if heldReply != nil {
-			heldReply <- firstErr
+			heldReply.done <- r.heldAnswer(heldReply.held, withdrew)
 			heldReply = nil
 		}
 		if r.activeReload != nil {
@@ -1682,6 +1756,7 @@ func (r *Reconciler) settle(ctx context.Context, changed, notify <-chan struct{}
 // with a clean route count and no error at all.
 func (r *Reconciler) reconcile() error {
 	started := time.Now()
+	r.readRules, r.readRoutes = false, false
 	if r.table.Sourced != nil && r.trigger == "enable" {
 		preflight, ok := r.plat.(interface {
 			preflightSourcedOccupancy(Table, string) error
@@ -1957,6 +2032,7 @@ func (r *Reconciler) applyRules(v *ruleView, own []netip.Prefix, exit exitView, 
 		r.standing = nil
 		if !v.broken {
 			r.standing = slices.Clone(v.rules)
+			r.readRules = true
 		}
 	}()
 	if !judged || v.broken {
@@ -2226,6 +2302,7 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 	// when the pass started and every add and delete above was confirmed, so
 	// the sum is exact and costs no second dump.
 	r.installed = held
+	r.readRoutes = true
 	var members []netip.Prefix
 	for route := range held {
 		if route.Cover {

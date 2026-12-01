@@ -79,8 +79,11 @@ func TestHeldPairStandsWhenTheHoldRouteFails(t *testing.T) {
 	held := netip.MustParseAddr("2001:db8:9::9")
 	reconciler.held.Store(&[]netip.Addr{held})
 	routes.Set(netip.Prefix{}, netip.PrefixFrom(held, 128), netstack.Unreachable)
-	fake.failAdd[Route{Destination: netip.PrefixFrom(held, 128), Unreachable: true}] = errors.New("scripted route add failure")
-	_ = reconciler.reconcile()
+	failed := Route{Destination: netip.PrefixFrom(held, 128), Metric: holdMetric, Unreachable: true}
+	fake.failAdd[failed] = errors.New("scripted route add failure")
+	if err := reconciler.reconcile(); err == nil || fake.routes[failed] {
+		t.Fatalf("the pass answered %v with the hold route standing %v, want the scripted failure", err, fake.routes[failed])
+	}
 	for _, rule := range heldPair(held) {
 		if !fake.rules[rule] {
 			t.Errorf("%s does not stand beside a failed hold route", rule)
@@ -97,5 +100,53 @@ func TestSetHeldWithTheReconcilerOffStoresTheSet(t *testing.T) {
 	}
 	if got := reconciler.heldNow(); !slices.Equal(got, []netip.Addr{netip.MustParseAddr("192.0.2.9"), netip.MustParseAddr("2001:db8:9::9")}) {
 		t.Fatalf("held %v", got)
+	}
+}
+
+// SetHeld answers for the pair alone: a pass that fails at a route of the mesh
+// answers nil once the pair of every held address reads back standing, and a
+// pass whose add of a new address's pair fails answers a HoldError naming that
+// address's key alone, the key whose pair stands left out
+func TestSetHeldAnswersForThePairAlone(t *testing.T) {
+	reconciler, routes, fake := harness(t, Table{}, Runtime{Overlay: prefixes(netip.MustParsePrefix("3fff::/20"))})
+	held, added := netip.MustParseAddr("2001:db8:9::9"), netip.MustParseAddr("2001:db8:9::a")
+	unrelated := netip.MustParsePrefix("3fff:1::/48")
+	for _, destination := range []netip.Prefix{netip.PrefixFrom(held, 128), netip.PrefixFrom(added, 128), unrelated} {
+		routes.Set(netip.Prefix{}, destination, netstack.Unreachable)
+	}
+	fake.failAdd[Route{Destination: unrelated, Metric: holdMetric, Unreachable: true}] = errors.New("scripted route add failure")
+	runThroughFirstPass(t, reconciler)
+	if err := reconciler.SetHeld([]netip.Addr{held}); err != nil {
+		t.Fatalf("a pass failing at a route of the mesh answered %v, want nil once the pair stands", err)
+	}
+	if reconciler.Stats().Err == "" {
+		t.Fatal("the pass SetHeld waited on did not fail at the route")
+	}
+	fake.mu.Lock()
+	fake.failAddRule[heldPair(added)[0]] = errors.New("scripted rule add failure")
+	fake.mu.Unlock()
+	err := reconciler.SetHeld([]netip.Addr{held, added})
+	var unheld *HoldError
+	if !errors.As(err, &unheld) || !slices.Equal(unheld.Keys, []netip.Prefix{netip.PrefixFrom(added, 128)}) {
+		t.Fatalf("a pass whose add of the pair of %s failed answered %v, want a HoldError naming its key alone", added, err)
+	}
+}
+
+// Where the reconciler writes no rules, as on darwin, SetHeld answers for the
+// hold's route among the routes the kernel holds
+func TestSetHeldWithoutRulesAnswersForTheHoldRoute(t *testing.T) {
+	table := Table{}.Normalized()
+	fake, routes := newFakeKernel(t), netstack.NewRouteTable()
+	reconciler := newReconciler(table, Runtime{Interface: "ranet0", Overlay: prefixes(netip.MustParsePrefix("3fff::/20"))}, table.Assigned(nil), routes, struct{ platform }{fake})
+	held, refused := netip.MustParseAddr("2001:db8:9::9"), netip.MustParseAddr("2001:db8:9::a")
+	for _, address := range []netip.Addr{held, refused} {
+		routes.Set(netip.Prefix{}, netip.PrefixFrom(address, 128), netstack.Unreachable)
+	}
+	fake.failAdd[Route{Destination: netip.PrefixFrom(refused, 128), Metric: holdMetric, Unreachable: true}] = errors.New("scripted route add failure")
+	runThroughFirstPass(t, reconciler)
+	err := reconciler.SetHeld([]netip.Addr{held, refused})
+	var unheld *HoldError
+	if !errors.As(err, &unheld) || !slices.Equal(unheld.Keys, []netip.Prefix{netip.PrefixFrom(refused, 128)}) {
+		t.Fatalf("a pass whose add of the hold of %s failed answered %v, want a HoldError naming its key alone", refused, err)
 	}
 }
