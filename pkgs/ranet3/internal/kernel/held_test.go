@@ -154,6 +154,96 @@ func TestSetHeldWithoutRulesAnswersForTheHoldRoute(t *testing.T) {
 	}
 }
 
+// Where the reconciler writes rules SetHeld answers for the routes at each
+// held key too: a peer's route a first pass installed at a key, whose delete
+// then fails, stays ahead of the hold's route, so the pass answers a HoldError
+// naming that key alone, the key held beside it whose routes are refusals left
+// out, and nil once the delete lands
+func TestSetHeldAnswersForALiveRouteAtTheHeldKey(t *testing.T) {
+	for _, family := range []struct {
+		name        string
+		overlay     netip.Prefix
+		other, live netip.Addr
+	}{
+		{"ipv4", netip.MustParsePrefix("192.0.2.0/24"), netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")},
+		{"ipv6", netip.MustParsePrefix("2001:db8::/32"), netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("2001:db8::2")},
+	} {
+		t.Run(family.name, func(t *testing.T) {
+			reconciler, routes, fake := harness(t, Table{}, Runtime{Overlay: prefixes(family.overlay)})
+			otherKey, liveKey := netip.PrefixFrom(family.other, family.other.BitLen()), netip.PrefixFrom(family.live, family.live.BitLen())
+			routes.Set(netip.Prefix{}, otherKey, netstack.Unreachable)
+			routes.Set(netip.Prefix{}, liveKey, &netstack.Peer{ID: "example/peer"})
+			reconciler.held.Store(&[]netip.Addr{family.other})
+			runThroughFirstPass(t, reconciler)
+			live := Route{Destination: liveKey, Metric: routeMetric(liveKey, false)}
+			hold := Route{Destination: liveKey, Metric: holdMetric, Unreachable: true}
+			fake.mu.Lock()
+			installed := fake.routes[live]
+			fake.failDel[live] = errors.New("scripted route delete failure")
+			fake.mu.Unlock()
+			if !installed {
+				t.Fatalf("the first pass did not install the peer's route %s", live)
+			}
+			// the speaker's hold makes the key unreachable, and the pass fails to delete the peer's route
+			routes.Set(netip.Prefix{}, liveKey, netstack.Unreachable)
+			err := reconciler.SetHeld([]netip.Addr{family.other, family.live})
+			var unheld *HoldError
+			if !errors.As(err, &unheld) || !slices.Equal(unheld.Keys, []netip.Prefix{liveKey}) {
+				t.Fatalf("a pass that could not delete the peer's route at %s answered %v, want a HoldError naming its key alone", liveKey, err)
+			}
+			fake.mu.Lock()
+			stands := fake.routes[live] && fake.routes[hold]
+			for _, rule := range heldPair(family.live) {
+				stands = stands && fake.rules[rule]
+			}
+			delete(fake.failDel, live)
+			fake.mu.Unlock()
+			if !stands {
+				t.Fatal("the pass did not leave the peer's route beside the hold's route and the pair, which the HoldError rests on")
+			}
+			if err := reconciler.SetHeld([]netip.Addr{family.other, family.live}); err != nil {
+				t.Fatalf("a pass whose delete of the peer's route landed answered %v, want nil", err)
+			}
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			if fake.routes[live] || !fake.routes[hold] {
+				t.Fatalf("after the delete landed the peer's route stands %v and the hold's route %v", fake.routes[live], fake.routes[hold])
+			}
+		})
+	}
+}
+
+// Where the reconciler writes rules and the pass did not read the routes back,
+// SetHeld reads no refusal standing and names every held key, though the pair
+// of each stands, and nil once a pass reads them
+func TestSetHeldNamesEveryKeyWhereThePassReadNoRoutes(t *testing.T) {
+	reconciler, routes, fake := harness(t, Table{}, Runtime{Overlay: prefixes(netip.MustParsePrefix("2001:db8::/32"))})
+	held := []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8::1")}
+	routes.Set(netip.Prefix{}, netip.PrefixFrom(held[1], 128), netstack.Unreachable)
+	runThroughFirstPass(t, reconciler)
+	fake.mu.Lock()
+	fake.failList = errors.New("scripted route listing failure")
+	fake.mu.Unlock()
+	err := reconciler.SetHeld(held)
+	var unheld *HoldError
+	if !errors.As(err, &unheld) || !slices.Equal(unheld.Keys, hostKeys(held)) {
+		t.Fatalf("a pass that listed no routes answered %v, want a HoldError naming every held key", err)
+	}
+	fake.mu.Lock()
+	stands := true
+	for _, rule := range slices.Concat(heldPair(held[0]), heldPair(held[1])) {
+		stands = stands && fake.rules[rule]
+	}
+	fake.failList = nil
+	fake.mu.Unlock()
+	if !stands {
+		t.Fatal("the pair does not stand, so the HoldError does not rest on the unread routes alone")
+	}
+	if err := reconciler.SetHeld(held); err != nil {
+		t.Fatalf("a pass that read the routes back answered %v, want nil", err)
+	}
+}
+
 // walkCounted is seq with each walk of it counted in walks and each element it
 // hands over in visits. A walk after the first hands over nothing, so a
 // validation that walks the readback again for each address still ends soon.
@@ -176,7 +266,9 @@ func walkCounted[T any](seq iter.Seq[T], walks, visits *int) iter.Seq[T] {
 // at the trust document's limits, 131,072 nodes with an IPv4 and an IPv6
 // address each, it reads every rule and every route once, by count rather than
 // by time, and names exactly the addresses whose refusal the readback lacks,
-// a rule of the pair counting only where it matches whole
+// a rule of the pair counting only where it matches whole, and in the same walk
+// of the routes each key at which a route stands that is neither unreachable
+// nor a throw
 func TestHeldValidationWalksEachReadbackOnce(t *testing.T) {
 	var held []netip.Addr
 	v4, v6 := netip.MustParseAddr("10.0.0.0"), netip.MustParseAddr("2001:db8::")
@@ -187,10 +279,27 @@ func TestHeldValidationWalksEachReadbackOnce(t *testing.T) {
 	slices.SortFunc(held, netip.Addr.Compare)
 	// every 4099th address has its refusal broken, by its count among those mod 4
 	broken := func(i int) (int, bool) { return i / 4099 % 4, i%4099 == 0 }
-	var want []netip.Prefix
+	// beside its hold, a throw stands at throwAt's key and a live route with a
+	// source at liveAt's, an IPv6 address, neither of them broken
+	throwAt, liveAt := 1, len(held)-2
+	if _, ok := broken(throwAt); ok || !held[liveAt].Is6() {
+		t.Fatal("throwAt or liveAt is a broken address, or liveAt not an IPv6 one")
+	}
+	if _, ok := broken(liveAt); ok {
+		t.Fatal("liveAt is a broken address")
+	}
+	var want, wantOpen []netip.Prefix
 	for i, address := range held {
-		if _, ok := broken(i); ok {
-			want = append(want, netip.PrefixFrom(address, address.BitLen()))
+		key := netip.PrefixFrom(address, address.BitLen())
+		if kind, ok := broken(i); ok {
+			want = append(want, key)
+			// a broken hold of kind 2 is a route at the key that is not unreachable
+			if kind == 2 {
+				wantOpen = append(wantOpen, key)
+			}
+		}
+		if i == liveAt {
+			wantOpen = append(wantOpen, key)
 		}
 	}
 	// beside the pairs stand the derived rules and the pair of an address outside the held set
@@ -241,6 +350,12 @@ func TestHeldValidationWalksEachReadbackOnce(t *testing.T) {
 				return
 			}
 		}
+		// a throw at a held key opens nothing, and a live route with a source does
+		throw := Route{Destination: netip.PrefixFrom(held[throwAt], held[throwAt].BitLen()), Metric: holdMetric, Throw: true}
+		sourced := Route{Destination: netip.PrefixFrom(held[liveAt], 128), Source: netip.MustParsePrefix("2001:db8:ffff::/48"), Metric: defaultIPv6Metric}
+		if !yield(throw) || !yield(sourced) {
+			return
+		}
 		// an unreachable route covering held addresses is no hold of theirs
 		yield(Route{Destination: netip.MustParsePrefix("10.0.0.0/8"), Metric: holdMetric, Unreachable: true})
 	}
@@ -260,12 +375,15 @@ func TestHeldValidationWalksEachReadbackOnce(t *testing.T) {
 		t.Errorf("the rules' validation named %d keys, want the %d whose pair is broken", len(missing), len(want))
 	}
 	walks, visits = 0, 0
-	missing = missingHoldRoutes(held, walkCounted(iter.Seq[Route](routes), &walks, &visits))
+	missing, open := holdRouteKeys(held, walkCounted(iter.Seq[Route](routes), &walks, &visits))
 	if walks != 1 || visits != routeCount {
 		t.Errorf("the routes' validation walked the readback %d times and read %d of its %d routes, want one walk reading each once", walks, visits, routeCount)
 	}
 	if !slices.Equal(missing, want) {
 		t.Errorf("the routes' validation named %d keys, want the %d whose hold route is broken", len(missing), len(want))
+	}
+	if !slices.Equal(open, wantOpen) {
+		t.Errorf("the routes' validation named %d keys open, want the %d at which a route stands that is neither unreachable nor a throw", len(open), len(wantOpen))
 	}
 }
 

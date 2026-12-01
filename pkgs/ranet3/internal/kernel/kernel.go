@@ -1291,14 +1291,19 @@ func (r *Reconciler) SetTable(t Table, overlay []schema.Prefix, announced []neti
 // address back standing, and otherwise a *HoldError naming the keys whose
 // refusal it did not (heldAnswer), so a reload guards a key before it
 // publishes the snapshot that allocates it. A failure elsewhere in the pass,
-// of a route, an address or another rule, is the retry's and not the hold's.
-// Where the reconciler writes rules the pair alone refuses the address: 5397
-// ends a lookup only at a route of the mesh's table at the address's host key,
-// where the speaker's hold puts its unreachable route, and 5398 refuses every
-// lookup that meets no route there, whatever else the mesh's table or main
-// holds. Where it writes none, as on darwin, the hold's route is the refusal.
-// Where it is off or has not finished its first pass, that pass applies the
-// set.
+// of a route at another key, an address or another rule, is the retry's and
+// not the hold's. Where the reconciler writes rules the pair refuses the
+// address while every route of the mesh's table at its host key is a refusal:
+// 5397 ends a lookup only at a route there, and 5398 refuses every lookup that
+// meets none, whatever else the mesh's table or main holds. The speaker holds
+// every route at a held key unreachable and the pass converges to that, so the
+// refusal it reads back is the pair with no route at the key among the routes
+// it read that is neither unreachable nor a throw. Such a route, a peer's whose
+// delete failed for one, outranks the hold's route by its metric, so 5397 ends
+// a lookup there and the address leaves into the mesh. A route another writer
+// puts at the key opens the address the same way, and no pass reads it back.
+// Where it writes none, as on darwin, the hold's route is the refusal. Where it
+// is off or has not finished its first pass, that pass applies the set.
 func (r *Reconciler) SetHeld(addresses []netip.Addr) error {
 	held := slices.Clone(addresses)
 	slices.SortFunc(held, netip.Addr.Compare)
@@ -1353,20 +1358,23 @@ func (e *HoldError) Error() string {
 // applies the set as an off reconciler does, or where it read the refusal of
 // every address back standing, and otherwise a *HoldError naming each key whose
 // refusal it did not read. Where the reconciler writes rules the refusal is
-// both of heldRules's pair among the rules the pass leaves standing, and
-// elsewhere, as on darwin, which keeps it apart on lo0, the hold's route among
-// the routes the kernel holds. A pass that read neither back reads no refusal
-// standing.
+// both of heldRules's pair among the rules the pass leaves standing, with no
+// route at the address's host key among the routes the kernel holds that is
+// neither unreachable nor a throw, which 5397 would end a lookup at ahead of
+// the hold's route, and elsewhere, as on darwin, which keeps it apart on lo0,
+// the hold's route among the routes the kernel holds. A pass that did not read
+// back each readback the refusal rests on reads no refusal standing.
 func (r *Reconciler) heldAnswer(held []netip.Addr, withdrew bool) error {
 	if withdrew {
 		return nil
 	}
 	missing := hostKeys(held)
 	switch {
-	case r.rules != nil && r.readRules:
-		missing = missingPairs(r.table.ID, held, slices.Values(r.standing))
+	case r.rules != nil && r.readRules && r.readRoutes:
+		_, open := holdRouteKeys(held, maps.Keys(r.installed))
+		missing = unionKeys(held, missingPairs(r.table.ID, held, slices.Values(r.standing)), open)
 	case r.rules == nil && r.readRoutes:
-		missing = missingHoldRoutes(held, maps.Keys(r.installed))
+		missing, _ = holdRouteKeys(held, maps.Keys(r.installed))
 	}
 	if len(missing) > 0 {
 		return &HoldError{Keys: missing}
@@ -1405,24 +1413,38 @@ func missingPairs(id schema.TableID, held []netip.Addr, rules iter.Seq[Rule]) []
 	return missing
 }
 
-// missingHoldRoutes is the host key of each address of held without its hold's
-// route among routes, an unreachable route at that key with no source and
-// unscoped, in held's order, walking routes once as missingPairs walks the
-// rules
-func missingHoldRoutes(held []netip.Addr, routes iter.Seq[Route]) []netip.Prefix {
-	read := make(map[netip.Addr]bool)
+// holdRouteKeys walks routes once, as missingPairs walks the rules, and
+// answers two lists of host keys of held's addresses, each in held's order:
+// unheld, each key without its hold's route among routes, an unreachable route
+// at that key with no source and unscoped, and open, each key at which routes
+// hold a route that is neither unreachable nor a throw, with a source or
+// without
+func holdRouteKeys(held []netip.Addr, routes iter.Seq[Route]) (unheld, open []netip.Prefix) {
+	// read holds a bit for what routes hold at each host key, hold for the hold's
+	// route and live for a route a lookup ends at ahead of it
+	const hold, live = 1, 2
+	read := make(map[netip.Addr]uint8)
 	for route := range routes {
-		if route.Destination.IsSingleIP() && route.Unreachable && !route.Source.IsValid() && !route.Scoped {
-			read[route.Destination.Addr()] = true
+		if !route.Destination.IsSingleIP() {
+			continue
+		}
+		switch address := route.Destination.Addr(); {
+		case route.Unreachable && !route.Source.IsValid() && !route.Scoped:
+			read[address] |= hold
+		case !route.Unreachable && !route.Throw:
+			read[address] |= live
 		}
 	}
-	var missing []netip.Prefix
 	for _, address := range held {
-		if !read[address] {
-			missing = append(missing, netip.PrefixFrom(address, address.BitLen()))
+		key := netip.PrefixFrom(address, address.BitLen())
+		if read[address]&hold == 0 {
+			unheld = append(unheld, key)
+		}
+		if read[address]&live != 0 {
+			open = append(open, key)
 		}
 	}
-	return missing
+	return unheld, open
 }
 
 // heldNow is the set SetHeld last handed over
@@ -1437,6 +1459,27 @@ func (r *Reconciler) heldNow() []netip.Addr {
 // rest of its holds, which darwin does
 type holder interface {
 	holdApart(keys []netip.Prefix)
+}
+
+// unionKeys is each key of a or b in held's order, where a and b each list host
+// keys of held's addresses in held's order, as missingPairs and holdRouteKeys
+// answer, so one walk of held merges them
+func unionKeys(held []netip.Addr, a, b []netip.Prefix) []netip.Prefix {
+	var out []netip.Prefix
+	for _, address := range held {
+		key := netip.PrefixFrom(address, address.BitLen())
+		inA, inB := len(a) > 0 && a[0] == key, len(b) > 0 && b[0] == key
+		if inA {
+			a = a[1:]
+		}
+		if inB {
+			b = b[1:]
+		}
+		if inA || inB {
+			out = append(out, key)
+		}
+	}
+	return out
 }
 
 // hostKeys is each address's host prefix

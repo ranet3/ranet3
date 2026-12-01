@@ -37,17 +37,23 @@ func heldRules(id schema.TableID, held []netip.Addr) []Rule {
 // appendHeldPair appends address's exact-key pair to out in the order a pass
 // adds it: 5398 failing the lookup as unreachable, then 5397 looking the
 // mesh's table up for a route at the address's host key alone, every shorter
-// one suppressed. While the hold's unreachable route is in the mesh's table
-// 5397 ends the lookup there, and wherever it is missing 5398 ends it, whatever
-// else of the mesh's table covers the address, an exit's default or a peer's
-// prefix, so neither a failed install nor a later delete of the route opens the
-// address to main or to the mesh. The speaker holds every route at a held key
-// unreachable, and a suppression never skips an unreachable, blackhole or
-// prohibit route, so such a route covering the address refuses it at 5397 as
-// well. In IPv6 a source-specific route at the host key keeps a lookup from
-// another source off the hold's route, and the kernel answers that lookup from
-// a shorter destination where the table holds one, which the suppression
-// leaves to 5398 too.
+// one suppressed. The pair refuses the address while every route of the mesh's
+// table at its host key is a refusal, which the pass converges to, since the
+// speaker holds every route at a held key unreachable, and SetHeld reads back.
+// While the hold's unreachable route is there 5397 ends the lookup at it, and
+// wherever it is missing 5398 ends it, whatever else of the mesh's table covers
+// the address, an exit's default or a peer's prefix, so neither a failed
+// install nor a later delete of the route opens the address to main or to the
+// mesh. A route at the host key that is neither unreachable nor a throw, a
+// peer's whose delete failed or one another writer puts there, outranks the
+// hold's route by its metric and the suppression keeps it, so it opens the
+// address, and SetHeld names the key of each such route the pass read. A
+// suppression never skips an unreachable, blackhole or prohibit route, so such
+// a route covering the address refuses it at 5397 as well. In IPv6 a
+// source-specific route at the host key keeps a lookup from another source off
+// the hold's route, and the kernel answers that lookup from a shorter
+// destination where the table holds one, which the suppression leaves to 5398
+// too.
 func appendHeldPair(out []Rule, id schema.TableID, address netip.Addr) []Rule {
 	family, key := familyOf(address), schema.PrefixFrom(netip.PrefixFrom(address, address.BitLen()))
 	return append(out,
