@@ -214,6 +214,13 @@ let
       ) config.systemd.network.config.networkConfig
     );
   withNetworkd = host true { };
+  # the unit's ambient capabilities and its bounding set, each joined by spaces and the two by a bar
+  capabilityNames =
+    config:
+    let
+      service = config.systemd.services.ranet3.serviceConfig;
+    in
+    "${toString service.AmbientCapabilities} | ${toString service.CapabilityBoundingSet}";
 in
 runCommand "ranet3-modules"
   {
@@ -251,6 +258,11 @@ runCommand "ranet3-modules"
     );
     networkdOff = foreign (host false { });
     networkdConf = withNetworkd.environment.etc."systemd/networkd.conf".text;
+    # settings with link.port 13000, with cap.dns and without it
+    capabilitiesDNS = capabilityNames (
+      host true { networking.ranet3.settings.cap.dns.zone = "mesh.example.org"; }
+    );
+    capabilitiesPlain = capabilityNames withNetworkd;
     meta.platforms = lib.platforms.linux;
   }
   ''
@@ -362,6 +374,9 @@ runCommand "ranet3-modules"
     networkd "a host with networkd" "$networkdOn" '{"ManageForeignRoutingPolicyRules":false}'
     networkd "a host that sets the rules true" "$networkdOverridden" '{"ManageForeignRoutingPolicyRules":true}'
     networkd "a host without networkd" "$networkdOff" '{}'
+    # the port 53 bind of cap.dns's resolver, granted with cap.dns and not without it, link.port being 1024 or above
+    same "the capabilities with cap.dns" "$capabilitiesDNS" "CAP_NET_ADMIN CAP_NET_BIND_SERVICE | CAP_NET_ADMIN CAP_NET_BIND_SERVICE"
+    same "the capabilities without cap.dns" "$capabilitiesPlain" "CAP_NET_ADMIN | CAP_NET_ADMIN"
     if ! grep -q -x 'ManageForeignRoutingPolicyRules=false' <<< "$networkdConf"; then
       echo "networkd.conf of a host with networkd reads:" >&2
       echo "$networkdConf" >&2
