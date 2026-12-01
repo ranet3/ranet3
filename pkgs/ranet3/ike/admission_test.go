@@ -82,6 +82,8 @@ func runAllocationChild(t *testing.T) bool {
 	t.Helper()
 	const allocationChild = "RANET3_IKE_ALLOCATION_CHILD"
 	if os.Getenv(allocationChild) == t.Name() {
+		// the first GC cycle starts the mark worker goroutines, which allocate, so it runs before any counted window
+		runtime.GC()
 		return false
 	}
 	run := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1", "-test.timeout=1m", "-test.v")
