@@ -1091,7 +1091,8 @@ the hold goes on `lo0` unscoped, as an overlay hold does. Where the local
 local `overlay` covers no signed address, so it holds every one and reaches no
 signed host by its overlay address. A hold ends once the local `overlay` covers
 the address or a snapshot drops it, and a reload holds a new address before it
-publishes the snapshot that signs it.
+publishes the snapshot that signs it. While ranet3 is stopped, held addresses
+follow the host's own routes until the next start's release.
 
 ### Limits of `cap.dns`
 
