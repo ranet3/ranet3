@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"testing"
+	"time"
 
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/schema"
@@ -265,5 +266,52 @@ func TestHeldValidationWalksEachReadbackOnce(t *testing.T) {
 	}
 	if !slices.Equal(missing, want) {
 		t.Errorf("the routes' validation named %d keys, want the %d whose hold route is broken", len(missing), len(want))
+	}
+}
+
+// A SetHeld whose wait the loop takes after a disable is answered by the
+// withdrawal, which applies the set as an off reconciler does, so it answers
+// nil though the pair no longer stands: a pass held on the fake kernel's lock
+// keeps the loop from the wait while SetHeld passes its enabled check and
+// queues it, the disable comes next, and the pass that takes the wait withdraws
+func TestSetHeldDuringADisableIsAnsweredByTheWithdrawal(t *testing.T) {
+	reconciler, routes, fake := harness(t, Table{}, Runtime{Overlay: prefixes(netip.MustParsePrefix("3fff::/20"))})
+	held, added := netip.MustParseAddr("2001:db8:9::9"), netip.MustParseAddr("2001:db8:9::a")
+	for _, address := range []netip.Addr{held, added} {
+		routes.Set(netip.Prefix{}, netip.PrefixFrom(address, 128), netstack.Unreachable)
+	}
+	reconciler.held.Store(&[]netip.Addr{held})
+	runThroughFirstPass(t, reconciler)
+	fake.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			fake.mu.Unlock()
+		}
+	}()
+	reconciler.reload <- struct{}{}
+	waitFor(t, func() bool { return len(reconciler.reload) == 0 })
+	answer := make(chan error, 1)
+	go func() { answer <- reconciler.SetHeld([]netip.Addr{held, added}) }()
+	waitFor(t, func() bool { return len(reconciler.holdWake) == 1 })
+	if err := reconciler.SetEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Unlock()
+	locked = false
+	select {
+	case err := <-answer:
+		if err != nil {
+			t.Fatalf("a SetHeld the withdrawal took answered %v, want nil", err)
+		}
+	case <-time.After(waitBudget):
+		t.Fatal("SetHeld was not answered")
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	for _, rule := range heldPair(held) {
+		if fake.rules[rule] {
+			t.Errorf("%s stands, so the pass that answered did not withdraw", rule)
+		}
 	}
 }
