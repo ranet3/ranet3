@@ -1095,7 +1095,8 @@ local `overlay` covers no signed address, so it holds every one and reaches no
 signed host by its overlay address. A hold ends once the local `overlay` covers
 the address or a snapshot drops it. A reload holds a new address before it
 publishes the snapshot that signs it, and refuses the snapshot only where the
-reconciler's pass does not read the address's pair back, or on macOS its hold on
+reconciler's pass does not read the address's refusal back, its pair with no
+route of the mesh's table at the address but a refusal, or on macOS its hold on
 `lo0`, a failure elsewhere in the pass being left to the retry. While RANet3 is
 stopped or down, or its reconciler is disabled, held addresses follow the host's
 own routes until the next start, `ranet3 up` or `ranet3 enable reconciler`

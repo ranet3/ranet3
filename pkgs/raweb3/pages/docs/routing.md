@@ -707,10 +707,15 @@ gives. A route of main longer than /0 covering such an address would answer it
 at 5410, a lookup from an uplink address at 5405, and in IPv6 the sourced block
 at 5401, so the pair comes ahead of all three and of 5400, and refuses a marked
 lookup too. 5397 ends a lookup only at a route of the mesh's table at the
-address itself, which the hold makes unreachable whoever announced it, and 5398
-refuses every other lookup of the address, so no route of the mesh's table
-covering it, such as an exit's default or a peer's prefix, answers it, with the
-hold's route in place or not.
+address itself, and 5398 refuses every other lookup of the address, so no route
+of the mesh's table covering it, such as an exit's default or a peer's prefix,
+answers it, with the hold's route in place or not. The pair refuses the address
+while every route of the mesh's table at the address itself is a refusal. The
+hold makes each such route unreachable whoever announced it, a pass converges to
+that, and a reload publishes the snapshot only once its pass reads that back, so
+a route there whose delete failed refuses the reload. A route another program
+puts at the address itself, other than a refusal, opens the address the same
+way, and no pass reads it back.
 
 This node's own prefixes are every address `cap.table.addresses` writes, and
 every prefix this node originates, such as one `cap.route` announces, that does
