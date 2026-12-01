@@ -54,6 +54,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"maps"
 	"net/netip"
@@ -1288,7 +1289,7 @@ func (r *Reconciler) SetTable(t Table, overlay []schema.Prefix, announced []neti
 // route from the speaker's hold. Where the reconciler runs it returns once a
 // pass has applied the set: nil where that pass read the refusal of every
 // address back standing, and otherwise a *HoldError naming the keys whose
-// refusal it did not (refusalStands), so a reload guards a key before it
+// refusal it did not (heldAnswer), so a reload guards a key before it
 // publishes the snapshot that allocates it. A failure elsewhere in the pass,
 // of a route, an address or another rule, is the retry's and not the hold's.
 // Where the reconciler writes rules the pair alone refuses the address: 5397
@@ -1350,44 +1351,78 @@ func (e *HoldError) Error() string {
 // heldAnswer is the answer to a SetHeld of held once the pass it waited on has
 // ended: nil where the pass was a stopped reconciler's withdrawal, which
 // applies the set as an off reconciler does, or where it read the refusal of
-// every address back standing, and otherwise a *HoldError
+// every address back standing, and otherwise a *HoldError naming each key whose
+// refusal it did not read. Where the reconciler writes rules the refusal is
+// both of heldRules's pair among the rules the pass leaves standing, and
+// elsewhere, as on darwin, which keeps it apart on lo0, the hold's route among
+// the routes the kernel holds. A pass that read neither back reads no refusal
+// standing.
 func (r *Reconciler) heldAnswer(held []netip.Addr, withdrew bool) error {
 	if withdrew {
 		return nil
 	}
-	var missing []netip.Prefix
-	for _, address := range held {
-		if !r.refusalStands(address) {
-			missing = append(missing, netip.PrefixFrom(address, address.BitLen()))
-		}
+	missing := hostKeys(held)
+	switch {
+	case r.rules != nil && r.readRules:
+		missing = missingPairs(r.table.ID, held, slices.Values(r.standing))
+	case r.rules == nil && r.readRoutes:
+		missing = missingHoldRoutes(held, maps.Keys(r.installed))
 	}
-	if missing != nil {
+	if len(missing) > 0 {
 		return &HoldError{Keys: missing}
 	}
 	return nil
 }
 
-// refusalStands reports whether the pass now ending read address's refusal
-// back standing: where the reconciler writes rules both of heldRules's pair
-// among the rules the pass leaves standing, and elsewhere, as on darwin, which
-// keeps it apart on lo0, the hold's route among the routes the kernel holds. A
-// pass that read neither back reads no refusal standing.
-func (r *Reconciler) refusalStands(address netip.Addr) bool {
-	if r.rules != nil {
-		return r.readRules && !slices.ContainsFunc(heldRules(r.table.ID, []netip.Addr{address}), func(rule Rule) bool {
-			return !slices.Contains(r.standing, rule)
-		})
-	}
-	if !r.readRoutes {
-		return false
-	}
-	key := netip.PrefixFrom(address, address.BitLen())
-	for route := range r.installed {
-		if route.Destination == key && route.Unreachable && !route.Source.IsValid() && !route.Scoped {
-			return true
+// missingPairs is the host key of each address of held whose pair, both rules
+// appendHeldPair writes for it, rules does not hold, in held's order. It walks
+// rules once and looks each address up once, so the work is linear in the held
+// set and the readback, which at the trust document's limits, 131,072 nodes of
+// an IPv4 and an IPv6 address each, come to 262,144 addresses and twice as many
+// hold rules.
+func missingPairs(id schema.TableID, held []netip.Addr, rules iter.Seq[Rule]) []netip.Prefix {
+	// read holds a bit for each rule of an address's pair the readback holds, in
+	// the order appendHeldPair writes them
+	read := make(map[netip.Addr]uint8)
+	var pair [2]Rule
+	for rule := range rules {
+		key := rule.To.Prefix
+		if (rule.Priority != priorityHeldUnreachable && rule.Priority != priorityHeldLookup) || !key.IsSingleIP() {
+			continue
+		}
+		for i, want := range appendHeldPair(pair[:0], id, key.Addr()) {
+			if rule == want {
+				read[key.Addr()] |= 1 << i
+			}
 		}
 	}
-	return false
+	var missing []netip.Prefix
+	for _, address := range held {
+		if whole := uint8(1)<<len(appendHeldPair(pair[:0], id, address)) - 1; read[address] != whole {
+			missing = append(missing, netip.PrefixFrom(address, address.BitLen()))
+		}
+	}
+	return missing
+}
+
+// missingHoldRoutes is the host key of each address of held without its hold's
+// route among routes, an unreachable route at that key with no source and
+// unscoped, in held's order, walking routes once as missingPairs walks the
+// rules
+func missingHoldRoutes(held []netip.Addr, routes iter.Seq[Route]) []netip.Prefix {
+	read := make(map[netip.Addr]bool)
+	for route := range routes {
+		if route.Destination.IsSingleIP() && route.Unreachable && !route.Source.IsValid() && !route.Scoped {
+			read[route.Destination.Addr()] = true
+		}
+	}
+	var missing []netip.Prefix
+	for _, address := range held {
+		if !read[address] {
+			missing = append(missing, netip.PrefixFrom(address, address.BitLen()))
+		}
+	}
+	return missing
 }
 
 // heldNow is the set SetHeld last handed over

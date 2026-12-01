@@ -5,12 +5,14 @@ package kernel
 
 import (
 	"errors"
+	"iter"
 	"net/netip"
 	"slices"
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/schema"
+	"ranet3.com/pkgs/ranet3/trust"
 )
 
 // heldPair is the two rules heldRules writes for address, in the order a pass adds them
@@ -148,5 +150,120 @@ func TestSetHeldWithoutRulesAnswersForTheHoldRoute(t *testing.T) {
 	var unheld *HoldError
 	if !errors.As(err, &unheld) || !slices.Equal(unheld.Keys, []netip.Prefix{netip.PrefixFrom(refused, 128)}) {
 		t.Fatalf("a pass whose add of the hold of %s failed answered %v, want a HoldError naming its key alone", refused, err)
+	}
+}
+
+// walkCounted is seq with each walk of it counted in walks and each element it
+// hands over in visits. A walk after the first hands over nothing, so a
+// validation that walks the readback again for each address still ends soon.
+func walkCounted[T any](seq iter.Seq[T], walks, visits *int) iter.Seq[T] {
+	return func(yield func(T) bool) {
+		*walks++
+		if *walks > 1 {
+			return
+		}
+		for v := range seq {
+			*visits++
+			if !yield(v) {
+				return
+			}
+		}
+	}
+}
+
+// SetHeld's validation walks each readback once however large the held set:
+// at the trust document's limits, 131,072 nodes with an IPv4 and an IPv6
+// address each, it reads every rule and every route once, by count rather than
+// by time, and names exactly the addresses whose refusal the readback lacks,
+// a rule of the pair counting only where it matches whole
+func TestHeldValidationWalksEachReadbackOnce(t *testing.T) {
+	var held []netip.Addr
+	v4, v6 := netip.MustParseAddr("10.0.0.0"), netip.MustParseAddr("2001:db8::")
+	for range trust.MaxEntries {
+		held = append(held, v4, v6)
+		v4, v6 = v4.Next(), v6.Next()
+	}
+	slices.SortFunc(held, netip.Addr.Compare)
+	// every 4099th address has its refusal broken, by its count among those mod 4
+	broken := func(i int) (int, bool) { return i / 4099 % 4, i%4099 == 0 }
+	var want []netip.Prefix
+	for i, address := range held {
+		if _, ok := broken(i); ok {
+			want = append(want, netip.PrefixFrom(address, address.BitLen()))
+		}
+	}
+	// beside the pairs stand the derived rules and the pair of an address outside the held set
+	others := slices.Concat(derivedRules(DefaultTable, nil, nil, exitView{}), heldPair(netip.MustParseAddr("192.0.2.1")))
+	rules := func(yield func(Rule) bool) {
+		for i, address := range held {
+			for j, rule := range heldPair(address) {
+				if kind, ok := broken(i); ok {
+					switch {
+					case kind == 0 && j == 0, kind == 1 && j == 1:
+						continue
+					case kind == 2 && j == 1:
+						rule.Table = DefaultTable + 1
+					case kind == 3 && j == 1:
+						rule.suppress = Suppress{}
+					}
+				}
+				if !yield(rule) {
+					return
+				}
+			}
+		}
+		for _, rule := range others {
+			if !yield(rule) {
+				return
+			}
+		}
+	}
+	routes := func(yield func(Route) bool) {
+		for i, address := range held {
+			route := Route{Destination: netip.PrefixFrom(address, address.BitLen()), Metric: holdMetric, Unreachable: true}
+			if kind, ok := broken(i); ok {
+				switch kind {
+				case 0:
+					continue
+				case 1:
+					route.Scoped = true
+				case 2:
+					route.Unreachable = false
+				case 3:
+					route.Source = netip.MustParsePrefix("2001:db8:20:1::/64")
+					if address.Is4() {
+						route.Source = netip.MustParsePrefix("198.51.100.0/24")
+					}
+				}
+			}
+			if !yield(route) {
+				return
+			}
+		}
+		// an unreachable route covering held addresses is no hold of theirs
+		yield(Route{Destination: netip.MustParsePrefix("10.0.0.0/8"), Metric: holdMetric, Unreachable: true})
+	}
+	ruleCount, routeCount := 0, 0
+	for range rules {
+		ruleCount++
+	}
+	for range routes {
+		routeCount++
+	}
+	walks, visits := 0, 0
+	missing := missingPairs(DefaultTable, held, walkCounted(iter.Seq[Rule](rules), &walks, &visits))
+	if walks != 1 || visits != ruleCount {
+		t.Errorf("the rules' validation walked the readback %d times and read %d of its %d rules, want one walk reading each once", walks, visits, ruleCount)
+	}
+	if !slices.Equal(missing, want) {
+		t.Errorf("the rules' validation named %d keys, want the %d whose pair is broken", len(missing), len(want))
+	}
+	walks, visits = 0, 0
+	missing = missingHoldRoutes(held, walkCounted(iter.Seq[Route](routes), &walks, &visits))
+	if walks != 1 || visits != routeCount {
+		t.Errorf("the routes' validation walked the readback %d times and read %d of its %d routes, want one walk reading each once", walks, visits, routeCount)
+	}
+	if !slices.Equal(missing, want) {
+		t.Errorf("the routes' validation named %d keys, want the %d whose hold route is broken", len(missing), len(want))
 	}
 }
