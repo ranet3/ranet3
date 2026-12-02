@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-11-30
+updated: 2026-12-02
 order: 10
 ---
 
@@ -440,9 +440,10 @@ refusing it: before the first session is live, after `cap.table.grace`, while
 the mesh's defaults are retracted, and after the daemon is killed with `SIGKILL`
 and the tun goes with it, whose rules stay until the next start, while every
 stop that withdraws, a failure's included, withdraws them. A family the tun
-holds no overlay address of, an address inside no prefix of `overlay` counting
-for none, is left out of the mode and runs mode off's rules whatever the mesh's
-table holds, with 5445 and 5450 beside them under
+holds no usable overlay address of, as
+[exit mode on Linux](../routing.md#exit-mode-on-linux) defines, is left out of
+the mode and runs mode off's rules whatever the mesh's table holds, with 5445
+and 5450 beside them under
 [the kill switch](../routing.md#the-kill-switch-on-linux). A lookup of that
 family ends where rows L1 to L12 of
 [where a lookup ends](../routing.md#where-a-lookup-ends-on-linux) give, but
@@ -459,7 +460,7 @@ in place of the mesh's choice: in such a family 5440 is absent, so a lookup ends
 as above, at 5450 under the switch, mode 3's default, and by main under
 `fallback = "uplink"`, and a socket bound to an address of this node's own on
 `lo` meets 5430 and the steered default and leaves by `via`'s exit.
-`status --long` names the family, and an overlay address on the tun, from
+`status --long` names the family, and a usable overlay address on the tun, from
 `cap.table` or another writer, brings mode 2's rules back on the pass it
 [wakes](../routing.md#when-a-pass-runs). Another program's rule ahead of 5440,
 such as Tailscale's at 5270 while it uses an exit node, takes the host's traffic

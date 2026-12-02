@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-11-30
+updated: 2026-12-02
 order: 45
 ---
 
@@ -724,6 +724,11 @@ lookup whose input link is `lo` (net/core/fib_rules.c:284-285 at Linux
 `940de590`): the host's own, and the reverse path check of nftables' `fib`
 expression, which looks up from `lo` in a prerouting chain for a forwarded
 packet too (net/ipv6/netfilter/nft_fib_ipv6.c:212-213 and 33-35).
+
+On Linux, an overlay address of scope host does not address its family for exit
+mode, regardless of `route_localnet`. The reconciler leaves another writer's
+address unchanged. A usable address of the same family beside it still addresses
+the family.
 
 | Priority | Rule                                                                                                                                                      | What it does                                                                                                   |
 | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
@@ -2197,16 +2202,19 @@ These commands show the routes. [Command line](cli.md) lists their flags.
   pass forwarded as `exit mode forwarding br-1 docker0`, each link a `forward`
   entry matched and the pass left out as
   `forward e* skips eth0, the link the IPv4 default leaves by`, and a family the
-  tun holds no overlay address of as
-  `no IPv6 overlay address on the tun, so IPv6 is left out of the mode`, as
-  [limits](design/limits.md#routes-that-carry-the-hosts-own-traffic) counts the
-  family and says where its traffic goes. [When a pass runs](#when-a-pass-runs)
-  lists what wakes the pass that reads the tun again. On macOS under `cap.exit`
-  it names the families whose cover is in as `zero-free cover for ipv4`, and a
-  family left out of the mode as on Linux. On macOS it counts the pieces the
-  last pass's routes put in place of the holds it cut, a piece the platform
-  refused among them, as `31 pieces of cut holds`, and the holds it left whole,
-  as `2 holds left whole past the budget of 4096 pieces`, as
+  tun holds no usable overlay address of as
+  `no usable IPv6 overlay address on the tun, so IPv6 is left out of the mode`,
+  as [limits](design/limits.md#routes-that-carry-the-hosts-own-traffic) counts
+  the family and says where its traffic goes. On Linux a family holding only
+  scope-host overlay addresses is reported as unaddressed, as
+  [exit mode](#exit-mode-on-linux) defines.
+  [When a pass runs](#when-a-pass-runs) lists what wakes the pass that reads the
+  tun again. On macOS under `cap.exit` it names the families whose cover is in
+  as `zero-free cover for ipv4`, and a family left out of the mode as on Linux.
+  On macOS it counts the pieces the last pass's routes put in place of the holds
+  it cut, a piece the platform refused among them, as `31 pieces of cut holds`,
+  and the holds it left whole, as
+  `2 holds left whole past the budget of 4096 pieces`, as
   [holds around live routes](#holds-around-live-routes-on-macos) gives. Under
   `fallback = "none"` it names the switch's state, `holding`, `passing` while an
   exit is live, or `not holding` with the reason the switch does not read back,
