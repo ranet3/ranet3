@@ -62,8 +62,12 @@ session that has just left. The status warning, unlike the event, names only
 live sessions. See [Events](development/debug.md#events).
 
 The router id is random. The speaker keeps it in the state directory
-(`--state-dir`) together with a limit on the seqnos it has sent. A restart
-carries on with the same router id, past every seqno the last run sent.
+(`--state-dir`) together with a limit on the seqnos it has sent. If each needed
+limit is saved and the state file stays readable and names this node, a restart
+keeps that router id and starts past every seqno the last run sent. A file
+naming another node draws a new router id instead. If saving the limit fails,
+the speaker logs and records the failure but still advances its seqno. A crash
+before a successful save may restart with a seqno it already sent.
 
 ## Link cost
 
@@ -167,8 +171,12 @@ segment also originates each egress SID as a `/128` while the exit is ready, as
 
 For each prefix, the speaker selects the feasible route with the lowest metric.
 A tie goes to the neighbor whose peer ID sorts first. The feasibility condition
-of RFC 8966 section 3.5.1 keeps the mesh free of loops, and an unfeasible route
-is never selected.
+of RFC 8966 section 3.5.1 is per origin, and an unfeasible route is never
+selected. It does not prevent a transient cross-origin forwarding cycle when
+competing origins' old advertisements remain at different relays. Such a cycle
+ends when those routes expire. For the same origin, the speaker keeps its
+feasibility distance through the last advertised update's expiry, even if a
+retraction is lost or a reload shortens the update interval.
 
 Selection has hysteresis (RFC 8966 Appendix A.3) with a time constant of 3 Hello
 intervals. The speaker leaves the selected route only for one with a lower
