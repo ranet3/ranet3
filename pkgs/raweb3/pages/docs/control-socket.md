@@ -511,21 +511,24 @@ it at mode 0700 when it is missing. The flag is written beside its final name,
 synced and renamed into place, and the directory is synced after it, so a crash
 leaves the flag as it was or as asked.
 
-The `ranet3 up` command removes the flag before it acts. It then starts every
-dialer, the responder and the speaker at once, and answers without waiting for
-what it hands back. The addresses, rules and routes, and
+The `ranet3 up` command removes the flag before it acts. With sourced rules on
+Linux and the reconciler enabled, it waits for the keyed reconciler pass and
+refuses a failed pass before the speaker, responder or dialers start. Otherwise,
+including when the reconciler is disabled, it starts the mesh and answers
+without waiting for a reconciler pass. If enabled, the reconciler restores the
+addresses, rules and routes, and
 [the kill switch's](routing.md#the-kill-switch-on-linux) chains, or on macOS
 [its rejects](routing.md#the-kill-switch-on-macos), where `fallback = "none"`
-asks for it, come back on the reconciler's next pass, which `up` wakes. On an
-exit node the advertisement, and on Linux the translator's own rules in place of
-the stopped ones, come back on the exit's next pass, which `up` wakes too.
-Unlike a start, which waits for the reconciler's first pass before it dials,
-`up` can dial before the switch is back. A subsystem somebody disabled stays
-disabled. A `down` on a node that is down and an `up` on one that is up succeed
-and say so. While the node is down, `redial`, `rekey`, `enable` and
-`debug probe` are refused with an error saying it is down. A reload applies the
-file and the trust document and leaves the node down, and a peer the reload adds
-is dialed after `up`.
+asks for it, on its next successful pass. `up` wakes the reconciler. On an exit
+node the advertisement, and on Linux the translator's own rules in place of the
+stopped ones, come back on the exit's next pass, which `up` wakes too. Unlike a
+start, which waits for the reconciler's first pass before it dials, `up` without
+keyed admission can dial while the switch is still absent. A subsystem somebody
+disabled stays disabled. A `down` on a node that is down and an `up` on one that
+is up succeed and say so. While the node is down, `redial`, `rekey`, `enable`
+and `debug probe` are refused with an error saying it is down. A reload applies
+the file and the trust document and leaves the node down, and a peer the reload
+adds is dialed after `up`.
 
 ```console
 $ ranet3 down
