@@ -720,10 +720,7 @@ func TestNftablesAnonymousLookupRefusesMutableSubstitution(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := conn.Batch(append(append(initial, made), append(filled, rule)...)); err != nil {
-			if set.Name == mutable.Name && (errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP)) {
-				t.Skipf("kernel refuses a mutable set under the generated name: %v", err)
-			}
-			t.Fatalf("make the lookup of %q: %v", set.Name, err)
+			t.Fatalf("create set %q, fill its elements and attach its lookup rule: %v", set.Name, err)
 		}
 	}
 	write(anonymous, NewTable(unix.NFPROTO_INET, table), chain.Create(unix.NFPROTO_INET))
