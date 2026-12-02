@@ -109,7 +109,15 @@ func (rt *routeTable) observe(key routeKey, adv advertisement, from string, now 
 			entry.owner = from
 		}
 	}
+	// A lost retraction leaves our last finite update usable at a neighbor
+	// until its expiry, even if a reload has since shortened the interval.
 	entry.gcAt = now.Add(sourceGCTime)
+	if until := now.Add(rt.updateExpiry); until.After(entry.gcAt) {
+		entry.gcAt = until
+	}
+	if until := rt.advertisedUntil[key]; until.After(entry.gcAt) {
+		entry.gcAt = until
+	}
 }
 
 // requestSeqno is the sequence number that would make an unfeasible route
@@ -124,10 +132,9 @@ func (rt *routeTable) requestSeqno(key routeKey, adv advertisement) uint16 {
 }
 
 // sweepSources drops feasibility distances whose garbage-collection timer has
-// expired, unconditionally. RFC 8966 section 3.7.3: "When the garbage-collection
-// timer expires, the entry is removed from the source table", with no exception
-// for an entry a route still references, and Appendix B deliberately sets the
-// source GC time longer than the route expiry time so that removal is safe.
+// expired, unconditionally. RFC 8966 section 3.7.3 removes expired entries
+// even while a route references them. observe keeps the timer beyond the
+// expiry of every update we may have sent for this prefix.
 //
 // Keeping a referenced entry would make an unreachable prefix permanent. A
 // neighbor whose path genuinely worsens advertises a metric this node has
