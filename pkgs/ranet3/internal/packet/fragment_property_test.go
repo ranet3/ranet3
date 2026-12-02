@@ -194,7 +194,9 @@ func TestFragmentsReassembleToThePacket(t *testing.T) {
 				chunk := (mtu - ipv4HeaderLen - len(options.written)) &^ (fragmentUnit - 1)
 				for _, data := range []int{0, 1, chunk - 1, chunk, chunk + 1, 3*chunk - 1, 3 * chunk, 3*chunk + 1} {
 					check(t, options, 0, 0, data, mtu, outer)
-					check(t, options, moreFragments|5, 0x1234, data, mtu, outer)
+					if data > 0 && data%fragmentUnit == 0 {
+						check(t, options, moreFragments|5, 0x1234, data, mtu, outer)
+					}
 				}
 			}
 		}
@@ -218,10 +220,14 @@ func TestFragmentsReassembleToThePacket(t *testing.T) {
 		}
 		options.pad()
 		headerLen := ipv4HeaderLen + len(options.written)
+		more := hegel.Draw(ht, hegel.Booleans())
 		data := hegel.Draw(ht, pbt.Spanning(0, maxDatagram-headerLen))
-		offset := hegel.Draw(ht, pbt.Spanning(0, (maxDatagram-data)/fragmentUnit))
+		if more {
+			data = max(fragmentUnit, data&^(fragmentUnit-1))
+		}
+		offset := hegel.Draw(ht, pbt.Spanning(0, (maxDatagram-headerLen-data)/fragmentUnit))
 		field := uint16(offset)
-		if hegel.Draw(ht, hegel.Booleans()) {
+		if more {
 			field |= moreFragments
 		}
 		if hegel.Draw(ht, hegel.Booleans()) {
@@ -254,6 +260,8 @@ func TestFragmentsAreRefusedForWhatCannotBeCut(t *testing.T) {
 		{"an option of length 0", ipv4Packet([]byte{0x83, 0, 0, 0}, 0, 0, 2000), 1280, 20},
 		{"an option with no length", ipv4Packet([]byte{optionNOP, optionNOP, optionNOP, 0x83}, 0, 0, 2000), 1280, 23},
 		{"data past the largest datagram", ipv4Packet(nil, fragmentOffset, 0, 2000), 1280, 0},
+		{"reassembled data and header exceed IPv4 length", ipv4Packet(nil, fragmentOffset-1, 0, 8), 68, 0},
+		{"nonfinal fragment with unaligned data", ipv4Packet(nil, moreFragments, 0, 9), 68, 0},
 		{"no room for 8 bytes past the longest header", ipv4Packet(bytes.Repeat([]byte{optionNOP}, 40), 0, 0, 2000), 67, 0},
 		{"anything but IPv4", append([]byte{0x60}, make([]byte, 1999)...), 1280, 0},
 		{"a packet longer than its total length", append(ipv4Packet(nil, 0, 0, 2000), 0), 1280, 0},
