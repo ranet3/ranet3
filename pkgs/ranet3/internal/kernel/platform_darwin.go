@@ -32,7 +32,8 @@ import (
 // it go with the process that created it, so a route out of it with this shape
 // is this process's, and one another program wrote there is withdrawn with the
 // rest. That rests on one condition: nothing else writes routes out of a utun
-// ranet3 created. Give it a device no other daemon writes.
+// ranet3 created. Give it a device no other daemon writes. RTF_PROTO1 and
+// RTF_PROTO2 are not reserved for this process and confer no ownership.
 //
 // The kernel's own entries for the interface are excluded by shape. An address
 // creates a host route whose gateway is the address, and the per-interface
