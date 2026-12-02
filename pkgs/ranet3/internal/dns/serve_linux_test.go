@@ -29,12 +29,12 @@ const (
 // address, beside a tun that stands for the mesh's and stays open, so its link
 // has the carrier a resolver needs to route a zone over it. It runs only in
 // the VM check of the native resolver paths, which names its report file in
-// RANET3_DNS_VM, ends it by creating that file's name with .stop added, and
+// RANET3_DNS_REPORT, ends it by creating that file's name with .stop added, and
 // reads what each listener answered from the report.
 func TestServeForNativePaths(t *testing.T) {
-	report := os.Getenv("RANET3_DNS_VM")
+	report := os.Getenv("RANET3_DNS_REPORT")
 	if report == "" {
-		t.Skip("the VM check of the native resolver paths runs this, naming its report file in RANET3_DNS_VM")
+		t.Skip("the VM check of the native resolver paths runs this, naming its report file in RANET3_DNS_REPORT")
 	}
 	tun, err := openTUN(serveLink)
 	if err != nil {
@@ -60,7 +60,7 @@ func TestServeForNativePaths(t *testing.T) {
 		}
 		defer l.close()
 	}
-	if err := os.WriteFile(report, []byte("listening\n"), 0o644); err != nil {
+	if err := os.WriteFile(report, fmt.Appendf(nil, "listening\npid %d\n", os.Getpid()), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(serveFor)

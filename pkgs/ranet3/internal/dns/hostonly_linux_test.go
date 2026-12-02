@@ -8,11 +8,16 @@ package dns
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,6 +25,110 @@ import (
 
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 )
+
+func TestMain(m *testing.M) { netnstest.Main(nativeCheck{m}) }
+
+type nativeCheck struct{ *testing.M }
+
+func (m nativeCheck) Run() int {
+	if code, requested := runNativeCheck(); requested {
+		return code
+	}
+	return m.M.Run()
+}
+
+// the command inherits Main's authenticated origin without recursively requesting itself
+func runNativeCheck() (int, bool) {
+	command, present := os.LookupEnv("RANET3_DNS_VM")
+	if !present {
+		return 0, false
+	}
+	if os.Getuid() != 0 {
+		fmt.Fprintln(os.Stderr, "dns: refusing the native resolver fixture: needs root inside the test fence")
+		return 1, true
+	}
+	if err := os.Unsetenv("RANET3_DNS_VM"); err != nil {
+		fmt.Fprintf(os.Stderr, "clear native resolver command: %v\n", err)
+		return 1, true
+	}
+	var argv []string
+	if err := json.Unmarshal([]byte(command), &argv); err != nil || len(argv) == 0 || argv[0] == "" {
+		fmt.Fprintln(os.Stderr, "native resolver command must be a nonempty argument list")
+		return 1, true
+	}
+	if skip, err := netnstest.ClaimProcess(); err != nil || skip != "" {
+		fmt.Fprintf(os.Stderr, "dns: refusing the native resolver fixture: %s %v\n", skip, err)
+		return 1, true
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		if exit, ok := err.(*exec.ExitError); ok && exit.Exited() {
+			return exit.ExitCode(), true
+		}
+		fmt.Fprintf(os.Stderr, "native resolver command: %v\n", err)
+		return 1, true
+	}
+	return 0, true
+}
+
+// the unfenced probe reaches the VM entry before Main authenticates its origin
+func init() {
+	if os.Getenv("RANET3_DNS_UNFENCED_PROBE") == "" {
+		return
+	}
+	if err := os.Unsetenv("RANET3_DNS_UNFENCED_PROBE"); err != nil {
+		fmt.Fprintf(os.Stderr, "clear unfenced native resolver probe: %v\n", err)
+		os.Exit(1)
+	}
+	code, requested := runNativeCheck()
+	if !requested {
+		fmt.Fprintln(os.Stderr, "unfenced native resolver probe has no command")
+		os.Exit(1)
+	}
+	os.Exit(code)
+}
+
+func TestNativeFixtureRefusesRootWithoutAnAuthenticatedOrigin(t *testing.T) {
+	t.Setenv("RANET3_DNS_VM", `["/proc/self/exe","-test.run=^$"]`)
+	t.Setenv("RANET3_DNS_UNFENCED_PROBE", "1")
+	child := exec.CommandContext(t.Context(), "/proc/self/exe", "-test.run=^$")
+	child.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNET,
+		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
+		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
+	}
+	for _, variable := range os.Environ() {
+		if !strings.HasPrefix(variable, "RANET3_NETNS_") {
+			child.Env = append(child.Env, variable)
+		}
+	}
+	out, err := child.CombinedOutput()
+	var status *exec.ExitError
+	if !errors.As(err, &status) || status.ExitCode() != 1 ||
+		!strings.Contains(string(out), "dns: refusing the native resolver fixture:") ||
+		!strings.Contains(string(out), "netnstest.Main") {
+		t.Fatalf("the root native fixture without Main's origin exited with %v, want the fence's refusal:\n%s", err, out)
+	}
+}
+
+func TestNativeFixtureRefusesAnUnprivilegedProcess(t *testing.T) {
+	t.Setenv("RANET3_DNS_VM", "1")
+	child := exec.Command("/proc/self/exe", "-test.run=^TestServeForNativePaths$", "-test.count=1")
+	if os.Geteuid() == 0 {
+		child.SysProcAttr = &syscall.SysProcAttr{
+			Cloneflags:  syscall.CLONE_NEWUSER,
+			UidMappings: []syscall.SysProcIDMap{{ContainerID: 1, HostID: os.Getuid(), Size: 1}},
+			GidMappings: []syscall.SysProcIDMap{{ContainerID: 1, HostID: os.Getgid(), Size: 1}},
+		}
+	}
+	out, err := child.CombinedOutput()
+	var status *exec.ExitError
+	if !errors.As(err, &status) || status.ExitCode() != 1 ||
+		!strings.Contains(string(out), "dns: refusing the native resolver fixture:") {
+		t.Fatalf("the unprivileged native fixture exited with %v, want an isolation refusal:\n%s", err, out)
+	}
+}
 
 // The host's namespace holds a tun with the overlay addresses, as cap.table
 // assigns them, and a veth to a LAN host's namespace. The listener binds port
