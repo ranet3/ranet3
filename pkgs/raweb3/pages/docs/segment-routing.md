@@ -70,8 +70,10 @@ too, or every SID it steers through refuses its packets. The loader refuses a
 local segment without `overlay`, and one beside an overlay holding no IPv6
 prefix, which would refuse every packet. Every platform loads `overlay`, so a
 node on macOS holds `End` and `End.DT46` segments, checked by the outer source
-as on Linux, though no filter drops a forged overlay source there before the
-check. A reload that changes the overlay rebuilds the table of SIDs in place.
+as on Linux. With `overlay` configured, macOS also runs a PF antispoof filter:
+it drops a forged overlay source arriving from outside the mesh before that
+packet reaches a SID, subject to the carve-outs and exemptions above. A reload
+that changes the overlay rebuilds the table of SIDs in place.
 
 A node parses a packet only when its destination is one of its SIDs. It accepts
 a reduced header, which leaves out the segment the destination address already
@@ -186,9 +188,14 @@ and the mesh routes a reply to its inner packet, as an exit's
 packet failing any of these checks but the first is never answered. One the list
 refuses counts as refused. Past the list, the drop of an inner Not-ECT packet
 that arrived under an outer CE counts such a packet as dropped. Past that drop,
+an inner IPv4 packet whose header checksum fails, whose header length is less
+than 20 bytes, or whose total length is below that header or exceeds the
+delivered inner bytes counts as dropped in Segments and invalid in Transit, not
+refused. This check precedes the route and exit checks. Past it,
 [transit](routing.md#transit) gives the mapped-source and group checks and their
-counts. A packet failing a remaining check above counts as refused. The list is
-required since an exit carrying any source would be an open proxy.
+counts. A packet failing a remaining source or destination check above counts as
+refused. The list is required since an exit carrying any source would be an open
+proxy.
 
 Egress carries nothing for the mesh. Past those checks, an inner packet whose
 destination lies inside `overlay`, or that the mesh routes itself, counts as
