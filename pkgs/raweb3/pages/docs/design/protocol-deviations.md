@@ -508,6 +508,12 @@ while `kex` holds it and the offer holds it, so a peer's scheduled rekey in the
 SA's group costs no round trip. That holds for an IKE SA and for a Child SA the
 peer keyed with key exchanges of its own.
 
+After only 1 end reloads a joined IKE SA's `kex` to classical entries, the 2
+ends can refuse each other's IKE SA rekeys with `NO_PROPOSAL_CHOSEN` until the
+lifetime ends the session.
+[One-sided kex reload](limits.md#one-sided-kex-reload) gives both refusals and
+the operator's choice of reloading both ends or waiting for the lifetime.
+
 A peer's Child SA creation or rekey can run key exchanges for PFS with any `kex`
 entry. A Child SA rekey this node starts runs no key exchange and derives keys
 from the IKE SA alone, and a Child SA the peer keyed with key exchanges of its

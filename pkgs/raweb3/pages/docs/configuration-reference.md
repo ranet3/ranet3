@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-11-30
+updated: 2026-12-02
 order: 35
 ---
 
@@ -747,6 +747,13 @@ of it is already due, under way or backing off, which goes on its own timer
 under the lists then in force. A Child SA whose IKE SA is rekeyed for the same
 reload waits for that rekey to end or fail. An IKE SA whose PRF they leave out
 is deleted, and a new handshake replaces it.
+
+A reload to classical-only `kex` at 1 end can leave both ends refusing each
+other's IKE SA rekeys with `NO_PROPOSAL_CHOSEN`, keeping the joined IKE SA until
+its lifetime ends the session.
+[One-sided kex reload](design/limits.md#one-sided-kex-reload) describes when
+this happens and how to proceed by reloading both ends or waiting for the
+lifetime.
 
 ## `cap.egress`
 

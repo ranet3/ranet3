@@ -1028,6 +1028,24 @@ that draws it again, where that is smaller, never under the floor. A responder
 behind such a hop thereby follows the initiator's step, and the first answer to
 a request in fragments already fits the datagrams that request came in.
 
+## One-sided kex reload
+
+An IKE SA of `x25519+mlkem768` cannot rekey after only 1 end reloads
+`cap.crypto.ike.kex` to classical entries while the other still lists
+`x25519+mlkem768`. The reloaded end offers only classical entries, which the
+unchanged end refuses because its rekeys must keep ML-KEM-768. The unchanged end
+offers only entries joining ML-KEM-768, which the reloaded end no longer
+permits. Both answer `NO_PROPOSAL_CHOSEN`. The refused rekeys leave the session
+on its existing joined IKE SA and retry with
+[backoff](../configuration-reference.md#capcryptorekeyretry).
+
+Reload both ends with lists that permit a common classical entry to let rekey
+proceed, or wait for the existing IKE SA's
+[lifetime](../configuration-reference.md#capcryptorekey) to end the session and
+the dialing node to reconnect under the new lists. Waiting does not end an IKE
+SA whose lifetime is disabled. A one-sided reload therefore leaves a session
+interruption at the lifetime unless the lists are reconciled before it.
+
 ## ML-KEM and the path
 
 A kex entry joined by `mlkem768` or `mlkem1024` adds 1 `IKE_INTERMEDIATE`
