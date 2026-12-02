@@ -80,7 +80,7 @@ func (m *Mesh) Explain(raw []byte) Explanation {
 		verdict = RouteNone
 	}
 	e.Match = match
-	if verdict != RouteLocal && version == 4 && !packet.HeaderValid(raw) {
+	if version == 4 && !packet.HeaderValid(raw) {
 		return e.decided(sessionSite(nil, TraceDrop, transitInvalid))
 	}
 	switch verdict {
