@@ -270,6 +270,8 @@ away than its lease, or the site behind a gateway that
   outside exempts nothing, since the filter drops only an overlay source, and
   the loader refuses it, as it refuses a `*` anywhere but last, a name of `*`
   alone, which the shared list says, and a block exempting nothing.
+  Interface names containing a NUL byte are refused, since the native match
+  would see only the bytes before it.
 - Each node address of this node inside an exemption, a host prefix `cap.route`
   announces or an address `cap.table` writes, joins `carved4` or `carved6`. So
   does the part of an exemption that another node's prefix inside the overlay
