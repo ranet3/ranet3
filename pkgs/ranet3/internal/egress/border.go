@@ -168,6 +168,8 @@ func (b Border) Validate() error {
 			return fmt.Errorf("egress: %s names every interface, which is cap.antispoof exempt", key)
 		case pattern == "" || strings.Contains(pattern, "*"):
 			return fmt.Errorf("egress: %s is not an interface name, nor one followed by a single trailing *, the only wildcard", key)
+		case strings.ContainsRune(pattern, 0):
+			return fmt.Errorf("egress: %s contains a NUL byte, which terminates the native interface name", key)
 		// IFNAMSIZ less its terminator, on Linux and the BSDs alike
 		case len(pattern) > 15:
 			return fmt.Errorf("egress: %s is %d bytes before any *, and an interface name is at most 15", key, len(pattern))
