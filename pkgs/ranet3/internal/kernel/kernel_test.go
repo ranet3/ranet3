@@ -481,17 +481,18 @@ func TestReconcileLeavesUnchangedRoutesAlone(t *testing.T) {
 	}
 }
 
-// A source-specific route and an ordinary route to the same destination are
-// two kernel routes, not one, which is the distinction RTA_SRC carries.
-func TestReconcileKeepsSourceSpecificAndOrdinaryApart(t *testing.T) {
+// Nondefault source-specific entries cannot create a path in the ordinary
+// policy table, including beside an ordinary entry at the same destination.
+func TestReconcileKeepsSourceSpecificOutOfOrdinaryPolicyTable(t *testing.T) {
 	reconciler, table, fake := harness(t, Table{})
 	table.Set(netip.Prefix{}, prefix("3fff:a::/36"), nil)
 	table.Set(prefix("3fff:a:1::/48"), prefix("3fff:a::/36"), nil)
 	if err := reconciler.reconcile(); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
-	if got := len(fake.snapshot()); got != 2 {
-		t.Fatalf("installed %d routes, want 2", got)
+	want := []Route{{Destination: prefix("3fff:a::/36"), Metric: defaultIPv6Metric}}
+	if got := fake.snapshot(); !slices.Equal(got, want) {
+		t.Fatalf("ordinary policy table = %v, want %v", got, want)
 	}
 
 	// retracting only the source-specific entry must leave the ordinary one.
@@ -499,7 +500,6 @@ func TestReconcileKeepsSourceSpecificAndOrdinaryApart(t *testing.T) {
 	if err := reconciler.reconcile(); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
-	want := []Route{{Destination: prefix("3fff:a::/36"), Metric: defaultIPv6Metric}}
 	if got := fake.snapshot(); !slices.Equal(got, want) {
 		t.Fatalf("installed %v, want %v", got, want)
 	}
