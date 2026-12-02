@@ -12,8 +12,10 @@
   lib,
   dnsutils,
   iproute2,
+  python3,
   ranet3,
   testers,
+  util-linux,
   writableTmpDirAsHomeHook,
 }:
 
@@ -38,8 +40,13 @@ testers.runNixOSTest {
     environment.systemPackages = [
       dnsutils
       iproute2
+      util-linux
     ];
     services.resolved.enable = true;
+    systemd.services.systemd-resolved = {
+      unitConfig.ConditionPathExists = "/run/netns/dns";
+      serviceConfig.NetworkNamespacePath = "/run/netns/dns";
+    };
     # nothing but the tests writes the machine's links, and no server outside it answers
     networking.useDHCP = false;
     virtualisation.memorySize = 1024;
@@ -51,7 +58,6 @@ testers.runNixOSTest {
 
     start_machines()
     machine.wait_for_unit("multi-user.target")
-    machine.wait_for_unit("systemd-resolved.service")
 
     binary = "${dnsTests}/bin/dns-tests"
     serve = "TestServeForNativePaths"
@@ -66,18 +72,25 @@ testers.runNixOSTest {
     unpassed = [name for name in listed if name not in passed]
     assert not unpassed, f"listed and not passed: {unpassed}"
 
+    def native(command):
+        return machine.succeed(f"ip netns exec dns {command}")
+
     # the listener on each loopback address, beside a tun whose link carries the zone
     report = "/run/dns-serve.report"
-    machine.succeed(f"systemd-run --unit=dns-serve --setenv=RANET3_DNS_VM={report} {binary} -test.v -test.run '^{serve}$'")
+    machine.succeed(f"systemd-run --unit=dns-serve ${python3}/bin/python3 ${./guest.py} {binary} {report}")
     machine.wait_until_succeeds(f"grep -qx listening {report}")
-    machine.succeed("resolvectl dns ranet3 127.0.0.153 ::1")
-    machine.succeed("resolvectl domain ranet3 '~mesh.example.test'")
-    print(machine.succeed("resolvectl status ranet3"))
+    fixture_pid = int(machine.succeed(f"grep '^pid ' {report}").split()[1])
+    machine.succeed(f"ip netns attach dns {fixture_pid}")
+    machine.succeed("systemctl start systemd-resolved.service")
+    machine.wait_for_unit("systemd-resolved.service")
+    native("resolvectl dns ranet3 127.0.0.153 ::1")
+    native("resolvectl domain ranet3 '~mesh.example.test'")
+    print(native("resolvectl status ranet3"))
 
     member = ["192.0.2.7", "2001:db8::7"]
 
     def answers(command, want):
-        out = machine.succeed(command)
+        out = native(command)
         print(f"{command}:\n{out}")
         missing = [address for address in want if address not in out]
         assert not missing, f"{command} answered without {missing}"
@@ -92,13 +105,14 @@ testers.runNixOSTest {
 
     # over TCP: resolved's retry on a truncated answer, glibc's stub with use-vc, and dig +tcp at each address
     answers("resolvectl query --cache=no tc.mesh.example.test", member)
-    answers("RES_OPTIONS=use-vc getent -s hosts:dns ahosts db.mesh.example.test", member)
+    answers("env RES_OPTIONS=use-vc getent -s hosts:dns ahosts db.mesh.example.test", member)
     for server in ["127.0.0.153", "::1"]:
         answers(f"dig @{server} +tcp +short +tries=1 db.mesh.example.test A", member[:1])
         answers(f"dig @{server} +tcp +short +tries=1 db.mesh.example.test AAAA", member[1:])
 
     machine.succeed(f"touch {report}.stop")
     machine.wait_until_fails("systemctl is-active dns-serve")
+    assert machine.succeed("systemctl show dns-serve --property=ExecMainStatus --value").strip() == "0", "native resolver fence or fixture failed"
     print(machine.succeed("journalctl -u dns-serve --no-pager"))
     result = machine.succeed(f"cat {report}")
     print(result)
@@ -108,5 +122,8 @@ testers.runNixOSTest {
         assert counts[address][0] >= 2 and counts[address][1] >= 2, f"{address} answered {counts[address]}, at least dig's two queries over each transport"
     assert sum(tcp for _, tcp in counts.values()) >= 5, f"resolved's retry over TCP reached no listener: {counts}"
     assert "refused offhost 0 unreported 0 busy 0" in result, f"the listener refused a query of this host: {result}"
+    machine.succeed("systemctl stop systemd-resolved.service")
+    assert "dns" in {row.split()[0] for row in machine.succeed("ip netns list").splitlines()}, "the native resolver namespace is missing"
+    machine.succeed("ip netns delete dns")
   '';
 }
