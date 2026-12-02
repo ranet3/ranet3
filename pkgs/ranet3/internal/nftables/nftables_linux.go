@@ -379,11 +379,13 @@ func (c Contents) Read(conn *Conn, tables map[uint8]uint32, proto uint8, owner S
 			}
 		}
 	}
+	var setDump []netlink.Message
 	if len(c.Sets) > 0 {
 		sets, err := conn.Dump(Command(unix.NFT_MSG_GETSET), netlink.PutAttrString(PutNfgenmsg(nil, proto), unix.NFTA_SET_TABLE, c.Sets[0].Table))
 		if err != nil {
 			return Readback{}, fmt.Errorf("dump sets: %w", err)
 		}
+		setDump = sets
 		for _, set := range c.Sets {
 			found := slices.IndexFunc(sets, func(reply netlink.Message) bool {
 				held := DecodeSet(reply)
@@ -449,6 +451,29 @@ func (c Contents) Read(conn *Conn, tables map[uint8]uint32, proto uint8, owner S
 		return Readback{}, fmt.Errorf("dump rules: %w", err)
 	}
 	read.Rules = rules
+	for _, rule := range rules {
+		for _, name := range LookupSets(rule.Expressions) {
+			// A rule-local set is numbered by the kernel. Its name and
+			// elements alone cannot distinguish it from a mutable named set.
+			if !strings.HasPrefix(name, "__set") {
+				continue
+			}
+			if setDump == nil {
+				setDump, err = conn.Dump(Command(unix.NFT_MSG_GETSET), netlink.PutAttrString(PutNfgenmsg(nil, proto), unix.NFTA_SET_TABLE, c.table()))
+				if err != nil {
+					return Readback{}, fmt.Errorf("dump sets: %w", err)
+				}
+			}
+			found := slices.ContainsFunc(setDump, func(reply netlink.Message) bool {
+				set := DecodeSet(reply)
+				return set.Table == c.table() && set.Name == name &&
+					set.Flags&(unix.NFT_SET_ANONYMOUS|unix.NFT_SET_CONSTANT) == unix.NFT_SET_ANONYMOUS|unix.NFT_SET_CONSTANT
+			})
+			if !found {
+				note(fmt.Sprintf("its chain %s's line %s looks up %s, which is not an anonymous constant set", rule.Chain, rule.Spec, name))
+			}
+		}
+	}
 	return read, nil
 }
 

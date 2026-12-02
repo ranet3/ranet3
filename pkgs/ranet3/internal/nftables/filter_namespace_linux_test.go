@@ -690,6 +690,68 @@ func TestNftablesSetNoDumpTellsFromTheOwnersIsMadeAgainByItsOwner(t *testing.T) 
 	}
 }
 
+// A mutable named set with the same keys as an anonymous rule-local set must
+// not read as the filter's set: another writer can change its keys after the
+// read. The rule's expressions alone cannot distinguish the two sets.
+func TestNftablesAnonymousLookupRefusesMutableSubstitution(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	netnstest.EnterEmpty(t)
+	conn := dial(t)
+	const table = "anon_identity"
+	chain := Chain{Table: table, Name: "filter", Hook: NoHook}
+	contents := Contents{Chains: []Chain{chain}}
+	mutable := Set{Table: table, Name: "__set0", ID: 1, KeyType: TypeIfname, KeyLen: unix.IFNAMSIZ}
+	anonymous := Anonymous(table, 1, TypeIfname, unix.IFNAMSIZ, 0)
+	members := []Interval{Key(InterfaceName("lo"))}
+	write := func(set Set, initial ...Request) {
+		t.Helper()
+		made, err := set.Create(unix.NFPROTO_INET)
+		if err != nil {
+			t.Fatal(err)
+		}
+		filled, err := set.Fill(unix.NFPROTO_INET, members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rule, err := chain.Rule(unix.NFPROTO_INET, "match", [][]byte{MetaLoad(unix.NFT_META_IIFNAME), Lookup(set, false), Verdict(Accept)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Batch(append(append(initial, made), append(filled, rule)...)); err != nil {
+			if set.Name == mutable.Name && (errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP)) {
+				t.Skipf("kernel refuses a mutable set under the generated name: %v", err)
+			}
+			t.Fatalf("make the lookup of %q: %v", set.Name, err)
+		}
+	}
+	write(anonymous, NewTable(unix.NFPROTO_INET, table), chain.Create(unix.NFPROTO_INET))
+	read := func() Readback {
+		t.Helper()
+		tables, err := Tables(conn, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := contents.Read(conn, tables, unix.NFPROTO_INET, contents.Scope())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := read(); got.Fault != "" {
+		t.Fatalf("the anonymous constant lookup read back with %q", got.Fault)
+	}
+	if err := conn.Batch([]Request{chain.Flush(unix.NFPROTO_INET)}); err != nil {
+		t.Fatal(err)
+	}
+	write(mutable)
+	got := read()
+	if got.Fault == "" {
+		t.Fatal("a mutable set substituted for the rule-local set read back as ready")
+	}
+}
+
 // Another writer's set made again under the owner's name as an anonymous set,
 // held by a line of that writer's in the owner's chain and holding elements of
 // its choosing, has that line pass a key the owner put in the set. The owner's
