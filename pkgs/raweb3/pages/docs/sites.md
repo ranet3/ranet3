@@ -4,17 +4,16 @@
 title: "A site behind each node"
 description: "Carrying traffic between the LANs behind 2 nodes: the announcements, forwarding, routes back and a check."
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-12-02
 order: 28
 ---
 
 This page carries traffic between 2 sites, the LAN behind node A,
-`example/alpha`, and the LAN behind node B, `example/bravo`. It starts from 2
-Linux nodes with `cap.table` that hold a session and announce their own
-addresses, `203.0.113.1` and `203.0.113.2`, as
-[getting started](getting-started.md#running) gives. Site A is `198.51.100.0/25`
-on A's link `lan0`, where A holds `198.51.100.1`, and site B is
-`198.51.100.128/25` on B's `lan0`, where B holds `198.51.100.129`. Both lie
+`example/alpha`, and the LAN behind node B, `example/bravo`. It starts from the
+2 NixOS hosts in [quick start](quick-start.md), with `cap.table`, a session and
+their own address announcements, `203.0.113.1` and `203.0.113.2`. Site A is
+`198.51.100.0/25` on A's link `lan0`, where A holds `198.51.100.1`, and site B
+is `198.51.100.128/25` on B's `lan0`, where B holds `198.51.100.129`. Both lie
 outside the overlay, `203.0.113.0/24`. A site inside the overlay also takes the
 exemption [a gateway's site](antispoof.md#a-gateways-site) shows.
 
@@ -53,7 +52,7 @@ boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
 [ip-sysctl](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/networking/ip-sysctl.rst?id=940de590b839f71d6dc846160534bf202401b8b7)
 describes the setting. The host's own firewall and its reverse path filtering
 see each forwarded packet as well, and the daemon leaves both as they are, as
-[the packet filter](coexistence.md#the-packet-filter) describes.
+[forwarded traffic](coexistence.md#what-forwarded-traffic-meets) describes.
 
 ## Routing back through each node
 

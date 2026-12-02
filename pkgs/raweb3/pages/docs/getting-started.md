@@ -5,12 +5,13 @@
 title: "Getting started"
 description: "Building the binary, the binary cache and prerequisites for running a node."
 created: 2026-08-17
-updated: 2026-11-29
+updated: 2026-12-02
 order: 20
 ---
 
 [Quick start](quick-start.md) joins 2 NixOS hosts into one mesh, from their keys
-to a session between them. This page builds the binary and runs a node by hand.
+to a session between them. This page builds the binary and lists the startup
+prerequisites.
 
 ## Building
 
@@ -38,13 +39,13 @@ the daemon cannot create stops the start instead.
 
 ## Running
 
-Before the first start, write the configuration and place the node's private
-key and signed trust snapshot it names. Configure the public authority that
-signed the snapshot. An unsigned membership file or an empty authority list
-cannot start the daemon.
-[Trust order](trust.md#order-and-refusals) states the startup refusals. The
-[signed trust commands](cli.md#signed-trust-commands) name the local-file
-interfaces and [configuration](configuration.md) describes the settings.
+Before the first start, write the configuration and place the node's private key
+and signed trust snapshot it names. Configure the public authority that signed
+the snapshot. An unsigned membership file or an empty authority list cannot
+start the daemon. [Trust order](trust.md#order-and-refusals) states the startup
+refusals. The [signed trust commands](cli.md#signed-trust-commands) name the
+local-file interfaces and [configuration](configuration.md) describes the
+settings.
 
 `--config` defaults to `/etc/ranet3/config.toml`.
 [`examples/config.toml`](https://github.com/ranet3/ranet3/blob/master/pkgs/ranet3/examples/config.toml)
