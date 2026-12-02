@@ -147,8 +147,10 @@ type Speaker struct {
 	// raiseOwedTo is the neighbor whose seqno request first owed a raise not
 	// yet made, see seqnoRequestedLocked, and empty where none is owed. A peer
 	// ID is never empty: it is a session's identity.Path.
-	raiseOwedTo   string
-	updatePending bool
+	raiseOwedTo string
+	// lastRequestRaise bounds request-driven raises across all neighbors and prefixes.
+	lastRequestRaise time.Time
+	updatePending    bool
 	// routeLog, malformedLog and badUpdateLog space the selection-change line, the malformed packet warning and the bad Update warning
 	// each is touched only under s.mu
 	routeLog, malformedLog, badUpdateLog spacedLog

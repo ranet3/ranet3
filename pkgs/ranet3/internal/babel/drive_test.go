@@ -31,7 +31,10 @@ func (s *Speaker) handlePacket(n *neighborState, raw []byte) {
 // packet takes. Unlike a pass of the run loop it leaves updatePending and
 // nextUpdate alone.
 func (s *Speaker) flushUpdates() {
-	now := time.Now()
+	s.flushUpdatesAt(time.Now())
+}
+
+func (s *Speaker) flushUpdatesAt(now time.Time) {
 	s.mu.Lock()
 	send := s.emitLocked(s.updateActions(now))
 	s.wakeForPacketLocked()

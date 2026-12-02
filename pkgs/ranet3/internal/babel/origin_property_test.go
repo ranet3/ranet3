@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"hegel.dev/go/hegel"
 
@@ -113,6 +114,7 @@ type originRig struct {
 	asker *netstack.Peer
 	inUse map[[8]byte][]uint16
 	done  []string
+	now   time.Time
 }
 
 func (r *originRig) fail(format string, args ...any) {
@@ -210,12 +212,13 @@ func (r *originRig) use(id [8]byte, seqno uint16) {
 // request delivers one seqno request asking for the seqno in use and ahead more, then builds the update that makes the raise it owes, reporting false where the process ended
 func (r *originRig) request(ahead uint16) bool {
 	p := r.process
+	r.now = r.now.Add(p.speaker.update)
 	origin, held := p.speaker.Origin()
 	packet := EncodePacket([]RawTLV{EncodeSeqnoRequest(SeqnoRequest{
 		AE: AEIPv6, Prefix: originPrefix, Seqno: held + ahead, HopCount: 64, RouterID: origin.RouterID})})
 	if !r.survives(func() {
-		p.speaker.handlePacket(p.neighbor, packet)
-		p.speaker.flushUpdates()
+		p.speaker.receive(p.neighbor.peer, p.neighbor.addr, packet, r.now)
+		p.speaker.flushUpdatesAt(r.now)
 	}) {
 		return false
 	}
