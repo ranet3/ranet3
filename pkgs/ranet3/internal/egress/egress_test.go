@@ -687,6 +687,20 @@ func TestBorderValidateRefusesWhatWouldExemptNothing(t *testing.T) {
 	}
 }
 
+// Exact names must not match only their prefix when the native matcher stops
+// at a NUL. The same restriction applies to wildcard prefixes.
+func TestBorderValidateRefusesNULInInterfaceName(t *testing.T) {
+	overlay := prefixes(t, "198.18.0.0/15")
+	for _, name := range []string{"eth1\x00other", "eth1\x00", "eth\x00*"} {
+		cfg := Border{Overlay: overlay, Antispoof: Antispoof{
+			Interface: map[string]AntispoofInterface{name: {Exempt: overlay}},
+		}}
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "contains a NUL byte") {
+			t.Errorf("%q was refused with %v, want NUL refusal", name, err)
+		}
+	}
+}
+
 // a range prints as nft prints an interval set's element: one address bare, a
 // prefix where one holds exactly its addresses, else its first and last address
 func TestRangeStringPrintsAsNft(t *testing.T) {
