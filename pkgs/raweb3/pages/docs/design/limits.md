@@ -616,7 +616,9 @@ has [its own](#the-kill-switch-on-macos).
   refused where no other line passes it, and falls back to its broadcast, and so
   is a DHCPv6 client's message to a server beyond the LAN under Server Unicast,
   which falls back to `ff02::1:2`.
-- The switch holds from RANet3's start, not from boot. What each stop leaves of
+- The switch holds from RANet3's start, not from boot. The NixOS module starts
+  the daemon after `network-online.target` and loads no earlier filter. Before
+  the daemon starts, RANet3 provides no kill switch. What each stop leaves of
   it, and how to remove that by hand, is in
   [its lifetime](../routing.md#the-kill-switch-on-linux).
 - A TCP connect the chain refuses waits out its retransmissions rather than
