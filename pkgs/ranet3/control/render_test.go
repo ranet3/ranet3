@@ -663,7 +663,7 @@ func TestKernelLineCountsTheCutHolds(t *testing.T) {
 
 // The kernel line names exit mode with the links it forwards, each link a
 // forward entry matched and the mode leaves out with its reason, and each
-// family the tun carries no overlay address of, and says nothing of the mode
+// family the tun carries no usable overlay address of, and says nothing of the mode
 // in mode off.
 func TestKernelLineNamesTheExitModeAndWhatItSkips(t *testing.T) {
 	status := KernelStatus{
@@ -785,7 +785,7 @@ func TestStatusLongKeepsKernelDiagnosticsOffTheShortRow(t *testing.T) {
 				HoldPieces: 31, HoldsWhole: 2, HoldPieceBudget: 4096,
 				Exit: &KernelExit{Unaddressed: []string{"ipv6"}}},
 			want: []string{"31 pieces of cut holds", "2 holds left whole past the budget of 4096 pieces",
-				"zero-free cover for ipv4 and ipv6", "no IPv6 overlay address on the tun"},
+				"zero-free cover for ipv4 and ipv6", "no usable IPv6 overlay address on the tun"},
 		},
 		"fallback and skipped": {
 			kernel: KernelStatus{Where: "table 200 protocol 155", Skipped: 2, Owed: []string{"install 3fff::/20"},

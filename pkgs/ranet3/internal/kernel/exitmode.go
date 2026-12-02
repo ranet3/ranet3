@@ -284,17 +284,20 @@ type ExitStatus struct {
 	Forwarded []string
 	// Skipped is each link a forward entry matched that the mode leaves out
 	Skipped []ForwardSkip
-	// Unaddressed is each family the tun carries no overlay address of, which
-	// the mode leaves out
+	// Unaddressed is each family without an overlay address usable by exit mode,
+	// which the mode leaves out.
 	Unaddressed []Family
 	// Fallback is the switch fallback = "none" asks for, nil under "uplink"
 	Fallback *FallbackStatus
 }
 
+// hostScoper excludes Linux's host-scoped addresses without removing them from ownership reconciliation.
+type hostScoper interface{ hostScoped(netip.Prefix) bool }
+
 // exitPass is mode 2 or 3 as the pass under way derives it, from read, the
 // pass's reading of the network, the tun's addresses as the pass holds them
 // and the mesh's table, and its status, nil in mode off. A family counts as
-// addressed by an address inside an overlay entry alone, whoever wrote it.
+// addressed by an address inside an overlay entry alone, whoever wrote it, except scope host on Linux.
 func (r *Reconciler) exitPass(held []netip.Prefix, snapshot []sadr.Route[*netstack.Peer], read passNetwork) (exitView, *ExitStatus) {
 	mode := r.table.Mode()
 	if mode == nil {
@@ -303,9 +306,10 @@ func (r *Reconciler) exitPass(held []netip.Prefix, snapshot []sadr.Route[*netsta
 	network := read.network
 	forwarded, skipped := expandForward(mode.Forward, r.rt.Interface, network)
 	status := &ExitStatus{Forwarded: forwarded, Skipped: skipped}
+	scopes, scoped := r.plat.(hostScoper)
 	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
 		inOverlay := func(address netip.Prefix) bool {
-			return familyOf(address.Addr()) == family && schema.InsideOverlay(netip.PrefixFrom(address.Addr(), address.Addr().BitLen()), r.rt.Overlay)
+			return familyOf(address.Addr()) == family && (!scoped || !scopes.hostScoped(address)) && schema.InsideOverlay(netip.PrefixFrom(address.Addr(), address.Addr().BitLen()), r.rt.Overlay)
 		}
 		if !slices.ContainsFunc(held, inOverlay) {
 			status.Unaddressed = append(status.Unaddressed, family)

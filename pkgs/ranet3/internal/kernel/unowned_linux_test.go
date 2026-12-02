@@ -118,3 +118,91 @@ func TestUnownedAddressOnRealTunIsWarnedOnceAndLeft(t *testing.T) {
 		}
 	}
 }
+
+func TestNetlinkScopeHostLeavesFamilyUnaddressed(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("a real tun needs root on linux")
+	}
+	netnstest.EnterEmpty(t)
+	conn, err := dialNetlink()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	const device = "ranetscope0"
+	createTUN(t, device)
+	link, err := conn.link(0, device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setLinkFlags(t, conn, link.index, unix.IFF_UP)
+	tbl, rt := platformFor(device)
+	rt.Overlay = exitPassOverlay
+	for _, localnet := range []byte{'0', '1'} {
+		for _, name := range []string{"all", device} {
+			if err := os.WriteFile("/proc/sys/net/ipv4/conf/"+name+"/route_localnet", []byte{localnet}, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, fallback := range []Fallback{FallbackUplink, FallbackNone} {
+			mode := tbl.WithMode(&ExitMode{Fallback: fallback})
+			opened, err := newPlatform(mode, rt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = opened.Close() })
+			plat := opened.(*netlinkPlatform)
+			_, routes, _ := harness(t, mode, rt)
+			r := newReconciler(mode, rt, nil, routes, opened)
+			for _, scope := range []byte{unix.RT_SCOPE_HOST, unix.RT_SCOPE_UNIVERSE, unix.RT_SCOPE_HOST} {
+				for _, overlay := range exitPassOverlay {
+					address := netip.PrefixFrom(overlay.Addr().Next(), overlay.Addr().BitLen())
+					if err := plat.DelAddr(address); err != nil {
+						t.Fatal(err)
+					}
+					body := plat.addrMessage(address)
+					if address.Addr().Is4() {
+						body[3] = scope
+					}
+					if _, err := conn.execute(unix.RTM_NEWADDR, unix.NLM_F_CREATE|unix.NLM_F_EXCL|unix.NLM_F_ACK, body); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := r.reconcile(); err != nil {
+					t.Fatal(err)
+				}
+				var want []Family
+				if scope == unix.RT_SCOPE_HOST {
+					want = []Family{FamilyIPv4}
+				}
+				if status := r.Stats().Exit; status == nil || !slices.Equal(status.Unaddressed, want) {
+					t.Errorf("scope %d: exit status %+v, want unaddressed %v", scope, status, want)
+				}
+				rules, err := plat.Rules()
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkScopeHostRules(t, rules, want, fallback)
+				held, err := plat.Addrs()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, overlay := range exitPassOverlay {
+					address := netip.PrefixFrom(overlay.Addr().Next(), overlay.Addr().BitLen())
+					if !slices.Contains(held, address) || r.owned[address] {
+						t.Error("the pass removed or adopted another writer's address")
+					}
+				}
+			}
+			if err := r.withdraw(nil); err != nil {
+				t.Fatal(err)
+			}
+			for _, overlay := range exitPassOverlay {
+				address := netip.PrefixFrom(overlay.Addr().Next(), overlay.Addr().BitLen())
+				if err := plat.DelAddr(address); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+}

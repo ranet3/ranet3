@@ -277,7 +277,7 @@ func kernelDetailLine(k KernelStatus) string {
 			fmt.Fprintf(&line, ", forward %s skips %s, %s", skip.Entry, skip.Link, skip.Reason)
 		}
 		for _, family := range e.Unaddressed {
-			fmt.Fprintf(&line, ", no %s overlay address on the tun, so %s is left out of the mode", familyLabel(family), familyLabel(family))
+			fmt.Fprintf(&line, ", no usable %s overlay address on the tun, so %s is left out of the mode", familyLabel(family), familyLabel(family))
 		}
 		if f := e.Fallback; f != nil {
 			line.WriteString(", fallback none " + f.State)
