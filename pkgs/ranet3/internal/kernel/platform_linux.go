@@ -44,7 +44,8 @@ type netlinkPlatform struct {
 	sourced atomic.Pointer[Sourced]
 	// The initial pair limit is fixed at admission. Later links add refusal
 	// without withdrawing already admitted pairs.
-	sourcedStarted bool
+	sourcedStarted  bool
+	sourcedVerified bool
 
 	table   Table
 	rt      Runtime
