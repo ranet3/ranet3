@@ -6,6 +6,7 @@ package babel
 import (
 	"encoding/hex"
 	"log/slog"
+	"time"
 )
 
 // Origin carries this node's own routes from one process to the next
@@ -56,14 +57,13 @@ func (s *Speaker) startRunLocked() {
 	s.ran = true
 }
 
-// seqnoRequestedLocked takes a seqno request naming this node's own router id, records it, and reports whether a raise answers it
-// one asking past the seqno of a prefix this node originates owes a raise, RFC 8966 section 3.8.1.2, and owes the prefix a triggered update
-// the raise is made once, as the next update is built, however many requests owe it
-// a peer chooses how many requests it sends, and the section allows one request to move the seqno by one at most
-func (s *Speaker) seqnoRequestedLocked(n *neighborState, key routeKey, asked uint16) bool {
+// seqnoRequestedLocked records a request naming this node and reports whether it needs a newer local seqno.
+// Requests inside the raise limit are discarded, as the protocol deviations page describes.
+func (s *Speaker) seqnoRequestedLocked(n *neighborState, key routeKey, asked uint16, now time.Time) bool {
 	seqno := s.originSeqno
 	_, local := s.originate[key]
-	raise := local && seqnoGT(asked, seqno)
+	requested := local && seqnoGT(asked, seqno)
+	raise := requested && (s.lastRequestRaise.IsZero() || now.Sub(s.lastRequestRaise) >= s.update)
 	s.events.Emit("babel.seqno.requested", n.peer.ID, slog.String("route", describeRoute(key)),
 		slog.Int("asked", int(asked)), slog.Int("seqno", int(seqno)), slog.Bool("raised", raise))
 	if raise {
@@ -72,13 +72,14 @@ func (s *Speaker) seqnoRequestedLocked(n *neighborState, key routeKey, asked uin
 		}
 		s.routes.dirty[key] = struct{}{}
 	}
-	return raise
+	return requested
 }
 
 // raiseOwedLocked makes the raise the requests since the last one owe, before a triggered update or a dump is built
-func (s *Speaker) raiseOwedLocked() {
+func (s *Speaker) raiseOwedLocked(now time.Time) {
 	if s.raiseOwedTo != "" {
 		s.raiseSeqnoLocked(raisedByRequest, s.raiseOwedTo)
+		s.lastRequestRaise = now
 	}
 }
 

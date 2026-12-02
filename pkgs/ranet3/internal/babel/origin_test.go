@@ -246,10 +246,14 @@ func TestRestartedOriginIsFeasibleFarAwayWithoutASeqnoRequest(t *testing.T) {
 	origin.Originate(dest)
 	fabric.flush("c", "b", "a", "d")
 	limit := saved.Limit
+	now := time.Now()
 	for range seqnoLimitAhead {
 		if origin.originSeqno != limit {
-			fabric.inject("c", "b", askSeqno(routerID("c"), dest, origin.originSeqno+1))
-			fabric.flush("c")
+			now = now.Add(origin.update)
+			neighbor := fabric.neighbor("c", "b")
+			origin.receive(neighbor.peer, neighbor.addr, EncodePacket([]RawTLV{askSeqno(routerID("c"), dest, origin.originSeqno+1)}), now)
+			origin.flushUpdatesAt(now)
+			fabric.deliver()
 		}
 	}
 	fabric.flush("c", "b", "a", "d")
@@ -274,5 +278,77 @@ func TestRestartedOriginIsFeasibleFarAwayWithoutASeqnoRequest(t *testing.T) {
 		if asked := seqnoRequestsFor(t, fabric.tlvs(link[0], link[1]), dest); len(asked) != 0 {
 			t.Errorf("%s asked %s for seqnos %+v after the restart", link[0], link[1], asked)
 		}
+	}
+}
+
+func TestSeqnoRequestLoopIsBoundedByUpdateInterval(t *testing.T) {
+	for _, start := range []struct {
+		name  string
+		seqno uint16
+	}{{"ordinary", 10}, {"wrap", 65535}} {
+		t.Run(start.name, func(t *testing.T) {
+			initial := start.seqno
+			id := [8]byte{0x72, 1, 2, 3, 4, 5, 6, 8}
+			bus := events.New()
+			speaker, first, packets := captureSpeaker(t, Config{}, Runtime{RouterID: id, Events: bus})
+			other := newHeldPeer(t, "other", nil)
+			speaker.AddPeer(other.Peer, identity.Identity{})
+			second := speaker.neighbors[other.ID]
+			second.addr = first.addr
+			dest := netip.PrefixFrom(netip.AddrFrom16([16]byte{0x20, 1, 0x0d, 0xb8, 0, 1}), 64)
+			source := netip.PrefixFrom(netip.AddrFrom16([16]byte{0x20, 1, 0x0d, 0xb8, 0, 2}), 64)
+			keys := []routeKey{{dest: dest}, {dest: dest, source: source}}
+			speaker.Originate(dest)
+			speaker.OriginateFrom(dest, source)
+			speaker.SetOrigin(Origin{RouterID: id, Limit: initial - 1}, nil, "")
+			now := time.Now()
+			speaker.flushUpdatesAt(now)
+			packets.reset()
+			request := func(n *neighborState, key routeKey, asked uint16, at time.Time) {
+				t.Helper()
+				speaker.receive(n.peer, n.addr, EncodePacket([]RawTLV{EncodeSeqnoRequest(SeqnoRequest{
+					AE: AEIPv6, Prefix: key.dest, SourcePrefix: key.source,
+					RouterID: id, Seqno: asked, HopCount: 64,
+				})}), at)
+			}
+			for interval := range 3 {
+				at := now.Add(time.Duration(interval) * speaker.update)
+				want := initial + uint16(interval) + 1
+				received := at
+				if interval == 0 {
+					received = at.Add(-speaker.update)
+				}
+				request(first, keys[0], want+5, received)
+				request(second, keys[1], want+5, received)
+				speaker.sendTriggered(at)
+				if _, got := speaker.Origin(); got != want {
+					t.Fatalf("interval %d raised to %d, want %d", interval, got, want)
+				}
+				for i := 1; i < 10; i++ {
+					inside := at.Add(speaker.update * time.Duration(i) / 10)
+					request([]*neighborState{first, second}[i%2], keys[i%2], want+1, inside)
+					speaker.sendTriggered(inside)
+					speaker.flushUpdatesAt(inside)
+					if _, got := speaker.Origin(); got != want {
+						t.Fatalf("request %d inside interval %d raised to %d, want %d", i, interval, got, want)
+					}
+				}
+				packets.reset()
+				request(first, keys[0], want, at.Add(speaker.update-time.Nanosecond))
+				got := updatesIn(t, packets.sent(), dest)
+				if len(got) != 1 || got[0].Seqno != want || got[0].Metric != 0 {
+					t.Fatalf("satisfied request returned %+v, want one local update at %d", got, want)
+				}
+			}
+			raises := 0
+			for _, event := range seqnoEvents(bus, "cause") {
+				if strings.HasPrefix(event, "babel.seqno.raised ") && strings.HasSuffix(event, " cause=request") {
+					raises++
+				}
+			}
+			if raises != 3 {
+				t.Errorf("recorded %d request-driven raises, want 3", raises)
+			}
+		})
 	}
 }

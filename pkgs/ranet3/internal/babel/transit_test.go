@@ -1545,8 +1545,8 @@ const coalescedRequests = 40
 
 // a peer chooses how many seqno requests it sends, eighty to a packet, and RFC 8966 section 3.2.2 asks a node not to raise its own seqno unasked
 // one packet of eighty requests asking ever further past the seqno raises it once, made as the triggered update is built
-// that update goes at once, and forty more requests in packets of their own inside the pacing window that follows raise it once more, at the window's end, in the update sent then
-func TestSeqnoRequestsInOneWindowRaiseTheSeqnoOnce(t *testing.T) {
+// Requests after that update do not queue another raise inside the update interval.
+func TestSeqnoRequestsCoalesceBeforeRaiseAndDiscardDuringInterval(t *testing.T) {
 	speaker, neighbor, packets := captureSpeaker(t, Config{})
 	dest := netip.MustParsePrefix("fd00:a::/64")
 	speaker.Originate(dest)
@@ -1583,8 +1583,8 @@ func TestSeqnoRequestsInOneWindowRaiseTheSeqnoOnce(t *testing.T) {
 	}
 	speaker.sendTriggered(start.Add(pace))
 	updates := updatesIn(t, packets.sent(), dest)
-	if raised := seqno() - before; raised != 2 || len(updates) != 1 || updates[0].Seqno != before+2 {
-		t.Errorf("the window's end raised the seqno to %d past the start and sent %+v, want 2 and one update carrying it", raised, updates)
+	if raised := seqno() - before; raised != 1 || len(updates) != 0 {
+		t.Errorf("the pacing window's end raised the seqno by %d and sent %+v, want 1 and no update", raised, updates)
 	}
 }
 
