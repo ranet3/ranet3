@@ -338,8 +338,8 @@ func (s *Speaker) routeReply(n *neighborState, request RouteRequest, now time.Ti
 // it one hop along a route toward the origin.
 func (s *Speaker) seqnoReply(n *neighborState, request SeqnoRequest, now time.Time) []sendAction {
 	key := routeKey{source: request.SourcePrefix, dest: request.Prefix}
-	if request.RouterID == s.routerID && s.seqnoRequestedLocked(n, key, request.Seqno) {
-		return nil // the triggered update the raise owes the prefix answers it
+	if request.RouterID == s.routerID && s.seqnoRequestedLocked(n, key, request.Seqno, now) {
+		return nil
 	}
 	if _, local := s.originate[key]; local {
 		advertised, spent := s.advertiseTo(n, key, true, now)
