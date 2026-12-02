@@ -503,7 +503,7 @@ type KernelExit struct {
 	Forwarded []string `json:"forwarded,omitempty"`
 	// Skipped is each link a forward entry matched that the mode leaves out
 	Skipped []KernelSkip `json:"skipped,omitempty"`
-	// Unaddressed is each family the tun carries no overlay address of, which
+	// Unaddressed is each family the tun carries no usable overlay address of, which
 	// the mode leaves out
 	Unaddressed []string `json:"unaddressed,omitempty"`
 	// Fallback is the switch cap.exit fallback = "none" asks for, absent under "uplink"

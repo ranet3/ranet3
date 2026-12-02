@@ -46,6 +46,9 @@ type netlinkPlatform struct {
 	// without withdrawing already admitted pairs.
 	sourcedStarted bool
 
+	// hostAddresses belongs to the last complete Addrs listing, on the reconcile goroutine alone.
+	hostAddresses []netip.Prefix
+
 	table   Table
 	rt      Runtime
 	index   uint32
@@ -75,6 +78,7 @@ var (
 	_ auditor     = (*netlinkPlatform)(nil)
 	_ ruler       = (*netlinkPlatform)(nil)
 	_ lengthKeyer = (*netlinkPlatform)(nil)
+	_ hostScoper  = (*netlinkPlatform)(nil)
 	_ looker      = (*netlinkPlatform)(nil)
 )
 
@@ -353,6 +357,7 @@ func (p *netlinkPlatform) DelRoute(route Route) error {
 
 func (p *netlinkPlatform) Addrs() ([]netip.Prefix, error) {
 	var out []netip.Prefix
+	var host []netip.Prefix
 	for _, family := range []uint8{unix.AF_INET, unix.AF_INET6} {
 		// the kernel dumps the tun alone and never flags a dump of one device interrupted
 		// so no change to another device's addresses fails the pass
@@ -363,6 +368,7 @@ func (p *netlinkPlatform) Addrs() ([]netip.Prefix, error) {
 		// a dump naming a tun the kernel no longer holds ends on ENODEV
 		// no address is left on it to release, so it reads as empty
 		if errors.Is(err, unix.ENODEV) {
+			p.hostAddresses = nil
 			return nil, nil
 		}
 		if err != nil {
@@ -371,10 +377,18 @@ func (p *netlinkPlatform) Addrs() ([]netip.Prefix, error) {
 		for _, reply := range replies {
 			if prefix, ok := p.decodeAddr(reply); ok {
 				out = append(out, prefix)
+				if reply.Data[3] == unix.RT_SCOPE_HOST {
+					host = append(host, prefix)
+				}
 			}
 		}
 	}
+	p.hostAddresses = host
 	return out, nil
+}
+
+func (p *netlinkPlatform) hostScoped(address netip.Prefix) bool {
+	return slices.Contains(p.hostAddresses, address)
 }
 
 func (p *netlinkPlatform) decodeAddr(message netlink.Message) (netip.Prefix, bool) {
