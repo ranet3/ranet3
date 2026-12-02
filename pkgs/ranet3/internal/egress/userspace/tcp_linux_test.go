@@ -1165,6 +1165,9 @@ func TestMain(m *testing.M) { netnstest.Main(loopbackReadied{m}) }
 type loopbackReadied struct{ *testing.M }
 
 func (m loopbackReadied) Run() int {
+	if code, requested := runGuestCheck(); requested {
+		return code
+	}
 	if lo, err := net.InterfaceByName("lo"); os.Getuid() == 0 && err == nil && lo.Flags&net.FlagUp == 0 {
 		claimOnce.Do(func() { claimSkip, claimErr = claimProcess() })
 	}

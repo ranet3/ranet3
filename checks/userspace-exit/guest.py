@@ -229,6 +229,19 @@ def jumbogram_receive():
 NAMESPACE = ("links", "addresses", "routes4", "routes6", "rules4", "rules6", "nft")
 
 
+def checked(mode, binary, directory, pattern, empty_path, reference_path, setup):
+    environment = dict(os.environ)
+    assert "USERSPACE_EXIT_VM" not in environment, "userspace VM command is already set"
+    environment["USERSPACE_EXIT_VM"] = json.dumps([
+        sys.executable, __file__, "run", mode, binary, directory, pattern, empty_path, reference_path, setup,
+    ])
+    return subprocess.run(
+        [binary, "-test.run", pattern, "-test.count=1", "-test.v"],
+        cwd=directory,
+        env=environment,
+    ).returncode
+
+
 def run(mode, binary, directory, pattern, empty_path, reference_path, setup):
     initial = state()
     assert all(not row for row in (initial["routes4"], initial["routes6"])), "namespace has routes before the test"
@@ -273,5 +286,6 @@ if __name__ == "__main__":
      "settled": settled,
      "preflight": preflight,
      "reference": lambda: reference(*args),
+     "checked": lambda: sys.exit(checked(*args)),
      "run": lambda: sys.exit(run(*args)),
      "jumbogram_receive": jumbogram_receive}[action]()

@@ -5,7 +5,7 @@
 title: "Testing"
 description: "The unit and property tests, the root-only tests, the Nix checks and CI, the VM tests and the benchmarks."
 created: 2026-08-17
-updated: 2026-11-30
+updated: 2026-12-02
 order: 20
 ---
 
@@ -538,10 +538,13 @@ parent, run in a fresh network namespace. The 3 echo-mapping tests that need
 ICMP datagram sockets and do not allow them in their namespace run in a fresh
 network namespace of their own, whose `ping_group_range` admits root's group. It
 runs the flow-cost test separately. Its binary has no race detector, so none of
-these tests runs under one. It compares each namespace's final links, addresses,
-routes, rules and nftables ruleset with an independent reference, and checks the
-guest's network state after all runs, where a change of nftables counter values
-alone does not fail it. `atelier.toml` excludes this check from CI.
+these tests runs under one. The guest helper runs inside the binary's namespace
+fence, before loopback setup, and starts the tests there with the same checked
+origin. It compares that namespace's final links, addresses, routes, rules and
+nftables ruleset with an independent reference, and checks the guest's network
+state after all runs, where a change of nftables counter values alone does not
+fail it. The transcript accepts only the exact leading fence diagnostic.
+`atelier.toml` excludes this check from CI.
 
 This VM result is a partial pass when either selected test is `NOT COVERED`. The
 check does not credit either test as passed. It prints `NOT COVERED` for

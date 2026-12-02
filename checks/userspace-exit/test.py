@@ -155,6 +155,13 @@ def accept_result(mode, names, missing, short_receive, status, out):
     phone_summary = False
     allowed = set(names) | ({PHONE} if mode == "main" else set())
     for number, line in enumerate(lines, 1):
+        fence = re.fullmatch(
+            r"netnstest: the tests run in net:\[([1-9]\d*)\], a new network namespace, "
+            r"and the run started in net:\[([1-9]\d*)\]", line
+        )
+        if fence:
+            assert number == 1 and fence[1] != fence[2], "unexpected namespace fence diagnostic"
+            continue
         if jumbo:
             if jumbo == "start" and re.fullmatch(
                 r"    udp_linux_test.go:\d+: no jumbogram counted truncated within 5s", line
@@ -260,6 +267,21 @@ def self_test_acceptance():
         raise AssertionError("accepted a namespace comparison failure")
     echo = "".join(f"=== RUN   {name}\n--- PASS: {name} (0.01s)\n" for name in ECHO) + "PASS\n"
     assert accept_result("echo", ECHO, [], "checksum_error", 0, echo) == set()
+    fence = ("netnstest: the tests run in net:[123], a new network namespace, "
+             "and the run started in net:[122]\n")
+    assert accept_result("echo", ECHO, [], "checksum_error", 0, fence + echo) == set()
+    for output in (
+        fence.replace("net:[122]", "net:[123]") + echo,
+        fence.replace("net:[123]", "net:[invalid]") + echo,
+        fence + fence + echo,
+        fence.rstrip("\n") + " unexpected\n" + echo,
+        echo + fence,
+    ):
+        try:
+            accept_result("echo", ECHO, [], "checksum_error", 0, output)
+        except AssertionError:
+            continue
+        raise AssertionError("accepted an invalid namespace fence diagnostic")
     refused = echo.replace(f"--- PASS: {ECHO[0]} (0.01s)",
                            f"    echo_linux_test.go:585: no echo socket for this process: permission denied\n"
                            f"--- SKIP: {ECHO[0]} (0.00s)")
@@ -291,7 +313,7 @@ def run_batch(mode, names, missing, short_receive, setup):
     assert names, f"{mode} selects no test"
     pattern = "^(?:" + "|".join(re.escape(name) for name in names) + ")$"
     cmd = "unshare -n " + guest_command(
-        "run", mode, binary, source, pattern, "/tmp/userspace-empty.json", f"/tmp/userspace-{mode}.json", setup
+        "checked", mode, binary, source, pattern, "/tmp/userspace-empty.json", f"/tmp/userspace-{mode}.json", setup
     )
     status, out = machine.execute(cmd)
     print(out)
