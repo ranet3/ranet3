@@ -1540,6 +1540,14 @@ TIME_WAIT close.
 
 ### Kernel routes
 
+**On macOS the mesh's utun has one route writer.** RANet3 identifies its routes
+by their output interface and shape, not by a reserved protocol bit. Nothing
+else may write routes out of a utun RANet3 created. A matching route another
+program writes there is treated as RANet3's and may be withdrawn. Routes on
+other interfaces and the utun's local, multicast, broadcast, cloned, next-hop
+and blackhole entries are excluded. The loopback rejects and overlay holds have
+their own [ownership rules](../routing.md#the-kill-switch-on-macos).
+
 | Route                                                                                                                                 | What the reconciler does                                                                                                                                                                                |
 | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | An IPv4 source-specific route                                                                                                         | Never installs it, and warns once. The mesh's own table still applies it                                                                                                                                |
