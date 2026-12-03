@@ -130,7 +130,7 @@ func icmpError(offending []byte, source netip.Addr, kind, code uint8, pointer ui
 // originate is icmpError, unfinished being whether it answers a packet the
 // search for an ICMPv6 error stops unfinished in, as answerable has it
 func originate(offending []byte, source netip.Addr, kind, code uint8, pointer uint32, unfinished bool, allow func() bool) []byte {
-	if !answersFrom(source) || !answerable(offending, unfinished) || !allow() {
+	if !answersFrom(source) || !answerable(offending, kind, code, unfinished) || !allow() {
 		return nil
 	}
 	destination := netip.AddrFrom16([16]byte(offending[8:24]))
@@ -152,15 +152,13 @@ func originate(offending []byte, source netip.Addr, kind, code uint8, pointer ui
 	return out
 }
 
-// answerable is RFC 4443 section 2.4 (e): the rules that stop one refused
-// packet turning into many. An ICMPv6 error may not answer another or a
-// redirect, and it may not answer anything addressed to or sent from more than
-// one interface, since every receiver would answer the same packet. Of the
-// sources (e.6) names it knows the unspecified address, a group and
-// subnetRouterLinkLocal.
+// answerable applies RFC 4443 section 2.4 (e), which stops an ICMPv6 error
+// from answering another error or redirect or a multicast source. RFC 8200
+// section 4.2 permits Code 2 for an unrecognized option even when the
+// destination is multicast.
 //
-// Packet Too Big refuses a multicast destination as well, departing from the
-// first exception of (e.3), since the dataplane answers from the packet's
+// Packet Too Big refuses a multicast destination as well, departing from
+// the first exception of (e.3), since the dataplane answers from the packet's
 // destination, which for a group is no address an answer may come from, and
 // the mesh routes no multicast.
 //
@@ -175,13 +173,14 @@ func originate(offending []byte, source netip.Addr, kind, code uint8, pointer ui
 // withhold the answers sections 3.2 and 3.3 require from a packet not shown to
 // be an error. Code 2 passes false: section 3.1 asks it as a SHOULD, so it
 // keeps no such departure.
-func answerable(offending []byte, unfinished bool) bool {
+func answerable(offending []byte, kind, code uint8, unfinished bool) bool {
 	if len(offending) < ipv6HeaderLen || offending[0]>>4 != 6 {
 		return false
 	}
 	from := netip.AddrFrom16([16]byte(offending[8:24]))
 	to := netip.AddrFrom16([16]byte(offending[24:40]))
-	if from.IsUnspecified() || from.IsMulticast() || from == subnetRouterLinkLocal || to.IsMulticast() {
+	if from.IsUnspecified() || from.IsMulticast() || from == subnetRouterLinkLocal ||
+		to.IsMulticast() && (kind != icmpParameterProblem || code != 2) {
 		return false
 	}
 	unanswerable, reached := searchError(offending, maxExtensionHeaders)
