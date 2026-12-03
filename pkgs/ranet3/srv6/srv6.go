@@ -338,6 +338,9 @@ func segmentsLeft(raw []byte, srh int) (uint8, error) {
 // section 2.5's code 8 at its first octet, and any other header in that place
 // is met as in the places before it.
 func walk(raw []byte) (srh, upper int, next byte, err error) {
+	if ipv6HeaderLen+int(binary.BigEndian.Uint16(raw[4:])) != len(raw) {
+		return 0, 0, 0, refuse(icmpErroneousHeader, payloadLengthInIPv6, "the declared payload length differs from the packet")
+	}
 	next, offset, field := raw[6], ipv6HeaderLen, nextHeaderInIPv6
 	for steps := 0; ; steps++ {
 		step, following, end := stepHeader(raw, next, offset)
@@ -455,10 +458,15 @@ func atomicFragment(raw []byte, offset int) bool {
 
 // StepExtension reads the extension header of type kind at offset, RFC 8200
 // section 4, for the header that follows it and where that one starts. It
-// reads only the octets that say so, and reports false when the packet ends
-// before them, so the start it gives may lie past the packet's end.
+// reports false when the length fields do not contain the header's own first
+// two octets or when extra buffer bytes would extend it past the declared payload.
+// The start it gives may lie past a truncated packet's end.
 func StepExtension(raw []byte, kind byte, offset int) (next byte, end int, ok bool) {
-	if len(raw) < offset+2 {
+	if len(raw) < ipv6HeaderLen || len(raw) < offset+2 {
+		return 0, 0, false
+	}
+	limit := ipv6HeaderLen + int(binary.BigEndian.Uint16(raw[4:]))
+	if offset+2 > limit {
 		return 0, 0, false
 	}
 	switch kind {
@@ -469,6 +477,9 @@ func StepExtension(raw []byte, kind byte, offset int) (next byte, end int, ok bo
 		end = offset + 4*(2+int(raw[offset+1]))
 	default:
 		end = offset + extensionUnit*(1+int(raw[offset+1]))
+	}
+	if len(raw) > limit && end > limit {
+		return 0, 0, false
 	}
 	return raw[offset], end, true
 }
