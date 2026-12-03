@@ -190,11 +190,8 @@ func (d *PrefixDecoder) Decode(body []byte) (Update, error) {
 		copy(u.RouterID[8-min(8, len(raw)):], raw[max(0, len(raw)-8):])
 		u.HasRouterID = true
 	}
-	if u.Interval == 0 && metric != MetricInfinity {
-		// RFC 8966 section 4.6.9: the interval "MUST NOT be 0". Honoring one
-		// would expire the route in the pass that learned it, which collapses
-		// the section 3.5.4 hold that keeps a retracted prefix from falling
-		// through to a covering route.
+	if u.Interval == 0 {
+		// RFC 8966 section 4.6.9: the interval "MUST NOT be 0".
 		u.Ignore = true
 	}
 	if ae == AEWildcard && metric != MetricInfinity {
