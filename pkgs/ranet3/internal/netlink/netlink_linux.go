@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"iter"
 	"net/netip"
+	"os"
 	"slices"
 	"time"
 
@@ -24,10 +25,12 @@ import (
 // on a separate socket, so an unsolicited message can never be mistaken for a
 // reply.
 type Conn struct {
-	fd  int
-	pid uint32
-	seq uint32
-	buf []byte
+	fd       int
+	pid      uint32
+	seq      uint32
+	buf      []byte
+	timeout  time.Duration
+	deadline time.Time
 }
 
 // Options set a socket up beyond its protocol
@@ -81,13 +84,43 @@ func bind(fd int, options Options) (*Conn, error) {
 	if !ok {
 		return nil, errors.New("the socket is not a netlink socket")
 	}
-	return &Conn{fd: fd, pid: local.Pid, buf: make([]byte, readSize)}, nil
+	return &Conn{fd: fd, pid: local.Pid, buf: make([]byte, readSize), timeout: options.Timeout}, nil
 }
 
 func (c *Conn) Close() error { return unix.Close(c.fd) }
 
 // Fd is the socket's descriptor, for an option of its owner's
 func (c *Conn) Fd() int { return c.fd }
+
+// SetDeadline bounds all sends and receives on this socket until cleared.
+// Only the socket's single caller may change it.
+func (c *Conn) SetDeadline(deadline time.Time) error {
+	c.deadline = deadline
+	if !deadline.IsZero() {
+		return nil
+	}
+	receive := unix.NsecToTimeval(c.timeout.Nanoseconds())
+	if err := unix.SetsockoptTimeval(c.fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &receive); err != nil {
+		return err
+	}
+	send := unix.Timeval{}
+	return unix.SetsockoptTimeval(c.fd, unix.SOL_SOCKET, unix.SO_SNDTIMEO, &send)
+}
+
+func (c *Conn) waitTimeout(option int) error {
+	if c.deadline.IsZero() {
+		return nil
+	}
+	left := time.Until(c.deadline)
+	if left <= 0 {
+		return os.ErrDeadlineExceeded
+	}
+	if option == unix.SO_RCVTIMEO && c.timeout > 0 && c.timeout < left {
+		left = c.timeout
+	}
+	wait := unix.NsecToTimeval(left.Nanoseconds())
+	return unix.SetsockoptTimeval(c.fd, unix.SOL_SOCKET, option, &wait)
+}
 
 // Pid is the port the kernel gave the socket, which it stamps on every reply
 // and on every notification of a change made through it
@@ -101,7 +134,14 @@ func (c *Conn) Next() uint32 {
 
 // Send sends one datagram of requests, each framed by AppendMessage
 func (c *Conn) Send(datagram []byte) error {
-	return unix.Sendto(c.fd, datagram, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK})
+	if err := c.waitTimeout(unix.SO_SNDTIMEO); err != nil {
+		return err
+	}
+	err := unix.Sendto(c.fd, datagram, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK})
+	if errors.Is(err, unix.EAGAIN) && !c.deadline.IsZero() && time.Until(c.deadline) <= 0 {
+		return os.ErrDeadlineExceeded
+	}
+	return err
 }
 
 // Execute sends a request and collects every reply the kernel sends for it.
@@ -200,12 +240,17 @@ func collect(seq, pid uint32, receive func() ([]Message, error)) ([]Message, err
 // buffer grows it instead of silently losing the tail.
 func (c *Conn) Receive() ([]Message, error) {
 	for {
+		if err := c.waitTimeout(unix.SO_RCVTIMEO); err != nil {
+			return nil, err
+		}
 		n, _, err := unix.Recvfrom(c.fd, c.buf, unix.MSG_PEEK|unix.MSG_TRUNC)
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}
-		// a read returns EAGAIN on this blocking socket only where its timeout ran out
 		if errors.Is(err, unix.EAGAIN) {
+			if !c.deadline.IsZero() && time.Until(c.deadline) <= 0 {
+				return nil, os.ErrDeadlineExceeded
+			}
 			return nil, errNoAnswer
 		}
 		if err != nil {
@@ -217,9 +262,15 @@ func (c *Conn) Receive() ([]Message, error) {
 		c.buf = make([]byte, n)
 	}
 	for {
+		if err := c.waitTimeout(unix.SO_RCVTIMEO); err != nil {
+			return nil, err
+		}
 		n, from, err := unix.Recvfrom(c.fd, c.buf, 0)
 		if errors.Is(err, unix.EINTR) {
 			continue
+		}
+		if errors.Is(err, unix.EAGAIN) && !c.deadline.IsZero() && time.Until(c.deadline) <= 0 {
+			return nil, os.ErrDeadlineExceeded
 		}
 		if err != nil {
 			return nil, err

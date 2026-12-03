@@ -106,6 +106,9 @@ const (
 	// message by message and a dump ends at NLMSG_DONE, so a reply that never
 	// comes is a kernel that did not understand the request.
 	replyTimeout = 10 * time.Second
+	// withdrawalBudget bounds all netlink work while the last holder holds the
+	// namespace lock, including repeated dumps and generation retries.
+	withdrawalBudget = 3 * time.Second
 	// receiveBuffer holds a whole transaction's acknowledgments while the
 	// sender is still sending. See Dial.
 	receiveBuffer = 1 << 20

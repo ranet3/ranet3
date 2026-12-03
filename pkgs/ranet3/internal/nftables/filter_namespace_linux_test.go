@@ -749,6 +749,52 @@ func TestNftablesAnonymousLookupRefusesMutableSubstitution(t *testing.T) {
 	}
 }
 
+// A chain added after listing moves the generation. The stale batch must
+// refuse even its owned deletions, then a new withdrawal preserves the chain.
+func TestNftablesWithdrawalLeavesChainAddedAfterListing(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	netnstest.EnterEmptyLoopbackDown(t)
+	conn, another := dial(t), dial(t)
+	var h Hold
+	t.Cleanup(h.Release)
+	owned := Chain{Table: Table, Name: owners[1].chains[0], Hook: NoHook}
+	if err := h.Write(conn, []Request{NewTable(unix.NFPROTO_INET, Table), owned.Create(unix.NFPROTO_INET)}); err != nil {
+		t.Fatalf("write the filter's chain: %v", err)
+	}
+	generation, err := conn.Generation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := list(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holders.Lock()
+	requests := h.withdrawal(listed, ownerScope(1))
+	holders.Unlock()
+	if !slices.ContainsFunc(requests, func(r Request) bool { return r.Kind == Command(unix.NFT_MSG_DELTABLE) }) {
+		t.Fatal("the own-only listing did not ask to delete the table")
+	}
+	foreign := Chain{Table: Table, Name: "foreign", Hook: NoHook}
+	if err := another.Batch([]Request{foreign.Create(unix.NFPROTO_INET)}); err != nil {
+		t.Fatalf("another writer adds its chain: %v", err)
+	}
+	if err := conn.batchAtGeneration(requests, generation); err == nil {
+		t.Fatal("the stale generation allowed the table deletion")
+	}
+	if got := held(t, conn); !slices.Equal(got, []string{owned.Name, foreign.Name}) || tableGone(t, conn) {
+		t.Fatalf("the stale batch left %q and table gone %v, want both chains", got, tableGone(t, conn))
+	}
+	if removed, err := h.Withdraw(conn, ownerScope(1)); err != nil || !removed {
+		t.Fatalf("withdraw after listing the foreign chain: removed=%v, err=%v", removed, err)
+	}
+	if got := held(t, conn); !slices.Equal(got, []string{foreign.Name}) || tableGone(t, conn) {
+		t.Fatalf("withdrawal left %q and table gone %v, want the foreign chain", got, tableGone(t, conn))
+	}
+}
+
 // Another writer's set made again under the owner's name as an anonymous set,
 // held by a line of that writer's in the owner's chain and holding elements of
 // its choosing, has that line pass a key the owner put in the set. The owner's
