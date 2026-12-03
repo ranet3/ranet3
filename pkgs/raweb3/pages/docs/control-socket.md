@@ -4,7 +4,7 @@
 title: "Control socket"
 description: "Asking a running node questions, and the verbs that act on one."
 created: 2026-09-21
-updated: 2026-11-30
+updated: 2026-12-03
 order: 80
 ---
 
@@ -84,11 +84,12 @@ the socket to see whether anything answers. A live daemon out of descriptors
 fails to answer, as does one whose socket the caller cannot open, and both still
 own their path.
 
-Under the lock, the daemon removes a socket a dead instance left behind. It
-refuses a path that is not a socket, naming it. A second daemon on the same path
-is refused, because the first holds the lock. A path named with `--control` that
-the daemon cannot bind refuses the startup. The default path warns and carries
-on instead, because it is on without having been asked for.
+Under the lock, the daemon removes a socket a dead instance left behind. A path
+that is not a socket or one another daemon holds cannot be bound. If any step in
+binding fails at the effective default socket path, the daemon warns and runs
+without a control socket, even when `--control` explicitly names that path. An
+error at any other nonempty path refuses startup. `--control ""` disables the
+socket.
 
 ## Version
 

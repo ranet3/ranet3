@@ -5,7 +5,7 @@
 title: "Getting started"
 description: "Building the binary, the binary cache and prerequisites for running a node."
 created: 2026-08-17
-updated: 2026-12-02
+updated: 2026-12-03
 order: 20
 ---
 
@@ -28,9 +28,11 @@ macOS, creating a utun and writing routes need root.
 A binary run with these capabilities instead of root also needs a state
 directory it can write. The daemon refuses to start when it cannot create or
 read that directory. It is `/var/lib/ranet3` on Linux and `/var/db/ranet3` on
-macOS, unless `--state-dir` names another. Without write access to
-`/var/run/ranet3`, the daemon runs with no control socket. A `--control` path
-the daemon cannot create stops the start instead.
+macOS, unless `--state-dir` names another. If binding the effective default
+control socket path fails, the daemon warns and runs without a control socket,
+even when `--control` explicitly names that path. An error binding any other
+nonempty path refuses startup. `--control ""` disables the socket.
+[Control socket](control-socket.md#who-owns-the-path) gives the binding rules.
 
 ## Binary cache
 
