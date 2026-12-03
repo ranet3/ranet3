@@ -70,7 +70,7 @@ border readback failure, see
 | `cap.table.reconcile`, `cap.table.grace`                       | applied                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `cap.table.addresses`, `cap.table.localize`                    | applied                                  | Refused when it moves a mesh address of a family `cap.egress` translates.                                                                                                                                                                                                                                                                                                                                                                              |
 | `cap.segment` and every key under it                           | applied                                  | Refused when it adds the first egress segment or removes the last.                                                                                                                                                                                                                                                                                                                                                                                     |
-| `cap.crypto.ike`, `cap.crypto.esp` and every key under them    | applied                                  | To each exchange after it. An SA holding a transform they leave out is rekeyed or replaced, as [`cap.crypto`](#capcrypto) says.                                                                                                                                                                                                                                                                                                                        |
+| `cap.crypto.ike`, `cap.crypto.esp` and every key under them    | applied                                  | To each exchange after it. An SA holding a transform they leave out is rekeyed or replaced, as [`cap.crypto`](#capcrypto) says. `pq` leaving `required` is refused.                                                                                                                                                                                                                                                                                    |
 | `cap.crypto.replay`, `cap.crypto.rekey` and every key under it | refused when its effective value changes |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `cap.egress`, written, removed, or any key under it            | refused when its effective value changes | A new order of `advertise` or `translate`, a class of `auto` from `0.0.0.0/0` or `::/0`, and `share` or `sweep` written as its default are no change.                                                                                                                                                                                                                                                                                                  |
 | `overlay`, written or removed                                  | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -318,6 +318,20 @@ Delete follows. When both sends go unanswered, the session still ends for a new
 handshake, and its log line says the session ended before its Delete was
 answered, with `peer unresponsive after 2 attempts`. A lost answer alone does
 that: the peer answers no resend of a Delete it took.
+
+A reload that turns `cap.crypto.ike.pq` to `required` closes with a Delete,
+before it returns, every session holding an SA
+[`required`](configuration-reference.md#capcryptoike) refuses, rather than
+rekeying it. The log line `peer <path>: <reason>, closing the session` and an
+`ike.session.revoked` event with `reason=reload` name each, and the
+`daemon.reload` event lists `cap.crypto.ike.pq` among what it applied. A
+handshake that ends after the sweep is checked again when its session is
+installed, and refused with `reason=handshake` where another key exchange made
+it. A dialer whose session closed dials again under `required`. A reload that
+turns `pq` from `required` back to `preferred` is refused with
+`config: cap.crypto.ike.pq leaves required, restart to apply`, and while
+`required` holds, `kex` cannot be written, so no reload brings another key
+exchange back.
 
 A peer's offer the new lists refuse with `NO_PROPOSAL_CHOSEN` has the session
 check its SAs as well. A peer's rekey of an SA the lists left out then starts
