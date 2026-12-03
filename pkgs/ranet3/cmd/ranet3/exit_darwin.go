@@ -34,7 +34,11 @@ func newExit(cfg *config.Config, node *client.Client, bus *events.Bus) (egress.E
 	if err != nil {
 		return nil, err
 	}
-	limits, err := userspace.Within(userspace.Memory{GoLimit: node.GivenMemoryLimit(), Physical: host.Physical, Node: node.NodeHeap()}, userspace.Files())
+	given, err := node.GivenMemoryLimit()
+	if err != nil {
+		return nil, err
+	}
+	limits, err := userspace.Within(userspace.Memory{GoLimit: given, Physical: host.Physical, Node: node.NodeHeap()}, userspace.Files())
 	if err != nil {
 		return nil, err
 	}
