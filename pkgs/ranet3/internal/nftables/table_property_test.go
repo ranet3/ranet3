@@ -66,11 +66,8 @@ func requestName(r Request) string {
 
 // With owned content, a withdrawal deletes only the owner's chains, sets and
 // timeout objects, each once except chains targeted by unflushed rules, and
-// flushes its chains before any deletion
-// It deletes the table as its last request exactly when this is the last
-// holder, all listed content belongs to the owner, no flowtable is present
-// and no flag but dormant is set
-// Without owned content it sends nothing
+// flushes its chains before any deletion. It never deletes the shared table.
+// Without owned content it sends nothing.
 func TestWithdrawalTakesTheOwnersObjectsAlone(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		owner := hegel.Draw(ht, pbt.Spanning(0, len(owners)-1))
@@ -80,7 +77,7 @@ func TestWithdrawalTakesTheOwnersObjectsAlone(t *testing.T) {
 		}
 		pool = slices.DeleteFunc(pool, func(name string) bool { return name == "192_0_2_0_24" })
 		pool = append(pool, "other", "stranger_set", "none", "none_")
-		l := listing{flags: hegel.Draw(ht, hegel.SampledFrom([]uint32{0, unix.NFT_TABLE_F_DORMANT, 0x2, 0x4}))}
+		l := listing{}
 		drawn := hegel.Draw(ht, hegel.Lists(hegel.SampledFrom(pool)).MaxSize(10))
 		slices.Sort(drawn)
 		for _, name := range slices.Compact(drawn) {
@@ -104,19 +101,13 @@ func TestWithdrawalTakesTheOwnersObjectsAlone(t *testing.T) {
 			}
 		}
 		s := ownerScope(owner)
-		// both holder states and flowtable states must occur in every generated case
-		for _, last := range []bool{false, true} {
-			for _, flowtables := range []bool{false, true} {
-				l.flowtables = flowtables
-				withdrawsAlone(ht, owner, l, held, last, s.withdrawal(l, last))
-			}
-		}
+		withdrawsAlone(ht, owner, l, held, s.withdrawal(l))
 	})
 }
 
 // withdrawsAlone checks the independent ownership model against requests,
 // with held naming the owned chain an unflushed source rule still targets
-func withdrawsAlone(ht *hegel.T, owner int, l listing, held string, last bool, requests []Request) {
+func withdrawsAlone(ht *hegel.T, owner int, l listing, held string, requests []Request) {
 	owned := 0
 	for _, name := range slices.Concat(l.chains, l.sets) {
 		if ownerOf(name) == owner {
@@ -128,25 +119,14 @@ func withdrawsAlone(ht *hegel.T, owner int, l listing, held string, last bool, r
 			owned++
 		}
 	}
-	total := len(l.chains) + len(l.sets) + len(l.objects)
-	if l.flowtables {
-		total++
-	}
 	if owned == 0 {
 		if len(requests) != 0 {
 			ht.Fatalf("over %+v holding nothing of the %s's the withdrawal sends %d requests", l, owners[owner].name, len(requests))
 		}
 		return
 	}
-	deletes := slices.IndexFunc(requests, func(r Request) bool { return r.Kind == Command(unix.NFT_MSG_DELTABLE) })
-	if want := last && owned == total && l.flags&^unix.NFT_TABLE_F_DORMANT == 0; (deletes >= 0) != want {
-		ht.Fatalf("over %+v the %s's withdrawal, the last holder's %v, deletes the table %v, want %v", l, owners[owner].name, last, deletes >= 0, want)
-	}
-	if deletes >= 0 {
-		if deletes != len(requests)-1 {
-			ht.Fatalf("the %s's withdrawal deletes the table at %d of its %d requests, want last", owners[owner].name, deletes, len(requests))
-		}
-		requests = requests[:deletes]
+	if deletes := slices.IndexFunc(requests, func(r Request) bool { return r.Kind == Command(unix.NFT_MSG_DELTABLE) }); deletes >= 0 {
+		ht.Fatalf("over %+v the %s's withdrawal deletes the shared table at request %d", l, owners[owner].name, deletes)
 	}
 	lastFlush, firstDelete := -1, len(requests)
 	for i, r := range requests {
