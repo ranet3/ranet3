@@ -257,15 +257,8 @@ func answersFrom(address netip.Addr) bool {
 // its caller keeps, so anything skipped here would go on the wire as a
 // fragment of that packet.
 func writeOuter(out, inner []byte, innerNext uint8, source netip.Addr, path []netip.Addr) {
-	// __seg6_do_srh_encap copies the traffic class, the flow label and the hop
-	// limit out of an IPv6 inner packet, the behavior seg6_flowlabel 0 names
-	// and its default. Matching it keeps a packet this node steers and
-	// one a kernel headend steers the same bytes, and stops an encapsulation
-	// handing a packet a hop budget its own header had already spent.
+	// The tunnel has its own hop budget, independent of the inner packet's.
 	hopLimit := uint8(DefaultHopLimit)
-	if innerNext == NextHeaderIPv6 {
-		hopLimit = inner[7]
-	}
 	last := uint8(len(path) - 1)
 	srhLen := srhFixedLen + addrLen*len(path)
 
