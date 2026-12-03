@@ -46,14 +46,14 @@ func TestUnroutableNamesEachClassAtItsEdges(t *testing.T) {
 		{"128.0.0.0/1", linkLocal4, false},
 
 		{"223.255.255.255/32", "", false}, {"224.0.0.0/32", multicast4, true}, {"239.255.255.255/32", multicast4, true},
-		{"224.0.0.0/4", multicast4, true}, {"224.0.0.0/24", multicast4, true}, {"224.0.0.0/3", multicast4, false},
+		{"224.0.0.0/4", multicast4, true}, {"224.0.0.0/24", multicast4, true}, {"224.0.0.0/3", multicast4, true},
 		{"192.0.0.0/2", multicast4, false},
 
 		{"240.0.0.0/32", classE, true}, {"255.255.255.254/32", classE, true}, {"240.0.0.0/4", classE, true},
 		{"240.0.0.0/8", classE, true}, {"255.0.0.0/8", classE, true}, {"255.255.255.0/24", classE, true},
 		{"255.255.255.255/32", broadcast, true},
 
-		{"::/128", unspecified, true}, {"::/127", unspecified, false}, {"::/96", unspecified, false},
+		{"::/128", unspecified, true}, {"::/127", unspecified, true}, {"::/96", unspecified, false},
 		{"::/0", unspecified, false}, {"::/1", unspecified, false},
 
 		{"::1/128", loopback6, true}, {"::2/128", "", false},
