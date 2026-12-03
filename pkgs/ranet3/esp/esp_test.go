@@ -424,8 +424,14 @@ func TestSealAllocations(t *testing.T) {
 		batch[i], headers[i] = payload, NextHeaderIPv4
 	}
 	r := SequenceRange{sa: out}
+	r.state = &r
 	allocs = testing.AllocsPerRun(100, func() {
-		r.next, r.end = 1, batchSize
+		start, end, err := out.reserveSequenceNumbers(batchSize)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.end = end
+		r.next.Store(start)
 		if _, err := r.SealBatch(batch, headers); err != nil {
 			t.Fatal(err)
 		}

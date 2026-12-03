@@ -59,15 +59,22 @@ type OutboundSA struct {
 var ErrSequenceExhausted = errors.New("esp: sequence number space exhausted, SA must be re-established")
 
 // SequenceRange is an ordered run of sequence numbers reserved from one SA.
+// Copies share consumption state, so even an accidental copy cannot reuse a nonce.
 // A range belongs to one worker, which seals it whole with SealBatchInto,
 // while separate ranges can perform their AEAD work in parallel. Only this
 // package creates one, through OutboundSA.ReserveSequenceRange or inside
 // OutboundSA.Seal, so callers cannot accidentally choose or reuse a nonce.
 type SequenceRange struct {
-	sa   *OutboundSA
-	next uint64
-	end  uint64
+	noCopy noCopy
+	sa     *OutboundSA
+	state  *SequenceRange // points to the original range across value copies
+	next   atomic.Uint64
+	end    uint64
 }
+
+type noCopy struct{}
+
+func (*noCopy) Lock() {}
 
 // SetRekeyCallback installs a one-shot notification fired when the outbound
 // packet counter reaches ProactiveRekeySequence. Configure it before Seal is
@@ -147,18 +154,13 @@ func NewInbound(child ChildSA, options ...InboundOption) (*InboundSA, error) {
 // reserves larger ranges so whole TUN batches can encrypt concurrently without
 // allocating their ESP sequence numbers in scheduler-dependent order.
 func (o *OutboundSA) Seal(innerIPPacket []byte, nextHeader byte) ([]byte, error) {
-	first, end, err := o.reserveSequenceNumbers(1)
+	first, _, err := o.reserveSequenceNumbers(1)
 	if err != nil {
 		return nil, err
 	}
-	// the range and the vector stay on the stack, so the output buffer is the one allocation
-	r := SequenceRange{sa: o, next: first, end: end}
-	var vector [1][]byte
-	sealed, err := r.SealBatchInto([][]byte{innerIPPacket}, []byte{nextHeader}, vector[:0])
-	if err != nil {
-		return nil, err
-	}
-	return sealed[0], nil
+	total := o.sealedLen(len(innerIPPacket))
+	storage := make([]byte, 0, total+o.aead.NonceSize())
+	return o.appendSealed(storage, storage[total:cap(storage)], innerIPPacket, nextHeader, first), nil
 }
 
 // ReserveSequenceRange atomically reserves count consecutive ESP sequence
@@ -170,7 +172,10 @@ func (o *OutboundSA) ReserveSequenceRange(count int) (*SequenceRange, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &SequenceRange{sa: o, next: first, end: end}, nil
+	r := &SequenceRange{sa: o, end: end}
+	r.state = r
+	r.next.Store(first)
+	return r, nil
 }
 
 func (o *OutboundSA) reserveSequenceNumbers(count int) (uint64, uint64, error) {
@@ -226,11 +231,32 @@ func (o *OutboundSA) reserveSequenceNumbers(count int) (uint64, uint64, error) {
 // finished, and the plaintext must not alias it. The returned vector and its
 // backing storage replace reuse, including when a larger batch requires growth.
 func (r *SequenceRange) SealBatchInto(innerIPPackets [][]byte, nextHeaders []byte, reuse [][]byte) ([][]byte, error) {
-	if r == nil || r.sa == nil || len(innerIPPackets) != len(nextHeaders) {
+	if r == nil || r.sa == nil || r.state == nil || len(innerIPPackets) != len(nextHeaders) {
 		return nil, fmt.Errorf("esp: invalid sequence batch")
 	}
-	if r.next > r.end || uint64(len(innerIPPackets)) != r.end-r.next+1 {
-		return nil, fmt.Errorf("esp: sequence batch has %d packets, range has %d", len(innerIPPackets), r.end-r.next+1)
+	n := uint64(len(innerIPPackets))
+	// Each addition is bounded by the sequence space, and failed claims
+	// restore or clamp the counter before another attempt can wrap it.
+	if n > 0xffffffff {
+		return nil, fmt.Errorf("esp: sequence batch has %d packets, maximum is %d", n, uint64(0xffffffff))
+	}
+	after := r.state.next.Add(n)
+	start := after - n
+	remaining := uint64(0)
+	if start <= r.state.end {
+		remaining = r.state.end - start + 1
+	}
+	if start > r.state.end || n != remaining {
+		// A rejected batch must not consume numbers when no other copy has
+		// advanced the range. Beyond the end, pin it there so repeated
+		// refusals cannot eventually wrap the counter back into the range.
+		if n != 0 {
+			r.state.next.CompareAndSwap(after, start)
+			for current := r.state.next.Load(); current > r.state.end+1; current = r.state.next.Load() {
+				r.state.next.CompareAndSwap(current, r.state.end+1)
+			}
+		}
+		return nil, fmt.Errorf("esp: sequence batch has %d packets, range has %d", n, remaining)
 	}
 	total := 0
 	for _, packet := range innerIPPackets {
@@ -257,10 +283,9 @@ func (r *SequenceRange) SealBatchInto(innerIPPackets [][]byte, nextHeaders []byt
 		clear(reuse[len(sealed):])
 	}
 	for i, packet := range innerIPPackets {
-		start := len(storage)
-		storage = r.sa.appendSealed(storage, nonce, packet, nextHeaders[i], r.next)
-		r.next++
-		sealed[i] = storage[start:]
+		offset := len(storage)
+		storage = r.sa.appendSealed(storage, nonce, packet, nextHeaders[i], start+uint64(i))
+		sealed[i] = storage[offset:]
 	}
 	return sealed, nil
 }
