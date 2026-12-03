@@ -22,8 +22,8 @@ import (
 )
 
 // Each socket batch captures one immutable SA set. Changes publish a new set
-// without holding a lock through crypto. In-flight batches retain the old keys, while
-// new batches see only the SAs that are still installed, and send on outbound alone.
+// without holding a lock through crypto. A reserved batch refuses an SA since
+// retired, while an inbound batch already in flight retains its old keys.
 type tunnelSAs struct {
 	outbound    *esp.OutboundSA
 	outboundSPI uint32
@@ -295,7 +295,20 @@ func (t *tunnel) reserve(count int) (netstack.BatchSealer, error) {
 		}
 		return nil, err
 	}
-	return r.SealBatchInto, nil
+	in := current.inbound[current.outboundSPI]
+	return func(raw [][]byte, nextHeaders []byte, reuse [][]byte) ([][]byte, error) {
+		if state := t.sas.Load(); state == nil || state.inbound[current.outboundSPI] != in {
+			return nil, errNoChildSA
+		}
+		packets, err := r.SealBatchInto(raw, nextHeaders, reuse)
+		if err != nil {
+			return nil, err
+		}
+		if state := t.sas.Load(); state == nil || state.inbound[current.outboundSPI] != in {
+			return nil, errNoChildSA
+		}
+		return packets, nil
+	}, nil
 }
 
 // moveOffSpent reports whether the spent SA is no longer the outbound one, which holds where another SA took its place, the replacement held for it or one this end's own rekey installed, and where a retirement left no outbound SA
