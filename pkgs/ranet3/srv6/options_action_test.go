@@ -59,6 +59,27 @@ func TestUnknownOptionsBeforeSRHFollowActionBits(t *testing.T) {
 	}
 }
 
+func TestUnknownOptionAction10AnswersMulticastDestination(t *testing.T) {
+	sid := addr("3fff:b:0:206::2")
+	for _, header := range []byte{nextHeaderHopByHop, nextHeaderDestOpts} {
+		raw := steered(t)
+		raw = slices.Concat(raw[:ipv6HeaderLen], []byte{raw[6], 0, 0x80, 4, 0, 0, 0, 0}, raw[ipv6HeaderLen:])
+		raw[6] = header
+		raw[24] = 0xff
+		binary.BigEndian.PutUint16(raw[4:], uint16(len(raw)-ipv6HeaderLen))
+		_, err := End(raw)
+		if !refusedWith(err, 2, ipv6HeaderLen+2) {
+			t.Errorf("header %d returned %v, want code 2 at the option type", header, err)
+			continue
+		}
+		refusal, _ := errors.AsType[*Refusal](err)
+		answer := ParameterProblem(raw, sid, refusal, always)
+		if len(answer) < 48 || answer[40] != icmpParameterProblem || answer[41] != 2 || binary.BigEndian.Uint32(answer[44:]) != ipv6HeaderLen+2 {
+			t.Errorf("header %d produced no code 2 error for a multicast destination", header)
+		}
+	}
+}
+
 func TestUnknownOptionSuppressesICMPForMulticastDestination(t *testing.T) {
 	raw := steered(t)
 	raw = slices.Concat(raw[:ipv6HeaderLen], []byte{raw[6], 0, 0xc0, 4, 0, 0, 0, 0}, raw[ipv6HeaderLen:])
