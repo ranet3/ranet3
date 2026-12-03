@@ -130,7 +130,7 @@ func TestUnknownMandatoryExtensionsAreRejected(t *testing.T) {
 		{"Ack", EncodeAck(1), false, func(b []byte) error { _, err := DecodeAck(b); return err }},
 		{"RouteRequest", EncodeRouteRequest(RouteRequest{AE: AEIPv6, Prefix: prefix}), false, func(b []byte) error { _, err := DecodeRouteRequest(b); return err }},
 		{"WildcardRequest", EncodeRouteRequest(RouteRequest{AE: AEWildcard}), false, func(b []byte) error { _, err := DecodeRouteRequest(b); return err }},
-		{"SeqnoRequest", EncodeSeqnoRequest(SeqnoRequest{AE: AEIPv6, Prefix: prefix}), false, func(b []byte) error { _, err := DecodeSeqnoRequest(b); return err }},
+		{"SeqnoRequest", EncodeSeqnoRequest(SeqnoRequest{AE: AEIPv6, Prefix: prefix, HopCount: 1}), false, func(b []byte) error { _, err := DecodeSeqnoRequest(b); return err }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if err := test.decode(test.tlv.Body); err != nil {
@@ -220,6 +220,27 @@ func TestDuplicateSourcePrefixInvalidatesEnclosingTLV(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestZeroHopSeqnoRequestGetsNoReply(t *testing.T) {
+	speaker, neighbor, packets := captureSpeaker(t, Config{})
+	dest := netip.MustParsePrefix("2001:db8:1::/64")
+	speaker.Originate(dest)
+	packets.reset()
+	request := SeqnoRequest{AE: AEIPv6, Prefix: dest, RouterID: speaker.routerID, Seqno: 1}
+	zero := EncodeSeqnoRequest(request)
+	if _, err := DecodeSeqnoRequest(zero.Body); err == nil {
+		t.Fatal("zero-hop Seqno Request decoded")
+	}
+	speaker.handlePacket(neighbor, EncodePacket([]RawTLV{zero}))
+	if sent := packets.sent(); len(sent) != 0 {
+		t.Fatalf("zero-hop Seqno Request produced %d replies", len(sent))
+	}
+	request.HopCount = 1
+	speaker.handlePacket(neighbor, EncodePacket([]RawTLV{EncodeSeqnoRequest(request)}))
+	if sent := packets.sent(); len(sent) != 1 {
+		t.Fatalf("one-hop Seqno Request produced %d replies, want one", len(sent))
 	}
 }
 

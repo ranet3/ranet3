@@ -257,7 +257,7 @@ func saids() hegel.Generator[said] {
 		case 6:
 			key := hegel.Draw(tc, learnedKeys())
 			request := SeqnoRequest{AE: aeFor(key.dest), Prefix: key.dest, SourcePrefix: key.source,
-				Seqno: hegel.Draw(tc, uint16s()), HopCount: hegel.Draw(tc, pbt.Spanning[uint8](0, 255))}
+				Seqno: hegel.Draw(tc, uint16s()), HopCount: hegel.Draw(tc, pbt.Spanning[uint8](1, 255))}
 			copy(request.RouterID[:], hegel.Draw(tc, hegel.Binary(8, 8)))
 			return said{request}
 		case 7:

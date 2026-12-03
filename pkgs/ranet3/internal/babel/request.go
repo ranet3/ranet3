@@ -141,6 +141,9 @@ func DecodeSeqnoRequest(body []byte) (SeqnoRequest, error) {
 	if len(body) < 14 {
 		return SeqnoRequest{}, fmt.Errorf("babel: short Seqno Request TLV")
 	}
+	if body[4] == 0 {
+		return SeqnoRequest{}, fmt.Errorf("babel: Seqno Request hop count is zero")
+	}
 	prefix, source, err := decodeRequestPrefix(body[0], int(body[1]), body[14:])
 	if err != nil {
 		return SeqnoRequest{}, fmt.Errorf("babel: malformed Seqno Request TLV: %w", err)
