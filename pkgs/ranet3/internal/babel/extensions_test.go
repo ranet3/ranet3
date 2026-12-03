@@ -239,11 +239,43 @@ func TestUpdateWithZeroIntervalIsIgnored(t *testing.T) {
 		t.Error("an Update asking for a zero interval was accepted")
 	}
 
-	// A retraction carries no interval that matters, so it is still honored.
 	retraction := EncodeUpdate(Update{AE: AEIPv6, Plen: 64, Interval: 0, Seqno: 1,
 		Metric: MetricInfinity, Prefix: net.ParseIP("fd00:1::")}).Body
-	if update, err := dec.Decode(retraction); err != nil || update.Ignore {
-		t.Errorf("a retraction was ignored (err %v)", err)
+	if update, err := dec.Decode(retraction); err != nil || !update.Ignore {
+		t.Errorf("a zero-interval retraction was accepted (err %v)", err)
+	}
+}
+
+func TestZeroIntervalUpdatePreservesSelectedRoute(t *testing.T) {
+	speaker, neighbor, _ := captureSpeaker(t, Config{})
+	makeNeighborReachable(neighbor)
+	dest := netip.MustParsePrefix("2001:db8:1::/64")
+	key := routeKey{dest: dest}
+	update := func(metric, interval uint16) RawTLV {
+		return EncodeUpdate(Update{AE: AEIPv6, Plen: dest.Bits(), Prefix: dest.Addr().AsSlice(),
+			Interval: interval, Seqno: 1, Metric: metric})
+	}
+	send := func(tlv RawTLV) {
+		speaker.handlePacket(neighbor, EncodePacket([]RawTLV{EncodeRouterID([8]byte{1}), tlv}))
+	}
+	send(update(64, 1000))
+	if entry := speaker.routes.entries[key]; entry == nil || entry.selected.neighbor != neighbor {
+		t.Fatalf("initial route was not selected: %+v", entry)
+	}
+	if peer, ok := entryAt(speaker.mesh, key); !ok || peer != neighbor.peer {
+		t.Fatal("initial route was not installed in the forwarding table")
+	}
+	for _, metric := range []uint16{64, MetricInfinity} {
+		send(update(metric, 0))
+		if route := speaker.routes.route(neighbor, key); route == nil || route.rxMetric != 64 {
+			t.Errorf("zero-interval metric %d changed the route: %+v", metric, route)
+		}
+		if entry := speaker.routes.entries[key]; entry == nil || entry.selected.neighbor != neighbor {
+			t.Errorf("zero-interval metric %d changed the selection: %+v", metric, entry)
+		}
+		if peer, ok := entryAt(speaker.mesh, key); !ok || peer != neighbor.peer {
+			t.Errorf("zero-interval metric %d changed forwarding", metric)
+		}
 	}
 }
 
