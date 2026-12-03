@@ -26,7 +26,7 @@ func TestChildByteLimitReachesInstalledSA(t *testing.T) {
 		installed = child
 		return nil
 	})
-	if err := s.replaceChild(ChildSA{LocalSPI: 7}); err != nil {
+	if err := s.replaceChild(ChildSA{LocalSPI: 7}, kexEntry{}); err != nil {
 		t.Fatal(err)
 	}
 	if installed.ByteLimit != 72 || s.Child().ByteLimit != 72 {
@@ -172,7 +172,7 @@ func reuseSPI(t *testing.T, s *Session, spent func(first ChildSA)) (first, later
 	t.Helper()
 	install := func(child ChildSA) ChildSA {
 		t.Helper()
-		if err := s.replaceChild(child); err != nil {
+		if err := s.replaceChild(child, kexEntry{}); err != nil {
 			t.Fatal(err)
 		}
 		return s.Child()
@@ -236,7 +236,7 @@ func TestSpentMarksLastNoLongerThanTheirSAs(t *testing.T) {
 		mux, _ := lifecycleMuxes(t)
 		s := &Session{mux: mux, childSpent: make(chan struct{}, 1)}
 		for i := range uint32(8) {
-			if err := s.replaceChild(ChildSA{LocalSPI: 0x10000000 + i, RemoteSPI: 0x20000000 + i}); err != nil {
+			if err := s.replaceChild(ChildSA{LocalSPI: 0x10000000 + i, RemoteSPI: 0x20000000 + i}, kexEntry{}); err != nil {
 				t.Fatal(err)
 			}
 			child := s.Child()
@@ -299,7 +299,7 @@ func TestReusedSPIsKeepMarksOnlyForTheSAsHeld(t *testing.T) {
 		spis := [2]uint32{0x10203040, 0x11213141}
 		var previous ChildSA
 		for i := range uint32(16) {
-			if err := s.replaceChild(ChildSA{LocalSPI: spis[i%2], RemoteSPI: 0x20000000 + i}); err != nil {
+			if err := s.replaceChild(ChildSA{LocalSPI: spis[i%2], RemoteSPI: 0x20000000 + i}, kexEntry{}); err != nil {
 				t.Fatal(err)
 			}
 			current := s.Child()

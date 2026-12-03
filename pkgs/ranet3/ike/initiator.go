@@ -1461,7 +1461,7 @@ func (s *Session) doIKEAuth(cfg PeerConfig, realMessage1, realMessage2, ni, nr [
 		EncrID: encr.ID, EncrKeyBits: encr.KeyLengthBits,
 		LocalSPI: mySPI, RemoteSPI: remoteSPI,
 		InboundKey: respKey, OutboundKey: initKey,
-	}); err != nil {
+	}, s.current.suite.entry()); err != nil {
 		return true, err
 	}
 	installed = true

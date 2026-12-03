@@ -498,6 +498,9 @@ func reloadable(old, next *config.Config) error {
 		return fmt.Errorf("config: cap.table.sourced id changed, restart to apply")
 	case moved != "":
 		return fmt.Errorf("config: cap.table %s, restart to apply", moved)
+	case old.Crypto().PQRequired() && !next.Crypto().PQRequired():
+		// a reload may turn pq required on and never off, so no file edit lets an SA another key exchange made back in while the node runs
+		return fmt.Errorf("config: cap.crypto.ike.pq leaves required, restart to apply")
 	case !sameCrypto(old, next):
 		// accepted sessions take the timers and the window from the listener built at startup
 		// so a change dialed sessions alone took would run two policies at once

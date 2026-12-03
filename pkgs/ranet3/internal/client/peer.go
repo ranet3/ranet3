@@ -116,7 +116,7 @@ func (c *Client) runPeer(ctx context.Context, d dial, running *dialer) {
 		unrouted = c.unroutedDelay(err, unrouted)
 		wait := cmp.Or(unrouted, c.reconnectDelay())
 		switch {
-		case errors.Is(err, ike.ErrPRFUnlisted):
+		case errors.Is(err, ike.ErrPRFUnlisted) || errors.Is(err, ike.ErrPQUnmet):
 			// the session deleted its IKE SA for a new handshake under the lists in force
 			// and the new handshake goes out at once
 			slog.Info(fmt.Sprintf("peer %s: %v, dialing again now", d.path, err))

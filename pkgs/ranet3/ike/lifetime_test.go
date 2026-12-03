@@ -1110,7 +1110,7 @@ func testReplacedChildSAAwaitingItsDeleteIsWithdrawnAtItsLifetime(t *testing.T) 
 	s := &Session{mux: mux, child: old, timing: RekeyTiming{ChildRekeyInterval: time.Hour}, childEstablished: time.Now().Add(-time.Hour + 2*time.Second)}
 	keys := newDataplane(s)
 	ends := s.childEstablished.Add(time.Hour)
-	if err := s.replaceChild(ChildSA{LocalSPI: 0x22222222, RemoteSPI: 0x44444444}); err != nil {
+	if err := s.replaceChild(ChildSA{LocalSPI: 0x22222222, RemoteSPI: 0x44444444}, kexEntry{}); err != nil {
 		t.Fatal(err)
 	}
 	if at, ok := s.nextRetirement(time.Now()); !ok || !at.Equal(ends) {
@@ -1178,7 +1178,7 @@ func TestLifetimeEndingWhileAPassRunsIsWaitedFor(t *testing.T) {
 			timing: RekeyTiming{ChildRekeyInterval: time.Hour}, childEstablished: time.Now().Add(-time.Hour + left)})
 		keys := newDataplane(s)
 		ends := s.childEstablished.Add(time.Hour)
-		if err := s.replaceChild(ChildSA{LocalSPI: 0x22222222, RemoteSPI: 0x44444444}); err != nil {
+		if err := s.replaceChild(ChildSA{LocalSPI: 0x22222222, RemoteSPI: 0x44444444}, kexEntry{}); err != nil {
 			t.Fatal(err)
 		}
 		clockShortOf(s, ends)
@@ -1255,7 +1255,7 @@ func testReplacedChildSADeletedPastItsLifetimeIsNotDrained(t *testing.T) {
 	}
 	s := &Session{mux: mux, child: old, timing: RekeyTiming{ChildRekeyInterval: time.Hour}, childRetireDelay: childRetireDelay, childEstablished: time.Now().Add(-time.Hour - time.Second)}
 	keys := newDataplane(s)
-	if err := s.replaceChild(ChildSA{LocalSPI: 0x22222222, RemoteSPI: 0x44444444}); err != nil {
+	if err := s.replaceChild(ChildSA{LocalSPI: 0x22222222, RemoteSPI: 0x44444444}, kexEntry{}); err != nil {
 		t.Fatal(err)
 	}
 	if spis, err := s.deleteChildren([]uint32{old.RemoteSPI}); err != nil || !slices.Equal(spis, []uint32{old.LocalSPI}) {

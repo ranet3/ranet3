@@ -19,6 +19,9 @@ type IKESuites struct {
 	// an entry of Kex is a classical key exchange, which runs in IKE_SA_INIT or a rekey's CREATE_CHILD_SA, alone or joined with + to mlkem768 or mlkem1024, which runs after it in an IKE_INTERMEDIATE or IKE_FOLLOWUP_KE exchange of its own
 	// RFC 9370 section 2.2.1: "Additional key exchanges negotiated via newly defined transforms MUST take place in a series of IKE_INTERMEDIATE exchanges following the IKE_SA_INIT exchange, performed in an order of the values of their Transform Types."
 	Kex []string `yaml:"kex,omitempty" json:"kex,omitempty" toml:"kex,omitempty"`
+	// PQ is preferred, which runs kex as written, or required, which runs requiredKex alone at setup, in either end's rekey of either SA and in a Child SA's own key exchanges, and leaves kex unwritten
+	// draft-ietf-ipsecme-ikev2-mlkem-09 section 3: "The simplest way to prevent such active attacks is to disable support for traditional-only sequences of key exchanges whenever possible."
+	PQ string `yaml:"pq,omitempty" json:"pq,omitempty" toml:"pq,omitempty"`
 }
 
 // ESPSuites is cap.crypto.esp, the Child SA's ciphers by name, most preferred first
@@ -60,7 +63,12 @@ var (
 type Suites struct {
 	ikeCipher, ikePRF, espCipher []Transform
 	kex                          []kexEntry
+	// required is cap.crypto ike pq required, under which kex holds requiredKex alone and every SA another key exchange made is refused
+	required bool
 }
+
+// requiredKex is the one kex entry cap.crypto ike pq required runs, P-384 with ML-KEM-1024 joined after it
+var requiredKex = kexEntry{group: DH_ECP_384, addition: ML_KEM_1024}
 
 // kexEntry is one entry of cap.crypto ike kex, the key exchange IKE_SA_INIT runs and the one additional key exchange of RFC 9370 after it
 type kexEntry struct {
@@ -95,6 +103,12 @@ func (c Crypto) Suites() (Suites, error) {
 	}
 	if s.kex, err = resolveKex(c.IKE.Kex); err != nil {
 		return Suites{}, err
+	}
+	if s.required, err = resolvePQ(c.IKE); err != nil {
+		return Suites{}, err
+	}
+	if s.required {
+		s.kex = []kexEntry{requiredKex}
 	}
 	if s.espCipher, err = resolve("esp cipher", c.ESP.Cipher, cipherNames); err != nil {
 		return Suites{}, err
@@ -172,6 +186,32 @@ func resolveKex(list []string) ([]kexEntry, error) {
 	return out, nil
 }
 
+// resolvePQ reports whether cap.crypto ike pq is required, refusing another value and a kex list written beside required
+func resolvePQ(suites IKESuites) (bool, error) {
+	switch suites.PQ {
+	case "", pqPreferred:
+		return false, nil
+	case pqRequired:
+	default:
+		return false, fmt.Errorf("ike: cap.crypto ike pq is %q, which is not one of %s and %s", suites.PQ, pqPreferred, pqRequired)
+	}
+	if suites.Kex != nil {
+		return false, fmt.Errorf("ike: cap.crypto ike kex is written beside pq %s, which runs %s alone", pqRequired, kexName(requiredKex))
+	}
+	return true, nil
+}
+
+// PQ is cap.crypto ike pq in force, preferred where the file leaves it out
+func (c Crypto) PQ() string {
+	if c.IKE.PQ == "" {
+		return pqPreferred
+	}
+	return c.IKE.PQ
+}
+
+// PQRequired reports whether cap.crypto ike pq is required
+func (c Crypto) PQRequired() bool { return c.IKE.PQ == pqRequired }
+
 func namesOf(table []suiteName) []string {
 	names := make([]string, len(table))
 	for i, named := range table {
@@ -242,6 +282,7 @@ func (s Suites) Changed(next Suites) []string {
 		{"cap.crypto.ike.cipher", slices.Equal(s.ikeCiphers(), next.ikeCiphers())},
 		{"cap.crypto.ike.prf", slices.Equal(s.ikePRFs(), next.ikePRFs())},
 		{"cap.crypto.ike.kex", slices.Equal(s.kexEntries(), next.kexEntries())},
+		{"cap.crypto.ike.pq", s.required == next.required},
 		{"cap.crypto.esp.cipher", slices.Equal(s.espCiphers(), next.espCiphers())},
 	} {
 		if !list.same {
@@ -546,6 +587,72 @@ func (s Suites) holdsChild(child ChildSA, entry kexEntry) bool {
 type keyedEntry struct {
 	spi   uint32
 	entry kexEntry
+	// keying is the kex entry of the IKE SA whose SK_d keyed the Child SA
+	keying kexEntry
+}
+
+// meetsIKE reports whether the lists take an IKE SA the key exchanges of entry made, which every list does but pq required's
+// RFC 9370 section 2.2.4: "SKEYSEED = prf(SK_d, SK(0) | Ni | Nr | SK(1) | ... SK(n))"
+// so a rekeyed IKE SA of requiredKex holds its own ML-KEM-1024 secret whatever SA it replaced
+func (s Suites) meetsIKE(entry kexEntry) bool { return !s.required || entry == requiredKex }
+
+// meetsChild reports whether the lists take a Child SA keyed from the SK_d of an IKE SA of keying with key exchanges of its own of own, the zero entry for none
+// RFC 7296 section 2.17: "KEYMAT = prf+(SK_d, Ni | Nr)"
+// so a Child SA that runs no key exchange of its own takes every secret it holds from the IKE SA it was keyed under
+func (s Suites) meetsChild(keying, own kexEntry) bool {
+	return !s.required || own == requiredKex || own == (kexEntry{}) && keying == requiredKex
+}
+
+// keyedBy names the key exchanges a Child SA's keys came from
+func keyedBy(keyed keyedEntry) string {
+	if keyed.entry != (kexEntry{}) {
+		return kexName(keyed.entry) + " of its own"
+	}
+	return "the SK_d of an IKE SA of " + kexName(keyed.keying)
+}
+
+// ErrPQUnmet ends a session holding an SA cap.crypto ike pq required refuses
+// a rekey would leave that SA's keys in use until it completed
+// so the session deletes the IKE SA and a new handshake under the lists in force replaces it
+var ErrPQUnmet = errors.New("ike: cap.crypto ike pq required refuses the key exchanges of an SA the session holds")
+
+// PQUnmet names the SA of the session cap.crypto ike pq required refuses, nil while the lists in force require nothing or take every SA
+// the SAs are the IKE SA, the Child SA and the Child SA it replaced while that one still drains
+func (s *Session) PQUnmet() error {
+	if sa, suite, keys := s.pqUnmet(s.lists()); sa != "" {
+		return fmt.Errorf("%w: %s SA %s, keyed by %s", ErrPQUnmet, sa, suite, keys)
+	}
+	return nil
+}
+
+// pqUnmet names an SA lists refuse under pq required as ike.suite.unlisted names it, and the key exchanges its keys came from, the empty sa for none
+// a Child SA whose keys no record ties to their key exchanges is refused
+func (s *Session) pqUnmet(lists Suites) (sa, suite, keys string) {
+	if !lists.required {
+		return "", "", ""
+	}
+	if current := s.currentContext().suite; !lists.meetsIKE(current.entry()) {
+		return "ike", ikeSuite(current).IKE(), kexName(current.entry())
+	}
+	s.childMu.RLock()
+	defer s.childMu.RUnlock()
+	for _, child := range []struct {
+		sa    ChildSA
+		keyed keyedEntry
+	}{{s.child, s.childKex}, {s.retiring, s.retiringKex}} {
+		if child.sa.LocalSPI == 0 {
+			continue
+		}
+		if child.keyed.spi != child.sa.LocalSPI {
+			cipher, _ := childSuite(child.sa, kexEntry{})
+			return "child", cipher, "key exchanges no record names"
+		}
+		if !lists.meetsChild(child.keyed.keying, child.keyed.entry) {
+			cipher, kex := childSuite(child.sa, child.keyed.entry)
+			return "child", Suite{ESPCipher: cipher, ESPKex: kex}.ESP(), keyedBy(child.keyed)
+		}
+	}
+	return "", "", ""
 }
 
 func (s *Session) lists() Suites { return current(s.suites) }
@@ -619,11 +726,13 @@ func (s *Session) childEntryLocked() kexEntry {
 // unlisted names the suite of each SA holding a transform the lists in force left out
 // it is empty for an SA they hold
 // prf reports that the IKE SA's PRF is among those left out
-func (s *Session) unlisted() (child, ikeSA string, prf bool) {
+func (s *Session) unlisted() (child, ikeSA string, prf bool) { return s.unlistedBy(s.lists()) }
+
+// unlistedBy is unlisted judged against lists, so a check that also asks pqUnmet judges every SA by one read of the lists in force
+func (s *Session) unlistedBy(lists Suites) (child, ikeSA string, prf bool) {
 	if s.suites == nil {
 		return "", "", false
 	}
-	lists := s.suites()
 	if suite := s.currentContext().suite; !lists.holdsIKE(suite) {
 		ikeSA, prf = ikeSuite(suite).IKE(), !lists.holdsPRF(suite.PRFID)
 	}

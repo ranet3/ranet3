@@ -26,7 +26,7 @@ func testDeleteWithForeignSessionSPIClosesOnlyItsOwnChildSA(t *testing.T) {
 		}
 	}
 	s := seamed(&Session{mux: mux, current: current, old: old})
-	if err := s.replaceChild(ChildSA{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, LocalSPI: localSPI, RemoteSPI: foreignSPI}); err != nil {
+	if err := s.replaceChild(ChildSA{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, LocalSPI: localSPI, RemoteSPI: foreignSPI}, kexEntry{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -36,7 +36,7 @@ func testDeleteWithForeignSessionSPIClosesOnlyItsOwnChildSA(t *testing.T) {
 		t.Fatal(err)
 	}
 	foreignSession := seamed(&Session{mux: foreignMux, current: foreignContext})
-	if err := foreignSession.replaceChild(ChildSA{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, LocalSPI: foreignSPI, RemoteSPI: remoteSPI}); err != nil {
+	if err := foreignSession.replaceChild(ChildSA{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, LocalSPI: foreignSPI, RemoteSPI: remoteSPI}, kexEntry{}); err != nil {
 		t.Fatal(err)
 	}
 
