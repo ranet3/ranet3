@@ -629,6 +629,23 @@ func TestDecisionDropsMartians(t *testing.T) {
 	}
 }
 
+// a session cannot forward a packet from this node's own overlay host route to another peer
+func TestDecisionRejectsOwnSource(t *testing.T) {
+	for _, family := range []int{4, 6} {
+		t.Run(fmt.Sprintf("IPv%d", family), func(t *testing.T) {
+			n := newTransitNode(t, DefaultMTU)
+			raw := udpPacket(transitOwn[family], transitFar[family], 100, false)
+			tun, out, back := n.deliver(t, raw)
+			if len(tun)+len(out)+len(back) != 0 {
+				t.Errorf("an own-source packet reached the tun %x, peer %x or sender %x", tun, out, back)
+			}
+			if got := n.m.TransitCounters(); got != (TransitCounters{Martian: 1}) {
+				t.Errorf("an own-source packet counted %+v, want one martian", got)
+			}
+		})
+	}
+}
+
 // an answer the decision builds for a session whose budget has no room for it goes nowhere and is counted unsent
 func TestDecisionCountsAnAnswerWithNowhereToGoUnsent(t *testing.T) {
 	for _, c := range []struct {
@@ -1181,11 +1198,14 @@ func TestDecisionAnswersThisHostIntoTheTun(t *testing.T) {
 // and a burst of packets too big from the first is answered whole, since those two draw on no limit
 func TestDecisionAnswersDrawOnTheBucketOfTheirSource(t *testing.T) {
 	const session = 1300
-	other, optioned := segAddr("192.0.2.6"), segAddr("192.0.2.7")
 	for _, intoTheTun := range []bool{false, true} {
 		t.Run(fmt.Sprintf("into the tun %t", intoTheTun), func(t *testing.T) {
 			n := newTransitNode(t, session)
-			for _, sender := range []netip.Addr{transitSender[4], other, optioned} {
+			first, other, optioned := transitSender[4], segAddr("192.0.2.6"), segAddr("192.0.2.7")
+			if intoTheTun {
+				first, other, optioned = transitNowhere[4], segAddr("203.0.113.6"), segAddr("203.0.113.7")
+			}
+			for _, sender := range []netip.Addr{first, other, optioned} {
 				if intoTheTun {
 					n.m.Routes.Set(netip.Prefix{}, hostPrefix(sender), Local)
 				} else {
@@ -1195,11 +1215,11 @@ func TestDecisionAnswersDrawOnTheBucketOfTheirSource(t *testing.T) {
 			const burst = 4 * icmpSourceBurst
 			var packets [][]byte
 			for range burst {
-				packets = append(packets, withTTL(udpPacket(transitSender[4], transitFar[4], 100, true), 1))
+				packets = append(packets, withTTL(udpPacket(first, transitFar[4], 100, true), 1))
 			}
 			packets = append(packets, withTTL(udpPacket(other, transitFar[4], 100, true), 1))
 			for range burst {
-				packets = append(packets, udpPacket(transitSender[4], transitFar[4], session+100, true))
+				packets = append(packets, udpPacket(first, transitFar[4], session+100, true))
 			}
 			// a record route pointing before its first slot, which TestDecisionProcessesIPv4Options has answered with a parameter problem
 			for range burst {
@@ -1242,20 +1262,22 @@ func TestDecisionAnswersDrawOnTheBucketOfTheirSource(t *testing.T) {
 // each kind it sends, back through a session and into the tun alike
 // and a mesh holding none sends no IPv4 answer, since the same section has no router originate a TTL of 0
 func TestDecisionIPv4AnswersCarryTheTTLTheMeshHolds(t *testing.T) {
-	plain := func(size int) []byte { return udpPacket(transitSender[4], transitFar[4], size, true) }
-	packets := [][]byte{
-		udpPacket(transitSender[4], transitUnrouted[4], 200, true),
-		withTTL(plain(200), 1),
-		plain(1400),
-		withPaddedOptions(plain(200), []byte{7, 7, 3, 0, 0, 0, 0}),
-	}
 	for _, ttl := range []uint8{0, 1, 128, 255} {
 		for _, intoTheTun := range []bool{false, true} {
 			t.Run(fmt.Sprintf("a TTL of %d into the tun %t", ttl, intoTheTun), func(t *testing.T) {
 				n := newTransitNode(t, 1300)
 				n.m.SetAnswerTTL(ttl)
+				source := transitSender[4]
 				if intoTheTun {
-					n.m.Routes.Set(netip.Prefix{}, hostPrefix(transitSender[4]), Local)
+					source = transitNowhere[4]
+					n.m.Routes.Set(netip.Prefix{}, hostPrefix(source), Local)
+				}
+				plain := func(size int) []byte { return udpPacket(source, transitFar[4], size, true) }
+				packets := [][]byte{
+					udpPacket(source, transitUnrouted[4], 200, true),
+					withTTL(plain(200), 1),
+					plain(1400),
+					withPaddedOptions(plain(200), []byte{7, 7, 3, 0, 0, 0, 0}),
 				}
 				tun, _, back := n.deliver(t, packets...)
 				answers := back

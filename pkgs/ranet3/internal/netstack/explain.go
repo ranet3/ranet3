@@ -83,6 +83,9 @@ func (m *Mesh) Explain(raw []byte) Explanation {
 	if verdict != RouteLocal && version == 4 && !packet.HeaderValid(raw) {
 		return e.decided(sessionSite(nil, TraceDrop, transitInvalid))
 	}
+	if verdict == RoutePeer && m.ownOverlaySource(src, dst) {
+		return e.decided(sessionSite(nil, TraceDrop, transitMartian))
+	}
 	switch verdict {
 	case RouteLocal:
 		if match.Counted {
