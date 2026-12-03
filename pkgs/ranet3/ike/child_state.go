@@ -94,15 +94,22 @@ func (s *Session) halfClosedBy(answer []RawPayload, spi uint32) bool {
 	return true
 }
 
-func (s *Session) replaceChild(child ChildSA) error {
-	return s.replaceKeyedChild(child, kexEntry{}, false)
+// replaceChild installs child, keyed from the SK_d of an IKE SA of keying alone
+func (s *Session) replaceChild(child ChildSA, keying kexEntry) error {
+	return s.replaceKeyedChild(child, keying, kexEntry{}, false)
 }
 
-// replaceKeyedChild installs child keyed by the key exchanges of entry
+// replaceKeyedChild installs child keyed from the SK_d of an IKE SA of keying and the key exchanges of entry
 // the zero entry is a Child SA SK_d alone keyed
-func (s *Session) replaceKeyedChild(child ChildSA, entry kexEntry, held bool) error {
+// a Child SA the lists in force refuse under pq required is never installed, and the session checks its SAs against them
+func (s *Session) replaceKeyedChild(child ChildSA, keying, entry kexEntry, held bool) error {
 	s.childMu.Lock()
 	defer s.childMu.Unlock()
+	// read under childMu, which PQUnmet takes once a reload has stored its lists, so a Child SA either meets the lists that reload stored or is in place for its check of the session
+	if keyed := (keyedEntry{spi: child.LocalSPI, entry: entry, keying: keying}); !s.lists().meetsChild(keying, entry) {
+		s.SuitesChanged()
+		return fmt.Errorf("%w: a new Child SA keyed by %s", ErrPQUnmet, keyedBy(keyed))
+	}
 	if err := s.canReplaceChildLocked(child.LocalSPI); err != nil {
 		return err
 	}
@@ -123,7 +130,7 @@ func (s *Session) replaceKeyedChild(child ChildSA, entry kexEntry, held bool) er
 	}
 	old, oldEnds, oldKex := s.child, s.childEstablished.Add(s.timing.ChildRekeyInterval), s.childKex
 	s.child, s.childEstablished, s.childGeneration = child, time.Now(), s.childGeneration+1
-	s.childKex = keyedEntry{spi: child.LocalSPI, entry: entry}
+	s.childKex = keyedEntry{spi: child.LocalSPI, entry: entry, keying: keying}
 	if old.LocalSPI != 0 {
 		s.retiring, s.retiringEnds, s.retiringKex = old, oldEnds, oldKex
 		// The peer owes a Delete for it, and a peer is free not to send one.

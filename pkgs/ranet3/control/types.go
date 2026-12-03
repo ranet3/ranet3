@@ -261,6 +261,8 @@ type Status struct {
 	Responder bool `json:"responder"`
 	FullMesh  bool `json:"full_mesh"`
 	NoTransit bool `json:"no_transit"`
+	// IKEPQ is cap.crypto.ike.pq in force, preferred or required, beside which each session names the kex entries its SAs run
+	IKEPQ string `json:"ike_pq"`
 	// ForwardsIPv4 and ForwardsIPv6 are the kernel's forwarding, per family, null where the node could not read the setting
 	ForwardsIPv4 *bool        `json:"forwards_ipv4"`
 	ForwardsIPv6 *bool        `json:"forwards_ipv6"`

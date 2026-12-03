@@ -18,6 +18,12 @@ const (
 	DefaultRetryMax    = 5 * time.Minute
 )
 
+// the values cap.crypto ike pq takes, preferred where the file leaves it out
+const (
+	pqPreferred = "preferred"
+	pqRequired  = "required"
+)
+
 // the least nonzero rekey timings Crypto.Validate takes, so a unit written wrong, "10ns" for "10h", is refused at load by the field it is in
 const (
 	minRekeyLifetime = 10 * time.Second

@@ -1382,6 +1382,7 @@ func fullConfig() Config {
 					Cipher: []string{"chacha20poly1305", "aes128gcm"},
 					PRF:    []string{"sha256", "sha384"},
 					Kex:    []string{"p384", "x25519"},
+					PQ:     "preferred",
 				},
 				ESP: ike.ESPSuites{Cipher: []string{"aes128gcm", "chacha20poly1305", "aes256gcm"}},
 			},

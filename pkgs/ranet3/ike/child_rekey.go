@@ -296,7 +296,7 @@ func (s *Session) negotiateChild(old *ChildSA, generation uint64) error {
 		EncrID: encr.ID, EncrKeyBits: encr.KeyLengthBits,
 		LocalSPI: localSPI, RemoteSPI: remoteSPI,
 		InboundKey: respKey, OutboundKey: initKey,
-	}); err != nil {
+	}, context.suite.entry()); err != nil {
 		return orphaned(err)
 	}
 	installed = true

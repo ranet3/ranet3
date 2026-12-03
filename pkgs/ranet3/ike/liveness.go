@@ -490,15 +490,16 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		slog.Info("ike scheduled rekey starting", "sa", schedule.name)
 		rekeys.Go(func() { rekeyResult <- rekeyScheduleResult{schedule, schedule.run()} })
 	}
-	// replaced carries how the Delete of an IKE SA whose PRF the lists left out came out
-	// the session ends with it
+	// replaced carries how the Delete of an IKE SA the lists in force refuse came out, one whose PRF they left out or one holding an SA pq required refuses
+	// the session ends with it, wrapped in replacedFor
 	replaced := make(chan error, 1)
 	replacing := false
+	replacedFor := ErrPRFUnlisted
 	// the IKE SA is gone once its Delete is sent, however the session then ends
 	// a peer replacing it as well sends a Delete that crosses this end's and closes the session first
 	defer func() {
-		if replacing && !errors.Is(err, ErrPRFUnlisted) {
-			err = fmt.Errorf("%w, and the session ended before its Delete was answered: %v", ErrPRFUnlisted, err)
+		if replacing && !errors.Is(err, replacedFor) {
+			err = fmt.Errorf("%w, and the session ended before its Delete was answered: %v", replacedFor, err)
 		}
 	}()
 	end := func(schedule *rekeySchedule, reason string, err error, noDelete bool) {
@@ -583,14 +584,24 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		if ending != nil || replacing || s.closing.Load() {
 			return nil, nil
 		}
-		child, ikeSA, prf := s.unlisted()
-		if prf {
-			// RFC 7296 section 1.4.1: "Deleting an IKE SA implicitly closes any remaining Child SAs negotiated under it."
-			// no rekey changes the PRF
-			// so the IKE SA goes and a new handshake under the lists in force replaces it
-			replacing = true
-			s.emit("ike.suite.unlisted", slog.String("sa", "ike"), slog.String("suite", ikeSA), slog.String("action", "replace"))
+		// RFC 7296 section 1.4.1: "Deleting an IKE SA implicitly closes any remaining Child SAs negotiated under it."
+		// so the IKE SA goes with every SA under it and a new handshake under the lists in force replaces it
+		replace := func(why error, sa, suite string) {
+			replacing, replacedFor = true, why
+			s.emit("ike.suite.unlisted", slog.String("sa", sa), slog.String("suite", suite), slog.String("action", "replace"))
 			rekeys.Go(func() { replaced <- s.DeleteIKE() })
+		}
+		// one read of the lists judges every SA, so the pq check and the unlisted one never see two sides of a reload
+		lists := s.lists()
+		// a rekey would leave the refused SA's keys in use until it completed
+		if sa, suite, _ := s.pqUnmet(lists); sa != "" {
+			replace(ErrPQUnmet, sa, suite)
+			return nil, nil
+		}
+		child, ikeSA, prf := s.unlistedBy(lists)
+		// no rekey changes the PRF
+		if prf {
+			replace(ErrPRFUnlisted, "ike", ikeSA)
 			return nil, nil
 		}
 		if err := force(ikeSchedule, "ike", ikeSA); err != nil {
@@ -914,9 +925,9 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			continue
 		case err := <-replaced:
 			if err != nil {
-				return fmt.Errorf("%w, and its Delete failed: %v", ErrPRFUnlisted, err)
+				return fmt.Errorf("%w, and its Delete failed: %v", replacedFor, err)
 			}
-			return fmt.Errorf("%w, so the session deleted the IKE SA for a new handshake", ErrPRFUnlisted)
+			return fmt.Errorf("%w, so the session deleted the IKE SA for a new handshake", replacedFor)
 		case <-timer.C:
 		}
 		// an exchange whose IKE SA has gone is never answered, and while it is pending no later local request starts

@@ -861,7 +861,7 @@ func TestRestoredChildRetryDuringPeerRetirementDoesNotAdvanceSessionCount(t *tes
 		// that order, so its restored SA is now awaiting retirement.
 		replacement := old
 		replacement.LocalSPI, replacement.RemoteSPI = old.LocalSPI^0x55555555, old.RemoteSPI^0x66666666
-		if err := p.answerer.replaceChild(replacement); err != nil {
+		if err := p.answerer.replaceChild(replacement, kexEntry{}); err != nil {
 			t.Fatal(err)
 		}
 		if retiring := p.answerer.retiringChild(); retiring.LocalSPI != old.LocalSPI {
@@ -2025,7 +2025,7 @@ func heldSession(t *testing.T) (s *Session, plane *outboundPlane, other *transpo
 	s = &Session{mux: mux, child: old, timing: RekeyTiming{ChildRekeyInterval: time.Hour}, childEstablished: established, childGeneration: 7, childKex: keyedEntry{spi: old.LocalSPI, entry: oldEntry}, rekeyJitterSource: randomRekeyJitter}
 	plane = newOutboundPlane(s)
 	time.Sleep(rekeyAhead)
-	if err := s.replaceKeyedChild(made, madeEntry, true); err != nil {
+	if err := s.replaceKeyedChild(made, kexEntry{}, madeEntry, true); err != nil {
 		t.Fatal(err)
 	}
 	if out := plane.sending(); out != old.RemoteSPI {
@@ -2087,7 +2087,7 @@ func TestRestoredChildSAIsNeverTakenForItsCanceledReplacement(t *testing.T) {
 		if !schedule.replaced() {
 			t.Error("the schedule armed for the canceled SA reads the restored SA as that one")
 		}
-		if err := s.replaceChild(ChildSA{LocalSPI: 0x55555555, RemoteSPI: 0x66666666}); err != nil {
+		if err := s.replaceChild(ChildSA{LocalSPI: 0x55555555, RemoteSPI: 0x66666666}, kexEntry{}); err != nil {
 			t.Fatal(err)
 		}
 		if !schedule.replaced() {

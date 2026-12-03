@@ -613,7 +613,7 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 	if err != nil {
 		return Accepted{}, false, err
 	}
-	if err := s.replaceChild(child.sa); err != nil {
+	if err := s.replaceChild(child.sa, ctx.suite.entry()); err != nil {
 		return Accepted{}, false, err
 	}
 	// retained before it is sent, since Run answers a retransmitted IKE_AUTH from it and the initiator may retransmit before Run starts

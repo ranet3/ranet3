@@ -237,7 +237,7 @@ func (made *peerChild) install(s *Session, ctx *ikeContext, shared, added, ni, n
 	s.stateMu.Unlock()
 	initKey, respKey, err := childSAKeymat(ctx.suite.PRFID, ctx.skD, shared, ni, nr, made.encr.ID, made.encr.KeyLengthBits, added)
 	if err == nil {
-		err = s.replaceKeyedChild(ChildSA{EncrID: made.encr.ID, EncrKeyBits: made.encr.KeyLengthBits, LocalSPI: made.localSPI, RemoteSPI: made.remoteSPI, InboundKey: initKey, OutboundKey: respKey}, made.entry, true)
+		err = s.replaceKeyedChild(ChildSA{EncrID: made.encr.ID, EncrKeyBits: made.encr.KeyLengthBits, LocalSPI: made.localSPI, RemoteSPI: made.remoteSPI, InboundKey: initKey, OutboundKey: respKey}, ctx.suite.entry(), made.entry, true)
 	}
 	return err == nil, err
 }
@@ -265,6 +265,10 @@ func (made *peerIKE) install(s *Session, ctx *ikeContext, shared, added, ni, nr 
 	}
 	newContext.localSPI = reservation
 	placed := s.placePeerIKELocked(ctx, newContext, ni, nr, added != nil)
+	// an answer chosen before a reload turned pq required on can make its SA after that reload's check of the session
+	if placed && !s.lists().meetsIKE(made.suite.entry()) {
+		s.SuitesChanged()
+	}
 	return placed, nil
 }
 

@@ -83,7 +83,7 @@ func testReplaceChildRollsBackSPIRegistration(t *testing.T) {
 	s := &Session{mux: mux}
 	s.SetChildHandler(func(ChildSA) error { return errors.New("install failed") })
 	child := ChildSA{LocalSPI: 0x10203040}
-	if err := s.replaceChild(child); err == nil {
+	if err := s.replaceChild(child, kexEntry{}); err == nil {
 		t.Fatal("replaceChild succeeded after handler failure")
 	}
 	if err := other.RegisterESP(child.LocalSPI); err != nil {
@@ -107,7 +107,7 @@ func testReplaceChildDoesNotReuseInstalledSPI(t *testing.T) {
 		} else {
 			s.child.LocalSPI = 42
 		}
-		if err := s.replaceChild(ChildSA{LocalSPI: 42}); err == nil {
+		if err := s.replaceChild(ChildSA{LocalSPI: 42}, kexEntry{}); err == nil {
 			t.Fatal("reused an SPI whose inbound keys are still installed")
 		}
 		if err := other.RegisterESP(42); err == nil {
@@ -154,7 +154,7 @@ func TestReplaceChildRejectsOverlappingRetirement(t *testing.T) {
 func testReplaceChildRejectsOverlappingRetirement(t *testing.T) {
 	mux, _ := lifecycleMuxes(t)
 	s := &Session{mux: mux, retiring: ChildSA{LocalSPI: 1, RemoteSPI: 2}}
-	if err := s.replaceChild(ChildSA{LocalSPI: 3, RemoteSPI: 4}); err == nil {
+	if err := s.replaceChild(ChildSA{LocalSPI: 3, RemoteSPI: 4}, kexEntry{}); err == nil {
 		t.Fatal("replaceChild replaced an SA while an earlier one was still retiring")
 	}
 }

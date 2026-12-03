@@ -351,7 +351,7 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 		s.close(sess)
 		return func() {}, false
 	}
-	if err := s.refuses(remote, key); err != nil {
+	if err := s.refuses(sess, remote, key); err != nil {
 		s.mu.Unlock()
 		s.revoked(path, "handshake", sess, remote, err)
 		s.close(sess)
@@ -515,9 +515,9 @@ func (s *sessionSet) liveCount() int {
 	return count
 }
 
-// refuses is why a session with remote is not admitted, asked under mu: remote names no peer, or the trust in force no longer admits remote's node under key, the key that verified it
+// refuses is why sess, a session with remote, is not admitted, asked under mu: remote names no peer, the trust in force no longer admits remote's node under key, the key that verified it, or the cap.crypto lists in force refuse an SA of sess under pq required
 // it asks about the node alone, since a serial selects which endpoint a dial uses and renumbering one is a trust-document edit rather than a revocation
-func (s *sessionSet) refuses(remote identity.Identity, key ed25519.PublicKey) error {
+func (s *sessionSet) refuses(sess *ike.Session, remote identity.Identity, key ed25519.PublicKey) error {
 	if remote.IsZero() {
 		return errors.New("the session names no peer")
 	}
@@ -528,11 +528,11 @@ func (s *sessionSet) refuses(remote identity.Identity, key ed25519.PublicKey) er
 	if !trusted.Equal(key) {
 		return fmt.Errorf("the trust document holds another key for %s", remote.Node())
 	}
-	return nil
+	return sess.PQUnmet()
 }
 
-// revoke closes every live session refuses turns away, one naming no peer or whose peer's node the trust in force no longer admits under the key that verified it
-// a reload is the only moment this node learns a node left the mesh or took another key, and the handshake check alone refuses only the next session
+// revoke closes every live session refuses turns away, one naming no peer, whose peer's node the trust in force no longer admits under the key that verified it, or holding an SA pq required refuses
+// a reload is the only moment this node learns a node left the mesh or took another key or that pq required is on, and the handshake check alone refuses only the next session
 func (s *sessionSet) revoke() { s.publishAndRevoke(nil) }
 
 // publishAndRevoke excludes adoption between publication and the revocation sweep
@@ -549,7 +549,7 @@ func (s *sessionSet) publishAndRevoke(publish func()) {
 	}
 	var gone []refused
 	for path, live := range s.live {
-		if err := s.refuses(live.peer, live.key); err != nil {
+		if err := s.refuses(live.session, live.peer, live.key); err != nil {
 			gone = append(gone, refused{path, live, err})
 			delete(s.live, path)
 		}
