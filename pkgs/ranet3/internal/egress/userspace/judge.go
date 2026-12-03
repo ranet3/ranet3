@@ -63,7 +63,7 @@ func judge(raw []byte, held func(netip.Addr) bool) judgment {
 	)
 	switch packet.Version(raw) {
 	case 4:
-		if !packet.HeaderValid(raw) {
+		if !packet.HeaderValid(raw) || raw[6]&0x80 != 0 {
 			return judgment{act: drop, reason: reasonMalformed}
 		}
 		ttl, protocol, destination = raw[8], raw[9], netip.AddrFrom4([4]byte(raw[16:20]))
