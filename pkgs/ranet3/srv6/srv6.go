@@ -338,7 +338,8 @@ func segmentsLeft(raw []byte, srh int) (uint8, error) {
 // section 2.5's code 8 at its first octet, and any other header in that place
 // is met as in the places before it.
 func walk(raw []byte) (srh, upper int, next byte, err error) {
-	if ipv6HeaderLen+int(binary.BigEndian.Uint16(raw[4:])) != len(raw) {
+	limit, ok := payloadEnd(raw)
+	if !ok || limit != len(raw) {
 		return 0, 0, 0, refuse(icmpErroneousHeader, payloadLengthInIPv6, "the declared payload length differs from the packet")
 	}
 	next, offset, field := raw[6], ipv6HeaderLen, nextHeaderInIPv6
@@ -395,7 +396,8 @@ func checkOptions(raw []byte, start, end int) error {
 		if at+2 > end || at+2+int(raw[at+1]) > end {
 			return refuse(icmpErroneousHeader, at+1, "an option runs past its header")
 		}
-		if kind != 1 { // PadN
+		if kind != 1 && !(kind == 0xc2 && start == ipv6HeaderLen && raw[6] == nextHeaderHopByHop &&
+			binary.BigEndian.Uint16(raw[4:]) == 0) { // PadN and a checked Jumbo Payload option
 			switch kind & 0xc0 {
 			case 0x40:
 				return errDiscardOption
@@ -456,17 +458,52 @@ func atomicFragment(raw []byte, offset int) bool {
 	return binary.BigEndian.Uint16(raw[offset+2:])&0xfff9 == 0
 }
 
-// StepExtension reads the extension header of type kind at offset, RFC 8200
-// section 4, for the header that follows it and where that one starts. It
-// reports false when the length fields do not contain the header's own first
-// two octets or when extra buffer bytes would extend it past the declared payload.
+// payloadEnd checks the IPv6 Payload Length or the Jumbo Payload option of
+// RFC 2675 when the field is zero. Only a first hop-by-hop header can carry it.
+func payloadEnd(raw []byte) (int, bool) {
+	length := int(binary.BigEndian.Uint16(raw[4:]))
+	if length != 0 || len(raw) == ipv6HeaderLen {
+		return ipv6HeaderLen + length, true
+	}
+	if raw[6] != nextHeaderHopByHop || len(raw) < ipv6HeaderLen+extensionUnit {
+		return 0, false
+	}
+	end := ipv6HeaderLen + extensionUnit*(1+int(raw[ipv6HeaderLen+1]))
+	if end > len(raw) {
+		return 0, false
+	}
+	jumbo := 0
+	for at := ipv6HeaderLen + 2; at < end; {
+		if raw[at] == 0 { // Pad1
+			at++
+			continue
+		}
+		if at+2 > end || at+2+int(raw[at+1]) > end {
+			return 0, false
+		}
+		if raw[at] == 0xc2 {
+			if jumbo != 0 || raw[at+1] != 4 {
+				return 0, false
+			}
+			jumbo = int(binary.BigEndian.Uint32(raw[at+2:]))
+		}
+		at += 2 + int(raw[at+1])
+	}
+	if jumbo <= 0xffff {
+		return 0, false
+	}
+	return ipv6HeaderLen + jumbo, true
+}
+
+// StepExtension reads an extension header within its declared IPv6 payload,
+// including a checked Jumbo Payload option when Payload Length is zero.
 // The start it gives may lie past a truncated packet's end.
 func StepExtension(raw []byte, kind byte, offset int) (next byte, end int, ok bool) {
 	if len(raw) < ipv6HeaderLen || len(raw) < offset+2 {
 		return 0, 0, false
 	}
-	limit := ipv6HeaderLen + int(binary.BigEndian.Uint16(raw[4:]))
-	if offset+2 > limit {
+	limit, valid := payloadEnd(raw)
+	if !valid || offset+2 > limit {
 		return 0, 0, false
 	}
 	switch kind {
