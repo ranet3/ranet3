@@ -318,6 +318,15 @@ func lengthAnswered(raw []byte) bool {
 // it inlines, so a packet without options pays one comparison and no clock read
 func hasOptions(raw []byte) bool { return raw[0]&0x0f > 5 }
 
+// ownOverlaySource reports a host address this node owns that cannot arrive on a session for forwarding to a peer
+func (m *Mesh) ownOverlaySource(src, dst netip.Addr) bool {
+	if !m.inOverlay(src) {
+		return false
+	}
+	_, verdict, match := m.replyRoute(src, dst)
+	return verdict == RouteLocal && !match.Counted && match.Bits == src.BitLen()
+}
+
 // decide runs the forwarding decision over frames, in the order they came, each a packet a session delivered that no segment of this node took or an inner packet an End.DT46 delivering to the mesh took out of its outer header
 // granted marks the inner packets, which go on whatever cap.transit says, nil where there are none
 // from is the peer of the session they came through, nil for frames of no session, and hold covers their storage as DeliverInboundBatch's does
@@ -416,6 +425,13 @@ func (m *Mesh) decide(frames [][]byte, granted []bool, from *Peer, hold Hold) []
 			m.dropTransit(&tally, transitInvalid, src, dst)
 			if trace != nil {
 				trace.session(from, TraceDrop, transitInvalid, raw)
+			}
+			continue
+		}
+		if verdict == RoutePeer && m.ownOverlaySource(src, dst) {
+			m.dropTransit(&tally, transitMartian, src, dst)
+			if trace != nil {
+				trace.session(from, TraceDrop, transitMartian, raw)
 			}
 			continue
 		}

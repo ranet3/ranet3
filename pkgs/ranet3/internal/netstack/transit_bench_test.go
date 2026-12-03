@@ -155,6 +155,25 @@ func BenchmarkDecide(b *testing.B) {
 	}
 }
 
+// BenchmarkDecideOwnSourceCheck compares an ordinary routed source with an own overlay host route on the peer path
+func BenchmarkDecideOwnSourceCheck(b *testing.B) {
+	for _, family := range []int{4, 6} {
+		for _, c := range []struct {
+			name   string
+			source netip.Addr
+		}{
+			{"peer source", transitSender[family]},
+			{"own source", transitOwn[family]},
+		} {
+			b.Run(fmt.Sprintf("IPv%d %s", family, c.name), func(b *testing.B) {
+				m := benchTransitMesh(b)
+				m.Routes.Set(netip.Prefix{}, hostPrefix(transitSender[family]), benchPeer(b))
+				benchmarkDecide(b, m, [][]byte{udpPacket(c.source, transitFar[family], 100, false)})
+			})
+		}
+	}
+}
+
 // BenchmarkDecideWithheld takes every packet to an address no route holds, from one sender and from many, each routed back through the mesh
 // with each sender held in the table, its bucket spent, and the node's cap full
 // one IPv4 sender, 64 IPv4 senders and one IPv6 sender earn back 1, 64 and 10 answers a second, under the cap's rate, so the limit withholds nearly every answer by its source

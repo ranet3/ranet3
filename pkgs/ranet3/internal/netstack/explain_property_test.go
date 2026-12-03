@@ -283,6 +283,19 @@ func TestExplainNamesWhatTheDecisionRecords(t *testing.T) {
 				ht.Fatalf("Explain of %x is %+v, the record %+v", raw, got, want)
 			}
 		}
+		m.SetOverlay(transitOverlay)
+		m.SetTransit(true)
+		for _, family := range []int{4, 6} {
+			source, destination := transitOwn[family], transitFar[family]
+			m.Routes.Set(hostPrefix(destination), hostPrefix(source), Local)
+			m.Routes.Set(hostPrefix(source), hostPrefix(destination), from)
+			raw := udpPacket(source, destination, 100, false)
+			explained := m.Explain(raw)
+			m.DeliverInboundBatch(framed(bytes.Clone(raw)), from.MTU(), from, nil)
+			if got, want := walked(explained), recorded(decisionRecord(ht, queued(feed))); got != want || got.Decision != TraceDrop {
+				ht.Fatalf("Explain of own source is %+v, the record %+v", got, want)
+			}
+		}
 	})
 }
 
