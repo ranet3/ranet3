@@ -35,11 +35,13 @@ func (p *AuthenticatedPacket) Commit() ([]byte, byte, error) {
 
 // Seal consumes the next sequence number of the range and encrypts one packet
 func (r *SequenceRange) Seal(innerIPPacket []byte, nextHeader byte) ([]byte, error) {
-	if r == nil || r.sa == nil || r.next > r.end {
+	if r == nil || r.sa == nil || r.state == nil {
 		return nil, fmt.Errorf("esp: reserved sequence range exhausted")
 	}
-	seq := r.next
-	r.next++
+	seq := r.state.next.Load()
+	if seq > r.state.end || !r.state.next.CompareAndSwap(seq, seq+1) {
+		return nil, fmt.Errorf("esp: reserved sequence range exhausted")
+	}
 	nonceLen := r.sa.aead.NonceSize()
 	storage := make([]byte, nonceLen, nonceLen+r.sa.sealedLen(len(innerIPPacket)))
 	storage = r.sa.appendSealed(storage, storage[:nonceLen], innerIPPacket, nextHeader, seq)
