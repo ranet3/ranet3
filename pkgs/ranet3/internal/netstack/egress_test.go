@@ -1057,6 +1057,7 @@ func TestEgressSegmentRefusesAnInnerDestinationTheMeshRoutes(t *testing.T) {
 		{6, 0, "2001:db8:1::5", false}, {6, 0, "2001:db8:2::5", false}, {6, 0, "2001:db8:3::5", false}, {6, 0, "2001:db8:4::4", false},
 		{6, 0, "2001:db8:9::9", true}, {6, 0, "2001:db8:5::5", false}, {6, 1, "2001:db8:5::5", true},
 		{4, 0, "169.254.169.254", false}, {6, 0, "fe80::5", false}, {4, 2, "203.0.113.5", false}, {6, 2, "2001:db8:1::5", false},
+		{6, 0, "fd00:ec2::254", false}, {6, 0, "fd20:ce::254", false},
 		{4, 0, "192.0.2.200", false}, {6, 0, "3fff:0:99::1", false},
 	} {
 		inner := udpPacket(sources[c.family][c.source], segAddr(c.destination), 64, false)
