@@ -106,7 +106,7 @@ func TestAliasesValidateRefusesWhatNoHandshakeCouldUse(t *testing.T) {
 		"a value naming a node":              {ip(map[string]identity.Identity{"192.0.2.10": gw.Node()}), `auth.aliases.remote.ip "192.0.2.10" names the node acme/gw`},
 		"an address out of range":            {ip(map[string]identity.Identity{"192.0.2.300": gw}), `auth.aliases.remote.ip "192.0.2.300" is not an address`},
 		"an address with a zone":             {ip(map[string]identity.Identity{"fe80::1%eth0": gw}), "carries a zone"},
-		"two spellings of one address":       {ip(map[string]identity.Identity{"2001:db8::10": gw, "2001:DB8::10": gw}), `"2001:db8::10" and "2001:DB8::10" name one ID`},
+		"a noncanonical IPv6 address":        {ip(map[string]identity.Identity{"2001:DB8::10": gw}), `is not canonical, write "2001:db8::10"`},
 		"two cases of one FQDN":              {fqdn(map[string]identity.Identity{"gw.acme.example": gw, "GW.acme.example": gw}), `"gw.acme.example" and "GW.acme.example" name one ID`},
 		"an FQDN holding a terminator":       {fqdn(map[string]identity.Identity{"gw.acme.example\x00": gw}), `holds the terminator '\x00'`},
 		"an FQDN holding a line separator":   {fqdn(map[string]identity.Identity{"gw\u2028acme.example": gw}), `holds the terminator '\u2028'`},

@@ -233,8 +233,8 @@ func TestValidateRefusesAnAdvertisedPrefixNoAddressOfWhichTheMeshForwards(t *tes
 		t.Errorf("advertising 169.252.0.0/14 refused: %v", err)
 	}
 	const mapped = "egress: cap.egress advertise ::ffff:0.0.0.0/96 is an IPv4 prefix written as IPv6, so write it as 0.0.0.0/0"
-	if err := (Egress{Advertise: prefixes(t, "::ffff:0:0/96")}).Validate(); err == nil || err.Error() != mapped {
-		t.Errorf("advertising ::ffff:0:0/96 refused with %v, want %q", err, mapped)
+	if err := (Egress{Advertise: prefixes(t, "::ffff:0.0.0.0/96")}).Validate(); err == nil || err.Error() != mapped {
+		t.Errorf("advertising ::ffff:0.0.0.0/96 refused with %v, want %q", err, mapped)
 	}
 }
 

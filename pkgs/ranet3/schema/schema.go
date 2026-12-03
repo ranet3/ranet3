@@ -137,6 +137,9 @@ func ParsePrefix(s string) (Prefix, error) {
 	if err != nil {
 		return Prefix{}, err
 	}
+	if canonical := prefix.String(); canonical != s {
+		return Prefix{}, fmt.Errorf("prefix %q is not canonical, write %q", s, canonical)
+	}
 	return Prefix{prefix}, nil
 }
 
@@ -404,6 +407,9 @@ func ParseAddr(s string) (Addr, error) {
 	}
 	if address.Zone() != "" {
 		return Addr{}, fmt.Errorf("address %q carries a zone, and an address written here names no link", s)
+	}
+	if canonical := address.String(); canonical != s {
+		return Addr{}, fmt.Errorf("address %q is not canonical, write %q", s, canonical)
 	}
 	return Addr{address}, nil
 }
