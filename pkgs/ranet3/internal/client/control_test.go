@@ -545,7 +545,7 @@ func TestAssignedAddressesAreThisNodesOwnFromTheStart(t *testing.T) {
 		AssignAnnounced: true,
 	}
 	cfg.Cap.Route = &babel.Routes{Announce: announce("fd00:1::1/64")}
-	c, err := newClient(cfg, privateKey, trust(t, reg), netstack.NewRoutesOnly(), nil, events.New())
+	c, err := newClient(cfg, testSigner(privateKey), trust(t, reg), netstack.NewRoutesOnly(), nil, events.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -696,7 +696,7 @@ func TestPeersMatchSessionsByNodeAndLocalEndpoint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, adopted := c.sessions.adoptAt(t, identity.Path(remote, local), &ike.Session{}, local, remote, key, true); !adopted {
+		if _, adopted := c.sessions.adopt(identity.Path(remote, local), &ike.Session{}, local, remote, key, true, testDriver(t, identity.Path(remote, local)), nil); !adopted {
 			t.Fatalf("the session with %s was not adopted", held.remote)
 		}
 	}

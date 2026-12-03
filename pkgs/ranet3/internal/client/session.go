@@ -7,7 +7,6 @@ package client
 import (
 	"cmp"
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -23,6 +22,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/srv6"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // serveSession runs one established IKE SA until it ends, whichever end opened it
@@ -34,7 +34,7 @@ import (
 // it returns errSessionEstablished when another session already holds the path
 // and that is not a failure
 // any other end it returns as a *servedEnd
-func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.ChildSA, local, remote identity.Identity, key ed25519.PublicKey, dialed bool) error {
+func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.ChildSA, local, remote identity.Identity, key trustdoc.DeviceVerifier, dialed bool) error {
 	defer sess.Mux().Close()
 	sessionName := identity.Path(remote, local)
 	// read before adopt publishes the session
@@ -253,7 +253,7 @@ type liveSession struct {
 	// the endpoints the two ends authenticated as, and revoke asks the trust about peer's node
 	peer, local identity.Identity
 	// key verified peer's AUTH, and the session stays only while the trust gives peer's node that key
-	key ed25519.PublicKey
+	key trustdoc.DeviceVerifier
 	// pmtu is the search of the session's path MTU, which sets the MTU of its peer in the mesh
 	pmtu *pathDriver
 	// adopted is when adopt took the session
@@ -327,7 +327,7 @@ func (c *Client) ikeEvent(local, remote identity.Identity, kind string, attrs ..
 // adopt makes sess the live session for path unless the rule sessionSet states keeps the session already holding it, and reports whether it did
 // dialed tells the SA's two roles apart, which both ends compute alike, and the rule never asks whether the incumbent looks alive
 // a caller told false has lost and its mux is closed, and the release it gets drops the entry only while the entry is still sess
-func (s *sessionSet) adopt(path string, sess *ike.Session, local, remote identity.Identity, key ed25519.PublicKey, dialed bool, pmtu *pathDriver, attach func() func()) (func(), bool) {
+func (s *sessionSet) adopt(path string, sess *ike.Session, local, remote identity.Identity, key trustdoc.DeviceVerifier, dialed bool, pmtu *pathDriver, attach func() func()) (func(), bool) {
 	initiator, responder := remote, local
 	if dialed {
 		initiator, responder = local, remote
@@ -340,7 +340,7 @@ func (s *sessionSet) adopt(path string, sess *ike.Session, local, remote identit
 }
 
 // adoptFor is adopt with the rule applied, and contact, where it is not zero, the start of sess, whose IKE_AUTH carried the peer's INITIAL_CONTACT
-func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed bool, contact time.Time, local, remote identity.Identity, key ed25519.PublicKey, pmtu *pathDriver, attach func() func()) (func(), bool) {
+func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed bool, contact time.Time, local, remote identity.Identity, key trustdoc.DeviceVerifier, pmtu *pathDriver, attach func() func()) (func(), bool) {
 	s.mu.Lock()
 	delete(s.handshakes, sess)
 	if s.shut {
@@ -517,7 +517,7 @@ func (s *sessionSet) liveCount() int {
 
 // refuses is why sess, a session with remote, is not admitted, asked under mu: remote names no peer, the trust in force no longer admits remote's node under key, the key that verified it, or the cap.crypto lists in force refuse an SA of sess under pq required
 // it asks about the node alone, since a serial selects which endpoint a dial uses and renumbering one is a trust-document edit rather than a revocation
-func (s *sessionSet) refuses(sess *ike.Session, remote identity.Identity, key ed25519.PublicKey) error {
+func (s *sessionSet) refuses(sess *ike.Session, remote identity.Identity, key trustdoc.DeviceVerifier) error {
 	if remote.IsZero() {
 		return errors.New("the session names no peer")
 	}

@@ -174,7 +174,7 @@ func tryLoopbackMesh(t *testing.T, bravoMesh *netstack.Mesh, keyed bool) (_, _ *
 		if err != nil || !loaded.Applies {
 			t.Fatalf("%s: signed initial trust: %+v, %v", node.name, loaded, err)
 		}
-		client, err := newClient(node.cfg, keys[i], loaded.Index, meshes[i], nil, node.events)
+		client, err := newClient(node.cfg, testSigner(keys[i]), loaded.Index, meshes[i], nil, node.events)
 		if err != nil {
 			for _, built := range nodes[:i] {
 				built.client.Close()
@@ -618,7 +618,7 @@ func TestRefusedFirstChildSADeletesTheIKESA(t *testing.T) {
 
 // dialOnce dials node's first peer as connectPeer does, outside its dialers, with decide as the IKE_AUTH's INITIAL_CONTACT decision
 // it hands back the session with the local and remote endpoints and the key serveSession takes for it
-func dialOnce(t *testing.T, ctx context.Context, node *loopbackNode, decide func(*ike.Session, identity.Identity) bool) (*ike.Session, identity.Identity, identity.Identity, ed25519.PublicKey) {
+func dialOnce(t *testing.T, ctx context.Context, node *loopbackNode, decide func(*ike.Session, identity.Identity) bool) (*ike.Session, identity.Identity, identity.Identity, trustdoc.DeviceVerifier) {
 	t.Helper()
 	x := node.client.index()
 	d := dials(node.cfg, x)[0]

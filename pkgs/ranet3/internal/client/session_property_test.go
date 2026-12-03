@@ -206,7 +206,7 @@ func TestRevokeKeepsExactlyTheSessionsTheTrustHoldsUnderTheirKey(t *testing.T) {
 		for _, s := range drawn {
 			if s.node == noPeer {
 				// adopt refuses it, so it stands for a session the set came to hold without adopt asking the trust
-				set.live[s.path] = &liveSession{session: s.session, dialed: s.dialed, local: s.local, key: trustKeys[s.key], pmtu: testDriver(tb, s.path)}
+				set.live[s.path] = &liveSession{session: s.session, dialed: s.dialed, local: s.local, key: testVerifier(trustKeys[s.key]), pmtu: testDriver(tb, s.path)}
 				continue
 			}
 			set.trust = admittingUnder(trustKeys[s.key], s.peer)

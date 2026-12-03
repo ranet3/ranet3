@@ -11,7 +11,6 @@ package client
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
@@ -48,7 +47,7 @@ type Client struct {
 	// reloadMu owns loader effects.
 	serving    atomic.Pointer[servingState]
 	loader     *TrustRecord
-	privateKey ed25519.PrivateKey
+	privateKey trustdoc.DeviceSigner
 	speaker    *babel.Speaker
 	hub        *transport.Hub
 	// closeUnderlay releases whatever the transport's underlay had to open,
@@ -350,7 +349,7 @@ func steeredMTU(largest int, steering *srv6.SteerTable) (int, error) {
 // around a mesh it built itself rather than a privileged TUN. host is the
 // machine the underlay reads and writes, nil for the one this process is
 // running on, as New passes and as a deployment gets.
-func newClient(cfg *config.Config, privateKey ed25519.PrivateKey, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus) (_ *Client, err error) {
+func newClient(cfg *config.Config, privateKey trustdoc.DeviceSigner, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus) (_ *Client, err error) {
 	ttl, err := defaultTTL()
 	if err != nil {
 		return nil, err

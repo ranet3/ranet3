@@ -1327,7 +1327,7 @@ func startLab(t *testing.T, specs []labSpec, links []labLink) []*labNode {
 			t.Fatalf("%s: signed initial trust: %+v, %v", node.name, loaded, err)
 		}
 		if err := node.ns.Do(func() (err error) {
-			node.client, err = newClient(node.cfg, private, loaded.Index, meshes[i], nil, node.events)
+			node.client, err = newClient(node.cfg, testSigner(private), loaded.Index, meshes[i], nil, node.events)
 			return err
 		}); err != nil {
 			for _, built := range nodes[:i] {

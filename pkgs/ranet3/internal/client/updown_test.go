@@ -6,6 +6,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -427,7 +428,7 @@ func restartNode(t *testing.T, node *loopbackNode) *Client {
 	}
 	dir := node.client.stateDir
 	loaded, err := LoadTrust(cfg, dir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
-		return ValidateTrustReplacement(cfg, key, index)
+		return ValidateTrustReplacement(cfg, key.Key.(ed25519.PrivateKey), index)
 	}})
 	if err != nil || !loaded.Applies {
 		t.Fatalf("signed restart trust: %+v, %v", loaded, err)

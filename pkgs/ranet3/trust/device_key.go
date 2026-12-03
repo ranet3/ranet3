@@ -12,22 +12,22 @@ import (
 )
 
 // LoadPrivateKey reads a PKCS8 PEM Ed25519 device private key file.
-func LoadPrivateKey(path string) (ed25519.PrivateKey, error) {
+func LoadPrivateKey(path string) (DeviceSigner, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("trust: read private key %s: %w", path, err)
+		return DeviceSigner{}, fmt.Errorf("trust: read private key %s: %w", path, err)
 	}
 	blk, _ := pem.Decode(b)
 	if blk == nil {
-		return nil, fmt.Errorf("trust: %s: no PEM block", path)
+		return DeviceSigner{}, fmt.Errorf("trust: %s: no PEM block", path)
 	}
 	key, err := x509.ParsePKCS8PrivateKey(blk.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("trust: %s: parse private key: %w", path, err)
+		return DeviceSigner{}, fmt.Errorf("trust: %s: parse private key: %w", path, err)
 	}
 	ed, ok := key.(ed25519.PrivateKey)
 	if !ok {
-		return nil, fmt.Errorf("trust: %s: private key is not Ed25519", path)
+		return DeviceSigner{}, fmt.Errorf("trust: %s: private key is not Ed25519", path)
 	}
-	return ed, nil
+	return DeviceSigner{Algorithm: Ed25519, Key: ed}, nil
 }

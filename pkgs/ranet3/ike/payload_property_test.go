@@ -517,8 +517,8 @@ func TestAuthVerifiesWhatItSigned(t *testing.T) {
 		seed := hegel.Draw(ht, hegel.Binary(ed25519.SeedSize, ed25519.SeedSize))
 		private := ed25519.NewKeyFromSeed(seed)
 		signed := drawBytes(ht, 600)
-		body := BuildAuth(private, signed)
-		if err := VerifyAuth(private.Public().(ed25519.PublicKey), signed, body); err != nil {
+		body := testBuildAuth(private, signed)
+		if err := testVerifyAuth(private.Public().(ed25519.PublicKey), signed, body); err != nil {
 			ht.Fatalf("VerifyAuth refused %x over %x: %v", body, signed, err)
 		}
 	})
@@ -740,12 +740,12 @@ func encodingOf(tc hegel.TestCase, kind string) []byte {
 		// either side of the AlgorithmIdentifier's own length, and the bytes
 		// after the length octet and one past them
 		seed := hegel.Draw(tc, hegel.Binary(ed25519.SeedSize, ed25519.SeedSize))
-		b = BuildAuth(ed25519.NewKeyFromSeed(seed), drawBytes(tc, 64))
+		b = testBuildAuth(ed25519.NewKeyFromSeed(seed), drawBytes(tc, 64))
 		length, rest := int(b[4]), len(b)-5
 		b[4] = byte(misstate(tc, 0xff, length-1, length+1, rest, rest+1))
 	default:
 		seed := hegel.Draw(tc, hegel.Binary(ed25519.SeedSize, ed25519.SeedSize))
-		b = BuildAuth(ed25519.NewKeyFromSeed(seed), drawBytes(tc, 64))
+		b = testBuildAuth(ed25519.NewKeyFromSeed(seed), drawBytes(tc, 64))
 	}
 	return b
 }
@@ -874,7 +874,7 @@ func TestDecodersReturnOnArbitraryBytes(t *testing.T) {
 			{"resolve", ids, func(b []byte) string { _, _ = aliases.resolve(b); return "" }},
 			{"sameID", ids, func(b []byte) string { _ = sameID(b, presented); return "" }},
 			{"VerifyAuth", []string{"AUTH", "misstated AUTH algorithm length"}, func(b []byte) string {
-				_ = VerifyAuth(public, nil, b)
+				_ = testVerifyAuth(public, nil, b)
 				return ""
 			}},
 		}

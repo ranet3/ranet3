@@ -6,7 +6,6 @@
 package client
 
 import (
-	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
 	"log/slog"
@@ -282,7 +281,7 @@ func TestNewReadsAuthKeyOnce(t *testing.T) {
 	reads := 0
 	previous := readAuthKey
 	t.Cleanup(func() { readAuthKey = previous })
-	readAuthKey = func(path string) (ed25519.PrivateKey, error) {
+	readAuthKey = func(path string) (trustdoc.DeviceSigner, error) {
 		reads++
 		return previous(path)
 	}

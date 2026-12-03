@@ -363,7 +363,7 @@ func (s *scripted) authPayloads(signed []byte) []RawPayload {
 	return []RawPayload{
 		{Type: PayloadIDi, Body: scriptedIDi},
 		{Type: PayloadIDr, Body: idBody("testorg/server:1")},
-		{Type: PayloadAUTH, Body: BuildAuth(s.h.private, signed)},
+		{Type: PayloadAUTH, Body: testBuildAuth(s.h.private, signed)},
 		{Type: PayloadSA, Body: EncodeSA([]Proposal{espProposal([]byte{0, 0, 0, 9})})},
 		{Type: PayloadTSi, Body: fullRangeSelectors()},
 		{Type: PayloadTSr, Body: fullRangeSelectors()},
@@ -376,7 +376,7 @@ func (s *scripted) authenticate(mid, authMID uint32) (Header, []RawPayload) {
 	s.send(IKE_AUTH, mid, s.authPayloads(s.model.signed(s.message1, s.model.nr, s.model.keys[3], scriptedIDi, authMID)))
 	header, answer, _ := s.receive()
 	if idr, auth := findType(answer, PayloadIDr), findType(answer, PayloadAUTH); idr != nil && auth != nil {
-		if err := VerifyAuth(s.h.public, s.model.signed(s.message2, s.model.ni, s.model.keys[4], idr.Body, authMID), auth.Body); err != nil {
+		if err := testVerifyAuth(s.h.public, s.model.signed(s.message2, s.model.ni, s.model.keys[4], idr.Body, authMID), auth.Body); err != nil {
 			s.t.Errorf("the responder's AUTH does not verify over the model's octets: %v", err)
 		}
 	}
@@ -735,7 +735,7 @@ func testResponderAnswersARefusedChildAtTheAuthMessageID(t *testing.T) {
 	if idr == nil || auth == nil || refusal == nil {
 		t.Fatalf("the answer carries payload types %v, want IDr, AUTH and a notify", payloadTypes(answer))
 	}
-	if err := VerifyAuth(s.h.public, s.model.signed(s.message2, s.model.ni, s.model.keys[4], idr.Body, 2), auth.Body); err != nil {
+	if err := testVerifyAuth(s.h.public, s.model.signed(s.message2, s.model.ni, s.model.keys[4], idr.Body, 2), auth.Body); err != nil {
 		t.Errorf("the responder's AUTH does not verify over the model's octets: %v", err)
 	}
 	if got, err := DecodeNotify(refusal.Body); err != nil || got.Type != N_NO_PROPOSAL_CHOSEN {
@@ -1136,8 +1136,8 @@ func dialPlayedWith(t *testing.T, lists Suites, events Recorder, configure func(
 		t.Fatal(err)
 	}
 	cfg := PeerConfig{
-		Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKey: dialerKey,
-		Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKey: public,
+		Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKey: testSigner(dialerKey),
+		Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKey: testVerifier(public),
 		RemoteAddr: at.IP, RemotePort: at.Port, Hub: listenHub(t),
 		Suites: func() Suites { return lists },
 		Events: events,
@@ -1327,7 +1327,7 @@ func (p *played) answerAuth(mid uint32, signed []byte) {
 	if idi == nil || auth == nil {
 		p.t.Fatalf("the IKE_AUTH request carries payload types %v", payloadTypes(inner))
 	}
-	if err := VerifyAuth(p.dialer, p.model.signed(p.message1, p.model.nr, p.model.keys[3], idi.Body, mid), auth.Body); err != nil {
+	if err := testVerifyAuth(p.dialer, p.model.signed(p.message1, p.model.nr, p.model.keys[3], idi.Body, mid), auth.Body); err != nil {
 		p.t.Errorf("the dial's AUTH does not verify over the model's octets: %v", err)
 	}
 	if signed == nil {
@@ -1335,7 +1335,7 @@ func (p *played) answerAuth(mid uint32, signed []byte) {
 	}
 	p.send(p.model.keys[2], IKE_AUTH, mid, []RawPayload{
 		{Type: PayloadIDr, Body: playedIDr},
-		{Type: PayloadAUTH, Body: BuildAuth(p.key, signed)},
+		{Type: PayloadAUTH, Body: testBuildAuth(p.key, signed)},
 		{Type: PayloadSA, Body: EncodeSA([]Proposal{{Number: 1, Protocol: ProtoESP, SPI: []byte{0, 0, 0, 9}, Transforms: []Transform{encrAES128, esnNone}}})},
 		{Type: PayloadTSi, Body: fullRangeSelectors()},
 		{Type: PayloadTSr, Body: fullRangeSelectors()},

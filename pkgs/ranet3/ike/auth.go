@@ -7,25 +7,30 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"fmt"
+	"ranet3.com/pkgs/ranet3/trust"
 )
 
-// BuildAuth constructs an RFC 7427 "Digital Signature" AUTH payload body
-// signing signedOctets with an Ed25519 key, per RFC 8420 (EdDSA in IKEv2):
-// PureEdDSA over the raw octets, AlgorithmIdentifier = SEQUENCE{OID 1.3.101.112}.
-func BuildAuth(priv ed25519.PrivateKey, signedOctets []byte) []byte {
+// BuildAuth constructs the RFC 7427 Digital Signature AUTH body with Ed25519.
+func BuildAuth(priv trust.DeviceSigner, signedOctets []byte) ([]byte, error) {
+	if priv.Algorithm != trust.Ed25519 {
+		return nil, fmt.Errorf("ike: unsupported local signature algorithm %d", priv.Algorithm)
+	}
+	key, ok := priv.Key.(ed25519.PrivateKey)
+	if !ok || len(key) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("ike: invalid Ed25519 private key")
+	}
 	algID := Ed25519AlgorithmIdentifier()
-	sig := ed25519.Sign(priv, signedOctets)
+	sig := ed25519.Sign(key, signedOctets)
 	b := make([]byte, 4+1+len(algID)+len(sig))
 	b[0] = AuthDigitalSignature
 	b[4] = byte(len(algID))
 	copy(b[5:], algID)
 	copy(b[5+len(algID):], sig)
-	return b
+	return b, nil
 }
 
-// VerifyAuth checks an RFC 7427 Digital Signature AUTH payload from an
-// Ed25519 peer.
-func VerifyAuth(pub ed25519.PublicKey, signedOctets, authBody []byte) error {
+// VerifyAuth checks the RFC 7427 Digital Signature AUTH body against a typed peer key.
+func VerifyAuth(pub trust.DeviceVerifier, signedOctets, authBody []byte) error {
 	if len(authBody) < 5 {
 		return fmt.Errorf("ike: short AUTH payload")
 	}
@@ -42,7 +47,8 @@ func VerifyAuth(pub ed25519.PublicKey, signedOctets, authBody []byte) error {
 		return fmt.Errorf("ike: unsupported signature algorithm in AUTH payload")
 	}
 	sig := authBody[5+algLen:]
-	if !ed25519.Verify(pub, signedOctets, sig) {
+	key, ok := pub.Key.(ed25519.PublicKey)
+	if !ok || pub.Algorithm != trust.Ed25519 || !ed25519.Verify(key, signedOctets, sig) {
 		return fmt.Errorf("ike: AUTH signature verification failed")
 	}
 	return nil

@@ -12,6 +12,7 @@ import (
 
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 var adoptedPeer, adoptedKey = identity.MustParse("example/adopted:0"), seeded(9)
@@ -24,12 +25,12 @@ func (s *sessionSet) adoptPreferred(tb testing.TB, path string, sess *ike.Sessio
 		s.trust = adoptedTrust{s.trust}
 	}
 	s.mu.Unlock()
-	return s.adoptFor(path, sess, preferred, false, time.Time{}, identity.Identity{}, adoptedPeer, adoptedKey, testDriver(tb, path), attach)
+	return s.adoptFor(path, sess, preferred, false, time.Time{}, identity.Identity{}, adoptedPeer, testVerifier(adoptedKey), testDriver(tb, path), attach)
 }
 
 // adoptAt is adopt of sess at path with a testDriver at the same path and nothing to attach
 func (s *sessionSet) adoptAt(tb testing.TB, path string, sess *ike.Session, local, remote identity.Identity, key ed25519.PublicKey, dialed bool) (func(), bool) {
-	return s.adopt(path, sess, local, remote, key, dialed, testDriver(tb, path), nil)
+	return s.adopt(path, sess, local, remote, testVerifier(key), dialed, testDriver(tb, path), nil)
 }
 
 // testDriver supplies a sink peer at path through a driver that is never opened or served
@@ -56,9 +57,9 @@ func (c *caseTB) end() {
 
 type adoptedTrust struct{ held ike.Trust }
 
-func (t adoptedTrust) Key(id identity.Identity) (ed25519.PublicKey, ike.Family, error) {
+func (t adoptedTrust) Key(id identity.Identity) (trustdoc.DeviceVerifier, ike.Family, error) {
 	if id.Node() == adoptedPeer.Node() {
-		return adoptedKey, 0, nil
+		return testVerifier(adoptedKey), 0, nil
 	}
 	return t.held.Key(id)
 }

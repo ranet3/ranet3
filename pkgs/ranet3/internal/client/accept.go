@@ -5,7 +5,6 @@ package client
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -77,21 +76,21 @@ func (c *Client) acceptPeers(ctx context.Context) (int, error) {
 // any node in it may dial us, as in ranet's own reconcile, and the config's peers list says only who we dial
 type liveTrust struct{ c *Client }
 
-func (t liveTrust) Key(id identity.Identity) (ed25519.PublicKey, ike.Family, error) {
+func (t liveTrust) Key(id identity.Identity) (trustdoc.DeviceVerifier, ike.Family, error) {
 	return indexTrust{t.c.index()}.Key(id)
 }
 
 // indexTrust is one version of the trust document
 type indexTrust struct{ x *trustdoc.Index }
 
-func (t indexTrust) Key(id identity.Identity) (ed25519.PublicKey, ike.Family, error) {
+func (t indexTrust) Key(id identity.Identity) (trustdoc.DeviceVerifier, ike.Family, error) {
 	key, err := t.x.Key(id)
 	if err != nil || id == id.Node() {
 		return key, 0, err
 	}
 	targets := t.x.Targets(id)
 	if len(targets) == 0 {
-		return nil, 0, fmt.Errorf("trust: endpoint %s has no target", id)
+		return trustdoc.DeviceVerifier{}, 0, fmt.Errorf("trust: endpoint %s has no target", id)
 	}
 	return key, config.Family(targets[0].Family), nil
 }

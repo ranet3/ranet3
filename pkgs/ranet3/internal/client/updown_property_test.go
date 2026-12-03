@@ -146,7 +146,7 @@ func (r *upDownRig) open() error {
 	if err != nil || !loaded.Applies {
 		r.ht.Fatalf("signed initial trust: %+v, %v", loaded, err)
 	}
-	r.client, err = newClient(cfg, r.key, loaded.Index, netstack.NewRoutesOnly(), nil, events.New())
+	r.client, err = newClient(cfg, testSigner(r.key), loaded.Index, netstack.NewRoutesOnly(), nil, events.New())
 	if err == nil {
 		setSignedServing(r.client, cfg, r.dir, loaded)
 	}

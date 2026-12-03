@@ -134,7 +134,7 @@ func TestReservedFieldsAreSentAsZeroAndIgnored(t *testing.T) {
 			idType, data, err := DecodeID(b)
 			return []any{idType, data}, err
 		}},
-		{"AUTH payload", BuildAuth(private, signed), []int{1, 2, 3}, 0xff, func(b []byte) (any, error) { return nil, VerifyAuth(public, signed, b) }},
+		{"AUTH payload", testBuildAuth(private, signed), []int{1, 2, 3}, 0xff, func(b []byte) (any, error) { return nil, testVerifyAuth(public, signed, b) }},
 		{"TS payload", EncodeTS([]TrafficSelector{FullRangeV4(), FullRangeV6()}), []int{1, 2, 3}, 0xff, func(b []byte) (any, error) { return DecodeTS(b) }},
 	} {
 		for _, at := range payload.reserved {
@@ -187,7 +187,7 @@ func TestVerifyAuthRefusesAnyOtherAlgorithmIdentifier(t *testing.T) {
 	auth := func(algorithm []byte) []byte {
 		return slices.Concat([]byte{AuthDigitalSignature, 0, 0, 0, byte(len(algorithm))}, algorithm, ed25519.Sign(private, signed))
 	}
-	if err := VerifyAuth(public, signed, auth(Ed25519AlgorithmIdentifier())); err != nil {
+	if err := testVerifyAuth(public, signed, auth(Ed25519AlgorithmIdentifier())); err != nil {
 		t.Fatalf("the payload naming Ed25519 is refused: %v", err)
 	}
 	for name, algorithm := range map[string][]byte{
@@ -196,7 +196,7 @@ func TestVerifyAuthRefusesAnyOtherAlgorithmIdentifier(t *testing.T) {
 		"Ed25519 cut short":             {0x30, 0x05, 0x06, 0x03, 0x2b, 0x65},
 		"no AlgorithmIdentifier":        {},
 	} {
-		if err := VerifyAuth(public, signed, auth(algorithm)); err == nil {
+		if err := testVerifyAuth(public, signed, auth(algorithm)); err == nil {
 			t.Errorf("the payload naming %s is verified, want it refused", name)
 		}
 	}

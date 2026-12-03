@@ -204,7 +204,7 @@ func buildTestClient(tb testing.TB, cfg *config.Config, privateKey ed25519.Priva
 	tb.Helper()
 	ephemeral := *cfg
 	ephemeral.Link.Port = 0
-	c, err := newClient(&ephemeral, privateKey, trust(tb, document), mesh, nil, bus)
+	c, err := newClient(&ephemeral, testSigner(privateKey), trust(tb, document), mesh, nil, bus)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -336,9 +336,17 @@ func testHub(t *testing.T) *transport.Hub {
 type trustFunc func(identity.Identity) (ed25519.PublicKey, error)
 
 // Key gives no family, since the session set asks about a node alone
-func (f trustFunc) Key(id identity.Identity) (ed25519.PublicKey, ike.Family, error) {
+func (f trustFunc) Key(id identity.Identity) (trustdoc.DeviceVerifier, ike.Family, error) {
 	key, err := f(id)
-	return key, 0, err
+	return testVerifier(key), 0, err
+}
+
+func testSigner(key ed25519.PrivateKey) trustdoc.DeviceSigner {
+	return trustdoc.DeviceSigner{Algorithm: trustdoc.Ed25519, Key: key}
+}
+
+func testVerifier(key ed25519.PublicKey) trustdoc.DeviceVerifier {
+	return trustdoc.DeviceVerifier{Algorithm: trustdoc.Ed25519, Key: key}
 }
 
 // admitting is admittingUnder no key
@@ -2488,7 +2496,7 @@ func TestAnsweredSessionWakesTheReconciler(t *testing.T) {
 		// alpha only answers, so no dialer of its own records the address
 		nodes[0].cfg.Dial.To = nil
 		for i, node := range nodes {
-			client, err := newClient(node.cfg, private, trust(t, reg), netstack.NewRoutesOnly(), nil, node.events)
+			client, err := newClient(node.cfg, testSigner(private), trust(t, reg), netstack.NewRoutesOnly(), nil, node.events)
 			if err != nil {
 				for _, built := range nodes[:i] {
 					built.client.Close()

@@ -117,8 +117,8 @@ func newAuthPeer(t *testing.T) authPeer {
 		t.Fatal(err)
 	}
 	return authPeer{
-		cfg: PeerConfig{Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKey: local,
-			Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKey: public},
+		cfg: PeerConfig{Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKey: testSigner(local),
+			Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKey: testVerifier(public)},
 		private: private,
 		idr:     idBody("ranet-test/responder:2"),
 	}
@@ -132,7 +132,7 @@ func (p authPeer) authenticated(s *Session) []RawPayload {
 // authenticatedOver is authenticated for an IKE_AUTH that follows response
 func (p authPeer) authenticatedOver(s *Session, response []byte) []RawPayload {
 	signed := slices.Concat(response, make([]byte, 32), prf(s.current.suite.PRFID, s.current.skpr, p.idr))
-	return []RawPayload{{Type: PayloadIDr, Body: p.idr}, {Type: PayloadAUTH, Body: BuildAuth(p.private, signed)}}
+	return []RawPayload{{Type: PayloadIDr, Body: p.idr}, {Type: PayloadAUTH, Body: testBuildAuth(p.private, signed)}}
 }
 
 // startIKEAuth runs s's IKE_AUTH toward p and answers how it ends

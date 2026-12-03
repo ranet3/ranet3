@@ -5,7 +5,6 @@ package client
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -289,12 +288,12 @@ type TrustChecks struct {
 // compares the same value or fails on the same error. No result holds it, so
 // no formatted result or log line carries the key.
 type authKey struct {
-	key  ed25519.PrivateKey
+	key  trustdoc.DeviceSigner
 	err  error
 	read bool
 }
 
-func (k *authKey) load(path string) (ed25519.PrivateKey, error) {
+func (k *authKey) load(path string) (trustdoc.DeviceSigner, error) {
 	if !k.read {
 		k.key, k.err = readAuthKey(path)
 		k.read = true
@@ -316,7 +315,7 @@ func LoadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 // it returns the auth.key every membership check of the start compared, read
 // once, and New signs with that key. Wherever the result applies with an index
 // a membership check passed against the key, so it is not nil there.
-func loadStartTrust(cfg *config.Config, dir string, persistence trustPersistence) (TrustResult, ed25519.PrivateKey, error) {
+func loadStartTrust(cfg *config.Config, dir string, persistence trustPersistence) (TrustResult, trustdoc.DeviceSigner, error) {
 	key := &authKey{}
 	result, err := loadTrust(cfg, dir, nil, nil, &TrustChecks{key: key}, persistence)
 	return result, key.key, err

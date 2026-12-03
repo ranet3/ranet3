@@ -96,7 +96,7 @@ func TestDaemonReloadStepOneRetainsSignedServingAndStore(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() { cancel(); hub.Close(); mesh.Close() })
-	c := &Client{Mesh: mesh, stateDir: dir, trustDir: dir, privateKey: device, loader: initial.Record, events: bus,
+	c := &Client{Mesh: mesh, stateDir: dir, trustDir: dir, privateKey: testSigner(device), loader: initial.Record, events: bus,
 		speaker: speaker, hub: hub, sessions: newSessionSet(), dialers: make(map[string]*dialer),
 		ctx: ctx, cancel: cancel, started: time.Now(), stopped: true,
 		borderRefusal: func(*egress.Border) error { return nil }}
@@ -305,7 +305,7 @@ func TestDaemonStepOneKeepsOutstandingPersistenceInPublicStatus(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() { cancel(); hub.Close(); mesh.Close() })
 	device, _ := localAuthority(t, 0x44)
-	c := &Client{Mesh: mesh, privateKey: device, stateDir: f.dir, trustDir: f.dir, loader: failed.Record, speaker: speaker, hub: hub,
+	c := &Client{Mesh: mesh, privateKey: testSigner(device), stateDir: f.dir, trustDir: f.dir, loader: failed.Record, speaker: speaker, hub: hub,
 		sessions: newSessionSet(), dialers: make(map[string]*dialer), events: bus, ctx: ctx, cancel: cancel,
 		started: time.Now(), stopped: true}
 	c.serving.Store(&servingState{cfg: &current, held: first.Prepared, index: first.Index, result: frozenTrust(failed, first.Prepared)})
@@ -380,7 +380,7 @@ func TestDaemonPublicationKeepsPublicTrustCoherentAndFencesAdoption(t *testing.T
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() { cancel(); hub.Close(); mesh.Close() })
-	c := &Client{Mesh: mesh, privateKey: local, stateDir: dir, loader: first.Record, speaker: speaker, hub: hub,
+	c := &Client{Mesh: mesh, privateKey: testSigner(local), stateDir: dir, loader: first.Record, speaker: speaker, hub: hub,
 		sessions: newSessionSet(), dialers: make(map[string]*dialer), events: bus, ctx: ctx, cancel: cancel,
 		started: time.Now(), stopped: true, borderRefusal: func(*egress.Border) error { return nil }}
 	setSignedServing(c, cfg, dir, first)
