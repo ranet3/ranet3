@@ -246,7 +246,7 @@ func TestStartHandsTheMeshItsRouterIDs(t *testing.T) {
 	cfg.Cap.Table = tableOf("10.66.0.5/32", "3fff:1::5/128")
 	cfg.Cap.Route = &babel.Routes{Announce: announce("10.66.0.0/24", "3fff:1::/48")}
 	mesh := netstack.NewRoutesOnly()
-	c, err := newClient(cfg, privateKey, trust(t, reg), mesh, nil, events.New())
+	c, err := newClient(cfg, testSigner(privateKey), trust(t, reg), mesh, nil, events.New())
 	if err != nil {
 		t.Fatal(err)
 	}

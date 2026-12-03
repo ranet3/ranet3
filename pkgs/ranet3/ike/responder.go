@@ -24,6 +24,7 @@ import (
 
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/transport"
+	"ranet3.com/pkgs/ranet3/trust"
 )
 
 // encodeID is the IDi or IDr payload body naming the endpoint id by its DN
@@ -67,7 +68,7 @@ type Trust interface {
 	// Key is the key that must verify the AUTH of a peer asserting id and the family of its endpoint, or why id may not join
 	// an id naming a node without an endpoint asks about the node alone, which has no family
 	// several handshakes call it at once, and one call reads one version of the trust
-	Key(id identity.Identity) (ed25519.PublicKey, Family, error)
+	Key(id identity.Identity) (trust.DeviceVerifier, Family, error)
 }
 
 // ResponderConfig carries what answering an unsolicited peer needs, against
@@ -79,7 +80,7 @@ type ResponderConfig struct {
 
 	// Local is every endpoint we answer as, with its family
 	Local           map[identity.Identity]Family
-	LocalPrivateKey ed25519.PrivateKey
+	LocalPrivateKey trust.DeviceSigner
 
 	// Trust gives the key that must verify an initiator's AUTH, asked after an IDi naming our own node is refused
 	Trust Trust
@@ -124,7 +125,7 @@ type Accepted struct {
 	Peer  identity.Identity
 	Local identity.Identity
 	// Key verified the peer's AUTH
-	Key ed25519.PublicKey
+	Key trust.DeviceVerifier
 }
 
 // Responder accepts IKE SAs that peers initiate to us on a shared hub. One
@@ -176,7 +177,11 @@ func NewResponder(cfg ResponderConfig) (*Responder, error) {
 	if cfg.Hub == nil {
 		return nil, fmt.Errorf("ike: responder needs a hub")
 	}
-	if len(cfg.LocalPrivateKey) != ed25519.PrivateKeySize {
+	if cfg.LocalPrivateKey.Algorithm != trust.Ed25519 {
+		return nil, fmt.Errorf("ike: responder needs an Ed25519 private key")
+	}
+	key, ok := cfg.LocalPrivateKey.Key.(ed25519.PrivateKey)
+	if !ok || len(key) != ed25519.PrivateKeySize {
 		return nil, fmt.Errorf("ike: responder needs an Ed25519 private key")
 	}
 	if len(cfg.Local) == 0 {
@@ -558,7 +563,10 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 		r.cfg.Events(localID, peerID, "ike.id.resolved", peer.attrs(idrBody)...)
 	}
 	macedIDForR := prf(ctx.suite.PRFID, ctx.skpr, idrBody)
-	authBody := BuildAuth(r.cfg.LocalPrivateKey, slices.Concat(realMessage2, ni, macedIDForR, chain.octets(ctx.authMID)))
+	authBody, err := BuildAuth(r.cfg.LocalPrivateKey, slices.Concat(realMessage2, ni, macedIDForR, chain.octets(ctx.authMID)))
+	if err != nil {
+		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+	}
 
 	// RFC 7296 section 2.21.2: "If authentication has succeeded in the IKE_AUTH exchange, the IKE SA is established"
 	// and: "Specifically, a responder may include all the payloads associated with authentication (IDr, CERT, and AUTH) while sending error notifications for the piggybacked exchanges (FAILED_CP_REQUIRED, NO_PROPOSAL_CHOSEN, and so on), and the initiator MUST NOT fail the authentication because of this."

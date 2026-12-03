@@ -11,7 +11,6 @@ package client
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -48,7 +47,7 @@ type Client struct {
 	// reloadMu owns loader effects.
 	serving    atomic.Pointer[servingState]
 	loader     *TrustRecord
-	privateKey ed25519.PrivateKey
+	privateKey trustdoc.DeviceSigner
 	speaker    *babel.Speaker
 	hub        *transport.Hub
 	closeHub   func(*transport.Hub) error
@@ -350,11 +349,11 @@ func steeredMTU(largest int, steering *srv6.SteerTable) (int, error) {
 // around a mesh it built itself rather than a privileged TUN. host is the
 // machine the underlay reads and writes, nil for the one this process is
 // running on, as New passes and as a deployment gets.
-func newClient(cfg *config.Config, privateKey ed25519.PrivateKey, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus) (*Client, error) {
+func newClient(cfg *config.Config, privateKey trustdoc.DeviceSigner, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus) (*Client, error) {
 	return newClientWith(cfg, privateKey, x, mesh, host, bus, underlayRuntime, openNetwork, refuseForwardedHere, (*transport.Hub).Close)
 }
 
-func newClientWith(cfg *config.Config, privateKey ed25519.PrivateKey, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus, openUnderlay func(string, kernel.Host) (transport.Runtime, kernel.Watcher, func() error, error), watch func(kernel.Host, string, kernel.Watcher) (networkSource, error), refuse func(*config.Config, string, networkSource) error, closeHub func(*transport.Hub) error) (_ *Client, err error) {
+func newClientWith(cfg *config.Config, privateKey trustdoc.DeviceSigner, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus, openUnderlay func(string, kernel.Host) (transport.Runtime, kernel.Watcher, func() error, error), watch func(kernel.Host, string, kernel.Watcher) (networkSource, error), refuse func(*config.Config, string, networkSource) error, closeHub func(*transport.Hub) error) (_ *Client, err error) {
 	defer func() {
 		if err != nil {
 			mesh.Close()

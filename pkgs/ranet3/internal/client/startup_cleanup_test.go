@@ -48,7 +48,7 @@ func TestConstructionFailureReportsCleanupAndClosesResources(t *testing.T) {
 	var hub *transport.Hub
 	underlayCloses := 0
 
-	client, err := newClientWith(cfg, privateKey, trust(t, document), mesh, nil, events.New(),
+	client, err := newClientWith(cfg, testSigner(privateKey), trust(t, document), mesh, nil, events.New(),
 		func(name string, host kernel.Host) (transport.Runtime, kernel.Watcher, func() error, error) {
 			rt, watcher, closeUnderlay, err := underlayRuntime(name, host)
 			return rt, watcher, func() error {

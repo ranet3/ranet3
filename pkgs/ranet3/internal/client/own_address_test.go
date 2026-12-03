@@ -34,7 +34,7 @@ func TestNodeHandsTheMeshTheAddressesItsTunHolds(t *testing.T) {
 	if err != nil || !loaded.Applies {
 		t.Fatalf("signed initial trust: %+v, %v", loaded, err)
 	}
-	c, err := newClient(cfg, privateKey, loaded.Index, netstack.NewRoutesOnly(), nil, events.New())
+	c, err := newClient(cfg, testSigner(privateKey), loaded.Index, netstack.NewRoutesOnly(), nil, events.New())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,7 +6,6 @@ package ike
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -21,6 +20,7 @@ import (
 	"ranet3.com/pkgs/ranet3/esp"
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/transport"
+	"ranet3.com/pkgs/ranet3/trust"
 )
 
 // PeerConfig is one peer this node dials and everything an IKEv2 SA with it takes
@@ -28,10 +28,10 @@ import (
 // Suites picks which of the transforms the package doc lists it proposes and accepts
 type PeerConfig struct {
 	Local           identity.Identity
-	LocalPrivateKey ed25519.PrivateKey
+	LocalPrivateKey trust.DeviceSigner
 
 	Remote          identity.Identity
-	RemotePublicKey ed25519.PublicKey
+	RemotePublicKey trust.DeviceVerifier
 
 	// Aliases gives the ID this node sends as IDi and the one it asks for in IDr
 	// and the endpoint each ID the responder may send as IDr names, which has to be Remote
@@ -1370,7 +1370,10 @@ func (s *Session) doIKEAuth(cfg PeerConfig, realMessage1, realMessage2, ni, nr [
 
 	macedIDForI := prf(s.current.suite.PRFID, s.current.skpi, idiBody)
 	signedOctets := slices.Concat(realMessage1, nr, macedIDForI, chain.octets(s.current.authMID))
-	authBody := BuildAuth(cfg.LocalPrivateKey, signedOctets)
+	authBody, err := BuildAuth(cfg.LocalPrivateKey, signedOctets)
+	if err != nil {
+		return false, err
+	}
 
 	offer := s.lists().espProposal(spiBuf)
 	tsv4, tsv6 := FullRangeV4(), FullRangeV6()

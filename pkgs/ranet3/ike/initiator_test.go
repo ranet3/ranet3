@@ -1121,9 +1121,9 @@ func testIKEAuthAuthenticatesBeforeChildFailure(t *testing.T, remoteOrganization
 	}
 	cfg := PeerConfig{
 		Local:           identity.MustParse("ranet-test/initiator:1"),
-		LocalPrivateKey: localPrivate,
+		LocalPrivateKey: testSigner(localPrivate),
 		Remote:          identity.MustParse(remoteOrganization + "/responder:2"),
-		RemotePublicKey: remotePublic,
+		RemotePublicKey: testVerifier(remotePublic),
 	}
 
 	const spiI = 0x0102030405060708
@@ -1169,7 +1169,7 @@ func testIKEAuthAuthenticatesBeforeChildFailure(t *testing.T, remoteOrganization
 
 			idr := idBody(remoteOrganization + "/responder:2")
 			macedID := prf(suite.PRFID, s.current.skpr, idr)
-			auth := BuildAuth(remotePrivate, slices.Concat(realMessage2, ni, macedID))
+			auth := testBuildAuth(remotePrivate, slices.Concat(realMessage2, ni, macedID))
 			response, err := EncryptMessage(suite, s.current.sker, Header{
 				SPIInitiator: spiI, SPIResponder: spiR, ExchangeType: IKE_AUTH,
 				Flags: FlagResponse, MessageID: 1,
@@ -1279,9 +1279,9 @@ func testAuthenticatedSAIsDeletedAgainWhenItsMuxClosesUnderTheDelete(t *testing.
 	}
 	cfg := PeerConfig{
 		Local:           identity.MustParse("ranet-test/initiator:1"),
-		LocalPrivateKey: localPrivate,
+		LocalPrivateKey: testSigner(localPrivate),
 		Remote:          identity.MustParse("ranet-test/responder:2"),
-		RemotePublicKey: remotePublic,
+		RemotePublicKey: testVerifier(remotePublic),
 	}
 	const spiI = 0x0102030405060708
 	const spiR = 0x1112131415161718
@@ -1338,7 +1338,7 @@ func testAuthenticatedSAIsDeletedAgainWhenItsMuxClosesUnderTheDelete(t *testing.
 				return fmt.Errorf("read IKE_AUTH request: %w", err)
 			}
 			idr := idBody("ranet-test/responder:2")
-			auth := BuildAuth(remotePrivate, slices.Concat(realMessage2, ni, prf(suite.PRFID, s.current.skpr, idr)))
+			auth := testBuildAuth(remotePrivate, slices.Concat(realMessage2, ni, prf(suite.PRFID, s.current.skpr, idr)))
 			response, err := EncryptMessage(suite, s.current.sker, Header{
 				SPIInitiator: spiI, SPIResponder: spiR, ExchangeType: IKE_AUTH, Flags: FlagResponse, MessageID: 1,
 			}, nil, []RawPayload{
@@ -1512,8 +1512,8 @@ func TestInitiatorRefusesWrongIKEAuthAnswers(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := PeerConfig{
-				Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKey: localPrivate,
-				Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKey: remotePublic,
+				Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKey: testSigner(localPrivate),
+				Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKey: testVerifier(remotePublic),
 				Aliases: test.aliases,
 			}
 			const spiI, spiR = 0x0102030405060708, 0x1112131415161718
@@ -1595,7 +1595,7 @@ func TestInitiatorRefusesWrongIKEAuthAnswers(t *testing.T) {
 					if test.signed != nil {
 						signed = test.signed
 					}
-					auth := BuildAuth(signer, slices.Concat(realMessage2, ni, prf(suite.PRFID, s.current.skpr, signed)))
+					auth := testBuildAuth(signer, slices.Concat(realMessage2, ni, prf(suite.PRFID, s.current.skpr, signed)))
 					payloads := []RawPayload{{Type: PayloadIDr, Body: idr}, {Type: PayloadAUTH, Body: auth}}
 					if test.alone != nil {
 						payloads = test.alone
@@ -1753,8 +1753,8 @@ func testInitiatorPassesOverIKESAInitAnswersCarryingAnErrorNotify(t *testing.T) 
 		t.Fatal(err)
 	}
 	cfg := PeerConfig{
-		Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKey: localPrivate,
-		Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKey: remotePublic,
+		Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKey: testSigner(localPrivate),
+		Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKey: testVerifier(remotePublic),
 		RemoteAddr: peerAddr.IP, RemotePort: peerAddr.Port, Hub: listenHub(t),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), answerBudget)
@@ -1826,8 +1826,8 @@ func dialPlayedResponder(t *testing.T, shape func(exchange ExchangeType, payload
 		t.Fatal(err)
 	}
 	cfg := PeerConfig{
-		Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKey: localPrivate,
-		Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKey: remotePublic,
+		Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKey: testSigner(localPrivate),
+		Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKey: testVerifier(remotePublic),
 		RemoteAddr: peerAddr.IP, RemotePort: peerAddr.Port, Hub: listenHub(t),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), answerBudget)
@@ -1906,7 +1906,7 @@ func dialPlayedResponder(t *testing.T, shape func(exchange ExchangeType, payload
 	header := Header{SPIInitiator: spiI, SPIResponder: spiR, ExchangeType: IKE_AUTH, Flags: FlagResponse, MessageID: 1}
 	answer := sealedEdited(t, suite, keys.SKer, header, shape(IKE_AUTH, []RawPayload{
 		{Type: PayloadIDr, Body: idr},
-		{Type: PayloadAUTH, Body: BuildAuth(remotePrivate, slices.Concat(message2, ni, prf(suite.PRFID, keys.SKpr, idr)))},
+		{Type: PayloadAUTH, Body: testBuildAuth(remotePrivate, slices.Concat(message2, ni, prf(suite.PRFID, keys.SKpr, idr)))},
 		{Type: PayloadSA, Body: EncodeSA([]Proposal{child})},
 		{Type: PayloadTSi, Body: fullRangeSelectors()},
 		{Type: PayloadTSr, Body: fullRangeSelectors()},
@@ -2039,7 +2039,7 @@ func dialInitialAnswer(t *testing.T, shape func([]RawPayload) []RawPayload, zero
 		if err != nil {
 			t.Fatal(err)
 		}
-		cfg.Local, cfg.Remote, cfg.LocalPrivateKey = identity.MustParse("testorg/client:2"), identity.MustParse("testorg/server:1"), private
+		cfg.Local, cfg.Remote, cfg.LocalPrivateKey = identity.MustParse("testorg/client:2"), identity.MustParse("testorg/server:1"), testSigner(private)
 	}
 	session, err := InitiateContext(ctx, cfg)
 	if session != nil {

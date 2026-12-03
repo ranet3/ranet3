@@ -268,9 +268,9 @@ func initiatorExchange(t *testing.T, x payloadExchange, events Recorder) ([]RawP
 	s := &Session{mux: mux, current: ctx, requests: make(chan *localRequest, 1), events: events, local: x.initiator, remote: x.responder}
 	cfg := PeerConfig{
 		Local:           x.initiator,
-		LocalPrivateKey: goldenInitiatorKey,
+		LocalPrivateKey: testSigner(goldenInitiatorKey),
 		Remote:          x.responder,
-		RemotePublicKey: goldenResponderKey.Public().(ed25519.PublicKey),
+		RemotePublicKey: testVerifier(goldenResponderKey.Public().(ed25519.PublicKey)),
 		Aliases:         x.initiatorAliases,
 	}
 	sent := make(chan []RawPayload, 1)
@@ -367,7 +367,7 @@ func answerExchange(t testing.TB, x payloadExchange, events Recorder, cleanup fu
 	r, err := NewResponder(ResponderConfig{
 		Hub:             hub,
 		Local:           local,
-		LocalPrivateKey: goldenResponderKey,
+		LocalPrivateKey: testSigner(goldenResponderKey),
 		Trust:           trustIn(&initiatorKey, map[identity.Identity]Family{x.initiator: initiatorFamily}),
 		Aliases:         func() Aliases { return x.responderAliases },
 		Events:          events,
@@ -480,13 +480,13 @@ func TestEachEndVerifiesAUTHOverTheIDPayloadAsItArrived(t *testing.T) {
 // goldenInitiatorAuth is the AUTH payload body, in hex, of the golden initiator signing an IDi whose body is idi
 func goldenInitiatorAuth(idi []byte) string {
 	signed := slices.Concat(goldenMessage1, goldenNr, prf(goldenSuite.PRFID, goldenContext(false).skpi, idi))
-	return hex.EncodeToString(BuildAuth(goldenInitiatorKey, signed))
+	return hex.EncodeToString(testBuildAuth(goldenInitiatorKey, signed))
 }
 
 // goldenResponderAuth is the AUTH payload body, in hex, of the golden responder signing an IDr whose body is idr
 func goldenResponderAuth(idr []byte) string {
 	signed := slices.Concat(goldenMessage2, goldenNi, prf(goldenSuite.PRFID, goldenContext(false).skpr, idr))
-	return hex.EncodeToString(BuildAuth(goldenResponderKey, signed))
+	return hex.EncodeToString(testBuildAuth(goldenResponderKey, signed))
 }
 
 // takenAsSigned fails t unless err refuses with want, or is nil where want is empty

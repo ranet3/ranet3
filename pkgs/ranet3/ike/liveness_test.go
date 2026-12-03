@@ -3297,7 +3297,7 @@ func testRekeyTimingIsRefusedBeforeAnyPacket(t *testing.T) {
 		if _, err := InitiateContext(context.Background(), PeerConfig{Hub: hub, RemoteAddr: net.IPv4(127, 0, 0, 1), RemotePort: 500, RekeyTiming: timing}); err == nil || err.Error() != refused.Error() {
 			t.Errorf("an initiator with %+v ends with %v, want %v", timing, err, refused)
 		}
-		if _, err := NewResponder(ResponderConfig{Hub: hub, LocalPrivateKey: make(ed25519.PrivateKey, ed25519.PrivateKeySize), Trust: trustsNobody,
+		if _, err := NewResponder(ResponderConfig{Hub: hub, LocalPrivateKey: testSigner(make(ed25519.PrivateKey, ed25519.PrivateKeySize)), Trust: trustsNobody,
 			Local: map[identity.Identity]Family{identity.MustParse("testorg/server:1"): IPv4}, RekeyTiming: timing}); err == nil || err.Error() != refused.Error() {
 			t.Errorf("a responder with %+v starts with %v, want %v", timing, err, refused)
 		}
@@ -3318,7 +3318,7 @@ func TestActiveRekeyRequiresMarginAtConstruction(t *testing.T) {
 			if _, err := InitiateContext(context.Background(), PeerConfig{Hub: hub, RemoteAddr: net.IPv4(127, 0, 0, 1), RemotePort: 500, RekeyTiming: timing}); err == nil || err.Error() != want {
 				t.Errorf("initiator with %+v ended with %v, want %s", timing, err, want)
 			}
-			if _, err := NewResponder(ResponderConfig{Hub: hub, LocalPrivateKey: make(ed25519.PrivateKey, ed25519.PrivateKeySize), Trust: trustsNobody,
+			if _, err := NewResponder(ResponderConfig{Hub: hub, LocalPrivateKey: testSigner(make(ed25519.PrivateKey, ed25519.PrivateKeySize)), Trust: trustsNobody,
 				Local: map[identity.Identity]Family{identity.MustParse("testorg/server:1"): IPv4}, RekeyTiming: timing}); err == nil || err.Error() != want {
 				t.Errorf("responder with %+v started with %v, want %s", timing, err, want)
 			}

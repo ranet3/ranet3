@@ -176,7 +176,7 @@ func TestLongestAliasesFitAnIKEAuthRequestAtTheIPv4Floor(t *testing.T) {
 		{Type: PayloadIDi, Body: idi},
 		{Type: PayloadIDr, Body: asking[0]},
 		{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_INITIAL_CONTACT})},
-		{Type: PayloadAUTH, Body: BuildAuth(ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)), []byte("signed"))},
+		{Type: PayloadAUTH, Body: testBuildAuth(ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)), []byte("signed"))},
 		{Type: PayloadSA, Body: EncodeSA([]Proposal{espProposal([]byte{0, 0, 0, 1})})},
 		{Type: PayloadTSi, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
 		{Type: PayloadTSr, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
@@ -874,7 +874,7 @@ func TestResponderNeedsAFamilyForEachEndpoint(t *testing.T) {
 
 func testResponderNeedsAFamilyForEachEndpoint(t *testing.T) {
 	_, err := NewResponder(ResponderConfig{
-		Hub: listenHub(t), LocalPrivateKey: make(ed25519.PrivateKey, ed25519.PrivateKeySize), Trust: trustsNobody,
+		Hub: listenHub(t), LocalPrivateKey: testSigner(make(ed25519.PrivateKey, ed25519.PrivateKeySize)), Trust: trustsNobody,
 		Local: map[identity.Identity]Family{identity.MustParse("testorg/server:1"): IPv4, identity.MustParse("testorg/server:2"): 0},
 	})
 	if want := "ike: responder endpoint testorg/server:2 needs a family"; err == nil || err.Error() != want {

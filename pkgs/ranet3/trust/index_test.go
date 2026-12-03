@@ -59,8 +59,8 @@ func TestIndexSkipsKeylessAndUnidentifiedEndpoints(t *testing.T) {
 	expectedKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x37}, ed25519.SeedSize)).Public().(ed25519.PublicKey)
 	for _, who := range []identity.Identity{live, live.At(a), live.At(b), live.At(c)} {
 		actual, err := index.Key(who)
-		if err != nil || !bytes.Equal(actual, expectedKey) {
-			t.Fatalf("key for %s: %x, %v", who, actual, err)
+		if err != nil || !actual.Equal(DeviceVerifier{Algorithm: Ed25519, Key: expectedKey}) {
+			t.Fatalf("key for %s: %v, %v", who, actual, err)
 		}
 	}
 	if got := index.Targets(live); len(got) != 3 || got[0].ID != live.At(a) || got[1].ID != live.At(b) || got[2].ID != live.At(c) {

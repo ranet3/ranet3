@@ -6,7 +6,6 @@ package client
 import (
 	"cmp"
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -466,7 +465,7 @@ func (c *Client) sameIdentityKey(path string) error {
 	if err != nil {
 		return err
 	}
-	if !key.Public().(ed25519.PublicKey).Equal(c.privateKey.Public()) {
+	if !key.Public().Equal(c.privateKey.Public()) {
 		return fmt.Errorf("config: auth.key changed, restart to apply")
 	}
 	return nil

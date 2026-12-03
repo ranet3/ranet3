@@ -140,10 +140,10 @@ func TestTrustStartReadsAuthKeyOnceAndSignsWithTheKeyItChecked(t *testing.T) {
 	f.cfg.Auth.Authority = append(f.cfg.Auth.Authority, base64.StdEncoding.EncodeToString(f.newKey.DER))
 	f.cfg.Dial.To = append(f.cfg.Dial.To, identity.MustParse("example/moved"))
 
-	var handed []ed25519.PrivateKey
+	var handed []trustdoc.DeviceSigner
 	previous := readAuthKey
 	t.Cleanup(func() { readAuthKey = previous })
-	readAuthKey = func(path string) (ed25519.PrivateKey, error) {
+	readAuthKey = func(path string) (trustdoc.DeviceSigner, error) {
 		key, err := previous(path)
 		handed = append(handed, key)
 		return key, err
@@ -166,13 +166,13 @@ func TestTrustStartReadsAuthKeyOnceAndSignsWithTheKeyItChecked(t *testing.T) {
 	if len(handed) != 1 {
 		t.Fatalf("the start read auth.key %d times, want once", len(handed))
 	}
-	if publicKeyText(handed[0].Public().(ed25519.PublicKey)) != *record {
+	if publicKeyText(handed[0].Public().Key.(ed25519.PublicKey)) != *record {
 		t.Fatal("the key read is not the one the record holds")
 	}
-	if !key.Equal(handed[0]) {
+	if !key.Public().Equal(handed[0].Public()) {
 		t.Fatal("the key returned for signing is not the one the membership checks compared")
 	}
-	if now, err := trustdoc.LoadPrivateKey(f.cfg.Auth.Key); err != nil || !now.Equal(other) || key.Equal(other) {
+	if now, err := trustdoc.LoadPrivateKey(f.cfg.Auth.Key); err != nil || !now.Public().Equal(testSigner(other).Public()) || key.Public().Equal(testSigner(other).Public()) {
 		t.Fatalf("the key returned for signing follows auth.key as written after the checks: %v", err)
 	}
 	var skipped []string
@@ -195,7 +195,7 @@ func TestTrustStartHeldMismatchReadsAuthKeyOnce(t *testing.T) {
 			reads := 0
 			previous := readAuthKey
 			t.Cleanup(func() { readAuthKey = previous })
-			readAuthKey = func(path string) (ed25519.PrivateKey, error) {
+			readAuthKey = func(path string) (trustdoc.DeviceSigner, error) {
 				reads++
 				return previous(path)
 			}

@@ -1265,7 +1265,7 @@ func tryListenMesh(t *testing.T, nodes []*listenNode) error {
 		if err != nil || !loaded.Applies {
 			t.Fatalf("%s: signed initial trust: %+v, %v", node.name, loaded, err)
 		}
-		client, err := newClient(cfg, keys[node.org], loaded.Index, netstack.NewRoutesOnly(), nil, node.events)
+		client, err := newClient(cfg, testSigner(keys[node.org]), loaded.Index, netstack.NewRoutesOnly(), nil, node.events)
 		if err != nil {
 			for _, built := range nodes[:i] {
 				built.client.Close()

@@ -47,7 +47,7 @@ func TestDevicePrivateKeyType(t *testing.T) {
 				t.Fatal(err)
 			}
 			loaded, err := LoadPrivateKey(path)
-			if (err == nil) != test.want || (test.want && !loaded.Public().(ed25519.PublicKey).Equal(device.Public())) {
+			if (err == nil) != test.want || (test.want && !loaded.Public().Equal(DeviceVerifier{Algorithm: Ed25519, Key: device.Public()})) {
 				t.Fatalf("device loader returned key %T, error %v, want accepted %v", loaded, err, test.want)
 			}
 		})

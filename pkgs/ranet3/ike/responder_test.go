@@ -25,6 +25,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/bubble"
 	"ranet3.com/pkgs/ranet3/internal/logtest"
 	"ranet3.com/pkgs/ranet3/transport"
+	"ranet3.com/pkgs/ranet3/trust"
 )
 
 type responderHarness struct {
@@ -61,7 +62,10 @@ const quietPeriod = 300 * time.Millisecond
 
 type trustFunc func(identity.Identity) (ed25519.PublicKey, Family, error)
 
-func (f trustFunc) Key(id identity.Identity) (ed25519.PublicKey, Family, error) { return f(id) }
+func (f trustFunc) Key(id identity.Identity) (trust.DeviceVerifier, Family, error) {
+	key, family, err := f(id)
+	return testVerifier(key), family, err
+}
 
 // errUntrusted is the refusal of a trust that admits nobody a test asks about
 var errUntrusted = errors.New("not in the trust")
@@ -135,7 +139,7 @@ func newConfiguredResponderHarness(t *testing.T, local map[identity.Identity]Fam
 	cfg := ResponderConfig{
 		Hub:              responderHub,
 		Local:            local,
-		LocalPrivateKey:  private,
+		LocalPrivateKey:  testSigner(private),
 		Trust:            trust,
 		HandshakeTimeout: 10 * time.Second,
 		Aliases: func() Aliases {
@@ -474,9 +478,9 @@ func relay(t *testing.T, responderPort int, pass func(fromInitiator bool, header
 func (h *responderHarness) peerConfig() PeerConfig {
 	return PeerConfig{
 		Local:           identity.MustParse("testorg/client:2"),
-		LocalPrivateKey: h.private,
+		LocalPrivateKey: testSigner(h.private),
 		Remote:          identity.MustParse("testorg/server:1"),
-		RemotePublicKey: h.public,
+		RemotePublicKey: testVerifier(h.public),
 		RemoteAddr:      net.ParseIP("127.0.0.1"),
 		RemotePort:      h.remotePort,
 		Hub:             h.initiator,
@@ -520,7 +524,7 @@ func testResponderCompletesHandshakeWithInitiator(t *testing.T) {
 	if accepted.Local != identity.MustParse("testorg/server:1") {
 		t.Fatalf("local identity = %s", accepted.Local)
 	}
-	if !accepted.Key.Equal(h.public) {
+	if !accepted.Key.Equal(testVerifier(h.public)) {
 		t.Fatalf("the responder reports %x as the key that verified the initiator, want the trust's %x", accepted.Key, h.public)
 	}
 	// each end's outbound key is the other's inbound key, or the first ESP packet decrypts to nothing on a tunnel both ends report up
@@ -657,7 +661,7 @@ func TestInitiatorRefusesResponderItCannotAuthenticate(t *testing.T) {
 		told   bool // the responder established an SA, which its session ends on the initiator's refusal
 	}{
 		"a public key the responder does not sign with": {
-			func(cfg *PeerConfig) { cfg.RemotePublicKey = other }, "AUTH signature verification failed", true},
+			func(cfg *PeerConfig) { cfg.RemotePublicKey = testVerifier(other) }, "AUTH signature verification failed", true},
 		"a common name the responder does not hold": {
 			func(cfg *PeerConfig) { cfg.Remote = identity.MustParse("testorg/elsewhere:1") }, fmt.Sprintf("notify type %d", N_AUTHENTICATION_FAILED), false},
 	} {
@@ -1678,9 +1682,9 @@ func testResponderRefusesIdentityItDoesNotAnswerTo(t *testing.T) {
 	// responder is not configured with.
 	session, err := InitiateContext(ctx, PeerConfig{
 		Local:           identity.MustParse("testorg/client:2"),
-		LocalPrivateKey: h.private,
+		LocalPrivateKey: testSigner(h.private),
 		Remote:          identity.MustParse("testorg/someone-else:1"),
-		RemotePublicKey: h.public,
+		RemotePublicKey: testVerifier(h.public),
 		RemoteAddr:      net.ParseIP("127.0.0.1"),
 		RemotePort:      h.remotePort,
 		Hub:             h.initiator,
@@ -2952,7 +2956,7 @@ func ikeAuthPayloads(key ed25519.PrivateKey, held *ikeContext, message1, nr []by
 	return []RawPayload{
 		{Type: PayloadIDi, Body: idiBody},
 		{Type: PayloadIDr, Body: idBody(idr)},
-		{Type: PayloadAUTH, Body: BuildAuth(key, slices.Concat(message1, nr, prf(held.suite.PRFID, held.skpi, idiBody)))},
+		{Type: PayloadAUTH, Body: testBuildAuth(key, slices.Concat(message1, nr, prf(held.suite.PRFID, held.skpi, idiBody)))},
 		{Type: PayloadSA, Body: EncodeSA([]Proposal{child})},
 		{Type: PayloadTSi, Body: fullRangeSelectors()},
 		{Type: PayloadTSr, Body: fullRangeSelectors()},
@@ -3276,7 +3280,7 @@ func testResponderAnswersAnIDiItCannotReadWithAuthenticationFailed(t *testing.T)
 	header := Header{SPIInitiator: held.spiI, SPIResponder: held.spiR, ExchangeType: IKE_AUTH, Flags: FlagInitiator, MessageID: 1}
 	request, err := EncryptMessage(held.suite, held.skei, header, nil, []RawPayload{
 		{Type: PayloadIDi, Body: EncodeID(ID_DER_ASN1_DN, []byte{0x04, 0x00})},
-		{Type: PayloadAUTH, Body: BuildAuth(h.private, []byte("signed octets the responder never reaches"))},
+		{Type: PayloadAUTH, Body: testBuildAuth(h.private, []byte("signed octets the responder never reaches"))},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -4001,7 +4005,7 @@ func TestCookieAnswerSpendsNoReport(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg := h.peerConfig()
-		cfg.LocalPrivateKey = wrongKey
+		cfg.LocalPrivateKey = testSigner(wrongKey)
 		ctx, cancel := context.WithTimeout(context.Background(), answerBudget)
 		defer cancel()
 		if session, err := InitiateContext(ctx, cfg); err == nil {
@@ -4157,7 +4161,7 @@ func TestFirstHandshakeFailureOfANodesLifeIsSaid(t *testing.T) {
 
 func testFirstHandshakeFailureOfANodesLifeIsSaid(t *testing.T) {
 	responder, err := NewResponder(ResponderConfig{
-		Hub: listenHub(t), LocalPrivateKey: make(ed25519.PrivateKey, ed25519.PrivateKeySize),
+		Hub: listenHub(t), LocalPrivateKey: testSigner(make(ed25519.PrivateKey, ed25519.PrivateKeySize)),
 		Local: map[identity.Identity]Family{identity.MustParse("example/node:0"): IPv4}, Trust: trustsNobody,
 	})
 	if err != nil {

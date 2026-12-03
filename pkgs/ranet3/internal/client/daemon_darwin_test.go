@@ -165,7 +165,7 @@ func tryDaemon(t *testing.T, cfg *config.Config, host *recordedKernel) (*daemon,
 	mesh.Created = true
 	t.Cleanup(mesh.Close)
 
-	node, err := newClient(cfg, privateKey, loaded.Index, mesh, host, nil)
+	node, err := newClient(cfg, testSigner(privateKey), loaded.Index, mesh, host, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -913,5 +913,5 @@ func daemonIdentity(t *testing.T, cfg *config.Config) ed25519.PrivateKey {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return privateKey
+	return privateKey.Key.(ed25519.PrivateKey)
 }

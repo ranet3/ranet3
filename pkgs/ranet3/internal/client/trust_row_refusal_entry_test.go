@@ -4,6 +4,7 @@
 package client
 
 import (
+	"crypto/ed25519"
 	"os"
 	"slices"
 	"strings"
@@ -39,7 +40,7 @@ func TestTrustRefusingRowsAreNotPublishedAtClientEntrypoints(t *testing.T) {
 			if err != nil || !first.Applies || first.Held == nil {
 				t.Fatalf("start trust: row %s, error %v", first.Row, err)
 			}
-			node := testClientOf(t, f.cfg, key, first.Held.Verified.Payload.Document)
+			node := testClientOf(t, f.cfg, key.Key.(ed25519.PrivateKey), first.Held.Verified.Payload.Document)
 			setSignedServing(node, f.cfg, f.dir, first)
 			previous := node.index()
 			if previous == nil {

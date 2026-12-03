@@ -21,7 +21,7 @@ type Index struct {
 }
 
 type indexedNode struct {
-	key     ed25519.PublicKey
+	key     DeviceVerifier
 	targets []Target
 }
 
@@ -47,7 +47,7 @@ func NewIndex(document Document) (*Index, error) {
 			if err != nil {
 				return nil, fmt.Errorf("trust: index key of %s: %w", id, err)
 			}
-			entry.key = key.Public.(ed25519.PublicKey)
+			entry.key = DeviceVerifier{Algorithm: Ed25519, Key: key.Public.(ed25519.PublicKey)}
 			for _, endpoint := range node.Endpoints {
 				if endpoint.ID == nil {
 					continue
@@ -69,20 +69,20 @@ func NewIndex(document Document) (*Index, error) {
 // Keyless reports a named node with no raw key, including its endpoint names.
 func (x *Index) Keyless(id identity.Identity) bool {
 	node, ok := x.nodes[id.Node()]
-	return ok && len(node.key) == 0
+	return ok && node.key.Key == nil
 }
 
 // Key admits a node under its raw key, and an endpoint only if it has an id.
-func (x *Index) Key(id identity.Identity) (ed25519.PublicKey, error) {
+func (x *Index) Key(id identity.Identity) (DeviceVerifier, error) {
 	node, ok := x.nodes[id.Node()]
 	if !ok {
-		return nil, fmt.Errorf("trust: %s is not in the document", id.Node())
+		return DeviceVerifier{}, fmt.Errorf("trust: %s is not in the document", id.Node())
 	}
-	if len(node.key) == 0 {
-		return nil, fmt.Errorf("trust: node %s is admitted by no raw key", id.Node())
+	if node.key.Key == nil {
+		return DeviceVerifier{}, fmt.Errorf("trust: node %s is admitted by no raw key", id.Node())
 	}
 	if id != id.Node() && !slices.ContainsFunc(node.targets, func(target Target) bool { return target.ID == id }) {
-		return nil, fmt.Errorf("trust: node %s lists no endpoint %s", id.Node(), id)
+		return DeviceVerifier{}, fmt.Errorf("trust: node %s lists no endpoint %s", id.Node(), id)
 	}
 	return node.key, nil
 }
