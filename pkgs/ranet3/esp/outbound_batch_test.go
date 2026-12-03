@@ -66,13 +66,16 @@ func TestSealBatchReuseDoesNotLoseCapacityOrAllocate(t *testing.T) {
 	plain, headers := benchmarkESPPlaintext(1400)
 	var reuse [][]byte
 	var first *byte
+	r := SequenceRange{sa: out}
+	r.state = &r
 	allocs := testing.AllocsPerRun(100, func() {
 		// Reserve fresh nonces even in this allocation test.
 		start, end, err := out.reserveSequenceNumbers(len(plain))
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := SequenceRange{sa: out, next: start, end: end}
+		r.end = end
+		r.next.Store(start)
 		reuse, err = r.SealBatchInto(plain, headers, reuse)
 		if err != nil {
 			t.Fatal(err)

@@ -118,7 +118,9 @@ func (m *replayMachine) drawSequence(tc hegel.TestCase) uint32 {
 // so a commit that hands back the wrong plaintext shows.
 func (m *replayMachine) seal(tc hegel.TestCase, seq uint32) ([]byte, []byte) {
 	payload := binary.BigEndian.AppendUint32(nil, uint32(len(m.sealed)))
-	r := SequenceRange{sa: m.out, next: uint64(seq), end: uint64(seq)}
+	r := SequenceRange{sa: m.out, end: uint64(seq)}
+	r.state = &r
+	r.next.Store(uint64(seq))
 	var packet []byte
 	var err error
 	guard(tc, func() { packet, err = r.Seal(payload, NextHeaderIPv6) })
