@@ -185,12 +185,15 @@ func signTrustDocument(w io.Writer, input, output string, payload trust.Payload,
 	if !bytes.Equal(rendered, body) {
 		return fmt.Errorf("%s: reviewed bytes differ from the canonical render", input)
 	}
+	payload.Document = document
+	if err := trust.CheckOverlap(options.keys, payload); err != nil {
+		return fmt.Errorf("%s: %w", input, err)
+	}
 	publisher, err := openTrustPublisher(options, payload.Height == 1)
 	if err != nil {
 		return err
 	}
 	defer publisher.close()
-	payload.Document = document
 	var signed []byte
 	var verified trust.Verified
 	retry := false
