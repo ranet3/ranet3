@@ -260,14 +260,31 @@ func ipHeaderLen(version byte) int {
 	return 40
 }
 
-// MTU is the largest packet the session the mesh sends a packet from source
-// to destination through carries, zero where the mesh routes it to no peer
+// MTU is the largest unencapsulated packet the session the mesh sends a
+// packet from source to destination through carries, zero where the mesh
+// routes it to no peer
 func (l *Lane) MTU(source, destination netip.Addr) int {
-	peer, verdict, _ := l.m.Routes.Resolve(source, destination)
+	m := l.m
+	peer, verdict, match := m.Routes.Resolve(source, destination)
+	if verdict == RouteLocal && martian(source, destination) && m.holdsAddress(destination) {
+		return 0
+	}
+	steering := m.steerTable.Load()
+	overhead := 0
+	if steering != nil {
+		alongPath, _ := m.takesPath(steering, verdict, match, destination)
+		if policy, path := m.steerPolicy(steering, source, destination, alongPath); policy != nil {
+			peer, verdict, match = m.Routes.Resolve(policy.Source, policy.Path[0])
+			if firstUnrouted(path, verdict, match) {
+				return 0
+			}
+			overhead = policy.Overhead()
+		}
+	}
 	if verdict != RoutePeer {
 		return 0
 	}
-	return peer.MTU()
+	return max(0, peer.MTU()-overhead)
 }
 
 // SameSession is whether the mesh sends a packet from source to a and one
