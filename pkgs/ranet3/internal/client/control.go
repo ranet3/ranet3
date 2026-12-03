@@ -59,7 +59,7 @@ func (c *Client) Status() control.Status {
 		Responder:    cfg.Link.Listen,
 		FullMesh:     cfg.Dial.All,
 		NoTransit:    !cfg.Transits(),
-		IKEPQ:        cfg.Crypto().PQ(),
+		IKEPQ:        control.IKEPQ{Kex: cfg.Crypto().PQ()},
 		ForwardsIPv4: forwardsV4,
 		ForwardsIPv6: forwardsV6,
 		Trust:        view.result.Status(cfg),

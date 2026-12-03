@@ -640,7 +640,7 @@ The IKE SA's transforms, each list most preferred first.
 | `cipher` | list of names   | `["aes256gcm", "aes128gcm", "chacha20poly1305"]` | IKE SA ciphers      |
 | `prf`    | list of names   | `["sha384", "sha256"]`                           | IKE SA PRFs         |
 | `kex`    | list of entries | `["x25519+mlkem768", "x25519", "p384", "p256"]`  | Key exchanges       |
-| `pq`     | name            | `"preferred"`                                    | Key exchange policy |
+| `pq`     | table           | `{"kex":"preferred"}`                            | Key exchange policy |
 
 - `aes256gcm` and `aes128gcm` are AES-GCM with a 16-octet tag and a 256 or
   128-bit key, and `chacha20poly1305` is ChaCha20-Poly1305. `sha384` and
@@ -673,24 +673,32 @@ The IKE SA's transforms, each list most preferred first.
   an additional key exchange the entry does not use gets `NONE` back. A Child SA
   rekey this node starts runs no key exchange.
 
-`pq` is `preferred` or `required`. `preferred` runs `kex` as written. `required`
-runs `p384+mlkem1024` alone, ECDH on P-384 with ML-KEM-1024 joined after it: at
-setup, in either end's rekey of the IKE SA, and in each key exchange a peer's
-Child SA creation or rekey runs of its own. Every other offer is refused with
-`NO_PROPOSAL_CHOSEN`, so both ends of a link need `required`. A Child SA rekey
-this node starts runs no key exchange, and its keys come from the IKE SA of
-`p384+mlkem1024`. The load refuses a `kex` list written beside `required`, the
-entry it runs among them, and any other value of `pq`.
+`pq.kex` is `preferred` or `required`, with `preferred` as the default. Under
+`preferred`, the node runs `kex` as written. Under `required`, the load accepts
+only an explicitly written `kex` list of joined entries, such as:
 
-Under `required` no SA that another key exchange made carries traffic. A Child
-SA is never installed when its own key exchange is another entry, or when it
-runs none and the IKE SA whose keys it takes is of another entry. A session that
-holds such an SA, one made before a reload turned `required` on or one whose
-exchange that reload overtook, deletes its IKE SA without waiting for a rekey,
-and a new handshake under `required` replaces it. A reload may turn `required`
-on and never off, as [reloading](reloading.md#capcrypto) describes. The status
-names the policy in force in `ike_pq`, and `ranet3 sessions` names the entry
-each session runs.
+```yaml
+cap:
+  crypto:
+    ike:
+      kex: [p384+mlkem1024]
+      pq:
+        kex: required
+```
+
+Only entries in that list are offered at setup, in an IKE SA rekey and in a
+peer's Child SA exchange. A classical entry, an absent `kex` list and any other
+value of `pq.kex` are refused at load. A peer's proposal with no listed entry is
+answered with `NO_PROPOSAL_CHOSEN`. A Child SA rekey this node starts runs no
+key exchange, taking its keys from the IKE SA.
+
+While `required` holds, an SA whose own key exchanges are not a listed hybrid
+cannot carry traffic. A Child SA that ran no key exchange must be keyed by an
+IKE SA of a listed hybrid. A reload that turns `required` on or narrows `kex`
+closes a session holding any SA it no longer admits before it returns. A
+rejected reload leaves the policy and sessions unchanged. An authorized reload
+may also turn `required` off. The status exposes `ike_pq.kex`, and
+`ranet3 sessions` names the entry each session runs.
 
 A node that writes no `kex` offers X25519 with ML-KEM-768 first, and a peer
 without ML-KEM takes a classical entry from a later proposal. A list of joined

@@ -18,7 +18,7 @@ const (
 	DefaultRetryMax    = 5 * time.Minute
 )
 
-// the values cap.crypto ike pq takes, preferred where the file leaves it out
+// the values cap.crypto.ike.pq.kex takes, preferred where the file leaves it out
 const (
 	pqPreferred = "preferred"
 	pqRequired  = "required"
