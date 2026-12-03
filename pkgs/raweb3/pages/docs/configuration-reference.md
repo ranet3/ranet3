@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-11-30
+updated: 2026-12-03
 order: 35
 ---
 
@@ -222,8 +222,13 @@ handshake reads an ID.
   document, and one it lacks refuses the start. A reload logs the entry instead,
   as [reloading](reloading.md#peers-the-trust-document-cannot-support)
   describes.
-- A reload applies both tables to the handshakes after it, and a session already
-  up keeps its peer.
+- A reload applies both tables to later handshakes without changing an existing
+  session's peer. Sessions follow
+  [trust revocation](reloading.md#sessions-the-trust-document-no-longer-admits)
+  and [`cap.crypto`](reloading.md#capcrypto). A changed border whose
+  [readback fails or times out](reloading.md#prepublication-failures) closes the
+  client and drops all sessions. An unchanged border does not close the client
+  for this reason.
 
 ## `link`
 
