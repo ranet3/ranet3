@@ -101,8 +101,13 @@ func dialerWasDropped(dial, node context.Context) bool {
 // and reports whether it started one.
 func (t *tunnel) requestRekey() bool {
 	// a replacement already waits to take over, and the session refuses a rekey until the SA it replaces is deleted, so the ask is skipped before it uses the floor, which the ask made once the replacement is canceled needs
-	if current := t.sas.Load(); t.rekey == nil || (current != nil && current.replacement != nil) || !t.rekeying.CompareAndSwap(false, true) {
+	current := t.sas.Load()
+	if t.rekey == nil || (current != nil && current.replacement != nil) || !t.rekeying.CompareAndSwap(false, true) {
 		return false
+	}
+	var outbound *esp.OutboundSA
+	if current != nil {
+		outbound = current.outbound
 	}
 	now := int64(time.Since(t.started))
 	previous := t.askedAt.Load()
@@ -112,8 +117,10 @@ func (t *tunnel) requestRekey() bool {
 	}
 	ask := func() {
 		defer t.rekeying.Store(false)
-		// a replacement held since the ask still waits, and the session would refuse the rekey and hold the next one for the retry delay, so the ask is skipped and gives the floor back, as the skip before it does
-		if current := t.sas.Load(); current != nil && current.replacement != nil {
+		// an ask belongs to the outbound SA that queued it, not to its successor
+		// a held replacement also makes the exchange premature
+		if state := t.sas.Load(); (state == nil && outbound != nil) ||
+			(state != nil && (state.outbound != outbound || state.replacement != nil)) {
 			t.askedAt.CompareAndSwap(now, previous)
 			return
 		}
