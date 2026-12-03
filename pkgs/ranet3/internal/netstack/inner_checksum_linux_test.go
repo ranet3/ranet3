@@ -212,6 +212,62 @@ func TestBadIPv4HeaderInGROBatchNeverReachesLocalSocket(t *testing.T) {
 	expectNoDatagram("GRO batch")
 }
 
+func TestBadIPv4HeaderInOneGROBatchFrameIsDroppedBeforeTUN(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		badAt int
+	}{
+		{"head_only", 0},
+		{"follower_only", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := checksumMesh(t, 4)
+			sock := checksumUDPListener(t, 4)
+			checksumUDPGROWitness(t, m, sock, 4)
+
+			beforePackets := tunPackets(t, m.Name, receivedPackets)
+			beforeCounters := m.TransitCounters()
+			frames := [][]byte{checksumUDP(4, 84), checksumUDP(4, 85)}
+			frames[c.badAt][10] ^= 1
+			checksumDelivery(t, m, 4, frames...)
+
+			wantCounters := beforeCounters
+			wantCounters.Invalid++
+			wantCounters.Delivered++
+			if got := m.TransitCounters(); got != wantCounters {
+				t.Fatalf("one bad IPv4 header counted %+v, want %+v", got, wantCounters)
+			}
+
+			var buf [8]byte
+			if err := sock.SetReadDeadline(time.Now().Add(deliveryTimeout)); err != nil {
+				t.Fatal(err)
+			}
+			good := byte(85 - c.badAt)
+			n, _, err := sock.ReadFromUDP(buf[:])
+			if err != nil || n != len(buf) || !bytes.Equal(buf[:], bytes.Repeat([]byte{good}, len(buf))) {
+				t.Fatalf("good UDP datagram: read %d bytes %x, error %v", n, buf[:n], err)
+			}
+			if written := tunPackets(t, m.Name, receivedPackets) - beforePackets; written != 1 {
+				t.Fatalf("one valid frame used %d TUN receive packets, want one", written)
+			}
+			if err := sock.SetReadDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			if n, _, err := sock.ReadFromUDP(buf[:]); err == nil {
+				t.Fatalf("bad UDP datagram reached the socket with %d bytes", n)
+			} else {
+				var networkError net.Error
+				if !errors.As(err, &networkError) || !networkError.Timeout() {
+					t.Fatalf("socket read after good datagram: %v", err)
+				}
+			}
+			if written := tunPackets(t, m.Name, receivedPackets) - beforePackets; written != 1 {
+				t.Fatalf("after the socket timeout, one valid frame used %d TUN receive packets, want one", written)
+			}
+		})
+	}
+}
+
 func TestBadInnerChecksumNeverReachesASocket(t *testing.T) {
 	for _, version := range []int{4, 6} {
 		for _, protocol := range []string{"Tcp", "Udp"} {
