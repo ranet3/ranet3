@@ -500,7 +500,7 @@ func unreachableFrom(offending []byte, cause icmpError, hops uint8) []byte {
 	case packet.InvalidSource(cause.offender):
 		return nil
 	case cause.offender.Is4() && cause.kind == 3:
-		return packet.Unreachable(offending, cause.offender, hops, cause.code, always)
+		return packet.Unreachable(offending, cause.offender, hops, cause.code, always, netip.Prefix{})
 	case cause.offender.Is6() && cause.kind == 1:
 		return srv6.Unreachable(offending, cause.offender, hops, cause.code, always)
 	}

@@ -555,7 +555,7 @@ func TestBuildAnswerBuildsOnlyTheKindsItNames(t *testing.T) {
 	for family, header := range map[int]int{4: 20, 6: 40} {
 		raw := udpPacket(transitSender[family], transitFar[family], 100, false)
 		for kind := range answerNone + 1 {
-			out := buildAnswer(raw, byte(family), kind, 4, transitOwn[family], 64, allow)
+			out := buildAnswer(raw, byte(family), kind, 4, transitOwn[family], 64, allow, netip.Prefix{})
 			want, named := built[family][kind]
 			switch {
 			case !named && out != nil:

@@ -1150,7 +1150,7 @@ func relayedError(kept []byte, e icmpError, prefix []byte, hops uint8) []byte {
 		case e.kind != 3 && e.kind != 11:
 			return nil
 		}
-		return packet.Relayed(quote, e.offender, hops, e.kind, e.code, rest)
+		return packet.Relayed(quote, e.offender, hops, e.kind, e.code, rest, netip.Prefix{})
 	case kept[0]>>4 == 6 && e.offender.Is6() && e.kind < 128:
 		return srv6.Relayed(quote, e.offender, hops, e.kind, e.code, e.info)
 	}
