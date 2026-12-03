@@ -39,42 +39,42 @@ const (
 var LimitedBroadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
 
 // TimeExceeded answers an IPv4 packet whose TTL ran out in transit, RFC 1812 section 5.3.1, from source with ttl, and allow is icmpError's
-func TimeExceeded(offending []byte, source netip.Addr, ttl uint8, allow func() bool) []byte {
-	return icmpError(offending, source, ttl, icmpTimeExceeded, icmpTTLExceeded, 0, allow)
+func TimeExceeded(offending []byte, source netip.Addr, ttl uint8, allow func() bool, route netip.Prefix) []byte {
+	return icmpError(offending, source, ttl, icmpTimeExceeded, icmpTTLExceeded, 0, allow, route)
 }
 
 // NetUnreachable answers an IPv4 packet for a network no route reaches, RFC 1812 section 5.2.7.1 code 0, from source with ttl, and allow is icmpError's
-func NetUnreachable(offending []byte, source netip.Addr, ttl uint8, allow func() bool) []byte {
-	return icmpError(offending, source, ttl, icmpUnreachable, icmpNetUnreachable, 0, allow)
+func NetUnreachable(offending []byte, source netip.Addr, ttl uint8, allow func() bool, route netip.Prefix) []byte {
+	return icmpError(offending, source, ttl, icmpUnreachable, icmpNetUnreachable, 0, allow, route)
 }
 
 // HostUnreachable answers an IPv4 packet for a host no route reaches where other hosts of its network may be reachable
 // RFC 1812 section 5.2.7.1 code 1, from source with ttl, and allow is icmpError's
-func HostUnreachable(offending []byte, source netip.Addr, ttl uint8, allow func() bool) []byte {
-	return icmpError(offending, source, ttl, icmpUnreachable, icmpHostUnreachable, 0, allow)
+func HostUnreachable(offending []byte, source netip.Addr, ttl uint8, allow func() bool, route netip.Prefix) []byte {
+	return icmpError(offending, source, ttl, icmpUnreachable, icmpHostUnreachable, 0, allow, route)
 }
 
 // Prohibited answers an IPv4 packet this node does not forward by its policy, RFC 1812 section 5.2.7.1 code 13, from source with ttl, and allow is icmpError's
-func Prohibited(offending []byte, source netip.Addr, ttl uint8, allow func() bool) []byte {
-	return icmpError(offending, source, ttl, icmpUnreachable, icmpProhibited, 0, allow)
+func Prohibited(offending []byte, source netip.Addr, ttl uint8, allow func() bool, route netip.Prefix) []byte {
+	return icmpError(offending, source, ttl, icmpUnreachable, icmpProhibited, 0, allow, route)
 }
 
 // Unreachable answers an IPv4 packet with destination unreachable of code, any of RFC 1812 section 5.2.7.1's, from source with ttl
 // an exit relaying a server's or a router's error to the leaf it is about sends it from that offender with the offender's code, and allow is icmpError's
-func Unreachable(offending []byte, source netip.Addr, ttl, code uint8, allow func() bool) []byte {
-	return icmpError(offending, source, ttl, icmpUnreachable, code, 0, allow)
+func Unreachable(offending []byte, source netip.Addr, ttl, code uint8, allow func() bool, route netip.Prefix) []byte {
+	return icmpError(offending, source, ttl, icmpUnreachable, code, 0, allow, route)
 }
 
 // FragmentationNeeded answers an IPv4 packet with DF that is larger than the next link carries, RFC 1191 section 4
 // mtu is that link's, carried as the next-hop MTU, source the address the answer comes from with ttl, and allow is icmpError's
-func FragmentationNeeded(offending []byte, source netip.Addr, ttl uint8, mtu int, allow func() bool) []byte {
-	return icmpError(offending, source, ttl, icmpUnreachable, icmpFragmentationNeeded, uint32(uint16(mtu)), allow)
+func FragmentationNeeded(offending []byte, source netip.Addr, ttl uint8, mtu int, allow func() bool, route netip.Prefix) []byte {
+	return icmpError(offending, source, ttl, icmpUnreachable, icmpFragmentationNeeded, uint32(uint16(mtu)), allow, route)
 }
 
 // ParameterProblem answers an IPv4 packet whose header this node cannot read, RFC 1812 section 4.3.3.5, from source with ttl, and allow is icmpError's
 // pointer names the octet at fault, counted from the header's first
-func ParameterProblem(offending []byte, source netip.Addr, ttl uint8, pointer int, allow func() bool) []byte {
-	return icmpError(offending, source, ttl, icmpParameterProblem, 0, uint32(pointer)<<24, allow)
+func ParameterProblem(offending []byte, source netip.Addr, ttl uint8, pointer int, allow func() bool, route netip.Prefix) []byte {
+	return icmpError(offending, source, ttl, icmpParameterProblem, 0, uint32(pointer)<<24, allow, route)
 }
 
 // icmpError answers offending with one ICMP error of kind and code from source, rest being the second word of its header
@@ -83,8 +83,8 @@ func ParameterProblem(offending []byte, source netip.Addr, ttl uint8, pointer in
 // it goes with DF, an atomic datagram, whose zero identification RFC 6864 allows
 // it returns nil for a source that is not one host, where MayAnswer refuses, and for a packet allow refuses
 // allow is called once the packet is one an error may answer and before anything is built
-func icmpError(offending []byte, source netip.Addr, ttl, kind, code byte, rest uint32, allow func() bool) []byte {
-	if !SingleHost(source) || !MayAnswer(offending, ttl) || !allow() {
+func icmpError(offending []byte, source netip.Addr, ttl, kind, code byte, rest uint32, allow func() bool, route netip.Prefix) []byte {
+	if !SingleHost(source) || !MayAnswer(offending, ttl, route) || !allow() {
 		return nil
 	}
 	return errorQuoting(offending, source, ttl, kind, code, rest)
@@ -93,8 +93,9 @@ func icmpError(offending []byte, source netip.Addr, ttl, kind, code byte, rest u
 // MayAnswer reports whether an ICMP error with ttl may answer offending, icmpError's test of all but its source before its rate limit
 // it refuses anything but one whole IPv4 packet whose header HeaderValid passes,
 // a TTL of 0, which RFC 1812 section 4.2.2.9 has no router originate, and a packet section 4.3.2.7 lets no error answer
-func MayAnswer(offending []byte, ttl uint8) bool {
-	return ttl != 0 && Version(offending) == 4 && HeaderValid(offending) && answerable(offending)
+// route is the matched destination prefix, invalid where no route matched
+func MayAnswer(offending []byte, ttl uint8, route netip.Prefix) bool {
+	return ttl != 0 && Version(offending) == 4 && HeaderValid(offending) && answerable(offending, route)
 }
 
 // Relayed is an ICMP error of kind and code from source with ttl, rest being the second word of its header, quoting quote
@@ -102,12 +103,12 @@ func MayAnswer(offending []byte, ttl uint8) bool {
 // as a router's quote of a long datagram does: an exit relaying a server's or a router's error about a leaf's datagram quotes it so
 // the error's own lengths claim what it holds, quote cut where the error would pass 576 bytes, RFC 1812 section 4.3.2.3
 // it returns nil where icmpError would, but that the quote's total length is not read, and for a quote whose header it does not hold whole
-func Relayed(quote []byte, source netip.Addr, ttl, kind, code byte, rest uint32) []byte {
+func Relayed(quote []byte, source netip.Addr, ttl, kind, code byte, rest uint32, route netip.Prefix) []byte {
 	if ttl == 0 || len(quote) < ipv4HeaderLen || quote[0]>>4 != 4 || !SingleHost(source) {
 		return nil
 	}
 	headerLen := int(quote[0]&0x0f) * 4
-	if headerLen < ipv4HeaderLen || headerLen > len(quote) || Sum(0, quote[:headerLen]) != 0xffff || !answerable(quote) {
+	if headerLen < ipv4HeaderLen || headerLen > len(quote) || Sum(0, quote[:headerLen]) != 0xffff || !answerable(quote, route) {
 		return nil
 	}
 	return errorQuoting(quote, source, ttl, kind, code, rest)
@@ -137,14 +138,21 @@ func errorQuoting(offending []byte, source netip.Addr, ttl, kind, code byte, res
 
 // answerable is RFC 1812 section 4.3.2.7, the rules that keep one packet from turning into many
 // no error answers an ICMP error, a fragment but the first, a datagram whose source is not one host,
-// or one sent to a multicast group or the limited broadcast, which every receiver would answer alike
-func answerable(offending []byte) bool {
+// or one sent to a multicast group or broadcast, which every receiver would answer alike
+func answerable(offending []byte, route netip.Prefix) bool {
 	if binary.BigEndian.Uint16(offending[6:8])&fragmentOffset != 0 {
 		return false
 	}
 	destination := netip.AddrFrom4([4]byte(offending[16:20]))
 	if !SingleHost(netip.AddrFrom4([4]byte(offending[12:16]))) || destination.IsMulticast() || destination == LimitedBroadcast {
 		return false
+	}
+	if route.IsValid() && route.Addr().Is4() && route.Contains(destination) && route.Bits() < 31 {
+		host := ^uint32(0) >> route.Bits()
+		address := destination.As4()
+		if binary.BigEndian.Uint32(address[:])&host == host {
+			return false
+		}
 	}
 	headerLen := int(offending[0]&0x0f) * 4
 	if offending[9] != icmpProtocol || len(offending) == headerLen {

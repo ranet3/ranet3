@@ -627,7 +627,7 @@ func (m *Mesh) classify(b *outboundBatch) {
 // it draws through take, and reports the kind of the answer and its fate as answerTaking does
 func (m *Mesh) answerUnroutedRead(raw []byte, verdict Verdict, match Match, src, dst netip.Addr, take takeAnswer) (answerKind, TraceOutcome) {
 	kind := m.unreachable(verdict, match, dst)
-	out := buildAnswer(raw, raw[0]>>4, kind, 0, dst, m.AnswerTTL(), m.allowAnswer(take, src))
+	out := buildAnswer(raw, raw[0]>>4, kind, 0, dst, m.AnswerTTL(), m.allowAnswer(take, src), m.answerPrefix(raw))
 	if out == nil {
 		return kind, TraceNotAnswerable
 	}

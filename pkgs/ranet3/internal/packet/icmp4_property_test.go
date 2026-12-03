@@ -46,25 +46,29 @@ func noValue(int) uint32 { return 0 }
 // errorBuilders are every IPv4 error this package builds
 var errorBuilders = []errorBuilder{
 	{"time exceeded", 11, 0, func(raw []byte, source netip.Addr, ttl uint8, _ int, allow func() bool) []byte {
-		return TimeExceeded(raw, source, ttl, allow)
+		return TimeExceeded(raw, source, ttl, allow, netip.Prefix{})
 	}, noValue},
 	{"net unreachable", 3, 0, func(raw []byte, source netip.Addr, ttl uint8, _ int, allow func() bool) []byte {
-		return NetUnreachable(raw, source, ttl, allow)
+		return NetUnreachable(raw, source, ttl, allow, netip.Prefix{})
 	}, noValue},
 	{"host unreachable", 3, 1, func(raw []byte, source netip.Addr, ttl uint8, _ int, allow func() bool) []byte {
-		return HostUnreachable(raw, source, ttl, allow)
+		return HostUnreachable(raw, source, ttl, allow, netip.Prefix{})
 	}, noValue},
 	{"communication administratively prohibited", 3, 13, func(raw []byte, source netip.Addr, ttl uint8, _ int, allow func() bool) []byte {
-		return Prohibited(raw, source, ttl, allow)
+		return Prohibited(raw, source, ttl, allow, netip.Prefix{})
 	}, noValue},
 	{"port unreachable relayed", 3, 3, func(raw []byte, source netip.Addr, ttl uint8, _ int, allow func() bool) []byte {
-		return Unreachable(raw, source, ttl, 3, allow)
+		return Unreachable(raw, source, ttl, 3, allow, netip.Prefix{})
 	}, noValue},
 	{"protocol unreachable relayed", 3, 2, func(raw []byte, source netip.Addr, ttl uint8, _ int, allow func() bool) []byte {
-		return Unreachable(raw, source, ttl, 2, allow)
+		return Unreachable(raw, source, ttl, 2, allow, netip.Prefix{})
 	}, noValue},
-	{"fragmentation needed", 3, 4, FragmentationNeeded, func(mtu int) uint32 { return uint32(mtu) }},
-	{"parameter problem", 12, 0, ParameterProblem, func(pointer int) uint32 { return uint32(pointer) << 24 }},
+	{"fragmentation needed", 3, 4, func(raw []byte, source netip.Addr, ttl uint8, mtu int, allow func() bool) []byte {
+		return FragmentationNeeded(raw, source, ttl, mtu, allow, netip.Prefix{})
+	}, func(mtu int) uint32 { return uint32(mtu) }},
+	{"parameter problem", 12, 0, func(raw []byte, source netip.Addr, ttl uint8, pointer int, allow func() bool) []byte {
+		return ParameterProblem(raw, source, ttl, pointer, allow, netip.Prefix{})
+	}, func(pointer int) uint32 { return uint32(pointer) << 24 }},
 }
 
 // for any IPv4 packet, any source and any TTL, each error answers exactly when RFC 1812 section 4.3.2.7 lets an error answer the packet

@@ -771,7 +771,7 @@ const (
 // value is the next hop's MTU for a too-big answer and the pointer of a parameter problem
 // an IPv4 answer carries ttl, and none is built under a ttl of 0
 // allow is the builder's, called once raw is a packet an error may answer and before anything is built
-func buildAnswer(raw []byte, version byte, kind answerKind, value int, source netip.Addr, ttl uint8, allow func() bool) []byte {
+func buildAnswer(raw []byte, version byte, kind answerKind, value int, source netip.Addr, ttl uint8, allow func() bool, route netip.Prefix) []byte {
 	if version == 6 {
 		switch kind {
 		case answerNoRoute, answerHostUnreachable:
@@ -791,17 +791,17 @@ func buildAnswer(raw []byte, version byte, kind answerKind, value int, source ne
 	}
 	switch kind {
 	case answerNoRoute:
-		return packet.NetUnreachable(raw, source, ttl, allow)
+		return packet.NetUnreachable(raw, source, ttl, allow, route)
 	case answerHostUnreachable, answerAddressUnreachable:
-		return packet.HostUnreachable(raw, source, ttl, allow)
+		return packet.HostUnreachable(raw, source, ttl, allow, route)
 	case answerProhibited:
-		return packet.Prohibited(raw, source, ttl, allow)
+		return packet.Prohibited(raw, source, ttl, allow, route)
 	case answerExpired:
-		return packet.TimeExceeded(raw, source, ttl, allow)
+		return packet.TimeExceeded(raw, source, ttl, allow, route)
 	case answerParameter:
-		return packet.ParameterProblem(raw, source, ttl, value, allow)
+		return packet.ParameterProblem(raw, source, ttl, value, allow, route)
 	case answerTooBig:
-		return packet.FragmentationNeeded(raw, source, ttl, value, allow)
+		return packet.FragmentationNeeded(raw, source, ttl, value, allow, route)
 	}
 	return nil
 }
@@ -857,10 +857,24 @@ func (m *Mesh) answerForward(raw []byte, version byte, kind answerKind, value in
 	draw.fate = m.answerDrawn(raw, version, kind, value, draw)
 }
 
+// answerPrefix is the destination prefix matched for an IPv4 packet, if any
+func (m *Mesh) answerPrefix(raw []byte) netip.Prefix {
+	if len(raw) < 20 || raw[0]>>4 != 4 {
+		return netip.Prefix{}
+	}
+	src, dst := addressesOf(raw, 4)
+	_, verdict, match := m.Routes.Resolve(src, dst)
+	if verdict != RouteNone {
+		return netip.PrefixFrom(dst, match.Bits).Masked()
+	}
+	return netip.Prefix{}
+}
+
 // answerTaking is answer, drawing through take for an answer a way back may carry, and on no limit for one to a source only a counted default reaches
 // it reports the answer's fate, TraceNotAnswerable where none is due or built, a draw the limits withheld among them
 func (m *Mesh) answerTaking(raw []byte, version byte, kind answerKind, value int, take takeAnswer) TraceOutcome {
 	src, dst := addressesOf(raw, version)
+	route := m.answerPrefix(raw)
 	// packet too big and fragmentation needed draw on no limit, as answerTooBig's do
 	sender := src
 	if kind == answerTooBig {
@@ -876,10 +890,10 @@ func (m *Mesh) answerTaking(raw []byte, version byte, kind answerKind, value int
 	if _, verdict, match := m.replyRoute(src, dst); verdict == RouteLocal {
 		if match.Counted {
 			var due dueAnswer
-			buildAnswer(raw, version, kind, value, dst, m.AnswerTTL(), due.refuse)
+			buildAnswer(raw, version, kind, value, dst, m.AnswerTTL(), due.refuse, route)
 			return m.unsentIfDue(due)
 		}
-		out := buildAnswer(raw, version, kind, value, dst, m.AnswerTTL(), allow)
+		out := buildAnswer(raw, version, kind, value, dst, m.AnswerTTL(), allow, route)
 		if out == nil {
 			return TraceNotAnswerable
 		}
@@ -891,7 +905,7 @@ func (m *Mesh) answerTaking(raw []byte, version byte, kind answerKind, value int
 	if !ok {
 		return TraceUnanswered
 	}
-	out := buildAnswer(raw, version, kind, value, source, m.AnswerTTL(), allow)
+	out := buildAnswer(raw, version, kind, value, source, m.AnswerTTL(), allow, route)
 	switch {
 	case out == nil:
 		return TraceNotAnswerable

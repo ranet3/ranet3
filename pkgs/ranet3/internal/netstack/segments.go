@@ -715,7 +715,7 @@ func (m *Mesh) segmentTooBig(cut *fragmentList, segment *forwardedSegment, peer 
 					return 0, 0, kind, TraceUnsent
 				}
 				return 0, 0, kind, TraceNotAnswerable
-			case !answersFromUnforwarded(inner, to):
+			case !answersFromUnforwarded(inner, to, m.answerPrefix(inner)):
 				aboutSegment = false
 				answer = m.answerCarried(inner, kind, fault, mtu-offset, to, take)
 			default:
@@ -744,8 +744,8 @@ func (m *Mesh) segmentTooBig(cut *fragmentList, segment *forwardedSegment, peer 
 // answerFrom puts an IPv4 one there with no router-id, at inner's destination, and an IPv6 one never, since a SID is an address a router forwards
 // segmentTooBig asks it only of an answer whose route leads to a peer, and it holds only where packet.MayAnswer, the builder's own test of all but the source, passes inner with to's TTL
 // so a packet that draws no answer for any reason but its source draws none
-func answersFromUnforwarded(inner []byte, to endAnswer) bool {
-	return !to.tun && unforwardedSource(to.source) && packet.MayAnswer(inner, to.ttl)
+func answersFromUnforwarded(inner []byte, to endAnswer, route netip.Prefix) bool {
+	return !to.tun && unforwardedSource(to.source) && packet.MayAnswer(inner, to.ttl, route)
 }
 
 // answerCarried is End's answer of kind about inner, the packet a segment carries, from to's source with to's TTL, drawing through take
@@ -834,7 +834,7 @@ func (m *Mesh) answerTooBig(inner []byte, mtu int, source netip.Addr, ttl uint8,
 	if version == 6 {
 		return srv6.PacketTooBig(inner, source, mtu, allow), false
 	}
-	return packet.FragmentationNeeded(inner, source, ttl, mtu, allow), false
+	return packet.FragmentationNeeded(inner, source, ttl, mtu, allow, m.answerPrefix(inner)), false
 }
 
 // answerOptions answers inner, an IPv4 packet without DF the cut refused for its option list, with parameter problem at fault
@@ -847,7 +847,7 @@ func (m *Mesh) answerOptions(inner []byte, fault int, source netip.Addr, ttl uin
 		return nil
 	}
 	sender := netip.AddrFrom4([4]byte(inner[12:16]))
-	return packet.ParameterProblem(inner, source, ttl, fault, m.allowAnswer(take, sender))
+	return packet.ParameterProblem(inner, source, ttl, fault, m.allowAnswer(take, sender), m.answerPrefix(inner))
 }
 
 // endAnswer is where End's answer about the packet a segment carries comes from and goes, and the TTL an IPv4 one carries
