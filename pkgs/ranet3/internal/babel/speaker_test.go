@@ -462,8 +462,7 @@ func TestWildcardUpdateRetractsEveryRouteFromNeighbor(t *testing.T) {
 		key := routeKey{dest: dest}
 		speaker.routes.update(neighbor, key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: 1}, time.Minute, time.Now())
 	}
-	body := []byte{AEWildcard, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff}
-	speaker.handlePacket(neighbor, EncodePacket([]RawTLV{{Type: TLVUpdate, Body: body}}))
+	speaker.handlePacket(neighbor, EncodePacket([]RawTLV{wildcardRetraction()}))
 	// The entries survive as unreachable holds, RFC 8966 section 3.5.4, but
 	// nothing may forward through them any more.
 	for _, dest := range []netip.Prefix{netip.MustParsePrefix("10.1.0.0/16"), netip.MustParsePrefix("10.2.0.0/16")} {
