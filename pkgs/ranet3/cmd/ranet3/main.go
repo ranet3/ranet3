@@ -301,7 +301,10 @@ func assemble(opts options, s stages, asked <-chan struct{}) (*daemon, error) {
 		d.node.SetBorder(d.border)
 	}
 	if d.exit != nil {
-		d.node.SetExit(d.exit)
+		if err := d.node.SetExit(d.exit); err != nil {
+			d.close()
+			return nil, err
+		}
 	}
 	if d.routes != nil {
 		d.node.SetReconciler(client.ReconcilerOf(d.routes))
@@ -395,6 +398,9 @@ func (d *daemon) close() (failed bool) {
 	}
 	if d.exit != nil {
 		failed = logged("egress", d.exit.Close()) || failed
+		if d.node != nil {
+			d.node.ExitStopped()
+		}
 	}
 	if d.border != nil {
 		failed = logged("antispoof", d.border.Close()) || failed

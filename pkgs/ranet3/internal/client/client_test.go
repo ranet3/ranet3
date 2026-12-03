@@ -211,6 +211,7 @@ func buildTestClient(tb testing.TB, cfg *config.Config, privateKey ed25519.Priva
 	setServingConfig(c, cfg)
 	hub, network := c.hub, c.network
 	tb.Cleanup(func() {
+		c.ExitStopped()
 		c.Close()
 		c.peers.Wait()
 		_ = hub.Close()
