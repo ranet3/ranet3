@@ -540,13 +540,14 @@ func (c Contents) Rewrite(proto uint8, stale Contents, strays []string) []Reques
 	return requests
 }
 
-// listing is the content a withdrawal read from Table, with rule and map
-// references needed to retain chains still used outside its scope
-// Flowtables belong to other writers, since no Scope owns one
+// listing is the content a withdrawal read from Table. Anonymous sets and
+// binding chains are tracked separately from objects deleted by name.
 type listing struct {
 	flags      uint32
 	chains     []string
+	bindings   []string
 	sets       []string
+	anonymous  []string
 	objects    []object
 	rules      []Installed
 	maps       []VerdictMap
@@ -558,19 +559,32 @@ type object struct {
 	name string
 }
 
-func list(conn *Conn, flags uint32) (listing, error) {
-	l := listing{flags: flags}
-	var err error
-	if l.chains, err = TableChains(conn, unix.NFPROTO_INET, Table); err != nil {
-		return listing{}, err
+func list(conn *Conn) (listing, error) {
+	var l listing
+	chains, err := conn.Dump(Command(unix.NFT_MSG_GETCHAIN), PutNfgenmsg(nil, unix.NFPROTO_INET))
+	if err != nil {
+		return listing{}, fmt.Errorf("nftables: dump chains: %w", err)
+	}
+	for _, reply := range chains {
+		if table, name, _, _, _ := DecodeChain(reply); table == Table {
+			if binding(reply) {
+				l.bindings = append(l.bindings, name)
+			} else {
+				l.chains = append(l.chains, name)
+			}
+		}
 	}
 	sets, err := conn.Dump(Command(unix.NFT_MSG_GETSET), netlink.PutAttrString(PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_SET_TABLE, Table))
 	if err != nil {
 		return listing{}, fmt.Errorf("nftables: dump sets: %w", err)
 	}
 	for _, reply := range sets {
-		if set := DecodeSet(reply); set.Table == Table && set.Flags&unix.NFT_SET_ANONYMOUS == 0 {
-			l.sets = append(l.sets, set.Name)
+		if set := DecodeSet(reply); set.Table == Table {
+			if set.Flags&unix.NFT_SET_ANONYMOUS != 0 {
+				l.anonymous = append(l.anonymous, set.Name)
+			} else {
+				l.sets = append(l.sets, set.Name)
+			}
 		}
 	}
 	objects, err := conn.Dump(Command(unix.NFT_MSG_GETOBJ), netlink.PutAttrString(PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_OBJ_TABLE, Table))
@@ -608,10 +622,52 @@ func list(conn *Conn, flags uint32) (listing, error) {
 	return l, nil
 }
 
-// withdrawal builds Hold.Withdraw's transaction from l, empty when no content
-// belongs to s, and ends it with Table's deletion only for the last holder
-// when l has no flowtable, nothing outside s and no flag other than dormant
-func (s Scope) withdrawal(l listing, last bool) []Request {
+// ownOnly gives the reason a table must stay after this scope withdraws.
+// Bound objects must be reachable from rules the scope flushes.
+func (l listing) ownOnly(s Scope) string {
+	if l.flags&^unix.NFT_TABLE_F_DORMANT != 0 {
+		return "table flags"
+	}
+	if l.flowtables {
+		return "a flowtable"
+	}
+	for _, name := range l.chains {
+		if !s.chain(name) {
+			return "a foreign chain"
+		}
+	}
+	for _, name := range l.sets {
+		if !s.set(name) {
+			return "a foreign set"
+		}
+	}
+	for _, o := range l.objects {
+		if o.kind != unix.NFT_OBJECT_CT_TIMEOUT || !slices.Contains(s.Timeouts, o.name) {
+			return "a foreign object"
+		}
+	}
+	boundByOwnRule := func(name string, names func([]byte) []string) bool {
+		return slices.ContainsFunc(l.rules, func(rule Installed) bool {
+			return s.chain(rule.Chain) && slices.Contains(names(rule.Expressions), name)
+		})
+	}
+	for _, name := range l.bindings {
+		if !boundByOwnRule(name, VerdictChains) {
+			return "a foreign binding chain"
+		}
+	}
+	for _, name := range l.anonymous {
+		if !boundByOwnRule(name, LookupSets) {
+			return "a foreign anonymous set"
+		}
+	}
+	return ""
+}
+
+// withdrawal builds the transaction that removes only this scope's objects.
+// The holder decides separately whether a generation-checked batch can also
+// delete the table.
+func (s Scope) withdrawal(l listing) []Request {
 	timeout := func(o object) bool {
 		return o.kind == unix.NFT_OBJECT_CT_TIMEOUT && slices.Contains(s.Timeouts, o.name)
 	}
@@ -636,9 +692,6 @@ func (s Scope) withdrawal(l listing, last bool) []Request {
 	}
 	for _, o := range objects {
 		requests = append(requests, Timeout{Table: Table, Name: o.name}.Delete(unix.NFPROTO_INET))
-	}
-	if last && !l.flowtables && l.flags&^unix.NFT_TABLE_F_DORMANT == 0 && len(chains) == len(l.chains) && len(sets) == len(l.sets) && len(objects) == len(l.objects) {
-		requests = append(requests, DeleteTable(unix.NFPROTO_INET, Table))
 	}
 	return requests
 }
@@ -1346,6 +1399,14 @@ func (r *Refused) Error() string { return r.Err.Error() }
 
 func (r *Refused) Unwrap() error { return r.Err }
 
+// CommitUnknown means the batch was sent, but its acknowledgment was lost.
+// The caller must read the table again before concluding whether it committed.
+type CommitUnknown struct{ Err error }
+
+func (e *CommitUnknown) Error() string { return "nftables: commit outcome unknown: " + e.Err.Error() }
+
+func (e *CommitUnknown) Unwrap() error { return e.Err }
+
 // Batch sends one transaction and waits for the kernel to acknowledge every
 // message in it. Everything between the batch markers commits together or not
 // at all. An error the kernel acknowledges leaves the host holding what it
@@ -1361,14 +1422,28 @@ func (r *Refused) Unwrap() error { return r.Err }
 // earlier sequence numbers and are ignored rather than mistaken for this
 // call's.
 func (c *Conn) Batch(requests []Request) error {
+	return c.batch(requests, nil)
+}
+
+// batchAtGeneration refuses the entire transaction if another writer moved
+// the ruleset generation since the caller's listing.
+func (c *Conn) batchAtGeneration(requests []Request, generation uint32) error {
+	return c.batch(requests, &generation)
+}
+
+func (c *Conn) batch(requests []Request, generation *uint32) error {
 	if len(requests) == 0 {
 		return nil
 	}
 	marker := putNfgenmsgSubsys(nil, unix.NFPROTO_UNSPEC)
+	beginMarker := marker
+	if generation != nil {
+		beginMarker = PutAttrBE32(beginMarker, unix.NFNL_BATCH_GENID, *generation)
+	}
 	pid := c.link.Pid()
 	begin := c.link.Next()
 	var buf []byte
-	buf = netlink.AppendMessage(buf, unix.NFNL_MSG_BATCH_BEGIN, unix.NLM_F_REQUEST, begin, pid, marker)
+	buf = netlink.AppendMessage(buf, unix.NFNL_MSG_BATCH_BEGIN, unix.NLM_F_REQUEST, begin, pid, beginMarker)
 	expected := make(map[uint32]bool, len(requests))
 	first, last := begin, begin
 	for _, request := range requests {
@@ -1389,7 +1464,7 @@ func (c *Conn) Batch(requests []Request) error {
 	for len(expected) > 0 {
 		messages, err := c.link.Receive()
 		if err != nil {
-			return err
+			return &CommitUnknown{Err: err}
 		}
 		for _, message := range messages {
 			// subtracted rather than compared, so a sequence number that wraps
@@ -1401,7 +1476,7 @@ func (c *Conn) Batch(requests []Request) error {
 				continue
 			}
 			if len(message.Data) < 4 {
-				return errors.New("nftables: truncated netlink error")
+				return &CommitUnknown{Err: errors.New("nftables: truncated netlink error")}
 			}
 			if code := int32(binary.NativeEndian.Uint32(message.Data)); code != 0 {
 				// the requests carry the sequence numbers right after begin's,

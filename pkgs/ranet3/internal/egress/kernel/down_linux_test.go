@@ -1737,6 +1737,7 @@ func TestKernelExitDownSaysWhetherAPacketMeetsItsStoppedRules(t *testing.T) {
 			heads := []string{c.head}
 			if c.classes > 0 {
 				answers = append(answers, "install rules: "+unix.ENOBUFS.Error())
+				answers = append(answers, "install rules: nftables: commit outcome unknown: "+unix.ENOBUFS.Error())
 				heads = append(heads, outOfPlace)
 			}
 			var parts []string
