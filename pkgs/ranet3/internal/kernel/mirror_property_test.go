@@ -46,8 +46,8 @@ type mirrorEntry struct {
 
 var learned = &netstack.Peer{ID: "example/peer"}
 
-// classBases are the ranges the data path forwards no unicast in, which
-// aroundClass draws prefixes around
+// classBases are the data path's non-unicast ranges in address order so a
+// gap ends coverage. aroundClass draws prefixes around them
 var classBases = []netip.Prefix{
 	prefix("0.0.0.0/8"), prefix("127.0.0.0/8"), prefix("169.254.0.0/16"), prefix("224.0.0.0/4"),
 	prefix("240.0.0.0/4"), prefix("255.255.255.255/32"), prefix("::/128"), prefix("::1/128"),
@@ -114,16 +114,33 @@ func classOf(address netip.Addr) string {
 	return address.String()
 }
 
-// classWhole reports a prefix one class holds every address of: each class is
-// a prefix, so its first and last address lie in the same one
+// classWhole reports when adjacent rejected classes cover every address of a
+// prefix, including prefixes that span more than one class
 func classWhole(prefix netip.Prefix) bool {
-	first := classOf(prefix.Masked().Addr())
-	return first != "" && first == classOf(lastAddress(prefix.Masked()))
+	prefix = prefix.Masked()
+	first, last := prefix.Addr(), lastAddress(prefix)
+	if prefix.Bits() == first.BitLen() {
+		return classOf(first) != ""
+	}
+	for _, class := range classBases {
+		if class.Addr().Compare(first) > 0 {
+			return false
+		}
+		end := lastAddress(class)
+		if end.Compare(first) < 0 {
+			continue
+		}
+		if end.Compare(last) >= 0 {
+			return true
+		}
+		first = end.Next()
+	}
+	return false
 }
 
 // sectionOneThree is routing.md's table of what the reconciler installs, row
 // by row, for one table of entries: what the kernel's table holds for each but
-// one a class holds whole, and on a platform with the policy rules an
+// one covered by rejected classes, and on a platform with the policy rules an
 // unreachable hold for each overlay prefix and a throw for each carve-out,
 // which takes the place of the hold of an overlay prefix it equals and gives
 // way to an entry of its own destination for every source that the table
@@ -266,6 +283,33 @@ func TestMirrorIsSectionOneThreesTable(t *testing.T) {
 			ht.Fatalf("the mirror wants\n%v\nrouting.md's table has\n%v", sortedRoutes(set), sortedRoutes(want))
 		}
 	})
+}
+
+func TestMirrorSkipsAdjacentUnroutableClasses(t *testing.T) {
+	for _, c := range []struct {
+		destination string
+		installed   bool
+	}{
+		{"224.0.0.0/3", false},
+		{"::/127", false},
+		{"192.0.0.0/2", true},
+		{"::/126", true},
+	} {
+		t.Run(c.destination, func(t *testing.T) {
+			destination := prefix(c.destination)
+			reconciler, table, _ := harness(t, Table{}, Runtime{})
+			reconciler.capture = true
+			table.Set(netip.Prefix{}, destination, learned)
+			got := reconciler.desired(table.Snapshot(), reconciler.readNetwork())
+			if c.installed {
+				if len(got) != 1 || got[0].Destination != destination || got[0].Unreachable || got[0].Throw {
+					t.Errorf("partly routable prefix: got %v, want one reachable route to %s", got, destination)
+				}
+			} else if len(got) != 0 {
+				t.Errorf("unroutable prefix: got %v, want no route", got)
+			}
+		})
+	}
 }
 
 func sortedRoutes(set map[Route]bool) []Route {
