@@ -52,10 +52,10 @@
 // [End] or a [Decap] returns. Whether such an answer is sent, and how often,
 // stays with the caller.
 //
-// # What it does not read
+// # Extension headers
 //
-// [End] and [Decap] read no option of a hop-by-hop or destination options
-// header. A fragment of a larger packet is dropped rather than reassembled.
+// [End] and [Decap] process hop-by-hop and destination options according to
+// RFC 8200 section 4.2. A fragment of a larger packet is dropped rather than reassembled.
 //
 // [RFC 8754]: https://www.rfc-editor.org/rfc/rfc8754
 // [RFC 8986]: https://www.rfc-editor.org/rfc/rfc8986
@@ -137,6 +137,8 @@ var (
 	// leaves to reassembly at the destination, and a SID drops. The header of
 	// an atomic fragment is one walk proceeds past.
 	errFragment = errors.New("srv6: a fragment of a larger packet, which this node does not reassemble")
+	// errDiscardOption is an unknown option whose action requires a silent discard.
+	errDiscardOption = errors.New("srv6: an unknown option requires discarding the packet")
 )
 
 // Refusal is a header field that keeps a packet from being processed, which
@@ -357,9 +359,12 @@ func walk(raw []byte) (srh, upper int, next byte, err error) {
 			return 0, 0, 0, errFragment
 		}
 		switch next {
-		case nextHeaderHopByHop:
-			if offset != ipv6HeaderLen {
+		case nextHeaderHopByHop, nextHeaderDestOpts:
+			if next == nextHeaderHopByHop && offset != ipv6HeaderLen {
 				return 0, 0, 0, refuse(icmpUnrecognizedNext, field, "a hop-by-hop options header past the first place")
+			}
+			if err := checkOptions(raw, offset, end); err != nil {
+				return 0, 0, 0, err
 			}
 		case nextHeaderRouting:
 			if raw[offset+segmentsLeftInHeader] != 0 {
@@ -374,6 +379,35 @@ func walk(raw []byte) (srh, upper int, next byte, err error) {
 		}
 		next, offset, field = following, end, offset
 	}
+}
+
+// checkOptions applies RFC 8200 section 4.2's action bits to unknown options.
+func checkOptions(raw []byte, start, end int) error {
+	for at := start + 2; at < end; {
+		kind := raw[at]
+		if kind == 0 { // Pad1 has no length octet
+			at++
+			continue
+		}
+		if at+2 > end || at+2+int(raw[at+1]) > end {
+			return refuse(icmpErroneousHeader, at+1, "an option runs past its header")
+		}
+		if kind != 1 { // PadN
+			switch kind & 0xc0 {
+			case 0x40:
+				return errDiscardOption
+			case 0x80:
+				return refuse(2, at, "an unknown option requires discarding the packet")
+			case 0xc0:
+				if raw[24] == 0xff {
+					return errDiscardOption
+				}
+				return refuse(2, at, "an unknown option requires discarding the packet")
+			}
+		}
+		at += 2 + int(raw[at+1])
+	}
+	return nil
 }
 
 // stepping names the kind of header stepHeader finds
