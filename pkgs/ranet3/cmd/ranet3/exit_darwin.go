@@ -31,7 +31,11 @@ func newExit(cfg *config.Config, node *client.Client, bus *events.Bus) (egress.E
 	if selection == nil {
 		return nil, errors.New("egress: the userspace exit scopes its sockets by the underlay's selection, and this node's transport selects none")
 	}
-	limits, err := exitLimits(node.GivenMemoryLimit(), node.NodeHeap(), userspace.Files(), userspace.HostMemory)
+	given, err := node.GivenMemoryLimit()
+	if err != nil {
+		return nil, err
+	}
+	limits, err := exitLimits(given, node.NodeHeap(), userspace.Files(), userspace.HostMemory)
 	if err != nil {
 		return nil, err
 	}
