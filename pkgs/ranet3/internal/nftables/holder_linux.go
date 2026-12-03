@@ -19,24 +19,19 @@ import (
 )
 
 // holders is, in each network namespace, the Holds of this process that hold
-// Table there, by the key namespace gives it. A share one of them was released
-// from while it held is marked kept until its last Hold goes. An owner in
-// another process is not counted, and its chains keep the table only where a
-// withdrawal's listing shows them. The lock is held across a whole withdrawal,
-// across a first write's batch and while a count changes, and nothing else is
-// taken while it is held, so a pass may take it under a lock of its own
-// owner's.
+// Table there, by the key namespace gives it. The lock is held across a whole
+// withdrawal, across a first write's batch and while a count changes, and
+// nothing else is taken while it is held, so a pass may take it under a lock
+// of its own owner's.
 var holders = struct {
 	sync.Mutex
 	held map[namespace]*share
 }{held: map[namespace]*share{}}
 
-// share is the count of one namespace's Holds, whether one was released while
-// it held, and pin the namespace's descriptor, open while any holds it, so its
-// inode names no other namespace meanwhile, nil for soleNamespace
+// share counts one namespace's Holds and pins its descriptor while any hold
+// remains, so its inode names no other namespace meanwhile, nil for soleNamespace
 type share struct {
 	count int
-	kept  bool
 	pin   *os.File
 }
 
@@ -58,13 +53,11 @@ var soleNamespace = namespace{dev: math.MaxUint64}
 // nothing to open: before Linux 5.13 such a kernel answers the ask with a
 // descriptor whose use oopses. A socket that answers the ask EINVAL, which on
 // a kernel with network namespaces only a filter on the ioctl does, is keyed
-// soleNamespace too, so its owner writes on. A key that joins namespaces only
-// keeps a table: its count is the sum of theirs, so a withdrawal under it is
-// the last only where it is the last in its own namespace as well. Where a
-// filter answers some of one namespace's asks EINVAL and not others, that
-// namespace's Holds sit under two keys, a withdrawal can be the last under its
-// own while a Hold under the other holds, and the table then goes only where
-// that withdrawal's listing shows nothing but its owner's.
+// soleNamespace too, so its owner writes on. A key that joins namespaces
+// counts their Holds together. Where a filter answers some of one namespace's
+// asks EINVAL and not others, that namespace's Holds sit under two keys, but
+// a withdrawal deletes only its owner's chains, sets and timeout objects, not
+// the shared table.
 func (c *Conn) namespace() (namespace, *os.File, error) {
 	if !procShowsNetNamespace() {
 		return soleNamespace, nil, nil
@@ -108,11 +101,8 @@ var procShowsNetNamespace = sync.OnceValue(func() bool {
 // until its owner ends and releases it. A write or a withdrawal that fails
 // leaves it as it was, a first write whose transaction committed but whose
 // answer was lost among them, which counts from the next read that finds what
-// it wrote. The last holder in a namespace to withdraw deletes the table, no
-// other withdrawal does, and once a holder there was released none is the
-// last until every Hold of the namespace has gone. Its owner writes and
-// withdraws one Scope through it, from one goroutine at a time, which alone
-// reads and changes what it holds.
+// it wrote. Its owner writes and withdraws one Scope through it, from one
+// goroutine at a time, which alone reads and changes what it holds.
 type Hold struct {
 	// ns is the namespace of the table held, the zero value where it holds
 	// none. Its owner's goroutine alone reads it, and holders' lock is held
@@ -213,13 +203,8 @@ func (h *Hold) hold(ns namespace, pin *os.File) {
 // chain a rule of one binds, deletes each but one a rule the flush leaves or a
 // map element goes to, which nf_tables refuses to delete and which stays
 // flushed, then deletes s's sets and timeout objects, which a rule of another
-// writer's still using one fails. The table's last holder, as this process's
-// count gives it, deletes the table at the end of that transaction, where its
-// listing shows no flag but dormant and nothing but s's. The count decides for
-// this process's owners and the listing for anything else in the table, so a
-// chain of another process's that the listing misses goes with the table. A
-// table carrying the owner or persist flag belongs to the socket that set the
-// flag or to a start that adopts it.
+// writer's still using one fails. It never deletes the shared table: another
+// writer may have added a chain since the listing was taken.
 func (h *Hold) Withdraw(conn *Conn, s Scope) (removed bool, err error) {
 	holders.Lock()
 	defer holders.Unlock()
@@ -227,12 +212,12 @@ func (h *Hold) Withdraw(conn *Conn, s Scope) (removed bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	flags, held := tables[unix.NFPROTO_INET]
+	_, held := tables[unix.NFPROTO_INET]
 	if !held {
 		h.release()
 		return false, nil
 	}
-	l, err := list(conn, flags)
+	l, err := list(conn)
 	if err != nil {
 		return false, err
 	}
@@ -245,21 +230,16 @@ func (h *Hold) Withdraw(conn *Conn, s Scope) (removed bool, err error) {
 }
 
 // Release ends h's hold as its owner ends without withdrawing, and leaves what
-// the owner wrote in the table: no withdrawal in its namespace deletes the
-// table while any other Hold there holds it.
+// the owner wrote in the table.
 func (h *Hold) Release() {
 	holders.Lock()
 	defer holders.Unlock()
-	if s, ok := holders.held[h.ns]; ok {
-		s.kept = true
-	}
 	h.release()
 }
 
 // withdrawal is the transaction Withdraw sends over l, under holders' lock
 func (h *Hold) withdrawal(l listing, s Scope) []Request {
-	share, ok := holders.held[h.ns]
-	return s.withdrawal(l, ok && share.count == 1 && !share.kept)
+	return s.withdrawal(l)
 }
 
 // release ends h's hold, under holders' lock

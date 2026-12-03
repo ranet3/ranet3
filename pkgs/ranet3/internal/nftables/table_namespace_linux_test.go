@@ -83,7 +83,7 @@ func held(t *testing.T, conn *Conn) []string {
 	if _, ok := tables[unix.NFPROTO_INET]; !ok {
 		return nil
 	}
-	l, err := list(conn, 0)
+	l, err := list(conn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,12 +118,10 @@ func tableGone(t *testing.T, conn *Conn) bool {
 	return len(tables) == 0
 }
 
-// The kill switch's and the translator's withdrawals beside the antispoof
-// filter's hold take their own chain and set and leave the table, the
-// filter's, last, deletes it, a holder that never wrote removes nothing from
-// no table, and the last holder's withdrawal beside another writer's chain
-// takes its own and leaves the table to that chain
-func TestNftablesWithdrawalDeletesTheTableForItsLastOwner(t *testing.T) {
+// Each owner's withdrawal removes its chain and set and leaves the shared
+// table, even after the last owner's objects are gone. A holder that never
+// wrote removes nothing. Another writer's chain survives every withdrawal.
+func TestNftablesWithdrawalLeavesTheSharedTableAfterItsLastOwner(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
 	}
@@ -145,13 +143,12 @@ func TestNftablesWithdrawalDeletesTheTableForItsLastOwner(t *testing.T) {
 			t.Errorf("after the %s's withdrawal the table holds %q, want %q", owners[step.owner].name, got, step.left)
 		}
 	}
-	// held reads an empty table as one that is not there
-	if !tableGone(t, conn) {
-		t.Fatalf("after the last owner's withdrawal a table named %s is there", Table)
+	if got := held(t, conn); len(got) != 0 || tableGone(t, conn) {
+		t.Fatalf("after the last owner's withdrawal the table holds %q or is gone, want it empty", got)
 	}
 	var never Hold
 	if removed, err := never.Withdraw(conn, ownerScope(1)); err != nil || removed {
-		t.Errorf("a withdrawal with no table answered %v, %v, want nothing removed", removed, err)
+		t.Errorf("a withdrawal with no owned objects answered %v, %v, want nothing removed", removed, err)
 	}
 
 	hs = writeOwners(t, conn, true, "other")
@@ -168,9 +165,8 @@ func TestNftablesWithdrawalDeletesTheTableForItsLastOwner(t *testing.T) {
 // A named set of an owner's that another writer's rule looks up fails that
 // owner's withdrawal with EBUSY and changes nothing, the table and every
 // owner's chain and set left as they were, and the owner holds the table as
-// before: once the other writer's chain goes, the withdrawals of the other two
-// leave the table and the owner's chain and set, and the owner's own, the
-// last, deletes the table
+// before. Once the other writer's chain goes, every owner can withdraw and
+// leave the shared table empty.
 func TestNftablesWithdrawalOfASetAnotherWriterUsesFails(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
@@ -209,8 +205,8 @@ func TestNftablesWithdrawalOfASetAnotherWriterUsesFails(t *testing.T) {
 	if removed, err := hs[2].Withdraw(conn, ownerScope(2)); err != nil || !removed {
 		t.Errorf("the kill switch's second withdrawal answered %v, %v", removed, err)
 	}
-	if !tableGone(t, conn) {
-		t.Error("after the kill switch's second withdrawal, the last, the table is there")
+	if got := held(t, conn); len(got) != 0 || tableGone(t, conn) {
+		t.Errorf("after the kill switch's second withdrawal the table holds %q or is gone, want it empty", got)
 	}
 }
 
@@ -343,10 +339,8 @@ func TestNftablesTableALiveSocketOwnsReadsAsThatSocketsOwn(t *testing.T) {
 const concurrentTurns = 20
 
 // The last two holders withdrawing at once, each through a socket of its own,
-// both succeed and leave no table, so exactly one of them deleted it: a
-// second deletion would have failed on the table gone, and none would leave
-// it there
-func TestNftablesLastTwoWithdrawalsAtOnceDeleteTheTableOnce(t *testing.T) {
+// both succeed and leave the shared table empty.
+func TestNftablesLastTwoWithdrawalsAtOnceLeaveEmptyTable(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
 	}
@@ -376,17 +370,15 @@ func TestNftablesLastTwoWithdrawalsAtOnceDeleteTheTableOnce(t *testing.T) {
 				t.Errorf("turn %d: the %s's withdrawal answered %v, %v", turn, owners[owner].name, removed[i], errs[i])
 			}
 		}
-		if got := held(t, conn); got != nil || !tableGone(t, conn) {
-			t.Fatalf("turn %d: after both withdrawals the table holds %q, want it gone", turn, got)
+		if got := held(t, conn); len(got) != 0 || tableGone(t, conn) {
+			t.Fatalf("turn %d: after both withdrawals the table holds %q or is gone, want it empty", turn, got)
 		}
 	}
 }
 
-// The kill switch's first write at once with the withdrawal of the filter,
-// the one holder, keeps the switch's chain and set in the table whichever
-// takes the table first: a withdrawal that finds itself the last deletes the
-// table before the write commits or not at all
-func TestNftablesFirstWriteBesideTheLastWithdrawalKeepsItsChain(t *testing.T) {
+// The kill switch's first write at once with the filter's withdrawal keeps
+// the switch's chain and set in the shared table whichever transaction wins.
+func TestNftablesFirstWriteBesideAnotherWithdrawalKeepsItsChain(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
 	}
@@ -422,19 +414,19 @@ func TestNftablesFirstWriteBesideTheLastWithdrawalKeepsItsChain(t *testing.T) {
 		if got := held(t, conn); !slices.Equal(got, []string{"fallback", "lan4"}) {
 			t.Fatalf("turn %d: after the switch's first write beside the filter's withdrawal the table holds %q, want the switch's chain and set", turn, got)
 		}
-		if _, err := hs[2].Withdraw(conn, ownerScope(2)); err != nil || !tableGone(t, conn) {
-			t.Fatalf("turn %d: the switch's withdrawal, the last, answered %v or left the table", turn, err)
+		if _, err := hs[2].Withdraw(conn, ownerScope(2)); err != nil {
+			t.Fatalf("turn %d: the switch's withdrawal: %v", turn, err)
+		}
+		if got := held(t, conn); len(got) != 0 || tableGone(t, conn) {
+			t.Fatalf("turn %d: after the switch's withdrawal the table holds %q or is gone, want it empty", turn, got)
 		}
 	}
 }
 
 // A holder that never wrote withdraws what it finds of its own and leaves the
-// table to the filter, which holds it, and once the filter withdraws, neither
-// that holder nor one whose write the kernel refused, and which has not
-// withdrawn, keeps the table. A holder that never held, withdrawing what an
-// earlier instance left alone in the table, as a start without the kill
-// switch's capability does, takes its chain and set and leaves the table.
-func TestNftablesHolderThatNeverWroteOrFailedNeitherKeepsNorDeletesTheTable(t *testing.T) {
+// table to the filter. A refused write does not create a hold. A holder that
+// never held can withdraw what an earlier instance left in the table.
+func TestNftablesHolderThatNeverWroteOrFailedDoesNotHoldTheTable(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
 	}
@@ -463,12 +455,12 @@ func TestNftablesHolderThatNeverWroteOrFailedNeitherKeepsNorDeletesTheTable(t *t
 	if got := held(t, conn); !slices.Equal(got, []string{"antispoof", "carved4"}) {
 		t.Errorf("beside the filter's hold the table holds %q, want the filter's chain and set", got)
 	}
-	// the switch has not withdrawn, so its refused write alone could keep the table
+	// the switch has not withdrawn, so its refused write alone could count as a hold
 	if removed, err := hs[1].Withdraw(conn, ownerScope(1)); err != nil || !removed {
 		t.Errorf("the filter's withdrawal answered %v, %v", removed, err)
 	}
-	if !tableGone(t, conn) {
-		t.Error("after the filter, the one holder, withdrew, the table is there")
+	if got := held(t, conn); len(got) != 0 || tableGone(t, conn) {
+		t.Errorf("after the filter withdrew the table holds %q or is gone, want it empty", got)
 	}
 	if removed, err := hs[2].Withdraw(conn, ownerScope(2)); err != nil || removed {
 		t.Errorf("the kill switch's withdrawal after its refused write answered %v, %v, want nothing removed", removed, err)
@@ -486,10 +478,9 @@ func TestNftablesHolderThatNeverWroteOrFailedNeitherKeepsNorDeletesTheTable(t *t
 	}
 }
 
-// Holders that found the chains and sets an earlier instance left, and keep
-// them without a write, hold the table, each once however often it finds
-// them: the kill switch's withdrawal leaves the table and the filter's chain
-// and set, and the filter's, the last, deletes the table
+// Holders that find chains and sets an earlier instance left hold the table,
+// each once however often it finds them. Their withdrawals remove the owned
+// objects and leave the shared table empty.
 func TestNftablesHoldersThatFoundTheirObjectsHoldTheTable(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
@@ -519,14 +510,13 @@ func TestNftablesHoldersThatFoundTheirObjectsHoldTheTable(t *testing.T) {
 	if removed, err := hs[1].Withdraw(conn, ownerScope(1)); err != nil || !removed {
 		t.Errorf("the filter's withdrawal answered %v, %v", removed, err)
 	}
-	if !tableGone(t, conn) {
-		t.Error("after the filter, the last holder, withdrew what it found, the table is there")
+	if got := held(t, conn); len(got) != 0 || tableGone(t, conn) {
+		t.Errorf("after the filter withdrew what it found the table holds %q or is gone, want it empty", got)
 	}
 }
 
-// A holder that withdraws and then writes again holds the table again: the
-// other holder's withdrawal after that write leaves the table and the
-// written chain, and the holder's own next withdrawal deletes the table
+// A holder that withdraws and then writes again holds the table again. Its
+// next withdrawal removes its objects and leaves the shared table empty.
 func TestNftablesHolderWritingAgainAfterItsWithdrawalHoldsTheTable(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
@@ -554,14 +544,14 @@ func TestNftablesHolderWritingAgainAfterItsWithdrawalHoldsTheTable(t *testing.T)
 	if removed, err := hs[0].Withdraw(conn, ownerScope(0)); err != nil || !removed {
 		t.Errorf("the translator's second withdrawal answered %v, %v", removed, err)
 	}
-	if !tableGone(t, conn) {
-		t.Error("after the translator's second withdrawal, the last, the table is there")
+	if got := held(t, conn); len(got) != 0 || tableGone(t, conn) {
+		t.Errorf("after the translator's second withdrawal the table holds %q or is gone, want it empty", got)
 	}
 }
 
 // A holder whose chain and set another writer deleted ends its hold at a
-// withdrawal that finds nothing of its own and removes nothing, so the
-// filter's withdrawal after it, the last, deletes the table
+// withdrawal that finds nothing of its own and removes nothing. The filter
+// then withdraws its objects and leaves the shared table empty.
 func TestNftablesHolderWhoseObjectsAreGoneEndsItsHoldAtItsWithdrawal(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
@@ -588,8 +578,8 @@ func TestNftablesHolderWhoseObjectsAreGoneEndsItsHoldAtItsWithdrawal(t *testing.
 	if removed, err := hs[1].Withdraw(conn, ownerScope(1)); err != nil || !removed {
 		t.Errorf("the filter's withdrawal answered %v, %v", removed, err)
 	}
-	if !tableGone(t, conn) {
-		t.Error("after the filter's withdrawal, the last, the table is there")
+	if got := held(t, conn); len(got) != 0 || tableGone(t, conn) {
+		t.Errorf("after the filter's withdrawal the table holds %q or is gone, want it empty", got)
 	}
 }
 

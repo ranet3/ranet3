@@ -749,6 +749,41 @@ func TestNftablesAnonymousLookupRefusesMutableSubstitution(t *testing.T) {
 	}
 }
 
+// A chain another writer adds after the withdrawal's listing must survive:
+// deleting the shared table from that listing would take the new chain too.
+func TestNftablesWithdrawalLeavesChainAddedAfterListing(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	netnstest.EnterEmptyLoopbackDown(t)
+	conn, another := dial(t), dial(t)
+	var h Hold
+	t.Cleanup(h.Release)
+	owned := Chain{Table: Table, Name: owners[1].chains[0], Hook: NoHook}
+	if err := h.Write(conn, []Request{NewTable(unix.NFPROTO_INET, Table), owned.Create(unix.NFPROTO_INET)}); err != nil {
+		t.Fatalf("write the filter's chain: %v", err)
+	}
+	chains, err := TableChains(conn, unix.NFPROTO_INET, Table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := listing{chains: chains}
+	holders.Lock()
+	requests := h.withdrawal(listed, ownerScope(1))
+	holders.Unlock()
+	foreign := Chain{Table: Table, Name: "foreign", Hook: NoHook}
+	if err := another.Batch([]Request{foreign.Create(unix.NFPROTO_INET)}); err != nil {
+		t.Fatalf("another writer adds its chain: %v", err)
+	}
+	if err := conn.Batch(requests); err != nil {
+		t.Fatalf("withdraw from the earlier listing: %v", err)
+	}
+	got, gone := held(t, conn), tableGone(t, conn)
+	if !slices.Equal(got, []string{foreign.Name}) || gone {
+		t.Fatalf("withdrawal left %q and table gone %v, want the foreign chain in the shared table", got, gone)
+	}
+}
+
 // Another writer's set made again under the owner's name as an anonymous set,
 // held by a line of that writer's in the owner's chain and holding elements of
 // its choosing, has that line pass a key the owner put in the set. The owner's
