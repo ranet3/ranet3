@@ -697,15 +697,12 @@ func TestWalkMeetsEveryChainAsTheModelHasIt(t *testing.T) {
 // left or, for a path of one segment, proceeds past it to the inner packet, its
 // segments read back in the order the packet visits them, with the first one
 // active and on the outer header, and the inner packet follows the routing
-// header byte for byte. Each
-// waypoint then moves it to the next
-// segment, writing that segment into the outer destination, until the exit
-// hands back the inner packet and its family, as the tail of the outer packet
-// rather than a copy of it. The outer header copies the
-// traffic class, the flow label and the hop limit of an IPv6 inner packet, and
-// of an IPv4 one the ECN field of its TOS alone and not its TTL, so a walk
-// stops with ErrHopLimit exactly where the inner IPv6 budget runs out, and
-// nowhere else.
+// header byte for byte. Each waypoint then moves it to the next segment,
+// writing that segment into the outer destination, until the exit hands back
+// the inner packet and its family as a slice of the outer packet.
+// The outer header copies the traffic class and flow label of an IPv6 inner
+// packet, and the ECN field of an IPv4 one. Both families use the tunnel's
+// independent hop budget.
 // A reversal or an offset wrong in any one of these sends traffic through the
 // waypoints in the wrong order, or delivers something other than what was
 // sent.
@@ -735,7 +732,7 @@ func TestEncapsulationReadsBackAsItsPath(t *testing.T) {
 		// an IPv4 packet's ECN field, the low bits of its TOS octet, goes to the low bits of the traffic class, RFC 6040 section 4.1's normal mode
 		family, hops, word := uint8(NextHeaderIPv4), uint8(DefaultHopLimit), []byte{0x60, (inner[1] & 0b11) << 4, 0, 0}
 		if inner[0]>>4 == 6 {
-			family, hops, word = NextHeaderIPv6, inner[7], inner[:4]
+			family, word = NextHeaderIPv6, inner[:4]
 		}
 		switch active := ipv6HeaderLen + srhFixedLen + addrLen*left; {
 		case !slices.Equal(read, path):
