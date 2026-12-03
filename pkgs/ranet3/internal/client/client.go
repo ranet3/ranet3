@@ -19,7 +19,6 @@ import (
 	"net/netip"
 	"os"
 	"runtime"
-	"runtime/debug"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -407,8 +406,6 @@ func newClient(cfg *config.Config, privateKey ed25519.PrivateKey, x *trustdoc.In
 		started: time.Now(),
 		events:  bus,
 		network: network,
-		// read once, before the node sets a limit of its own
-		memory: memoryLimit{given: debug.SetMemoryLimit(-1)},
 
 		borderNetwork: make(chan struct{}, 1),
 		borderRefusal: kernelexit.RefuseBorder,
@@ -558,6 +555,9 @@ func (c *Client) syncSpeaker() {
 // The network watch closes before the underlay, so on darwin both readers of
 // the shared watcher are gone before the watcher closes.
 func (c *Client) Close() {
+	if c.exit.Load() == nil {
+		c.ExitStopped()
+	}
 	c.cancel()
 	_ = c.hub.Close()
 	if c.network != nil {
@@ -577,20 +577,24 @@ func (c *Client) Close() {
 // An exit that builds packets of its own takes the host's default TTL and hop
 // limit here and at each reload. Go's memory limit is held for an exit sized
 // within a budget here and at each reload, until ExitStopped.
-func (c *Client) SetExit(exit egress.Exit) {
+func (c *Client) SetExit(exit egress.Exit) error {
 	c.runningMu.Lock()
 	defer c.runningMu.Unlock()
+	if b, ok := exit.(budgeted); ok {
+		if err := c.acquireMemoryLimit(); err != nil {
+			return err
+		}
+		c.weigh(b, "start")
+	}
 	c.Mesh.SetExit(exit)
 	c.exit.Store(&exit)
 	if limited, ok := exit.(hopLimited); ok {
 		c.handHopLimits(limited)
 	}
-	if b, ok := exit.(budgeted); ok {
-		c.weigh(b, "start")
-	}
 	if c.downSince.Load() != nil {
 		exit.SetEnabled(false)
 	}
+	return nil
 }
 
 // SetEgressReady takes the translator's readiness per family, which egress

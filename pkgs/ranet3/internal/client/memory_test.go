@@ -56,7 +56,9 @@ func TestNodeHoldsTheLimitForAnExitWithinItsBudget(t *testing.T) {
 	noLimit(t)
 	c, path, _, _ := reloadOf(t, func(*config.Config) {})
 	exit := &budgetedExit{budget: 1 << 40}
-	c.SetExit(exit)
+	if err := c.SetExit(exit); err != nil {
+		t.Fatal(err)
+	}
 	if got, want := debug.SetMemoryLimit(-1), exit.MemoryLimit(transport.HeldBytes); got != want {
 		t.Fatalf("the exit started under a limit of %d, want 2B + N, %d", got, want)
 	}
@@ -96,8 +98,10 @@ func TestReloadPastTheGivenLimitIsTakenAndRecorded(t *testing.T) {
 	c, path, _, bus := reloadOf(t, func(*config.Config) {})
 	exit := &budgetedExit{budget: 100 << 20}
 	given := exit.MemoryLimit(transport.HeldBytes)
-	c.memory.given = given
-	c.SetExit(exit)
+	debug.SetMemoryLimit(given)
+	if err := c.SetExit(exit); err != nil {
+		t.Fatal(err)
+	}
 	if got := recorded(bus, "daemon.memory"); len(got) != 0 {
 		t.Fatalf("a start within the limit recorded %v", got)
 	}
@@ -107,8 +111,8 @@ func TestReloadPastTheGivenLimitIsTakenAndRecorded(t *testing.T) {
 	if err := c.ReloadFrom(path); err != nil {
 		t.Fatalf("the reload past the limit was refused: %v", err)
 	}
-	if got := debug.SetMemoryLimit(-1); got != math.MaxInt64 {
-		t.Errorf("the node set a limit of %d beside a given one", got)
+	if got := debug.SetMemoryLimit(-1); got != given {
+		t.Errorf("the node replaced a given limit of %d with %d", given, got)
 	}
 	node, room := int64(2*transport.HeldBytes), int64(transport.HeldBytes)
 	records := recorded(bus, "daemon.memory")
