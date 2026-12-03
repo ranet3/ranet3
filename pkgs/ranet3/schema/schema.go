@@ -348,12 +348,12 @@ func insideOverlay(prefix netip.Prefix, overlay []Prefix) bool {
 func HoldsUnspecified(prefix netip.Prefix) bool { return prefix.Masked().Addr().IsUnspecified() }
 
 // Unroutable names, as a clause following the prefix, a class of addresses the
-// mesh forwards no unicast packet from or to: a class holding every address of
-// prefix where one does, with whole true, and otherwise the first class in
-// order holding one of its addresses, empty for none. A list of the mesh's own
-// addresses takes no prefix holding any such address, and the host's routes
-// into the mesh take no route a class holds whole, since the data path
-// forwards no unicast packet anywhere in it.
+// mesh forwards no unicast packet from or to: when one or more classes cover
+// every address of prefix, whole is true. Otherwise it names the first class
+// in order holding one of its addresses, empty for none. A list of the mesh's
+// own addresses takes no prefix holding any such address, and the host's routes
+// into the mesh take no route covered whole, since the data path forwards no
+// unicast packet anywhere in it.
 func Unroutable(prefix netip.Prefix) (reason string, whole bool) {
 	prefix = prefix.Masked()
 	for _, class := range unroutableClasses {
@@ -366,7 +366,38 @@ func Unroutable(prefix netip.Prefix) (reason string, whole bool) {
 			reason = class.reason
 		}
 	}
-	return reason, false
+	if reason == "" {
+		return "", false
+	}
+	return reason, unroutableWhole(prefix)
+}
+
+// unroutableWhole checks coverage by splitting only prefixes that overlap a
+// class but are not contained in one.
+func unroutableWhole(prefix netip.Prefix) bool {
+	overlaps := false
+	for _, class := range unroutableClasses {
+		if class.Bits() <= prefix.Bits() && class.Contains(prefix.Addr()) {
+			return true
+		}
+		overlaps = overlaps || class.Overlaps(prefix)
+	}
+	if !overlaps || prefix.Bits() == prefix.Addr().BitLen() {
+		return false
+	}
+	bits := prefix.Bits() + 1
+	upper := prefix.Addr()
+	if upper.Is4() {
+		bytes := upper.As4()
+		bytes[(bits-1)/8] |= 1 << (7 - (bits-1)%8)
+		upper = netip.AddrFrom4(bytes)
+	} else {
+		bytes := upper.As16()
+		bytes[(bits-1)/8] |= 1 << (7 - (bits-1)%8)
+		upper = netip.AddrFrom16(bytes)
+	}
+	return unroutableWhole(netip.PrefixFrom(prefix.Addr(), bits)) &&
+		unroutableWhole(netip.PrefixFrom(upper, bits))
 }
 
 // unroutableClasses are the classes Unroutable names, in its order: RFC 1122
