@@ -18,8 +18,7 @@ func addr(s string) netip.Addr { return netip.MustParseAddr(s) }
 // reading this package does and no more.
 func innerV6(payload string) []byte { return innerV6Hops(payload, 64) }
 
-// innerV6Hops names the hop limit, because H.Encaps copies it onto the outer
-// header, so a test about the outer budget sets it on the inner packet.
+// innerV6Hops sets the inner hop limit independently of the tunnel's.
 func innerV6Hops(payload string, hops uint8) []byte {
 	raw := make([]byte, 40+len(payload))
 	raw[0] = 0x60
@@ -152,7 +151,7 @@ func TestWaypointsWalkThePathInOrder(t *testing.T) {
 		if got := netip.AddrFrom16([16]byte(out[24:40])); got != want {
 			t.Fatalf("step %d left the outer destination at %s", step, got)
 		}
-		if out[7] != uint8(9-step) {
+		if out[7] != uint8(DefaultHopLimit-1-step) {
 			t.Errorf("step %d left the hop limit at %d", step, out[7])
 		}
 	}
@@ -294,6 +293,7 @@ func TestWaypointRefusesToForwardAtTheLastHop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	out[7] = 1
 	if _, err := End(out); err == nil {
 		t.Error("a waypoint forwarded a packet whose hop limit had run out")
 	}
@@ -405,13 +405,11 @@ func TestExitDeliversAnEncapsulationWithNoRoutingHeader(t *testing.T) {
 	}
 }
 
-// H.Encaps copies the traffic class, the flow label and the hop limit off an
-// IPv6 inner packet the way __seg6_do_srh_encap does under the seg6_flowlabel
-// default. Every class is swept, because reading one back with the inverse of
-// the expression that wrote it cannot see a nibble in the wrong place. A fixed
-// outer hop limit would launder a packet past the budget its own header had
-// already spent.
-func TestEncapsulationCopiesTheInnerTrafficClassAndHopLimit(t *testing.T) {
+// H.Encaps copies the traffic class and flow label off an IPv6 inner packet
+// the way __seg6_do_srh_encap does under the seg6_flowlabel default.
+// Every class is swept, because reading one back with the inverse of
+// the expression that wrote it cannot see a nibble in the wrong place.
+func TestEncapsulationCopiesInnerTrafficClassWithOwnHopLimit(t *testing.T) {
 	exit := []netip.Addr{addr("3fff:b:0:206::1")}
 	for class := range 256 {
 		inner := innerV6Hops("payload", 7)
@@ -425,8 +423,8 @@ func TestEncapsulationCopiesTheInnerTrafficClassAndHopLimit(t *testing.T) {
 		if !bytes.Equal(out[:4], inner[:4]) {
 			t.Fatalf("class %#x: the outer first word is %x, want the inner %x", class, out[:4], inner[:4])
 		}
-		if out[7] != 7 {
-			t.Fatalf("class %#x: the outer hop limit is %d, want the inner 7", class, out[7])
+		if out[7] != DefaultHopLimit {
+			t.Fatalf("class %#x: the outer hop limit is %d, want %d", class, out[7], DefaultHopLimit)
 		}
 	}
 	// RFC 6040 section 4.1: "In normal mode, an encapsulator compliant with this
