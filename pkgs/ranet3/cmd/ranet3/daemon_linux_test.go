@@ -213,7 +213,7 @@ cap:
 		configPath:  filepath.Join(dir, "config.yaml"),
 		pprofAddr:   fmt.Sprintf("127.0.0.1:%d", daemonPprofPort),
 		metricsAddr: fmt.Sprintf("127.0.0.1:%d", daemonMetricsPort),
-		controlPath: filepath.Join(shortDir(t), "control.sock"),
+		controlPath: socketPath(t),
 		stateDir:    filepath.Join(dir, "state"),
 		level:       slog.LevelInfo,
 	}
@@ -405,7 +405,7 @@ func TestDaemonRefusedAtEachPartLeavesNothingRunningOrBound(t *testing.T) {
 					t.Fatal(err)
 				}
 				f.opts.controlPath = filepath.Join(dir, "file", "control.sock")
-				want = filepath.Join(dir, "file") + "/"
+				want = "control: unsafe control directory " + filepath.Join(dir, "file")
 			case "node":
 				s.node = func(*config.Config, string, *events.Bus) (*client.Client, error) { return nil, refused }
 			case "state":
