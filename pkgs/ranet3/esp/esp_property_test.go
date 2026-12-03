@@ -451,7 +451,7 @@ func TestNoCountHandsOutANumberTwice(t *testing.T) {
 			if err != nil {
 				continue
 			}
-			first, last := r.next, r.end
+			first, last := r.state.next.Load(), r.state.end
 			if first == 0 || first > last || last > math.MaxUint32 || last-first+1 != uint64(count) {
 				ht.Fatalf("reservation %d of %d numbers was granted %d to %d", i, count, first, last)
 			}
