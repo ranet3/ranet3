@@ -858,19 +858,11 @@ its next pass reads the sets against all they should hold and rewrites them.
 
 The daemon counts its own writers. Each holds the table from its first write
 that succeeds, or from the read that finds what an earlier instance of it left,
-until its withdrawal, or until it ends without one. The count decides for the
-daemon's writers: once one has ended without withdrawing, as the antispoof
-filter and the kill switch do at a stop for the mesh's failure and the
-translator does at a shutdown that leaves its stopped rules, no later withdrawal
-deletes the table. The withdrawal's listing decides for anything else in the
-table: the last withdrawal deletes the table in the transaction that deletes its
-own, only where it lists nothing but its own and no flag but dormant. A chain,
-set, object or flowtable that is not its own keeps the table where the listing
-shows it, and goes with the table where a listing comes back without it. No
-other withdrawal deletes the table, whatever it lists, so a daemon that dies
-between two withdrawals, or a start without `cap.table` that deletes the kill
-switch an earlier instance left, leaves the table for the next start to take
-over.
+until its withdrawal, or until it ends without one. A withdrawal deletes only
+its writer's chains, named sets and timeout objects. It never deletes the shared
+table, even when its listing shows no other writer's content: another writer may
+have added a chain after that listing. Once every writer withdraws, the table
+remains empty for the next start to take over.
 
 Each writer's pass also deletes what an earlier version of it wrote under the
 names its own section lists, in the transaction that writes its own, and its
@@ -942,10 +934,8 @@ with that rule, as
 [nft_immediate.c](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nft_immediate.c?id=940de590b839f71d6dc846160534bf202401b8b7#n150)
 does for a binding chain and
 [nft_lookup.c](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nft_lookup.c?id=940de590b839f71d6dc846160534bf202401b8b7#n205)
-for an anonymous set. A binding chain takes with it the anonymous sets its own
-rules use. Nothing else of another writer's goes, but with the table, where a
-withdrawal deletes it in the case [the nftables table](#the-nftables-table)
-gives.
+rules use. Other writers' separate chains, sets and objects remain in the shared
+table when a daemon writer withdraws.
 
 #### A writer's own that another writer holds
 
