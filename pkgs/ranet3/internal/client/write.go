@@ -86,11 +86,13 @@ func (c *Client) SetSubsystem(ctx context.Context, name control.Subsystem, on bo
 		return control.Result{}, fmt.Errorf("control: no subsystem is called %q, so nothing changed: this node runs %s",
 			name, strings.Join(control.SubsystemNames(), ", "))
 	}
+	c.reloadMu.Lock()
+	defer c.reloadMu.Unlock()
+	c.runningMu.Lock()
+	defer c.runningMu.Unlock()
 	if err := c.subsystemRuns(name); err != nil {
 		return control.Result{}, err
 	}
-	c.runningMu.Lock()
-	defer c.runningMu.Unlock()
 	// read under the lock down applies its stop under, so an enable and a down cannot cross
 	if on {
 		if err := c.refuseWhileDown("enable"); err != nil {
