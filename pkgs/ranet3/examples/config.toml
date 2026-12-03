@@ -319,15 +319,17 @@ to = ["example/gateway:0"]
 # SA's scheduled rekey, unless a rekey of it is already due, under way or
 # backing off, and a Child SA whose IKE SA rekeys for the same reload waits for
 # that rekey. It replaces through a new handshake an IKE SA whose PRF
-# it removed, since no rekey changes the PRF. pq is "preferred", which runs kex
-# as written, or "required", which runs p384+mlkem1024 alone in every exchange
-# of either end, refuses kex written beside it, and closes every session another
-# key exchange made. A reload may turn it on and never off.
+# it removed, since no rekey changes the PRF. pq.kex defaults to "preferred",
+# which uses the list as written. "required" takes only explicitly listed
+# hybrid entries and closes sessions that hold SAs keyed by another entry.
+# A reload can enable, narrow or relax this policy. See the configuration
+# reference for the exchange and reload rules.
 # [cap.crypto.ike]
 # cipher = ["aes256gcm", "aes128gcm", "chacha20poly1305"]
 # prf = ["sha384", "sha256"]
 # kex = ["x25519+mlkem768", "x25519", "p384", "p256"]
-# pq = "preferred"
+# [cap.crypto.ike.pq]
+# kex = "preferred"
 
 # The ciphers a Child SA may use, most preferred first, under the same rules.
 # [cap.crypto.esp]

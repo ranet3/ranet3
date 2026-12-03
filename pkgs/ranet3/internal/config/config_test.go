@@ -108,6 +108,33 @@ func TestLoaderPicksTheDecoderByExtension(t *testing.T) {
 	}
 }
 
+func TestPQKexStrictNestedPolicy(t *testing.T) {
+	for _, test := range []struct {
+		name, extension, body, rejected string
+	}{
+		{"yaml scalar", ".yaml", nodeYAML + "cap:\n  crypto:\n    ike:\n      pq: required\n", "ike.PQPolicy"},
+		{"toml scalar", ".toml", nodeTOML + "[cap.crypto.ike]\npq = \"required\"\n", "pq"},
+		{"json scalar", ".json", `{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json"},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true},"cap":{"crypto":{"ike":{"pq":"required"}}}}`, "ike.PQPolicy"},
+		{"unknown sig", ".yaml", nodeYAML + "cap:\n  crypto:\n    ike:\n      pq: {sig: required}\n", "sig"},
+		{"unknown pq_auth", ".yaml", nodeYAML + "cap:\n  crypto:\n    ike:\n      pq_auth: required\n", "pq_auth"},
+		{"wrong case", ".yaml", nodeYAML + "cap:\n  crypto:\n    ike:\n      kex: [p384+mlkem1024]\n      pq: {kex: Required}\n", "pq.kex"},
+		{"missing list", ".yaml", nodeYAML + "cap:\n  crypto:\n    ike:\n      pq: {kex: required}\n", "pq.kex"},
+		{"classical entry", ".yaml", nodeYAML + "cap:\n  crypto:\n    ike:\n      kex: [p384+mlkem1024, p384]\n      pq: {kex: required}\n", "pq.kex"},
+		{"hybrid list", ".yaml", nodeYAML + "cap:\n  crypto:\n    ike:\n      kex: [p384+mlkem1024]\n      pq: {kex: required}\n", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := load(t, test.extension, test.body)
+			if test.rejected == "" {
+				if err != nil {
+					t.Errorf("hybrid policy refused: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), test.rejected) {
+				t.Errorf("got %v, want refusal naming %s", err, test.rejected)
+			}
+		})
+	}
+}
+
 // One node written twice reaches one struct. This is the property the second
 // decoder exists for: a deployment that writes toml and a control plane that
 // speaks json describe the same node.
@@ -1418,7 +1445,7 @@ func fullConfig() Config {
 					Cipher: []string{"chacha20poly1305", "aes128gcm"},
 					PRF:    []string{"sha256", "sha384"},
 					Kex:    []string{"p384", "x25519"},
-					PQ:     "preferred",
+					PQ:     ike.PQPolicy{Kex: "preferred"},
 				},
 				ESP: ike.ESPSuites{Cipher: []string{"aes128gcm", "chacha20poly1305", "aes256gcm"}},
 			},

@@ -20,13 +20,13 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/config"
 )
 
-// requiredSuite is the IKE SA's transforms of a session two nodes under cap.crypto.ike.pq required make with the default cipher and PRF lists
+// requiredSuite is the IKE SA's transforms of a session two nodes under cap.crypto.ike.pq.kex required make
 const requiredSuite = "aes256gcm/sha384/p384+mlkem1024"
 
 // pqRedial is how long a dialer here waits between dials, well inside convergeBudget
 const pqRedial = 200 * time.Millisecond
 
-// writeRequired writes cfg to path with cap.crypto.ike.pq required beside what cfg holds, as an operator edits the file, and loads it back
+// writeRequired writes a required policy and a single hybrid if no kex list was given
 func writeRequired(t *testing.T, path string, cfg *config.Config) *config.Config {
 	t.Helper()
 	body, err := yaml.Marshal(cfg)
@@ -46,7 +46,10 @@ func writeRequired(t *testing.T, path string, cfg *config.Config) *config.Config
 		}
 		block = inner
 	}
-	block["pq"] = "required"
+	if _, ok := block["kex"]; !ok {
+		block["kex"] = []string{"p384+mlkem1024"}
+	}
+	block["pq"] = map[string]any{"kex": "required"}
 	if body, err = yaml.Marshal(document); err != nil {
 		t.Fatal(err)
 	}
@@ -55,12 +58,12 @@ func writeRequired(t *testing.T, path string, cfg *config.Config) *config.Config
 	}
 	loaded, err := config.Load(path)
 	if err != nil {
-		t.Fatalf("a file writing cap.crypto.ike.pq required does not load: %v", err)
+		t.Fatalf("a file writing cap.crypto.ike.pq.kex required does not load: %v", err)
 	}
 	return loaded
 }
 
-// a reload that turns cap.crypto.ike.pq required on closes, before it returns, every session whose SAs another key exchange made
+// a reload that turns cap.crypto.ike.pq.kex required on closes, before it returns, every session whose SAs another key exchange made
 // and the session the two ends make once both run it is of p384+mlkem1024
 func TestReloadTurningPQRequiredOnCutsOffASessionOfAnotherEntry(t *testing.T) {
 	alpha, bravo := newLoopbackMesh(t)
@@ -87,10 +90,10 @@ func TestReloadTurningPQRequiredOnCutsOffASessionOfAnotherEntry(t *testing.T) {
 		t.Errorf("bravo still holds %+v once the reload turning pq required on returned", held)
 	}
 	revoked := recorded(bravo.events, "ike.session.revoked")
-	if len(revoked) != 1 || revoked[0].Attrs["reason"] != "reload" || !strings.Contains(revoked[0].Attrs["err"], "pq required") {
+	if len(revoked) != 1 || revoked[0].Attrs["reason"] != "reload" || !strings.Contains(revoked[0].Attrs["err"], "pq.kex required") {
 		t.Errorf("bravo recorded the cut off session as %+v", revoked)
 	}
-	if applied := recorded(bravo.events, "daemon.reload"); len(applied) != 1 || !strings.Contains(applied[0].Attrs["applied"], "cap.crypto.ike.pq") {
+	if applied := recorded(bravo.events, "daemon.reload"); len(applied) != 1 || !slices.Contains(strings.Split(applied[0].Attrs["applied"], ","), "cap.crypto.ike.pq.kex") {
 		t.Errorf("bravo recorded the reload as %+v", applied)
 	}
 
@@ -107,9 +110,8 @@ func TestReloadTurningPQRequiredOnCutsOffASessionOfAnotherEntry(t *testing.T) {
 	}
 }
 
-// two nodes under cap.crypto.ike.pq required make their session with p384+mlkem1024 and keep it through IKE SA and Child SA rekeys at either end and through a reconnect
-// a reload that drops the mode for a list with a classical entry is refused, so no rekey after it runs another entry
-// the status reports the mode
+// two nodes under cap.crypto.ike.pq.kex required make their session with p384+mlkem1024 and keep it through rekeys and a reconnect
+// the status reports the policy
 func TestPQRequiredHoldsThroughReloadsRekeysAndReconnects(t *testing.T) {
 	alpha, bravo := newLoopbackMesh(t)
 	quiet := *bravo.cfg
@@ -129,15 +131,17 @@ func TestPQRequiredHoldsThroughReloadsRekeysAndReconnects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(status), `"ike_pq":"required"`) {
+	if !strings.Contains(string(status), `"ike_pq":{"kex":"required"}`) {
 		t.Errorf("alpha's status names no pq required: %s", status)
 	}
-
-	fallback := *alpha.cfg
-	fallback.Cap.Crypto = &ike.Crypto{IKE: ike.IKESuites{Kex: []string{"p384+mlkem1024", "x25519"}}}
-	writeConfig(t, alpha.configPath, &fallback)
-	if err := alpha.client.ReloadFrom(alpha.configPath); err == nil || !strings.Contains(err.Error(), "cap.crypto.ike.pq") {
-		t.Errorf("a reload dropping pq required for a classical entry gave %v, want it refused naming cap.crypto.ike.pq", err)
+	invalid := *alpha.cfg
+	invalid.Cap.Crypto = &ike.Crypto{IKE: ike.IKESuites{Kex: []string{"p384+mlkem1024", "x25519"}, PQ: ike.PQPolicy{Kex: "required"}}}
+	writeConfig(t, alpha.configPath, &invalid)
+	if err := alpha.client.ReloadFrom(alpha.configPath); err == nil || !strings.Contains(err.Error(), "cap.crypto.ike.pq.kex") {
+		t.Errorf("a reload writing a classical entry under required gave %v", err)
+	}
+	if held := alpha.client.Sessions(); len(held) != 1 || held[0].IKEKex != "p384+mlkem1024" {
+		t.Errorf("a rejected reload changed the session: %+v", held)
 	}
 
 	for _, end := range []struct{ node, other *loopbackNode }{{alpha, bravo}, {bravo, alpha}} {
@@ -188,7 +192,7 @@ func TestSessionAdoptedAfterPQRequiredTurnsOnIsRefused(t *testing.T) {
 	unlock()
 	waitFor(t, convergeBudget, "bravo refusing the session at adoption", func() bool {
 		return slices.ContainsFunc(recorded(bravo.events, "ike.session.revoked"), func(event control.Event) bool {
-			return event.Attrs["reason"] == "handshake" && strings.Contains(event.Attrs["err"], "pq required")
+			return event.Attrs["reason"] == "handshake" && strings.Contains(event.Attrs["err"], "pq.kex required")
 		})
 	})
 	if held := bravo.client.Sessions(); len(held) != 0 {
@@ -196,29 +200,75 @@ func TestSessionAdoptedAfterPQRequiredTurnsOnIsRefused(t *testing.T) {
 	}
 }
 
-// a reload may turn cap.crypto.ike.pq required on and never off, so no file edit lets a classical or another joined entry back while the node runs
-func TestReloadTurnsPQRequiredOnAndNeverOff(t *testing.T) {
-	base := &config.Config{
-		Node: identity.MustParse("example/node"),
-		Link: config.Link{Port: 13000, Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}}},
+func TestReloadAllowsPQRequiredToBecomePreferred(t *testing.T) {
+	alpha, bravo := newLoopbackMesh(t)
+	quiet := *bravo.cfg
+	quiet.Dial.To = nil
+	setServingConfig(alpha.client, writeRequired(t, alpha.configPath, alpha.cfg))
+	setServingConfig(bravo.client, writeRequired(t, bravo.configPath, &quiet))
+	run(t, alpha, bravo)
+	waitFor(t, convergeBudget, "required session", func() bool {
+		return len(alpha.client.Sessions()) == 1 && len(bravo.client.Sessions()) == 1
+	})
+	preferred := *alpha.cfg
+	preferred.Cap.Crypto = &ike.Crypto{IKE: ike.IKESuites{Kex: []string{"p384+mlkem1024", "x25519"}}}
+	writeConfig(t, alpha.configPath, &preferred)
+	if err := alpha.client.ReloadFrom(alpha.configPath); err != nil {
+		t.Fatalf("a policy decrease was refused: %v", err)
 	}
-	required := *base
-	required.Cap.Crypto = &ike.Crypto{IKE: ike.IKESuites{PQ: "required"}}
-	for name, next := range map[string]*ike.Crypto{
-		"to pq preferred":             {IKE: ike.IKESuites{PQ: "preferred"}},
-		"to no cap.crypto":            nil,
-		"to a list of the same entry": {IKE: ike.IKESuites{Kex: []string{"p384+mlkem1024"}}},
-	} {
-		dropped := *base
-		dropped.Cap.Crypto = next
-		if err := reloadable(&required, &dropped); err == nil || !strings.Contains(err.Error(), "cap.crypto.ike.pq") {
-			t.Errorf("a reload from pq required %s gave %v, want it refused naming cap.crypto.ike.pq", name, err)
-		}
+	if held := alpha.client.Sessions(); len(held) != 1 || held[0].IKEKex != "p384+mlkem1024" {
+		t.Errorf("a policy decrease closed the admitted session: %+v", held)
 	}
-	if err := reloadable(base, &required); err != nil {
-		t.Errorf("a reload turning pq required on was refused: %v", err)
+	if applied := recorded(alpha.events, "daemon.reload"); len(applied) != 1 || !slices.Contains(strings.Split(applied[0].Attrs["applied"], ","), "cap.crypto.ike.pq.kex") {
+		t.Errorf("the decrease was not reported: %+v", applied)
 	}
-	if err := reloadable(&required, &required); err != nil {
-		t.Errorf("a reload keeping pq required was refused: %v", err)
+	if got := alpha.client.Status().IKEPQ.Kex; got != "preferred" {
+		t.Errorf("the status policy = %s, want preferred", got)
+	}
+}
+
+func TestReloadNarrowsPQRequiredAndClosesUnlistedSession(t *testing.T) {
+	alpha, bravo := newLoopbackMesh(t)
+	dual := &ike.Crypto{IKE: ike.IKESuites{Kex: []string{"x25519+mlkem768", "p384+mlkem1024"}}}
+	initial := *alpha.cfg
+	initial.Cap.Crypto = dual
+	quiet := *bravo.cfg
+	quiet.Dial.To = nil
+	quiet.Cap.Crypto = dual
+	setServingConfig(alpha.client, writeRequired(t, alpha.configPath, &initial))
+	setServingConfig(bravo.client, writeRequired(t, bravo.configPath, &quiet))
+	run(t, alpha, bravo)
+	waitFor(t, convergeBudget, "first listed hybrid session", func() bool {
+		a, b := alpha.client.Sessions(), bravo.client.Sessions()
+		return len(a) == 1 && a[0].IKEKex == "x25519+mlkem768" && len(b) == 1 && b[0].IKEKex == "x25519+mlkem768"
+	})
+	bad := quiet
+	bad.Cap.Crypto = &ike.Crypto{IKE: ike.IKESuites{
+		Kex: []string{"p384+mlkem1024", "p384"}, PQ: ike.PQPolicy{Kex: "required"},
+	}}
+	writeConfig(t, bravo.configPath, &bad)
+	if err := bravo.client.ReloadFrom(bravo.configPath); err == nil || !strings.Contains(err.Error(), "cap.crypto.ike.pq.kex") {
+		t.Errorf("a classical entry under required was accepted: %v", err)
+	}
+	if held := bravo.client.Sessions(); len(held) != 1 || held[0].IKEKex != "x25519+mlkem768" {
+		t.Fatalf("rejected reload changed the session: %+v", held)
+	}
+	if got := bravo.client.Status().IKEPQ.Kex; got != "required" {
+		t.Fatalf("rejected reload changed the policy to %s", got)
+	}
+	narrow := quiet
+	narrow.Cap.Crypto = &ike.Crypto{IKE: ike.IKESuites{
+		Kex: []string{"p384+mlkem1024"}, PQ: ike.PQPolicy{Kex: "required"},
+	}}
+	writeConfig(t, bravo.configPath, &narrow)
+	if err := bravo.client.ReloadFrom(bravo.configPath); err != nil {
+		t.Fatalf("narrowing required was refused: %v", err)
+	}
+	if held := bravo.client.Sessions(); len(held) != 0 {
+		t.Errorf("the unlisted session remains: %+v", held)
+	}
+	revoked := recorded(bravo.events, "ike.session.revoked")
+	if len(revoked) != 1 || revoked[0].Attrs["reason"] != "reload" {
+		t.Errorf("the removed hybrid did not revoke the session: %+v", revoked)
 	}
 }

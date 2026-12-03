@@ -13,7 +13,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/bubble"
 )
 
-// p384WithMLKEM1024 is the one kex entry cap.crypto ike pq required runs
+// p384WithMLKEM1024 is the listed entry for the single-entry required tests
 var p384WithMLKEM1024 = kexEntry{group: DH_ECP_384, addition: ML_KEM_1024}
 
 // cryptoWritten is cap.crypto as a file writes it in JSON
@@ -26,10 +26,10 @@ func cryptoWritten(t testing.TB, written string) Crypto {
 	return c
 }
 
-// requiredLists is the lists of a node whose cap.crypto writes ike pq required and nothing else
+// requiredLists writes a single hybrid under cap.crypto.ike.pq.kex required
 func requiredLists(t testing.TB) Suites {
 	t.Helper()
-	return suitesOf(t, cryptoWritten(t, `{"ike": {"pq": "required"}}`))
+	return suitesOf(t, cryptoWritten(t, `{"ike":{"kex":["p384+mlkem1024"],"pq":{"kex":"required"}}}`))
 }
 
 // a node under cap.crypto ike pq required offers one IKE SA proposal, P-384 in Transform Type 4 and ML-KEM-1024 in ADDKE1, and asks for IKE_INTERMEDIATE
@@ -55,29 +55,64 @@ func kexTransforms(proposal Proposal) []Transform {
 	})
 }
 
-// cap.crypto ike pq takes preferred or required, and required runs its one entry whatever kex would list
-// so a kex list written beside it, the entry it runs among them, is refused at startup and at every reload
-func TestPQRequiredRefusesAWrittenKexListAndOtherValues(t *testing.T) {
+// required needs an explicit hybrid-only list and a recognized policy
+func TestPQRequiredRefusesClassicalAbsentAndUnknownPolicies(t *testing.T) {
 	for name, written := range map[string]string{
-		"a list with a classical entry":  `{"ike": {"pq": "required", "kex": ["p384+mlkem1024", "p384"]}}`,
-		"a list of another joined entry": `{"ike": {"pq": "required", "kex": ["x25519+mlkem768"]}}`,
-		"the entry it runs written out":  `{"ike": {"pq": "required", "kex": ["p384+mlkem1024"]}}`,
-		"a value it does not take":       `{"ike": {"pq": "only"}}`,
-		"a value in capitals":            `{"ike": {"pq": "Required"}}`,
+		"classical entry": `{"ike":{"kex":["p384+mlkem1024","p384"],"pq":{"kex":"required"}}}`,
+		"absent list":     `{"ike":{"pq":{"kex":"required"}}}`,
+		"unknown value":   `{"ike":{"kex":["p384+mlkem1024"],"pq":{"kex":"only"}}}`,
+		"wrong case":      `{"ike":{"kex":["p384+mlkem1024"],"pq":{"kex":"Required"}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := cryptoWritten(t, written).Validate(); err == nil || !strings.Contains(err.Error(), "pq") {
-				t.Errorf("%s loaded with %v, want it refused naming pq", written, err)
+			if err := cryptoWritten(t, written).Validate(); err == nil || !strings.Contains(err.Error(), "pq.kex") {
+				t.Errorf("%s loaded with %v, want it refused naming pq.kex", written, err)
 			}
 		})
 	}
-	for _, written := range []string{`{"ike": {"pq": "preferred"}}`, `{"ike": {"pq": "preferred", "kex": ["x25519+mlkem768", "x25519"]}}`} {
+	for _, written := range []string{
+		`{"ike":{"kex":["p384+mlkem1024"],"pq":{"kex":"required"}}}`,
+		`{"ike":{"pq":{"kex":"preferred"}}}`,
+		`{"ike":{"kex":["x25519+mlkem768","x25519"],"pq":{"kex":"preferred"}}}`,
+	} {
 		if err := cryptoWritten(t, written).Validate(); err != nil {
 			t.Errorf("%s was refused: %v", written, err)
 		}
 	}
-	if got := suitesOf(t, cryptoWritten(t, `{"ike": {"pq": "preferred"}}`)).kexEntries(); !slices.Equal(got, defaultKex()) {
+	if got := suitesOf(t, cryptoWritten(t, `{"ike":{"pq":{"kex":"preferred"}}}`)).kexEntries(); !slices.Equal(got, defaultKex()) {
 		t.Errorf("pq preferred runs %v, want the entries of a node that writes no kex", got)
+	}
+}
+
+func TestPQRequiredAdmitsOnlyListedHybrids(t *testing.T) {
+	lists := suitesOf(t, cryptoWritten(t, `{"ike":{"kex":["x25519+mlkem768","p384+mlkem1024"],"pq":{"kex":"required"}}}`))
+	hybrid768 := kexEntry{group: DH_CURVE25519, addition: ML_KEM_768}
+	if got := lists.kexEntries(); !slices.Equal(got, []kexEntry{hybrid768, p384WithMLKEM1024}) {
+		t.Fatalf("required kex entries = %v", got)
+	}
+	offers := lists.ikeProposals(DH_CURVE25519)
+	if len(offers) != 2 || !slices.Equal(kexTransforms(offers[0]), []Transform{{Type: TransDH, ID: DH_CURVE25519}, {Type: TransADDKE1, ID: ML_KEM_768}}) ||
+		!slices.Equal(kexTransforms(offers[1]), []Transform{{Type: TransDH, ID: DH_ECP_384}, {Type: TransADDKE1, ID: ML_KEM_1024}}) {
+		t.Fatalf("required offers = %+v", offers)
+	}
+	for _, entry := range []kexEntry{hybrid768, p384WithMLKEM1024} {
+		if !lists.meetsIKE(entry) || !lists.meetsChild(entry, kexEntry{}) || !lists.meetsChild(kexEntry{group: DH_ECP_384}, entry) {
+			t.Errorf("listed hybrid %s was refused", kexName(entry))
+		}
+	}
+	for _, entry := range []kexEntry{{group: DH_CURVE25519}, {group: DH_ECP_384, addition: ML_KEM_768}} {
+		if lists.meetsIKE(entry) || lists.meetsChild(entry, kexEntry{}) || lists.meetsChild(hybrid768, entry) {
+			t.Errorf("unlisted entry %s was admitted", kexName(entry))
+		}
+	}
+	spi := []byte{0, 0, 0, 9}
+	for _, entry := range []kexEntry{hybrid768, p384WithMLKEM1024} {
+		body := EncodeSA([]Proposal{{Number: 1, Protocol: ProtoESP, SPI: spi, Transforms: []Transform{
+			encrAES256, esnNone, {Type: TransDH, ID: entry.group}, {Type: TransADDKE1, ID: entry.addition},
+		}}})
+		selected, err := selectChildRequestProposal(body, lists.espCiphers(), lists.kexEntries(), entry.group)
+		if err != nil || (kexChoice{dh: selected.dh, additions: selected.additions}).entry() != entry {
+			t.Errorf("Child SA of %s: %+v, %v", kexName(entry), selected, err)
+		}
 	}
 }
 
@@ -162,7 +197,7 @@ func testPQRequiredReplacesAnIKESAOfAnotherEntryAtOnce(t *testing.T) {
 	dialing.Store(&required)
 	initiator.SuitesChanged()
 	awaitRecorded(t, dialed, "ike.suite.unlisted "+dialedPair+" sa=ike suite="+suite+" action=replace")
-	if err := endedWithin(t, run, "dialing"); err == nil || !strings.Contains(err.Error(), "pq required") {
+	if err := endedWithin(t, run, "dialing"); err == nil || !strings.Contains(err.Error(), "pq.kex required") {
 		t.Errorf("the session ended with %v, want its IKE SA deleted under pq required", err)
 	}
 }
