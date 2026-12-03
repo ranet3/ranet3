@@ -63,12 +63,13 @@ func drawEntries(tc hegel.TestCase, kind aliasKind) map[string]identity.Identity
 	return table
 }
 
-// wireForm is the ID type and data an ID written as kind goes on the wire as, an address in the type of its family as netip reads it
+// wireForm models an accepted key's ID type and octets. Address keys must
+// have their canonical spelling
 func wireForm(kind aliasKind, written string) (IDType, []byte, bool) {
 	switch kind {
 	case aliasIP:
 		address, err := netip.ParseAddr(written)
-		if err != nil || address.Zone() != "" {
+		if err != nil || address.Zone() != "" || address.String() != written {
 			return 0, nil, false
 		}
 		if address.Is4() {
@@ -165,7 +166,6 @@ var twice = []struct {
 	kind aliasKind
 	a, b string
 }{
-	{aliasIP, "2001:db8::77", "2001:DB8::77"},
 	{aliasFQDN, "twice.example", "TWICE.example"},
 	{aliasEmail, "op@twice.example", "op@TWICE.example"},
 	{aliasKeyID, "0a77", "0A77"},
