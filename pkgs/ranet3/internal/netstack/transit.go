@@ -275,9 +275,16 @@ func mappedAddressBytes(address []byte) bool {
 	return binary.LittleEndian.Uint64(address[:8]) == 0 && binary.LittleEndian.Uint32(address[8:12]) == 0xffff0000
 }
 
-// martianDestination is a destination no router forwards, as packet.InvalidDestination has it, and an IPv4-mapped one, which RFC 6890 has no router forward
+// metadata destinations are host-local services that a mesh packet must not reach through an exit
+var metadataDestinations = [2]netip.Addr{
+	netip.MustParseAddr("fd00:ec2::254"),
+	netip.MustParseAddr("fd20:ce::254"),
+}
+
+// martianDestination also refuses IPv4-mapped addresses and host-local IPv6 metadata services
 func martianDestination(destination netip.Addr) bool {
-	return packet.InvalidDestination(destination) || mappedAddress(destination)
+	return packet.InvalidDestination(destination) || mappedAddress(destination) ||
+		destination == metadataDestinations[0] || destination == metadataDestinations[1]
 }
 
 func addressesOf(raw []byte, version byte) (netip.Addr, netip.Addr) {

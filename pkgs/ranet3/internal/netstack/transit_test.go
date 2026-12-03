@@ -589,6 +589,8 @@ func TestDecisionDropsMartians(t *testing.T) {
 		{"192.0.2.1", "169.254.0.9", false},
 		{"192.0.2.1", "169.254.169.254", false},
 		{"203.0.113.66", "169.254.169.254", false},
+		{"3fff::1", "fd00:ec2::254", false},
+		{"3fff::1", "fd20:ce::254", false},
 		{"::", "3fff::3", false},
 		{"::1", "3fff::3", false},
 		{"ff02::1", "3fff::3", false},
