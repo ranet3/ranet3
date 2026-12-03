@@ -4,7 +4,7 @@
 title: "Trust document and keys"
 description: "The document naming who may join the mesh, and the key files nodes authenticate with."
 created: 2026-10-16
-updated: 2026-12-02
+updated: 2026-12-03
 order: 38
 ---
 
@@ -62,11 +62,13 @@ verbs publish to a previously absent output path, without replacement.
 `auth.revoked` identifies compromised authority keys and recovery heights. The
 daemon keeps their record in `trust.store`. `trust reset` targets a stopped
 daemon's existing store. It refuses an absent store or one without a stored
-signer listed as compromised, checks the configured signed file and its local
-membership, and requires the expected digest before replacing the store. It
-retains the store's compromise list. It does not contact or stop a running
-daemon, and it does not repair a general foreign-mesh or malformed-store
-refusal.
+signer listed as compromised, verifies the configured signed file under an
+eligible authority, checks its local membership and requires the expected digest
+before replacing the store. Unlike automatic recovery, this digest-approved
+reset can select a different mesh or a lower height than the stored snapshot. It
+does not enforce the loader's successor, same-mesh or recovery-height checks. It
+retains the store's compromise list and does not contact or stop a running
+daemon. It cannot repair a malformed store.
 
 Reset's refusal has empty stdout and this stderr grammar:
 `reset refused: config <selected file>, store <state dir>/trust.store: <reason>`.
