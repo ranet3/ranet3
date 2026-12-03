@@ -119,7 +119,7 @@ Host A imports the module and writes its settings:
       node = "example/alpha";
       overlay = [ "203.0.113.0/24" ];
       auth = {
-        key = "/var/lib/ranet3/key.pem";
+        keys = [ "/var/lib/ranet3/key.pem" ];
         trust = "/var/lib/ranet3/trust.cose";
         authority = [ "AUTHORITY_PUBLIC_KEY" ];
       };

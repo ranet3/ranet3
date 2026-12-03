@@ -25,7 +25,7 @@ func TestSourcedStartRefusesForeignOccupancyBeforeConstructors(t *testing.T) {
 		{name: "named tun", configured: "labtun0", expected: "labtun0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			opts, missing, s, _ := waitingStart(t, "auth.key")
+			opts, missing, s, _ := waitingStart(t, "auth.keys")
 			if err := os.WriteFile(missing, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -57,7 +57,7 @@ func TestSourcedStartRefusesForeignOccupancyBeforeConstructors(t *testing.T) {
 }
 
 func TestKeylessStartDoesNotPreflightSourcedOwnership(t *testing.T) {
-	opts, missing, s, _ := waitingStart(t, "auth.key")
+	opts, missing, s, _ := waitingStart(t, "auth.keys")
 	if err := os.WriteFile(missing, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}

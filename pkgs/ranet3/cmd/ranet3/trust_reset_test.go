@@ -67,7 +67,7 @@ func TestTrustResetCommandRefusesBeforeWriteThenReplaces(t *testing.T) {
 	configPath := filepath.Join(dir, "config.toml")
 	writeConfiguration := func(peer string) {
 		t.Helper()
-		body := fmt.Sprintf("node = %q\n[auth]\nkey = %q\ntrust = %q\nauthority = [%q]\n[link]\nport = 13000\nendpoints = [{serial = \"0\", family = \"ip4\"}]\n[dial]\nto = [%q]\n", "example/local", filepath.Join(dir, "device.pem"), filePath, newText, peer)
+		body := fmt.Sprintf("node = %q\n[auth]\nkeys = [%q]\ntrust = %q\nauthority = [%q]\n[link]\nport = 13000\nendpoints = [{serial = \"0\", family = \"ip4\"}]\n[dial]\nto = [%q]\n", "example/local", filepath.Join(dir, "device.pem"), filePath, newText, peer)
 		if err := os.WriteFile(configPath, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}

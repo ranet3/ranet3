@@ -303,12 +303,12 @@ let
   keyPath =
     settings:
     let
-      path = required [ "auth" "key" ] settings;
+      paths = required [ "auth" "keys" ] settings;
     in
-    if baseNameOf path == "key.pem" then
-      path
+    if lib.length paths == 1 && baseNameOf (lib.head paths) == "key.pem" then
+      lib.head paths
     else
-      throw "step 1, service.md and trust.md: auth.key must name key.pem, the file the documented key commands write";
+      throw "step 1, service.md and trust.md: auth.keys must name key.pem alone, the file the documented key commands write";
   # the address peers dial a node at, which its host holds on the link between the 2 nodes
   underlay =
     settings: n:

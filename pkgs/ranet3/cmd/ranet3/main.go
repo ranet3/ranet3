@@ -130,7 +130,7 @@ The daemon builds everything it can refuse before it runs any of it: the
 config, the control, pprof and metrics listeners, the tun, the state
 directory, the antispoof filter, the exit and the route reconciler. Once it
 has read the config and bound the control socket, it waits for the files
-auth.key and auth.trust name to exist before it builds the rest, however
+auth.keys and auth.trust name to exist before it builds the rest, however
 long they take, and reads the config again at each look. Meanwhile the
 socket answers a reload with the config's refusal or success, and refuses
 every other command. The tun, the node's sockets, the network watch and the

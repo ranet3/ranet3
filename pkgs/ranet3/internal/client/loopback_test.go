@@ -267,7 +267,7 @@ func writeLoopbackConfig(t *testing.T, node, peer *loopbackNode, keyPath, trustP
 	var body strings.Builder
 	fmt.Fprintf(&body, `node: example/%s
 auth:
-  key: %s
+  keys: [%s]
   trust: %s
   authority: [%q]
 link:
@@ -459,7 +459,7 @@ func TestReloadAnnouncesNewPrefixToPeer(t *testing.T) {
 		return verdict == netstack.RoutePeer && peer != nil
 	})
 
-	writeLoopbackConfig(t, alpha, bravo, alpha.cfg.Auth.Key, alpha.cfg.Auth.Trust,
+	writeLoopbackConfig(t, alpha, bravo, alpha.cfg.Auth.Keys[0], alpha.cfg.Auth.Trust,
 		[]string{alpha.prefix.String(), added.String()})
 	if err := alpha.client.ReloadFrom(alpha.configPath); err != nil {
 		t.Fatalf("adding an originated prefix was refused: %v", err)

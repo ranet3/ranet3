@@ -1052,7 +1052,7 @@ testers.runNixOSTest {
           settings = {
             node = "testorg/client";
             auth = {
-              key = "/etc/ranet3/key.pem";
+              keys = [ "/etc/ranet3/key.pem" ];
               trust = "/etc/ranet3/trust.cose";
               authority = [ authority ];
             }

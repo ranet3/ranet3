@@ -203,7 +203,7 @@ For example, this is a single canonical JSON line:
 {"nodes":[{"endpoints":[{"address":"192.0.2.1","family":"ip4","id":"0","port":13000}],"key":"MCowBQYDK2VwAyEAO2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik=","name":"example/gateway"}]}
 ```
 
-The example key is a synthetic node key. An actual node's `auth.key` must match
+The example key is a synthetic node key. An actual node's `auth.keys` must match
 the public key in its entry. The commands require the input bytes in canonical
 member order, with no extra spaces or trailing newline. They sign the document
 into a binary COSE_Sign1 file, not another JSON file. `trust show` prints the
@@ -376,7 +376,7 @@ At startup and on every reload, a node checks itself against the selected
 document:
 
 - The document must name `node` with a key.
-- The public half of `auth.key` must match that node's `key`.
+- The public half of `auth.keys` must match that node's `key`.
 - Each `link.endpoints` entry must match an identified endpoint the document
   lists for that node, in the same family.
 - Every node and endpoint `auth.aliases` names must be in the document. One it
@@ -465,8 +465,8 @@ names that endpoint by several IDs.
 
 ## Key files
 
-`auth.key` is this node's Ed25519 private key in a PKCS8 PEM `PRIVATE KEY`
-block. Its public half must match the `key` in this node's document entry.
+`auth.keys` lists this node's PKCS8 PEM private key files. An Ed25519 key's
+public half must match the `key` in this node's document entry.
 `auth.authority` holds the public key of a signer of the COSE_Sign1 file, not
 the node's private key. Its keys are canonical padded base64 DER
 SubjectPublicKeyInfo of type Ed25519, P-256 or P-384, as the
@@ -488,7 +488,7 @@ The last command prints the padded base64 value for the node's `key` field.
 
 The 2 nodes of [a site behind each node](sites.md), `example/alpha` and
 `example/bravo`, read 1 signed snapshot that names both. Each host writes its
-own key with the commands above. Keep `key.pem` at its `auth.key` path. Replace
+own key with the commands above. Keep `key.pem` at its `auth.keys` path. Replace
 each placeholder below with the public key printed on that node's host. Each
 endpoint holds that host's address on the network between the nodes and the
 `link.port` of [the service example](service.md):
@@ -536,7 +536,7 @@ ranet3 trust verify trust-2.cose --authority "$(cat authority.pub)"
 
 Store both private keys with mode 0600 outside version control, and keep the
 admin state, which can hold the signer, on the signing machine. The
-[NixOS and nix-darwin modules](service.md) refuse a `settings.auth.key` in the
+[NixOS and nix-darwin modules](service.md) refuse a `settings.auth.keys` in the
 Nix store. The signed file and `trust.store` contain no private key, but can
 expose node names and addresses. The repository's `.gitignore` excludes
 `trust.cose` and root-level `.pem` files, not arbitrary copies at other paths.

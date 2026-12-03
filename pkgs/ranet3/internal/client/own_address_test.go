@@ -21,10 +21,10 @@ func TestNodeHandsTheMeshTheAddressesItsTunHolds(t *testing.T) {
 	cfg, privateKey, reg := runtimeFixture(t)
 	dir := t.TempDir()
 	cfg.Link.Port = freeUDPPort(t)
-	cfg.Auth.Key = filepath.Join(dir, "key.pem")
+	cfg.Auth.Keys = []string{filepath.Join(dir, "key.pem")}
 	cfg.Auth.Trust = filepath.Join(dir, "trust.cose")
 	cfg.Auth.Authority = []string{syntheticAuthority(t)}
-	writeKey(t, cfg.Auth.Key, privateKey)
+	writeKey(t, cfg.Auth.Keys[0], privateKey)
 	firstSignedRoster(t, cfg.Auth.Trust, reg)
 	cfg.Cap.Table = tableOf("192.0.2.5/32", "3fff:1::5/128")
 	cfg.Cap.Route = &babel.Routes{Announce: announce("192.0.2.0/24", "3fff:1::/48")}

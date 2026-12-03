@@ -81,7 +81,7 @@ func TestTrustReplacementUsesStartupMembershipRefusals(t *testing.T) {
 		})
 	}
 	wrong := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x71}, ed25519.SeedSize))
-	if err := ValidateTrustReplacement(cfg, wrong, x); err == nil || !strings.Contains(err.Error(), "auth.key does not match") {
+	if err := ValidateTrustReplacement(cfg, wrong, x); err == nil || !strings.Contains(err.Error(), "auth.keys does not match") {
 		t.Fatalf("local mismatch: %v", err)
 	}
 }

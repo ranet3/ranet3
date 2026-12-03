@@ -72,7 +72,12 @@ func (d *daemon) await(load func(string) (*config.Config, error), asked <-chan s
 func (w *wait) look() (missing bool) {
 	was := w.files
 	w.files = map[configured]bool{}
-	for _, f := range []configured{{"auth.key", w.cfg.Auth.Key}, {"auth.trust", w.cfg.Auth.Trust}} {
+	files := make([]configured, 0, len(w.cfg.Auth.Keys)+1)
+	for _, path := range w.cfg.Auth.Keys {
+		files = append(files, configured{"auth.keys", path})
+	}
+	files = append(files, configured{"auth.trust", w.cfg.Auth.Trust})
+	for _, f := range files {
 		waiting, looked := was[f]
 		if looked && !waiting {
 			w.files[f] = false

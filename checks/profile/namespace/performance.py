@@ -655,7 +655,7 @@ protocol babel {
                 {
                     "node": "testorg/server",
                     "auth": {
-                        "key": str(args.fixtures / "org-key.pem"),
+                        "keys": [str(args.fixtures / "org-key.pem")],
                         "trust": str(trust),
                         "authority": [authority],
                     },
@@ -719,7 +719,7 @@ protocol babel {
             {
                 "node": "testorg/client",
                 "auth": {
-                    "key": str(args.fixtures / "org-key.pem"),
+                    "keys": [str(args.fixtures / "org-key.pem")],
                     "trust": str(trust),
                     "authority": [authority],
                 },

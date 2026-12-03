@@ -203,7 +203,7 @@ func writeDaemonFiles(t *testing.T, caps string) *daemonFiles {
 	}
 	body := fmt.Sprintf(`node: example/start
 auth:
-  key: %s
+  keys: [%s]
   trust: %s
   authority: [%q]
 link:
@@ -1127,7 +1127,7 @@ func TestDaemonSourcedOfficeDatagramReachesReceivingPeer(t *testing.T) {
 	peerConfig := filepath.Join(filepath.Dir(f.opts.configPath), "receiver.yaml")
 	peerBody := fmt.Sprintf(`node: example/peer
 auth:
-  key: %s
+  keys: [%s]
   trust: %s
   authority: [%q]
 link:

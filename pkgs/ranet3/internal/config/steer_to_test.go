@@ -28,7 +28,7 @@ func TestSteerToCountingAsADefaultIsRefused(t *testing.T) {
 		}
 		return ".json", fmt.Sprintf(`{
   "node": "example/laptop",
-  "auth": {"key": "key.pem", "trust": "trust.json"},
+  "auth": {"keys": ["key.pem"], "trust": "trust.json"},
   "link": {"port": 13000, "endpoints": [{"serial": "0", "family": "ip4"}]},
   "dial": {"to": ["example/gateway"]},
   "overlay": ["192.0.2.0/24", "3fff::/20"],

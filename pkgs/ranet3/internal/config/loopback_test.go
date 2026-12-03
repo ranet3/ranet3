@@ -47,7 +47,7 @@ func TestLoopbackInAnOuterHeaderIsRefusedAtLoad(t *testing.T) {
 		bodies := map[string]string{
 			".toml": overlayTOML + nodeTOML + c.asTOML,
 			".yaml": nodeYAML + overlayYAML + c.asYAML,
-			".json": `{"node": "example/laptop", "auth": {"key": "key.pem", "trust": "trust.json"}, "link": {"port": 13000, "endpoints": [{"serial": "0", "family": "ip4"}]}, "dial": {"to": ["example/gateway"]}, ` + overlayJSON + `, "cap": {` + c.asJSON + `}}`,
+			".json": `{"node": "example/laptop", "auth": {"keys": ["key.pem"], "trust": "trust.json"}, "link": {"port": 13000, "endpoints": [{"serial": "0", "family": "ip4"}]}, "dial": {"to": ["example/gateway"]}, ` + overlayJSON + `, "cap": {` + c.asJSON + `}}`,
 		}
 		for extension, body := range bodies {
 			t.Run(c.name+" in "+extension, func(t *testing.T) {

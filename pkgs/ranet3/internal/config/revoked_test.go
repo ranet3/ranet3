@@ -20,7 +20,7 @@ func TestRevokedConfiguration(t *testing.T) {
 	}{
 		{".toml", strings.Replace(nodeTOML, "trust = \"trust.json\"", "trust = \"trust.json\"\nrevoked = [{ key = \""+testAuthority+"\", height = 1 }]", 1)},
 		{".yaml", strings.Replace(nodeYAML, "  trust: trust.json", "  trust: trust.json\n  revoked: [{ key: \""+testAuthority+"\", height: 1 }]", 1)},
-		{".json", fmt.Sprintf(`{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json","revoked":[{"key":%q,"height":1}]},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`, testAuthority)},
+		{".json", fmt.Sprintf(`{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json","revoked":[{"key":%q,"height":1}]},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`, testAuthority)},
 	} {
 		cfg, err := load(t, format.extension, format.body)
 		if err != nil || len(cfg.Auth.Revoked) != 1 || cfg.Auth.Revoked[0].Key != testAuthority || cfg.Auth.Revoked[0].Height != 1 {
@@ -72,7 +72,7 @@ func TestLoadRejectsMalformedRevokedKeys(t *testing.T) {
 	}{
 		{".toml", strings.Replace(nodeTOML, "trust = \"trust.json\"", "trust = \"trust.json\"\nrevoked = [{ key = \"not base64\", height = 1 }]", 1)},
 		{".yaml", strings.Replace(nodeYAML, "  trust: trust.json", "  trust: trust.json\n  revoked: [{ key: \"not base64\", height: 1 }]", 1)},
-		{".json", fmt.Sprintf(`{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json","revoked":[{"key":%q,"height":1}]},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`, "not base64")},
+		{".json", fmt.Sprintf(`{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json","revoked":[{"key":%q,"height":1}]},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`, "not base64")},
 	} {
 		if _, err := load(t, format.extension, format.body); err == nil {
 			t.Errorf("loaded malformed revoked key in %s", format.extension)
@@ -88,9 +88,9 @@ func TestRevokedConfigurationWithoutEntries(t *testing.T) {
 		{".toml", []string{nodeTOML, strings.Replace(nodeTOML, "trust = \"trust.json\"", "trust = \"trust.json\"\nrevoked = []", 1)}},
 		{".yaml", []string{nodeYAML, strings.Replace(nodeYAML, "  trust: trust.json", "  trust: trust.json\n  revoked: []", 1), strings.Replace(nodeYAML, "  trust: trust.json", "  trust: trust.json\n  revoked: null", 1)}},
 		{".json", []string{
-			`{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json"},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`,
-			`{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json","revoked":[]},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`,
-			`{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json","revoked":null},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`,
+			`{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json"},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`,
+			`{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json","revoked":[]},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`,
+			`{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json","revoked":null},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`,
 		}},
 	} {
 		for _, body := range format.bodies {

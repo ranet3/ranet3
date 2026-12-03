@@ -34,7 +34,7 @@ node = "example/my-laptop"
 [auth]
 # This node's PKCS8 PEM Ed25519 key, and a signed COSE trust snapshot naming
 # who may join, verified against the explicitly selected authority key.
-key = "/etc/ranet3/key.pem"
+keys = ["/etc/ranet3/key.pem"]
 trust = "/etc/ranet3/trust.cose"
 # Replace this example public SPKI with the deployed authority key.
 authority = ["MCowBQYDK2VwAyEA7vRDY0q9Dah4orYnH+P9+VDDuev6ghmNsdhocuu9duc="]

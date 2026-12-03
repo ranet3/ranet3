@@ -61,7 +61,7 @@ nest the same names. A key not listed here is refused when the file loads.
   `link.endpoints`.
 - At startup and on every reload, the selected signed document must name the
   node and list this node's `link.endpoints` in their configured families. The
-  public half of `auth.key` must match that node's `key`.
+  public half of `auth.keys` must match that node's `key`.
   [Trust order](trust.md#order-and-refusals) gives which snapshot is checked and
   when a refusal stops the load.
 - `overlay` is a top-level key, so TOML writes it above the first table. Every

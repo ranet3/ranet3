@@ -28,7 +28,7 @@ func TestDeviceStartsAtLinkMTULessTheLongestSteeringList(t *testing.T) {
 		tb.Helper()
 		cfg := &config.Config{
 			Node:    identity.MustParse("example/node"),
-			Auth:    config.Auth{Key: "key.pem", Trust: "trust.json"},
+			Auth:    config.Auth{Keys: []string{"key.pem"}, Trust: "trust.json"},
 			Link:    config.Link{Port: 13000, Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}}, MTU: mtu},
 			Dial:    config.Dial{All: true},
 			Overlay: []schema.Prefix{schema.MustPrefix("3fff::/20")},

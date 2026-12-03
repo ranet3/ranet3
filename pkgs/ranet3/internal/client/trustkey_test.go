@@ -21,15 +21,15 @@ import (
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
-// A start whose auth.key holds a key other than the one the document records
+// A start whose auth.keys holds a key other than the one the document records
 // for the node refuses at the membership check, D19, with no index and no
 // status, and New answers with that refusal before it opens a device.
 func TestTrustStartRefusesAnAuthKeyTheDocumentDoesNotRecord(t *testing.T) {
 	f := localTrustFixtureOf(t)
 	other, _ := localAuthority(t, 0x77)
-	writeKey(t, f.cfg.Auth.Key, other)
+	writeKey(t, f.cfg.Auth.Keys[0], other)
 	result, err := LoadTrust(f.cfg, f.dir, nil, nil, nil)
-	if err != nil || result.Row != trustdoc.D19 || result.Applies || result.Index != nil || result.Status(f.cfg) != nil || !strings.Contains(result.Failure, "auth.key does not match") {
+	if err != nil || result.Row != trustdoc.D19 || result.Applies || result.Index != nil || result.Status(f.cfg) != nil || !strings.Contains(result.Failure, "auth.keys does not match") {
 		t.Fatalf("start with another key: row %s, applies %t, index %t, status %t, failure %q, %v",
 			result.Row, result.Applies, result.Index != nil, result.Status(f.cfg) != nil, result.Failure, err)
 	}
@@ -37,13 +37,13 @@ func TestTrustStartRefusesAnAuthKeyTheDocumentDoesNotRecord(t *testing.T) {
 	if node != nil {
 		node.Close()
 	}
-	const want = "trust: start refused: D19: config: auth.key does not match the key the trust document holds for example/local"
+	const want = "trust: start refused: D19: config: auth.keys does not match the key the trust document holds for example/local"
 	if err == nil || err.Error() != want {
 		t.Fatalf("New with another key returned %v, want %q", err, want)
 	}
 }
 
-// A start without auth.key reaches the membership check, since its one
+// A start without auth.keys reaches the membership check, since its one
 // revoked key signs neither document, and refuses there with D19 after it
 // writes the compromised list it grew to trust.store. A start that read the
 // key before loading trust would refuse with the list unwritten.
@@ -51,16 +51,16 @@ func TestNewWithoutAuthKeyRefusesAtTheMembershipCheckAfterWritingTheList(t *test
 	f := localTrustFixtureOf(t)
 	_, revoked := localAuthority(t, 0x77)
 	f.cfg.Auth.Revoked = []config.RevokedKey{{Key: base64.StdEncoding.EncodeToString(revoked.DER), Height: 5}}
-	if err := os.Remove(f.cfg.Auth.Key); err != nil {
+	if err := os.Remove(f.cfg.Auth.Keys[0]); err != nil {
 		t.Fatal(err)
 	}
 	node, err := New(f.cfg, f.dir, events.New())
 	if node != nil {
 		node.Close()
 	}
-	want := "trust: start refused: D19: trust: read private key " + f.cfg.Auth.Key + ": "
+	want := "trust: start refused: D19: trust: read private key " + f.cfg.Auth.Keys[0] + ": "
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
-		t.Fatalf("New without auth.key returned %v, want an error starting %q", err, want)
+		t.Fatalf("New without auth.keys returned %v, want an error starting %q", err, want)
 	}
 	image, present, err := readTrustStore(filepath.Join(f.dir, trustStoreName))
 	if err != nil || !present || image.Verified != nil || len(image.Compromised) != 1 || !bytes.Equal(image.Compromised[0].Key.DER, revoked.DER) {
@@ -69,7 +69,7 @@ func TestNewWithoutAuthKeyRefusesAtTheMembershipCheckAfterWritingTheList(t *test
 }
 
 // heldRecordsAnotherKey is a start that takes F over a stored S, where F
-// records auth.key for this node and S records another key. The selected check
+// records auth.keys for this node and S records another key. The selected check
 // of F passes and the fallback check of S fails on the key.
 func heldRecordsAnotherKey(t *testing.T) (localTrustFixture, trustdoc.Verified) {
 	t.Helper()
@@ -122,7 +122,7 @@ func heldMismatchPersistence(writeFails bool) trustPersistence {
 // F's write failed, and never the key refusal of the selected check
 func checkHeldMismatch(t *testing.T, f localTrustFixture, offered trustdoc.Verified, writeFails bool, result TrustResult, err error) {
 	t.Helper()
-	if err != nil || result.Decision != trustdoc.D7 || result.CanFallback || strings.Contains(result.Failure, "auth.key") {
+	if err != nil || result.Decision != trustdoc.D7 || result.CanFallback || strings.Contains(result.Failure, "auth.keys") {
 		t.Fatalf("held mismatch: decision %s, row %s, fallback %t, failure %q, %v", result.Decision, result.Row, result.CanFallback, result.Failure, err)
 	}
 	if !writeFails {
@@ -137,7 +137,7 @@ func checkHeldMismatch(t *testing.T, f localTrustFixture, offered trustdoc.Verif
 	}
 }
 
-// With auth.key matching F's record for this node and not S's, the mismatch at
+// With auth.keys matching F's record for this node and not S's, the mismatch at
 // S's fallback check only clears the fallback: D7 when F's write succeeds and
 // D15 when it fails, never D19, which belongs to the selected check.
 func TestTrustStartHeldMismatchOnlyClearsTheFallback(t *testing.T) {

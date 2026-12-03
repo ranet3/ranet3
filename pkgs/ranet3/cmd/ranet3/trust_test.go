@@ -99,7 +99,7 @@ func TestTrustVerifyFacts(t *testing.T) {
 func TestTrustAuthoritySources(t *testing.T) {
 	path, facts := trustVector(t)
 	configPath := filepath.Join(t.TempDir(), "config.toml")
-	configuration := fmt.Sprintf("node = \"example/laptop\"\n[auth]\nkey = \"key.pem\"\ntrust = \"trust.cose\"\nauthority = [%q]\n[link]\nport = 13000\nendpoints = [{serial = \"0\", family = \"ip4\"}]\n[dial]\nall = true\n", vectorAuthority)
+	configuration := fmt.Sprintf("node = \"example/laptop\"\n[auth]\nkeys = [\"key.pem\"]\ntrust = \"trust.cose\"\nauthority = [%q]\n[link]\nport = 13000\nendpoints = [{serial = \"0\", family = \"ip4\"}]\n[dial]\nall = true\n", vectorAuthority)
 	if err := os.WriteFile(configPath, []byte(configuration), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -553,7 +553,7 @@ func TestTrustSignChecksConfiguredAuthority(t *testing.T) {
 	configPath := filepath.Join(directory, "trust.toml")
 	configure := func(authority string) {
 		t.Helper()
-		configuration := fmt.Sprintf("node = \"example/laptop\"\n[auth]\nkey = \"key.pem\"\ntrust = \"trust.cose\"\nauthority = [%q]\n[link]\nport = 13000\nendpoints = [{serial = \"0\", family = \"ip4\"}]\n[dial]\nall = true\n", authority)
+		configuration := fmt.Sprintf("node = \"example/laptop\"\n[auth]\nkeys = [\"key.pem\"]\ntrust = \"trust.cose\"\nauthority = [%q]\n[link]\nport = 13000\nendpoints = [{serial = \"0\", family = \"ip4\"}]\n[dial]\nall = true\n", authority)
 		if err := os.WriteFile(configPath, []byte(configuration), 0600); err != nil {
 			t.Fatal(err)
 		}

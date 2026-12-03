@@ -91,7 +91,7 @@ A node that only joins the mesh writes `node`, `auth`, `link` and `dial`:
 node = "example/my-laptop"
 
 [auth]
-key = "/etc/ranet3/key.pem"        # this node's private key
+keys = ["/etc/ranet3/key.pem"]    # this node's private key
 trust = "/etc/ranet3/trust.cose"   # the signed trust snapshot
 authority = ["MCowBQYDK2VwAyEA7vRDY0q9Dah4orYnH+P9+VDDuev6ghmNsdhocuu9duc="]
 
@@ -110,7 +110,7 @@ off.
 These keys are required:
 
 - `node`
-- `auth.key`, `auth.trust` and at least 1 `auth.authority` key
+- `auth.keys`, `auth.trust` and at least 1 `auth.authority` key
 - `link.port` and at least 1 `link.endpoints` entry
 - at least 1 `dial.to` entry, unless `link.listen` or `dial.all` is set
 

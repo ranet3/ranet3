@@ -280,12 +280,12 @@ type TrustChecks struct {
 	Base    func(*config.Config) error
 	Members func(*trustdoc.Index) error
 
-	// key is the start's auth.key, which New owns so that it signs with the
+	// key is the start's auth.keys, which New owns so that it signs with the
 	// value the membership checks compared. A load without one reads its own.
 	key *authKey
 }
 
-// authKey is auth.key as one trust load read it. The first membership check
+// authKey is auth.keys as one trust load read it. The first membership check
 // that needs the key reads the file, and every later check of the load
 // compares the same value or fails on the same error. No result holds it, so
 // no formatted result or log line carries the key.
@@ -303,7 +303,7 @@ func (k *authKey) load(path string) (trustdoc.DeviceSigner, error) {
 	return k.key, k.err
 }
 
-// readAuthKey is trustdoc.LoadPrivateKey, which a test replaces to count the reads of auth.key
+// readAuthKey is trustdoc.LoadPrivateKey, which a test replaces to count the reads of auth.keys
 var readAuthKey = trustdoc.LoadPrivateKey
 
 // syncedTrustStore writes the store as every product load does, through a synced rename
@@ -314,7 +314,7 @@ func LoadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 }
 
 // loadStartTrust is the start's LoadTrust, which New calls. Beside the result
-// it returns the auth.key every membership check of the start compared, read
+// it returns the auth.keys every membership check of the start compared, read
 // once, and New signs with that key. Wherever the result applies with an index
 // a membership check passed against the key, so it is not nil there.
 func loadStartTrust(cfg *config.Config, dir string, persistence trustPersistence) (TrustResult, trustdoc.DeviceSigner, error) {
@@ -447,7 +447,7 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 		if checks != nil && checks.Members != nil {
 			err = checks.Members(index)
 		} else {
-			key, keyErr := deviceKey.load(cfg.Auth.Key)
+			key, keyErr := deviceKey.load(cfg.Auth.Keys[0])
 			if keyErr != nil {
 				return keyErr
 			}

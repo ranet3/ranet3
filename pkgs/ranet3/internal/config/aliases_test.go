@@ -55,7 +55,7 @@ func TestAliasesReadAlikeUnderEachDecoder(t *testing.T) {
 			"      email: {ops@acme.example: acme/gw:1}\n" +
 			"      keyid: {\"0a1b2c3d\": acme/gw:1}\n" +
 			"    local: {acme/gw: {fqdn: laptop.example.net}}\n")},
-		"json": {".json", `{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json","aliases":{"remote":{` +
+		"json": {".json", `{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json","aliases":{"remote":{` +
 			`"ip":{"192.0.2.10":"acme/gw:1","2001:db8::10":"acme/gw:1"},"fqdn":{"gw.acme.example":"acme/gw:1"},` +
 			`"email":{"ops@acme.example":"acme/gw:1"},"keyid":{"0a1b2c3d":"acme/gw:1"}},"local":{"acme/gw":{"fqdn":"laptop.example.net"}}}},` +
 			`"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`},

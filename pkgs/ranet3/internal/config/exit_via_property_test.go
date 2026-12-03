@@ -100,7 +100,7 @@ func TestExitViaPolicyIsThePathFromTheModelsSource(t *testing.T) {
 
 		cfg := Config{
 			Node:    identity.MustParse("example/laptop"),
-			Auth:    Auth{Key: "key.pem", Trust: "trust.json"},
+			Auth:    Auth{Keys: []string{"key.pem"}, Trust: "trust.json"},
 			Link:    Link{Port: 13000, Endpoints: []Endpoint{{Serial: "0", Family: "ip4"}}},
 			Dial:    Dial{To: []identity.Identity{identity.MustParse("example/gateway")}},
 			Overlay: border,

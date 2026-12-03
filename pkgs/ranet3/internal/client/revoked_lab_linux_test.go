@@ -23,13 +23,13 @@ func TestStartAndReloadWithoutRevokedKeys(t *testing.T) {
 		body            func(string, string, string, string) string
 	}{
 		{"toml", ".toml", []string{"", "revoked = []\n"}, func(key, trust, authority, revoked string) string {
-			return fmt.Sprintf("node = \"example/local\"\n[auth]\nkey = %q\ntrust = %q\nauthority = [%q]\n%s[link]\nport = 13000\nendpoints = [{serial = \"0\", family = \"ip4\"}]\n[dial]\nall = true\n", key, trust, authority, revoked)
+			return fmt.Sprintf("node = \"example/local\"\n[auth]\nkeys = [%q]\ntrust = %q\nauthority = [%q]\n%s[link]\nport = 13000\nendpoints = [{serial = \"0\", family = \"ip4\"}]\n[dial]\nall = true\n", key, trust, authority, revoked)
 		}},
 		{"yaml", ".yaml", []string{"", "  revoked: []\n", "  revoked: null\n"}, func(key, trust, authority, revoked string) string {
-			return fmt.Sprintf("node: example/local\nauth:\n  key: %q\n  trust: %q\n  authority: [%q]\n%slink:\n  port: 13000\n  endpoints: [{serial: \"0\", family: ip4}]\ndial:\n  all: true\n", key, trust, authority, revoked)
+			return fmt.Sprintf("node: example/local\nauth:\n  keys: [%q]\n  trust: %q\n  authority: [%q]\n%slink:\n  port: 13000\n  endpoints: [{serial: \"0\", family: ip4}]\ndial:\n  all: true\n", key, trust, authority, revoked)
 		}},
 		{"json", ".json", []string{"", `,"revoked":[]`, `,"revoked":null`}, func(key, trust, authority, revoked string) string {
-			return fmt.Sprintf(`{"node":"example/local","auth":{"key":%q,"trust":%q,"authority":[%q]%s},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`, key, trust, authority, revoked)
+			return fmt.Sprintf(`{"node":"example/local","auth":{"keys":[%q],"trust":%q,"authority":[%q]%s},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`, key, trust, authority, revoked)
 		}},
 	} {
 		for i, value := range format.values {

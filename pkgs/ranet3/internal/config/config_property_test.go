@@ -617,7 +617,7 @@ func cryptoFile(extension string, lists [][]string) string {
 	if extension == ".yaml" {
 		return nodeYAML + "cap:\n  crypto: " + crypto + "\n"
 	}
-	return `{"node": "example/laptop", "auth": {"key": "key.pem", "trust": "trust.json"},
+	return `{"node": "example/laptop", "auth": {"keys": ["key.pem"], "trust": "trust.json"},
 "link": {"port": 13000, "endpoints": [{"serial": "0", "family": "ip4"}]}, "dial": {"to": ["example/gateway"]},
 "cap": {"crypto": ` + crypto + `}}`
 }
@@ -845,7 +845,7 @@ func nodes() hegel.Generator[Config] {
 	return hegel.Composite(func(tc hegel.TestCase) Config {
 		c := Config{
 			Node: identityAt(tc, ""),
-			Auth: Auth{Key: hegel.Draw(tc, paths()), Trust: hegel.Draw(tc, paths()), Aliases: hegel.Draw(tc, unset(aliasTables()))},
+			Auth: Auth{Keys: []string{hegel.Draw(tc, paths())}, Trust: hegel.Draw(tc, paths()), Aliases: hegel.Draw(tc, unset(aliasTables()))},
 			Link: Link{
 				Port:      hegel.Draw(tc, edges[uint16](1, math.MaxUint16)),
 				Endpoints: hegel.Draw(tc, hegel.Lists(endpoint).MinSize(1).MaxSize(3)),
@@ -1132,7 +1132,7 @@ func TestValidatedRouteSpeakerAndSegmentsReadBackFromTheirFile(t *testing.T) {
 func mtuNode(mtu uint16, segments int) Config {
 	c := Config{
 		Node:    identity.MustParse("example/laptop"),
-		Auth:    Auth{Key: "key.pem", Trust: "trust.json"},
+		Auth:    Auth{Keys: []string{"key.pem"}, Trust: "trust.json"},
 		Link:    Link{Port: 13000, Endpoints: []Endpoint{{Serial: "0", Family: "ip4"}}, MTU: mtu},
 		Dial:    Dial{All: true},
 		Overlay: []schema.Prefix{schema.MustPrefix("3fff::/20")},

@@ -56,7 +56,7 @@ let
   settings = {
     node = "${organization}/machine";
     auth = {
-      key = "/etc/ranet3/key.pem";
+      keys = [ "/etc/ranet3/key.pem" ];
       trust = "${signedTrust}/initial.cose";
       authority = [ authority ];
     };

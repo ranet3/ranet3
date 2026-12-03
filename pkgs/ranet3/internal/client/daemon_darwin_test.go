@@ -833,7 +833,7 @@ overlay:
   - "2001:db8:1::/48"
   - "203.0.113.0/24"
 auth:
-  key: %s
+  keys: [%s]
   trust: %s
   authority: [%q]
 link:
@@ -909,7 +909,7 @@ func writeDaemonIdentity(t *testing.T, keyPath, trustPath string, port uint16) {
 // daemonIdentity reads back the key the file names, the way client.New does.
 func daemonIdentity(t *testing.T, cfg *config.Config) ed25519.PrivateKey {
 	t.Helper()
-	privateKey, err := trustdoc.LoadPrivateKey(cfg.Auth.Key)
+	privateKey, err := trustdoc.LoadPrivateKey(cfg.Auth.Keys[0])
 	if err != nil {
 		t.Fatal(err)
 	}

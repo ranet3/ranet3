@@ -1396,7 +1396,7 @@ func startLab(t *testing.T, specs []labSpec, links []labLink) []*labNode {
 	for i, spec := range specs {
 		node := nodes[i]
 		var body strings.Builder
-		fmt.Fprintf(&body, "node: example/%s\nauth:\n  key: %s\n  trust: %s\n  authority: [%q]\nlink:\n  port: %d\n  endpoints:\n",
+		fmt.Fprintf(&body, "node: example/%s\nauth:\n  keys: [%s]\n  trust: %s\n  authority: [%q]\nlink:\n  port: %d\n  endpoints:\n",
 			node.name, keyPath, trustPath, syntheticAuthority(t), labMeshPort)
 		for _, endpoint := range document.Nodes[i].Endpoints {
 			fmt.Fprintf(&body, "    - serial: %q\n      family: ip4\n", *endpoint.ID)
