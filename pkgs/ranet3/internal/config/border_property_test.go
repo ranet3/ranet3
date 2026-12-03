@@ -101,7 +101,7 @@ var classFirsts = []netip.Addr{
 func exitWith(overlay, advertise []schema.Prefix, translate []egress.Class, segments []srv6.Segment, antispoof *egress.Antispoof) Config {
 	return Config{
 		Node:    identity.MustParse("example/exit"),
-		Auth:    Auth{Key: "key.pem", Trust: "trust.json"},
+		Auth:    Auth{Keys: []string{"key.pem"}, Trust: "trust.json"},
 		Link:    Link{Port: 13000, Endpoints: []Endpoint{{Serial: "0", Family: "ip6"}}},
 		Dial:    Dial{All: true},
 		Overlay: overlay,

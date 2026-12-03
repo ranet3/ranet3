@@ -20,7 +20,7 @@ func TestTrustMissingSourceDoesNotOpenInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	configPath := filepath.Join(directory, "empty.toml")
-	configuration := "node = \"example/laptop\"\n[auth]\nkey = \"key.pem\"\ntrust = \"trust.cose\"\n[link]\nport = 13000\nendpoints = [{serial = \"0\", family = \"ip4\"}]\n[dial]\nall = true\n"
+	configuration := "node = \"example/laptop\"\n[auth]\nkeys = [\"key.pem\"]\ntrust = \"trust.cose\"\n[link]\nport = 13000\nendpoints = [{serial = \"0\", family = \"ip4\"}]\n[dial]\nall = true\n"
 	if err := os.WriteFile(configPath, []byte(configuration), 0600); err != nil {
 		t.Fatal(err)
 	}

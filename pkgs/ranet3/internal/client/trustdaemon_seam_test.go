@@ -73,7 +73,7 @@ func TestDaemonReloadStepOneRetainsSignedServingAndStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{Node: identity.MustParse("example/local"),
-		Auth: config.Auth{Key: keyPath, Trust: trustPath, Authority: []string{base64.StdEncoding.EncodeToString(signerDER)}},
+		Auth: config.Auth{Keys: []string{keyPath}, Trust: trustPath, Authority: []string{base64.StdEncoding.EncodeToString(signerDER)}},
 		Link: config.Link{Listen: true, Port: 13000, Endpoints: []config.Endpoint{{Serial: serial, Family: "ip4"}}}}
 	initial, err := LoadTrust(cfg, dir, nil, nil, nil)
 	if err != nil || !initial.Applies || initial.Index == nil || initial.Prepared == nil {
@@ -362,7 +362,7 @@ func TestDaemonPublicationKeepsPublicTrustCoherentAndFencesAdoption(t *testing.T
 	writeKey(t, keyPath, local)
 	firstSignedRoster(t, trustPath, document)
 	cfg := &config.Config{Node: identity.MustParse("example/local"),
-		Auth: config.Auth{Key: keyPath, Trust: trustPath, Authority: []string{syntheticAuthority(t)}},
+		Auth: config.Auth{Keys: []string{keyPath}, Trust: trustPath, Authority: []string{syntheticAuthority(t)}},
 		Link: config.Link{Listen: true, Port: 13000, Endpoints: []config.Endpoint{{Serial: localID, Family: "ip4"}}}}
 	first, err := LoadTrust(cfg, dir, nil, nil, nil)
 	if err != nil || !first.Applies || first.Prepared == nil {

@@ -301,7 +301,7 @@ func writeKernelConfig(t *testing.T, node, peer *kernelNode, keyPath, trustPath 
 	t.Helper()
 	body := fmt.Sprintf(`node: example/%s
 auth:
-  key: %s
+  keys: [%s]
   trust: %s
   authority: [%q]
 link:

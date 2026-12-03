@@ -91,11 +91,11 @@ func Family(spelling string) ike.Family {
 	return 0
 }
 
-// Auth is the key this node signs with, the document naming who it talks to
+// Auth is this node's private keys, the document naming who it talks to
 // and the IDs other than a DN that name either end of a handshake.
 type Auth struct {
-	// Key is this node's own private key, a PKCS8 PEM Ed25519 file.
-	Key string `yaml:"key" json:"key" toml:"key"`
+	// Keys names this node's PKCS8 PEM private key files.
+	Keys []string `yaml:"keys,omitempty" json:"keys" toml:"keys"`
 	// Trust is the path of a signed COSE trust snapshot naming who may join.
 	Trust string `yaml:"trust" json:"trust" toml:"trust"`
 	// Authority is the list of public keys eligible to sign a trust document.
@@ -823,8 +823,10 @@ func (c *Config) validateNode() error {
 		return errors.New("config: link.port 500 cannot carry UDP-encapsulated IKE, use 4500 or a private port")
 	case len(c.Link.Endpoints) == 0:
 		return errors.New("config: at least one link.endpoints entry is required")
-	case c.Auth.Key == "":
-		return errors.New("config: auth.key is required")
+	case len(c.Auth.Keys) == 0:
+		return errors.New("config: auth.keys is required")
+	case len(c.Auth.Keys) != 1 || c.Auth.Keys[0] == "":
+		return errors.New("config: auth.keys must name one Ed25519 key")
 	case c.Auth.Trust == "":
 		return errors.New("config: auth.trust is required")
 	case len(c.Dial.To) == 0 && !c.Link.Listen && !c.Dial.All:

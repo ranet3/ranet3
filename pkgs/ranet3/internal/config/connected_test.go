@@ -30,7 +30,7 @@ func translatedFrom(from string) egress.Class {
 func assigningExit(classes []egress.Class, addresses ...string) Config {
 	c := Config{
 		Node:    identity.MustParse("example/exit"),
-		Auth:    Auth{Key: "key.pem", Trust: "trust.json"},
+		Auth:    Auth{Keys: []string{"key.pem"}, Trust: "trust.json"},
 		Link:    Link{Port: 13000, Endpoints: []Endpoint{{Serial: "0", Family: "ip6"}}},
 		Dial:    Dial{All: true},
 		Overlay: connectedOverlay,

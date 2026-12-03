@@ -269,7 +269,7 @@ func startUTUN(t *testing.T, stateDir string) *utunNode {
 	port := freeUDPPort(t)
 	body := fmt.Sprintf(`node: example/laptop
 auth:
-  key: %s
+  keys: [%s]
   trust: %s
   authority: [%q]
 link:

@@ -22,7 +22,7 @@ file from `networking.ranet3.settings`, and gives the control socket a
     settings = {
       node = "example/gateway";
       auth = {
-        key = "/var/lib/ranet3/key.pem";
+        keys = [ "/var/lib/ranet3/key.pem" ];
         trust = "/var/lib/ranet3/trust.cose";
         authority = [ "MCowBQYDK2VwAyEA7vRDY0q9Dah4orYnH+P9+VDDuev6ghmNsdhocuu9duc=" ];
       };
@@ -77,7 +77,7 @@ between the two, and so does what `openFirewall` opens.
 | `package`            | package                                    | the `ranet3` package of this flake                     | The build the host runs. The module adds it to `environment.systemPackages`, which puts `ranet3` on every user's path.                        |
 | `settings`           | TOML attribute set                         | `{ }`                                                  | The config file, in the schema of `examples/config.toml`. The module writes it to the store.                                                  |
 | `settings.link.port` | port                                       | none, required with `settings`                         | The UDP port IKE and ESP share.                                                                                                               |
-| `settings.auth.key`  | absolute path outside the store            | none, required with `settings`                         | The private key. A store path fails evaluation.                                                                                               |
+| `settings.auth.keys` | nonempty list of absolute paths outside the store | none, required with `settings` | The private keys. A store path fails evaluation. |
 | `configFile`         | path                                       | the file written from `settings`                       | A config file to run in place of `settings`.                                                                                                  |
 | `logLevel`           | `"debug"`, `"info"`, `"warn"` or `"error"` | `"info"`                                               | The daemon's `--log-level`.                                                                                                                   |
 | `extraArgs`          | list of strings                            | `[ ]`                                                  | Further arguments to `ranet3 daemon`, such as `[ "--metrics" "127.0.0.1:9669" ]`.                                                             |
@@ -244,7 +244,7 @@ else.
 
 A key or a trust document that a secrets tool has not installed yet costs no
 failure. Once the daemon has read the config file and bound the control socket,
-on every platform, it waits for the files `auth.key` and `auth.trust` name to
+on every platform, it waits for the files `auth.keys` and `auth.trust` name to
 exist before it builds anything else, however long they take, and looks again
 every 250 milliseconds. Each look reads the config file again, so the wait is
 for the files the file names now, and the daemon builds from the file as the

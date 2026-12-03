@@ -104,7 +104,7 @@ func TestTrustAcceptedReloadViewsUsePreparedUntilApplyFailure(t *testing.T) {
 }
 
 // A start that takes F over a stored S checks membership twice, F's first and
-// then S's for the fallback. Through the loader New calls, auth.key is read
+// then S's for the fallback. Through the loader New calls, auth.keys is read
 // once, both checks compare that value and it is the key returned for signing,
 // though the file holds another key by the time the start prepares F. The
 // skipped peers are F's, which the S check run after it does not replace.
@@ -152,7 +152,7 @@ func TestTrustStartReadsAuthKeyOnceAndSignsWithTheKeyItChecked(t *testing.T) {
 	swapped := false
 	persistence := trustPersistence{replace: func(path string, body []byte) error {
 		// F's snapshot is written after both membership checks
-		writeKey(t, f.cfg.Auth.Key, other)
+		writeKey(t, f.cfg.Auth.Keys[0], other)
 		swapped = true
 		return statefile.ReplaceSynced(path, body)
 	}, syncDir: statefile.SyncDirectory}
@@ -164,7 +164,7 @@ func TestTrustStartReadsAuthKeyOnceAndSignsWithTheKeyItChecked(t *testing.T) {
 	// F's check prepared F and S's check allowed the fallback, and each compares
 	// the key it is handed with the record, so with one read both compared it
 	if len(handed) != 1 {
-		t.Fatalf("the start read auth.key %d times, want once", len(handed))
+		t.Fatalf("the start read auth.keys %d times, want once", len(handed))
 	}
 	if publicKeyText(handed[0].Public().Key.(ed25519.PublicKey)) != *record {
 		t.Fatal("the key read is not the one the record holds")
@@ -172,8 +172,8 @@ func TestTrustStartReadsAuthKeyOnceAndSignsWithTheKeyItChecked(t *testing.T) {
 	if !key.Public().Equal(handed[0].Public()) {
 		t.Fatal("the key returned for signing is not the one the membership checks compared")
 	}
-	if now, err := trustdoc.LoadPrivateKey(f.cfg.Auth.Key); err != nil || !now.Public().Equal(testSigner(other).Public()) || key.Public().Equal(testSigner(other).Public()) {
-		t.Fatalf("the key returned for signing follows auth.key as written after the checks: %v", err)
+	if now, err := trustdoc.LoadPrivateKey(f.cfg.Auth.Keys[0]); err != nil || !now.Public().Equal(testSigner(other).Public()) || key.Public().Equal(testSigner(other).Public()) {
+		t.Fatalf("the key returned for signing follows auth.keys as written after the checks: %v", err)
 	}
 	var skipped []string
 	for _, problem := range result.skippedPeers {
@@ -186,7 +186,7 @@ func TestTrustStartReadsAuthKeyOnceAndSignsWithTheKeyItChecked(t *testing.T) {
 }
 
 // The start of TestTrustStartHeldMismatchOnlyClearsTheFallback, through the
-// loader New calls, reads auth.key once: S's fallback check compares the value
+// loader New calls, reads auth.keys once: S's fallback check compares the value
 // F's check read, whether F's write succeeds or fails.
 func TestTrustStartHeldMismatchReadsAuthKeyOnce(t *testing.T) {
 	for _, writeFails := range []bool{false, true} {
@@ -202,7 +202,7 @@ func TestTrustStartHeldMismatchReadsAuthKeyOnce(t *testing.T) {
 			result, _, err := loadStartTrust(f.cfg, f.dir, heldMismatchPersistence(writeFails))
 			checkHeldMismatch(t, f, offered, writeFails, result, err)
 			if reads != 1 {
-				t.Errorf("the start read auth.key %d times, want once", reads)
+				t.Errorf("the start read auth.keys %d times, want once", reads)
 			}
 		})
 	}

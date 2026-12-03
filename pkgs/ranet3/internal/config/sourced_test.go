@@ -16,7 +16,7 @@ func sourcedDocument(format, id, to, extra string) string {
 	case ".yaml":
 		return nodeYAML + "cap:\n  table:\n" + extra + "    sourced: { to: [" + to + "]" + id + " }\n"
 	default:
-		return `{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json"},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"to":["example/gateway"]},"cap":{"table":{` + extra + `"sourced":{"to":[` + to + `]` + id + `}}}}`
+		return `{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json"},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"to":["example/gateway"]},"cap":{"table":{` + extra + `"sourced":{"to":[` + to + `]` + id + `}}}}`
 	}
 }
 

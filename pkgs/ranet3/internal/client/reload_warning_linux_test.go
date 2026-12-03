@@ -35,9 +35,9 @@ func TestNewLogsAnAdvertisementThatCountsAsADefault(t *testing.T) {
 	cfg, privateKey, reg := runtimeFixture(t)
 	dir := t.TempDir()
 	cfg.Link.Port = 13000
-	cfg.Auth.Key, cfg.Auth.Trust = filepath.Join(dir, "key.pem"), filepath.Join(dir, "trust.cose")
+	cfg.Auth.Keys, cfg.Auth.Trust = []string{filepath.Join(dir, "key.pem")}, filepath.Join(dir, "trust.cose")
 	cfg.Auth.Authority = []string{syntheticAuthority(t)}
-	writeKey(t, cfg.Auth.Key, privateKey)
+	writeKey(t, cfg.Auth.Keys[0], privateKey)
 	firstSignedRoster(t, cfg.Auth.Trust, reg)
 	cfg.Cap.Route = &babel.Routes{Announce: announce("fd00::/8")}
 	cfg.Cap.Segment = &srv6.Segments{Steer: []srv6.Steer{{}}}
@@ -263,7 +263,7 @@ func TestNewWarnsAfterValidationBeforeOpeningADevice(t *testing.T) {
 	}
 }
 
-// New reads auth.key once, in the first membership check of its start, here a
+// New reads auth.keys once, in the first membership check of its start, here a
 // start that takes F over a stored S and so checks membership twice. The log
 // sink stops New at the start warnings, before it opens a device. Under root
 // the body runs in a process of its own in a new network namespace.
@@ -302,6 +302,6 @@ func TestNewReadsAuthKeyOnce(t *testing.T) {
 		t.Fatalf("New returned before the start warning: %+v, %v", node, err)
 	}()
 	if reads != 1 {
-		t.Errorf("New read auth.key %d times on a start that checks membership twice, want once", reads)
+		t.Errorf("New read auth.keys %d times on a start that checks membership twice, want once", reads)
 	}
 }

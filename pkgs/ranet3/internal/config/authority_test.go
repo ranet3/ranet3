@@ -40,7 +40,7 @@ func TestAuthorityConfigRefusals(t *testing.T) {
 	accepted := []string{testAuthority, authorityCurveText(t, elliptic.P256()), authorityCurveText(t, elliptic.P384())}
 	cfg := Config{
 		Node: identity.MustParse("example/laptop"),
-		Auth: Auth{Key: "key.pem", Trust: "trust.json", Authority: accepted},
+		Auth: Auth{Keys: []string{"key.pem"}, Trust: "trust.json", Authority: accepted},
 		Link: Link{Port: 13000, Endpoints: []Endpoint{{Serial: "0", Family: "ip4"}}},
 		Dial: Dial{All: true},
 	}
@@ -68,7 +68,7 @@ func TestAuthorityConfigRefusals(t *testing.T) {
 }
 
 func TestAuthorityConfigWithoutKeysLoads(t *testing.T) {
-	const nodeJSON = `{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json"},` +
+	const nodeJSON = `{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json"},` +
 		`"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`
 	for _, format := range []struct {
 		extension string
@@ -97,7 +97,7 @@ func TestAuthorityConfigWithoutKeysLoads(t *testing.T) {
 				if len(cfg.Auth.Authority) != 0 {
 					t.Fatalf("loaded authority keys: %q", cfg.Auth.Authority)
 				}
-				if cfg.Auth.Key != "key.pem" || cfg.Auth.Trust != "trust.json" {
+				if cfg.Auth.Keys[0] != "key.pem" || cfg.Auth.Trust != "trust.json" {
 					t.Fatalf("lost existing auth configuration: %+v", cfg.Auth)
 				}
 			})

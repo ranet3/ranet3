@@ -11,7 +11,7 @@ import (
 // cap.transit left out is off, on a listener as on a leaf, and written it is on, an empty block included, under each decoder
 func TestTransitIsOnWhereTheFileWritesTheBlock(t *testing.T) {
 	listener := strings.Replace(nodeYAML, "  port: 13000\n", "  port: 13000\n  listen: true\n", 1)
-	const json = `{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json"},` +
+	const json = `{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json"},` +
 		`"link":{"port":13000,"listen":true,"endpoints":[{"serial":"0","family":"ip4"}]}%s}`
 	for name, file := range map[string]struct {
 		extension, body string
@@ -42,7 +42,7 @@ func TestTransitRefusesEnable(t *testing.T) {
 	for name, file := range map[string]struct{ extension, body string }{
 		"yaml": {".yaml", nodeYAML + "cap:\n  transit:\n    enable: true\n"},
 		"toml": {".toml", nodeTOML + "[cap.transit]\nenable = true\n"},
-		"json": {".json", `{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json"},` +
+		"json": {".json", `{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json"},` +
 			`"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"cap":{"transit":{"enable":false}}}`},
 	} {
 		t.Run(name, func(t *testing.T) {

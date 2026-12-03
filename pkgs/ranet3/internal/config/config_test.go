@@ -40,7 +40,7 @@ const (
 	nodeYAML             = `
 node: example/laptop
 auth:
-  key: key.pem
+  keys: [key.pem]
   trust: trust.json
 link:
   port: 13000
@@ -54,7 +54,7 @@ dial:
 	nodeTOML = `
 node = "example/laptop"
 [auth]
-key = "key.pem"
+keys = ["key.pem"]
 trust = "trust.json"
 [link]
 port = 13000
@@ -84,6 +84,33 @@ func loadYAML(t *testing.T, body string) (*Config, error) {
 func loadTOML(t *testing.T, body string) (*Config, error) {
 	t.Helper()
 	return load(t, ".toml", body)
+}
+
+func TestAuthKeysSchema(t *testing.T) {
+	const nodeJSON = `{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json"},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`
+	for _, format := range []struct {
+		extension, body, original, legacy, scalar, empty string
+	}{
+		{".yaml", nodeYAML, "  keys: [key.pem]", "  key: key.pem", "  keys: key.pem", "  keys: []"},
+		{".toml", nodeTOML, `keys = ["key.pem"]`, `key = "key.pem"`, `keys = "key.pem"`, "keys = []"},
+		{".json", nodeJSON, `"keys":["key.pem"]`, `"key":"key.pem"`, `"keys":"key.pem"`, `"keys":[]`},
+	} {
+		t.Run(format.extension, func(t *testing.T) {
+			if _, err := load(t, format.extension, format.body); err != nil {
+				t.Fatalf("list form refused: %v", err)
+			}
+			for name, replacement := range map[string]string{
+				"legacy": format.legacy, "scalar": format.scalar, "empty": format.empty,
+			} {
+				t.Run(name, func(t *testing.T) {
+					body := strings.Replace(format.body, format.original, replacement, 1)
+					if _, err := load(t, format.extension, body); err == nil {
+						t.Errorf("%s accepted", name)
+					}
+				})
+			}
+		})
+	}
 }
 
 // A configuration is read by its extension, and one the loader does not know
@@ -434,7 +461,7 @@ func capDocument(extension string, blocks ...capBlock) string {
 			}
 		}
 	default:
-		body.WriteString(`{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json"},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"to":["example/gateway"]},"cap":{`)
+		body.WriteString(`{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json"},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"to":["example/gateway"]},"cap":{`)
 		for i, one := range blocks {
 			if i > 0 {
 				body.WriteString(",")
@@ -553,7 +580,7 @@ func TestNodeFactsAreRefusedWhenTheyCannotBeActedOn(t *testing.T) {
 		// the endpoints are link.endpoints, and a node written as one of them would be a second place to name them
 		"an endpoint as the node": strings.Replace(nodeYAML, "node: example/laptop", "node: example/laptop:0", 1),
 		"no port":                 strings.Replace(nodeYAML, "  port: 13000\n", "", 1),
-		"no key":                  strings.Replace(nodeYAML, "  key: key.pem\n", "", 1),
+		"no key":                  strings.Replace(nodeYAML, "  keys: [key.pem]\n", "", 1),
 		"no trust":                strings.Replace(nodeYAML, "  trust: trust.json\n", "", 1),
 		// Every IKE datagram here carries the non-ESP marker, and RFC 7296
 		// section 2.23 forbids UDP encapsulation on port 500, so a node naming
@@ -612,7 +639,7 @@ func TestNodeAndPeersReadAsIdentities(t *testing.T) {
 // a null dial.to entry is refused in a file, where yaml.v3 would drop it from the list, and names nobody on the wire, where encoding/json reads it as the zero identity
 // a null after a named peer is refused as one before it is
 func TestDialToRefusesAnEntryThatNamesNobody(t *testing.T) {
-	const asJSON = `{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json"},` +
+	const asJSON = `{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json"},` +
 		`"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"to":[null,"other/relay"]}}`
 	for name, file := range map[string]struct{ extension, body string }{
 		"yaml, null first":        {".yaml", strings.Replace(nodeYAML, "    - example/gateway\n", "    - ~\n    - other/relay\n", 1)},
@@ -635,7 +662,7 @@ func TestDialToRefusesAnEntryThatNamesNobody(t *testing.T) {
 
 // a null entry of any list is refused naming its key in yaml and in json, first or after an entry, where yaml.v3 would drop it
 func TestEveryListRefusesANullEntry(t *testing.T) {
-	const asJSON = `{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json"},"overlay":["203.0.113.0/24"],` +
+	const asJSON = `{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json"},"overlay":["203.0.113.0/24"],` +
 		`"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"to":["example/gateway"]},"cap":{%s}}`
 	yamlOf := func(lists string) string { return nodeYAML + "overlay: [203.0.113.0/24]\ncap:\n" + lists }
 	for key, written := range map[string]struct{ yaml, json string }{
@@ -893,7 +920,7 @@ func TestRefusalsNameTheBlockTheOperatorWrote(t *testing.T) {
 // the number is also found through an anchor and its alias, and under a key written as an alias or as !!binary, which the decoder reads through
 // a merge key is refused whatever it merges, since the walk does not follow it and toml and json cannot spell it
 func TestIntegerFieldRefusesANumberThatIsNotWhole(t *testing.T) {
-	const asJSON = `{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json"},` +
+	const asJSON = `{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json"},` +
 		`"link":{"port":%s,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"to":["example/gateway"]}}`
 	type row struct{ extension, body, field string }
 	// refuses wants the file refused with an error reading "line N: " and then text, N being the line field is written on
@@ -916,10 +943,10 @@ func TestIntegerFieldRefusesANumberThatIsNotWhole(t *testing.T) {
 				".yaml", nodeYAML + "cap:\n  crypto:\n    replay: " + written + "\n", "replay:"},
 			// the anchor sits on a field that takes any text, and the alias carries the number into one that takes a whole one
 			"a port read through an alias": {
-				".yaml", strings.NewReplacer("key: key.pem", "key: &n "+written, "port: 13000", "port: *n").Replace(nodeYAML), "&n"},
+				".yaml", strings.NewReplacer("keys: [key.pem]", "keys: [&n "+written+"]", "port: 13000", "port: *n").Replace(nodeYAML), "&n"},
 			// the anchor holds the word port, which is the key the number is written under
 			"a port under a key written as an alias": {
-				".yaml", strings.NewReplacer("key: key.pem", "key: &k port", "port: 13000", "*k : "+written).Replace(nodeYAML), "*k"},
+				".yaml", strings.NewReplacer("keys: [key.pem]", "keys: [&k port]", "port: 13000", "*k : "+written).Replace(nodeYAML), "*k"},
 			// cG9ydA== is the word port in base64, which the decoder reads a !!binary key as
 			"a port under a key written as !!binary": {
 				".yaml", strings.Replace(nodeYAML, "port: 13000", "!!binary cG9ydA==: "+written, 1), "!!binary"},
@@ -1082,7 +1109,7 @@ func TestBlockPresenceAgreesAcrossDecoders(t *testing.T) {
 // taken and rendered into a file that does not load or loads as another node.
 func TestValidateRefusesAStringThatIsNotText(t *testing.T) {
 	for path, change := range map[string]func(*Config){
-		"auth.key":              func(c *Config) { c.Auth.Key = "key\xfe.pem" },
+		"auth.keys":             func(c *Config) { c.Auth.Keys[0] = "key\xfe.pem" },
 		"link.tun":              func(c *Config) { c.Link.TUN = "ranet\xff" },
 		"link.endpoints.serial": func(c *Config) { c.Link.Endpoints[0].Serial = "\xc3" },
 	} {
@@ -1308,7 +1335,7 @@ func fullConfig() Config {
 	retryFirst, retryMax := schema.Duration(7*time.Second), schema.Duration(11*time.Minute)
 	return Config{
 		Node: identity.MustParse("example/laptop"),
-		Auth: Auth{Key: "key.pem", Trust: "trust.json", Authority: []string{testAuthority}, Revoked: []RevokedKey{{Key: testRevokedAuthority, Height: 2}}, Aliases: ike.Aliases{
+		Auth: Auth{Keys: []string{"key.pem"}, Trust: "trust.json", Authority: []string{testAuthority}, Revoked: []RevokedKey{{Key: testRevokedAuthority, Height: 2}}, Aliases: ike.Aliases{
 			Remote: ike.RemoteAliases{
 				IP: map[string]identity.Identity{
 					"192.0.2.10":   identity.MustParse("example/gateway:1"),
@@ -1728,7 +1755,7 @@ func TestUnwrittenBlockLeavesNoKey(t *testing.T) {
 		"link":             {oneEndpoint(), []string{"underlay"}},
 		"config":           {Config{Node: laptop, Link: oneEndpoint()}, []string{"dial", "cap", "underlay", "aliases"}},
 		// the tables inside auth.aliases are asked on their own as well, since auth drops the block whole
-		"auth":                {Auth{Key: "key.pem", Trust: "trust.json"}, []string{"aliases"}},
+		"auth":                {Auth{Keys: []string{"key.pem"}, Trust: "trust.json"}, []string{"aliases"}},
 		"auth aliases":        {ike.Aliases{}, []string{"remote", "local"}},
 		"auth aliases remote": {ike.RemoteAliases{}, []string{"ip", "fqdn", "email", "keyid"}},
 	} {

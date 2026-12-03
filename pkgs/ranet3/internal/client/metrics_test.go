@@ -435,10 +435,10 @@ func TestCookieAnswerMetricSurvivesResponderReload(t *testing.T) {
 	cfg.Link.Listen = true
 	cfg.Cap.Crypto = &ike.Crypto{IKE: ike.IKESuites{Kex: []string{"x25519"}}}
 	dir := t.TempDir()
-	cfg.Auth.Key = filepath.Join(dir, "key.pem")
+	cfg.Auth.Keys = []string{filepath.Join(dir, "key.pem")}
 	cfg.Auth.Trust = filepath.Join(dir, "trust.cose")
 	cfg.Auth.Authority = []string{syntheticAuthority(t)}
-	writeKey(t, cfg.Auth.Key, privateKey)
+	writeKey(t, cfg.Auth.Keys[0], privateKey)
 	firstSignedRoster(t, cfg.Auth.Trust, document)
 	loaded, err := LoadTrust(cfg, dir, nil, nil, nil)
 	if err != nil || !loaded.Applies {

@@ -1163,7 +1163,7 @@ func writeListenConfig(t *testing.T, node *listenNode, listen bool) *config.Conf
 	if node.dualStack {
 		second = "    - serial: \"1\"\n      family: ip6\n"
 	}
-	fmt.Fprintf(&body, "node: %s/%s\nauth:\n  key: %s\n  trust: %s\n  authority: [%q]\n%s"+
+	fmt.Fprintf(&body, "node: %s/%s\nauth:\n  keys: [%s]\n  trust: %s\n  authority: [%q]\n%s"+
 		"link:\n  port: %d\n  endpoints:\n    - serial: \"0\"\n      family: ip4\n%s  listen: %t\n"+
 		"cap:\n  babel:\n    hello: 200ms\n    update: 400ms\n",
 		node.org, node.name, node.keyPath, node.trustPath, syntheticAuthority(t), listenAliases(node), node.port, second, listen)
@@ -1465,10 +1465,10 @@ func newReloadMesh(t *testing.T, to ...string) reloadMesh {
 	for _, peer := range to {
 		cfg.Dial.To = append(cfg.Dial.To, identity.MustParse(peer))
 	}
-	cfg.Auth.Trust, cfg.Auth.Key = filepath.Join(dir, "trust.cose"), filepath.Join(dir, "key.pem")
+	cfg.Auth.Trust, cfg.Auth.Keys = filepath.Join(dir, "trust.cose"), []string{filepath.Join(dir, "key.pem")}
 	cfg.Auth.Authority = []string{syntheticAuthority(t)}
 	m := reloadMesh{cfg: cfg, key: private, public: public, configPath: filepath.Join(dir, "config.yaml")}
-	writeKey(t, cfg.Auth.Key, private)
+	writeKey(t, cfg.Auth.Keys[0], private)
 	writeConfig(t, m.configPath, cfg)
 	firstSignedRoster(t, cfg.Auth.Trust, m.document(t))
 	return m

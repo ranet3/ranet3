@@ -176,10 +176,10 @@ func signedRuntimeFixture(t *testing.T, cfg *config.Config, key ed25519.PrivateK
 	if cfg.Link.Port == 0 {
 		cfg.Link.Port = 13000
 	}
-	cfg.Auth.Key = filepath.Join(dir, "key.pem")
+	cfg.Auth.Keys = []string{filepath.Join(dir, "key.pem")}
 	cfg.Auth.Trust = filepath.Join(dir, "trust.cose")
 	cfg.Auth.Authority = []string{syntheticAuthority(t)}
-	writeKey(t, cfg.Auth.Key, key)
+	writeKey(t, cfg.Auth.Keys[0], key)
 	firstSignedRoster(t, cfg.Auth.Trust, document)
 	return dir
 }
@@ -503,7 +503,7 @@ func TestFullMeshDialsEveryNodeTheTrustDocumentNames(t *testing.T) {
 // them.
 func TestReloadSurvivesRereadingOneFile(t *testing.T) {
 	const body = `{"node":"example/laptop",
-		"auth":{"key":"k","trust":"r"},
+		"auth":{"keys":["k"],"trust":"r"},
 		"dial":{"all":true},
 		"link":{"port":13000,"endpoints":[
 			{"serial":"0","family":"ip6"},
@@ -845,7 +845,7 @@ func TestReloadRefusesARotatedPrivateKey(t *testing.T) {
 	writeKey(t, keyPath, privateKey)
 	configPath := filepath.Join(dir, "config.json")
 	body := fmt.Sprintf(`{"node":"example/laptop",
-		"auth":{"key":%q,"trust":%q,"authority":[%q]},
+		"auth":{"keys":[%q],"trust":%q,"authority":[%q]},
 		"dial":{"all":true},
 		"link":{"port":13000,"endpoints":[{"serial":"1","family":"ip4"}]}}`, keyPath, trustPath, syntheticAuthority(t))
 	if err := os.WriteFile(configPath, []byte(body), 0600); err != nil {
@@ -905,10 +905,10 @@ func reloadFixtureOf(t *testing.T, start func(*config.Config)) (*Client, string)
 	cfg, privateKey, reg := runtimeFixture(t)
 	dir := t.TempDir()
 	cfg.Link.Port = 13000
-	cfg.Auth.Key = filepath.Join(dir, "key.pem")
+	cfg.Auth.Keys = []string{filepath.Join(dir, "key.pem")}
 	cfg.Auth.Trust = filepath.Join(dir, "trust.cose")
 	cfg.Auth.Authority = []string{syntheticAuthority(t)}
-	writeKey(t, cfg.Auth.Key, privateKey)
+	writeKey(t, cfg.Auth.Keys[0], privateKey)
 	firstSignedRoster(t, cfg.Auth.Trust, reg)
 	start(cfg)
 	loaded, err := LoadTrust(cfg, dir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
@@ -1334,8 +1334,8 @@ func TestReloadAppliesTrustPeersAndOriginations(t *testing.T) {
 	// Load validates the whole file, so the fixture has to be a config a node
 	// could actually run.
 	cfg.Link.Port = 13000
-	cfg.Auth.Key = filepath.Join(dir, "key.pem")
-	writeKey(t, cfg.Auth.Key, privateKey)
+	cfg.Auth.Keys = []string{filepath.Join(dir, "key.pem")}
+	writeKey(t, cfg.Auth.Keys[0], privateKey)
 	loaded, err := LoadTrust(cfg, dir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
 		return ValidateTrustReplacement(cfg, privateKey, index)
 	}})
@@ -1654,8 +1654,8 @@ func TestReloadSkipsPeerTrustNoLongerNames(t *testing.T) {
 	cfg.Auth.Trust = trustPath
 	cfg.Auth.Authority = []string{syntheticAuthority(t)}
 	cfg.Link.Port = 13000
-	cfg.Auth.Key = filepath.Join(dir, "key.pem")
-	writeKey(t, cfg.Auth.Key, privateKey)
+	cfg.Auth.Keys = []string{filepath.Join(dir, "key.pem")}
+	writeKey(t, cfg.Auth.Keys[0], privateKey)
 	// Two peers to start with, so the reload below can be seen to keep one.
 	cfg.Dial.To = append(slices.Clone(cfg.Dial.To),
 		identity.MustParse("example/third:1"))

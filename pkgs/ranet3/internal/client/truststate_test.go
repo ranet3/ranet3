@@ -87,11 +87,11 @@ func localTrustFixtureOf(t *testing.T) localTrustFixture {
 	}
 	cfg := &config.Config{
 		Node: identity.MustParse("example/local"),
-		Auth: config.Auth{Key: filepath.Join(dir, "device.pem"), Trust: filepath.Join(dir, "trust.cose"), Authority: []string{base64.StdEncoding.EncodeToString(oldKey.DER)}},
+		Auth: config.Auth{Keys: []string{filepath.Join(dir, "device.pem")}, Trust: filepath.Join(dir, "trust.cose"), Authority: []string{base64.StdEncoding.EncodeToString(oldKey.DER)}},
 		Link: config.Link{Port: 13000, Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}}},
 		Dial: config.Dial{To: []identity.Identity{identity.MustParse("example/gateway:1")}},
 	}
-	writeKey(t, cfg.Auth.Key, device)
+	writeKey(t, cfg.Auth.Keys[0], device)
 	if err := os.WriteFile(cfg.Auth.Trust, first, 0600); err != nil {
 		t.Fatal(err)
 	}

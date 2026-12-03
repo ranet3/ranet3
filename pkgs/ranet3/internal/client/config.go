@@ -192,7 +192,7 @@ func checkLocalMembership(cfg *config.Config, privateKey trustdoc.DeviceSigner, 
 		return nil, fmt.Errorf("config: node: %w", err)
 	}
 	if !privateKey.Public().Equal(publicKey) {
-		return nil, fmt.Errorf("config: auth.key does not match the key the trust document holds for %s", cfg.Node)
+		return nil, fmt.Errorf("config: auth.keys does not match the key the trust document holds for %s", cfg.Node)
 	}
 	localFamilies := make(map[string]struct{}, len(cfg.Link.Endpoints))
 	for i, local := range cfg.LocalEndpoints() {

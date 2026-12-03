@@ -17,7 +17,7 @@ func TestExtraCostReadsAlikeUnderEachDecoder(t *testing.T) {
 	for name, file := range map[string]struct{ extension, body string }{
 		"toml": {".toml", nodeTOML + "[cap.babel.cost.extra]\nforeign = 1024\norg = { example = 2048, \"<<\" = 7 }\nnode = { \"example/gateway\" = 300 }\n"},
 		"yaml": {".yaml", nodeYAML + "cap:\n  babel:\n    cost:\n      extra:\n        foreign: 1024\n        org: {example: 2048, \"<<\": 7}\n        node: {example/gateway: 300}\n"},
-		"json": {".json", `{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json"},` +
+		"json": {".json", `{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json"},` +
 			`"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true},` +
 			`"cap":{"babel":{"cost":{"extra":{"foreign":1024,"org":{"example":2048,"<<":7},"node":{"example/gateway":300}}}}}}`},
 	} {

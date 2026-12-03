@@ -170,7 +170,7 @@ func logTo(t *testing.T) *lockedLog {
 func waitingStart(t *testing.T, field string) (opts options, missing string, s stages, reached <-chan *config.Config) {
 	t.Helper()
 	dir := t.TempDir()
-	files := map[string]string{"auth.key": filepath.Join(dir, "key.pem"), "auth.trust": filepath.Join(dir, "trust.cose")}
+	files := map[string]string{"auth.keys": filepath.Join(dir, "key.pem"), "auth.trust": filepath.Join(dir, "trust.cose")}
 	for name, path := range files {
 		if name == field {
 			continue
@@ -181,7 +181,7 @@ func waitingStart(t *testing.T, field string) (opts options, missing string, s s
 	}
 	body := fmt.Sprintf(`node: example/start
 auth:
-  key: %s
+  keys: [%s]
   trust: %s
   authority: ["MCowBQYDK2VwAyEAxoImN8fTEOxXYnvgC6JZ0lN0n0qvZERwz/vlOjX3MkI="]
 link:
@@ -190,7 +190,7 @@ link:
   endpoints:
     - serial: "0"
       family: ip4
-`, files["auth.key"], files["auth.trust"])
+`, files["auth.keys"], files["auth.trust"])
 	opts = options{configPath: filepath.Join(dir, "config.yaml"), stateDir: filepath.Join(dir, "state")}
 	if err := os.WriteFile(opts.configPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -206,7 +206,7 @@ link:
 }
 
 func TestDaemonPassesSelectedStateDirectoryToNode(t *testing.T) {
-	opts, missing, s, _ := waitingStart(t, "auth.key")
+	opts, missing, s, _ := waitingStart(t, "auth.keys")
 	if err := os.WriteFile(missing, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func notBuilt(t *testing.T, reached <-chan *config.Config, what string) {
 // A start whose key or trust document is missing waits for it across its looks, building no node, logs the wait once as it
 // begins, and goes on to build the node once the file is there, logging that once
 func TestDaemonWaitsForAMissingKeyOrTrustDocument(t *testing.T) {
-	for _, field := range []string{"auth.key", "auth.trust"} {
+	for _, field := range []string{"auth.keys", "auth.trust"} {
 		t.Run(field, func(t *testing.T) {
 			logged := logTo(t)
 			opts, missing, s, reached := waitingStart(t, field)
@@ -295,13 +295,13 @@ func TestDaemonWaitsForAMissingKeyOrTrustDocument(t *testing.T) {
 // than the one the file named as it began, and the node is built from the new file
 func TestDaemonBuildsFromTheConfigAsTheWaitLastReadIt(t *testing.T) {
 	logged := logTo(t)
-	opts, missing, s, reached := waitingStart(t, "auth.key")
+	opts, missing, s, reached := waitingStart(t, "auth.keys")
 	code := make(chan int, 1)
 	go func() { code <- startDaemon(opts, s) }()
-	waitTill(t, "the wait", func() bool { began, _ := waitLines(logged, "auth.key"); return began != 0 })
+	waitTill(t, "the wait", func() bool { began, _ := waitLines(logged, "auth.keys"); return began != 0 })
 	moved := filepath.Join(filepath.Dir(missing), "moved.pem")
 	rewrite(t, opts.configPath, "port: 14000", "port: 14001", missing, moved)
-	waitTill(t, "the wait for the key the new file names", func() bool { began, _ := waitLines(logged, "auth.key"); return began == 2 })
+	waitTill(t, "the wait for the key the new file names", func() bool { began, _ := waitLines(logged, "auth.keys"); return began == 2 })
 	if err := os.WriteFile(missing, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -312,8 +312,8 @@ func TestDaemonBuildsFromTheConfigAsTheWaitLastReadIt(t *testing.T) {
 	}
 	cfg := built(t, reached, "the key the new file names was there")
 	<-code
-	if cfg.Link.Port != 14001 || cfg.Auth.Key != moved {
-		t.Errorf("the node was built from link.port %d and auth.key %s, want the new file's 14001 and %s", cfg.Link.Port, cfg.Auth.Key, moved)
+	if cfg.Link.Port != 14001 || cfg.Auth.Keys[0] != moved {
+		t.Errorf("the node was built from link.port %d and auth.keys %s, want the new file's 14001 and %s", cfg.Link.Port, cfg.Auth.Keys[0], moved)
 	}
 }
 
@@ -321,10 +321,10 @@ func TestDaemonBuildsFromTheConfigAsTheWaitLastReadIt(t *testing.T) {
 // the key it names goes on while it is refused
 func TestDaemonRefusedByTheFileTheWaitLastRead(t *testing.T) {
 	logged := logTo(t)
-	opts, missing, s, reached := waitingStart(t, "auth.key")
+	opts, missing, s, reached := waitingStart(t, "auth.keys")
 	code := make(chan int, 1)
 	go func() { code <- startDaemon(opts, s) }()
-	waitTill(t, "the wait", func() bool { began, _ := waitLines(logged, "auth.key"); return began != 0 })
+	waitTill(t, "the wait", func() bool { began, _ := waitLines(logged, "auth.keys"); return began != 0 })
 	rewrite(t, opts.configPath, "  listen: true\n", "  listen: true\n  refused: true\n")
 	time.Sleep(waitHeld)
 	select {
@@ -356,11 +356,11 @@ func TestDaemonRefusedByTheFileTheWaitLastRead(t *testing.T) {
 // look read. Every other request is refused with the file the start waits for.
 func TestDaemonAnswersOnlyAReloadWhileItWaits(t *testing.T) {
 	logged := logTo(t)
-	opts, missing, s, reached := waitingStart(t, "auth.key")
+	opts, missing, s, reached := waitingStart(t, "auth.keys")
 	opts.controlPath = filepath.Join(shortDir(t), "control.sock")
 	code := make(chan int, 1)
 	go func() { code <- startDaemon(opts, s) }()
-	waitTill(t, "the wait", func() bool { began, _ := waitLines(logged, "auth.key"); return began != 0 })
+	waitTill(t, "the wait", func() bool { began, _ := waitLines(logged, "auth.keys"); return began != 0 })
 	socket := control.Dial(opts.controlPath)
 
 	rewrite(t, opts.configPath, "port: 14000", "port: 14001")
@@ -384,18 +384,18 @@ func TestDaemonAnswersOnlyAReloadWhileItWaits(t *testing.T) {
 	}
 	rewrite(t, opts.configPath, "  refused: true\n", "")
 
-	if _, err := socket.Status(); err == nil || !strings.Contains(err.Error(), "auth.key "+missing) {
-		t.Errorf("a read during the wait answered %v, want a refusal naming auth.key %s", err, missing)
+	if _, err := socket.Status(); err == nil || !strings.Contains(err.Error(), "auth.keys "+missing) {
+		t.Errorf("a read during the wait answered %v, want a refusal naming auth.keys %s", err, missing)
 	}
-	if _, err := socket.Redial("", true); err == nil || !strings.Contains(err.Error(), "auth.key "+missing) {
-		t.Errorf("a redial during the wait answered %v, want a refusal naming auth.key %s", err, missing)
+	if _, err := socket.Redial("", true); err == nil || !strings.Contains(err.Error(), "auth.keys "+missing) {
+		t.Errorf("a redial during the wait answered %v, want a refusal naming auth.keys %s", err, missing)
 	}
 
-	notBuilt(t, reached, "auth.key missing")
+	notBuilt(t, reached, "auth.keys missing")
 	if err := os.WriteFile(missing, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := built(t, reached, "auth.key was there")
+	cfg := built(t, reached, "auth.keys was there")
 	if got := <-code; got != 1 {
 		t.Errorf("the start whose node refused exited %d", got)
 	}
@@ -414,9 +414,9 @@ func TestControlSocketGoesFromTheWaitToTheNodeStillBound(t *testing.T) {
 	}
 	h := newHandover(socket)
 	defer h.Close()
-	w := &wait{path: "config.yaml", load: config.Load, files: map[configured]bool{{"auth.key", "key.pem"}: true}}
+	w := &wait{path: "config.yaml", load: config.Load, files: map[configured]bool{{"auth.keys", "key.pem"}: true}}
 	stop := serveWait(h, w)
-	if _, err := control.Dial(path).Status(); err == nil || !strings.Contains(err.Error(), "auth.key key.pem") {
+	if _, err := control.Dial(path).Status(); err == nil || !strings.Contains(err.Error(), "auth.keys key.pem") {
 		t.Errorf("a read the wait's server answers: %v, want its refusal", err)
 	}
 	stopped := make(chan struct{})
@@ -452,7 +452,7 @@ func TestControlSocketGoesFromTheWaitToTheNodeStillBound(t *testing.T) {
 // handover's goroutine and the wait's server
 func TestControlSocketReachesTheNodeOnceTheWaitEnds(t *testing.T) {
 	logTo(t)
-	opts, missing, s, _ := waitingStart(t, "auth.key")
+	opts, missing, s, _ := waitingStart(t, "auth.keys")
 	opts.controlPath = filepath.Join(shortDir(t), "control.sock")
 	d := &daemon{opts: opts}
 	var err error
@@ -474,7 +474,7 @@ func TestControlSocketReachesTheNodeOnceTheWaitEnds(t *testing.T) {
 	}()
 	waitTill(t, "the wait's answer on the socket", func() bool {
 		_, err := control.Dial(opts.controlPath).Status()
-		return err != nil && strings.Contains(err.Error(), "auth.key "+missing)
+		return err != nil && strings.Contains(err.Error(), "auth.keys "+missing)
 	})
 	if err := os.WriteFile(missing, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -592,7 +592,7 @@ func waitServing() int {
 
 // waiting is a wait for a key that is missing, as its server answers
 func waiting() *wait {
-	return &wait{path: "config.yaml", load: config.Load, files: map[configured]bool{{"auth.key", "key.pem"}: true}}
+	return &wait{path: "config.yaml", load: config.Load, files: map[configured]bool{{"auth.keys", "key.pem"}: true}}
 }
 
 // While the start waits, a connection past the node's bound is closed as it is accepted rather than queued, and a held
@@ -665,7 +665,7 @@ func TestControlSocketGoesToTheNodeFromAWaitWithTheBoundFull(t *testing.T) {
 // A reload the wait's server reads once the wait has ended is refused, though the loader takes the file, so no reload
 // answers success for a file the build did not take
 func TestWaitRefusesAReloadOnceItHasEnded(t *testing.T) {
-	opts, _, _, _ := waitingStart(t, "auth.key")
+	opts, _, _, _ := waitingStart(t, "auth.keys")
 	if _, err := config.Load(opts.configPath); err != nil {
 		t.Fatalf("the loader refuses the file the test means it to take: %v", err)
 	}
@@ -681,7 +681,7 @@ func TestWaitRefusesAReloadOnceItHasEnded(t *testing.T) {
 // file is rewritten right after the first tick's next has read it
 func TestDaemonBuildsFromTheReadThatEndsTheWait(t *testing.T) {
 	logged := logTo(t)
-	opts, missing, s, reached := waitingStart(t, "auth.key")
+	opts, missing, s, reached := waitingStart(t, "auth.keys")
 	reads := 0
 	s.load = func(path string) (*config.Config, error) {
 		cfg, err := config.Load(path)
@@ -697,7 +697,7 @@ func TestDaemonBuildsFromTheReadThatEndsTheWait(t *testing.T) {
 	go func() { code <- startDaemon(opts, s) }()
 	cfg := built(t, reached, "the key was there")
 	<-code
-	if began, _ := waitLines(logged, "auth.key"); began != 1 {
+	if began, _ := waitLines(logged, "auth.keys"); began != 1 {
 		t.Errorf("the start logged its wait for the key %d times, want once:\n%s", began, logged.String())
 	}
 	if cfg.Link.Port != 14000 {
@@ -712,10 +712,10 @@ func TestDaemonBuildsFromTheReadThatEndsTheWait(t *testing.T) {
 // and nothing of undoing a build, and exits 0
 func TestDaemonStoppedInTheKeyWaitBuildsNoNode(t *testing.T) {
 	logged := logTo(t)
-	opts, missing, s, reached := waitingStart(t, "auth.key")
+	opts, missing, s, reached := waitingStart(t, "auth.keys")
 	code := make(chan int, 1)
 	go func() { code <- startDaemon(opts, s) }()
-	waitTill(t, "the wait", func() bool { began, _ := waitLines(logged, "auth.key"); return began != 0 })
+	waitTill(t, "the wait", func() bool { began, _ := waitLines(logged, "auth.keys"); return began != 0 })
 	signalSelf(t, syscall.SIGTERM)
 	select {
 	case got := <-code:
@@ -740,7 +740,7 @@ func TestDaemonStoppedInTheKeyWaitBuildsNoNode(t *testing.T) {
 // start warns with the stat's error and builds the node at once
 func TestDaemonGoesOnPastAKeyItCannotStat(t *testing.T) {
 	logged := logTo(t)
-	opts, missing, s, reached := waitingStart(t, "auth.key")
+	opts, missing, s, reached := waitingStart(t, "auth.keys")
 	under := filepath.Join(filepath.Dir(missing), "trust.cose", "key.pem")
 	rewrite(t, opts.configPath, missing, under)
 	code := make(chan int, 1)
@@ -756,7 +756,7 @@ func TestDaemonGoesOnPastAKeyItCannotStat(t *testing.T) {
 		t.Fatal("the start waited for a key under a regular file")
 	}
 	built(t, reached, "the stat of the key failed")
-	if began, _ := waitLines(logged, "auth.key"); began != 0 {
+	if began, _ := waitLines(logged, "auth.keys"); began != 0 {
 		t.Errorf("the start logged a wait for a key under a regular file %d times:\n%s", began, logged.String())
 	}
 	if !strings.Contains(logged.String(), "level=WARN msg=\"the stat of a file the config names failed") {
@@ -768,18 +768,18 @@ func TestDaemonGoesOnPastAKeyItCannotStat(t *testing.T) {
 // file, ends the wait with a warning holding the error and no line saying it exists
 func TestDaemonLogsNoArrivalOfAFileItCannotStat(t *testing.T) {
 	logged := logTo(t)
-	opts, missing, s, reached := waitingStart(t, "auth.key")
+	opts, missing, s, reached := waitingStart(t, "auth.keys")
 	dir := filepath.Join(filepath.Dir(missing), "keys")
 	rewrite(t, opts.configPath, missing, filepath.Join(dir, "key.pem"))
 	code := make(chan int, 1)
 	go func() { code <- startDaemon(opts, s) }()
-	waitTill(t, "the wait", func() bool { began, _ := waitLines(logged, "auth.key"); return began != 0 })
+	waitTill(t, "the wait", func() bool { began, _ := waitLines(logged, "auth.keys"); return began != 0 })
 	if err := os.WriteFile(dir, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	built(t, reached, "the stat of the key failed")
 	<-code
-	if _, ended := waitLines(logged, "auth.key"); ended != 0 {
+	if _, ended := waitLines(logged, "auth.keys"); ended != 0 {
 		t.Errorf("the wait logged a key it cannot stat as there %d times:\n%s", ended, logged.String())
 	}
 	if !strings.Contains(logged.String(), "not a directory") {

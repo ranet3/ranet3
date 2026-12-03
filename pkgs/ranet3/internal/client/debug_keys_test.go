@@ -203,7 +203,7 @@ func ikeKeys(t *testing.T, alpha, bravo *loopbackNode) map[string][]byte {
 // the file's PEM holds that DER.
 func keyFile(t *testing.T, node *loopbackNode) (der, body []byte) {
 	t.Helper()
-	file, err := os.ReadFile(node.cfg.Auth.Key)
+	file, err := os.ReadFile(node.cfg.Auth.Keys[0])
 	if err != nil {
 		t.Fatal(err)
 	}

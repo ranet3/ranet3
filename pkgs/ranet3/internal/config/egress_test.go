@@ -37,7 +37,7 @@ cap:
 `
 	egressExitJSON = `{
   "node": "example/laptop",
-  "auth": {"key": "key.pem", "trust": "trust.json"},
+  "auth": {"keys": ["key.pem"], "trust": "trust.json"},
   "link": {"port": 13000, "endpoints": [{"serial": "0", "family": "ip4"}]},
   "dial": {"to": ["example/gateway"]},
   "overlay": ["203.0.113.0/24", "3fff:a::/36"],

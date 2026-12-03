@@ -422,7 +422,7 @@ func restartNode(t *testing.T, node *loopbackNode) *Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := trustdoc.LoadPrivateKey(cfg.Auth.Key)
+	key, err := trustdoc.LoadPrivateKey(cfg.Auth.Keys[0])
 	if err != nil {
 		t.Fatal(err)
 	}

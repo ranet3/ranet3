@@ -16,7 +16,7 @@ let
   settings = {
     node = "example/gateway";
     auth = {
-      key = "/var/lib/ranet3/key.pem";
+      keys = [ "/var/lib/ranet3/key.pem" ];
       trust = "/var/lib/ranet3/trust.json";
     };
     link = {

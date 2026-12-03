@@ -119,7 +119,7 @@ func newUpDownRig(ht *hegel.T) *upDownRig {
 	for i, count := range r.peerCounts {
 		cfg := &config.Config{
 			Node: identity.MustParse("example/" + local),
-			Auth: config.Auth{Key: keyPath, Trust: trustPath, Authority: []string{syntheticAuthority(t)}},
+			Auth: config.Auth{Keys: []string{keyPath}, Trust: trustPath, Authority: []string{syntheticAuthority(t)}},
 			Link: config.Link{Port: ports[0], Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}}, Listen: true},
 		}
 		for _, peer := range names[1 : 1+count] {

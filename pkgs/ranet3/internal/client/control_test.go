@@ -418,7 +418,7 @@ func TestLateHelloBeforeSweepLeavesStatusClear(t *testing.T) {
 func loadable(segment *srv6.Segments) *config.Config {
 	return &config.Config{
 		Node: identity.MustParse("example/node"),
-		Auth: config.Auth{Key: "key.pem", Trust: "trust.json"},
+		Auth: config.Auth{Keys: []string{"key.pem"}, Trust: "trust.json"},
 		Link: config.Link{
 			Port:      13000,
 			Listen:    true,

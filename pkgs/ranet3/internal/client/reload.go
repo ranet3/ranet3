@@ -108,7 +108,7 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	var validation membershipProblems
 	result, err := LoadTrust(cfg, c.trustDir, c.loader, oldView.held, &TrustChecks{
 		Base: func(next *config.Config) error {
-			if err := c.sameIdentityKey(next.Auth.Key); err != nil {
+			if err := c.sameIdentityKey(next.Auth.Keys[0]); err != nil {
 				return err
 			}
 			if err := c.borderRefusal(next.Border()); err != nil {
@@ -419,7 +419,7 @@ func (c *Client) syncResponder() int {
 }
 
 // sameIdentityKey refuses a reload that would change the key this node signs
-// with. A start reads auth.key once, in its first membership check, New signs
+// with. A start reads auth.keys once, in its first membership check, New signs
 // with that value, and the listener captured it when Run built it, so a new
 // key here would reach the dialers and leave every accepted session signing
 // with the old one. The file is read rather than the path compared, because a
@@ -430,7 +430,7 @@ func (c *Client) sameIdentityKey(path string) error {
 		return err
 	}
 	if !key.Public().Equal(c.privateKey.Public()) {
-		return fmt.Errorf("config: auth.key changed, restart to apply")
+		return fmt.Errorf("config: auth.keys changed, restart to apply")
 	}
 	return nil
 }

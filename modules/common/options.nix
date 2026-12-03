@@ -32,9 +32,9 @@ in
           type = lib.types.port;
           description = "The UDP port IKE and ESP share.";
         };
-        options.auth.key = lib.mkOption {
-          type = lib.types.externalPath;
-          description = "The private key, by an absolute path outside the store.";
+        options.auth.keys = lib.mkOption {
+          type = lib.types.nonEmptyListOf lib.types.externalPath;
+          description = "Private keys, by absolute paths outside the store.";
         };
       };
       default = { };
@@ -42,7 +42,7 @@ in
         {
           node = "example/gateway";
           auth = {
-            key = "/var/lib/ranet3/key.pem";
+            keys = [ "/var/lib/ranet3/key.pem" ];
             trust = "/var/lib/ranet3/trust.cose";
             authority = [ "MCowBQYDK2VwAyEA7vRDY0q9Dah4orYnH+P9+VDDuev6ghmNsdhocuu9duc=" ];
           };
