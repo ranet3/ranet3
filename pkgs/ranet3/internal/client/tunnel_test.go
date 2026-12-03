@@ -764,34 +764,75 @@ const withdrawnWatch, withdrawnBatches = 4 * rekeyAskInterval, 10 * time.Millise
 
 // a Child SA whose keys are withdrawn, at its lifetime or by the peer's Delete, draws one ask for its replacement however many batches find it gone, and a replacement installed lets the next withdrawal ask again
 // the second SA goes right after the first one's ask, so the batches that find it gone inside rekeyAskInterval of that ask are held back and a later one makes its ask
+// the test holds each ask and runs it at a chosen point, since an ask that runs after the second SA is installed belongs to a successor and is dropped as stale, which a goroutine racing the test would decide at random
+// an ask run before the successor counts as the current one, and one run after it counts for nothing and leaves the floor open for the successor's own
 func TestWithdrawnChildSAAsksOnceForItsReplacement(t *testing.T) {
-	tunnel := &tunnel{started: time.Now()}
-	tunnel.askedAt.Store(-int64(rekeyAskInterval))
-	var asks atomic.Int32
-	tunnel.rekey = func() { asks.Add(1) }
-	withdraw := func(child esp.ChildSA) {
-		t.Helper()
-		if err := tunnel.install(child); err != nil {
-			t.Fatal(err)
-		}
-		if err := tunnel.retire(child.LocalSPI); err != nil {
-			t.Fatal(err)
-		}
-	}
-	batch := func() {
-		t.Helper()
-		if _, err := tunnel.reserve(1); !errors.Is(err, errNoChildSA) {
-			t.Fatalf("reserve after the withdrawal = %v, want errNoChildSA", err)
-		}
-	}
-	withdraw(tunnelChild(1))
-	batch()
-	withdraw(tunnelChild(2))
-	for deadline := time.Now().Add(withdrawnWatch); time.Now().Before(deadline); time.Sleep(withdrawnBatches) {
-		batch()
-	}
-	if got := asks.Load(); got != 2 {
-		t.Fatalf("two withdrawals drew %d asks for a replacement, want one each", got)
+	for _, tc := range []struct {
+		name       string
+		staleFirst bool
+		asks       int32
+	}{
+		{"first ask runs before the second SA", false, 2},
+		{"first ask runs after the second SA", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tunnel := &tunnel{started: time.Now()}
+			tunnel.askedAt.Store(-int64(rekeyAskInterval))
+			var asks atomic.Int32
+			tunnel.rekey = func() { asks.Add(1) }
+			var queued []func()
+			tunnel.launchAsk = func(ask func()) { queued = append(queued, ask) }
+			ran := 0
+			runQueued := func() {
+				for ran < len(queued) {
+					ran++
+					queued[ran-1]()
+				}
+			}
+			install := func(child esp.ChildSA) {
+				t.Helper()
+				if err := tunnel.install(child); err != nil {
+					t.Fatal(err)
+				}
+			}
+			retire := func(child esp.ChildSA) {
+				t.Helper()
+				if err := tunnel.retire(child.LocalSPI); err != nil {
+					t.Fatal(err)
+				}
+			}
+			batch := func() {
+				t.Helper()
+				if _, err := tunnel.reserve(1); !errors.Is(err, errNoChildSA) {
+					t.Fatalf("reserve after the withdrawal = %v, want errNoChildSA", err)
+				}
+			}
+			first, second := tunnelChild(1), tunnelChild(2)
+			install(first)
+			retire(first)
+			batch()
+			if len(queued) != 1 {
+				t.Fatalf("the first withdrawal queued %d asks, want one", len(queued))
+			}
+			if !tc.staleFirst {
+				runQueued()
+			}
+			install(second)
+			if tc.staleFirst {
+				runQueued()
+			}
+			retire(second)
+			for deadline := time.Now().Add(withdrawnWatch); time.Now().Before(deadline); time.Sleep(withdrawnBatches) {
+				batch()
+				runQueued()
+			}
+			if len(queued) != 2 {
+				t.Fatalf("two withdrawals queued %d asks for a replacement, want one each", len(queued))
+			}
+			if got := asks.Load(); got != tc.asks {
+				t.Fatalf("two withdrawals drew %d asks that were still current, want %d", got, tc.asks)
+			}
+		})
 	}
 }
 
