@@ -31,6 +31,8 @@ const (
 // next header. Every fragment is at most mtu bytes, and the data of all but the
 // last a multiple of 8 bytes. A packet that fits comes back as itself.
 //
+// dst, including its spare capacity, must not share backing storage with packet
+//
 // It reports false for anything but one whole IPv6 packet, for one whose first
 // next header is a hop-by-hop or routing header, which an unfragmentable part
 // holds, or a fragment header, which says it is cut already, and for an mtu
