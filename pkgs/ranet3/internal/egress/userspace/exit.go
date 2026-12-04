@@ -315,6 +315,7 @@ func (x *Exit) lastPass() passStats {
 func (x *Exit) Run(ctx context.Context) error {
 	slog.Info("egress userspace exit started", "steered", x.rt.Steered, "advertise", len(x.cfg.Advertise),
 		"lanes", len(x.workers), "window", x.rt.Limits.Window, "flows", x.rt.Limits.Flows)
+	x.link.dropStopped = func(n int) { x.counts.dropFrames(reasonNotTaking, n) }
 	for _, w := range x.workers {
 		x.running.Add(1)
 		go func(w *worker, lane Lane) {
@@ -350,6 +351,8 @@ func (x *Exit) Run(ctx context.Context) error {
 				x.udp.resume()
 				x.echo.resume()
 				slog.Info("egress userspace exit started again")
+				x.link.resume()
+				x.pump.resume()
 			}
 			x.taking.Store(true)
 			x.pass()
@@ -371,12 +374,35 @@ func (x *Exit) Run(ctx context.Context) error {
 	return x.Close()
 }
 
-// withdraw is the exit's stop, which Run calls once for each down and once at
-// its end. It takes nothing more from the sessions, calls Retract, stores the
-// stop's record, and then ends each dial, resets each connection and ends each
-// mapping.
+// withdraw stops the lanes before retracting the exit and ending its flows.
 func (x *Exit) withdraw(why string) {
 	x.taking.Store(false)
+	x.pump.mu.Lock()
+	x.pump.halt()
+	x.pump.mu.Unlock()
+	x.pump.wait()
+
+	x.pump.mu.Lock()
+	dropped := 0
+	for _, w := range x.workers {
+		for {
+			select {
+			case buf := <-w.queue:
+				x.release(buf)
+				x.pump.pending.Done()
+				dropped++
+			default:
+				goto drained
+			}
+		}
+	drained:
+	}
+	dropped += x.link.stop() + x.pump.stopped
+	x.pump.stopped = 0
+	x.pump.mu.Unlock()
+	x.pump.pending.Wait()
+	x.counts.dropFrames(reasonNotTaking, dropped)
+
 	x.Retract(why)
 	x.stats.Store(&passStats{At: time.Now(), Unready: x.Unready()})
 	x.tcp.withdraw()
