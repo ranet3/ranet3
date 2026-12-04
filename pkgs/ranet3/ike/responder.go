@@ -1260,8 +1260,10 @@ func (r *Responder) admit(request *Message, ni []byte, spiI uint64, endpoint tra
 			}
 		}
 	}
-	if err := r.cfg.Hub.SendIKETo(statelessNotify(&request.Header, N_COOKIE, expected), endpoint); err == nil && r.cfg.CookieAnswers != nil {
-		r.cfg.CookieAnswers.Add(1)
+	if cookieReplies.take() {
+		if err := r.cfg.Hub.SendIKETo(statelessNotify(&request.Header, N_COOKIE, expected), endpoint); err == nil && r.cfg.CookieAnswers != nil {
+			r.cfg.CookieAnswers.Add(1)
+		}
 	}
 	return true, nil
 }
