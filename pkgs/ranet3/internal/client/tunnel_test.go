@@ -434,6 +434,7 @@ type handlerSession struct {
 	spent         []uint32
 	failed        []error
 	rekeyResults  []error
+	rekeySkips    int
 }
 
 func (h *handlerSession) RekeyChildProactively() error {
@@ -444,6 +445,16 @@ func (h *handlerSession) RekeyChildProactively() error {
 		return err
 	}
 	return errSessionRekeyRefused
+}
+
+func (h *handlerSession) RekeyChildIfReady() (bool, error) {
+	if h.rekeySkips > 0 {
+		h.rekeySkips--
+		h.asked++
+		return false, nil
+	}
+	err := h.RekeyChildProactively()
+	return err == nil, err
 }
 
 func (h *handlerSession) ChildSequenceSpent(spi uint32) { h.spent = append(h.spent, spi) }

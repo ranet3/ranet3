@@ -115,6 +115,44 @@ func TestTunnelByteLifetimeRetriesRefusedAsk(t *testing.T) {
 	}
 }
 
+func TestTunnelByteLifetimeRetriesAfterSessionHold(t *testing.T) {
+	child := tunnelChild(1)
+	child.ByteLimit = 720
+	sess := &handlerSession{rekeySkips: 1, rekeyResults: []error{nil}}
+	var refused []error
+	tun, err := sessionTunnel(sess, child, esp.DefaultReplayWindow, func(err error) { refused = append(refused, err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun.launchAsk = func(ask func()) { ask() }
+	send := func() {
+		t.Helper()
+		seal, err := tun.reserve(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := seal([][]byte{nil}, []byte{esp.NextHeaderIPv4}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 18 {
+		send()
+	}
+	if sess.asked != 1 || len(refused) != 0 {
+		t.Fatalf("held retry caused %d asks and refusals %v, want one skipped ask", sess.asked, refused)
+	}
+	tun.askedAt.Store(-int64(rekeyAskInterval))
+	send()
+	if sess.asked != 2 || len(refused) != 0 {
+		t.Fatalf("packet after hold requested %d rekeys and refusals %v, want one new ask", sess.asked, refused)
+	}
+	tun.askedAt.Store(-int64(rekeyAskInterval))
+	send()
+	if sess.asked != 2 {
+		t.Fatalf("accepted request repeated %d times, want two asks", sess.asked)
+	}
+}
+
 func TestTunnelByteLifetimeRetriesAfterHeldReplacementCancelled(t *testing.T) {
 	child, next := tunnelChild(1), tunnelChild(2)
 	child.ByteLimit = 720

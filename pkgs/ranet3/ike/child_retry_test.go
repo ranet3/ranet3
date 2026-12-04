@@ -772,6 +772,9 @@ func testFailedChildSAExchangeHoldsTheNextBeforeRunSettlesIt(t *testing.T) {
 	if err := <-done; err == nil {
 		t.Fatal("a rekey the responder refused succeeded")
 	}
+	if started, err := s.RekeyChildIfReady(); started || err != nil {
+		t.Fatalf("proactive rekey during retry hold started=%v, err=%v", started, err)
+	}
 	// no Run goes here, so nothing settles the failure
 	for _, ask := range []struct {
 		name string
