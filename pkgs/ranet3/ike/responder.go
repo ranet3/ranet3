@@ -1290,7 +1290,7 @@ func (r *Responder) admit(request *Message, ni []byte, spiI uint64, endpoint tra
 			continue
 		}
 		notify, err := DecodeNotify(payload.Body)
-		if err != nil || notify.Type != N_COOKIE {
+		if err != nil || notify.Type != N_COOKIE || len(notify.SPI) != 0 {
 			continue
 		}
 		for _, candidate := range accepted {

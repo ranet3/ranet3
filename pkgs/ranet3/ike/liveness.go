@@ -1558,7 +1558,7 @@ func findNotify(payloads []RawPayload, types ...NotifyType) (NotifyType, bool) {
 		if payload.Type != PayloadN {
 			continue
 		}
-		if notify, err := DecodeNotify(payload.Body); err == nil && slices.Contains(types, notify.Type) {
+		if notify, err := DecodeNotify(payload.Body); err == nil && slices.Contains(types, notify.Type) && (notify.Type != N_INITIAL_CONTACT || len(notify.SPI) == 0) {
 			return notify.Type, true
 		}
 	}

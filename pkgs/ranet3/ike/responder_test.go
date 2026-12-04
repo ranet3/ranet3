@@ -2121,6 +2121,23 @@ func TestResponderRefusesCookieItDidNotIssue(t *testing.T) {
 	if !accepted(t, withCookie(valid), nonce, 1, endpoint) {
 		t.Fatal("the responder refused a cookie it had just issued")
 	}
+	t.Run("nonzero SPI size", func(t *testing.T) {
+		malformed := &Message{Payloads: []RawPayload{{Type: PayloadN, Body: EncodeNotify(Notify{
+			Type: N_COOKIE, Protocol: ProtoIKE, SPI: []byte{0, 0, 0, 1}, Data: valid,
+		})}}}
+		if accepted(t, malformed, nonce, 1, endpoint) {
+			t.Error("the responder accepted a cookie with a nonzero SPI size")
+		}
+		buf := make([]byte, 2048)
+		_ = peer.SetReadDeadline(time.Now().Add(answerBudget))
+		n, _, err := peer.ReadFromUDP(buf)
+		if err != nil || n <= 4 {
+			t.Fatalf("the malformed cookie drew no answer: %d bytes, %v", n, err)
+		}
+		if notify := firstTestNotify(t, buf[4:n]); notify.Type != N_COOKIE || !bytes.Equal(notify.Data, valid) {
+			t.Errorf("the malformed cookie drew notify %d carrying %x, want a fresh cookie %x", notify.Type, notify.Data, valid)
+		}
+	})
 	// RFC 7296 section 2.6: "When one party receives an IKE_SA_INIT request containing a cookie whose contents do not match the value expected, that party MUST ignore the cookie and process the message as if no cookie had been included"
 	// under pressure that is an answer with the cookie a request without one draws
 	buf := make([]byte, 2048)

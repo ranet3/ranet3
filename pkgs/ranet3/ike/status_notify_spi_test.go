@@ -66,3 +66,16 @@ func TestSignatureHashNotifyIgnoresSPI(t *testing.T) {
 		t.Fatalf("valid notification after malformed one was ignored: supported %v, error %v", supported, err)
 	}
 }
+
+func TestStatusNotifySPIInitialContact(t *testing.T) {
+	malformed := RawPayload{Type: PayloadN, Body: EncodeNotify(Notify{
+		Type: N_INITIAL_CONTACT, Protocol: ProtoIKE, SPI: []byte{0, 0, 0, 1},
+	})}
+	good := RawPayload{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_INITIAL_CONTACT})}
+	if _, found := findNotify([]RawPayload{malformed}, N_INITIAL_CONTACT); found {
+		t.Fatal("responder acted on INITIAL_CONTACT with a nonzero SPI size")
+	}
+	if kind, found := findNotify([]RawPayload{malformed, good}, N_INITIAL_CONTACT); !found || kind != N_INITIAL_CONTACT {
+		t.Fatal("responder ignored a valid INITIAL_CONTACT after a malformed one")
+	}
+}

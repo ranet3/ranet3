@@ -1516,6 +1516,9 @@ func usefulInitNotify(m *Message, cookieUsed, groupUsed bool, offered []Transfor
 		if err != nil {
 			continue
 		}
+		if notify.Type == N_COOKIE && len(notify.SPI) != 0 {
+			continue
+		}
 		switch {
 		case notify.Type == N_COOKIE && !cookieUsed:
 			// RFC 7296 section 2.6: "The data associated with this notification MUST be between 1 and 64 octets in length"
