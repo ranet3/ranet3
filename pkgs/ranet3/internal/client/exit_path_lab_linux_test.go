@@ -768,6 +768,8 @@ func TestTUNExitPathLeavesByTheNamedExitAndNoOther(t *testing.T) {
 	})
 }
 
+const pathReloadSweep = time.Hour
+
 func TestReloadWithdrawsSteeredDefaultAfterLocalSIDChanges(t *testing.T) {
 	lab := startPathLab(t, pathSIDA)
 	leaf := lab.nodes[pathLeaf]
@@ -781,6 +783,9 @@ func TestReloadWithdrawsSteeredDefaultAfterLocalSIDChanges(t *testing.T) {
 		t.Helper()
 		next := *leaf.client.config()
 		mode := *next.Cap.Exit
+		table := *next.Cap.Table
+		table.Reconcile = schema.Duration(pathReloadSweep)
+		next.Cap.Table = &table
 		mode.Via = []schema.Addr{schema.AddrFrom(pathSIDW), schema.AddrFrom(via), schema.AddrFrom(pathSIDA)}
 		next.Cap.Exit = &mode
 		if segment.IsValid() {
