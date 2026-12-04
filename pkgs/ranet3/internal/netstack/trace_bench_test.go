@@ -30,7 +30,7 @@ func traced(b *testing.B, m *Mesh, filter TraceFilter, payload int) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	b.Cleanup(feed.Close)
+	b.Cleanup(func() { feed.Close() })
 	go func() {
 		for {
 			select {

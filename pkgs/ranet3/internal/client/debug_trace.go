@@ -85,12 +85,9 @@ func (*clientTrace) Reason() string { return traceStopping }
 
 // Close takes the feed off the mesh and records why the trace ended, the mesh's close where it came first
 func (t *clientTrace) Close(why string) {
-	select {
-	case <-t.feed.Done():
+	if t.feed.Close() {
 		why = traceStopping
-	default:
 	}
-	t.feed.Close()
 	counts := t.feed.Counts()
 	t.events("control.trace.ended", "", slog.String("reason", why),
 		slog.Uint64("recorded", counts.Recorded), slog.Uint64("refused_rate", counts.RefusedRate), slog.Uint64("refused_queue", counts.RefusedQueue))
