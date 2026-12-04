@@ -302,6 +302,10 @@ type switchArm struct {
 	via, uplink bool
 	// other writes another program's chains and rules in the leaf's namespace and answers how to remove them
 	other func(t *testing.T, leaf *netnstest.Thread) func()
+	// matched requires both family-specific rules of the other program to have seen traffic
+	matched bool
+	// canary sends one unmarked packet per family with the switch bypassed and then restored
+	canary []netip.Addr
 	// underlayCut is an arm whose chains take the underlay's mark off ranet3's own packets, so its probes carrying it go nowhere by the uplink
 	underlayCut bool
 	probes      []switchProbe
@@ -636,14 +640,92 @@ func TestKillSwitchLabCrashHelper(t *testing.T) {
 	_, _ = io.Copy(io.Discard, os.Stdin)
 }
 
-// run runs one arm: its state, its other program, then its probes, flows, replies and asks, and checks where each went
+// run runs one arm and checks its probes, optional canary and rule hits
 func (lab *switchLab) run(t *testing.T, arm switchArm) {
 	t.Helper()
 	lab.settle(t, arm)
 	if arm.other != nil {
 		t.Cleanup(arm.other(t, lab.leaf))
 	}
+	if arm.state == switchPresent && len(arm.canary) != 0 {
+		lab.canary(t, arm)
+	}
 	lab.exercise(t, arm)
+	if arm.matched {
+		lab.matched(t)
+	}
+}
+
+func (lab *switchLab) matched(t *testing.T) {
+	t.Helper()
+	var rules []nftables.Installed
+	if err := lab.leaf.Do(func() (err error) {
+		conn, err := nftables.Dial()
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		rules, err = nftables.TableRules(conn, unix.NFPROTO_INET, "otherprogram")
+		return err
+	}); err != nil {
+		t.Fatalf("read the other program's rules: %v", err)
+	}
+	for i := range 2 {
+		spec := fmt.Sprintf("rule %d", i)
+		found := false
+		for _, rule := range rules {
+			if rule.Chain == "out" && rule.Spec == spec {
+				found = true
+				if !rule.Counted || rule.Packets == 0 {
+					t.Errorf("the other program's %s matched %d packets, want at least one", spec, rule.Packets)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("the other program's %s was not read back", spec)
+		}
+	}
+}
+
+func (lab *switchLab) canary(t *testing.T, arm switchArm) {
+	t.Helper()
+	send := func(want bool) {
+		rulesDrain(lab.farCapture)
+		for _, destination := range arm.canary {
+			lab.probe++
+			id := lab.probe
+			var outcome rulesOutcome
+			err := lab.leaf.Do(func() error {
+				fd, sent, err := rulesSend(rulesProbe{destination: destination, socket: rulesUnbound}, "udp", id)
+				outcome = sent
+				if fd >= 0 {
+					_ = unix.Close(fd)
+				}
+				return err
+			})
+			if err != nil {
+				t.Errorf("send the other program's canary to %s: %v", destination, err)
+			}
+			seen, _ := switchDrain(lab.farCapture)
+			_, onUplink := seen[rulesKey{"udp", id}]
+			if onUplink != want || want && outcome != rulesSent {
+				t.Errorf("the other program's canary to %s was %s, out of the uplink %v, want %v", destination, outcome, onUplink, want)
+			}
+		}
+	}
+	switchMode(t, lab.d, arm.forward, arm.inbound, arm.unaddressed, arm.unlisted, arm.via, true)
+	restored := false
+	defer func() {
+		if !restored {
+			switchMode(t, lab.d, arm.forward, arm.inbound, arm.unaddressed, arm.unlisted, arm.via, false)
+		}
+	}()
+	waitFor(t, convergeBudget, "the canary's fallback to be off", func() bool { return lab.switchStatus() == "off" })
+	send(true)
+	switchMode(t, lab.d, arm.forward, arm.inbound, arm.unaddressed, arm.unlisted, arm.via, false)
+	restored = true
+	waitFor(t, convergeBudget, "the canary's fallback to pass again", func() bool { return lab.switchStatus() == string(kernel.FallbackPassing) })
+	send(false)
 }
 
 // exercise sends the arm's probes, flows, replies and asks over the leaf as it stands, and checks where each went. Once the tun is gone, and
@@ -1427,7 +1509,7 @@ func TestTUNKillSwitchHoldsUnderOtherProgramsChains(t *testing.T) {
 		{name: "R1, a restore of the connection's mark at mangle guarded on an unmarked packet", other: otherProgram(otherChain(route, output, mangle), false, slices.Concat(unmarked(), ctMark))},
 		{name: "R2, a full restore of the connection's mark at 400", underlayCut: true, other: otherProgram(otherChain(route, output, 400), false, ctMark)},
 		{name: "M1, a socket's own mark 0x1"},
-		{name: "M2, a route chain marking unmarked packets at mangle - 5", other: otherProgram(otherChain(route, output, mangle-5), true, slices.Concat(unmarked(), setMark(switchOtherMark)))},
+		{name: "M2, a route chain marking unmarked packets at mangle - 5", other: otherProgram(otherChain(route, output, mangle-5), true, slices.Concat(unmarked(), setMark(switchOtherMark))), canary: []netip.Addr{switchAt(4).internet, switchAt(6).internet}},
 		{name: "M3, a route chain overwriting every mark at mangle + 5", underlayCut: true, other: otherProgram(otherChain(route, output, mangle+5), true, setMark(switchOtherMark))},
 		{name: "M5, a route chain clearing every mark at mangle", underlayCut: true, other: otherProgram(otherChain(route, output, mangle), false, setMark(0))},
 		{name: "M5z, a route chain marking unmarked packets at 2147483647", other: otherProgram(otherChain(route, output, 2147483647), true, slices.Concat(unmarked(), setMark(switchOtherMark)))},
@@ -1515,7 +1597,7 @@ func TestTUNKillSwitchHoldsInModeThree(t *testing.T) {
 			lab.run(t, switchArm{state: state, via: true, forward: []string{exitBridge}, flows: switchForwardedFlows(state, true), replies: switchReplies(false, true)})
 		})
 		t.Run(pathState(state)+", M2, a route chain marking unmarked packets at mangle - 5", func(t *testing.T) {
-			lab.run(t, switchArm{state: state, via: true, other: m2, probes: switchChainProbes(false)})
+			lab.run(t, switchArm{state: state, via: true, other: m2, probes: switchChainProbes(false), canary: []netip.Addr{switchAt(4).internet, switchAt(6).internet}})
 		})
 		t.Run(pathState(state)+", fallback = \"uplink\" written", func(t *testing.T) {
 			lab.run(t, switchArm{state: state, via: true, uplink: true, probes: switchUplinkProbes(state)})
@@ -1550,12 +1632,13 @@ func TestTUNKillSwitchHoldsUnderNATAtOutput(t *testing.T) {
 	var probes []switchProbe
 	for _, family := range []int{4, 6} {
 		uplink := rulesHost[family].uplink.Addr()
-		rules = append(rules, destinationTranslation(uplink, exitLabHost[family].internet.Addr()))
+		translation := destinationTranslation(uplink, exitLabHost[family].internet.Addr())
+		rules = append(rules, slices.Insert(translation, len(translation)-1, nftables.Expression("counter", nil)))
 		probes = append(probes, switchFrom(uplink, rulesUnbound, 0, switchKept, "udp", "tcp"), switchFrom(uplink, rulesOnUplink, 0, switchKept, "udp", "tcp"))
 	}
 	for _, state := range switchStates {
 		t.Run(string(state), func(t *testing.T) {
-			lab.run(t, switchArm{state: state, probes: probes, other: otherProgram(otherChain("nat", unix.NF_INET_LOCAL_OUT, -100), false, rules...)})
+			lab.run(t, switchArm{state: state, probes: probes, matched: true, other: otherProgram(otherChain("nat", unix.NF_INET_LOCAL_OUT, -100), false, rules...)})
 		})
 	}
 }
@@ -1569,7 +1652,8 @@ func TestTUNKillSwitchHoldsWhenADestinationChangesAfterTheTun(t *testing.T) {
 	var probes []switchProbe
 	for _, family := range []int{4, 6} {
 		at := switchAt(family)
-		translations = append(translations, destinationTranslation(at.peer, at.internet))
+		translation := destinationTranslation(at.peer, at.internet)
+		translations = append(translations, slices.Insert(translation, len(translation)-1, nftables.Expression("counter", nil)))
 		proto := uint8(unix.NFPROTO_IPV6)
 		if family == 4 {
 			proto = unix.NFPROTO_IPV4
@@ -1577,19 +1661,20 @@ func TestTUNKillSwitchHoldsWhenADestinationChangesAfterTheTun(t *testing.T) {
 		marks = append(marks, slices.Concat(
 			nftables.MetaCompare(unix.NFT_META_OIFNAME, unix.NFT_CMP_EQ, rulesTUN), nftables.NFProto(proto),
 			[][]byte{nftables.DestinationLoad(proto), nftables.Expression("cmp", nftables.Compare(unix.NFT_CMP_EQ, netlink.AddressBytes(at.peer)))},
+			[][]byte{nftables.Expression("counter", nil)},
 			setMark(switchOtherMark)))
 		for _, socket := range []rulesSocket{rulesUnbound, rulesFromOverlay, rulesFromUplink, rulesOnUplink} {
 			probes = append(probes, switchFrom(at.peer, socket, 0, switchKept, "udp", "tcp"))
 		}
 	}
 	arms := []switchArm{
-		{name: "NM, NAT at output after the tun", other: otherProgram(otherChain("nat", unix.NF_INET_LOCAL_OUT, -100), false, translations...)},
-		{name: "NMm, a route chain marking a packet routed into the tun", other: otherProgram(otherChain("route", unix.NF_INET_LOCAL_OUT, -150), true, marks...)},
+		{name: "NM, NAT at output after the tun", matched: true, other: otherProgram(otherChain("nat", unix.NF_INET_LOCAL_OUT, -100), false, translations...)},
+		{name: "NMm, a route chain marking a packet routed into the tun", canary: []netip.Addr{switchAt(4).peer, switchAt(6).peer}, other: otherProgram(otherChain("route", unix.NF_INET_LOCAL_OUT, -150), true, marks...)},
 	}
 	for _, state := range switchStates {
 		for _, arm := range arms {
 			t.Run(arm.name+", "+string(state), func(t *testing.T) {
-				arm.state, arm.probes = state, probes
+				arm.state, arm.probes, arm.matched = state, probes, arm.name == "NM, NAT at output after the tun" || !state.tunGone()
 				lab.run(t, arm)
 			})
 		}
