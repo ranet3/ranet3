@@ -215,10 +215,27 @@ func judgeLookup(underlay bool, answer BatchAnswer, tun string) (string, bool) {
 	}
 	route := answer.Route
 	text := "table " + schema.TableID(route.Table).String()
+	selected := -1
+	for i, hop := range route.NextHops {
+		if hop.Dead || hop.LinkDown {
+			continue
+		}
+		if selected < 0 {
+			selected = i
+		}
+		if underlay && hop.Device == tun && route.Table != uint32(schema.TableLocal) ||
+			!underlay && hop.Device != tun {
+			selected = i
+			break
+		}
+	}
+	if selected < 0 && len(route.NextHops) > 0 {
+		selected = 0
+	}
 	onTun := false
-	if len(route.NextHops) > 0 {
-		text += " dev " + route.NextHops[0].Device
-		onTun = route.NextHops[0].Device == tun
+	if selected >= 0 {
+		text += " dev " + route.NextHops[selected].Device
+		onTun = route.NextHops[selected].Device == tun
 	}
 	if underlay {
 		return text, onTun && route.Table != uint32(schema.TableLocal)
