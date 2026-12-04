@@ -492,7 +492,7 @@ func TestTooBigAnswerCountsOnlyOnceQueued(t *testing.T) {
 
 // a packet a segment too large for its next session carries, from a host behind an entry of this node's own that counts as no default, is answered into the tun from its destination
 // in either family and whatever router-id the node holds, as the forwarding decision answers that host
-// packet too big and fragmentation needed draw on the node's cap, and a parameter problem for refused options also draws on the packet source's bucket
+// packet too big, fragmentation needed and a parameter problem for refused options draw on the packet source's bucket and the node's cap
 // each answer counts among the waypoint's answers, and a size answer among those to packets past their session
 // a host only this node's own default reaches, or one under a hold, gets none, since no session leads back to it either
 func TestSegmentCarryingAPacketOfAHostOfThisNodeIsAnsweredIntoTheTun(t *testing.T) {
@@ -520,12 +520,13 @@ func TestSegmentCarryingAPacketOfAHostOfThisNodeIsAnsweredIntoTheTun(t *testing.
 	for _, family := range []int{4, 6} {
 		inner, kind := packets[family], sizeKind[family]
 		cases = append(cases,
-			burst{name: fmt.Sprintf("ipv%d", family), family: family, inner: inner, kind: kind, answers: icmpSourceBurst + 1, tooBig: icmpSourceBurst + 1},
-			burst{name: fmt.Sprintf("ipv%d and a router-id of each family", family), family: family, inner: inner, held: true, kind: kind, answers: icmpSourceBurst + 1, tooBig: icmpSourceBurst + 1},
+			burst{name: fmt.Sprintf("ipv%d", family), family: family, inner: inner, kind: kind, answers: icmpSourceBurst, withheld: 1, tooBig: icmpSourceBurst},
+			burst{name: fmt.Sprintf("ipv%d and a router-id of each family", family), family: family, inner: inner, held: true, kind: kind, answers: icmpSourceBurst, withheld: 1, tooBig: icmpSourceBurst},
 			burst{name: fmt.Sprintf("ipv%d, only this node's own default reaching the host", family), family: family, inner: inner, own: everyone[family], kind: kind},
 			burst{name: fmt.Sprintf("ipv%d, the host under a hold", family), family: family, inner: inner, value: Unreachable, kind: kind},
 		)
 	}
+	cases = append(cases, burst{name: "ipv6, the source's bucket spent", family: 6, inner: packets[6], spent: tooBigSource[6], kind: sizeKind[6], withheld: icmpSourceBurst + 1})
 	cases = append(cases,
 		burst{name: "ipv4 without DF, its options refused", family: 4, inner: misframed, kind: 12, answers: icmpSourceBurst, withheld: 1},
 		burst{name: "ipv4 without DF, its options refused, the destination's bucket spent", family: 4, inner: misframed, spent: tooBigDestination[4], kind: 12, answers: icmpSourceBurst, withheld: 1},
@@ -653,21 +654,25 @@ func TestSegmentPastItsNextSessionNamingNoPacketIsAnsweredAboutItself(t *testing
 
 // a segment too large for its next session that names no packet, from a source behind an entry of this node's own that counts as no default, is answered about itself into the tun
 // from its destination as End rewrote it, the next segment, whatever router-id the node holds, as the forwarding decision answers a packet of this host
+// a spent source bucket withholds it even while the node's cap holds answers
 // a source only this node's own default reaches, or one under a hold, gets none, since no session leads back to it either
 func TestSegmentNamingNoPacketFromAHostOfThisNodeIsAnsweredIntoTheTun(t *testing.T) {
 	after := segAddr("3fff:b:0:206::1")
 	mtu := srv6.MinimumIPv6MTU + srv6.Overhead(2)
 	for _, c := range []struct {
-		name    string
-		own     netip.Prefix
-		value   *Peer
-		held    bool
-		answers int
+		name     string
+		own      netip.Prefix
+		value    *Peer
+		held     bool
+		answers  int
+		spent    bool
+		withheld uint64
 	}{
-		{"a source of this node's own", hostPrefix(steeredFrom), Local, false, 1},
-		{"a source of this node's own and an ipv6 router-id", hostPrefix(steeredFrom), Local, true, 1},
-		{"a source only this node's own default reaches", segPrefix("::/0"), Local, false, 0},
-		{"a source under a hold", hostPrefix(steeredFrom), Unreachable, false, 0},
+		{"a source of this node's own", hostPrefix(steeredFrom), Local, false, 1, false, 0},
+		{"a source of this node's own and an ipv6 router-id", hostPrefix(steeredFrom), Local, true, 1, false, 0},
+		{"a source whose bucket is spent", hostPrefix(steeredFrom), Local, false, 0, true, 1},
+		{"a source only this node's own default reaches", segPrefix("::/0"), Local, false, 0, false, 0},
+		{"a source under a hold", hostPrefix(steeredFrom), Unreachable, false, 0, false, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			session, next := sessionOf(t, mtu)
@@ -676,6 +681,9 @@ func TestSegmentNamingNoPacketFromAHostOfThisNodeIsAnsweredIntoTheTun(t *testing
 			m.setDevice(dev)
 			m.SetAnswerSources(holding(map[int]bool{6: c.held}))
 			m.Routes.Set(netip.Prefix{}, c.own, c.value)
+			if c.spent {
+				spend(t, m, steeredFrom)
+			}
 			outer := steeredThrough(t, udpPacket(tooBigSource[6], tooBigDestination[6], DefaultMTU, false), after)
 			// no next header, RFC 8200 section 4.7, so nothing behind the routing header is a packet with a source to tell
 			outer[40] = 59
@@ -692,6 +700,9 @@ func TestSegmentNamingNoPacketFromAHostOfThisNodeIsAnsweredIntoTheTun(t *testing
 			}
 			for _, answer := range answers {
 				checkICMPv6(t, answer, rewritten, after, 2, 0, uint32(mtu))
+			}
+			if bySource, byNode := m.ICMPWithheld(); bySource != c.withheld || byNode != 0 {
+				t.Errorf("the limits withheld %d answers by source and %d by the node's cap, want %d and 0", bySource, byNode, c.withheld)
 			}
 			if back, sent := sender.packets(t), next.packets(t); len(back)+len(sent) != 0 {
 				t.Errorf("%d answers went back through the mesh and %d segments went on, want none", len(back), len(sent))
