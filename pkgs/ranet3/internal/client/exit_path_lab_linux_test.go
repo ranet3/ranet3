@@ -767,3 +767,46 @@ func TestTUNExitPathLeavesByTheNamedExitAndNoOther(t *testing.T) {
 		}
 	})
 }
+
+func TestReloadWithdrawsSteeredDefaultAfterLocalSIDChanges(t *testing.T) {
+	lab := startPathLab(t, pathSIDA)
+	leaf := lab.nodes[pathLeaf]
+	leaf.client.SetReconciler(ReconcilerOf(lab.routes))
+	old := netip.MustParseAddr("3fff:0:0:e::1")
+	moved := netip.MustParseAddr("3fff:0:0:e::2")
+	for _, sid := range []netip.Addr{old, moved} {
+		leaf.client.Mesh.Routes.Set(netip.Prefix{}, netip.PrefixFrom(sid, 128), netstack.Local)
+	}
+	reload := func(segment netip.Addr, via netip.Addr) {
+		t.Helper()
+		next := *leaf.client.config()
+		mode := *next.Cap.Exit
+		mode.Via = []schema.Addr{schema.AddrFrom(pathSIDW), schema.AddrFrom(via), schema.AddrFrom(pathSIDA)}
+		next.Cap.Exit = &mode
+		if segment.IsValid() {
+			next.Cap.Segment = &srv6.Segments{Local: []srv6.Segment{{SID: schema.AddrFrom(segment), Behavior: srv6.BehaviorEnd}}}
+		} else {
+			next.Cap.Segment = nil
+		}
+		writeConfig(t, leaf.configPath, &next)
+		if err := leaf.ns.Do(func() error { return leaf.client.ReloadFrom(leaf.configPath) }); err != nil {
+			t.Fatalf("reload local SID %s and via %s: %v", segment, via, err)
+		}
+	}
+	reload(old, old)
+	lab.settle(t, true)
+	reload(moved, old)
+	lab.settle(t, false)
+	waitFor(t, convergeBudget, "the replaced SID to take the exit path down", func() bool {
+		path := lab.path(t)
+		return path.Down == old.String() && path.Verdict == "no local SID of its own"
+	})
+	reload(moved, moved)
+	lab.settle(t, true)
+	reload(netip.Addr{}, moved)
+	lab.settle(t, false)
+	waitFor(t, convergeBudget, "the withdrawn SID to take the exit path down", func() bool {
+		path := lab.path(t)
+		return path.Down == moved.String() && path.Verdict == "no local SID of its own"
+	})
+}
