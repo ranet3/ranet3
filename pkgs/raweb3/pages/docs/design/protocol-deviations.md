@@ -1476,12 +1476,12 @@ forwarding decision, so an `End` opens no second path into this host or a
 network behind it.
 
 `End` and `End.DT46` process hop-by-hop and destination options before an SRH.
-They skip an unknown option with action 00, discard without an answer for
-action 01, and answer with Parameter Problem, Code 2 for action 10, including
-multicast destinations. Action 11 answers with Code 2 only for unicast
-destinations. [RFC 8200 section 4.2](https://www.rfc-editor.org/rfc/rfc8200.html#section-4.2)
-defines these actions. A Jumbo Payload option in the first hop-by-hop header
-can describe a packet larger than 65,535 octets. No session carries one.
+They skip an unknown option with action 00, discard without an answer for action
+01, and answer with Parameter Problem, Code 2 for action 10, including multicast
+destinations. Action 11 answers with Code 2 only for unicast destinations.
+[RFC 8200 section 4.2](https://www.rfc-editor.org/rfc/rfc8200.html#section-4.2)
+defines these actions. A Jumbo Payload option in the first hop-by-hop header can
+describe a packet larger than 65,535 octets. No session carries one.
 
 Sending a segment on as above, an `End` cuts an IPv4 packet without DF that the
 segment carries into fragments where the segment is larger than the session to
