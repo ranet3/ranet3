@@ -231,6 +231,13 @@ func NewOnDevice(dev tun.Device) *Mesh {
 	return m
 }
 
+// NewOnDeviceWithMTU is NewOnDevice with set in place of the kernel's tun MTU setter, for a reload test outside this package
+func NewOnDeviceWithMTU(dev tun.Device, set func(name string, mtu int) error) *Mesh {
+	m := NewOnDevice(dev)
+	m.setMTU = set
+	return m
+}
+
 // IntendedTUNName resolves the device identity before NewNamed creates it.
 func IntendedTUNName(name string) string {
 	if name == "" {
