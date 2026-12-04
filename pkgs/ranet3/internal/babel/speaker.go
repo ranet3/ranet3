@@ -485,6 +485,9 @@ func (s *Speaker) adoptOwnLocked(key routeKey, now time.Time) {
 	if key.dest.IsSingleIP() && s.ownsHostLocked(key.dest) {
 		for learned := range s.routes.entries {
 			if learned.dest == key.dest {
+				if selected := s.routes.entries[learned].selected; selected.neighbor != nil {
+					s.routes.releaseReservation(sourceKey{route: learned, routerID: selected.routerID})
+				}
 				delete(s.routes.entries, learned)
 				s.mesh.Routes.Remove(learned.source, learned.dest)
 			}

@@ -156,6 +156,53 @@ func TestRouteToAHostAddressOfThisNodeFromASourceIsDropped(t *testing.T) {
 	}
 }
 
+func TestAssigningLocalHostReleasesSiblingReservation(t *testing.T) {
+	fabric := newRoutedFabric(t, Config{}, Routes{}, true, "a-b")
+	a := fabric.speakers["a"]
+	dest := netip.MustParsePrefix("2001:db8:5::1/128")
+	source := netip.MustParsePrefix("2001:db8:9::/48")
+	key := routeKey{source: source, dest: dest}
+
+	a.mu.Lock()
+	a.routes.sourcesByPeer["b"] = maxSourcesPerNeighbor - 1
+	a.mu.Unlock()
+	fabric.offer("a", "b", "b", key, 1, 1)
+	a.mu.Lock()
+	entry := a.routes.entries[key]
+	var selected routeSelection
+	if entry != nil {
+		selected = entry.selected
+	}
+	index := sourceKey{route: key, routerID: selected.routerID}
+	reserved := a.routes.sources[index] != nil && a.routes.sources[index].reserved
+	charge := a.routes.sourcesByPeer["b"]
+	a.mu.Unlock()
+	if selected.neighbor != a.neighbors["b"] || !reserved || charge != maxSourcesPerNeighbor {
+		t.Fatalf("the route selected via b with reservation %t and charge %d, want a selected reservation at the share limit", reserved, charge)
+	}
+
+	a.SetAssigned([]netip.Addr{dest.Addr()})
+	a.mu.Lock()
+	_, learned := a.routes.entries[key]
+	_, reservation := a.routes.sources[index]
+	charge = a.routes.sourcesByPeer["b"]
+	a.mu.Unlock()
+	if learned || reservation || charge != maxSourcesPerNeighbor-1 {
+		t.Fatalf("local assignment left learned %t, reservation %t and charge %d, want none and one free share", learned, reservation, charge)
+	}
+
+	later := routeKey{source: source, dest: netip.MustParsePrefix("2001:db8:6::1/128")}
+	fabric.offer("a", "b", "b", later, 1, 1)
+	a.mu.Lock()
+	entry = a.routes.entries[later]
+	admitted := entry != nil && entry.selected.neighbor == a.neighbors["b"]
+	charge = a.routes.sourcesByPeer["b"]
+	a.mu.Unlock()
+	if !admitted || charge != maxSourcesPerNeighbor {
+		t.Errorf("the later route was admitted %t with charge %d, want admission at the share limit", admitted, charge)
+	}
+}
+
 // Sourced local ownership covers only its source. A learned route to the same
 // destination from a disjoint source must remain usable across adoption and
 // later updates.
