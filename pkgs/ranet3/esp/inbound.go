@@ -119,8 +119,7 @@ func (p *AuthenticatedPacket) commitLocked() {
 		}
 		if !p.sa.byteRekey && p.sa.onByteRekey != nil &&
 			(p.Err == ErrByteLimit || p.sa.bytes >= p.sa.byteLimit-p.sa.byteLimit/10) {
-			p.sa.byteRekey = true
-			p.sa.onByteRekey()
+			p.sa.byteRekey = p.sa.onByteRekey()
 		}
 	}
 }

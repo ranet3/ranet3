@@ -271,7 +271,10 @@ func TestHeldReplacementTakesTheOutboundSA(t *testing.T) {
 	t.Run("spent", func(t *testing.T) {
 		tun, old, next := heldTunnel(t)
 		var asks atomic.Int32
-		tun.rekey = func() { asks.Add(1) }
+		tun.rekey = func() bool {
+			asks.Add(1)
+			return true
+		}
 		var told []uint32
 		tun.spent = func(spi uint32) { told = append(told, spi) }
 		for range 3 {
@@ -303,7 +306,10 @@ func TestHeldReplacementTakesTheOutboundSA(t *testing.T) {
 	t.Run("cancel between a spent reservation and its promotion", bubble.Run(func(t *testing.T) {
 		tun, old, next := heldTunnel(t)
 		var asks atomic.Int32
-		tun.rekey = func() { asks.Add(1) }
+		tun.rekey = func() bool {
+			asks.Add(1)
+			return true
+		}
 		var told []uint32
 		tun.spent = func(spi uint32) { told = append(told, spi) }
 		met := tun.sas.Load()
@@ -329,10 +335,13 @@ func TestHeldReplacementTakesTheOutboundSA(t *testing.T) {
 	t.Run("ask skipped during the hold before a cancel", bubble.Run(func(t *testing.T) {
 		tun, old, next := heldTunnel(t)
 		var asks atomic.Int32
-		tun.rekey = func() { asks.Add(1) }
+		tun.rekey = func() bool {
+			asks.Add(1)
+			return true
+		}
 		tun.spent = func(uint32) {}
 		// an ask past the sequence mark while the replacement waits
-		if tun.requestRekey() {
+		if tun.requestRekey(nil) {
 			t.Error("an ask while the replacement waits reported a rekey started")
 		}
 		synctest.Wait()
@@ -424,10 +433,16 @@ type handlerSession struct {
 	asked         int
 	spent         []uint32
 	failed        []error
+	rekeyResults  []error
 }
 
 func (h *handlerSession) RekeyChildProactively() error {
 	h.asked++
+	if len(h.rekeyResults) != 0 {
+		err := h.rekeyResults[0]
+		h.rekeyResults = h.rekeyResults[1:]
+		return err
+	}
 	return errSessionRekeyRefused
 }
 
@@ -498,7 +513,10 @@ func TestHeldReplacementSilencesTheAskPastTheMark(t *testing.T) {
 		tun, _, next := heldTunnel(t)
 		tun.askJitter = func(time.Duration) time.Duration { return 0 }
 		var asks atomic.Int32
-		tun.rekey = func() { asks.Add(1) }
+		tun.rekey = func() bool {
+			asks.Add(1)
+			return true
+		}
 		for range 3 {
 			if _, err := tun.reserve(1 << 30); err != nil {
 				t.Fatal(err)
@@ -530,14 +548,17 @@ func TestHoldBeforeTheAsksGoroutineRunsSilencesTheAsk(t *testing.T) {
 	primed := -int64(rekeyAskInterval)
 	tun.askedAt.Store(primed)
 	var asks atomic.Int32
-	tun.rekey = func() { asks.Add(1) }
+	tun.rekey = func() bool {
+		asks.Add(1)
+		return true
+	}
 	tun.spent = func(uint32) {}
 	var launched []func()
 	tun.launchAsk = func(ask func()) { launched = append(launched, ask) }
 	if err := tun.install(old); err != nil {
 		t.Fatal(err)
 	}
-	if !tun.requestRekey() || len(launched) != 1 {
+	if !tun.requestRekey(nil) || len(launched) != 1 {
 		t.Fatalf("the ask did not start, %d launched", len(launched))
 	}
 	if err := tun.hold(next); err != nil {
@@ -707,7 +728,10 @@ func TestDeletedChildSAAsksForReplacementInsteadOfFailingHard(t *testing.T) {
 	child := tunnelChild(1)
 	tunnel := &tunnel{}
 	asked := make(chan struct{}, 4)
-	tunnel.rekey = func() { asked <- struct{}{} }
+	tunnel.rekey = func() bool {
+		asked <- struct{}{}
+		return true
+	}
 	if err := tunnel.install(child); err != nil {
 		t.Fatal(err)
 	}
@@ -733,7 +757,7 @@ func TestReplacementChildSARequestsDoNotPileUp(t *testing.T) {
 	entered := make(chan struct{}, 128)
 	release := make(chan struct{})
 	var running, peak atomic.Int32
-	tunnel.rekey = func() {
+	tunnel.rekey = func() bool {
 		n := running.Add(1)
 		for {
 			if seen := peak.Load(); seen >= n || peak.CompareAndSwap(seen, n) {
@@ -743,6 +767,7 @@ func TestReplacementChildSARequestsDoNotPileUp(t *testing.T) {
 		entered <- struct{}{}
 		<-release
 		running.Add(-1)
+		return true
 	}
 	for range 100 {
 		if _, err := tunnel.reserve(1); !errors.Is(err, errNoChildSA) {
@@ -781,7 +806,10 @@ func TestWithdrawnChildSAAsksOnceForItsReplacement(t *testing.T) {
 			tunnel := &tunnel{started: time.Now()}
 			tunnel.askedAt.Store(-int64(rekeyAskInterval))
 			var asks atomic.Int32
-			tunnel.rekey = func() { asks.Add(1) }
+			tunnel.rekey = func() bool {
+				asks.Add(1)
+				return true
+			}
 			var queued []func()
 			tunnel.launchAsk = func(ask func()) { queued = append(queued, ask) }
 			ran := 0
@@ -849,7 +877,10 @@ func TestSpentSequenceSpaceAsksForAReplacementAndKeepsTheSession(t *testing.T) {
 	child := tunnelChild(1)
 	tunnel := &tunnel{}
 	asked := make(chan struct{}, 4)
-	tunnel.rekey = func() { asked <- struct{}{} }
+	tunnel.rekey = func() bool {
+		asked <- struct{}{}
+		return true
+	}
 	if err := tunnel.install(child); err != nil {
 		t.Fatal(err)
 	}
@@ -884,7 +915,7 @@ func TestSpentSequenceSpaceAsksForAReplacementAndKeepsTheSession(t *testing.T) {
 func TestSpentSequenceSpaceTellsTheSession(t *testing.T) {
 	child := tunnelChild(1)
 	tunnel := &tunnel{}
-	tunnel.rekey = func() {}
+	tunnel.rekey = func() bool { return true }
 	var told []uint32
 	tunnel.spent = func(spi uint32) { told = append(told, spi) }
 	if err := tunnel.install(child); err != nil {
@@ -905,7 +936,7 @@ func TestSpentSequenceSpaceTellsTheSession(t *testing.T) {
 // a reservation refused for a reason that ends the session tells the session why, and one refused for a missing or spent SA does not
 func TestFatalReservationTellsTheSession(t *testing.T) {
 	tunnel := &tunnel{}
-	tunnel.rekey = func() {}
+	tunnel.rekey = func() bool { return true }
 	var failed []error
 	tunnel.failed = func(err error) { failed = append(failed, err) }
 	if _, err := tunnel.reserve(1); !errors.Is(err, errNoChildSA) {
@@ -940,7 +971,10 @@ func TestFirstAskPastTheSequenceMarkWaitsItsJitter(t *testing.T) {
 		return markDelay
 	}
 	asked := make(chan time.Time, 8)
-	tunnel.rekey = func() { asked <- time.Now() }
+	tunnel.rekey = func() bool {
+		asked <- time.Now()
+		return true
+	}
 	if err := tunnel.install(tunnelChild(1)); err != nil {
 		t.Fatal(err)
 	}
