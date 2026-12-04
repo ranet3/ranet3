@@ -163,8 +163,9 @@ func candidateList(stored []trustdoc.CompromisedKey, revoked []config.RevokedKey
 	return list, entries, nil
 }
 
-func raiseFloors(list, entries []trustdoc.CompromisedKey, offered *TrustHeld) {
-	if offered == nil {
+func raiseFloors(list, entries []trustdoc.CompromisedKey, offered *TrustHeld, floor trustdoc.Family) {
+	// an F below the signature floor is refused (D26) and changes no durable trust state
+	if offered == nil || !offered.Verified.Key.Meets(floor) {
 		return
 	}
 	for _, entry := range entries {
@@ -262,7 +263,7 @@ func rowRefuses(row trustdoc.Row, start bool, held, offered *TrustHeld, floor, e
 			return true
 		}
 		return !start && floor == 0 && entry == 0
-	case trustdoc.C1, trustdoc.D1, trustdoc.D5, trustdoc.D6, trustdoc.D12, trustdoc.D14, trustdoc.D16, trustdoc.D19, trustdoc.D23:
+	case trustdoc.C1, trustdoc.D1, trustdoc.D5, trustdoc.D6, trustdoc.D12, trustdoc.D14, trustdoc.D16, trustdoc.D19, trustdoc.D23, trustdoc.D25, trustdoc.D26:
 		return true
 	}
 	return false
@@ -366,6 +367,10 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 	if err != nil {
 		return TrustResult{}, err
 	}
+	signatureFloor, err := cfg.Auth.SignatureFloor()
+	if err != nil {
+		return TrustResult{}, err
+	}
 	list, entries, err := candidateList(previous.List, cfg.Auth.Revoked)
 	if err != nil {
 		result.Row, result.Failure = trustdoc.C1, err.Error()
@@ -400,7 +405,7 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 			result.Offered = &TrustHeld{Signed: body, Verified: verified, ReadAt: time.Now().UTC()}
 		}
 	}
-	raiseFloors(list, entries, result.Offered)
+	raiseFloors(list, entries, result.Offered, signatureFloor)
 	var floor, entryHeight uint64
 	var eligibleSigner, compromised bool
 	if result.Held != nil {
@@ -420,7 +425,7 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 			}
 		}
 	}
-	input := trustdoc.OrderInput{Start: start, Held: verifiedTrust(result.Held), Offered: verifiedTrust(result.Offered), HeldSignerEligible: eligibleSigner, HeldSignerCompromised: compromised, Floor: floor, EntryHeight: entryHeight, Overlap: overlap != nil}
+	input := trustdoc.OrderInput{Start: start, Held: verifiedTrust(result.Held), Offered: verifiedTrust(result.Offered), HeldSignerEligible: eligibleSigner, HeldSignerCompromised: compromised, Floor: floor, EntryHeight: entryHeight, Overlap: overlap != nil, SignatureFloor: signatureFloor}
 	if !input.Overlap {
 		err := checkTrustBase(cfg)
 		if err == nil && checks != nil && checks.Base != nil {
@@ -478,8 +483,14 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 	}
 	result.Row = trustdoc.Order(input)
 	result.Decision = result.Row
+	switch result.Row {
+	case trustdoc.D25:
+		result.Failure = fmt.Sprintf("stored snapshot signed by a %s key below the signature floor %s", result.Held.Verified.Key.Family(), signatureFloor)
+	case trustdoc.D26:
+		result.Failure = fmt.Sprintf("%s signed by a %s key below the signature floor %s", cfg.Auth.Trust, result.Offered.Verified.Key.Family(), signatureFloor)
+	}
 	if start && rowTakesOffered(result.Row) && result.Held != nil {
-		result.CanFallback = checkMembership(result.Held) == nil
+		result.CanFallback = result.Held.Verified.Key.Meets(signatureFloor) && checkMembership(result.Held) == nil
 	}
 	if start && !rowTakesOffered(result.Row) {
 		result.CanFallback = result.Held != nil && !input.ConfigChecksRefused && !input.Overlap

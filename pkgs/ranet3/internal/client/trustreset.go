@@ -67,6 +67,10 @@ func resetTrust(configPath, dir, digest string, replace func(string, []byte) err
 	if err != nil {
 		return step("1", err.Error())
 	}
+	floor, err := cfg.Auth.SignatureFloor()
+	if err != nil {
+		return step("1", err.Error())
+	}
 	body, err := readTrustBytes(cfg.Auth.Trust, trustdoc.MaxSignedBytes)
 	if errors.Is(err, fs.ErrNotExist) {
 		return refuse("configured file absent")
@@ -84,6 +88,9 @@ func resetTrust(configPath, dir, digest string, replace func(string, []byte) err
 	verified, err := authenticated.Validate()
 	if err != nil {
 		return refuse("not verified")
+	}
+	if !verified.Key.Meets(floor) {
+		return refuse(fmt.Sprintf("%s is signed by a %s key below the signature floor %s", cfg.Auth.Trust, verified.Key.Family(), floor))
 	}
 	if hex.EncodeToString(verified.Digest[:]) != digest {
 		return refuse(fmt.Sprintf("%s has digest %x, not the one given", cfg.Auth.Trust, verified.Digest))

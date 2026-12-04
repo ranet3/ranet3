@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -101,6 +102,43 @@ func TestAuthorityConfigWithoutKeysLoads(t *testing.T) {
 					t.Fatalf("lost existing auth configuration: %+v", cfg.Auth)
 				}
 			})
+		}
+	}
+}
+
+// auth.floor names a family, classical when it is absent, and a pq floor needs
+// a post-quantum key in auth.authority.
+func TestSignatureFloorConfig(t *testing.T) {
+	cfg := Config{
+		Node: identity.MustParse("example/laptop"),
+		Auth: Auth{Keys: []string{"key.pem"}, Trust: "trust.json", Authority: []string{testAuthority}},
+		Link: Link{Port: 13000, Endpoints: []Endpoint{{Serial: "0", Family: "ip4"}}},
+		Dial: Dial{All: true},
+	}
+	for _, floor := range []string{"", "classical"} {
+		cfg.Auth.Floor = floor
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("floor %q over an Ed25519 authority: %v", floor, err)
+		}
+	}
+	cfg.Auth.Floor = "pq"
+	if err := cfg.Validate(); err == nil || err.Error() != "config: auth.floor: trust: signature floor pq needs an authority key of that family" {
+		t.Fatalf("pq floor over an Ed25519 authority: %v", err)
+	}
+	for _, params := range []mldsa.Parameters{mldsa.MLDSA44(), mldsa.MLDSA65(), mldsa.MLDSA87()} {
+		private, err := mldsa.GenerateKey(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Auth.Authority = []string{testAuthority, authorityText(t, private.Public())}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("pq floor over an ML-DSA authority: %v", err)
+		}
+	}
+	for _, floor := range []string{"PQ", "post-quantum", "mldsa87", " pq"} {
+		cfg.Auth.Floor = floor
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "config: auth.floor: ") {
+			t.Fatalf("floor %q: %v", floor, err)
 		}
 	}
 }

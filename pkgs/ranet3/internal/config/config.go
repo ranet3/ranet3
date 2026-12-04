@@ -103,6 +103,8 @@ type Auth struct {
 	Authority []string `yaml:"authority,omitempty" json:"authority,omitempty" toml:"authority,omitempty"`
 	// Revoked lists compromised authority keys and their minimum recovery heights.
 	Revoked []RevokedKey `yaml:"revoked,omitempty" json:"revoked,omitempty" toml:"revoked,omitempty"`
+	// Floor is the least family of a trust snapshot's signer, classical when absent or pq.
+	Floor string `yaml:"floor,omitempty" json:"floor,omitempty" toml:"floor,omitempty"`
 	// Aliases is the ID each peer may present in place of its DN and the ID this node presents to one, see [ike.Aliases]
 	Aliases ike.Aliases `yaml:"aliases,omitempty" json:"aliases,omitzero" toml:"aliases,omitempty"`
 }

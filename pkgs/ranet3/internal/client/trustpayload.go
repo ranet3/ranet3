@@ -85,6 +85,10 @@ func (r *TrustResult) finishTrust(distributionPath, storePath string, absent boo
 		refused("parent")
 	case trustdoc.D12:
 		refused("file of another mesh")
+	case trustdoc.D25:
+		refused("stored signer below floor")
+	case trustdoc.D26:
+		refused("signer below floor")
 	case trustdoc.D11, trustdoc.D13:
 		if absent {
 			refused("configured file absent")
@@ -188,7 +192,7 @@ func (r TrustResult) Status(cfg *config.Config) *control.TrustStatus {
 	if r.Start && r.Row == trustdoc.D24 && held != nil && r.Offered != nil && held.Verified.Payload.Mesh != r.Offered.Verified.Payload.Mesh {
 		return nil
 	}
-	if r.Start && (r.Row == trustdoc.C1 || r.Row == trustdoc.D1 || r.Row == trustdoc.D5 || r.Row == trustdoc.D6 || r.Row == trustdoc.D12 || r.Row == trustdoc.D14 || r.Row == trustdoc.D16 || r.Row == trustdoc.D19 || r.Row == trustdoc.D23 || r.Row == trustdoc.D15 && !r.CanFallback) {
+	if r.Start && (r.Row == trustdoc.C1 || r.Row == trustdoc.D1 || r.Row == trustdoc.D5 || r.Row == trustdoc.D6 || r.Row == trustdoc.D12 || r.Row == trustdoc.D14 || r.Row == trustdoc.D16 || r.Row == trustdoc.D19 || r.Row == trustdoc.D23 || r.Row == trustdoc.D25 || r.Row == trustdoc.D26 || r.Row == trustdoc.D15 && !r.CanFallback) {
 		return nil
 	}
 	status := &control.TrustStatus{Path: cfg.Auth.Trust, Compromised: make([]control.TrustCompromised, 0)}

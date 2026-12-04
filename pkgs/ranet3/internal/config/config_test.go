@@ -1370,7 +1370,7 @@ func fullConfig() Config {
 	retryFirst, retryMax := schema.Duration(7*time.Second), schema.Duration(11*time.Minute)
 	return Config{
 		Node: identity.MustParse("example/laptop"),
-		Auth: Auth{Keys: []string{"key.pem"}, Trust: "trust.json", Authority: []string{testAuthority}, Revoked: []RevokedKey{{Key: testRevokedAuthority, Height: 2}}, Aliases: ike.Aliases{
+		Auth: Auth{Keys: []string{"key.pem"}, Trust: "trust.json", Authority: []string{testAuthority}, Revoked: []RevokedKey{{Key: testRevokedAuthority, Height: 2}}, Floor: "classical", Aliases: ike.Aliases{
 			Remote: ike.RemoteAliases{
 				IP: map[string]identity.Identity{
 					"192.0.2.10":   identity.MustParse("example/gateway:1"),
@@ -1791,7 +1791,7 @@ func TestUnwrittenBlockLeavesNoKey(t *testing.T) {
 		"link":             {oneEndpoint(), []string{"underlay"}},
 		"config":           {Config{Node: laptop, Link: oneEndpoint()}, []string{"dial", "cap", "underlay", "aliases"}},
 		// the tables inside auth.aliases are asked on their own as well, since auth drops the block whole
-		"auth":                {Auth{Keys: []string{"key.pem"}, Trust: "trust.json"}, []string{"aliases"}},
+		"auth":                {Auth{Keys: []string{"key.pem"}, Trust: "trust.json"}, []string{"aliases", "floor"}},
 		"auth aliases":        {ike.Aliases{}, []string{"remote", "local"}},
 		"auth aliases remote": {ike.RemoteAliases{}, []string{"ip", "fqdn", "email", "keyid"}},
 	} {

@@ -18,8 +18,18 @@ type RevokedKey struct {
 
 var ErrAuthorityRevokedOverlap = errors.New("also lists an auth.authority key")
 
+// SignatureFloor is the family auth.floor names, classical when it is absent.
+func (a Auth) SignatureFloor() (trust.Family, error) {
+	floor, err := trust.ParseFamily(a.Floor)
+	if err != nil {
+		return 0, fmt.Errorf("config: auth.floor: %w", err)
+	}
+	return floor, nil
+}
+
 func (a Auth) validateTrustKeys() error {
 	seen := make(map[string]struct{}, len(a.Authority)+len(a.Revoked))
+	keys := make([]trust.AuthorityKey, 0, len(a.Authority))
 	for i, text := range a.Authority {
 		key, err := trust.ParseAuthorityKey(text)
 		if err != nil {
@@ -29,6 +39,7 @@ func (a Auth) validateTrustKeys() error {
 			return fmt.Errorf("config: auth.authority[%d] duplicates a public key", i)
 		}
 		seen[string(key.DER)] = struct{}{}
+		keys = append(keys, key)
 	}
 	if len(a.Revoked) > 64 {
 		return fmt.Errorf("config: auth.revoked has %d entries, at most 64 allowed", len(a.Revoked))
@@ -50,6 +61,13 @@ func (a Auth) validateTrustKeys() error {
 			return fmt.Errorf("config: auth.revoked[%d] %w", i, ErrAuthorityRevokedOverlap)
 		}
 		revoked[der] = struct{}{}
+	}
+	floor, err := a.SignatureFloor()
+	if err != nil {
+		return err
+	}
+	if err := trust.CheckSignatureFloor(floor, keys); err != nil {
+		return fmt.Errorf("config: auth.floor: %w", err)
 	}
 	return nil
 }
