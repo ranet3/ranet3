@@ -143,9 +143,10 @@ type outboundBatch struct {
 // outboundShare is one peer's part of a read
 // count is the packets and fragments the read sends it, bytes what they come to, and mtu the largest packet its session carries, loaded once a read
 type outboundShare struct {
-	count int
-	bytes int
-	mtu   int
+	count   int
+	bytes   int
+	invalid bool
+	mtu     int
 }
 
 // readShare is the peer take was last given in the read with that peer's share of the read so far, and empty before the first take
@@ -836,7 +837,6 @@ func (c *reportedCount) claim(now, next int64) bool {
 func (m *Mesh) dispatchOutbound(b *outboundBatch) {
 	routes := m.Routes
 	generation := uint64(0)
-	valid := true
 	if routes != nil {
 		routes.mu.RLock()
 		generation = routes.generation.Load()
@@ -852,21 +852,25 @@ func (m *Mesh) dispatchOutbound(b *outboundBatch) {
 			}
 			return last.verdict == RoutePeer && last.peer == peer
 		}
-		for i := 0; i < b.n && valid; i++ {
-			if peer := b.peers[i]; peer != nil {
-				valid = current(b.packets[i], peer)
+		for i := range b.n {
+			if peer := b.peers[i]; peer != nil && !current(b.packets[i], peer) {
+				share := b.shares[peer]
+				share.invalid = true
+				b.shares[peer] = share
 			}
 		}
 		for _, fragment := range b.cut.fragments {
-			if valid {
-				valid = current(fragment.raw, fragment.peer)
+			if !current(fragment.raw, fragment.peer) {
+				share := b.shares[fragment.peer]
+				share.invalid = true
+				b.shares[fragment.peer] = share
 			}
 		}
 	}
 	for _, peer := range b.peerOrder {
 		// a peer whose packets of the read were all answered or refused takes no place
 		if share := b.shares[peer]; share.count != 0 {
-			if !valid {
+			if share.invalid {
 				peer.dropped.Add(uint64(share.count))
 			} else if batch := peer.reserveBatchNow(share.count, share.bytes); batch != nil {
 				batch.routes, batch.generation = routes, generation

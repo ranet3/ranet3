@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/bits"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -242,6 +243,7 @@ type peerBatch struct {
 	// routes and generation fence a mesh batch against a later route write
 	routes     *RouteTable
 	generation uint64
+	pairs      []routePair
 	// counted says this batch's packets have already reached p.dropped, so
 	// whoever discards it last leaves the counter alone. Only reserve failure
 	// counts early, because that is where the packet count is still known, and
@@ -272,6 +274,8 @@ type peerBatch struct {
 	// shed is how many sealed packets the delay control dropped from the head of the batch
 	shed int
 }
+
+type routePair struct{ src, dst netip.Addr }
 
 // peerBudget is the room a peer has from a reservation until the transmit that carried it returns
 type peerBudget struct {
@@ -424,6 +428,10 @@ func (p *Peer) reservePlace(count, size, bytes int, control bool) *peerBatch {
 func (b *peerBatch) append(raw []byte, nextHeader byte) {
 	b.raw = append(b.raw, raw)
 	b.headers = append(b.headers, nextHeader)
+	if b.routes != nil {
+		src, dst, _, _ := addrsOf(raw)
+		b.pairs = append(b.pairs, routePair{src, dst})
+	}
 }
 
 func (b *peerBatch) encrypt() {
@@ -491,11 +499,11 @@ func (b *peerBatch) fit(count int) {
 // recycle puts a batch no owner holds any more back in the pool of its slices' room, keeping the slices of a batch no larger than a read
 func (b *peerBatch) recycle() {
 	clear(b.raw)
-	raw, headers := b.raw[:0], b.headers[:0]
+	raw, headers, pairs := b.raw[:0], b.headers[:0], b.pairs[:0]
 	if cap(raw) > conn.IdealBatchSize {
-		raw, headers = nil, nil
+		raw, headers, pairs = nil, nil, nil
 	}
-	*b = peerBatch{raw: raw, headers: headers, done: b.done}
+	*b = peerBatch{raw: raw, headers: headers, pairs: pairs, done: b.done}
 	batchPool(cap(raw)).Put(b)
 }
 
@@ -698,12 +706,24 @@ func (p *Peer) senderLoop() {
 		if routes != nil {
 			routes.mu.RLock()
 			stale := false
+			generation := routes.generation.Load()
+			root := routes.root()
+			var last pairLookup
 			for _, b := range ready {
-				if b.routes != nil && b.generation != b.routes.generation.Load() && b.err == nil && len(b.sealed) > b.shed {
-					p.dropped.Add(uint64(len(b.sealed) - b.shed))
-					b.counted = true
-					b.err = errRouteChanged
-					stale = true
+				if b.routes == nil || b.generation == generation || b.err != nil || len(b.sealed) <= b.shed {
+					continue
+				}
+				for _, pair := range b.pairs[b.shed:] {
+					if pair.src != last.src || pair.dst != last.dst || root != last.root {
+						last.lookup(root, pair.src, pair.dst)
+					}
+					if last.verdict != RoutePeer || last.peer != p {
+						p.dropped.Add(uint64(len(b.sealed) - b.shed))
+						b.counted = true
+						b.err = errRouteChanged
+						stale = true
+						break
+					}
 				}
 			}
 			if stale {
@@ -717,6 +737,7 @@ func (p *Peer) senderLoop() {
 					data = data || (!b.control && len(b.sealed) > b.shed)
 				}
 			}
+			routes.mu.RUnlock()
 		}
 		// the transport's successful prefix is counted only on a generic failure
 		remaining := 0
@@ -728,9 +749,6 @@ func (p *Peer) senderLoop() {
 				}
 			}
 			released += uint64(len(packets))
-		}
-		if routes != nil {
-			routes.mu.RUnlock()
 		}
 		if data && !p.sent.Load() {
 			p.sent.Store(true)

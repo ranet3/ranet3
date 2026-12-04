@@ -196,3 +196,137 @@ func TestPartialSendPassesOverRefusedStaleBatch(t *testing.T) {
 		})
 	}
 }
+
+func TestRetractedRouteKeepsOtherPeerShare(t *testing.T) {
+	for _, when := range []string{"before dispatch", "after dispatch"} {
+		t.Run(when, func(t *testing.T) {
+			m, _, _ := hookedLeaf(t)
+			m.outboundJobs = make(chan *outboundBatch, 1)
+			m.outboundFree = make(chan *outboundBatch, 1)
+			m.outboundWorkerWG.Add(1)
+			go m.outboundWorker()
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			released := false
+			defer func() {
+				if !released {
+					close(release)
+				}
+			}()
+			var sent [2]atomic.Int64
+			var peers [2]*Peer
+			for i := range peers {
+				peers[i] = NewPeer("selected", func(int) (BatchSealer, error) {
+					return func(raw [][]byte, headers []byte, out [][]byte) ([][]byte, error) {
+						if i == 0 && when == "after dispatch" {
+							close(entered)
+							<-release
+						}
+						return cloning(raw, headers, out)
+					}, nil
+				}, func(packets [][]byte) error {
+					sent[i].Add(int64(len(packets)))
+					return nil
+				}, nil)
+			}
+			t.Cleanup(func() {
+				m.Close()
+				for _, peer := range peers {
+					peer.Close()
+				}
+			})
+			for i, peer := range peers {
+				family := 4
+				if i == 1 {
+					family = 6
+				}
+				m.Routes.Set(netip.Prefix{}, hostPrefix(transitFar[family]), peer)
+			}
+			b := newOutboundBatch(2)
+			fill(b, udpPacket(transitOwn[4], transitFar[4], 100, false),
+				udpPacket(transitOwn[6], transitFar[6], 100, false))
+			m.classify(b)
+			if len(b.peerOrder) != 2 {
+				t.Fatalf("the packets did not select two peers: %d", len(b.peerOrder))
+			}
+			if when == "before dispatch" {
+				m.Routes.Set(netip.Prefix{}, hostPrefix(transitFar[4]), Unreachable)
+			}
+			m.dispatchOutbound(b)
+			if when == "after dispatch" {
+				select {
+				case <-entered:
+				case <-time.After(routeBarrierTimeout):
+					t.Fatal("the worker did not reach the encryption barrier")
+				}
+				m.Routes.Set(netip.Prefix{}, hostPrefix(transitFar[4]), Unreachable)
+			}
+			close(release)
+			released = true
+			m.Close()
+			for _, peer := range peers {
+				waitForBudget(t, peer)
+			}
+			for i, want := range []int64{0, 1} {
+				if got := sent[i].Load(); got != want {
+					t.Errorf("peer %d sent %d packets, want %d", i, got, want)
+				}
+				if got := peers[i].Dropped(); got != uint64(1-want) {
+					t.Errorf("peer %d dropped %d packets, want %d", i, got, 1-want)
+				}
+			}
+		})
+	}
+}
+
+func TestRouteWriteWhileTransportBlocked(t *testing.T) {
+	m, _, _ := hookedLeaf(t)
+	m.outboundJobs = make(chan *outboundBatch, 1)
+	m.outboundFree = make(chan *outboundBatch, 1)
+	m.outboundWorkerWG.Add(1)
+	go m.outboundWorker()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var sent atomic.Int64
+	peer := NewPeer("selected", func(int) (BatchSealer, error) {
+		return cloning, nil
+	}, func(packets [][]byte) error {
+		close(entered)
+		<-release
+		sent.Add(int64(len(packets)))
+		return nil
+	}, nil)
+	t.Cleanup(func() {
+		m.Close()
+		peer.Close()
+	})
+	dst := transitFar[6]
+	m.Routes.Set(netip.Prefix{}, hostPrefix(dst), peer)
+	b := newOutboundBatch(1)
+	fill(b, udpPacket(transitOwn[6], dst, 100, false))
+	m.classify(b)
+	m.dispatchOutbound(b)
+	select {
+	case <-entered:
+	case <-time.After(routeBarrierTimeout):
+		close(release)
+		t.Fatal("the send did not enter the transport")
+	}
+	written := make(chan struct{})
+	go func() {
+		m.Routes.Set(netip.Prefix{}, hostPrefix(dst), Unreachable)
+		close(written)
+	}()
+	select {
+	case <-written:
+	case <-time.After(routeBarrierTimeout):
+		t.Error("the route write waited for the blocked transport")
+	}
+	close(release)
+	<-written
+	m.Close()
+	waitForBudget(t, peer)
+	if got := sent.Load(); got != 1 {
+		t.Errorf("the transport already started but sent %d packets, want 1", got)
+	}
+}
