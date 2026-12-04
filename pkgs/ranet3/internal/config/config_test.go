@@ -1406,6 +1406,7 @@ func fullConfig() Config {
 				Replay: &replay,
 				Rekey: ike.Rekey{
 					Child:  &child,
+					Bytes:  123456789,
 					IKE:    &rekeyIKE,
 					Margin: &margin,
 					Jitter: &jitter,

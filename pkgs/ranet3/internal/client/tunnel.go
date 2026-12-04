@@ -40,7 +40,8 @@ type tunnel struct {
 	rekeying     atomic.Bool
 	rekey        func()
 	// spent tells the session the outbound SA named by its inbound SPI has run out of sequence numbers
-	spent func(uint32)
+	byteSpent func(uint32)
+	spent     func(uint32)
 	// failed tells the session a reservation was refused for a reason that ends it
 	failed func(error)
 	// askedAt is nanoseconds since started, read through time.Since so it
@@ -76,17 +77,16 @@ var errNoChildSA = errors.New("peer has no active Child SA")
 // the session, which deletes the IKE SA, ends Run, drops the babel peer and
 // withdraws every route through it.
 //
-// Two refusals are not. A peer may delete the Child SA and keep the IKE SA
-// (RFC 7296 section 1.4.1), and a non-ESN SA may run out of sequence numbers,
-// which RFC 4303 section 3.3.3 makes a refusal to send rather than a failure
-// of anything else. Both leave the IKE SA to the session with a replacement
-// already asked for, and section 1.3.1 is explicit about the answer: "A failed
+// These refusals are not. A peer may delete the Child SA and keep the IKE SA
+// (RFC 7296 section 1.4.1), and an SA may exhaust its sequence space or byte
+// lifetime, which refuses sends without invalidating the IKE SA. A replacement
+// is asked for, and section 1.3.1 is explicit about the answer: "A failed
 // attempt to create a Child SA SHOULD NOT tear down the IKE SA: there is no
 // reason to lose the work done to set up the IKE SA." A spent SA no rekey
 // replaces is past its lifetime, and the session closes the IKE SA for it as
 // section 2.8 asks.
 func fatalReserveError(err error) bool {
-	return err != nil && !errors.Is(err, errNoChildSA) && !errors.Is(err, esp.ErrSequenceExhausted)
+	return err != nil && !errors.Is(err, errNoChildSA) && !errors.Is(err, esp.ErrSequenceExhausted) && !errors.Is(err, esp.ErrByteLimit)
 }
 
 // dialerWasDropped reports whether a session is ending because the dialer that
@@ -165,6 +165,7 @@ type tunnelSession interface {
 	ChildFailed(error)
 	SetChildHandler(func(esp.ChildSA) error)
 	SetChildRetireHandler(func(uint32) error)
+	ChildBytesSpent(uint32)
 	SetChildReplacementHandler(func(esp.ChildSA) error, func(uint32), func(uint32) bool)
 }
 
@@ -183,6 +184,7 @@ func sessionTunnel(sess tunnelSession, child esp.ChildSA, replayWindow uint32, r
 		}
 	}
 	t.spent = sess.ChildSequenceSpent
+	t.byteSpent = sess.ChildBytesSpent
 	t.failed = sess.ChildFailed
 	if err := t.install(child); err != nil {
 		return nil, err
@@ -208,6 +210,16 @@ func (t *tunnel) place(child esp.ChildSA, hold bool) error {
 		return err
 	}
 	out.SetRekeyCallback(t.askPastTheMark())
+	if child.ByteLimit != 0 {
+		var asked atomic.Bool
+		ask := func() {
+			if asked.CompareAndSwap(false, true) {
+				t.requestRekey()
+			}
+		}
+		out.SetByteRekeyCallback(ask)
+		in.SetByteRekeyCallback(ask)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	inbound := make(map[uint32]*esp.InboundSA)
@@ -297,6 +309,9 @@ func (t *tunnel) reserve(count int) (netstack.BatchSealer, error) {
 		if errors.Is(err, esp.ErrSequenceExhausted) && t.moveOffSpent(current) {
 			return t.reserve(count)
 		}
+		if errors.Is(err, esp.ErrByteLimit) && t.moveOffLimit(current, t.byteSpent) {
+			return t.reserve(count)
+		}
 		if fatalReserveError(err) && t.failed != nil {
 			t.failed(err)
 		}
@@ -304,11 +319,15 @@ func (t *tunnel) reserve(count int) (netstack.BatchSealer, error) {
 	}
 	in := current.inbound[current.outboundSPI]
 	return func(raw [][]byte, nextHeaders []byte, reuse [][]byte) ([][]byte, error) {
+		// retirement is checked before SealBatchInto counts bytes, so an SA retired since the reservation spends no bytes and asks for no rekey
 		if state := t.sas.Load(); state == nil || state.inbound[current.outboundSPI] != in {
 			return nil, errNoChildSA
 		}
 		packets, err := r.SealBatchInto(raw, nextHeaders, reuse)
 		if err != nil {
+			if errors.Is(err, esp.ErrByteLimit) {
+				t.moveOffLimit(current, t.byteSpent)
+			}
 			return nil, err
 		}
 		if state := t.sas.Load(); state == nil || state.inbound[current.outboundSPI] != in {
@@ -323,6 +342,10 @@ func (t *tunnel) reserve(count int) (netstack.BatchSealer, error) {
 // moveOffSpent asks for a rekey where the spent SA is still the outbound one, a cancel that took the replacement first being one such case
 // nothing else asks for a rekey then, since the spent SA left in place is still installed
 func (t *tunnel) moveOffSpent(current *tunnelSAs) bool {
+	return t.moveOffLimit(current, t.spent)
+}
+
+func (t *tunnel) moveOffLimit(current *tunnelSAs, spent func(uint32)) bool {
 	if current.replacement != nil {
 		t.promote(current.replacement)
 	}
@@ -332,8 +355,8 @@ func (t *tunnel) moveOffSpent(current *tunnelSAs) bool {
 	} else {
 		t.requestRekey()
 	}
-	if t.spent != nil {
-		t.spent(current.outboundSPI)
+	if spent != nil {
+		spent(current.outboundSPI)
 	}
 	return moved
 }

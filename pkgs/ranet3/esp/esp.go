@@ -45,8 +45,12 @@ type OutboundSA struct {
 	salt   []byte
 	spi    uint32
 
-	seq     atomic.Uint64 // next sequence number to use, and 0 is never sent (RFC 4303 section 2.2)
-	onRekey func()
+	seq         atomic.Uint64 // next sequence number to use, and 0 is never sent (RFC 4303 section 2.2)
+	onRekey     func()
+	byteLimit   uint64
+	bytes       atomic.Uint64
+	byteRekey   atomic.Bool
+	onByteRekey func()
 }
 
 // ErrSequenceExhausted is returned once a non-ESN SA has no sequence numbers
@@ -81,6 +85,10 @@ func (*noCopy) Lock() {}
 // called concurrently.
 func (o *OutboundSA) SetRekeyCallback(fn func()) { o.onRekey = fn }
 
+// SetByteRekeyCallback installs a one-shot byte lifetime notification.
+// Configure it before sealing concurrently.
+func (o *OutboundSA) SetByteRekeyCallback(fn func()) { o.onByteRekey = fn }
+
 // InboundSA decrypts packets sent to this client's SPI. Authentication checks
 // the replay window before AEAD work. Committing checks it again atomically
 // with advancing the window. AEAD always runs outside the replay mutex.
@@ -90,9 +98,17 @@ type InboundSA struct {
 	salt   []byte
 	spi    uint32
 
-	mu     sync.Mutex
-	window replayWindow
+	mu          sync.Mutex
+	byteLimit   uint64
+	bytes       uint64 // guarded by mu
+	byteRekey   bool
+	onByteRekey func()
+	window      replayWindow
 }
+
+// SetByteRekeyCallback installs a one-shot inbound byte lifetime notification.
+// Configure it before authenticating concurrently.
+func (in *InboundSA) SetByteRekeyCallback(fn func()) { in.onByteRekey = fn }
 
 // AuthenticatedPacket carries an authentication result until its replay check
 // is committed. Receive workers authenticate in parallel, then the ordered
@@ -126,8 +142,9 @@ func NewOutbound(child ChildSA) (*OutboundSA, error) {
 	}
 	return &OutboundSA{
 		aead: aead, params: params,
-		salt: child.OutboundKey[params.keyLen:],
-		spi:  child.RemoteSPI,
+		salt:      child.OutboundKey[params.keyLen:],
+		byteLimit: child.ByteLimit,
+		spi:       child.RemoteSPI,
 	}, nil
 }
 
@@ -138,9 +155,10 @@ func NewInbound(child ChildSA, options ...InboundOption) (*InboundSA, error) {
 	}
 	in := &InboundSA{
 		aead: aead, params: params,
-		salt:   child.InboundKey[params.keyLen:],
-		spi:    child.LocalSPI,
-		window: newReplayWindow(DefaultReplayWindow),
+		salt:      child.InboundKey[params.keyLen:],
+		spi:       child.LocalSPI,
+		window:    newReplayWindow(DefaultReplayWindow),
+		byteLimit: child.ByteLimit,
 	}
 	for _, option := range options {
 		option(in)
@@ -159,6 +177,9 @@ func (o *OutboundSA) Seal(innerIPPacket []byte, nextHeader byte) ([]byte, error)
 		return nil, err
 	}
 	total := o.sealedLen(len(innerIPPacket))
+	if err := o.countBytes(uint64(total)); err != nil {
+		return nil, err
+	}
 	storage := make([]byte, 0, total+o.aead.NonceSize())
 	return o.appendSealed(storage, storage[total:cap(storage)], innerIPPacket, nextHeader, first), nil
 }
@@ -168,6 +189,10 @@ func (o *OutboundSA) Seal(innerIPPacket []byte, nextHeader byte) ([]byte, error)
 // returned range performs the expensive AEAD operations later and in parallel
 // with other ranges.
 func (o *OutboundSA) ReserveSequenceRange(count int) (*SequenceRange, error) {
+	if o.byteLimit != 0 && o.bytes.Load() >= o.byteLimit {
+		o.askByteRekey()
+		return nil, ErrByteLimit
+	}
 	first, end, err := o.reserveSequenceNumbers(count)
 	if err != nil {
 		return nil, err
@@ -261,6 +286,9 @@ func (r *SequenceRange) SealBatchInto(innerIPPackets [][]byte, nextHeaders []byt
 	total := 0
 	for _, packet := range innerIPPackets {
 		total += r.sa.sealedLen(len(packet))
+	}
+	if err := r.sa.countBytes(uint64(total)); err != nil {
+		return nil, err
 	}
 	nonceLen := r.sa.aead.NonceSize()
 	var storage []byte

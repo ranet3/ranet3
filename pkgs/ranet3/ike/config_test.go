@@ -57,6 +57,7 @@ func TestConfiguredCryptoReachesEveryTimer(t *testing.T) {
 	}
 	crypto := Crypto{Rekey: Rekey{
 		Child:  interval(2 * time.Hour),
+		Bytes:  4096,
 		IKE:    interval(8 * time.Hour),
 		Margin: interval(10 * time.Minute),
 		Jitter: interval(2 * time.Minute),
@@ -77,9 +78,12 @@ func TestConfiguredCryptoReachesEveryTimer(t *testing.T) {
 			t.Errorf("%s is %s, want %s", name, got.have, got.want)
 		}
 	}
-	want := RekeyTiming{ChildRekeyInterval: 2 * time.Hour, IKERekeyInterval: 8 * time.Hour, RekeyMargin: 10 * time.Minute, RekeyJitter: 2 * time.Minute,
+	want := RekeyTiming{ChildRekeyInterval: 2 * time.Hour, ChildByteLimit: 4096, IKERekeyInterval: 8 * time.Hour, RekeyMargin: 10 * time.Minute, RekeyJitter: 2 * time.Minute,
 		RekeyRetryInitial: 3 * time.Second, RekeyRetryMax: 30 * time.Second}
 	s := newSession(nil, nil, nil, crypto.Timing(), nil, false, nil)
+	if got := s.timing.ChildByteLimit; got != 4096 {
+		t.Errorf("the Child SA byte limit is %d, want 4096", got)
+	}
 	if s.timing != want {
 		t.Errorf("a session built with the configured timing runs %+v, want %+v", s.timing, want)
 	}

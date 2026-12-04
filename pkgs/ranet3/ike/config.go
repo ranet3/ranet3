@@ -35,6 +35,7 @@ type Crypto struct {
 // through its value, so a fleet does not rekey in lockstep.
 type Rekey struct {
 	Child  *schema.Duration `yaml:"child,omitempty" json:"child,omitempty" toml:"child,omitempty"`
+	Bytes  uint64           `yaml:"bytes,omitempty" json:"bytes,omitempty" toml:"bytes,omitempty"`
 	IKE    *schema.Duration `yaml:"ike,omitempty" json:"ike,omitempty" toml:"ike,omitempty"`
 	Margin *schema.Duration `yaml:"margin,omitempty" json:"margin,omitempty" toml:"margin,omitempty"`
 	Jitter *schema.Duration `yaml:"jitter,omitempty" json:"jitter,omitempty" toml:"jitter,omitempty"`
@@ -56,6 +57,7 @@ func (c Crypto) ReplayWindow() uint32 {
 }
 
 func (c Crypto) ChildInterval() time.Duration { return interval(c.Rekey.Child, DefaultChildRekey) }
+func (c Crypto) ChildByteLimit() uint64       { return c.Rekey.Bytes }
 func (c Crypto) IKEInterval() time.Duration   { return interval(c.Rekey.IKE, DefaultIKERekey) }
 func (c Crypto) Margin() time.Duration        { return interval(c.Rekey.Margin, DefaultRekeyMargin) }
 func (c Crypto) Jitter() time.Duration        { return interval(c.Rekey.Jitter, DefaultRekeyJitter) }
@@ -64,7 +66,7 @@ func (c Crypto) RetryMax() time.Duration      { return interval(c.Rekey.Retry.Ma
 
 // Timing is the rekey schedule a session runs under c
 func (c Crypto) Timing() RekeyTiming {
-	return RekeyTiming{ChildRekeyInterval: c.ChildInterval(), IKERekeyInterval: c.IKEInterval(), RekeyMargin: c.Margin(), RekeyJitter: c.Jitter(),
+	return RekeyTiming{ChildRekeyInterval: c.ChildInterval(), ChildByteLimit: c.ChildByteLimit(), IKERekeyInterval: c.IKEInterval(), RekeyMargin: c.Margin(), RekeyJitter: c.Jitter(),
 		RekeyRetryInitial: c.RetryFirst(), RekeyRetryMax: c.RetryMax()}
 }
 
@@ -72,6 +74,7 @@ func (c Crypto) Timing() RekeyTiming {
 // and the capped exponential backoff after a failed rekey, which for the Child SA holds back the next exchange whichever path asks for it, zero for both delays leaving Run the defaults
 type RekeyTiming struct {
 	ChildRekeyInterval time.Duration
+	ChildByteLimit     uint64
 	IKERekeyInterval   time.Duration
 	RekeyMargin        time.Duration
 	RekeyJitter        time.Duration
