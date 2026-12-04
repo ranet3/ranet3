@@ -38,6 +38,7 @@ import (
 )
 
 var errMeshClosed = errors.New("netstack: mesh closed")
+var errRouteChanged = errors.New("netstack: route changed before send")
 
 type Mesh struct {
 	Routes *RouteTable
@@ -833,15 +834,50 @@ func (c *reportedCount) claim(now, next int64) bool {
 // drops, and every other peer's packets go out on time. The drop is counted
 // per peer.
 func (m *Mesh) dispatchOutbound(b *outboundBatch) {
+	routes := m.Routes
+	generation := uint64(0)
+	valid := true
+	if routes != nil {
+		routes.mu.RLock()
+		generation = routes.generation.Load()
+		root := routes.root()
+		var last pairLookup
+		current := func(raw []byte, peer *Peer) bool {
+			src, dst, _, ok := addrsOf(raw)
+			if !ok {
+				return false
+			}
+			if src != last.src || dst != last.dst || root != last.root {
+				last.lookup(root, src, dst)
+			}
+			return last.verdict == RoutePeer && last.peer == peer
+		}
+		for i := 0; i < b.n && valid; i++ {
+			if peer := b.peers[i]; peer != nil {
+				valid = current(b.packets[i], peer)
+			}
+		}
+		for _, fragment := range b.cut.fragments {
+			if valid {
+				valid = current(fragment.raw, fragment.peer)
+			}
+		}
+	}
 	for _, peer := range b.peerOrder {
 		// a peer whose packets of the read were all answered or refused takes no place
 		if share := b.shares[peer]; share.count != 0 {
-			if batch := peer.reserveBatchNow(share.count, share.bytes); batch != nil {
+			if !valid {
+				peer.dropped.Add(uint64(share.count))
+			} else if batch := peer.reserveBatchNow(share.count, share.bytes); batch != nil {
+				batch.routes, batch.generation = routes, generation
 				b.batches[peer] = batch
 			} else if trace := m.tracer.Load(); trace != nil {
 				trace.refused(b, peer)
 			}
 		}
+	}
+	if routes != nil {
+		routes.mu.RUnlock()
 	}
 	// a full queue waits only while the mesh is open, so Close cannot be held
 	// behind a delivery whose workers have stopped draining

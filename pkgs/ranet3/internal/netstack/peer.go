@@ -239,6 +239,9 @@ type peerBatch struct {
 	raw     [][]byte
 	headers []byte
 	err     error
+	// routes and generation fence a mesh batch against a later route write
+	routes     *RouteTable
+	generation uint64
 	// counted says this batch's packets have already reached p.dropped, so
 	// whoever discards it last leaves the counter alone. Only reserve failure
 	// counts early, because that is where the packet count is still known, and
@@ -685,6 +688,36 @@ func (p *Peer) senderLoop() {
 		var sendErr error
 		// report is a bare path report, which refused only the packets past the path and sent the rest
 		var report *transport.PathMTUError
+		var routes *RouteTable
+		for _, b := range ready {
+			if b.routes != nil {
+				routes = b.routes
+				break
+			}
+		}
+		if routes != nil {
+			routes.mu.RLock()
+			stale := false
+			for _, b := range ready {
+				if b.routes != nil && b.generation != b.routes.generation.Load() && b.err == nil && len(b.sealed) > b.shed {
+					p.dropped.Add(uint64(len(b.sealed) - b.shed))
+					b.counted = true
+					b.err = errRouteChanged
+					stale = true
+				}
+			}
+			if stale {
+				packets = packets[:0]
+				data = false
+				for _, b := range ready {
+					if b.err == errRouteChanged {
+						continue
+					}
+					packets = append(packets, b.sealed[b.shed:]...)
+					data = data || (!b.control && len(b.sealed) > b.shed)
+				}
+			}
+		}
 		// the transport's successful prefix is counted only on a generic failure
 		remaining := 0
 		if len(packets) != 0 {
@@ -696,12 +729,16 @@ func (p *Peer) senderLoop() {
 			}
 			released += uint64(len(packets))
 		}
+		if routes != nil {
+			routes.mu.RUnlock()
+		}
 		if data && !p.sent.Load() {
 			p.sent.Store(true)
 		}
 		for _, b := range ready {
 			lost := len(b.raw) - b.shed
-			if remaining != 0 {
+			// the sent prefix covers only the batches handed to the transport, in their order, so a batch refused for a changed route takes none of it
+			if remaining != 0 && b.err != errRouteChanged {
 				went := min(remaining, len(b.sealed)-b.shed)
 				remaining -= went
 				lost -= went
@@ -739,7 +776,9 @@ func (p *Peer) senderLoop() {
 			b.releaseBudget()
 			if b.err != nil {
 				b.fail(b.err)
-				p.noteSendError(b.err, sealed)
+				if b.err != errRouteChanged {
+					p.noteSendError(b.err, sealed)
+				}
 			}
 			if b.err == nil && b.onResult != nil {
 				if report != nil && b.probe && lost != 0 {
