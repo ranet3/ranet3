@@ -52,10 +52,12 @@ func (t *TracePcap) Write(p TracePacket) error {
 		return fmt.Errorf("a trace record of length %d cannot carry %d bytes of payload", p.Length, len(p.Payload))
 	case p.Time.Before(time.Unix(0, 0)):
 		return fmt.Errorf("a trace record of %v lies before the epoch", p.Time)
+	case uint64(p.Time.Unix()) > (math.MaxUint64-uint64(p.Time.Nanosecond()))/1_000_000_000:
+		return fmt.Errorf("a trace record at %v lies past 64-bit nanoseconds", p.Time)
 	case len(comment) > math.MaxUint16 || !utf8.ValidString(comment):
 		return errors.New("a trace record's fields make no comment of valid UTF-8 within 65535 bytes")
 	}
-	nanoseconds := uint64(p.Time.UnixNano())
+	nanoseconds := uint64(p.Time.Unix())*1_000_000_000 + uint64(p.Time.Nanosecond())
 	var body []byte
 	body = binary.LittleEndian.AppendUint32(body, 0)
 	body = binary.LittleEndian.AppendUint32(body, uint32(nanoseconds>>32))
