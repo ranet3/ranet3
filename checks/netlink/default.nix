@@ -93,20 +93,85 @@ testers.runNixOSTest {
   nodes.machine.boot.kernel.sysctl."net.core.fb_tunnels_only_for_init_net" = 2;
 
   testScript = builtins.readFile ../start-bound/start.py + ''
+    import json
     import re
 
     start_machines()
     machine.wait_for_unit("multi-user.target")
 
-    # The host's own nftables tables, whatever they are. This machine runs the
-    # NixOS firewall through iptables-nft, so four of them are here before
-    # anything under test has run, and the assertion below has to be about this
-    # tool's own name rather than about the ruleset being empty.
-    def foreign():
-        return [t for t in machine.succeed("nft list tables").splitlines() if "ranet3" not in t]
+    def snapshot():
+        machine.wait_until_succeeds('addresses=$(ip -6 -o address show tentative) && test -z "$addresses"', timeout=10)
+        commands = {
+            "links": "ip -j link show",
+            "addresses": "ip -j address show",
+            "routes4": "ip -j -4 route show table all",
+            "routes6": "ip -j -6 route show table all",
+            "rules4": "ip -j -4 rule show",
+            "rules6": "ip -j -6 rule show",
+            "tables": "nft -j list tables",
+        }
+        addresses = json.loads(machine.succeed(commands["addresses"]))
+        state = {}
+        for kind, command in commands.items():
+            entries = addresses if kind == "addresses" else json.loads(machine.succeed(command))
+            if kind == "tables":
+                entries = [entry["table"] for entry in entries["nftables"] if "table" in entry]
+            elif kind == "addresses":
+                for link in entries:
+                    for address in link.get("addr_info", []):
+                        address.pop("valid_life_time", None)
+                        address.pop("preferred_life_time", None)
+                        if "flags" in address:
+                            address["flags"] = [flag for flag in address["flags"] if flag not in ("tentative", "dadfailed", "optimistic", "deprecated")]
+            elif kind == "routes6":
+                for route in entries:
+                    route.pop("expires", None)
+            state[kind] = sorted(json.dumps(entry, sort_keys=True) for entry in entries)
+        return state
 
-    before = foreign()
-    print("the host's own tables:", before)
+    before = snapshot()
+
+    machine.succeed("ip link add leak0 type dummy")
+    try:
+        assert snapshot()["links"] != before["links"], "an unlisted link escaped the post-check"
+    finally:
+        machine.succeed("ip link show leak0 >/dev/null && ip link del leak0")
+    assert snapshot() == before, "the link probe changed the machine's network state"
+
+    machine.succeed("ip address add 192.0.2.1/32 dev lo")
+    try:
+        assert snapshot()["addresses"] != before["addresses"], "an unlisted address escaped the post-check"
+    finally:
+        machine.succeed("ip address show dev lo to 192.0.2.1/32 | grep -F 192.0.2.1 && ip address del 192.0.2.1/32 dev lo")
+    assert snapshot() == before, "the address probe changed the machine's network state"
+
+    machine.succeed("ip -6 address add 2001:db8::1/128 dev lo")
+    try:
+        assert snapshot()["addresses"] != before["addresses"], "an unlisted IPv6 address escaped the post-check"
+    finally:
+        machine.succeed("ip -6 address show dev lo to 2001:db8::1/128 | grep -F 2001:db8::1 && ip -6 address del 2001:db8::1/128 dev lo")
+    assert snapshot() == before, "the IPv6 address probe changed the machine's network state"
+
+    machine.succeed("ip -6 route add unreachable 2001:db8::/32")
+    try:
+        assert snapshot()["routes6"] != before["routes6"], "an unlisted IPv6 route escaped the post-check"
+    finally:
+        machine.succeed("ip -6 route show type unreachable 2001:db8::/32 | grep -F 2001:db8::/32 && ip -6 route del unreachable 2001:db8::/32")
+    assert snapshot() == before, "the IPv6 route probe changed the machine's network state"
+
+    machine.succeed("ip -6 address add fe80::9/128 dev lo")
+    try:
+        assigned = snapshot()
+        assert assigned["addresses"] != before["addresses"], "the assigned link-local IPv6 address escaped the post-check"
+        machine.succeed("ip -6 route add local fe80::9/128 dev lo table local proto kernel metric 123")
+        try:
+            assert snapshot()["routes6"] != assigned["routes6"], "a changed route at an assigned link-local destination escaped the post-check"
+        finally:
+            machine.succeed("ip -6 route show table local exact fe80::9/128 | grep -F 'metric 123' && ip -6 route del local fe80::9/128 dev lo table local metric 123")
+        assert snapshot() == assigned, "the assigned link-local route probe changed the machine's network state"
+    finally:
+        machine.succeed("ip -6 address show dev lo to fe80::9/128 | grep -F fe80::9 && ip -6 address del fe80::9/128 dev lo")
+    assert snapshot() == before, "the link-local IPv6 route probe changed the machine's network state"
 
     # each test binary and its package's directory of the source it was built
     # from, where it runs, so its tests read their testdata as they do there
@@ -250,23 +315,8 @@ testers.runNixOSTest {
         missing = [name for name in subtests.get(binary, []) if name not in passed[binary] and not (name in refusable.get(binary, {}) and name in skipped[binary])]
         assert not missing, f"{binary} neither passed these subtests nor skipped them with a refusal refusable holds: {missing}"
 
-    # Nothing the tests wrote may outlive them. A binary that runs
-    # netnstest.Main runs its tests in a network namespace of its own, which goes
-    # with it, so that process, and each one RunIsolated starts, reads the rules,
-    # links and tables read below in its own namespace before it exits and fails
-    # the run on one, but for the down set a namespace a test took for its own
-    # may hold. tun-tests reads its wgt tuns in a namespace of its own above.
-    # What reached the namespace the machine started in, which outlives every
-    # run, is read here.
-    assert "proto 155" not in machine.succeed("ip rule show; ip -6 rule show")
-    machine.fail("ip link show gsocap0")
-    machine.fail("ip link show ranet3")
-    links = machine.succeed("ip -br link")
-    assert "wgt" not in links, f"a wireguard test tun reached the namespace the machine started in:\n{links}"
-    tables = machine.succeed("nft list tables")
-    assert "ranet3" not in tables, f"a table outlived the namespace it was written in:\n{tables}"
-    # And nothing of the host's went with it: the tests write into a namespace
-    # of their own, so the four tables the firewall had are still here.
-    assert foreign() == before, f"the host's own tables changed under the tests: {before} then {foreign()}"
+    after = snapshot()
+    changed = {kind: {"before": sorted(set(before[kind]) - set(after[kind])), "after": sorted(set(after[kind]) - set(before[kind]))} for kind in before if before[kind] != after[kind]}
+    assert not changed, f"tests changed the machine's initial network namespace: {changed}"
   '';
 }
