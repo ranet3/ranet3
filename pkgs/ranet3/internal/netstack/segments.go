@@ -187,14 +187,18 @@ type SegmentCounters struct {
 }
 
 func (m *Mesh) SegmentCounters() SegmentCounters {
+	return m.readSegmentCounters(m.segmentsAnswered.Load, m.segmentsDropped.Load)
+}
+
+func (m *Mesh) readSegmentCounters(loadAnswered, loadDropped func() uint64) SegmentCounters {
 	return SegmentCounters{
 		Forwarded: m.segmentsForwarded.Load(),
 		Delivered: m.segmentsDelivered.Load(),
-		Dropped:   m.segmentsDropped.Load(),
+		Answered:  loadAnswered(),
+		Dropped:   loadDropped(),
 		Steered:   m.segmentsSteered.Load(),
 		Unsteered: m.segmentsUnsteered.Load(),
 		Unrouted:  m.segmentsUnrouted.Load(),
-		Answered:  m.segmentsAnswered.Load(),
 		Egressed:  m.segmentsEgressed.Load(),
 		Refused:   m.segmentsRefused.Load(),
 		NotReady:  m.segmentsNotReady.Load(),
