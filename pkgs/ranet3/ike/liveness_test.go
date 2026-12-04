@@ -2167,10 +2167,14 @@ func testContext() *ikeContext {
 }
 
 func TestAuthenticatedMalformedRequestGetsInvalidSyntax(t *testing.T) {
-	bubble.Run(testAuthenticatedMalformedRequestGetsInvalidSyntax)(t)
+	bubble.Run(func(t *testing.T) { testAuthenticatedMalformedRequestGetsInvalidSyntax(t, 0) })(t)
 }
 
-func testAuthenticatedMalformedRequestGetsInvalidSyntax(t *testing.T) {
+func TestAuthenticatedMalformedFinalRequestGetsInvalidSyntax(t *testing.T) {
+	bubble.Run(func(t *testing.T) { testAuthenticatedMalformedRequestGetsInvalidSyntax(t, maxMessageID) })(t)
+}
+
+func testAuthenticatedMalformedRequestGetsInvalidSyntax(t *testing.T, messageID uint32) {
 	peer := listenPeer(t)
 	peerAddr := peer.LocalAddr().(*net.UDPAddr)
 	mux, err := testNetwork(t).Dial(peerAddr.IP, peerAddr.Port)
@@ -2183,11 +2187,12 @@ func testAuthenticatedMalformedRequestGetsInvalidSyntax(t *testing.T) {
 	const spiR = 0x1112131415161718
 	suite := SASuite{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, PRFID: PRF_HMAC_SHA2_256}
 	ikeCtx := &ikeContext{
-		suite: suite,
-		spiI:  spiI,
-		spiR:  spiR,
-		skei:  make([]byte, 20),
-		sker:  make([]byte, 20),
+		suite:       suite,
+		spiI:        spiI,
+		spiR:        spiR,
+		skei:        make([]byte, 20),
+		sker:        make([]byte, 20),
+		nextPeerMID: messageID,
 	}
 	s := &Session{mux: mux, current: ikeCtx}
 	if err := mux.RegisterIKE(spiI); err != nil {
@@ -2200,7 +2205,7 @@ func testAuthenticatedMalformedRequestGetsInvalidSyntax(t *testing.T) {
 		SPIInitiator: spiI,
 		SPIResponder: spiR,
 		ExchangeType: INFORMATIONAL,
-		MessageID:    0,
+		MessageID:    messageID,
 	}, nil, PayloadN, []byte{0, 0, 0, 3, 0}, make([]byte, 8))
 	if err != nil {
 		t.Fatal(err)

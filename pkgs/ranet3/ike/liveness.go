@@ -1263,9 +1263,10 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 		return false
 	}
 	outer, innerFirst, plaintext := message.outer, message.innerFirst, message.plaintext
+	inner, err := decodeMessagePlaintext(innerFirst, plaintext)
 	// RFC 7296 section 2.2: "In the unlikely event that Message IDs grow too large to fit in 32 bits, the IKE SA MUST be closed or rekeyed."
 	// a request at the last Message ID leaves no next one to expect, so the IKE SA closes rather than take it
-	if matching == nil && nextPeerMID == maxMessageID {
+	if matching == nil && nextPeerMID == maxMessageID && err == nil {
 		if kept {
 			s.endKept(ctx, errMessageIDExhausted, failedMessageID)
 			return false
@@ -1287,7 +1288,6 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 	if !kept && s.mux.AdoptEndpoint(source) {
 		s.emit("ike.endpoint.moved", slog.String("endpoint", source.String()), slog.String("packet", packet))
 	}
-	inner, err := decodeMessagePlaintext(innerFirst, plaintext)
 	if err != nil {
 		// section 2.21.3's "the IKE SA is deleted" names the IKE SA the message came on, so a retained one ends alone, as when the peer answers INVALID_SYNTAX on it
 		// an answer's SA goes before its request ends, since the rekey waiting on that request releases the SA once it ends, and the SA would then not read as retained here
