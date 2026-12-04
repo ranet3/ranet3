@@ -18,6 +18,8 @@ func TestOrderIndependentConditionModel(t *testing.T) {
 	other := mesh
 	other[0]++
 	held := orderSnapshot(4, 1, mesh, nil)
+	classical, pq := orderKeys(t)
+	keys := [...]AuthorityKey{classical, pq}
 	pbt.Check(t, func(ht *hegel.T) {
 		signer := hegel.Draw(ht, pbt.Spanning(0, 2)) // eligible, retired, compromised
 		height := hegel.Draw(ht, pbt.Spanning(0, 8))
@@ -26,6 +28,9 @@ func TestOrderIndependentConditionModel(t *testing.T) {
 		sameDigest := hegel.Draw(ht, pbt.Spanning(0, 1))
 		floor := hegel.Draw(ht, pbt.Spanning(0, 6))
 		entry := hegel.Draw(ht, pbt.Spanning(0, 6))
+		signatureFloor := hegel.Draw(ht, pbt.Spanning(0, 2)) // unset, classical, post-quantum
+		heldFamily := hegel.Draw(ht, pbt.Spanning(0, 1))     // classical, post-quantum
+		offeredFamily := hegel.Draw(ht, pbt.Spanning(0, 1))
 		var offered *Verified
 		if height != 0 {
 			var parent *[32]byte
@@ -45,9 +50,9 @@ func TestOrderIndependentConditionModel(t *testing.T) {
 			if sameDigest == 1 {
 				digest = 1
 			}
-			offered = orderSnapshot(uint64(height), digest, fileMesh, parent)
+			offered = signedBy(keys[offeredFamily], orderSnapshot(uint64(height), digest, fileMesh, parent))
 		}
-		in := OrderInput{Held: held, Offered: offered, HeldSignerEligible: signer == 0, HeldSignerCompromised: signer == 2, Floor: uint64(floor), EntryHeight: uint64(entry)}
+		in := OrderInput{Held: signedBy(keys[heldFamily], held), Offered: offered, HeldSignerEligible: signer == 0, HeldSignerCompromised: signer == 2, Floor: uint64(floor), EntryHeight: uint64(entry), SignatureFloor: Family(signatureFloor)}
 		f := offered != nil
 		sameMesh := f && offered.Payload.Mesh == mesh
 		equalHeight := f && offered.Payload.Height == held.Payload.Height
@@ -56,11 +61,17 @@ func TestOrderIndependentConditionModel(t *testing.T) {
 		parent := next && offered.Payload.Previous != nil && *offered.Payload.Previous == held.Digest
 		twin := equalHeight && offered.Digest == held.Digest
 		bound := max(uint64(floor), uint64(entry))
+		later := f && offered.Payload.Height > held.Payload.Height+1
+		recovers := signer == 2 && floor != 0 && sameMesh && offered.Payload.Height >= bound
+		replaces := recovers || sameMesh && (signer == 0 && (next && parent || later) || signer == 1 && (twin || next && parent || later))
+		pqFloor := signatureFloor == 2
 		conditions := []struct {
 			row   Row
 			holds bool
 		}{
-			{D9, signer == 2 && floor != 0 && sameMesh && offered.Payload.Height >= bound},
+			{D26, pqFloor && f && offeredFamily == 0},
+			{D25, pqFloor && heldFamily == 0 && !replaces},
+			{D9, recovers},
 			{D24, signer == 2},
 			{D13, signer == 0 && !f},
 			{D11, signer == 1 && !f},
@@ -84,7 +95,7 @@ func TestOrderIndependentConditionModel(t *testing.T) {
 			}
 		}
 		if actual := Order(in); expected == "" || actual != expected {
-			ht.Fatalf("signer %d, height %d, mesh %d, parent %d, digest %d, floor %d, entry %d: first row %s, model %s", signer, height, meshChoice, parentChoice, sameDigest, floor, entry, actual, expected)
+			ht.Fatalf("signer %d, height %d, mesh %d, parent %d, digest %d, floor %d, entry %d, signature floor %d, families %d %d: first row %s, model %s", signer, height, meshChoice, parentChoice, sameDigest, floor, entry, signatureFloor, heldFamily, offeredFamily, actual, expected)
 		}
 	})
 }

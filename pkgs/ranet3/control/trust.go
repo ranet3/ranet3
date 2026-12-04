@@ -22,6 +22,8 @@ type TrustStatus struct {
 	Organizations *int               `json:"organizations,omitempty"`
 	Shared        *int               `json:"shared,omitempty"`
 	ReadAt        string             `json:"read_at,omitempty"`
+	Family        string             `json:"family,omitempty"`
+	Floor         string             `json:"floor,omitempty"`
 	Compromised   []TrustCompromised `json:"compromised"`
 	NotPersisted  *TrustUnpersisted  `json:"not_persisted,omitempty"`
 	Reset         *TrustReset        `json:"reset,omitempty"`
@@ -106,6 +108,8 @@ type TrustDebug struct {
 	Digest        string             `json:"digest,omitempty"`
 	Algorithm     string             `json:"algorithm,omitempty"`
 	Key           string             `json:"key,omitempty"`
+	Family        string             `json:"family,omitempty"`
+	Floor         string             `json:"floor,omitempty"`
 	ReadAt        string             `json:"read_at,omitempty"`
 	Nodes         *int               `json:"nodes,omitempty"`
 	Organizations *int               `json:"organizations,omitempty"`

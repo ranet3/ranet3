@@ -58,6 +58,12 @@ func renderTrustNotes(w io.Writer, t *TrustStatus) {
 		}
 		fmt.Fprintf(w, "Trust: %s\n", line)
 	}
+	if t.Floor != "" {
+		fmt.Fprintf(w, "Trust: signature floor %s\n", t.Floor)
+	}
+	if t.Family != "" {
+		fmt.Fprintf(w, "Trust: signer family %s\n", t.Family)
+	}
 	for _, qualifier := range [...]string{t.FloorStatus, t.StoredHeightStatus, t.FileMeshStatus} {
 		if qualifier != "" {
 			fmt.Fprintf(w, "Trust: %s\n", qualifier)
@@ -112,6 +118,12 @@ func RenderTrustDebug(w io.Writer, d TrustDebug) {
 			[]string{"Algorithm", fmt.Sprintf("%s (%d)", d.Algorithm, algorithm)},
 			[]string{"Key", d.Key},
 			[]string{"Read at", d.ReadAt})
+		if d.Floor != "" {
+			rows = append(rows, []string{"Floor", d.Floor})
+		}
+		if d.Family != "" {
+			rows = append(rows, []string{"Family", d.Family})
+		}
 		if d.Nodes != nil && d.Organizations != nil && d.Shared != nil {
 			rows = append(rows, []string{"Nodes", fmt.Sprintf("%d in %d organizations, %d sharing a key", *d.Nodes, *d.Organizations, *d.Shared)})
 		}

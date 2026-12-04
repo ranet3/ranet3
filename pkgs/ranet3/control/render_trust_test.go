@@ -122,3 +122,31 @@ func TestTrustDebugNamesMLDSAAlgorithms(t *testing.T) {
 		}
 	}
 }
+
+func TestTrustSignaturePolicyViews(t *testing.T) {
+	height := uint64(3)
+	status := &TrustStatus{Path: trustPath, Height: &height, Floor: "pq", Family: "pq"}
+	if got := trustLine(status); got != trustPath+", height 3" {
+		t.Fatalf("status row includes configured policy: %q", got)
+	}
+	var notes strings.Builder
+	renderTrustNotes(&notes, status)
+	if got, want := notes.String(), "Trust: signature floor pq\nTrust: signer family pq\n"; got != want {
+		t.Fatalf("policy notes %q, want %q", got, want)
+	}
+	var out strings.Builder
+	RenderTrustDebug(&out, TrustDebug{Path: trustPath, Height: &height, Algorithm: "ML-DSA-65", Floor: "pq", Family: "pq"})
+	for _, line := range []string{"Floor      pq\n", "Family     pq\n"} {
+		if !strings.Contains(out.String(), line) {
+			t.Fatalf("debug view missing %q in %q", line, out.String())
+		}
+	}
+	unset, debug := trustViews(nil, nil, nil, false)
+	notes.Reset()
+	renderTrustNotes(&notes, unset)
+	out.Reset()
+	RenderTrustDebug(&out, debug)
+	if notes.Len() != 0 || strings.Contains(out.String(), "Floor") || strings.Contains(out.String(), "Family") {
+		t.Fatalf("policy shown without a configured floor: notes %q, debug %q", notes.String(), out.String())
+	}
+}

@@ -261,6 +261,64 @@ func TestMLDSAAuthorityKeySets(t *testing.T) {
 	}
 }
 
+func TestAuthorityKeyFamilies(t *testing.T) {
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]any{"ed25519": honestKey("authority", 4).Public(), "p256": p256.Public(), "p384": p384.Public()}
+	for _, set := range []DeviceAlgorithm{MLDSA44, MLDSA65, MLDSA87} {
+		private, _, _ := mldsaFixture(t, set, 11)
+		keys[mustDeviceName(set)] = private.Public()
+	}
+	parsed := make(map[Family][]AuthorityKey)
+	for name, public := range keys {
+		key, err := ParseAuthorityKey(authorityText(t, public))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := Classical
+		if strings.HasPrefix(name, "mldsa") {
+			want = PostQuantum
+		}
+		if key.Family() != want || !key.Meets(Classical) || key.Meets(PostQuantum) != (want == PostQuantum) {
+			t.Fatalf("%s: family %s, want %s", name, key.Family(), want)
+		}
+		parsed[want] = append(parsed[want], key)
+	}
+	if (AuthorityKey{}).Family() != 0 || (AuthorityKey{}).Meets(PostQuantum) {
+		t.Fatal("a key of no known type meets the post-quantum floor")
+	}
+	for _, test := range []struct {
+		text  string
+		floor Family
+	}{{"", Classical}, {"classical", Classical}, {"pq", PostQuantum}} {
+		if floor, err := ParseFamily(test.text); err != nil || floor != test.floor || test.text != "" && floor.String() != test.text {
+			t.Fatalf("floor %q: %s, %v", test.text, floor, err)
+		}
+	}
+	for _, text := range []string{"PQ", "post-quantum", "mldsa87", " pq"} {
+		if floor, err := ParseFamily(text); err == nil {
+			t.Fatalf("floor %q accepted as %s", text, floor)
+		}
+	}
+	if err := CheckSignatureFloor(PostQuantum, parsed[Classical]); err == nil {
+		t.Fatal("post-quantum floor accepted with classical authorities alone")
+	}
+	for _, keys := range [][]AuthorityKey{parsed[PostQuantum][:1], append(parsed[Classical], parsed[PostQuantum][0])} {
+		if err := CheckSignatureFloor(PostQuantum, keys); err != nil {
+			t.Fatalf("post-quantum floor with a post-quantum authority: %v", err)
+		}
+	}
+	if err := CheckSignatureFloor(Classical, parsed[Classical]); err != nil {
+		t.Fatalf("classical floor: %v", err)
+	}
+}
+
 func TestMLDSAAuthorityUnavailableUnderFIPSv1(t *testing.T) {
 	if os.Getenv("GOFIPS140") != "v1.0.0" {
 		t.Skip("requires the pinned FIPS module v1.0.0")

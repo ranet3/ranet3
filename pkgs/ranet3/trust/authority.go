@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"syscall"
 )
 
@@ -82,6 +83,63 @@ func mldsaAuthority(key *mldsa.PublicKey) (coseProfile, bool) {
 		}
 	}
 	return coseProfile{}, false
+}
+
+// Family is a signature family, ordered so that a floor admits its own family
+// and every stronger one. The zero Family sets no floor.
+type Family uint8
+
+const (
+	Classical Family = iota + 1
+	PostQuantum
+)
+
+// ParseFamily reads a configured floor, where empty means classical.
+func ParseFamily(text string) (Family, error) {
+	switch text {
+	case "", "classical":
+		return Classical, nil
+	case "pq":
+		return PostQuantum, nil
+	}
+	return 0, fmt.Errorf("trust: signature floor %q is neither classical nor pq", text)
+}
+
+func (f Family) String() string {
+	switch f {
+	case Classical:
+		return "classical"
+	case PostQuantum:
+		return "pq"
+	}
+	return ""
+}
+
+// Family is read from the key's SubjectPublicKeyInfo type and parameter set,
+// never from a COSE identifier. A key of no known type has none.
+func (k AuthorityKey) Family() Family {
+	switch public := k.Public.(type) {
+	case ed25519.PublicKey, *ecdsa.PublicKey:
+		return Classical
+	case *mldsa.PublicKey:
+		if _, ok := mldsaAuthority(public); ok {
+			return PostQuantum
+		}
+	}
+	return 0
+}
+
+// Meets reports whether the key may sign a snapshot under the floor.
+func (k AuthorityKey) Meets(floor Family) bool {
+	return floor <= Classical || k.Family() >= floor
+}
+
+// CheckSignatureFloor refuses a floor that none of the authority keys meets.
+func CheckSignatureFloor(floor Family, keys []AuthorityKey) error {
+	if floor <= Classical || slices.ContainsFunc(keys, func(key AuthorityKey) bool { return key.Meets(floor) }) {
+		return nil
+	}
+	return fmt.Errorf("trust: signature floor %s needs an authority key of that family", floor)
 }
 
 func LoadAuthorityPrivateKey(path string) (crypto.Signer, AuthorityKey, error) {
