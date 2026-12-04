@@ -396,7 +396,7 @@ func (m *Mesh) decide(frames [][]byte, granted []bool, from *Peer, hold Hold) []
 			verdict = RouteNone
 		}
 		// RFC 1812 section 5.2.2 before any processing, and the host's kernel checks what this node delivers to it
-		if verdict != RouteLocal && version == 4 && !packet.HeaderValid(raw) {
+		if version == 4 && (verdict != RouteLocal || match.Counted && match.Egress && hasOptions(raw)) && !packet.HeaderValid(raw) {
 			m.dropTransit(&tally, transitInvalid, src, dst)
 			if trace != nil {
 				trace.session(from, TraceDrop, transitInvalid, raw)
