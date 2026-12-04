@@ -202,6 +202,22 @@ func TestExitViaRefusalsReachTheLoader(t *testing.T) {
 			t.Errorf("its own SID in the middle in %s was refused: %v", format, err)
 		}
 	}
+	for _, format := range formats {
+		extension, body := middle.file(format)
+		switch format {
+		case "toml":
+			body = strings.Replace(body, `behavior = "End"`, `behavior = "End.DT46"`, 1)
+		case "yaml":
+			body = strings.Replace(body, "behavior: End", "behavior: End.DT46", 1)
+		case "json":
+			body = strings.Replace(body, `"behavior": "End"`, `"behavior": "End.DT46"`, 1)
+		}
+		_, err := load(t, extension, body)
+		want := "config: cap.exit via uses 3fff:b:0:106::1 as a waypoint, but cap.segment local behavior End.DT46 does not forward to the next segment"
+		if err == nil || err.Error() != want {
+			t.Errorf("a decapsulating waypoint in %s was refused with %v, want %q", format, err, want)
+		}
+	}
 	// 16 segments take 304 bytes, which a 1400 byte link leaves under 1280
 	extension, body := viaFixture(sixteen[:16]...).file("toml")
 	if _, err := load(t, extension, strings.Replace(body, "port = 13000\n", "port = 13000\nmtu = 1584\n", 1)); err != nil {

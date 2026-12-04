@@ -1088,6 +1088,50 @@ func TestReloadInstallsTheSegmentTablesItBuilds(t *testing.T) {
 	}
 }
 
+func TestReloadWithdrawsSteeredDefaultAfterLocalSIDChanges(t *testing.T) {
+	const old, moved = "3fff:b:0:106::1", "3fff:b:0:106::2"
+	c, path, reconciler, _ := reloadOf(t, func(cfg *config.Config) {
+		cfg.Overlay = overlayOf("3fff::/20")
+		cfg.Cap.Segment = &srv6.Segments{Local: []srv6.Segment{{SID: schema.MustAddr(old), Behavior: srv6.BehaviorEnd}}}
+	})
+	segmentsOf(t, c)
+	runtime := c.KernelRuntime()
+	defaultRoute := netip.MustParsePrefix("::/0")
+	held := map[netip.Prefix]bool{defaultRoute: true}
+	wakes := 0
+	c.SetReconciler(Reconciler{
+		Table: reconciler.setTable,
+		SegmentsChanged: func() {
+			wakes++
+			if !runtime.LocalSID(netip.MustParseAddr(old)) {
+				delete(held, defaultRoute)
+			}
+		},
+	})
+	if !runtime.LocalSID(netip.MustParseAddr(old)) {
+		t.Fatal("the initial waypoint has no active local SID")
+	}
+	next := *c.config()
+	next.Cap.Segment = &srv6.Segments{Local: []srv6.Segment{{SID: schema.MustAddr(moved), Behavior: srv6.BehaviorEnd}}}
+	writeConfig(t, path, &next)
+	if err := c.ReloadFrom(path); err != nil {
+		t.Fatalf("the replacement was refused: %v", err)
+	}
+	if wakes != 1 || held[defaultRoute] || runtime.LocalSID(netip.MustParseAddr(old)) || !runtime.LocalSID(netip.MustParseAddr(moved)) {
+		t.Errorf("replacement left wakes %d, default %v, old SID %v, new SID %v", wakes, held[defaultRoute], runtime.LocalSID(netip.MustParseAddr(old)), runtime.LocalSID(netip.MustParseAddr(moved)))
+	}
+	held[defaultRoute] = true
+	next = *c.config()
+	next.Cap.Segment = nil
+	writeConfig(t, path, &next)
+	if err := c.ReloadFrom(path); err != nil {
+		t.Fatalf("the withdrawal was refused: %v", err)
+	}
+	if wakes != 2 || held[defaultRoute] || runtime.LocalSID(netip.MustParseAddr(moved)) {
+		t.Errorf("withdrawal left wakes %d, default %v, moved SID %v", wakes, held[defaultRoute], runtime.LocalSID(netip.MustParseAddr(moved)))
+	}
+}
+
 // a steering whose longest list needs another tun MTU applies in place, the device moving with it
 func TestReloadAppliesASteeringThatNeedsAnotherMTU(t *testing.T) {
 	c, path, _, bus := reloadOf(t, func(old *config.Config) {
