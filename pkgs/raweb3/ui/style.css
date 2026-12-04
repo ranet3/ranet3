@@ -134,6 +134,13 @@
   }
 }
 
+/* the words of the docs search on the page, in the sidebar and in the results,
+   at 8:1 in both schemes */
+::highlight(search) {
+  background-color: var(--color-nord-13);
+  color: var(--color-nord-0);
+}
+
 @utility prose-theme {
   /* a word wider than a phone breaks rather than widen the page */
   overflow-wrap: break-word;

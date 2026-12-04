@@ -23,6 +23,7 @@ templ Docs(site ui.Site, doc Content) {
 						@navList(doc.Nav)
 					</nav>
 				</details>
+				@search()
 				<article class="prose prose-theme max-w-3xl">
 					<h1 class="font-mono">{ doc.Title }</h1>
 					@pageLine(doc)
@@ -120,6 +121,29 @@ templ navScript() {
 			});
 		})();
 	</script>
+}
+
+// search is a field over the index of the docs and the results under it, each
+// made from the template by docs.js.
+templ search() {
+	<search id="search" class="relative mb-8 hidden max-w-3xl font-mono text-sm scripted:block" data-index={ SearchIndex }>
+		<form>
+			<input type="search" placeholder="Search..." aria-label="Search the docs" role="combobox" aria-autocomplete="list" aria-controls="search-results" aria-expanded="false" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" class="block w-full border border-line bg-bg px-3 py-2 text-base text-fg outline-hidden placeholder:text-mute focus:border-acc sm:text-sm"/>
+		</form>
+		<div hidden tabindex="-1" class="absolute inset-x-0 top-full z-10 mt-1 max-h-[70dvh] overflow-y-auto overscroll-contain border border-line bg-bg2 shadow-xl">
+			<p role="status" class="px-3 py-2 text-[13px] text-mute"></p>
+			<ol id="search-results" role="listbox" aria-label="Results"></ol>
+		</div>
+		<template>
+			<li role="none" class="border-t border-line">
+				<a role="option" tabindex="-1" aria-selected="false" class="block px-3 py-2.5 aria-selected:bg-bg">
+					<span class="block font-bold text-fg" data-part="heading"></span>
+					<span class="block text-[13px] text-mute" data-part="page"></span>
+					<span class="mt-1 block font-sans text-fg2 [overflow-wrap:anywhere]" data-part="text"></span>
+				</a>
+			</li>
+		</template>
+	</search>
 }
 
 // docsTitle is a docs page's title with the name of the docs after it, that
