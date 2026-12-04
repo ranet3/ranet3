@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -165,6 +166,11 @@ func TestOuterCEOverNotECTIsDropped(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		written := capturedLog(t)
 		c := ecnNode(t)
+		delivered := &routeTun{}
+		c.Mesh = netstack.NewOnDevice(delivered)
+		t.Cleanup(c.Mesh.Close)
+		c.Mesh.Routes.Set(netip.Prefix{}, netip.MustParsePrefix("198.51.100.1/32"), netstack.Local)
+		c.Mesh.Routes.Set(netip.Prefix{}, netip.MustParsePrefix("2001:db8::2/128"), netstack.Local)
 		session := newECNSession(t, c, "example/gateway:0@0", tunnelChild(1))
 		left := session.receive(t, [][]byte{ecnPacket(4, packet.NotECT, 1), ecnPacket(6, packet.NotECT, 2)}, []inboundECN{packet.CE, packet.ECT0})
 		if counts := espCounts(t, c); counts.InboundDropped != 1 || counts.InboundPackets != 1 || counts.InboundECNUnused != 2 {
@@ -175,6 +181,9 @@ func TestOuterCEOverNotECTIsDropped(t *testing.T) {
 		}
 		if left[1] == nil || fieldOf(left[1]) != packet.NotECT {
 			t.Error("an inner Not-ECT packet under an outer ECT(0) did not go on Not-ECT")
+		}
+		if got := delivered.taken(); len(got) != 1 || !bytes.Equal(got[0], left[1]) {
+			t.Errorf("the stack received % x, want only IPv6 packet ID 2 and no IPv4 packet ID 1", got)
 		}
 	})(t)
 }
