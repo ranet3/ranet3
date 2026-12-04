@@ -247,6 +247,41 @@ func TestDialOutOfDescriptorsIsRefusedPastTheLimit(t *testing.T) {
 	}
 }
 
+// A dial held until after withdrawal cannot answer a leaf through the still-open answer lane
+func TestDialFailedAfterWithdrawalSendsNoAnswer(t *testing.T) {
+	mesh := newFakeMesh()
+	h := newExitHarness(t, mesh, &fakePlatform{routes4: true, routes6: true})
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	released := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(released)
+	h.exit.rt.Platform.Prepare = func(_ string, to netip.AddrPort, _ syscall.RawConn) error {
+		if !to.IsValid() {
+			return nil
+		}
+		close(entered)
+		<-release
+		return syscall.EMFILE
+	}
+	h.run(t)
+	leaf := netip.AddrPortFrom(leaf4, 41401)
+	if !h.exit.link.deliver(tcpSegment(leaf, netip.AddrPortFrom(server4, 80), leafISN, 0, tcpSYN, nil)) {
+		t.Fatal("the link refused the leaf's SYN")
+	}
+	select {
+	case <-entered:
+	case <-time.After(exitWait):
+		t.Fatal("the dial never reached Prepare")
+	}
+	h.exit.SetEnabled(false)
+	waitFor(t, "withdrawal", func() bool { return mesh.stopped.Load() })
+	released()
+	waitFor(t, "the failed dial to finish", func() bool { return h.exit.tcp.held() == [3]int{} })
+	if answers := mesh.answered(); len(answers) != 0 || mesh.lateAnswers.Load() != 0 {
+		t.Errorf("answered %v after withdrawal, want none", answers)
+	}
+}
+
 // closeWithin closes x, failing the test where Close waits past exitWait for
 // a request the forwarder handed over, which it then leaves behind
 func closeWithin(t *testing.T, x *Exit) {
