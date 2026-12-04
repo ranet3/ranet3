@@ -833,6 +833,7 @@ func TestReloadWithdrawsSteeredDefaultAfterLocalSIDChanges(t *testing.T) {
 		}
 	}
 	reload(old, old)
+	lab.routes.NetworkChanged(kernel.NetworkChange{})
 	waitFor(t, convergeBudget, "the reconciler to adopt the new exit path", func() bool {
 		path := lab.path(t)
 		return slices.Equal(path.Via, []string{pathSIDW.String(), old.String(), pathSIDA.String()}) && path.State == "up"
