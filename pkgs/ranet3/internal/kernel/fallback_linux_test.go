@@ -1673,6 +1673,7 @@ const (
 	liveOwner           = "another program's open socket owns it until that program closes the socket or stops, which deletes the table"
 	livePersistentOwner = "another program's open socket owns it until that program closes the socket or stops, after which its persist flag keeps it until nft delete table inet " + nftables.Table
 )
+const persistentTableFlag = 0x4
 
 // flaggedTable makes table inet ranet3 with flags through a socket of its own,
 // holding the switch's chains and sets of held where it is not nil, and closes
@@ -1694,6 +1695,9 @@ func flaggedTable(t *testing.T, flags uint32, live bool, held *fallbackSets) {
 	}
 	if err := setter.Batch(requests); err != nil {
 		_ = setter.Close()
+		if errors.Is(err, unix.EOPNOTSUPP) && flags&persistentTableFlag != 0 {
+			t.Skipf("kernel does not support persistent table flags %#x: %v", flags, err)
+		}
 		t.Fatalf("make the table with flags %#x: %v", flags, err)
 	}
 	if live {
@@ -1710,7 +1714,7 @@ func flaggedTable(t *testing.T, flags uint32, live bool, held *fallbackSets) {
 // EOPNOTSUPP and names the delete that clears it, and one a socket still open
 // owns refuses it with EPERM and says what that socket's close leaves of it
 func TestNetlinkFallbackKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError(t *testing.T) {
-	const owner, persist = 0x2, 0x4
+	const owner, persist = 0x2, persistentTableFlag
 	for _, c := range []struct {
 		name      string
 		flags     uint32
