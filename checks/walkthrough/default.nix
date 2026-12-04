@@ -155,6 +155,36 @@ let
       ];
 
   # service.md's host flake supplies inputs to the quick start's configuration.nix
+  serviceExample = block 1 "service.md" "nix" [ "networking.ranet3" ] "the module example";
+  serviceModule = builtins.toFile "service-configuration.nix" (
+    (lib.head (
+      matchLine 1 "service.md" ".*`([{][^`]*inputs[^`]*[}]:)`.*"
+        "the arguments configuration.nix takes" (read "service.md")
+    ))
+    + "\n"
+    + serviceExample
+  );
+  serviceHost = inputs.nixpkgs.lib.nixosSystem {
+    specialArgs = (hostSystem "alpha").specialArgs;
+    modules = [
+      serviceModule
+      {
+        system.stateVersion = lib.trivial.release;
+        nixpkgs.hostPlatform = pkgs.stdenv.hostPlatform.system;
+      }
+    ];
+  };
+  serviceSwitch = lib.head (
+    matchLine 1 "service.md" "sudo nixos-rebuild switch --flake /etc/nixos#([^ ]+)"
+      "the service example's switch command"
+      (block 1 "service.md" "sh" [ "nixos-rebuild switch --flake" ] "the switch command")
+  );
+  serviceSettings =
+    if serviceSwitch == "gateway" then
+      serviceHost.config.networking.ranet3.settings
+    else
+      throw "step 1, service.md: switch command selects ${serviceSwitch} instead of the module example";
+
   service = read "service.md";
   header = lib.head (
     matchLine 1 "service.md" ".*`([{][^`]*inputs[^`]*[}]:)`.*" "the arguments configuration.nix takes"
@@ -185,17 +215,19 @@ let
       )
     );
 
-  # the host's flake supplies the module and inputs, while quick-start.md names its configurations
-  flake = import (
-    builtins.toFile "flake.nix" (
-      substitute 1 "service.md" [
-        {
-          from = "nixosConfigurations.gateway";
-          to = "nixosConfigurations.${hostName}";
-        }
-      ] (block 1 "service.md" "nix" [ "nixosConfigurations" ] "the host's flake")
-    )
-  );
+  # each host's flake is named by its own switch command
+  flakeFor =
+    name:
+    import (
+      builtins.toFile "flake.nix" (
+        substitute 1 "service.md" [
+          {
+            from = "nixosConfigurations.gateway";
+            to = "nixosConfigurations.${name}";
+          }
+        ] (block 1 "service.md" "nix" [ "nixosConfigurations" ] "the host's flake")
+      )
+    );
   standIn =
     name: input:
     if input.url == "github:ranet3/ranet3" then
@@ -221,20 +253,22 @@ let
     else
       lib.head match
   ) quickSwitches;
-  hostName =
+  hostSystem =
+    name:
+    let
+      flake = flakeFor name;
+    in
     if switched == [ "alpha" "bravo" ] then
-      lib.head switched
+      (flake.outputs (lib.mapAttrs standIn flake.inputs)).nixosConfigurations.${name}
+        or (throw "step 1, service.md: the host's flake has no configuration ${name}, which quick-start.md's switch command names")
     else
       throw "step 1, quick-start.md: the switch commands must name the two test configurations in order";
-  hostSystem =
-    (flake.outputs (lib.mapAttrs standIn flake.inputs)).nixosConfigurations.${hostName}
-      or (throw "step 1, service.md: the host's flake has no configuration ${hostName}, which the switch command names");
   # the module path configuration.nix beside the flake resolves to, in place of the file
   isConfiguration = m: lib.isPath m && baseNameOf (toString m) == "configuration.nix";
   hostModules =
-    n:
-    if lib.any isConfiguration hostSystem.modules then
-      map (m: if isConfiguration m then configuration n else m) hostSystem.modules
+    name: n:
+    if lib.any isConfiguration (hostSystem name).modules then
+      map (m: if isConfiguration m then configuration n else m) (hostSystem name).modules
     else
       throw "step 1, service.md: the host's flake names no configuration.nix, which holds the module example";
 
@@ -303,6 +337,16 @@ let
   trust = builtins.addErrorContext "step 1, trust.md: the authored document" (
     builtins.fromJSON trustText
   );
+  trustKeys = pkgs.writeText "trust-keys.sh" (
+    block 1 "trust.md" "sh" [ "openssl genpkey" ] "the node-key commands"
+  );
+  trustAuthority = pkgs.writeText "trust-authority.sh" (
+    block 1 "trust.md" "sh" [ "ranet3 key generate --type ed25519" ] "the authority-key command"
+  );
+  trustSigning = pkgs.writeText "trust-signing.sh" (
+    block 1 "trust.md" "sh" [ "ranet3 trust init" "ranet3 trust verify" ]
+      "the signing and verification commands"
+  );
   # trust.md's key placeholders and membership must agree with the quick start's installed snapshot
   required =
     path: settings:
@@ -357,12 +401,12 @@ let
       "where the startup line says the node reconciles"
   );
 
-  # switching a running VM would replace the test driver's network topology
+  # the booted system already includes the topology that its switch must retain
   node =
-    n:
+    name: n:
     { config, lib, pkgs, utils, ... }:
     {
-      imports = hostModules n ++ [ forwarding ];
+      imports = hostModules name n ++ [ forwarding ];
       networking.ranet3.settings.cap.route.announce = lib.mkForce (
         (configuration n { inherit inputs pkgs; config = { }; }).networking.ranet3.settings.cap.route.announce ++ adds n
       );
@@ -432,11 +476,11 @@ testers.runNixOSTest {
 
   meta.platforms = lib.platforms.linux;
 
-  node.specialArgs = hostSystem.specialArgs;
+  node.specialArgs = (hostSystem "alpha").specialArgs;
 
   nodes = {
-    alpha = node sides.alpha;
-    bravo = node sides.bravo;
+    alpha = node "alpha" sides.alpha;
+    bravo = node "bravo" sides.bravo;
     sitea = (siteHost sides.alpha) // {
       environment.systemPackages = [
         inputs.self.legacyPackages.${pkgs.stdenv.hostPlatform.system}.ranet3
@@ -461,10 +505,21 @@ testers.runNixOSTest {
             ;
           tun = settings.link.tun or device;
           port = required [ "link" "port" ] settings;
+          service = {
+            enabled = serviceHost.config.networking.ranet3.enable;
+            firewall = serviceHost.config.networking.ranet3.openFirewall;
+            group = serviceHost.config.networking.ranet3.group;
+            udp = serviceHost.config.networking.firewall.allowedUDPPorts;
+            key = required [ "auth" "key" ] serviceSettings;
+            trust = required [ "auth" "trust" ] serviceSettings;
+            port = required [ "link" "port" ] serviceSettings;
+            endpoints = required [ "link" "endpoints" ] serviceSettings;
+          };
           nodes = lib.mapAttrs (name: n: {
             inherit (n) address node site;
             trustPath = required [ "auth" "trust" ] nodes.${name}.networking.ranet3.settings;
             underlay = underlay nodes.${name}.networking.ranet3.settings n;
+            toplevel = nodes.${name}.system.build.toplevel;
           }) sides;
         }
       );
@@ -516,6 +571,18 @@ testers.runNixOSTest {
 
       start_machines()
 
+      with subtest("step 1: the service module and both quick-start switches"):
+          service = plan["service"]
+          assert service["enabled"] and service["firewall"] and service["group"] == "ranet3", "service.md: the evaluated module must enable the service and its firewall"
+          assert service["port"] == port and port in service["udp"], "service.md: openFirewall must admit link.port"
+          assert service["key"] == "/var/lib/ranet3/key.pem" and service["trust"] == "/var/lib/ranet3/trust.cose", "service.md: the module must name the documented key and snapshot paths"
+          assert service["endpoints"] == [{"serial": "0", "family": "ip4"}], "service.md: the module must name the documented endpoint"
+          for name, machine in mesh.items():
+              toplevel = plan["nodes"][name]["toplevel"]
+              run(machine, "quick-start.md", f"sudo {toplevel}/bin/switch-to-configuration switch")
+              run(machine, "quick-start.md", f"test \"$(readlink -f /run/current-system)\" = {toplevel}")
+
+
       with subtest("step 1: both daemons start from the documented configuration"):
           keys = {}
           for name, machine in mesh.items():
@@ -528,6 +595,22 @@ testers.runNixOSTest {
               keys[plan["nodes"][name]["node"]] = out
           document = json.loads(plan["quickDocument"])
           trust_document = json.loads(plan["trustText"])
+          run(sitea, "trust.md", "mkdir trust-keys")
+          trust_key = run(sitea, "trust.md", "cd trust-keys && sh -e ${trustKeys}").strip()
+          try:
+              assert trust_key and len(trust_key.splitlines()) == 1
+              base64.b64decode(trust_key, validate=True)
+          except (AssertionError, ValueError) as e:
+              raise AssertionError("trust.md: the node-key commands must print one padded base64 DER public key") from e
+          authored = plan["trustText"]
+          for entry in trust_document["nodes"]:
+              placeholder = entry["key"]
+              authored = authored.replace(json.dumps(placeholder), json.dumps(keys[entry["name"]]))
+          run(sitea, "trust.md", "mkdir trust-signing")
+          trust_encoded = base64.b64encode(authored.encode()).decode()
+          run(sitea, "trust.md", f"printf %s {trust_encoded} | base64 -d > trust-signing/document.json")
+          run(sitea, "trust.md", "cd trust-signing && sh -e ${trustAuthority}")
+          run(sitea, "trust.md", "cd trust-signing && sh -e ${trustSigning}")
           assert set(entry["name"] for entry in trust_document["nodes"]) == set(keys), "trust.md: the document must name exactly the two nodes"
           for entry in trust_document["nodes"]:
               placeholder = f"<{entry['name'].split('/')[-1]} public key>"
