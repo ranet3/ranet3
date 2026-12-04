@@ -774,10 +774,43 @@ func TestReloadWithdrawsSteeredDefaultAfterLocalSIDChanges(t *testing.T) {
 	lab := startPathLab(t, pathSIDA)
 	leaf := lab.nodes[pathLeaf]
 	leaf.client.SetReconciler(ReconcilerOf(lab.routes))
+	passes := func() []control.Event {
+		return leaf.events.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "kernel.pass" }, 0)
+	}
+	lastSeq := func() uint64 {
+		records := passes()
+		if len(records) == 0 {
+			return 0
+		}
+		return records[len(records)-1].Seq
+	}
+	first := lastSeq()
 	old := netip.MustParseAddr("3fff:0:0:e::1")
 	moved := netip.MustParseAddr("3fff:0:0:e::2")
 	for _, sid := range []netip.Addr{old, moved} {
+		before := lastSeq()
 		leaf.client.Mesh.Routes.Set(netip.Prefix{}, netip.PrefixFrom(sid, 128), netstack.Local)
+		waitFor(t, convergeBudget, "the reconciler to consume the mesh route wake for "+sid.String(), func() bool {
+			for _, pass := range passes() {
+				if pass.Seq > before && pass.Attrs["trigger"] == "mesh" && pass.Attrs["added"] != "0" {
+					return true
+				}
+			}
+			return false
+		})
+	}
+	checkWithdrawal := func(before uint64) {
+		t.Helper()
+		for _, pass := range passes() {
+			if pass.Seq <= before || pass.Attrs["removed"] == "0" {
+				continue
+			}
+			if pass.Attrs["trigger"] != "reload" {
+				t.Fatalf("the SID withdrawal ran on %q, want the segment reload wake", pass.Attrs["trigger"])
+			}
+			return
+		}
+		t.Fatal("the SID withdrawal has no recorded route removal")
 	}
 	reload := func(segment netip.Addr, via netip.Addr) {
 		t.Helper()
@@ -805,18 +838,27 @@ func TestReloadWithdrawsSteeredDefaultAfterLocalSIDChanges(t *testing.T) {
 		return slices.Equal(path.Via, []string{pathSIDW.String(), old.String(), pathSIDA.String()}) && path.State == "up"
 	})
 	lab.settle(t, true)
+	before := lastSeq()
 	reload(moved, old)
 	lab.settle(t, false)
 	waitFor(t, convergeBudget, "the replaced SID to take the exit path down", func() bool {
 		path := lab.path(t)
 		return path.Down == old.String() && path.Verdict == "no local SID of its own"
 	})
+	checkWithdrawal(before)
 	reload(moved, moved)
 	lab.settle(t, true)
+	before = lastSeq()
 	reload(netip.Addr{}, moved)
 	lab.settle(t, false)
 	waitFor(t, convergeBudget, "the withdrawn SID to take the exit path down", func() bool {
 		path := lab.path(t)
 		return path.Down == moved.String() && path.Verdict == "no local SID of its own"
 	})
+	checkWithdrawal(before)
+	for _, pass := range passes() {
+		if pass.Seq > first && pass.Attrs["err"] != "" {
+			t.Errorf("the reconciler pass %q failed before a retry could mask a missing reload wake: %s", pass.Attrs["trigger"], pass.Attrs["err"])
+		}
+	}
 }
