@@ -800,6 +800,8 @@ type Reconciler struct {
 	// now is the clock liveness reads, replaced by a test that drives the
 	// grace without sleeping through it.
 	now func() time.Time
+	// clock is the sleep-inclusive clock now reads by default, see sleepClock
+	clock *sleepClock
 
 	// enabled is whether this reconciler is writing to the kernel at all, and
 	// wake carries a change of it to the loop. Both are touched from outside
@@ -1099,7 +1101,7 @@ func newReconciler(t Table, rt Runtime, addresses []netip.Prefix, src RouteSourc
 		src:       src,
 		owned:     make(map[netip.Prefix]bool),
 		liveness:  captureLiveness{grace: t.CaptureGrace.Duration()},
-		now:       time.Now,
+		clock:     newSleepClock(),
 		wake:      make(chan chan error, 1),
 		reload:    make(chan struct{}, 1),
 		network:   make(chan struct{}, 1),
@@ -1107,6 +1109,7 @@ func newReconciler(t Table, rt Runtime, addresses []netip.Prefix, src RouteSourc
 		firstPass: make(chan struct{}),
 		finished:  make(chan struct{}),
 	}
+	r.now = r.clock.now
 	if t.Sourced != nil {
 		changed := make(chan struct{}, 1)
 		r.sourcedChanged.Store(&changed)
@@ -1565,7 +1568,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 
 			grace.Stop()
 			if at, ok := r.captureDeadline(); ok {
-				grace.Reset(max(at.Sub(r.now()), 0))
+				grace.Reset(min(max(at.Sub(r.now()), 0), MinCaptureGrace))
 			}
 		}
 		select {
