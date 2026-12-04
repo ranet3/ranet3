@@ -18,6 +18,7 @@ type cborNode struct {
 	Name      string     `cbor:"1,keyasint"`
 	Key       []byte     `cbor:"2,keyasint,omitempty"`
 	Endpoints []Endpoint `cbor:"3,keyasint"`
+	Keys      [][]byte   `cbor:"5,keyasint,omitempty"`
 }
 
 func encodeDocumentCBOR(document Document) ([]byte, error) {
@@ -42,6 +43,16 @@ func documentToWire(document Document) (cborDocument, error) {
 			}
 			wire.Nodes[i].Key = der
 		}
+		if len(node.Keys) != 0 {
+			wire.Nodes[i].Keys = make([][]byte, len(node.Keys))
+			for j, text := range node.Keys {
+				der, err := base64.StdEncoding.DecodeString(text)
+				if err != nil {
+					return cborDocument{}, fmt.Errorf("trust: decode validated node key: %w", err)
+				}
+				wire.Nodes[i].Keys[j] = der
+			}
+		}
 	}
 	return wire, nil
 }
@@ -64,6 +75,12 @@ func documentFromWire(wire cborDocument) Document {
 		document.Nodes[i] = Node{Name: node.Name, Endpoints: node.Endpoints}
 		if node.Key != nil {
 			document.Nodes[i].Key = new(base64.StdEncoding.EncodeToString(node.Key))
+		}
+		if len(node.Keys) != 0 {
+			document.Nodes[i].Keys = make([]string, len(node.Keys))
+			for j, der := range node.Keys {
+				document.Nodes[i].Keys[j] = base64.StdEncoding.EncodeToString(der)
+			}
 		}
 	}
 	return document

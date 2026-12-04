@@ -909,9 +909,9 @@ func writeDaemonIdentity(t *testing.T, keyPath, trustPath string, port uint16) {
 // daemonIdentity reads back the key the file names, the way client.New does.
 func daemonIdentity(t *testing.T, cfg *config.Config) ed25519.PrivateKey {
 	t.Helper()
-	privateKey, err := trustdoc.LoadPrivateKey(cfg.Auth.Keys[0])
+	privateKeys, err := trustdoc.LoadPrivateKeys(cfg.Auth.Keys)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return privateKey.Key.(ed25519.PrivateKey)
+	return privateKeys[0].Key.(ed25519.PrivateKey)
 }

@@ -281,9 +281,9 @@ func TestNewReadsAuthKeyOnce(t *testing.T) {
 	reads := 0
 	previous := readAuthKey
 	t.Cleanup(func() { readAuthKey = previous })
-	readAuthKey = func(path string) (trustdoc.DeviceSigner, error) {
+	readAuthKey = func(paths []string) ([]trustdoc.DeviceSigner, error) {
 		reads++
-		return previous(path)
+		return previous(paths)
 	}
 	written := &stopAtStartWarning{syncBuffer: &syncBuffer{}, phrase: countedWarning("cap.route", "fd00::/8")}
 	logtest.SetDefault(t, slog.New(slog.NewTextHandler(written, nil)))

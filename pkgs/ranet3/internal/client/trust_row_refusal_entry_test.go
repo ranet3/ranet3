@@ -36,11 +36,11 @@ func TestTrustRefusingRowsAreNotPublishedAtClientEntrypoints(t *testing.T) {
 		t.Run(string(row)+"/reload", func(t *testing.T) {
 			f := localTrustFixtureOf(t)
 			f.writeStore(t, f.oldKey, f.first, f.firstProof, nil)
-			first, key, err := loadStartTrust(f.cfg, f.dir, syncedTrustStore)
+			first, keys, err := loadStartTrust(f.cfg, f.dir, syncedTrustStore)
 			if err != nil || !first.Applies || first.Held == nil {
 				t.Fatalf("start trust: row %s, error %v", first.Row, err)
 			}
-			node := testClientOf(t, f.cfg, key.Key.(ed25519.PrivateKey), first.Held.Verified.Payload.Document)
+			node := testClientOf(t, f.cfg, keys[0].Key.(ed25519.PrivateKey), first.Held.Verified.Payload.Document)
 			setSignedServing(node, f.cfg, f.dir, first)
 			previous := node.index()
 			if previous == nil {

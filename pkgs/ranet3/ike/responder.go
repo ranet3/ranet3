@@ -177,12 +177,17 @@ func NewResponder(cfg ResponderConfig) (*Responder, error) {
 	if cfg.Hub == nil {
 		return nil, fmt.Errorf("ike: responder needs a hub")
 	}
-	if cfg.LocalPrivateKey.Algorithm != trust.Ed25519 {
-		return nil, fmt.Errorf("ike: responder needs an Ed25519 private key")
-	}
-	key, ok := cfg.LocalPrivateKey.Key.(ed25519.PrivateKey)
-	if !ok || len(key) != ed25519.PrivateKeySize {
-		return nil, fmt.Errorf("ike: responder needs an Ed25519 private key")
+	// A node enrolled with ML-DSA keys alone may listen, but cannot yet
+	// authenticate an IKEv2 session. BuildAuth refuses its missing Ed25519
+	// signer with AUTHENTICATION_FAILED after verifying the peer.
+	if cfg.LocalPrivateKey.Key != nil || cfg.LocalPrivateKey.Algorithm != 0 {
+		if cfg.LocalPrivateKey.Algorithm != trust.Ed25519 {
+			return nil, fmt.Errorf("ike: responder needs an Ed25519 private key")
+		}
+		key, ok := cfg.LocalPrivateKey.Key.(ed25519.PrivateKey)
+		if !ok || len(key) != ed25519.PrivateKeySize {
+			return nil, fmt.Errorf("ike: responder needs an Ed25519 private key")
+		}
 	}
 	if len(cfg.Local) == 0 {
 		return nil, fmt.Errorf("ike: responder needs at least one local identity")

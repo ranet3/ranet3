@@ -46,8 +46,8 @@ func TestDevicePrivateKeyType(t *testing.T) {
 			if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0600); err != nil {
 				t.Fatal(err)
 			}
-			loaded, err := LoadPrivateKey(path)
-			if (err == nil) != test.want || (test.want && !loaded.Public().Equal(DeviceVerifier{Algorithm: Ed25519, Key: device.Public()})) {
+			loaded, err := LoadPrivateKeys([]string{path})
+			if (err == nil) != test.want || (test.want && (len(loaded) != 1 || !loaded[0].Public().Equal(DeviceVerifier{Algorithm: Ed25519, Key: device.Public()}))) {
 				t.Fatalf("device loader returned key %T, error %v, want accepted %v", loaded, err, test.want)
 			}
 		})

@@ -892,8 +892,8 @@ func (c *Config) validateNode() error {
 		return errors.New("config: at least one link.endpoints entry is required")
 	case len(c.Auth.Keys) == 0:
 		return errors.New("config: auth.keys is required")
-	case len(c.Auth.Keys) != 1 || c.Auth.Keys[0] == "":
-		return errors.New("config: auth.keys must name one Ed25519 key")
+	case slices.Contains(c.Auth.Keys, ""):
+		return errors.New("config: auth.keys entries must not be empty")
 	case c.Auth.Trust == "":
 		return errors.New("config: auth.trust is required")
 	case len(c.Dial.To) == 0 && !c.Link.Listen && !c.Dial.All:

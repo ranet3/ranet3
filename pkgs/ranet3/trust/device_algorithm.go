@@ -44,6 +44,11 @@ func (a DeviceAlgorithm) Info() (DeviceAlgorithmInfo, error) {
 	}
 }
 
+func mustDeviceName(algorithm DeviceAlgorithm) string {
+	info, _ := algorithm.Info()
+	return info.Name
+}
+
 // DeviceSigner carries the algorithm selected for a local device private key.
 type DeviceSigner struct {
 	Algorithm DeviceAlgorithm

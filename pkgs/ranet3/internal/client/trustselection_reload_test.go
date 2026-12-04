@@ -143,10 +143,10 @@ func TestTrustStartReadsAuthKeyOnceAndSignsWithTheKeyItChecked(t *testing.T) {
 	var handed []trustdoc.DeviceSigner
 	previous := readAuthKey
 	t.Cleanup(func() { readAuthKey = previous })
-	readAuthKey = func(path string) (trustdoc.DeviceSigner, error) {
-		key, err := previous(path)
-		handed = append(handed, key)
-		return key, err
+	readAuthKey = func(paths []string) ([]trustdoc.DeviceSigner, error) {
+		keys, err := previous(paths)
+		handed = append(handed, keys...)
+		return keys, err
 	}
 	other, _ := localAuthority(t, 0x77)
 	swapped := false
@@ -169,10 +169,10 @@ func TestTrustStartReadsAuthKeyOnceAndSignsWithTheKeyItChecked(t *testing.T) {
 	if publicKeyText(handed[0].Public().Key.(ed25519.PublicKey)) != *record {
 		t.Fatal("the key read is not the one the record holds")
 	}
-	if !key.Public().Equal(handed[0].Public()) {
+	if !key[0].Public().Equal(handed[0].Public()) {
 		t.Fatal("the key returned for signing is not the one the membership checks compared")
 	}
-	if now, err := trustdoc.LoadPrivateKey(f.cfg.Auth.Keys[0]); err != nil || !now.Public().Equal(testSigner(other).Public()) || key.Public().Equal(testSigner(other).Public()) {
+	if now, err := trustdoc.LoadPrivateKeys(f.cfg.Auth.Keys); err != nil || !now[0].Public().Equal(testSigner(other).Public()) || key[0].Public().Equal(testSigner(other).Public()) {
 		t.Fatalf("the key returned for signing follows auth.keys as written after the checks: %v", err)
 	}
 	var skipped []string
@@ -195,9 +195,9 @@ func TestTrustStartHeldMismatchReadsAuthKeyOnce(t *testing.T) {
 			reads := 0
 			previous := readAuthKey
 			t.Cleanup(func() { readAuthKey = previous })
-			readAuthKey = func(path string) (trustdoc.DeviceSigner, error) {
+			readAuthKey = func(paths []string) ([]trustdoc.DeviceSigner, error) {
 				reads++
-				return previous(path)
+				return previous(paths)
 			}
 			result, _, err := loadStartTrust(f.cfg, f.dir, heldMismatchPersistence(writeFails))
 			checkHeldMismatch(t, f, offered, writeFails, result, err)
