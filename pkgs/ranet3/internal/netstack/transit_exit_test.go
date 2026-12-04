@@ -5,12 +5,14 @@ package netstack
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"net/netip"
 	"reflect"
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/control"
+	"ranet3.com/pkgs/ranet3/internal/packet"
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
@@ -114,6 +116,56 @@ func TestDecisionEgressesAtAnExit(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// source routes reaching a counted exit are refused before the exit sees them
+// a record route is stamped and an option-free packet still egresses
+func TestDecisionRefusesIPv4SourceRoutesAtAnExit(t *testing.T) {
+	plain := udpPacket(transitSender[4], transitNowhere[4], 100, true)
+	binary.BigEndian.PutUint16(plain[26:], ^uint16(packet.Sum(pseudoSum(plain, 20, 17), plain[20:])))
+	recorded := withPaddedOptions(plain, []byte{7, 7, 4, 0, 0, 0, 0})
+	stamped := bytes.Clone(recorded)
+	copy(stamped[23:], transitOwn[4].AsSlice())
+	stamped[22] = 8
+	stamped = withTTL(stamped, stamped[8])
+	for _, c := range []struct {
+		name string
+		raw  []byte
+		want []byte
+		drop bool
+	}{
+		{"loose source route", withPaddedOptions(plain, []byte{131, 7, 4, 192, 0, 2, 3}), nil, true},
+		{"strict source route", withPaddedOptions(plain, []byte{137, 7, 4, 192, 0, 2, 3}), nil, true},
+		{"record route", recorded, stamped, false},
+		{"no options", plain, plain, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			n := newTransitNode(t, DefaultMTU)
+			n.m.Routes.Set(netip.Prefix{}, exitShapes[0].prefixes[4][0], Local)
+			n.m.SetEgressPrefixes(exitShapes[0].prefixes[4])
+			n.m.SetAdvertisedReady(true, true)
+			tun, out, back := n.deliver(t, bytes.Clone(c.raw))
+			if len(tun)+len(out)+len(back) != 0 {
+				t.Errorf("the packet reached the tun %x, next hop %x or sender %x", tun, out, back)
+			}
+			exit := n.egressed()
+			if c.drop {
+				if len(exit) != 0 {
+					t.Errorf("the exit took %x, want nothing", exit)
+				}
+				if got := n.m.TransitCounters(); got != (TransitCounters{SourceRoute: 1}) {
+					t.Errorf("the source route counted %+v, want one source route drop", got)
+				}
+			} else {
+				if len(exit) != 1 || !bytes.Equal(exit[0], c.want) {
+					t.Errorf("the exit took %x, want %x", exit, c.want)
+				}
+				if got := n.m.TransitCounters(); got != (TransitCounters{Delivered: 1}) {
+					t.Errorf("the packet counted %+v, want one delivery", got)
+				}
+			}
+		})
 	}
 }
 

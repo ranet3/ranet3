@@ -146,6 +146,8 @@ var sessionCases = func() []explainCase {
 	looseRoute := []byte{131, 7, 4, 192, 0, 2, 3, 0}
 	badChecksum := udpPacket(transitSender[4], transitFar[4], 100, false)
 	badChecksum[10] ^= 0xff
+	badEgressHeader := withOptions(udpPacket(transitSender[4], transitNowhere[4], 100, false), []byte{7, 7, 4, 0, 0, 0, 0, 0})
+	badEgressHeader[10] ^= 0xff
 	return []explainCase{
 		{"not one IP packet", explainNode, udpPacket(transitSender[4], transitFar[4], 100, false)[:60], explainedDrop("invalid", Match{})},
 		{"an IPv6 group", explainNode, udpPacket(transitSender[6], segAddr("ff02::fb"), 100, false), explainedDrop("session_multicast", Match{})},
@@ -160,6 +162,15 @@ var sessionCases = func() []explainCase {
 		{"an IPv4 header failing its checksum", explainNode, badChecksum, explainedDrop("invalid", far)},
 		{"this node's own", explainNode, udpPacket(transitSender[4], transitOwn[4], 100, false), Explanation{Decision: TraceDeliver, Match: own}},
 		{"an egress", explainNode, udpPacket(transitSender[4], transitNowhere[4], 100, false), Explanation{Decision: TraceEgress, Match: exit}},
+		{"an egress with a source route", explainNode, withOptions(udpPacket(transitSender[4], transitNowhere[4], 100, false), looseRoute), explainedDrop("source_route", exit)},
+		{"an egress with malformed options", explainNode, withOptions(udpPacket(transitSender[4], transitNowhere[4], 100, false), []byte{7, 9, 4, 0}), explainedAnswer("invalid", "parameter", exit)},
+		{"an egress with malformed options before readiness", func(t *testing.T) *Mesh {
+			m := explainNode(t)
+			m.SetAdvertisedReady(false, false)
+			return m
+		}, withOptions(udpPacket(transitSender[4], transitNowhere[4], 100, false), []byte{7, 9, 4, 0}), explainedAnswer("invalid", "parameter", exit)},
+		{"an egress with a bad checksum and Record Route", explainNode, badEgressHeader, explainedDrop("invalid", exit)},
+		{"an egress with Record Route", explainNode, withOptions(udpPacket(transitSender[4], transitNowhere[4], 100, false), []byte{7, 7, 4, 0, 0, 0, 0, 0}), Explanation{Decision: TraceEgress, Match: exit}},
 		{"a family not ready", explainNode, udpPacket(transitSender[6], transitNowhere[6], 100, false), explainedDrop("not_ready", exit)},
 		{"an unrouted source", explainNode, udpPacket(transitStranger[4], transitNowhere[4], 100, false), explainedDrop("unrouted_source", exit)},
 		{"an overlay address no node announces", explainNode, udpPacket(transitSender[4], transitUnrouted[4], 100, false), explainedAnswer("no_route", "host_unreachable", exit)},
