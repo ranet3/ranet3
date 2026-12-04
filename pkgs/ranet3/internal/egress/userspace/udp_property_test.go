@@ -77,14 +77,18 @@ func (e relayEnd) String() string {
 	return fmt.Sprintf("readied %v refused %v dropped %v", e.prepared, e.refused, e.dropped)
 }
 
-// relayEndOf hands packets to a fresh exit's lane whose Prepare refuses every
-// socket from New on, so none is opened, and reports what became of them. On
-// darwin New's ICMP sockets are refused too, since each would read every ICMP
-// message the host receives and count another program's in the exit's drops.
+// relayEndOf hands packets to a fresh exit's lane whose Prepare lets UDP
+// listeners open but refuses every other socket, and reports what became of
+// them. On darwin New's ICMP sockets are refused too, since each would read
+// every ICMP message the host receives and count another program's in the
+// exit's drops.
 func relayEndOf(t *testing.T, packets [][]byte) relayEnd {
 	h := newRelayHarness(t, func(rt *Runtime, _ *egress.Egress) {
 		record := rt.Platform.Prepare
 		rt.Platform.Prepare = func(network string, to netip.AddrPort, raw syscall.RawConn) error {
+			if (network == "udp4" || network == "udp6") && !to.IsValid() {
+				return record(network, to, raw)
+			}
 			_ = record(network, to, raw)
 			return syscall.ENETUNREACH
 		}
