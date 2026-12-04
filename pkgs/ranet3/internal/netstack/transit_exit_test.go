@@ -169,6 +169,28 @@ func TestDecisionRefusesIPv4SourceRoutesAtAnExit(t *testing.T) {
 	}
 }
 
+// a malformed header is dropped before Record Route can repair its checksum
+func TestDecisionDropsBadIPv4ChecksumBeforeEgressOptions(t *testing.T) {
+	n := newTransitNode(t, DefaultMTU)
+	n.m.Routes.Set(netip.Prefix{}, exitShapes[0].prefixes[4][0], Local)
+	n.m.SetEgressPrefixes(exitShapes[0].prefixes[4])
+	n.m.SetAdvertisedReady(true, true)
+	plain := udpPacket(transitSender[4], transitNowhere[4], 100, true)
+	binary.BigEndian.PutUint16(plain[26:], ^uint16(packet.Sum(pseudoSum(plain, 20, 17), plain[20:])))
+	raw := withPaddedOptions(plain, []byte{7, 7, 4, 0, 0, 0, 0})
+	raw[10] ^= 0xff
+	tun, out, back := n.deliver(t, raw)
+	if len(tun)+len(out)+len(back) != 0 {
+		t.Errorf("the malformed packet reached the tun %x, next hop %x or sender %x", tun, out, back)
+	}
+	if exit := n.egressed(); len(exit) != 0 {
+		t.Errorf("the exit took %x, want nothing", exit)
+	}
+	if got := n.m.TransitCounters(); got != (TransitCounters{Invalid: 1}) {
+		t.Errorf("the malformed packet counted %+v, want one invalid drop", got)
+	}
+}
+
 // an ICMP error past its hop limit is due no answer, so at an exit it counts expired alone, draws none and is traced an answer not answerable
 // from a source only the exit's default reaches as from one the mesh routes
 func TestDecisionCountsNoAnswerUnsentThatNoneIsDue(t *testing.T) {
