@@ -11,6 +11,7 @@ import (
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/statefile"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
@@ -421,4 +423,58 @@ func TestPQFloorRefusedUnderFIPSv1(t *testing.T) {
 	if after, err := os.ReadFile(filepath.Join(f.dir, trustStoreName)); err != nil || !bytes.Equal(after, before) {
 		t.Fatalf("refused loads changed the store: %v", err)
 	}
+}
+
+// A node without auth.floor names neither the signer's family nor a floor in
+// its views, and a configured floor names both. An ML-DSA signer names its
+// algorithm.
+func TestTrustViewsNameFamilyAndFloorOnlyWhenConfigured(t *testing.T) {
+	f := localTrustFixtureOf(t)
+	result, err := LoadTrust(f.cfg, f.dir, nil, nil, nil)
+	if err != nil || result.Row != trustdoc.D2 {
+		t.Fatalf("classical first pin: %+v, %v", result, err)
+	}
+	status, debug := result.Status(f.cfg), result.Debug(f.cfg)
+	for _, view := range []any{status, debug} {
+		var members map[string]json.RawMessage
+		body, err := json.Marshal(view)
+		if err == nil {
+			err = json.Unmarshal(body, &members)
+		}
+		_, family := members["family"]
+		_, floor := members["floor"]
+		if err != nil || family || floor {
+			t.Fatalf("view without auth.floor: %s, %v", body, err)
+		}
+	}
+	if status.Family != "" || status.Floor != "" || debug.Family != "" || debug.Floor != "" || debug.Algorithm != "Ed25519" {
+		t.Fatalf("view fields without auth.floor: %+v, %+v", status, debug)
+	}
+	f.cfg.Auth.Floor = "classical"
+	status, debug = result.Status(f.cfg), result.Debug(f.cfg)
+	if status.Family != "classical" || status.Floor != "classical" || debug.Family != "classical" || debug.Floor != "classical" {
+		t.Fatalf("views under a classical floor: %+v, %+v", status, debug)
+	}
+	forEachMLDSASet(t, func(t *testing.T, f floorFixture) {
+		pq, _ := signedBy(t, f.firstProof.Payload, f.pqPrivate, f.pqKey)
+		f.offer(t, pq)
+		result, err := LoadTrust(f.cfg, f.dir, nil, nil, nil)
+		if err != nil || result.Row != trustdoc.D2 {
+			t.Fatalf("pq first pin: %+v, %v", result, err)
+		}
+		info, err := f.set.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := "ML-DSA-" + strings.TrimPrefix(info.Name, "mldsa")
+		status, debug := result.Status(f.cfg), result.Debug(f.cfg)
+		if status.Family != "pq" || status.Floor != "pq" || debug.Family != "pq" || debug.Floor != "pq" || debug.Algorithm != name {
+			t.Fatalf("views under a pq floor: %+v, %+v", status, debug)
+		}
+		var text strings.Builder
+		control.RenderTrustDebug(&text, *debug)
+		if !strings.Contains(text.String(), name+" (") || strings.Contains(text.String(), "(0)") {
+			t.Fatalf("debug text names no ML-DSA algorithm:\n%s", text.String())
+		}
+	})
 }

@@ -195,7 +195,10 @@ func (r TrustResult) Status(cfg *config.Config) *control.TrustStatus {
 	if r.Start && (r.Row == trustdoc.C1 || r.Row == trustdoc.D1 || r.Row == trustdoc.D5 || r.Row == trustdoc.D6 || r.Row == trustdoc.D12 || r.Row == trustdoc.D14 || r.Row == trustdoc.D16 || r.Row == trustdoc.D19 || r.Row == trustdoc.D23 || r.Row == trustdoc.D25 || r.Row == trustdoc.D26 || r.Row == trustdoc.D15 && !r.CanFallback) {
 		return nil
 	}
-	status := &control.TrustStatus{Path: cfg.Auth.Trust, Compromised: make([]control.TrustCompromised, 0)}
+	status := &control.TrustStatus{Path: cfg.Auth.Trust, Floor: cfg.Auth.Floor, Compromised: make([]control.TrustCompromised, 0)}
+	if held != nil && cfg.Auth.Floor != "" {
+		status.Family = held.Verified.Key.Family().String()
+	}
 	if held != nil {
 		verified := held.Verified
 		height := verified.Payload.Height
@@ -254,6 +257,7 @@ func (r TrustResult) Debug(cfg *config.Config) *control.TrustDebug {
 		Path: status.Path, Height: status.Height, Previous: status.Previous,
 		Digest: status.Digest, ReadAt: status.ReadAt, Nodes: status.Nodes,
 		Organizations: status.Organizations, Shared: status.Shared, Refused: status.Refused,
+		Family: status.Family, Floor: status.Floor,
 	}
 	if held != nil {
 		switch held.Verified.Key.Algorithm {
@@ -263,6 +267,12 @@ func (r TrustResult) Debug(cfg *config.Config) *control.TrustDebug {
 			debug.Algorithm = "ESP256"
 		case -51:
 			debug.Algorithm = "ESP384"
+		case -48:
+			debug.Algorithm = "ML-DSA-44"
+		case -49:
+			debug.Algorithm = "ML-DSA-65"
+		case -50:
+			debug.Algorithm = "ML-DSA-87"
 		}
 		debug.Key = keyFingerprint(held.Verified.Key.DER)
 		debug.Document = &held.Verified.Payload.Document

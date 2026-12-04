@@ -35,6 +35,8 @@ func trustCommand() *cobra.Command {
 type trustSource struct {
 	authorities []string
 	configPath  string
+	// floor is the auth.floor of the configuration --config names, if any.
+	floor string
 }
 
 func (source *trustSource) flags(command *cobra.Command) {
@@ -59,6 +61,7 @@ func (source *trustSource) keys(command *cobra.Command) ([]trust.AuthorityKey, e
 		if err != nil {
 			return nil, err
 		}
+		source.floor = fromConfig.Auth.Floor
 	}
 	texts := source.authorities
 	if !explicit {
@@ -176,7 +179,11 @@ func trustShowCommand() *cobra.Command {
 			if _, err := command.OutOrStdout().Write(body); err != nil {
 				return err
 			}
-			return trustFacts(command.ErrOrStderr(), verified, mesh, false)
+			if err := trustFacts(command.ErrOrStderr(), verified, mesh, false); err != nil || source.floor == "" {
+				return err
+			}
+			_, err = fmt.Fprintf(command.ErrOrStderr(), "family %s\nfloor %s\n", verified.Key.Family(), source.floor)
+			return err
 		},
 	}
 	source.flags(command)
