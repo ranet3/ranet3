@@ -125,13 +125,13 @@ func modelResolve(entries []mirrorEntry, source, destination netip.Addr) (mirror
 	return best, found
 }
 
-// modelPathUp is every SID of via resolving to a peer through its own /128, a
-// SID after the first being this node's own allowed
+// modelPathUp is every SID of via resolving to a peer through its own /128, or
+// a later SID served locally through its exact Local /128
 func modelPathUp(entries []mirrorEntry, via []netip.Addr) bool {
 	for i, sid := range via {
 		entry, ok := modelResolve(entries, steeredSource, sid)
 		switch {
-		case ok && i > 0 && (entry.value == netstack.Local || entry.value == netstack.Assigned):
+		case ok && i > 0 && entry.value == netstack.Local && entry.destination == netip.PrefixFrom(sid, 128):
 		case !ok, entry.value != learned, entry.destination != netip.PrefixFrom(sid, 128):
 			return false
 		}
