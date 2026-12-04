@@ -405,6 +405,21 @@ func (m *Mesh) decide(frames [][]byte, granted []bool, from *Peer, hold Hold) []
 		}
 		switch verdict {
 		case RouteLocal:
+			if match.Counted && match.Egress && version == 4 && hasOptions(raw) {
+				if reason, pointer, ok := m.judgeOptions(raw); !ok {
+					m.dropTransit(&tally, reason, src, dst)
+					if reason == transitInvalid {
+						if trace != nil {
+							trace.answered(m, from, reason, answerParameter, pointer, raw, version)
+						} else {
+							m.answer(raw, version, answerParameter, pointer)
+						}
+					} else if trace != nil {
+						trace.session(from, TraceDrop, reason, raw)
+					}
+					continue
+				}
+			}
 			// egress through an entry counting as a default leaves only from a source the mesh routes
 			// and through a prefix cap.egress advertises only while its family's translation is ready
 			if match.Counted {
