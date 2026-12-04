@@ -367,7 +367,13 @@ func TestTUNExitTranslatesEachClassUnderTheDerivedRules(t *testing.T) {
 		defer edge(t)()
 		before := translator.Status().Rules.Flows
 		for i, family := range classesFamilies {
-			t.Run(family.name, func(t *testing.T) { leafFlows(t, i, family.address, family.class) })
+			t.Run(family.name, func(t *testing.T) {
+				leafFlows(t, i, family.address, family.class)
+				if priority, table, device := classesTaken(t, exit, family.server, family.address, classesUplink); priority != classesOverlayRule || table != uint32(kernel.DefaultTable) || device != labTUN {
+					t.Errorf("a reply to %s from %s arriving on the uplink ends at the rule at %d in table %d by %s, want %d in %d by %s",
+						family.address, family.server, priority, table, device, classesOverlayRule, kernel.DefaultTable, labTUN)
+				}
+			})
 		}
 		waitFor(t, convergeBudget, "status to count the flows of the address translated", func() bool { return translator.Status().Rules.Flows > before })
 	})
