@@ -277,6 +277,22 @@ let
     }}\n"
   );
 
+  quickDocument = block 1 "quick-start.md" "json" [
+    "ALPHA_PUBLIC_KEY"
+    "BRAVO_PUBLIC_KEY"
+  ] "the authored document for the 2 nodes";
+  authorityKey = pkgs.writeText "authority-key.sh" (
+    block 1 "quick-start.md" "sh" [ "ranet3 key generate --type ed25519 --out authority.pem" ]
+      "the signing authority key command"
+  );
+  quickSigning = pkgs.writeText "quick-signing.sh" (
+    block 1 "quick-start.md" "sh" [
+      "jq -c -j -S . document.json > document.canonical.json"
+      "ranet3 trust init document.canonical.json --key authority.pem --out trust.cose"
+    ] "the canonicalization and signing commands"
+  );
+  quickVerify = block 1 "quick-start.md" "sh" [ "ranet3 trust verify trust.cose --authority AUTHORITY_PUBLIC_KEY" ]
+    "the signed snapshot verification command";
   # trust.md's document for the 2 nodes, whose keys each host generates as trust.md gives
   trustText = lib.removeSuffix "\n" (
     block 1 "trust.md" "text" (map (n: ''"name":"${n.node}"'') (
@@ -289,11 +305,24 @@ let
   keys = pkgs.writeText "keys.sh" (
     block 1 "trust.md" "sh" [ "openssl genpkey" ] "the commands that write a key"
   );
-  signing = pkgs.writeText "signing.sh" (
-    block 1 "trust.md" "sh" [
+  meshSigning = pkgs.writeText "mesh-signing.sh" (
+    substitute 1 "trust.md" [
+      {
+        from = "document.json";
+        to = "document.canonical.json";
+      }
+      {
+        from = "trust.cose";
+        to = "mesh.cose";
+      }
+      {
+        from = "authority.pem";
+        to = "mesh-authority.pem";
+      }
+    ] (block 1 "trust.md" "sh" [
       "ranet3 trust init"
       "ranet3 trust verify"
-    ] "the commands that sign and verify the snapshot"
+    ] "the commands that sign and verify the snapshot")
   );
   required =
     path: settings:
@@ -428,6 +457,7 @@ testers.runNixOSTest {
       environment.systemPackages = [
         inputs.self.legacyPackages.${pkgs.stdenv.hostPlatform.system}.ranet3
         openssl
+        jq
       ];
     };
     siteb = siteHost sides.bravo;
@@ -442,8 +472,8 @@ testers.runNixOSTest {
           inherit
             authority
             lan
+            quickDocument
             reconciles
-            trustText
             ;
           tun = settings.link.tun or device;
           port = required [ "link" "port" ] settings;
@@ -514,28 +544,34 @@ testers.runNixOSTest {
               except (AssertionError, ValueError) as e:
                   raise AssertionError(f"trust.md: the key commands must print one padded base64 DER public key on {name}") from e
               keys[plan["nodes"][name]["node"]] = out
-          document = json.loads(plan["trustText"])
-          assert set(entry["name"] for entry in document["nodes"]) == set(keys), "trust.md: the document must name exactly the two nodes"
-          authored = plan["trustText"]
+          document = json.loads(plan["quickDocument"])
+          assert set(entry["name"] for entry in document["nodes"]) == set(keys), "quick-start.md: the document must name exactly the two nodes"
           for entry in document["nodes"]:
-              placeholder = f"<{entry['name'].split('/')[-1]} public key>"
-              assert entry.get("key") == placeholder, f"trust.md: {entry['name']} must name its public-key placeholder"
-              authored = authored.replace(json.dumps(placeholder), json.dumps(keys[entry["name"]]))
-          encoded = base64.b64encode(authored.encode()).decode()
+              placeholder = entry["name"].split("/")[-1].upper() + "_PUBLIC_KEY"
+              assert entry.get("key") == placeholder, f"quick-start.md: {entry['name']} must name its public-key placeholder"
+              entry["key"] = keys[entry["name"]]
+          encoded = base64.b64encode(json.dumps(document, indent=2).encode()).decode()
+          run(sitea, "quick-start.md", f"printf %s {encoded} | base64 -d > document.json")
+          actual = run(sitea, "quick-start.md", "sh -e ${authorityKey}").strip()
+          try:
+              assert actual and len(actual.splitlines()) == 1
+              base64.b64decode(actual, validate=True)
+          except (AssertionError, ValueError) as e:
+              raise AssertionError("quick-start.md: key generate must print one padded base64 DER public key") from e
+          run(sitea, "quick-start.md", "sh -e ${quickSigning}")
+          run(sitea, "quick-start.md", "${quickVerify}".replace("AUTHORITY_PUBLIC_KEY", actual))
           # the signing system is separate from both mesh nodes
-          run(sitea, "trust.md", "install -m 600 ${../fixtures/authority-key.pem} authority.pem")
-          run(sitea, "trust.md", "openssl pkey -in authority.pem -pubout -outform DER | openssl base64 -A > authority.pub")
-          actual = run(sitea, "trust.md", "cat authority.pub").strip()
-          assert actual == plan["authority"], "trust.md and service.md: the authority must match the signing key"
-          run(sitea, "trust.md", f"printf %s {encoded} | base64 -d > document.json")
-          run(sitea, "trust.md", "sh -e ${signing}")
-          signed = run(sitea, "trust.md", "base64 -w0 trust.cose").strip()
+          run(sitea, "trust.md", "install -m 600 ${../fixtures/authority-key.pem} mesh-authority.pem")
+          run(sitea, "trust.md", "openssl pkey -in mesh-authority.pem -pubout -outform DER | openssl base64 -A > authority.pub")
+          fixed = run(sitea, "trust.md", "cat authority.pub").strip()
+          assert fixed == plan["authority"], "trust.md and service.md: the authority must match the signing key"
+          run(sitea, "trust.md", "sh -e ${meshSigning}")
+          signed = run(sitea, "trust.md", "base64 -w0 mesh.cose").strip()
           for name, machine in mesh.items():
               path = plan["nodes"][name]["trustPath"]
               run(machine, "trust.md", f"test ! -e {path}")
               run(machine, "trust.md", f"printf %s {signed} | base64 -d > {path}")
               run(machine, "trust.md", f"ranet3 trust verify {path} --authority {plan['authority']}")
-          for name, machine in mesh.items():
               until(machine, "trust.md, service.md and getting-started.md", "startup with the node key, authority and signed snapshot", "ranet3 status")
               run(machine, "cmd/ranet3/main.go startup line, values from getting-started.md", f"journalctl -u ranet3 -o cat | grep -F 'tun device ' | grep -w -F '{plan['tun']}' | grep -F ' ready with ' | grep -F '{plan['reconciles']}'")
 
