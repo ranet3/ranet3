@@ -2051,7 +2051,7 @@ func TestAnswerAfterASendPastLateFromIsLate(t *testing.T) {
 			if probed {
 				// the probe's resend goes out at lateFrom, which the clock reaches only by moving
 				time.Sleep(time.Nanosecond)
-				if _, err := s.probe(pending); err != nil {
+				if _, err := s.probe(pending, false); err != nil {
 					t.Fatal(err)
 				}
 			}

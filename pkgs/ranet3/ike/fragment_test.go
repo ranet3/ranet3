@@ -842,8 +842,8 @@ func testFragmentedFollowupNamesItsExchange(t *testing.T) {
 	}
 }
 
-// a probe of the outstanding request after its path MTU fell sends it cut again for the lower path MTU and counts as the send that starts its backoff over
-// a probe that cuts nothing again sends the datagrams of the last send and leaves the request's attempts as they were
+// a probe after the path MTU fell sends the request cut again and restarts its backoff
+// a probe under the same cut still spends a send but leaves the deadline unchanged
 // RFC 7383 section 2.5.2: "While doing probes, it MUST start from larger values and refragment the original message, using the next smaller value of the threshold if it did not receive a response in a reasonable time after several retransmissions."
 // RFC 7383 section 2.5.2: "When starting a new probe, the node MUST reset its retransmission timers so that if it employs exponential back-off the timers will start over."
 func TestProbeCutsTheRequestAgainOnceThePathMTUFalls(t *testing.T) {
@@ -867,7 +867,7 @@ func testProbeCutsTheRequestAgainOnceThePathMTUFalls(t *testing.T) {
 	var first [][]byte
 	for probe := range 2 {
 		at := time.Now()
-		if _, err := s.probe(pending); err != nil {
+		if _, err := s.probe(pending, false); err != nil {
 			t.Fatal(err)
 		}
 		sent := peerReads(t, peer, answerBudget)
@@ -876,9 +876,9 @@ func testProbeCutsTheRequestAgainOnceThePathMTUFalls(t *testing.T) {
 		if total < 2 || len(inner) != 1 || !bytes.Equal(inner[0].Body, bulkyStatus(2000).Body) {
 			t.Fatalf("probe %d sent payload types %v in %d fragments, want the request cut again", probe+1, payloadTypes(inner), total)
 		}
-		if pending.attempts != 1 || pending.sent != 3 || pending.deadline.After(at.Add(requestTimeout+time.Second)) {
-			t.Errorf("after probe %d the request counts %d attempts of %d sends and waits until %s after it, want the first attempt of three sends and one interval of %s",
-				probe+1, pending.attempts, pending.sent, pending.deadline.Sub(at), requestTimeout)
+		if pending.attempts != probe+1 || pending.sent != probe+3 || pending.deadline.After(at.Add(requestTimeout+time.Second)) {
+			t.Errorf("after probe %d the request counts %d attempts of %d sends and waits until %s after it, want %d attempts and %d sends",
+				probe+1, pending.attempts, pending.sent, pending.deadline.Sub(at), probe+1, probe+3)
 		}
 		if probe == 0 {
 			first = sent
@@ -1310,7 +1310,7 @@ func TestProbesCountNoSendTowardTheStepToTheFloor(t *testing.T) {
 			}
 			first := pending.datagrams
 			for probe := range 2 {
-				if _, err := s.probe(pending); err != nil {
+				if _, err := s.probe(pending, true); err != nil {
 					t.Fatal(err)
 				}
 				if pending.total != 0 || pending.threshold != 1500 || !slices.EqualFunc(pending.datagrams, first, bytes.Equal) {
@@ -1325,7 +1325,7 @@ func TestProbesCountNoSendTowardTheStepToTheFloor(t *testing.T) {
 			}
 			at := time.Now()
 			if probed {
-				if _, err := s.probe(pending); err != nil {
+				if _, err := s.probe(pending, true); err != nil {
 					t.Fatal(err)
 				}
 			} else {

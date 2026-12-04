@@ -193,6 +193,49 @@ func TestUnansweredInvalidSPIReportEndsTheSession(t *testing.T) {
 	})(t)
 }
 
+// repeated probes of a silent INVALID_SPI report spend its send budget but not its last wait
+func TestProbedInvalidSPIReportEndsAtItsOriginalDeadline(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		s, peer, events := reportingSession(t)
+		s.retransmitAfter = requestTimeout
+		done := runSession(t, s)
+		strayESP(t, s, peer, strayedSPI)
+		first, _ := readReport(t, s, peer, strayedSPI)
+		deadline := time.Now().Add(requestTimeout)
+		sends := 1
+		for probe := 1; probe <= 21; probe++ {
+			if !time.Now().Before(deadline) {
+				t.Fatal("the probes reached the retransmission deadline")
+			}
+			s.Probe()
+			awaitProbes(t, events, probe)
+			for _, again := range peerReads(t, peer, time.Millisecond) {
+				sends++
+				if !bytes.Equal(again, first) {
+					t.Fatal("the probed report differed from its first send")
+				}
+			}
+			if sends > maxRetransmits {
+				t.Fatalf("%d sends before the first deadline, want at most %d", sends, maxRetransmits)
+			}
+		}
+		if sends != maxRetransmits {
+			t.Errorf("%d sends after 21 probes, want %d", sends, maxRetransmits)
+		}
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("unresponsive after %d attempts", maxRetransmits)) {
+				t.Errorf("the session ended with %v, want the report's attempts spent", err)
+			}
+		case <-time.After(time.Until(deadline.Add(quietPeriod))):
+			t.Fatal("the spent report stayed pending after its original deadline")
+		}
+		if got := peerReads(t, peer, time.Millisecond); len(got) != 0 {
+			t.Errorf("the session sent %d datagrams after its report failed", len(got))
+		}
+	})(t)
+}
+
 // RFC 7296 section 2.21.4: "The recipient MUST NOT change the state of any SAs as a result"
 // a running session answers a peer's INVALID_SPI empty and starts no exchange of its own for it
 func TestInvalidSPIFromThePeerStartsNothing(t *testing.T) {
