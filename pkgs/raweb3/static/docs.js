@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Yifei Sun
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-// the script of the docs pages, for the heading being read
+// the script of the docs pages, for the heading being read and the copy button
 
 // a heading counts as read once it is this close to the top, in pixels
 const READ_AT = 40;
+const COPIED_MS = 2000;
 
 const navs = [...document.querySelectorAll('nav[aria-label="Docs"]')];
 
@@ -56,4 +57,38 @@ function markHeadings() {
   mark();
 }
 
+function copyButton() {
+  const button = document.querySelector("[data-file]");
+  const status = button.nextElementSibling;
+  const file = async () => {
+    const r = await fetch(button.dataset.file);
+    if (!r.ok) throw new Error(`${button.dataset.file}: ${r.status}`);
+    return new Blob([await r.text()], { type: "text/plain" });
+  };
+  let shown;
+  const show = (state, text) => {
+    clearTimeout(shown);
+    button.dataset.copy = state;
+    status.textContent = text;
+    shown = setTimeout(() => {
+      delete button.dataset.copy;
+      status.textContent = "";
+    }, COPIED_MS);
+  };
+  button.addEventListener("click", async () => {
+    try {
+      // the item takes the promise, since Safari allows a write only during
+      // the click
+      await navigator.clipboard.write([
+        new ClipboardItem({ "text/plain": file() }),
+      ]);
+      show("done", "Copied");
+    } catch (e) {
+      console.error(e);
+      show("failed", "Copy failed");
+    }
+  });
+}
+
 markHeadings();
+copyButton();

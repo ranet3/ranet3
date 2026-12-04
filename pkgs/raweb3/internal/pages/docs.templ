@@ -25,17 +25,36 @@ templ Docs(site ui.Site, doc Content) {
 				</details>
 				<article class="prose prose-theme max-w-3xl">
 					<h1 class="font-mono">{ doc.Title }</h1>
+					@pageLine(doc)
 					<p class="lead">{ doc.Description }</p>
 					@templ.Raw(doc.Body)
 				</article>
-				<p class="mt-12 font-mono text-sm text-mute">
-					Updated{ " " }
-					@date(doc.Updated)
-				</p>
 			</main>
 		</div>
 		<script defer src="/docs.js"></script>
 	}
+}
+
+// pageLine is the day a page last changed and its Markdown file. Each part has
+// a divider on its left, which is cut off on the first of a line. The padding
+// keeps the focus rings inside what is cut.
+templ pageLine(doc Content) {
+	<div class="not-prose -m-1 overflow-clip p-1 font-mono text-[13px] text-mute">
+		<ul class="-ml-[13px] flex flex-wrap gap-y-1 *:border-l *:border-line *:px-3">
+			<li>
+				Updated{ " " }
+				@date(doc.Updated)
+			</li>
+			<li class="hidden scripted:block">
+				<button type="button" class="link cursor-pointer data-copy:text-bg data-copy:no-underline data-[copy=done]:bg-good data-[copy=failed]:bg-bad" data-file={ doc.Markdown }>Copy as Markdown</button>
+				// says what the highlight of the button shows
+				<span role="status" class="sr-only"></span>
+			</li>
+			<li>
+				<a href={ templ.SafeURL(doc.Markdown) } type="text/markdown" class="link">View as Markdown</a>
+			</li>
+		</ul>
+	</div>
 }
 
 templ navList(nav []Section) {
