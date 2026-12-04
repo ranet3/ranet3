@@ -28,6 +28,21 @@ func (c *Client) lookups() []kernel.Lookup {
 	return nil
 }
 
+// rulesPass pairs the lookup read with the pass that supplied its status
+func (c *Client) rulesPass() (control.KernelStatus, []kernel.Lookup) {
+	r := c.reconcilerNow()
+	if r.Status == nil || r.Lookups == nil {
+		return c.kernel(), c.lookups()
+	}
+	for {
+		status := r.Status()
+		lookups := r.Lookups()
+		if status.PassAt == r.Status().PassAt {
+			return status, lookups
+		}
+	}
+}
+
 // DebugRules reads every policy rule the kernel holds and the antispoof
 // filter's chains, each through a socket of its own, so neither the reconciler's nor the
 // filter's run goroutine shares one with a reader. Where the transport names
@@ -47,7 +62,8 @@ func (c *Client) DebugRules() control.RulesInfo {
 	for _, rule := range held {
 		info.Policy = append(info.Policy, policyRuleOf(rule, proto, wanted))
 	}
-	for _, lookup := range c.lookups() {
+	status, lookups := c.rulesPass()
+	for _, lookup := range lookups {
 		kind := "overlay"
 		if lookup.Underlay() {
 			kind = "underlay"
@@ -69,7 +85,6 @@ func (c *Client) DebugRules() control.RulesInfo {
 			}
 		}
 	}
-	status := c.kernel()
 	info.Steered = steeredDefaults(status)
 	if f := c.border.Load(); f != nil {
 		info.Border = borderTable((*f).Debug())
