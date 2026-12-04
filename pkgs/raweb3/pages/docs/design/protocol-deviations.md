@@ -2176,13 +2176,12 @@ Appendix B RECOMMENDS a link cost "estimated using ETX on wireless links" and
 "2-out-of-3 with C=96 on wired links". A node estimates ETX on every link unless
 `cap.babel.quality` is `none`, which keeps the fixed cost. Every link is a
 tunnel, wired or not underneath, and ETX measures the loss of whatever path it
-crosses.
-It reads a link's loss over its whole history of the last 16 Hellos, as BIRD
-does, where RFC 8966
+crosses. It reads a link's loss over its whole history of the last 16 Hellos, as
+BIRD does, where RFC 8966
 [Appendix A.2.2](https://www.rfc-editor.org/rfc/rfc8966.html#appendix-A.2.2)
 suggests "a small number (say, 6)": at six the two ends of one link would read
-the same loss differently, and a steady loss of one Hello in sixteen would
-make the cost a node advertises swing like a square wave.
+the same loss differently, and a steady loss of one Hello in sixteen would make
+the cost a node advertises swing like a square wave.
 [RFC 9616 section 4.2](https://www.rfc-editor.org/rfc/rfc9616.html#section-4.2)
 says "The default values rtt-min = 10 ms, rtt-max = 120 ms, and max-rtt-penalty
 = 150 are RECOMMENDED". A node keeps rtt-min at 10 milliseconds and sets rtt-max
