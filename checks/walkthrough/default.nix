@@ -539,7 +539,7 @@ testers.runNixOSTest {
           """runs command on machine and fails with the page it comes from where it exits nonzero"""
           status, out = machine.execute(command)
           print(out)
-          assert status == 0, f"{page}: {command} exited {status} on {machine.name}:\n{out}"
+          assert status == 0, f"walkthrough failed command: {page}: {command} exited {status} on {machine.name}:\n{out}"
           return out
 
 
@@ -595,22 +595,6 @@ testers.runNixOSTest {
               keys[plan["nodes"][name]["node"]] = out
           document = json.loads(plan["quickDocument"])
           trust_document = json.loads(plan["trustText"])
-          run(sitea, "trust.md", "mkdir trust-keys")
-          trust_key = run(sitea, "trust.md", "cd trust-keys && sh -e ${trustKeys}").strip()
-          try:
-              assert trust_key and len(trust_key.splitlines()) == 1
-              base64.b64decode(trust_key, validate=True)
-          except (AssertionError, ValueError) as e:
-              raise AssertionError("trust.md: the node-key commands must print one padded base64 DER public key") from e
-          authored = plan["trustText"]
-          for entry in trust_document["nodes"]:
-              placeholder = entry["key"]
-              authored = authored.replace(json.dumps(placeholder), json.dumps(keys[entry["name"]]))
-          run(sitea, "trust.md", "mkdir trust-signing")
-          trust_encoded = base64.b64encode(authored.encode()).decode()
-          run(sitea, "trust.md", f"printf %s {trust_encoded} | base64 -d > trust-signing/document.json")
-          run(sitea, "trust.md", "cd trust-signing && sh -e ${trustAuthority}")
-          run(sitea, "trust.md", "cd trust-signing && sh -e ${trustSigning}")
           assert set(entry["name"] for entry in trust_document["nodes"]) == set(keys), "trust.md: the document must name exactly the two nodes"
           for entry in trust_document["nodes"]:
               placeholder = f"<{entry['name'].split('/')[-1]} public key>"
@@ -631,13 +615,31 @@ testers.runNixOSTest {
               raise AssertionError("quick-start.md: key generate must print one padded base64 DER public key") from e
           run(sitea, "quick-start.md", "sh -e ${quickSigning}")
           run(sitea, "quick-start.md", ${builtins.toJSON quickVerify}.replace("AUTHORITY_PUBLIC_KEY", actual))
-          signed = run(sitea, "quick-start.md", "base64 -w0 trust.cose").strip()
+          trust_keys = {}
+          for name, machine in mesh.items():
+              out = run(machine, "trust.md", "cd /var/lib/ranet3 && sh -e ${trustKeys}").strip()
+              try:
+                  assert out and len(out.splitlines()) == 1
+                  base64.b64decode(out, validate=True)
+              except (AssertionError, ValueError) as e:
+                  raise AssertionError(f"trust.md: the node-key commands must print one padded base64 DER public key on {name}") from e
+              trust_keys[plan["nodes"][name]["node"]] = out
+          authored = plan["trustText"]
+          for entry in trust_document["nodes"]:
+              authored = authored.replace(json.dumps(entry["key"]), json.dumps(trust_keys[entry["name"]]))
+          run(sitea, "trust.md", "mkdir trust-signing")
+          trust_encoded = base64.b64encode(authored.encode()).decode()
+          run(sitea, "trust.md", f"printf %s {trust_encoded} | base64 -d > trust-signing/document.json")
+          run(sitea, "trust.md", "cd trust-signing && sh -e ${trustAuthority}")
+          run(sitea, "trust.md", "cd trust-signing && sh -e ${trustSigning}")
+          trust_authority = run(sitea, "trust.md", "cat trust-signing/authority.pub").strip()
+          signed = run(sitea, "trust.md", "base64 -w0 trust-signing/trust.cose").strip()
           for name, machine in mesh.items():
               path = plan["nodes"][name]["trustPath"]
               run(machine, "quick-start.md", f"test ! -e {path}")
               run(machine, "quick-start.md", f"printf %s {signed} | base64 -d > {path}")
-              run(machine, "quick-start.md", f"ranet3 trust verify {path} --authority {actual}")
-              run(machine, "quick-start.md", f"sed 's|AUTHORITY_PUBLIC_KEY|{actual}|' /etc/ranet3/config.toml > /var/lib/ranet3/config.toml")
+              run(machine, "trust.md", f"ranet3 trust verify {path} --authority {trust_authority}")
+              run(machine, "trust.md", f"sed 's|AUTHORITY_PUBLIC_KEY|{trust_authority}|' /etc/ranet3/config.toml > /var/lib/ranet3/config.toml")
               run(machine, "quick-start.md", "systemctl start ranet3.service")
               until(machine, "quick-start.md and getting-started.md", "startup with the node key, authority and signed snapshot", "ranet3 status")
               run(machine, "cmd/ranet3/main.go startup line, values from getting-started.md", f"journalctl -u ranet3 -o cat | grep -F 'tun device ' | grep -w -F '{plan['tun']}' | grep -F ' ready with ' | grep -F '{plan['reconciles']}'")
