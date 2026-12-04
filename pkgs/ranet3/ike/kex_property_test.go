@@ -263,6 +263,82 @@ func TestIKEOfferIsAnsweredAsTheModelOfEveryEntryAndProposalPairChooses(t *testi
 	})
 }
 
+// RFC 9370 section 2.2.1 defines seven ADDKE transform types in one proposal
+func TestIKEOfferWithSevenADDKETypesChoosesOneOfEach(t *testing.T) {
+	entry := kexEntry{group: DH_CURVE25519, addition: ML_KEM_768}
+	ciphers := []Transform{{Type: TransEncr, ID: ENCR_CHACHA20_POLY1305}}
+	prfs := []Transform{{Type: TransPRF, ID: PRF_HMAC_SHA2_256}}
+	entries := []kexEntry{entry, {group: entry.group}}
+	cases := []struct {
+		name     string
+		methodAt TransformType
+		none     bool
+		fallback bool
+	}{
+		{"method offered in every type", 0, true, false},
+		{"method in ADDKE7 alone", TransADDKE7, true, false},
+		{"method required in every type", 0, false, false},
+		{"skip proposal requiring seven methods", 0, false, true},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			transforms := []Transform{ciphers[0], prfs[0], {Type: TransDH, ID: entry.group}}
+			for kind := TransADDKE1; kind <= TransADDKE7; kind++ {
+				if tt.none {
+					transforms = append(transforms, Transform{Type: kind})
+				}
+				if tt.methodAt == 0 || tt.methodAt == kind {
+					transforms = append(transforms, Transform{Type: kind, ID: entry.addition})
+				}
+			}
+			offer := []Proposal{{Number: 1, Protocol: ProtoIKE, Transforms: transforms}}
+			if tt.fallback {
+				offer = append(offer, Proposal{Number: 2, Protocol: ProtoIKE, Transforms: transforms[:3]})
+			}
+			want, wantRetry, wantOK := modelChoice(offer, ciphers, prfs, entries, entry.group)
+			chosen, retry, ok := chooseIKE(offer, ciphers, prfs, entries, entry.group)
+			if ok != wantOK || retry != wantRetry {
+				t.Fatalf("chose %v asking for group %d, the model %v asking for group %d", ok, retry, wantOK, wantRetry)
+			}
+			if !ok {
+				if tt.none || tt.fallback {
+					t.Fatal("refused an offer the model accepts")
+				}
+				return
+			}
+			answer := Proposal{Number: chosen.offered.Number, Protocol: ProtoIKE, Transforms: chosen.transforms}
+			if answer.Number != want.Number || !slices.Equal(answer.Transforms, want.Transforms) {
+				t.Fatalf("answered %+v, the model %+v", answer, want)
+			}
+			if tt.fallback {
+				if answer.Number != 2 || !slices.Equal(answer.Transforms, transforms[:3]) {
+					t.Fatalf("answered the proposal requiring seven methods: %+v", answer)
+				}
+			} else {
+				carrier := tt.methodAt
+				if carrier == 0 {
+					carrier = TransADDKE1
+				}
+				expected := slices.Clone(transforms[:3])
+				for kind := TransADDKE1; kind <= TransADDKE7; kind++ {
+					id := uint16(0)
+					if kind == carrier {
+						id = entry.addition
+					}
+					expected = append(expected, Transform{Type: kind, ID: id})
+				}
+				if answer.Number != 1 || !slices.Equal(answer.Transforms, expected) {
+					t.Fatalf("answered %+v, want one transform of each type %+v", answer, expected)
+				}
+			}
+			suite, err := suiteFromProposal(answer, offer, true)
+			if err != nil || suite != chosen.suite {
+				t.Fatalf("the answer %+v reads back as %+v, %v, responder holds %+v", answer, suite, err, chosen.suite)
+			}
+		})
+	}
+}
+
 // a split offer of classical entries is answered in the transforms one proposal holding every group would have drawn
 // so an end offering an entry to a proposal changes no choice ranet3 made before RFC 9370's entries
 func TestSplitClassicalOfferIsAnsweredAsOneProposalOfEveryGroup(t *testing.T) {
