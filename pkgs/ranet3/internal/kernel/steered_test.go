@@ -7,6 +7,7 @@ package kernel
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net/netip"
 	"reflect"
@@ -324,6 +325,96 @@ func TestReloadBetweenModesTwoAndThreeTakesOnePass(t *testing.T) {
 	}
 }
 
+type reloadProtectionKernel struct{ *recordingKernel }
+
+func (k *reloadProtectionKernel) writeFallback(s fallbackSets, remake bool) error {
+	if err := k.fakeKernel.writeFallback(s, remake); err != nil {
+		return err
+	}
+	k.note(kernelWrite{op: "write switch"})
+	return nil
+}
+
+func TestReloadProtectsCapturingDefaultsBeforeWithdrawal(t *testing.T) {
+	for _, step := range []struct {
+		name string
+		fail string
+	}{
+		{name: "protected"},
+		{name: "switch refused", fail: "switch"},
+		{name: "rule refused", fail: "rule"},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			two := Table{}.WithMode(&ExitMode{})
+			table := netstack.NewRouteTable()
+			k := &reloadProtectionKernel{newRecording(t)}
+			r := newReconciler(two.Normalized(), Runtime{Interface: "ranet0", Overlay: steeredOverlay, Sessions: func() int { return 1 }}, nil, table, k)
+			for _, entry := range learnedDefaults() {
+				table.Set(entry.source, entry.destination, entry.value)
+			}
+			if err := r.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			old := countedHeld(k.fakeKernel, steeredOverlay)
+			if len(old) == 0 || k.fallback != nil {
+				t.Fatalf("mode 2 holds %v capturing routes and switch %+v", old, k.fallback)
+			}
+			before := len(k.taken())
+			failure := errors.New("protection refused")
+			switch step.fail {
+			case "switch":
+				k.failWrite = failure
+			case "rule":
+				k.failAddRule[Rule{Family: FamilyIPv4, Priority: priorityRefused, IIF: linuxLoopback, action: actionUnreachable}] = failure
+			}
+			if err := r.SetTable(modeThree(exitSID), steeredOverlay, nil); err != nil {
+				t.Fatal(err)
+			}
+			if !r.adopt() {
+				t.Fatal("the reload was not adopted")
+			}
+			err := r.reconcile()
+			writes := k.taken()[before:]
+			if step.fail != "" {
+				if !errors.Is(err, failure) {
+					t.Errorf("protection failure returned %v, want %v", err, failure)
+				}
+				if got := countedHeld(k.fakeKernel, steeredOverlay); !slices.Equal(got, old) {
+					t.Errorf("failed protection changed capturing routes from %v to %v", old, got)
+				}
+				for _, w := range writes {
+					if w.op == "delete route" && schema.CapturesTheMachine(w.route.Destination, steeredOverlay) {
+						t.Errorf("failed protection deleted capturing route %v", w.route)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			switched := false
+			refused := map[Family]bool{}
+			deleted := false
+			for _, w := range writes {
+				switch {
+				case w.op == "write switch":
+					switched = true
+				case w.op == "add rule" && w.rule.Priority == priorityRefused && w.rule.IIF == linuxLoopback:
+					refused[w.rule.Family] = true
+				case w.op == "delete route" && schema.CapturesTheMachine(w.route.Destination, steeredOverlay):
+					deleted = true
+					if !switched || !refused[FamilyIPv4] || !refused[FamilyIPv6] {
+						t.Errorf("deleted %v before switch and both 5450 rules stood: %+v", w.route, writes)
+					}
+				}
+			}
+			if !deleted {
+				t.Errorf("reload deleted no capturing default: %+v", writes)
+			}
+		})
+	}
+}
+
 // Mode 3 with fallback unwritten holds the switch, mode 2 with it unwritten
 // does not: its chains written and 5450 refusing the host's own lookups, holding
 // while the path is down and passing while the steered defaults stand. Under
@@ -345,6 +436,7 @@ func TestModeThreeRefusesUnlessFallbackSaysUplink(t *testing.T) {
 	}{
 		{"mode 3, the path down", modeThree(exitSID), false, true, FallbackHolding},
 		{"mode 3, the path up", modeThree(exitSID), true, true, FallbackPassing},
+		{"mode 3, the path down again", modeThree(exitSID), false, true, FallbackHolding},
 		{"mode 3 under fallback = \"uplink\"", Table{}.WithMode(&ExitMode{Via: []schema.Addr{schema.AddrFrom(exitSID)}, Fallback: FallbackUplink}).WithPathSource(steeredSource), true, false, ""},
 		{"mode 2 with fallback unwritten", Table{}.WithMode(&ExitMode{}), true, false, ""},
 		{"mode 3 again, the path down", modeThree(exitSID), false, true, FallbackHolding},
@@ -366,6 +458,11 @@ func TestModeThreeRefusesUnlessFallbackSaysUplink(t *testing.T) {
 		}
 		if got := reconciler.fallbackState; got != step.state {
 			t.Errorf("%s: the switch reads %q, want %q", step.name, got, step.state)
+		}
+		if step.refuses {
+			if got := reconciler.Stats().Exit.Fallback.State; got != step.state {
+				t.Errorf("%s: the fallback status is %q, want %q", step.name, got, step.state)
+			}
 		}
 	}
 }

@@ -119,9 +119,9 @@ func TestFallbackSwitchIsOnlyAskedForUnderRefusingModes(t *testing.T) {
 	}
 }
 
-// While the switch does not read back as written, or cannot be written, the
-// pass leaves 5405 and 5435 out and keeps 5440 and 5450, and puts them back
-// once it reads back
+// When the switch does not read back or cannot be written, the pass refuses
+// to change routes, leaves 5405 and 5435 out, and keeps 5440 and 5450
+// until a later pass reads the switch back
 func TestFallbackTableThatDoesNotReadBackLeavesTheUplinkSourcesOut(t *testing.T) {
 	for name, spoil := range map[string]func(*fakeKernel){
 		"another writer's change": func(fake *fakeKernel) { fake.spoiled = "its set lan4 holds { }" },
@@ -131,8 +131,11 @@ func TestFallbackTableThatDoesNotReadBackLeavesTheUplinkSourcesOut(t *testing.T)
 			reconciler, fake := fallbackHarness(t, &ExitMode{Fallback: FallbackNone})
 			spoil(fake)
 			err := reconciler.reconcile()
-			if (err != nil) != (fake.failFallback != nil) {
-				t.Errorf("the pass returned %v", err)
+			if err == nil || !strings.Contains(err.Error(), "kernel: leave routes unchanged until exit refusal is installed") {
+				t.Errorf("the pass returned %v, want refusal before changing routes", err)
+			}
+			if fake.failFallback != nil && !errors.Is(err, fake.failFallback) {
+				t.Errorf("the pass returned %v, want the switch error %v", err, fake.failFallback)
 			}
 			if uplinkSources(fake) {
 				t.Error("with the table not reading back the pass kept 5405 or 5435")

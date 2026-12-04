@@ -1736,7 +1736,45 @@ func (r *Reconciler) reconcile() (err error) {
 		fallbackAttempted = true
 		fallback, fallbackErr = r.applyFallback(sets, asked)
 	}
-	routesErr := r.applyRoutes(desired, r.coverFamilies(status), r.bare, rules)
+	// on linux the refusal must stand before a pass can remove a capturing default
+	protect := judged && asked && r.rules != nil && r.switchForm().keys == nil
+	if protect && r.installed != nil {
+		protect = false
+		for route := range r.installed {
+			if r.captures(route) && !slices.Contains(desired, route) {
+				protect = true
+				break
+			}
+		}
+		if !protect {
+			for _, rule := range derivedRules(r.table.ID, r.rt.Overlay, own, exit) {
+				if rule.Priority == priorityRefused && !rules.has(rule) {
+					protect = true
+					break
+				}
+			}
+		}
+	}
+	canWriteRoutes := judged || !r.refuses() || r.rules == nil || r.switchForm().keys != nil
+	if protect {
+		fallbackAttempted = true
+		fallback, fallbackErr = r.applyFallback(sets, asked)
+		canWriteRoutes = fallbackErr == nil && fallback != nil && fallback.State != FallbackNotHolding && !rules.broken
+		if canWriteRoutes {
+			for _, rule := range derivedRules(r.table.ID, r.rt.Overlay, own, exit) {
+				if rule.Priority == priorityRefused && (!rules.add(rule) || rules.failed) {
+					canWriteRoutes = false
+					break
+				}
+			}
+		}
+	}
+	var routesErr error
+	if canWriteRoutes {
+		routesErr = r.applyRoutes(desired, r.coverFamilies(status), r.bare, rules)
+	} else {
+		routesErr = errors.New("kernel: leave routes unchanged until exit refusal is installed")
+	}
 	// a pass whose listing failed wrote nothing and tells the record the last pass
 	// or withdrawal that listed the routes left.
 	if sink, ok := r.src.(InstalledSink); ok {
@@ -1747,8 +1785,18 @@ func (r *Reconciler) reconcile() (err error) {
 		r.reportExit(status)
 	}
 	if judged && asked {
-		fallbackAttempted = true
-		fallback, fallbackErr = r.applyFallback(sets, asked)
+		if protect {
+			if canWriteRoutes && fallback != nil && fallback.State != FallbackNotHolding {
+				fallback.State = FallbackHolding
+				if r.capturing {
+					fallback.State = FallbackPassing
+				}
+				r.reportFallbackState(fallback)
+			}
+		} else {
+			fallbackAttempted = true
+			fallback, fallbackErr = r.applyFallback(sets, asked)
+		}
 	}
 	if judged && r.exitStatus != nil {
 		r.exitStatus.Fallback = fallback
@@ -2183,8 +2231,12 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 	// the sum is exact and costs no second dump.
 	r.capturing = slices.ContainsFunc(heldRoutes(), r.captures)
 	r.installed = held
+	r.capturing = false
 	var members []netip.Prefix
 	for route := range held {
+		if r.captures(route) {
+			r.capturing = true
+		}
 		if route.Cover {
 			members = append(members, route.Destination)
 		}
