@@ -97,8 +97,9 @@ func trustSignWithPublish(publish func(string, []byte, fs.FileMode) error) *cobr
 			if err != nil {
 				return err
 			}
+			var configuredFloor string
 			if configPath != "" {
-				if err := configuredSigner(configPath, key); err != nil {
+				if configuredFloor, err = configuredSigner(configPath, key); err != nil {
 					return err
 				}
 			}
@@ -121,6 +122,17 @@ func trustSignWithPublish(publish func(string, []byte, fs.FileMode) error) *cobr
 			body, document, err := readCanonicalDocument(args[0])
 			if err != nil {
 				return err
+			}
+			floor, err := trust.ParseFamily(configuredFloor)
+			if err != nil {
+				return err
+			}
+			if !key.Meets(floor) {
+				signerPath := keyPath
+				if signerPath == "" {
+					signerPath = filepath.Join(dir, "authority.key")
+				}
+				return fmt.Errorf("%s: a %s key signs below the signature floor %s of %s", signerPath, key.Family(), floor, configPath)
 			}
 			previous := parent.Digest
 			payload := trust.Payload{Height: parent.Payload.Height + 1, Previous: &previous, Mesh: parent.Payload.Mesh}
@@ -351,22 +363,23 @@ func (m meshState) signer(keyPath string) (crypto.Signer, trust.AuthorityKey, er
 }
 
 // configuredSigner refuses a signer that the named node configuration does not
-// list in auth.authority, whose nodes would refuse what it signs
-func configuredSigner(path string, key trust.AuthorityKey) error {
+// list in auth.authority, whose nodes would refuse what it signs, and gives
+// that configuration's auth.floor
+func configuredSigner(path string, key trust.AuthorityKey) (string, error) {
 	loaded, err := config.Load(path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	for _, text := range loaded.Auth.Authority {
 		listed, err := trust.ParseAuthorityKey(text)
 		if err != nil {
-			return fmt.Errorf("%s: %w", path, err)
+			return "", fmt.Errorf("%s: %w", path, err)
 		}
 		if bytes.Equal(listed.DER, key.DER) {
-			return nil
+			return loaded.Auth.Floor, nil
 		}
 	}
-	return fmt.Errorf("%s: auth.authority does not list the signer", path)
+	return "", fmt.Errorf("%s: auth.authority does not list the signer", path)
 }
 
 type meshCreation struct {

@@ -75,3 +75,40 @@ func TestTrustShowNamesFamilyAndFloorOnlyWhenConfigured(t *testing.T) {
 		}
 	}
 }
+
+// trust sign refuses to publish a successor whose key is below the floor of
+// the configuration it reads, and signs under a key that meets it.
+func TestTrustSignRefusesKeyBelowConfiguredFloor(t *testing.T) {
+	keyPath, input, public := trustSigningFixture(t)
+	paths := publisherTestArgs(t)
+	directory := t.TempDir()
+	parent := filepath.Join(directory, "parent.cose")
+	pqPath := filepath.Join(directory, "pq.pem")
+	pq := writeMLDSATrustKey(t, pqPath, mldsa.MLDSA65())
+	if _, _, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--authority", pq, "--out", parent, input); err != nil {
+		t.Fatal(err)
+	}
+	configPath := floorConfig(t, "pq", public, pq)
+	output := filepath.Join(directory, "successor.cose")
+	out, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parent, "--config", configPath, "--out", output, input)
+	if want := keyPath + ": a classical key signs below the signature floor pq of " + configPath + "\n"; err == nil || out != "" || stderr != want {
+		t.Fatalf("classical key under a pq floor: stdout %q, stderr %q, error %v", out, stderr, err)
+	}
+	if _, err := os.Lstat(output); !os.IsNotExist(err) {
+		t.Fatalf("refused sign left output: %v", err)
+	}
+	out, stderr, err = runTrustAtPublisher(paths, "trust", "sign", "--key", pqPath, "--previous", parent, "--config", configPath, "--out", output, input)
+	if err != nil || out != "" || !strings.HasPrefix(stderr, "height 2\nprevious ") || !strings.Contains(stderr, "\nalgorithm ML-DSA-65 (-49)\n") {
+		t.Fatalf("pq key under a pq floor: stdout %q, stderr %q, error %v", out, stderr, err)
+	}
+	classicalPaths := publisherTestArgs(t)
+	classicalParent := filepath.Join(directory, "classical-parent.cose")
+	if _, _, err := runTrustAtPublisher(classicalPaths, "trust", "init", "--key", keyPath, "--out", classicalParent, input); err != nil {
+		t.Fatal(err)
+	}
+	classical := filepath.Join(directory, "classical.cose")
+	out, stderr, err = runTrustAtPublisher(classicalPaths, "trust", "sign", "--key", keyPath, "--previous", classicalParent, "--out", classical, input)
+	if err != nil || out != "" || !strings.HasPrefix(stderr, "height 2\nprevious ") {
+		t.Fatalf("classical key without a configured floor: stdout %q, stderr %q, error %v", out, stderr, err)
+	}
+}
