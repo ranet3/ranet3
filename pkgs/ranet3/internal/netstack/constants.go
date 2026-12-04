@@ -108,9 +108,6 @@ const controlQueueSize = 256
 // outlives Close rather than a use after free.
 const defaultCloseGrace = 5 * time.Second
 
-// routeSlowDrainThreshold is when a writer reports a transport that delays publication
-const routeSlowDrainThreshold = 250 * time.Millisecond
-
 // sendErrReportInterval is the least time between two warnings of a peer's failed sends
 const sendErrReportInterval = 10 * time.Second
 

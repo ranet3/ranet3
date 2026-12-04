@@ -704,52 +704,51 @@ func (p *Peer) senderLoop() {
 			}
 		}
 		if routes != nil {
-			routes.mu.RLock()
-			stale := false
-			generation := routes.generation.Load()
-			root := routes.root()
-			var last pairLookup
-			for _, b := range ready {
-				if b.routes == nil || b.generation == generation || b.err != nil || len(b.sealed) <= b.shed {
-					continue
-				}
-				for _, pair := range b.pairs[b.shed:] {
-					if pair.src != last.src || pair.dst != last.dst || root != last.root {
-						last.lookup(root, pair.src, pair.dst)
-					}
-					if last.verdict != RoutePeer || last.peer != p {
-						p.dropped.Add(uint64(len(b.sealed) - b.shed))
-						b.counted = true
-						b.err = errRouteChanged
-						stale = true
-						break
-					}
-				}
-			}
-			if stale {
-				packets = packets[:0]
-				data = false
+			// a generation check after validation admits the shares to the transport
+			for len(packets) != 0 {
+				routes.mu.RLock()
+				stale := false
+				generation := routes.generation.Load()
+				root := routes.root()
+				var last pairLookup
 				for _, b := range ready {
-					if b.err == errRouteChanged {
+					if b.routes == nil || b.generation == generation || b.err != nil || len(b.sealed) <= b.shed {
 						continue
 					}
-					packets = append(packets, b.sealed[b.shed:]...)
-					data = data || (!b.control && len(b.sealed) > b.shed)
+					for _, pair := range b.pairs[b.shed:] {
+						if pair.src != last.src || pair.dst != last.dst || root != last.root {
+							last.lookup(root, pair.src, pair.dst)
+						}
+						if last.verdict != RoutePeer || last.peer != p {
+							p.dropped.Add(uint64(len(b.sealed) - b.shed))
+							b.counted = true
+							b.err = errRouteChanged
+							stale = true
+							break
+						}
+					}
+				}
+				if stale {
+					packets = packets[:0]
+					data = false
+					for _, b := range ready {
+						if b.err == errRouteChanged {
+							continue
+						}
+						packets = append(packets, b.sealed[b.shed:]...)
+						data = data || (!b.control && len(b.sealed) > b.shed)
+					}
+				}
+				routes.mu.RUnlock()
+				if routes.generation.Load() == generation {
+					break
 				}
 			}
-			if len(packets) != 0 {
-				routes.admitted.Add(1)
-			}
-			routes.mu.RUnlock()
 		}
 		// the transport's successful prefix is counted only on a generic failure
 		remaining := 0
 		if len(packets) != 0 {
-			if routes != nil {
-				sendErr = routes.transmit(p.transmitBatchFn, packets)
-			} else {
-				sendErr = p.transmitBatchFn(packets)
-			}
+			sendErr = p.transmitBatchFn(packets)
 			if sendErr != nil {
 				report, _ = sendErr.(*transport.PathMTUError)
 				if partial, ok := errors.AsType[*transport.SendFailure](sendErr); ok {

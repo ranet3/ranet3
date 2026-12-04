@@ -18,8 +18,7 @@ import (
 )
 
 const routeBarrierTimeout = 5 * time.Second
-const routeDrainSlack = 500 * time.Millisecond
-const routeDrainProbe = 20 * time.Millisecond
+const routeWriteBound = 500 * time.Millisecond
 
 func TestRetractedRouteRefusesSelectedPacketBeforeTransmit(t *testing.T) {
 	for _, when := range []string{"stable", "before dispatch", "after dispatch"} {
@@ -290,7 +289,13 @@ func TestRouteWriteWhileTransportBlocked(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	completed := make(chan struct{})
-	var sent atomic.Int64
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	var sent, otherSent atomic.Int64
 	peer := NewPeer("selected", func(int) (BatchSealer, error) {
 		return cloning, nil
 	}, func(packets [][]byte) error {
@@ -300,91 +305,20 @@ func TestRouteWriteWhileTransportBlocked(t *testing.T) {
 		close(completed)
 		return nil
 	}, nil)
-	t.Cleanup(func() {
-		m.Close()
-		peer.Close()
-	})
-	dst := transitFar[6]
-	m.Routes.Set(netip.Prefix{}, hostPrefix(dst), peer)
-	b := newOutboundBatch(1)
-	fill(b, udpPacket(transitOwn[6], dst, 100, false))
-	m.classify(b)
-	m.dispatchOutbound(b)
-	select {
-	case <-entered:
-	case <-time.After(routeBarrierTimeout):
-		close(release)
-		t.Fatal("the send did not enter the transport")
-	}
-	attempted := make(chan struct{})
-	written := make(chan struct{})
-	go func() {
-		close(attempted)
-		m.Routes.Set(netip.Prefix{}, hostPrefix(dst), Unreachable)
-		close(written)
-	}()
-	<-attempted
-	select {
-	case <-written:
-		t.Error("the route published while the transport was blocked")
-	case <-time.After(routeSlowDrainThreshold + routeDrainSlack):
-	}
-	if got := m.Routes.slowDrains.Load(); got != 1 {
-		t.Errorf("the stalled route drain counted %d slow writes, want 1", got)
-	}
-	if _, verdict, _ := m.Routes.Resolve(transitOwn[6], dst); verdict != RoutePeer {
-		t.Errorf("the route published while the transport was blocked: %v", verdict)
-	}
-	close(release)
-	select {
-	case <-written:
-	case <-time.After(routeBarrierTimeout):
-		t.Fatal("the route write did not finish after the transport")
-	}
-	select {
-	case <-completed:
-	default:
-		t.Error("the route published before transport completion")
-	}
-	m.Close()
-	waitForBudget(t, peer)
-	if got := sent.Load(); got != 1 {
-		t.Errorf("the transport sent %d packets, want 1 before publication", got)
-	}
-	if _, verdict, _ := m.Routes.Resolve(transitOwn[6], dst); verdict != RouteHeld {
-		t.Errorf("the route verdict after withdrawal is %v, want RouteHeld", verdict)
-	}
-}
-
-func TestRetractedRouteWaitsForAdmittedSend(t *testing.T) {
-	m, _, _ := hookedLeaf(t)
-	m.outboundJobs = make(chan *outboundBatch, 1)
-	m.outboundFree = make(chan *outboundBatch, 1)
-	m.outboundWorkerWG.Add(1)
-	go m.outboundWorker()
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	completed := make(chan struct{})
-	released := false
-	defer func() {
-		if !released {
-			close(release)
-		}
-	}()
-	peer := NewPeer("selected", func(int) (BatchSealer, error) {
+	other := NewPeer("other", func(int) (BatchSealer, error) {
 		return cloning, nil
 	}, func(packets [][]byte) error {
-		close(entered)
-		<-release
-		close(completed)
+		otherSent.Add(int64(len(packets)))
 		return nil
 	}, nil)
 	t.Cleanup(func() {
 		m.Close()
 		peer.Close()
+		other.Close()
 	})
 	dst := transitFar[6]
 	m.Routes.Set(netip.Prefix{}, hostPrefix(dst), peer)
+	m.Routes.Set(netip.Prefix{}, hostPrefix(transitFar[4]), other)
 	b := newOutboundBatch(1)
 	fill(b, udpPacket(transitOwn[6], dst, 100, false))
 	m.classify(b)
@@ -392,82 +326,47 @@ func TestRetractedRouteWaitsForAdmittedSend(t *testing.T) {
 	select {
 	case <-entered:
 	case <-time.After(routeBarrierTimeout):
-		t.Fatal("the send did not reach the pre-write barrier")
+		t.Fatal("the send did not enter the transport")
 	}
-	attempted := make(chan struct{})
 	written := make(chan struct{})
 	go func() {
-		close(attempted)
 		m.Routes.Set(netip.Prefix{}, hostPrefix(dst), Unreachable)
 		close(written)
 	}()
-	<-attempted
 	select {
 	case <-written:
-		t.Error("the route published while an admitted send waited to start its write")
-	case <-time.After(routeDrainProbe):
-	}
-	close(release)
-	released = true
-	select {
-	case <-written:
-	case <-time.After(routeBarrierTimeout):
-		t.Fatal("the route write did not finish after the send")
+	case <-time.After(routeWriteBound):
+		close(release)
+		released = true
+		t.Fatal("the route write waited for the blocked transport")
 	}
 	select {
 	case <-completed:
+		t.Error("the transport completed before the route write")
 	default:
-		t.Error("the route published before the admitted send completed")
 	}
 	if _, verdict, _ := m.Routes.Resolve(transitOwn[6], dst); verdict != RouteHeld {
 		t.Errorf("the route verdict after withdrawal is %v, want RouteHeld", verdict)
 	}
-}
-
-func TestRouteWriteAfterTransportPanic(t *testing.T) {
-	rt := NewRouteTable()
-	rt.mu.RLock()
-	rt.admitted.Add(1)
-	rt.mu.RUnlock()
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	recovered := make(chan struct{})
-	go func() {
-		defer close(recovered)
-		defer func() {
-			if recover() == nil {
-				t.Error("the transport did not panic")
-			}
-		}()
-		rt.transmit(func([][]byte) error {
-			close(entered)
-			<-release
-			panic("transport stopped")
-		}, nil)
-	}()
-	<-entered
-	written := make(chan struct{})
-	go func() {
-		rt.Set(netip.Prefix{}, hostPrefix(transitFar[6]), Unreachable)
-		close(written)
-	}()
-	select {
-	case <-written:
-		t.Error("the route published while the transport was blocked")
-	case <-time.After(routeDrainProbe):
+	next := newOutboundBatch(1)
+	fill(next, udpPacket(transitOwn[4], transitFar[4], 100, false))
+	m.classify(next)
+	m.dispatchOutbound(next)
+	if err := sendOrDrop(other, []byte("control"), 41); err != nil {
+		t.Fatal(err)
+	}
+	waitForBudget(t, other)
+	if got := otherSent.Load(); got != 2 {
+		t.Errorf("the other peer sent %d packets, want data and control", got)
+	}
+	if got := other.Dropped(); got != 0 {
+		t.Errorf("the other peer dropped %d packets, want 0", got)
 	}
 	close(release)
-	select {
-	case <-recovered:
-	case <-time.After(routeBarrierTimeout):
-		t.Fatal("the transport did not return from its panic")
-	}
-	select {
-	case <-written:
-	case <-time.After(routeBarrierTimeout):
-		t.Fatal("the route writer kept the panicked transport admitted")
-	}
-	if got := rt.admitted.Load(); got != 0 {
-		t.Errorf("the panicked transport left %d shares admitted, want 0", got)
+	released = true
+	m.Close()
+	waitForBudget(t, peer)
+	if got := sent.Load(); got != 1 {
+		t.Errorf("the in-flight transport sent %d packets, want 1", got)
 	}
 }
