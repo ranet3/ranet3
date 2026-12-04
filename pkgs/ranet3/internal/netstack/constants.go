@@ -108,6 +108,10 @@ const controlQueueSize = 256
 // outlives Close rather than a use after free.
 const defaultCloseGrace = 5 * time.Second
 
+// routeDrainTimeout bounds route publication behind an admitted UDP send
+// a 250 ms wait covers normal socket writes but cannot hold a route writer through a stalled socket
+const routeDrainTimeout = 250 * time.Millisecond
+
 // sendErrReportInterval is the least time between two warnings of a peer's failed sends
 const sendErrReportInterval = 10 * time.Second
 

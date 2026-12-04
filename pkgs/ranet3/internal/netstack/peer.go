@@ -737,6 +737,9 @@ func (p *Peer) senderLoop() {
 					data = data || (!b.control && len(b.sealed) > b.shed)
 				}
 			}
+			if len(packets) != 0 {
+				routes.admitted.Add(1)
+			}
 			routes.mu.RUnlock()
 		}
 		// the transport's successful prefix is counted only on a generic failure
@@ -749,6 +752,12 @@ func (p *Peer) senderLoop() {
 				}
 			}
 			released += uint64(len(packets))
+		}
+		if routes != nil && len(packets) != 0 && routes.admitted.Add(-1) == 0 {
+			select {
+			case routes.drained <- struct{}{}:
+			default:
+			}
 		}
 		if data && !p.sent.Load() {
 			p.sent.Store(true)

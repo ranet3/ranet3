@@ -11,6 +11,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"ranet3.com/pkgs/ranet3/sadr"
 	"ranet3.com/pkgs/ranet3/schema"
@@ -26,6 +27,9 @@ type RouteTable struct {
 	// mu orders the writers, so each entry takes its flags from the overlay and the egress prefixes in force as it enters
 	// and a change of either flags every entry again with no write lost between
 	mu sync.RWMutex
+	// admitted counts mesh shares between route validation and transport completion
+	admitted atomic.Int64
+	drained  chan struct{}
 	// overlay is the overlay as written, nil where it is not
 	overlay []schema.Prefix
 	// egress is the prefixes cap.egress advertises, masked
@@ -57,6 +61,7 @@ func (rt *RouteTable) flaggedLocked(src, dst netip.Prefix, peer *Peer) routeEntr
 func (rt *RouteTable) SetOverlay(overlay []schema.Prefix) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	rt.drainLocked()
 	rt.overlay = slices.Clone(overlay)
 	rt.reflagLocked()
 	rt.generation.Add(1)
@@ -66,6 +71,7 @@ func (rt *RouteTable) SetOverlay(overlay []schema.Prefix) {
 func (rt *RouteTable) SetEgress(advertised []netip.Prefix) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	rt.drainLocked()
 	rt.egress = make([]netip.Prefix, len(advertised))
 	for i, prefix := range advertised {
 		rt.egress[i] = prefix.Masked()
@@ -82,7 +88,7 @@ func (rt *RouteTable) reflagLocked() {
 	}
 }
 
-func NewRouteTable() *RouteTable { return &RouteTable{} }
+func NewRouteTable() *RouteTable { return &RouteTable{drained: make(chan struct{}, 1)} }
 
 // Unreachable is installed for a prefix that is known and has no usable route.
 // A lookup that lands on it is answered rather than falling through to a
@@ -160,8 +166,25 @@ func (rt *RouteTable) notify() {
 	}
 }
 
+// drainLocked bounds a writer's wait for sends admitted under the preceding routes
+func (rt *RouteTable) drainLocked() {
+	if rt.admitted.Load() == 0 {
+		return
+	}
+	timer := time.NewTimer(routeDrainTimeout)
+	defer timer.Stop()
+	for rt.admitted.Load() != 0 {
+		select {
+		case <-rt.drained:
+		case <-timer.C:
+			return
+		}
+	}
+}
+
 func (rt *RouteTable) Set(src, dst netip.Prefix, peer *Peer) {
 	rt.mu.Lock()
+	rt.drainLocked()
 	rt.table.Set(src, dst, rt.flaggedLocked(src, dst, peer))
 	rt.generation.Add(1)
 	rt.mu.Unlock()
@@ -170,6 +193,7 @@ func (rt *RouteTable) Set(src, dst netip.Prefix, peer *Peer) {
 
 func (rt *RouteTable) Remove(src, dst netip.Prefix) {
 	rt.mu.Lock()
+	rt.drainLocked()
 	rt.table.Remove(src, dst)
 	rt.generation.Add(1)
 	rt.mu.Unlock()
@@ -178,6 +202,7 @@ func (rt *RouteTable) Remove(src, dst netip.Prefix) {
 
 func (rt *RouteTable) RemovePeer(peer *Peer) {
 	rt.mu.Lock()
+	rt.drainLocked()
 	rt.table.RemoveFunc(func(entry routeEntry) bool { return entry.peer == peer })
 	rt.generation.Add(1)
 	rt.mu.Unlock()

@@ -18,6 +18,8 @@ import (
 )
 
 const routeBarrierTimeout = 5 * time.Second
+const routeDrainSlack = 500 * time.Millisecond
+const routeDrainProbe = 20 * time.Millisecond
 
 func TestRetractedRouteRefusesSelectedPacketBeforeTransmit(t *testing.T) {
 	for _, when := range []string{"stable", "before dispatch", "after dispatch"} {
@@ -312,15 +314,23 @@ func TestRouteWriteWhileTransportBlocked(t *testing.T) {
 		close(release)
 		t.Fatal("the send did not enter the transport")
 	}
+	attempted := make(chan struct{})
 	written := make(chan struct{})
 	go func() {
+		close(attempted)
 		m.Routes.Set(netip.Prefix{}, hostPrefix(dst), Unreachable)
 		close(written)
 	}()
+	<-attempted
 	select {
 	case <-written:
-	case <-time.After(routeBarrierTimeout):
-		t.Error("the route write waited for the blocked transport")
+		t.Error("the route published before the transport completed or timed out")
+	case <-time.After(routeDrainProbe):
+	}
+	select {
+	case <-written:
+	case <-time.After(routeDrainTimeout + routeDrainSlack):
+		t.Error("the route write waited past the bounded transport drain")
 	}
 	close(release)
 	<-written
@@ -328,5 +338,73 @@ func TestRouteWriteWhileTransportBlocked(t *testing.T) {
 	waitForBudget(t, peer)
 	if got := sent.Load(); got != 1 {
 		t.Errorf("the transport already started but sent %d packets, want 1", got)
+	}
+}
+
+func TestRetractedRouteWaitsForAdmittedSend(t *testing.T) {
+	m, _, _ := hookedLeaf(t)
+	m.outboundJobs = make(chan *outboundBatch, 1)
+	m.outboundFree = make(chan *outboundBatch, 1)
+	m.outboundWorkerWG.Add(1)
+	go m.outboundWorker()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	completed := make(chan struct{})
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	peer := NewPeer("selected", func(int) (BatchSealer, error) {
+		return cloning, nil
+	}, func(packets [][]byte) error {
+		close(entered)
+		<-release
+		close(completed)
+		return nil
+	}, nil)
+	t.Cleanup(func() {
+		m.Close()
+		peer.Close()
+	})
+	dst := transitFar[6]
+	m.Routes.Set(netip.Prefix{}, hostPrefix(dst), peer)
+	b := newOutboundBatch(1)
+	fill(b, udpPacket(transitOwn[6], dst, 100, false))
+	m.classify(b)
+	m.dispatchOutbound(b)
+	select {
+	case <-entered:
+	case <-time.After(routeBarrierTimeout):
+		t.Fatal("the send did not reach the pre-write barrier")
+	}
+	attempted := make(chan struct{})
+	written := make(chan struct{})
+	go func() {
+		close(attempted)
+		m.Routes.Set(netip.Prefix{}, hostPrefix(dst), Unreachable)
+		close(written)
+	}()
+	<-attempted
+	select {
+	case <-written:
+		t.Error("the route published while an admitted send waited to start its write")
+	case <-time.After(routeDrainProbe):
+	}
+	close(release)
+	released = true
+	select {
+	case <-written:
+	case <-time.After(routeBarrierTimeout):
+		t.Fatal("the route write did not finish after the send")
+	}
+	select {
+	case <-completed:
+	default:
+		t.Error("the route published before the admitted send completed")
+	}
+	if _, verdict, _ := m.Routes.Resolve(transitOwn[6], dst); verdict != RouteHeld {
+		t.Errorf("the route verdict after withdrawal is %v, want RouteHeld", verdict)
 	}
 }
