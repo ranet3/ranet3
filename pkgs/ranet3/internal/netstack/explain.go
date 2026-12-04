@@ -80,11 +80,19 @@ func (m *Mesh) Explain(raw []byte) Explanation {
 		verdict = RouteNone
 	}
 	e.Match = match
-	if verdict != RouteLocal && version == 4 && !packet.HeaderValid(raw) {
+	if version == 4 && (verdict != RouteLocal || match.Counted && match.Egress && hasOptions(raw)) && !packet.HeaderValid(raw) {
 		return e.decided(sessionSite(nil, TraceDrop, transitInvalid))
 	}
 	switch verdict {
 	case RouteLocal:
+		if match.Counted && match.Egress && version == 4 && hasOptions(raw) {
+			switch reason, _, ok := m.judgeOptions(slices.Clone(raw)); {
+			case reason == transitInvalid:
+				return e.decided(sessionSite(nil, TraceAnswer, reason).answered(answerParameter, TraceNoAnswer))
+			case !ok:
+				return e.decided(sessionSite(nil, TraceDrop, reason))
+			}
+		}
 		if match.Counted {
 			var check egressCheck
 			if reason, ok := m.egresses(&check, src, dst, version, match); !ok {
