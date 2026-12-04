@@ -774,7 +774,7 @@ func TestAnswerNoWayBackCarriesIsNeverBuilt(t *testing.T) {
 	}
 }
 
-// an IPv4 header failing RFC 1812 section 5.2.2's checks is dropped and counted invalid for every verdict but this node's own, which the host's kernel checks
+// an IPv4 header failing RFC 1812 section 5.2.2's checks is dropped and counted invalid before forwarding or answering, while the host's kernel checks locally delivered packets
 // a packet past the next session among them is neither answered nor cut
 func TestDecisionChecksTheIPv4HeaderBeforeAnyAnswer(t *testing.T) {
 	for _, c := range []struct {
