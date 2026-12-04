@@ -29,3 +29,32 @@ func TestPairedSteeringMatchesBothSourceAndDestination(t *testing.T) {
 		t.Errorf("a destination outside the paired selector was steered by %v", got)
 	}
 }
+
+func TestSteeringOverheadKeepsLongestPathWithShorterDefault(t *testing.T) {
+	const source = "3fff:b:0:100::1"
+	table, err := NewSteerTable([]Steer{
+		steering("3fff:a::1/128", "", source, "3fff:b:0:206::1"),
+		steering("3fff:a::2/128", "", source, "3fff:b:0:206::1", "3fff:b:0:406::1"),
+		steering("3fff:a::3/128", "", source, "3fff:b:0:306::1"),
+	}, schema.Addr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := table.Overhead(); got != Overhead(2) {
+		t.Errorf("the longest entry costs %d bytes, got %d", Overhead(2), got)
+	}
+
+	with, err := table.WithDefault(saddr(source).Addr, []netip.Addr{addr("3fff:b:0:506::1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := with.Overhead(); got != Overhead(2) {
+		t.Errorf("the shorter default changed overhead from %d to %d", Overhead(2), got)
+	}
+	if mtu, err := with.CheckMTU(1359); err == nil {
+		t.Errorf("a device below the IPv6 minimum after encapsulation was accepted at MTU %d", mtu)
+	}
+	if mtu, err := with.CheckMTU(1360); err != nil || mtu != 1280 {
+		t.Errorf("the minimum device returned MTU %d, %v", mtu, err)
+	}
+}
