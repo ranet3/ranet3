@@ -141,8 +141,15 @@ func run(m interface{ Run() int }) int {
 		}
 		fmt.Fprintf(os.Stderr, "netnstest: the tests run in %s, a new network namespace, and the run started in %s\n", here, origin)
 	}
-	if !fenced && os.Getuid() == 0 {
-		return runFenced(here)
+	if !fenced {
+		privileged, err := effectivePrivilege()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "netnstest: read effective capabilities: %v\n", err)
+			return 1
+		}
+		if privileged {
+			return runFenced(here)
+		}
 	}
 	code := m.Run()
 	// the namespace goes with this process, so no check outside it reads what the tests left there
@@ -153,6 +160,22 @@ func run(m interface{ Run() int }) int {
 		}
 	}
 	return code
+}
+
+func effectivePrivilege() (bool, error) {
+	if os.Geteuid() == 0 {
+		return true, nil
+	}
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var data [2]unix.CapUserData
+	if err := unix.Capget(&header, &data[0]); err != nil {
+		return false, err
+	}
+	return needsFence(os.Geteuid(), data[unix.CAP_NET_ADMIN/32].Effective), nil
+}
+
+func needsFence(euid int, caps uint32) bool {
+	return euid == 0 || caps&(1<<(unix.CAP_NET_ADMIN%32)) != 0
 }
 
 // runFenced runs the binary again with its arguments in a process that clone makes in a new network namespace and
@@ -389,7 +412,11 @@ func nftablesTables() ([]string, error) {
 // unfenced refuses a network namespace under root in a process Main did not start outside the namespace its run
 // started in, where the goroutines a test starts would run
 func unfenced() error {
-	if os.Getuid() == 0 && !fenced {
+	privileged, err := effectivePrivilege()
+	if err != nil {
+		return fmt.Errorf("read effective capabilities: %w", err)
+	}
+	if privileged && !fenced {
 		return errors.New("refusing a network namespace under root in a process netnstest.Main did not start in one of its own, which the package's TestMain runs")
 	}
 	return nil
