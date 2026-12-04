@@ -313,9 +313,11 @@ Its `applied` lists the blocks the reload changed among `auth.aliases.local`,
 `cap.route`, `cap.segment`, `cap.table`, `link.listen`, `link.mtu` and
 `overlay`, comma separated, such as `applied=cap.table` for one that changed the
 table. A reload that changed only the trust document or the peers dialed carries
-no `applied`. A refused reload carries `err` instead. `cap.route` is listed when
-`announce` changed. `cap.transit` is never listed, since a reload that would
-change it is refused.
+no `applied`. A refused reload carries `err` instead. Where the device refused
+the new tun MTU, it also names `tun mtu` in `stage` and carries in `tun_mtu` the
+MTU the device reads back, the one in force, unless the device cannot answer.
+`cap.route` is listed when `announce` changed. `cap.transit` is never listed,
+since a reload that would change it is refused.
 
 The speaker records a `babel.config.applied` with the intervals, the cost and
 the margin it took, and a `babel.neighbor.extra` for each neighbor whose amount
@@ -413,8 +415,9 @@ policy before publication. On a reborder failure the daemon tries to restore the
 prior border and table, but restoration can fail and is reported with the reload
 error. A prepublication refusal does not guarantee unchanged kernel policy or
 persistent state. A durable image can also be left unapplied by a later
-prepublication failure. A postpublication `SetMTU` failure leaves the published
-result live.
+prepublication failure. A tun MTU the device refuses is a prepublication refusal
+as well, after which the daemon tries to restore the prior MTU, steering, border
+and table, and the same file reloaded again retries the write.
 
 ### Checks on the file
 

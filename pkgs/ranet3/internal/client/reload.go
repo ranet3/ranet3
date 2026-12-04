@@ -85,6 +85,8 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	}
 	var applied []string
 	var stage string
+	// tunMTU is the MTU the device reads back after it refused a write, zero where it cannot answer
+	var tunMTU int
 	defer func() {
 		attrs := []slog.Attr{slog.String("path", path)}
 		if len(applied) > 0 {
@@ -94,6 +96,9 @@ func (c *Client) ReloadFrom(path string) (err error) {
 			attrs = append(attrs, slog.String("err", err.Error()))
 			if stage != "" {
 				attrs = append(attrs, slog.String("stage", stage))
+			}
+			if tunMTU > 0 {
+				attrs = append(attrs, slog.Int("tun_mtu", tunMTU))
 			}
 		}
 		c.events.Emit("daemon.reload", "", attrs...)
@@ -219,6 +224,7 @@ func (c *Client) ReloadFrom(path string) (err error) {
 			if retabled {
 				restoreErr = errors.Join(restoreErr, c.retable(cfg, old))
 			}
+			tunMTU = c.Mesh.MTU()
 			stage = "tun mtu"
 			result.ApplyFailure(stage)
 			c.refusedTrust(result)

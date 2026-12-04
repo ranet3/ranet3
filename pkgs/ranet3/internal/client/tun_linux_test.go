@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +21,8 @@ import (
 
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/esp"
+	"ranet3.com/pkgs/ranet3/identity"
+	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
@@ -147,6 +151,81 @@ func TestTUNFollowsAReloadOfLinkMTUOrTheSteering(t *testing.T) {
 				t.Errorf("the tun holds %d bytes after the reload, want %d", got, move.to)
 			}
 		})
+	}
+}
+
+// mtuTun is a routeTun that reads back the MTU its setter last took, as a kernel device does
+type mtuTun struct {
+	routeTun
+	mtu atomic.Int64
+}
+
+func (d *mtuTun) MTU() (int, error) { return int(d.mtu.Load()), nil }
+
+// a link.mtu reload whose device write is refused keeps the old configuration and the live session's link in force
+// its event carries the refusal and the MTU the device reads back, and never link.mtu as applied
+// and the identical reload reaches the write again
+func TestReloadReportsTUNMTUInForceWhenSetterFails(t *testing.T) {
+	c, path, _, bus := reloadOf(t, func(cfg *config.Config) {
+		cfg.Dial.To = nil
+		cfg.Link.Listen = true
+	})
+	refused := errors.New("tun mtu refused")
+	dev := &mtuTun{}
+	dev.mtu.Store(netstack.DefaultMTU)
+	var writes []int
+	c.Mesh = netstack.NewOnDeviceWithMTU(dev, func(_ string, mtu int) error {
+		writes = append(writes, mtu)
+		if len(writes) == 1 {
+			return refused
+		}
+		dev.mtu.Store(int64(mtu))
+		return nil
+	})
+	t.Cleanup(c.Mesh.Close)
+	search := newPathDriver(nil, nil, c.events, &c.probes, defaultProbeTimeout, confirmInterval)
+	search.peer = sinkPeer(t, "example/gateway:1@0")
+	remote := identity.MustParse("example/gateway:1")
+	key, err := c.index().Key(remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.sessions.live[search.peer.ID] = &liveSession{session: &ike.Session{}, peer: remote, key: key, pmtu: search}
+	defer delete(c.sessions.live, search.peer.ID)
+	old := c.config()
+	next := *old
+	next.Link.MTU = 2000
+	writeConfig(t, path, &next)
+
+	err = c.ReloadFrom(path)
+	if !errors.Is(err, refused) {
+		t.Fatalf("reload answered %v, want the tun setter error", err)
+	}
+	if c.config() != old {
+		t.Errorf("refused write serves link.mtu %d, want the old configuration", c.config().Link.MTU)
+	}
+	if got := search.link.Load(); got != nil {
+		t.Errorf("refused write relinked the live session to %+v", got)
+	}
+	got := lastReload(t, bus)
+	if _, applied := got["applied"]; applied || got["stage"] != "tun mtu" || got["err"] != err.Error() || got["tun_mtu"] != strconv.Itoa(netstack.DefaultMTU) {
+		t.Errorf("reload event was %v, want the setter error at stage tun mtu with tun_mtu %d and no applied", got, netstack.DefaultMTU)
+	}
+
+	if err := c.ReloadFrom(path); err != nil {
+		t.Fatalf("identical retry refused: %v", err)
+	}
+	if len(writes) != 2 || writes[1] != writes[0] {
+		t.Fatalf("the setter took %v, want the refused write and its retry", writes)
+	}
+	if mtu, _ := dev.MTU(); c.config().Link.MTU != next.Link.MTU || mtu != writes[len(writes)-1] {
+		t.Errorf("retry serves link.mtu %d with device readback %d, want link.mtu %d on the device at %v", c.config().Link.MTU, mtu, next.Link.MTU, writes)
+	}
+	if got := search.link.Load(); got == nil || got.mtu != next.Link.SessionMTU() {
+		t.Errorf("retry relinked the live session to %+v, want link.mtu %d", got, next.Link.SessionMTU())
+	}
+	if got := lastReload(t, bus); got["applied"] != "link.mtu" || got["err"] != "" || got["tun_mtu"] != "" {
+		t.Errorf("retry event was %v, want link.mtu applied without error", got)
 	}
 }
 
