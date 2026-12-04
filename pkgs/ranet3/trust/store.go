@@ -40,7 +40,7 @@ type storeKeyWire struct {
 // signed file under its recorded signer, regardless of current authority keys.
 func DecodeStore(raw []byte) (StoreImage, error) {
 	if len(raw) > MaxStoreBytes {
-		return StoreImage{}, errors.New("trust: store exceeds 64 MiB plus 16 KiB")
+		return StoreImage{}, errors.New("trust: store exceeds 64 MiB plus 192 KiB")
 	}
 	var wire storeWire
 	if err := unmarshalCBOR(raw, &wire); err != nil {
@@ -109,7 +109,7 @@ func EncodeStore(image StoreImage) ([]byte, error) {
 		return nil, err
 	}
 	if len(body) > MaxStoreBytes {
-		return nil, errors.New("trust: store exceeds 64 MiB plus 16 KiB")
+		return nil, errors.New("trust: store exceeds 64 MiB plus 192 KiB")
 	}
 	return body, nil
 }
