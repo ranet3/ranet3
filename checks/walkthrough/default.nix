@@ -338,7 +338,8 @@ let
     builtins.fromJSON trustText
   );
   trustKeys = pkgs.writeText "trust-keys.sh" (
-    block 1 "trust.md" "sh" [ "openssl genpkey" ] "the node-key commands"
+    "cd trust-recipe\n"
+    + block 1 "trust.md" "sh" [ "openssl genpkey" ] "the node-key commands"
   );
   trustAuthority = pkgs.writeText "trust-authority.sh" (
     block 1 "trust.md" "sh" [ "ranet3 key generate --type ed25519" ] "the authority-key command"
@@ -606,17 +607,19 @@ testers.runNixOSTest {
               assert entry["endpoints"] == next(item["endpoints"] for item in trust_document["nodes"] if item["name"] == entry["name"]), f"quick-start.md and trust.md: {entry['name']} must have the same endpoints"
               entry["key"] = keys[entry["name"]]
           encoded = base64.b64encode(json.dumps(document, indent=2).encode()).decode()
-          run(sitea, "quick-start.md", f"printf %s {encoded} | base64 -d > document.json")
-          actual = run(sitea, "quick-start.md", "sh -e ${authorityKey}").strip()
+          run(sitea, "quick-start.md", "mkdir -m 0700 quick-signing")
+          run(sitea, "quick-start.md", f"printf %s {encoded} | base64 -d > quick-signing/document.json")
+          actual = run(sitea, "quick-start.md", "cd quick-signing && sh -e ${authorityKey}").strip()
           try:
               assert actual and len(actual.splitlines()) == 1
               base64.b64decode(actual, validate=True)
           except (AssertionError, ValueError) as e:
               raise AssertionError("quick-start.md: key generate must print one padded base64 DER public key") from e
-          run(sitea, "quick-start.md", "sh -e ${quickSigning}")
-          run(sitea, "quick-start.md", ${builtins.toJSON quickVerify}.replace("AUTHORITY_PUBLIC_KEY", actual))
+          run(sitea, "quick-start.md", "cd quick-signing && sh -e ${quickSigning}")
+          run(sitea, "quick-start.md", "cd quick-signing && " + ${builtins.toJSON quickVerify}.replace("AUTHORITY_PUBLIC_KEY", actual))
           trust_keys = {}
           for name, machine in mesh.items():
+              run(machine, "trust.md", "mkdir -m 0700 /var/lib/ranet3/trust-recipe")
               out = run(machine, "trust.md", "cd /var/lib/ranet3 && sh -e ${trustKeys}").strip()
               try:
                   assert out and len(out.splitlines()) == 1
@@ -633,13 +636,14 @@ testers.runNixOSTest {
           run(sitea, "trust.md", "cd trust-signing && sh -e ${trustAuthority}")
           run(sitea, "trust.md", "cd trust-signing && sh -e ${trustSigning}")
           trust_authority = run(sitea, "trust.md", "cat trust-signing/authority.pub").strip()
-          signed = run(sitea, "trust.md", "base64 -w0 trust-signing/trust.cose").strip()
+          run(sitea, "trust.md", f"ranet3 trust verify trust-signing/trust.cose --authority {trust_authority}")
+          signed = run(sitea, "quick-start.md", "base64 -w0 quick-signing/trust.cose").strip()
           for name, machine in mesh.items():
               path = plan["nodes"][name]["trustPath"]
               run(machine, "quick-start.md", f"test ! -e {path}")
               run(machine, "quick-start.md", f"printf %s {signed} | base64 -d > {path}")
-              run(machine, "trust.md", f"ranet3 trust verify {path} --authority {trust_authority}")
-              run(machine, "trust.md", f"sed 's|AUTHORITY_PUBLIC_KEY|{trust_authority}|' /etc/ranet3/config.toml > /var/lib/ranet3/config.toml")
+              run(machine, "quick-start.md", f"ranet3 trust verify {path} --authority {actual}")
+              run(machine, "quick-start.md", f"sed 's|AUTHORITY_PUBLIC_KEY|{actual}|' /etc/ranet3/config.toml > /var/lib/ranet3/config.toml")
               run(machine, "quick-start.md", "systemctl start ranet3.service")
               until(machine, "quick-start.md and getting-started.md", "startup with the node key, authority and signed snapshot", "ranet3 status")
               run(machine, "cmd/ranet3/main.go startup line, values from getting-started.md", f"journalctl -u ranet3 -o cat | grep -F 'tun device ' | grep -w -F '{plan['tun']}' | grep -F ' ready with ' | grep -F '{plan['reconciles']}'")
