@@ -6,6 +6,7 @@ package site
 import (
 	"bytes"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -128,4 +129,29 @@ func narrowTables(b []byte) []byte {
 		}
 	}
 	return bytes.Join(lines, []byte("\n"))
+}
+
+// docsGroup is the docs pages of one directory.
+type docsGroup struct {
+	title string
+	pages []*page
+}
+
+// docsGroups are the docs pages by directory, in the order loadPages sorts
+// them, by directory and so the top level first.
+func docsGroups(ps []*page) []docsGroup {
+	var out []docsGroup
+	dir := ""
+	for _, p := range ps {
+		if p.layout != layoutDocs {
+			continue
+		}
+		if d := path.Dir(p.src); d != dir {
+			dir = d
+			out = append(out, docsGroup{title: groupTitle(d)})
+		}
+		g := &out[len(out)-1]
+		g.pages = append(g.pages, p)
+	}
+	return out
 }

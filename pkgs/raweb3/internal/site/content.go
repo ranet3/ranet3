@@ -462,36 +462,25 @@ func pagePath(src string) string {
 	return "/" + strings.TrimSuffix(stem, "/"+pageIndex) + "/"
 }
 
-// docsNav is the docs navigation as current sees it, the pages under docsDir
-// in the order loadPages sorts them, by directory and so the top level first.
+// docsNav is the docs navigation as current sees it.
 func docsNav(ps []*page, current *page) []pages.Section {
-	var docs []*page
-	for _, p := range ps {
-		if p.layout == layoutDocs {
-			docs = append(docs, p)
-		}
-	}
-	section := func(p *page) string {
-		if dir := path.Dir(p.src); dir != docsDir {
-			return strings.TrimPrefix(dir, docsDir+"/")
-		}
-		return ""
-	}
 	var out []pages.Section
-	for i, p := range docs {
-		if i == 0 || section(p) != section(docs[i-1]) {
-			out = append(out, pages.Section{Title: sectionTitle(section(p))})
+	for _, g := range docsGroups(ps) {
+		s := pages.Section{Title: g.title}
+		for _, p := range g.pages {
+			l := pages.Link{Title: p.front.Title, Path: p.path, Current: p == current}
+			s.Links = append(s.Links, l)
 		}
-		s := &out[len(out)-1]
-		s.Links = append(s.Links, pages.Link{Title: p.front.Title, Path: p.path, Current: p == current})
+		out = append(out, s)
 	}
 	return out
 }
 
-// sectionTitle names a docs directory in the navigation after its last element.
-func sectionTitle(dir string) string {
-	if dir == "" {
-		return ""
+// groupTitle names a docs directory after its last element, and docsDir itself
+// as the docs are called.
+func groupTitle(dir string) string {
+	if dir == docsDir {
+		return pages.DocsName
 	}
 	name := strings.ReplaceAll(path.Base(dir), "-", " ")
 	return strings.ToUpper(name[:1]) + name[1:]

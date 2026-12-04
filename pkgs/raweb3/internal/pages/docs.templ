@@ -36,9 +36,7 @@ templ Docs(site ui.Site, doc Content) {
 templ navList(nav []Section) {
 	for _, s := range nav {
 		<div class="mb-6 font-mono text-sm">
-			if s.Title != "" {
-				<p class="mb-2 text-mute">{ s.Title }</p>
-			}
+			<p class="mb-2 text-mute">{ s.Title }</p>
 			<ul class="space-y-1">
 				for _, l := range s.Links {
 					<li>
