@@ -785,6 +785,7 @@ func TestReloadWithdrawsSteeredDefaultAfterLocalSIDChanges(t *testing.T) {
 		mode := *next.Cap.Exit
 		table := *next.Cap.Table
 		table.Reconcile = schema.Duration(pathReloadSweep)
+		table.CaptureGrace = schema.Duration(pathReloadSweep)
 		next.Cap.Table = &table
 		mode.Via = []schema.Addr{schema.AddrFrom(pathSIDW), schema.AddrFrom(via), schema.AddrFrom(pathSIDA)}
 		next.Cap.Exit = &mode
@@ -799,6 +800,10 @@ func TestReloadWithdrawsSteeredDefaultAfterLocalSIDChanges(t *testing.T) {
 		}
 	}
 	reload(old, old)
+	waitFor(t, convergeBudget, "the reconciler to adopt the new exit path", func() bool {
+		path := lab.path(t)
+		return slices.Equal(path.Via, []string{pathSIDW.String(), old.String(), pathSIDA.String()}) && path.State == "up"
+	})
 	lab.settle(t, true)
 	reload(moved, old)
 	lab.settle(t, false)
