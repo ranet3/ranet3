@@ -343,7 +343,7 @@ func (s Set) Elements(conn *Conn, proto uint8) ([]Interval, error) {
 // adds an interval with no key.
 func (s Set) decodeElements(replies []netlink.Message) []Interval {
 	var held []element
-	every, decided := false, false
+	every, decided, invalid := false, false, false
 	for _, reply := range replies {
 		for kind, value := range reply.Attributes(SizeofNfgenmsg) {
 			if kind != unix.NFTA_SET_ELEM_LIST_ELEMENTS {
@@ -361,12 +361,19 @@ func (s Set) decodeElements(replies []netlink.Message) []Interval {
 						decided = true
 					}
 				}
+				if e.flags&elementCatchall == 0 && len(e.key) != int(s.KeyLen) {
+					invalid = true
+					continue
+				}
 				every = every || e.flags&elementCatchall != 0
 				held = append(held, e)
 			}
 		}
 	}
 	finish := func(out []Interval) []Interval {
+		if invalid {
+			out = append(out, Interval{Last: []byte{}})
+		}
 		if decided {
 			return append(out, Interval{})
 		}
@@ -528,10 +535,13 @@ func (s Set) describe(intervals []Interval) string {
 
 // Text spells one interval as nft lists an element of s: a link's name or a
 // range of names as its first and a star, a port or a range of ports, an
-// address, a prefix, or a range's first and last address. An interval with no
-// key is an element's expression.
+// address, a prefix, or a range's first and last address. An interval without
+// a first key reports an expression or a malformed key.
 func (s Set) Text(interval Interval) string {
 	if interval.First == nil {
+		if interval.Last != nil {
+			return "an element's malformed key"
+		}
 		return "an element's expression"
 	}
 	switch s.KeyType {
