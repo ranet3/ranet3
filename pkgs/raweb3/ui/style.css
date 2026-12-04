@@ -228,7 +228,8 @@
      in the canvas color */
   @media (forced-colors: active) {
     .arrow::after,
-    .row::after {
+    .row::after,
+    .nav-group > summary::before {
       forced-color-adjust: none;
       background-color: CanvasText;
     }
@@ -270,6 +271,31 @@
     }
     & > summary + * {
       @apply px-1 pb-10 sm:pl-[calc(4ch+1.25rem)];
+    }
+  }
+  /* a group of the docs navigation, a chevron before its title for its state */
+  .nav-group {
+    & > summary {
+      @apply flex cursor-pointer list-none items-center gap-2 hover:text-acc
+        [&::-webkit-details-marker]:hidden;
+      &::before {
+        content: "";
+        @apply size-3 flex-none bg-mute;
+        mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'><path d='M9 5l7 7-7 7'/></svg>")
+          center / contain no-repeat;
+      }
+    }
+    &[open] > summary::before {
+      rotate: 90deg;
+    }
+  }
+  /* a heading of the current page in the docs navigation, marked while it is
+     the one being read */
+  .nav-heading {
+    @apply -ml-px block border-l border-transparent pl-3 text-fg2
+      hover:text-acc;
+    &[aria-current] {
+      @apply border-acc text-acc;
     }
   }
   .section {

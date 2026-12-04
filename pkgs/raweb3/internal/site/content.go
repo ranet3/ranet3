@@ -467,13 +467,21 @@ func pagePath(src string) string {
 	return "/" + strings.TrimSuffix(stem, "/"+pageIndex) + "/"
 }
 
-// docsNav is the docs navigation as current sees it.
+// docsNav is the docs navigation as current sees it, with the second level
+// headings of current.
 func docsNav(ps []*page, current *page) []pages.Section {
 	var out []pages.Section
 	for _, g := range docsGroups(ps) {
 		s := pages.Section{Title: g.title}
 		for _, p := range g.pages {
 			l := pages.Link{Title: p.front.Title, Path: p.path, Current: p == current}
+			if l.Current {
+				for _, h := range p.sections {
+					if h.level == 2 {
+						l.Headings = append(l.Headings, pages.Heading{Title: h.title, ID: h.id})
+					}
+				}
+			}
 			s.Links = append(s.Links, l)
 		}
 		out = append(out, s)

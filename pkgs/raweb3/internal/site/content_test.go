@@ -243,7 +243,7 @@ func TestRenderListsEveryPageInTheSitemapThatRobotsNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Site{pages: ps, static: fstest.MapFS{"favicon.svg": {Data: []byte("<svg/>")}}, files: fstest.MapFS{}, ui: ui.Site{URL: "https://example.com"}}
+	s := &Site{pages: ps, static: fstest.MapFS{"favicon.svg": {Data: []byte("<svg/>")}, "docs.js": {}}, files: fstest.MapFS{}, ui: ui.Site{URL: "https://example.com"}}
 	files, err := s.Render(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -277,7 +277,7 @@ func TestRenderRefusesLinksThatLeadNowhere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Site{pages: ps, static: fstest.MapFS{"favicon.svg": {Data: []byte("<svg/>")}}, files: fstest.MapFS{}}
+	s := &Site{pages: ps, static: fstest.MapFS{"favicon.svg": {Data: []byte("<svg/>")}, "docs.js": {}}, files: fstest.MapFS{}}
 	_, err = s.Render(context.Background())
 	for _, want := range []string{
 		`index.html: link "/nope/" leads to nothing`,

@@ -5,15 +5,19 @@ package pages
 
 import "ranet3.com/pkgs/raweb3/ui"
 
-// Docs is one docs page.
+// Docs is one docs page. From md up the navigation stays beside it and scrolls
+// on its own. Below it is a fold above the page.
 templ Docs(site ui.Site, doc Content) {
 	@frame(site, ui.Page{Title: docsTitle(site, doc), Description: doc.Description, Path: doc.Path, Image: doc.Image, Markdown: doc.Markdown}, doc.Unvetted, "") {
-		<div class="mx-auto flex max-w-6xl gap-12 px-4 md:px-6">
-			<nav class="hidden w-56 shrink-0 py-10 md:block" aria-label="Docs">
+		<div class="mx-auto flex max-w-6xl gap-10 px-4 md:px-6">
+			// the padding on the left keeps the focus rings and the mark of the
+			// current page inside what scrolls
+			<nav class="sticky top-0 -ml-3 hidden max-h-dvh w-64 shrink-0 self-start overflow-y-auto py-10 pr-2 pl-3 [scrollbar-width:thin] md:block" aria-label="Docs">
 				@navList(doc.Nav)
 			</nav>
+			@navScript()
 			<main id="main" class="min-w-0 flex-1 py-10">
-				<details class="mb-8 border-b border-line pb-4 md:hidden">
+				<details class="mb-6 border-b border-line pb-4 md:hidden">
 					<summary class="cursor-pointer font-mono text-sm text-fg">Pages</summary>
 					<nav class="mt-4" aria-label="Docs">
 						@navList(doc.Nav)
@@ -30,26 +34,73 @@ templ Docs(site ui.Site, doc Content) {
 				</p>
 			</main>
 		</div>
+		<script defer src="/docs.js"></script>
 	}
 }
 
 templ navList(nav []Section) {
 	for _, s := range nav {
-		<div class="mb-6 font-mono text-sm">
-			<p class="mb-2 text-mute">{ s.Title }</p>
-			<ul class="space-y-1">
+		<details open class="nav-group mb-5 font-mono text-sm" data-group={ s.Title }>
+			<summary class="font-bold text-fg">{ s.Title }</summary>
+			<ul class="mt-2 space-y-1.5 pl-5">
 				for _, l := range s.Links {
 					<li>
 						if l.Current {
-							<a href={ templ.SafeURL(l.Path) } aria-current="page" class="-ml-2.5 border-l-2 border-acc pl-2 font-bold text-fg">{ l.Title }</a>
+							<a href={ templ.SafeURL(l.Path) } aria-current="page" class="-ml-2.5 block border-l-2 border-acc pl-2 font-bold text-fg">{ l.Title }</a>
+							if len(l.Headings) > 0 {
+								<ul class="mt-1.5 mb-3 ml-1.5 space-y-1.5 border-l border-line text-[13px]">
+									for _, h := range l.Headings {
+										<li>
+											<a href={ templ.SafeURL("#" + h.ID) } class="nav-heading">{ h.Title }</a>
+										</li>
+									}
+								</ul>
+							}
 						} else {
-							<a href={ templ.SafeURL(l.Path) } class="text-fg2 hover:text-acc">{ l.Title }</a>
+							<a href={ templ.SafeURL(l.Path) } class="block text-fg2 hover:text-acc">{ l.Title }</a>
 						}
 					</li>
 				}
 			</ul>
-		</div>
+		</details>
 	}
+}
+
+// navScript keeps the folds and the scroll position of the navigation it
+// follows from page to page, before the page paints. The group of the current
+// page opens, and its entry is brought into view.
+templ navScript() {
+	<script>
+		(() => {
+			const key = "docs-nav";
+			const nav = document.currentScript.previousElementSibling;
+			const groups = [...nav.querySelectorAll("[data-group]")];
+			const current = nav.querySelector("[aria-current=page]");
+			let state = { closed: [], top: 0 };
+			try {
+				state = JSON.parse(sessionStorage.getItem(key)) ?? state;
+			} catch {
+				// every group then starts open
+			}
+			for (const g of groups) {
+				g.open = g.contains(current) || !state.closed.includes(g.dataset.group);
+			}
+			nav.scrollTop = state.top;
+			const box = nav.getBoundingClientRect();
+			const at = current.getBoundingClientRect();
+			if (at.top < box.top || at.bottom > box.bottom) {
+				nav.scrollTop += at.top - box.top - box.height / 3;
+			}
+			addEventListener("pagehide", () => {
+				const closed = groups.filter((g) => !g.open).map((g) => g.dataset.group);
+				try {
+					sessionStorage.setItem(key, JSON.stringify({ closed, top: nav.scrollTop }));
+				} catch {
+					// the next page then starts with every group open
+				}
+			});
+		})();
+	</script>
 }
 
 // docsTitle is a docs page's title with the name of the docs after it, that

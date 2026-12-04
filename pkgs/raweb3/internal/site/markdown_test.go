@@ -21,7 +21,7 @@ func renderPages(t *testing.T, files map[string]string) map[string][]byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	static := fstest.MapFS{"favicon.svg": {Data: []byte("<svg/>")}}
+	static := fstest.MapFS{"favicon.svg": {Data: []byte("<svg/>")}, "docs.js": {}}
 	s := &Site{pages: ps, static: static, files: fstest.MapFS{"docs/d.png": {}}, ui: ui.Site{Name: "Site", URL: "https://example.com"}}
 	out, err := s.Render(context.Background())
 	if err != nil {

@@ -51,4 +51,12 @@ type Link struct {
 	Title   string
 	Path    string
 	Current bool
+	// Headings are those of the current page
+	Headings []Heading
+}
+
+// Heading is a heading of a page and the fragment it answers to.
+type Heading struct {
+	Title string
+	ID    string
 }
