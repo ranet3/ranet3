@@ -893,8 +893,10 @@ proposal in that group ahead of the rest, which keep their order.
 
 An offer the lists share no transform of one kind with is refused with
 `NO_PROPOSAL_CHOSEN`, in `IKE_SA_INIT`, in the Child SA of `IKE_AUTH` and in
-every `CREATE_CHILD_SA`. A dialing node refuses an answer that takes a transform
-its lists do not hold.
+every `CREATE_CHILD_SA` but one: a request for another Child SA without
+`REKEY_SA`, while the node holds one, is answered with `NO_ADDITIONAL_SAS`
+before its transforms are compared. A dialing node refuses an answer that takes
+a transform its lists do not hold.
 
 A Child SA rekey this node starts offers only the cipher of the SA it replaces
 while `esp.cipher` holds it. Answering a peer's Child SA rekey, it takes that
