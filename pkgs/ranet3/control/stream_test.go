@@ -812,16 +812,24 @@ func TestStreamDropsAReaderThatStopsReading(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
+	decoder := json.NewDecoder(response.Body)
+	var live Event
+	if err := decoder.Decode(&live); err != nil || live.Kind != "probe.backlog.held" {
+		t.Fatalf("the stream did not carry its backlog: %+v, %v", live, err)
+	}
+	if err := decoder.Decode(&live); err != nil || live.Kind != "stream.live" {
+		t.Fatalf("the stream did not reach stream.live: %+v, %v", live, err)
+	}
 	f := src.nextFeed(t)
 	padding := strings.Repeat("x", 64<<10)
-	for deadline := time.Now().Add(testWait); ; {
+	for deadline := time.Now().Add(6 * d.budget); ; {
 		select {
 		case <-f.closed:
 			return
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the stream kept waiting on a reader that stopped reading")
+			t.Fatal("the stream kept waiting beyond its write budget on a reader that stopped reading")
 		}
 		f.emit(Event{Kind: "probe.flood.event", Attrs: map[string]string{"padding": padding}})
 		time.Sleep(testPoll)
