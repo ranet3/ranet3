@@ -4221,30 +4221,36 @@ func testProbeRetransmitsTheOutstandingRequestAtOnce(t *testing.T) {
 	}
 }
 
-// a probe resends the outstanding request bit for bit and leaves its attempts and its backoff to the schedule
-func TestProbeResendsWithoutSpendingAnAttempt(t *testing.T) {
-	bubble.Run(testProbeResendsWithoutSpendingAnAttempt)(t)
+// a probe of an unchanged cut spends one send without moving its deadline, and a spent cut takes no more
+func TestProbeResendsWithinBudgetWithoutMovingDeadline(t *testing.T) {
+	bubble.Run(testProbeResendsWithinBudgetWithoutMovingDeadline)(t)
 }
 
-func testProbeResendsWithoutSpendingAnAttempt(t *testing.T) {
+func testProbeResendsWithinBudgetWithoutMovingDeadline(t *testing.T) {
 	s, peer, _ := probedSession(t)
 	pending, err := s.startLiveness()
 	if err != nil {
 		t.Fatal(err)
 	}
 	first := readRequest(t, s, peer)
-	sent, attempts, deadline := pending.sent, pending.attempts, pending.deadline
-	for range maxRetransmits {
-		if probed, err := s.probe(pending); err != nil || probed != pending {
+	deadline := pending.deadline
+	for range maxRetransmits - 1 {
+		if probed, err := s.probe(pending, false); err != nil || probed != pending {
 			t.Fatalf("a probe with a request outstanding answered %v, another request %v", err, probed != pending)
 		}
 		if again := readRequest(t, s, peer); !bytes.Equal(again, first) {
 			t.Fatal("a probe sent something other than the outstanding request")
 		}
 	}
-	if pending.sent != sent || pending.attempts != attempts || !pending.deadline.Equal(deadline) {
-		t.Errorf("probes left %d sends and %d attempts due at %s, want the %d and %d due at %s they found",
-			pending.sent, pending.attempts, pending.deadline, sent, attempts, deadline)
+	if _, err := s.probe(pending, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := peerReads(t, peer, time.Millisecond); len(got) != 0 {
+		t.Errorf("the spent cut sent %d more datagrams", len(got))
+	}
+	if pending.sent != maxRetransmits || pending.attempts != maxRetransmits || !pending.deadline.Equal(deadline) {
+		t.Errorf("probes left %d sends and %d attempts due at %s, want %d due at %s",
+			pending.sent, pending.attempts, pending.deadline, maxRetransmits, deadline)
 	}
 }
 
@@ -4304,16 +4310,16 @@ func testProbeThatCannotBuildACheckEndsTheSession(t *testing.T) {
 	}
 }
 
-// probes resend an unanswered exchange without spending its attempts, so it ends on its schedule and not before
-func TestProbesLeaveAnUnansweredExchangeToItsSchedule(t *testing.T) {
-	bubble.Run(testProbesLeaveAnUnansweredExchangeToItsSchedule)(t)
+// probes spend an unanswered exchange's sends without extending its deadline
+func TestProbesSpendAnUnansweredExchangeBudget(t *testing.T) {
+	bubble.Run(testProbesSpendAnUnansweredExchangeBudget)(t)
 }
 
-func testProbesLeaveAnUnansweredExchangeToItsSchedule(t *testing.T) {
+func testProbesSpendAnUnansweredExchangeBudget(t *testing.T) {
 	const first, every = 20 * time.Millisecond, 5 * time.Millisecond
+	events := &recorder{}
 	s := seamed(&Session{mux: unsendableMux(t), current: testContext(), requests: make(chan *localRequest), probes: make(chan struct{}, 1),
-		dpdEvery: time.Hour, retransmitAfter: first})
-	started := time.Now()
+		dpdEvery: time.Hour, retransmitAfter: first, events: events.record})
 	done := runSession(t, s)
 	stop := make(chan struct{})
 	defer close(stop)
@@ -4329,15 +4335,19 @@ func testProbesLeaveAnUnansweredExchangeToItsSchedule(t *testing.T) {
 			}
 		}
 	}()
-	// the check the first probe starts waits 1, 2, 4, 8 and 16 times first
-	scheduled := first * (1 + 2 + 4 + 8 + 16)
 	select {
 	case err := <-done:
-		if elapsed := time.Since(started); elapsed < scheduled {
-			t.Errorf("the exchange ended after %s, before its schedule of %s ran out: %v", elapsed, scheduled, err)
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("unresponsive after %d attempts", maxRetransmits)) {
+			t.Errorf("the exchange ended with %v, want its send budget spent", err)
 		}
 	case <-time.After(answerBudget):
 		t.Fatal("probes kept an exchange the peer never answers alive")
+	}
+	if s.sendFailures != maxRetransmits {
+		t.Errorf("the exchange spent %d sends, want %d", s.sendFailures, maxRetransmits)
+	}
+	if !slices.Contains(events.recorded(), "ike.probe > action=retransmission message_id=0") {
+		t.Error("no probe spent a send of the outstanding exchange")
 	}
 }
 
