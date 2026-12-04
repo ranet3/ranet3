@@ -39,12 +39,11 @@ func (c *Client) DebugPMTU(peer string) control.PMTUInfo {
 		MSSClamped: c.Mesh.MSSClamped(),
 		Sessions:   []control.PMTUSession{},
 	}
-	now := time.Now()
 	for _, live := range c.sessions.snapshot() {
 		if peer != "" && !identity.Names(live.path, peer) {
 			continue
 		}
-		view := live.pmtu.view(now)
+		view := live.pmtu.view(time.Now)
 		view.Peer = live.peer.Node().String()
 		info.Sessions = append(info.Sessions, view)
 	}
@@ -52,12 +51,13 @@ func (c *Client) DebugPMTU(peer string) control.PMTUInfo {
 	return info
 }
 
-func (d *pathDriver) view(now time.Time) control.PMTUSession {
+func (d *pathDriver) view(clock func() time.Time) control.PMTUSession {
 	budget := d.peer.MTU()
 	ipv4, ipv6 := netstack.MSSLimits(budget)
 	view := control.PMTUSession{Path: d.peer.ID, Budget: budget, MSSv4: ipv4, MSSv6: ipv6}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	now := clock()
 	view.DontFragment = d.mux.DontFragment()
 	view.Endpoint = d.endpoint.String()
 	s := &d.search
