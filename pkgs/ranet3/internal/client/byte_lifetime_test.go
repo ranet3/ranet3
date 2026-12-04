@@ -1,0 +1,79 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+package client
+
+import (
+	"errors"
+	"testing"
+
+	"ranet3.com/pkgs/ranet3/esp"
+)
+
+func TestTunnelByteLifetimeAsksOnceAndRefusesAfterHardLimit(t *testing.T) {
+	child := tunnelChild(1)
+	child.ByteLimit = 72
+	var sess handlerSession
+	tun, err := sessionTunnel(&sess, child, esp.DefaultReplayWindow, func(error) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun.launchAsk = func(ask func()) { ask() }
+	for i := range 2 {
+		seal, err := tun.reserve(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		packets, err := seal([][]byte{nil}, []byte{esp.NextHeaderIPv4}, nil)
+		if err != nil || len(packets) != 1 || len(packets[0]) != 36 {
+			t.Fatalf("packet %d: %d ciphertexts, %v", i, len(packets), err)
+		}
+		if sess.asked != i {
+			t.Fatalf("after packet %d, rekey requests = %d, want %d", i, sess.asked, i)
+		}
+	}
+	if _, err := tun.reserve(1); !errors.Is(err, esp.ErrByteLimit) {
+		t.Fatalf("reserve past byte lifetime: %v", err)
+	}
+	if sess.asked != 1 || len(sess.spent) != 1 || sess.spent[0] != child.LocalSPI || len(sess.failed) != 0 {
+		t.Fatalf("byte limit requested %d rekeys, reported spent %v and failures %v", sess.asked, sess.spent, sess.failed)
+	}
+}
+
+func TestInboundAndOutboundByteLimitsShareOneRekeyRequest(t *testing.T) {
+	child := tunnelChild(1)
+	child.ByteLimit = 72
+	var sess handlerSession
+	tun, err := sessionTunnel(&sess, child, esp.DefaultReplayWindow, func(error) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun.launchAsk = func(ask func()) { ask() }
+	sender := remoteSA(t, child)
+	in := tun.sas.Load().inbound[child.LocalSPI]
+	for range 2 {
+		packet, err := sender.Seal(nil, esp.NextHeaderIPv4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := in.Open(packet); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sess.asked != 1 {
+		t.Fatalf("inbound byte lifetime requested %d rekeys, want one", sess.asked)
+	}
+	tun.askedAt.Store(-int64(rekeyAskInterval))
+	for range 2 {
+		seal, err := tun.reserve(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := seal([][]byte{nil}, []byte{esp.NextHeaderIPv4}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sess.asked != 1 {
+		t.Fatalf("both directions requested %d rekeys, want one", sess.asked)
+	}
+}

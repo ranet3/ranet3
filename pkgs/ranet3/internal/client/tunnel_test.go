@@ -433,6 +433,8 @@ func (h *handlerSession) RekeyChildProactively() error {
 
 func (h *handlerSession) ChildSequenceSpent(spi uint32) { h.spent = append(h.spent, spi) }
 
+func (h *handlerSession) ChildBytesSpent(spi uint32) { h.spent = append(h.spent, spi) }
+
 func (h *handlerSession) ChildFailed(err error) { h.failed = append(h.failed, err) }
 
 func (h *handlerSession) SetChildHandler(fn func(esp.ChildSA) error) { h.install = fn }

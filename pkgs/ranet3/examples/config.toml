@@ -282,6 +282,7 @@ to = ["example/gateway:0"]
 # Delete, and the session is dialed again.
 # [cap.crypto.rekey]
 # child = "1h"
+# bytes = 1073741824
 # ike = "3h"
 # margin = "5m"
 # jitter = "1m"

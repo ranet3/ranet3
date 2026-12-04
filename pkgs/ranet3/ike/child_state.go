@@ -106,6 +106,7 @@ func (s *Session) replaceKeyedChild(child ChildSA, entry kexEntry, held bool) er
 	if held && child.LocalSPI == s.pendingChildSPI {
 		return fmt.Errorf("ike: Child SA SPI %08x is reserved by a local exchange", child.LocalSPI)
 	}
+	child.ByteLimit = s.timing.ChildByteLimit
 	if err := s.canReplaceChildLocked(child.LocalSPI); err != nil {
 		return err
 	}
@@ -307,9 +308,21 @@ func (s *Session) ChildSequenceSpent(spi uint32) {
 	}
 }
 
+// ChildBytesSpent reports an outbound Child SA whose byte lifetime prevents another send.
+func (s *Session) ChildBytesSpent(spi uint32) {
+	if s.spentSPI.Swap(spi) == spi {
+		return
+	}
+	slog.Warn("ike Child SA reached its byte lifetime", "spi_in", fmt.Sprintf("%08x", spi), "bytes", s.timing.ChildByteLimit)
+	select {
+	case s.childSpent <- struct{}{}:
+	default:
+	}
+}
+
 // RFC 7296 section 2.8: "IKE, ESP, and AH Security Associations use secret keys that should be used only for a limited amount of time and to protect a limited amount of data." and "This limits the lifetime of the entire Security Association."
 // RFC 4303 section 3.3.3: "the sender MUST NOT send a packet on an SA if doing so would cause the sequence number to cycle."
-// a Child SA whose sequence space is spent has reached the limit on its data, which ends its lifetime as its interval does
+// a Child SA whose sequence or byte space is spent has reached the limit on its data, which ends its lifetime as its interval does
 func (s *Session) currentChildSpent() bool {
 	s.childMu.RLock()
 	defer s.childMu.RUnlock()

@@ -20,6 +20,7 @@ type ChildSA struct {
 	RemoteSPI   uint32
 	InboundKey  []byte
 	OutboundKey []byte
+	ByteLimit   uint64
 }
 
 const (
