@@ -45,11 +45,12 @@ type Client struct {
 
 	// serving is one published configuration, verified snapshot and index.
 	// reloadMu owns loader effects.
-	serving    atomic.Pointer[servingState]
-	loader     *TrustRecord
-	privateKey trustdoc.DeviceSigner
-	speaker    *babel.Speaker
-	hub        *transport.Hub
+	serving     atomic.Pointer[servingState]
+	loader      *TrustRecord
+	privateKey  trustdoc.DeviceSigner
+	privateKeys []trustdoc.DeviceSigner
+	speaker     *babel.Speaker
+	hub         *transport.Hub
 	// closeUnderlay releases whatever the transport's underlay had to open,
 	// which on darwin is the selection and the watcher it shares with the
 	// network watch.
@@ -265,7 +266,7 @@ func New(cfg *config.Config, dir string, bus *events.Bus) (_ *Client, err error)
 	if err := os.MkdirAll(dir, stateDirMode); err != nil {
 		return nil, fmt.Errorf("state: %w", err)
 	}
-	result, privateKey, err := loadStartTrust(cfg, dir, syncedTrustStore)
+	result, privateKeys, err := loadStartTrust(cfg, dir, syncedTrustStore)
 	if err != nil {
 		return nil, err
 	}
@@ -301,10 +302,18 @@ func New(cfg *config.Config, dir string, bus *events.Bus) (_ *Client, err error)
 			mesh.Close()
 		}
 	}()
-	c, err := newClient(cfg, privateKey, result.Index, mesh, nil, bus)
+	var ed trustdoc.DeviceSigner
+	for _, key := range privateKeys {
+		if key.Algorithm == trustdoc.Ed25519 {
+			ed = key
+			break
+		}
+	}
+	c, err := newClient(cfg, ed, result.Index, mesh, nil, bus)
 	if err != nil {
 		return nil, err
 	}
+	c.privateKeys = privateKeys
 	c.setInitialTrust(cfg, dir, result)
 	warnKeyless(cfg, result.Index)
 	emitTrustEvents(bus, result)
@@ -395,7 +404,7 @@ func newClient(cfg *config.Config, privateKey trustdoc.DeviceSigner, x *trustdoc
 	selection, _ := hubRuntime.Selection.(kernel.UnderlaySelection)
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Client{
-		Mesh: mesh, privateKey: privateKey,
+		Mesh: mesh, privateKey: privateKey, privateKeys: []trustdoc.DeviceSigner{privateKey},
 		speaker: speaker, hub: hub, closeUnderlay: closeUnderlay, underlayRoutes: routes, selection: selection, underlaySelection: hubRuntime.Selection, prepare: hubRuntime.Prepare,
 		host:     host,
 		sessions: sessions,

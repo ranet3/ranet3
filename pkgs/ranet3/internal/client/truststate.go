@@ -288,21 +288,21 @@ type TrustChecks struct {
 // compares the same value or fails on the same error. No result holds it, so
 // no formatted result or log line carries the key.
 type authKey struct {
-	key  trustdoc.DeviceSigner
+	keys []trustdoc.DeviceSigner
 	err  error
 	read bool
 }
 
-func (k *authKey) load(path string) (trustdoc.DeviceSigner, error) {
+func (k *authKey) load(paths []string) ([]trustdoc.DeviceSigner, error) {
 	if !k.read {
-		k.key, k.err = readAuthKey(path)
+		k.keys, k.err = readAuthKey(paths)
 		k.read = true
 	}
-	return k.key, k.err
+	return k.keys, k.err
 }
 
-// readAuthKey is trustdoc.LoadPrivateKey, which a test replaces to count the reads of auth.keys
-var readAuthKey = trustdoc.LoadPrivateKey
+// readAuthKey is trustdoc.LoadPrivateKeys, which a test replaces to count reads.
+var readAuthKey = trustdoc.LoadPrivateKeys
 
 // syncedTrustStore writes the store as every product load does, through a synced rename
 var syncedTrustStore = trustPersistence{statefile.ReplaceSynced, statefile.SyncDirectory}
@@ -315,10 +315,10 @@ func LoadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 // it returns the auth.keys every membership check of the start compared, read
 // once, and New signs with that key. Wherever the result applies with an index
 // a membership check passed against the key, so it is not nil there.
-func loadStartTrust(cfg *config.Config, dir string, persistence trustPersistence) (TrustResult, trustdoc.DeviceSigner, error) {
+func loadStartTrust(cfg *config.Config, dir string, persistence trustPersistence) (TrustResult, []trustdoc.DeviceSigner, error) {
 	key := &authKey{}
 	result, err := loadTrust(cfg, dir, nil, nil, &TrustChecks{key: key}, persistence)
-	return result, key.key, err
+	return result, key.keys, err
 }
 
 func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *TrustHeld, checks *TrustChecks, persistence trustPersistence) (TrustResult, error) {
@@ -445,7 +445,7 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 		if checks != nil && checks.Members != nil {
 			err = checks.Members(index)
 		} else {
-			key, keyErr := deviceKey.load(cfg.Auth.Keys[0])
+			key, keyErr := deviceKey.load(cfg.Auth.Keys)
 			if keyErr != nil {
 				return keyErr
 			}

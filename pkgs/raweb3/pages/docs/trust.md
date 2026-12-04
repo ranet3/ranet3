@@ -9,12 +9,12 @@ order: 38
 ---
 
 The trust document names the nodes allowed to join the mesh, their endpoints,
-and their Ed25519 public keys. The daemon reads a signed snapshot from
+and their device public keys. The daemon reads a signed snapshot from
 `auth.trust`, verifies its signer against `auth.authority`, and keeps the
 snapshot it serves in `trust.store` under `--state-dir`. A handshake succeeds
 only when the selected document admits the peer and its signature verifies under
-that peer's key. A keyless record cannot authenticate, dial or answer. A node's
-private key is separate from the keys that sign snapshots.
+that peer's key. A record with no keys cannot authenticate, dial or answer. A
+node's private keys are separate from the keys that sign snapshots.
 
 ## Signed documents and running nodes
 
@@ -112,10 +112,14 @@ and these endpoints omit `id`, so they have no wire identity.
 | ----------- | ---------------------------------------------------------- |
 | `name`      | The canonical `organization/name` of the node              |
 | `key`       | Its Ed25519 public key as padded base64 DER SPKI, optional |
+| `keys`      | Additional typed public keys as padded base64 DER SPKI     |
 | `endpoints` | The node's endpoints, including ones no peer can dial      |
 
 The top-level object has exactly one member, `nodes`, present even when empty.
-Each node has a present `endpoints` array. No key may equal an authority key.
+Each node has a present `endpoints` array. The optional `keys` member accepts
+Ed25519 and ML-DSA-44, -65 and -87. Each algorithm occurs at most once across
+`key` and `keys`, and no node key may equal an authority key. The CBOR node map
+uses key 5 for this member and leaves key 4 unused.
 
 Give each device its own key. For community peers that still authenticate
 several nodes under one shared key, put equal `key` values in those nodes'
@@ -124,8 +128,8 @@ and only while that peering continues. When it ends, give those nodes distinct
 device keys. This is a wire-compatibility deviation, not an organization record
 or a flag. A key cannot be shared across organizations. The responder refuses an
 initiator claiming its own node even when the key is shared. The `ranet3 status`
-output counts every node record whose key appears in more than 1 record. A node
-without a key cannot authenticate. A node's full name follows
+output counts every node record whose legacy `key` appears in more than 1
+record. A node without any key cannot authenticate. A node's full name follows
 [configuration](configuration.md#names).
 
 ### Endpoint
@@ -186,9 +190,10 @@ The authored document is refused when its JSON is not an object with a `nodes`
 list, a member is unknown or duplicated, any JSON value is `null`, or a node or
 endpoint violates the field rules above. Node names must be canonical and unique
 under ASCII case folding. An endpoint's `id` must be a PrintableString and
-unique within its node under ASCII case folding. Keys must be canonical padded
-base64 DER SPKI for valid Ed25519 points, and ports must be between 1 and 65535.
-A literal address must be canonical and match its endpoint's family.
+unique within its node under ASCII case folding. Every key must be canonical
+padded base64 DER SPKI for a valid Ed25519 point or one of the three ML-DSA
+parameter sets. The legacy `key` is Ed25519 only. Ports must be between 1 and
+65535. A literal address must be canonical and match its endpoint's family.
 
 The running daemon also refuses to start without an eligible authority, a
 verified snapshot or a local identity the selected snapshot admits. It refuses
@@ -249,7 +254,8 @@ At startup and on every reload, a node checks itself against the selected
 document:
 
 - The document must name `node` with a key.
-- The public half of `auth.keys` must match that node's `key`.
+- Every public half of `auth.keys` must match that node's `key` or its `keys`
+  member under the same algorithm. Extra signed keys may be staged.
 - Each `link.endpoints` entry must match an identified endpoint the document
   lists for that node, in the same family.
 - Every node and endpoint `auth.aliases` names must be in the document. One it
@@ -338,8 +344,17 @@ names that endpoint by several IDs.
 
 ## Key files
 
-`auth.keys` lists this node's PKCS8 PEM private key files. An Ed25519 key's
-public half must match the `key` in this node's document entry.
+`auth.keys` is a nonempty list of PKCS8 PEM private key files, one file for
+each distinct algorithm. Ed25519 matches the legacy `key` or an entry of `keys`.
+An ML-DSA-44, -65 or -87 seed-form key matches an entry of `keys` with the
+same algorithm. Expanded-only and seed-plus-expanded ML-DSA files are refused.
+Each file has one PEM `PRIVATE KEY` block and is bounded to 65536 bytes.
+ML-DSA enrollment does not enable ML-DSA IKE authentication: IKE still uses
+Ed25519, and a node with ML-DSA keys alone cannot complete IKE_AUTH.
+GOFIPS140=v1.0.0 refuses ML-DSA local keys and enrolled public keys because
+that cryptographic module does not provide ML-DSA. GOFIPS140=v1.26.0 supports
+all three parameter sets.
+
 `auth.authority` holds the public key of a signer of the COSE_Sign1 file, not
 the node's private key. Its keys are canonical padded base64 DER
 SubjectPublicKeyInfo of type Ed25519, P-256 or P-384, as the
@@ -355,6 +370,13 @@ openssl pkey -in key.pem -pubout -outform DER > pub.der
 ```
 
 Encode `pub.der` as padded base64 for the node's `key` field.
+
+The `auth.keys` configuration and the binary must move together. Older binaries
+refuse `auth.keys`, and newer binaries refuse `auth.key`. Older trust decoders
+refuse a snapshot using the `keys` member, including its CBOR map key 5, so
+do not publish one until every reader is upgraded. Enrollment alone does not
+rotate a running node's key material: a reload adding or removing a local key
+is refused and needs a restart.
 
 ## Keep it private
 

@@ -19,11 +19,15 @@ func CheckOverlap(keys []AuthorityKey, snapshot Payload) error {
 		known[base64.StdEncoding.EncodeToString(key.DER)] = struct{}{}
 	}
 	for _, node := range snapshot.Document.Nodes {
-		if node.Key == nil {
-			continue
+		if node.Key != nil {
+			if _, found := known[*node.Key]; found {
+				return fmt.Errorf("trust: authority key also belongs to node %q", node.Name)
+			}
 		}
-		if _, found := known[*node.Key]; found {
-			return fmt.Errorf("trust: authority key also belongs to node %q", node.Name)
+		for _, key := range node.Keys {
+			if _, found := known[key]; found {
+				return fmt.Errorf("trust: authority key also belongs to node %q", node.Name)
+			}
 		}
 	}
 	return nil

@@ -108,7 +108,7 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	var validation membershipProblems
 	result, err := LoadTrust(cfg, c.trustDir, c.loader, oldView.held, &TrustChecks{
 		Base: func(next *config.Config) error {
-			if err := c.sameIdentityKey(next.Auth.Keys[0]); err != nil {
+			if err := c.sameIdentityKeys(next.Auth.Keys); err != nil {
 				return err
 			}
 			if err := c.borderRefusal(next.Border()); err != nil {
@@ -126,7 +126,7 @@ func (c *Client) ReloadFrom(path string) (err error) {
 		},
 		Members: func(index *trustdoc.Index) error {
 			var err error
-			validation, err = checkMembership(cfg, c.privateKey, trustMembers{index})
+			validation, err = checkMembership(cfg, c.privateKeys, trustMembers{index})
 			return err
 		},
 	})
@@ -418,19 +418,28 @@ func (c *Client) syncResponder() int {
 	return run.closed
 }
 
-// sameIdentityKey refuses a reload that would change the key this node signs
-// with. A start reads auth.keys once, in its first membership check, New signs
-// with that value, and the listener captured it when Run built it, so a new
-// key here would reach the dialers and leave every accepted session signing
-// with the old one. The file is read rather than the path compared, because a
-// rotation is staged by writing the new key where the old one was.
-func (c *Client) sameIdentityKey(path string) error {
-	key, err := trustdoc.LoadPrivateKey(path)
+// sameIdentityKeys refuses a reload that would change the keys this node holds.
+// Paths and order may change, but replacing, adding or removing a key needs a
+// restart so existing sessions and the listener retain one signing identity.
+func (c *Client) sameIdentityKeys(paths []string) error {
+	keys, err := trustdoc.LoadPrivateKeys(paths)
 	if err != nil {
 		return err
 	}
-	if !key.Public().Equal(c.privateKey.Public()) {
+	if len(keys) != len(c.privateKeys) {
 		return fmt.Errorf("config: auth.keys changed, restart to apply")
+	}
+	for _, key := range keys {
+		matched := false
+		for _, held := range c.privateKeys {
+			if key.Public().Equal(held.Public()) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("config: auth.keys changed, restart to apply")
+		}
 	}
 	return nil
 }

@@ -20,6 +20,7 @@ type Document struct {
 type Node struct {
 	Endpoints []Endpoint `json:"endpoints"`
 	Key       *string    `json:"key,omitempty"`
+	Keys      []string   `json:"keys,omitempty"`
 	Name      string     `json:"name"`
 }
 
@@ -49,12 +50,36 @@ func (d Document) Validate() error {
 			return fmt.Errorf("trust: duplicate node name %q under ASCII case folding", node.Name)
 		}
 		names[folded] = true
+		if len(node.Keys) > int(MLDSA87) {
+			return fmt.Errorf("trust: node %q has too many keys", node.Name)
+		}
+		var seen [MLDSA87 + 1]bool
+		organization, _ := id.NodeParts()
+		count := len(node.Keys)
 		if node.Key != nil {
-			key, err := ParseAuthorityKey(*node.Key)
-			if err != nil || key.Algorithm != algorithmEd25519 {
-				return fmt.Errorf("trust: node %q must have a valid Ed25519 key: %v", node.Name, err)
+			count++
+		}
+		for i := range count {
+			var text string
+			legacy := node.Key != nil && i == 0
+			if legacy {
+				text = *node.Key
+			} else if node.Key != nil {
+				text = node.Keys[i-1]
+			} else {
+				text = node.Keys[i]
 			}
-			organization, _ := id.NodeParts()
+			key, err := ParseNodeKey(text)
+			if err != nil {
+				return fmt.Errorf("trust: node %q: %w", node.Name, err)
+			}
+			if legacy && key.Algorithm != Ed25519 {
+				return fmt.Errorf("trust: node %q: key must be Ed25519", node.Name)
+			}
+			if seen[key.Algorithm] {
+				return fmt.Errorf("trust: node %q has two keys for %s", node.Name, mustDeviceName(key.Algorithm))
+			}
+			seen[key.Algorithm] = true
 			if owner, held := keyOwners[string(key.DER)]; held && owner != organization {
 				return fmt.Errorf("trust: key of node %q is shared across organizations", node.Name)
 			}

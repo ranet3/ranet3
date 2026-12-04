@@ -422,13 +422,13 @@ func restartNode(t *testing.T, node *loopbackNode) *Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := trustdoc.LoadPrivateKey(cfg.Auth.Keys[0])
+	keys, err := trustdoc.LoadPrivateKeys(cfg.Auth.Keys)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := node.client.stateDir
 	loaded, err := LoadTrust(cfg, dir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
-		return ValidateTrustReplacement(cfg, key.Key.(ed25519.PrivateKey), index)
+		return ValidateTrustReplacement(cfg, keys[0].Key.(ed25519.PrivateKey), index)
 	}})
 	if err != nil || !loaded.Applies {
 		t.Fatalf("signed restart trust: %+v, %v", loaded, err)
@@ -436,7 +436,7 @@ func restartNode(t *testing.T, node *loopbackNode) *Client {
 	var restarted *Client
 	retryPort(t, "bind again", func() (err error) {
 		node.events = events.New()
-		restarted, err = newClient(cfg, key, loaded.Index, netstack.NewRoutesOnly(), nil, node.events)
+		restarted, err = newClient(cfg, keys[0], loaded.Index, netstack.NewRoutesOnly(), nil, node.events)
 		return err
 	})
 	setSignedServing(restarted, cfg, dir, loaded)

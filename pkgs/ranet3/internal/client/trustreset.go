@@ -91,7 +91,7 @@ func resetTrust(configPath, dir, digest string, replace func(string, []byte) err
 	if err := checkTrustBase(cfg); err != nil {
 		return step("8a", err.Error())
 	}
-	key, err := trustdoc.LoadPrivateKey(cfg.Auth.Keys[0])
+	key, err := trustdoc.LoadPrivateKeys(cfg.Auth.Keys)
 	if err != nil {
 		return step("8b", err.Error())
 	}

@@ -58,7 +58,7 @@ func TestNewWithoutAuthKeyRefusesAtTheMembershipCheckAfterWritingTheList(t *test
 	if node != nil {
 		node.Close()
 	}
-	want := "trust: start refused: D19: trust: read private key " + f.cfg.Auth.Keys[0] + ": "
+	want := "trust: start refused: D19: trust: open device private key " + f.cfg.Auth.Keys[0] + ": "
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("New without auth.keys returned %v, want an error starting %q", err, want)
 	}

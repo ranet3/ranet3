@@ -88,8 +88,8 @@ func checkTrustBase(cfg *config.Config) error {
 	return refuseEgressAdvertisedUnconditionally(cfg)
 }
 
-func checkTrustMembership(cfg *config.Config, key trustdoc.DeviceSigner, x *trustdoc.Index) ([]error, error) {
-	result, err := checkMembership(cfg, key, trustMembers{x})
+func checkTrustMembership(cfg *config.Config, keys []trustdoc.DeviceSigner, x *trustdoc.Index) ([]error, error) {
+	result, err := checkMembership(cfg, keys, trustMembers{x})
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +103,7 @@ type memberTarget struct {
 
 type members interface {
 	Key(identity.Identity) (trustdoc.DeviceVerifier, error)
+	Verifier(identity.Identity, trustdoc.DeviceAlgorithm) (trustdoc.DeviceVerifier, error)
 	Keyless(identity.Identity) bool
 	Nodes() []identity.Identity
 	Targets(identity.Identity) []memberTarget
@@ -123,8 +124,8 @@ type membershipProblems struct {
 	refuse, skip, aliases []error
 }
 
-func checkMembership(cfg *config.Config, key trustdoc.DeviceSigner, x members) (membershipProblems, error) {
-	families, err := checkLocalMembership(cfg, key, x)
+func checkMembership(cfg *config.Config, keys []trustdoc.DeviceSigner, x members) (membershipProblems, error) {
+	families, err := checkLocalMembership(cfg, keys, x)
 	if err != nil {
 		return membershipProblems{}, err
 	}
@@ -186,13 +187,15 @@ func checkAliases(aliases ike.Aliases, x members) []error {
 
 // checkLocalMembership rejects a node or local endpoint absent from the trust
 // document and reports the address families its endpoints cover.
-func checkLocalMembership(cfg *config.Config, privateKey trustdoc.DeviceSigner, x members) (map[string]struct{}, error) {
-	publicKey, err := x.Key(cfg.Node)
-	if err != nil {
-		return nil, fmt.Errorf("config: node: %w", err)
-	}
-	if !privateKey.Public().Equal(publicKey) {
-		return nil, fmt.Errorf("config: auth.keys does not match the key the trust document holds for %s", cfg.Node)
+func checkLocalMembership(cfg *config.Config, keys []trustdoc.DeviceSigner, x members) (map[string]struct{}, error) {
+	for _, privateKey := range keys {
+		publicKey, err := x.Verifier(cfg.Node, privateKey.Algorithm)
+		if err != nil {
+			return nil, fmt.Errorf("config: auth.keys: %w", err)
+		}
+		if !privateKey.Public().Equal(publicKey) {
+			return nil, fmt.Errorf("config: auth.keys does not match the key the trust document holds for %s", cfg.Node)
+		}
 	}
 	localFamilies := make(map[string]struct{}, len(cfg.Link.Endpoints))
 	for i, local := range cfg.LocalEndpoints() {

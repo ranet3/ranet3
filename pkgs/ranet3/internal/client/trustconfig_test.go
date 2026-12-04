@@ -29,7 +29,7 @@ func ValidateTrustReplacement(cfg *config.Config, key ed25519.PrivateKey, x *tru
 	if err := checkTrustBase(cfg); err != nil {
 		return err
 	}
-	_, err := checkTrustMembership(cfg, testSigner(key), x)
+	_, err := checkTrustMembership(cfg, []trustdoc.DeviceSigner{testSigner(key)}, x)
 	return err
 }
 
@@ -90,7 +90,7 @@ func TestTrustMembershipDistinguishesReloadWarnings(t *testing.T) {
 	cfg, privateKey, document := runtimeFixture(t)
 	cfg.Dial.To = []identity.Identity{identity.MustParse("example/missing"), identity.MustParse("example/gateway:missing"), identity.MustParse("example/gateway:1")}
 	cfg.Auth.Aliases = ike.Aliases{Remote: ike.RemoteAliases{FQDN: map[string]identity.Identity{"missing.example.net": identity.MustParse("example/missing")}}}
-	problems, err := checkMembership(cfg, testSigner(privateKey), trustMembers{trust(t, document)})
+	problems, err := checkMembership(cfg, []trustdoc.DeviceSigner{testSigner(privateKey)}, trustMembers{trust(t, document)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestTrustMembershipDistinguishesReloadWarnings(t *testing.T) {
 		}
 	}
 	wrong := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x72}, ed25519.SeedSize))
-	if _, err := checkMembership(cfg, testSigner(wrong), trustMembers{trust(t, document)}); err == nil {
+	if _, err := checkMembership(cfg, []trustdoc.DeviceSigner{testSigner(wrong)}, trustMembers{trust(t, document)}); err == nil {
 		t.Error("a reload accepted a mismatched local key")
 	}
 }
@@ -133,7 +133,7 @@ func TestKeylessMembershipAndResetAcceptNamedEntries(t *testing.T) {
 	if err := ValidateTrustReplacement(f.cfg, device, index); err != nil {
 		t.Fatalf("keyless entries rejected: %v", err)
 	}
-	problems, err := checkMembership(f.cfg, testSigner(device), trustMembers{index})
+	problems, err := checkMembership(f.cfg, []trustdoc.DeviceSigner{testSigner(device)}, trustMembers{index})
 	if err != nil || len(problems.refuse) != 0 || len(problems.aliases) != 0 {
 		t.Fatalf("keyless entries reported as missing: %+v, %v", problems, err)
 	}

@@ -61,7 +61,8 @@ nest the same names. A key not listed here is refused when the file loads.
   `link.endpoints`.
 - At startup and on every reload, the selected signed document must name the
   node and list this node's `link.endpoints` in their configured families. The
-  public half of `auth.keys` must match that node's `key`.
+  public halves of every `auth.keys` entry must match a key of that algorithm
+  in the node's `key` or `keys` member.
   [Trust order](trust.md#order-and-refusals) gives which snapshot is checked and
   when a refusal stops the load.
 - `overlay` is a top-level key, so TOML writes it above the first table. Every
@@ -114,15 +115,15 @@ nest the same names. A key not listed here is refused when the file loads.
 
 | Key         | Value | Default  | Meaning                                            |
 | ----------- | ----- | -------- | -------------------------------------------------- |
-| `key`       | path  | required | This node's private PKCS8 PEM Ed25519 key          |
+| `keys`      | list  | required | Nonempty list of PKCS8 PEM device key paths        |
 | `trust`     | path  | required | A signed [trust snapshot](trust.md) in COSE_Sign1  |
 | `authority` | list  | none     | Public keys eligible to sign the snapshot          |
 | `revoked`   | list  | none     | Compromised authority keys with recovery heights   |
 | `aliases`   | table | none     | IDs other than a DN, for a peer that is not RANet3 |
 
-- At startup the daemon waits for the files `key` and `trust` name to exist, as
-  [restarts and the network](service.md#restarts-and-the-network) describes. A
-  reload never waits for either.
+- At startup the daemon waits for every file `keys` names and for `trust` to
+  exist, as [restarts and the network](service.md#restarts-and-the-network)
+  describes. A reload never waits for either.
 
 At least 1 `auth.authority` key is required to start. The daemon verifies the
 signed file against eligible keys, selects it against its stored snapshot and

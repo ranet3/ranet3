@@ -4,7 +4,6 @@
 package trust
 
 import (
-	"crypto/ed25519"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -22,6 +21,7 @@ type Index struct {
 
 type indexedNode struct {
 	key     DeviceVerifier
+	keys    map[DeviceAlgorithm]DeviceVerifier
 	targets []Target
 }
 
@@ -43,11 +43,23 @@ func NewIndex(document Document) (*Index, error) {
 		}
 		entry := indexedNode{}
 		if node.Key != nil {
-			key, err := ParseAuthorityKey(*node.Key)
+			key, err := ParseNodeKey(*node.Key)
 			if err != nil {
 				return nil, fmt.Errorf("trust: index key of %s: %w", id, err)
 			}
-			entry.key = DeviceVerifier{Algorithm: Ed25519, Key: key.Public.(ed25519.PublicKey)}
+			entry.key = key.DeviceVerifier
+		}
+		if len(node.Keys) != 0 {
+			entry.keys = make(map[DeviceAlgorithm]DeviceVerifier, len(node.Keys))
+			for _, text := range node.Keys {
+				key, err := ParseNodeKey(text)
+				if err != nil {
+					return nil, fmt.Errorf("trust: index key of %s: %w", id, err)
+				}
+				entry.keys[key.Algorithm] = key.DeviceVerifier
+			}
+		}
+		if entry.key.Key != nil || len(entry.keys) != 0 {
 			for _, endpoint := range node.Endpoints {
 				if endpoint.ID == nil {
 					continue
@@ -69,7 +81,7 @@ func NewIndex(document Document) (*Index, error) {
 // Keyless reports a named node with no raw key, including its endpoint names.
 func (x *Index) Keyless(id identity.Identity) bool {
 	node, ok := x.nodes[id.Node()]
-	return ok && node.key.Key == nil
+	return ok && node.key.Key == nil && len(node.keys) == 0
 }
 
 // Key admits a node under its raw key, and an endpoint only if it has an id.
@@ -79,12 +91,33 @@ func (x *Index) Key(id identity.Identity) (DeviceVerifier, error) {
 		return DeviceVerifier{}, fmt.Errorf("trust: %s is not in the document", id.Node())
 	}
 	if node.key.Key == nil {
-		return DeviceVerifier{}, fmt.Errorf("trust: node %s is admitted by no raw key", id.Node())
+		node.key = node.keys[Ed25519]
+		if node.key.Key == nil {
+			return DeviceVerifier{}, fmt.Errorf("trust: node %s has no Ed25519 key for IKE", id.Node())
+		}
 	}
 	if id != id.Node() && !slices.ContainsFunc(node.targets, func(target Target) bool { return target.ID == id }) {
 		return DeviceVerifier{}, fmt.Errorf("trust: node %s lists no endpoint %s", id.Node(), id)
 	}
 	return node.key, nil
+}
+
+// Verifier returns the enrolled verifier for an algorithm and an admitted identity.
+func (x *Index) Verifier(id identity.Identity, algorithm DeviceAlgorithm) (DeviceVerifier, error) {
+	node, ok := x.nodes[id.Node()]
+	if !ok {
+		return DeviceVerifier{}, fmt.Errorf("trust: %s is not in the document", id.Node())
+	}
+	if id != id.Node() && !slices.ContainsFunc(node.targets, func(target Target) bool { return target.ID == id }) {
+		return DeviceVerifier{}, fmt.Errorf("trust: node %s lists no endpoint %s", id.Node(), id)
+	}
+	if algorithm == Ed25519 && node.key.Key != nil {
+		return node.key, nil
+	}
+	if key := node.keys[algorithm]; key.Key != nil {
+		return key, nil
+	}
+	return DeviceVerifier{}, fmt.Errorf("trust: node %s has no %s key", id.Node(), mustDeviceName(algorithm))
 }
 
 // Targets returns a node's keyed, identified endpoints in document order, or
