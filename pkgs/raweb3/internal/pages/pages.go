@@ -38,9 +38,6 @@ type Post struct {
 	Published   time.Time
 }
 
-// DateFormat is how a page writes a day.
-const DateFormat = "Jan 2, 2006"
-
 // Section is one group of the docs navigation, the top level when Title is empty.
 type Section struct {
 	Title string
