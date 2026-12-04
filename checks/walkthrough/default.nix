@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 
 # Two mesh nodes and their sites use the documented configuration and commands.
-# Substitutions are the values sites.md names, generated node public keys and
-# the fixed synthetic authority used by the integration checks. Extraction
-# failures name the source page, and startup failures name all contributing pages.
+# Substitutions are the values sites.md names and generated public keys.
+# Extraction failures name the source page, and startup failures name all contributing pages.
 {
   inputs,
   jq,
@@ -155,45 +154,46 @@ let
         walk.bravo.node
       ];
 
-  # service.md's example, taken as the configuration.nix of its host's flake, under its node's name
+  # service.md's host flake supplies inputs to the quick start's configuration.nix
   service = read "service.md";
-  example = block 1 "service.md" "nix" [ "networking.ranet3" ] "the module example";
-  exampleNode = lib.head (
-    matchLine 1 "service.md" ''[[:space:]]*node = "([^"]+)";'' "the node the example names" example
-  );
-  authority = "MCowBQYDK2VwAyEAxoImN8fTEOxXYnvgC6JZ0lN0n0qvZERwz/vlOjX3MkI=";
-  exampleAuthority = lib.head (
-    matchLine 1 "service.md" ''[[:space:]]*authority = [^"]*"([^"]+)"[^"]*;''
-      "the sample authority public key"
-      example
-  );
   header = lib.head (
     matchLine 1 "service.md" ".*`([{][^`]*inputs[^`]*[}]:)`.*" "the arguments configuration.nix takes"
       service
   );
+  quickConfig = block 1 "quick-start.md" "nix" [ "networking.ranet3" ] "the host configuration";
+  sampleConfig = (import (builtins.toFile "quick-configuration.nix" (header + "\n" + quickConfig))) {
+    inherit inputs pkgs;
+    config = { };
+  };
+  sample = sampleConfig.networking.ranet3.settings;
   configuration =
     n:
     import (
       builtins.toFile "configuration.nix" (
         header
         + "\n"
-        + substitute 1 "service.md" [
+        + substitute 1 "quick-start.md" [
           {
-            from = ''"${exampleNode}"'';
+            from = ''"${sample.node}"'';
             to = ''"${n.node}"'';
           }
           {
-            from = ''"${exampleAuthority}"'';
-            to = ''"${authority}"'';
+            from = ''"${lib.head sample.cap.table.addresses}"'';
+            to = ''"${n.address}/32"'';
           }
-        ] example
+        ] quickConfig
       )
     );
 
-  # the host's flake, called with a stand-in for each input it names, and its configuration the switch command names
+  # the host's flake supplies the module and inputs, while quick-start.md names its configurations
   flake = import (
     builtins.toFile "flake.nix" (
-      block 1 "service.md" "nix" [ "nixosConfigurations" ] "the host's flake"
+      substitute 1 "service.md" [
+        {
+          from = "nixosConfigurations.gateway";
+          to = "nixosConfigurations.${hostName}";
+        }
+      ] (block 1 "service.md" "nix" [ "nixosConfigurations" ] "the host's flake")
     )
   );
   standIn =
@@ -208,10 +208,24 @@ let
       }
     else
       throw "step 1, service.md: the host's flake takes ${name} from ${input.url}, which the walkthrough has no stand-in for";
-  switch = block 1 "service.md" "sh" [ "nixos-rebuild switch --flake" ] "the switch command";
-  hostName = lib.head (
-    matchLine 1 "service.md" ".*--flake [^#]*#([^ ]+).*" "the configuration the switch names" switch
+  quickSwitches = lib.filter (line: line != "") (
+    lines (block 1 "quick-start.md" "sh" [ "nixos-rebuild switch --flake" ] "both switch commands")
   );
+  switched = map (
+    line:
+    let
+      match = builtins.match "sudo nixos-rebuild switch --flake /etc/nixos#([^ ]+)" line;
+    in
+    if match == null then
+      throw "step 1, quick-start.md: not a literal host-flake switch command: ${line}"
+    else
+      lib.head match
+  ) quickSwitches;
+  hostName =
+    if switched == [ "alpha" "bravo" ] then
+      lib.head switched
+    else
+      throw "step 1, quick-start.md: the switch commands must name the two test configurations in order";
   hostSystem =
     (flake.outputs (lib.mapAttrs standIn flake.inputs)).nixosConfigurations.${hostName}
       or (throw "step 1, service.md: the host's flake has no configuration ${hostName}, which the switch command names");
@@ -224,20 +238,7 @@ let
     else
       throw "step 1, service.md: the host's flake names no configuration.nix, which holds the module example";
 
-  # getting-started.md's cap.table example under the node's own address, its announcement kept, with the site's prefix
-  # sites.md adds beside the node's own address
-  gettingStarted = block 1 "getting-started.md" "toml" [
-    "overlay"
-    "[cap.table]"
-  ] "the example that announces the node's address";
-  ownAddress =
-    let
-      assigned = (builtins.fromTOML gettingStarted).cap.table.addresses;
-    in
-    if lib.length assigned == 1 then
-      lib.removeSuffix "/32" (lib.head assigned)
-    else
-      throw "step 1, getting-started.md: the example assigns ${toString (lib.length assigned)} addresses, where the walkthrough takes the node's own 1";
+  # sites.md adds each site's prefix beside the address quick-start.md announces
   announcement = block 3 "sites.md" "toml" [
     "[cap.route]"
     ''"${walk.alpha.address}/32"''
@@ -258,19 +259,12 @@ let
       beside
     else
       throw "step 3, sites.md: ${n.node} announces ${toString announced.${n.node}}, where the walkthrough takes its own address and its site's prefix";
-  settingsOf =
-    n:
-    let
-      started = builtins.fromTOML (
-        substitute 1 "getting-started.md" [
-          {
-            from = ''"${ownAddress}/'';
-            to = ''"${n.address}/'';
-          }
-        ] gettingStarted
-      );
-    in
-    lib.recursiveUpdate started { cap.route.announce = started.cap.route.announce or [ ] ++ adds n; };
+  quickHostKey = pkgs.writeText "quick-host-key.sh" (
+    block 1 "quick-start.md" "sh" [
+      "sudo openssl genpkey"
+      "sudo openssl pkey"
+    ] "the host-key commands"
+  );
   forwarding = import (
     builtins.toFile "forwarding.nix" "{\n${
       block 3 "sites.md" "nix" [ "net.ipv4.ip_forward" ] "forwarding on NixOS"
@@ -293,7 +287,14 @@ let
   );
   quickVerify = block 1 "quick-start.md" "sh" [ "ranet3 trust verify trust.cose --authority AUTHORITY_PUBLIC_KEY" ]
     "the signed snapshot verification command";
-  # trust.md's document for the 2 nodes, whose keys each host generates as trust.md gives
+  quickCLI = pkgs.writeText "quick-cli.sh" (
+    block 5 "quick-start.md" "sh" [
+      "sudo ranet3 status"
+      "sudo ranet3 sessions"
+      "sudo ranet3 routes"
+    ] "the host CLI commands"
+  );
+  # trust.md's document for the 2 nodes, checked against the installed quick start document
   trustText = lib.removeSuffix "\n" (
     block 1 "trust.md" "text" (map (n: ''"name":"${n.node}"'') (
       lib.attrValues walk
@@ -302,42 +303,12 @@ let
   trust = builtins.addErrorContext "step 1, trust.md: the authored document" (
     builtins.fromJSON trustText
   );
-  keys = pkgs.writeText "keys.sh" (
-    block 1 "trust.md" "sh" [ "openssl genpkey" ] "the commands that write a key"
-  );
-  meshSigning = pkgs.writeText "mesh-signing.sh" (
-    substitute 1 "trust.md" [
-      {
-        from = "document.json";
-        to = "document.canonical.json";
-      }
-      {
-        from = "trust.cose";
-        to = "mesh.cose";
-      }
-      {
-        from = "authority.pem";
-        to = "mesh-authority.pem";
-      }
-    ] (block 1 "trust.md" "sh" [
-      "ranet3 trust init"
-      "ranet3 trust verify"
-    ] "the commands that sign and verify the snapshot")
-  );
+  # trust.md's key placeholders and membership must agree with the quick start's installed snapshot
   required =
     path: settings:
     lib.attrByPath path
       (throw "step 1, service.md: the module example needs ${lib.concatStringsSep "." path}")
       settings;
-  keyPath =
-    settings:
-    let
-      path = required [ "auth" "key" ] settings;
-    in
-    if baseNameOf path == "key.pem" then
-      path
-    else
-      throw "step 1, service.md and trust.md: auth.key must name key.pem, the file the documented key commands write";
   # the address peers dial a node at, which its host holds on the link between the 2 nodes
   underlay =
     settings: n:
@@ -386,13 +357,30 @@ let
       "where the startup line says the node reconciles"
   );
 
-  # the documented configuration of a node, on the 2 links of its host
+  # switching a running VM would replace the test driver's network topology
   node =
     n:
-    { config, ... }:
+    { config, lib, pkgs, utils, ... }:
     {
       imports = hostModules n ++ [ forwarding ];
-      networking.ranet3.settings = settingsOf n;
+      networking.ranet3.settings.cap.route.announce = lib.mkForce (
+        (configuration n { inherit inputs pkgs; config = { }; }).networking.ranet3.settings.cap.route.announce ++ adds n
+      );
+      systemd.services.ranet3 = {
+        unitConfig.ConditionPathExists = "/var/lib/ranet3/config.toml";
+        serviceConfig.ExecStart = lib.mkForce (
+          utils.escapeSystemdExecArgs [
+            (lib.getExe config.networking.ranet3.package)
+            "daemon"
+            "--config"
+            "/var/lib/ranet3/config.toml"
+            "--log-level"
+            config.networking.ranet3.logLevel
+            "--state-dir"
+            "/var/lib/ranet3"
+          ]
+        );
+      };
 
       virtualisation.interfaces = {
         eth1.vlan = 1;
@@ -410,11 +398,7 @@ let
           prefixLength = length n;
         }
       ];
-      # the tools trust.md's key commands run
-      environment.systemPackages = [
-        jq
-        openssl
-      ];
+      environment.systemPackages = [ openssl ];
     };
   # a host of a site, whose default router is its site's node, as sites.md's first case of routing back has it
   siteHost = n: {
@@ -470,16 +454,15 @@ testers.runNixOSTest {
       plan = pkgs.writeText "walkthrough.json" (
         builtins.toJSON {
           inherit
-            authority
             lan
             quickDocument
             reconciles
+            trustText
             ;
           tun = settings.link.tun or device;
           port = required [ "link" "port" ] settings;
           nodes = lib.mapAttrs (name: n: {
             inherit (n) address node site;
-            keyDir = dirOf (keyPath nodes.${name}.networking.ranet3.settings);
             trustPath = required [ "auth" "trust" ] nodes.${name}.networking.ranet3.settings;
             underlay = underlay nodes.${name}.networking.ranet3.settings n;
           }) sides;
@@ -536,19 +519,24 @@ testers.runNixOSTest {
       with subtest("step 1: both daemons start from the documented configuration"):
           keys = {}
           for name, machine in mesh.items():
-              machine.wait_for_unit("ranet3.service")
-              out = run(machine, "trust.md", f"cd {plan['nodes'][name]['keyDir']} && sh -e ${keys}").strip()
+              out = run(machine, "quick-start.md", "bash -e -o pipefail ${quickHostKey}").strip()
               try:
                   assert out and len(out.splitlines()) == 1
                   base64.b64decode(out, validate=True)
               except (AssertionError, ValueError) as e:
-                  raise AssertionError(f"trust.md: the key commands must print one padded base64 DER public key on {name}") from e
+                  raise AssertionError(f"quick-start.md: the host-key commands must print one padded base64 DER public key on {name}") from e
               keys[plan["nodes"][name]["node"]] = out
           document = json.loads(plan["quickDocument"])
+          trust_document = json.loads(plan["trustText"])
+          assert set(entry["name"] for entry in trust_document["nodes"]) == set(keys), "trust.md: the document must name exactly the two nodes"
+          for entry in trust_document["nodes"]:
+              placeholder = f"<{entry['name'].split('/')[-1]} public key>"
+              assert entry.get("key") == placeholder, f"trust.md: {entry['name']} must name its public-key placeholder"
           assert set(entry["name"] for entry in document["nodes"]) == set(keys), "quick-start.md: the document must name exactly the two nodes"
           for entry in document["nodes"]:
               placeholder = entry["name"].split("/")[-1].upper() + "_PUBLIC_KEY"
               assert entry.get("key") == placeholder, f"quick-start.md: {entry['name']} must name its public-key placeholder"
+              assert entry["endpoints"] == next(item["endpoints"] for item in trust_document["nodes"] if item["name"] == entry["name"]), f"quick-start.md and trust.md: {entry['name']} must have the same endpoints"
               entry["key"] = keys[entry["name"]]
           encoded = base64.b64encode(json.dumps(document, indent=2).encode()).decode()
           run(sitea, "quick-start.md", f"printf %s {encoded} | base64 -d > document.json")
@@ -559,20 +547,16 @@ testers.runNixOSTest {
           except (AssertionError, ValueError) as e:
               raise AssertionError("quick-start.md: key generate must print one padded base64 DER public key") from e
           run(sitea, "quick-start.md", "sh -e ${quickSigning}")
-          run(sitea, "quick-start.md", "${quickVerify}".replace("AUTHORITY_PUBLIC_KEY", actual))
-          # the signing system is separate from both mesh nodes
-          run(sitea, "trust.md", "install -m 600 ${../fixtures/authority-key.pem} mesh-authority.pem")
-          run(sitea, "trust.md", "openssl pkey -in mesh-authority.pem -pubout -outform DER | openssl base64 -A > authority.pub")
-          fixed = run(sitea, "trust.md", "cat authority.pub").strip()
-          assert fixed == plan["authority"], "trust.md and service.md: the authority must match the signing key"
-          run(sitea, "trust.md", "sh -e ${meshSigning}")
-          signed = run(sitea, "trust.md", "base64 -w0 mesh.cose").strip()
+          run(sitea, "quick-start.md", ${builtins.toJSON quickVerify}.replace("AUTHORITY_PUBLIC_KEY", actual))
+          signed = run(sitea, "quick-start.md", "base64 -w0 trust.cose").strip()
           for name, machine in mesh.items():
               path = plan["nodes"][name]["trustPath"]
-              run(machine, "trust.md", f"test ! -e {path}")
-              run(machine, "trust.md", f"printf %s {signed} | base64 -d > {path}")
-              run(machine, "trust.md", f"ranet3 trust verify {path} --authority {plan['authority']}")
-              until(machine, "trust.md, service.md and getting-started.md", "startup with the node key, authority and signed snapshot", "ranet3 status")
+              run(machine, "quick-start.md", f"test ! -e {path}")
+              run(machine, "quick-start.md", f"printf %s {signed} | base64 -d > {path}")
+              run(machine, "quick-start.md", f"ranet3 trust verify {path} --authority {actual}")
+              run(machine, "quick-start.md", f"sed 's|AUTHORITY_PUBLIC_KEY|{actual}|' /etc/ranet3/config.toml > /var/lib/ranet3/config.toml")
+              run(machine, "quick-start.md", "systemctl start ranet3.service")
+              until(machine, "quick-start.md and getting-started.md", "startup with the node key, authority and signed snapshot", "ranet3 status")
               run(machine, "cmd/ranet3/main.go startup line, values from getting-started.md", f"journalctl -u ranet3 -o cat | grep -F 'tun device ' | grep -w -F '{plan['tun']}' | grep -F ' ready with ' | grep -F '{plan['reconciles']}'")
 
       with subtest("step 2: a session forms between the two nodes"):
@@ -583,6 +567,8 @@ testers.runNixOSTest {
           for name, machine in mesh.items():
               prefix = plan["nodes"][other[name]]["address"] + "/32"
               until(machine, "getting-started.md", f"the route to {prefix}, the address the other node announces", f"ranet3 routes --json | jq -e 'any(.[]; .destination == \"{prefix}\" and .via != null)'")
+          for name, machine in mesh.items():
+              run(machine, "quick-start.md", "sh -e ${quickCLI}")
 
       with subtest("step 3: a host of site A reaches a host of site B and the reply returns"):
           for name, machine in mesh.items():
