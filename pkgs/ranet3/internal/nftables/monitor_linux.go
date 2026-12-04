@@ -13,8 +13,10 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -55,30 +57,34 @@ func (s Scope) set(name string) bool { return slices.Contains(s.Sets, name) }
 // no other transaction's interleaves and ends the run with NFT_MSG_NEWGEN.
 // Changed wakes at that message, once the change is whole, so once for each
 // transaction whose change to the scope it reads. Missed wakes at each loss,
-// an overflow, a datagram it cannot parse or a read error, and a read error
-// stops the monitor. A loss may take a transaction's end, so it wakes Changed
-// as well for a change read before it. An overflow congests the socket: the
-// kernel reports it ahead of the datagrams still queued and drops every
-// datagram it sends until a read leaves the queue empty. So the end of any
-// transaction in that backlog may be gone, and from a loss to the next
-// read that finds the queue already empty and returns EAGAIN, each change
-// read wakes Changed at once. A transaction read in that span can wake
-// Changed more than once. A transaction the kernel sends while the socket is
-// congested is lost in whole or in part, so in that span each datagram read
-// wakes Missed as well, and the EAGAIN read that ends it wakes Missed once
+// an overflow, a datagram it cannot parse or a read error. A read error
+// reopens the subscription, and Missed wakes again after rejoining so a
+// change during the gap is read back. A loss may take a transaction's end,
+// so it wakes Changed as well for a change read before it. An overflow
+// congests the socket: the kernel reports it ahead of the datagrams still
+// queued and drops every datagram it sends until a read leaves the queue
+// empty. So the end of any transaction in that backlog may be gone, and
+// from a loss to the next read that finds the queue already empty and returns
+// EAGAIN, each change read wakes Changed at once. A transaction read in that
+// span can wake Changed more than once. A transaction the kernel sends while
+// the socket is congested is lost in whole or in part, so in that span each
+// datagram read wakes Missed as well, and the EAGAIN read that ends it wakes Missed once
 // more: the kernel clears the congestion in the read that empties the queue,
 // so whatever it dropped was committed before that EAGAIN, and the owner's
 // pass it wakes reads what changed.
 type Monitor struct {
+	mu   sync.Mutex
 	file *os.File
 	// read returns one datagram, or unix.EAGAIN once each time it finds the
 	// queue empty
 	read    func([]byte) (int, error)
+	reopen  func() error
 	pid     uint32
 	scope   Scope
 	changed chan struct{}
 	missed  chan struct{}
 	done    chan struct{}
+	stop    chan struct{}
 	closing atomic.Bool
 }
 
@@ -97,25 +103,41 @@ func OpenMonitor(owner *Conn, scope Scope) (*Monitor, error) {
 // openMonitor is OpenMonitor's monitor with its socket open and its read
 // installed, before its reads start
 func openMonitor(owner *Conn, scope Scope) (*Monitor, error) {
-	file, err := netlink.Subscribe("nftables-monitor", unix.NETLINK_NETFILTER, 1<<(unix.NFNLGRP_NFTABLES-1), receiveBuffer)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := file.SyscallConn()
-	if err != nil {
-		_ = file.Close()
-		return nil, fmt.Errorf("nftables: read netfilter notification socket: %w", err)
-	}
 	m := &Monitor{
-		file:    file,
 		pid:     owner.link.Pid(),
 		scope:   scope,
 		changed: make(chan struct{}, 1),
 		missed:  make(chan struct{}, 1),
 		done:    make(chan struct{}),
+		stop:    make(chan struct{}),
 	}
-	m.read = m.drainingRead(raw)
+	m.reopen = m.subscribe
+	if err := m.subscribe(); err != nil {
+		return nil, err
+	}
 	return m, nil
+}
+
+func (m *Monitor) subscribe() error {
+	file, err := netlink.Subscribe("nftables-monitor", unix.NETLINK_NETFILTER, 1<<(unix.NFNLGRP_NFTABLES-1), receiveBuffer)
+	if err != nil {
+		return err
+	}
+	raw, err := file.SyscallConn()
+	if err != nil {
+		_ = file.Close()
+		return fmt.Errorf("nftables: read netfilter notification socket: %w", err)
+	}
+	m.mu.Lock()
+	if m.closing.Load() {
+		m.mu.Unlock()
+		_ = file.Close()
+		return os.ErrClosed
+	}
+	m.file = file
+	m.read = m.drainingRead(raw)
+	m.mu.Unlock()
+	return nil
 }
 
 // drainingRead reads one datagram from raw at each call. The first time it
@@ -146,8 +168,8 @@ func (m *Monitor) Changed() <-chan struct{} { return m.changed }
 
 func (m *Monitor) Missed() <-chan struct{} { return m.missed }
 
-// Done is closed once the monitor has stopped reading, at a read error other
-// than an overflow or at Close, after which nothing wakes Changed or Missed
+// Done is closed once the monitor has stopped reading at Close, after which
+// nothing wakes Changed or Missed
 func (m *Monitor) Done() <-chan struct{} { return m.done }
 
 func (m *Monitor) run() {
@@ -168,7 +190,7 @@ func (m *Monitor) run() {
 	for {
 		n, err := m.read(buf)
 		switch {
-		case errors.Is(err, os.ErrClosed):
+		case errors.Is(err, os.ErrClosed) && m.closing.Load():
 			return
 		case errors.Is(err, unix.EAGAIN):
 			if lost {
@@ -180,10 +202,35 @@ func (m *Monitor) run() {
 			loss()
 			continue
 		case err != nil:
-			// logged first, so Done closes as close to the loss as it can
-			slog.Warn("stopped reading nf_tables notifications", "table", Table, "chains", m.scope.Chains, "err", err)
+			slog.Warn("nf_tables notification read failed, reconnecting", "table", Table, "chains", m.scope.Chains, "err", err)
 			loss()
-			return
+			m.mu.Lock()
+			if m.file != nil {
+				_ = m.file.Close()
+				m.file = nil
+			}
+			m.mu.Unlock()
+			delay := monitorRetryMin
+			for {
+				timer := time.NewTimer(delay)
+				select {
+				case <-m.stop:
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+				if err := m.reopen(); err == nil {
+					notify(m.missed)
+					lost = false
+					break
+				} else if errors.Is(err, os.ErrClosed) && m.closing.Load() {
+					return
+				} else {
+					slog.Warn("nf_tables notification subscription failed, retrying", "table", Table, "chains", m.scope.Chains, "err", err)
+				}
+				delay = min(2*delay, monitorRetryMax)
+			}
+			continue
 		}
 		if lost {
 			notify(m.missed)
@@ -217,8 +264,16 @@ func notify(signal chan<- struct{}) {
 func (m *Monitor) Close() error {
 	// the poller fails a raw read on a closed file with an error os does not
 	// export, so the read knows a close by this
-	m.closing.Store(true)
-	err := m.file.Close()
+	if m.closing.CompareAndSwap(false, true) {
+		close(m.stop)
+	}
+	m.mu.Lock()
+	var err error
+	if m.file != nil {
+		err = m.file.Close()
+		m.file = nil
+	}
+	m.mu.Unlock()
 	<-m.done
 	return err
 }

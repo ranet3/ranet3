@@ -58,32 +58,37 @@ func feedMonitor(t *testing.T) *fedMonitor {
 	f := &fedMonitor{answers: make(chan monitorRead), asked: make(chan struct{})}
 	f.Monitor = &Monitor{
 		read: func(buf []byte) (int, error) {
-			f.asked <- struct{}{}
-			a, ok := <-f.answers
-			if !ok {
+			select {
+			case f.asked <- struct{}{}:
+			case <-f.stop:
 				return 0, os.ErrClosed
 			}
-			return copy(buf, a.datagram), a.err
+			select {
+			case a := <-f.answers:
+				return copy(buf, a.datagram), a.err
+			case <-f.stop:
+				return 0, os.ErrClosed
+			}
 		},
+		reopen:  func() error { return nil },
 		pid:     ownPort,
 		scope:   kernelExitNames,
 		changed: make(chan struct{}, 1),
 		missed:  make(chan struct{}, 1),
 		done:    make(chan struct{}),
+		stop:    make(chan struct{}),
 	}
-	go f.run()
 	t.Cleanup(func() {
-		close(f.answers)
-		for deadline := time.After(monitorWait); ; {
-			select {
-			case <-f.asked:
-			case <-f.done:
-				return
-			case <-deadline:
-				return
-			}
+		if f.closing.CompareAndSwap(false, true) {
+			close(f.stop)
+		}
+		select {
+		case <-f.done:
+		case <-time.After(monitorWait):
+			t.Error("the monitor did not stop during cleanup")
 		}
 	})
+	go f.run()
 	f.next(t)
 	return f
 }
@@ -507,11 +512,9 @@ func TestMonitorWakesMissedThroughALossSpanAndAtItsDrain(t *testing.T) {
 	}
 }
 
-// A read error other than an overflow or a closed socket stops the monitor
-// and wakes Missed, and Changed only for a change read before it, so the
-// owner marks its rules not ready ahead of the pass that reads such a change
-// back
-func TestMonitorWakesMissedAndAnyChangeReadBeforeAReadErrorAndStops(t *testing.T) {
+// A read error wakes Missed and Changed for a change read before it, then
+// reopens the subscription so later changes can wake Changed as well
+func TestMonitorWakesMissedAndAnyChangeReadBeforeAReadError(t *testing.T) {
 	deletion := transaction(otherPort, 3, deleted...)
 	for _, c := range []struct {
 		name    string
@@ -528,18 +531,92 @@ func TestMonitorWakesMissedAndAnyChangeReadBeforeAReadErrorAndStops(t *testing.T
 					t.Fatalf("read %d of the transaction's objects woke Changed %v and Missed %v", i, changed, missed)
 				}
 			}
-			m.answers <- monitorRead{err: unix.EIO}
-			select {
-			case <-m.done:
-			case <-m.asked:
-				t.Fatal("the monitor read on after a read error")
-			case <-time.After(monitorWait):
-				t.Fatal("the monitor never returned after a read error")
-			}
-			if changed, missed := woke(m.Changed()), woke(m.Missed()); changed != c.changed || !missed {
+			if changed, missed := m.answer(t, monitorRead{err: unix.EIO}); changed != c.changed || !missed {
 				t.Errorf("a read error %s woke Changed %v and Missed %v, want %v and true", c.name, changed, missed, c.changed)
 			}
 		})
+	}
+}
+
+func TestMonitorRearmsAfterENOMEMAndWakesForLaterDeletion(t *testing.T) {
+	m := feedMonitor(t)
+	release := make(chan struct{})
+	attempts := 0
+	m.reopen = func() error {
+		attempts++
+		if attempts == 1 {
+			return unix.ENOMEM
+		}
+		select {
+		case <-release:
+			return nil
+		case <-m.stop:
+			return os.ErrClosed
+		}
+	}
+	m.answers <- monitorRead{err: unix.ENOMEM}
+	select {
+	case <-m.Missed():
+	case <-m.Done():
+		t.Fatal("the monitor stopped after ENOMEM")
+	case <-time.After(monitorWait):
+		t.Fatal("ENOMEM woke no readback")
+	}
+	close(release)
+	m.next(t)
+	if attempts != 2 || !woke(m.Missed()) {
+		t.Fatalf("reopened in %d attempts, without readback of the subscription gap", attempts)
+	}
+	for i, read := range transaction(otherPort, 3, []notifications{exit(1, unix.NFT_MSG_DELCHAIN, "forward")}) {
+		changed, missed := m.answer(t, read)
+		if changed != (i == 1) || missed {
+			t.Fatalf("deletion read %d woke Changed %v and Missed %v", i, changed, missed)
+		}
+	}
+	m.closing.Store(true)
+	m.answers <- monitorRead{err: os.ErrClosed}
+	select {
+	case <-m.Done():
+	case <-time.After(monitorWait):
+		t.Fatal("the monitor did not stop on close")
+	}
+}
+
+func TestMonitorCloseDuringSubscriptionRetry(t *testing.T) {
+	m := feedMonitor(t)
+	attempted := make(chan struct{}, 1)
+	m.reopen = func() error {
+		select {
+		case attempted <- struct{}{}:
+		default:
+		}
+		return unix.ENOMEM
+	}
+	m.answers <- monitorRead{err: unix.ENOMEM}
+	select {
+	case <-attempted:
+	case <-m.Done():
+		t.Fatal("the monitor stopped before reopening")
+	case <-time.After(monitorWait):
+		t.Fatal("the monitor did not try to reopen")
+	}
+	if !woke(m.Missed()) {
+		t.Fatal("ENOMEM woke no readback")
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- m.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(monitorWait):
+		t.Fatal("Close did not stop the subscription retry")
+	}
+	select {
+	case <-m.Done():
+	default:
+		t.Fatal("Close returned before the monitor stopped")
 	}
 }
 
@@ -569,6 +646,7 @@ func TestMonitorTellsLostNotificationsFromADeletion(t *testing.T) {
 			t.Errorf("%s woke changed %v and missed %v, want %v and %v", c.name, changed, missed, c.changed, c.missed)
 		}
 	}
+	m.closing.Store(true)
 	m.answers <- monitorRead{err: os.ErrClosed}
 	select {
 	case <-m.done:
@@ -607,7 +685,7 @@ func TestMonitorReadTellsEachDrainOnceThenWaits(t *testing.T) {
 	}
 	send("one")
 	send("two")
-	m := &Monitor{file: file, done: make(chan struct{})}
+	m := &Monitor{file: file, done: make(chan struct{}), stop: make(chan struct{})}
 	type result struct {
 		datagram string
 		err      error
