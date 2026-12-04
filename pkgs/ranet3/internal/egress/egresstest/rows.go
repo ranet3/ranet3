@@ -650,7 +650,7 @@ func until(send func(), try func(by time.Time) bool) bool {
 		if by.After(deadline) {
 			by = deadline
 		}
-		if try(by) {
+		if try(by) && time.Now().Before(deadline) {
 			return true
 		}
 	}

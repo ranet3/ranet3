@@ -23,3 +23,24 @@ func TestUntilKeepsRetriesWithinStepBudget(t *testing.T) {
 		t.Fatal("retried past the step budget")
 	}
 }
+
+func TestUntilRejectsLateSuccess(t *testing.T) {
+	for _, delayed := range []string{"send", "try"} {
+		t.Run(delayed, func(t *testing.T) {
+			send := func() {}
+			try := func(time.Time) bool { return true }
+			switch delayed {
+			case "send":
+				send = func() { time.Sleep(stepBudget) }
+			case "try":
+				try = func(time.Time) bool {
+					time.Sleep(stepBudget)
+					return true
+				}
+			}
+			if until(send, try) {
+				t.Fatal("accepted success after the step budget")
+			}
+		})
+	}
+}
