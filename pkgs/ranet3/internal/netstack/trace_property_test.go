@@ -8,7 +8,9 @@ package netstack
 import (
 	"net/netip"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"hegel.dev/go/hegel"
 
@@ -140,4 +142,53 @@ func TestTraceRecordsExactlyThePacketsTheFilterSelects(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestTraceRecordsKeepEachConcurrentSessionInOrder(t *testing.T) {
+	m := traceMesh(t)
+	feed := openTrace(t, m, TraceFilter{}, 0, control.TraceRateMax)
+	peers := [...]*Peer{traceGateway, traceLaptop, traceSession}
+	const packetsPerSession = 128
+
+	start := make(chan struct{})
+	var ready, emitters sync.WaitGroup
+	for i, peer := range peers {
+		ready.Add(1)
+		emitters.Go(func() {
+			ready.Done()
+			<-start
+			for seq := range packetsPerSession {
+				raw := udpPacket(transitSender[4], transitFar[4], 100, false)
+				raw[20], raw[21] = byte(i+1), byte(seq)
+				emit(m, forwardedBy(peer, nil), raw)
+			}
+		})
+	}
+	ready.Wait()
+	close(start)
+	emitters.Wait()
+
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	var next [len(peers)]int
+	for range len(peers) * packetsPerSession {
+		select {
+		case record := <-feed.Records():
+			emitter := int(record.SourcePort>>8) - 1
+			if emitter < 0 || emitter >= len(peers) {
+				t.Fatalf("record has unknown session port %d", record.SourcePort)
+			}
+			if seq := int(record.SourcePort & 0xff); seq != next[emitter] {
+				t.Fatalf("session %d record %d arrived after %d records", emitter, seq, next[emitter])
+			}
+			next[emitter]++
+		case <-timer.C:
+			t.Fatalf("feed held %v records, want %d from each session", next, packetsPerSession)
+		}
+	}
+	for emitter, count := range next {
+		if count != packetsPerSession {
+			t.Errorf("session %d recorded %d packets, want %d", emitter, count, packetsPerSession)
+		}
+	}
 }
