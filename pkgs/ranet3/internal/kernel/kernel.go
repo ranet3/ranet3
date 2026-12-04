@@ -2299,9 +2299,8 @@ func (r *Reconciler) desired(snapshot []sadr.Route[*netstack.Peer], network pass
 			}
 			continue
 		}
-		// Local inside the overlay is installed exactly as the hold is, so the
-		// kernel holds the same route for a key whichever of the two the mesh's
-		// entry carries.
+		// Local inside the overlay is a hold unless a connected main route
+		// takes this node's own site, where the mirror throws to main.
 		unreachable := entry.Value == netstack.Unreachable || entry.Value == netstack.Local
 		route := Route{
 			Destination: destination,
@@ -2323,12 +2322,11 @@ func (r *Reconciler) desired(snapshot []sadr.Route[*netstack.Peer], network pass
 		if r.captures(route) && (unreachable || !r.capture || exit || steered) {
 			continue
 		}
-		// This node's own prefix outside the overlay that counts as no default
-		// is a throw, which ends the lookup in this table so the rules after
-		// the one that looked it up decide (routing.md, where a lookup ends on
-		// Linux). Inside the overlay it stays the hold. Without the policy
-		// rules nothing reads a throw, so the prefix gets no route at all.
-		if entry.Value == netstack.Local && !schema.InsideOverlay(destination, r.rt.Overlay) {
+		// This node's own prefix outside the overlay is a throw. Inside it,
+		// only a connected main route for the same prefix can replace the
+		// hold with a throw. Without policy rules nothing reads a throw.
+		if entry.Value == netstack.Local && (!schema.InsideOverlay(destination, r.rt.Overlay) ||
+			policy && !entry.Source.IsValid() && r.ownSiteMainRoute(destination, network.network)) {
 			if !policy {
 				continue
 			}
@@ -2362,6 +2360,53 @@ func (r *Reconciler) desired(snapshot []sadr.Route[*netstack.Peer], network pass
 		out = r.steeredDefaults(out)
 	}
 	return out
+}
+
+// ownSiteMainRoute requires the actual main lookup to reach this link's
+// connected route before letting the overlay rule throw past the mesh
+func (r *Reconciler) ownSiteMainRoute(destination netip.Prefix, network NetworkState) bool {
+	looker, ok := r.plat.(looker)
+	if !ok {
+		return false
+	}
+	family := network.IPv4
+	if destination.Addr().Is6() {
+		family = network.IPv6
+	}
+	for _, link := range family.Links {
+		if link.Name == Loopback {
+			continue
+		}
+		for _, address := range link.Prefixes {
+			if address.Masked() != destination {
+				continue
+			}
+			probe := lastAddress(destination).Prev()
+			for slices.ContainsFunc(link.Prefixes, func(p netip.Prefix) bool { return p.Addr() == probe }) {
+				probe = probe.Prev()
+			}
+			if !destination.Contains(probe) || probe == destination.Addr() {
+				continue
+			}
+			answers, err := looker.lookups([]RouteRead{{Destination: probe, Mark: schema.UnderlayMark}})
+			if err != nil {
+				if r.warned.mark(Route{Destination: destination}) {
+					slog.Warn("kernel cannot verify the main route for this node's site", "destination", destination, "error", err)
+				}
+				return false
+			}
+			route := answers[0].Route
+			if answers[0].Err != nil || route.Table != uint32(schema.TableMain) || route.Prefix != destination || route.Type != "unicast" {
+				continue
+			}
+			if slices.ContainsFunc(route.NextHops, func(hop NextHop) bool {
+				return hop.Device == link.Name && !hop.Gateway.IsValid() && !hop.Dead && !hop.LinkDown
+			}) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // overlayHolds adds an unreachable hold to the pass's routes, once, for each
