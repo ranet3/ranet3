@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"syscall"
 	"time"
 
 	"ranet3.com/pkgs/ranet3/transport"
@@ -75,7 +76,11 @@ func sendRecvWithin(mux *transport.Mux, req *transmission, attempts int, timeout
 	// a split again starts the budget over, so the sends of a busy peer's exchange bound it
 	for attempt := 0; attempt < attempts && sends < maxRetransmitsWhileBusy; attempt++ {
 		again, err := resend(req)
-		if err != nil {
+		// an IKE_SA_INIT holds no SA yet, so its send error goes to the dialer, whose unrouted backoff and wake own its retry
+		if err != nil && (mux.IsClosed() || reqHdr.ExchangeType == IKE_SA_INIT ||
+			!errors.Is(err, syscall.EHOSTUNREACH) &&
+				!errors.Is(err, syscall.ENETUNREACH) &&
+				!errors.Is(err, syscall.ENOBUFS)) {
 			return nil, err
 		}
 		// RFC 7383 section 2.5.2: "When starting a new probe, the node MUST reset its retransmission timers so that if it employs exponential back-off the timers will start over."
