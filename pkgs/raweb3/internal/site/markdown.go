@@ -50,6 +50,8 @@ type markdownFront struct {
 	Description string `yaml:"description"`
 	URL         string `yaml:"url"`
 	Updated     string `yaml:"updated"`
+	// Root is the address of the list of every docs page
+	Root string `yaml:"root"`
 }
 
 // markdown is the Markdown file of a docs page: its source under its title,
@@ -61,6 +63,7 @@ func (s *Site) markdown(p *page) ([]byte, error) {
 		Description: p.front.Description,
 		URL:         s.ui.URL + p.path,
 		Updated:     p.front.Updated.Format(time.DateOnly),
+		Root:        s.ui.URL + "/" + docsListFile,
 	})
 	if err != nil {
 		return nil, err
@@ -82,6 +85,25 @@ func (s *Site) markdown(p *page) ([]byte, error) {
 	b.Write(bytes.TrimSpace(narrowTables(body.Bytes())))
 	b.WriteByte('\n')
 	return b.Bytes(), nil
+}
+
+// docsList is the list of every docs page by directory, each with the address
+// of its Markdown file.
+func (s *Site) docsList() []byte {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "# %s\n", s.ui.Name)
+	for _, p := range s.pages {
+		if p.path == "/" {
+			fmt.Fprintf(&b, "\n> %s\n", p.front.Description)
+		}
+	}
+	for _, g := range docsGroups(s.pages) {
+		fmt.Fprintf(&b, "\n## %s\n\n", g.title)
+		for _, p := range g.pages {
+			fmt.Fprintf(&b, "- [%s](%s): %s\n", p.front.Title, s.absolute(p.path), p.front.Description)
+		}
+	}
+	return b.Bytes()
 }
 
 // absolute is the address of a resolved link, a docs page's that of its

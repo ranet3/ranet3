@@ -56,6 +56,7 @@ title: T
 description: D
 url: https://example.com/docs/design/x/
 updated: "2026-10-02"
+root: https://example.com/` + docsListFile + `
 ---
 
 # T
@@ -84,6 +85,34 @@ D
 	}
 	if _, ok := out["index.md"]; ok {
 		t.Error("the front page, which is no docs page, has a Markdown file")
+	}
+}
+
+func TestRenderListsEveryDocsPageAtTheRoot(t *testing.T) {
+	out := renderPages(t, map[string]string{
+		"index.md":                  strings.Replace(landing, "description: D", "description: A mesh.", 1),
+		"docs/index.md":             front + "Hi.\n",
+		"docs/a.md":                 strings.Replace(strings.Replace(front, "order: 10", "order: 20", 1), "title: T", "title: A", 1),
+		"docs/getting-started/b.md": strings.Replace(front, "title: T", "title: B", 1),
+	})
+	want := `# Site
+
+> A mesh.
+
+## Documentation
+
+- [T](https://example.com/docs/index.md): D
+- [A](https://example.com/docs/a/index.md): D
+
+## Getting started
+
+- [B](https://example.com/docs/getting-started/b/index.md): D
+`
+	if got := string(out[docsListFile]); got != want {
+		t.Errorf("%s is\n%s\nwant\n%s", docsListFile, got, want)
+	}
+	if got := string(out["docs/index.md"]); !strings.HasSuffix(got, "\n\nD\n\nHi.\n") {
+		t.Errorf("docs/index.md holds more than its page:\n%s", got)
 	}
 }
 

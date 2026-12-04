@@ -215,10 +215,10 @@ func (s *Site) Images() map[string]templ.Component {
 // attrLink is the value of an href or src attribute.
 var attrLink = regexp.MustCompile(`\s(?:href|src)="([^"]*)"`)
 
-// Render renders every page of the site, the Markdown file of every docs page,
-// the sitemap, robots.txt and the news feed to the file each is served from. It
-// fails where a link of the layouts, of site.yaml or of the HTML in a page leads
-// nowhere, which loading checks for the markdown only.
+// Render renders every page of the site, the Markdown file of every docs page
+// and their list, the sitemap, robots.txt and the news feed to the file each is
+// served from. It fails where a link of the layouts, of site.yaml or of the HTML
+// in a page leads nowhere, which loading checks for the markdown only.
 func (s *Site) Render(ctx context.Context) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	for file, page := range s.Pages() {
@@ -244,6 +244,7 @@ func (s *Site) Render(ctx context.Context) (map[string][]byte, error) {
 	}
 	out[sitemapFile] = sitemap
 	out[robotsFile] = s.robots()
+	out[docsListFile] = s.docsList()
 	if s.ui.Feed != "" {
 		if out[feedFile], err = s.feed(s.news()); err != nil {
 			return nil, fmt.Errorf("%s: %w", feedFile, err)
