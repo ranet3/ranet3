@@ -191,7 +191,16 @@ func (r *tcpRelay) accept(req *tcp.ForwarderRequest) {
 	r.mu.Unlock()
 	conn, mapping, failure := r.dial(ctx, leaf, server)
 	if conn == nil {
-		r.x.answerDialFailure(req, syn, failure)
+		r.x.pump.mu.RLock()
+		r.x.link.mu.RLock()
+		stopped := r.x.link.stopped
+		r.x.link.mu.RUnlock()
+		if ctx.Err() != nil || stopped {
+			req.Complete(false)
+		} else {
+			r.x.answerDialFailure(req, syn, failure)
+		}
+		r.x.pump.mu.RUnlock()
 		r.finish(leaf.Addr(), nil, false, nil)
 		r.end(id, leaf.Addr(), true, false, nil)
 		return
