@@ -51,6 +51,66 @@ func TestLinkDropsWhatItsBoundHasNoRoomFor(t *testing.T) {
 	}
 }
 
+// A stopped consumer does not take a queued packet, even when the queue is ready.
+func TestLinkNextChecksStopBeforePolling(t *testing.T) {
+	l := newLink(testLimits().Link)
+	defer l.Close()
+	queuePacket(t, l, netip.Addr{}, netip.Addr{}, smallPacket, 1)
+	stop := make(chan struct{})
+	close(stop)
+	if pkt := l.next(stop, nil); pkt != nil {
+		l.release(pkt)
+		t.Error("next returned a packet after stop")
+	}
+	if got := l.stop(); got != 1 {
+		t.Errorf("stopped link dropped %d packets, want one", got)
+	}
+	if held := l.held.Load(); held != 0 {
+		t.Errorf("stopped link held %d bytes", held)
+	}
+}
+
+// A reset the stack writes while the exit is stopped is refused and counted
+// instead of leaving after the exit resumes
+func TestStoppedExitRefusesLateReset(t *testing.T) {
+	mesh := newFakeMesh()
+	h := newExitHarness(t, mesh, &fakePlatform{routes4: true, routes6: true})
+	h.run(t)
+	h.exit.SetEnabled(false)
+	waitFor(t, "the exit stopped", func() bool {
+		calls := h.readyCalls()
+		return calls[len(calls)-1] == readyCall{}
+	})
+	reset := tcpSegment(netip.AddrPortFrom(server4, 80), netip.AddrPortFrom(leaf4, 40000), 1, 0, tcpRST, nil)
+	var packets stack.PacketBufferList
+	packets.PushBack(stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(reset)}))
+	defer packets.DecRef()
+	if n, err := h.exit.link.WritePackets(packets); n != 0 {
+		t.Errorf("wrote %d resets after stop: %v", n, err)
+	} else if _, closed := err.(*tcpip.ErrClosedForSend); !closed {
+		t.Errorf("reset after stop returned %v, want closed for send", err)
+	}
+	if got := countOf(h.exit, false, reasonNotTaking); got != 1 {
+		t.Errorf("counted %d resets refused after stop, want one", got)
+	}
+	h.exit.SetEnabled(true)
+	waitFor(t, "the exit ready again", func() bool {
+		calls := h.readyCalls()
+		return calls[len(calls)-1] == (readyCall{true, true, true})
+	})
+	time.Sleep(stackSettle)
+	if laid := mesh.laidPackets(); len(laid) != 0 {
+		t.Errorf("sent %d stale packets after re-enable", len(laid))
+	}
+	if n, err := h.exit.link.WritePackets(packets); n != 1 || err != nil {
+		t.Fatalf("write after re-enable took %d: %v", n, err)
+	}
+	waitFor(t, "new packet sent", func() bool { return len(mesh.laidPackets()) != 0 })
+	if laid := mesh.laidPackets(); len(laid) != 1 || !slices.Equal(laid[0], reset) {
+		t.Errorf("sent %d packets after re-enable, want only the new one", len(laid))
+	}
+}
+
 // fakeClock sets l's clock to one the test moves, at zero to begin with
 func fakeClock(l *link) *time.Duration {
 	now := new(time.Duration)

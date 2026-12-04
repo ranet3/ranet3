@@ -48,8 +48,14 @@ type fakeMesh struct {
 	// answerBlock, where set, holds every Answer until it closes, and
 	// fillBlocks holds every Fill once it has laid its packets until the mesh
 	// closes
-	answerBlock chan struct{}
-	fillBlocks  bool
+	answerBlock   chan struct{}
+	answerEntered chan struct{}
+	fillBlocks    bool
+	fillBlock     chan struct{}
+	fillEntered   chan struct{}
+	stopped       atomic.Bool
+	lateAnswers   atomic.Uint64
+	lateFills     atomic.Uint64
 	// laidTo, where set, takes each packet a lane laid as it is laid
 	laidTo func(raw []byte)
 	// session, where set, names the session each address sits behind, and
@@ -133,7 +139,17 @@ func (l *fakeLane) Fill(fill func(slab []byte, reads []tun.ReadPacket) int) bool
 	if l.m.unrecorded {
 		l.slab, l.reads = slab, reads
 	}
+	if l.m.fillBlock != nil {
+		select {
+		case l.m.fillEntered <- struct{}{}:
+		default:
+		}
+		<-l.m.fillBlock
+	}
 	n := fill(slab, reads)
+	if n > 0 && l.m.stopped.Load() {
+		l.m.lateFills.Add(1)
+	}
 	if !l.m.unrecorded {
 		l.m.mu.Lock()
 		for _, r := range reads[:n] {
@@ -154,8 +170,17 @@ func (l *fakeLane) Fill(fill func(slab []byte, reads []tun.ReadPacket) int) bool
 }
 
 func (l *fakeLane) Answer(offending []byte, kind netstack.ExitAnswer, mtu int) bool {
+	if l.m.answerEntered != nil {
+		select {
+		case l.m.answerEntered <- struct{}{}:
+		default:
+		}
+	}
 	if l.m.answerBlock != nil {
 		<-l.m.answerBlock
+	}
+	if l.m.stopped.Load() {
+		l.m.lateAnswers.Add(1)
 	}
 	l.m.mu.Lock()
 	defer l.m.mu.Unlock()
@@ -242,6 +267,7 @@ func newExitHarness(t *testing.T, mesh *fakeMesh, p *fakePlatform) *exitHarness 
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.ready = append(h.ready, readyCall{v4, v6, serves})
+		mesh.stopped.Store(!v4 && !v6 && !serves)
 	}
 	rt.Republish = func() {
 		h.mu.Lock()
@@ -726,6 +752,99 @@ func TestWithdrawnExitTakesNothing(t *testing.T) {
 	})
 	h.exit.Egress(frames(segment), nil)
 	waitFor(t, "the reset once enabled again", func() bool { return len(mesh.laidPackets()) != 0 })
+}
+
+// A stop waits for an answer already in flight and drops every queued frame.
+func TestStopDrainsBlockedAnswers(t *testing.T) {
+	mesh := newFakeMesh()
+	mesh.answerBlock = make(chan struct{})
+	mesh.answerEntered = make(chan struct{}, 1)
+	h := newExitHarness(t, mesh, &fakePlatform{routes4: true, routes6: true})
+	t.Cleanup(func() {
+		select {
+		case <-mesh.answerBlock:
+		default:
+			close(mesh.answerBlock)
+		}
+	})
+	h.run(t)
+	expired := ip4(leaf4, server4, protoUDP, 1, 0, 1, make([]byte, 8))
+	h.exit.Egress(frames(expired), nil)
+	select {
+	case <-mesh.answerEntered:
+	case <-time.After(exitWait):
+		t.Fatal("no answer reached the blocked lane")
+	}
+	const queued = 4
+	h.exit.Egress(frames(slices.Repeat([][]byte{expired}, queued)...), nil)
+	h.exit.SetEnabled(false)
+	waitFor(t, "the exit stopped taking frames", func() bool { return !h.exit.taking.Load() })
+	waitFor(t, "the stop waiting on answer", func() bool {
+		return len(lockWaiters("(*Exit).withdraw", "sync.RWMutex.Lock")) != 0
+	})
+	close(mesh.answerBlock)
+	waitFor(t, "the exit stopped", func() bool {
+		calls := h.readyCalls()
+		return calls[len(calls)-1] == readyCall{}
+	})
+	if got := countOf(h.exit, false, reasonNotTaking); got != queued {
+		t.Errorf("stopped with %d queued frames counted as dropped, want %d", got, queued)
+	}
+	if held := h.exit.laneHeld.Load(); held != 0 {
+		t.Errorf("stopped with %d worker bytes held", held)
+	}
+	if answers := len(mesh.answered()); answers != 1 {
+		t.Errorf("stopped after %d answers, want the one already in flight", answers)
+	}
+	if got := mesh.lateAnswers.Load(); got != 0 {
+		t.Errorf("%d answers written after stop", got)
+	}
+}
+
+// A stop waits for a fill in flight and drops packets still held by the link.
+func TestStopDrainsBlockedFill(t *testing.T) {
+	mesh := newFakeMesh()
+	mesh.reads = 1
+	mesh.fillBlock = make(chan struct{})
+	mesh.fillEntered = make(chan struct{}, 1)
+	h := newExitHarness(t, mesh, &fakePlatform{routes4: true, routes6: true})
+	t.Cleanup(func() {
+		select {
+		case <-mesh.fillBlock:
+		default:
+			close(mesh.fillBlock)
+		}
+	})
+	h.run(t)
+	queuePacket(t, h.exit.link, netip.Addr{}, netip.Addr{}, smallPacket, 1)
+	select {
+	case <-mesh.fillEntered:
+	case <-time.After(exitWait):
+		t.Fatal("no fill reached the blocked lane")
+	}
+	const queued = 4
+	for tag := uint32(2); tag < queued+2; tag++ {
+		queuePacket(t, h.exit.link, netip.Addr{}, netip.Addr{}, smallPacket, tag)
+	}
+	h.exit.SetEnabled(false)
+	waitFor(t, "the exit stopped taking frames", func() bool { return !h.exit.taking.Load() })
+	waitFor(t, "the stop waiting on fill", func() bool {
+		return len(lockWaiters("(*Exit).withdraw", "sync.RWMutex.Lock")) != 0
+	})
+	close(mesh.fillBlock)
+	waitFor(t, "the exit stopped", func() bool {
+		calls := h.readyCalls()
+		return calls[len(calls)-1] == readyCall{}
+	})
+	if held := h.exit.link.held.Load(); held != 0 {
+		t.Errorf("stopped with %d link bytes held", held)
+	}
+	if got := countOf(h.exit, false, reasonNotTaking); got < queued {
+		t.Errorf("stopped with %d link packets counted as dropped, want at least %d", got, queued)
+	}
+	if got := mesh.lateFills.Load(); got != 0 {
+		t.Errorf("%d fills written after stop", got)
+	}
 }
 
 // The frames of one call handed to an exit that takes nothing, before Run,

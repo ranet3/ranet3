@@ -93,6 +93,8 @@ func bufferClass(size int) int {
 // all of a call's frames in one update. It reads no frame after it returns, so
 // it retains nothing of hold.
 func (x *Exit) Egress(frames [][]byte, _ netstack.Hold) {
+	x.pump.mu.RLock()
+	defer x.pump.mu.RUnlock()
 	if !x.taking.Load() {
 		x.counts.dropFrames(reasonNotTaking, len(frames))
 		return
@@ -108,11 +110,13 @@ func (x *Exit) Egress(frames [][]byte, _ netstack.Hold) {
 			continue
 		}
 		*buf = append((*buf)[:0], raw...)
+		x.pump.pending.Add(1)
 		select {
 		case x.workers[x.workerOf(raw)].queue <- buf:
 		default:
 			x.release(buf)
 			x.counts.laneDropped.Add(1)
+			x.pump.pending.Done()
 		}
 	}
 }
@@ -157,8 +161,15 @@ func (x *Exit) work(w *worker, lane Lane) {
 	for {
 		select {
 		case buf := <-w.queue:
-			x.handle(lane, *buf)
+			x.pump.mu.RLock()
+			if x.taking.Load() {
+				x.handle(lane, *buf)
+			} else {
+				x.counts.drop(reasonNotTaking)
+			}
 			x.release(buf)
+			x.pump.pending.Done()
+			x.pump.mu.RUnlock()
 		case <-x.stop:
 			return
 		case <-lane.Done():
@@ -355,6 +366,14 @@ type pump struct {
 	cut cutFrame
 	// unlaid counts the packets dropped as fitting nowhere
 	unlaid func()
+
+	mu      sync.RWMutex
+	pause   chan struct{}
+	paused  chan struct{}
+	resumed chan struct{}
+	done    chan struct{}
+	pending sync.WaitGroup
+	stopped int
 }
 
 // cutFrame is a frame cut into its segments in a slab of its own, segments
@@ -365,27 +384,118 @@ type cutFrame struct {
 	next, n int
 }
 
-// run fills lane until stop closes, the mesh closes or the link does, and
-// then gives the lane back
+// run fills the lane until the exit stops or the mesh closes.
 func (p *pump) run(lane Lane, stop <-chan struct{}) {
 	defer lane.Close()
+	p.mu.Lock()
+	if p.pause == nil {
+		p.pause = make(chan struct{})
+		p.paused = make(chan struct{})
+		p.resumed = make(chan struct{})
+		p.done = make(chan struct{})
+	} else {
+		select {
+		case <-p.done:
+			p.done = make(chan struct{})
+		default:
+		}
+	}
+	p.mu.Unlock()
+	defer close(p.done)
 	defer func() {
 		if p.held != nil {
+			p.stopped++
 			p.link.release(p.held)
+		}
+		if p.cut.next < p.cut.n {
+			p.stopped++
 		}
 	}()
 	// each evaluation of p.fill allocates its method value
 	fill := p.fill
 	for {
-		if p.held == nil && p.cut.next == p.cut.n {
-			if p.held = p.link.next(stop, lane.Done()); p.held == nil {
+		p.mu.RLock()
+		pause := p.pause
+		p.mu.RUnlock()
+		select {
+		case <-pause:
+			if p.held != nil {
+				p.stopped++
+				p.link.release(p.held)
+				p.held = nil
+			}
+			if p.cut.next < p.cut.n {
+				p.stopped++
+			}
+			p.cut.next, p.cut.n = 0, 0
+			resumed := p.resumed
+			close(p.paused)
+			select {
+			case <-resumed:
+				continue
+			case <-stop:
+				return
+			case <-lane.Done():
 				return
 			}
+		default:
+		}
+		if p.held == nil && p.cut.next == p.cut.n {
+			if p.held = p.link.next(pause, lane.Done()); p.held == nil {
+				select {
+				case <-pause:
+					continue
+				default:
+					return
+				}
+			}
+		}
+		p.mu.RLock()
+		select {
+		case <-pause:
+			p.mu.RUnlock()
+			continue
+		default:
 		}
 		if !lane.Fill(fill) {
-			return
+			p.mu.RUnlock()
+			break
 		}
+		p.mu.RUnlock()
 	}
+}
+
+func (p *pump) halt() {
+	if p.pause == nil {
+		p.pause = make(chan struct{})
+		p.paused = make(chan struct{})
+		p.resumed = make(chan struct{})
+		p.done = make(chan struct{})
+	}
+	select {
+	case <-p.pause:
+	default:
+		close(p.pause)
+	}
+}
+
+func (p *pump) wait() {
+	select {
+	case <-p.paused:
+	case <-p.done:
+	}
+}
+
+func (p *pump) resume() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pause == nil {
+		return
+	}
+	p.pause = make(chan struct{})
+	p.paused = make(chan struct{})
+	close(p.resumed)
+	p.resumed = make(chan struct{})
 }
 
 // fill lays the cut frame's segments left, the held packet and then each
