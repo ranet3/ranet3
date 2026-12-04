@@ -646,7 +646,11 @@ func (r *rows) await(send func(), match func(packet []byte) bool) bool {
 func until(send func(), try func(by time.Time) bool) bool {
 	for deadline := time.Now().Add(stepBudget); time.Now().Before(deadline); {
 		send()
-		if try(time.Now().Add(retryInterval)) {
+		by := time.Now().Add(retryInterval)
+		if by.After(deadline) {
+			by = deadline
+		}
+		if try(by) {
 			return true
 		}
 	}
