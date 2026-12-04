@@ -654,6 +654,153 @@ func TestStreamLinesSurviveLaterReads(t *testing.T) {
 	}
 }
 
+type endBatchFeed struct {
+	done   chan struct{}
+	taking chan struct{}
+	closed chan string
+}
+
+func (*endBatchFeed) C() <-chan Event { return nil }
+
+func (f *endBatchFeed) Done() <-chan struct{} { return f.done }
+
+func (f *endBatchFeed) Take(Event, bool) ([]Event, bool) {
+	close(f.taking)
+	return []Event{
+		{Kind: "probe.last.event"},
+		note("stream.closed", map[string]string{"reason": "the daemon is stopping"}),
+	}, false
+}
+
+func (*endBatchFeed) Tick() []Event { return nil }
+
+func (*endBatchFeed) Note(event Event) Event { return event }
+
+func (f *endBatchFeed) Close(why string) { f.closed <- why }
+
+type pipeListener struct {
+	conns chan net.Conn
+	once  sync.Once
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	conn, ok := <-l.conns
+	if !ok {
+		return nil, net.ErrClosed
+	}
+	return conn, nil
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.conns) })
+	return nil
+}
+
+func (*pipeListener) Addr() net.Addr { return &net.UnixAddr{Name: "pipe", Net: "unix"} }
+
+type endBatchConn struct {
+	net.Conn
+	writing chan struct{}
+}
+
+func (c *endBatchConn) Write(b []byte) (int, error) {
+	if strings.Contains(string(b), "probe.last.event") {
+		close(c.writing)
+	}
+	return c.Conn.Write(b)
+}
+
+// a paused client must not see a clean end without the stream.closed note
+func TestStreamEndBatchDoesNotEndWithoutItsNote(t *testing.T) {
+	d := newDebugServer(fakeSource{})
+	d.budget = shortBound
+	feed := &endBatchFeed{done: make(chan struct{}), taking: make(chan struct{}), closed: make(chan string, 1)}
+	peer, conn := net.Pipe()
+	writing := make(chan struct{})
+	listener := &pipeListener{conns: make(chan net.Conn, 1)}
+	listener.conns <- &endBatchConn{Conn: conn, writing: writing}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pour(d, w, r, nil, lineFeed[Event, Event](feed))
+	})}
+	go server.Serve(listener)
+	t.Cleanup(func() {
+		peer.Close()
+		server.Close()
+	})
+	client := &Client{streams: &http.Client{Transport: &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) { return peer, nil },
+	}}}
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
+	defer cancel()
+	live, resume := make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-resume:
+		default:
+			close(resume)
+		}
+	}()
+	type result struct {
+		events   []Event
+		err      error
+		parseErr error
+	}
+	got := make(chan result, 1)
+	go func() {
+		var out result
+		for line, err := range client.Stream(ctx, pathProbeStream, nil) {
+			if err != nil {
+				out.err = err
+				break
+			}
+			var event Event
+			if out.parseErr = json.Unmarshal(line, &event); out.parseErr != nil {
+				break
+			}
+			out.events = append(out.events, event)
+			if event.Kind == "stream.live" {
+				close(live)
+				<-resume
+			}
+		}
+		got <- out
+	}()
+	select {
+	case <-live:
+	case out := <-got:
+		t.Fatalf("the stream ended before stream.live: %+v", out)
+	case <-ctx.Done():
+		t.Fatal("no stream.live note")
+	}
+	close(feed.done)
+	select {
+	case <-feed.taking:
+	case <-ctx.Done():
+		t.Fatal("the end batch was not taken")
+	}
+	select {
+	case <-writing:
+	case <-ctx.Done():
+		t.Fatal("the end batch was not written")
+	}
+	time.Sleep(2 * d.budget)
+	close(resume)
+	select {
+	case out := <-got:
+		if ctx.Err() != nil {
+			t.Fatalf("the stream did not finish within the test bound: %v", ctx.Err())
+		}
+		if out.parseErr != nil {
+			t.Fatalf("the stream wrote an invalid line: %v", out.parseErr)
+		}
+		if out.err == nil && !slices.ContainsFunc(out.events, func(event Event) bool { return event.Kind == "stream.closed" }) {
+			t.Errorf("the stream ended without an error or stream.closed: %+v", out.events)
+		}
+	case <-ctx.Done():
+		t.Fatal("the stream did not finish")
+	}
+}
+
 // a reader that stops reading is dropped once a write has waited one budget on it
 func TestStreamDropsAReaderThatStopsReading(t *testing.T) {
 	src := newStreamSource(16)
