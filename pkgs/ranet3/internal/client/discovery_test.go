@@ -51,6 +51,9 @@ func (*discoveryNetwork) Changes() <-chan kernel.NetworkChange { return nil }
 func (n *discoveryNetwork) State() (kernel.NetworkState, kernel.NetworkChange) {
 	return n.state, kernel.NetworkChange{}
 }
+func (n *discoveryNetwork) Snapshot() (kernel.NetworkState, kernel.NetworkChange, kernel.WatchHealth) {
+	return n.state, kernel.NetworkChange{}, kernel.WatchHealth{}
+}
 func (*discoveryNetwork) Health() kernel.WatchHealth     { return kernel.WatchHealth{} }
 func (*discoveryNetwork) HealthChanged() <-chan struct{} { return nil }
 func (*discoveryNetwork) Close() error                   { return nil }

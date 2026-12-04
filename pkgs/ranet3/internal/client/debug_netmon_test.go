@@ -115,6 +115,49 @@ func TestNetmonLastLinkLossReportsEmptyLinks(t *testing.T) {
 	}
 }
 
+type switchingNetmonNetwork struct {
+	fakeNetwork
+	newer  kernel.NetworkState
+	readAt time.Time
+}
+
+func (w *switchingNetmonNetwork) publish() {
+	w.current = w.newer
+	w.setHealth(kernel.WatchHealth{ReadAt: w.readAt})
+}
+
+func (w *switchingNetmonNetwork) State() (kernel.NetworkState, kernel.NetworkChange) {
+	current, last := w.fakeNetwork.State()
+	w.publish()
+	return current, last
+}
+
+func (w *switchingNetmonNetwork) Snapshot() (kernel.NetworkState, kernel.NetworkChange, kernel.WatchHealth) {
+	current, last := w.fakeNetwork.State()
+	health := w.fakeNetwork.Health()
+	w.publish()
+	return current, last, health
+}
+
+func TestNetmonViewKeepsReadTimeWithRoutesAcrossUpdate(t *testing.T) {
+	oldTime := time.Now().Add(-time.Hour)
+	newTime := oldTime.Add(time.Minute)
+	old := kernel.NetworkState{IPv4: kernel.NetworkFamily{Default: kernel.DefaultRoute{Interface: "en0"}}}
+	newer := kernel.NetworkState{IPv4: kernel.NetworkFamily{Default: kernel.DefaultRoute{Interface: "en7"}}}
+	watch := &switchingNetmonNetwork{fakeNetwork: fakeNetwork{current: old}, newer: newer, readAt: newTime}
+	watch.setHealth(kernel.WatchHealth{ReadAt: oldTime})
+	c := testClient(t)
+	c.network = watch
+
+	info := c.DebugNetmon()
+	if got := info.Families[0].Default.Interface; got != "en0" || !info.ReadAt.Equal(oldTime) {
+		t.Errorf("routes %q read at %v, want en0 read at %v", got, info.ReadAt, oldTime)
+	}
+	if current, _ := watch.fakeNetwork.State(); current.IPv4.Default.Interface != "en7" || !watch.Health().ReadAt.Equal(newTime) {
+		t.Fatal("the watch did not publish the newer reading")
+	}
+}
+
 // a probe reaches the sessions it names and no other, and is recorded as a verb under each
 // a peer and every session at once, or neither, is refused
 func TestProbeAsksTheSessionsItNames(t *testing.T) {

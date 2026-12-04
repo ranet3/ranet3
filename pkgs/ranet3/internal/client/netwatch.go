@@ -20,6 +20,7 @@ type networkSource interface {
 	Changes() <-chan kernel.NetworkChange
 	State() (kernel.NetworkState, kernel.NetworkChange)
 	Health() kernel.WatchHealth
+	Snapshot() (kernel.NetworkState, kernel.NetworkChange, kernel.WatchHealth)
 	HealthChanged() <-chan struct{}
 	Close() error
 }

@@ -477,6 +477,27 @@ func TestNetworkWatchKeepsItsReadHealth(t *testing.T) {
 	}
 }
 
+func TestNetworkWatchSnapshotKeepsReadTimeWithState(t *testing.T) {
+	first := withAddress("192.0.2.1")
+	second := withAddress("192.0.2.2")
+	firstRead := time.Unix(1, 0)
+	secondRead := time.Unix(2, 0)
+	w := &NetworkWatch{current: first, health: WatchHealth{ReadAt: firstRead}}
+	check := func(want NetworkState, readAt time.Time) {
+		t.Helper()
+		current, _, health := w.Snapshot()
+		if !slices.Equal(current.IPv4.Addresses, want.IPv4.Addresses) || !health.ReadAt.Equal(readAt) {
+			t.Errorf("state %v read at %v, want %v read at %v", current.IPv4.Addresses, health.ReadAt, want.IPv4.Addresses, readAt)
+		}
+	}
+	check(first, firstRead)
+	w.mu.Lock()
+	w.current = second
+	w.health = WatchHealth{ReadAt: secondRead}
+	w.mu.Unlock()
+	check(second, secondRead)
+}
+
 // a sweep of a host that holds still signals nothing, and one of a host that moved with no notification signals the move once
 // a sweep that finds nothing moved records no change either
 func TestNetworkWatchSweepsWithoutANotification(t *testing.T) {

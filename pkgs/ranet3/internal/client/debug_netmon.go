@@ -15,8 +15,7 @@ func (c *Client) DebugNetmon() control.NetmonInfo {
 	if c.network == nil {
 		return control.NetmonInfo{}
 	}
-	current, last := c.network.State()
-	health := c.network.Health()
+	current, last, health := c.network.Snapshot()
 	info := control.NetmonInfo{Watching: true, Families: []control.NetmonFamily{
 		{Family: string(kernel.FamilyIPv4), Default: netmonDefault(current.IPv4.Default), Addresses: current.IPv4.Addresses, Links: netmonLinks(current.IPv4.Links)},
 		{Family: string(kernel.FamilyIPv6), Default: netmonDefault(current.IPv6.Default), Addresses: current.IPv6.Addresses, Links: netmonLinks(current.IPv6.Links)},

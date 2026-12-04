@@ -84,6 +84,10 @@ func (f *fakeNetwork) Health() kernel.WatchHealth {
 	return f.health
 }
 
+func (f *fakeNetwork) Snapshot() (kernel.NetworkState, kernel.NetworkChange, kernel.WatchHealth) {
+	return f.current, f.last, f.Health()
+}
+
 func (f *fakeNetwork) setHealth(health kernel.WatchHealth) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
