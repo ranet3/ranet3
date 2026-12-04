@@ -19,7 +19,10 @@ func TestByteLifetimeRefusesBothSendPathsBeforeSealing(t *testing.T) {
 				t.Fatal(err)
 			}
 			var asks atomic.Int32
-			out.SetByteRekeyCallback(func() { asks.Add(1) })
+			out.SetByteRekeyCallback(func() bool {
+				asks.Add(1)
+				return true
+			})
 			seal := func(count int) error {
 				if !batch {
 					_, err := out.Seal(nil, NextHeaderIPv4)
@@ -100,7 +103,10 @@ func TestInboundByteLifetimeCountsOnlyAcceptedPackets(t *testing.T) {
 		t.Fatal(err)
 	}
 	var asks atomic.Int32
-	in.SetByteRekeyCallback(func() { asks.Add(1) })
+	in.SetByteRekeyCallback(func() bool {
+		asks.Add(1)
+		return true
+	})
 	for i := range 3 {
 		packet, err := out.Seal(nil, NextHeaderIPv4)
 		if err != nil {

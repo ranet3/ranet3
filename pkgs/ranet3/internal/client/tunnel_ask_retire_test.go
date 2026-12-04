@@ -11,11 +11,14 @@ func TestDelayedAskDoesNotRekeySuccessor(t *testing.T) {
 		t.Fatal("could not remove the replacement before asking")
 	}
 	asked := 0
-	tun.rekey = func() { asked++ }
+	tun.rekey = func() bool {
+		asked++
+		return true
+	}
 	var pending []func()
 	tun.launchAsk = func(ask func()) { pending = append(pending, ask) }
 	primed := tun.askedAt.Load()
-	if !tun.requestRekey() || len(pending) != 1 {
+	if !tun.requestRekey(nil) || len(pending) != 1 {
 		t.Fatal("old SA did not queue a rekey")
 	}
 	if err := tun.hold(next); err != nil {
@@ -29,7 +32,7 @@ func TestDelayedAskDoesNotRekeySuccessor(t *testing.T) {
 	if asked != 0 || tun.askedAt.Load() != primed {
 		t.Fatalf("delayed old-SA ask rekeyed the successor %d times and left the floor at %d, want no ask and %d", asked, tun.askedAt.Load(), primed)
 	}
-	if !tun.requestRekey() || len(pending) != 2 {
+	if !tun.requestRekey(nil) || len(pending) != 2 {
 		t.Fatal("the fresh SA could not ask for its own rekey")
 	}
 	pending[1]()

@@ -31,7 +31,7 @@ func (o *OutboundSA) countBytes(n uint64) error {
 }
 
 func (o *OutboundSA) askByteRekey() {
-	if o.onByteRekey != nil && o.byteRekey.CompareAndSwap(false, true) {
-		o.onByteRekey()
+	if !o.byteRekey.Load() && o.onByteRekey != nil && o.onByteRekey() {
+		o.byteRekey.Store(true)
 	}
 }

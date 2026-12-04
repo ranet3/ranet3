@@ -38,7 +38,7 @@ type tunnel struct {
 	sas          atomic.Pointer[tunnelSAs]
 	replayWindow uint32
 	rekeying     atomic.Bool
-	rekey        func()
+	rekey        func() bool
 	// spent tells the session the outbound SA named by its inbound SPI has run out of sequence numbers
 	byteSpent func(uint32)
 	spent     func(uint32)
@@ -98,8 +98,8 @@ func dialerWasDropped(dial, node context.Context) bool {
 }
 
 // requestRekey asks for a replacement Child SA, at most one attempt at a time,
-// and reports whether it started one.
-func (t *tunnel) requestRekey() bool {
+// and reports whether it scheduled an attempt.
+func (t *tunnel) requestRekey(accepted func()) bool {
 	// a replacement already waits to take over, and the session refuses a rekey until the SA it replaces is deleted, so the ask is skipped before it uses the floor, which the ask made once the replacement is canceled needs
 	current := t.sas.Load()
 	if t.rekey == nil || (current != nil && current.replacement != nil) || !t.rekeying.CompareAndSwap(false, true) {
@@ -124,7 +124,9 @@ func (t *tunnel) requestRekey() bool {
 			t.askedAt.CompareAndSwap(now, previous)
 			return
 		}
-		t.rekey()
+		if t.rekey() && accepted != nil {
+			accepted()
+		}
 	}
 	if t.launchAsk != nil {
 		t.launchAsk(ask)
@@ -146,7 +148,7 @@ func (t *tunnel) askPastTheMark() func() {
 			return
 		}
 		if now+1 >= at {
-			t.requestRekey()
+			t.requestRekey(nil)
 		}
 	}
 }
@@ -178,10 +180,12 @@ func sessionTunnel(sess tunnelSession, child esp.ChildSA, replayWindow uint32, r
 	// so this may block
 	// RFC 7296 section 1.3.1: "A failed attempt to create a Child SA SHOULD NOT tear down the IKE SA"
 	// a failed rekey leaves the IKE SA up and the schedule retries
-	t.rekey = func() {
+	t.rekey = func() bool {
 		if err := sess.RekeyChildProactively(); err != nil {
 			refused(err)
+			return false
 		}
+		return true
 	}
 	t.spent = sess.ChildSequenceSpent
 	t.byteSpent = sess.ChildBytesSpent
@@ -212,10 +216,11 @@ func (t *tunnel) place(child esp.ChildSA, hold bool) error {
 	out.SetRekeyCallback(t.askPastTheMark())
 	if child.ByteLimit != 0 {
 		var asked atomic.Bool
-		ask := func() {
-			if asked.CompareAndSwap(false, true) {
-				t.requestRekey()
+		ask := func() bool {
+			if !asked.Load() {
+				t.requestRekey(func() { asked.Store(true) })
 			}
+			return asked.Load()
 		}
 		out.SetByteRekeyCallback(ask)
 		in.SetByteRekeyCallback(ask)
@@ -298,7 +303,7 @@ func (t *tunnel) reserve(count int) (netstack.BatchSealer, error) {
 	current := t.sas.Load()
 	if current == nil || current.outbound == nil {
 		// an SA past its lifetime is replaced only by a rekey already running
-		if t.replacing.CompareAndSwap(false, true) && !t.requestRekey() {
+		if t.replacing.CompareAndSwap(false, true) && !t.requestRekey(nil) {
 			t.replacing.Store(false)
 		}
 		return nil, errNoChildSA
@@ -353,7 +358,7 @@ func (t *tunnel) moveOffLimit(current *tunnelSAs, spent func(uint32)) bool {
 	if now := t.sas.Load(); now != nil && now.outbound != current.outbound {
 		moved = true
 	} else {
-		t.requestRekey()
+		t.requestRekey(nil)
 	}
 	if spent != nil {
 		spent(current.outboundSPI)

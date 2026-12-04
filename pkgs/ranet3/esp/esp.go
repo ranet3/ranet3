@@ -50,7 +50,7 @@ type OutboundSA struct {
 	byteLimit   uint64
 	bytes       atomic.Uint64
 	byteRekey   atomic.Bool
-	onByteRekey func()
+	onByteRekey func() bool
 }
 
 // ErrSequenceExhausted is returned once a non-ESN SA has no sequence numbers
@@ -85,9 +85,9 @@ func (*noCopy) Lock() {}
 // called concurrently.
 func (o *OutboundSA) SetRekeyCallback(fn func()) { o.onRekey = fn }
 
-// SetByteRekeyCallback installs a one-shot byte lifetime notification.
+// SetByteRekeyCallback installs a notification retried until the callback accepts it.
 // Configure it before sealing concurrently.
-func (o *OutboundSA) SetByteRekeyCallback(fn func()) { o.onByteRekey = fn }
+func (o *OutboundSA) SetByteRekeyCallback(fn func() bool) { o.onByteRekey = fn }
 
 // InboundSA decrypts packets sent to this client's SPI. Authentication checks
 // the replay window before AEAD work. Committing checks it again atomically
@@ -102,13 +102,13 @@ type InboundSA struct {
 	byteLimit   uint64
 	bytes       uint64 // guarded by mu
 	byteRekey   bool
-	onByteRekey func()
+	onByteRekey func() bool
 	window      replayWindow
 }
 
-// SetByteRekeyCallback installs a one-shot inbound byte lifetime notification.
+// SetByteRekeyCallback installs a notification retried until the callback accepts it.
 // Configure it before authenticating concurrently.
-func (in *InboundSA) SetByteRekeyCallback(fn func()) { in.onByteRekey = fn }
+func (in *InboundSA) SetByteRekeyCallback(fn func() bool) { in.onByteRekey = fn }
 
 // AuthenticatedPacket carries an authentication result until its replay check
 // is committed. Receive workers authenticate in parallel, then the ordered
