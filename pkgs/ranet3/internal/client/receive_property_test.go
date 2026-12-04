@@ -159,7 +159,9 @@ func TestReceivedPacketsReachTheTunAsSent(t *testing.T) {
 
 		remote := remoteSA(t, child)
 		destination := &net.UDPAddr{IP: loopback, Port: hub.LocalAddr().(*net.UDPAddr).Port}
+		deadline := time.Now().Add(pathBudget)
 		sent := make(map[uint32][]byte, len(sizes))
+	send:
 		for id, size := range sizes {
 			inner := pathPacket(uint32(id), size)
 			sent[uint32(id)] = inner
@@ -170,13 +172,15 @@ func TestReceivedPacketsReachTheTunAsSent(t *testing.T) {
 			if _, err := sender.WriteToUDP(sealed, destination); err != nil {
 				ht.Fatal(err)
 			}
-		}
-		deadline := time.Now().Add(pathBudget)
-		for len(dev.written())+int(receiveDropped(hub))+int(refused.Load()) < len(sizes) {
-			if time.Now().After(deadline) {
-				ht.Fatalf("%d of %d packets reached the tun, the hub dropped %d and %d failed to open", len(dev.written()), len(sizes), receiveDropped(hub), refused.Load())
+			for len(dev.written())+int(receiveDropped(hub))+int(refused.Load()) < len(sent) {
+				if time.Now().After(deadline) {
+					break send
+				}
+				time.Sleep(pathPoll)
 			}
-			time.Sleep(pathPoll)
+			if receiveDropped(hub) != 0 || refused.Load() != 0 {
+				break
+			}
 		}
 		_ = mux.Close()
 		select {
@@ -186,11 +190,9 @@ func TestReceivedPacketsReachTheTunAsSent(t *testing.T) {
 		}
 		mesh.Close()
 
-		if n := refused.Load(); n != 0 {
-			ht.Fatalf("%d packets failed to open", n)
-		}
+		written := dev.written()
 		seen := make(map[uint32]bool, len(sizes))
-		for _, packet := range dev.written() {
+		for _, packet := range written {
 			if len(packet) < 24 {
 				ht.Fatalf("the tun was written %x, shorter than any packet sent", packet)
 			}
@@ -203,6 +205,15 @@ func TestReceivedPacketsReachTheTunAsSent(t *testing.T) {
 				ht.Fatalf("packet %d reached the tun twice", id)
 			}
 			seen[id] = true
+		}
+		var missing []uint32
+		for id := range len(sent) {
+			if !seen[uint32(id)] {
+				missing = append(missing, uint32(id))
+			}
+		}
+		if receiveDropped(hub) != 0 || refused.Load() != 0 || len(missing) != 0 {
+			ht.Fatalf("%d of %d sent packets reached the tun (planned %d), the hub dropped %d, %d failed to open, missing IDs %v", len(written), len(sent), len(sizes), receiveDropped(hub), refused.Load(), missing)
 		}
 	})
 }
