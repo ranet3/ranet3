@@ -4,7 +4,7 @@
 title: "Trust document residual tradeoffs"
 description: "Security and availability limits of signed membership, recovery and the store."
 created: 2026-11-28
-updated: 2026-12-03
+updated: 2026-12-04
 order: 15
 ---
 
@@ -155,7 +155,24 @@ not a signed Nix, host-network or platform result.
 
 Contract: TD:47,126,323-324,575,384.
 
-These nine risks are not nine completed qualification rows. Four isolated
+## R1.10: replaying an older configuration
+
+`auth.floor` and `auth.authority` are read from the local configuration at each
+start and reload, and the store records no floor or family. A configuration
+restored with a lower floor or an older authority list admits what that
+configuration admits, including a classically signed successor once the floor is
+lowered. Snapshot rollback stays covered by the height, previous digest, order
+and compromised-key checks, so an older snapshot does not become current. The
+local configuration is not signed, and no local check tells a replayed
+configuration from an intended one. An authenticated monotonic configuration
+source could address this for managed deployments, and none exists. With no new
+store member, an older binary reads the store as before. Sources:
+`pkgs/ranet3/internal/config/authority.go`,
+`pkgs/ranet3/internal/client/truststate.go`,
+[trust order](../trust.md#order-and-refusals). Evidence: local start, reload,
+recovery and reset tests under each ML-DSA parameter set, not a deployment.
+
+These ten risks are not ten completed qualification rows. Four isolated
 membership/reset consumer tests passed on the signed Trust D source. Complete
 public start/reload/reset, status/debug/events and command consumers, concurrent
 publication and adoption, signed Nix inputs, native and platform confinement,

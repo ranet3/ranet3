@@ -1663,8 +1663,9 @@ every setting. These bounds have consequences the ranges do not show:
 The signed trust file is at most 64 MiB, checked before reading the whole file.
 An authored canonical JSON document is at most 256 MiB for each signer, never
 the daemon's input. Each node and endpoint array holds at most 131,072 entries.
-The stored image is capped at 64 MiB plus 16 KiB. These are input bounds, not
-resident-memory limits.
+The stored image is capped at 64 MiB plus 192 KiB, room for a signed file at its
+limit with an ML-DSA-87 signer and 64 ML-DSA-87 compromised keys. These are
+input bounds, not resident-memory limits.
 
 A historical probe with different record types measured 127.9 MiB in outer
 payload copies and 473.6 MiB in decoded records for its 63.97 MiB file. Roughly

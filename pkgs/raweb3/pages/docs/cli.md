@@ -199,10 +199,10 @@ takes.
 | `trust sign <document.json>` | Sign a successor trust document                    | `--mesh`, `--admin-dir`, `--previous`, `--key`, `--backup`, `--out`, `--burn-through`, `--config` |
 | `trust reset`                | Replace the stopped daemon's stored trust snapshot | `--digest`, `--config`, `--state-dir`                                                             |
 
-- `key generate` requires `--type` (`ed25519`, `p256` or `p384`) and `--out`. It
-  writes a new PKCS8 PEM private key at mode 0600 without replacing a file, then
-  prints its public key as padded base64 DER SubjectPublicKeyInfo to standard
-  output.
+- `key generate` requires `--type` (`ed25519`, `p256`, `p384`, `mldsa44`,
+  `mldsa65` or `mldsa87`) and `--out`. It writes a new PKCS8 PEM private key at
+  mode 0600 without replacing a file, in seed form for ML-DSA, then prints its
+  public key as padded base64 DER SubjectPublicKeyInfo to standard output.
 - `trust show` and `trust verify` each take exactly 1 signed file and require
   `--authority` or `--config`. `--authority` takes a padded base64 DER
   SubjectPublicKeyInfo and may be repeated. `--config` loads its authority list.
@@ -213,7 +213,9 @@ takes.
   algorithm and signing-key fingerprint to standard error. Only
   `trust show --mesh` prints the mesh identifier, after verification.
   `trust verify` prints verified facts to standard error, without the document
-  or a `--mesh` flag. Neither prints an unverified payload.
+  or a `--mesh` flag. Neither prints an unverified payload. With `--config`
+  naming a configuration that sets `auth.floor`, `trust show` then prints the
+  signer's family and that floor.
 - `trust init <document.json>` and `trust sign <document.json>` require
   `--mesh`, the name of the mesh's [admin state](trust.md#admin-state) under
   `--admin-dir`, which defaults to `$XDG_STATE_HOME/ranet3/trust` or else
@@ -238,7 +240,7 @@ takes.
   the mesh's authorities. `--backup` names the second copy for one call in place
   of the recorded one, and `--out` a signed file in place of the recorded output
   directory. `--config` names a node configuration and refuses a signer its
-  `auth.authority` does not list.
+  `auth.authority` does not list or that is below its `auth.floor`.
 - Both refuse a document with a node key matching an authority key of the mesh,
   the signing key included, before writing output. Both compare the authored
   bytes against the canonical render and self-verify the signed output.

@@ -118,6 +118,7 @@ nest the same names. A key not listed here is refused when the file loads.
 | `trust`     | path  | required | A signed [trust snapshot](trust.md) in COSE_Sign1  |
 | `authority` | list  | none     | Public keys eligible to sign the snapshot          |
 | `revoked`   | list  | none     | Compromised authority keys with recovery heights   |
+| `floor`     | name  | none     | Least snapshot signer family, `pq` or classical    |
 | `aliases`   | table | none     | IDs other than a DN, for a peer that is not RANet3 |
 
 - At startup the daemon waits for every file `keys` names and for `trust` to
@@ -134,10 +135,11 @@ describes.
 
 `auth.authority` is a list of public keys as canonical, padded base64 of
 canonical DER SubjectPublicKeyInfo. The accepted algorithms are Ed25519, ECDSA
-P-256 and ECDSA P-384. An Ed25519 key must encode a curve point of non-small
-order. Duplicate keys are refused. File parsing accepts an absent or empty list,
-but daemon start, reload and stopped-daemon reset reject it at trust load step
-1, before store access. No signing-key fallback exists.
+P-256, ECDSA P-384, ML-DSA-44, ML-DSA-65 and ML-DSA-87. An Ed25519 key must
+encode a curve point of non-small order. Duplicate keys are refused. File
+parsing accepts an absent or empty list, but daemon start, reload and
+stopped-daemon reset reject it at trust load step 1, before store access. No
+signing-key fallback exists.
 
 ### Revoked keys
 
@@ -163,6 +165,18 @@ how the daemon uses eligible and compromised keys.
 [Trust order](trust.md#order-and-refusals) describes which keys verify the
 configured file and the stored image, and the refusals for a keyless or missing
 record.
+
+### Signature floor
+
+`auth.floor` is the least family of the key that signs a trust snapshot:
+`classical`, which an absent floor means, or `pq`. Ed25519, P-256 and P-384 keys
+are classical and ML-DSA keys are post-quantum. Under `pq` the daemon refuses a
+snapshot signed by a classical key at start, reload and recovery, `trust reset`
+refuses to install one, and `trust sign --config` refuses a classical signing
+key. A `pq` floor needs an ML-DSA key in `auth.authority`, and a build with
+`GOFIPS140=v1.0.0`, which has no ML-DSA, refuses it. The floor is read at each
+start and reload and never stored, so a reload may raise or lower it, as
+[trust order](trust.md#order-and-refusals) describes.
 
 ### `auth.aliases`
 

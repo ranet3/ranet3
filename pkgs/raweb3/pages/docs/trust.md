@@ -76,7 +76,7 @@ Reset's refusal has empty stdout and this stderr grammar:
 The reason names a malformed `--digest`, an absent or unreadable configuration
 or store, an absent configured file, a configured file that cannot be read or
 does not verify (`not verified`), a missing or uncompromised stored signer, a
-digest mismatch or
+configured file signed below `auth.floor`, a digest mismatch or
 `the configuration refuses the replacement: load step <step>, <diagnostic>`. A
 persistence failure uses
 `reset failed <stage>: config <selected file>, store <state dir>/trust.store: <reason>`.
@@ -363,6 +363,24 @@ stored height, file-mesh and reset-readiness facts. A verified foreign-mesh
 offer at D24 refuses a start and fails reload. An entry expected to outlive a
 node's absence has no time-based expiry.
 
+`auth.floor` names the least family of a snapshot's signer, `classical` by
+default or `pq`. The family comes from the signer's public key: Ed25519, P-256
+and P-384 are classical and ML-DSA is post-quantum. Under a `pq` floor a
+verified F signed below it refuses a start and fails a reload whole (D26), which
+also stops a recovery under such an F. A stored S signed below the floor refuses
+a start, leaving S on disk, and fails a reload at every row that would keep S
+rather than take F (D25). An equal F does not keep such an S, and a start whose
+F cannot be stored does not fall back to it. A `pq` floor without a post-quantum
+`auth.authority` key is a configuration error. The floor is read from the
+configuration at each start and reload, and the store records none. A reload
+raising it applies only in the same load as an F that meets it, and a reload
+lowering it applies. A classical F still needs a configured authority key, its
+signature, the mesh, the height, the previous digest and the compromised-key
+list to pass. Replaying an older configuration with a lower floor is not
+detected, as the
+[residual tradeoffs](design/trust-residual-tradeoffs.md#r110-replaying-an-older-configuration)
+describe.
+
 A failed write, rename, directory sync or prepublication apply can leave
 membership unchanged and a persistence or apply diagnostic. A failed directory
 sync can leave a renamed image not known durable. A later `retable` or
@@ -398,7 +416,9 @@ under a different key, and an in-flight handshake cannot install a session
 against the old membership. [Reloading](reloading.md) describes the rest.
 
 `ranet3 status` reports the held snapshot's height and node, organization and
-shared-key counts, with separate refusal and persistence facts.
+shared-key counts, with separate refusal and persistence facts. With
+`auth.floor` set, it and `ranet3 debug trust` also name the signer's family and
+the floor.
 
 ### IDs on the wire
 
@@ -484,7 +504,8 @@ sets.
 
 `auth.authority` holds the public key of a signer of the COSE_Sign1 file, not
 the node's private key. Its keys are canonical padded base64 DER
-SubjectPublicKeyInfo of type Ed25519, P-256 or P-384, as the
+SubjectPublicKeyInfo of type Ed25519, P-256, P-384, ML-DSA-44, ML-DSA-65 or
+ML-DSA-87, as the
 [configuration reference](configuration-reference.md#authority-keys) describes.
 [Signed trust commands](cli.md#signed-trust-commands) describes generating an
 authority key and signing the initial document and its successor.
