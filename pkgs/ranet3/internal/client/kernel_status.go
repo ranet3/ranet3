@@ -24,6 +24,8 @@ type Reconciler struct {
 	DropHold func()
 	// Table hands it a reloaded cap.table with the overlay and the prefixes cap.route announces
 	Table func(kernel.Table, []schema.Prefix, []netip.Prefix) error
+	// SegmentsChanged wakes mode 3 after the local SID table changes
+	SegmentsChanged func()
 	// Network wakes it for a change of the host's network
 	Network func(kernel.NetworkChange)
 	// Endpoints wakes it for a change of the addresses the underlay sends to
@@ -45,18 +47,19 @@ type Reconciler struct {
 // ReconcilerOf is routes as the node reads and drives it, every field set
 func ReconcilerOf(routes *kernel.Reconciler) Reconciler {
 	return Reconciler{
-		Status:    func() control.KernelStatus { return kernelStatus(routes) },
-		Enable:    routes.SetEnabled,
-		DropHold:  routes.DropHold,
-		Table:     routes.SetTable,
-		Network:   routes.NetworkChanged,
-		Endpoints: routes.EndpointsChanged,
-		Rules:     routes.DerivedRules,
-		Lookups:   func() []kernel.Lookup { return routes.Stats().Lookups },
-		Resolvers: routes.FallbackResolvers,
-		Covers:    routes.CoverInstalled,
-		Holes:     routes.HoleAt,
-		Beneath:   routes.BeneathAt,
+		Status:          func() control.KernelStatus { return kernelStatus(routes) },
+		Enable:          routes.SetEnabled,
+		DropHold:        routes.DropHold,
+		Table:           routes.SetTable,
+		SegmentsChanged: routes.SegmentsChanged,
+		Network:         routes.NetworkChanged,
+		Endpoints:       routes.EndpointsChanged,
+		Rules:           routes.DerivedRules,
+		Lookups:         func() []kernel.Lookup { return routes.Stats().Lookups },
+		Resolvers:       routes.FallbackResolvers,
+		Covers:          routes.CoverInstalled,
+		Holes:           routes.HoleAt,
+		Beneath:         routes.BeneathAt,
 	}
 }
 

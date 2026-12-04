@@ -14,8 +14,10 @@ import (
 )
 
 func TestSteeredDefaultsRequireExactLocalWaypoint(t *testing.T) {
+	active := false
 	reconciler, table, fake := harness(t, modeThree(waypointSID, ownSID, exitSID), Runtime{
 		Overlay: steeredOverlay, Sessions: func() int { return 1 },
+		LocalSID: func(sid netip.Addr) bool { return active && sid == ownSID },
 	})
 	for _, entry := range learnedDefaults() {
 		table.Set(entry.source, entry.destination, entry.value)
@@ -53,7 +55,13 @@ func TestSteeredDefaultsRequireExactLocalWaypoint(t *testing.T) {
 	table.Set(netip.Prefix{}, netip.PrefixFrom(ownSID, 128), netstack.Assigned)
 	pass("assigned /128 is no SID", false)
 	table.Set(netip.Prefix{}, netip.PrefixFrom(ownSID, 128), netstack.Local)
-	pass("local /128 instantiates SID", true)
+	pass("plain local /128 has no SID behavior", false)
+	active = true
+	pass("local /128 with active SID", true)
+	active = false
+	pass("SID withdrawn, local /128 remains", false)
+	active = true
+	pass("SID restored", true)
 	table.Remove(netip.Prefix{}, netip.PrefixFrom(ownSID, 128))
 	pass("local /128 withdrawn", false)
 }

@@ -86,7 +86,7 @@ func (r *Reconciler) unresolvedSegment() (netip.Addr, string) {
 					local, sourceBits = entry.Value == netstack.Local, bits
 				}
 			}
-			if !local {
+			if !local || r.rt.LocalSID == nil || !r.rt.LocalSID(sid.Addr) {
 				return sid.Addr, "no local SID of its own"
 			}
 		case verdict == netstack.RouteLocal && i > 0:

@@ -105,7 +105,10 @@ func TestSteeredDefaultsStandWhileEverySegmentResolves(t *testing.T) {
 		if c.shut {
 			live = 0
 		}
-		reconciler, table, fake := harness(t, modeThree(via...), Runtime{Overlay: steeredOverlay, Sessions: func() int { return live }})
+		reconciler, table, fake := harness(t, modeThree(via...), Runtime{
+			Overlay: steeredOverlay, Sessions: func() int { return live },
+			LocalSID: func(sid netip.Addr) bool { return sid == ownSID },
+		})
 		reconciler.now = func() time.Time { return start }
 		table.Set(netip.Prefix{}, meshSubnet.Destination, learned)
 		for _, entry := range c.entries {
