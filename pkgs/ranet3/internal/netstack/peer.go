@@ -745,19 +745,18 @@ func (p *Peer) senderLoop() {
 		// the transport's successful prefix is counted only on a generic failure
 		remaining := 0
 		if len(packets) != 0 {
-			if sendErr = p.transmitBatchFn(packets); sendErr != nil {
+			if routes != nil {
+				sendErr = routes.transmit(p.transmitBatchFn, packets)
+			} else {
+				sendErr = p.transmitBatchFn(packets)
+			}
+			if sendErr != nil {
 				report, _ = sendErr.(*transport.PathMTUError)
 				if partial, ok := errors.AsType[*transport.SendFailure](sendErr); ok {
 					remaining = partial.Sent
 				}
 			}
 			released += uint64(len(packets))
-		}
-		if routes != nil && len(packets) != 0 && routes.admitted.Add(-1) == 0 {
-			select {
-			case routes.drained <- struct{}{}:
-			default:
-			}
 		}
 		if data && !p.sent.Load() {
 			p.sent.Store(true)

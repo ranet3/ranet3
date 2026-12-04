@@ -6,6 +6,7 @@ package netstack
 
 import (
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"sort"
@@ -28,8 +29,9 @@ type RouteTable struct {
 	// and a change of either flags every entry again with no write lost between
 	mu sync.RWMutex
 	// admitted counts mesh shares between route validation and transport completion
-	admitted atomic.Int64
-	drained  chan struct{}
+	admitted   atomic.Int64
+	drained    chan struct{}
+	slowDrains atomic.Uint64
 	// overlay is the overlay as written, nil where it is not
 	overlay []schema.Prefix
 	// egress is the prefixes cap.egress advertises, masked
@@ -166,20 +168,37 @@ func (rt *RouteTable) notify() {
 	}
 }
 
-// drainLocked bounds a writer's wait for sends admitted under the preceding routes
+// drainLocked pauses admission until every old-route transport call returns
 func (rt *RouteTable) drainLocked() {
 	if rt.admitted.Load() == 0 {
 		return
 	}
-	timer := time.NewTimer(routeDrainTimeout)
+	timer := time.NewTimer(routeSlowDrainThreshold)
 	defer timer.Stop()
+	slow := timer.C
 	for rt.admitted.Load() != 0 {
 		select {
 		case <-rt.drained:
-		case <-timer.C:
-			return
+		case <-slow:
+			slow = nil
+			if rt.admitted.Load() != 0 {
+				total := rt.slowDrains.Add(1)
+				slog.Warn("netstack route publication waiting for transport", "slow_drains_total", total)
+			}
 		}
 	}
+}
+
+func (rt *RouteTable) transmit(send func([][]byte) error, packets [][]byte) error {
+	defer func() {
+		if rt.admitted.Add(-1) == 0 {
+			select {
+			case rt.drained <- struct{}{}:
+			default:
+			}
+		}
+	}()
+	return send(packets)
 }
 
 func (rt *RouteTable) Set(src, dst netip.Prefix, peer *Peer) {
