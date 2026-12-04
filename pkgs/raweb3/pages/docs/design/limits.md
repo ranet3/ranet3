@@ -1218,25 +1218,24 @@ at most 20 times in each exchange, the bound on the sends of 1 request that
 RANet3 counts, and where it is not held to it a repeat from there draws the
 answer on the request whole as it came or on its fragment 1. Every counted
 repeat of a peer that resends as RANet3 does is answered, the 7 sends of a
-request that the step cuts for its family's floor among them. A probe that cuts
-nothing resends a request without counting it, which lets a peer asked to probe
-its path many times in 1 exchange send more, and its repeats past the 20 draw
-nothing. From any other address and port, only the request whole as it came, or
-the whole set of its fragments from there reassembled to the request's content,
-draws the answer, which goes there. It draws it only within the bytes that
-address sent repeating the request in the exchange, each datagram counted with
-its IP header, UDP header and Non-ESP Marker. Each answer there spends its
-datagrams as that send cuts them. An answer the credit does not cover draws
-nothing, a later repeat adds to the credit, and the answer spends that address's
-credit alone and nothing of the origin's 20. The other addresses together draw
-at most 20 answers in each exchange, since a credit bounds the bytes of the
-answers and not their number. The exchange keeps such a credit, with that
-address's repeat in fragments, for at most 4 addresses besides the origin, whose
-credit never takes one of their places. A newcomer past them takes the place of
-the one whose last datagram came least recently, and the exchange forgets them
-all at the next one. A repeat of an exchange's request draws nothing once the
-next exchange's request is answered, the `IKE_SA_INIT` request's once the first
-`IKE_INTERMEDIATE` is.
+request that the step cuts for its family's floor among them. A probe's resend
+of an unchanged cut spends a send without moving its retransmission deadline. An
+exhausted probe sends nothing, so no request can exceed 20 sends. From any other
+address and port, only the request whole as it came, or the whole set of its
+fragments from there reassembled to the request's content, draws the answer,
+which goes there. It draws it only within the bytes that address sent repeating
+the request in the exchange, each datagram counted with its IP header, UDP
+header and Non-ESP Marker. Each answer there spends its datagrams as that send
+cuts them. An answer the credit does not cover draws nothing, a later repeat
+adds to the credit, and the answer spends that address's credit alone and
+nothing of the origin's 20. The other addresses together draw at most 20 answers
+in each exchange, since a credit bounds the bytes of the answers and not their
+number. The exchange keeps such a credit, with that address's repeat in
+fragments, for at most 4 addresses besides the origin, whose credit never takes
+one of their places. A newcomer past them takes the place of the one whose last
+datagram came least recently, and the exchange forgets them all at the next one.
+A repeat of an exchange's request draws nothing once the next exchange's request
+is answered, the `IKE_SA_INIT` request's once the first `IKE_INTERMEDIATE` is.
 [RFC 7296 section 2.1](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.1)
 keeps an answer until a request numbered its own plus the window or larger
 comes, and
@@ -1325,31 +1324,32 @@ rekey, or a peer that lost every refusal of its crossing rekey. Where the end
 that moved answered that rekey and the old IKE SA keeps the answer, the table's
 row for it gives how long a resend still draws it, and the first answer that
 arrives settles that rekey as an answer in time would. Otherwise a RANet3 end
-ends its session when that request fails, after the sends the next paragraph
-gives a request: 62 seconds after its first send, or 68 where the step to its
-family's floor cuts it again, where the path MTU does not fall during it and no
-authenticated traffic keeps the peer alive at the deadline after the fifth send
-of its last cut, as the next paragraph gives. A fall of the path MTU or such
-traffic can carry it later, up to 20 sends. So a party on the path that drops
-what the moved end sends on the old IKE SA until that end drops it, or until the
-other end's request fails where that comes first, ends the session at that
-failure.
+ends its session when that request fails, after the scheduled sends the next
+paragraph gives a request: 62 seconds after its first send, or 68 where the step
+to its family's floor cuts it again, with no forced probe or path MTU fall
+during it and no authenticated traffic keeping the peer alive at the deadline
+after the fifth send of its last cut. A fall of the path MTU or such traffic can
+carry it later, up to 20 sends. So a party on the path that drops what the moved
+end sends on the old IKE SA until that end drops it, or until the other end's
+request fails where that comes first, ends the session at that failure.
 
-The 5 sends of a request are those of 1 cut. A request that steps to its
-family's floor from a threshold above it, and is too large to go whole there, is
-cut for the floor at the step as
+The 5 scheduled sends of a request are those of 1 cut without a forced probe. A
+request that steps to its family's floor from a threshold above it, and is too
+large to go whole there, is cut for the floor at the step as
 [paths under 1280 bytes](#paths-under-1280-bytes) describes. It is sent 7 times,
-at 0, 2, 6, 8, 12, 20 and 36 seconds, and fails after 68 seconds. A request
-whose threshold is already the floor takes no step. That covers an IPv6 path of
-1280 bytes, an IPv4 path of 576 and a path whose MTU the host cannot read. Such
-a request, where it is too large to go whole, is cut for the floor at its first
-send, and keeps its 5 sends over 62 seconds. Each cut again for a path MTU that
-fell starts its waits over, up to 20 sends, which bound the sends of every
-request this end counts however it is cut. After the fifth send of a cut, an
-unanswered request can continue toward the 20-send limit only if authenticated
-traffic keeps the peer alive at the retransmission deadline. A fresh
-authenticated IKE message counts at receipt where the session follows it, as
-[endpoint updates](protocol-deviations.md#endpoint-updates) gives, and ESP
+at 0, 2, 6, 8, 12, 20 and 36 seconds, and fails after 68 seconds without a
+forced probe. A request whose threshold is already the floor takes no step. That
+covers an IPv6 path of 1280 bytes, an IPv4 path of 576 and a path whose MTU the
+host cannot read. Such a request, where it is too large to go whole, is cut for
+the floor at its first send, and keeps its 5 sends over 62 seconds without
+forced probes. Each cut again for a path MTU that fell starts its waits over, up
+to 20 sends, which bound all sends of every request, including forced probes. A
+probe that resends an unchanged cut spends a send without moving its deadline,
+so 5 sends before the first deadline can fail the request then. After the fifth
+send of a cut, an unanswered request can continue toward the 20-send limit only
+if authenticated traffic keeps the peer alive at the retransmission deadline. A
+fresh authenticated IKE message counts at receipt where the session follows it,
+as [endpoint updates](protocol-deviations.md#endpoint-updates) gives, and ESP
 counts when the session takes it in on its next pass, at most one liveness
 interval later while a request is outstanding and sooner if another event wakes
 the loop. At the deadline, the latest such receipt or intake must be less than
