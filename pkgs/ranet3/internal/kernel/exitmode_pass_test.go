@@ -241,6 +241,49 @@ func TestExitModeLeavesTheRulesWhileTheTunWillNotList(t *testing.T) {
 			t.Errorf("%s: after a pass that could not list the tun's addresses the status reads %+v, want %v unaddressed", c.what, status, c.unaddressed)
 		}
 	}
+
+	t.Run("fallback none", func(t *testing.T) {
+		network := &hostNetwork{state: exitPassHost("docker0")}
+		tbl := Table{Addresses: prefixes(prefix("192.0.2.1/32"), prefix("3fff::1/128"))}
+		none := tbl.WithMode(&ExitMode{Forward: []string{"docker0"}, Fallback: FallbackNone})
+		reconciler, routes, fake := harness(t, none, Runtime{Overlay: exitPassOverlay, Network: network.read, Sessions: func() int { return 1 }})
+		for _, own := range []string{"203.0.113.0/24", "2001:db8:5::/48", "3fff:1::/48"} {
+			routes.Set(netip.Prefix{}, netip.MustParsePrefix(own), netstack.Local)
+		}
+		routes.Set(netip.MustParsePrefix("2001:db8:a::/48"), netip.MustParsePrefix("2001:db8:6::/48"), netstack.Local)
+		if err := reconciler.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		wantRules := []string{
+			"priority 5445 to 2001:db8:5::/48 family ipv6 lookup main",
+			"priority 5445 to 203.0.113.0/24 family ipv4 lookup main",
+			"priority 5450 iif docker0 family ipv4 unreachable",
+			"priority 5450 iif docker0 family ipv6 unreachable",
+			"priority 5450 iif lo family ipv4 unreachable",
+			"priority 5450 iif lo family ipv6 unreachable",
+		}
+		if got := fallbackRules(fake); !slices.Equal(got, wantRules) {
+			t.Fatalf("the last good pass holds\n%v\nwant\n%v", got, wantRules)
+		}
+		status := reconciler.Stats().Exit
+		if status == nil || status.Fallback == nil {
+			t.Fatalf("the last good pass reports %+v, want the fallback status", status)
+		}
+		wantStatus := *status
+		fallback := *status.Fallback
+		wantStatus.Fallback = &fallback
+
+		fake.failAddrs = errors.New("the link will not list")
+		if err := reconciler.reconcile(); err == nil {
+			t.Error("a pass that could not list the tun's addresses succeeded")
+		}
+		if got := fallbackRules(fake); !slices.Equal(got, wantRules) {
+			t.Errorf("after a pass that could not list the tun's addresses the fallback rules read\n%v\nwant\n%v", got, wantRules)
+		}
+		if got := reconciler.Stats().Exit; !reflect.DeepEqual(got, &wantStatus) {
+			t.Errorf("after a pass that could not list the tun's addresses the status reads %+v, want %+v", got, &wantStatus)
+		}
+	})
 }
 
 // another writer adding an overlay address to the tun, or taking one off, wakes a pass that reads the tun again
