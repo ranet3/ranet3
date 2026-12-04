@@ -90,6 +90,38 @@ func TestNetlinkDumpRulesReadsEveryOwner(t *testing.T) {
 			t.Fatalf("install another writer's rule: %v", err)
 		}
 	}
+	probe := make([]byte, sizeofFibRuleHdr)
+	probe[0] = unix.AF_UNSPEC
+	kernelRules, err := conn.execute(unix.RTM_GETRULE, unix.NLM_F_DUMP, probe)
+	if err != nil {
+		t.Fatalf("read back policy rules: %v", err)
+	}
+	flowlabelReadback := false
+	for _, message := range kernelRules {
+		if len(message.Data) < sizeofFibRuleHdr || message.Data[0] != unix.AF_INET6 {
+			continue
+		}
+		var priority uint32
+		hasFlowlabel := false
+		for kind, value := range message.Attributes(sizeofFibRuleHdr) {
+			switch kind {
+			case unix.FRA_PRIORITY:
+				if len(value) == 4 {
+					priority = binary.NativeEndian.Uint32(value)
+				}
+			case fraFlowlabel:
+				hasFlowlabel = true
+			}
+		}
+		if priority == 301 && hasFlowlabel {
+			flowlabelReadback = true
+			break
+		}
+	}
+	flowlabelUnread := SelectorSport | SelectorTunID | SelectorSuppressIfgroup
+	if flowlabelReadback {
+		flowlabelUnread |= SelectorFlowlabel
+	}
 
 	dumped, err := DumpRules()
 	if err != nil {
@@ -107,7 +139,7 @@ func TestNetlinkDumpRulesReadsEveryOwner(t *testing.T) {
 		{Family: FamilyIPv4, Priority: 200, IIF: device, Invert: true, Action: "unreachable", Protocol: unix.RTPROT_STATIC},
 		{Family: FamilyIPv6, Priority: 1000, L3mdev: true, Action: "lookup", Protocol: unix.RTPROT_KERNEL},
 		{Family: FamilyIPv4, Priority: 300, Action: "lookup", Table: 400, Protocol: unix.RTPROT_STATIC, Unread: SelectorDSCP | SelectorUIDRange | SelectorIPProto | SelectorDport},
-		{Family: FamilyIPv6, Priority: 301, Action: "lookup", Table: 400, Protocol: unix.RTPROT_STATIC, Unread: SelectorFlowlabel | SelectorSport | SelectorTunID | SelectorSuppressIfgroup},
+		{Family: FamilyIPv6, Priority: 301, Action: "lookup", Table: 400, Protocol: unix.RTPROT_STATIC, Unread: flowlabelUnread},
 	} {
 		if !slices.Contains(dumped, want) {
 			t.Errorf("the dump does not hold %+v in:\n%+v", want, dumped)
