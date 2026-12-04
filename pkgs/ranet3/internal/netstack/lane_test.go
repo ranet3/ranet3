@@ -115,6 +115,128 @@ func TestMeshCloseWaitsForOpenLaneAndRefusesLaterOne(t *testing.T) {
 	lane.Close()
 }
 
+// A full outbound queue cannot hold an answer to another peer, and Close
+// keeps its workers until an open lane has finished submitting.
+func TestLaneAnswerAndFillFinishBeforeMeshCloseDrainsOpenLane(t *testing.T) {
+	release := make(chan struct{})
+	sealing := make(chan struct{}, 1)
+	blocked := NewPeer("blocked", func(int) (BatchSealer, error) {
+		return func(raw [][]byte, headers []byte, out [][]byte) ([][]byte, error) {
+			select {
+			case sealing <- struct{}{}:
+			default:
+			}
+			<-release
+			return cloning(raw, headers, out)
+		}, nil
+	}, func([][]byte) error { return nil }, nil)
+	t.Cleanup(blocked.Close)
+	ungated := (&recordingPeer{}).peer(t, "ungated")
+	m := &Mesh{
+		Routes:       NewRouteTable(),
+		closed:       make(chan struct{}),
+		outboundJobs: make(chan *outboundBatch, 1),
+		outboundFree: make(chan *outboundBatch, 3),
+	}
+	m.startSegmentReports()
+	for range cap(m.outboundFree) {
+		m.outboundFree <- newOutboundBatch(1)
+	}
+	m.outboundWorkerWG.Add(1)
+	go m.outboundWorker()
+	m.SetOverlay(transitOverlay)
+	m.SetAnswerSources(AnswerSources{Router4: transitOwn[4]})
+	m.SetAnswerTTL(64)
+	m.Routes.Set(netip.Prefix{}, hostPrefix(transitFar[4]), blocked)
+	m.Routes.Set(netip.Prefix{}, hostPrefix(transitSender[4]), ungated)
+	lane := m.OpenLane()
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		lane.Close()
+		m.Close()
+	})
+
+	reply := udpPacket(transitNowhere[4], transitFar[4], 100, false)
+	if !lane.Fill(laid(reply)) {
+		t.Fatal("the first batch was not submitted")
+	}
+	select {
+	case <-sealing:
+	case <-time.After(deliveryTimeout):
+		t.Fatal("the worker did not begin sealing")
+	}
+	if !lane.Fill(laid(reply)) {
+		t.Fatal("the second batch did not fill the queue")
+	}
+	filling := make(chan struct{})
+	filled := make(chan bool, 1)
+	go func() {
+		filled <- lane.Fill(func(slab []byte, reads []tun.ReadPacket) int {
+			close(filling)
+			return layOut(slab, reads, [][]byte{reply})
+		})
+	}()
+	select {
+	case <-filling:
+	case <-time.After(deliveryTimeout):
+		t.Fatal("the third Fill did not take a free batch")
+	}
+	select {
+	case <-filled:
+		t.Fatal("Fill returned while the job queue was full")
+	case <-time.After(closeHold):
+	}
+
+	answered := make(chan bool, 1)
+	go func() {
+		answered <- lane.Answer(udpPacket(transitSender[4], transitNowhere[4], 100, false), ExitNoRoute, 0)
+	}()
+	select {
+	case ok := <-answered:
+		if !ok {
+			t.Fatal("the answer to the ungated peer was not sent")
+		}
+	case <-time.After(deliveryTimeout):
+		t.Fatal("the answer waited for the full job queue")
+	}
+	closed := make(chan struct{})
+	go func() { m.Close(); close(closed) }()
+	select {
+	case <-lane.Done():
+	case <-time.After(deliveryTimeout):
+		t.Fatal("Close did not begin")
+	}
+	select {
+	case <-closed:
+		t.Fatal("Close returned while the lane was open")
+	case <-time.After(closeHold):
+	}
+	close(release)
+	select {
+	case ok := <-filled:
+		if !ok {
+			t.Fatal("Fill refused the queued batch")
+		}
+	case <-time.After(deliveryTimeout):
+		t.Fatal("Fill did not finish after the worker resumed")
+	}
+	select {
+	case <-closed:
+		t.Fatal("Close returned before the lane closed")
+	case <-time.After(closeHold):
+	}
+	lane.Close()
+	select {
+	case <-closed:
+	case <-time.After(deliveryTimeout):
+		t.Fatal("Close did not return after the lane closed")
+	}
+}
+
 // Each kind of an exit's answer is sent toward the leaf from the router-id as
 // its family's error: a flow past a limit is host
 // unreachable over IPv4 and administratively prohibited over IPv6, as RFC 6888
