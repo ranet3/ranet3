@@ -37,7 +37,8 @@ func TestBothPathsEndInOneRelay(t *testing.T) {
 		leaf = netip.AddrPortFrom(leaf.Addr(), hegel.Draw(ht, pbt.Spanning[uint16](1, 65535)))
 		server = netip.AddrPortFrom(server.Addr(), hegel.Draw(ht, pbt.Spanning[uint16](1, 65535)))
 		message := udpMessage(leaf, server, bytes.Repeat([]byte{0x3c}, hegel.Draw(ht, pbt.Spanning(0, 4000))))
-		switch hegel.Draw(ht, hegel.Integers(0, 2)) {
+		corruption := hegel.Draw(ht, hegel.Integers(0, 2))
+		switch corruption {
 		case 1:
 			message[hegel.Draw(ht, hegel.Integers(0, len(message)-1))] ^= byte(hegel.Draw(ht, pbt.Spanning(1, 255)))
 		case 2:
@@ -53,6 +54,14 @@ func TestBothPathsEndInOneRelay(t *testing.T) {
 		}
 		if ends[0].String() != ends[1].String() {
 			ht.Fatalf("%s to %s, %d bytes: the lane's path ended %s, the stack's in fragments of %d %s", leaf, server, len(message), ends[0], size, ends[1])
+		}
+
+		if corruption == 0 {
+			for i, end := range ends {
+				if !slices.Contains(end.prepared, server) {
+					ht.Fatalf("%s to %s, %d bytes: path %d did not prepare the server", leaf, server, len(message), i)
+				}
+			}
 		}
 	})
 }
