@@ -24,7 +24,17 @@ func (s *Session) RekeyChild() error {
 // RekeyChildProactively requests a packet-count-triggered Child SA rekey.
 // A running rekey or a session admission wait does not start another exchange.
 func (s *Session) RekeyChildProactively() error {
-	return s.rekeyChild(true, nil)
+	_, err := s.RekeyChildIfReady()
+	return err
+}
+
+// RekeyChildIfReady reports whether a proactive request completed rather than being held.
+func (s *Session) RekeyChildIfReady() (bool, error) {
+	err := s.rekeyChild(true, nil)
+	if errors.Is(err, errChildRekeySkipped) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // session admission survives every Child SA replacement
@@ -118,10 +128,12 @@ type childUnsentError struct{ error }
 
 func (e childUnsentError) Unwrap() error { return e.error }
 
+var errChildRekeySkipped = errors.New("ike: Child SA rekey skipped")
+
 func (s *Session) rekeyChild(alreadyRunningIsSuccess bool, target *uint64) (err error) {
 	if !s.childRekeying.CompareAndSwap(false, true) {
 		if alreadyRunningIsSuccess {
-			return nil
+			return errChildRekeySkipped
 		}
 		return fmt.Errorf("ike: Child SA rekey already in progress")
 	}
@@ -149,7 +161,7 @@ func (s *Session) rekeyChild(alreadyRunningIsSuccess bool, target *uint64) (err 
 	// RFC 7296 section 2.25: "When a peer receives a TEMPORARY_FAILURE notification, it MUST NOT immediately retry the operation" and "it MUST wait so that the sender may complete whatever operation caused the temporary condition."
 	if s.childRetry.held(time.Now()) {
 		if alreadyRunningIsSuccess {
-			return nil
+			return errChildRekeySkipped
 		}
 		return errors.New("ike: a Child SA rekey waits out the retry delay of the one that failed")
 	}

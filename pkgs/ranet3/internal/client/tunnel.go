@@ -162,7 +162,7 @@ func (t *tunnel) askDelay(bound time.Duration) time.Duration {
 
 // tunnelSession is the session whose Child SAs a tunnel carries, which the tunnel asks for rekeys and tells of spent and failed SAs, and which takes the tunnel's handlers for the Child SAs it installs, retires and holds
 type tunnelSession interface {
-	RekeyChildProactively() error
+	RekeyChildIfReady() (bool, error)
 	ChildSequenceSpent(uint32)
 	ChildFailed(error)
 	SetChildHandler(func(esp.ChildSA) error)
@@ -181,11 +181,11 @@ func sessionTunnel(sess tunnelSession, child esp.ChildSA, replayWindow uint32, r
 	// RFC 7296 section 1.3.1: "A failed attempt to create a Child SA SHOULD NOT tear down the IKE SA"
 	// a failed rekey leaves the IKE SA up and the schedule retries
 	t.rekey = func() bool {
-		if err := sess.RekeyChildProactively(); err != nil {
+		started, err := sess.RekeyChildIfReady()
+		if err != nil {
 			refused(err)
-			return false
 		}
-		return true
+		return started
 	}
 	t.spent = sess.ChildSequenceSpent
 	t.byteSpent = sess.ChildBytesSpent

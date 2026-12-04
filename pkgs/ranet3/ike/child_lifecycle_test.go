@@ -220,6 +220,9 @@ func testProactiveChildRekeyCoalescesWithRunningExchange(t *testing.T) {
 	if err := s.RekeyChildProactively(); err != nil {
 		t.Fatalf("proactive rekey did not coalesce: %v", err)
 	}
+	if started, err := s.RekeyChildIfReady(); started || err != nil {
+		t.Fatalf("proactive rekey with another exchange running started=%v, err=%v", started, err)
+	}
 	// the guard's refusal names the running rekey, where the closed mux would fail the exchange itself
 	if err := s.RekeyChild(); err == nil || !strings.Contains(err.Error(), "already in progress") {
 		t.Fatalf("ordinary rekey did not report the running exchange: %v", err)
