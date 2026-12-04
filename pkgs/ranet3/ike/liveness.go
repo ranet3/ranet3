@@ -892,7 +892,7 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			if pending == nil && livenessHeld() {
 				continue
 			}
-			probed, err := s.probe(pending)
+			probed, err := s.probe(pending, pending != nil && peerAlive(pending))
 			if err != nil {
 				s.mux.Close()
 				if s.endedBy != nil {
@@ -1004,10 +1004,10 @@ func (s *Session) Probe() {
 	}
 }
 
-// probe starts a liveness check, or sends the outstanding request again now
-// a resend that cut the request again counts as the retransmission that starts its backoff over, and any other leaves the request's attempts and backoff to their schedule, so a probe that cuts nothing can neither end an exchange early nor keep it alive
+// probe starts a liveness check, or sends the outstanding request again within its budget
+// a new cut restarts the backoff, while a resend of the same cut keeps its deadline
 // no probe counts toward stepDownSends, and one after the backoff's stepDownSends sends under the request's cut steps it down to its family's floor
-func (s *Session) probe(pending *pendingRequest) (*pendingRequest, error) {
+func (s *Session) probe(pending *pendingRequest, peerAlive bool) (*pendingRequest, error) {
 	if pending == nil {
 		started, err := s.startLiveness()
 		if err != nil {
@@ -1016,11 +1016,13 @@ func (s *Session) probe(pending *pendingRequest) (*pendingRequest, error) {
 		s.emit("ike.probe", slog.String("action", "liveness check"), slog.Uint64("message_id", uint64(started.msgID)))
 		return started, nil
 	}
+	if pendingRetransmitsExhausted(pending, peerAlive) {
+		s.emit("ike.probe", slog.String("action", "budget spent"), slog.Uint64("message_id", uint64(pending.msgID)))
+		return pending, nil
+	}
 	pending.lastSent = time.Now()
 	again, err := s.resend(&pending.transmission, 0, s.mux.SendIKE)
-	if again {
-		s.counted(pending, true)
-	}
+	s.counted(pending, again, again)
 	s.noteSend(err)
 	s.emit("ike.probe", slog.String("action", "retransmission"), slog.Uint64("message_id", uint64(pending.msgID)))
 	return pending, nil
@@ -1108,19 +1110,21 @@ func (s *Session) startRequest(req *localRequest) (*pendingRequest, error) {
 func (s *Session) sendPending(pending *pendingRequest) {
 	pending.lastSent = time.Now()
 	again, err := s.retransmit(&pending.transmission, s.mux.SendIKE)
-	s.counted(pending, again)
+	s.counted(pending, again, true)
 	s.noteSend(err)
 }
 
-// counted takes one send of pending into its budget, again telling whether the send cut the request again
+// counted charges one send of pending and restarts the timer for a scheduled send or a new cut
 // RFC 7383 section 2.5.2: "When starting a new probe, the node MUST reset its retransmission timers so that if it employs exponential back-off the timers will start over."
-func (s *Session) counted(pending *pendingRequest, again bool) {
+func (s *Session) counted(pending *pendingRequest, again, resetDeadline bool) {
 	if again {
 		pending.attempts = 0
 	}
 	pending.sent++
 	pending.attempts = min(pending.attempts+1, maxRetransmits)
-	pending.deadline = time.Now().Add(retransmitDelay(s.retransmitAfter, pending.attempts))
+	if resetDeadline {
+		pending.deadline = time.Now().Add(retransmitDelay(s.retransmitAfter, pending.attempts))
+	}
 }
 
 // noteSend warns at the first failed send of an outage and records when the outage starts and ends
