@@ -922,12 +922,7 @@ func (m *Mesh) answerPrefix(raw []byte) netip.Prefix {
 func (m *Mesh) answerTaking(raw []byte, version byte, kind answerKind, value int, take takeAnswer) TraceOutcome {
 	src, dst := addressesOf(raw, version)
 	route := m.answerPrefix(raw)
-	// packet too big and fragmentation needed draw on no limit, as answerTooBig's do
-	sender := src
-	if kind == answerTooBig {
-		sender = netip.Addr{}
-	}
-	allow := m.allowAnswer(take, sender)
+	allow := m.allowAnswer(take, src)
 	// an answer to a packet this host or a network behind it sent goes into the tun, from the answered packet's destination
 	// the one source every reverse path check of the host takes
 	// the host drops an IPv4 packet from an address of its own, fib_validate_source

@@ -280,9 +280,8 @@ func TestLaneAnswersEachKindAsItsFamilyAnswersIt(t *testing.T) {
 	}
 }
 
-// Each kind of an exit's answer but a too big, which no limit holds back,
-// draws on its source's ICMP bucket as the mesh's own answers do, so past the
-// bucket's burst none goes out and Answer reports false
+// each kind of an exit's answer draws on its source's ICMP bucket and the node's cap
+// past the source's burst none goes out and Answer reports false
 func TestLaneAnswersWithinTheSourcesICMPLimit(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -302,16 +301,11 @@ func TestLaneAnswersWithinTheSourcesICMPLimit(t *testing.T) {
 						t.Fatalf("answer %d of the %d the bucket holds did not go out", i+1, icmpSourceBurst)
 					}
 				}
-				limited := c.kind != ExitTooBig
-				if past := lane.Answer(offending, c.kind, 1280); past == limited {
-					t.Errorf("the answer past the bucket went out %t, want %t", past, !limited)
+				if past := lane.Answer(offending, c.kind, 1280); past {
+					t.Error("the answer past the bucket went out")
 				}
-				want := icmpSourceBurst + 1
-				if limited {
-					want = icmpSourceBurst
-				}
-				if sent := n.from.packets(t); len(sent) != want {
-					t.Errorf("the leaf's session was sent %d packets, want %d", len(sent), want)
+				if sent := n.from.packets(t); len(sent) != icmpSourceBurst {
+					t.Errorf("the leaf's session was sent %d packets, want %d", len(sent), icmpSourceBurst)
 				}
 			})
 		}

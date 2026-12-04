@@ -1214,10 +1214,9 @@ func TestDecisionAnswersThisHostIntoTheTun(t *testing.T) {
 	}
 }
 
-// every answer of the decision but packet too big and fragmentation needed draws on the bucket of the answered packet's source and on the node's cap, back through a session and into the tun alike
-// so a burst of expired packets from one sender gets its bucket's burst answered, the bucket withholding the rest, while another sender's is answered
-// a burst of packets a parameter problem answers, from a third, is held to its own bucket's burst alike
-// and a burst of packets too big from the first is answered whole, since those two draw on no limit
+// every answer of the decision draws on the bucket of the answered packet's source and on the node's cap, back through a session and into the tun alike
+// a burst of expired packets from one sender spends its bucket, so later fragmentation-needed answers to that sender are withheld
+// another sender's answer and a third sender's parameter problems spend their own buckets
 func TestDecisionAnswersDrawOnTheBucketOfTheirSource(t *testing.T) {
 	const session = 1300
 	for _, intoTheTun := range []bool{false, true} {
@@ -1266,14 +1265,14 @@ func TestDecisionAnswersDrawOnTheBucketOfTheirSource(t *testing.T) {
 					tooBig++
 				}
 			}
-			if expired != icmpSourceBurst || toOther != 1 || parameter != icmpSourceBurst || tooBig != burst || len(answers) != 2*icmpSourceBurst+1+burst {
-				t.Errorf("%d answers: %d expired to the first sender, %d to the other, %d parameter problems to the third and %d fragmentation needed, want %d, 1, %d and %d",
-					len(answers), expired, toOther, parameter, tooBig, icmpSourceBurst, icmpSourceBurst, burst)
+			if expired != icmpSourceBurst || toOther != 1 || parameter != icmpSourceBurst || tooBig != 0 || len(answers) != 2*icmpSourceBurst+1 {
+				t.Errorf("%d answers: %d expired to the first sender, %d to the other, %d parameter problems to the third and %d fragmentation needed, want %d, 1, %d and 0",
+					len(answers), expired, toOther, parameter, tooBig, icmpSourceBurst, icmpSourceBurst)
 			}
-			if source, node := n.m.ICMPWithheld(); source != 2*(burst-icmpSourceBurst) || node != 0 {
-				t.Errorf("the limits withheld %d answers by source and %d by the node's cap, want %d and 0", source, node, 2*(burst-icmpSourceBurst))
+			if source, node := n.m.ICMPWithheld(); source != 3*burst-2*icmpSourceBurst || node != 0 {
+				t.Errorf("the limits withheld %d answers by source and %d by the node's cap, want %d and 0", source, node, 3*burst-2*icmpSourceBurst)
 			}
-			if got := n.m.TransitCounters(); got.Expired != burst+1 || got.Invalid != burst || got.TooBig != burst || got.Answered != uint64(len(answers)) || n.m.TooBigAnswered() != burst {
+			if got := n.m.TransitCounters(); got.Expired != burst+1 || got.Invalid != burst || got.TooBig != burst || got.Answered != uint64(len(answers)) || n.m.TooBigAnswered() != 0 {
 				t.Errorf("%d answers counted %+v and %d too-big answers", len(answers), got, n.m.TooBigAnswered())
 			}
 		})

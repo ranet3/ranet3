@@ -100,7 +100,7 @@ func (d *decided) count(verdict icmpVerdict) {
 	}
 }
 
-// draws counts the limit's decisions on count answers to packets from source at now, the zero Addr drawing as packet too big
+// draws counts the limit's decisions on count answers to packets from source at now, including an invalid source
 func draws(l *icmpLimit, now time.Duration, source netip.Addr, count int) decided {
 	var got decided
 	for range count {
@@ -189,7 +189,7 @@ func TestICMPLimitJudgesATrailingDrawAsOfTheLast(t *testing.T) {
 }
 
 // one source's flood spends its own bucket, and a second source of either family draws its whole burst after it
-// packet too big and fragmentation needed, which draw on no limit, go out after it, as the kernel answered them while another source flooded
+// an invalid source draws from the node's cap but spends no source's bucket
 func TestOneSourcesFloodLeavesTheOthersAndPathMTU(t *testing.T) {
 	var l icmpLimit
 	flooder := segAddr("2001:db8:1::2")
@@ -203,6 +203,14 @@ func TestOneSourcesFloodLeavesTheOthersAndPathMTU(t *testing.T) {
 	}
 	if got := draws(&l, 0, netip.Addr{}, 200); got.allowed != 200 {
 		t.Errorf("%d of 200 too-big answers went out after a source's flood, want every one", got.allowed)
+	}
+}
+
+// a missing source cannot make a node originate errors past its global burst
+func TestInvalidSourceDrawsOnNodeCap(t *testing.T) {
+	var l icmpLimit
+	if got := draws(&l, 0, netip.Addr{}, icmpNodeBurst+1); got != (decided{allowed: icmpNodeBurst, byNode: 1}) {
+		t.Errorf("an invalid source drew %+v, want the node's burst and one answer withheld", got)
 	}
 }
 
@@ -279,16 +287,15 @@ func decidedUnderLock(t *testing.T, l *icmpLimit, held ...heldDraw) []icmpVerdic
 	return got
 }
 
-// once the cap is spent, a source's draw before it earns its next token comes back withheld by it while another goroutine holds every shard's lock
-// a too-big draw there comes back let out, since no limit holds it back, and a draw at the instant the cap earns that token lets one answer out
+// once the cap is spent, both a valid and an invalid source's draw before it earns its next token come back withheld without a shard lock
 func TestSpentCapWithholdsWithoutTheLock(t *testing.T) {
 	var l icmpLimit
 	at, cost := time.Hour, icmpNodeCost
 	if got := spendCap(&l, at, 0, icmpNodeBurst+1); got != (decided{allowed: icmpNodeBurst, byNode: 1}) {
 		t.Fatalf("of the cap's burst and one more answer %+v, want the burst let out and 1 withheld by the cap", got)
 	}
-	if got := decidedUnderLock(t, &l, heldDraw{at + cost - 1, freshSource(1)}, heldDraw{at, netip.Addr{}}); !slices.Equal(got, []icmpVerdict{icmpByNode, icmpAllowed}) {
-		t.Errorf("a source's answer and a too-big answer on a spent cap were decided %v, want the first withheld by the cap and the second let out", got)
+	if got := decidedUnderLock(t, &l, heldDraw{at + cost - 1, freshSource(1)}, heldDraw{at, netip.Addr{}}); !slices.Equal(got, []icmpVerdict{icmpByNode, icmpByNode}) {
+		t.Errorf("a source's answer and an invalid source's answer on a spent cap were decided %v, want both withheld by the cap", got)
 	}
 	if got := l.take(int64(at+cost), freshSource(1)); got != icmpAllowed {
 		t.Errorf("the source's answer at the instant the cap earned a token was decided %d, want let out", got)
@@ -372,7 +379,7 @@ func TestCapHoldsItsBurstAtTheClocksEnd(t *testing.T) {
 	}
 }
 
-// emitters drawing at one instant, each for sources of its own and for too-big answers, let out the cap's burst of the sources' answers and not one more, and every too-big answer
+// emitters drawing at one instant, each for sources of its own and for invalid sources, let out the cap's burst and not one more
 // every draw is let out or withheld once, and ICMPWithheld sums what each limit withheld over every shard
 // a source's bucket has spent its answers let out and nothing more, and one whose every draw the cap withheld is not in the table
 // since a draw the cap withholds spends nothing of its source and leaves the table as it found it
@@ -409,10 +416,12 @@ func TestConcurrentDrawsKeepTheCapExactAndTheBucketsTheirOwn(t *testing.T) {
 	}
 	close(start)
 	wg.Wait()
-	var allowed, bySource, byNode int
+	var allowed, bySource, byNode, invalidAllowed, invalidByNode int
 	for e := range emitters {
-		if tooBig[e] != (tally{allowed: tooBigEach}) {
-			t.Errorf("emitter %d's too-big answers were decided %+v, want all %d let out", e, tooBig[e], tooBigEach)
+		got := tooBig[e]
+		invalidAllowed, invalidByNode = invalidAllowed+got.allowed, invalidByNode+got.byNode
+		if got.allowed+got.byNode != tooBigEach || got.bySource != 0 {
+			t.Errorf("emitter %d's invalid-source answers were decided %+v, want %d decided by the node's cap", e, got, tooBigEach)
 		}
 		for k, got := range tallies[e] {
 			source := freshSource(e*sourcesEach + k)
@@ -437,11 +446,11 @@ func TestConcurrentDrawsKeepTheCapExactAndTheBucketsTheirOwn(t *testing.T) {
 			}
 		}
 	}
-	if allowed != icmpNodeBurst {
-		t.Errorf("%d answers to sources went out at one instant, want the cap's %d", allowed, icmpNodeBurst)
+	if allowed+invalidAllowed != icmpNodeBurst {
+		t.Errorf("%d answers went out at one instant, want the cap's %d", allowed+invalidAllowed, icmpNodeBurst)
 	}
-	if source, node := m.ICMPWithheld(); source != uint64(bySource) || node != uint64(byNode) {
-		t.Errorf("ICMPWithheld reads %d by source and %d by the cap, want the %d and %d the draws were decided", source, node, bySource, byNode)
+	if source, node := m.ICMPWithheld(); source != uint64(bySource) || node != uint64(byNode+invalidByNode) {
+		t.Errorf("ICMPWithheld reads %d by source and %d by the cap, want the %d and %d the draws were decided", source, node, bySource, byNode+invalidByNode)
 	}
 }
 
@@ -649,7 +658,7 @@ func TestICMPLimitTakesConcurrentAnswers(t *testing.T) {
 		if i%2 == 1 {
 			interval = time.Second
 		}
-		// every fourth draw is a too-big answer, which no limit holds back
+		// every fourth draw has no valid source, so only the cap holds it back
 		least := icmpRaceDraws/4 + 6
 		most := least + int(elapsed/interval)
 		if got < least || got > most {
