@@ -57,6 +57,7 @@ const (
 // file of another extension is a bug of the generator.
 var mediaTypes = map[string]string{
 	".html": "text/html",
+	".json": "application/json",
 	".md":   "text/markdown",
 	".txt":  "text/plain",
 	".xml":  "application/xml",

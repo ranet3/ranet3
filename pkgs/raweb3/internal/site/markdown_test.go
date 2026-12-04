@@ -5,6 +5,8 @@ package site
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -126,5 +128,24 @@ func TestLoadPagesRefusesALinkItCannotRewrite(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("loadPages error %v, want one containing %s", err, want)
 		}
+	}
+}
+
+func TestRenderIndexesDocsPagesByHeading(t *testing.T) {
+	out := renderPages(t, map[string]string{
+		"index.md":      landing + "## Not docs\n",
+		"docs/index.md": front + "Intro `a<b`.\n\n## The `cap.x` block\n\nText &amp; a [link](#deep).\n\n```sh\ncd \"$HOME\"\n```\n\n#### Deep\n\n| k | v |\n| - | - |\n| 1 | 2 |\n",
+	})
+	var got []searchEntry
+	if err := json.Unmarshal(out[searchFile], &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []searchEntry{
+		{Page: "T", Path: "/docs/", Text: "D Intro a<b."},
+		{Page: "T", Heading: "The cap.x block", Path: "/docs/#the-capx-block", Text: `Text & a link. cd "$HOME"`},
+		{Page: "T", Heading: "Deep", Path: "/docs/#deep", Text: "k v 1 2"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%s is\n%+v\nwant\n%+v", searchFile, got, want)
 	}
 }

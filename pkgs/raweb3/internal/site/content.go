@@ -94,6 +94,8 @@ type page struct {
 	// links, of a docs page, are those into the site in the order the body
 	// holds them
 	links []sourceLink
+	// sections, of a docs page, are its text by heading
+	sections []section
 	// ids are the fragments the page's headings answer to
 	ids map[string]bool
 }
@@ -322,6 +324,9 @@ func (p *page) render(bySrc map[string]*page, files fs.FS) []error {
 		errs = append(errs, fmt.Errorf("%s: %w", p.src, err))
 	}
 	p.html = out
+	if p.layout == layoutDocs {
+		p.sections = sections(p.html)
+	}
 	p.minutes = max(1, (len(strings.Fields(htmlTag.ReplaceAllString(p.html, "")))+readingRate/2)/readingRate)
 	if p.front.OG.Image != "" {
 		err = p.imageOf(files)
@@ -334,7 +339,7 @@ func (p *page) render(bySrc map[string]*page, files fs.FS) []error {
 	return errs
 }
 
-// htmlTag is an HTML tag, dropped to count the words a page shows
+// htmlTag is an HTML tag, dropped for the text a page shows
 var htmlTag = regexp.MustCompile(`<[^>]*>`)
 
 // newCard sets the text of the page's Open Graph image. A page of prose and a
