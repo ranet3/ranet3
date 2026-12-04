@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-03
+updated: 2026-12-04
 order: 35
 ---
 
@@ -580,6 +580,7 @@ reads the lists of `cap.crypto.ike` and `cap.crypto.esp` at each exchange.
 | Key      | Value    | Default | Meaning                                                  |
 | -------- | -------- | ------- | -------------------------------------------------------- |
 | `child`  | duration | `"1h"`  | Child SA lifetime and rekey interval. `0` turns both off |
+| `bytes`  | integer  | `0`     | Child SA ESP byte cap per direction. `0` turns it off    |
 | `ike`    | duration | `"3h"`  | IKE SA lifetime and rekey interval. `0` turns both off   |
 | `margin` | duration | `"5m"`  | How long before its SA's lifetime a rekey falls due      |
 | `jitter` | duration | `"1m"`  | Up to this much earlier, at random                       |
@@ -594,6 +595,12 @@ reads the lists of `cap.crypto.ike` and `cap.crypto.esp` at each exchange.
   [least spacing](design/limits.md#ike) a RANet3 peer takes between 2 rekeys of
   a kind. The shortest `child` or `ike` that loads is 11 seconds, beside a
   `margin` of 10 seconds and a `jitter` of `0`.
+
+The Child SA asks once for a rekey on reaching 90% of `bytes`. A packet that
+would exceed `bytes` is refused before encryption, and authenticated inbound
+packets past the same limit are dropped. With both `child` and `bytes` set, the
+first limit reached ends use of that SA. An unset `bytes` leaves the time
+lifetime unchanged.
 
 `jitter` also delays the rekey a reload forces on an SA whose transform the new
 lists leave out, as [how the lists are used](#how-the-lists-are-used) describes.
