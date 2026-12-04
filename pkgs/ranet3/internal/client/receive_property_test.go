@@ -31,6 +31,8 @@ const (
 	pathWorkers = 4
 	// pathMostPackets is the most packets one case of the whole path sends
 	pathMostPackets = 300
+	// pathBurst bounds the packets sent before waiting for the tun to catch up
+	pathBurst = 24
 	// pathBudget is how long a case of the whole path waits for its packets to reach the tun and for its receive to end
 	pathBudget = 10 * time.Second
 	// pathPoll is how often a case of the whole path looks at what reached the tun while it waits
@@ -41,6 +43,8 @@ const (
 type delayedTun struct {
 	delays  []time.Duration
 	next    atomic.Int64
+	entered chan struct{}
+	resume  chan struct{}
 	mu      sync.Mutex
 	packets [][]byte
 }
@@ -54,7 +58,12 @@ func (d *delayedTun) Close() error                               { return nil }
 func (d *delayedTun) BatchSize() int                             { return 128 }
 
 func (d *delayedTun) Write(bufs [][]byte, offset int) (int, error) {
-	time.Sleep(d.delays[int(d.next.Add(1))%len(d.delays)])
+	n := d.next.Add(1)
+	if n <= 2 && d.resume != nil {
+		d.entered <- struct{}{}
+		<-d.resume
+	}
+	time.Sleep(d.delays[int(n)%len(d.delays)])
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, buf := range bufs {
@@ -136,8 +145,15 @@ func TestReceivedPacketsReachTheTunAsSent(t *testing.T) {
 			ht.Fatal(err)
 		}
 		dev := &delayedTun{delays: delays}
+		if len(sizes) >= pathBurst {
+			dev.entered = make(chan struct{}, 2)
+			dev.resume = make(chan struct{})
+		}
 		mesh := netstack.NewOnDevice(dev)
 		defer mesh.Close()
+		if dev.resume != nil {
+			defer close(dev.resume)
+		}
 
 		var refused atomic.Int64
 		done := make(chan error, 1)
@@ -162,15 +178,28 @@ func TestReceivedPacketsReachTheTunAsSent(t *testing.T) {
 		deadline := time.Now().Add(pathBudget)
 		sent := make(map[uint32][]byte, len(sizes))
 	send:
-		for id, size := range sizes {
-			inner := pathPacket(uint32(id), size)
-			sent[uint32(id)] = inner
-			sealed, err := remote.Seal(inner, esp.NextHeaderIPv4)
-			if err != nil {
-				ht.Fatal(err)
+		for start := 0; start < len(sizes); start += pathBurst {
+			for id := start; id < min(start+pathBurst, len(sizes)); id++ {
+				inner := pathPacket(uint32(id), sizes[id])
+				sent[uint32(id)] = inner
+				sealed, err := remote.Seal(inner, esp.NextHeaderIPv4)
+				if err != nil {
+					ht.Fatal(err)
+				}
+				if _, err := sender.WriteToUDP(sealed, destination); err != nil {
+					ht.Fatal(err)
+				}
 			}
-			if _, err := sender.WriteToUDP(sealed, destination); err != nil {
-				ht.Fatal(err)
+			if start == 0 && dev.resume != nil {
+				for range 2 {
+					select {
+					case <-dev.entered:
+					case <-time.After(time.Until(deadline)):
+						ht.Fatal("two tun writes did not overlap the first burst")
+					}
+				}
+				dev.resume <- struct{}{}
+				dev.resume <- struct{}{}
 			}
 			for len(dev.written())+int(receiveDropped(hub))+int(refused.Load()) < len(sent) {
 				if time.Now().After(deadline) {
