@@ -179,9 +179,10 @@ func TestNetlinkRouteGetNamesTheRuleTheLookupTook(t *testing.T) {
 		priority      uint32
 		ruleIIF       string
 		// shadowed is a rule whose deletion leaves the answer to 5440
-		shadowed  bool
-		routeType string
-		errno     syscall.Errno
+		shadowed       bool
+		routeType      string
+		errno          syscall.Errno
+		strictRPFilter bool
 	}
 	own := func(name, src, dst string, priority uint32, ruleIIF string) packet {
 		return packet{name: name, src: src, dst: dst, priority: priority, ruleIIF: ruleIIF}
@@ -243,7 +244,18 @@ func TestNetlinkRouteGetNamesTheRuleTheLookupTook(t *testing.T) {
 	check := func(p packet) {
 		got := read(p)
 		if p.priority == 0 {
-			if !errors.Is(got.err, p.errno) || got.taken.Found || got.taken.RouteType != p.routeType {
+			if p.strictRPFilter {
+				routeType := ""
+				if errors.Is(got.err, syscall.EINVAL) {
+					routeType = "blackhole"
+				} else if !errors.Is(got.err, syscall.EXDEV) {
+					t.Errorf("%s: answered %+v, want EXDEV or EINVAL from strict reverse path filtering", p.name, got)
+					return
+				}
+				if got.taken.Found || got.taken.RouteType != routeType {
+					t.Errorf("%s: answered %+v, want no rule and route type %q for the reverse-path error", p.name, got, routeType)
+				}
+			} else if !errors.Is(got.err, p.errno) || got.taken.Found || got.taken.RouteType != p.routeType {
 				t.Errorf("%s: answered %+v, want %v and no rule with a route type of %s", p.name, got, p.errno, p.routeType)
 			}
 			return
@@ -270,7 +282,7 @@ func TestNetlinkRouteGetNamesTheRuleTheLookupTook(t *testing.T) {
 	check(packet{name: "a link arrival with forwarding off", src: "198.51.100.140", dst: "203.0.113.200", iif: "lan0", routeType: "unreachable", errno: unix.EHOSTUNREACH})
 	writeBatchSysctl(t, "ipv4/conf/lan0/forwarding", "1")
 	writeBatchSysctl(t, "ipv4/conf/lan0/rp_filter", "1")
-	check(packet{name: "a link arrival from a forged source", src: "203.0.113.50", dst: "203.0.113.200", iif: "lan0", routeType: "blackhole", errno: unix.EINVAL})
+	check(packet{name: "a link arrival from a forged source", src: "203.0.113.50", dst: "203.0.113.200", iif: "lan0", strictRPFilter: true})
 	writeBatchSysctl(t, "ipv4/conf/lan0/rp_filter", "0")
 
 	for _, rule := range takenRules(true) {
@@ -542,13 +554,12 @@ func TestNetlinkRouteGetNamesTheRuleAnExceptionTook(t *testing.T) {
 	})
 }
 
-// A check outside the walk raises the errno a terminal rule answers too:
-// ENETUNREACH for this host's packet from a source it does not hold, the
-// unreachable rule's, and reverse path filtering's EINVAL for an arrival, the
-// blackhole rule's. With a source the host holds and with rp_filter 0 the
-// walk ends at main ahead of both rules. The finder names each rule as a
-// candidate only, and deleting it leaves the errno, the walk never having
-// reached it.
+// A check outside the walk can raise an errno that a terminal rule answers
+// too. A source the host does not hold gets ENETUNREACH, the unreachable rule's.
+// Strict rp_filter returns EXDEV in Linux 6.1
+// (net/ipv4/fib_frontend.c:fib_validate_source) and EINVAL on the latest
+// supported kernel. Only EINVAL yields a blackhole candidate. Deleting a
+// candidate rule leaves the errno unchanged.
 func TestNetlinkRouteGetNamesACandidateForAnErrnoRaisedOutsideTheWalk(t *testing.T) {
 	lab := openTakenLab(t)
 	internet := addr("203.0.113.200")
@@ -562,16 +573,17 @@ func TestNetlinkRouteGetNamesACandidateForAnErrnoRaisedOutsideTheWalk(t *testing
 		return TakeRule(rules, src, internet, iif, route, err), err
 	}
 	for _, c := range []struct {
-		name          string
-		rule          DumpedRule
-		src, reaching netip.Addr
-		iif           string
-		errno         syscall.Errno
+		name           string
+		rule           DumpedRule
+		src, reaching  netip.Addr
+		iif            string
+		errno          syscall.Errno
+		strictRPFilter bool
 	}{
 		{"this host's packet from a source it does not hold", DumpedRule{Family: FamilyIPv4, Priority: 40001, To: prefix("203.0.113.0/24"), Action: "unreachable", Protocol: 99},
-			addr("198.51.100.99"), addr("198.51.100.2"), "", syscall.ENETUNREACH},
+			addr("198.51.100.99"), addr("198.51.100.2"), "", syscall.ENETUNREACH, false},
 		{"an arrival reverse path filtering refuses", DumpedRule{Family: FamilyIPv4, Priority: 40000, To: prefix("203.0.113.0/24"), Action: "blackhole", Protocol: 99},
-			addr("203.0.113.50"), addr("203.0.113.50"), "lan0", syscall.EINVAL},
+			addr("203.0.113.50"), addr("203.0.113.50"), "lan0", syscall.EINVAL, true},
 	} {
 		lab.install(t, c.rule)
 		if taken, err := read(c.reaching, c.iif); err != nil || taken.Rule.Priority != 32766 {
@@ -581,12 +593,32 @@ func TestNetlinkRouteGetNamesACandidateForAnErrnoRaisedOutsideTheWalk(t *testing
 			writeBatchSysctl(t, "ipv4/conf/"+c.iif+"/rp_filter", "1")
 		}
 		taken, err := read(c.src, c.iif)
-		if !errors.Is(err, c.errno) || !taken.Found || !taken.Candidate || taken.Rule.Priority != c.rule.Priority {
+		if c.strictRPFilter {
+			switch {
+			case errors.Is(err, syscall.EXDEV):
+				if taken.Found || taken.Candidate {
+					t.Errorf("%s: the kernel answered %v and the finder %+v, want EXDEV and no blackhole candidate", c.name, err, taken)
+				}
+			case errors.Is(err, syscall.EINVAL):
+				if !taken.Found || !taken.Candidate || taken.Rule.Priority != c.rule.Priority {
+					t.Errorf("%s: the kernel answered %v and the finder %+v, want EINVAL and the rule at %d as a candidate", c.name, err, taken, c.rule.Priority)
+				}
+			default:
+				t.Errorf("%s: the kernel answered %v and the finder %+v, want EXDEV or EINVAL", c.name, err, taken)
+			}
+		} else if !errors.Is(err, c.errno) || !taken.Found || !taken.Candidate || taken.Rule.Priority != c.rule.Priority {
 			t.Errorf("%s: the kernel answered %v and the finder %+v, want %v and the rule at %d as a candidate", c.name, err, taken, c.errno, c.rule.Priority)
 		}
 		lab.without(t, c.rule, func() {
-			if _, err := read(c.src, c.iif); !errors.Is(err, c.errno) {
-				t.Errorf("%s: without the rule at %d the kernel answered %v, want %v still", c.name, c.rule.Priority, err, c.errno)
+			_, afterErr := read(c.src, c.iif)
+			if c.strictRPFilter {
+				sameErrno := errors.Is(err, syscall.EXDEV) && errors.Is(afterErr, syscall.EXDEV) ||
+					errors.Is(err, syscall.EINVAL) && errors.Is(afterErr, syscall.EINVAL)
+				if !sameErrno {
+					t.Errorf("%s: without the rule at %d the kernel answered %v, want %v still", c.name, c.rule.Priority, afterErr, err)
+				}
+			} else if !errors.Is(afterErr, c.errno) {
+				t.Errorf("%s: without the rule at %d the kernel answered %v, want %v still", c.name, c.rule.Priority, afterErr, c.errno)
 			}
 		})
 		if c.iif != "" {
