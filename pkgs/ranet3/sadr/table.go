@@ -336,19 +336,24 @@ func removeValue[V comparable](n *trieNode[V], remove func(V) bool) *trieNode[V]
 		return nil
 	}
 	left, right := removeValue(n.child[0], remove), removeValue(n.child[1], remove)
-	match := slices.ContainsFunc(n.srcs, func(entry srcEntry[V]) bool { return remove(entry.value) })
+	kept := n.srcs
+	for i, entry := range n.srcs {
+		if remove(entry.value) {
+			if len(kept) == len(n.srcs) {
+				kept = make([]srcEntry[V], i, len(n.srcs)-1)
+				copy(kept, n.srcs[:i])
+			}
+		} else if len(kept) != len(n.srcs) {
+			kept = append(kept, entry)
+		}
+	}
+	match := len(kept) != len(n.srcs)
 	if !match && left == n.child[0] && right == n.child[1] {
 		return n
 	}
 	copy := n.clone()
 	copy.child = [2]*trieNode[V]{left, right}
 	if match {
-		kept := make([]srcEntry[V], 0, len(n.srcs))
-		for _, entry := range n.srcs {
-			if !remove(entry.value) {
-				kept = append(kept, entry)
-			}
-		}
 		copy.setSrcs(kept)
 	}
 	return compact(copy)
