@@ -49,14 +49,19 @@ func main() {
 	root.SetOut(w)
 	help, _, _ := root.Find([]string{"help"})
 	runHelp := help.Run
-	help.Run = func(cmd *cobra.Command, args []string) {
-		target, _, err := root.Find(args)
+	help.Run = nil
+	help.RunE = func(cmd *cobra.Command, args []string) error {
+		target, remaining, err := root.Find(args)
+		if target != nil && err == nil && len(remaining) > 0 {
+			return noArguments(target, remaining)
+		}
 		if target == nil || err != nil {
 			// a help refusal uses cobra's stderr fallback, not command output
 			root.SetOut(nil)
 			defer root.SetOut(w)
 		}
 		runHelp(cmd, args)
+		return nil
 	}
 	err := root.Execute()
 	if err == nil {

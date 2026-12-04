@@ -266,7 +266,7 @@ func refuseUnknownCommands(cmd *cobra.Command) {
 // the word help is taken, since the group answers it with its help as the root's help command answers the group's name
 func unknownCommand(cmd *cobra.Command, args []string) error {
 	if len(args) > 0 && args[0] == "help" {
-		return nil
+		return noArguments(cmd, args[1:])
 	}
 	err := cobra.NoArgs(cmd, args)
 	if err == nil {
