@@ -54,11 +54,12 @@ templ navList(nav []Section) {
 	}
 }
 
-// docsTitle is the title of a docs page, the docs alone for the docs' own
-// front page.
+// docsTitle is a docs page's title with the name of the docs after it, that
+// name alone on the docs' own front page.
 func docsTitle(site ui.Site, doc Content) string {
+	docs := site.Name + " " + DocsName
 	if doc.Path == "/docs/" {
-		return site.Name + " docs"
+		return docs
 	}
-	return doc.Title + " | " + site.Name + " docs"
+	return doc.Title + " @ " + docs
 }
