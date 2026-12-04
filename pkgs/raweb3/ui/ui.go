@@ -74,6 +74,8 @@ type Page struct {
 	Path string
 	// Image is the absolute path of the page's Open Graph image
 	Image string
+	// Markdown is the absolute path of the page's Markdown file, if it has one
+	Markdown string
 	// Published is the day an article was published, zero on any other page
 	Published time.Time
 }

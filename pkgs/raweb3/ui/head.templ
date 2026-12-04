@@ -22,6 +22,9 @@ templ Head(site Site, page Page) {
 	if site.Feed != "" {
 		<link rel="alternate" type="application/atom+xml" title={ site.Name } href={ templ.SafeURL(site.Feed) }/>
 	}
+	if page.Markdown != "" {
+		<link rel="alternate" type="text/markdown" href={ templ.SafeURL(page.Markdown) }/>
+	}
 	// the dark and light bg, nord-0 and nord-6 in style.css, written out since
 	// a meta reads no variable
 	<meta name="theme-color" content="#2E3440" media="(prefers-color-scheme: dark)"/>

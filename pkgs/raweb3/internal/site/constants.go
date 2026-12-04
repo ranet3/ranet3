@@ -23,6 +23,8 @@ const (
 	newsDir = "news"
 	// indexFile is the file a directory path serves
 	indexFile = "index.html"
+	// markdownFile is a docs page's Markdown file, beside its indexFile
+	markdownFile = "index.md"
 	// ogFile is a page's Open Graph image, beside its indexFile
 	ogFile = "og.png"
 	// notFoundFile is the page GitHub Pages serves for a path it has no file for
@@ -52,8 +54,9 @@ const (
 // file of another extension is a bug of the generator.
 var mediaTypes = map[string]string{
 	".html": "text/html",
-	".xml":  "application/xml",
+	".md":   "text/markdown",
 	".txt":  "text/plain",
+	".xml":  "application/xml",
 }
 
 // layouts a page's frontmatter may name

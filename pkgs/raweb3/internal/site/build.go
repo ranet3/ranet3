@@ -91,7 +91,7 @@ func Build(ctx context.Context, root, out string, tools Tools) error {
 		if err != nil {
 			return err
 		}
-		if kind == "text/plain" {
+		if kind != "text/html" && kind != "application/xml" {
 			continue
 		}
 		if files[file], err = m.Bytes(kind, b); err != nil {

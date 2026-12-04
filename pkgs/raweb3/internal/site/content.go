@@ -91,6 +91,9 @@ type page struct {
 
 	body []byte
 	root ast.Node
+	// links, of a docs page, are those into the site in the order the body
+	// holds them
+	links []sourceLink
 	// ids are the fragments the page's headings answer to
 	ids map[string]bool
 }
@@ -298,6 +301,14 @@ func (p *page) render(bySrc map[string]*page, files fs.FS) []error {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", p.src, err))
 			return ast.WalkContinue, nil
+		}
+		// the Markdown file holds any other link as it is written
+		if p.layout == layoutDocs && strings.HasPrefix(resolved, "/") {
+			l, err := newSourceLink(p.body, n, string(*dest), resolved)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", p.src, err))
+			}
+			p.links = append(p.links, l)
 		}
 		*dest = []byte(resolved)
 		return ast.WalkContinue, nil

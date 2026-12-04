@@ -20,8 +20,10 @@ type Content struct {
 	Unvetted bool
 	// Body is the page's markdown rendered to HTML
 	Body string
-	// Nav is the docs navigation, for a docs page only
-	Nav []Section
+	// Nav is the docs navigation and Markdown the absolute path of the page's
+	// Markdown file, for a docs page only
+	Nav      []Section
+	Markdown string
 	// Published, Authors and Minutes are a news post's, and Posts the news'
 	Published time.Time
 	Authors   []string

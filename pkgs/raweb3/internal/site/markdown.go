@@ -1,0 +1,131 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+package site
+
+import (
+	"bytes"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/yuin/goldmark/ast"
+	"go.yaml.in/yaml/v3"
+
+	"ranet3.com/pkgs/raweb3/internal/pages"
+)
+
+// sourceLink is a link as a page's markdown writes it.
+type sourceLink struct {
+	// at is where the destination starts in the page's body
+	at int
+	// dest is the destination as written, and to where the site serves it
+	dest, to string
+}
+
+// newSourceLink finds the destination of n, a link or an image, in body. It
+// is the one after the text of n, which can hold code that reads like a link.
+func newSourceLink(body []byte, n ast.Node, dest, to string) (sourceLink, error) {
+	end := n.Pos()
+	ast.Walk(n, func(c ast.Node, _ bool) (ast.WalkStatus, error) {
+		if t, ok := c.(*ast.Text); ok {
+			end = max(end, t.Segment.Stop)
+		}
+		return ast.WalkContinue, nil
+	})
+	_, after, ok := bytes.Cut(body[end:], []byte("]("))
+	rest, found := bytes.CutPrefix(after, []byte(dest))
+	if !ok || !found || len(rest) == 0 || !strings.ContainsRune(") \n", rune(rest[0])) {
+		return sourceLink{}, fmt.Errorf("link %q is not written as [text](destination), which its Markdown file needs", dest)
+	}
+	return sourceLink{at: len(body) - len(after), dest: dest, to: to}, nil
+}
+
+// markdownFront is the frontmatter of a page's Markdown file.
+type markdownFront struct {
+	Title       string `yaml:"title"`
+	Description string `yaml:"description"`
+	URL         string `yaml:"url"`
+	Updated     string `yaml:"updated"`
+}
+
+// markdown is the Markdown file of a docs page: its source under its title,
+// the notice and the description, with every link absolute, so a copy of it
+// keeps them.
+func (s *Site) markdown(p *page) ([]byte, error) {
+	front, err := yaml.Marshal(markdownFront{
+		Title:       p.front.Title,
+		Description: p.front.Description,
+		URL:         s.ui.URL + p.path,
+		Updated:     p.front.Updated.Format(time.DateOnly),
+	})
+	if err != nil {
+		return nil, err
+	}
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "%s%s%s\n# %s\n\n", fence, front, fence, p.front.Title)
+	if p.front.unvetted() {
+		fmt.Fprintf(&b, "> %s\n\n", pages.Notice)
+	}
+	fmt.Fprintf(&b, "%s\n\n", p.front.Description)
+	var body bytes.Buffer
+	from := 0
+	for _, l := range p.links {
+		body.Write(p.body[from:l.at])
+		body.WriteString(s.absolute(l.to))
+		from = l.at + len(l.dest)
+	}
+	body.Write(p.body[from:])
+	b.Write(bytes.TrimSpace(narrowTables(body.Bytes())))
+	b.WriteByte('\n')
+	return b.Bytes(), nil
+}
+
+// absolute is the address of a resolved link, a docs page's that of its
+// Markdown file. A fragment alone stays, as it names a heading of the file.
+func (s *Site) absolute(to string) string {
+	if !strings.HasPrefix(to, "/") || strings.HasPrefix(to, "//") {
+		return to
+	}
+	file, fragment, _ := strings.Cut(to, "#")
+	if slices.ContainsFunc(s.pages, func(p *page) bool { return p.layout == layoutDocs && p.path == file }) {
+		file += markdownFile
+	}
+	if fragment != "" {
+		file += "#" + fragment
+	}
+	return s.ui.URL + file
+}
+
+var (
+	fenceLine  = regexp.MustCompile("^\\s*(`{3,}|~{3,})")
+	tableSpace = regexp.MustCompile(` {2,}`)
+	tableRule  = regexp.MustCompile(`-{4,}`)
+)
+
+// narrowTables drops the padding that aligns the columns of tables, which
+// markdown ignores.
+func narrowTables(b []byte) []byte {
+	lines := bytes.Split(b, []byte("\n"))
+	var open []byte
+	for i, line := range lines {
+		m := fenceLine.FindSubmatch(line)
+		switch {
+		case open == nil && m != nil:
+			open = m[1]
+		case open != nil:
+			if m != nil && bytes.HasPrefix(m[1], open) {
+				open = nil
+			}
+		case bytes.HasPrefix(line, []byte("|")):
+			line = tableSpace.ReplaceAll(line, []byte(" "))
+			if len(bytes.Trim(line, "|-: ")) == 0 {
+				line = tableRule.ReplaceAll(line, []byte("---"))
+			}
+			lines[i] = line
+		}
+	}
+	return bytes.Join(lines, []byte("\n"))
+}

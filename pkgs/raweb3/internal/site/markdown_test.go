@@ -1,0 +1,101 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+package site
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"ranet3.com/pkgs/raweb3/ui"
+)
+
+// renderPages renders the site of the pages in files.
+func renderPages(t *testing.T, files map[string]string) map[string][]byte {
+	t.Helper()
+	ps, err := loadPages(writePages(t, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	static := fstest.MapFS{"favicon.svg": {Data: []byte("<svg/>")}}
+	s := &Site{pages: ps, static: static, files: fstest.MapFS{"docs/d.png": {}}, ui: ui.Site{Name: "Site", URL: "https://example.com"}}
+	out, err := s.Render(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestRenderWritesTheMarkdownOfADocsPageBesideIt(t *testing.T) {
+	vetted := strings.Replace(front, "order", "vetted: 2026-10-02\norder", 1)
+	out := renderPages(t, map[string]string{
+		"index.md":      landing,
+		"docs/index.md": front + "Hi.\n",
+		"docs/d.png":    "",
+		"docs/design/x.md": vetted + `
+## A
+
+[a](#a) [b](../index.md) [c](y.md#b) [d](/) [e](https://example.org/y.md) ![f](../d.png)
+` + "`[c](y.md#b)` [`[c](y.md#b)`](y.md)" + `
+
+[g][1] [h](<https://example.org/h>)
+
+[1]: https://example.org/g
+
+| one     | two   |
+| ------- | ----: |
+| [c](y.md)    | 2     |
+
+` + "```text\n| one     | ------- |\n```\n",
+		"docs/design/y.md": front + "## B\n",
+	})
+	want := `---
+title: T
+description: D
+url: https://example.com/docs/design/x/
+updated: "2026-10-02"
+---
+
+# T
+
+D
+
+## A
+
+[a](#a) [b](https://example.com/docs/index.md) [c](https://example.com/docs/design/y/index.md#b) [d](https://example.com/) [e](https://example.org/y.md) ![f](https://example.com/docs/d.png)
+` + "`[c](y.md#b)` [`[c](y.md#b)`](https://example.com/docs/design/y/index.md)" + `
+
+[g][1] [h](<https://example.org/h>)
+
+[1]: https://example.org/g
+
+| one | two |
+| --- | ---: |
+| [c](https://example.com/docs/design/y/index.md) | 2 |
+
+` + "```text\n| one     | ------- |\n```\n"
+	if got := string(out["docs/design/x/index.md"]); got != want {
+		t.Errorf("docs/design/x/index.md is\n%s\nwant\n%s", got, want)
+	}
+	if got := string(out["docs/design/y/index.md"]); !strings.Contains(got, "# T\n\n> This page may contain unreviewed machine generated text. Use with care.\n\nD\n") {
+		t.Errorf("docs/design/y/index.md of a page that is not vetted carries no notice:\n%s", got)
+	}
+	if _, ok := out["index.md"]; ok {
+		t.Error("the front page, which is no docs page, has a Markdown file")
+	}
+}
+
+func TestLoadPagesRefusesALinkItCannotRewrite(t *testing.T) {
+	_, err := loadPages(writePages(t, map[string]string{
+		"index.md":  landing,
+		"docs/a.md": front + "[x][1]\n\n[1]: b.md\n",
+		"docs/b.md": front + "[x](<a.md>)\n",
+	}))
+	for _, want := range []string{`docs/a.md: link "b.md" is not written as [text](destination)`, `docs/b.md: link "a.md" is not written as`} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("loadPages error %v, want one containing %s", err, want)
+		}
+	}
+}

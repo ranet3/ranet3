@@ -161,7 +161,7 @@ func (s *Site) Pages() map[string]templ.Component {
 			c.Published, c.Authors, c.Minutes = p.front.Created, p.front.Authors, p.minutes
 			page = pages.Article(s.ui, c)
 		case layoutDocs:
-			c.Nav = docsNav(s.pages, p)
+			c.Nav, c.Markdown = docsNav(s.pages, p), p.path+markdownFile
 			page = pages.Docs(s.ui, c)
 		default:
 			page = pages.Page(s.ui, c)
@@ -215,10 +215,10 @@ func (s *Site) Images() map[string]templ.Component {
 // attrLink is the value of an href or src attribute.
 var attrLink = regexp.MustCompile(`\s(?:href|src)="([^"]*)"`)
 
-// Render renders every page of the site, the sitemap, robots.txt and the
-// news feed to the file each is served from. It fails where a link of the
-// layouts, of site.yaml or of the HTML in a page leads nowhere, which loading
-// checks for the markdown only.
+// Render renders every page of the site, the Markdown file of every docs page,
+// the sitemap, robots.txt and the news feed to the file each is served from. It
+// fails where a link of the layouts, of site.yaml or of the HTML in a page leads
+// nowhere, which loading checks for the markdown only.
 func (s *Site) Render(ctx context.Context) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	for file, page := range s.Pages() {
@@ -227,6 +227,16 @@ func (s *Site) Render(ctx context.Context) (map[string][]byte, error) {
 			return nil, fmt.Errorf("%s: %w", file, err)
 		}
 		out[file] = b.Bytes()
+	}
+	for _, p := range s.pages {
+		if p.layout != layoutDocs {
+			continue
+		}
+		b, err := s.markdown(p)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", p.src, err)
+		}
+		out[strings.TrimPrefix(p.path, "/")+markdownFile] = b
 	}
 	sitemap, err := s.sitemap()
 	if err != nil {
@@ -242,6 +252,9 @@ func (s *Site) Render(ctx context.Context) (map[string][]byte, error) {
 	var errs []error
 	images := s.Images()
 	for _, file := range slices.Sorted(maps.Keys(out)) {
+		if path.Ext(file) != ".html" {
+			continue
+		}
 		for _, m := range attrLink.FindAllSubmatch(out[file], -1) {
 			if err := s.check(out, images, file, html.UnescapeString(string(m[1]))); err != nil {
 				errs = append(errs, fmt.Errorf("%s: link %q %w", file, m[1], err))
