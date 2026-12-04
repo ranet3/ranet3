@@ -107,3 +107,18 @@ func TestTrustRenderersOmitIncompleteCounts(t *testing.T) {
 		}
 	}
 }
+
+func TestTrustDebugNamesMLDSAAlgorithms(t *testing.T) {
+	height := uint64(3)
+	for algorithm, line := range map[string]string{
+		"ML-DSA-44": "Algorithm  ML-DSA-44 (-48)\n",
+		"ML-DSA-65": "Algorithm  ML-DSA-65 (-49)\n",
+		"ML-DSA-87": "Algorithm  ML-DSA-87 (-50)\n",
+	} {
+		var out strings.Builder
+		RenderTrustDebug(&out, TrustDebug{Path: trustPath, Height: &height, Algorithm: algorithm})
+		if !strings.Contains(out.String(), line) {
+			t.Fatalf("debug view missing %q in %q", line, out.String())
+		}
+	}
+}

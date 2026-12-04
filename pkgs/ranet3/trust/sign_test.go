@@ -9,19 +9,22 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"testing"
 )
 
 // signTestFile signs arbitrary, including malformed, payloads independently of SignPayload.
-func signTestFile(t *testing.T, body []byte, signer crypto.Signer, algorithm int) ([]byte, AuthorityKey) {
+func signTestFile(t *testing.T, body []byte, signer crypto.Signer, algorithm COSEAlgorithm) ([]byte, AuthorityKey) {
 	t.Helper()
 	var header []byte
 	var width int
@@ -142,7 +145,7 @@ func TestVerifiedPayloadOrderAndTwinSignatures(t *testing.T) {
 	}
 	for _, test := range []struct {
 		name      string
-		algorithm int
+		algorithm COSEAlgorithm
 		curve     func() (*ecdsa.PrivateKey, error)
 	}{
 		{"p256", algorithmESP256, func() (*ecdsa.PrivateKey, error) { return ecdsa.GenerateKey(elliptic.P256(), rand.Reader) }},
@@ -171,5 +174,94 @@ func TestVerifiedPayloadOrderAndTwinSignatures(t *testing.T) {
 				t.Fatalf("ECDSA twin not authenticated on same payload digest: %v", err)
 			}
 		})
+	}
+}
+
+// deterministicSigner signs with ML-DSA's deterministic variant, so a signed
+// file can be compared byte for byte.
+type deterministicSigner struct{ *mldsa.PrivateKey }
+
+func (s deterministicSigner) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return s.PrivateKey.SignDeterministic(message, opts)
+}
+
+func TestMLDSASignedSnapshots(t *testing.T) {
+	payload, body := payloadExample(t)
+	_, _, public87 := mldsaFixture(t, MLDSA87, 9)
+	only87, err := ParseAuthorityKey(public87)
+	if err != nil {
+		t.Fatal(err)
+	}
+	classical, err := ParseAuthorityKey(authorityText(t, honestKey("authority", 2).Public()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		set       DeviceAlgorithm
+		algorithm COSEAlgorithm
+		header    []byte
+	}{
+		{MLDSA44, algorithmMLDSA44, protectedMLDSA44},
+		{MLDSA65, algorithmMLDSA65, protectedMLDSA65},
+		{MLDSA87, algorithmMLDSA87, protectedMLDSA87},
+	} {
+		t.Run(mustDeviceName(test.set), func(t *testing.T) {
+			private, _, public := mldsaFixture(t, test.set, 8)
+			key, err := ParseAuthorityKey(public)
+			if err != nil {
+				t.Fatal(err)
+			}
+			file, err := SignPayload(payload, private)
+			if err != nil {
+				t.Fatal(err)
+			}
+			verified, err := VerifySignedFile(file, []AuthorityKey{classical, key})
+			if err != nil || verified.Key.Algorithm != test.algorithm || !bytes.Equal(verified.Key.DER, key.DER) || verified.Payload.Mesh != payload.Mesh || verified.Payload.Height != payload.Height {
+				t.Fatalf("ML-DSA snapshot not verified: algorithm %d, %v", verified.Key.Algorithm, err)
+			}
+			again, err := SignPayload(payload, private)
+			if err != nil || bytes.Equal(again, file) {
+				t.Fatalf("hedged signature repeated: %v", err)
+			}
+			if _, err := VerifySignedFile(again, []AuthorityKey{key}); err != nil {
+				t.Fatalf("second hedged signature: %v", err)
+			}
+			exact, err := SignPayload(payload, deterministicSigner{private})
+			if err != nil {
+				t.Fatal(err)
+			}
+			signature, err := private.SignDeterministic(signatureStructure(test.header, body), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := test.set.Info()
+			if err != nil || len(signature) != info.SignatureSize {
+				t.Fatalf("signature has %d bytes, want %d: %v", len(signature), info.SignatureSize, err)
+			}
+			want := appendBstr([]byte{0xd2, 0x84}, test.header)
+			want = append(want, 0xa0)
+			want = appendBstr(want, body)
+			want = appendBstr(want, signature)
+			if !bytes.Equal(exact, want) {
+				t.Fatalf("deterministic signed file differs from its assembly")
+			}
+			tampered := bytes.Clone(file)
+			tampered[len(tampered)-1] ^= 0x01
+			if _, err := VerifySignedFile(tampered, []AuthorityKey{key}); !errors.Is(err, ErrSignature) || errors.Is(err, ErrAlgorithm) {
+				t.Fatalf("tampered signature: %v", err)
+			}
+			if _, err := VerifySignedFile(file, []AuthorityKey{classical}); !errors.Is(err, ErrAlgorithm) {
+				t.Fatalf("classical authorities alone: %v", err)
+			}
+			if test.set != MLDSA87 {
+				if _, err := VerifySignedFile(file, []AuthorityKey{only87}); !errors.Is(err, ErrAlgorithm) {
+					t.Fatalf("ML-DSA-87 authorities alone: %v", err)
+				}
+			}
+		})
+	}
+	file, _ := signTestFile(t, body, honestKey("authority", 2), algorithmEd25519)
+	if _, err := VerifySignedFile(file, []AuthorityKey{only87}); !errors.Is(err, ErrAlgorithm) {
+		t.Fatalf("Ed25519 snapshot under ML-DSA-87 authorities alone: %v", err)
 	}
 }

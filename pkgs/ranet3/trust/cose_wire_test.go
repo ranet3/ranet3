@@ -129,3 +129,50 @@ func TestSignedFileRejectsNullOuterValue(t *testing.T) {
 		})
 	}
 }
+
+func TestMLDSAProtectedHeaders(t *testing.T) {
+	envelope := func(header []byte, size int) []byte {
+		file := []byte{0xd2, 0x84}
+		file = appendBstr(file, header)
+		file = append(file, 0xa0)
+		file = appendBstr(file, []byte{0xa0})
+		return appendBstr(file, bytes.Repeat([]byte{0x42}, size))
+	}
+	for _, test := range []struct {
+		name  string
+		id    byte
+		other byte
+		size  int
+	}{
+		{"mldsa44", 0x2f, 0x30, 2420},
+		{"mldsa65", 0x30, 0x31, 3309},
+		{"mldsa87", 0x31, 0x2f, 4627},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			header := append([]byte{0xa2, 0x01, 0x38, test.id, 0x03, 0x78, 0x21}, mediaType...)
+			got, err := parseEnvelope(envelope(header, test.size))
+			if err != nil || int(got.Algorithm) != -1-int(test.id) || !bytes.Equal(got.Protected, header) || len(got.Signature) != test.size {
+				t.Fatalf("ML-DSA header and signature: algorithm %d, %d signature bytes, %v", got.Algorithm, len(got.Signature), err)
+			}
+			for _, refused := range []struct {
+				name   string
+				header []byte
+				size   int
+			}{
+				{"positive identifier", append([]byte{0xa2, 0x01, 0x18, test.id, 0x03, 0x78, 0x21}, mediaType...), test.size},
+				{"text identifier", append([]byte{0xa2, 0x01, 0x61, test.id, 0x03, 0x78, 0x21}, mediaType...), test.size},
+				{"unsupported identifier", append([]byte{0xa2, 0x01, 0x38, 0x33, 0x03, 0x78, 0x21}, mediaType...), test.size},
+				{"nonminimal identifier", append([]byte{0xa2, 0x01, 0x39, 0x00, test.id, 0x03, 0x78, 0x21}, mediaType...), test.size},
+				{"members out of order", append(append([]byte{0xa2, 0x03, 0x78, 0x21}, mediaType...), 0x01, 0x38, test.id), test.size},
+				{"other content type", append([]byte{0xa2, 0x01, 0x38, test.id, 0x03, 0x78, 0x21}, "application/vnd.ranet3.trust+json"...), test.size},
+				{"another set's identifier", append([]byte{0xa2, 0x01, 0x38, test.other, 0x03, 0x78, 0x21}, mediaType...), test.size},
+				{"short signature", header, test.size - 1},
+				{"long signature", header, test.size + 1},
+			} {
+				if got, err := parseEnvelope(envelope(refused.header, refused.size)); err == nil {
+					t.Fatalf("%s: accepted algorithm %d", refused.name, got.Algorithm)
+				}
+			}
+		})
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
@@ -23,7 +24,7 @@ import (
 type AuthorityKey struct {
 	DER       []byte
 	Public    crypto.PublicKey
-	Algorithm int
+	Algorithm COSEAlgorithm
 }
 
 func ParseAuthorityKey(text string) (AuthorityKey, error) {
@@ -46,7 +47,7 @@ func ParseAuthorityKey(text string) (AuthorityKey, error) {
 	return AuthorityKey{DER: der, Public: public, Algorithm: algorithm}, nil
 }
 
-func authorityAlgorithm(public crypto.PublicKey) (int, error) {
+func authorityAlgorithm(public crypto.PublicKey) (COSEAlgorithm, error) {
 	switch key := public.(type) {
 	case ed25519.PublicKey:
 		if err := ValidatePublicKey(key); err != nil {
@@ -60,8 +61,27 @@ func authorityAlgorithm(public crypto.PublicKey) (int, error) {
 		case elliptic.P384():
 			return algorithmESP384, nil
 		}
+	case *mldsa.PublicKey:
+		if profile, ok := mldsaAuthority(key); ok {
+			return profile.algorithm, nil
+		}
+		return 0, errors.New("trust: unsupported ML-DSA authority key")
 	}
-	return 0, errors.New("trust: authority key must be Ed25519, P-256 or P-384")
+	return 0, errors.New("trust: authority key must be Ed25519, P-256, P-384 or ML-DSA")
+}
+
+// mldsaAuthority finds the key's parameter set in the device algorithm table.
+func mldsaAuthority(key *mldsa.PublicKey) (coseProfile, bool) {
+	for _, profile := range coseProfiles {
+		if profile.set == 0 {
+			continue
+		}
+		info, err := profile.set.Info()
+		if err == nil && key.Parameters() == info.Parameters && len(key.Bytes()) == info.PublicKeySize {
+			return profile, true
+		}
+	}
+	return coseProfile{}, false
 }
 
 func LoadAuthorityPrivateKey(path string) (crypto.Signer, AuthorityKey, error) {
@@ -85,6 +105,12 @@ func LoadAuthorityPrivateKey(path string) (crypto.Signer, AuthorityKey, error) {
 	signer, ok := private.(crypto.Signer)
 	if !ok {
 		return nil, AuthorityKey{}, errors.New("trust: authority private key has an unsupported type")
+	}
+	if key, ok := private.(*mldsa.PrivateKey); ok {
+		canonical, err := x509.MarshalPKCS8PrivateKey(key)
+		if err != nil || !bytes.Equal(canonical, block.Bytes) {
+			return nil, AuthorityKey{}, errors.New("trust: ML-DSA authority private key is not canonical seed-form PKCS8 DER")
+		}
 	}
 	der, err := x509.MarshalPKIXPublicKey(signer.Public())
 	if err != nil {

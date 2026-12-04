@@ -130,7 +130,7 @@ func trustFacts(w io.Writer, verified trust.Verified, mesh, first bool) error {
 	return nil
 }
 
-func trustAlgorithm(algorithm int) string {
+func trustAlgorithm(algorithm trust.COSEAlgorithm) string {
 	switch algorithm {
 	case -19:
 		return "Ed25519 (-19)"
@@ -138,6 +138,12 @@ func trustAlgorithm(algorithm int) string {
 		return "ESP256 (-9)"
 	case -51:
 		return "ESP384 (-51)"
+	case -48:
+		return "ML-DSA-44 (-48)"
+	case -49:
+		return "ML-DSA-65 (-49)"
+	case -50:
+		return "ML-DSA-87 (-50)"
 	default:
 		panic("unrecognized verified authority algorithm")
 	}

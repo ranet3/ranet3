@@ -8,16 +8,22 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"crypto/sha512"
 	"errors"
 	"fmt"
 	"math/big"
 	"os"
+	"slices"
 )
 
 // ErrSignature means no supplied authority key verified the signed bytes.
 var ErrSignature = errors.New("trust: no authority key verifies the signature")
+
+// ErrAlgorithm means no supplied authority key has the algorithm the protected
+// header names, so no signature was checked.
+var ErrAlgorithm = fmt.Errorf("%w: none has the protected header's algorithm", ErrSignature)
 
 // Authenticated is an intact, strictly decoded file whose signature verified.
 // Its document profile is checked separately after the authority overlap check.
@@ -63,6 +69,9 @@ func AuthenticateSignedFile(file []byte, keys []AuthorityKey) (Authenticated, er
 }
 
 func authenticateParsedEnvelope(file []byte, envelope signedEnvelope, keys []AuthorityKey) (Authenticated, error) {
+	if !slices.ContainsFunc(keys, func(key AuthorityKey) bool { return key.Algorithm == envelope.Algorithm }) {
+		return Authenticated{}, ErrAlgorithm
+	}
 	key, ok := verifySignature(envelope, keys)
 	if !ok {
 		return Authenticated{}, ErrSignature
@@ -112,6 +121,12 @@ func verifySignature(envelope signedEnvelope, keys []AuthorityKey) (AuthorityKey
 			if (envelope.Algorithm == algorithmESP256 && public.Curve == elliptic.P256() ||
 				envelope.Algorithm == algorithmESP384 && public.Curve == elliptic.P384()) &&
 				ecdsa.Verify(public, digest, &r, &s) {
+				return key, true
+			}
+		case *mldsa.PublicKey:
+			// RFC 9964 section 5 signs the Sig_structure with pure ML-DSA and an empty context
+			profile, ok := mldsaAuthority(public)
+			if ok && profile.algorithm == envelope.Algorithm && mldsa.Verify(public, structure, envelope.Signature, nil) == nil {
 				return key, true
 			}
 		}

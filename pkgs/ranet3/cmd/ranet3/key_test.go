@@ -16,7 +16,7 @@ import (
 )
 
 func TestKeyGenerateContract(t *testing.T) {
-	for _, keyType := range []string{"ed25519", "p256", "p384"} {
+	for _, keyType := range []string{"ed25519", "p256", "p384", "mldsa44", "mldsa65", "mldsa87"} {
 		t.Run(keyType, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "authority.pem")
 			out, err := execute(t, "key", "generate", "--type", keyType, "--out", path)
@@ -83,6 +83,8 @@ func TestKeyGenerateRefusesMissingAndUnknownFlags(t *testing.T) {
 		{"key", "generate", "--type", "ed25519"},
 		{"key", "generate", "--type", "p521", "--out", path},
 		{"key", "generate", "--type", "P256", "--out", path},
+		{"key", "generate", "--type", "mldsa", "--out", path},
+		{"key", "generate", "--type", "MLDSA65", "--out", path},
 		{"key", "generate", "--type", "ed25519", "--out", path, "--force"},
 	} {
 		out, err := execute(t, args...)

@@ -14,11 +14,14 @@ import (
 	"ranet3.com/pkgs/ranet3/trust"
 )
 
-func TestTrustCurveFacts(t *testing.T) {
+func TestTrustAlgorithmFacts(t *testing.T) {
 	_, input, _ := trustSigningFixture(t)
 	for _, test := range []struct{ keyType, algorithm string }{
 		{"p256", "ESP256 (-9)"},
 		{"p384", "ESP384 (-51)"},
+		{"mldsa44", "ML-DSA-44 (-48)"},
+		{"mldsa65", "ML-DSA-65 (-49)"},
+		{"mldsa87", "ML-DSA-87 (-50)"},
 	} {
 		t.Run(test.keyType, func(t *testing.T) {
 			keyPath := filepath.Join(t.TempDir(), "authority.pem")

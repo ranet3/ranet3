@@ -98,6 +98,12 @@ func RenderTrustDebug(w io.Writer, d TrustDebug) {
 			algorithm = -9
 		case "ESP384":
 			algorithm = -51
+		case "ML-DSA-44":
+			algorithm = -48
+		case "ML-DSA-65":
+			algorithm = -49
+		case "ML-DSA-87":
+			algorithm = -50
 		}
 		rows = append(rows,
 			[]string{"Height", fmt.Sprint(*d.Height)},
