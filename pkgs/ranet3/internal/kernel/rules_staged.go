@@ -30,6 +30,8 @@ type ruleView struct {
 	staging bool
 	// held is the prefixes of the overlay whose pairs the down set holds this pass (heldOverlay)
 	held []schema.Prefix
+	// blind is each rule whose add by refuseBlind landed, which a pass that could not list the rules knows to stand
+	blind []Rule
 }
 
 func (v *ruleView) has(rule Rule) bool { return slices.Contains(v.rules, rule) }
@@ -74,6 +76,15 @@ func (v *ruleView) add(rule Rule) bool {
 	v.rules = append(v.rules, rule)
 	v.added++
 	return true
+}
+
+// stands adds rule where the view lacks it, reporting whether the pass knows it stands after: where the pass could not list the
+// rules, refuseBlind's add of it landed, and otherwise the view holds it and no write of the pass failed
+func (v *ruleView) stands(rule Rule) bool {
+	if v.broken {
+		return slices.Contains(v.blind, rule)
+	}
+	return v.add(rule) && !v.failed
 }
 
 // del deletes rule once for each copy the view holds when it is called, reporting whether the view holds none after
@@ -238,7 +249,7 @@ func (r *Reconciler) enterRules(network passNetwork) *ruleView {
 // 5400 and 5450 for lo and each link forward expands to, without a listing and ahead of the pass's address and route writes, as a
 // stop adds its down set where its listing fails, so a pass that knows nothing of the rules still holds the host's traffic outside
 // the overlay refused. The kernel answers the add of one that stands with EEXIST, which AddRule takes as done, so none stands twice.
-// A failed add is the pass's error, and the view stays as blind as it was.
+// A failed add is the pass's error, a landed one goes into blind, and the view stays as blind as it was.
 func (r *Reconciler) refuseBlind(v *ruleView) {
 	if v == nil || !v.broken || !r.refuses() {
 		return
@@ -249,7 +260,9 @@ func (r *Reconciler) refuseBlind(v *ruleView) {
 		}
 		if err := r.rules.AddRule(rule); err != nil {
 			v.errs = append(v.errs, fmt.Errorf("add rule %s: %w", rule, err))
+			continue
 		}
+		v.blind = append(v.blind, rule)
 	}
 }
 

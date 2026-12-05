@@ -335,14 +335,19 @@ func (k *reloadProtectionKernel) writeFallback(s fallbackSets, remake bool) erro
 	return nil
 }
 
+// A reload that deletes capturing defaults under a new refusal puts the switch and both 5450 in ahead of the delete, a pass that
+// cannot list the rules counting the 5450 its blind adds landed, and one whose switch or 5450 fails deletes none
 func TestReloadProtectsCapturingDefaultsBeforeWithdrawal(t *testing.T) {
 	for _, step := range []struct {
-		name string
-		fail string
+		name     string
+		fail     string
+		unlisted bool
 	}{
 		{name: "protected"},
 		{name: "switch refused", fail: "switch"},
 		{name: "rule refused", fail: "rule"},
+		{name: "rules unlisted, refusal added blind", unlisted: true},
+		{name: "rules unlisted, blind refusal refused", fail: "rule", unlisted: true},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			two := Table{}.WithMode(&ExitMode{})
@@ -367,6 +372,10 @@ func TestReloadProtectsCapturingDefaultsBeforeWithdrawal(t *testing.T) {
 			case "rule":
 				k.failAddRule[Rule{Family: FamilyIPv4, Priority: priorityRefused, IIF: linuxLoopback, action: actionUnreachable}] = failure
 			}
+			unlisted := errors.New("the rule dump fails")
+			if step.unlisted {
+				k.failRules = unlisted
+			}
 			if err := r.SetTable(modeThree(exitSID), steeredOverlay, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -389,7 +398,10 @@ func TestReloadProtectsCapturingDefaultsBeforeWithdrawal(t *testing.T) {
 				}
 				return
 			}
-			if err != nil {
+			switch {
+			case step.unlisted && !errors.Is(err, unlisted):
+				t.Errorf("the pass whose rule listing failed returned %v, want %v", err, unlisted)
+			case !step.unlisted && err != nil:
 				t.Fatal(err)
 			}
 			switched := false
