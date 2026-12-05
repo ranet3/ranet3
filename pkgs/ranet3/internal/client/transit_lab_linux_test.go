@@ -12,6 +12,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -1816,10 +1817,59 @@ func labForwardingNeighbor(t *testing.T, node *labNode, name string, nodePlace, 
 			t.Fatalf("join %s to %s: %v", name, node.name, err)
 		}
 	}
+	// linux solicits the next hop of a forwarded packet only from a link-local address out of duplicate address detection
+	for side, end := range []*labNode{node, host} {
+		labLinkLocalReady(t, end, names[side])
+	}
 	return host
 }
 
-// labCounters is node's /proc/net/dev line of each of links and its IPv6 and UDP over IPv6 counters, read on node's thread
+// labLinkLocalBudget bounds how long a new link's link-local address may stay in duplicate address detection
+const labLinkLocalBudget = 10 * time.Second
+
+// labLinkLocalReady waits until link in node's namespace holds a link-local address out of duplicate address detection, and fails
+// with the link's addresses once labLinkLocalBudget passed
+func labLinkLocalReady(t *testing.T, node *labNode, link string) {
+	t.Helper()
+	for deadline := time.Now().Add(labLinkLocalBudget); ; time.Sleep(labRetry) {
+		var held []string
+		ready := false
+		if err := node.ns.Do(func() error {
+			table, err := os.ReadFile("/proc/thread-self/net/if_inet6")
+			if err != nil {
+				return err
+			}
+			// a line holds the address, link index, prefix length, scope, flags and link name, the numbers in hex
+			for line := range strings.Lines(string(table)) {
+				fields := strings.Fields(line)
+				if len(fields) != 6 || fields[5] != link {
+					continue
+				}
+				held = append(held, strings.Join(fields, " "))
+				raw, err := hex.DecodeString(fields[0])
+				flags, flagsErr := strconv.ParseUint(fields[4], 16, 8)
+				if err != nil || len(raw) != 16 || flagsErr != nil {
+					return fmt.Errorf("unreadable address line %q", line)
+				}
+				if netip.AddrFrom16([16]byte(raw)).IsLinkLocalUnicast() && flags&unix.IFA_F_TENTATIVE == 0 {
+					ready = true
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("read the addresses of %s on %s: %v", link, node.name, err)
+		}
+		if ready {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no link-local address of %s on %s left duplicate address detection within %v: %q", link, node.name, labLinkLocalBudget, held)
+		}
+	}
+}
+
+// labCounters is node's /proc/net/dev line of each of links and its IPv6, UDP over IPv6, ICMPv6 output and neighbor discovery input
+// counters, read on node's thread
 func labCounters(node *labNode, links ...string) string {
 	var out strings.Builder
 	err := node.ns.Do(func() error {
@@ -1837,7 +1887,8 @@ func labCounters(node *labNode, links ...string) string {
 			return err
 		}
 		for line := range strings.Lines(string(snmp)) {
-			if strings.HasPrefix(line, "Ip6") || strings.HasPrefix(line, "Udp6") {
+			if strings.HasPrefix(line, "Ip6") || strings.HasPrefix(line, "Udp6") || strings.HasPrefix(line, "Icmp6Out") ||
+				strings.HasPrefix(line, "Icmp6InNeighbor") {
 				fmt.Fprintf(&out, "%s %s\n", node.name, strings.Join(strings.Fields(line), " "))
 			}
 		}
