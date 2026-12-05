@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-02
+updated: 2026-12-05
 order: 10
 ---
 
@@ -1098,7 +1098,7 @@ can configure are in
 | Messages in reassembly                                 | 1 for each direction of an IKE SA, beside the repeats below                                                                                               | A fragment of another message drops the fragments held                                                                        |
 | Fragments of 1 message in reassembly                   | 16 KiB of charged datagrams, descriptor capacity and map storage                                                                                          | The IKE SA ends, and a dial fails                                                                                             |
 | Wait for the rest of a message's fragments             | 62 seconds from the first fragment of its cut                                                                                                             | The fragments held are dropped                                                                                                |
-| Answers to the peer's repeats of 1 request             | 20 from the origin, the session's stored peer endpoint defined below                                                                                      | A further repeat from there draws nothing                                                                                     |
+| Answers to the peer's repeats of 1 request             | 20 from the origin, the session's stored peer endpoint defined below, and 20 from all other addresses together                                            | A further repeat from there draws nothing                                                                                     |
 | Other addresses repeating 1 request                    | 4, each with a credit of the bytes it sent repeating it                                                                                                   | A newcomer takes the place of the one heard from least recently                                                               |
 | Received IKE datagram                                  | 65,532 octets, after the non-ESP marker                                                                                                                   | The receive buffer cannot retain more                                                                                         |
 | Decoded payload descriptors of 1 datagram              | 524,032 octets on 64-bit builds                                                                                                                           | The datagram cannot carry another payload header                                                                              |
@@ -1188,13 +1188,15 @@ half-open SA's fragments go with the SA at the 30 seconds of its handshake,
 before that.
 
 Beside its own queues, the exchange an IKE SA last answered holds up to 4
-repeats from other addresses in reassembly, one for each credit below, each
-within the same bound and gone at the next exchange, at the reassembly timeout
-or with the SA. An established IKE SA thus holds at most 6 messages in
-reassembly, a half-open SA 5, since it takes no answer. The node's half-open cap
-allows at most 20 MiB of reassembly charges, separate from the other stores
-above. Fragments from a peer that did not send `IKEV2_FRAGMENTATION_SUPPORTED`
-are dropped before anything of them is held.
+repeats from other addresses in reassembly, one for each credit below, and a
+half-open SA whose `IKE_SA_INIT` answer another address drew 1 more from its
+origin, in the origin's own credit, each within the same bound and gone at the
+next exchange, at the reassembly timeout or with the SA. An IKE SA thus holds at
+most 6 messages in reassembly, established or half-open, since a half-open SA
+takes no answer. The node's half-open cap allows at most 24 MiB of reassembly
+charges, separate from the other stores above. Fragments from a peer that did
+not send `IKEV2_FRAGMENTATION_SUPPORTED` are dropped before anything of them is
+held.
 
 A peer's repeat of a request this end has answered draws the kept answer again
 under 1 rule wherever it comes: in a half-open SA's wait for `IKE_AUTH`, whose
@@ -1202,28 +1204,39 @@ under 1 rule wherever it comes: in a half-open SA's wait for `IKE_AUTH`, whose
 before it has authenticated, and past `IKE_AUTH`, where anyone who captured the
 request or a fragment of it can replay it from any address. The origin is the
 session's stored peer endpoint: for an initiator it stays at the dialed endpoint
-until `Run` moves it, while a responder starts at the `IKE_SA_INIT` source,
-which proved it receives only where this end asked it for a cookie, and adopts
-the `IKE_AUTH` request's source before `Run` can move it. From the origin a
-repeat draws the answer on the request whole as it came or on its fragment 1, at
-most 20 times in each exchange, the bound on the sends of 1 request that RANet3
-counts. Every counted repeat of a peer that resends as RANet3 does is answered,
-the 7 sends of a request that the step cuts for its family's floor among them. A
-probe that cuts nothing resends a request without counting it, which lets a peer
-asked to probe its path many times in 1 exchange send more, and its repeats past
-the 20 draw nothing. From any other address and port, only the request whole as
-it came, or the whole set of its fragments from there reassembled to the
-request's content, draws the answer, which goes there. It draws it only within
-the bytes that address sent repeating the request in the exchange, each datagram
-counted with its IP header, UDP header and Non-ESP Marker. Each answer there
-spends its datagrams as that send cuts them. An answer the credit does not cover
-draws nothing, a later repeat adds to the credit, and the answer spends that
-address's credit alone and nothing of the origin's 20. The exchange keeps such a
-credit, with that address's repeat in fragments, for at most 4 addresses. A
-newcomer past them takes the place of the one whose last datagram came least
-recently, and the exchange forgets them all at the next one. A repeat of an
-exchange's request draws nothing once the next exchange's request is answered,
-the `IKE_SA_INIT` request's once the first `IKE_INTERMEDIATE` is.
+until `Run` moves it, while a responder starts at the `IKE_SA_INIT` source and
+adopts the `IKE_AUTH` request's source before `Run` can move it. A responder
+holds its origin to a byte credit of its own, as any other address is held
+below, in the `IKE_SA_INIT` exchange, whose request goes in the clear whether or
+not it carries a cookie, and for the rest of a half-open SA whose `IKE_SA_INIT`
+answer another address drew, since only a reader of that answer holds the SA's
+keys and that reader may then be elsewhere.
+[RFC 7296 section 2.4](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)
+has an implementation "limit the rate at which they take actions based on
+unprotected messages". Held to that credit or not, the origin draws the answer
+at most 20 times in each exchange, the bound on the sends of 1 request that
+RANet3 counts, and where it is not held to it a repeat from there draws the
+answer on the request whole as it came or on its fragment 1. Every counted
+repeat of a peer that resends as RANet3 does is answered, the 7 sends of a
+request that the step cuts for its family's floor among them. A probe that cuts
+nothing resends a request without counting it, which lets a peer asked to probe
+its path many times in 1 exchange send more, and its repeats past the 20 draw
+nothing. From any other address and port, only the request whole as it came, or
+the whole set of its fragments from there reassembled to the request's content,
+draws the answer, which goes there. It draws it only within the bytes that
+address sent repeating the request in the exchange, each datagram counted with
+its IP header, UDP header and Non-ESP Marker. Each answer there spends its
+datagrams as that send cuts them. An answer the credit does not cover draws
+nothing, a later repeat adds to the credit, and the answer spends that address's
+credit alone and nothing of the origin's 20. The other addresses together draw
+at most 20 answers in each exchange, since a credit bounds the bytes of the
+answers and not their number. The exchange keeps such a credit, with that
+address's repeat in fragments, for at most 4 addresses besides the origin, whose
+credit never takes one of their places. A newcomer past them takes the place of
+the one whose last datagram came least recently, and the exchange forgets them
+all at the next one. A repeat of an exchange's request draws nothing once the
+next exchange's request is answered, the `IKE_SA_INIT` request's once the first
+`IKE_INTERMEDIATE` is.
 [RFC 7296 section 2.1](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.1)
 keeps an answer until a request numbered its own plus the window or larger
 comes, and
@@ -1232,31 +1245,36 @@ window at 1 until the initial exchanges complete. A repeat never touches the
 queue the next request is gathered in.
 
 So in answers to repeats an address other than the origin draws no more bytes
-than were sent in its name repeating the request, and the origin draws at most
-20 answers an exchange, counted by answers and not by bytes. Below the cookie
-thresholds the origin of a half-open SA is the source of the first `IKE_SA_INIT`
-request, which proved nothing, so a request forged in another address and
-repeated from there draws its answer and 20 repeats of it in each half-open SA.
-Each answer exceeds the request that drew it by at most 72 bytes, a nonce of 32
+than were sent in its name repeating the request, and so does the origin
+wherever that credit holds it. The origin draws at most 20 answers an exchange
+and the other addresses at most 20 together, counted by answers whatever their
+bytes. A request forged in another address draws its answer there, and its
+repeats from there draw more only within their bytes and the origin's 20. Each
+answer exceeds the request that drew it by at most 72 bytes, a nonce of 32
 octets against the request's floor of 16 and the 2 `NAT_DETECTION` notifies of
 28 each, so the factor is largest at the smallest request the responder answers.
 Where the lists hold ChaCha20-Poly1305, HMAC-SHA2-256 and the kex entry X25519
 alone, as the defaults do, that request is 166 bytes on the IPv4 wire and draws
-238, 1.43 times as many. One address holds at most 2 such half-open SAs and the
-node 32, the cookie row of the table above, each for as long as the responder's
-handshake lasts, and a request past them without a valid cookie draws a
-`COOKIE`. A moved initiator is answered 1 retransmission later, and a datagram
-replayed from a third address takes nothing from it or from the origin. To hold
-a moved initiator, an observer has to send from more than 3 fresh addresses
-between every 2 of its datagrams, and one that keeps up that rate can hold it
-until its exchange times out. A datagram replayed in the origin's own address
-and port spends the origin's count, so a captured fragment 1 can aim at most 20
-answers an exchange at the origin: 38,960 bytes on the wire for an ML-KEM-1024
-answer at the IPv4 floor. When the path MTU falls before every answer, the 20
-come to up to 78,020 bytes over IPv4 and up to 83,500 over IPv6. An ML-KEM-1024
-answer is kept in at most 4 datagrams at or above the IPv4 floor and in at most
-2 at or above the IPv6 floor, and each fall cuts it into 2 more. Its 20 answers
-then run from 6 to 44 datagrams over IPv4 and from 4 to 42 over IPv6, where each
+238, 1.43 times as many, and 20 repeats of it draw 13 answers more, so its 21
+sends of 3,486 bytes draw 3,332. One address holds at most 2 such half-open SAs
+and the node 32, the cookie row of the table above, each for as long as the
+responder's handshake lasts, and a request past them without a valid cookie
+draws a `COOKIE`. An initiator whose request is at least its answer on the wire,
+as RANet3's is, draws the answer with each retransmission. A moved initiator is
+answered 1 retransmission later, and a datagram replayed from a third address
+takes nothing from its credit or from the origin's 20. To hold a moved
+initiator, an observer has to send from more than 3 fresh addresses between
+every 2 of its datagrams, and one that keeps up that rate can hold it until its
+exchange times out. An observer whose replays from elsewhere draw the 20 answers
+the other addresses share, sending the bytes of each, holds it for the rest of
+that exchange too. A datagram replayed in the origin's own address and port
+spends the origin's count, so a captured fragment 1 can aim at most 20 answers
+an exchange at the origin: 38,960 bytes on the wire for an ML-KEM-1024 answer at
+the IPv4 floor. When the path MTU falls before every answer, the 20 come to up
+to 78,020 bytes over IPv4 and up to 83,500 over IPv6. An ML-KEM-1024 answer is
+kept in at most 4 datagrams at or above the IPv4 floor and in at most 2 at or
+above the IPv6 floor, and each fall cuts it into 2 more. Its 20 answers then run
+from 6 to 44 datagrams over IPv4 and from 4 to 42 over IPv6, where each
 datagram's IP header takes 40 bytes against IPv4's 20.
 
 The wait for a peer's `IKE_FOLLOWUP_KE` is the time this end resends 1 cut of a
