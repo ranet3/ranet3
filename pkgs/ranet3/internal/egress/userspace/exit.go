@@ -378,10 +378,9 @@ func (x *Exit) Run(ctx context.Context) error {
 // its end. It takes nothing more from the sessions, waits for the frames,
 // answers and fills in flight, and drops what is queued and what the link
 // holds, so nothing the exit took or the stack sent before leaves after it.
-// It then calls Retract, stores the stop's record, and ends each dial, resets
-// each connection and ends each mapping. Those resets are all the stopped link
-// takes, which withdraw lays through the answer lane before the link refuses
-// every write again.
+// It then calls Retract, stores the stop's record, ends each dial and resets
+// each connection. A handshake already sending a SYN-ACK finishes or fails
+// before the reset lane closes, so its endpoint can be reset there too.
 func (x *Exit) withdraw(why string) {
 	x.taking.Store(false)
 	x.pump.mu.Lock()
@@ -414,6 +413,7 @@ func (x *Exit) withdraw(why string) {
 	x.stats.Store(&passStats{At: time.Now(), Unready: x.Unready()})
 	x.link.takeResets()
 	x.tcp.withdraw()
+	x.tcp.establishing.Wait()
 	x.counts.dropFrames(reasonNotTaking, x.pump.flush(x.answers)+x.link.stop())
 	x.udp.withdraw()
 	x.echo.withdraw()

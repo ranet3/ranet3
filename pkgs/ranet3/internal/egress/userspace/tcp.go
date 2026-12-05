@@ -54,6 +54,9 @@ type tcpRelay struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	flows  map[*tcpFlow]struct{}
+	// establishing counts handshakes admitted before cancellation until
+	// their endpoints are registered or reset, before the answer lane closes
+	establishing sync.WaitGroup
 	// running counts the requests the forwarder handed over, which Close
 	// waits for
 	running  sync.WaitGroup
@@ -66,6 +69,9 @@ type tcpRelay struct {
 	// connected is nil but in a test, which ends a dial's connection between
 	// its connect's return and the read of its error queue
 	connected func(*net.TCPConn)
+	// created is nil but in a test, which pauses after the leaf endpoint
+	// sends its SYN-ACK and before it enters the relay's flow set
+	created func()
 }
 
 func newTCPRelay(x *Exit) *tcpRelay {
@@ -205,15 +211,33 @@ func (r *tcpRelay) accept(req *tcp.ForwarderRequest) {
 		r.end(id, leaf.Addr(), true, false, nil)
 		return
 	}
+	r.mu.Lock()
+	if ctx.Err() != nil {
+		r.mu.Unlock()
+		req.Complete(false)
+		if abortSocket(conn) != nil {
+			_ = conn.Close()
+		}
+		r.finish(leaf.Addr(), nil, false, nil)
+		r.end(id, leaf.Addr(), true, false, nil)
+		r.mappings.release(mapping)
+		return
+	}
+	r.establishing.Add(1)
+	r.mu.Unlock()
 	var queue waiter.Queue
 	ep, err := req.CreateEndpoint(&queue)
 	if err != nil {
 		req.Complete(true)
 		r.endpointFailed(id, leaf.Addr(), conn)
 		r.mappings.release(mapping)
+		r.establishing.Done()
 		return
 	}
 	req.Complete(false)
+	if r.created != nil {
+		r.created()
+	}
 	ep.SocketOptions().SetKeepAlive(true)
 	f := &tcpFlow{ep: ep, queue: &queue, conn: conn, copies: &r.copies, holds: r.holds, ipv6: leaf.Addr().Is6()}
 	r.mu.Lock()
@@ -226,7 +250,9 @@ func (r *tcpRelay) accept(req *tcp.ForwarderRequest) {
 	r.mu.Unlock()
 	if withdrawn {
 		f.reset()
-	} else {
+	}
+	r.establishing.Done()
+	if !withdrawn {
 		f.relay()
 	}
 	r.closeFlow(id, leaf.Addr(), f, mapping)
