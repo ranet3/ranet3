@@ -629,8 +629,9 @@ type running struct {
 	// withdrawing records the withdrawal under way as the hooks see it, nil
 	// while none is
 	withdrawing *withdrawal
-	// dropped is called on Ready's caller with the families the word stopped
-	// carrying because Ready took them, nil while no step watches for it
+	// dropped is called on the caller of Ready or Republish with the families
+	// the word stopped carrying, by whichever of them dropped it first, nil
+	// while no step watches for it
 	dropped func(v4, v6 bool)
 	// withheld matches the leaf's packets hand loses, as a path losing them
 	// would, nil while no step loses any
@@ -810,13 +811,43 @@ func (r *running) ready(v4, v6, serves bool) {
 func (r *running) republish() {
 	announced := r.Announce()
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	was4, was6 := r.carries4.Load(), r.carries6.Load()
 	r.carry(announced)
 	r.announced = append(r.announced, announced)
 	if w := r.withdrawing; w != nil && len(announced) == 0 && !w.republishedNone {
 		w.republishedNone = true
 		w.heldAtRepublish = r.held(w)
 	}
+	dropped := r.dropped
+	lost4, lost6 := was4 && !r.carries4.Load(), was6 && !r.carries6.Load()
+	r.mu.Unlock()
+	if dropped != nil && (lost4 || lost6) {
+		dropped(lost4, lost6)
+	}
+}
+
+// toldCount is how many times Ready has been told
+func (r *running) toldCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.told)
+}
+
+// toldLosses is, for each family, how many of Ready's calls from the mark'th
+// on told it not ready where the call before told it ready
+func (r *running) toldLosses(mark int) (lost [2]int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := max(mark, 1); i < len(r.told); i++ {
+		was, now := r.told[i-1], r.told[i]
+		if was.v4 && !now.v4 {
+			lost[0]++
+		}
+		if was.v6 && !now.v6 {
+			lost[1]++
+		}
+	}
+	return lost
 }
 
 // carry runs with r.mu held
@@ -1350,8 +1381,9 @@ func (r *running) awaitStatus(t *testing.T, what string, ok func(egress.Status) 
 }
 
 // overwritten has another writer take the backend's translation away in one
-// transaction. The backend says each family is not ready once, the leaf's
-// datagram of each sent before Ready returns reaches the server not at all,
+// transaction. The backend says each family is not ready once and the word
+// stops carrying each once, at Ready or at the withdrawn announcement, the
+// leaf's datagram of each sent while that hook runs reaches the server not at all,
 // and once the backend has its translation back the same flow reaches the
 // server from the class's address. A datagram egressed in that window would
 // leave untranslated and pin its flow untranslated after the translation came
@@ -1412,16 +1444,17 @@ func (r *running) overwritten(t *testing.T, network Network, class Class, remove
 		defer mu.Unlock()
 		return drops
 	}
+	mark := r.toldCount()
 	if err := remove(r.host); err != nil {
 		t.Fatalf("take the backend's translation away as another writer: %v", err)
 	}
 	for deadline := time.Now().Add(stepBudget); ; time.Sleep(pollInterval) {
-		if n := counted(); n[0] != 0 && n[1] != 0 {
+		n, told := counted(), r.toldLosses(mark)
+		if n[0] != 0 && n[1] != 0 && told[0] != 0 && told[1] != 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			n := counted()
-			t.Fatalf("within %s of another writer taking its translation the backend told Ready of %d losses of %s and %d of %s, want one each", stepBudget, n[0], flows[0].family.family.Name, n[1], flows[1].family.family.Name)
+			t.Fatalf("within %s of another writer taking its translation the word stopped carrying %s %d times and %s %d times, and the backend told Ready of %d and %d losses, want one each", stepBudget, flows[0].family.family.Name, n[0], flows[1].family.family.Name, n[1], told[0], told[1])
 		}
 	}
 	r.awaitReady(t)
@@ -1438,13 +1471,14 @@ func (r *running) overwritten(t *testing.T, network Network, class Class, remove
 	}
 	// a second loss for the one change is waited for as an answer that must not come
 	for deadline := time.Now().Add(quietPeriod); time.Now().Before(deadline); time.Sleep(pollInterval) {
-		if n := counted(); n[0] > 1 || n[1] > 1 {
+		if n, told := counted(), r.toldLosses(mark); n[0] > 1 || n[1] > 1 || told[0] > 1 || told[1] > 1 {
 			break
 		}
 	}
+	told := r.toldLosses(mark)
 	for i, n := range counted() {
-		if n > 1 {
-			t.Errorf("the backend told Ready of %d losses of %s for another writer's one change, want one", n, flows[i].family.family.Name)
+		if n > 1 || told[i] > 1 {
+			t.Errorf("the word stopped carrying %s %d times and the backend told Ready of %d losses of it for another writer's one change, want one", flows[i].family.family.Name, n, told[i])
 		}
 	}
 }
@@ -1490,16 +1524,18 @@ func (r *running) reloaded(t *testing.T, network Network, beside func(*testing.T
 		defer mu.Unlock()
 		return drops, owner.Unready() - before
 	}
+	mark := r.toldCount()
 	if err := reload(r.host); err != nil {
 		t.Fatalf("reload the host's ruleset as another writer: %v", err)
 	}
 	for deadline := time.Now().Add(stepBudget); ; time.Sleep(pollInterval) {
-		if n, second := counted(); n[0] != 0 && n[1] != 0 && second != 0 {
+		n, second := counted()
+		told := r.toldLosses(mark)
+		if n[0] != 0 && n[1] != 0 && told[0] != 0 && told[1] != 0 && second != 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			n, second := counted()
-			t.Fatalf("within %s of another writer's reload the backend told Ready of %d losses of %s and %d of %s, and the second owner reported itself not ready %d times, want one each", stepBudget, n[0], network.Family(false).Name, n[1], network.Family(true).Name, second)
+			t.Fatalf("within %s of another writer's reload the word stopped carrying %s %d times and %s %d times, the backend told Ready of %d and %d losses, and the second owner reported itself not ready %d times, want one each", stepBudget, network.Family(false).Name, n[0], network.Family(true).Name, n[1], told[0], told[1], second)
 		}
 	}
 	for deadline := time.Now().Add(readyBudget); !both(); time.Sleep(pollInterval) {
@@ -1512,11 +1548,15 @@ func (r *running) reloaded(t *testing.T, network Network, beside func(*testing.T
 		if n, second := counted(); n[0] > 1 || n[1] > 1 || second > 1 {
 			break
 		}
+		if told := r.toldLosses(mark); told[0] > 1 || told[1] > 1 {
+			break
+		}
 	}
 	n, second := counted()
+	told := r.toldLosses(mark)
 	for i, v6 := range []bool{false, true} {
-		if n[i] > 1 {
-			t.Errorf("the backend told Ready of %d losses of %s for another writer's one reload, want one", n[i], network.Family(v6).Name)
+		if n[i] > 1 || told[i] > 1 {
+			t.Errorf("the word stopped carrying %s %d times and the backend told Ready of %d losses of it for another writer's one reload, want one", network.Family(v6).Name, n[i], told[i])
 		}
 	}
 	if second > 1 {
