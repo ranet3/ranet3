@@ -302,8 +302,8 @@ type switchArm struct {
 	via, uplink bool
 	// other writes another program's chains and rules in the leaf's namespace and answers how to remove them
 	other func(t *testing.T, leaf *netnstest.Thread) func()
-	// matched requires both family-specific rules of the other program to have seen traffic
-	matched bool
+	// matched is the families whose rule of the other program, rule 0 for IPv4 and rule 1 for IPv6, has to have seen traffic
+	matched []int
 	// canary sends one unmarked packet per family with the switch bypassed and then restored
 	canary []netip.Addr
 	// underlayCut is an arm whose chains take the underlay's mark off ranet3's own packets, so its probes carrying it go nowhere by the uplink
@@ -651,12 +651,13 @@ func (lab *switchLab) run(t *testing.T, arm switchArm) {
 		lab.canary(t, arm)
 	}
 	lab.exercise(t, arm)
-	if arm.matched {
-		lab.matched(t)
+	if len(arm.matched) != 0 {
+		lab.matched(t, arm.matched)
 	}
 }
 
-func (lab *switchLab) matched(t *testing.T) {
+// matched reads the other program's rules back and requires the rule of each of families to have counted a packet
+func (lab *switchLab) matched(t *testing.T, families []int) {
 	t.Helper()
 	var rules []nftables.Installed
 	if err := lab.leaf.Do(func() (err error) {
@@ -670,8 +671,8 @@ func (lab *switchLab) matched(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read the other program's rules: %v", err)
 	}
-	for i := range 2 {
-		spec := fmt.Sprintf("rule %d", i)
+	for _, family := range families {
+		spec := map[int]string{4: "rule 0", 6: "rule 1"}[family]
 		found := false
 		for _, rule := range rules {
 			if rule.Chain == "out" && rule.Spec == spec {
@@ -1638,7 +1639,7 @@ func TestTUNKillSwitchHoldsUnderNATAtOutput(t *testing.T) {
 	}
 	for _, state := range switchStates {
 		t.Run(string(state), func(t *testing.T) {
-			lab.run(t, switchArm{state: state, probes: probes, matched: true, other: otherProgram(otherChain("nat", unix.NF_INET_LOCAL_OUT, -100), false, rules...)})
+			lab.run(t, switchArm{state: state, probes: probes, matched: []int{4, 6}, other: otherProgram(otherChain("nat", unix.NF_INET_LOCAL_OUT, -100), false, rules...)})
 		})
 	}
 }
@@ -1668,13 +1669,21 @@ func TestTUNKillSwitchHoldsWhenADestinationChangesAfterTheTun(t *testing.T) {
 		}
 	}
 	arms := []switchArm{
-		{name: "NM, NAT at output after the tun", matched: true, other: otherProgram(otherChain("nat", unix.NF_INET_LOCAL_OUT, -100), false, translations...)},
+		{name: "NM, NAT at output after the tun", other: otherProgram(otherChain("nat", unix.NF_INET_LOCAL_OUT, -100), false, translations...)},
 		{name: "NMm, a route chain marking a packet routed into the tun", canary: []netip.Addr{switchAt(4).peer, switchAt(6).peer}, other: otherProgram(otherChain("route", unix.NF_INET_LOCAL_OUT, -150), true, marks...)},
 	}
+	// gone is the families whose rule each arm requires once the tun is gone, when every lookup to a peer fails, after kill -9 at the
+	// hold, or at 5450 for the socket bound to the uplink's device, whose IPv6 lookup passes the hold over, and after the mesh failed at
+	// the down set's 32765. A send its route refuses meets no hook, so of NM's packets only IPv4's from that socket, which route.c then
+	// takes as on the device's link, reach NAT at output, and NMm's rules match only a packet routed into the tun
+	gone := map[string][]int{arms[0].name: {4}, arms[1].name: nil}
 	for _, state := range switchStates {
 		for _, arm := range arms {
 			t.Run(arm.name+", "+string(state), func(t *testing.T) {
-				arm.state, arm.probes, arm.matched = state, probes, arm.name == "NM, NAT at output after the tun" || !state.tunGone()
+				arm.state, arm.probes, arm.matched = state, probes, []int{4, 6}
+				if state.tunGone() {
+					arm.matched = gone[arm.name]
+				}
 				lab.run(t, arm)
 			})
 		}
