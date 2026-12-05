@@ -23,12 +23,15 @@ const raceForeignIndex = 7
 // destination and whether it is scoped, holding the interface index each
 // entry leaves by. An add at a held key meets EEXIST, and a key in release is
 // freed right after the first add there is refused, as another program
-// withdrawing between two writes of one pass would.
+// withdrawing between two writes of one pass would. An unbound lookup meets
+// the longest unscoped key held, as the kernel's does, and tun names the
+// index of this process's routes.
 type raceRIB struct {
 	runningKernel
 	t       *testing.T
 	held    map[routeKey]int
 	release map[routeKey]bool
+	tun     string
 }
 
 func (k *raceRIB) WriteRoute(m *route.RouteMessage) error {
@@ -83,8 +86,32 @@ func (k *raceRIB) Dump() ([]byte, error) {
 	return dumpRIB(k.t, entries...), nil
 }
 
-func (k *raceRIB) Lookup(netip.Addr, netip.Addr) (RouteAnswer, error) {
-	return RouteAnswer{}, ErrNoDefaultRoute
+func (k *raceRIB) Lookup(destination, mask netip.Addr) (RouteAnswer, error) {
+	var matched routeKey
+	found := false
+	for key := range k.held {
+		if !mask.IsValid() && !key.scoped && key.destination.Contains(destination) && (!found || key.destination.Bits() > matched.destination.Bits()) {
+			matched, found = key, true
+		}
+	}
+	if !found {
+		return RouteAnswer{}, ErrNoDefaultRoute
+	}
+	answer := RouteAnswer{Index: k.held[matched], Prefix: matched.destination}
+	if answer.Index == testLoopback {
+		answer.Gateway, answer.Reject = loopGateway(matched.destination), true
+	}
+	return answer, nil
+}
+
+func (k *raceRIB) InterfaceName(index int) (string, error) {
+	switch index {
+	case testLoopback:
+		return Loopback, nil
+	case testIndex:
+		return k.tun, nil
+	}
+	return "", errors.New("no such interface")
 }
 
 func newRaceRIB(t *testing.T, foreign netip.Prefix) *raceRIB {
@@ -131,6 +158,7 @@ func TestDarwinRealRouteTakesItsKeyAfterARace(t *testing.T) {
 	plat.addrs = func() ([]netip.Prefix, error) { return coverAddresses, nil }
 	upper := prefix("128.0.0.0/1")
 	rib := newRaceRIB(t, upper)
+	rib.tun = plat.rt.Interface
 	plat.sock, plat.host, plat.loopback = rib, rib, testLoopback
 	reconciler.use(plat)
 	reconciler.rules = nil
