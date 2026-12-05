@@ -79,7 +79,7 @@ type fibLooker interface {
 	judge(prefix netip.Prefix, answer BatchAnswer) (string, bool)
 }
 
-func (r *Reconciler) lookUp() error {
+func (r *Reconciler) lookUp(carved []netip.Prefix) error {
 	if r.look == nil {
 		return nil
 	}
@@ -90,7 +90,7 @@ func (r *Reconciler) lookUp() error {
 		if !r.installed[hold] {
 			continue
 		}
-		address, ok := lookupAddress(hold.Destination, r.addresses)
+		address, ok := lookupAddress(hold.Destination, r.addresses, carved)
 		if !ok {
 			continue
 		}
@@ -238,27 +238,35 @@ func judgeRoute(prefix netip.Prefix, answer BatchAnswer, tun string) (string, bo
 	return text, !hold && hop.Device != tun
 }
 
-// lookupAddress asks outside every assigned prefix where prefix has room,
-// since local answers an assigned address ahead of every rule and main the
-// rest of an assigned prefix, and with forwarding on IPv6 local holds the
-// subnet-router anycast address of each assigned prefix too. A prefix whose
-// every address is assigned asks none
-func lookupAddress(prefix netip.Prefix, assigned []netip.Prefix) (netip.Addr, bool) {
+// lookupAddress asks outside every assigned prefix and every carve-out where
+// prefix has room, since local answers an assigned address ahead of every rule
+// and main the rest of an assigned prefix, with forwarding on IPv6 local holds
+// the subnet-router anycast address of each assigned prefix too, and a
+// carve-out is a link of the host's own that its route answers outside the
+// mesh by design. A prefix whose every address is carved or assigned itself
+// asks none
+func lookupAddress(prefix netip.Prefix, assigned, carved []netip.Prefix) (netip.Addr, bool) {
 	first := prefix.Addr()
 	if !prefix.IsSingleIP() {
 		first = first.Next()
 	}
+	outside := slices.Concat(assigned, carved)
 	for address := first; address.IsValid() && prefix.Contains(address); {
-		at := slices.IndexFunc(assigned, func(held netip.Prefix) bool { return held.Contains(address) })
+		at := slices.IndexFunc(outside, func(held netip.Prefix) bool { return held.Contains(address) })
 		if at < 0 {
 			return address, true
 		}
-		address = lastAddress(assigned[at]).Next()
+		address = lastAddress(outside[at]).Next()
 	}
-	for address := first; address.IsValid() && prefix.Contains(address); address = address.Next() {
+	for address := first; address.IsValid() && prefix.Contains(address); {
+		if at := slices.IndexFunc(carved, func(carveOut netip.Prefix) bool { return carveOut.Contains(address) }); at >= 0 {
+			address = lastAddress(carved[at]).Next()
+			continue
+		}
 		if !slices.ContainsFunc(assigned, func(held netip.Prefix) bool { return held.Addr() == address }) {
 			return address, true
 		}
+		address = address.Next()
 	}
 	return netip.Addr{}, false
 }
