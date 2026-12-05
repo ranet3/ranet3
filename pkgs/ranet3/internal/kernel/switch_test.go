@@ -29,10 +29,16 @@ import (
 type rejectingKernel struct {
 	*coveringKernel
 	smu sync.Mutex
-	// rejects is each key the fake holds a reject at, and others each key
-	// another program's route holds, described
-	rejects map[netip.Prefix]bool
-	others  map[netip.Prefix]string
+	// rejects is each key the fake holds a reject at, others each key
+	// another program's route holds, described, and loopbacks each key a
+	// loopback route of another shape holds
+	rejects   map[netip.Prefix]bool
+	others    map[netip.Prefix]string
+	loopbacks map[netip.Prefix]bool
+	// failReject is the error the write of the reject at a key answers with,
+	// writing nothing, and rejected, where set, is told of each such write
+	failReject map[netip.Prefix]error
+	rejected   func(netip.Prefix)
 	// rows is the switch as the pass's listing read it, which writes update,
 	// nil before one
 	rows rejectRows
@@ -79,6 +85,8 @@ func (k *rejectingKernel) Routes() ([]Route, error) {
 			k.rows.record(key, rowShaped, nil)
 		case k.others[key] != "":
 			k.rows.record(key, rowOther, func() string { return k.others[key] })
+		case k.loopbacks[key]:
+			k.rows.record(key, rowLoopback, func() string { return key.String() + " on lo0" })
 		}
 	}
 	for _, r := range routes {
@@ -102,7 +110,7 @@ func (k *rejectingKernel) AddRoute(r Route) error {
 	scoped := k.scopes(r)
 	_, held := k.unscopedAt(r)
 	k.smu.Lock()
-	taken := !scoped && (held || k.rejects[r.Destination] || k.others[r.Destination] != "")
+	taken := !scoped && (held || k.rejects[r.Destination] || k.others[r.Destination] != "" || k.loopbacks[r.Destination])
 	k.smu.Unlock()
 	if taken {
 		k.note("refused " + r.Destination.String())
@@ -117,29 +125,74 @@ func (k *rejectingKernel) AddRoute(r Route) error {
 
 func (k *rejectingKernel) writeFallback(fallbackSets, bool) error {
 	k.note("write")
-	k.smu.Lock()
-	rows := k.rows
-	k.smu.Unlock()
-	if rows == nil {
-		return errors.New("no listing of this pass")
+	rows, err := k.listing()
+	if err != nil {
+		return err
 	}
-	return rows.write(fakeRejectsForm.keys, func(key netip.Prefix) error {
-		k.note("reject " + key.String())
-		if _, ok := k.unscopedAt(Route{Destination: key}); ok {
-			return errKeyTaken
-		}
-		k.smu.Lock()
-		defer k.smu.Unlock()
-		if k.others[key] != "" {
-			return errKeyTaken
-		}
-		k.rejects[key] = true
-		return nil
-	}, func(key netip.Prefix) string {
-		k.smu.Lock()
-		defer k.smu.Unlock()
-		return k.others[key]
-	})
+	return rows.write(fakeRejectsForm.keys, k.addReject, k.otherAt)
+}
+
+func (k *rejectingKernel) stageFallback() error {
+	k.note("stage")
+	rows, err := k.listing()
+	if err != nil {
+		return err
+	}
+	return rows.write(rows.free(fakeRejectsForm.keys), k.addReject, k.otherAt)
+}
+
+// listing is the switch as the pass's listing read it
+func (k *rejectingKernel) listing() (rejectRows, error) {
+	k.smu.Lock()
+	defer k.smu.Unlock()
+	if k.rows == nil {
+		return nil, errors.New("no listing of this pass")
+	}
+	return k.rows, nil
+}
+
+// addReject adds the reject at key, which an unscoped route there refuses,
+// and tells rejected of the write
+func (k *rejectingKernel) addReject(key netip.Prefix) error {
+	k.note("reject " + key.String())
+	err := k.reject(key)
+	if k.rejected != nil {
+		k.rejected(key)
+	}
+	return err
+}
+
+func (k *rejectingKernel) reject(key netip.Prefix) error {
+	if _, ok := k.unscopedAt(Route{Destination: key}); ok {
+		return errKeyTaken
+	}
+	k.smu.Lock()
+	defer k.smu.Unlock()
+	if err := k.failReject[key]; err != nil {
+		return err
+	}
+	if k.others[key] != "" || k.loopbacks[key] {
+		return errKeyTaken
+	}
+	k.rejects[key] = true
+	return nil
+}
+
+// unrejected is each key at which the pass's listing and the writes since
+// found no reject of the switch's shape, each key before a listing
+func (k *rejectingKernel) unrejected() []netip.Prefix {
+	rows, err := k.listing()
+	if err != nil {
+		return fakeRejectsForm.keys
+	}
+	return rows.unshaped(fakeRejectsForm.keys)
+}
+
+// otherAt names another program's route at key, empty for none
+func (k *rejectingKernel) otherAt(key netip.Prefix) string {
+	k.smu.Lock()
+	defer k.smu.Unlock()
+	return k.others[key]
 }
 
 func (k *rejectingKernel) readFallback(fallbackSets) (fallbackRead, error) {
@@ -186,7 +239,7 @@ func rejectingHarness(t *testing.T, mode *ExitMode, addresses ...netip.Prefix) (
 	t.Helper()
 	reconciler, table, covering := coveredHarness(t, Table{}.WithMode(mode), Runtime{Sessions: func() int { return 1 }}, addresses...)
 	reconciler.now = func() time.Time { return start }
-	k := &rejectingKernel{coveringKernel: covering, rejects: map[netip.Prefix]bool{}, others: map[netip.Prefix]string{}}
+	k := &rejectingKernel{coveringKernel: covering, rejects: map[netip.Prefix]bool{}, others: map[netip.Prefix]string{}, loopbacks: map[netip.Prefix]bool{}}
 	reconciler.use(k)
 	reconciler.rules = nil
 	return reconciler, table, k
@@ -243,18 +296,19 @@ func TestSwitchWithoutRulesWritesTheRejectsOfBothFamilies(t *testing.T) {
 // opsFrom is ops past the first n
 func opsFrom(ops []string, n int) []string { return ops[min(n, len(ops)):] }
 
-// A pass asking for the switch writes it after its routes, and a pass that no
-// longer asks for it deletes it before them, so the members of a default
-// announced with the reload find their keys free and go in whole
-func TestSwitchIsWrittenAfterTheRoutesAndDeletedBeforeThem(t *testing.T) {
+// A pass asking for the switch writes it before its routes, at the keys no
+// route holds, and a pass that no longer asks for it deletes it before them,
+// so the members of a default announced with the reload find their keys free
+// and go in whole
+func TestSwitchIsWrittenBeforeTheRoutesAndDeletedBeforeThem(t *testing.T) {
 	reconciler, table, k := rejectingHarness(t, &ExitMode{Fallback: FallbackNone}, coverAddresses...)
 	table.Set(netip.Prefix{}, prefix("198.51.100.0/24"), nil)
 	if err := reconciler.reconcile(); err != nil {
 		t.Fatal(err)
 	}
 	_, ops := k.held()
-	if add, write := slices.Index(ops, "add 198.51.100.0/24"), slices.Index(ops, "write"); add < 0 || write < add {
-		t.Errorf("the pass asking for the switch ran %v, want the route added before the switch is written", ops)
+	if add, rejected := slices.Index(ops, "add 198.51.100.0/24"), lastOp(ops, "reject "); add < 0 || rejected < 0 || add < rejected {
+		t.Errorf("the pass asking for the switch ran %v, want each reject written before the route is added", ops)
 	}
 	if err := reconciler.SetTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), coverOverlay, nil); err != nil {
 		t.Fatal(err)
@@ -272,6 +326,604 @@ func TestSwitchIsWrittenAfterTheRoutesAndDeletedBeforeThem(t *testing.T) {
 	}
 	if v4, _ := coverMembers(k.fakeKernel); v4 != len(zeroFreeCover[true]) {
 		t.Errorf("the pass turning the switch off installed %d IPv4 members, want %d: %v", v4, len(zeroFreeCover[true]), turned)
+	}
+}
+
+// firstOp and lastOp are the index of the first and of the last of ops that
+// opens with prefix, -1 where none does
+func firstOp(ops []string, prefix string) int {
+	return slices.IndexFunc(ops, func(op string) bool { return strings.HasPrefix(op, prefix) })
+}
+
+func lastOp(ops []string, prefix string) int {
+	for i := len(ops) - 1; i >= 0; i-- {
+		if strings.HasPrefix(ops[i], prefix) {
+			return i
+		}
+	}
+	return -1
+}
+
+// steppedRejects is rejectingKernel noting each route delete as well, and
+// reading, around each route write and after each write of the switch and of
+// each reject, while strict says the table in force asks for the switch,
+// where an unbound send to each of probes ends beside the host's routes in
+// hosts: at a route of ours or a reject, or at a route of the host's or
+// nothing, which leaves it to the host's routes. bare is each step that left
+// a probe to them.
+type steppedRejects struct {
+	*rejectingKernel
+	probes []netip.Addr
+	hosts  []hostRoute
+	strict func() bool
+	bare   []string
+}
+
+// stepping is k as steppedRejects, told of each reject k writes
+func stepping(k *rejectingKernel, probes []netip.Addr, hosts []hostRoute, strict func() bool) *steppedRejects {
+	stepped := &steppedRejects{rejectingKernel: k, probes: probes, hosts: hosts, strict: strict}
+	k.rejected = func(key netip.Prefix) { stepped.step("after the write of the reject at " + key.String()) }
+	return stepped
+}
+
+// strictInForce is whether the table reconciler reports in force asks for
+// the switch
+func strictInForce(reconciler *Reconciler) func() bool {
+	return func() bool {
+		mode := reconciler.Table().Mode()
+		return mode != nil && mode.Refuses()
+	}
+}
+
+func (k *steppedRejects) AddRoute(r Route) error {
+	k.step("before the add of " + r.Destination.String())
+	err := k.rejectingKernel.AddRoute(r)
+	k.step("after the add of " + r.Destination.String())
+	return err
+}
+
+func (k *steppedRejects) DelRoute(r Route) error {
+	k.step("before the delete of " + r.Destination.String())
+	k.note("del " + r.Destination.String())
+	err := k.rejectingKernel.DelRoute(r)
+	k.step("after the delete of " + r.Destination.String())
+	return err
+}
+
+func (k *steppedRejects) stageFallback() error {
+	err := k.rejectingKernel.stageFallback()
+	k.step("after the switch was staged")
+	return err
+}
+
+func (k *steppedRejects) writeFallback(sets fallbackSets, remake bool) error {
+	err := k.rejectingKernel.writeFallback(sets, remake)
+	k.step("after the switch was written")
+	return err
+}
+
+// step records when with the first probe it leaves to the host's routes,
+// while the table in force asks for the switch
+func (k *steppedRejects) step(when string) {
+	if !k.strict() {
+		return
+	}
+	routes := k.snapshot()
+	rejects, _ := k.held()
+	for _, probe := range k.probes {
+		if end := unboundAt(routes, rejects, k.hosts, probe); end.ours == nil && !end.reject.IsValid() {
+			k.bare = append(k.bare, when+" left "+probe.String()+" at "+end.String())
+			return
+		}
+	}
+}
+
+// keyProbes is the first and last address of each half of each key of the
+// switch's, but those inside coverOverlay
+func keyProbes() []netip.Addr {
+	var out []netip.Addr
+	for _, key := range rejectKeys {
+		for _, half := range halves(key) {
+			for _, address := range []netip.Addr{half.Addr(), lastAddress(half)} {
+				if !slices.ContainsFunc(overlayKeys(coverOverlay), func(p netip.Prefix) bool { return p.Contains(address) }) {
+					out = append(out, address)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// steppedHarness is rejectingHarness under mode after a pass over both zero
+// routes, its reconciler then on steppedRejects probing keyProbes while the
+// table in force asks for the switch
+func steppedHarness(t *testing.T, mode *ExitMode) (*Reconciler, *netstack.RouteTable, *steppedRejects) {
+	t.Helper()
+	reconciler, table, k := rejectingHarness(t, mode, coverAddresses...)
+	table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), nil)
+	table.Set(netip.Prefix{}, prefix("::/0"), nil)
+	if err := reconciler.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	stepped := stepping(k, keyProbes(), nil, strictInForce(reconciler))
+	reconciler.use(stepped)
+	reconciler.rules = nil
+	return reconciler, table, stepped
+}
+
+// openKey is the first IPv4 key of the switch's outside coverOverlay
+func openKey(t *testing.T) netip.Prefix {
+	t.Helper()
+	for _, key := range zeroFreeCover[true] {
+		if !slices.ContainsFunc(overlayKeys(coverOverlay), key.Overlaps) {
+			return key
+		}
+	}
+	t.Fatal("each IPv4 key of the switch's meets coverOverlay")
+	return netip.Prefix{}
+}
+
+// toNone reloads reconciler into fallback = "none" and runs the pass that
+// takes the reload, returning the ops of that pass and its error
+func toNone(t *testing.T, reconciler *Reconciler, k *steppedRejects) ([]string, error) {
+	t.Helper()
+	_, before := k.held()
+	if err := reconciler.SetTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackNone}), coverOverlay, nil); err != nil {
+		t.Fatal(err)
+	}
+	reconciler.adopt()
+	err := reconciler.reconcile()
+	_, ops := k.held()
+	return opsFrom(ops, len(before)), err
+}
+
+// A reload from mode off into fallback = "none" with a session live writes a
+// reject at each key ahead of its first route write, so no step of the pass
+// leaves an address under a key to the host's routes, and the pass ends
+// passing with each member's halves in
+func TestSwitchStandsBeforeTheRoutesOfAReloadFromModeOff(t *testing.T) {
+	reconciler, _, k := steppedHarness(t, nil)
+	if held, _ := k.held(); len(held) != 0 {
+		t.Fatalf("mode off holds rejects at %v, want none", held)
+	}
+	turned, err := toNone(t, reconciler, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(k.bare) > 0 {
+		t.Errorf("the reload's pass left an address to the host's routes at %d steps, the first %s\nops %v", len(k.bare), k.bare[0], turned)
+	}
+	rejected := lastOp(turned, "reject ")
+	for _, write := range []string{"add ", "del "} {
+		if at := firstOp(turned, write); at < 0 || at < rejected {
+			t.Errorf("the reload's pass ran %v, want each reject written ahead of its first route write", turned)
+		}
+	}
+	if held, _ := k.held(); !slices.Equal(held, rejectKeys) || switchReads(reconciler) != string(FallbackPassing) {
+		t.Errorf("the reload's pass holds rejects at %v and reads %s, want one at each key and passing", held, switchReads(reconciler))
+	}
+	routes := k.snapshot()
+	for _, key := range rejectKeys {
+		for _, half := range halves(key) {
+			if !slices.ContainsFunc(routes, func(r Route) bool { return r.Destination == half && r.Cover && !r.Scoped }) {
+				t.Errorf("the reload's pass left the half %s of the member %s out: %v", half, key, routes)
+			}
+		}
+	}
+}
+
+// A reload from fallback = "uplink" into "none" with a session live puts each
+// member's halves in before the member leaves and the reject at its key after
+// it, so no step of the pass leaves an address under a key to the host's
+// routes, and no add meets a member or a reject
+func TestSwitchReloadFromUplinkDeletesEachMemberAfterItsHalves(t *testing.T) {
+	reconciler, _, k := steppedHarness(t, &ExitMode{Fallback: FallbackUplink})
+	if v4, v6 := coverMembers(k.fakeKernel); v4 != len(zeroFreeCover[true]) || v6 != len(zeroFreeCover[false]) {
+		t.Fatalf("under uplink the kernel holds %d and %d members, want each whole", v4, v6)
+	}
+	turned, err := toNone(t, reconciler, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(k.bare) > 0 {
+		t.Errorf("the reload's pass left an address to the host's routes at %d steps, the first %s\nops %v", len(k.bare), k.bare[0], turned)
+	}
+	var misordered []netip.Prefix
+	for _, key := range rejectKeys {
+		deleted, rejected := slices.Index(turned, "del "+key.String()), slices.Index(turned, "reject "+key.String())
+		ordered := deleted >= 0 && rejected > deleted
+		for _, half := range halves(key) {
+			added := slices.Index(turned, "add "+half.String())
+			ordered = ordered && added >= 0 && added < deleted
+		}
+		if !ordered {
+			misordered = append(misordered, key)
+		}
+	}
+	if len(misordered) > 0 {
+		t.Errorf("the reload's pass ran %v, want each member's halves added before it is deleted and the reject at its key written after it, which the members %v miss", turned, misordered)
+	}
+	if refused := firstOp(turned, "refused "); refused >= 0 {
+		t.Errorf("an add of the reload's pass was refused: %v", turned)
+	}
+	if held, _ := k.held(); !slices.Equal(held, rejectKeys) || switchReads(reconciler) != string(FallbackPassing) {
+		t.Errorf("the reload's pass holds rejects at %v and reads %s, want one at each key and passing", held, switchReads(reconciler))
+	}
+}
+
+// Where a half of an IPv4 member fails to go in during a reload from
+// fallback = "uplink" into "none", the IPv4 members stay whole out of the tun
+// and the switch reads not holding at their keys, no step of the pass leaving
+// an address under a key to the host's routes, and the next pass, the add
+// answered, puts the halves in and the rejects at the members' keys
+func TestSwitchReloadFromUplinkKeepsTheMembersOfABrokenFamily(t *testing.T) {
+	reconciler, _, k := steppedHarness(t, &ExitMode{Fallback: FallbackUplink})
+	key := zeroFreeCover[true][0]
+	i := slices.IndexFunc(k.snapshot(), func(r Route) bool { return r.Cover && r.Destination == key })
+	if i < 0 {
+		t.Fatalf("under uplink the kernel holds no member at %s", key)
+	}
+	half := k.snapshot()[i]
+	half.Destination = halves(key)[1]
+	k.fakeKernel.mu.Lock()
+	k.failAdd[half] = errors.New("route socket: no buffer space available")
+	k.fakeKernel.mu.Unlock()
+	turned, err := toNone(t, reconciler, k)
+	if err == nil {
+		t.Errorf("the pass whose add of %s failed reported no error", half.Destination)
+	}
+	if len(k.bare) > 0 {
+		t.Errorf("the reload's pass left an address to the host's routes at %d steps, the first %s\nops %v", len(k.bare), k.bare[0], turned)
+	}
+	cover := func(destination netip.Prefix) bool {
+		return slices.ContainsFunc(k.snapshot(), func(r Route) bool { return r.Destination == destination && r.Cover && !r.Scoped })
+	}
+	for _, member := range zeroFreeCover[true] {
+		if !cover(member) || cover(halves(member)[0]) || cover(halves(member)[1]) {
+			t.Errorf("with an IPv4 half refused the kernel holds the member %s %v and its halves %v and %v, want the member whole", member, cover(member), cover(halves(member)[0]), cover(halves(member)[1]))
+		}
+	}
+	held, _ := k.held()
+	if got := switchReads(reconciler); !slices.Equal(held, zeroFreeCover[false]) || !strings.Contains(got, string(FallbackNotHolding)+": this node's own route") {
+		t.Errorf("with an IPv4 half refused the switch holds rejects at %v and reads %s, want the IPv6 keys alone and not holding at a member", held, got)
+	}
+
+	k.fakeKernel.mu.Lock()
+	delete(k.failAdd, half)
+	k.fakeKernel.mu.Unlock()
+	k.bare = nil
+	if err := reconciler.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if len(k.bare) > 0 {
+		t.Errorf("the next pass left an address to the host's routes at %d steps, the first %s", len(k.bare), k.bare[0])
+	}
+	for _, member := range zeroFreeCover[true] {
+		if cover(member) || !cover(halves(member)[0]) || !cover(halves(member)[1]) {
+			t.Errorf("the next pass leaves the member %s %v and its halves %v and %v, want the halves alone", member, cover(member), cover(halves(member)[0]), cover(halves(member)[1]))
+		}
+	}
+	if held, _ := k.held(); !slices.Equal(held, rejectKeys) || switchReads(reconciler) != string(FallbackPassing) {
+		t.Errorf("the next pass holds rejects at %v and reads %s, want one at each key and passing", held, switchReads(reconciler))
+	}
+}
+
+// A reload from mode off into fallback = "none" takes effect once a reject
+// stands at each key, read back, so each reject goes in while the table in
+// force is mode off, and no write of the reload, a reject's among them,
+// leaves an address under a key to the host's routes while the table in force
+// asks for the switch
+func TestSwitchReloadFromModeOffTakesEffectOnceEachRejectStands(t *testing.T) {
+	reconciler, _, k := steppedHarness(t, nil)
+	var early []netip.Prefix
+	step := k.rejected
+	k.rejected = func(key netip.Prefix) {
+		if k.strict() {
+			early = append(early, key)
+		}
+		step(key)
+	}
+	turned, err := toNone(t, reconciler, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(early) > 0 {
+		t.Errorf("the reload wrote the rejects at %v while the table in force asked for the switch, want each written before it takes effect\nops %v", early, turned)
+	}
+	if len(k.bare) > 0 {
+		t.Errorf("the reload left an address to the host's routes at %d steps, the first %s\nops %v", len(k.bare), k.bare[0], turned)
+	}
+	if !k.strict() || switchReads(reconciler) != string(FallbackPassing) {
+		t.Errorf("after the reload's pass the table in force asks for the switch %v and the switch reads %s, want it asked for and passing", k.strict(), switchReads(reconciler))
+	}
+}
+
+// A reload from mode off into fallback = "none" whose reject at a key fails
+// is not taken: mode off stays in force, its pass deleting the rejects that
+// went in. Once the reject can go in the reload is taken, and no step leaves an
+// address to the host's routes while the table in force asks for the switch.
+func TestSwitchReloadFromModeOffWaitsForAFailedReject(t *testing.T) {
+	reconciler, _, k := steppedHarness(t, nil)
+	key := openKey(t)
+	k.smu.Lock()
+	k.failReject = map[netip.Prefix]error{key: errors.New("route socket: no buffer space available")}
+	k.smu.Unlock()
+	if err := reconciler.SetTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackNone}), coverOverlay, nil); err != nil {
+		t.Fatal(err)
+	}
+	if reconciler.adopt() {
+		t.Errorf("a reload whose reject at %s failed was taken", key)
+	}
+	if mode := reconciler.Table().Mode(); mode != nil {
+		t.Errorf("with the reject at %s failed the table in force reads mode %+v, want mode off", key, *mode)
+	}
+	if err := reconciler.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if held, _ := k.held(); len(held) != 0 {
+		t.Errorf("the pass in mode off left rejects at %v, want none", held)
+	}
+	k.smu.Lock()
+	k.failReject = nil
+	k.smu.Unlock()
+	if !reconciler.adopt() {
+		t.Fatalf("the reload was not taken once the reject at %s could go in", key)
+	}
+	if err := reconciler.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if len(k.bare) > 0 {
+		t.Errorf("the reload left an address to the host's routes at %d steps, the first %s", len(k.bare), k.bare[0])
+	}
+	if held, _ := k.held(); !slices.Equal(held, rejectKeys) || !k.strict() || switchReads(reconciler) != string(FallbackPassing) {
+		t.Errorf("the reload's pass holds rejects at %v, asks for the switch %v and reads %s, want one at each key, the switch asked for and passing", held, k.strict(), switchReads(reconciler))
+	}
+}
+
+// The loop takes a reload whose reject failed again at the retry, mode off
+// staying in force until the reject goes in
+func TestSwitchReloadIsTakenAtTheRetryOnceItsRejectsStand(t *testing.T) {
+	reconciler, _, k := rejectingHarness(t, nil, coverAddresses...)
+	key := openKey(t)
+	k.smu.Lock()
+	k.failReject = map[netip.Prefix]error{key: errors.New("route socket: no buffer space available")}
+	k.smu.Unlock()
+	runThroughFirstPass(t, reconciler)
+	if err := reconciler.SetTable(reconciler.Table().WithMode(&ExitMode{Fallback: FallbackNone}), coverOverlay, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		_, ops := k.held()
+		return slices.Contains(ops, "reject "+key.String())
+	})
+	if mode := reconciler.Table().Mode(); mode != nil {
+		t.Errorf("with the reject at %s failed the table in force reads mode %+v, want mode off", key, *mode)
+	}
+	k.smu.Lock()
+	k.failReject = nil
+	k.smu.Unlock()
+	waitFor(t, func() bool {
+		held, _ := k.held()
+		return strictInForce(reconciler)() && slices.Equal(held, rejectKeys)
+	})
+}
+
+// Where the reject at a key is gone and its write fails in a pass that
+// deletes the members' halves, the halves under that key stay, holding its
+// destinations in the tun, and no step leaves an address to the host's
+// routes. The next pass, the write answered, puts the reject in before those
+// halves leave.
+func TestSwitchKeepsTheHalvesUnderAKeyWhoseRejectFailed(t *testing.T) {
+	reconciler, table, k := steppedHarness(t, &ExitMode{Fallback: FallbackNone})
+	key := openKey(t)
+	k.smu.Lock()
+	delete(k.rejects, key)
+	k.failReject = map[netip.Prefix]error{key: errors.New("route socket: no buffer space available")}
+	k.smu.Unlock()
+	table.Remove(netip.Prefix{}, netip.PrefixFrom(netip.IPv4Unspecified(), 0))
+	if err := reconciler.reconcile(); err == nil {
+		t.Errorf("the pass whose write of the reject at %s failed reported no error", key)
+	}
+	if len(k.bare) > 0 {
+		t.Errorf("the pass left an address to the host's routes at %d steps, the first %s", len(k.bare), k.bare[0])
+	}
+	cover := func(destination netip.Prefix) bool {
+		return slices.ContainsFunc(k.snapshot(), func(r Route) bool { return r.Destination == destination && r.Cover && !r.Scoped })
+	}
+	for _, half := range halves(key) {
+		if !cover(half) {
+			t.Errorf("with the reject at %s failed the pass deleted its half %s", key, half)
+		}
+	}
+	k.smu.Lock()
+	k.failReject = nil
+	k.smu.Unlock()
+	k.bare = nil
+	if err := reconciler.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if len(k.bare) > 0 {
+		t.Errorf("the next pass left an address to the host's routes at %d steps, the first %s", len(k.bare), k.bare[0])
+	}
+	for _, member := range zeroFreeCover[true] {
+		if cover(halves(member)[0]) || cover(halves(member)[1]) {
+			t.Errorf("the next pass left a half of %s in", member)
+		}
+	}
+	if held, _ := k.held(); !slices.Equal(held, rejectKeys) || switchReads(reconciler) != string(FallbackPassing) {
+		t.Errorf("the next pass holds rejects at %v and reads %s, want one at each key and passing", held, switchReads(reconciler))
+	}
+}
+
+// A route the mesh announces at a key, whose half fails to go in during a
+// reload from fallback = "uplink" into "none", stays whole out of the tun
+// beside its other half, the switch reading not holding at it, and no step
+// leaves an address to the host's routes. The next pass, the add answered,
+// puts the half in, and the reject at the key once the route leaves.
+func TestSwitchReloadFromUplinkKeepsARouteAtAKeyWhoseHalfFailed(t *testing.T) {
+	reconciler, table, plain := rejectingHarness(t, &ExitMode{Fallback: FallbackUplink}, coverAddresses...)
+	key := openKey(t)
+	table.Set(netip.Prefix{}, key, nil)
+	if err := reconciler.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	at := func(destination netip.Prefix) bool {
+		return slices.ContainsFunc(plain.snapshot(), func(r Route) bool { return r.Destination == destination && !r.Cover && !r.Scoped })
+	}
+	i := slices.IndexFunc(plain.snapshot(), func(r Route) bool { return r.Destination == key })
+	if i < 0 || !at(key) {
+		t.Fatalf("under uplink the kernel holds no unscoped route of the mesh's at %s: %v", key, plain.snapshot())
+	}
+	half := plain.snapshot()[i]
+	half.Destination = halves(key)[1]
+	plain.fakeKernel.mu.Lock()
+	plain.failAdd[half] = errors.New("route socket: no buffer space available")
+	plain.fakeKernel.mu.Unlock()
+	k := stepping(plain, keyProbes(), nil, strictInForce(reconciler))
+	reconciler.use(k)
+	reconciler.rules = nil
+	turned, err := toNone(t, reconciler, k)
+	if err == nil {
+		t.Errorf("the pass whose add of %s failed reported no error", half.Destination)
+	}
+	if len(k.bare) > 0 {
+		t.Errorf("the reload left an address to the host's routes at %d steps, the first %s\nops %v", len(k.bare), k.bare[0], turned)
+	}
+	if !at(key) || !at(halves(key)[0]) || at(halves(key)[1]) {
+		t.Errorf("with the half %s failed the kernel holds the route at %s %v and its halves %v and %v, want the route and its first half", half.Destination, key, at(key), at(halves(key)[0]), at(halves(key)[1]))
+	}
+	if got := switchReads(reconciler); !strings.Contains(got, string(FallbackNotHolding)+": this node's own route") {
+		t.Errorf("with the half %s failed the switch reads %s, want not holding at the route of the mesh's", half.Destination, got)
+	}
+	plain.fakeKernel.mu.Lock()
+	delete(plain.failAdd, half)
+	plain.fakeKernel.mu.Unlock()
+	k.bare = nil
+	if err := reconciler.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if len(k.bare) > 0 {
+		t.Errorf("the next pass left an address to the host's routes at %d steps, the first %s", len(k.bare), k.bare[0])
+	}
+	if at(key) || !at(halves(key)[0]) || !at(halves(key)[1]) {
+		t.Errorf("the next pass leaves the route at %s %v and its halves %v and %v, want the halves alone", key, at(key), at(halves(key)[0]), at(halves(key)[1]))
+	}
+	// with no zero route no exit is live, so the switch holds
+	if held, _ := k.held(); !slices.Equal(held, rejectKeys) || switchReads(reconciler) != string(FallbackHolding) {
+		t.Errorf("the next pass holds rejects at %v and reads %s, want one at each key and holding", held, switchReads(reconciler))
+	}
+}
+
+// A reload from mode off into fallback = "none" is not taken while a key holds
+// a route that is neither a reject of the switch's shape nor one of ours,
+// another program's route or a loopback route of another shape, since a send
+// under that key would leave by that route while the table in force asks for
+// the switch. Mode off stays in force, its pass deleting the rejects that went
+// in, and once the route leaves the reload is taken, its pass passing.
+func TestSwitchReloadWaitsWhileAnotherRouteHoldsAKey(t *testing.T) {
+	for name, take := range map[string]func(k *rejectingKernel, key netip.Prefix, on bool){
+		"another program's route": func(k *rejectingKernel, key netip.Prefix, on bool) {
+			if on {
+				k.others[key] = key.String() + " on utun5"
+			} else {
+				delete(k.others, key)
+			}
+		},
+		"a loopback route": func(k *rejectingKernel, key netip.Prefix, on bool) {
+			if on {
+				k.loopbacks[key] = true
+			} else {
+				delete(k.loopbacks, key)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reconciler, _, k := steppedHarness(t, nil)
+			key := openKey(t)
+			k.smu.Lock()
+			take(k.rejectingKernel, key, true)
+			k.smu.Unlock()
+			if err := reconciler.SetTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackNone}), coverOverlay, nil); err != nil {
+				t.Fatal(err)
+			}
+			if reconciler.adopt() {
+				t.Errorf("a reload was taken while %s held the key %s", name, key)
+			}
+			if mode := reconciler.Table().Mode(); mode != nil {
+				t.Errorf("with %s at %s the table in force reads mode %+v, want mode off", name, key, *mode)
+			}
+			if err := reconciler.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			if held, _ := k.held(); len(held) != 0 {
+				t.Errorf("the pass in mode off left rejects at %v, want none", held)
+			}
+			k.smu.Lock()
+			take(k.rejectingKernel, key, false)
+			k.smu.Unlock()
+			if !reconciler.adopt() {
+				t.Fatalf("the reload was not taken once %s left %s", name, key)
+			}
+			if err := reconciler.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			if len(k.bare) > 0 {
+				t.Errorf("the reload left an address to the host's routes at %d steps, the first %s", len(k.bare), k.bare[0])
+			}
+			if held, _ := k.held(); !slices.Equal(held, rejectKeys) || !k.strict() || switchReads(reconciler) != string(FallbackPassing) {
+				t.Errorf("the reload's pass holds rejects at %v, asks for the switch %v and reads %s, want one at each key, the switch asked for and passing", held, k.strict(), switchReads(reconciler))
+			}
+		})
+	}
+}
+
+// Where another program's route takes a key whose reject is gone, in a pass
+// that deletes the members' halves, the halves under that key stay, holding
+// its destinations in the tun rather than leaving them to that route, the
+// switch naming the route, and no step leaves an address to the host's
+// routes. Once the route leaves, the next pass puts the reject in before
+// those halves leave.
+func TestSwitchKeepsTheHalvesUnderAKeyAnotherRouteTook(t *testing.T) {
+	reconciler, table, k := steppedHarness(t, &ExitMode{Fallback: FallbackNone})
+	key := openKey(t)
+	k.smu.Lock()
+	delete(k.rejects, key)
+	k.others[key] = key.String() + " on utun5"
+	k.smu.Unlock()
+	table.Remove(netip.Prefix{}, netip.PrefixFrom(netip.IPv4Unspecified(), 0))
+	_ = reconciler.reconcile()
+	if len(k.bare) > 0 {
+		t.Errorf("the pass left an address to the host's routes at %d steps, the first %s", len(k.bare), k.bare[0])
+	}
+	cover := func(destination netip.Prefix) bool {
+		return slices.ContainsFunc(k.snapshot(), func(r Route) bool { return r.Destination == destination && r.Cover && !r.Scoped })
+	}
+	for _, half := range halves(key) {
+		if !cover(half) {
+			t.Errorf("with another program's route at %s the pass deleted its half %s", key, half)
+		}
+	}
+	want := string(FallbackNotHolding) + ": another program's route " + key.String() + " on utun5 holds a key of the switch's"
+	if got := switchReads(reconciler); got != want {
+		t.Errorf("the switch reads %q, want %q", got, want)
+	}
+	k.smu.Lock()
+	delete(k.others, key)
+	k.smu.Unlock()
+	k.bare = nil
+	if err := reconciler.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if len(k.bare) > 0 {
+		t.Errorf("the next pass left an address to the host's routes at %d steps, the first %s", len(k.bare), k.bare[0])
+	}
+	for _, member := range zeroFreeCover[true] {
+		if cover(halves(member)[0]) || cover(halves(member)[1]) {
+			t.Errorf("the next pass left a half of %s in", member)
+		}
+	}
+	if held, _ := k.held(); !slices.Equal(held, rejectKeys) || switchReads(reconciler) != string(FallbackPassing) {
+		t.Errorf("the next pass holds rejects at %v and reads %s, want one at each key and passing", held, switchReads(reconciler))
 	}
 }
 
@@ -328,10 +980,20 @@ type lateRoute struct {
 	key netip.Prefix
 }
 
-func (k lateRoute) writeFallback(sets fallbackSets, rewrite bool) error {
+// take puts another program's route in at key
+func (k lateRoute) take() {
 	k.smu.Lock()
 	k.others[k.key] = k.key.String() + " on utun5"
 	k.smu.Unlock()
+}
+
+func (k lateRoute) stageFallback() error {
+	k.take()
+	return k.rejectingKernel.stageFallback()
+}
+
+func (k lateRoute) writeFallback(sets fallbackSets, rewrite bool) error {
+	k.take()
 	return k.rejectingKernel.writeFallback(sets, rewrite)
 }
 

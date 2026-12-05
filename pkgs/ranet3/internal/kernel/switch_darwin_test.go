@@ -828,6 +828,152 @@ func TestDarwinSwitchWritesADeletedRejectAgainAtOnce(t *testing.T) {
 	killLoopsHold(t, loops, overlayKeys(killOverlay), false, "hold")
 }
 
+// A reload into fallback = "none" with a session live, from "uplink" and then
+// from mode off, makes no write, a reject's among them, while the table in
+// force asks for the switch and an unbound lookup of an address under a key of
+// the switch's ends past M and lo0: from "uplink" each member's halves go in
+// before the member leaves and the reject takes its key after it, and from
+// mode off the rejects go in, read back, before the table takes effect. A
+// reload from mode off whose reject at a key fails once, or meets a loopback
+// route of another shape at a key, is not taken, mode off staying in force and
+// its pass deleting the rejects that went in, until the next try once the
+// write answers or the route leaves. Each reload's pass ends passing, with the
+// halves on M and a reject at each key.
+func TestDarwinReloadToNoneLeavesNoLookupToTheUplink(t *testing.T) {
+	requireNetTest(t)
+	killLeavesTheHost(t, slices.Concat(overlayKeys(killOverlay), rejectKeys)...)
+	loopback := interfaceIndex(t, Loopback)
+	rig := newKillRig(t, killRigOptions{fallback: FallbackUplink, live: 1})
+	rig.pass(t, "the pass under uplink")
+	var targets []netip.Addr
+	for _, key := range rejectKeys {
+		for _, half := range halves(key) {
+			targets = append(targets, half.Addr())
+		}
+	}
+	for _, target := range targets {
+		if got := askRoute(t, target, 0); got != rig.index {
+			t.Skipf("under uplink an unbound lookup of %s answers interface %d, not M's member at %d, so the host routes it apart", target, got, rig.index)
+		}
+	}
+	plat := rig.reconcile.plat.(*routePlatform)
+	table := rig.reconcile.Table()
+	reload := func(mode *ExitMode, step string) {
+		t.Helper()
+		if err := rig.reconcile.SetTable(table.WithMode(mode), killOverlay, nil); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if !rig.reconcile.adopt() {
+			t.Fatalf("%s was not taken", step)
+		}
+	}
+	sock := killSocket(t)
+	turn := func(step string, fail, taken netip.Prefix) {
+		t.Helper()
+		watch := &killWatch{rtSocket: plat.sock, t: t, targets: targets, mesh: rig.index, loopback: loopback, strict: strictInForce(rig.reconcile), fail: fail}
+		plat.sock = watch
+		defer func() { plat.sock = watch.rtSocket }()
+		if taken.IsValid() {
+			if err := killOut(sock, unix.RTM_ADD, loopback, taken); err != nil {
+				t.Fatalf("%s: add a loopback route at %s: %v", step, taken, err)
+			}
+			t.Cleanup(func() {
+				if err := killOut(sock, unix.RTM_DELETE, loopback, taken); err != nil && !gone(err) {
+					t.Errorf("the loopback route at %s was left behind: %v", taken, err)
+				}
+			})
+		}
+		if err := rig.reconcile.SetTable(table.WithMode(&ExitMode{Fallback: FallbackNone}), killOverlay, nil); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if fail.IsValid() || taken.IsValid() {
+			if rig.reconcile.adopt() {
+				t.Fatalf("%s was taken though a reject could not stand", step)
+			}
+			if mode := rig.reconcile.Table().Mode(); mode != nil {
+				t.Errorf("%s left the table in force at mode %+v, want mode off", step, *mode)
+			}
+			rig.pass(t, step+", its pass in mode off")
+			if taken.IsValid() {
+				if err := killOut(sock, unix.RTM_DELETE, loopback, taken); err != nil {
+					t.Fatalf("%s: delete the loopback route at %s: %v", step, taken, err)
+				}
+			}
+			killLoopsHold(t, killLoops(t, loopback), rejectKeys, false, "reject")
+		}
+		if !rig.reconcile.adopt() {
+			t.Fatalf("%s was not taken", step)
+		}
+		rig.pass(t, step)
+		if len(watch.bare) > 0 {
+			t.Errorf("%s wrote a route while a lookup ended past M and lo0 at %d steps, the first %s", step, len(watch.bare), watch.bare[0])
+		}
+		if got := switchReads(rig.reconcile); got != string(FallbackPassing) {
+			t.Errorf("%s leaves the switch %s, want passing", step, got)
+		}
+		killHalvesOn(t, rig.index, true)
+		killLoopsHold(t, killLoops(t, loopback), rejectKeys, true, "reject")
+	}
+	turn("the reload from uplink", netip.Prefix{}, netip.Prefix{})
+	reload(nil, "the reload into mode off")
+	rig.pass(t, "the pass in mode off")
+	killLoopsHold(t, killLoops(t, loopback), rejectKeys, false, "reject")
+	turn("the reload from mode off", netip.Prefix{}, netip.Prefix{})
+	reload(nil, "the second reload into mode off")
+	rig.pass(t, "the second pass in mode off")
+	turn("the reload from mode off whose first reject fails once", rejectKeys[0], netip.Prefix{})
+	reload(nil, "the third reload into mode off")
+	rig.pass(t, "the third pass in mode off")
+	turn("the reload from mode off while a loopback route holds a key", netip.Prefix{}, rejectKeys[1])
+	rig.stop(t)
+}
+
+// killWatch is the platform's routing socket asking, around each write while
+// strict says the table in force asks for the switch, where an unbound lookup
+// of each of targets ends, and recording each write before or after which one
+// ends past M and lo0. The first add of a reject at fail, where valid, answers
+// ENOBUFS and writes nothing.
+type killWatch struct {
+	rtSocket
+	t        *testing.T
+	targets  []netip.Addr
+	mesh     int
+	loopback int
+	strict   func() bool
+	fail     netip.Prefix
+	bare     []string
+}
+
+func (w *killWatch) WriteRoute(message *route.RouteMessage) error {
+	write := fmt.Sprintf("the write of type %d", message.Type)
+	destination, ok := dumpedPrefix(message)
+	if ok {
+		write += " at " + destination.String()
+	}
+	if ok && destination == w.fail && message.Type == unix.RTM_ADD && message.Flags&unix.RTF_REJECT != 0 {
+		w.fail = netip.Prefix{}
+		return unix.ENOBUFS
+	}
+	w.look("before " + write)
+	err := w.rtSocket.WriteRoute(message)
+	w.look("after " + write)
+	return err
+}
+
+// look records when with the first of targets whose unbound lookup ends past
+// M and lo0, while the table in force asks for the switch
+func (w *killWatch) look(when string) {
+	if !w.strict() {
+		return
+	}
+	for _, target := range w.targets {
+		if got := askRoute(w.t, target, 0); got != w.mesh && got != w.loopback {
+			w.bare = append(w.bare, fmt.Sprintf("%s an unbound lookup of %s answers interface %d", when, target, got))
+			return
+		}
+	}
+}
+
 // The start with no reconciler deletes the rejects and the holds a reconciler
 // that ended without its stop left on lo0.
 func TestDarwinStartWithNoReconcilerDeletesWhatACrashLeft(t *testing.T) {
