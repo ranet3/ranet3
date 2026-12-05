@@ -98,17 +98,12 @@ func dialerWasDropped(dial, node context.Context) bool {
 	return dial.Err() != nil && node.Err() == nil
 }
 
-// requestRekey asks for a replacement Child SA, at most one attempt at a time,
-// and reports whether it scheduled an attempt.
-func (t *tunnel) requestRekey(accepted func()) bool {
+// requestRekey asks for a replacement of outbound, where nil names no outbound
+// SA, at most one attempt at a time, and reports whether it scheduled an attempt.
+func (t *tunnel) requestRekey(outbound *esp.OutboundSA, accepted func()) bool {
 	// a replacement already waits to take over, and the session refuses a rekey until the SA it replaces is deleted, so the ask is skipped before it uses the floor, which the ask made once the replacement is canceled needs
-	current := t.sas.Load()
-	if t.rekey == nil || (current != nil && current.replacement != nil) || !t.rekeying.CompareAndSwap(false, true) {
+	if t.rekey == nil || staleAsk(t.sas.Load(), outbound) || !t.rekeying.CompareAndSwap(false, true) {
 		return false
-	}
-	var outbound *esp.OutboundSA
-	if current != nil {
-		outbound = current.outbound
 	}
 	now := int64(time.Since(t.started))
 	previous := t.askedAt.Load()
@@ -118,10 +113,7 @@ func (t *tunnel) requestRekey(accepted func()) bool {
 	}
 	ask := func() {
 		defer t.rekeying.Store(false)
-		// an ask belongs to the outbound SA that queued it, not to its successor
-		// a held replacement also makes the exchange premature
-		if state := t.sas.Load(); (state == nil && outbound != nil) ||
-			(state != nil && (state.outbound != outbound || state.replacement != nil)) {
+		if staleAsk(t.sas.Load(), outbound) {
 			t.askedAt.CompareAndSwap(now, previous)
 			return
 		}
@@ -137,8 +129,18 @@ func (t *tunnel) requestRekey(accepted func()) bool {
 	return true
 }
 
+// staleAsk reports whether an ask for outbound no longer fits state
+func staleAsk(state *tunnelSAs, outbound *esp.OutboundSA) bool {
+	// an ask belongs to the outbound SA that made it, not to its successor
+	// a held replacement also makes the exchange premature
+	if state == nil {
+		return outbound != nil
+	}
+	return state.outbound != outbound || state.replacement != nil
+}
+
 // RFC 7296 section 2.8.1: "To reduce the probability of this happening, the timing of rekeying requests SHOULD be jittered (delayed by a random amount of time after the need for rekeying is noticed)."
-func (t *tunnel) askPastTheMark() func() {
+func (t *tunnel) askPastTheMark(outbound *esp.OutboundSA) func() {
 	// nanoseconds since started plus one, so that zero reads as the mark not yet reached
 	var from atomic.Int64
 	return func() {
@@ -149,7 +151,7 @@ func (t *tunnel) askPastTheMark() func() {
 			return
 		}
 		if now+1 >= at {
-			t.requestRekey(nil)
+			t.requestRekey(outbound, nil)
 		}
 	}
 }
@@ -214,12 +216,13 @@ func (t *tunnel) place(child esp.ChildSA, hold bool) error {
 	if err != nil {
 		return err
 	}
-	out.SetRekeyCallback(t.askPastTheMark())
+	out.SetRekeyCallback(t.askPastTheMark(out))
 	if child.ByteLimit != 0 {
 		var asked atomic.Bool
 		ask := func() bool {
 			if !asked.Load() {
-				t.requestRekey(func() { asked.Store(true) })
+				// either direction asks for out, which rekeys nothing once another SA sends in its place
+				t.requestRekey(out, func() { asked.Store(true) })
 			}
 			return asked.Load()
 		}
@@ -311,7 +314,7 @@ func (t *tunnel) reserve(count int) (netstack.BatchSealer, error) {
 	current := t.sas.Load()
 	if current == nil || current.outbound == nil {
 		// an SA past its lifetime is replaced only by a rekey already running
-		if t.replacing.CompareAndSwap(false, true) && !t.requestRekey(nil) {
+		if t.replacing.CompareAndSwap(false, true) && !t.requestRekey(nil, nil) {
 			t.replacing.Store(false)
 		}
 		return nil, errNoChildSA
@@ -366,7 +369,7 @@ func (t *tunnel) moveOffLimit(current *tunnelSAs, spent func(uint32, uint64)) bo
 	if now := t.sas.Load(); now != nil && now.outbound != current.outbound {
 		moved = true
 	} else {
-		t.requestRekey(nil)
+		t.requestRekey(current.outbound, nil)
 	}
 	if spent != nil {
 		spent(current.outboundSPI, current.outbound.Serial())
