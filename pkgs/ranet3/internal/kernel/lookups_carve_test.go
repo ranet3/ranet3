@@ -62,7 +62,8 @@ func TestHoldCarvedWholeStillFindsAnotherProgramsRule(t *testing.T) {
 // a route inside a carve-out is the host's own only where it is the link's
 // connected route in main or the local route of a held address, out of a live
 // hop on the carve-out's link, so the pass finds another table, another link,
-// another prefix, a gateway, a dead hop or a route that delivers nothing taken
+// another prefix, a gateway, a dead hop, a local route at an address no link
+// holds or a route that delivers nothing taken
 func TestCarveOutAnsweredByAnotherRouteIsTaken(t *testing.T) {
 	lan := prefix("198.51.100.1/25")
 	connected := lan.Masked()
@@ -76,7 +77,7 @@ func TestCarveOutAnsweredByAnotherRouteIsTaken(t *testing.T) {
 		taken  bool
 	}{
 		{"main's connected route out of the link", unicastAnswer(main, connected, "lan0"), false},
-		{"local out of the link", BatchAnswer{Route: MatchedRoute{Prefix: prefix("198.51.100.1/32"), Table: uint32(schema.TableLocal), Type: "local", NextHops: []NextHop{{Device: "lan0"}}}}, false},
+		{"another writer's local route at the probe no link holds", BatchAnswer{Route: MatchedRoute{Prefix: prefix("198.51.100.2/32"), Table: uint32(schema.TableLocal), Type: "local", NextHops: []NextHop{{Device: "lan0"}}}}, true},
 		{"another table out of another link", unicastAnswer(300, connected, "other0"), true},
 		{"another table out of the link", unicastAnswer(300, connected, "lan0"), true},
 		{"main out of another link", unicastAnswer(main, connected, "other0"), true},
@@ -101,6 +102,48 @@ func TestCarveOutAnsweredByAnotherRouteIsTaken(t *testing.T) {
 			err := reconciler.reconcile()
 			lookups := reconciler.Stats().Lookups
 			if (err != nil) != test.taken || len(lookups) != 2 || lookups[0].Taken || lookups[1].Prefix != lan.Masked() || lookups[1].Taken != test.taken {
+				t.Errorf("the pass returned %v and published %+v, want the hold not taken and the carve-out taken %v", err, lookups, test.taken)
+			}
+		})
+	}
+}
+
+// a carve-out whose every address the host holds is asked at its held address,
+// where only the local route on the link that holds it is the host's own
+func TestCarveOutOfHeldAddressesTakesOnlyItsOwnLocalRoute(t *testing.T) {
+	held := prefix("198.51.100.1/32")
+	local := func(device string) BatchAnswer {
+		return BatchAnswer{Route: MatchedRoute{Prefix: held, Table: uint32(schema.TableLocal), Type: "local", NextHops: []NextHop{{Device: device}}}}
+	}
+	for _, test := range []struct {
+		name   string
+		inside BatchAnswer
+		taken  bool
+	}{
+		{"the local route on the link that holds it", local("lan0"), false},
+		{"a local route on another link", local("other0"), true},
+		{"another table out of the link", unicastAnswer(300, held, "lan0"), true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reconciler, _, look := lookingHarness(t, Table{}, Runtime{
+				Overlay: prefixes(prefix("198.51.100.0/24")),
+				Network: func() NetworkState {
+					return NetworkState{IPv4: NetworkFamily{Links: []Link{{Name: "lan0", Prefixes: []netip.Prefix{held}}}}}
+				},
+			})
+			look.answer = func(read RouteRead) BatchAnswer {
+				if read.Destination == held.Addr() {
+					return test.inside
+				}
+				return refused(syscall.EHOSTUNREACH)
+			}
+			err := reconciler.reconcile()
+			want := []RouteRead{{Destination: addr("198.51.100.2")}, {Destination: held.Addr()}}
+			if len(look.asked) != 1 || !slices.Equal(look.asked[0], want) {
+				t.Errorf("the pass asked %v, want %v", look.asked, want)
+			}
+			lookups := reconciler.Stats().Lookups
+			if (err != nil) != test.taken || len(lookups) != 2 || lookups[0].Taken || lookups[1].Prefix != held || lookups[1].Taken != test.taken {
 				t.Errorf("the pass returned %v and published %+v, want the hold not taken and the carve-out taken %v", err, lookups, test.taken)
 			}
 		})

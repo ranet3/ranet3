@@ -139,7 +139,7 @@ func (r *Reconciler) lookUp(network passNetwork) error {
 				asked[i].Answer, asked[i].Taken = judgeLookup(asked[i].Underlay(), answers[i], r.rt.Interface)
 			}
 			if links, ok := carved[i]; ok && asked[i].Taken {
-				asked[i].Taken = !carvedAnswer(answers[i], asked[i].Prefix, links, routed)
+				asked[i].Taken = !carvedAnswer(answers[i], asked[i].Prefix, links, linksHolding(asked[i].Address, network.network), routed)
 			}
 			if asked[i].index != 0 {
 				asked[i].Interface = cmp.Or(answers[i].OIF, strconv.Itoa(asked[i].index))
@@ -260,10 +260,11 @@ func judgeRoute(prefix netip.Prefix, answer BatchAnswer, tun string) (string, bo
 // carvedAnswer says an answer inside the carve-out carve is the host's own
 // route for it, out of a live hop on a link the carve-out is carved for. Where
 // the platform keeps more than one table that is the link's connected route,
-// main's at carve with no gateway, or local's route of an address the host
-// holds. Darwin keeps one table and answers a neighbor by its host route, so
-// there it is any unicast route. Anything else there is another program's
-func carvedAnswer(answer BatchAnswer, carve netip.Prefix, links []string, routed bool) bool {
+// main's at carve with no gateway, or local's route of the probed address on a
+// link of holders, those that hold it. Darwin keeps one table and answers a
+// neighbor by its host route, so there it is any unicast route. Anything else
+// there is another program's
+func carvedAnswer(answer BatchAnswer, carve netip.Prefix, links, holders []string, routed bool) bool {
 	route := answer.Route
 	if answer.Err != nil || len(route.NextHops) == 0 {
 		return false
@@ -276,7 +277,7 @@ func carvedAnswer(answer BatchAnswer, carve netip.Prefix, links []string, routed
 	case routed:
 		return route.Type == "unicast"
 	case route.Type == "local":
-		return route.Table == uint32(schema.TableLocal)
+		return route.Table == uint32(schema.TableLocal) && slices.Contains(holders, hop.Device)
 	case route.Type == "unicast":
 		return route.Table == uint32(schema.TableMain) && route.Prefix == carve && !hop.Gateway.IsValid()
 	}
@@ -287,22 +288,27 @@ func carvedAnswer(answer BatchAnswer, carve netip.Prefix, links []string, routed
 // address that no link of the host holds, since local answers a held address
 // ahead of every rule, and at that first address where the links hold every one
 func carvedAddress(prefix netip.Prefix, network NetworkState) netip.Addr {
-	links := slices.Concat(network.IPv4.Links, network.IPv6.Links)
-	held := func(address netip.Addr) bool {
-		return slices.ContainsFunc(links, func(link Link) bool {
-			return slices.ContainsFunc(link.Prefixes, func(assigned netip.Prefix) bool { return assigned.Addr() == address })
-		})
-	}
 	first := prefix.Addr()
 	if !prefix.IsSingleIP() {
 		first = first.Next()
 	}
 	for address := first; address.IsValid() && prefix.Contains(address); address = address.Next() {
-		if !held(address) {
+		if linksHolding(address, network) == nil {
 			return address
 		}
 	}
 	return first
+}
+
+// linksHolding is each link of the host that holds address itself
+func linksHolding(address netip.Addr, network NetworkState) []string {
+	var out []string
+	for _, link := range slices.Concat(network.IPv4.Links, network.IPv6.Links) {
+		if slices.ContainsFunc(link.Prefixes, func(assigned netip.Prefix) bool { return assigned.Addr() == address }) {
+			out = append(out, link.Name)
+		}
+	}
+	return out
 }
 
 // lookupAddress asks outside every assigned prefix and every carve-out where
