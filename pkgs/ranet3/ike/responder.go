@@ -645,6 +645,7 @@ type authRequest struct {
 // so a repeat is matched on the whole packet, which also keeps a bare header naming a live SPIi, which anyone who opened one knows, from drawing the response at whatever source it claims
 // RFC 7296 section 2.1: "The responder MUST remember each response until it receives a request whose sequence number is larger than or equal to the sequence number in the response plus its window size"
 // the window is 1 until IKE_AUTH, so the IKE_SA_INIT response is forgotten once the IKE_INTERMEDIATE request at Message ID 1 is answered, and a repeat after draws nothing
+// a request under the keys comes from one who read the IKE_SA_INIT answer, so it proves the origin receives there only where no other address drew that answer, and where one did the origin's repeats of an IKE_INTERMEDIATE request are answered as another address's are
 // RFC 9242 section 3.2: "Implementations MUST verify that Message IDs in the IKE_INTERMEDIATE messages they receive actually follow this rule."
 // RFC 9242 section 3.2: "these exchanges MUST be sequential and MUST all be completed before the IKE_AUTH exchange is initiated."
 // RFC 9242 section 5: "Specifications utilizing the Intermediate Exchange MUST NOT allow an unlimited number of these exchanges to take place at the initiator's discretion."
@@ -660,6 +661,8 @@ func (s *Session) awaitAuthRequest(saInitRequest, saInitResponse, ni, nr []byte,
 	// answered counts the IKE_INTERMEDIATE exchanges run, and ctx.lastPeer holds the request of the last one
 	var answered uint32
 	var saInit repeatCredits
+	// elsewhere holds once an address other than the origin drew the IKE_SA_INIT answer
+	elsewhere := false
 	for {
 		raw, source, err := s.mux.RecvIKEFromUntil(deadline)
 		if err != nil {
@@ -675,9 +678,11 @@ func (s *Session) awaitAuthRequest(saInitRequest, saInitResponse, ni, nr []byte,
 		}
 		if header.ExchangeType == IKE_SA_INIT && header.MessageID == 0 && header.SPIResponder == 0 {
 			if answered == 0 {
-				if err := s.answerInitRepeat(&saInit, saInitRequest, saInitResponse, raw, source); err != nil {
+				drew, err := s.answerInitRepeat(&saInit, saInitRequest, saInitResponse, raw, source)
+				if err != nil {
 					return nil, intAuth{}, err
 				}
+				elsewhere = elsewhere || drew && s.moved(source)
 			}
 			continue
 		}
@@ -686,7 +691,7 @@ func (s *Session) awaitAuthRequest(saInitRequest, saInitResponse, ni, nr []byte,
 		}
 		if header.ExchangeType == IKE_INTERMEDIATE && answered > 0 && header.MessageID == answered {
 			if m, err := DecodeMessage(raw); err == nil {
-				if err := s.answerRepeat(ctx, raw, m, source); err != nil {
+				if _, err := s.repeatAnswer(ctx, raw, m, source, elsewhere || s.moved(source)); err != nil {
 					return nil, intAuth{}, err
 				}
 			}
@@ -745,16 +750,19 @@ type answeredRequest struct {
 	response        *transmission
 }
 
-// repeatCredits holds the count and the credits an exchange keeps of the repeats of its request under answerRepeat's rule
-// answers counts the repeats the origin drew the answer with, others holds the credit of each address other than the origin a repeat came from, at most movedCredits of them, and arrivals counts the datagrams those credits took, which orders them
+// repeatCredits holds the counts and the credits an exchange keeps of the repeats of its request under answerRepeat's rule
+// answers counts the repeats the origin drew the answer with, movedAnswers those every other address drew it with together, origin holds the origin's credit, others that of each other address a repeat came from, at most movedCredits of them, and arrivals counts the datagrams those credits took, which orders them
+// every address other than the origin draws within the octets it sent, and the origin does too in the IKE_SA_INIT exchange and in a half-open wait whose IKE_SA_INIT answer another address drew
 type repeatCredits struct {
-	answers  int
-	others   []*credit
-	arrivals int
+	answers      int
+	movedAnswers int
+	origin       credit
+	others       []*credit
+	arrivals     int
 }
 
-// credit is the state an exchange keeps for one address other than the origin that repeats its request
-// octets counts the octets on the wire the address's repeats in the exchange sent that answers there have not spent, repeat gathers its repeat in fragments, and last is the arrival of its last datagram among the exchange's
+// credit is the state an exchange keeps for one address that repeats its request and draws within the octets it sent
+// octets counts the octets on the wire the address's repeats in the exchange sent that answers there have not spent, repeat gathers its repeat in fragments, and last is the arrival of its last datagram among the exchange's, which only an address other than the origin keeps
 type credit struct {
 	from   transport.Endpoint
 	octets int
@@ -773,9 +781,13 @@ func (a *answeredRequest) answered(request *opened, key []byte, response *transm
 	return nil
 }
 
-// account takes octets of a repeat from source, an address other than the origin, into source's credit in the exchange, and returns that credit
-// a repeat from one address never touches another's credit, nor the queue the next request is gathered in
-func (r *repeatCredits) account(source transport.Endpoint, octets int) *credit {
+// account takes octets of a repeat from source, an address that draws within the octets it sent and other than the origin where moved holds, into source's credit in the exchange, and returns that credit
+// a repeat from one address never touches another's credit, nor the queue the next request is gathered in, and one from the origin takes none of the movedCredits places of the others
+func (r *repeatCredits) account(source transport.Endpoint, moved bool, octets int) *credit {
+	if !moved {
+		r.origin.octets += octets
+		return &r.origin
+	}
 	r.arrivals++
 	var c *credit
 	if at := slices.IndexFunc(r.others, func(c *credit) bool { return c.from.AddrPort() == source.AddrPort() }); at >= 0 {
@@ -791,20 +803,25 @@ func (r *repeatCredits) account(source transport.Endpoint, octets int) *credit {
 	return c
 }
 
-// draw reports whether an answer in datagrams carrying octets of IKE message goes to source, and takes it from the origin's count where from is nil and otherwise from from, source's credit
-func (r *repeatCredits) draw(from *credit, source transport.Endpoint, datagrams, octets int) bool {
-	if from == nil {
-		if r.spent() {
-			return false
-		}
-		r.answers++
-		return true
+// draw reports whether an answer in datagrams carrying octets of IKE message goes to source, an address other than the origin where moved holds, and takes it from the origin's count or, where moved holds, the count of the other addresses, and where from is not nil from from, source's credit, too
+// each count stops at maxRetransmitsWhileBusy in the exchange, since a credit bounds the octets of the answers and not how many there are
+// RFC 7296 section 2.4: "Implementations MUST limit the rate at which they take actions based on unprotected messages."
+func (r *repeatCredits) draw(from *credit, moved bool, source transport.Endpoint, datagrams, octets int) bool {
+	count := &r.answers
+	if moved {
+		count = &r.movedAnswers
 	}
-	spent := onWire(source, datagrams, octets)
-	if spent > from.octets {
+	if *count >= maxRetransmitsWhileBusy {
 		return false
 	}
-	from.octets -= spent
+	if from != nil {
+		spent := onWire(source, datagrams, octets)
+		if spent > from.octets {
+			return false
+		}
+		from.octets -= spent
+	}
+	*count++
 	return true
 }
 
@@ -818,54 +835,52 @@ func (s *Session) moved(source transport.Endpoint) bool {
 	return source.AddrPort() != s.mux.Endpoint().AddrPort()
 }
 
-// answerInitRepeat sends response, the IKE_SA_INIT answer, to source where raw repeats request octet for octet, through the account and draw of answerRepeat's rule, c holding the IKE_SA_INIT exchange's count and credits
+// answerInitRepeat sends response, the IKE_SA_INIT answer, to source where raw repeats request octet for octet, through the account and draw of answerRepeat's rule, c holding the IKE_SA_INIT exchange's credits, and reports whether the answer went, whose send may have failed
+// a repeat comes in the clear, and below the cookie thresholds its source proved nothing it receives, so every address, the origin among them, draws the answer only within the octets of its repeats and draw's counts
+// RFC 7296 section 2.4: "Implementations MUST limit the rate at which they take actions based on unprotected messages."
 // RFC 7383 section 2.2: "This implies that messages of the IKE_SA_INIT exchange cannot be fragmented."
 // so the answer goes whole in one datagram, which draw counts as one
 // a send that fails toward another address never ends the handshake, since any datagram can name one, and one toward the origin ends it as the answer's first send does, where answerRepeat ends nothing
-func (s *Session) answerInitRepeat(c *repeatCredits, request, response, raw []byte, source transport.Endpoint) error {
+func (s *Session) answerInitRepeat(c *repeatCredits, request, response, raw []byte, source transport.Endpoint) (bool, error) {
 	if !bytes.Equal(raw, request) {
-		return nil
+		return false, nil
 	}
-	var from *credit
-	if s.moved(source) {
-		from = c.account(source, onWire(source, 1, len(raw)))
+	from := c.account(source, s.moved(source), onWire(source, 1, len(raw)))
+	if !c.draw(from, s.moved(source), source, 1, len(response)) {
+		return false, nil
 	}
-	if !c.draw(from, source, 1, len(response)) {
-		return nil
+	if err := s.mux.SendIKETo(response, source); err != nil && !s.moved(source) {
+		return true, err
 	}
-	if err := s.mux.SendIKETo(response, source); err != nil && from == nil {
-		return err
-	}
-	return nil
+	return true, nil
 }
 
-// answerRepeat sends the answer ctx.lastPeer holds to source where raw, decoded as m, repeats its request, gathering in source's credit a repeat in fragments from anywhere but the origin
-// it is the one rule of every site that resends a kept answer: the half-open wait, whose IKE_SA_INIT exchange answerInitRepeat answers with the same account and draw, Run's dispatch and answerAgain, which is the wait after IKE_AUTH's
+// answerRepeat sends the answer ctx.lastPeer holds to source where raw, decoded as m, repeats its request, gathering in source's credit a repeat in fragments from any address answered as other than the origin
+// it is the one rule of every site that resends a kept answer: the half-open wait, whose IKE_SA_INIT exchange answerInitRepeat answers with the same account and draw, the origin's repeats among those it accounts, Run's dispatch and answerAgain, which is the wait after IKE_AUTH's
 // RFC 7296 section 2.11: "MUST respond to the address and port from which the request was received."
 // the origin is the session's endpoint
 // a responder's endpoint starts at the address and port the IKE_SA_INIT request came from and moves to those of the IKE_AUTH request
-// the IKE_SA_INIT source proved the peer receives there only where this end asked the peer for a cookie
+// the IKE_SA_INIT source proved the peer receives there through a cookie, where this end asked for one, or once a request under the keys came while no other address had drawn the IKE_SA_INIT answer, and the half-open wait answers it as another address where one had
 // an initiator's endpoint stays at the address and port it dialed until Run
 // in Run either end's endpoint moves to where a fresh authenticated request on any IKE SA but one keepReplaced kept, or the authenticated answer to its outstanding request, came from
 // a repeat from the origin is answered on its fragment 1, at most maxRetransmitsWhileBusy times in each exchange, the bound on the sends of one request this end counts, so each counted send of a peer that resends as this end does draws the answer
-// one from any other address and port is answered once all of the request has come from there, and only where the octets of that address's repeats in the exchange cover those of every answer it drew in it
+// one from any other address and port is answered once all of the request has come from there, only where the octets of that address's repeats in the exchange cover those of every answer it drew in it, and at most maxRetransmitsWhileBusy times in each exchange for all such addresses together
 // so an address other than the origin draws no more octets in an exchange than it sent repeating the request, and neither an initiator that holds the keys without having authenticated nor anyone replaying a captured request or fragment can aim more at another address than is sent in that address's name
-// that credit bounds what another address draws, so its answers spend nothing of the origin's count, which a replay sent in the origin's own address and port spends as the origin's own repeats do
+// that credit and that count bound what other addresses draw, so their answers spend nothing of the origin's count, which a replay sent in the origin's own address and port spends as the origin's own repeats do
 // those octets are counted on the wire, where an answer aimed at an address lands, and onWire counts a datagram of either side with its IP header, UDP header and non-ESP marker as path counts one
 // the answer goes within the datagrams that drew it, fragment 1 from the origin and the largest of the set from elsewhere, and its octets are counted as that send cuts it
 // it returns errFragmentLimit once a repeat's fragments pass reassemblyLimit, and nothing for a send that fails, so a repeat from an address that takes nothing never ends the IKE SA, and the peer repeats the request
 func (s *Session) answerRepeat(ctx *ikeContext, raw []byte, m *Message, source transport.Endpoint) error {
-	_, err := s.repeatAnswer(ctx, raw, m, source)
+	_, err := s.repeatAnswer(ctx, raw, m, source, s.moved(source))
 	return err
 }
 
-// repeatAnswer is answerRepeat, and reports whether the repeat drew the answer, whose send may have failed
-func (s *Session) repeatAnswer(ctx *ikeContext, raw []byte, m *Message, source transport.Endpoint) (bool, error) {
+// repeatAnswer is answerRepeat with source answered as an address other than the origin where moved holds, and reports whether the repeat drew the answer, whose send may have failed
+func (s *Session) repeatAnswer(ctx *ikeContext, raw []byte, m *Message, source transport.Endpoint, moved bool) (bool, error) {
 	a := &ctx.lastPeer
 	if a.response == nil {
 		return false, nil
 	}
-	moved := s.moved(source)
 	// ahead of the answer's cut and the path MTU read it takes, which draw would refuse the origin after
 	if !moved && a.spent() {
 		return false, nil
@@ -881,7 +896,7 @@ func (s *Session) repeatAnswer(ctx *ikeContext, raw []byte, m *Message, source t
 			return false, nil
 		}
 		if moved {
-			from = a.account(source, onWire(source, 1, len(raw)))
+			from = a.account(source, s.moved(source), onWire(source, 1, len(raw)))
 		}
 	case !moved:
 		if !s.asksAgain(suite, a.key, raw, m, a.response.request) {
@@ -893,7 +908,7 @@ func (s *Session) repeatAnswer(ctx *ikeContext, raw []byte, m *Message, source t
 		if !s.repeats(suite, a.key, raw, m, a.response.request) {
 			return false, nil
 		}
-		from = a.account(source, onWire(source, 1, len(raw)))
+		from = a.account(source, s.moved(source), onWire(source, 1, len(raw)))
 		message, err := from.repeat.take(suite, a.key, raw, m, time.Now())
 		if err != nil {
 			return false, err
@@ -907,7 +922,7 @@ func (s *Session) repeatAnswer(ctx *ikeContext, raw []byte, m *Message, source t
 		fit = message.largest
 	}
 	threshold, size := s.cutFor(a.response, fit)
-	if datagrams, octets := a.response.carried(size); !a.draw(from, source, datagrams, octets) {
+	if datagrams, octets := a.response.carried(size); !a.draw(from, s.moved(source), source, datagrams, octets) {
 		return false, nil
 	}
 	_, _ = s.sendCut(a.response, threshold, size, s.to(source))

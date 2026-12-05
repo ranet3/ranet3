@@ -1219,7 +1219,7 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 				return false
 			}
 			// a replay can come from any address, so this send says nothing about the path to the peer
-			sent, err := s.repeatAnswer(ctx, raw, outer, source)
+			sent, err := s.repeatAnswer(ctx, raw, outer, source, s.moved(source))
 			if err != nil {
 				s.fragmentLimit(ctx, hdr.MessageID, err)
 				return !kept && !past
