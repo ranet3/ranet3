@@ -131,10 +131,62 @@ func TestLookupAddressSkipsTheNetworkAddressAndEveryAssignedOne(t *testing.T) {
 		{prefix("3fff::/20"), []netip.Prefix{prefix("3fff::1/128")}, addr("3fff::2")},
 		{prefix("3fff::/20"), nil, addr("3fff::1")},
 	} {
-		got, ok := lookupAddress(test.prefix, test.assigned)
+		got, ok := lookupAddress(test.prefix, test.assigned, nil)
 		if got != test.want || ok != test.want.IsValid() {
 			t.Errorf("%s with %v assigned asks %v (%v), want %v", test.prefix, test.assigned, got, ok, test.want)
 		}
+	}
+}
+
+// an overlay lookup asks past every carve-out as it does past an assigned
+// prefix, and where carve-outs leave only an assigned prefix it asks the first
+// address of it no assignment equals
+func TestLookupAddressSkipsEveryCarveOut(t *testing.T) {
+	for _, test := range []struct {
+		prefix   netip.Prefix
+		assigned []netip.Prefix
+		carved   []netip.Prefix
+		want     netip.Addr
+	}{
+		{prefix("198.51.100.0/24"), nil, []netip.Prefix{prefix("198.51.100.0/25")}, addr("198.51.100.128")},
+		{prefix("198.51.100.0/24"), []netip.Prefix{prefix("198.51.100.128/26")}, []netip.Prefix{prefix("198.51.100.0/25")}, addr("198.51.100.192")},
+		{prefix("198.51.100.0/24"), []netip.Prefix{prefix("198.51.100.128/25")}, []netip.Prefix{prefix("198.51.100.0/25")}, addr("198.51.100.129")},
+		{prefix("198.51.100.0/24"), nil, []netip.Prefix{prefix("198.51.100.0/25"), prefix("198.51.100.128/25")}, netip.Addr{}},
+		{prefix("2001:db8::/48"), nil, []netip.Prefix{prefix("2001:db8::/49")}, addr("2001:db8:0:8000::")},
+	} {
+		got, ok := lookupAddress(test.prefix, test.assigned, test.carved)
+		if got != test.want || ok != test.want.IsValid() {
+			t.Errorf("%s with %v assigned and %v carved asks %v (%v), want %v", test.prefix, test.assigned, test.carved, got, ok, test.want)
+		}
+	}
+}
+
+// a link of the host's own inside an overlay prefix is a carve-out its route
+// answers outside the mesh, so the pass asks into the hold past it and the
+// pass stands
+func TestPassAsksIntoTheHoldPastTheHostsOwnLink(t *testing.T) {
+	lan := prefix("198.51.100.1/25")
+	reconciler, _, look := lookingHarness(t, Table{}, Runtime{
+		Overlay: prefixes(prefix("198.51.100.0/24")),
+		Network: func() NetworkState {
+			return NetworkState{IPv4: NetworkFamily{Links: []Link{{Name: "lan0", Prefixes: []netip.Prefix{lan}}}}}
+		},
+	})
+	look.answer = func(read RouteRead) BatchAnswer {
+		if lan.Masked().Contains(read.Destination) {
+			return answeredBy(uint32(schema.TableMain), "lan0")
+		}
+		return refused(syscall.EHOSTUNREACH)
+	}
+	if err := reconciler.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	want := []RouteRead{{Destination: addr("198.51.100.128")}}
+	if len(look.asked) != 1 || !slices.Equal(look.asked[0], want) {
+		t.Errorf("the pass asked %v, want %v", look.asked, want)
+	}
+	if lookups := reconciler.Stats().Lookups; len(lookups) != 1 || lookups[0].Taken {
+		t.Errorf("the pass published %+v, want the hold asked past the link and not taken", lookups)
 	}
 }
 
