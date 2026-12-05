@@ -148,7 +148,7 @@ func TestDrainingSAPastItsByteLifetimeIsLoggedOnce(t *testing.T) {
 		logtest.SetDefault(t, slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn})))
 		mux, _ := lifecycleMuxes(t)
 		current, drained := ChildSA{LocalSPI: 0x10203040}, ChildSA{LocalSPI: 0x11213141}
-		s := &Session{mux: mux, child: current, retired: []childRetirement{{drained.LocalSPI, time.Now().Add(childRetireDelay)}}, childSpent: make(chan struct{}, 1)}
+		s := &Session{mux: mux, child: current, retired: []childRetirement{{spi: drained.LocalSPI, expiresAt: time.Now().Add(childRetireDelay)}}, childSpent: make(chan struct{}, 1)}
 		wakes := 0
 		for range 3 {
 			s.ChildBytesSpent(drained.LocalSPI, drained.Serial)
@@ -269,6 +269,57 @@ func TestRetiredSAsLateSequenceReportIsNotLoggedAsTheLaterSA(t *testing.T) {
 		s.ChildSequenceSpent(first.LocalSPI, first.Serial)
 		if strings.Contains(logged.String(), fmt.Sprintf(" spi=%08x ", later.RemoteSPI)) {
 			t.Errorf("the retired SA's spent sequence space was logged with the later SA's outbound SPI: %q", logged.String())
+		}
+	})(t)
+}
+
+// two SPIs taken in turn by sixteen Child SAs, each replaced SA draining and then retired before its SPI comes back, with every SA retired so far reporting late before each read, leave marks for the SAs the session holds and no others, each matched by SPI and serial
+func TestReusedSPIsKeepMarksOnlyForTheSAsHeld(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		mux, _ := lifecycleMuxes(t)
+		s := &Session{mux: mux, childSpent: make(chan struct{}, 1), childRetireDelay: childRetireDelay}
+		var retired []ChildSA
+		marks := func(step string, held ...ChildSA) {
+			t.Helper()
+			for _, late := range retired {
+				s.ChildBytesSpent(late.LocalSPI, late.Serial)
+			}
+			s.currentChildSpent()
+			s.spentMu.Lock()
+			got := slices.Clone(s.spentSAs)
+			s.spentMu.Unlock()
+			want := make([]spentChild, 0, len(held))
+			for _, sa := range held {
+				want = append(want, spentChild{sa.LocalSPI, sa.Serial})
+			}
+			if len(got) != len(want) || slices.ContainsFunc(want, func(sa spentChild) bool { return !slices.Contains(got, sa) }) {
+				t.Fatalf("%s: the session keeps marks %v, want %v", step, got, want)
+			}
+		}
+		spis := [2]uint32{0x10203040, 0x11213141}
+		var previous ChildSA
+		for i := range uint32(16) {
+			if err := s.replaceChild(ChildSA{LocalSPI: spis[i%2], RemoteSPI: 0x20000000 + i}); err != nil {
+				t.Fatal(err)
+			}
+			current := s.Child()
+			s.ChildBytesSpent(current.LocalSPI, current.Serial)
+			if i == 0 {
+				marks("the first SA", current)
+				previous = current
+				continue
+			}
+			marks(fmt.Sprintf("SA %d and the SA it replaced", i), current, previous)
+			if err := s.retireChild(previous.RemoteSPI); err != nil {
+				t.Fatal(err)
+			}
+			marks(fmt.Sprintf("SA %d and the SA it replaced draining", i), current, previous)
+			time.Sleep(childRetireDelay)
+			if err := s.expireRetiredChildren(time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			retired = append(retired, previous)
+			previous = current
 		}
 	})(t)
 }
