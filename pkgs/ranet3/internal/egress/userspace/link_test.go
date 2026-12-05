@@ -13,6 +13,7 @@ import (
 
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 
 	"ranet3.com/pkgs/ranet3/internal/codel"
@@ -108,6 +109,42 @@ func TestStoppedExitRefusesLateReset(t *testing.T) {
 	waitFor(t, "new packet sent", func() bool { return len(mesh.laidPackets()) != 0 })
 	if laid := mesh.laidPackets(); len(laid) != 1 || !slices.Equal(laid[0], reset) {
 		t.Errorf("sent %d packets after re-enable, want only the new one", len(laid))
+	}
+}
+
+// A stopped link that takes resets takes only the TCP resets the stack sends,
+// counting the rest as refused, until stop, after which it refuses resets too
+func TestStoppedLinkTakesOnlyResetsUntilStoppedAgain(t *testing.T) {
+	l := newLink(testLimits().Link)
+	defer l.Close()
+	refused := 0
+	l.dropStopped = func(n int) { refused += n }
+	write := func(flags byte) (int, tcpip.Error) {
+		raw := tcpSegment(netip.AddrPortFrom(server4, 80), netip.AddrPortFrom(leaf4, 40000), 1, 1, flags, nil)
+		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(raw)})
+		pkt.NetworkHeader().Consume(header.IPv4MinimumSize)
+		pkt.TransportHeader().Consume(header.TCPMinimumSize)
+		var list stack.PacketBufferList
+		list.PushBack(pkt)
+		defer list.DecRef()
+		return l.WritePackets(list)
+	}
+	l.stop()
+	l.takeResets()
+	if n, err := write(tcpACK); n != 0 {
+		t.Errorf("took %d segments that are no reset while taking resets: %v", n, err)
+	}
+	if n, err := write(tcpRST | tcpACK); n != 1 || err != nil {
+		t.Errorf("took %d resets while taking resets: %v", n, err)
+	}
+	if got := l.stop(); got != 1 {
+		t.Errorf("stop dropped %d packets, want the reset it took", got)
+	}
+	if n, err := write(tcpRST | tcpACK); n != 0 {
+		t.Errorf("took %d resets once stopped again: %v", n, err)
+	}
+	if refused != 2 {
+		t.Errorf("counted %d writes refused, want the segment and the reset once stopped again", refused)
 	}
 }
 
