@@ -79,23 +79,39 @@ type fibLooker interface {
 	judge(prefix netip.Prefix, answer BatchAnswer) (string, bool)
 }
 
-func (r *Reconciler) lookUp(carved []netip.Prefix) error {
+func (r *Reconciler) lookUp(network passNetwork) error {
 	if r.look == nil {
 		return nil
 	}
 	routed := r.fib != nil
 	var asked []Lookup
 	var reads []RouteRead
+	// carved holds, by the index of its lookup, the links a lookup inside a
+	// carve-out may end on as the host's own route
+	carved := map[int][]string{}
 	for _, hold := range r.overlayHolds(nil, nil) {
 		if !r.installed[hold] {
 			continue
 		}
-		address, ok := lookupAddress(hold.Destination, r.addresses, carved)
-		if !ok {
-			continue
+		if address, ok := lookupAddress(hold.Destination, r.addresses, network.carved); ok {
+			asked = append(asked, Lookup{Family: familyOf(address), Prefix: hold.Destination, Address: address})
+			reads = append(reads, RouteRead{Destination: address})
 		}
-		asked = append(asked, Lookup{Family: familyOf(address), Prefix: hold.Destination, Address: address})
-		reads = append(reads, RouteRead{Destination: address})
+		for _, carveOut := range network.carveOuts {
+			if !encloses(hold.Destination, carveOut.Prefix) {
+				continue
+			}
+			if at := slices.IndexFunc(asked, func(lookup Lookup) bool { return lookup.Prefix == carveOut.Prefix }); at >= 0 {
+				if !slices.Contains(carved[at], carveOut.Link) {
+					carved[at] = append(carved[at], carveOut.Link)
+				}
+				continue
+			}
+			address := carvedAddress(carveOut.Prefix, network.network)
+			carved[len(asked)] = []string{carveOut.Link}
+			asked = append(asked, Lookup{Family: familyOf(address), Prefix: carveOut.Prefix, Address: address})
+			reads = append(reads, RouteRead{Destination: address})
+		}
 	}
 	if r.rt.Sends != nil && !routed {
 		for _, send := range slices.CompactFunc(slices.SortedFunc(slices.Values(r.rt.Sends()), Send.compare), Send.asksAs) {
@@ -121,6 +137,9 @@ func (r *Reconciler) lookUp(carved []netip.Prefix) error {
 				asked[i].Answer, asked[i].Taken = r.fib.judge(asked[i].Prefix, answers[i])
 			} else {
 				asked[i].Answer, asked[i].Taken = judgeLookup(asked[i].Underlay(), answers[i], r.rt.Interface)
+			}
+			if links, ok := carved[i]; ok && asked[i].Taken {
+				asked[i].Taken = !carvedAnswer(answers[i], asked[i].Prefix, links, routed)
 			}
 			if asked[i].index != 0 {
 				asked[i].Interface = cmp.Or(answers[i].OIF, strconv.Itoa(asked[i].index))
@@ -238,13 +257,61 @@ func judgeRoute(prefix netip.Prefix, answer BatchAnswer, tun string) (string, bo
 	return text, !hold && hop.Device != tun
 }
 
+// carvedAnswer says an answer inside the carve-out carve is the host's own
+// route for it, out of a live hop on a link the carve-out is carved for. Where
+// the platform keeps more than one table that is the link's connected route,
+// main's at carve with no gateway, or local's route of an address the host
+// holds. Darwin keeps one table and answers a neighbor by its host route, so
+// there it is any unicast route. Anything else there is another program's
+func carvedAnswer(answer BatchAnswer, carve netip.Prefix, links []string, routed bool) bool {
+	route := answer.Route
+	if answer.Err != nil || len(route.NextHops) == 0 {
+		return false
+	}
+	hop := route.NextHops[0]
+	if !slices.Contains(links, hop.Device) || hop.Dead || hop.LinkDown {
+		return false
+	}
+	switch {
+	case routed:
+		return route.Type == "unicast"
+	case route.Type == "local":
+		return route.Table == uint32(schema.TableLocal)
+	case route.Type == "unicast":
+		return route.Table == uint32(schema.TableMain) && route.Prefix == carve && !hop.Gateway.IsValid()
+	}
+	return false
+}
+
+// carvedAddress asks inside a carve-out at the first address past its network
+// address that no link of the host holds, since local answers a held address
+// ahead of every rule, and at that first address where the links hold every one
+func carvedAddress(prefix netip.Prefix, network NetworkState) netip.Addr {
+	links := slices.Concat(network.IPv4.Links, network.IPv6.Links)
+	held := func(address netip.Addr) bool {
+		return slices.ContainsFunc(links, func(link Link) bool {
+			return slices.ContainsFunc(link.Prefixes, func(assigned netip.Prefix) bool { return assigned.Addr() == address })
+		})
+	}
+	first := prefix.Addr()
+	if !prefix.IsSingleIP() {
+		first = first.Next()
+	}
+	for address := first; address.IsValid() && prefix.Contains(address); address = address.Next() {
+		if !held(address) {
+			return address
+		}
+	}
+	return first
+}
+
 // lookupAddress asks outside every assigned prefix and every carve-out where
 // prefix has room, since local answers an assigned address ahead of every rule
 // and main the rest of an assigned prefix, with forwarding on IPv6 local holds
 // the subnet-router anycast address of each assigned prefix too, and a
-// carve-out is a link of the host's own that its route answers outside the
-// mesh by design. A prefix whose every address is carved or assigned itself
-// asks none
+// carve-out, which a pass asks apart, is a link of the host's own that its
+// route answers outside the mesh. A prefix whose every address is carved or
+// assigned itself asks none
 func lookupAddress(prefix netip.Prefix, assigned, carved []netip.Prefix) (netip.Addr, bool) {
 	first := prefix.Addr()
 	if !prefix.IsSingleIP() {
