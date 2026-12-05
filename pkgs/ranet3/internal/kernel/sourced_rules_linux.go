@@ -117,6 +117,12 @@ func sourcedPeerRules(destinations []schema.Prefix, networks map[netip.Prefix]st
 	return peers
 }
 
+// sourcedWritable reports whether the mirror can hold an entry at destination.
+// Defaults and other prefixes that capture the machine never enter it.
+func sourcedWritable(destination netip.Prefix, overlay []schema.Prefix) bool {
+	return destination.IsValid() && destination.Addr().Is6() && !schema.CapturesTheMachine(destination, overlay)
+}
+
 // sourcedMirrors preserves each whole nondefault original entry, even when
 // only a part of it intersects a named destination. The table's later lookup
 // must still see broader peer, hold and source-specific entries as written.
@@ -124,8 +130,7 @@ func sourcedPeerRules(destinations []schema.Prefix, networks map[netip.Prefix]st
 func sourcedMirrors(destinations []schema.Prefix, desired []Route, overlay []schema.Prefix) iter.Seq[Route] {
 	return func(yield func(Route) bool) {
 		for _, route := range desired {
-			if !route.Destination.IsValid() || !route.Destination.Addr().Is6() || route.Cover ||
-				schema.CapturesTheMachine(route.Destination, overlay) {
+			if route.Cover || !sourcedWritable(route.Destination, overlay) {
 				continue
 			}
 			for _, destination := range destinations {
