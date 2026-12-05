@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
+	"slices"
 
 	"golang.org/x/net/route"
 	"golang.org/x/sys/unix"
@@ -232,6 +234,14 @@ func (runningKernel) Assign(add bool, device string, prefix netip.Prefix) error 
 	if err != nil {
 		return err
 	}
+	// SIOCAIFADDR rewrites an IPv4 entry already at the address and answers as for a new one, so only its event says which it did
+	var events *os.File
+	if add && family == unix.AF_INET {
+		if events, err = openKernelEvents(); err != nil {
+			return err
+		}
+		defer events.Close()
+	}
 	fd, err := controlSocket(family)
 	if err != nil {
 		return err
@@ -240,5 +250,48 @@ func (runningKernel) Assign(add bool, device string, prefix netip.Prefix) error 
 	if err := ioctlRequest(fd, number, request); err != nil {
 		return fmt.Errorf("%s on %s: %w", name, device, err)
 	}
+	if events == nil {
+		return nil
+	}
+	posted, err := queuedEvents(events)
+	if err != nil {
+		return fmt.Errorf("%s on %s: read the kernel's events: %w", name, device, err)
+	}
+	if !assignedAnew(posted, device, prefix.Addr()) {
+		return fmt.Errorf("%s on %s: %w", name, device, errAssignedOver)
+	}
 	return nil
+}
+
+// errAssignedOver is an IPv4 assignment no kernel event proves new, which may have rewritten another writer's entry at the address
+var errAssignedOver = errors.New("the kernel did not report the address as new, so this process does not own it")
+
+// queuedEvents reads every event the kernel has queued on events, a nonblocking kernel event socket, and waits for none
+// kev_post_msg queues an event on each socket before the call that posted it returns
+func queuedEvents(events *os.File) ([][]byte, error) {
+	conn, err := events.SyscallConn()
+	if err != nil {
+		return nil, err
+	}
+	var (
+		out     [][]byte
+		readErr error
+	)
+	buf := make([]byte, eventReadSize)
+	err = conn.Read(func(fd uintptr) bool {
+		for {
+			n, err := unix.Read(int(fd), buf)
+			switch {
+			case errors.Is(err, unix.EINTR):
+				continue
+			case errors.Is(err, unix.EAGAIN):
+				return true
+			case err != nil || n == 0:
+				readErr = err
+				return true
+			}
+			out = append(out, slices.Clone(buf[:n]))
+		}
+	})
+	return out, errors.Join(err, readErr)
 }
