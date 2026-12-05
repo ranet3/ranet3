@@ -51,6 +51,13 @@ const (
 	darwinKEVHeader = 24
 	// darwinNetEventData is sizeof(struct net_event_data): if_family, if_unit, and if_name of IFNAMSIZ bytes
 	darwinNetEventData = 24
+	// darwinKEVCode is the offset of event_code in struct kern_event_msg, and darwinKEVInetAddress that of ia_addr in an event of the inet
+	// subclass, whose struct kev_in_data puts it after its struct net_event_data
+	darwinKEVCode        = 20
+	darwinKEVInetAddress = darwinKEVHeader + darwinNetEventData
+	// darwinKEVInetNewAddr is KEV_INET_NEW_ADDR, which SIOCAIFADDR posts for an entry it allocated, where it posts KEV_INET_CHANGED_ADDR
+	// for one it found at the address and rewrote (netinet/in.c, inctl_ifaddr)
+	darwinKEVInetNewAddr = 1
 )
 
 // kernelEvent is the header of one struct kern_event_msg
@@ -101,6 +108,30 @@ func kernelEventWakes(raw []byte, mesh string) bool {
 		return true
 	}
 	return event.movesLink() && (mesh == "" || event.link != mesh)
+}
+
+// assignedAnew reports whether the events read off a kernel event socket opened before one SIOCAIFADDR of address on link prove that the
+// ioctl allocated the address there: exactly one event of the inet subclass names the address on the link, and it is KEV_INET_NEW_ADDR
+// any other event naming it there is another writer's or the ioctl's own over an entry already there, and a read that does not decode or
+// an event the full socket dropped proves nothing (bsd/kern/kern_event.c, kev_post_msg_internal)
+func assignedAnew(events [][]byte, link string, address netip.Addr) bool {
+	news, others := 0, 0
+	for _, raw := range events {
+		event, ok := decodeKernelEvent(raw)
+		if !ok {
+			return false
+		}
+		if event.subclass != darwinKEVInet || event.link != link || len(raw) < darwinKEVInetAddress+4 ||
+			netip.AddrFrom4([4]byte(raw[darwinKEVInetAddress:])) != address {
+			continue
+		}
+		if binary.NativeEndian.Uint32(raw[darwinKEVCode:]) == darwinKEVInetNewAddr {
+			news++
+		} else {
+			others++
+		}
+	}
+	return news == 1 && others == 0
 }
 
 // decodeAddrMessage reads one RTM_NEWADDR of darwin's address dump: the interface's index, and the address under the length of its netmask with
