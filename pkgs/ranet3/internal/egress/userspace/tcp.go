@@ -72,9 +72,12 @@ type tcpRelay struct {
 	// created is nil but in a test, which pauses after the leaf endpoint
 	// sends its SYN-ACK and before it enters the relay's flow set
 	created func()
-	// joining is nil but in a test, which learns that a stop has begun to
-	// wait for the handshakes under way
+	// joining is nil but in a test, which a stop calls as it begins to wait
+	// for the handshakes under way, before it reads which those are
 	joining func()
+	// resetting is nil but in a test, which pauses an accept that found its
+	// relay withdrawn between its claim and its endpoint's reset
+	resetting func()
 }
 
 func newTCPRelay(x *Exit) *tcpRelay {
@@ -240,7 +243,7 @@ func (r *tcpRelay) accept(req *tcp.ForwarderRequest) {
 			r.end(id, leaf.Addr(), true, false, nil)
 		}
 		r.mappings.release(mapping)
-		close(h.done)
+		r.settle(h)
 		return
 	}
 	req.Complete(false)
@@ -249,8 +252,10 @@ func (r *tcpRelay) accept(req *tcp.ForwarderRequest) {
 	}
 	ep.SocketOptions().SetKeepAlive(true)
 	f := &tcpFlow{ep: ep, queue: &queue, conn: conn, copies: &r.copies, holds: r.holds, ipv6: leaf.Addr().Is6()}
+	// h stays among the handshakes until settle, after the reset, so a join
+	// that begins once the claim is made still waits for the reset
 	r.mu.Lock()
-	delete(r.handshakes, h)
+	h.claimed = true
 	delete(r.dialing, id)
 	r.dials--
 	withdrawn := ctx.Err() != nil
@@ -259,11 +264,14 @@ func (r *tcpRelay) accept(req *tcp.ForwarderRequest) {
 	}
 	r.mu.Unlock()
 	if withdrawn {
+		if r.resetting != nil {
+			r.resetting()
+		}
 		// where a join abandoned the handshake it reset the host socket
 		// already, which reset finds closed, leaving the leaf's reset
 		f.reset()
 	}
-	close(h.done)
+	r.settle(h)
 	if !withdrawn {
 		f.relay()
 	}
@@ -590,24 +598,35 @@ func (r *tcpRelay) resume() {
 	}
 }
 
-// handshake is a leaf's handshake under way, from its dial's end until
-// CreateEndpoint returns: conn is the dial's host socket, done closes once the
-// handshake's endpoint is registered, reset or failed, and abandoned, under
-// tcpRelay.mu, marks one whose host socket a join reset as it stopped waiting
+// handshake is a leaf's handshake under way, from its dial's end until its
+// endpoint is registered, reset or failed, when settle closes done: conn is
+// the dial's host socket, and under tcpRelay.mu claimed marks one whose
+// CreateEndpoint has returned, which a join waits for whatever its bound, and
+// abandoned one whose host socket a join reset as it stopped waiting
 type handshake struct {
 	conn      *net.TCPConn
 	done      chan struct{}
+	claimed   bool
 	abandoned bool
 }
 
-// claim takes h out of join's reach once its CreateEndpoint has returned, and
-// reports whether its host socket is still the accept's, false where a join
-// abandoned the handshake and reset that socket
+// claim marks h's CreateEndpoint returned, so a join waits for it to settle,
+// and reports whether its host socket is still the accept's, false where a
+// join abandoned the handshake and reset that socket
 func (r *tcpRelay) claim(h *handshake) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.handshakes, h)
+	h.claimed = true
 	return !h.abandoned
+}
+
+// settle takes h out of the handshakes a join waits for once its endpoint is
+// registered, reset or failed, and closes done
+func (r *tcpRelay) settle(h *handshake) {
+	r.mu.Lock()
+	delete(r.handshakes, h)
+	r.mu.Unlock()
+	close(h.done)
 }
 
 // join waits for each handshake under way at a withdrawal's cancel until its
@@ -625,15 +644,15 @@ func (r *tcpRelay) claim(h *handshake) bool {
 // handshake, and accept resets the endpoint then. Otherwise the leaf's own
 // timeout ends it.
 func (r *tcpRelay) join(wait time.Duration) {
+	if r.joining != nil {
+		r.joining()
+	}
 	r.mu.Lock()
 	pending := make([]*handshake, 0, len(r.handshakes))
 	for h := range r.handshakes {
 		pending = append(pending, h)
 	}
 	r.mu.Unlock()
-	if r.joining != nil {
-		r.joining()
-	}
 	if len(pending) == 0 {
 		return
 	}
@@ -653,7 +672,7 @@ waiting:
 	var claimed []*handshake
 	r.mu.Lock()
 	for _, h := range left {
-		if _, under := r.handshakes[h]; under {
+		if _, under := r.handshakes[h]; under && !h.claimed {
 			delete(r.handshakes, h)
 			h.abandoned = true
 			abandoned = append(abandoned, h.conn)
@@ -665,8 +684,8 @@ waiting:
 	for _, conn := range abandoned {
 		resetHost(conn)
 	}
-	// a handshake claimed past the bound has its CreateEndpoint behind it, and
-	// only its reset or its end step left
+	// a handshake claimed or settled by the bound has its CreateEndpoint
+	// behind it, and only its reset or its end step left
 	for _, h := range claimed {
 		<-h.done
 	}
