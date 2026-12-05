@@ -607,11 +607,17 @@ proves the entry new. It keeps the socket until the delete, which it skips once
 an event names the address or any event was missed. `SIOCAIFADDR_IN6` posts no
 event for an entry it makes or rewrites, only `KEV_INET6_NEW_USER_ADDR` once
 duplicate address detection ends. So for IPv6 the reconciler opens the socket
-first, reads it, lists the utun last, right before the ioctl, and owns the
-address when no event named it from the opening through the ioctl and none was
-missed. It keeps the socket until the delete, which it skips once a delete of
-the address or a missed event shows, and the end of duplicate address detection
-leaves the entry its own.
+first, reads it, and lists the utun last, right before the ioctl, refusing an
+address that listing shows. Another writer's assignment between that listing and
+the ioctl is still rewritten unseen, so nothing proves an IPv6 entry new. The
+reconciler owns an IPv6 address only on a utun the daemon created and holds
+open, whose addresses are its own and go away with it, and only when no event
+named the address from the opening through the ioctl and none was missed. It
+keeps the socket until the delete, which it skips once a delete of the address
+or a missed event shows, and the end of duplicate address detection leaves the
+entry its own. On any other device it owns no IPv6 address, logs
+`kernel assigned an address it cannot prove it created, so it never removes it`
+with the address, and leaves it there until the device goes.
 
 What remains is the gap between one read of the kernel and the next write. On
 Linux another writer's delete and add of the prefix between the last read of the
@@ -619,8 +625,11 @@ notifications and the delete goes unseen. On macOS another writer's assignment
 between the last read and the ioctl is rewritten to the reconciler's length. For
 IPv4 the ioctl's own events show it, so the reconciler does not own the entry.
 For IPv6 nothing shows it, so an assignment between the listing and the ioctl,
-one call apart, is rewritten and owned. Another writer's delete and assignment
-of the address between the last read of its events and the delete goes unseen.
+one call apart, is rewritten, and owned only on the daemon's own utun, which no
+other writer has a reason to configure. That stays so until macOS offers an
+exclusive IPv6 assignment or an event posted as the ioctl makes an entry.
+Another writer's delete and assignment of the address between the last read of
+its events and the delete goes unseen.
 
 Only a tun the operator created outlives the process. An instance killed
 outright leaves its addresses on such a device. The next instance finds them

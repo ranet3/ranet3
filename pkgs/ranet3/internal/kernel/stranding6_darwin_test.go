@@ -192,7 +192,7 @@ func testTUNPlatform(t *testing.T, name string) *routePlatform {
 	t.Helper()
 	opened, err := newPlatform(
 		Table{ID: DefaultTable, Proto: DefaultProtocol}.WithMode(&ExitMode{}),
-		Runtime{Interface: name})
+		Runtime{Interface: name, OwnsDevice: true})
 	if err != nil {
 		t.Fatal(err)
 	}

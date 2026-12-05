@@ -1695,9 +1695,11 @@ right before the delete: on Linux the exclusive add, the address notifications
 from before the add until the delete, and for IPv4 the creation stamp the kernel
 echoes to its request, and on macOS, where no assignment is exclusive, a listing
 right before the assignment and the kernel's address events from before it until
-the delete, for IPv4 with the assignment's own new address event. A write of
-another writer's in the gap between one such read and the next write is the
-window that remains, which
+the delete, for IPv4 with the assignment's own new address event. An IPv6
+address on macOS is its own only on the utun the daemon created and holds open,
+since no event proves an IPv6 entry new, and on any other device it never owns
+one. A write of another writer's in the gap between one such read and the next
+write is the window that remains, which
 [addresses and the tun](coexistence.md#addresses-and-the-tun) spells out.
 [Sharing a host](coexistence.md) describes the rules in full.
 

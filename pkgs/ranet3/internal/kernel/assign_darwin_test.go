@@ -92,13 +92,14 @@ func assignAsAnotherWriter(t *testing.T, device string, prefix netip.Prefix) {
 	}
 }
 
-// addressReconciler is a reconciler that assigns address on a test utun of its own, through host where one is given
-func addressReconciler(t *testing.T, address netip.Prefix, host Host) (*Reconciler, platform) {
+// addressReconciler is a reconciler that assigns address on a test utun of its own, through host where one is given, which its
+// runtime presents as the process's own where owns is set and as a device another writer may configure otherwise
+func addressReconciler(t *testing.T, address netip.Prefix, host Host, owns bool) (*Reconciler, platform) {
 	t.Helper()
 	device := createUTUN(t)
 	setInterfaceUp(t, device)
 	tbl := (Table{ID: DefaultTable, Proto: DefaultProtocol, Addresses: prefixes(address)}).Normalized()
-	rt := Runtime{Interface: device, Host: host}
+	rt := Runtime{Interface: device, OwnsDevice: owns, Host: host}
 	plat, err := newPlatform(tbl, rt)
 	if err != nil {
 		t.Fatalf("open the darwin platform on %s: %v", device, err)
@@ -126,7 +127,7 @@ func utunHolding(t *testing.T, plat platform, address netip.Addr) netip.Prefix {
 func TestDarwinAssignmentOfANewAddressIsClaimedAndRemoved(t *testing.T) {
 	requireNetTest(t)
 	ours := prefix("198.19.255.77/32")
-	r, plat := addressReconciler(t, ours, nil)
+	r, plat := addressReconciler(t, ours, nil, true)
 	if _, _, err := r.applyAddresses(); err != nil {
 		t.Fatalf("assign %s: %v", ours, err)
 	}
@@ -142,8 +143,8 @@ func TestDarwinAssignmentOfANewAddressIsClaimedAndRemoved(t *testing.T) {
 }
 
 // another writer assigns the address at another length between the reconciler's listing and its assignment, before the platform's
-// own listing ahead of the ioctl: the platform refuses the assignment, the reconciler owns nothing, and the other writer's entry keeps
-// its length through the withdrawal, of either family
+// own listing ahead of the ioctl: the platform refuses the assignment even on a utun of the process's own, the reconciler owns
+// nothing, and the other writer's entry keeps its length through the withdrawal, of either family
 func TestDarwinAssignmentOfAnAddressAnotherWriterTookIsRefused(t *testing.T) {
 	requireNetTest(t)
 	for _, family := range []struct {
@@ -154,7 +155,7 @@ func TestDarwinAssignmentOfAnAddressAnotherWriterTookIsRefused(t *testing.T) {
 		{"ipv6", prefix("2001:db8:fe::79/128"), prefix("2001:db8:fe::79/64")},
 	} {
 		t.Run(family.name, func(t *testing.T) {
-			r, plat := addressReconciler(t, family.ours, nil)
+			r, plat := addressReconciler(t, family.ours, nil, true)
 			r.use(&racedPlatform{routePlatform: plat.(*routePlatform), t: t, foreign: family.foreign})
 			if _, _, err := r.applyAddresses(); !errors.Is(err, errAddressHeld) {
 				t.Errorf("the assignment over another writer's %s answered %v, want %v", family.foreign, err, errAddressHeld)
@@ -173,33 +174,42 @@ func TestDarwinAssignmentOfAnAddressAnotherWriterTookIsRefused(t *testing.T) {
 }
 
 // another writer assigns the address right after the platform's listing ahead of its ioctl returns, inside the window that listing
-// leaves: for IPv4 the read of the kernel's events right before the ioctl finds that writer's KEV_INET_NEW_ADDR and refuses with no
-// ioctl, so its entry keeps its length. IPv6, which posts no such event, lists the device last, right before its ioctl, and leaves
-// this window unseen, as AddAddr says.
+// leaves. For IPv4 the read of the kernel's events right before the ioctl finds that writer's KEV_INET_NEW_ADDR and refuses with no
+// ioctl, so its entry keeps its length. IPv6 lists the device last, right before its ioctl, and posts no such event, so the ioctl
+// rewrites the entry unseen. On a device the process does not own the reconciler owns nothing it cannot prove it made and the
+// withdrawal leaves that writer's entry, and on a utun of the process's own, whose addresses are its own, it owns the address and the
+// withdrawal takes it off
 func TestDarwinAssignmentRacedAfterItsListingLeavesTheOtherWritersEntry(t *testing.T) {
 	requireNetTest(t)
-	for _, family := range []struct {
+	for _, arm := range []struct {
 		name          string
 		ours, foreign netip.Prefix
+		owns          bool
 		refused       error
 	}{
-		{"ipv4", prefix("198.19.255.82/32"), prefix("198.19.255.82/24"), errAddressHeld},
+		{"ipv4", prefix("198.19.255.82/32"), prefix("198.19.255.82/24"), false, errAddressHeld},
+		{"ipv6 on a shared device", prefix("2001:db8:fe::82/128"), prefix("2001:db8:fe::82/128"), false, nil},
+		{"ipv6 on its own utun", prefix("2001:db8:fe::82/128"), prefix("2001:db8:fe::82/128"), true, nil},
 	} {
-		t.Run(family.name, func(t *testing.T) {
-			host := &racedHost{t: t, foreign: family.foreign}
-			r, plat := addressReconciler(t, family.ours, host)
+		t.Run(arm.name, func(t *testing.T) {
+			host := &racedHost{t: t, foreign: arm.foreign}
+			r, plat := addressReconciler(t, arm.ours, host, arm.owns)
 			r.use(&armedPlatform{routePlatform: plat.(*routePlatform), host: host})
-			if _, _, err := r.applyAddresses(); !errors.Is(err, family.refused) {
-				t.Errorf("the assignment raced by another writer's %s answered %v, want %v", family.foreign, err, family.refused)
+			if _, _, err := r.applyAddresses(); !errors.Is(err, arm.refused) {
+				t.Errorf("the assignment raced by another writer's %s answered %v, want %v", arm.foreign, err, arm.refused)
 			}
-			if r.owned[family.ours] {
-				t.Errorf("the reconciler owns %s, which another writer assigned inside its window", family.ours)
+			if r.owned[arm.ours] != arm.owns {
+				t.Errorf("the reconciler owns %s %t, want %t", arm.ours, r.owned[arm.ours], arm.owns)
 			}
 			if err := r.withdraw(nil); err != nil {
 				t.Fatalf("withdraw: %v", err)
 			}
-			if held := utunHolding(t, plat, family.ours.Addr()); held != family.foreign {
-				t.Fatalf("the utun holds %v after the withdrawal, want another writer's %s", held, family.foreign)
+			held := utunHolding(t, plat, arm.ours.Addr())
+			if arm.owns && held.IsValid() {
+				t.Fatalf("the withdrawal left %s on the process's own utun", held)
+			}
+			if !arm.owns && held != arm.foreign {
+				t.Fatalf("the utun holds %v after the withdrawal, want another writer's %s", held, arm.foreign)
 			}
 		})
 	}
@@ -214,7 +224,7 @@ func TestDarwinAssignmentOverAnotherWritersAddressIsNotClaimed(t *testing.T) {
 	ours := prefix("198.19.255.78/32")
 	foreign := netip.PrefixFrom(ours.Addr(), 24)
 	host := &racedHost{t: t, foreign: foreign, atIoctl: true}
-	r, plat := addressReconciler(t, ours, host)
+	r, plat := addressReconciler(t, ours, host, false)
 	r.use(&armedPlatform{routePlatform: plat.(*routePlatform), host: host})
 	if _, _, err := r.applyAddresses(); err != nil {
 		t.Errorf("the assignment over another writer's %s: %v", foreign, err)
@@ -236,7 +246,7 @@ func TestDarwinAssignmentOverAnotherWritersAddressIsNotClaimed(t *testing.T) {
 func TestDarwinWithdrawalLeavesAnAddressRecreatedSinceItsClaim(t *testing.T) {
 	requireNetTest(t)
 	ours := prefix("198.19.255.81/32")
-	r, plat := addressReconciler(t, ours, nil)
+	r, plat := addressReconciler(t, ours, nil, true)
 	if _, _, err := r.applyAddresses(); err != nil || !r.owned[ours] {
 		t.Fatalf("the first pass assigned %s and owns it %t: %v", ours, r.owned[ours], err)
 	}
@@ -261,7 +271,7 @@ func TestDarwinWithdrawalLeavesAnAddressRecreatedSinceItsClaim(t *testing.T) {
 func TestDarwinIPv6AssignmentIsClaimedAndRemovedAfterItsDAD(t *testing.T) {
 	requireNetTest(t)
 	ours := prefix("2001:db8:77::77/128")
-	r, plat := addressReconciler(t, ours, nil)
+	r, plat := addressReconciler(t, ours, nil, true)
 	if _, _, err := r.applyAddresses(); err != nil {
 		t.Fatalf("assign %s: %v", ours, err)
 	}
@@ -280,12 +290,37 @@ func TestDarwinIPv6AssignmentIsClaimedAndRemovedAfterItsDAD(t *testing.T) {
 	}
 }
 
+// on a device the process does not own nothing proves an IPv6 entry it assigned new, so the reconciler owns none, warns of the
+// address by name, and the withdrawal leaves it
+func TestDarwinIPv6AssignmentOnASharedDeviceIsLeftWithAWarning(t *testing.T) {
+	requireNetTest(t)
+	logs := captureKernelLogs(t)
+	ours := prefix("2001:db8:77::77/128")
+	r, plat := addressReconciler(t, ours, nil, false)
+	if _, _, err := r.applyAddresses(); err != nil {
+		t.Fatalf("assign %s: %v", ours, err)
+	}
+	if r.owned[ours] {
+		t.Fatalf("the reconciler owns %s on a device it does not own", ours)
+	}
+	warned := logRecord(t, logs, "kernel assigned an address it cannot prove it created, so it never removes it")
+	if warned == nil || warned["address"] != ours.String() {
+		t.Errorf("the warning for %s is %v", ours, warned)
+	}
+	if err := r.withdraw(nil); err != nil {
+		t.Fatalf("withdraw: %v", err)
+	}
+	if held := utunHolding(t, plat, ours.Addr()); held != ours {
+		t.Fatalf("the utun holds %v after the withdrawal, want %s left in place", held, ours)
+	}
+}
+
 // another writer deletes the reconciler's IPv6 address and assigns it again between two of its listings, which then read alike: the
 // custody socket kept since the claim holds that writer's KEV_INET6_ADDR_DELETED, so the withdrawal leaves the new entry
 func TestDarwinWithdrawalLeavesAnIPv6AddressRecreatedSinceItsClaim(t *testing.T) {
 	requireNetTest(t)
 	ours := prefix("2001:db8:77::77/128")
-	r, plat := addressReconciler(t, ours, nil)
+	r, plat := addressReconciler(t, ours, nil, true)
 	if _, _, err := r.applyAddresses(); err != nil || !r.owned[ours] {
 		t.Fatalf("the first pass assigned %s and owns it %t: %v", ours, r.owned[ours], err)
 	}
@@ -310,7 +345,7 @@ func TestDarwinWithdrawalLeavesAnIPv6AddressRecreatedSinceItsClaim(t *testing.T)
 func TestDarwinWithdrawalAfterAnEventMissedASocketLeavesTheAddress(t *testing.T) {
 	requireNetTest(t)
 	ours := prefix("198.19.255.83/32")
-	r, plat := addressReconciler(t, ours, nil)
+	r, plat := addressReconciler(t, ours, nil, true)
 	if _, _, err := r.applyAddresses(); err != nil || !r.owned[ours] {
 		t.Fatalf("the first pass assigned %s and owns it %t: %v", ours, r.owned[ours], err)
 	}
@@ -334,7 +369,7 @@ func TestDarwinWithdrawalAfterAnEventMissedASocketLeavesTheAddress(t *testing.T)
 func TestDarwinAssignmentWhileAnEventMissedASocketIsNotClaimed(t *testing.T) {
 	requireNetTest(t)
 	ours := prefix("198.19.255.80/32")
-	r, plat := addressReconciler(t, ours, nil)
+	r, plat := addressReconciler(t, ours, nil, true)
 	full, err := openKernelEvents()
 	if err != nil {
 		t.Fatal(err)

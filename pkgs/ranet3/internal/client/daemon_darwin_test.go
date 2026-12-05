@@ -161,6 +161,8 @@ func tryDaemon(t *testing.T, cfg *config.Config, host *recordedKernel) (*daemon,
 	// The device the mesh actually got, which the file cannot say and which
 	// the reconciler is handed rather than told.
 	mesh.Name = "mesh0"
+	// a darwin daemon's mesh is a utun it made and holds open
+	mesh.Created = true
 	t.Cleanup(mesh.Close)
 
 	node, err := newClient(cfg, privateKey, loaded.Index, mesh, host, nil)

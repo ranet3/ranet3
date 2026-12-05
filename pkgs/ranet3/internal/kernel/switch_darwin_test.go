@@ -150,10 +150,11 @@ func newKillRig(t *testing.T, options killRigOptions) *killRig {
 		overlay = options.overlay
 	}
 	runtime := Runtime{
-		Interface: name,
-		Overlay:   overlay,
-		Sessions:  func() int { return int(rig.live.Load()) },
-		Network:   options.network,
+		Interface:  name,
+		OwnsDevice: true,
+		Overlay:    overlay,
+		Sessions:   func() int { return int(rig.live.Load()) },
+		Network:    options.network,
 	}
 	if options.selection {
 		rig.selection = openTestSelection(t, nil, name)
@@ -529,7 +530,7 @@ func TestDarwinRunReadsItsHostRoutesBack(t *testing.T) {
 	index := interfaceIndex(t, name)
 	mesh := netstack.NewRouteTable()
 	table := Table{ID: DefaultTable, Proto: DefaultProtocol, Addresses: killAddresses, Reconcile: schema.Duration(time.Minute)}
-	reconciler, err := New(table, Runtime{Interface: name, Overlay: killFullOverlay}, mesh)
+	reconciler, err := New(table, Runtime{Interface: name, OwnsDevice: true, Overlay: killFullOverlay}, mesh)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -614,7 +615,7 @@ func TestDarwinRunWritesNoHoldAtItsOwnAddresses(t *testing.T) {
 		mesh.Set(netip.Prefix{}, own, netstack.Local)
 	}
 	table := Table{ID: DefaultTable, Proto: DefaultProtocol, Addresses: prefixes(killOwn...), Reconcile: schema.Duration(time.Minute)}
-	reconciler, err := New(table, Runtime{Interface: name, Overlay: killOverlay}, mesh)
+	reconciler, err := New(table, Runtime{Interface: name, OwnsDevice: true, Overlay: killOverlay}, mesh)
 	if err != nil {
 		t.Fatal(err)
 	}

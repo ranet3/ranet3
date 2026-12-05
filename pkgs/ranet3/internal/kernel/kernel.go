@@ -177,6 +177,15 @@ type Runtime struct {
 	// Interface is the TUN device every installed route points at, named as
 	// the kernel named it (netstack.Mesh.Name, not the requested name).
 	Interface string
+	// OwnsDevice says this process created Interface and holds it open, a
+	// utun darwin's control made anew (netstack.Mesh.Created), which goes away
+	// with every address on it when the process closes it and which no other
+	// writer has a reason to configure. darwin claims an IPv6 address it
+	// assigned there on a listing right before the ioctl, since no kernel event
+	// proves an IPv6 entry new, and on any other device leaves every IPv6
+	// address it assigned unclaimed, so it never removes one. linux proves its
+	// own entries and reads this never.
+	OwnsDevice bool
 	// Underlay names the addresses this node's own transport has to keep
 	// reaching, the trust document's literal endpoints and each running
 	// dialer's last resolved address. A pass beside a Selection asks once,
