@@ -45,6 +45,25 @@ type Host interface {
 	Watch(index, skip int) (Watcher, error)
 	// Assign puts prefix on device, or takes it off again.
 	Assign(add bool, device string, prefix netip.Prefix) error
+	// AddressEvents opens a reader of the kernel events an assignment of the
+	// family of address posts on any interface from now on, which the darwin
+	// backend proves an assignment of its own new by and watches an address of
+	// its own through until it deletes it. The caller closes it.
+	AddressEvents(address netip.Addr) (AddressEvents, error)
+}
+
+// AddressEvents reads the kernel events of the network class that a Host's
+// assignments of one family post, those of the inet subclass for IPv4 and of
+// the inet6 subclass for IPv6.
+type AddressEvents interface {
+	// Read returns every event queued since the last read, each in the wire
+	// form of struct kern_event_msg, and waits for none.
+	Read() ([][]byte, error)
+	// Missed is how many events have missed a socket of the machine for want
+	// of room or memory since it booted, a count that grows before the post of
+	// an event that missed one returns.
+	Missed() (uint64, error)
+	Close() error
 }
 
 // ErrNoDefaultRoute is a host with no way off itself of the family asked

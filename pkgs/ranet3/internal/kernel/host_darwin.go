@@ -245,6 +245,28 @@ func (runningKernel) Assign(add bool, device string, prefix netip.Prefix) error 
 	return nil
 }
 
+// AddressEvents opens a kernel event socket of the inet subclass for an IPv4 address, or of the inet6 subclass for an IPv6 one
+func (runningKernel) AddressEvents(address netip.Addr) (AddressEvents, error) {
+	subclass := uint32(darwinKEVInet)
+	if address.Is6() {
+		subclass = darwinKEVInet6
+	}
+	events, err := openKernelEventsOf(subclass)
+	if err != nil {
+		return nil, err
+	}
+	return &kernelEventSocket{file: events}, nil
+}
+
+// kernelEventSocket is the running kernel's AddressEvents: a nonblocking kernel event socket, and kevtstat's counts
+type kernelEventSocket struct{ file *os.File }
+
+func (s *kernelEventSocket) Read() ([][]byte, error) { return queuedEvents(s.file) }
+
+func (*kernelEventSocket) Missed() (uint64, error) { return kernelEventsMissed() }
+
+func (s *kernelEventSocket) Close() error { return s.file.Close() }
+
 // kernelEventsMissed is how many kernel events have missed a socket since boot for want of room or memory, kes_nomem and kes_fullsock
 // of struct kevtstat, which kev_post_msg_internal counts before the post returns
 func kernelEventsMissed() (uint64, error) {

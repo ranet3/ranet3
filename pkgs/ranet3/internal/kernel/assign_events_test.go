@@ -114,3 +114,91 @@ func TestAssignmentBesideAnUndecodableEventIsNotClaimed(t *testing.T) {
 		t.Fatal("an undecodable read beside the new address event proves the assignment new")
 	}
 }
+
+// assignedAddress6 is the address of the SIOCAIFADDR_IN6 whose events the tests below read
+var assignedAddress6 = netip.MustParseAddr("2001:db8:77::77")
+
+const (
+	// inet6AddrDeleted is KEV_INET6_ADDR_DELETED, which in6_purgeaddr posts
+	inet6AddrDeleted = 3
+	// inet6DataSize is sizeof(struct kev_in6_data) past its struct net_event_data: four struct sockaddr_in6, ia_plen, ia6_flags, a
+	// struct kev_in6_addrlifetime and ia_mac, padded to a 32-bit word
+	inet6DataSize = 4*28 + 4 + 4 + 16 + 8
+)
+
+// inet6Event is one event of the inet6 subclass of code on the utun of unit, naming address as struct kev_in6_data does
+func inet6Event(code, unit uint32, address netip.Addr) []byte {
+	event := kernelEvent{vendor: darwinKEVVendorApple, class: darwinKEVNetworkClass, subclass: darwinKEVInet6}
+	raw := encodeKernelEvent(event, 7, code, true, "utun", unit, inet6DataSize)
+	sixteen := address.As16()
+	copy(raw[darwinKEVInet6Address:], sixteen[:])
+	return raw
+}
+
+// unrelatedEvents6 are events a socket of the inet6 subclass holds beside the assignment: the address on another utun, another address
+// on the same one, and an event of the inet subclass naming the IPv4 address on it
+func unrelatedEvents6() [][]byte {
+	return [][]byte{
+		inet6Event(inet6AddrDeleted, assignedUnit+1, assignedAddress6),
+		inet6Event(darwinKEVInet6NewUserAddr, assignedUnit, assignedAddress6.Prev()),
+		inetEvent(darwinKEVInetNewAddr, assignedUnit, assignedAddress),
+	}
+}
+
+// SIOCAIFADDR_IN6 posts no event for the entry it makes, so an IPv6 assignment whose listing found no entry is claimed where no event
+// of the inet6 subclass names the address and none missed a socket, and not where one names it, of any code, or a read does not decode
+func TestIPv6AssignmentNamedByNoEventIsClaimed(t *testing.T) {
+	if !assignedAnew(unrelatedEvents6(), 0, assignedLink, assignedAddress6) {
+		t.Fatal("an IPv6 assignment no event names is not claimed")
+	}
+	if assignedAnew(unrelatedEvents6(), 1, assignedLink, assignedAddress6) {
+		t.Error("an IPv6 assignment is claimed though an event missed a socket meanwhile")
+	}
+	deleted := inet6Event(inet6AddrDeleted, assignedUnit, assignedAddress6)
+	for _, naming := range [][]byte{
+		deleted,
+		inet6Event(darwinKEVInet6NewUserAddr, assignedUnit, assignedAddress6),
+		deleted[:len(deleted)-1],
+	} {
+		if assignedAnew(append(unrelatedEvents6(), naming), 0, assignedLink, assignedAddress6) {
+			t.Errorf("an IPv6 assignment beside the event %x is claimed", naming)
+		}
+	}
+}
+
+// an event of the inet6 subclass naming the IPv6 address on the utun, or one too short to carry an address, names it, while one naming
+// another address, another utun, or of the inet subclass does not
+func TestEventsNamingTheIPv6AddressAreFound(t *testing.T) {
+	if namesAddress(unrelatedEvents6(), assignedLink, assignedAddress6) {
+		t.Error("unrelated events name the IPv6 address")
+	}
+	short := encodeKernelEvent(kernelEvent{vendor: darwinKEVVendorApple, class: darwinKEVNetworkClass, subclass: darwinKEVInet6}, 7,
+		inet6AddrDeleted, true, "utun", assignedUnit, 8)
+	for _, naming := range [][]byte{
+		inet6Event(inet6AddrDeleted, assignedUnit, assignedAddress6),
+		inet6Event(darwinKEVInet6NewUserAddr, assignedUnit, assignedAddress6),
+		short,
+	} {
+		if !namesAddress(append(unrelatedEvents6(), naming), assignedLink, assignedAddress6) {
+			t.Errorf("the event %x does not name the IPv6 address", naming)
+		}
+	}
+}
+
+// the end of DAD, KEV_INET6_NEW_USER_ADDR, is the one event an IPv6 entry's custody spares, and no other code, subclass or read that
+// does not decode passes for it
+func TestOnlyTheEndOfDADIsSpared(t *testing.T) {
+	if !endsDAD(inet6Event(darwinKEVInet6NewUserAddr, assignedUnit, assignedAddress6)) {
+		t.Error("the end of DAD is not spared")
+	}
+	ended := inet6Event(darwinKEVInet6NewUserAddr, assignedUnit, assignedAddress6)
+	for _, other := range [][]byte{
+		inet6Event(inet6AddrDeleted, assignedUnit, assignedAddress6),
+		inetEvent(darwinKEVInetNewAddr, assignedUnit, assignedAddress),
+		ended[:len(ended)-1],
+	} {
+		if endsDAD(other) {
+			t.Errorf("the event %x is spared as the end of DAD", other)
+		}
+	}
+}

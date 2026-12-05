@@ -6,11 +6,14 @@
 package client
 
 import (
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -54,6 +57,9 @@ type recordedKernel struct {
 	// watchers is every watcher this machine handed out, in order, open or
 	// closed, which fire wakes the open ones of every interface among.
 	watchers []*recordedWatcher
+	// eventReaders is every reader of address events this machine handed out
+	// and nobody closed, which each assignment posts its events to.
+	eventReaders []*recordedEvents
 	// linksErr, where set, answers every read of the interfaces in place of
 	// the devices and the addresses assigned to them.
 	linksErr error
@@ -286,12 +292,112 @@ func (k *recordedKernel) Assign(add bool, device string, prefix netip.Prefix) er
 	defer k.mu.Unlock()
 	held := k.assigned[index]
 	if !add {
+		if slices.Contains(held, prefix) {
+			k.post(addressDeleted, device, prefix.Addr())
+		}
 		k.assigned[index] = slices.DeleteFunc(held, func(p netip.Prefix) bool { return p == prefix })
 		return nil
+	}
+	// SIOCAIFADDR posts KEV_INET_NEW_ADDR for an entry it makes and
+	// KEV_INET_CHANGED_ADDR for one it finds at the address, and
+	// SIOCAIFADDR_IN6 posts nothing for either.
+	if prefix.Addr().Is4() {
+		code := uint32(inetNewAddr)
+		if slices.ContainsFunc(held, func(p netip.Prefix) bool { return p.Addr() == prefix.Addr() }) {
+			code = inetChangedAddr
+		}
+		k.post(code, device, prefix.Addr())
 	}
 	if !slices.Contains(held, prefix) {
 		k.assigned[index] = append(held, prefix)
 	}
+	return nil
+}
+
+// the codes of the address events an assignment posts (net/net_kev.h): the
+// inet subclass's KEV_INET_NEW_ADDR and KEV_INET_CHANGED_ADDR, and
+// KEV_INET_ADDR_DELETED and KEV_INET6_ADDR_DELETED, which share a code
+const (
+	inetNewAddr     = 1
+	inetChangedAddr = 2
+	addressDeleted  = 3
+)
+
+// AddressEvents hands out a reader of the events this machine's assignments of
+// address's family post from now on, as the running kernel's event socket of
+// the inet or inet6 subclass would.
+func (k *recordedKernel) AddressEvents(address netip.Addr) (kernel.AddressEvents, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	events := &recordedEvents{kernel: k, ipv6: address.Is6()}
+	k.eventReaders = append(k.eventReaders, events)
+	return events, nil
+}
+
+// post queues an event of code naming address on device for every open
+// reader of its family, as kev_post_msg does before the ioctl returns. k.mu is
+// held.
+func (k *recordedKernel) post(code uint32, device string, address netip.Addr) {
+	raw := addressEvent(code, device, address)
+	for _, events := range k.eventReaders {
+		if events.ipv6 == address.Is6() {
+			events.queued = append(events.queued, raw)
+		}
+	}
+}
+
+// addressEvent is one struct kern_event_msg of Apple's network class, of the
+// inet subclass for an IPv4 address and of the inet6 subclass for an IPv6
+// one, its data naming device and address as struct kev_in_data and struct
+// kev_in6_data do.
+func addressEvent(code uint32, device string, address netip.Addr) []byte {
+	name := strings.TrimRight(device, "0123456789")
+	unit, _ := strconv.Atoi(device[len(name):])
+	// KEV_INET_SUBCLASS, its ia_addr right after the struct net_event_data,
+	// and the size of the rest of struct kev_in_data
+	subclass, at, rest := uint32(1), 48, 28
+	if address.Is6() {
+		// KEV_INET6_SUBCLASS, sin6_addr of its ia_addr, and the rest of
+		// struct kev_in6_data
+		subclass, at, rest = 6, 56, 144
+	}
+	raw := make([]byte, 24+24+rest)
+	binary.NativeEndian.PutUint32(raw[0:], uint32(len(raw)))
+	// KEV_VENDOR_APPLE and KEV_NETWORK_CLASS
+	binary.NativeEndian.PutUint32(raw[4:], 1)
+	binary.NativeEndian.PutUint32(raw[8:], 1)
+	binary.NativeEndian.PutUint32(raw[12:], subclass)
+	binary.NativeEndian.PutUint32(raw[20:], code)
+	// struct net_event_data: if_family, if_unit and if_name
+	binary.NativeEndian.PutUint32(raw[28:], uint32(unit))
+	copy(raw[32:48], name)
+	copy(raw[at:], address.AsSlice())
+	return raw
+}
+
+// recordedEvents is one reader of address events AddressEvents handed out,
+// holding every event posted to it since its last read.
+type recordedEvents struct {
+	kernel *recordedKernel
+	ipv6   bool
+	queued [][]byte
+}
+
+func (e *recordedEvents) Read() ([][]byte, error) {
+	e.kernel.mu.Lock()
+	defer e.kernel.mu.Unlock()
+	out := e.queued
+	e.queued = nil
+	return out, nil
+}
+
+// Missed is zero, since no reader of this machine runs out of room.
+func (e *recordedEvents) Missed() (uint64, error) { return 0, nil }
+
+func (e *recordedEvents) Close() error {
+	e.kernel.mu.Lock()
+	defer e.kernel.mu.Unlock()
+	e.kernel.eventReaders = slices.DeleteFunc(e.kernel.eventReaders, func(open *recordedEvents) bool { return open == e })
 	return nil
 }
 

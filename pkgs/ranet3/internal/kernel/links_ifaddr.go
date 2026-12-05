@@ -58,6 +58,12 @@ const (
 	// darwinKEVInetNewAddr is KEV_INET_NEW_ADDR, which SIOCAIFADDR posts for an entry it allocated, where it posts KEV_INET_CHANGED_ADDR
 	// for one it found at the address and rewrote (netinet/in.c, inctl_ifaddr)
 	darwinKEVInetNewAddr = 1
+	// darwinKEVInet6Address is the offset of the address in an event of the inet6 subclass, sin6_addr of the struct sockaddr_in6 ia_addr
+	// that struct kev_in6_data puts after its struct net_event_data (netinet6/in6.c, in6_post_msg)
+	darwinKEVInet6Address = darwinKEVHeader + darwinNetEventData + 8
+	// darwinKEVInet6NewUserAddr is KEV_INET6_NEW_USER_ADDR, which DAD posts as it ends for an entry SIOCAIFADDR_IN6 made or rewrote
+	// (netinet6/nd6_nbr.c, nd6_dad_timer)
+	darwinKEVInet6NewUserAddr = 1
 )
 
 // kernelEvent is the header of one struct kern_event_msg
@@ -119,6 +125,11 @@ func assignedAnew(events [][]byte, missed uint64, link string, address netip.Add
 	if missed != 0 {
 		return false
 	}
+	if address.Is6() {
+		// SIOCAIFADDR_IN6 posts nothing for an entry it makes or rewrites, so the listing before it proves the entry new, and an event
+		// naming the address since the socket opened is another writer's
+		return !namesAddress(events, link, address)
+	}
 	news, others := 0, 0
 	for _, raw := range events {
 		event, ok := decodeKernelEvent(raw)
@@ -138,13 +149,21 @@ func assignedAnew(events [][]byte, missed uint64, link string, address netip.Add
 	return news == 1 && others == 0
 }
 
-// namesAddress reports whether any of events, read off a kernel event socket, is of the inet subclass and names address on link, or
-// may, as one that does not decode or is too short to carry an address does: another writer's assignment, change or delete of it
+// namesAddress reports whether any of events, read off a kernel event socket, is of the subclass of address's family, inet or inet6,
+// and names address on link, or may, as one that does not decode or is too short to carry an address does: another writer's
+// assignment, change or delete of it
 func namesAddress(events [][]byte, link string, address netip.Addr) bool {
 	for _, raw := range events {
 		event, ok := decodeKernelEvent(raw)
 		if !ok {
 			return true
+		}
+		if address.Is6() {
+			if event.subclass == darwinKEVInet6 && event.link == link && (len(raw) < darwinKEVInet6Address+16 ||
+				netip.AddrFrom16([16]byte(raw[darwinKEVInet6Address:])) == address) {
+				return true
+			}
+			continue
 		}
 		if event.subclass != darwinKEVInet || event.link != link {
 			continue
@@ -154,6 +173,12 @@ func namesAddress(events [][]byte, link string, address netip.Addr) bool {
 		}
 	}
 	return false
+}
+
+// endsDAD reports whether raw, one read of a kernel event socket, is the KEV_INET6_NEW_USER_ADDR that DAD posts as it ends
+func endsDAD(raw []byte) bool {
+	event, ok := decodeKernelEvent(raw)
+	return ok && event.subclass == darwinKEVInet6 && binary.NativeEndian.Uint32(raw[darwinKEVCode:]) == darwinKEVInet6NewUserAddr
 }
 
 // decodeAddrMessage reads one RTM_NEWADDR of darwin's address dump: the interface's index, and the address under the length of its netmask with

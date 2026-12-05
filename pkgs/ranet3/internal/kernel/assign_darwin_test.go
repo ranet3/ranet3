@@ -174,8 +174,8 @@ func TestDarwinAssignmentOfAnAddressAnotherWriterTookIsRefused(t *testing.T) {
 
 // another writer assigns the address right after the platform's listing ahead of its ioctl returns, inside the window that listing
 // leaves: for IPv4 the read of the kernel's events right before the ioctl finds that writer's KEV_INET_NEW_ADDR and refuses with no
-// ioctl, so its entry keeps its length, and for IPv6, which posts no such event, the ioctl rewrites the entry unseen while the
-// reconciler owns nothing it cannot prove it made, so the withdrawal leaves it
+// ioctl, so its entry keeps its length. IPv6, which posts no such event, lists the device last, right before its ioctl, and leaves
+// this window unseen, as AddAddr says.
 func TestDarwinAssignmentRacedAfterItsListingLeavesTheOtherWritersEntry(t *testing.T) {
 	requireNetTest(t)
 	for _, family := range []struct {
@@ -184,7 +184,6 @@ func TestDarwinAssignmentRacedAfterItsListingLeavesTheOtherWritersEntry(t *testi
 		refused       error
 	}{
 		{"ipv4", prefix("198.19.255.82/32"), prefix("198.19.255.82/24"), errAddressHeld},
-		{"ipv6", prefix("2001:db8:fe::82/128"), prefix("2001:db8:fe::82/128"), nil},
 	} {
 		t.Run(family.name, func(t *testing.T) {
 			host := &racedHost{t: t, foreign: family.foreign}
@@ -237,6 +236,55 @@ func TestDarwinAssignmentOverAnotherWritersAddressIsNotClaimed(t *testing.T) {
 func TestDarwinWithdrawalLeavesAnAddressRecreatedSinceItsClaim(t *testing.T) {
 	requireNetTest(t)
 	ours := prefix("198.19.255.81/32")
+	r, plat := addressReconciler(t, ours, nil)
+	if _, _, err := r.applyAddresses(); err != nil || !r.owned[ours] {
+		t.Fatalf("the first pass assigned %s and owns it %t: %v", ours, r.owned[ours], err)
+	}
+	device := plat.(*routePlatform).rt.Interface
+	if err := (runningKernel{}).Assign(false, device, ours); err != nil {
+		t.Fatalf("delete %s as another writer: %v", ours, err)
+	}
+	assignAsAnotherWriter(t, device, ours)
+	if _, _, err := r.applyAddresses(); err != nil {
+		t.Fatalf("the pass after: %v", err)
+	}
+	if err := r.withdraw(nil); err != nil {
+		t.Fatalf("withdraw: %v", err)
+	}
+	if held := utunHolding(t, plat, ours.Addr()); held != ours {
+		t.Fatalf("the utun holds %v after the withdrawal, want another writer's %s", held, ours)
+	}
+}
+
+// the reconciler owns an IPv6 address it assigned new on a utun, which SIOCAIFADDR_IN6 posts no event for, keeps it through the
+// KEV_INET6_NEW_USER_ADDR its DAD posts as it ends, and its withdrawal takes it off again
+func TestDarwinIPv6AssignmentIsClaimedAndRemovedAfterItsDAD(t *testing.T) {
+	requireNetTest(t)
+	ours := prefix("2001:db8:77::77/128")
+	r, plat := addressReconciler(t, ours, nil)
+	if _, _, err := r.applyAddresses(); err != nil {
+		t.Fatalf("assign %s: %v", ours, err)
+	}
+	if !r.owned[ours] {
+		t.Fatalf("the reconciler does not own the %s it assigned", ours)
+	}
+	waitHoleDAD(t, plat.(*routePlatform).rt.Interface)
+	if _, _, err := r.applyAddresses(); err != nil {
+		t.Fatalf("the pass after DAD: %v", err)
+	}
+	if err := r.withdraw(nil); err != nil {
+		t.Fatalf("withdraw: %v", err)
+	}
+	if held := utunHolding(t, plat, ours.Addr()); held.IsValid() {
+		t.Fatalf("the withdrawal left %s on the utun", held)
+	}
+}
+
+// another writer deletes the reconciler's IPv6 address and assigns it again between two of its listings, which then read alike: the
+// custody socket kept since the claim holds that writer's KEV_INET6_ADDR_DELETED, so the withdrawal leaves the new entry
+func TestDarwinWithdrawalLeavesAnIPv6AddressRecreatedSinceItsClaim(t *testing.T) {
+	requireNetTest(t)
+	ours := prefix("2001:db8:77::77/128")
 	r, plat := addressReconciler(t, ours, nil)
 	if _, _, err := r.applyAddresses(); err != nil || !r.owned[ours] {
 		t.Fatalf("the first pass assigned %s and owns it %t: %v", ours, r.owned[ours], err)

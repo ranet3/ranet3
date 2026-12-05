@@ -1693,11 +1693,11 @@ switch's shape at the switch's keys and the overlay's, whoever wrote them, as
 as one it added only on evidence that its own request made the entry, read again
 right before the delete: on Linux the exclusive add, the address notifications
 from before the add until the delete, and for IPv4 the creation stamp the kernel
-echoes to its request, and on macOS, where no assignment is exclusive, the
-kernel's IPv4 address events from before the assignment until the delete. No
-IPv6 address on macOS is its own, since nothing there ties a new one to the
-request that made it. A write of another writer's in the gap between one such
-read and the next write is the window that remains, which
+echoes to its request, and on macOS, where no assignment is exclusive, a listing
+right before the assignment and the kernel's address events from before it until
+the delete, for IPv4 with the assignment's own new address event. A write of
+another writer's in the gap between one such read and the next write is the
+window that remains, which
 [addresses and the tun](coexistence.md#addresses-and-the-tun) spells out.
 [Sharing a host](coexistence.md) describes the rules in full.
 
