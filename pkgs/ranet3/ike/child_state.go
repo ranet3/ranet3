@@ -289,7 +289,7 @@ func (s *Session) expireChild(now time.Time) error {
 // RFC 4303 section 3.3.3: "An attempt to transmit a packet that would result in sequence number overflow is an auditable event."
 // the log line carries its own time, and an SA without ESN has spent its sequence space when a packet needs number 2^32
 func (s *Session) ChildSequenceSpent(spi uint32) {
-	if s.spentSPI.Swap(spi) == spi {
+	if !s.markSpent(spi) {
 		return
 	}
 	var out uint32
@@ -310,7 +310,7 @@ func (s *Session) ChildSequenceSpent(spi uint32) {
 
 // ChildBytesSpent tells the session that the Child SA whose inbound SPI is spi refused a packet past its byte lifetime, in either direction, and never blocks
 func (s *Session) ChildBytesSpent(spi uint32) {
-	if s.spentSPI.Swap(spi) == spi {
+	if !s.markSpent(spi) {
 		return
 	}
 	slog.Warn("ike Child SA reached its byte lifetime", "spi_in", fmt.Sprintf("%08x", spi), "bytes", s.timing.ChildByteLimit)
@@ -320,13 +320,32 @@ func (s *Session) ChildBytesSpent(spi uint32) {
 	}
 }
 
+// markSpent records the Child SA whose inbound SPI is spi as spent and reports whether it was not recorded yet
+// it takes spentMu alone, so a receive batch holding an inbound SA's replay lock never waits on childMu
+func (s *Session) markSpent(spi uint32) bool {
+	s.spentMu.Lock()
+	defer s.spentMu.Unlock()
+	if slices.Contains(s.spentSPIs, spi) {
+		return false
+	}
+	s.spentSPIs = append(s.spentSPIs, spi)
+	return true
+}
+
 // RFC 7296 section 2.8: "IKE, ESP, and AH Security Associations use secret keys that should be used only for a limited amount of time and to protect a limited amount of data." and "This limits the lifetime of the entire Security Association."
 // RFC 4303 section 3.3.3: "the sender MUST NOT send a packet on an SA if doing so would cause the sequence number to cycle."
 // a Child SA whose sequence or byte space is spent has reached the limit on its data, which ends its lifetime as its interval does
+// each SA keeps its own mark, so a report on a replaced or draining SA never hides the current one's
+// a mark lasts while the session holds its SA, since a replaced SA can be made current again and a draining one goes on refusing packets
 func (s *Session) currentChildSpent() bool {
 	s.childMu.RLock()
 	defer s.childMu.RUnlock()
-	return s.child.LocalSPI != 0 && s.spentSPI.Load() == s.child.LocalSPI
+	s.spentMu.Lock()
+	defer s.spentMu.Unlock()
+	s.spentSPIs = slices.DeleteFunc(s.spentSPIs, func(spi uint32) bool {
+		return spi != s.child.LocalSPI && spi != s.retiring.LocalSPI && !slices.ContainsFunc(s.retired, func(r childRetirement) bool { return r.spi == spi })
+	})
+	return s.child.LocalSPI != 0 && slices.Contains(s.spentSPIs, s.child.LocalSPI)
 }
 
 func (s *Session) childWithdrawn() bool {
