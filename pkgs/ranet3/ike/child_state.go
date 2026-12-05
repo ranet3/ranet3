@@ -168,7 +168,7 @@ func (s *Session) retireChild(remoteSPI uint32) error {
 	if retiring.RemoteSPI != remoteSPI {
 		return fmt.Errorf("ike: no retiring Child SA with remote SPI %08x", remoteSPI)
 	}
-	if err := s.retireInboundLocked(retiring.LocalSPI, true); err != nil {
+	if err := s.retireInboundLocked(retiring.LocalSPI, retiring.Serial, true); err != nil {
 		return err
 	}
 	s.retiring, s.retiringDeleting = ChildSA{}, false
@@ -252,6 +252,7 @@ func (s *Session) ChildFailed(err error) {
 
 type childRetirement struct {
 	spi       uint32
+	serial    uint64
 	expiresAt time.Time
 }
 
@@ -344,14 +345,14 @@ func (s *Session) markSpent(sa spentChild) bool {
 // RFC 4303 section 3.3.3: "the sender MUST NOT send a packet on an SA if doing so would cause the sequence number to cycle."
 // a Child SA whose sequence or byte space is spent has reached the limit on its data, which ends its lifetime as its interval does
 // each SA keeps its own mark, so a report on a replaced or draining SA never hides the current one's, and a late report from a retired SA never marks a later SA under its SPI
-// a mark lasts while the session holds an SA under its SPI, since a replaced SA can be made current again and a draining one goes on refusing packets
+// a mark lasts while the session holds its SA, by SPI and serial, since a replaced SA can be made current again and a draining one goes on refusing packets
 func (s *Session) currentChildSpent() bool {
 	s.childMu.RLock()
 	defer s.childMu.RUnlock()
 	s.spentMu.Lock()
 	defer s.spentMu.Unlock()
 	s.spentSAs = slices.DeleteFunc(s.spentSAs, func(sa spentChild) bool {
-		return sa.spi != s.child.LocalSPI && sa.spi != s.retiring.LocalSPI && !slices.ContainsFunc(s.retired, func(r childRetirement) bool { return r.spi == sa.spi })
+		return sa != spentChild{s.child.LocalSPI, s.child.Serial} && sa != spentChild{s.retiring.LocalSPI, s.retiring.Serial} && !slices.ContainsFunc(s.retired, func(r childRetirement) bool { return sa == spentChild{r.spi, r.serial} })
 	})
 	return s.child.LocalSPI != 0 && slices.Contains(s.spentSAs, spentChild{s.child.LocalSPI, s.child.Serial})
 }
@@ -364,7 +365,7 @@ func (s *Session) childWithdrawn() bool {
 
 // childMu is held across the callback and registration change, so an SPI
 // cannot be reused while removal of its previous keys is still in progress.
-func (s *Session) retireInboundLocked(spi uint32, replaced bool) error {
+func (s *Session) retireInboundLocked(spi uint32, serial uint64, replaced bool) error {
 	// its keys left at its lifetime, so there is nothing to drain and only the registration to drop
 	if i := slices.Index(s.withdrawn, spi); i >= 0 {
 		s.withdrawn = slices.Delete(s.withdrawn, i, i+1)
@@ -378,7 +379,7 @@ func (s *Session) retireInboundLocked(spi uint32, replaced bool) error {
 			until = s.retiringEnds
 		}
 		if time.Now().Before(until) {
-			s.retired = append(s.retired, childRetirement{spi, until})
+			s.retired = append(s.retired, childRetirement{spi, serial, until})
 			return nil
 		}
 	}
@@ -427,9 +428,9 @@ func (s *Session) expireRetiredChildren(now time.Time) error {
 	defer s.childMu.Unlock()
 	// one whose retirement is refused leaves the list too, or its deadline, already past, would wake the loop at once forever
 	for len(s.retired) > 0 && !now.Before(s.retired[0].expiresAt) {
-		spi := s.retired[0].spi
+		spi, serial := s.retired[0].spi, s.retired[0].serial
 		s.retired = s.retired[1:]
-		if err := s.retireInboundLocked(spi, false); err != nil {
+		if err := s.retireInboundLocked(spi, serial, false); err != nil {
 			return fmt.Errorf("ike: expire retired Child SA: %w", err)
 		}
 	}
@@ -445,7 +446,7 @@ func (s *Session) forgetChild(child ChildSA) error {
 	if s.child.LocalSPI != child.LocalSPI || s.child.RemoteSPI != child.RemoteSPI {
 		return fmt.Errorf("ike: Child SA changed while handling CHILD_SA_NOT_FOUND")
 	}
-	if err := s.retireInboundLocked(child.LocalSPI, false); err != nil {
+	if err := s.retireInboundLocked(child.LocalSPI, child.Serial, false); err != nil {
 		return err
 	}
 	s.child = ChildSA{}
@@ -486,7 +487,7 @@ func (s *Session) deleteChildren(remoteSPIs []uint32) ([]uint32, error) {
 		default:
 			continue
 		}
-		if err := s.retireInboundLocked(child.LocalSPI, child == &s.retiring); err != nil {
+		if err := s.retireInboundLocked(child.LocalSPI, child.Serial, child == &s.retiring); err != nil {
 			return localSPIs, err
 		}
 		localSPIs = append(localSPIs, child.LocalSPI)
