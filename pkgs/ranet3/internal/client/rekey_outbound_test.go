@@ -29,7 +29,7 @@ const (
 
 var errRestoredSpentRefused = errors.New("the asking end's dataplane refuses the Child SA")
 
-// restoredSpentPair is two running sessions over loopback: the answering end responder with the tunnel serveSession builds, the asking end initiator whose dataplane refuses its next Child SA
+// restoredSpentPair is two running sessions over loopback: the answering end responder with the tunnel serveSession builds and a Child SA byte lifetime of byteLimit, the asking end initiator whose dataplane refuses its next Child SA
 type restoredSpentPair struct {
 	asker, answerer *ike.Session
 	tun             *tunnel
@@ -42,7 +42,7 @@ type restoredSpentPair struct {
 	runs             sync.WaitGroup
 }
 
-func dialRestoredSpent(t *testing.T) *restoredSpentPair {
+func dialRestoredSpent(t *testing.T, byteLimit uint64) *restoredSpentPair {
 	t.Helper()
 	alpha, bravo := newLoopbackMesh(t)
 	t.Cleanup(func() { alpha.client.Close(); bravo.client.Close() })
@@ -58,6 +58,7 @@ func dialRestoredSpent(t *testing.T) *restoredSpentPair {
 	timing.RekeyRetryInitial, timing.RekeyRetryMax = restoredSpentRetry, restoredSpentRetry
 	askerTiming := timing
 	askerTiming.RekeyRetryInitial, askerTiming.RekeyRetryMax = time.Hour, time.Hour
+	timing.ChildByteLimit = byteLimit
 	bc := bravo.client
 	responder, err := ike.NewResponder(ike.ResponderConfig{
 		Hub: bc.hub, Local: bc.config().LocalFamilies(), LocalPrivateKey: bc.privateKey, Trust: liveTrust{bc},
@@ -130,7 +131,7 @@ func untilRestoredSpent(cond func() bool) bool {
 // the dataplane leaves the spent SA selected and asks the running session for a rekey, which replaces it, and the IKE SA stays
 // the session hears of the spent SA once that rekey has started, the order the ask's goroutine usually wins, since the session closes the IKE SA for a spent Child SA with no rekey running
 func TestRestoredThenSpentChildSAIsRekeyedThroughTheTunnel(t *testing.T) {
-	p := dialRestoredSpent(t)
+	p := dialRestoredSpent(t, 0)
 	old := p.answerer.Child()
 	p.tun.spent = func(spi uint32) {
 		select {

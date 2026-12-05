@@ -308,7 +308,7 @@ func (s *Session) ChildSequenceSpent(spi uint32) {
 	}
 }
 
-// ChildBytesSpent reports an outbound Child SA whose byte lifetime prevents another send.
+// ChildBytesSpent tells the session that the Child SA whose inbound SPI is spi refused a packet past its byte lifetime, in either direction, and never blocks
 func (s *Session) ChildBytesSpent(spi uint32) {
 	if s.spentSPI.Swap(spi) == spi {
 		return

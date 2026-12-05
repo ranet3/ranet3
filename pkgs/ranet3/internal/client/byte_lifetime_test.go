@@ -5,7 +5,10 @@ package client
 
 import (
 	"errors"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"ranet3.com/pkgs/ranet3/esp"
 )
@@ -191,5 +194,125 @@ func TestTunnelByteLifetimeRetriesAfterHeldReplacementCancelled(t *testing.T) {
 	}
 	if sess.asked != 1 {
 		t.Fatalf("packet after cancellation requested %d rekeys, want one", sess.asked)
+	}
+}
+
+// RFC 7296 section 2.8: "If an SA has expired or is about to expire and rekeying attempts using the mechanisms described here fail, an implementation MUST close the IKE SA and any associated Child SAs and then MAY start new ones."
+// an inbound SA past its byte lifetime tells the session, as an outbound one does, and its soft mark tells it nothing
+func TestTunnelInboundByteLimitReportsTheSpentSA(t *testing.T) {
+	child := tunnelChild(1)
+	child.ByteLimit = 72
+	var sess handlerSession
+	tun, err := sessionTunnel(&sess, child, esp.DefaultReplayWindow, func(error) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun.launchAsk = func(ask func()) { ask() }
+	// the peer stands in without a byte lifetime of its own, so only the inbound SA counts
+	peer := child
+	peer.ByteLimit = 0
+	sender := remoteSA(t, peer)
+	in := tun.sas.Load().inbound[child.LocalSPI]
+	open := func() error {
+		t.Helper()
+		packet, err := sender.Seal(nil, esp.NextHeaderIPv4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = in.Open(packet)
+		return err
+	}
+	for i := range 2 {
+		if err := open(); err != nil {
+			t.Fatalf("packet %d within the byte lifetime: %v", i, err)
+		}
+	}
+	if sess.asked == 0 || len(sess.spent) != 0 {
+		t.Fatalf("the soft byte mark requested %d rekeys and reported spent SAs %v, want a request and none spent", sess.asked, sess.spent)
+	}
+	if err := open(); !errors.Is(err, esp.ErrByteLimit) {
+		t.Fatalf("packet past the byte lifetime: %v", err)
+	}
+	if len(sess.spent) != 1 || sess.spent[0] != child.LocalSPI {
+		t.Fatalf("inbound byte exhaustion reported spent SAs %v, want %08x", sess.spent, child.LocalSPI)
+	}
+}
+
+// errByteRekeyInstallRefused is the answering end's dataplane refusing each Child SA its rekeys make
+var errByteRekeyInstallRefused = errors.New("the answering end's dataplane refuses the Child SA")
+
+// RFC 7296 section 2.8: "If an SA has expired or is about to expire and rekeying attempts using the mechanisms described here fail, an implementation MUST close the IKE SA and any associated Child SAs and then MAY start new ones."
+// a running session's inbound SA reaches its soft byte mark, the rekey it asks for fails and the IKE SA stays, as section 1.3.1 asks, and the packet past the hard limit closes the IKE SA
+func TestInboundByteExhaustionClosesTheIKESAAfterFailedRekey(t *testing.T) {
+	const packetBytes, packets = 36, 20
+	p := dialRestoredSpent(t, packetBytes*packets)
+	close(p.refuse)
+	child := p.answerer.Child()
+	refusedInstall := make(chan struct{})
+	var refuseOnce sync.Once
+	p.answerer.SetChildHandler(func(esp.ChildSA) error {
+		refuseOnce.Do(func() { close(refusedInstall) })
+		return errByteRekeyInstallRefused
+	})
+	asks := make(chan bool, packets+1)
+	rekey := p.tun.rekey
+	p.tun.rekey = func() bool {
+		completed := rekey()
+		asks <- completed
+		return completed
+	}
+	// the peer stands in without a byte lifetime of its own, so only the inbound SA counts
+	peer := child
+	peer.ByteLimit = 0
+	sender := remoteSA(t, peer)
+	in := p.tun.sas.Load().inbound[child.LocalSPI]
+	open := func() error {
+		t.Helper()
+		packet, err := sender.Seal(nil, esp.NextHeaderIPv4)
+		if err != nil || len(packet) != packetBytes {
+			t.Fatalf("sealed a packet of %d bytes with %v, want %d bytes", len(packet), err, packetBytes)
+		}
+		_, _, err = in.Open(packet)
+		return err
+	}
+	// the soft mark is 90 percent of the limit, which the last of these packets reaches
+	for i := range packets - 2 {
+		if err := open(); err != nil {
+			t.Fatalf("packet %d within the byte lifetime: %v", i, err)
+		}
+	}
+	select {
+	case completed := <-asks:
+		if completed {
+			t.Fatal("the rekey asked for at the soft byte mark completed, want it refused")
+		}
+	case <-time.After(restoredSpentWait):
+		t.Fatal("the soft byte mark asked for no rekey")
+	}
+	select {
+	case <-refusedInstall:
+	default:
+		t.Fatal("the rekey asked for at the soft byte mark ended before its Child SA reached the dataplane")
+	}
+	select {
+	case err := <-p.ended:
+		t.Fatalf("the session ended with %v after a failed rekey and before the byte lifetime ran out", err)
+	default:
+	}
+	for i := range 2 {
+		if err := open(); err != nil {
+			t.Fatalf("packet %d within the byte lifetime: %v", packets-2+i, err)
+		}
+	}
+	if err := open(); !errors.Is(err, esp.ErrByteLimit) {
+		t.Fatalf("packet past the byte lifetime: %v", err)
+	}
+	select {
+	case err := <-p.ended:
+		if err == nil || !strings.Contains(err.Error(), "before a rekey replaced it") {
+			t.Errorf("the session ended with %v, want its spent Child SA closing the IKE SA", err)
+		}
+	case <-time.After(restoredSpentWait):
+		t.Fatal("the session went on with its inbound byte lifetime spent and its rekey failed")
 	}
 }

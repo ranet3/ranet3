@@ -40,8 +40,9 @@ type tunnel struct {
 	rekeying     atomic.Bool
 	rekey        func() bool
 	// spent tells the session the outbound SA named by its inbound SPI has run out of sequence numbers
+	spent func(uint32)
+	// byteSpent tells the session the Child SA named by its inbound SPI refused a packet past its byte lifetime, in either direction
 	byteSpent func(uint32)
-	spent     func(uint32)
 	// failed tells the session a reservation was refused for a reason that ends it
 	failed func(error)
 	// askedAt is nanoseconds since started, read through time.Since so it
@@ -224,6 +225,13 @@ func (t *tunnel) place(child esp.ChildSA, hold bool) error {
 		}
 		out.SetByteRekeyCallback(ask)
 		in.SetByteRekeyCallback(ask)
+		// RFC 7296 section 2.8: "If an SA has expired or is about to expire and rekeying attempts using the mechanisms described here fail, an implementation MUST close the IKE SA and any associated Child SAs and then MAY start new ones."
+		// an inbound SA past its byte lifetime tells the session as an outbound one does, and the session closes the IKE SA once no rekey runs to replace the SA
+		in.SetByteSpentCallback(func() {
+			if t.byteSpent != nil {
+				t.byteSpent(child.LocalSPI)
+			}
+		})
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
