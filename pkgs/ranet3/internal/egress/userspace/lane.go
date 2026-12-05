@@ -386,7 +386,12 @@ type cutFrame struct {
 
 // run fills the lane until the exit stops or the mesh closes.
 func (p *pump) run(lane Lane, stop <-chan struct{}) {
-	defer lane.Close()
+	// flush lays into lane under mu, so the lane goes back once a flush ends
+	defer func() {
+		p.mu.Lock()
+		lane.Close()
+		p.mu.Unlock()
+	}()
 	p.mu.Lock()
 	if p.pause == nil {
 		p.pause = make(chan struct{})
@@ -477,6 +482,44 @@ func (p *pump) halt() {
 	default:
 		close(p.pause)
 	}
+}
+
+// flush lays the packets the link holds into lane while run is paused or
+// over, which leaves withdraw the link's one consumer, and touches neither
+// run's held packet nor its cut frame. It holds mu, which run takes to give
+// lane back, so lane stays open through it or refuses it. It reports the
+// packet it dropped where lane refused it, and leaves the rest queued.
+func (p *pump) flush(lane Lane) int {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	pkt := p.link.poll()
+	fill := func(slab []byte, reads []tun.ReadPacket) int {
+		used, n := 0, 0
+		for pkt != nil && n < len(reads) {
+			k, end, fits := p.lay(pkt, slab[used:], reads[n:])
+			if !fits && n != 0 {
+				break
+			}
+			if !fits {
+				// fitting no empty batch, it would never be laid
+				p.unlaid()
+			}
+			for i := n; i < n+k; i++ {
+				reads[i].Offset += used
+			}
+			n, used = n+k, used+end
+			p.link.release(pkt)
+			pkt = p.link.poll()
+		}
+		return n
+	}
+	for pkt != nil && lane.Fill(fill) {
+	}
+	if pkt == nil {
+		return 0
+	}
+	p.link.release(pkt)
+	return 1
 }
 
 func (p *pump) wait() {

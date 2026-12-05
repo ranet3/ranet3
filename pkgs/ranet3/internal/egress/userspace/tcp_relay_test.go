@@ -6,6 +6,7 @@
 package userspace
 
 import (
+	"bytes"
 	"io"
 	"net"
 	"net/netip"
@@ -82,6 +83,86 @@ func TestDialDoneAfterWithdrawalResetsBothEnds(t *testing.T) {
 		t.Errorf("the server read %v, want a reset", err)
 	}
 	h.waitConnections(t, 0)
+}
+
+// A stop resets a relayed connection toward its leaf, through the answer lane
+// once the exit has withdrawn, as well as toward its server, and the resets
+// are all the lane lays from then on
+func TestWithdrawalResetsTheLeafOfARelayedConnection(t *testing.T) {
+	mesh := newFakeMesh()
+	var mu sync.Mutex
+	var late [][]byte
+	mesh.laidTo = func(raw []byte) {
+		if mesh.stopped.Load() {
+			mu.Lock()
+			late = append(late, bytes.Clone(raw))
+			mu.Unlock()
+		}
+	}
+	h := newExitHarness(t, mesh, &fakePlatform{routes4: true, routes6: true})
+	h.exit.rt.Platform.Prepare = func(_ string, to netip.AddrPort, _ syscall.RawConn) error {
+		if to.IsValid() && !to.Addr().IsLoopback() {
+			return syscall.ENETUNREACH
+		}
+		return nil
+	}
+	allowLoopback(t, h.exit.stack)
+	// the link's clock stays at zero, so its controlled delay drops no packet the test waits for
+	fakeClock(h.exit.link)
+	accepted := make(chan *net.TCPConn, 1)
+	server := tcpServer(t, netip.MustParseAddr("127.0.0.1"), func(conn *net.TCPConn) { accepted <- conn })
+	h.run(t)
+	leaf := netip.AddrPortFrom(leaf4, 43050)
+	if !h.exit.link.deliver(tcpSegment(leaf, server, leafISN, 0, tcpSYN, nil)) {
+		t.Fatal("the link refused the leaf's SYN")
+	}
+	var synAck sent
+	waitFor(t, "SYN-ACK toward the leaf", func() bool {
+		for _, raw := range mesh.laidPackets() {
+			if p, ok := parse(raw); ok && p.protocol == protoTCP && p.flags == tcpSYN|tcpACK && netip.AddrPortFrom(p.dst, p.dstPort) == leaf {
+				synAck = p
+				return true
+			}
+		}
+		return false
+	})
+	if !h.exit.link.deliver(tcpSegment(leaf, server, leafISN+1, synAck.seq+1, tcpACK, nil)) {
+		t.Fatal("the link refused the leaf's ACK")
+	}
+	var conn *net.TCPConn
+	select {
+	case conn = <-accepted:
+	case <-time.After(exitWait):
+		t.Fatal("the server accepted no connection")
+	}
+	defer conn.Close()
+	waitFor(t, "connection relayed", func() bool {
+		h.exit.tcp.mu.Lock()
+		defer h.exit.tcp.mu.Unlock()
+		return len(h.exit.tcp.flows) == 1
+	})
+	h.exit.SetEnabled(false)
+	waitFor(t, "reset toward the leaf once the exit withdrew", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, raw := range late {
+			if p, ok := parse(raw); ok && p.resetToward(leaf) {
+				return true
+			}
+		}
+		return false
+	})
+	if err := peerSaw(conn, exitWait); !reset(err) {
+		t.Errorf("the server read %v, want a reset", err)
+	}
+	time.Sleep(stackSettle)
+	mu.Lock()
+	defer mu.Unlock()
+	for _, raw := range late {
+		if p, ok := parse(raw); !ok || !p.resetToward(leaf) {
+			t.Errorf("laid %+v after withdrawal, want only the leaf's reset", p)
+		}
+	}
 }
 
 // The leaf's endpoint of a relayed connection has keepalives on
