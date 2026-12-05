@@ -85,9 +85,10 @@ const (
 	// and: "Implementations can use a shorter timeout to conserve memory."
 	// it is the sends of one cut, each new cut starting the queue over at its larger Total Fragments, and a half-open SA takes its fragments with it at handshakeTimeout, which comes first
 	reassemblyTimeout = requestBudget
-	// movedCredits bounds the credits an exchange keeps for addresses other than the origin that repeat its request, and with them the repeats in fragments it gathers, each within reassemblyLimit
+	// movedCredits bounds the credits an exchange keeps for addresses other than the origin that repeat its request and draw within their octets, and with them the repeats in fragments it gathers, each within reassemblyLimit, beside the origin's credit and its repeat where the origin draws within its octets
 	// a newcomer past them takes the place of the address whose last datagram arrived least recently
-	// what an address draws spends its own credit alone, so a replay from fresh sources holds a moved peer only while more than movedCredits-1 of them arrive between every two of the peer's datagrams, for as long as the exchange runs, where a table that refused newcomers would hold it for the whole exchange once replays filled it before the peer moved
+	// what an address draws spends its own credit alone, so a replay from fresh sources holds a moved peer through the table only while more than movedCredits-1 of them arrive between every two of the peer's datagrams, for as long as the exchange runs, where a table that refused newcomers would hold it for the whole exchange once replays filled it before the peer moved
+	// the answers of all those addresses together stop at maxRetransmitsWhileBusy, so a replay whose octets cover that many answers holds a moved peer for the rest of the exchange as well
 	movedCredits = 4
 	// RFC 7383 section 2.5.2: "Performing a few retries within several seconds for each probe seems appropriate, but different environments may require different rules."
 	// the backoff's sends under the path's threshold then span its first two intervals, and one lost datagram moves no threshold

@@ -2539,6 +2539,90 @@ func TestFragmentsThatDoNotAuthenticateTakeNoCredit(t *testing.T) {
 	}
 }
 
+// in a half-open wait whose IKE_SA_INIT answer another address drew, awaitAuthRequest answers the origin's repeats of the IKE_INTERMEDIATE request as another address's, and the origin's credit takes none of the movedCredits places of the other addresses
+// so a moved peer's repeat, in fragments or whole, outlasts a repeat from the origin and movedCredits-1 newcomers' between its first datagram and its second, and draws the answer
+// whole, the answer is larger on the wire than the request and no larger than two of them, so the moved peer's first repeat draws nothing and its second draws the answer only on the credit the first left
+func TestHalfOpenOriginRepeatOnceTheIKESAInitAnswerWentElsewhereTakesNoPlaceOfAMovedPeer(t *testing.T) {
+	for _, whole := range []bool{false, true} {
+		name := "in fragments"
+		if whole {
+			name = "whole"
+		}
+		t.Run(name, bubble.Run(func(t *testing.T) {
+			s, peer, hub := fragmentingSessionAt(t, &recorder{})
+			s.pathMTU = noPathMTU
+			ctx := s.current
+			moved, movedAt := observedPeerFrom(t, hub, 0x8182838485868788, net.IPv4(127, 0, 0, 1))
+			sources, others := make([]transport.Endpoint, movedCredits-1), make([]*transport.MemoryConn, movedCredits-1)
+			for i := range movedCredits - 1 {
+				sources[i], others[i] = observedPeerFrom(t, hub, 0x9192939495969700+uint64(i), net.IPv4(127, 0, 0, 1))
+			}
+			// every source is answered as another address, as awaitAuthRequest answers them once elsewhere holds
+			take := func(raw []byte, source transport.Endpoint) {
+				t.Helper()
+				m, err := DecodeMessage(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.repeatAnswer(ctx, raw, m, source, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mid := ctx.nextPeerMID
+			var request [][]byte
+			var answer []RawPayload
+			if whole {
+				raw, err := EncryptMessage(ctx.suite, ctx.sker, Header{SPIInitiator: ctx.spiI, SPIResponder: ctx.spiR, ExchangeType: INFORMATIONAL, MessageID: mid}, nil, []RawPayload{bulkyStatus(700)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				request, answer = [][]byte{raw}, []RawPayload{bulkyStatus(1000)}
+			} else {
+				request = peerRequest(t, s, mid, 1200, 500)
+			}
+			response, err := ctx.seal(ctx.localEncryptionKey(), Header{SPIInitiator: ctx.spiI, SPIResponder: ctx.spiR, ExchangeType: INFORMATIONAL, Flags: FlagInitiator | FlagResponse, MessageID: mid}, answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent, err := s.keepAnswer(ctx, mid, response, openedOf(t, s, request))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if whole {
+				one, answered := onWire(moved, 1, len(request[0])), onWire(moved, len(sent.datagrams), octetsOf(sent.datagrams))
+				if one >= answered || 2*one < answered {
+					t.Fatalf("the request is %d octets on the wire and its answer %d, want the answer larger than 1 request and no larger than 2", one, answered)
+				}
+			}
+			take(request[0], moved)
+			take(request[0], s.mux.Endpoint())
+			for _, source := range sources {
+				take(request[0], source)
+			}
+			if whole {
+				if got := peerReads(t, movedAt, quietPeriod); len(got) != 0 {
+					t.Fatalf("the moved peer's first repeat drew %d datagrams of an answer larger than itself", len(got))
+				}
+				take(request[0], moved)
+			}
+			for _, raw := range request[1:] {
+				take(raw, moved)
+			}
+			if got := peerReads(t, movedAt, answerBudget); !slices.EqualFunc(got, sent.datagrams, bytes.Equal) {
+				t.Errorf("the moved peer's repeat, with a repeat from the origin and %d newcomers' between its first datagram and its second, drew %d datagrams, want the answer in %d", movedCredits-1, len(got), len(sent.datagrams))
+			}
+			for i, other := range others {
+				if got := peerReads(t, other, quietPeriod); len(got) != 0 {
+					t.Errorf("newcomer %d drew %d datagrams", i+1, len(got))
+				}
+			}
+			if got := peerReads(t, peer, quietPeriod); len(got) != 0 {
+				t.Errorf("the origin drew %d datagrams", len(got))
+			}
+		}))
+	}
+}
+
 // at each site that resends a kept answer, each address's repeat in fragments is gathered apart from every other address's
 // so fragment 1 from one address and the rest of the request from a second draw nothing at either, and the first, sending the rest, draws the answer there
 func TestRepeatsFromTwoAddressesAreGatheredApart(t *testing.T) {
@@ -2653,6 +2737,55 @@ func testHalfOpenAnswersAtMostMaxRetransmitsWhileBusyRepeats(t *testing.T) {
 		if _, inner, _, _ := assembled(t, modelSuite, answerKey, again); !samePayloads(inner, answer) {
 			t.Fatalf("repeat %d drew payload types %v, want the answer again", repeat+1, payloadTypes(inner))
 		}
+	}
+	if header, _ := s.authenticate(2, 2); header.ExchangeType != IKE_AUTH || header.MessageID != 2 {
+		t.Fatalf("the responder answered exchange %d at Message ID %d, want IKE_AUTH at 2", header.ExchangeType, header.MessageID)
+	}
+	s.accepted(2, ML_KEM_1024)
+}
+
+// in the half-open wait, once an address other than the origin drew the IKE_SA_INIT answer, a request under the keys proves nothing the origin receives, so the origin's repeats of the IKE_INTERMEDIATE request draw the answer as another address's do, once all of the request came from there and within the octets on the wire they sent
+// maxRetransmitsWhileBusy repeats of the shortest fragment 1 that authenticates, which each draw the answer where the IKE_SA_INIT answer went to the origin alone, draw nothing, the request whole as it came then draws the answer, and the handshake goes on
+func TestHalfOpenOriginRepeatsDrawWithinTheirOctetsOnceTheIKESAInitAnswerWentElsewhere(t *testing.T) {
+	bubble.Run(testHalfOpenOriginRepeatsDrawWithinTheirOctetsOnceTheIKESAInitAnswerWentElsewhere)(t)
+}
+
+func testHalfOpenOriginRepeatsDrawWithinTheirOctetsOnceTheIKESAInitAnswerWentElsewhere(t *testing.T) {
+	h := newResponderHarness(t, nil)
+	h.lists.Store(&Suites{kex: []kexEntry{entry1024}})
+	s, refused := openScriptedWith(t, h, ikeOffer(addkeOf(TransADDKE1, ML_KEM_1024)), []RawPayload{fragmentationSupported}, true)
+	if s == nil {
+		t.Fatalf("the responder refused the offer with notify %d", refused)
+	}
+	elsewhere := replaySocket(t, net.IPv4(127, 0, 0, 2))
+	drew := false
+	for replay := 0; replay < 4 && !drew; replay++ {
+		drew = replaySAInit(t, s, elsewhere)
+	}
+	if !drew {
+		t.Fatal("4 replays of the IKE_SA_INIT request from another address drew no answer")
+	}
+	key, answerKey := s.model.keys[1], s.model.keys[2]
+	request, _ := s.intermediate(1, ML_KEM_1024)
+	_, answer, _, _ := assembled(t, modelSuite, answerKey, s.got)
+	shortest, err := sealedFragment(modelSuite, key, Header{SPIInitiator: s.spiI, SPIResponder: s.spiR, ExchangeType: IKE_INTERMEDIATE, Flags: FlagInitiator, MessageID: 1}, nil, PayloadNone, 0, 1, 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for repeat := 1; repeat <= maxRetransmitsWhileBusy; repeat++ {
+		if err := s.mux.SendIKE(shortest); err != nil {
+			t.Fatal(err)
+		}
+		if !s.silent() {
+			t.Fatalf("repeat %d of the shortest fragment 1 drew the answer at the origin, want nothing", repeat)
+		}
+	}
+	if err := s.mux.SendIKE(request); err != nil {
+		t.Fatal(err)
+	}
+	again := collect(t, func() ([]byte, error) { return recvIKEUntil(s.mux, time.Now().Add(answerBudget)) })
+	if _, inner, _, _ := assembled(t, modelSuite, answerKey, again); !samePayloads(inner, answer) {
+		t.Fatalf("the request whole from the origin drew payload types %v, want the answer again", payloadTypes(inner))
 	}
 	if header, _ := s.authenticate(2, 2); header.ExchangeType != IKE_AUTH || header.MessageID != 2 {
 		t.Fatalf("the responder answered exchange %d at Message ID %d, want IKE_AUTH at 2", header.ExchangeType, header.MessageID)
@@ -3355,9 +3488,9 @@ func TestHalfOpenSAsHoldABoundedReassemblyQueueEach(t *testing.T) {
 			}
 		}
 	}
-	// design/limits.md states this bound for all half-open reassembly queues
-	const want = 20 << 20
-	if bound := halfOpenLimit * (1 + movedCredits) * reassemblyLimit; bound != want {
+	// design/limits.md states this bound for all half-open reassembly queues: the SA's own, a repeat for each of the movedCredits other addresses, and the origin's repeat, which a half-open wait whose IKE_SA_INIT answer another address drew gathers in the origin's credit
+	const want = 24 << 20
+	if bound := halfOpenLimit * (2 + movedCredits) * reassemblyLimit; bound != want {
 		t.Errorf("%d half-open SAs hold up to %d octets of fragments in up to %d fragments per queue, want %d", halfOpenLimit, bound, reassemblyLimit/shortest, want)
 	}
 }

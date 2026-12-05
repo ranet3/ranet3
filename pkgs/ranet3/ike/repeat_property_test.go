@@ -128,6 +128,8 @@ type repeatSite struct {
 	negotiated bool
 	room       int
 	now        time.Time
+	// credited holds where the origin draws within the octets of its repeats as every other place does, as in the IKE_SA_INIT exchange
+	credited bool
 	// queue is the model's of the queue the SA gathers the peer's requests in
 	queue queueModel
 	// r is the answered request, came its octets where it came whole, and form how it came as the model reads it
@@ -138,11 +140,12 @@ type repeatSite struct {
 	inner  []byte
 	answer answerModel
 	went   [][]byte
-	// answers is the repeats from the origin answered in the exchange, others the credits of the places other than the origin in the order the session keeps them, arrivals the datagrams those took, and last the place other than the origin a repeat last came from, as the model has them
+	// answers is the repeats from the origin answered in the exchange, movedAnswers those from the other places together, origin the origin's credit where credited holds, others the credits of the places other than the origin in the order the session keeps them, arrivals the datagrams those took, and last the place other than the origin a repeat last came from, as the model has them
 	// sent and drawn are the octets on the wire each place sent at the answered Message ID and drew in the exchange
-	answers, arrivals, last int
-	others                  []creditModel
-	sent, drawn             []int
+	answers, movedAnswers, arrivals, last int
+	origin                                creditModel
+	others                                []creditModel
+	sent, drawn                           []int
 	// at waitSite, waited closes once awaitAuthRequest returned waitErr, hubPort is the port the wait is reached at, and forgotten holds once it answered the IKE_INTERMEDIATE request
 	waited    chan struct{}
 	waitErr   error
@@ -185,7 +188,7 @@ func (h *repeatSite) begin(request *opened, r *repeatRequest, whole bool) {
 	h.inner, h.answer = response.inner, firstAnswer(len(response.inner), h.negotiated, h.room, h.form)
 	h.wantAnswer("the first answer", sent.datagrams)
 	h.went = sent.datagrams
-	h.answers, h.arrivals, h.last, h.others = 0, 0, 0, nil
+	h.answers, h.movedAnswers, h.arrivals, h.last, h.origin, h.others = 0, 0, 0, 0, creditModel{}, nil
 	h.sent, h.drawn = make([]int, len(h.places)), make([]int, len(h.places))
 }
 
@@ -205,10 +208,10 @@ func (h *repeatSite) wantAnswer(what string, datagrams [][]byte) {
 func (h *repeatSite) repeat(raw []byte, place int, d repeatDatagram) bool {
 	source := h.places[place]
 	var err error
-	ended := false
+	ended, drew := false, false
 	switch h.site {
 	case initSite:
-		err = h.s.answerInitRepeat(&h.s.current.lastPeer.repeatCredits, h.came, h.inner, raw, source)
+		drew, err = h.s.answerInitRepeat(&h.s.current.lastPeer.repeatCredits, h.came, h.inner, raw, source)
 		ended = err != nil
 	case waitSite:
 		h.send(raw, place)
@@ -228,6 +231,9 @@ func (h *repeatSite) repeat(raw []byte, place int, d repeatDatagram) bool {
 	}
 	if ends {
 		return false
+	}
+	if h.site == initSite && drew != draws {
+		h.ht.Fatalf("%+v of %d octets from place %d in the %s reported the answer drawn %v, want %v", d, len(raw), place, h.site, drew, draws)
 	}
 	want := 0
 	if draws {
@@ -254,8 +260,8 @@ func (h *repeatSite) repeat(raw []byte, place int, d repeatDatagram) bool {
 	}
 	// RFC 7296 section 2.11: "MUST respond to the address and port from which the request was received."
 	// RFC 7383 section 2.6.1: "that event MUST only trigger a retransmission of the response message (fragmented or not) if the Fragment Number field in the received fragment is set to 1"
-	if place > 0 && h.drawn[place] > h.sent[place] || place == 0 && draws && !(d.whole && d.exact || d.number == 1 && d.total >= h.form.total) || h.answers > maxRetransmitsWhileBusy {
-		h.ht.Fatalf("place %d drew %d octets for the %d it sent at %d, and %d repeats drew the answer, the last %+v", place, h.drawn[place], h.sent[place], h.r.mid, h.answers, d)
+	if (place > 0 || h.credited) && h.drawn[place] > h.sent[place] || place == 0 && draws && !(d.whole && d.exact || d.number == 1 && d.total >= h.form.total) || h.answers > maxRetransmitsWhileBusy || h.movedAnswers > maxRetransmitsWhileBusy {
+		h.ht.Fatalf("place %d drew %d octets for the %d it sent at %d, and %d repeats from the origin and %d from elsewhere drew the answer, the last %+v", place, h.drawn[place], h.sent[place], h.r.mid, h.answers, h.movedAnswers, d)
 	}
 	// the wait keeps its queue and the IKE_SA_INIT exchange's credits to itself, so what each place took is all it shows
 	if h.site == waitSite {
@@ -268,8 +274,11 @@ func (h *repeatSite) repeat(raw []byte, place int, d repeatDatagram) bool {
 	return true
 }
 
-// wantCredits fails the case unless the session keeps the credits the model keeps, in its order, each for its place with its octets, its last arrival and its repeat
+// wantCredits fails the case unless the session keeps the credits the model keeps, in its order, each for its place with its octets, its last arrival and its repeat, and the origin's apart with its octets and its repeat
 func (h *repeatSite) wantCredits(what string) {
+	if origin := &h.s.current.lastPeer.origin; origin.octets != h.origin.octets || !queueHolds(&origin.repeat, &h.origin.queue) {
+		h.ht.Fatalf("%s the session keeps %d octets and Message ID %d with %d of %d fragments in the origin's credit, want %+v", what, origin.octets, origin.repeat.messageID, len(origin.repeat.chunks), origin.repeat.total, h.origin)
+	}
 	others := h.s.current.lastPeer.others
 	same := len(others) == len(h.others)
 	for i := 0; same && i < len(others); i++ {
@@ -346,13 +355,13 @@ func (h *repeatSite) intermediate(place int) {
 
 // model takes d, octets of IKE message from places[place] at the answered Message ID, into the model's state
 // it reports whether d draws the answer, which the model then holds as it goes, or ends the SA
-// a repeat from the origin draws it on its fragment 1 of a Total Fragments other than zero and at least the request's, or as the request whole as it came, at most maxRetransmitsWhileBusy times in the exchange
-// one from another place draws it once all of the request came from there, in the fragments of one cut or whole as it came, where that place's credit covers the answer's octets on the wire, and spends nothing of the origin's count
-// the credit is the octets on the wire of that place's repeats in the exchange, kept for at most movedCredits places, and the place the IKE_SA_INIT answer went to never needs one
+// a repeat from the origin draws it on its fragment 1 of a Total Fragments other than zero and at least the request's, or as the request whole as it came, at most maxRetransmitsWhileBusy times in the exchange, where credited holds within its credit too
+// one from another place, or from the origin where credited holds, draws it once all of the request came from there, in the fragments of one cut or whole as it came, where that place's credit covers the answer's octets on the wire, and one from another place spends nothing of the origin's count and at most maxRetransmitsWhileBusy answers in the exchange for all those places together
+// the credit is the octets on the wire of that place's repeats in the exchange, kept for at most movedCredits places
 // none draws it once the half-open wait answered the IKE_INTERMEDIATE request
 // RFC 7383 section 2.6: "check that the Fragment Number and the Total Fragments fields contain non-zero values"
 func (h *repeatSite) model(octets, place int, d repeatDatagram) (draws, ends bool) {
-	if h.forgotten || place == 0 && h.answers >= maxRetransmitsWhileBusy {
+	if h.forgotten || place == 0 && !h.credited && h.answers >= maxRetransmitsWhileBusy {
 		return false, false
 	}
 	var from *creditModel
@@ -362,7 +371,7 @@ func (h *repeatSite) model(octets, place int, d repeatDatagram) (draws, ends boo
 		if !d.exact {
 			return false, false
 		}
-		if place > 0 {
+		if place > 0 || h.credited {
 			from = h.account(place, octets+h.around)
 		}
 	case place == 0:
@@ -385,21 +394,31 @@ func (h *repeatSite) model(octets, place int, d repeatDatagram) (draws, ends boo
 		fit = full.largest
 	}
 	next := h.answer.again(h.negotiated, h.room, fit)
-	if from == nil {
-		h.answers++
-	} else {
+	count := &h.answers
+	if place > 0 {
+		count = &h.movedAnswers
+	}
+	if *count >= maxRetransmitsWhileBusy {
+		return false, false
+	}
+	if from != nil {
 		if next.wire(h.around) > from.octets {
 			return false, false
 		}
 		from.octets -= next.wire(h.around)
 	}
+	*count++
 	h.answer = next
 	return true, false
 }
 
 // account takes octets from places[place] into that place's credit, and returns the credit
-// a place new to the exchange while movedCredits credits are kept takes the place of the one whose last datagram arrived least recently
+// the origin's credit is kept apart, and a place new to the exchange while movedCredits credits are kept for the others takes the place of the one whose last datagram arrived least recently
 func (h *repeatSite) account(place, octets int) *creditModel {
+	if place == 0 {
+		h.origin.octets += octets
+		return &h.origin
+	}
 	h.arrivals, h.last = h.arrivals+1, place
 	at := slices.IndexFunc(h.others, func(c creditModel) bool { return c.place == place })
 	switch {
@@ -514,7 +533,7 @@ var repeatKinds = []string{
 // the repeats come from the origin, the address and port the IKE SA was set up from, or five others, as fragments of any cut in any order, the cut just under the answer's datagrams, whole, forged, of other content or to the limit, among datagrams of the next request
 // a cut or the request whole goes up to four times over from one place, as a moved initiator retransmits it, and in some cases the repeats come from the others alone, which leaves the credits alone to bound them, and in some of those the second exchange's from the place a repeat of the first last came from
 // the model answers a repeat from the origin on its fragment 1 of a Total Fragments at least the request's, or the request whole as it came, at most maxRetransmitsWhileBusy times in each exchange
-// it answers one from another place once all of the request came from there, in the fragments of one cut or whole as it came, and only where that place's repeats in the exchange cover the answer's octets with those of every answer drawn there, each datagram counted on the wire, and that answer spends nothing of the origin's count
+// it answers one from another place once all of the request came from there, in the fragments of one cut or whole as it came, only where that place's repeats in the exchange cover the answer's octets with those of every answer drawn there, each datagram counted on the wire, and at most maxRetransmitsWhileBusy times in each exchange for all the other places together, and that answer spends nothing of the origin's count
 // it keeps that credit, and the repeat in fragments it gathers, for at most movedCredits places, a newcomer past them taking the place of the one whose last datagram arrived least recently, and the session keeps the credits the model keeps after each datagram
 // it cuts the answer again within the largest datagram of the repeat that draws it and never under the floor's, and ends the SA where a repeat's fragments pass reassemblyLimit
 // a repeat never touches the queue the next request is gathered in, which holds what the model holds after each datagram
@@ -842,12 +861,14 @@ const initSite = "IKE_SA_INIT exchange"
 const waitSite = "half-open wait's IKE_SA_INIT exchange"
 
 // initKinds are the runs of datagrams the IKE_SA_INIT repeat property draws, each drawn outright
-var initKinds = []string{"the request", "another request", "the origin's repeats to its cap"}
+var initKinds = []string{"the request", "another request", "a run from the origin"}
 
 // in the half-open wait, with IKE fragmentation negotiated on a path of the IPv4 floor, repeats of the IKE_SA_INIT request draw its answer as the repeat property's model draws a repeat whole, the answer whole in one datagram, which the model holds as an answer whole of the answer's octets
 // the request and the answer are of 100 to 1500 octets, the answer within 400 octets of the request in half the cases, and the repeats come from the origin or five other places of one family, IPv4 or IPv6, in half the cases the runs of the first two kinds from the others alone
-// a run is the request octet for octet up to four times over from one place, the request with one octet turned, which draws nothing, or the origin's repeats to its count's cap less one, at it or one past it, after which the request comes from another place as often as that place's credit needs to cover the answer
-// so no place other than the origin draws more octets on the wire, each datagram counted with its family's IP header, than it sent, the origin draws at most maxRetransmitsWhileBusy answers, and the session keeps the credits the model keeps, at most movedCredits
+// a run is the request octet for octet up to four times over from one place, the request with one octet turned, which draws nothing, or the request from the origin 19 to 21 times over, after which the request comes from another place as often as that place's credit needs to cover the answer
+// the origin, whose request came in the clear, draws within the octets of its repeats as every other place does, and within its count of maxRetransmitsWhileBusy answers, as the other places do within theirs together
+// so no place, the origin among them, draws more octets on the wire, each datagram counted with its family's IP header, than it sent, the origin and the other places together each draw at most maxRetransmitsWhileBusy answers, and the session keeps the credits the model keeps, at most movedCredits
+// RFC 7296 section 2.4: "Implementations MUST limit the rate at which they take actions based on unprotected messages."
 // RFC 7383 section 2.2: "This implies that messages of the IKE_SA_INIT exchange cannot be fragmented."
 func TestIKESAInitRepeatsDrawTheAnswerAsTheModelDoes(t *testing.T) {
 	bubble.Run(testIKESAInitRepeatsDrawTheAnswerAsTheModelDoes)(t)
@@ -901,7 +922,7 @@ func initRepeatsAsTheModelDraws(t *testing.T, site string) {
 			answer = max(100, size+hegel.Draw(ht, pbt.Spanning(-400, 400)))
 		}
 		request, response := message(FlagInitiator, size), message(FlagResponse, answer)
-		h := &repeatSite{ht: ht, site: site, s: &Session{mux: mux, current: &ikeContext{}, fragments: true, pathMTU: noPathMTU}, places: places, conns: at.conns, around: at.around, room: floorRoom, now: time.Now(),
+		h := &repeatSite{ht: ht, site: site, s: &Session{mux: mux, current: &ikeContext{}, fragments: true, pathMTU: noPathMTU}, places: places, conns: at.conns, around: at.around, credited: true, room: floorRoom, now: time.Now(),
 			r: &repeatRequest{whole: request}, came: request, inner: response, answer: answerModel{inner: len(response) - wholeAround}, went: [][]byte{response},
 			sent: make([]int, len(places)), drawn: make([]int, len(places))}
 		if site == waitSite {
@@ -939,8 +960,8 @@ func initRepeatsAsTheModelDraws(t *testing.T, site string) {
 				other := slices.Clone(request)
 				other[hegel.Draw(ht, pbt.Spanning(0, len(other)-1))] ^= 1
 				h.repeat(other, place, repeatDatagram{whole: true})
-			case "the origin's repeats to its cap":
-				for range maxRetransmitsWhileBusy + hegel.Draw(ht, pbt.Spanning(-1, 1)) - h.answers {
+			case "a run from the origin":
+				for range maxRetransmitsWhileBusy + hegel.Draw(ht, pbt.Spanning(-1, 1)) {
 					h.repeat(request, 0, repeatDatagram{whole: true, exact: true})
 				}
 				h.cover(max(place, 1))
