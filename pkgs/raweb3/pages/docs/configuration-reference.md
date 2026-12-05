@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-04
+updated: 2026-12-05
 order: 35
 ---
 
@@ -596,11 +596,13 @@ reads the lists of `cap.crypto.ike` and `cap.crypto.esp` at each exchange.
   a kind. The shortest `child` or `ike` that loads is 11 seconds, beside a
   `margin` of 10 seconds and a `jitter` of `0`.
 
-The Child SA asks once for a rekey on reaching 90% of `bytes`. A packet that
-would exceed `bytes` is refused before encryption, and authenticated inbound
-packets past the same limit are dropped. With both `child` and `bytes` set, the
-first limit reached ends use of that SA. An unset `bytes` leaves the time
-lifetime unchanged.
+The Child SA asks for a rekey once 90% of `bytes` has passed in either
+direction, and asks again on later packets, at most every 250 milliseconds,
+until a rekey completes. `cap.crypto.rekey.retry` holds back each attempt after
+a failed one. A packet that would exceed `bytes` is refused before encryption,
+and authenticated inbound packets past the same limit are dropped. With both
+`child` and `bytes` set, the first limit reached ends use of that SA. An unset
+`bytes` leaves the time lifetime unchanged.
 
 `jitter` also delays the rekey a reload forces on an SA whose transform the new
 lists leave out, as [how the lists are used](#how-the-lists-are-used) describes.
@@ -610,30 +612,31 @@ An SA's lifetime starts when the SA is made, and its rekey counts from there, so
 last rekey finished. At the end of its lifetime a Child SA is no longer used,
 and an IKE SA starts nothing but its Delete. A Child SA's keys leave the
 dataplane then, whatever exchange is under way. An SA that reaches its lifetime
-with no rekey replacing it, or a Child SA that runs out of sequence numbers with
-none replacing it, closes the IKE SA. The session logs `ike deleting the IKE SA`
-with the reason, records `ike.sa.closed`, sends a Delete for the IKE SA and
-ends, and the node that dialed it dials again. A rekey still under way at the
-lifetime may yet replace the SA, and the IKE SA closes only if that rekey fails.
-A peer that answers this end's rekeys on 1 IKE SA with `TEMPORARY_FAILURE` for 5
-minutes closes it the same way. A rekey of the IKE SA or the Child SA that
-completes, whichever end started it, ends those 5 minutes, and the next
-`TEMPORARY_FAILURE` starts them again.
+with no rekey replacing it, or a Child SA that runs out of sequence numbers or
+refuses a packet past `bytes` in either direction with none replacing it, closes
+the IKE SA, as RFC 7296 section 2.8 requires once rekeying fails. The session
+logs `ike deleting the IKE SA` with the reason, records `ike.sa.closed`, sends a
+Delete for the IKE SA and ends, and the node that dialed it dials again. A rekey
+still under way at the lifetime may yet replace the SA, and the IKE SA closes
+only if that rekey fails. A peer that answers this end's rekeys on 1 IKE SA with
+`TEMPORARY_FAILURE` for 5 minutes closes it the same way. A rekey of the IKE SA
+or the Child SA that completes, whichever end started it, ends those 5 minutes,
+and the next `TEMPORARY_FAILURE` starts them again.
 
 ### `cap.crypto.rekey.retry`
 
 A rekey that fails is retried with capped exponential backoff. For the Child SA
 the backoff holds back the next rekey whichever path asks for it: the schedule,
-the ask as the sequence numbers near their end, the replacement of a Child SA
-the peer deleted, or `ranet3 rekey`. The retries stop at the SA's lifetime, or
-once a rekey the peer starts replaces the SA, whose next rekey then counts from
-the SA the peer made. The delay before this end's next Child SA rekey uses the
-capped backoff from its consecutive failed local attempts that started a
-CREATE_CHILD_SA exchange. An attempt refused here before its request starts
-waits at the current delay without lengthening it. Only this end's installation
-of a Child SA starts the count again. A replacement the peer installs, or a
-restore, does not restart it, even when an earlier local attempt's failure
-arrives after the replacement.
+the ask as the sequence numbers or `bytes` near their end, the replacement of a
+Child SA the peer deleted, or `ranet3 rekey`. The retries stop at the SA's
+lifetime, or once a rekey the peer starts replaces the SA, whose next rekey then
+counts from the SA the peer made. The delay before this end's next Child SA
+rekey uses the capped backoff from its consecutive failed local attempts that
+started a CREATE_CHILD_SA exchange. An attempt refused here before its request
+starts waits at the current delay without lengthening it. Only this end's
+installation of a Child SA starts the count again. A replacement the peer
+installs, or a restore, does not restart it, even when an earlier local
+attempt's failure arrives after the replacement.
 
 | Key     | Value    | Default | Meaning       |
 | ------- | -------- | ------- | ------------- |
