@@ -341,7 +341,7 @@ func TestHeldReplacementTakesTheOutboundSA(t *testing.T) {
 		}
 		tun.spent = func(uint32, uint64) {}
 		// an ask past the sequence mark while the replacement waits
-		if tun.requestRekey(nil) {
+		if tun.requestRekey(tun.sas.Load().outbound, nil) {
 			t.Error("an ask while the replacement waits reported a rekey started")
 		}
 		synctest.Wait()
@@ -574,7 +574,7 @@ func TestHoldBeforeTheAsksGoroutineRunsSilencesTheAsk(t *testing.T) {
 	if err := tun.install(old); err != nil {
 		t.Fatal(err)
 	}
-	if !tun.requestRekey(nil) || len(launched) != 1 {
+	if !tun.requestRekey(tun.sas.Load().outbound, nil) || len(launched) != 1 {
 		t.Fatalf("the ask did not start, %d launched", len(launched))
 	}
 	if err := tun.hold(next); err != nil {
