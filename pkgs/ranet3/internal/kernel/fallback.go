@@ -334,6 +334,16 @@ type switchWatcher interface {
 	liveRecord() *switchRecord
 }
 
+// fallbackStager is the optional half of a switcher written as routes, which
+// writes the switch at each key the pass's listing found free, ahead of the
+// pass's route writes (applyRoutes) or of a table's adoption (adopt), and
+// names each key the listing and the writes since left without a reject of
+// the switch's shape
+type fallbackStager interface {
+	stageFallback() error
+	unrejected() []netip.Prefix
+}
+
 // switchRecord holds what the switch's monitor reported since the last read of
 // the switch began and what that read found. moved is set by the monitor's
 // goroutine at each change and each loss it reports, and clean, the sets of a

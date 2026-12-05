@@ -366,7 +366,10 @@ func keyOf(address netip.Addr) netip.Prefix {
 // each address in the overlay ends at its longest hold or a longer reject,
 // and each other address at the reject while the switch is asked for, but
 // where a longer route of the host's holds it. A pass turning the switch on
-// or off leaves the kernel as a first pass under the switch it turns to.
+// or off leaves the kernel as a first pass under the switch it turns to, and
+// no write of a reload turning it on, a reject's among them, leaves an
+// address it ends at a route of ours or a reject to the host's routes while
+// the table in force asks for the switch.
 func TestSwitchKeepsTheTunsRoutesOffTheRejectsKeys(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		hegel.Draw(ht, switchCases()).check(t, ht)
@@ -548,7 +551,19 @@ func (c switchCase) check(t *testing.T, ht testing.TB) {
 	if after, _ := k.held(); len(after) != 0 || !slices.Equal(k.snapshot(), plain.snapshot()) {
 		ht.Fatalf("turning the switch off left rejects at %v and %v, want %v\ncase %+v", after, k.snapshot(), plain.snapshot(), c)
 	}
+	var probes []netip.Addr
+	for _, address := range c.probes() {
+		if end := unboundAt(ours, held, c.hosts, address); end.ours != nil || end.reject.IsValid() {
+			probes = append(probes, address)
+		}
+	}
+	stepped := stepping(plain, probes, c.hosts, strictInForce(plainReconciler))
+	plainReconciler.use(stepped)
+	plainReconciler.rules = nil
 	c.toggle(ht, plainReconciler, true)
+	if len(stepped.bare) > 0 {
+		ht.Fatalf("turning the switch on left an address to the host's routes at %d steps, the first %s\ncase %+v", len(stepped.bare), stepped.bare[0], c)
+	}
 	if after, _ := plain.held(); !slices.Equal(after, held) || !slices.Equal(plain.snapshot(), ours) {
 		ht.Fatalf("turning the switch on left rejects at %v and %v, want %v and %v\ncase %+v", after, plain.snapshot(), held, ours, c)
 	}

@@ -805,6 +805,10 @@ type Reconciler struct {
 	dropHold atomic.Bool
 	// next is the capability SetTable accepted last, which reload wakes the loop to take
 	next atomic.Pointer[accepted]
+	// unstood is why the switch the capability in next asks for did not stand
+	// ahead of its adoption, which has the loop take that capability again at
+	// the retry, nil once one stands or asks for none (adopt)
+	unstood error
 	// A keyed reload keeps the last confirmed table visible until its pass
 	// completes, and retains its kernel snapshot until rollback is verified.
 	activeReload     chan error
@@ -1362,6 +1366,25 @@ func (r *Reconciler) adopt() bool {
 		}
 		return false
 	}
+	// A table asking for the switch where the pass in force asks for none takes
+	// effect only once the switch stands, read back from a listing, so the
+	// table in force never asks for the switch while a write of the reload
+	// leaves a destination under one of its keys to the host's routes. Where
+	// the switch does not stand, the table in force stays, and the loop takes
+	// the capability again at the retry.
+	if err := r.standSwitch(next.table); err != nil {
+		r.reloadState = nil
+		r.reloadPrevious = nil
+		if next.done != nil {
+			next.done <- err
+		} else {
+			r.unstood = err
+			r.next.CompareAndSwap(nil, next)
+			slog.Warn("kernel keeps the cap.table in force until the kill switch of the reloaded one stands", "err", err)
+		}
+		return false
+	}
+	r.unstood = nil
 	if next.table.Sourced != nil && r.sourcedChanged.Load() == nil {
 		changed := make(chan struct{}, 1)
 		r.sourcedChanged.Store(&changed)
@@ -1379,6 +1402,43 @@ func (r *Reconciler) adopt() bool {
 	r.reloaded = true
 	slog.Info("kernel reconciler took a reloaded cap.table", "where", r.Where())
 	return true
+}
+
+// standSwitch writes the switch next asks for where the pass in force asks for
+// none, a reject at each key a listing finds no route at, and reads it back,
+// failing where a key holds neither a reject of the switch's shape nor a route
+// of ours, another program's route or a loopback route of another shape among
+// them. A stopped reconciler, or one whose loop has ended, writes none.
+func (r *Reconciler) standSwitch(next Table) error {
+	stager, ok := r.sw.(fallbackStager)
+	mode := next.Mode()
+	if !ok || mode == nil || !mode.Refuses() || r.switchAsked || r.ended || !r.enabled.Load() {
+		return nil
+	}
+	if _, err := r.plat.Routes(); err != nil {
+		return fmt.Errorf("list routes ahead of the kill switch: %w", err)
+	}
+	// a pass that no longer asks for the switch deletes what this writes
+	r.fallbackClear = false
+	if err := stager.stageFallback(); err != nil {
+		return fmt.Errorf("write the kill switch: %w", err)
+	}
+	routes, err := r.plat.Routes()
+	if err != nil {
+		return fmt.Errorf("read the kill switch back: %w", err)
+	}
+	if open := unguarded(stager.unrejected(), routes); len(open) > 0 {
+		return fmt.Errorf("the kill switch read back holds neither a reject nor a route of ours at %v", open)
+	}
+	return nil
+}
+
+// unguarded is each of keys at which no unscoped route of routes, the
+// reconciler's own, holds, so a send there ends in the tun
+func unguarded(keys []netip.Prefix, routes []Route) []netip.Prefix {
+	return slices.DeleteFunc(slices.Clone(keys), func(key netip.Prefix) bool {
+		return slices.ContainsFunc(routes, func(route Route) bool { return !route.Scoped && route.Destination == key })
+	})
 }
 
 func (r *Reconciler) restoreReload() {
@@ -1468,7 +1528,13 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				firstErr = err
 				slog.Warn("kernel reconcile failed, retrying", "err", err, "retry_in", retry.Failed(r.table.Reconcile.Duration()))
 			} else {
-				retry.Passed()
+				// a capability whose switch did not stand is retried as a
+				// failed pass is (adopt)
+				if r.unstood != nil {
+					retry.Failed(r.table.Reconcile.Duration())
+				} else {
+					retry.Passed()
+				}
 				if r.stopped {
 					r.stopped = false
 					slog.Info("kernel reconciler started again", "where", r.Where())
@@ -1525,6 +1591,10 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			r.trigger = "sweep"
 		case <-retry.C:
 			r.trigger = "retry"
+			// a capability whose switch did not stand is taken again (adopt)
+			if r.unstood != nil && r.adopt() {
+				ticker.Reset(r.table.Reconcile.Duration())
+			}
 		case <-grace.C:
 			r.trigger = "grace"
 		case replied = <-r.wake:
@@ -1724,8 +1794,10 @@ func (r *Reconciler) reconcile() (err error) {
 		exit.own = thrown(desired)
 	}
 	// the switch goes before the routes where the pass no longer asks for it
-	// and after them where it does, so on darwin the rejects and the routes
-	// out of the tun never contend for a key (see splitAtKeys)
+	// and after them where it does, but for the rejects applyRoutes writes at
+	// the keys its listing finds free ahead of its own writes, so on darwin
+	// the rejects and the routes out of the tun never contend for a key (see
+	// splitAtKeys)
 	sets, asked := r.fallbackFor(exit, own)
 	var fallback *FallbackStatus
 	var fallbackErr error
@@ -2002,7 +2074,9 @@ func (r *Reconciler) applyRules(v *ruleView, own []netip.Prefix, exit exitView, 
 }
 
 // applyRoutes removes before it installs, so a changed non-key attribute does
-// not collide with the old route under the exclusive-install policy.
+// not collide with the old route under the exclusive-install policy. While the
+// pass asks for the switch, the rejects at the keys the listing finds free go
+// in first and a route of ours at a key of the switch's leaves last.
 func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family, rules *ruleView) error {
 	r.wanted = desired
 	// read once, so the scope of every route of the pass and its holes answer
@@ -2136,8 +2210,34 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 		}
 		return ok && blocked[prefix]
 	}
+	// While the pass asks for the switch, no write leaves a destination under
+	// one of its keys to the host's routes: the rejects at the keys the
+	// listing found free go in ahead of every route write, and a route of ours
+	// at a key leaves after the adds, its halves holding its destinations until
+	// the reject takes the key (applyFallback). withheld judges it gone, as it
+	// leaves in this pass.
+	var open []netip.Prefix
+	if stager, ok := r.sw.(fallbackStager); ok && r.switchAsked {
+		if err := stager.stageFallback(); err != nil {
+			errs = append(errs, fmt.Errorf("write the kill switch ahead of the routes: %w", err))
+		}
+		open = unguarded(stager.unrejected(), actual)
+	}
+	// A route of ours over a key that holds neither the switch's reject nor a
+	// route of ours, its reject's write having failed or another route
+	// holding the key, stays, holding its destinations in the tun rather than
+	// leaving them to the host's routes until a pass writes that reject.
+	exposes := func(route Route) bool {
+		return !route.Scoped && slices.ContainsFunc(open, route.Destination.Overlaps)
+	}
+	var late []Route
 	for _, route := range del {
-		if holdBack(route, true) {
+		if holdBack(route, true) || exposes(route) {
+			continue
+		}
+		if r.switchAsked && !route.Scoped && slices.Contains(rejected, route.Destination) {
+			late = append(late, route)
+			delete(held, route)
 			continue
 		}
 		if err := r.plat.DelRoute(route); err != nil {
@@ -2203,7 +2303,7 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 		}
 		broke := broken[familyOf(route.Destination.Addr())]
 		replaced := wanted[route] && withheld(route.Destination, ordinary, apart)
-		if !broke && !replaced {
+		if !broke && !replaced || exposes(route) {
 			continue
 		}
 		if err := r.plat.DelRoute(route); err != nil {
@@ -2217,6 +2317,30 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 			skipped++
 		}
 		delete(held, route)
+	}
+	// A route of ours at a key leaves only once each route of its kind the
+	// pass wants under it is held or withheld, so one that failed, waits for
+	// the next pass or left with a family whose halves broke keeps it, holding
+	// its destinations in the tun rather than leaving them to the host's
+	// routes until a pass puts that route in.
+	wants, standing := slices.Concat(desired, add), heldRoutes()
+	covered := func(old Route) bool {
+		return !slices.ContainsFunc(wants, func(route Route) bool {
+			under := route.Cover == old.Cover && !scoped(route) && route.Destination.Bits() > old.Destination.Bits() && old.Destination.Overlaps(route.Destination)
+			return under && !held[route] && !(route.Cover && withheld(route.Destination, standing, apart))
+		})
+	}
+	for _, route := range late {
+		if !covered(route) {
+			held[route] = true
+			continue
+		}
+		if err := r.plat.DelRoute(route); err != nil {
+			errs = append(errs, fmt.Errorf("delete route %s: %w", route, err))
+			held[route] = true
+		} else {
+			removed++
+		}
 	}
 	if !captured && slices.ContainsFunc(heldRoutes(), r.captures) {
 		slog.Info("kernel is installing the routes that carry this machine's own traffic over the mesh")

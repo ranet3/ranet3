@@ -18,10 +18,11 @@ import (
 )
 
 var (
-	_ switcher    = (*routePlatform)(nil)
-	_ holdKeyer   = (*routePlatform)(nil)
-	_ ownRewriter = (*routePlatform)(nil)
-	_ fibLooker   = (*routePlatform)(nil)
+	_ switcher       = (*routePlatform)(nil)
+	_ fallbackStager = (*routePlatform)(nil)
+	_ holdKeyer      = (*routePlatform)(nil)
+	_ ownRewriter    = (*routePlatform)(nil)
+	_ fibLooker      = (*routePlatform)(nil)
 )
 
 // rejectsForm is the rejects on lo0 as a log line and a status read them. See
@@ -126,23 +127,44 @@ func (p *routePlatform) readFallback(fallbackSets) (fallbackRead, error) {
 	return fallbackRead{fault: p.loops.fault(rejectsForm.keys)}, nil
 }
 
-// writeFallback adds each reject the pass's dump did not find, a key another
-// route holds refusing it with EEXIST
+// writeFallback adds each reject the pass's dump did not find
 func (p *routePlatform) writeFallback(fallbackSets, bool) error {
 	if p.loops == nil {
 		return errNoLoopDump
 	}
-	return p.loops.write(rejectsForm.keys, func(key netip.Prefix) error {
-		message, err := loopMessage(unix.RTM_ADD, key)
-		if err != nil {
-			return err
-		}
-		err = p.sock.WriteRoute(message)
-		if errors.Is(err, unix.EEXIST) {
-			return errKeyTaken
-		}
+	return p.loops.write(rejectsForm.keys, p.addReject, p.holder)
+}
+
+// stageFallback adds each reject at a key the pass's dump found no unscoped
+// route at
+func (p *routePlatform) stageFallback() error {
+	if p.loops == nil {
+		return errNoLoopDump
+	}
+	return p.loops.write(p.loops.free(rejectsForm.keys), p.addReject, p.holder)
+}
+
+// unrejected is each key at which the pass's dump and the writes since found
+// no reject of the switch's shape, each key where the dump failed
+func (p *routePlatform) unrejected() []netip.Prefix {
+	if p.loops == nil {
+		return rejectsForm.keys
+	}
+	return p.loops.unshaped(rejectsForm.keys)
+}
+
+// addReject adds the reject at key, a key another route holds refusing it
+// with EEXIST
+func (p *routePlatform) addReject(key netip.Prefix) error {
+	message, err := loopMessage(unix.RTM_ADD, key)
+	if err != nil {
 		return err
-	}, p.holder)
+	}
+	err = p.sock.WriteRoute(message)
+	if errors.Is(err, unix.EEXIST) {
+		return errKeyTaken
+	}
+	return err
 }
 
 // deleteFallback deletes every reject of the switch's shape a dump of its own

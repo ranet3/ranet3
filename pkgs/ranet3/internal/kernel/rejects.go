@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 )
 
 // rejectRows is the unscoped route at each key of a switch written as reject
@@ -60,6 +61,23 @@ func (rows rejectRows) fault(keys []netip.Prefix) string {
 		}
 	}
 	return ""
+}
+
+// free is each of keys at which the dump found no unscoped route
+func (rows rejectRows) free(keys []netip.Prefix) []netip.Prefix {
+	return slices.DeleteFunc(slices.Clone(keys), func(key netip.Prefix) bool {
+		_, held := rows[key]
+		return held
+	})
+}
+
+// unshaped is each of keys at which the dump and the writes since found no
+// reject of the switch's shape, another route there or none
+func (rows rejectRows) unshaped(keys []netip.Prefix) []netip.Prefix {
+	return slices.DeleteFunc(slices.Clone(keys), func(key netip.Prefix) bool {
+		held, ok := rows[key]
+		return ok && held == ""
+	})
 }
 
 // write adds through add each reject of keys rows does not hold as the
