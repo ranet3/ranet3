@@ -1736,8 +1736,10 @@ func (r *Reconciler) reconcile() (err error) {
 		fallbackAttempted = true
 		fallback, fallbackErr = r.applyFallback(sets, asked)
 	}
-	// on linux the refusal must stand before a pass can remove a capturing default
-	protect := judged && asked && r.rules != nil && r.switchForm().keys == nil
+	// on linux the refusal must stand before a pass can remove a capturing default. A staged pass needs no such order: no rule it
+	// leaves standing looks the mesh's table up outside the overlay (startOrder), so no route write of it moves a lookup of the
+	// host's to the uplink
+	protect := judged && asked && r.rules != nil && !rules.staging && r.switchForm().keys == nil
 	if protect && r.installed != nil {
 		protect = false
 		for route := range r.installed {
@@ -1759,10 +1761,10 @@ func (r *Reconciler) reconcile() (err error) {
 	if protect {
 		fallbackAttempted = true
 		fallback, fallbackErr = r.applyFallback(sets, asked)
-		canWriteRoutes = fallbackErr == nil && fallback != nil && fallback.State != FallbackNotHolding && !rules.broken
+		canWriteRoutes = fallbackErr == nil && fallback != nil && fallback.State != FallbackNotHolding
 		if canWriteRoutes {
 			for _, rule := range derivedRules(r.table.ID, r.rt.Overlay, own, exit) {
-				if rule.Priority == priorityRefused && (!rules.add(rule) || rules.failed) {
+				if rule.Priority == priorityRefused && !rules.stands(rule) {
 					canWriteRoutes = false
 					break
 				}

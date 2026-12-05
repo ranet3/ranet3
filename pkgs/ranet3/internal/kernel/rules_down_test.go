@@ -1955,6 +1955,42 @@ func TestNoneStartWhoseAddressListingFailsRefusesFromTheEntry(t *testing.T) {
 	}
 }
 
+// Under fallback = "none" a start whose add of 5450 fails still writes its routes beside the down set: no rule a staged start leaves
+// standing looks the mesh's table up outside the overlay, so its holds and the mesh's routes move no lookup of the host's to the
+// uplink
+func TestNoneStartWhoseRefusalFailsStillWritesItsRoutes(t *testing.T) {
+	r, fake := fallbackHarness(t, &ExitMode{Forward: []string{"docker0"}, Fallback: FallbackNone})
+	if err := r.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.withdraw(errStopped); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.routes) != 0 {
+		t.Fatalf("setup: the stop left the routes %v", fake.routes)
+	}
+	failure := errors.New("netlink says no")
+	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
+		fake.failAddRule[Rule{Family: family, Priority: priorityRefused, IIF: linuxLoopback, action: actionUnreachable}] = failure
+	}
+	if err := r.reconcile(); !errors.Is(err, failure) {
+		t.Fatalf("the start whose 5450 add failed reported %v, want %v", err, failure)
+	}
+	if len(fake.routes) == 0 {
+		t.Error("the start whose 5450 add failed wrote no route")
+	}
+	for rule := range fake.rules {
+		if stepOf(rule.Priority, true) == stepLate {
+			t.Errorf("the start whose 5450 add failed holds %s, which looks the mesh's table up outside the overlay", rule)
+		}
+	}
+	for _, rule := range downRules(exitPassOverlay) {
+		if !fake.rules[rule] {
+			t.Errorf("the start whose 5450 add failed lost %s of the down set", rule)
+		}
+	}
+}
+
 // The write that moves a hold of nested overlay prefixes names the innermost prefix that holds it, whose 5110 it deletes first
 func TestHoldTouchedIsTheInnermostPrefix(t *testing.T) {
 	k := newRecording(t)
