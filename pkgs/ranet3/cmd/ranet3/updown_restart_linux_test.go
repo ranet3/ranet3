@@ -23,6 +23,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netlink"
+	"ranet3.com/pkgs/ranet3/internal/nftables"
 )
 
 func TestDaemonKeyedUpRefusalKeepsDownThroughRestart(t *testing.T) {
@@ -119,6 +120,7 @@ func TestDaemonKeyedUpRefusalKeepsDownThroughRestart(t *testing.T) {
 	}
 	running = false
 	clearSourcedDownFixture(t, destination, rules)
+	clearSourcedFilterFixture(t, destination)
 	leftNothing(t, f, was)
 }
 
@@ -211,5 +213,34 @@ func clearSourcedDownFixture(t *testing.T, destination netip.Prefix, observed []
 		if slices.Contains(current, rule) {
 			t.Errorf("sourced fixture rule still present after cleanup: %+v", rule)
 		}
+	}
+}
+
+// clearSourcedFilterFixture deletes the table nftables.Table once it holds the
+// sourced forward refusal alone, its three chains with the check's drop and
+// the host's own output to the destination among their lines. A clean stop
+// keeps the filter beside the refusals it guards, as the routing page's
+// sourced routing section gives, so a missing filter or anything more in the
+// table fails the fixture.
+func clearSourcedFilterFixture(t *testing.T, destination netip.Prefix) {
+	t.Helper()
+	nft, err := nftables.Dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nft.Close()
+	held := readTable(t, nft)
+	chains := []string{"sourced", "sourcedcheck", "sourcedoutput"}
+	if !slices.Equal(held.chains, chains) || len(held.sets) != 0 || len(held.objects) != 0 {
+		t.Fatalf("the down restart's stop left the chains %q, the sets %q and the objects %q in the table %s, want the sourced filter's chains %q alone",
+			held.chains, held.sets, held.objects, nftables.Table, chains)
+	}
+	output := "sourcedoutput: ip6 daddr " + destination.String() + " "
+	if !slices.Contains(held.rules, "sourcedcheck: counter drop") ||
+		!slices.ContainsFunc(held.rules, func(rule string) bool { return strings.HasPrefix(rule, output) }) {
+		t.Fatalf("the sourced filter the stop left holds the rules %q, want the check's drop and the host's output to %s", held.rules, destination)
+	}
+	if err := nft.Batch([]nftables.Request{nftables.DeleteTable(unix.NFPROTO_INET, nftables.Table)}); err != nil {
+		t.Fatalf("delete the table %s: %v", nftables.Table, err)
 	}
 }
