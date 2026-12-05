@@ -122,8 +122,11 @@ func TestDaemonKeyedUpRefusalKeepsDownThroughRestart(t *testing.T) {
 	leftNothing(t, f, was)
 }
 
-// clearSourcedDownFixture removes only the four standing rules this fixture
-// observed while down. The real stop retains them to protect the destination.
+// clearSourcedDownFixture removes only the three standing rules this fixture
+// observed while down, the host main exception and the host and source
+// refusals. A forwarded main exception stands only for an installed main
+// route, so one read back here fails the fixture. The real stop retains the
+// rules to protect the destination.
 func clearSourcedDownFixture(t *testing.T, destination netip.Prefix, observed []kernel.DumpedRule) {
 	t.Helper()
 	source := netip.MustParsePrefix("3fff:a::10/128")
@@ -135,7 +138,7 @@ func clearSourcedDownFixture(t *testing.T, destination netip.Prefix, observed []
 		}
 		bits, suppressed := rule.Suppress.Bits()
 		if rule.OIF != "" || rule.FWMark != 0 || rule.FWMask != 0 || rule.L3mdev || rule.Invert || rule.Goto != 0 || rule.Unread != 0 ||
-			!(rule.IIF == "lo" && !rule.From.IsValid() || rule.IIF == "" && rule.From == source) {
+			!(rule.IIF == "lo" && !rule.From.IsValid() || rule.Priority == 5404 && rule.IIF == "" && rule.From == source) {
 			t.Fatalf("refusing to delete an unexpected sourced rule: %+v", rule)
 		}
 		switch rule.Priority {
@@ -150,8 +153,8 @@ func clearSourcedDownFixture(t *testing.T, destination netip.Prefix, observed []
 		}
 		owned = append(owned, rule)
 	}
-	if len(owned) != 4 {
-		t.Fatalf("observed %d sourced standing rules, want four before fixture cleanup", len(owned))
+	if len(owned) != 3 {
+		t.Fatalf("observed %d sourced standing rules, want three before fixture cleanup", len(owned))
 	}
 	current, err := kernel.DumpRules()
 	if err != nil {
