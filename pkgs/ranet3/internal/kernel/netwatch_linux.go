@@ -50,6 +50,7 @@ const watchGroups = unix.RTMGRP_LINK | unix.RTMGRP_IPV4_IFADDR | unix.RTMGRP_IPV
 // hostWakes takes a notification that can change what hostReader reads
 // a route outside main, which holds the reconciler's own table whenever that is another one, and anything on the mesh's device never wakes it
 // nor does a route that is no default, since the read looks at no other and main may hold a full table
+// a main default with a hop that does not read wakes it, since that hop may name any device
 func hostWakes(mesh uint32) func(netlink.Message) bool {
 	return func(message netlink.Message) bool {
 		switch message.Kind {
@@ -62,7 +63,7 @@ func hostWakes(mesh uint32) func(netlink.Message) bool {
 				return false
 			}
 			oif, _ := routeHop(message, mesh)
-			return notificationTable(message) == unix.RT_TABLE_MAIN && oif != 0
+			return notificationTable(message) == unix.RT_TABLE_MAIN && (oif != 0 || routeMalformed(message))
 		}
 		return false
 	}
@@ -211,16 +212,28 @@ func upDefault(replies []netlink.Message, family uint8, up map[uint32]string, me
 	return best
 }
 
-// routeHop is the first live hop outside the mesh
-// a hop the kernel marks dead or without carrier, or a malformed route, yields no device
+// routeHop is the device and gateway of the first hop of a route outside the mesh that the kernel marks neither dead nor without carrier
+// a route without such a hop answers device 0, and so does one with a malformed hop anywhere, after a live one too
 func routeHop(message netlink.Message, mesh uint32) (uint32, netip.Addr) {
+	var live routeNextHop
+	found := false
 	for hop, err := range routeNextHops(message) {
 		if err != nil {
-			break
+			return 0, netip.Addr{}
 		}
-		if hop.index != 0 && outsideMesh(hop.index, mesh) && hop.flags&(unix.RTNH_F_DEAD|unix.RTNH_F_LINKDOWN) == 0 {
-			return hop.index, hop.gateway
+		if !found && hop.index != 0 && outsideMesh(hop.index, mesh) && hop.flags&(unix.RTNH_F_DEAD|unix.RTNH_F_LINKDOWN) == 0 {
+			live, found = hop, true
 		}
 	}
-	return 0, netip.Addr{}
+	return live.index, live.gateway
+}
+
+// routeMalformed reports whether a hop of a route does not read
+func routeMalformed(message netlink.Message) bool {
+	for _, err := range routeNextHops(message) {
+		if err != nil {
+			return true
+		}
+	}
+	return false
 }

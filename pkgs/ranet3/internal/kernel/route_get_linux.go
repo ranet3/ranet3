@@ -214,6 +214,8 @@ type routeNextHop struct {
 
 // routeNextHops yields the hop of RTA_OIF with rtm_flags, then each hop of
 // RTA_MULTIPATH with its rtnh_flags, and ends on an error at a malformed one
+// a hop it yields says nothing of the hops after it, so a caller that acts on
+// one reads the sequence to its end first
 func routeNextHops(message netlink.Message) iter.Seq2[routeNextHop, error] {
 	return func(yield func(routeNextHop, error) bool) {
 		if len(message.Data) < unix.SizeofRtMsg {
