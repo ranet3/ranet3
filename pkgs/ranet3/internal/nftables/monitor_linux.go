@@ -57,11 +57,15 @@ func (s Scope) set(name string) bool { return slices.Contains(s.Sets, name) }
 // as a NEWCHAIN naming the new name alone, which no name of the scope matches,
 // nor the rules of the chain under that name after it. So the monitor follows
 // the handle of each chain of Table that carries one of the scope's names, as
-// a dump read once its socket has joined the group finds them and each
+// a dump read each time its socket has joined the group finds them and each
 // NEWCHAIN and DELCHAIN after it changes them, whoever wrote it, and another
 // writer's rename of such a chain out of the scope's names wakes Changed. The
 // chain leaves the scope with that rename, and a handle the monitor does not
-// hold is another owner's chain or none, which wakes nothing.
+// hold is another owner's chain or none, which wakes nothing. A chain made
+// again while the subscription was down, or whose notifications a loss took,
+// carries a handle the monitor never held, so the monitor reads the handles
+// again at each rejoin and at the read that ends each loss, before it wakes
+// Missed, and reconnects while it cannot read them.
 //
 // nf_tables sends a transaction's notifications as one run of datagrams that
 // no other transaction's interleaves and ends the run with NFT_MSG_NEWGEN.
@@ -96,6 +100,10 @@ type Monitor struct {
 	done    chan struct{}
 	stop    chan struct{}
 	closing atomic.Bool
+	// dump is run's own socket for reading the handles, opened where owner was
+	// so it is in owner's namespace, as only the owner's goroutine uses owner
+	dump    *Conn
+	handles func(Scope) (chainHandles, error)
 	// held is the handles of the scope's chains, which only run reads or
 	// writes once it starts
 	held chainHandles
@@ -137,6 +145,11 @@ func openMonitor(owner *Conn, scope Scope) (*Monitor, error) {
 		return nil, err
 	}
 	m.held = held
+	if m.dump, err = Dial(); err != nil {
+		_ = m.file.Close()
+		return nil, err
+	}
+	m.handles = func(s Scope) (chainHandles, error) { return heldHandles(m.dump, s) }
 	return m, nil
 }
 
@@ -160,6 +173,67 @@ func (m *Monitor) subscribe() error {
 	m.read = m.drainingRead(raw)
 	m.mu.Unlock()
 	return nil
+}
+
+// reconnect closes the subscription and rejoins with bounded exponential
+// delay, then wakes Missed, and reports false once Close stops it
+func (m *Monitor) reconnect() bool {
+	m.unsubscribe()
+	delay := monitorRetryMin
+	for {
+		timer := time.NewTimer(delay)
+		select {
+		case <-m.stop:
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+		err := m.rejoin()
+		if err == nil {
+			notify(m.missed)
+			return true
+		}
+		if errors.Is(err, os.ErrClosed) && m.closing.Load() {
+			return false
+		}
+		slog.Warn("nf_tables notification subscription failed, retrying", "table", Table, "chains", m.scope.Chains, "err", err)
+		delay = min(2*delay, monitorRetryMax)
+	}
+}
+
+// rejoin subscribes again, then reads the handles of the scope's chains, so a
+// chain made, renamed or deleted after the read reaches run as a notification
+func (m *Monitor) rejoin() error {
+	if err := m.reopen(); err != nil {
+		return err
+	}
+	if err := m.refresh(); err != nil {
+		m.unsubscribe()
+		return err
+	}
+	return nil
+}
+
+// refresh replaces the handles the monitor holds with those a dump finds. run
+// applies the notifications queued since before the dump after it, in order,
+// so each chain ends as the last of them leaves it, and one older than the
+// dump costs at most an extra wake of Changed.
+func (m *Monitor) refresh() error {
+	held, err := m.handles(m.scope)
+	if err != nil {
+		return err
+	}
+	m.held = held
+	return nil
+}
+
+func (m *Monitor) unsubscribe() {
+	m.mu.Lock()
+	if m.file != nil {
+		_ = m.file.Close()
+		m.file = nil
+	}
+	m.mu.Unlock()
 }
 
 // drainingRead reads one datagram from raw at each call. The first time it
@@ -196,6 +270,9 @@ func (m *Monitor) Done() <-chan struct{} { return m.done }
 
 func (m *Monitor) run() {
 	defer close(m.done)
+	if m.dump != nil {
+		defer func() { _ = m.dump.Close() }()
+	}
 	buf := make([]byte, notificationReadSize)
 	pending, lost := false, false
 	end := func() {
@@ -216,7 +293,16 @@ func (m *Monitor) run() {
 			return
 		case errors.Is(err, unix.EAGAIN):
 			if lost {
-				notify(m.missed)
+				// this read ended the congestion, so a dump now finds every chain a
+				// lost notification named
+				if err := m.refresh(); err == nil {
+					notify(m.missed)
+				} else {
+					slog.Warn("nf_tables chain handles unread after a loss, reconnecting", "table", Table, "chains", m.scope.Chains, "err", err)
+					if !m.reconnect() {
+						return
+					}
+				}
 			}
 			lost = false
 			continue
@@ -226,32 +312,10 @@ func (m *Monitor) run() {
 		case err != nil:
 			slog.Warn("nf_tables notification read failed, reconnecting", "table", Table, "chains", m.scope.Chains, "err", err)
 			loss()
-			m.mu.Lock()
-			if m.file != nil {
-				_ = m.file.Close()
-				m.file = nil
+			if !m.reconnect() {
+				return
 			}
-			m.mu.Unlock()
-			delay := monitorRetryMin
-			for {
-				timer := time.NewTimer(delay)
-				select {
-				case <-m.stop:
-					timer.Stop()
-					return
-				case <-timer.C:
-				}
-				if err := m.reopen(); err == nil {
-					notify(m.missed)
-					lost = false
-					break
-				} else if errors.Is(err, os.ErrClosed) && m.closing.Load() {
-					return
-				} else {
-					slog.Warn("nf_tables notification subscription failed, retrying", "table", Table, "chains", m.scope.Chains, "err", err)
-				}
-				delay = min(2*delay, monitorRetryMax)
-			}
+			lost = false
 			continue
 		}
 		if lost {

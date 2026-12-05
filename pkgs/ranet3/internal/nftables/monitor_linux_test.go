@@ -78,6 +78,7 @@ func feedMonitorHolding(t *testing.T, held chainHandles) *fedMonitor {
 			}
 		},
 		reopen:  func() error { return nil },
+		handles: func(Scope) (chainHandles, error) { return chainHandles{}, nil },
 		pid:     ownPort,
 		scope:   kernelExitNames,
 		held:    held,
@@ -792,4 +793,101 @@ func TestMonitorWakesForAChainRenamedOutOfItsNames(t *testing.T) {
 		chainNotice(unix.NFT_MSG_NEWCHAIN, siblingPort, Table, "antispoof", sibling),
 		chainNotice(unix.NFT_MSG_NEWCHAIN, siblingPort, Table, "elsewhere", sibling),
 		chainNotice(unix.NFT_MSG_DELCHAIN, siblingPort, Table, "elsewhere", sibling))
+}
+
+// handleRead is one read of the handles a fed monitor makes, what it finds or
+// its error
+type handleRead struct {
+	held chainHandles
+	err  error
+}
+
+// readsHandles has f subscribe at once and read the handles as reads give
+// them in turn, and counts both
+func readsHandles(f *fedMonitor, reads ...handleRead) (subscribed, read *int) {
+	subscribed, read = new(int), new(int)
+	f.reopen = func() error {
+		*subscribed++
+		return nil
+	}
+	f.handles = func(Scope) (chainHandles, error) {
+		if *read == len(reads) {
+			return nil, errors.New("the test gives no further read of the handles")
+		}
+		r := reads[*read]
+		*read++
+		return r.held, r.err
+	}
+	return subscribed, read
+}
+
+// renamedAwayAndFlushed hands f another writer's rename of the chain under
+// handle out of the scope's names and its flush, and requires a Changed wake
+func renamedAwayAndFlushed(t *testing.T, f *fedMonitor, what string, handle uint64) {
+	t.Helper()
+	const away = "elsewhere"
+	woken := false
+	for _, r := range append([]monitorRead{chainNotice(unix.NFT_MSG_NEWCHAIN, otherPort, Table, away, handle)},
+		transaction(otherPort, 1, []notifications{exit(1, unix.NFT_MSG_DELRULE, away)})...) {
+		changed, missed := f.answer(t, r)
+		if missed {
+			t.Fatalf("%s woke Missed", what)
+		}
+		woken = woken || changed
+	}
+	if !woken {
+		t.Errorf("%s woke no Changed", what)
+	}
+}
+
+// Each rejoin replaces the handles the monitor holds with those the read after
+// it finds, so another writer's rename and flush of a chain deleted and made
+// again under a new handle while the subscription was down wakes Changed. A
+// rejoin whose read fails, as one a change interrupted past its retries does,
+// closes the socket and subscribes again rather than run on the handles it
+// held, and the rename of the chain the next read finds wakes Changed.
+func TestMonitorHoldsTheHandlesReadAfterEachRejoin(t *testing.T) {
+	const gone, remade, again = 1, 2, 3
+	f := feedMonitorHolding(t, chainHandles{gone: true})
+	subscribed, read := readsHandles(f, handleRead{held: chainHandles{remade: true}}, handleRead{err: netlink.ErrDumpInterrupted}, handleRead{held: chainHandles{again: true}})
+	rejoined := func(what string, want int) {
+		t.Helper()
+		if changed, missed := f.answer(t, monitorRead{err: unix.EIO}); changed || !missed {
+			t.Fatalf("%s woke Changed %v and Missed %v, want false and true", what, changed, missed)
+		}
+		if *subscribed != want || *read != want {
+			t.Fatalf("%s subscribed %d times and read the handles %d times, want %d and %d", what, *subscribed, *read, want, want)
+		}
+	}
+	rejoined("a rejoin", 1)
+	renamedAwayAndFlushed(t, f, "another writer's rename and flush of the chain made again while the subscription was down", remade)
+	rejoined("a rejoin whose first read of the handles failed", 3)
+	renamedAwayAndFlushed(t, f, "another writer's rename and flush of the chain the read after the failed one found", again)
+}
+
+// A loss may take the notifications of a chain deleted and made again under a
+// new handle, so the read that ends it, which finds the queue empty, reads the
+// handles again before it wakes Missed, and another writer's rename and flush
+// of that chain wakes Changed. A loss whose read of the handles fails
+// reconnects rather than run on the handles it held.
+func TestMonitorReadsTheHandlesAgainWhereALossEnds(t *testing.T) {
+	const gone, remade, again = 1, 2, 3
+	f := feedMonitorHolding(t, chainHandles{gone: true})
+	subscribed, read := readsHandles(f, handleRead{held: chainHandles{remade: true}}, handleRead{err: netlink.ErrDumpInterrupted}, handleRead{held: chainHandles{again: true}})
+	lost := func(what string, subscriptions, reads int) {
+		t.Helper()
+		if changed, missed := f.answer(t, monitorRead{err: unix.ENOBUFS}); changed || !missed {
+			t.Fatalf("%s woke Changed %v and Missed %v, want false and true", what, changed, missed)
+		}
+		if changed, missed := f.answer(t, drained); changed || !missed {
+			t.Fatalf("the read that ended %s woke Changed %v and Missed %v, want false and true", what, changed, missed)
+		}
+		if *subscribed != subscriptions || *read != reads {
+			t.Fatalf("%s subscribed %d times and read the handles %d times, want %d and %d", what, *subscribed, *read, subscriptions, reads)
+		}
+	}
+	lost("a loss", 0, 1)
+	renamedAwayAndFlushed(t, f, "another writer's rename and flush of the chain made again in the loss", remade)
+	lost("a loss whose read of the handles failed", 1, 3)
+	renamedAwayAndFlushed(t, f, "another writer's rename and flush of the chain the read after the reconnect found", again)
 }
