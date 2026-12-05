@@ -6,6 +6,8 @@
 package main
 
 import (
+	"encoding/binary"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"os"
@@ -23,6 +25,8 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netlink"
+	"ranet3.com/pkgs/ranet3/internal/nftables"
+	"ranet3.com/pkgs/ranet3/schema"
 )
 
 func TestDaemonKeyedUpRefusalKeepsDownThroughRestart(t *testing.T) {
@@ -119,8 +123,14 @@ func TestDaemonKeyedUpRefusalKeepsDownThroughRestart(t *testing.T) {
 	}
 	running = false
 	clearSourcedDownFixture(t, destination, rules)
+	clearSourcedFilterFixture(t, destination, sourcedDownSource)
 	leftNothing(t, f, was)
 }
+
+// sourcedDownSource is the one supported source network of the fixture's node,
+// which its source refusal names and its forward refusal pairs with the
+// destination
+var sourcedDownSource = netip.MustParsePrefix("3fff:a::10/128")
 
 // clearSourcedDownFixture removes only the three standing rules this fixture
 // observed while down, the host main exception and the host and source
@@ -129,7 +139,7 @@ func TestDaemonKeyedUpRefusalKeepsDownThroughRestart(t *testing.T) {
 // rules to protect the destination.
 func clearSourcedDownFixture(t *testing.T, destination netip.Prefix, observed []kernel.DumpedRule) {
 	t.Helper()
-	source := netip.MustParsePrefix("3fff:a::10/128")
+	source := sourcedDownSource
 	var owned []kernel.DumpedRule
 	for _, rule := range observed {
 		if rule.Family != kernel.FamilyIPv6 || rule.Protocol != kernel.DefaultProtocol || rule.To != destination ||
@@ -212,4 +222,149 @@ func clearSourcedDownFixture(t *testing.T, destination netip.Prefix, observed []
 			t.Errorf("sourced fixture rule still present after cleanup: %+v", rule)
 		}
 	}
+}
+
+// clearSourcedFilterFixture deletes the table nftables.Table once it holds the
+// sourced forward refusal alone and as internal/kernel writes it for
+// destination and source: the table with no flags, so not dormant, its two
+// base chains at their hooks, types and priority, the check they go to, and
+// each chain's lines in their order by what each does, the check's bound sets
+// among them. A clean stop keeps the filter beside the refusals it guards, as
+// the routing page's sourced routing section gives, so a filter that would
+// pass a protected packet it was written to drop fails the fixture before the
+// delete could hide it.
+func clearSourcedFilterFixture(t *testing.T, destination, source netip.Prefix) {
+	t.Helper()
+	nft, err := nftables.Dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nft.Close()
+	// a dormant table keeps every chain, line and set as written and enforces none of them
+	tables, err := nftables.Tables(nft, nftables.Table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags, held := tables[unix.NFPROTO_INET]
+	if !held {
+		t.Fatalf("the down restart's stop left no table %s, where it keeps the sourced filter", nftables.Table)
+	}
+	if fault := nftables.FlagFault(nftables.Table, flags); fault != "" {
+		t.Fatalf("the down restart's stop left the sourced filter otherwise than written: %s", fault)
+	}
+	// internal/kernel's fallbackPriority, the last place before a base chain's policy
+	const priority = 2147483646
+	check := "sourcedcheck"
+	chains := []nftables.Chain{
+		{Table: nftables.Table, Name: "sourced", Type: "filter", Hook: unix.NF_INET_FORWARD, Priority: priority},
+		{Table: nftables.Table, Name: check, Hook: nftables.NoHook},
+		{Table: nftables.Table, Name: "sourcedoutput", Type: "filter", Hook: unix.NF_INET_LOCAL_OUT, Priority: priority},
+	}
+	dumped, err := nft.Dump(nftables.Command(unix.NFT_MSG_GETCHAIN), nftables.PutNfgenmsg(nil, unix.NFPROTO_INET))
+	if err != nil {
+		t.Fatalf("dump the chains: %v", err)
+	}
+	var names []string
+	for _, reply := range dumped {
+		if table, name, _, _, _ := nftables.DecodeChain(reply); table == nftables.Table {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	if want := []string{"sourced", check, "sourcedoutput"}; !slices.Equal(names, want) {
+		t.Fatalf("the down restart's stop left the chains %q in the table %s, want the sourced filter's %q alone", names, nftables.Table, want)
+	}
+	for _, reply := range dumped {
+		for _, chain := range chains {
+			if fault, _ := chain.Fault(reply); fault != "" {
+				t.Fatalf("the down restart's stop left the sourced filter otherwise than written: %s", fault)
+			}
+		}
+	}
+	if held := readTable(t, nft); len(held.sets) != 0 || len(held.objects) != 0 {
+		t.Fatalf("the down restart's stop left the sets %q and the objects %q beside the sourced filter in the table %s", held.sets, held.objects, nftables.Table)
+	}
+	jump := nftables.Goto(check)
+	pair := func(from, to netip.Prefix) nftables.Line {
+		return nftables.Line{
+			Spec:        fmt.Sprintf("ip6 saddr %s ip6 daddr %s goto %s", from, to, check),
+			Expressions: slices.Concat(nftables.NFProto(unix.NFPROTO_IPV6), nftables.SourcePrefix(from), nftables.DestinationPrefix(to), [][]byte{jump}),
+		}
+	}
+	oif := func(name string) nftables.Line {
+		return nftables.Line{
+			Spec:        fmt.Sprintf("oifname %s accept", name),
+			Expressions: append(nftables.MetaCompare(unix.NFT_META_OIFNAME, unix.NFT_CMP_EQ, name), nftables.Verdict(nftables.Accept)),
+		}
+	}
+	lines := map[string][]nftables.Line{
+		"sourced": {pair(source, destination), pair(destination, source)},
+		check:     {oif(daemonTUN), oif(kernel.Loopback), sourcedDirectLine(nft), {Spec: "counter drop", Expressions: nftables.CountedDrop()}},
+		"sourcedoutput": {{
+			Spec: fmt.Sprintf("ip6 daddr %s meta mark != %#08x goto %s", destination, schema.UnderlayMark, check),
+			Expressions: slices.Concat(nftables.NFProto(unix.NFPROTO_IPV6), nftables.DestinationPrefix(destination),
+				nftables.MetaCompareValue(unix.NFT_META_MARK, unix.NFT_CMP_NEQ, binary.NativeEndian.AppendUint32(nil, schema.UnderlayMark)),
+				[][]byte{jump}),
+		}},
+	}
+	rules, err := nftables.TableRules(nft, unix.NFPROTO_INET, nftables.Table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, chain := range chains {
+		if fault, err := nftables.ChainFault(chain.Name, lines[chain.Name], rules); fault != "" || err != nil {
+			t.Fatalf("the down restart's stop left the sourced filter otherwise than written: %s (%v)", fault, err)
+		}
+	}
+	if err := nft.Batch([]nftables.Request{nftables.DeleteTable(unix.NFPROTO_INET, nftables.Table)}); err != nil {
+		t.Fatalf("delete the table %s: %v", nftables.Table, err)
+	}
+}
+
+// sourcedDirectLine is the check's line that passes a packet whose route's
+// next hop is its own destination, which only a route with no router gives. It
+// compares the two a byte at a time through a set bound to the line for each
+// byte, which holds a key for each value of that byte in both halves.
+func sourcedDirectLine(nft *nftables.Conn) nftables.Line {
+	// the next hop's register word, and the offset of an IPv6 header's destination
+	const nexthop, destinationOffset = 4, 24
+	var sets []nftables.Set
+	var keys [][]nftables.Interval
+	expressions := [][]byte{nftables.RouteNextHop6(nftables.Word(nexthop))}
+	for at := 15; at >= 0; at-- {
+		word, in := uint32(at/4), at%4
+		mask := make([]byte, 4)
+		mask[in] = 0xff
+		set := nftables.Anonymous(nftables.Table, uint32(16-at), nftables.TypeInteger, 8, 0)
+		var written []nftables.Interval
+		for b := range 256 {
+			key := make([]byte, 8)
+			key[in], key[4+in] = byte(b), byte(b)
+			written = append(written, nftables.Key(key))
+		}
+		sets, keys = append(sets, set), append(keys, written)
+		expressions = append(expressions,
+			nftables.NetworkLoadInto(nftables.Word(0), destinationOffset+4*word, 4),
+			nftables.BitwiseInto(nftables.Word(0), nftables.Word(0), mask),
+			nftables.BitwiseInto(nftables.Word(nexthop+word), nftables.Word(1), mask),
+			nftables.LookupFrom(set, nftables.Word(0), false))
+	}
+	expressions = append(expressions, nftables.Expression("counter", nil), nftables.Verdict(nftables.Accept))
+	return nftables.Line{Spec: "ip6 daddr == rt ip6 nexthop counter accept", Expressions: expressions, Then: func(held nftables.Installed) (string, error) {
+		names := nftables.LookupSets(held.Expressions)
+		if len(names) != len(sets) {
+			return fmt.Sprintf("the direct line looks up %v, where %d sets were written", names, len(sets)), nil
+		}
+		for i, name := range names {
+			if slices.Contains(names[:i], name) {
+				return fmt.Sprintf("the direct line looks up %s twice", name), nil
+			}
+			set := sets[i]
+			set.Name = name
+			if fault, err := set.ElementFault(nft, unix.NFPROTO_INET, keys[i]); fault != "" || err != nil {
+				return fault, err
+			}
+		}
+		return "", nil
+	}}
 }
