@@ -655,8 +655,14 @@ func TestTransmitHandsARefusalToTheSearch(t *testing.T) {
 func TestSessionStartingUnderTheFloorFragmentsAtOnce(t *testing.T) {
 	r := newPathRig(t, loopbackHub(t), "127.0.0.1:4500", 1500, esp.Inner(1300, 20), math.MaxInt)
 	waitFor(t, pathWait, "the session under the floor to let its family's sends fragment", func() bool { return !r.mux.DontFragment() })
-	if got := r.driver.peer.MTU(); got != floor {
-		t.Errorf("the session under the floor starts with a budget of %d, want the floor", got)
+	// apply publishes the floor only after it lets the sends fragment, so the budget can still read its start here
+	// the record below holds that the floor is the first budget the search moved to
+	deadline := time.Now().Add(pathWait)
+	for got := r.driver.peer.MTU(); got != floor; got = r.driver.peer.MTU() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the session under the floor held a budget of %d for %s, want the floor", got, pathWait)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	want := []string{"under the floor true", "1400 to 1280 by floor"}
 	waitFor(t, pathWait, fmt.Sprintf("the search to record %q", want), func() bool { return slices.Equal(searchRecord(r.bus), want) })
