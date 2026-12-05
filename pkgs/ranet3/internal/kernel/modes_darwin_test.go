@@ -147,7 +147,7 @@ func TestDarwinRouteOfABareFamilyIsSkipped(t *testing.T) {
 	mesh, _ := createUTUNWithFD(t)
 	setInterfaceUp(t, mesh)
 	routes := netstack.NewRouteTable()
-	reconciler, err := New(Table{ID: DefaultTable, Proto: DefaultProtocol}, Runtime{Interface: mesh, Sessions: func() int { return 1 }}, routes)
+	reconciler, err := New(Table{ID: DefaultTable, Proto: DefaultProtocol}, Runtime{Interface: mesh, OwnsDevice: true, Sessions: func() int { return 1 }}, routes)
 	if err != nil {
 		t.Fatal(err)
 	}

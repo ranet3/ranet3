@@ -100,6 +100,21 @@ func openUTUNMesh(t *testing.T, ownedOnly bool) *Mesh {
 	return m
 }
 
+// a mesh opened on a utun holds a unit the utun control made for it, and a second open of that unit is refused while the mesh holds
+// it, so the unit's addresses are the mesh's own and go away with it, as the kernel's reconciler takes them to be
+// creating a utun needs root, which a run does here only with RANET3_DARWIN_NETTEST=1
+func TestNamedMeshHoldsAUTUNItCreated(t *testing.T) {
+	requireUTUN(t)
+	m := openUTUNMesh(t, false)
+	if !m.Created {
+		t.Fatalf("the mesh on %s, a utun the control made for it, reads as one it did not create", m.Name)
+	}
+	if again, err := NewNamed(utunJumbo, m.Name, false, nil); err == nil {
+		again.Close()
+		t.Fatalf("a second mesh opened %s, which the first one holds", m.Name)
+	}
+}
+
 // aliasUTUN adds prefix's address to the utun name as ranet3 does until the test ends, an IPv4 address with itself as the destination and an IPv6 address with none
 func aliasUTUN(t *testing.T, name string, prefix netip.Prefix) {
 	t.Helper()

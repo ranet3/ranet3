@@ -95,10 +95,11 @@ func newCoverRig(t *testing.T, options coverRigOptions) *coverRig {
 		tbl = tbl.WithMode(&ExitMode{})
 	}
 	reconciler, err := New(tbl, Runtime{
-		Interface: mesh,
-		Overlay:   coverRigOverlay,
-		Sessions:  func() int { return 1 },
-		Underlay:  func() []netip.Addr { return options.endpoints },
+		Interface:  mesh,
+		OwnsDevice: true,
+		Overlay:    coverRigOverlay,
+		Sessions:   func() int { return 1 },
+		Underlay:   func() []netip.Addr { return options.endpoints },
 	}, rig.table)
 	if err != nil {
 		t.Fatal(err)

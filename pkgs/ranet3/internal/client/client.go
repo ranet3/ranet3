@@ -731,6 +731,7 @@ func (c *Client) KernelRuntime() kernel.Runtime {
 	}
 	return kernel.Runtime{
 		Interface:     c.Mesh.Name,
+		OwnsDevice:    c.Mesh.Created,
 		Underlay:      c.Underlay,
 		Announced:     cfg.Routes().Announced(),
 		Overlay:       cfg.Overlay,

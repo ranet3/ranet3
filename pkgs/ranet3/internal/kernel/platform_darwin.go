@@ -948,10 +948,15 @@ func interfaceAddrs(index int, rib []byte) ([]netip.Prefix, error) {
 //
 // SIOCAIFADDR_IN6 posts no event for an entry it makes or rewrites, only
 // KEV_INET6_NEW_USER_ADDR once DAD ends (nd6_nbr.c), so IPv6 lists the device
-// last, right before the ioctl, and claims the address where no event named it
-// from the opening through the ioctl and none missed a socket. Another
-// writer's assignment between that listing and the ioctl is rewritten unseen
-// and claimed. That one call apart is the window darwin leaves an IPv6 address.
+// last, right before the ioctl, and refuses an address that listing shows.
+// Another writer's assignment between that listing and the ioctl is still
+// rewritten unseen, so nothing proves an IPv6 entry new. One is claimed only on
+// a device this process created and holds open (Runtime.OwnsDevice), whose
+// addresses are its own, and only where no event named the address from the
+// opening through the ioctl and none missed a socket. On any other device every
+// IPv6 address is assigned unclaimed, and stays until the device goes. That
+// holds until XNU offers an exclusive IPv6 assignment or an event posted as the
+// ioctl makes an entry, either of which would prove an entry new on any device.
 func (p *routePlatform) AddAddr(prefix netip.Prefix) error {
 	events, err := p.host.AddressEvents(prefix.Addr())
 	if err != nil {
@@ -986,6 +991,9 @@ func (p *routePlatform) AddAddr(prefix netip.Prefix) error {
 	}
 	if err := p.host.Assign(true, p.rt.Interface, prefix); err != nil {
 		return err
+	}
+	if prefix.Addr().Is6() && !p.rt.OwnsDevice {
+		return nil
 	}
 	posted, err := events.Read()
 	if err != nil {

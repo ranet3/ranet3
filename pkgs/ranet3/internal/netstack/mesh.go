@@ -44,6 +44,13 @@ type Mesh struct {
 	// and routes, since the kernel doesn't always honor the requested
 	// name exactly.
 	Name string
+	// Created says the mesh made the device Name names and holds it open, so
+	// the device goes away with every address on it when the mesh closes it.
+	// darwin's utun control makes a new unit or refuses the name, never
+	// attaching to a utun another process holds, so NewNamed sets it there.
+	// linux, where NewNamed may attach to a tun by name, and a mesh with no
+	// device leave it false.
+	Created bool
 
 	// dev is the tun, nil for a mesh with none, and each of its queues a lane
 	// a lane has a reader of its own, and write hands packets to the queue the lane names
@@ -278,6 +285,7 @@ func NewNamed(mtu int, name string, ownedOnly bool, events func(kind, peer strin
 	m := &Mesh{
 		Routes:    NewRouteTable(),
 		Name:      actualName,
+		Created:   utunNamesOnly,
 		setMTU:    setTUNMTU,
 		closed:    make(chan struct{}),
 		done:      make(chan struct{}),

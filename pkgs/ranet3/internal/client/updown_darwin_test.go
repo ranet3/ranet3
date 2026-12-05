@@ -80,6 +80,8 @@ func tryDownable(t *testing.T, host *recordedKernel, stateDir string) (*daemon, 
 	}
 	mesh := netstack.NewRoutesOnly()
 	mesh.Name = "mesh0"
+	// a darwin daemon's mesh is a utun it made and holds open
+	mesh.Created = true
 	t.Cleanup(mesh.Close)
 	node, err := newClient(cfg, key, loaded.Index, mesh, host, events.New())
 	if err != nil {

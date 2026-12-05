@@ -133,10 +133,11 @@ func newHoleRig(t *testing.T) *holeRig {
 // runtime hands the reconciler on mesh the overlay and the endpoints the rig's arm sets
 func (rig *holeRig) runtime(mesh string) Runtime {
 	return Runtime{
-		Interface: mesh,
-		Overlay:   holeOverlay,
-		Selection: rig.selection,
-		Underlay:  func() []netip.Addr { return rig.listed },
+		Interface:  mesh,
+		OwnsDevice: true,
+		Overlay:    holeOverlay,
+		Selection:  rig.selection,
+		Underlay:   func() []netip.Addr { return rig.listed },
 		Sends: func() []Send {
 			var out []Send
 			for _, destination := range rig.sent {
