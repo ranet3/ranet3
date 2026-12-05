@@ -328,10 +328,10 @@ func TestJoinWaitsForTheResetOfAClaimedHandshake(t *testing.T) {
 	waitFor(t, "the flow to end", func() bool { return h.exit.tcp.held() == [3]int{} })
 }
 
-// A stop's join keeps waiting past its bound for a handshake whose
-// CreateEndpoint returned before the bound: with accept paused right after
-// that return until join is past its bound, the link still takes resets, and
-// the leaf's reset leaves once accept goes on
+// A stop's join keeps waiting past its bound for a handshake its accept
+// claimed before the bound: with accept paused after its claim until join is
+// past its bound, the link still takes resets, and the leaf's reset leaves
+// once accept goes on
 func TestJoinPastItsBoundWaitsForAReturnedEndpoint(t *testing.T) {
 	mesh := newFakeMesh()
 	h := newExitHarness(t, mesh, &fakePlatform{routes4: true, routes6: true})
@@ -345,8 +345,7 @@ func TestJoinPastItsBoundWaitsForAReturnedEndpoint(t *testing.T) {
 	fakeClock(h.exit.link)
 	accepted := make(chan *net.TCPConn, 1)
 	server := tcpServer(t, netip.MustParseAddr("127.0.0.1"), func(conn *net.TCPConn) { accepted <- conn })
-	// created holds accept once its CreateEndpoint returned until the test lets
-	// it go on
+	// created holds accept after its claim until the test lets it go on
 	created, enterNow := make(chan struct{}), make(chan struct{})
 	enter := sync.OnceFunc(func() { close(enterNow) })
 	t.Cleanup(enter)

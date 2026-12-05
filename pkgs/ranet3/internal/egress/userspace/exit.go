@@ -380,9 +380,11 @@ func (x *Exit) Run(ctx context.Context) error {
 // holds, so nothing the exit took or the stack sent before leaves after it.
 // It then calls Retract, stores the stop's record, ends each dial and resets
 // each connection. It waits up to pendingHandshakeWait for each handshake
-// already sending a SYN-ACK (tcpRelay.join), so an endpoint whose handshake
-// completed is reset before the reset lane closes too, and resets the host
-// socket of one still under way past that.
+// already sending a SYN-ACK (tcpRelay.join), so an endpoint whose accept
+// claimed it by then, as claim takes tcpRelay.mu after CreateEndpoint
+// returns, is reset before the reset lane closes too. It resets the host
+// socket of each handshake not claimed by then, one the stack completed among
+// them, and leaves its leaf to the known gap join states.
 func (x *Exit) withdraw(why string) {
 	x.taking.Store(false)
 	x.pump.mu.Lock()

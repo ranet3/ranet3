@@ -235,8 +235,9 @@ func (r *tcpRelay) accept(req *tcp.ForwarderRequest) {
 	r.mu.Unlock()
 	var queue waiter.Queue
 	ep, err := req.CreateEndpoint(&queue)
-	// the claim comes before any other step, so a join whose bound passes from
-	// here on waits for this handshake to settle rather than leave it
+	// the claim comes before any other step. A join whose bound passes once
+	// claim has taken r.mu waits for this handshake to settle, and one whose
+	// bound passed before has abandoned it, which claim reports
 	owned := r.claim(h)
 	if err != nil {
 		req.Complete(true)
@@ -604,8 +605,9 @@ func (r *tcpRelay) resume() {
 // handshake is a leaf's handshake under way, from its dial's end until its
 // endpoint is registered, reset or failed, when settle closes done: conn is
 // the dial's host socket, and under tcpRelay.mu claimed marks one whose
-// CreateEndpoint has returned, which a join waits for whatever its bound, and
-// abandoned one whose host socket a join reset as it stopped waiting
+// accept claimed it once CreateEndpoint returned, which a join waits for
+// whatever its bound, and abandoned one whose host socket a join reset as it
+// stopped waiting
 type handshake struct {
 	conn      *net.TCPConn
 	done      chan struct{}
@@ -615,7 +617,9 @@ type handshake struct {
 
 // claim marks h's CreateEndpoint returned, so a join waits for it to settle,
 // and reports whether its host socket is still the accept's, false where a
-// join abandoned the handshake and reset that socket
+// join abandoned the handshake and reset that socket. A join waits for an
+// accept whose claim takes tcpRelay.mu before the join's bound passes, and
+// abandons one whose claim comes after, whenever CreateEndpoint returned.
 func (r *tcpRelay) claim(h *handshake) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -645,9 +649,16 @@ func (r *tcpRelay) settle(h *handshake) {
 // is stopped, since the stack gives no endpoint to reset before CreateEndpoint
 // returns. A segment it sends once the exit is up again completes the
 // handshake, and accept resets the endpoint then. Otherwise the leaf's own
-// timeout ends it. The gap takes in a handshake the stack completed as the
-// bound passed, whose CreateEndpoint had yet to return, since accept claims
-// one only once that returns.
+// timeout ends it. The gap takes in each handshake up to the point claim
+// takes r.mu after CreateEndpoint returns, not up to that return, so it takes
+// in one the stack completed as the bound passed whose accept had yet to take
+// r.mu then. An accept whose claim finds its handshake abandoned leaves the
+// host socket to the join's reset. Where CreateEndpoint failed it answers the
+// leaf's SYN with a reset and ends the dial, and where CreateEndpoint returned
+// an endpoint it finds the relay withdrawn and resets that endpoint. Either
+// reset reaches the leaf only where the stop has yet to stop the link, so the
+// leaf may count its connection open until a segment it sends once the exit
+// is up again draws a reset, or its own timeout ends it.
 func (r *tcpRelay) join(wait time.Duration) {
 	if r.joining != nil {
 		r.joining()
