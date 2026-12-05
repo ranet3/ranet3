@@ -54,9 +54,9 @@ type tcpRelay struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	flows  map[*tcpFlow]struct{}
-	// establishing counts handshakes admitted before cancellation until
-	// their endpoints are registered or reset, before the answer lane closes
-	establishing sync.WaitGroup
+	// handshakes holds each leaf handshake admitted before a cancellation
+	// whose endpoint is not yet registered, reset or failed, for join
+	handshakes map[*handshake]struct{}
 	// running counts the requests the forwarder handed over, which Close
 	// waits for
 	running  sync.WaitGroup
@@ -72,10 +72,13 @@ type tcpRelay struct {
 	// created is nil but in a test, which pauses after the leaf endpoint
 	// sends its SYN-ACK and before it enters the relay's flow set
 	created func()
+	// joining is nil but in a test, which learns that a stop has begun to
+	// wait for the handshakes under way
+	joining func()
 }
 
 func newTCPRelay(x *Exit) *tcpRelay {
-	r := &tcpRelay{x: x, dialing: map[stack.TransportEndpointID][]byte{}, flows: map[*tcpFlow]struct{}{}}
+	r := &tcpRelay{x: x, dialing: map[stack.TransportEndpointID][]byte{}, flows: map[*tcpFlow]struct{}{}, handshakes: map[*handshake]struct{}{}}
 	r.closed.limit = x.rt.Limits.TimeWait
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.forwarder = tcp.NewForwarder(x.stack, x.rt.Limits.Window, x.rt.Limits.Dials+1, r.accept)
@@ -211,27 +214,33 @@ func (r *tcpRelay) accept(req *tcp.ForwarderRequest) {
 		r.end(id, leaf.Addr(), true, false, nil)
 		return
 	}
+	// a dial that ends after the cancel gives its leaf no endpoint, so no
+	// SYN-ACK leaves for a connection the withdrawal would not reset
+	h := &handshake{conn: conn, done: make(chan struct{})}
 	r.mu.Lock()
 	if ctx.Err() != nil {
 		r.mu.Unlock()
 		req.Complete(false)
-		if abortSocket(conn) != nil {
-			_ = conn.Close()
-		}
+		resetHost(conn)
 		r.finish(leaf.Addr(), nil, false, nil)
 		r.end(id, leaf.Addr(), true, false, nil)
 		r.mappings.release(mapping)
 		return
 	}
-	r.establishing.Add(1)
+	r.handshakes[h] = struct{}{}
 	r.mu.Unlock()
 	var queue waiter.Queue
 	ep, err := req.CreateEndpoint(&queue)
 	if err != nil {
 		req.Complete(true)
-		r.endpointFailed(id, leaf.Addr(), conn)
+		if r.claim(h) {
+			r.endpointFailed(id, leaf.Addr(), conn)
+		} else {
+			r.finish(leaf.Addr(), nil, false, nil)
+			r.end(id, leaf.Addr(), true, false, nil)
+		}
 		r.mappings.release(mapping)
-		r.establishing.Done()
+		close(h.done)
 		return
 	}
 	req.Complete(false)
@@ -241,6 +250,7 @@ func (r *tcpRelay) accept(req *tcp.ForwarderRequest) {
 	ep.SocketOptions().SetKeepAlive(true)
 	f := &tcpFlow{ep: ep, queue: &queue, conn: conn, copies: &r.copies, holds: r.holds, ipv6: leaf.Addr().Is6()}
 	r.mu.Lock()
+	delete(r.handshakes, h)
 	delete(r.dialing, id)
 	r.dials--
 	withdrawn := ctx.Err() != nil
@@ -249,9 +259,11 @@ func (r *tcpRelay) accept(req *tcp.ForwarderRequest) {
 	}
 	r.mu.Unlock()
 	if withdrawn {
+		// where a join abandoned the handshake it reset the host socket
+		// already, which reset finds closed, leaving the leaf's reset
 		f.reset()
 	}
-	r.establishing.Done()
+	close(h.done)
 	if !withdrawn {
 		f.relay()
 	}
@@ -575,6 +587,96 @@ func (r *tcpRelay) resume() {
 	defer r.mu.Unlock()
 	if r.ctx.Err() != nil {
 		r.ctx, r.cancel = context.WithCancel(context.Background())
+	}
+}
+
+// handshake is a leaf's handshake under way, from its dial's end until
+// CreateEndpoint returns: conn is the dial's host socket, done closes once the
+// handshake's endpoint is registered, reset or failed, and abandoned, under
+// tcpRelay.mu, marks one whose host socket a join reset as it stopped waiting
+type handshake struct {
+	conn      *net.TCPConn
+	done      chan struct{}
+	abandoned bool
+}
+
+// claim takes h out of join's reach once its CreateEndpoint has returned, and
+// reports whether its host socket is still the accept's, false where a join
+// abandoned the handshake and reset that socket
+func (r *tcpRelay) claim(h *handshake) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.handshakes, h)
+	return !h.abandoned
+}
+
+// join waits for each handshake under way at a withdrawal's cancel until its
+// endpoint is registered, reset or failed, so a leaf whose handshake the stack
+// completed before the stop is reset while the link still takes resets. It
+// waits at most wait for those still in CreateEndpoint, then resets their
+// host sockets and leaves them, since one whose leaf never answers its SYN-ACK
+// would hold the stop until gVisor ends the handshake, about 127 s after the
+// SYN-ACK (its retransmission doubling from tcp.InitialRTO past tcp.MaxRTO).
+//
+// That leaves a known gap. A leaf that took the SYN-ACK of a handshake left
+// this way counts its connection open, and nothing resets it while the exit
+// is stopped, since the stack gives no endpoint to reset before CreateEndpoint
+// returns. A segment it sends once the exit is up again completes the
+// handshake, and accept resets the endpoint then. Otherwise the leaf's own
+// timeout ends it.
+func (r *tcpRelay) join(wait time.Duration) {
+	r.mu.Lock()
+	pending := make([]*handshake, 0, len(r.handshakes))
+	for h := range r.handshakes {
+		pending = append(pending, h)
+	}
+	r.mu.Unlock()
+	if r.joining != nil {
+		r.joining()
+	}
+	if len(pending) == 0 {
+		return
+	}
+	bound := time.NewTimer(wait)
+	defer bound.Stop()
+	left := pending
+waiting:
+	for len(left) != 0 {
+		select {
+		case <-left[0].done:
+			left = left[1:]
+		case <-bound.C:
+			break waiting
+		}
+	}
+	var abandoned []*net.TCPConn
+	var claimed []*handshake
+	r.mu.Lock()
+	for _, h := range left {
+		if _, under := r.handshakes[h]; under {
+			delete(r.handshakes, h)
+			h.abandoned = true
+			abandoned = append(abandoned, h.conn)
+		} else {
+			claimed = append(claimed, h)
+		}
+	}
+	r.mu.Unlock()
+	for _, conn := range abandoned {
+		resetHost(conn)
+	}
+	// a handshake claimed past the bound has its CreateEndpoint behind it, and
+	// only its reset or its end step left
+	for _, h := range claimed {
+		<-h.done
+	}
+}
+
+// resetHost resets conn, a dial's host socket no leaf endpoint relays, with a
+// linger of 0, or closes it where the socket refuses that
+func resetHost(conn *net.TCPConn) {
+	if abortSocket(conn) != nil {
+		_ = conn.Close()
 	}
 }
 

@@ -108,6 +108,8 @@ func TestWithdrawalResetsEndpointCreatedBeforeRegistration(t *testing.T) {
 		close(created)
 		<-release
 	}
+	joining := make(chan struct{})
+	h.exit.tcp.joining = sync.OnceFunc(func() { close(joining) })
 	h.run(t)
 	leaf := netip.AddrPortFrom(leaf4, 43051)
 	if !h.exit.link.deliver(tcpSegment(leaf, server, leafISN, 0, tcpSYN, nil)) {
@@ -132,8 +134,12 @@ func TestWithdrawalResetsEndpointCreatedBeforeRegistration(t *testing.T) {
 		t.Fatalf("the dial never created the leaf endpoint: held %v, laid %d, accepted %d", h.exit.tcp.held(), len(mesh.laidPackets()), len(accepted))
 	}
 	h.exit.SetEnabled(false)
-	waitFor(t, "withdrawal", func() bool { return mesh.stopped.Load() })
-	time.Sleep(stackSettle)
+	// the stop takes resets while it waits for the handshake, and one that
+	// waits for none has stopped the link long before exitWait
+	select {
+	case <-joining:
+	case <-time.After(exitWait):
+	}
 	released()
 	waitFor(t, "reset toward the leaf after withdrawal", func() bool {
 		for _, raw := range mesh.laidPackets() {
@@ -154,6 +160,113 @@ func TestWithdrawalResetsEndpointCreatedBeforeRegistration(t *testing.T) {
 		t.Errorf("the server read %v, want a reset", err)
 	}
 	waitFor(t, "the flow to end", func() bool { return h.exit.tcp.held() == [3]int{} })
+}
+
+// A handshake whose leaf never answers its SYN-ACK holds a stop no longer than
+// pendingHandshakeWait: the stop resets the dial's host socket there and goes
+// on, an up behind it is taken, and the leaf's late ACK draws a reset rather
+// than a relayed connection
+func TestPendingHandshakeHoldsNoStopPastItsBound(t *testing.T) {
+	mesh := newFakeMesh()
+	h := newExitHarness(t, mesh, &fakePlatform{routes4: true, routes6: true})
+	h.exit.rt.Platform.Prepare = func(_ string, to netip.AddrPort, _ syscall.RawConn) error {
+		if to.IsValid() && !to.Addr().IsLoopback() {
+			return syscall.ENETUNREACH
+		}
+		return nil
+	}
+	allowLoopback(t, h.exit.stack)
+	fakeClock(h.exit.link)
+	accepted := make(chan *net.TCPConn, 1)
+	server := tcpServer(t, netip.MustParseAddr("127.0.0.1"), func(conn *net.TCPConn) { accepted <- conn })
+	h.run(t)
+	leaf := netip.AddrPortFrom(leaf4, 43052)
+	if !h.exit.link.deliver(tcpSegment(leaf, server, leafISN, 0, tcpSYN, nil)) {
+		t.Fatal("the link refused the leaf's SYN")
+	}
+	var synAck sent
+	waitFor(t, "SYN-ACK toward the leaf", func() bool {
+		for _, raw := range mesh.laidPackets() {
+			if p, ok := parse(raw); ok && p.protocol == protoTCP && p.flags == tcpSYN|tcpACK && netip.AddrPortFrom(p.dst, p.dstPort) == leaf {
+				synAck = p
+				return true
+			}
+		}
+		return false
+	})
+	ack := tcpSegment(leaf, server, leafISN+1, synAck.seq+1, tcpACK, nil)
+	// the leaf's ACK ends a handshake a failed run left under way
+	t.Cleanup(func() { h.exit.link.deliver(ack) })
+	var conn *net.TCPConn
+	select {
+	case conn = <-accepted:
+	case <-time.After(exitWait):
+		t.Fatal("the server accepted no connection")
+	}
+	defer conn.Close()
+	h.exit.SetEnabled(false)
+	if err := peerSaw(conn, pendingHandshakeWait+exitWait); !reset(err) {
+		t.Fatalf("within %s of the stop the server read %v, want the reset of the handshake the stop stopped waiting for", pendingHandshakeWait+exitWait, err)
+	}
+	h.exit.SetEnabled(true)
+	waitFor(t, "the exit taking again", h.exit.taking.Load)
+	if !h.exit.link.deliver(ack) {
+		t.Fatal("the link refused the leaf's ACK")
+	}
+	waitFor(t, "a reset toward the leaf", func() bool {
+		for _, raw := range mesh.laidPackets() {
+			if p, ok := parse(raw); ok && p.resetToward(leaf) {
+				return true
+			}
+		}
+		return false
+	})
+	waitFor(t, "the handshake to end", func() bool { return h.exit.tcp.held() == [3]int{} })
+}
+
+// A dial that ends once the relay is withdrawn gives its leaf no endpoint: the
+// relay sends no SYN-ACK toward the leaf, resets the host's connection and
+// gives every count back
+func TestDialDoneAfterCancelOpensNoLeafEndpoint(t *testing.T) {
+	h := newRelayHarness(t, nil)
+	allowLoopback(t, h.x.stack)
+	dialed := make(chan struct{})
+	release := make(chan struct{})
+	released := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(released)
+	h.x.tcp.connected = func(*net.TCPConn) {
+		close(dialed)
+		<-release
+	}
+	accepted := make(chan *net.TCPConn, 1)
+	server := tcpServer(t, netip.MustParseAddr("127.0.0.1"), func(conn *net.TCPConn) { accepted <- conn })
+	leaf := netip.AddrPortFrom(leaf4, 43053)
+	if reason := h.syn(t, leaf, server); reason != "" {
+		t.Fatalf("the SYN was refused past %s", reason)
+	}
+	select {
+	case <-dialed:
+	case <-time.After(exitWait):
+		t.Fatal("the dial never connected")
+	}
+	h.x.tcp.withdraw()
+	released()
+	var conn *net.TCPConn
+	select {
+	case conn = <-accepted:
+	case <-time.After(exitWait):
+		t.Fatal("the server accepted no connection")
+	}
+	defer conn.Close()
+	if err := peerSaw(conn, exitWait); !reset(err) {
+		t.Errorf("the server read %v, want a reset", err)
+	}
+	h.waitConnections(t, 0)
+	for raw := h.laid(); raw != nil; raw = h.laid() {
+		if p, ok := parse(raw); ok && p.protocol == protoTCP && p.flags&tcpSYN != 0 && netip.AddrPortFrom(p.dst, p.dstPort) == leaf {
+			t.Errorf("sent the leaf a SYN-ACK once the relay was withdrawn")
+		}
+	}
 }
 
 // A stop resets a relayed connection toward its leaf, through the answer lane

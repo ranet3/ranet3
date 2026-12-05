@@ -379,8 +379,10 @@ func (x *Exit) Run(ctx context.Context) error {
 // answers and fills in flight, and drops what is queued and what the link
 // holds, so nothing the exit took or the stack sent before leaves after it.
 // It then calls Retract, stores the stop's record, ends each dial and resets
-// each connection. A handshake already sending a SYN-ACK finishes or fails
-// before the reset lane closes, so its endpoint can be reset there too.
+// each connection. It waits up to pendingHandshakeWait for each handshake
+// already sending a SYN-ACK (tcpRelay.join), so an endpoint whose handshake
+// completed is reset before the reset lane closes too, and resets the host
+// socket of one still under way past that.
 func (x *Exit) withdraw(why string) {
 	x.taking.Store(false)
 	x.pump.mu.Lock()
@@ -413,7 +415,7 @@ func (x *Exit) withdraw(why string) {
 	x.stats.Store(&passStats{At: time.Now(), Unready: x.Unready()})
 	x.link.takeResets()
 	x.tcp.withdraw()
-	x.tcp.establishing.Wait()
+	x.tcp.join(pendingHandshakeWait)
 	x.counts.dropFrames(reasonNotTaking, x.pump.flush(x.answers)+x.link.stop())
 	x.udp.withdraw()
 	x.echo.withdraw()
