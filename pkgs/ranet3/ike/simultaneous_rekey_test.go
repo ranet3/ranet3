@@ -505,8 +505,10 @@ func testOneSidedExpiredCrossing(t *testing.T, c crossingExpiryCase) {
 				}
 				if loseCandidate {
 					got := lines.said(slog.LevelWarn, "ike closing the IKE SA without a Delete", "reason")
-					if len(got) != 1 || got[0].String() != "collision expired" {
-						t.Errorf("the no-Delete close warned %v, want once with reason collision expired", got)
+					// a caller's refused Delete closes the session as well, and Run warns only where the rekey's end reaches it before that close
+					reported := len(got) == 1 && got[0].String() == "collision expired"
+					if !reported && !(c.callerDelete && len(got) == 0) {
+						t.Errorf("the no-Delete close warned %v, want once with reason collision expired, or not at all after a caller's Delete", got)
 					}
 				}
 			}
