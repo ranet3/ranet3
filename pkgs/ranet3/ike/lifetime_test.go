@@ -906,7 +906,7 @@ func TestSpentSequenceSpaceClosesTheIKESAUnlessARekeyReplacesIt(t *testing.T) {
 					})
 				}
 			})
-			spi := pair.initiator.Child().LocalSPI
+			child := pair.initiator.Child()
 			rekeyed := make(chan error, 1)
 			if tc.answer == "refused before" {
 				err := pair.initiator.RekeyChildProactively()
@@ -923,7 +923,7 @@ func TestSpentSequenceSpaceClosesTheIKESAUnlessARekeyReplacesIt(t *testing.T) {
 					}
 				}
 			}
-			pair.initiator.ChildSequenceSpent(spi)
+			pair.initiator.ChildSequenceSpent(child.LocalSPI, child.Serial)
 			ends := "testorg/client:2>testorg/server:1 sa=child"
 			closed := "ike.sa.closed " + ends + " reason=sequence space"
 			if tc.answer != "refused before" {
@@ -973,11 +973,11 @@ func testSpentSequenceSpaceIsLoggedOncePerSA(t *testing.T) {
 	s := &Session{mux: mux, child: first, childSpent: make(chan struct{}, 1),
 		local: identity.MustParse("testorg/client:2"), remote: identity.MustParse("testorg/server:1")}
 	for range 3 {
-		s.ChildSequenceSpent(first.LocalSPI)
+		s.ChildSequenceSpent(first.LocalSPI, first.Serial)
 	}
 	s.child = second
 	for range 3 {
-		s.ChildSequenceSpent(second.LocalSPI)
+		s.ChildSequenceSpent(second.LocalSPI, second.Serial)
 	}
 	var lines []string
 	for line := range strings.Lines(logged.String()) {

@@ -276,7 +276,7 @@ func TestHeldReplacementTakesTheOutboundSA(t *testing.T) {
 			return true
 		}
 		var told []uint32
-		tun.spent = func(spi uint32) { told = append(told, spi) }
+		tun.spent = func(spi uint32, _ uint64) { told = append(told, spi) }
 		for range 3 {
 			if _, err := tun.reserve(1 << 30); err != nil {
 				t.Fatal(err)
@@ -311,7 +311,7 @@ func TestHeldReplacementTakesTheOutboundSA(t *testing.T) {
 			return true
 		}
 		var told []uint32
-		tun.spent = func(spi uint32) { told = append(told, spi) }
+		tun.spent = func(spi uint32, _ uint64) { told = append(told, spi) }
 		met := tun.sas.Load()
 		for range 3 {
 			if _, err := met.outbound.ReserveSequenceRange(1 << 30); err != nil {
@@ -339,7 +339,7 @@ func TestHeldReplacementTakesTheOutboundSA(t *testing.T) {
 			asks.Add(1)
 			return true
 		}
-		tun.spent = func(uint32) {}
+		tun.spent = func(uint32, uint64) {}
 		// an ask past the sequence mark while the replacement waits
 		if tun.requestRekey(nil) {
 			t.Error("an ask while the replacement waits reported a rekey started")
@@ -432,6 +432,7 @@ type handlerSession struct {
 	cancel        func(uint32) bool
 	asked         int
 	spent         []uint32
+	spentSerials  []uint64
 	failed        []error
 	rekeyResults  []error
 	rekeySkips    int
@@ -457,9 +458,13 @@ func (h *handlerSession) RekeyChildIfReady() (bool, error) {
 	return err == nil, err
 }
 
-func (h *handlerSession) ChildSequenceSpent(spi uint32) { h.spent = append(h.spent, spi) }
+func (h *handlerSession) ChildSequenceSpent(spi uint32, serial uint64) {
+	h.spent, h.spentSerials = append(h.spent, spi), append(h.spentSerials, serial)
+}
 
-func (h *handlerSession) ChildBytesSpent(spi uint32) { h.spent = append(h.spent, spi) }
+func (h *handlerSession) ChildBytesSpent(spi uint32, serial uint64) {
+	h.spent, h.spentSerials = append(h.spent, spi), append(h.spentSerials, serial)
+}
 
 func (h *handlerSession) ChildFailed(err error) { h.failed = append(h.failed, err) }
 
@@ -486,7 +491,7 @@ func TestSessionTunnelSetsEveryChildSAHandler(t *testing.T) {
 		t.Errorf("the session's tunnel sends on %08x, want the handshake's Child SA %08x", got, old.RemoteSPI)
 	}
 	tun.rekey()
-	tun.spent(old.LocalSPI)
+	tun.spent(old.LocalSPI, old.Serial)
 	tun.failed(errSessionRekeyRefused)
 	if sess.asked != 1 || !slices.Equal(refused, []error{errSessionRekeyRefused}) || !slices.Equal(sess.spent, []uint32{old.LocalSPI}) || !slices.Equal(sess.failed, []error{errSessionRekeyRefused}) {
 		t.Errorf("the tunnel asked %d rekeys with refusals %v, told spent %08x and failures %v, want one ask refused, %08x and the failure", sess.asked, refused, sess.spent, sess.failed, old.LocalSPI)
@@ -563,7 +568,7 @@ func TestHoldBeforeTheAsksGoroutineRunsSilencesTheAsk(t *testing.T) {
 		asks.Add(1)
 		return true
 	}
-	tun.spent = func(uint32) {}
+	tun.spent = func(uint32, uint64) {}
 	var launched []func()
 	tun.launchAsk = func(ask func()) { launched = append(launched, ask) }
 	if err := tun.install(old); err != nil {
@@ -928,7 +933,7 @@ func TestSpentSequenceSpaceTellsTheSession(t *testing.T) {
 	tunnel := &tunnel{}
 	tunnel.rekey = func() bool { return true }
 	var told []uint32
-	tunnel.spent = func(spi uint32) { told = append(told, spi) }
+	tunnel.spent = func(spi uint32, _ uint64) { told = append(told, spi) }
 	if err := tunnel.install(child); err != nil {
 		t.Fatal(err)
 	}

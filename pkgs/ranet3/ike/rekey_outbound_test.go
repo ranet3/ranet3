@@ -1817,7 +1817,7 @@ func TestSpentChildSAMadeCurrentAgainIsRekeyedWhileTheAskRuns(t *testing.T) {
 				go func() { asked <- p.answerer.RekeyChildProactively() }()
 				synctest.Wait()
 			}
-			p.answerer.ChildSequenceSpent(old.LocalSPI)
+			p.answerer.ChildSequenceSpent(old.LocalSPI, old.Serial)
 			synctest.Wait()
 			if row.askFirst {
 				if err := <-asked; err != nil {
@@ -2123,7 +2123,7 @@ func TestHeldOutboundSAMovesAtEachEndOfItsWait(t *testing.T) {
 		}},
 		{"spent sequence space of the replaced SA", func(t *testing.T, s *Session, plane *outboundPlane, old, made ChildSA, _ time.Time) {
 			plane.take(made.LocalSPI, "spent")
-			s.ChildSequenceSpent(old.LocalSPI)
+			s.ChildSequenceSpent(old.LocalSPI, old.Serial)
 			if s.currentChildSpent() {
 				t.Fatal("the session reads the new SA as spent once the replaced one ran out of sequence numbers")
 			}

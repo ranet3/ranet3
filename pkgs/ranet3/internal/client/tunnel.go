@@ -39,10 +39,10 @@ type tunnel struct {
 	replayWindow uint32
 	rekeying     atomic.Bool
 	rekey        func() bool
-	// spent tells the session the outbound SA named by its inbound SPI has run out of sequence numbers
-	spent func(uint32)
-	// byteSpent tells the session the Child SA named by its inbound SPI refused a packet past its byte lifetime, in either direction
-	byteSpent func(uint32)
+	// spent tells the session the outbound SA named by its inbound SPI and serial has run out of sequence numbers
+	spent func(uint32, uint64)
+	// byteSpent tells the session the Child SA named by its inbound SPI and serial refused a packet past its byte lifetime, in either direction
+	byteSpent func(uint32, uint64)
 	// failed tells the session a reservation was refused for a reason that ends it
 	failed func(error)
 	// askedAt is nanoseconds since started, read through time.Since so it
@@ -164,11 +164,11 @@ func (t *tunnel) askDelay(bound time.Duration) time.Duration {
 // tunnelSession is the session whose Child SAs a tunnel carries, which the tunnel asks for rekeys and tells of spent and failed SAs, and which takes the tunnel's handlers for the Child SAs it installs, retires and holds
 type tunnelSession interface {
 	RekeyChildIfReady() (bool, error)
-	ChildSequenceSpent(uint32)
+	ChildSequenceSpent(uint32, uint64)
 	ChildFailed(error)
 	SetChildHandler(func(esp.ChildSA) error)
 	SetChildRetireHandler(func(uint32) error)
-	ChildBytesSpent(uint32)
+	ChildBytesSpent(uint32, uint64)
 	SetChildReplacementHandler(func(esp.ChildSA) error, func(uint32), func(uint32) bool)
 }
 
@@ -229,7 +229,7 @@ func (t *tunnel) place(child esp.ChildSA, hold bool) error {
 		// an inbound SA past its byte lifetime tells the session as an outbound one does, and the session closes the IKE SA once no rekey runs to replace the SA
 		in.SetByteSpentCallback(func() {
 			if t.byteSpent != nil {
-				t.byteSpent(child.LocalSPI)
+				t.byteSpent(child.LocalSPI, child.Serial)
 			}
 		})
 	}
@@ -358,7 +358,7 @@ func (t *tunnel) moveOffSpent(current *tunnelSAs) bool {
 	return t.moveOffLimit(current, t.spent)
 }
 
-func (t *tunnel) moveOffLimit(current *tunnelSAs, spent func(uint32)) bool {
+func (t *tunnel) moveOffLimit(current *tunnelSAs, spent func(uint32, uint64)) bool {
 	if current.replacement != nil {
 		t.promote(current.replacement)
 	}
@@ -369,7 +369,7 @@ func (t *tunnel) moveOffLimit(current *tunnelSAs, spent func(uint32)) bool {
 		t.requestRekey(nil)
 	}
 	if spent != nil {
-		spent(current.outboundSPI)
+		spent(current.outboundSPI, current.outbound.Serial())
 	}
 	return moved
 }

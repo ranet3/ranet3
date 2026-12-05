@@ -133,12 +133,12 @@ func untilRestoredSpent(cond func() bool) bool {
 func TestRestoredThenSpentChildSAIsRekeyedThroughTheTunnel(t *testing.T) {
 	p := dialRestoredSpent(t, 0)
 	old := p.answerer.Child()
-	p.tun.spent = func(spi uint32) {
+	p.tun.spent = func(spi uint32, serial uint64) {
 		select {
 		case <-p.rekeyStarted:
 		case <-time.After(restoredSpentWait):
 		}
-		p.answerer.ChildSequenceSpent(spi)
+		p.answerer.ChildSequenceSpent(spi, serial)
 	}
 	refused := make(chan error, 1)
 	go func() { refused <- p.asker.RekeyChild() }()
