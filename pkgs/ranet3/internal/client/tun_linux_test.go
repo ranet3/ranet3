@@ -130,7 +130,11 @@ func TestTUNFollowsAReloadOfLinkMTUOrTheSteering(t *testing.T) {
 	}{
 		"link.mtu raised": {func(*config.Config) {}, func(c *config.Config) { c.Link.MTU = 2000 }, 1400, 2000},
 		"a list one segment longer": {
-			func(c *config.Config) { c.Cap.Segment = steering(a) },
+			func(c *config.Config) {
+				// an overlay holding steering's outer source, where every steering's has to lie
+				c.Overlay = overlayOf("3fff::/20")
+				c.Cap.Segment = steering(a)
+			},
 			func(c *config.Config) { c.Cap.Segment = steering(a, b) },
 			1400 - header(1), 1400 - header(2),
 		},

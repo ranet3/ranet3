@@ -1305,6 +1305,8 @@ func lineSpecs(transit bool) []labSpec {
 		labBorder(cfg)
 	}
 	a.change = func(cfg *config.Config) {
+		// a steers from its own address inside the overlay it writes, the only outer source b's SID admits
+		labBorder(cfg)
 		via := []schema.Addr{schema.AddrFrom(lineSID)}
 		cfg.Cap.Segment = &srv6.Segments{Source: schema.AddrFrom(lineA[6]), Steer: []srv6.Steer{
 			{To: schema.PrefixFrom(lineFar[4]), Via: via},
