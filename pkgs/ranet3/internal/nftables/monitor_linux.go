@@ -28,8 +28,8 @@ import (
 // objects. Its monitor watches the chains and the sets, never a timeout
 // object, whose change the owner's next read finds, and Hold.Withdraw
 // removes all of them. AnyChain has the monitor take every chain made or
-// deleted in Table whatever its name, as one of Chains renamed out of them
-// carries its new name from the rename on.
+// deleted in Table whatever its name. Without it the monitor still takes one
+// of Chains renamed out of them, by its handle, as Monitor says.
 type Scope struct {
 	Chains   []string
 	Prefix   string
@@ -52,6 +52,16 @@ func (s Scope) set(name string) bool { return slices.Contains(s.Sets, name) }
 // table so made holds no owner's chain, and one so cleared bypasses no chain,
 // so the owner that makes the table again first after a flush wakes no other,
 // and a reload wakes each owner once.
+//
+// A chain keeps its handle across a rename, and nf_tables notifies the rename
+// as a NEWCHAIN naming the new name alone, which no name of the scope matches,
+// nor the rules of the chain under that name after it. So the monitor follows
+// the handle of each chain of Table that carries one of the scope's names, as
+// a dump read once its socket has joined the group finds them and each
+// NEWCHAIN and DELCHAIN after it changes them, whoever wrote it, and another
+// writer's rename of such a chain out of the scope's names wakes Changed. The
+// chain leaves the scope with that rename, and a handle the monitor does not
+// hold is another owner's chain or none, which wakes nothing.
 //
 // nf_tables sends a transaction's notifications as one run of datagrams that
 // no other transaction's interleaves and ends the run with NFT_MSG_NEWGEN.
@@ -86,6 +96,9 @@ type Monitor struct {
 	done    chan struct{}
 	stop    chan struct{}
 	closing atomic.Bool
+	// held is the handles of the scope's chains, which only run reads or
+	// writes once it starts
+	held chainHandles
 }
 
 // OpenMonitor joins the nf_tables notification group. owner is the socket
@@ -100,8 +113,9 @@ func OpenMonitor(owner *Conn, scope Scope) (*Monitor, error) {
 	return m, nil
 }
 
-// openMonitor is OpenMonitor's monitor with its socket open and its read
-// installed, before its reads start
+// openMonitor is OpenMonitor's monitor with its socket open, the handles of
+// its scope's chains read through owner and its read installed, before its
+// reads start
 func openMonitor(owner *Conn, scope Scope) (*Monitor, error) {
 	m := &Monitor{
 		pid:     owner.link.Pid(),
@@ -115,6 +129,14 @@ func openMonitor(owner *Conn, scope Scope) (*Monitor, error) {
 	if err := m.subscribe(); err != nil {
 		return nil, err
 	}
+	// read once the socket has joined the group, so a chain made, renamed or
+	// deleted after the read reaches run as a notification
+	held, err := heldHandles(owner, scope)
+	if err != nil {
+		_ = m.file.Close()
+		return nil, err
+	}
+	m.held = held
 	return m, nil
 }
 
@@ -241,10 +263,13 @@ func (m *Monitor) run() {
 			continue
 		}
 		for _, message := range messages {
+			// tracked for every message, the owner's own included, whose
+			// writes make the scope's chains
+			renamed := m.held.track(m.scope, message, m.pid)
 			switch {
 			case message.Kind == Command(unix.NFT_MSG_NEWGEN):
 				end()
-			case m.scope.ChangedByAnother(message, m.pid):
+			case renamed || m.scope.ChangedByAnother(message, m.pid):
 				pending = true
 				if lost {
 					end()
@@ -325,4 +350,67 @@ func (s Scope) ChangedByAnother(message netlink.Message, pid uint32) bool {
 		}
 	}
 	return inTable && named && !unflagged
+}
+
+// chainHandles is the handle of each chain of Table that carries one of a
+// scope's names. nf_tables gives a chain its handle when it makes it, unique in
+// its table, and keeps it across a rename.
+type chainHandles map[uint64]bool
+
+// track follows message's change to the chains of Table, whoever wrote it: a
+// NEWCHAIN naming one of s's chains records its handle, and a NEWCHAIN naming
+// a chain outside them, as a rename does, or a DELCHAIN forgets it. It reports
+// whether message is another writer's NEWCHAIN or DELCHAIN of a chain whose
+// handle it held that no longer carries one of s's names, which
+// ChangedByAnother does not find by name.
+func (h chainHandles) track(s Scope, message netlink.Message, pid uint32) bool {
+	command := message.Kind & 0xff
+	if message.Kind>>8 != unix.NFNL_SUBSYS_NFTABLES || command != unix.NFT_MSG_NEWCHAIN && command != unix.NFT_MSG_DELCHAIN ||
+		len(message.Data) < SizeofNfgenmsg || message.Data[0] != unix.NFPROTO_INET {
+		return false
+	}
+	table, name, handle, ok := chainHandle(message)
+	if !ok || table != Table {
+		return false
+	}
+	held := h[handle]
+	if command == unix.NFT_MSG_NEWCHAIN && s.chain(name) {
+		h[handle] = true
+		return false
+	}
+	delete(h, handle)
+	return held && message.Pid != pid
+}
+
+// chainHandle is the table, the name and the handle a chain's notification or
+// dump carries, ok where it carries a handle, which the kernel puts in every
+// one (nf_tables_fill_chain_info)
+func chainHandle(message netlink.Message) (table, name string, handle uint64, ok bool) {
+	for kind, value := range message.Attributes(SizeofNfgenmsg) {
+		switch {
+		case kind == unix.NFTA_CHAIN_TABLE:
+			table = unix.ByteSliceToString(value)
+		case kind == unix.NFTA_CHAIN_NAME:
+			name = unix.ByteSliceToString(value)
+		case kind == unix.NFTA_CHAIN_HANDLE && len(value) == 8:
+			handle, ok = binary.BigEndian.Uint64(value), true
+		}
+	}
+	return table, name, handle, ok
+}
+
+// heldHandles is the handle of each chain of Table carrying one of s's names,
+// as a dump through conn finds them
+func heldHandles(conn *Conn, s Scope) (chainHandles, error) {
+	replies, err := conn.Dump(Command(unix.NFT_MSG_GETCHAIN), PutNfgenmsg(nil, unix.NFPROTO_INET))
+	if err != nil {
+		return nil, fmt.Errorf("nftables: dump chains: %w", err)
+	}
+	held := chainHandles{}
+	for _, reply := range replies {
+		if table, name, handle, ok := chainHandle(reply); ok && table == Table && s.chain(name) {
+			held[handle] = true
+		}
+	}
+	return held, nil
 }

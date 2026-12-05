@@ -55,6 +55,13 @@ type fedMonitor struct {
 
 func feedMonitor(t *testing.T) *fedMonitor {
 	t.Helper()
+	return feedMonitorHolding(t, chainHandles{})
+}
+
+// feedMonitorHolding is feedMonitor's monitor holding the handles held, as
+// the read at its start finds them
+func feedMonitorHolding(t *testing.T, held chainHandles) *fedMonitor {
+	t.Helper()
 	f := &fedMonitor{answers: make(chan monitorRead), asked: make(chan struct{})}
 	f.Monitor = &Monitor{
 		read: func(buf []byte) (int, error) {
@@ -73,6 +80,7 @@ func feedMonitor(t *testing.T) *fedMonitor {
 		reopen:  func() error { return nil },
 		pid:     ownPort,
 		scope:   kernelExitNames,
+		held:    held,
 		changed: make(chan struct{}, 1),
 		missed:  make(chan struct{}, 1),
 		done:    make(chan struct{}),
@@ -738,4 +746,50 @@ func TestMonitorReadTellsEachDrainOnceThenWaits(t *testing.T) {
 		t.Errorf("close: %v", err)
 	}
 	expect(result{"", os.ErrClosed})
+}
+
+// chainNotice is a datagram of one notification of kind for the chain name of
+// table under handle, written through port, carrying the table, the name and
+// the handle as nf_tables_fill_chain_info puts them
+func chainNotice(kind int, port uint32, table, name string, handle uint64) monitorRead {
+	attributes := netlink.PutAttrString(netlink.PutAttrString(PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_CHAIN_TABLE, table), unix.NFTA_CHAIN_NAME, name)
+	attributes = netlink.PutAttr(attributes, unix.NFTA_CHAIN_HANDLE, binary.BigEndian.AppendUint64(nil, handle))
+	return monitorRead{datagram: netlink.AppendMessage(nil, Command(kind), unix.NLM_F_REQUEST, 0, port, attributes)}
+}
+
+// Another writer's rename of a chain of the scope out of its names, which the
+// kernel notifies under the new name alone, wakes Changed by the chain's
+// handle, whether the read at the start found the chain or the owner's own
+// write made it, and so does a rename of a chain of its prefix. The chain
+// leaves the scope with the rename, so a later change to it wakes nothing, and
+// neither does another owner's chain made, renamed and deleted in the table,
+// nor a chain of another table under a handle one of the scope's holds.
+func TestMonitorWakesForAChainRenamedOutOfItsNames(t *testing.T) {
+	const found, made, prefixed, sibling = 1, 2, 3, 4
+	f := feedMonitorHolding(t, chainHandles{found: true})
+	step := func(what string, port uint32, wakes bool, notices ...monitorRead) {
+		t.Helper()
+		woken := false
+		for _, read := range append(notices, transaction(port, 1)...) {
+			changed, missed := f.answer(t, read)
+			if missed {
+				t.Fatalf("%s woke Missed", what)
+			}
+			woken = woken || changed
+		}
+		if woken != wakes {
+			t.Errorf("%s woke Changed %v, want %v", what, woken, wakes)
+		}
+	}
+	step("another writer's rename of a chain the start found", otherPort, true, chainNotice(unix.NFT_MSG_NEWCHAIN, otherPort, Table, "elsewhere", found))
+	step("another writer's deletion of that chain under its new name", otherPort, false, chainNotice(unix.NFT_MSG_DELCHAIN, otherPort, Table, "elsewhere", found))
+	step("the owner's own chain made", ownPort, false, chainNotice(unix.NFT_MSG_NEWCHAIN, ownPort, Table, "forward", made))
+	step("another writer's rename of the chain the owner made", otherPort, true, chainNotice(unix.NFT_MSG_NEWCHAIN, otherPort, Table, "moved", made))
+	step("the owner's own chain of its prefix made", ownPort, false, chainNotice(unix.NFT_MSG_NEWCHAIN, ownPort, Table, "none_a", prefixed))
+	step("a chain of another table under that handle renamed", otherPort, false, chainNotice(unix.NFT_MSG_NEWCHAIN, otherPort, "nat", "elsewhere", prefixed))
+	step("another writer's rename of the chain of its prefix to the prefix alone", otherPort, true, chainNotice(unix.NFT_MSG_NEWCHAIN, otherPort, Table, "none_", prefixed))
+	step("another owner's chain made, renamed and deleted", siblingPort, false,
+		chainNotice(unix.NFT_MSG_NEWCHAIN, siblingPort, Table, "antispoof", sibling),
+		chainNotice(unix.NFT_MSG_NEWCHAIN, siblingPort, Table, "elsewhere", sibling),
+		chainNotice(unix.NFT_MSG_DELCHAIN, siblingPort, Table, "elsewhere", sibling))
 }
