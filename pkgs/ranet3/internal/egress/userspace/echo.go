@@ -33,11 +33,12 @@ var errEchoTooLarge = errors.New("userspace: echo reply too large for its buffer
 // a NAT carry them: one mapping per leaf address and identifier (REQ-1), each
 // with one ICMP datagram socket that sends to every destination and holds the
 // leaf's identifier where no other mapping holds it, so every server reads
-// one identifier (REQ-1a), and that is the mapping's reverse key. Each reply
-// the mapping's socket takes goes to the leaf: on macOS one on the mapping's
-// identifier from one of the echoDestinations its requests were last sent
-// toward, a refused request's among them, and on Linux any the kernel hands
-// the socket. A mapping ends echoIdle after the last request that left on it
+// one identifier (REQ-1a), and that is the mapping's reverse key. A reply
+// the mapping's socket takes goes to the leaf while the mapping remains
+// open: on macOS one on the mapping's identifier from one of the
+// echoDestinations its requests were last sent toward, a refused request's
+// among them, and on Linux any the kernel hands the socket. A mapping ends
+// echoIdle after the last request that left on it
 // or reply that came in (REQ-2), one that carried neither at the first pass
 // of expire after its sends ended, and every mapping at once at the exit's
 // stop. Every socket passes the platform's Prepare.
@@ -286,9 +287,9 @@ func (e *echoRelay) refuse(raw []byte, reason string) {
 	}
 }
 
-// read hands m's leaf each echo reply m's socket receives, with the leaf's
-// identifier written back and the checksum computed again, its sequence
-// number and data untouched, until the socket closes. A pooled buffer is held
+// read hands m's leaf each echo reply m's socket receives while m remains
+// open, with the leaf's identifier written back and the checksum computed
+// again, its sequence number and data untouched. A pooled buffer is held
 // only while a reply moves.
 func (e *echoRelay) read(m *echoMapping) {
 	defer e.readers.Done()
@@ -311,9 +312,16 @@ func (e *echoRelay) read(m *echoMapping) {
 		case n < 8 || (*b.buf)[:headroom+n][headroom] != reply:
 			e.x.counts.drop(reasonNotEcho)
 		default:
-			m.touch(e.now())
-			ident := e.x.ident.Add(1)
-			e.x.toLeaf(echoPacket((*b.buf)[:headroom+n], from, m.key, uint16(ident), e.x.hops(m.key.leaf.Is6())), ident)
+			at := e.now()
+			e.mu.Lock()
+			if e.mappings[m.key] != m {
+				e.x.counts.drop(reasonWithdrawn)
+			} else {
+				m.touch(at)
+				ident := e.x.ident.Add(1)
+				e.x.toLeaf(echoPacket((*b.buf)[:headroom+n], from, m.key, uint16(ident), e.x.hops(m.key.leaf.Is6())), ident)
+			}
+			e.mu.Unlock()
 		}
 		b.give()
 	}
