@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-04
+updated: 2026-12-05
 order: 45
 ---
 
@@ -2162,7 +2162,8 @@ switch does not read back. Each pass reads the rejects back from its one dump of
 the table and writes any that is missing. While one does not read back as
 written, `status --long` names the switch `not holding` with the reason, such as
 `another program's route 128.0.0.0/1 via 192.0.2.1 on en0 holds a key of the switch's`,
-or for a route of the mesh's whose halves wait for its delete,
+or for a route of the mesh's that stays at a key since its halves or its delete
+failed,
 `this node's own route 128.0.0.0/1 on utun5 holds a key of the switch's until it goes in as its halves`.
 A delete on `lo0` wakes the reconciler, so a reject another program deletes is
 written again at once, and a route another program adds at a key waits for the
@@ -2225,12 +2226,19 @@ Mac is shorter than the overlay prefix, as row L4 of
 
 The switch's lifetime:
 
-- The reconciler's first pass writes it after the routes, which the start waits
-  up to 10 s for before it dials a session, and every pass that asks for it
-  writes it after the routes and every pass that no longer does deletes it
-  before them, so a route of the mesh's never meets a reject at its key. A pass
-  that finds the rejects an earlier instance left takes them over with no
-  warning.
+- A reload that asks for it where the table in force does not takes effect only
+  once each key holds a reject or a route of the mesh's, read back from a dump,
+  so another program's route or a loopback route of another shape at a key holds
+  it back. Until then the table in force stays, and the reload is tried again on
+  the retry's backoff. Every pass that asks for it, the reconciler's first among
+  them, which the start waits up to 10 s for before it dials a session, writes a
+  reject at each key no route holds ahead of its route writes and keeps any
+  route of the mesh's over a key that holds neither a reject nor a route of the
+  mesh's. It puts a route of the mesh's at a key in as its halves, and deletes
+  that route and writes the reject there once each half is in. Every pass that
+  no longer asks for it deletes it before the routes. A route of the mesh's
+  never meets a reject at its key. A pass that finds the rejects an earlier
+  instance left takes them over with no warning.
 - A clean stop, `ranet3 down`, `ranet3 disable reconciler` and a reload to
   `"uplink"` or without `cap.exit` delete the rejects, and every stop deletes
   the holds. Where
