@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ranet3.com/pkgs/ranet3/internal/egress"
+	meshkernel "ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 )
 
@@ -29,7 +30,7 @@ func TestBorderDropsEveryIPv4MappedSource(t *testing.T) {
 		t.Skip("the real nftables path needs root on linux")
 	}
 	netnstest.EnterEmpty(t)
-	// an address the uplink takes is usable at once, with no duplicate detection to wait out
+	// an address the uplink takes waits out no duplicate detection, though its local route comes later, which awaitLocalRoute waits for
 	if err := os.WriteFile("/proc/sys/net/ipv6/conf/default/accept_dad", []byte("0"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +78,10 @@ func TestBorderDropsEveryIPv4MappedSource(t *testing.T) {
 		{"mapped overlay source from the tun", tun, a("::ffff:203.0.113.5"), a("3fff::1"), false},
 		{"mapped source outside the overlay from outside", uplink, a("::ffff:198.51.100.7"), a("2001:db8::1"), false},
 	} {
+		// a case to be delivered waits for its destination's local route, so its one write meets the filter and not the kernel still adding the address
+		if c.delivered {
+			awaitLocalRoute(t, c.destination)
+		}
 		if _, err := unix.Write(c.device, benchUDP(c.source, c.destination)); err != nil {
 			t.Fatalf("write the %s: %v", c.name, err)
 		}
@@ -122,6 +127,30 @@ func TestBorderDropsEveryIPv4MappedSource(t *testing.T) {
 		if got := dropped[slices.Index(egress.BorderDropKinds[:], kind)]; got != want {
 			t.Errorf("the pass counts %d packets as %s, want %d", got, kind.Name(), want)
 		}
+	}
+}
+
+// awaitLocalRoute waits up to siteWait for the kernel to route destination as
+// this host's own, and fails with the answer it read last. An IPv6 address
+// takes its local route from the work the kernel queues when the address is
+// added, which runs after the request that added it is acknowledged
+// (addrconf_dad_start, addrconf_dad_completed and __ipv6_ifa_notify in
+// addrconf.c), and a datagram that reaches the address before then is dropped
+// as one for another host while forwarding is off. The route's type alone
+// decides, since an IPv4 lookup names main as the table of a local route while
+// no rule has split the local table from it (fib_unmerge in fib_frontend.c)
+func awaitLocalRoute(t *testing.T, destination netip.Addr) {
+	t.Helper()
+	deadline := time.Now().Add(siteWait)
+	for {
+		route, err := meshkernel.RouteGet(netip.Addr{}, destination, "")
+		if err == nil && route.Type == "local" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the kernel routes %s by %+v (%v) after %s, want its local route", destination, route, err, siteWait)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
