@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -468,8 +469,13 @@ func TestSourcedOfficePacketUsesInstalledMirrorAndRefusesOtherSource(t *testing.
 		from.AddrPort().Addr() != officeHost.Addr() {
 		t.Fatalf("peer did not receive the office payload: %q from %v, error %v", got[:n], from, err)
 	}
-	expectReply := func(socket *net.UDPConn, target *net.UDPAddr) {
+	// explain, where set, reads the reply's path just before the reply and again once it failed, to place a lost reply
+	expectReply := func(socket *net.UDPConn, target *net.UDPAddr, explain func(failed bool) string) {
 		t.Helper()
+		var before string
+		if explain != nil {
+			before = explain(false)
+		}
 		if _, err := receiver.WriteToUDP(payload, target); err != nil {
 			t.Fatalf("gateway reply: %v", err)
 		}
@@ -479,10 +485,13 @@ func TestSourcedOfficePacketUsesInstalledMirrorAndRefusesOtherSource(t *testing.
 		reply := make([]byte, 256)
 		n, from, err := socket.ReadFromUDP(reply)
 		if err != nil || !bytes.Equal(reply[:n], payload) || from.AddrPort().Addr() != receiverHost.Addr() {
+			if explain != nil {
+				t.Logf("before the reply:\n%s\nonce it failed:\n%s", before, explain(true))
+			}
 			t.Fatalf("gateway return path failed: %v", err)
 		}
 	}
-	expectReply(sender, from)
+	expectReply(sender, from, nil)
 	var unbound *net.UDPConn
 	if err := here.ns.Do(func() (err error) {
 		unbound, err = net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6unspecified})
@@ -501,7 +510,7 @@ func TestSourcedOfficePacketUsesInstalledMirrorAndRefusesOtherSource(t *testing.
 	if err != nil || !bytes.Equal(got[:n], payload) || !office.Contains(from.AddrPort().Addr()) {
 		t.Fatalf("unbound local send did not use a supported source: %v", err)
 	}
-	expectReply(unbound, from)
+	expectReply(unbound, from, nil)
 	t.Log("unbound local send selected a supported source and returned through the gateway")
 	_, _ = ineligible.WriteToUDP([]byte("must not reach the peer"), peer)
 	if err := receiver.SetReadDeadline(time.Now().Add(3 * labRetry)); err != nil {
@@ -583,7 +592,14 @@ func TestSourcedOfficePacketUsesInstalledMirrorAndRefusesOtherSource(t *testing.
 	if err != nil || !bytes.Equal(got[:n], payload) || from.AddrPort().Addr() != lanHost.Addr() {
 		t.Fatalf("gateway did not receive the forwarded LAN packet: %v", err)
 	}
-	expectReply(lanSender, from)
+	expectReply(lanSender, from, func(failed bool) string {
+		path := labCounters(far, "vbd", far.client.Mesh.Name) + labCounters(here, here.client.Mesh.Name, "vac") + labCounters(lan, "vca")
+		if failed {
+			path += labCommand(here, "ip", "-6", "route", "get", lanHost.Addr().String(), "from", receiverHost.Addr().String(), "iif", here.client.Mesh.Name) +
+				labCommand(here, "ip", "-6", "neigh", "show", "dev", "vac") + labCommand(here, "ip", "-6", "rule", "show") + labCommand(here, "nft", "list", "ruleset")
+		}
+		return path
+	})
 	if _, err := otherSender.WriteToUDP(payload, &net.UDPAddr{IP: peer.IP, Port: lineListen + 1}); err != nil {
 		t.Fatalf("ordinary unsupported-source send: %v", err)
 	}
@@ -1801,6 +1817,50 @@ func labForwardingNeighbor(t *testing.T, node *labNode, name string, nodePlace, 
 		}
 	}
 	return host
+}
+
+// labCounters is node's /proc/net/dev line of each of links and its IPv6 and UDP over IPv6 counters, read on node's thread
+func labCounters(node *labNode, links ...string) string {
+	var out strings.Builder
+	err := node.ns.Do(func() error {
+		dev, err := os.ReadFile("/proc/thread-self/net/dev")
+		if err != nil {
+			return err
+		}
+		for line := range strings.Lines(string(dev)) {
+			if name, _, ok := strings.Cut(strings.TrimSpace(line), ":"); ok && slices.Contains(links, name) {
+				fmt.Fprintf(&out, "%s %s\n", node.name, strings.TrimSpace(line))
+			}
+		}
+		snmp, err := os.ReadFile("/proc/thread-self/net/snmp6")
+		if err != nil {
+			return err
+		}
+		for line := range strings.Lines(string(snmp)) {
+			if strings.HasPrefix(line, "Ip6") || strings.HasPrefix(line, "Udp6") {
+				fmt.Fprintf(&out, "%s %s\n", node.name, strings.Join(strings.Fields(line), " "))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintf(&out, "%s counters: %v\n", node.name, err)
+	}
+	return out.String()
+}
+
+// labCommand runs command with args in node's namespace and returns its output, with its error where it failed
+func labCommand(node *labNode, command string, args ...string) string {
+	var out []byte
+	err := node.ns.Do(func() (err error) {
+		out, err = exec.Command(command, args...).CombinedOutput()
+		return err
+	})
+	text := fmt.Sprintf("%s: %s %s\n%s", node.name, command, strings.Join(args, " "), out)
+	if err != nil {
+		text += err.Error() + "\n"
+	}
+	return text
 }
 
 // labBorder writes labOverlay as cfg's overlay
