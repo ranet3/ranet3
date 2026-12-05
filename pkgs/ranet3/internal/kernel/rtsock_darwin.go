@@ -153,6 +153,11 @@ const (
 	sysprotoEvent    = 1
 	sizeofKevRequest = 12
 	siocSKevFilt     = iocIn | (sizeofKevRequest&iocParamMask)<<16 | 'e'<<8 | 2
+	// struct kevtstat (sys/kern_event_private.h), the counts net.systm.kevt.stats reads, seven 64-bit words, and the offsets of
+	// kes_nomem and kes_fullsock in it
+	sizeofKevtStat = 56
+	offKesNoMem    = 32
+	offKesFullSock = 40
 
 	// ND6_INFINITE_LIFETIME. An address nothing renews has to be permanent or
 	// nd6 expires it out from under the mesh.
@@ -370,16 +375,23 @@ func newRouteMonitor(index int, skip int, byName func(string) (*net.Interface, e
 // class, nonblocking so that Close unblocks its reader as it does the routing
 // socket's.
 func openKernelEvents() (*os.File, error) {
+	// KEV_ANY_SUBCLASS, since the filter takes one subclass or all and the
+	// watch keeps four
+	return openKernelEventsOf(0)
+}
+
+// openKernelEventsOf is a nonblocking kernel event socket filtered to the network class and subclass, every subclass for 0
+func openKernelEventsOf(subclass uint32) (*os.File, error) {
 	fd, err := unix.Socket(unix.AF_SYSTEM, unix.SOCK_RAW, sysprotoEvent)
 	if err != nil {
 		return nil, fmt.Errorf("kernel: open the kernel event socket: %w", err)
 	}
 	unix.CloseOnExec(fd)
-	// struct kev_request, the subclass left as KEV_ANY_SUBCLASS, since the
-	// filter takes one subclass or all and the watch keeps four
+	// struct kev_request
 	request := make([]byte, sizeofKevRequest)
 	binary.NativeEndian.PutUint32(request[0:], darwinKEVVendorApple)
 	binary.NativeEndian.PutUint32(request[4:], darwinKEVNetworkClass)
+	binary.NativeEndian.PutUint32(request[8:], subclass)
 	if err := ioctlRequest(fd, siocSKevFilt, request); err != nil {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("kernel: filter the kernel event socket to the network class: %w", err)

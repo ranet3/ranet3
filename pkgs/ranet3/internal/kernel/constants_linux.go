@@ -15,6 +15,8 @@ const (
 	// monitorReceiveBuffer is the route monitor's receive buffer, in bytes
 	// a route flood that overflows it costs an ENOBUFS, survivable but a full resync
 	monitorReceiveBuffer = 1 << 20
+	// addrWatchReadSize is one read of an address's subscription to the address notifications, in bytes, larger than any of them
+	addrWatchReadSize = 64 << 10
 	// monitorReadSize is one read of the route monitor, in bytes
 	// it is larger than any notification datagram the kernel sends
 	monitorReadSize = 64 << 10

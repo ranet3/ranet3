@@ -64,6 +64,13 @@ type netlinkPlatform struct {
 	conn    netlinkConn
 	monitor *routeMonitor
 
+	// custody is the evidence of each address entry AddAddr proved its own,
+	// which claimed and intact read, and openWatch joins the address
+	// notifications for it, openAddrSocket where nil. Only the reconcile loop
+	// touches either.
+	custody   map[netip.Prefix]*addrCustody
+	openWatch func() (addrWatch, error)
+
 	// occupied is the routes reported as held by another writer, a window
 	// ending with each dump of the table that parsed. Only the reconcile loop
 	// touches it.
@@ -150,6 +157,9 @@ func newPlatform(t Table, rt Runtime) (platform, error) {
 func (p *netlinkPlatform) Notify() <-chan struct{} { return p.monitor.signal }
 
 func (p *netlinkPlatform) Close() error {
+	for prefix := range p.custody {
+		p.dropCustody(prefix)
+	}
 	p.fallbackHeld.Release()
 	p.sourcedFilterHeld.Release()
 	return errors.Join(p.unwatchFallback(), p.monitor.Close(), p.conn.Close())
@@ -366,17 +376,7 @@ func (p *netlinkPlatform) DelRoute(route Route) error {
 func (p *netlinkPlatform) Addrs() ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	for _, family := range []uint8{unix.AF_INET, unix.AF_INET6} {
-		// the kernel dumps the tun alone and never flags a dump of one device interrupted
-		// so no change to another device's addresses fails the pass
-		body := make([]byte, unix.SizeofIfAddrmsg)
-		body[0] = family
-		binary.NativeEndian.PutUint32(body[4:], p.index)
-		replies, err := p.conn.execute(unix.RTM_GETADDR, unix.NLM_F_DUMP, body)
-		// a dump naming a tun the kernel no longer holds ends on ENODEV
-		// no address is left on it to release, so it reads as empty
-		if errors.Is(err, unix.ENODEV) {
-			return nil, nil
-		}
+		replies, err := p.dumpAddrs(family)
 		if err != nil {
 			return nil, err
 		}
@@ -386,7 +386,32 @@ func (p *netlinkPlatform) Addrs() ([]netip.Prefix, error) {
 			}
 		}
 	}
+	// each listing reads the custody of every address still held as added, so no subscription overflows between a claim and its
+	// delete, and gives up that of one the tun no longer holds so
+	for prefix, custody := range p.custody {
+		if slices.Contains(out, prefix) {
+			_ = custody.observe(p, prefix)
+		} else {
+			p.dropCustody(prefix)
+		}
+	}
 	return out, nil
+}
+
+// dumpAddrs is the kernel's dump of the tun's addresses of family
+func (p *netlinkPlatform) dumpAddrs(family uint8) ([]netlink.Message, error) {
+	// the kernel dumps the tun alone and never flags a dump of one device interrupted
+	// so no change to another device's addresses fails the pass
+	body := make([]byte, unix.SizeofIfAddrmsg)
+	body[0] = family
+	binary.NativeEndian.PutUint32(body[4:], p.index)
+	replies, err := p.conn.execute(unix.RTM_GETADDR, unix.NLM_F_DUMP, body)
+	// a dump naming a tun the kernel no longer holds ends on ENODEV
+	// no address is left on it to release, so it reads as empty
+	if errors.Is(err, unix.ENODEV) {
+		return nil, nil
+	}
+	return replies, err
 }
 
 func (p *netlinkPlatform) decodeAddr(message netlink.Message) (netip.Prefix, bool) {
@@ -438,19 +463,133 @@ func (p *netlinkPlatform) addrMessage(prefix netip.Prefix) []byte {
 	return body
 }
 
+// AddAddr creates an address with EXCL rather than REPLACE. A replace takes
+// over an entry already at the address, IPv4's at the same length and IPv6's
+// at any (find_matching_ifa, ipv6_get_ifaddr), whoever wrote it, and the
+// reconciler would own and later remove another writer's address. EEXIST is
+// that refusal, which the reconciler reports and owns nothing for.
+//
+// An entry is claimed on evidence tied to this request alone. A subscription
+// to the address notifications, joined before the add, watches the prefix from
+// then until the delete, and a notification the kernel dropped ends the claim.
+// The kernel echoes an IPv4 creation to the requester (rtmsg_ifa) with the
+// entry's creation stamp, and any IPv4 notification naming the prefix but the
+// creation's own, which carries this request's sequence number and port, ends
+// the claim, so another writer's delete and add of the prefix is seen however
+// soon it follows. The kernel echoes an IPv6 creation to nobody
+// (inet6_ifa_notify) and posts the end of its DAD later, so an IPv6 entry is
+// claimed while no RTM_DELADDR names the prefix: the add was exclusive, an IPv6
+// entry is keyed by its address alone, and every removal of one sends that
+// notification (ipv6_del_addr, addrconf_ifdown), so the entry there is the one
+// this request made. Another writer's change to that entry leaves it so.
 func (p *netlinkPlatform) AddAddr(prefix netip.Prefix) error {
-	flags := uint16(unix.NLM_F_CREATE | unix.NLM_F_REPLACE | unix.NLM_F_ACK)
-	_, err := p.conn.execute(unix.RTM_NEWADDR, flags, p.addrMessage(prefix))
-	if errors.Is(err, unix.EEXIST) {
+	p.dropCustody(prefix)
+	flags := uint16(unix.NLM_F_CREATE | unix.NLM_F_EXCL | unix.NLM_F_ACK)
+	if prefix.Addr().Is4() {
+		flags |= unix.NLM_F_ECHO
+	}
+	open := p.openWatch
+	if open == nil {
+		open = openAddrSocket
+	}
+	watch, err := open()
+	if err != nil {
+		return err
+	}
+	kept := false
+	defer func() {
+		if !kept {
+			_ = watch.Close()
+		}
+	}()
+	replies, err := p.conn.execute(unix.RTM_NEWADDR, flags, p.addrMessage(prefix))
+	if err != nil {
+		return err
+	}
+	custody := &addrCustody{watch: watch}
+	if prefix.Addr().Is4() {
+		echo, stamp, ok := p.stampAt(replies, prefix)
+		if !ok {
+			return nil
+		}
+		custody.stamp, custody.seq, custody.pid = stamp, echo.Seq, echo.Pid
+	}
+	if err := custody.observe(p, prefix); err != nil {
+		return fmt.Errorf("kernel: read the address notifications after assigning %s: %w", prefix, err)
+	}
+	if custody.touched {
 		return nil
 	}
-	return err
+	if p.custody == nil {
+		p.custody = make(map[netip.Prefix]*addrCustody)
+	}
+	p.custody[prefix], kept = custody, true
+	return nil
+}
+
+// stampAt is the reply naming the entry at prefix among replies, and that entry's creation stamp, in hundredths of a second since
+// boot
+func (p *netlinkPlatform) stampAt(replies []netlink.Message, prefix netip.Prefix) (netlink.Message, uint32, bool) {
+	for _, reply := range replies {
+		if got, ok := p.decodeAddr(reply); !ok || got != prefix {
+			continue
+		}
+		for attr, value := range reply.Attributes(unix.SizeofIfAddrmsg) {
+			// struct ifa_cacheinfo: ifa_prefered, ifa_valid, cstamp and tstamp
+			if attr == unix.IFA_CACHEINFO && len(value) >= 16 {
+				return reply, binary.NativeEndian.Uint32(value[8:]), true
+			}
+		}
+	}
+	return netlink.Message{}, 0, false
+}
+
+// claimed reports whether AddAddr proved the entry at prefix its request's own and keeps its custody
+func (p *netlinkPlatform) claimed(prefix netip.Prefix) bool { return p.custody[prefix] != nil }
+
+// intact reads the custody of prefix now and reports whether the entry is still the one AddAddr made: for IPv4 a read of the tun's
+// addresses shows it with its creation stamp, and then, read last, none of the notifications since ended the claim and none was
+// dropped. A failed read of them reads as a change. Another writer's delete and add of the prefix between that last read and the
+// delete, which names the prefix alone, goes unseen.
+func (p *netlinkPlatform) intact(prefix netip.Prefix) (bool, error) {
+	custody := p.custody[prefix]
+	if custody == nil {
+		return false, nil
+	}
+	if prefix.Addr().Is4() {
+		want := custody.stamp
+		replies, err := p.dumpAddrs(unix.AF_INET)
+		if err != nil {
+			return false, err
+		}
+		if _, stamp, ok := p.stampAt(replies, prefix); !ok || stamp != want {
+			p.dropCustody(prefix)
+			return false, nil
+		}
+	}
+	_ = custody.observe(p, prefix)
+	if custody.touched {
+		p.dropCustody(prefix)
+		return false, nil
+	}
+	return true, nil
+}
+
+// dropCustody closes the custody of prefix, if it has one
+func (p *netlinkPlatform) dropCustody(prefix netip.Prefix) {
+	if custody := p.custody[prefix]; custody != nil {
+		_ = custody.watch.Close()
+		delete(p.custody, prefix)
+	}
 }
 
 func (p *netlinkPlatform) DelAddr(prefix netip.Prefix) error {
 	_, err := p.conn.execute(unix.RTM_DELADDR, unix.NLM_F_ACK, p.addrMessage(prefix))
 	if gone(err) {
-		return nil
+		err = nil
+	}
+	if err == nil {
+		p.dropCustody(prefix)
 	}
 	return err
 }

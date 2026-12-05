@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"os"
 	"slices"
 
 	"golang.org/x/net/route"
@@ -96,6 +97,10 @@ type routePlatform struct {
 	host    Host
 	sock    rtSocket
 	watcher Watcher
+
+	// custody is the kernel event socket each IPv4 address AddAddr proved new
+	// stays watched by, the evidence claimed and intact read
+	custody map[netip.Prefix]*addressCustody
 
 	// scoped remembers the source behind each route installed with
 	// RTF_IFSCOPE, which the FIB cannot store, and an invalid prefix for a
@@ -244,6 +249,9 @@ func (p *routePlatform) Notify() <-chan struct{} { return p.watcher.Changed() }
 // through it when one of the descriptors cannot be taken.
 func (p *routePlatform) Close() error {
 	var errs []error
+	for prefix := range p.custody {
+		p.dropCustody(prefix)
+	}
 	if p.watcher != nil {
 		errs = append(errs, p.watcher.Close())
 		p.watcher = nil
@@ -875,6 +883,15 @@ func (p *routePlatform) Addrs() ([]netip.Prefix, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kernel: read the addresses of %s: %w", p.rt.Interface, err)
 	}
+	// each listing reads the custody of every address still held as added, so no socket fills between a claim and its delete,
+	// and gives up that of one the utun no longer holds so
+	for prefix, custody := range p.custody {
+		if slices.Contains(assigned, prefix) {
+			custody.watch(p.rt.Interface, prefix.Addr())
+		} else {
+			p.dropCustody(prefix)
+		}
+	}
 	return assigned, nil
 }
 
@@ -914,11 +931,142 @@ func interfaceAddrs(index int, rib []byte) ([]netip.Prefix, error) {
 	return out, nil
 }
 
-// AddAddr puts one configured address on the device. Which ioctl that is, and
-// which control socket carries it, is the host's business. See
-// runningKernel.Assign.
+// AddAddr puts one configured address on the device. darwin has no exclusive
+// assignment: SIOCAIFADDR and SIOCAIFADDR_IN6 rewrite in place an entry they
+// find at the address, at any length, and answer as for a new one. So an
+// address a listing just before the ioctl shows is refused with no ioctl, and
+// what is left of the race is narrowed as far as the API lets it.
+//
+// IPv4 opens a kernel event socket of the inet subclass before that listing
+// and reads it once more right before the ioctl, refusing an address any event
+// names. Another writer's assignment between that last read and the ioctl, or
+// one whose event the socket missed, is still rewritten. The ioctl's own
+// KEV_INET_NEW_ADDR, alone and with no event missed meanwhile, proves the entry
+// new, and only then is the address claimed, its socket kept as custody.
+//
+// IPv6 posts no event for a new entry, only once DAD ends (nd6_nbr.c), so
+// another writer's assignment between the listing and the ioctl is rewritten
+// unseen, and no IPv6 address is ever claimed. It stays until the utun closes.
 func (p *routePlatform) AddAddr(prefix netip.Prefix) error {
-	return p.host.Assign(true, p.rt.Interface, prefix)
+	if prefix.Addr().Is6() {
+		if err := p.refuseHeld(prefix); err != nil {
+			return err
+		}
+		return p.host.Assign(true, p.rt.Interface, prefix)
+	}
+	events, err := openKernelEventsOf(darwinKEVInet)
+	if err != nil {
+		return err
+	}
+	kept := false
+	defer func() {
+		if !kept {
+			_ = events.Close()
+		}
+	}()
+	missed, err := kernelEventsMissed()
+	if err != nil {
+		return err
+	}
+	if err := p.refuseHeld(prefix); err != nil {
+		return err
+	}
+	early, err := queuedEvents(events)
+	if err != nil {
+		return fmt.Errorf("kernel: read the kernel's events before assigning %s: %w", prefix, err)
+	}
+	if namesAddress(early, p.rt.Interface, prefix.Addr()) {
+		return errAddressHeld
+	}
+	if err := p.host.Assign(true, p.rt.Interface, prefix); err != nil {
+		return err
+	}
+	posted, err := queuedEvents(events)
+	if err != nil {
+		return fmt.Errorf("kernel: read the kernel's events after assigning %s: %w", prefix, err)
+	}
+	after, err := kernelEventsMissed()
+	if err != nil {
+		return err
+	}
+	if assignedAnew(posted, after-missed, p.rt.Interface, prefix.Addr()) {
+		p.keepCustody(prefix, events, after)
+		kept = true
+	}
+	return nil
+}
+
+// refuseHeld refuses prefix when a listing of the device made now holds its address at any length, an entry the ioctl would rewrite
+func (p *routePlatform) refuseHeld(prefix netip.Prefix) error {
+	held, err := p.Addrs()
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(held, func(h netip.Prefix) bool { return h.Addr() == prefix.Addr() }) {
+		return errAddressHeld
+	}
+	return nil
+}
+
+// errAddressHeld is an assignment refused because the device holds the address at some length, an entry the ioctl would rewrite
+var errAddressHeld = errors.New("the device already holds the address, which an assignment would rewrite")
+
+// addressCustody is the kernel event socket of the inet subclass an IPv4 address of ours was proved new under, kept open so a
+// delete can prove that no other writer touched the entry since
+type addressCustody struct {
+	events *os.File
+	// missed is kevtstat's count of events that missed a socket when the address was proved new
+	missed uint64
+	// touched is set once a read found an event naming the address on the utun, or one that may, or any event missed a socket
+	touched bool
+}
+
+// watch reads what custody's socket holds, so it never fills, and marks the entry touched where an event names address on link or
+// an event missed a socket since the proof, the address's own or not
+func (c *addressCustody) watch(link string, address netip.Addr) {
+	if c.touched {
+		return
+	}
+	events, err := queuedEvents(c.events)
+	missed, countErr := kernelEventsMissed()
+	if err != nil || countErr != nil || missed != c.missed || namesAddress(events, link, address) {
+		c.touched = true
+	}
+}
+
+// keepCustody keeps events as the custody of prefix, proved new with missed events missed so far
+func (p *routePlatform) keepCustody(prefix netip.Prefix, events *os.File, missed uint64) {
+	p.dropCustody(prefix)
+	if p.custody == nil {
+		p.custody = make(map[netip.Prefix]*addressCustody)
+	}
+	p.custody[prefix] = &addressCustody{events: events, missed: missed}
+}
+
+// dropCustody closes the custody of prefix, if it has one
+func (p *routePlatform) dropCustody(prefix netip.Prefix) {
+	if custody := p.custody[prefix]; custody != nil {
+		_ = custody.events.Close()
+		delete(p.custody, prefix)
+	}
+}
+
+// claimed reports whether AddAddr proved the entry at prefix new and keeps its custody, which no IPv6 entry has
+func (p *routePlatform) claimed(prefix netip.Prefix) bool { return p.custody[prefix] != nil }
+
+// intact reads the custody of prefix now and reports whether the entry is still the one AddAddr proved new. Another writer's delete
+// and assignment of the address between this read and the SIOCDIFADDR goes unseen.
+func (p *routePlatform) intact(prefix netip.Prefix) (bool, error) {
+	custody := p.custody[prefix]
+	if custody == nil {
+		return false, nil
+	}
+	custody.watch(p.rt.Interface, prefix.Addr())
+	if custody.touched {
+		p.dropCustody(prefix)
+		return false, nil
+	}
+	return true, nil
 }
 
 // DelAddr removes one address, and is reached only for an address the
@@ -928,6 +1076,7 @@ func (p *routePlatform) DelAddr(prefix netip.Prefix) error {
 	if err := p.host.Assign(false, p.rt.Interface, prefix); err != nil && !gone(err) {
 		return err
 	}
+	p.dropCustody(prefix)
 	return nil
 }
 

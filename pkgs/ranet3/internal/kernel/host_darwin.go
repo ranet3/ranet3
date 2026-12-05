@@ -234,14 +234,6 @@ func (runningKernel) Assign(add bool, device string, prefix netip.Prefix) error 
 	if err != nil {
 		return err
 	}
-	// SIOCAIFADDR rewrites an IPv4 entry already at the address and answers as for a new one, so only its event says which it did
-	var events *os.File
-	if add && family == unix.AF_INET {
-		if events, err = openKernelEvents(); err != nil {
-			return err
-		}
-		defer events.Close()
-	}
 	fd, err := controlSocket(family)
 	if err != nil {
 		return err
@@ -250,21 +242,21 @@ func (runningKernel) Assign(add bool, device string, prefix netip.Prefix) error 
 	if err := ioctlRequest(fd, number, request); err != nil {
 		return fmt.Errorf("%s on %s: %w", name, device, err)
 	}
-	if events == nil {
-		return nil
-	}
-	posted, err := queuedEvents(events)
-	if err != nil {
-		return fmt.Errorf("%s on %s: read the kernel's events: %w", name, device, err)
-	}
-	if !assignedAnew(posted, device, prefix.Addr()) {
-		return fmt.Errorf("%s on %s: %w", name, device, errAssignedOver)
-	}
 	return nil
 }
 
-// errAssignedOver is an IPv4 assignment no kernel event proves new, which may have rewritten another writer's entry at the address
-var errAssignedOver = errors.New("the kernel did not report the address as new, so this process does not own it")
+// kernelEventsMissed is how many kernel events have missed a socket since boot for want of room or memory, kes_nomem and kes_fullsock
+// of struct kevtstat, which kev_post_msg_internal counts before the post returns
+func kernelEventsMissed() (uint64, error) {
+	stats, err := unix.SysctlRaw("net.systm.kevt.stats")
+	if err != nil {
+		return 0, fmt.Errorf("read the kernel's event counts: %w", err)
+	}
+	if len(stats) < sizeofKevtStat {
+		return 0, fmt.Errorf("the kernel's event counts are %d bytes, want %d", len(stats), sizeofKevtStat)
+	}
+	return binary.NativeEndian.Uint64(stats[offKesNoMem:]) + binary.NativeEndian.Uint64(stats[offKesFullSock:]), nil
+}
 
 // queuedEvents reads every event the kernel has queued on events, a nonblocking kernel event socket, and waits for none
 // kev_post_msg queues an event on each socket before the call that posted it returns

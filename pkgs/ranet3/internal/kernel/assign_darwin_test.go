@@ -8,6 +8,7 @@ package kernel
 import (
 	"errors"
 	"net/netip"
+	"os"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -15,30 +16,80 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 )
 
-// racedHost is the running kernel with another writer's SIOCAIFADDR of foreign landing just before each assignment, after the
-// reconciler's listing
-type racedHost struct {
-	runningKernel
+// racedPlatform is the darwin platform with another writer's assignment of foreign landing between the reconciler's listing and its
+// assignment, ahead of the platform's own listing before the ioctl
+type racedPlatform struct {
+	*routePlatform
 	t       *testing.T
 	foreign netip.Prefix
 }
 
-func (h racedHost) Assign(add bool, device string, prefix netip.Prefix) error {
-	if add {
-		request, err := aliasRequest4(device, h.foreign)
-		if err != nil {
-			h.t.Fatal(err)
+func (p *racedPlatform) AddAddr(prefix netip.Prefix) error {
+	assignAsAnotherWriter(p.t, p.rt.Interface, p.foreign)
+	return p.routePlatform.AddAddr(prefix)
+}
+
+// racedHost is the running kernel with another writer's assignment of foreign landing once armed, inside the window the platform's
+// listing leaves before its ioctl: right after that listing returns, or with atIoctl right before the ioctl itself
+type racedHost struct {
+	runningKernel
+	t       *testing.T
+	foreign netip.Prefix
+	atIoctl bool
+	armed   bool
+}
+
+func (h *racedHost) Addresses(index int) ([]netip.Prefix, error) {
+	held, err := h.runningKernel.Addresses(index)
+	if h.armed && !h.atIoctl {
+		h.armed = false
+		device, nameErr := h.InterfaceName(index)
+		if nameErr != nil {
+			h.t.Fatal(nameErr)
 		}
-		fd, err := controlSocket(unix.AF_INET)
-		if err != nil {
-			h.t.Fatal(err)
-		}
-		defer func() { _ = unix.Close(fd) }()
-		if err := ioctlRequest(fd, uintptr(unix.SIOCAIFADDR), request); err != nil {
-			h.t.Fatalf("assign %s to %s as another writer: %v", h.foreign, device, err)
-		}
+		assignAsAnotherWriter(h.t, device, h.foreign)
+	}
+	return held, err
+}
+
+func (h *racedHost) Assign(add bool, device string, prefix netip.Prefix) error {
+	if add && h.armed && h.atIoctl {
+		h.armed = false
+		assignAsAnotherWriter(h.t, device, h.foreign)
 	}
 	return h.runningKernel.Assign(add, device, prefix)
+}
+
+// armedPlatform arms its host as the reconciler's assignment reaches the platform, after the reconciler's own listing
+type armedPlatform struct {
+	*routePlatform
+	host *racedHost
+}
+
+func (p *armedPlatform) AddAddr(prefix netip.Prefix) error {
+	p.host.armed = true
+	return p.routePlatform.AddAddr(prefix)
+}
+
+// assignAsAnotherWriter puts prefix on device by the ioctl of its family, as ifconfig would
+func assignAsAnotherWriter(t *testing.T, device string, prefix netip.Prefix) {
+	t.Helper()
+	family, number, build := unix.AF_INET, uintptr(unix.SIOCAIFADDR), aliasRequest4
+	if prefix.Addr().Is6() {
+		family, number, build = unix.AF_INET6, siocAIfAddrIn6, aliasRequest6
+	}
+	request, err := build(device, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd, err := controlSocket(family)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if err := ioctlRequest(fd, number, request); err != nil {
+		t.Fatalf("assign %s to %s as another writer: %v", prefix, device, err)
+	}
 }
 
 // addressReconciler is a reconciler that assigns address on a test utun of its own, through host where one is given
@@ -90,15 +141,84 @@ func TestDarwinAssignmentOfANewAddressIsClaimedAndRemoved(t *testing.T) {
 	}
 }
 
-// another writer assigns the address at another length between the reconciler's listing and its assignment, which rewrites that entry
-// to the reconciler's length and answers as for a new one: the reconciler does not own it, and its withdrawal leaves it
+// another writer assigns the address at another length between the reconciler's listing and its assignment, before the platform's
+// own listing ahead of the ioctl: the platform refuses the assignment, the reconciler owns nothing, and the other writer's entry keeps
+// its length through the withdrawal, of either family
+func TestDarwinAssignmentOfAnAddressAnotherWriterTookIsRefused(t *testing.T) {
+	requireNetTest(t)
+	for _, family := range []struct {
+		name          string
+		ours, foreign netip.Prefix
+	}{
+		{"ipv4", prefix("198.19.255.79/32"), prefix("198.19.255.79/24")},
+		{"ipv6", prefix("2001:db8:fe::79/128"), prefix("2001:db8:fe::79/64")},
+	} {
+		t.Run(family.name, func(t *testing.T) {
+			r, plat := addressReconciler(t, family.ours, nil)
+			r.use(&racedPlatform{routePlatform: plat.(*routePlatform), t: t, foreign: family.foreign})
+			if _, _, err := r.applyAddresses(); !errors.Is(err, errAddressHeld) {
+				t.Errorf("the assignment over another writer's %s answered %v, want %v", family.foreign, err, errAddressHeld)
+			}
+			if r.owned[family.ours] {
+				t.Errorf("the reconciler owns %s, which another writer holds as %s", family.ours, family.foreign)
+			}
+			if err := r.withdraw(nil); err != nil {
+				t.Fatalf("withdraw: %v", err)
+			}
+			if held := utunHolding(t, plat, family.ours.Addr()); held != family.foreign {
+				t.Fatalf("the utun holds %v after the withdrawal, want another writer's %s as written", held, family.foreign)
+			}
+		})
+	}
+}
+
+// another writer assigns the address right after the platform's listing ahead of its ioctl returns, inside the window that listing
+// leaves: for IPv4 the read of the kernel's events right before the ioctl finds that writer's KEV_INET_NEW_ADDR and refuses with no
+// ioctl, so its entry keeps its length, and for IPv6, which posts no such event, the ioctl rewrites the entry unseen while the
+// reconciler owns nothing it cannot prove it made, so the withdrawal leaves it
+func TestDarwinAssignmentRacedAfterItsListingLeavesTheOtherWritersEntry(t *testing.T) {
+	requireNetTest(t)
+	for _, family := range []struct {
+		name          string
+		ours, foreign netip.Prefix
+		refused       error
+	}{
+		{"ipv4", prefix("198.19.255.82/32"), prefix("198.19.255.82/24"), errAddressHeld},
+		{"ipv6", prefix("2001:db8:fe::82/128"), prefix("2001:db8:fe::82/128"), nil},
+	} {
+		t.Run(family.name, func(t *testing.T) {
+			host := &racedHost{t: t, foreign: family.foreign}
+			r, plat := addressReconciler(t, family.ours, host)
+			r.use(&armedPlatform{routePlatform: plat.(*routePlatform), host: host})
+			if _, _, err := r.applyAddresses(); !errors.Is(err, family.refused) {
+				t.Errorf("the assignment raced by another writer's %s answered %v, want %v", family.foreign, err, family.refused)
+			}
+			if r.owned[family.ours] {
+				t.Errorf("the reconciler owns %s, which another writer assigned inside its window", family.ours)
+			}
+			if err := r.withdraw(nil); err != nil {
+				t.Fatalf("withdraw: %v", err)
+			}
+			if held := utunHolding(t, plat, family.ours.Addr()); held != family.foreign {
+				t.Fatalf("the utun holds %v after the withdrawal, want another writer's %s", held, family.foreign)
+			}
+		})
+	}
+}
+
+// another writer assigns the address at another length right before the ioctl, after the platform's last read of the kernel's events,
+// the window darwin leaves with no exclusive assignment: SIOCAIFADDR rewrites that entry to the reconciler's length and answers as
+// for a new one, its KEV_INET_CHANGED_ADDR beside that writer's KEV_INET_NEW_ADDR keeps the reconciler from owning the entry, and the
+// withdrawal leaves it as the kernel rewrote it
 func TestDarwinAssignmentOverAnotherWritersAddressIsNotClaimed(t *testing.T) {
 	requireNetTest(t)
 	ours := prefix("198.19.255.78/32")
 	foreign := netip.PrefixFrom(ours.Addr(), 24)
-	r, plat := addressReconciler(t, ours, racedHost{t: t, foreign: foreign})
-	if _, _, err := r.applyAddresses(); !errors.Is(err, errAssignedOver) {
-		t.Errorf("the assignment over another writer's %s answered %v, want %v", foreign, err, errAssignedOver)
+	host := &racedHost{t: t, foreign: foreign, atIoctl: true}
+	r, plat := addressReconciler(t, ours, host)
+	r.use(&armedPlatform{routePlatform: plat.(*routePlatform), host: host})
+	if _, _, err := r.applyAddresses(); err != nil {
+		t.Errorf("the assignment over another writer's %s: %v", foreign, err)
 	}
 	if r.owned[ours] {
 		t.Errorf("the reconciler owns %s, which it rewrote from another writer's %s", ours, foreign)
@@ -106,7 +226,117 @@ func TestDarwinAssignmentOverAnotherWritersAddressIsNotClaimed(t *testing.T) {
 	if err := r.withdraw(nil); err != nil {
 		t.Fatalf("withdraw: %v", err)
 	}
-	if held := utunHolding(t, plat, ours.Addr()); !held.IsValid() {
-		t.Fatalf("the withdrawal removed the address another writer assigned as %s", foreign)
+	if held := utunHolding(t, plat, ours.Addr()); held != ours {
+		t.Fatalf("the utun holds %v after the withdrawal, want another writer's entry as the kernel rewrote it, %s", held, ours)
 	}
+}
+
+// another writer deletes the reconciler's address and assigns the same prefix again between two of its listings, which then read
+// alike: the custody socket kept since the claim holds that writer's KEV_INET_ADDR_DELETED and KEV_INET_NEW_ADDR, so the withdrawal
+// leaves the new entry
+func TestDarwinWithdrawalLeavesAnAddressRecreatedSinceItsClaim(t *testing.T) {
+	requireNetTest(t)
+	ours := prefix("198.19.255.81/32")
+	r, plat := addressReconciler(t, ours, nil)
+	if _, _, err := r.applyAddresses(); err != nil || !r.owned[ours] {
+		t.Fatalf("the first pass assigned %s and owns it %t: %v", ours, r.owned[ours], err)
+	}
+	device := plat.(*routePlatform).rt.Interface
+	if err := (runningKernel{}).Assign(false, device, ours); err != nil {
+		t.Fatalf("delete %s as another writer: %v", ours, err)
+	}
+	assignAsAnotherWriter(t, device, ours)
+	if _, _, err := r.applyAddresses(); err != nil {
+		t.Fatalf("the pass after: %v", err)
+	}
+	if err := r.withdraw(nil); err != nil {
+		t.Fatalf("withdraw: %v", err)
+	}
+	if held := utunHolding(t, plat, ours.Addr()); held != ours {
+		t.Fatalf("the utun holds %v after the withdrawal, want another writer's %s", held, ours)
+	}
+}
+
+// an event that missed a socket between the claim and the withdrawal may have been another writer's delete and assignment of the
+// address, so the withdrawal leaves it
+func TestDarwinWithdrawalAfterAnEventMissedASocketLeavesTheAddress(t *testing.T) {
+	requireNetTest(t)
+	ours := prefix("198.19.255.83/32")
+	r, plat := addressReconciler(t, ours, nil)
+	if _, _, err := r.applyAddresses(); err != nil || !r.owned[ours] {
+		t.Fatalf("the first pass assigned %s and owns it %t: %v", ours, r.owned[ours], err)
+	}
+	full, err := openKernelEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer full.Close()
+	fillKernelEvents(t, full)
+	if err := r.withdraw(nil); err != nil {
+		t.Fatalf("withdraw: %v", err)
+	}
+	if held := utunHolding(t, plat, ours.Addr()); held != ours {
+		t.Fatalf("the utun holds %v after the withdrawal, want %s left in place", held, ours)
+	}
+}
+
+// a kernel event socket with no room misses the assignment's own KEV_INET_NEW_ADDR, which kevtstat counts before the ioctl returns,
+// and an event missed while the assignment ran may have been its KEV_INET_CHANGED_ADDR, so the reconciler does not own the address
+// and the withdrawal leaves it
+func TestDarwinAssignmentWhileAnEventMissedASocketIsNotClaimed(t *testing.T) {
+	requireNetTest(t)
+	ours := prefix("198.19.255.80/32")
+	r, plat := addressReconciler(t, ours, nil)
+	full, err := openKernelEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer full.Close()
+	fillKernelEvents(t, full)
+	if _, _, err := r.applyAddresses(); err != nil {
+		t.Errorf("the assignment while a socket had no room: %v", err)
+	}
+	if r.owned[ours] {
+		t.Errorf("the reconciler owns %s though an event missed a socket while it assigned it", ours)
+	}
+	if err := r.withdraw(nil); err != nil {
+		t.Fatalf("withdraw: %v", err)
+	}
+	if held := utunHolding(t, plat, ours.Addr()); held != ours {
+		t.Fatalf("the utun holds %v after the withdrawal, want %s left in place", held, ours)
+	}
+}
+
+// fillKernelEvents leaves events, which the test never reads, too small for one event, and assigns addresses on a utun of its own until
+// kevtstat counts an event that missed a socket
+func fillKernelEvents(t *testing.T, events *os.File) {
+	t.Helper()
+	raw, err := events.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shrink error
+	if err := raw.Control(func(fd uintptr) { shrink = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF, 64) }); err != nil {
+		t.Fatal(err)
+	}
+	if shrink != nil {
+		t.Fatalf("shrink the event socket's buffer: %v", shrink)
+	}
+	filler := createUTUN(t)
+	setInterfaceUp(t, filler)
+	for i := range 64 {
+		before, err := kernelEventsMissed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		assignAsAnotherWriter(t, filler, netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 19, 254, byte(i)}), 32))
+		after, err := kernelEventsMissed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after > before {
+			return
+		}
+	}
+	t.Fatal("no event missed a socket across 64 assignments")
 }

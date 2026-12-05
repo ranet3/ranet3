@@ -16,6 +16,8 @@ const (
 	assignedUnit = 5
 	// inetChangedAddr is KEV_INET_CHANGED_ADDR, which SIOCAIFADDR posts for an entry it found at the address and rewrote
 	inetChangedAddr = 2
+	// inetAddrDeleted is KEV_INET_ADDR_DELETED, which SIOCDIFADDR posts
+	inetAddrDeleted = 3
 )
 
 // assignedAddress is the address of the SIOCAIFADDR whose events the tests below read
@@ -45,7 +47,7 @@ func unrelatedEvents() [][]byte {
 // the assignment's own KEV_INET_NEW_ADDR of the address on the utun, among unrelated events, proves it new
 func TestAssignmentOfANewAddressIsClaimed(t *testing.T) {
 	events := append(unrelatedEvents(), inetEvent(darwinKEVInetNewAddr, assignedUnit, assignedAddress))
-	if !assignedAnew(events, assignedLink, assignedAddress) {
+	if !assignedAnew(events, 0, assignedLink, assignedAddress) {
 		t.Fatal("the assignment's own new address event does not prove it new")
 	}
 }
@@ -54,7 +56,7 @@ func TestAssignmentOfANewAddressIsClaimed(t *testing.T) {
 // posted KEV_INET_CHANGED_ADDR alone
 func TestAssignmentOverAnotherWritersAddressIsNotClaimed(t *testing.T) {
 	events := append(unrelatedEvents(), inetEvent(inetChangedAddr, assignedUnit, assignedAddress))
-	if assignedAnew(events, assignedLink, assignedAddress) {
+	if assignedAnew(events, 0, assignedLink, assignedAddress) {
 		t.Fatal("a changed address event proves the assignment new")
 	}
 }
@@ -63,7 +65,7 @@ func TestAssignmentOverAnotherWritersAddressIsNotClaimed(t *testing.T) {
 // that writer's KEV_INET_NEW_ADDR
 func TestAssignmentRacedAfterItsSocketOpenedIsNotClaimed(t *testing.T) {
 	events := append(unrelatedEvents(), inetEvent(darwinKEVInetNewAddr, assignedUnit, assignedAddress), inetEvent(inetChangedAddr, assignedUnit, assignedAddress))
-	if assignedAnew(events, assignedLink, assignedAddress) {
+	if assignedAnew(events, 0, assignedLink, assignedAddress) {
 		t.Fatal("another writer's new address event proves new an assignment that changed its entry")
 	}
 }
@@ -71,8 +73,35 @@ func TestAssignmentRacedAfterItsSocketOpenedIsNotClaimed(t *testing.T) {
 // the full socket dropped the assignment's event, or the kernel posted none
 func TestAssignmentWithoutItsNewAddressEventIsNotClaimed(t *testing.T) {
 	for _, events := range [][][]byte{nil, unrelatedEvents()} {
-		if assignedAnew(events, assignedLink, assignedAddress) {
+		if assignedAnew(events, 0, assignedLink, assignedAddress) {
 			t.Fatalf("%d events, none naming the address on the utun, prove the assignment new", len(events))
+		}
+	}
+}
+
+// an event that missed a socket while the assignment ran may have been its own KEV_INET_CHANGED_ADDR, whatever the socket holds
+func TestAssignmentWhileAnEventMissedASocketIsNotClaimed(t *testing.T) {
+	events := [][]byte{inetEvent(darwinKEVInetNewAddr, assignedUnit, assignedAddress)}
+	if assignedAnew(events, 1, assignedLink, assignedAddress) {
+		t.Fatal("the new address event proves the assignment new though an event missed a socket meanwhile")
+	}
+}
+
+// an event of the inet subclass naming the address on the utun, of any code, may be another writer's assignment, change or delete of
+// it, as may one that does not decode, while events naming another address or another utun are not
+func TestEventsNamingTheAddressAreFound(t *testing.T) {
+	if namesAddress(unrelatedEvents(), assignedLink, assignedAddress) {
+		t.Error("unrelated events name the address")
+	}
+	changed := inetEvent(inetChangedAddr, assignedUnit, assignedAddress)
+	for _, naming := range [][]byte{
+		inetEvent(darwinKEVInetNewAddr, assignedUnit, assignedAddress),
+		changed,
+		inetEvent(inetAddrDeleted, assignedUnit, assignedAddress),
+		changed[:len(changed)-1],
+	} {
+		if !namesAddress(append(unrelatedEvents(), naming), assignedLink, assignedAddress) {
+			t.Errorf("the event %x does not name the address", naming)
 		}
 	}
 }
@@ -81,7 +110,7 @@ func TestAssignmentWithoutItsNewAddressEventIsNotClaimed(t *testing.T) {
 func TestAssignmentBesideAnUndecodableEventIsNotClaimed(t *testing.T) {
 	changed := inetEvent(inetChangedAddr, assignedUnit, assignedAddress)
 	events := [][]byte{changed[:len(changed)-1], inetEvent(darwinKEVInetNewAddr, assignedUnit, assignedAddress)}
-	if assignedAnew(events, assignedLink, assignedAddress) {
+	if assignedAnew(events, 0, assignedLink, assignedAddress) {
 		t.Fatal("an undecodable read beside the new address event proves the assignment new")
 	}
 }
