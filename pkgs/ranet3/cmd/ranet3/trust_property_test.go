@@ -53,7 +53,7 @@ func TestTrustSigningRoundTripProperty(t *testing.T) {
 		}
 		if count > 0 && keyed {
 			first := filepath.Join(dir, "first.cose")
-			out, stderr, err := runTrustCommand("trust", "init", "--key", keyPath, "--out", first, input)
+			out, stderr, err := runTrustAtPublisher(publisherTestArgs(t), "trust", "init", "--key", keyPath, "--out", first, input)
 			want := input + ": trust: authority key also belongs to node \"example/gateway\"\n"
 			if err == nil || out != "" || stderr != want {
 				ht.Fatalf("init accepted overlapping key in %s: stdout %q, stderr %q, error %v", document, out, stderr, err)
@@ -70,7 +70,7 @@ func TestTrustSigningRoundTripProperty(t *testing.T) {
 				ht.Fatalf("init parent: %s: %v", stderr, err)
 			}
 			second := filepath.Join(dir, "second.cose")
-			out, stderr, err = runTrustCommand("trust", "sign", "--key", keyPath, "--previous", parent, "--authority", public, "--out", second, input)
+			out, stderr, err = runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parent, "--out", second, input)
 			if err == nil || out != "" || stderr != want {
 				ht.Fatalf("sign accepted overlapping key in %s: stdout %q, stderr %q, error %v", document, out, stderr, err)
 			}
@@ -88,7 +88,7 @@ func TestTrustSigningRoundTripProperty(t *testing.T) {
 			ht.Fatalf("show(init(J)) = %q, want %q: %s, %v", shown, document, stderr, err)
 		}
 		second := filepath.Join(dir, "second.cose")
-		if _, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", first, "--authority", public, "--out", second, input); err != nil {
+		if _, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", first, "--out", second, input); err != nil {
 			ht.Fatalf("sign %s: %s: %v", document, stderr, err)
 		}
 		shown, stderr, err = runTrustCommand("trust", "show", "--authority", public, second)

@@ -13,24 +13,31 @@ func TestTrustSigningRejectsAuthorityDeviceKey(t *testing.T) {
 	keyPath, input, public := trustSigningFixture(t)
 	otherPath := filepath.Join(t.TempDir(), "other.pem")
 	_, other := writeTrustTestKey(t, otherPath, 0x43)
-	parent := filepath.Join(t.TempDir(), "parent.cose")
-	if _, stderr, err := runTrustAtPublisher(publisherTestArgs(t), "trust", "init", "--key", keyPath, "--out", parent, input); err != nil {
-		t.Fatalf("init parent: %s: %v", stderr, err)
+	mesh := func(signer string, authorities ...string) ([]string, string) {
+		paths := publisherTestArgs(t)
+		parent := filepath.Join(t.TempDir(), "parent.cose")
+		args := []string{"trust", "init", "--key", signer, "--out", parent}
+		for _, authority := range authorities {
+			args = append(args, "--authority", authority)
+		}
+		if _, stderr, err := runTrustAtPublisher(paths, append(args, input)...); err != nil {
+			t.Fatalf("init parent: %s: %v", stderr, err)
+		}
+		return paths, parent
 	}
-	otherParent := filepath.Join(t.TempDir(), "other-parent.cose")
-	if _, stderr, err := runTrustAtPublisher(publisherTestArgs(t), "trust", "init", "--key", otherPath, "--out", otherParent, input); err != nil {
-		t.Fatalf("init other parent: %s: %v", stderr, err)
-	}
+	signerPaths, parent := mesh(keyPath)
+	lastPaths, lastParent := mesh(keyPath, other)
+	otherPaths, otherParent := mesh(otherPath, public)
 
 	for _, tc := range []struct {
 		name, verb, nodeKey, previous string
-		authorities                   []string
+		paths                         []string
 	}{
-		{"init", "init", public, "", nil},
-		{"sign signer", "sign", public, parent, []string{public}},
-		{"sign second key first", "sign", other, parent, []string{other, public}},
-		{"sign second key last", "sign", other, parent, []string{public, other}},
-		{"sign signer outside parent keys", "sign", public, otherParent, []string{other}},
+		{"init", "init", public, "", publisherTestArgs(t)},
+		{"sign signer", "sign", public, parent, signerPaths},
+		{"sign second key first", "sign", other, otherParent, otherPaths},
+		{"sign second key last", "sign", other, lastParent, lastPaths},
+		{"sign signer outside parent keys", "sign", public, otherParent, otherPaths},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			document := `{"nodes":[{"endpoints":[],"key":"` + tc.nodeKey + `","name":"example/gateway"}]}`
@@ -41,11 +48,8 @@ func TestTrustSigningRejectsAuthorityDeviceKey(t *testing.T) {
 			args := []string{"trust", tc.verb, "--key", keyPath, "--out", output}
 			if tc.verb == "sign" {
 				args = append(args, "--previous", tc.previous)
-				for _, authority := range tc.authorities {
-					args = append(args, "--authority", authority)
-				}
 			}
-			out, stderr, err := runTrustCommand(append(args, input)...)
+			out, stderr, err := runTrustAtPublisher(tc.paths, append(args, input)...)
 			want := input + ": trust: authority key also belongs to node \"example/gateway\"\n"
 			if err == nil || out != "" || stderr != want {
 				t.Fatalf("accepted overlap: stdout %q, stderr %q, error %v", out, stderr, err)
