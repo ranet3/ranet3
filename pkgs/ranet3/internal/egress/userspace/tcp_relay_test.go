@@ -227,10 +227,10 @@ func TestPendingHandshakeHoldsNoStopPastItsBound(t *testing.T) {
 	waitFor(t, "the handshake to end", func() bool { return h.exit.tcp.held() == [3]int{} })
 }
 
-// A stop's join waits for a handshake whose accept claimed it after the
-// cancel until its endpoint's reset reaches the link: with accept paused
-// between its claim and its reset, the stop stays in join and the link takes
-// resets, and the reset leaves once accept goes on
+// A stop's join waits for a handshake whose accept finds the relay withdrawn
+// until its endpoint's reset reaches the link: with the stop's join begun
+// after that finding and accept paused before its reset, the stop stays in
+// join and the link takes resets, and the reset leaves once accept goes on
 func TestJoinWaitsForTheResetOfAClaimedHandshake(t *testing.T) {
 	mesh := newFakeMesh()
 	h := newExitHarness(t, mesh, &fakePlatform{routes4: true, routes6: true})
@@ -244,19 +244,19 @@ func TestJoinWaitsForTheResetOfAClaimedHandshake(t *testing.T) {
 	fakeClock(h.exit.link)
 	accepted := make(chan *net.TCPConn, 1)
 	server := tcpServer(t, netip.MustParseAddr("127.0.0.1"), func(conn *net.TCPConn) { accepted <- conn })
-	// created holds accept before its claim, joining the stop before it reads
-	// the handshakes under way, and resetting accept between its claim and its
-	// reset, each until the test lets it go on
-	created, claimNow := make(chan struct{}), make(chan struct{})
+	// created holds accept between its claim and the flow set, joining the
+	// stop before it reads the handshakes under way, and resetting accept
+	// before its reset, each until the test lets it go on
+	created, enterNow := make(chan struct{}), make(chan struct{})
 	joining, joinNow := make(chan struct{}), make(chan struct{})
 	resetting, resetNow := make(chan struct{}), make(chan struct{})
-	claim := sync.OnceFunc(func() { close(claimNow) })
+	enter := sync.OnceFunc(func() { close(enterNow) })
 	join := sync.OnceFunc(func() { close(joinNow) })
 	resetGo := sync.OnceFunc(func() { close(resetNow) })
-	t.Cleanup(func() { claim(); join(); resetGo() })
+	t.Cleanup(func() { enter(); join(); resetGo() })
 	h.exit.tcp.created = func() {
 		close(created)
-		<-claimNow
+		<-enterNow
 	}
 	h.exit.tcp.joining = sync.OnceFunc(func() {
 		close(joining)
@@ -290,7 +290,7 @@ func TestJoinWaitsForTheResetOfAClaimedHandshake(t *testing.T) {
 		next func()
 	}{
 		{"the leaf endpoint created", created, func() { h.exit.SetEnabled(false) }},
-		{"the stop's join begun", joining, claim},
+		{"the stop's join begun", joining, enter},
 		{"accept at the withdrawn endpoint's reset", resetting, join},
 	} {
 		select {
@@ -307,6 +307,88 @@ func TestJoinWaitsForTheResetOfAClaimedHandshake(t *testing.T) {
 		return len(lockWaiters("(*tcpRelay).join", "select"))+len(lockWaiters("(*tcpRelay).join", "chan receive")) != 0
 	})
 	resetGo()
+	waitFor(t, "reset toward the leaf", func() bool {
+		for _, raw := range mesh.laidPackets() {
+			if p, ok := parse(raw); ok && p.resetToward(leaf) {
+				return true
+			}
+		}
+		return false
+	})
+	var conn *net.TCPConn
+	select {
+	case conn = <-accepted:
+	case <-time.After(exitWait):
+		t.Fatal("the server accepted no connection")
+	}
+	defer conn.Close()
+	if err := peerSaw(conn, exitWait); !reset(err) {
+		t.Errorf("the server read %v, want a reset", err)
+	}
+	waitFor(t, "the flow to end", func() bool { return h.exit.tcp.held() == [3]int{} })
+}
+
+// A stop's join keeps waiting past its bound for a handshake whose
+// CreateEndpoint returned before the bound: with accept paused right after
+// that return until join is past its bound, the link still takes resets, and
+// the leaf's reset leaves once accept goes on
+func TestJoinPastItsBoundWaitsForAReturnedEndpoint(t *testing.T) {
+	mesh := newFakeMesh()
+	h := newExitHarness(t, mesh, &fakePlatform{routes4: true, routes6: true})
+	h.exit.rt.Platform.Prepare = func(_ string, to netip.AddrPort, _ syscall.RawConn) error {
+		if to.IsValid() && !to.Addr().IsLoopback() {
+			return syscall.ENETUNREACH
+		}
+		return nil
+	}
+	allowLoopback(t, h.exit.stack)
+	fakeClock(h.exit.link)
+	accepted := make(chan *net.TCPConn, 1)
+	server := tcpServer(t, netip.MustParseAddr("127.0.0.1"), func(conn *net.TCPConn) { accepted <- conn })
+	// created holds accept once its CreateEndpoint returned until the test lets
+	// it go on
+	created, enterNow := make(chan struct{}), make(chan struct{})
+	enter := sync.OnceFunc(func() { close(enterNow) })
+	t.Cleanup(enter)
+	h.exit.tcp.created = func() {
+		close(created)
+		<-enterNow
+	}
+	h.run(t)
+	leaf := netip.AddrPortFrom(leaf4, 43055)
+	if !h.exit.link.deliver(tcpSegment(leaf, server, leafISN, 0, tcpSYN, nil)) {
+		t.Fatal("the link refused the leaf's SYN")
+	}
+	var synAck sent
+	waitFor(t, "SYN-ACK toward the leaf", func() bool {
+		for _, raw := range mesh.laidPackets() {
+			if p, ok := parse(raw); ok && p.protocol == protoTCP && p.flags == tcpSYN|tcpACK && netip.AddrPortFrom(p.dst, p.dstPort) == leaf {
+				synAck = p
+				return true
+			}
+		}
+		return false
+	})
+	if !h.exit.link.deliver(tcpSegment(leaf, server, leafISN+1, synAck.seq+1, tcpACK, nil)) {
+		t.Fatal("the link refused the leaf's ACK")
+	}
+	select {
+	case <-created:
+	case <-time.After(exitWait):
+		t.Fatalf("no leaf endpoint created within %s", exitWait)
+	}
+	stopped := time.Now()
+	h.exit.SetEnabled(false)
+	waitFor(t, "the stop waiting in join past its bound", func() bool {
+		if h.exit.link.stoppedForGood() {
+			t.Fatal("the stop left a handshake whose CreateEndpoint had returned and stopped the link before its reset")
+		}
+		return len(lockWaiters("(*tcpRelay).join", "chan receive")) != 0
+	})
+	if waited := time.Since(stopped); waited < pendingHandshakeWait {
+		t.Errorf("join waited on the handshake alone %s after the stop began, before its bound of %s", waited, pendingHandshakeWait)
+	}
+	enter()
 	waitFor(t, "reset toward the leaf", func() bool {
 		for _, raw := range mesh.laidPackets() {
 			if p, ok := parse(raw); ok && p.resetToward(leaf) {

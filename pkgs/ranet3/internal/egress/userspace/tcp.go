@@ -69,8 +69,9 @@ type tcpRelay struct {
 	// connected is nil but in a test, which ends a dial's connection between
 	// its connect's return and the read of its error queue
 	connected func(*net.TCPConn)
-	// created is nil but in a test, which pauses after the leaf endpoint
-	// sends its SYN-ACK and before it enters the relay's flow set
+	// created is nil but in a test, which pauses an accept whose
+	// CreateEndpoint returned, after its claim and before the endpoint enters
+	// the relay's flow set
 	created func()
 	// joining is nil but in a test, which a stop calls as it begins to wait
 	// for the handshakes under way, before it reads which those are
@@ -234,9 +235,12 @@ func (r *tcpRelay) accept(req *tcp.ForwarderRequest) {
 	r.mu.Unlock()
 	var queue waiter.Queue
 	ep, err := req.CreateEndpoint(&queue)
+	// the claim comes before any other step, so a join whose bound passes from
+	// here on waits for this handshake to settle rather than leave it
+	owned := r.claim(h)
 	if err != nil {
 		req.Complete(true)
-		if r.claim(h) {
+		if owned {
 			r.endpointFailed(id, leaf.Addr(), conn)
 		} else {
 			r.finish(leaf.Addr(), nil, false, nil)
@@ -253,9 +257,8 @@ func (r *tcpRelay) accept(req *tcp.ForwarderRequest) {
 	ep.SocketOptions().SetKeepAlive(true)
 	f := &tcpFlow{ep: ep, queue: &queue, conn: conn, copies: &r.copies, holds: r.holds, ipv6: leaf.Addr().Is6()}
 	// h stays among the handshakes until settle, after the reset, so a join
-	// that begins once the claim is made still waits for the reset
+	// that begins after the claim still waits for the reset
 	r.mu.Lock()
-	h.claimed = true
 	delete(r.dialing, id)
 	r.dials--
 	withdrawn := ctx.Err() != nil
@@ -642,7 +645,9 @@ func (r *tcpRelay) settle(h *handshake) {
 // is stopped, since the stack gives no endpoint to reset before CreateEndpoint
 // returns. A segment it sends once the exit is up again completes the
 // handshake, and accept resets the endpoint then. Otherwise the leaf's own
-// timeout ends it.
+// timeout ends it. The gap takes in a handshake the stack completed as the
+// bound passed, whose CreateEndpoint had yet to return, since accept claims
+// one only once that returns.
 func (r *tcpRelay) join(wait time.Duration) {
 	if r.joining != nil {
 		r.joining()
