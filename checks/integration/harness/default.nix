@@ -162,12 +162,41 @@ let
         os.write(fd, bytes(10) + header + udp)
     os.close(fd)
   '';
+  # how long an iperf3 client of the test script tries again a server that refused it between tests
+  iperfTimeout = 120;
+  # iperf3's server closes its listening socket after a test and opens a new one, so a run that connects in between is
+  # refused, or reset before the server accepts it, and ends before its test starts with no data moved. Such a run alone
+  # is tried again each second for iperfTimeout, as the test script's own iperf3 clients are. json-stream writes start
+  # once the streams connect and before they carry data, so a run's lines reach the jsonl live from its start on, and the
+  # lines of a run that never started go to a file of their own. A run that started ends the transfer on any failure
   loadedTransfer = pkgs.writeShellScriptBin "loaded-transfer" ''
     set -e
     stop=0
     trap 'stop=1' USR1
     while [ "$stop" -eq 0 ]; do
-      ${lib.getExe pkgs.iperf3} --client ${gatewayTunnel} --parallel 8 --time 3 --json-stream --forceflush >> /tmp/iperf-under-ike-loss.jsonl
+      deadline=$((SECONDS + ${toString iperfTimeout}))
+      while :; do
+        set +e
+        ${lib.getExe pkgs.iperf3} --client ${gatewayTunnel} --parallel 8 --time 3 --json-stream --forceflush \
+          | ${lib.getExe pkgs.gawk} -v refused=/tmp/iperf-under-ike-loss.refused.jsonl '
+              /^\{"event":"start"/ { started = 1; for (i = 1; i <= held; i++) print line[i]; held = 0 }
+              started { print; fflush(); next }
+              { line[++held] = $0 }
+              END { if (started) exit 0; for (i = 1; i <= held; i++) print line[i] >> refused; exit 1 }
+            ' >> /tmp/iperf-under-ike-loss.jsonl
+        status=("''${PIPESTATUS[@]}")
+        set -e
+        if [ "''${status[1]}" -eq 0 ]; then
+          [ "''${status[0]}" -eq 0 ] || exit "''${status[0]}"
+          break
+        fi
+        # a run that never started and yet succeeded is no run of the transfer
+        [ "''${status[0]}" -ne 0 ] || exit 1
+        [ "$SECONDS" -lt "$deadline" ] || exit "''${status[0]}"
+        [ "$stop" -eq 0 ] || break 2
+        echo "loaded-transfer: an iperf3 run ended before its test started, trying again" >&2
+        ${pkgs.coreutils}/bin/sleep 1
+      done
     done
   '';
   # Inside the /64 BIRD already announces, so the segment is reachable over
@@ -1203,7 +1232,7 @@ testers.runNixOSTest {
 
         timeout = dt.timedelta(seconds=30)
         # how long an iperf3 client retries a server that refused it between tests
-        iperf_timeout = dt.timedelta(seconds=120)
+        iperf_timeout = dt.timedelta(seconds=${toString iperfTimeout})
         # how long the drop of the client's IKE holds past its 5 s for one of the sends lost before it, short of three of an
         # exchange's sends, which the rekey margin outlasts
         ike_loss_hold = dt.timedelta(seconds=6)
@@ -2215,6 +2244,7 @@ testers.runNixOSTest {
                 assert not transfer.get("error"), transfer
                 assert transfer["end"]["sum_sent"]["bytes"] > 0, transfer
                 assert transfer["end"]["sum_received"]["bytes"] > 0, transfer
+                print(f"the transfer started {sum(event['event'] == 'start' for event in events)} iperf3 runs")
                 client.wait_until_succeeds(f"{lost} | grep -F 'ike rekey completed' | grep -F 'sa=\"Child SA\"'", timeout=timeout)
                 client.fail(f"{lost} | grep -F 'ike stopping ESP on a Child SA past its lifetime'")
                 client.wait_until_succeeds("ping -c 1 ${gatewayTunnel}", timeout=timeout)
