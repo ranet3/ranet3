@@ -5,4 +5,8 @@ package babel
 
 import "golang.org/x/sys/unix"
 
-const holdClockID = unix.CLOCK_MONOTONIC_RAW
+// monoClockID is mach_absolute_time, the clock of time.Now's monotonic reading
+const (
+	holdClockID = unix.CLOCK_MONOTONIC_RAW
+	monoClockID = unix.CLOCK_UPTIME_RAW
+)

@@ -7,4 +7,7 @@ package babel
 
 import "golang.org/x/sys/unix"
 
-const holdClockID = unix.CLOCK_MONOTONIC
+const (
+	holdClockID = unix.CLOCK_MONOTONIC
+	monoClockID = unix.CLOCK_MONOTONIC
+)

@@ -18,7 +18,7 @@ func TestRTTReplyMayReferToAnOlderHello(t *testing.T) {
 	// Our next scheduled Hello overtakes their reply to a previous Hello.
 	s.helloAction(neighbor, now)
 	ihu := EncodeIHU(IHU{RxCost: 32, Interval: 100, HasTS: true,
-		OriginTS: uint32(now.Add(-50 * time.Millisecond).UnixMicro()), ReceiveTS: 1000})
+		OriginTS: nowMicros() - uint32(50*time.Millisecond/time.Microsecond), ReceiveTS: 1000})
 	hello := EncodeHello(Hello{Seqno: 2, Interval: 100, HasTS: true, TxTS: 11_000})
 	s.handlePacket(neighbor, EncodePacket([]RawTLV{hello, ihu}))
 	if !neighbor.haveRTT || neighbor.measuredRTT < 40*time.Millisecond {
@@ -300,8 +300,8 @@ func TestZeroIntervalUpdatePreservesSelectedRoute(t *testing.T) {
 	}
 }
 
-// The RFC 9616 timestamps are read off a wall clock, so a step makes
-// validTimestampGap reject every sample from then on. Without an expiry the
+// A neighbor may read its RFC 9616 timestamps off a wall clock, so a step there
+// makes validTimestampGap reject every sample from then on. Without an expiry the
 // neighbor keeps the last cost it computed for the life of the session, and
 // nothing can correct it.
 func TestRTTMeasurementThatStoppedArrivingStopsBeingUsed(t *testing.T) {
@@ -309,7 +309,7 @@ func TestRTTMeasurementThatStoppedArrivingStopsBeingUsed(t *testing.T) {
 	now := time.Now()
 	s.helloAction(neighbor, now)
 	ihu := EncodeIHU(IHU{RxCost: 32, Interval: 100, HasTS: true,
-		OriginTS: uint32(now.Add(-50 * time.Millisecond).UnixMicro()), ReceiveTS: 1000})
+		OriginTS: nowMicros() - uint32(50*time.Millisecond/time.Microsecond), ReceiveTS: 1000})
 	hello := EncodeHello(Hello{Seqno: 2, Interval: 100, HasTS: true, TxTS: 11_000})
 	s.handlePacket(neighbor, EncodePacket([]RawTLV{hello, ihu}))
 	if !neighbor.haveRTT {

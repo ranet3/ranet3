@@ -72,8 +72,8 @@ type neighborState struct {
 	// sending IHUs without timestamps. deadlineLocked carries both for that
 	// reason.
 	//
-	// The RFC 9616 timestamps are read off a wall clock, so a step makes
-	// validTimestampGap reject every sample from then on, and without this the
+	// A neighbor may read its RFC 9616 timestamps off a wall clock, so a step
+	// there makes validTimestampGap reject every sample from then on, and without this the
 	// neighbor would keep the last cost it computed for the life of the
 	// session, which nothing can correct.
 	rttExpiry time.Time

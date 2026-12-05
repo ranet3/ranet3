@@ -928,7 +928,7 @@ func TestUnscheduledHelloDoesNotFlapANeighbor(t *testing.T) {
 	neighbor.lastHelloHold = neighborHoldNow() - deadTimeout(neighbor.helloInterval) - time.Second
 	s.mu.Lock()
 	s.sweepExpiredLocked(lapsed)
-	actions, _ := s.handlePacketLocked(neighbor, neighbor.addr, unscheduled, lapsed)
+	actions, _ := s.handlePacketLocked(neighbor, neighbor.addr, unscheduled, lapsed, nowMicros())
 	s.emitLocked(actions)
 	alive := neighbor.alive
 	s.mu.Unlock()
@@ -2423,12 +2423,12 @@ func TestRepeatedWildcardRetractionsCostNothing(t *testing.T) {
 		AEWildcard, 0, 0, 0, 0x00, 0x64, 0, 0, 0xff, 0xff,
 	}}})
 	first := time.Now()
-	speaker.handlePacketLocked(neighbor, neighbor.addr, wildcard, now)
+	speaker.handlePacketLocked(neighbor, neighbor.addr, wildcard, now, nowMicros())
 	one := time.Since(first)
 
 	rest := time.Now()
 	for range 111 {
-		speaker.handlePacketLocked(neighbor, neighbor.addr, wildcard, now)
+		speaker.handlePacketLocked(neighbor, neighbor.addr, wildcard, now, nowMicros())
 	}
 	many := time.Since(rest)
 	speaker.mu.Unlock()

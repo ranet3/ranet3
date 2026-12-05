@@ -25,7 +25,7 @@ const refreshDue = refreshInterval * 5 / 2
 func learnAt(speaker *Speaker, n *neighborState, key routeKey, metric uint16, now time.Time) {
 	speaker.mu.Lock()
 	defer speaker.mu.Unlock()
-	speaker.handlePacketLocked(n, n.addr, updatePacket(1, key, metric, refreshInterval), now)
+	speaker.handlePacketLocked(n, n.addr, updatePacket(1, key, metric, refreshInterval), now, nowMicros())
 }
 
 // sentRefresh is one Route Request a sweep sent and the neighbor it went to
@@ -172,7 +172,7 @@ func TestRouteSelectedAsItsRefreshFallsDueIsAskedFor(t *testing.T) {
 		t.Fatal("the cheaper route was not selected, so this proves nothing")
 	}
 	speaker.mu.Lock()
-	speaker.handlePacketLocked(near, near.addr, EncodePacket([]RawTLV{EncodeIHU(IHU{RxCost: MetricInfinity, Interval: 400})}), learned.Add(refreshDue))
+	speaker.handlePacketLocked(near, near.addr, EncodePacket([]RawTLV{EncodeIHU(IHU{RxCost: MetricInfinity, Interval: 400})}), learned.Add(refreshDue), nowMicros())
 	selected := speaker.routes.entries[key].selected.neighbor
 	speaker.mu.Unlock()
 	if selected != far {
@@ -233,8 +233,8 @@ func TestReceiveFailoverWakesTheLoopForAnOverdueRefresh(t *testing.T) {
 	key := routeKey{dest: netip.MustParsePrefix("2001:db8:3:7::/64")}
 	hold := deadTimeout(failoverRefreshInterval)
 	learned := time.Now().Add(-refreshAfter(hold))
-	speaker.receive(near.peer, near.addr, updatePacket(1, key, 60, failoverRefreshInterval), learned)
-	speaker.receive(far.peer, far.addr, updatePacket(1, key, 61, failoverRefreshInterval), learned)
+	speaker.receive(near.peer, near.addr, updatePacket(1, key, 60, failoverRefreshInterval), learned, nowMicros())
+	speaker.receive(far.peer, far.addr, updatePacket(1, key, 61, failoverRefreshInterval), learned, nowMicros())
 	select {
 	case <-speaker.changed:
 	default:

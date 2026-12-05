@@ -89,7 +89,7 @@ func TestOffersFollowTheirModel(t *testing.T) {
 				EncodeHello(Hello{Seqno: hellos, Interval: uint16(offerHello / (10 * time.Millisecond))}),
 				EncodeIHU(IHU{RxCost: offerRxCost, Interval: uint16(offerHello / (10 * time.Millisecond))}),
 			}, tlvs...)
-			s.handlePacketLocked(neighbors[i], neighbors[i].addr, EncodePacket(packet), now)
+			s.handlePacketLocked(neighbors[i], neighbors[i].addr, EncodePacket(packet), now, nowMicros())
 			heard[i], down[i] = now, false
 		}
 		linkUp := func(i int) bool {

@@ -98,6 +98,14 @@ const seqnoRequestHopCount = 64
 // sourceGCTime is the source GC time RFC 8966 Appendix B suggests.
 const sourceGCTime = 3 * time.Minute
 
+// suspendStep is the unit speakerClock counts suspended time in, far longer than
+// the delay between two clock reads, so a host that never suspends reads
+// time.Now exactly, and far shorter than any timer the speaker keeps
+const suspendStep = time.Millisecond
+
+// startLeadReads is how many readings of holdLead startLead keeps the longest of
+const startLeadReads = 8
+
 // maxPendingSeqno bounds the table of pending seqno requests, and
 // maxPendingSeqnoPerNeighbor bounds what any one neighbor can spend of it. An
 // entry is only ever created for a prefix this node has a route for, which

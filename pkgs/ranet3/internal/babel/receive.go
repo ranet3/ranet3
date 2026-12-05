@@ -14,14 +14,14 @@ import (
 // a packet that does not decode leaves n as it was, its address too
 // RFC 8966 section 4.2 has one with a wrong magic or version silently ignored, and one whose header or body runs past the packet's end, or with a TLV that runs past the body's end, cannot be framed
 // the caller reports the nonces once s.mu is released
-func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byte, now time.Time) (actions []sendAction, acked []uint16) {
+// recvTS is the packet's RFC 9616 receive timestamp, which nowMicros read as the packet came off the network stack
+func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byte, now time.Time, recvTS uint32) (actions []sendAction, acked []uint16) {
 	tlvs, err := DecodePacket(raw)
 	if err != nil {
 		s.malformedLocked(src, err, now)
 		return nil, nil
 	}
 	n.addr = src
-	recvTS := uint32(now.UnixMicro())
 	var helloTxTS uint32
 	var haveHelloTS bool
 	// RFC 9616 associates Hello and IHU within a packet regardless of order.
