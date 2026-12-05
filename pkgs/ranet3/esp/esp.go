@@ -44,6 +44,7 @@ type OutboundSA struct {
 	params aeadParams
 	salt   []byte
 	spi    uint32
+	serial uint64
 
 	seq         atomic.Uint64 // next sequence number to use, and 0 is never sent (RFC 4303 section 2.2)
 	onRekey     func()
@@ -151,8 +152,12 @@ func NewOutbound(child ChildSA) (*OutboundSA, error) {
 		salt:      child.OutboundKey[params.keyLen:],
 		byteLimit: child.ByteLimit,
 		spi:       child.RemoteSPI,
+		serial:    child.Serial,
 	}, nil
 }
+
+// Serial is the serial of the Child SA the outbound SA was made from
+func (o *OutboundSA) Serial() uint64 { return o.serial }
 
 func NewInbound(child ChildSA, options ...InboundOption) (*InboundSA, error) {
 	aead, params, err := newESPAEAD(child.EncrID, child.EncrKeyBits, child.InboundKey)

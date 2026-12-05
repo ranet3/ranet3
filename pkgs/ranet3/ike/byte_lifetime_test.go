@@ -6,6 +6,7 @@ package ike
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -64,7 +65,7 @@ func TestTimeAndByteLifetimesUseTheEarlierLimit(t *testing.T) {
 				if _, err := out.Seal(nil, esp.NextHeaderIPv4); !errors.Is(err, esp.ErrByteLimit) {
 					t.Fatalf("byte limit did not stop sending: %v", err)
 				}
-				s.ChildBytesSpent(child.LocalSPI)
+				s.ChildBytesSpent(child.LocalSPI, child.Serial)
 				if !s.currentChildSpent() {
 					t.Fatal("the byte lifetime did not end the Child SA")
 				}
@@ -106,8 +107,8 @@ func TestSpentChildSAClosesTheIKESAThoughTheSAItReplacedReportsAfterIt(t *testin
 		made := pair.initiator.Child()
 		// Run reads the marks under childMu, so holding it puts both reports ahead of Run's read
 		pair.initiator.childMu.Lock()
-		pair.initiator.ChildBytesSpent(made.LocalSPI)
-		pair.initiator.ChildBytesSpent(old.LocalSPI)
+		pair.initiator.ChildBytesSpent(made.LocalSPI, made.Serial)
+		pair.initiator.ChildBytesSpent(old.LocalSPI, old.Serial)
 		pair.initiator.childMu.Unlock()
 		err := pair.ended(t, "the session went on with its Child SA's bytes spent and no rekey running once the SA it replaced reported its own")
 		if err == nil || !strings.Contains(err.Error(), "before a rekey replaced it") {
@@ -127,7 +128,7 @@ func draining(s *Session, spi uint32) bool {
 func TestReplacedSAMadeCurrentAgainStaysSpent(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		s, _, _, old, made, _ := heldSession(t)
-		s.ChildBytesSpent(old.LocalSPI)
+		s.ChildBytesSpent(old.LocalSPI, old.Serial)
 		if s.currentChildSpent() {
 			t.Fatal("the session reads the new SA as spent once the SA it replaced reported its own")
 		}
@@ -150,7 +151,7 @@ func TestDrainingSAPastItsByteLifetimeIsLoggedOnce(t *testing.T) {
 		s := &Session{mux: mux, child: current, retired: []childRetirement{{drained.LocalSPI, time.Now().Add(childRetireDelay)}}, childSpent: make(chan struct{}, 1)}
 		wakes := 0
 		for range 3 {
-			s.ChildBytesSpent(drained.LocalSPI)
+			s.ChildBytesSpent(drained.LocalSPI, drained.Serial)
 			select {
 			case <-s.childSpent:
 				wakes++
@@ -166,23 +167,108 @@ func TestDrainingSAPastItsByteLifetimeIsLoggedOnce(t *testing.T) {
 	})(t)
 }
 
-// a mark lasts no longer than the session holds its SA, so a later Child SA under a spent SA's SPI starts unspent
+// reuseSPI installs first, has spent see it while it is current, replaces it with a Child SA under another SPI and retires it, then installs a later Child SA under first's SPI, and returns both as the session installed them
+func reuseSPI(t *testing.T, s *Session, spent func(first ChildSA)) (first, later ChildSA) {
+	t.Helper()
+	install := func(child ChildSA) ChildSA {
+		t.Helper()
+		if err := s.replaceChild(child); err != nil {
+			t.Fatal(err)
+		}
+		return s.Child()
+	}
+	first = install(ChildSA{LocalSPI: 0x10203040, RemoteSPI: 0x50607080})
+	if spent != nil {
+		spent(first)
+	}
+	install(ChildSA{LocalSPI: 0x11213141, RemoteSPI: 0x51617181})
+	if err := s.retireChild(first.RemoteSPI); err != nil {
+		t.Fatal(err)
+	}
+	later = install(ChildSA{LocalSPI: first.LocalSPI, RemoteSPI: 0x52627282})
+	return first, later
+}
+
+// a Child SA that reuses the SPI of a spent SA the session retired starts unspent, though Run read no mark between the retirement and the reuse
 func TestLaterChildSAUnderASpentSAsSPIStartsUnspent(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		mux, _ := lifecycleMuxes(t)
-		first, second := ChildSA{LocalSPI: 0x10203040, RemoteSPI: 0x50607080}, ChildSA{LocalSPI: 0x11213141, RemoteSPI: 0x51617181}
-		s := &Session{mux: mux, child: first, childSpent: make(chan struct{}, 1)}
-		s.ChildBytesSpent(first.LocalSPI)
-		if !s.currentChildSpent() {
-			t.Fatal("the session does not read its spent Child SA as spent")
+		s := &Session{mux: mux, childSpent: make(chan struct{}, 1)}
+		first, later := reuseSPI(t, s, func(first ChildSA) { s.ChildBytesSpent(first.LocalSPI, first.Serial) })
+		if later.Serial == first.Serial {
+			t.Fatalf("the session installed two Child SAs under %08x with serial %d", first.LocalSPI, first.Serial)
 		}
-		s.child = second
-		if s.currentChildSpent() {
-			t.Fatal("the session reads a new Child SA as spent once the one before it was")
-		}
-		s.child = ChildSA{LocalSPI: first.LocalSPI, RemoteSPI: 0x52627282}
 		if s.currentChildSpent() {
 			t.Error("a later Child SA under a spent SA's SPI reads as spent")
+		}
+	})(t)
+}
+
+// a report the retired SA makes once a later SA took its SPI, as an authenticated packet held across the retirement makes, leaves the later SA unspent
+func TestRetiredSAsLateReportLeavesTheSAUnderItsSPIUnspent(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		mux, _ := lifecycleMuxes(t)
+		s := &Session{mux: mux, childSpent: make(chan struct{}, 1)}
+		first, _ := reuseSPI(t, s, nil)
+		s.ChildBytesSpent(first.LocalSPI, first.Serial)
+		if s.currentChildSpent() {
+			t.Error("a late report from the retired SA marked the later SA under its SPI")
+		}
+	})(t)
+}
+
+// the later SA under a spent SA's SPI is read as spent once it runs out itself
+func TestLaterChildSAUnderASpentSAsSPIIsReadSpentOnceItRunsOut(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		mux, _ := lifecycleMuxes(t)
+		s := &Session{mux: mux, childSpent: make(chan struct{}, 1)}
+		_, later := reuseSPI(t, s, func(first ChildSA) { s.ChildBytesSpent(first.LocalSPI, first.Serial) })
+		s.ChildBytesSpent(later.LocalSPI, later.Serial)
+		if !s.currentChildSpent() {
+			t.Error("the later SA under a spent SA's SPI ran out and is not read as spent")
+		}
+	})(t)
+}
+
+// a session keeps marks only under the SPIs it holds, so a run of spent Child SAs, each replaced and retired in turn, leaves the one mark of the SA it holds
+func TestSpentMarksLastNoLongerThanTheirSAs(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		mux, _ := lifecycleMuxes(t)
+		s := &Session{mux: mux, childSpent: make(chan struct{}, 1)}
+		for i := range uint32(8) {
+			if err := s.replaceChild(ChildSA{LocalSPI: 0x10000000 + i, RemoteSPI: 0x20000000 + i}); err != nil {
+				t.Fatal(err)
+			}
+			child := s.Child()
+			s.ChildBytesSpent(child.LocalSPI, child.Serial)
+			if retiring := s.retiringChild(); retiring.LocalSPI != 0 {
+				if err := s.retireChild(retiring.RemoteSPI); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !s.currentChildSpent() {
+				t.Fatalf("spent Child SA %d is not read as spent", i)
+			}
+		}
+		s.spentMu.Lock()
+		defer s.spentMu.Unlock()
+		if len(s.spentSAs) != 1 {
+			t.Errorf("the session holds one Child SA and %d spent marks, want one", len(s.spentSAs))
+		}
+	})(t)
+}
+
+// a sequence space report the retired SA makes once a later SA took its SPI is logged with the retired SA's details, never with the later SA's outbound SPI
+func TestRetiredSAsLateSequenceReportIsNotLoggedAsTheLaterSA(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		var logged bytes.Buffer
+		logtest.SetDefault(t, slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		mux, _ := lifecycleMuxes(t)
+		s := &Session{mux: mux, childSpent: make(chan struct{}, 1)}
+		first, later := reuseSPI(t, s, nil)
+		s.ChildSequenceSpent(first.LocalSPI, first.Serial)
+		if strings.Contains(logged.String(), fmt.Sprintf(" spi=%08x ", later.RemoteSPI)) {
+			t.Errorf("the retired SA's spent sequence space was logged with the later SA's outbound SPI: %q", logged.String())
 		}
 	})(t)
 }

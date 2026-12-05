@@ -21,6 +21,8 @@ type ChildSA struct {
 	InboundKey  []byte
 	OutboundKey []byte
 	ByteLimit   uint64
+	// Serial tells apart the Child SAs one IKE session installs, which may share an SPI over time, and that session sets it
+	Serial uint64
 }
 
 const (

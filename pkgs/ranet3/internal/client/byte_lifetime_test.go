@@ -5,6 +5,7 @@ package client
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,7 +16,7 @@ import (
 
 func TestTunnelByteLifetimeAsksOnceAndRefusesAfterHardLimit(t *testing.T) {
 	child := tunnelChild(1)
-	child.ByteLimit = 72
+	child.ByteLimit, child.Serial = 72, 5
 	var sess handlerSession
 	tun, err := sessionTunnel(&sess, child, esp.DefaultReplayWindow, func(error) {})
 	if err != nil {
@@ -38,8 +39,8 @@ func TestTunnelByteLifetimeAsksOnceAndRefusesAfterHardLimit(t *testing.T) {
 	if _, err := tun.reserve(1); !errors.Is(err, esp.ErrByteLimit) {
 		t.Fatalf("reserve past byte lifetime: %v", err)
 	}
-	if sess.asked != 1 || len(sess.spent) != 1 || sess.spent[0] != child.LocalSPI || len(sess.failed) != 0 {
-		t.Fatalf("byte limit requested %d rekeys, reported spent %v and failures %v", sess.asked, sess.spent, sess.failed)
+	if sess.asked != 1 || len(sess.spent) != 1 || sess.spent[0] != child.LocalSPI || !slices.Equal(sess.spentSerials, []uint64{child.Serial}) || len(sess.failed) != 0 {
+		t.Fatalf("byte limit requested %d rekeys, reported spent %v with serials %v and failures %v", sess.asked, sess.spent, sess.spentSerials, sess.failed)
 	}
 }
 
@@ -201,7 +202,7 @@ func TestTunnelByteLifetimeRetriesAfterHeldReplacementCancelled(t *testing.T) {
 // an inbound SA past its byte lifetime tells the session, as an outbound one does, and its soft mark tells it nothing
 func TestTunnelInboundByteLimitReportsTheSpentSA(t *testing.T) {
 	child := tunnelChild(1)
-	child.ByteLimit = 72
+	child.ByteLimit, child.Serial = 72, 5
 	var sess handlerSession
 	tun, err := sessionTunnel(&sess, child, esp.DefaultReplayWindow, func(error) {})
 	if err != nil {
@@ -233,8 +234,8 @@ func TestTunnelInboundByteLimitReportsTheSpentSA(t *testing.T) {
 	if err := open(); !errors.Is(err, esp.ErrByteLimit) {
 		t.Fatalf("packet past the byte lifetime: %v", err)
 	}
-	if len(sess.spent) != 1 || sess.spent[0] != child.LocalSPI {
-		t.Fatalf("inbound byte exhaustion reported spent SAs %v, want %08x", sess.spent, child.LocalSPI)
+	if len(sess.spent) != 1 || sess.spent[0] != child.LocalSPI || !slices.Equal(sess.spentSerials, []uint64{child.Serial}) {
+		t.Fatalf("inbound byte exhaustion reported spent SAs %v with serials %v, want %08x with %d", sess.spent, sess.spentSerials, child.LocalSPI, child.Serial)
 	}
 }
 

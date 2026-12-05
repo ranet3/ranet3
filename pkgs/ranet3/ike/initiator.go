@@ -190,11 +190,11 @@ type Session struct {
 	probes chan struct{}
 	// childRekeyEnded holds at most the one end of a Child SA rekey Run has not looked at, since Run settles every one on the Child SA schedule and one running at the Child SA's lifetime decides whether the IKE SA closes
 	childRekeyEnded chan struct{}
-	// childSpent holds at most the one report of a spent Child SA Run has not looked at, and spentSPIs names each spent SA the session still holds by its inbound SPI
+	// childSpent holds at most the one report of a spent Child SA Run has not looked at, and spentSAs names each spent SA under an SPI the session still holds
 	childSpent chan struct{}
-	// spentMu guards spentSPIs and is taken alone or after childMu
-	spentMu   sync.Mutex
-	spentSPIs []uint32
+	// spentMu guards spentSAs and is taken alone or after childMu
+	spentMu  sync.Mutex
+	spentSAs []spentChild
 	// childFailed holds at most the one dataplane failure Run has not looked at, and one is enough to close the IKE SA
 	childFailed chan error
 	// suites is the configuration's lists, nil for a session whose lists never change
