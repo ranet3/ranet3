@@ -165,24 +165,33 @@ let
   # how long an iperf3 client of the test script tries again a server that refused it between tests
   iperfTimeout = 120;
   # iperf3's server closes its listening socket after a test and opens a new one, so a run that connects in between is
-  # refused, or reset before the server accepts it, and ends before its test starts with no data moved. Such a run alone
-  # is tried again each second for iperfTimeout, as the test script's own iperf3 clients are. json-stream writes start
-  # once the streams connect and before they carry data, so a run's lines reach the jsonl live from its start on, and the
-  # lines of a run that never started go to a file of their own. A run that started ends the transfer on any failure
+  # refused, or taken into the old socket's backlog and reset when it closes, before the server accepts it and before its
+  # test starts with no data moved. Only those two are tried again, each second for iperfTimeout as the test script's own
+  # iperf3 clients are, a connect refused and a first control read reset with no parameters exchanged yet, which the
+  # start object of --json-stream-full-output shows by lacking connecting_to. A timeout, any other failure before the
+  # start and any failure after it end the transfer. json-stream writes start once the streams connect and before they
+  # carry data, so a run's lines reach the jsonl live from its start to its end, and the lines of a run that never
+  # started go to a file of their own
   loadedTransfer = pkgs.writeShellScriptBin "loaded-transfer" ''
     set -e
+    attempt=/tmp/iperf-under-ike-loss.attempt
+    refusedConnect='{"event":"error","data":"unable to connect to server - server may have stopped running or use a different port, firewall issue, etc.: Connection refused"}'
+    resetRead='{"event":"error","data":"unable to receive control message - port may not be available, the other side may have stopped running, etc.: Connection reset by peer"}'
+    notConnectedRead='{"event":"error","data":"unable to receive control message - port may not be available, the other side may have stopped running, etc.: Transport endpoint is not connected"}'
     stop=0
     trap 'stop=1' USR1
     while [ "$stop" -eq 0 ]; do
       deadline=$((SECONDS + ${toString iperfTimeout}))
       while :; do
+        : > "$attempt"
         set +e
-        ${lib.getExe pkgs.iperf3} --client ${gatewayTunnel} --parallel 8 --time 3 --json-stream --forceflush \
-          | ${lib.getExe pkgs.gawk} -v refused=/tmp/iperf-under-ike-loss.refused.jsonl '
+        ${lib.getExe pkgs.iperf3} --client ${gatewayTunnel} --parallel 8 --time 3 --json-stream --json-stream-full-output --forceflush \
+          | ${lib.getExe pkgs.gawk} -v attempt="$attempt" '
+              ended { next }
               /^\{"event":"start"/ { started = 1; for (i = 1; i <= held; i++) print line[i]; held = 0 }
-              started { print; fflush(); next }
+              started { print; fflush(); if (/^\{"event":"end"/) ended = 1; next }
               { line[++held] = $0 }
-              END { if (started) exit 0; for (i = 1; i <= held; i++) print line[i] >> refused; exit 1 }
+              END { if (started) exit 0; for (i = 1; i <= held; i++) print line[i] > attempt; exit 1 }
             ' >> /tmp/iperf-under-ike-loss.jsonl
         status=("''${PIPESTATUS[@]}")
         set -e
@@ -190,11 +199,17 @@ let
           [ "''${status[0]}" -eq 0 ] || exit "''${status[0]}"
           break
         fi
+        ${pkgs.coreutils}/bin/cat "$attempt" >> /tmp/iperf-under-ike-loss.refused.jsonl
         # a run that never started and yet succeeded is no run of the transfer
         [ "''${status[0]}" -ne 0 ] || exit 1
+        if ! ${pkgs.gnugrep}/bin/grep -Fxq "$refusedConnect" "$attempt" \
+          && ! { ${pkgs.gnugrep}/bin/grep -Fxq -e "$resetRead" -e "$notConnectedRead" "$attempt" \
+            && ! ${pkgs.gnugrep}/bin/grep -Fq '"connecting_to"' "$attempt"; }; then
+          exit "''${status[0]}"
+        fi
         [ "$SECONDS" -lt "$deadline" ] || exit "''${status[0]}"
         [ "$stop" -eq 0 ] || break 2
-        echo "loaded-transfer: an iperf3 run ended before its test started, trying again" >&2
+        echo "loaded-transfer: an iperf3 run met the server between tests before its start, trying again" >&2
         ${pkgs.coreutils}/bin/sleep 1
       done
     done
