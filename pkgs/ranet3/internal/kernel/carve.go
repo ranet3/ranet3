@@ -203,6 +203,8 @@ func (v exitView) carvedLAN() []netip.Prefix {
 type passNetwork struct {
 	network NetworkState
 	carved  []netip.Prefix
+	// carveOuts is each carve-out with the link it is carved for
+	carveOuts []egress.CarveOut
 }
 
 // readNetwork reads the host's network for one pass
@@ -211,7 +213,8 @@ func (r *Reconciler) readNetwork() passNetwork {
 	if r.rt.Network != nil {
 		out.network = r.rt.Network()
 	}
-	for _, carveOut := range CarveOuts(out.network, r.rt.Overlay) {
+	out.carveOuts = CarveOuts(out.network, r.rt.Overlay)
+	for _, carveOut := range out.carveOuts {
 		out.carved = append(out.carved, carveOut.Prefix)
 	}
 	return out

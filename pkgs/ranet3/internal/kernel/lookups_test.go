@@ -162,8 +162,8 @@ func TestLookupAddressSkipsEveryCarveOut(t *testing.T) {
 }
 
 // a link of the host's own inside an overlay prefix is a carve-out its route
-// answers outside the mesh, so the pass asks into the hold past it and the
-// pass stands
+// answers outside the mesh, so the pass asks into the hold past it, asks
+// inside it apart, and stands
 func TestPassAsksIntoTheHoldPastTheHostsOwnLink(t *testing.T) {
 	lan := prefix("198.51.100.1/25")
 	reconciler, _, look := lookingHarness(t, Table{}, Runtime{
@@ -174,19 +174,19 @@ func TestPassAsksIntoTheHoldPastTheHostsOwnLink(t *testing.T) {
 	})
 	look.answer = func(read RouteRead) BatchAnswer {
 		if lan.Masked().Contains(read.Destination) {
-			return answeredBy(uint32(schema.TableMain), "lan0")
+			return unicastAnswer(uint32(schema.TableMain), lan.Masked(), "lan0")
 		}
 		return refused(syscall.EHOSTUNREACH)
 	}
 	if err := reconciler.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	want := []RouteRead{{Destination: addr("198.51.100.128")}}
+	want := []RouteRead{{Destination: addr("198.51.100.128")}, {Destination: addr("198.51.100.2")}}
 	if len(look.asked) != 1 || !slices.Equal(look.asked[0], want) {
 		t.Errorf("the pass asked %v, want %v", look.asked, want)
 	}
-	if lookups := reconciler.Stats().Lookups; len(lookups) != 1 || lookups[0].Taken {
-		t.Errorf("the pass published %+v, want the hold asked past the link and not taken", lookups)
+	if lookups := reconciler.Stats().Lookups; len(lookups) != 2 || lookups[0].Taken || lookups[1].Taken {
+		t.Errorf("the pass published %+v, want the hold asked past the link and the link's own route inside it, neither taken", lookups)
 	}
 }
 
