@@ -85,6 +85,77 @@ func TestDialDoneAfterWithdrawalResetsBothEnds(t *testing.T) {
 	h.waitConnections(t, 0)
 }
 
+// Withdrawal waits for an endpoint that sent a SYN-ACK before it stops the
+// answer lane, so both the leaf and the server see a reset
+func TestWithdrawalResetsEndpointCreatedBeforeRegistration(t *testing.T) {
+	mesh := newFakeMesh()
+	h := newExitHarness(t, mesh, &fakePlatform{routes4: true, routes6: true})
+	h.exit.rt.Platform.Prepare = func(_ string, to netip.AddrPort, _ syscall.RawConn) error {
+		if to.IsValid() && !to.Addr().IsLoopback() {
+			return syscall.ENETUNREACH
+		}
+		return nil
+	}
+	allowLoopback(t, h.exit.stack)
+	fakeClock(h.exit.link)
+	accepted := make(chan *net.TCPConn, 1)
+	server := tcpServer(t, netip.MustParseAddr("127.0.0.1"), func(conn *net.TCPConn) { accepted <- conn })
+	created := make(chan struct{})
+	release := make(chan struct{})
+	released := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(released)
+	h.exit.tcp.created = func() {
+		close(created)
+		<-release
+	}
+	h.run(t)
+	leaf := netip.AddrPortFrom(leaf4, 43051)
+	if !h.exit.link.deliver(tcpSegment(leaf, server, leafISN, 0, tcpSYN, nil)) {
+		t.Fatal("the link refused the leaf's SYN")
+	}
+	var synAck sent
+	waitFor(t, "SYN-ACK toward the leaf", func() bool {
+		for _, raw := range mesh.laidPackets() {
+			if p, ok := parse(raw); ok && p.protocol == protoTCP && p.flags == tcpSYN|tcpACK && netip.AddrPortFrom(p.dst, p.dstPort) == leaf {
+				synAck = p
+				return true
+			}
+		}
+		return false
+	})
+	if !h.exit.link.deliver(tcpSegment(leaf, server, leafISN+1, synAck.seq+1, tcpACK, nil)) {
+		t.Fatal("the link refused the leaf's ACK")
+	}
+	select {
+	case <-created:
+	case <-time.After(exitWait):
+		t.Fatalf("the dial never created the leaf endpoint: held %v, laid %d, accepted %d", h.exit.tcp.held(), len(mesh.laidPackets()), len(accepted))
+	}
+	h.exit.SetEnabled(false)
+	waitFor(t, "withdrawal", func() bool { return mesh.stopped.Load() })
+	time.Sleep(stackSettle)
+	released()
+	waitFor(t, "reset toward the leaf after withdrawal", func() bool {
+		for _, raw := range mesh.laidPackets() {
+			if p, ok := parse(raw); ok && p.resetToward(leaf) {
+				return true
+			}
+		}
+		return false
+	})
+	var conn *net.TCPConn
+	select {
+	case conn = <-accepted:
+	case <-time.After(exitWait):
+		t.Fatal("the server accepted no connection")
+	}
+	defer conn.Close()
+	if err := peerSaw(conn, exitWait); !reset(err) {
+		t.Errorf("the server read %v, want a reset", err)
+	}
+	waitFor(t, "the flow to end", func() bool { return h.exit.tcp.held() == [3]int{} })
+}
+
 // A stop resets a relayed connection toward its leaf, through the answer lane
 // once the exit has withdrawn, as well as toward its server, and the resets
 // are all the lane lays from then on
