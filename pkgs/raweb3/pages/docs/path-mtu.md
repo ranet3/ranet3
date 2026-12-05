@@ -126,23 +126,31 @@ ICMP answers are held to 2 limits. Their intervals, burst and cap are the Linux
 kernel's defaults, since RANet3 sends what the kernel sent before. The number of
 sources a node keeps buckets for is RANet3's own:
 
-- **Per source**: every ICMP error but Packet Too Big and fragmentation needed,
-  such as the Time Exceeded and Parameter Problem a refused segment gets and
-  every answer of the [forwarding decision](routing.md#transit) to transit,
-  draws from a bucket for the source of the packet it answers. A bucket holds 6
-  answers and earns 1 back every second for an IPv4 source and every 100
-  milliseconds for an IPv6 one. A node keeps buckets for 6,144 sources, in 64
-  shards of 96 that a hash of the address under a seed random to each run picks,
-  so 4,096 sources at random fit with none evicted in all but about 1 run in
-  200. In a full shard, the source that drew least recently gives its place to a
-  new one, and a source new or returning starts full.
-- **Per node**: every answer but Packet Too Big and fragmentation needed, of
-  either family, also draws from 1 cap for the node, 10,000 at once and 10,000 a
-  second.
+- **Per source**: every ICMP error, such as the Time Exceeded and Parameter
+  Problem a refused segment gets, every answer of the
+  [forwarding decision](routing.md#transit) to transit and every Packet Too Big
+  and fragmentation needed, draws from a bucket for the source of the packet it
+  answers, the address the error goes to. A Packet Too Big about a segment draws
+  from the bucket of the segment's source, and one about the packet a segment
+  carries from that packet's source. A bucket holds 6 answers and earns 1 back
+  every second for an IPv4 source and every 100 milliseconds for an IPv6 one. A
+  node keeps buckets for 6,144 sources, in 64 shards of 96 that a hash of the
+  address under a seed random to each run picks, so 4,096 sources at random fit
+  with none evicted in all but about 1 run in 200. In a full shard, the source
+  that drew least recently gives its place to a new one, and a source new or
+  returning starts full.
+- **Per node**: every answer, of either family, also draws from 1 cap for the
+  node, 10,000 at once and 10,000 a second.
 
-Packet Too Big and fragmentation needed draw from neither, a departure
-[the deviations](design/protocol-deviations.md#icmp-answers) give the reason
-for.
+The Linux kernel holds back no Packet Too Big or fragmentation needed, and
+RANet3 limits both, so a sender forging another's source draws no more of them
+toward it than that source's bucket and the cap allow. They share each source's
+bucket with its other errors, so a burst of expired or refused packets from a
+source, or forged under its address, holds back that source's path MTU answers
+until the bucket earns 1 back, and a flood past the cap holds back every
+sender's while it lasts.
+[The deviations](design/protocol-deviations.md#icmp-answers) give the reason for
+this trade-off.
 
 An answer draws from the limits only once its packet is one an error may answer,
 and is built only once it has drawn. A packet no error may answer, such as an
@@ -155,7 +163,7 @@ either limit is dropped without an answer, and `ranet3_icmp_withheld_total`
 counts it by the limit that held it back.
 
 A sender's flood of expired or refused packets spends only its own bucket, and
-no flood holds back path MTU discovery.
+holds back no other sender's path MTU answers.
 
 An answer that draws on the limits draws once. A Linux router draws twice for a
 packet no route holds, from the one bucket it keeps for the packet's source:
