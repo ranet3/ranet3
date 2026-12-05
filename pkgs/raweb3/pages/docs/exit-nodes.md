@@ -1501,7 +1501,12 @@ gives.
 
 On macOS `ranet3 down` retracts the advertisement, ends each dial, resets each
 connection and ends each mapping, and `ranet3 up` takes flows again from the
-next pass, which announces what is ready.
+next pass, which announces what is ready. A down waits up to 2 seconds for the
+leaf handshakes under way, and resets the leaf of each whose connection the exit
+has taken from its stack by then. Of the rest it ends the dial, and a leaf among
+them, one whose handshake the stack completed just before the exit took the
+connection too, may count its connection open until a segment it sends after an
+up draws a reset, or its own timeout ends it.
 
 ### What the host itself sends to a leaf
 
