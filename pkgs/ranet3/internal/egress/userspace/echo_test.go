@@ -7,8 +7,11 @@ package userspace
 
 import (
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"ranet3.com/pkgs/ranet3/internal/egress"
 )
@@ -69,6 +72,69 @@ func TestEchoRequestWhoseMappingClosedIsRefusedAsWithdrawn(t *testing.T) {
 			h.x.echo.send(raw, request, m)
 			if withdrawn, unsent := h.count(true, reasonWithdrawn), h.count(false, reasonEchoUnsent); withdrawn != 1 || unsent != 0 {
 				t.Errorf("refused %d as withdrawn and counted %d unsent, want the one refusal alone", withdrawn, unsent)
+			}
+		})
+	}
+}
+
+// a reply read before withdraw cannot reach a leaf after its mapping closes
+func TestEchoReplyReadBeforeWithdrawIsDropped(t *testing.T) {
+	readyLoopback(t)
+	for _, family := range []struct {
+		name         string
+		leaf, server netip.Addr
+	}{{"ipv4", leaf4, netip.MustParseAddr("127.0.0.1")}, {"ipv6", leaf6, netip.IPv6Loopback()}} {
+		t.Run(family.name, func(t *testing.T) {
+			domain, protocol := unix.AF_INET, unix.IPPROTO_ICMP
+			if family.leaf.Is6() {
+				domain, protocol = unix.AF_INET6, unix.IPPROTO_ICMPV6
+			}
+			fd, err := unix.Socket(domain, unix.SOCK_DGRAM, protocol)
+			if err != nil {
+				switch err {
+				case unix.EACCES:
+					t.Skip("echo socket open denied with EACCES")
+				case unix.EPERM:
+					t.Skip("echo socket open denied with EPERM")
+				default:
+					t.Fatalf("open echo socket: %v", err)
+				}
+			}
+			if err := unix.Close(fd); err != nil {
+				t.Fatalf("close echo socket: %v", err)
+			}
+			_ = loopbackServer(t, family.server)
+			h := newRelayHarness(t, nil)
+			read, resume := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(resume) })
+			defer release()
+			h.x.echo.now = func() time.Time {
+				close(read)
+				<-resume
+				return h.now()
+			}
+			raw := ipPacket(family.leaf, family.server, icmpProtocol(family.leaf), echoRequest(family.leaf, family.server, 7, 1, []byte("withdrawn")))
+			request, _ := readEcho(raw)
+			m, reason := h.x.echo.mapping(request)
+			if m == nil {
+				t.Fatalf("the mapping was refused for %s", reason)
+			}
+			if err := m.socket.send(request.message, request.to); err != nil {
+				t.Fatalf("send the request: %v", err)
+			}
+			select {
+			case <-read:
+			case <-time.After(exitWait):
+				t.Fatal("no reply read before withdraw")
+			}
+			h.x.echo.withdraw()
+			release()
+			h.x.echo.readers.Wait()
+			if got := h.laid(); got != nil {
+				t.Errorf("laid a reply after withdraw, want none")
+			}
+			if dropped := h.count(false, reasonWithdrawn); dropped != 1 {
+				t.Errorf("dropped %d replies as withdrawn, want one", dropped)
 			}
 		})
 	}
