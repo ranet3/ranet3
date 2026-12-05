@@ -578,6 +578,44 @@ prefix length is left alone and reported as
 added is removed only while the link still holds it at the length it was added
 with.
 
+The reconciler owns an address only on evidence that its own request made the
+entry, and deletes it only when a read right before the delete shows the entry
+is still that one. Otherwise it leaves the address and logs
+`kernel assigned an address it cannot prove it created, so it never removes it`
+or `kernel is leaving an address it cannot prove is still the one it added`. On
+Linux it creates an address with `NLM_F_EXCL`, so the kernel refuses one already
+at the prefix with `EEXIST`. It watches the address notifications, joined before
+the add, until the delete, and a delete of the prefix or a notification the
+kernel dropped ends the claim. For IPv4 it also keeps the creation stamp the
+kernel echoes to its own request, and any notification naming the prefix but its
+own creation's ends the claim, so another writer's delete and add of the prefix
+is seen however soon it follows. The kernel echoes an IPv6 creation to nobody
+and posts the end of its duplicate address detection later, so for IPv6 the
+exclusive add is the evidence. The kernel keys an IPv6 entry on a link by its
+address alone and posts a delete for every removal of one, so while no delete
+names the prefix the entry is the one the add made, and another writer's change
+to it leaves it the reconciler's.
+
+macOS has no exclusive assignment. `SIOCAIFADDR` and `SIOCAIFADDR_IN6` rewrite
+an entry already at the address, at any length, and answer as for a new one. The
+reconciler refuses an address a listing made right before the ioctl shows. For
+IPv4 it also opens a socket on the kernel's address events before that listing
+and reads it again right before the ioctl, refusing an address another writer
+assigned since. It owns the address only when the ioctl's own
+`KEV_INET_NEW_ADDR`, alone and with no event missed by any socket meanwhile,
+proves the entry new. It keeps the socket until the delete, which it skips once
+an event names the address or any event was missed. macOS posts no event for a
+new IPv6 address, so the reconciler never owns one, and each stays until the
+utun closes.
+
+What remains is the gap between one read of the kernel and the next write. On
+Linux another writer's delete and add of the prefix between the last read of the
+notifications and the delete goes unseen. On macOS another writer's assignment
+between the last read and the ioctl is rewritten to the reconciler's length. For
+IPv4 the ioctl's own events show it, so the reconciler does not own the entry.
+Another writer's delete and assignment of the address between the last read of
+its events and the delete goes unseen.
+
 Only a tun the operator created outlives the process. An instance killed
 outright leaves its addresses on such a device. The next instance finds them
 already there and treats them as another writer's, so it keeps them even at a

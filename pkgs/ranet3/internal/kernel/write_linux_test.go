@@ -48,11 +48,13 @@ func (f *fakeNetlink) Close() error { return nil }
 func writePlatform(t *testing.T) (*netlinkPlatform, *fakeNetlink) {
 	t.Helper()
 	conn := &fakeNetlink{}
-	return &netlinkPlatform{
+	plat := &netlinkPlatform{
 		table: Table{ID: 200, Proto: DefaultProtocol}, rt: Runtime{Interface: "ranet0"},
 		index: 7,
 		conn:  conn,
-	}, conn
+	}
+	plat.openWatch = func() (addrWatch, error) { return &fakeWatch{}, nil }
+	return plat, conn
 }
 
 // A retracted prefix is held as an unreachable route rather than removed, so

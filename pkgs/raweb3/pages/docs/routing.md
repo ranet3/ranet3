@@ -1689,7 +1689,16 @@ which it writes, reads back and deletes as
 [the kill switch](#the-kill-switch-on-linux) gives. On macOS it is the routes of
 its own shape out of its own utun, and on `lo0` the reject routes of the
 switch's shape at the switch's keys and the overlay's, whoever wrote them, as
-[the kill switch on macOS](#the-kill-switch-on-macos) gives.
+[the kill switch on macOS](#the-kill-switch-on-macos) gives. An address counts
+as one it added only on evidence that its own request made the entry, read again
+right before the delete: on Linux the exclusive add, the address notifications
+from before the add until the delete, and for IPv4 the creation stamp the kernel
+echoes to its request, and on macOS, where no assignment is exclusive, the
+kernel's IPv4 address events from before the assignment until the delete. No
+IPv6 address on macOS is its own, since nothing there ties a new one to the
+request that made it. A write of another writer's in the gap between one such
+read and the next write is the window that remains, which
+[addresses and the tun](coexistence.md#addresses-and-the-tun) spells out.
 [Sharing a host](coexistence.md) describes the rules in full.
 
 ## Linux and macOS

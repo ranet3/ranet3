@@ -737,15 +737,17 @@ type Reconciler struct {
 	pathVerdict  string
 	pathReported *PathStatus
 
-	// rules, keyer, rewriter, sw and fib are the platform's optional halves,
-	// set by use with plat: nil where it has no policy engine, writes no hold
-	// apart from the tun, keeps a route at an address of the tun's as written,
-	// writes no kill switch, and judges no lookup by the route it ends at
+	// rules, keyer, rewriter, sw, fib and custody are the platform's optional
+	// halves, set by use with plat: nil where it has no policy engine, writes
+	// no hold apart from the tun, keeps a route at an address of the tun's as
+	// written, writes no kill switch, judges no lookup by the route it ends at,
+	// and keeps no evidence of which entry at an address its own request made
 	rules    ruler
 	keyer    holdKeyer
 	rewriter ownRewriter
 	sw       switcher
 	fib      fibLooker
+	custody  custodian
 	// look is the platform's lookups, nil where it answers none, also set by
 	// use. lookups holds what the last pass whose batch answered found,
 	// lookFailed whether the last batch failed, and installed what the kernel
@@ -1114,6 +1116,7 @@ func (r *Reconciler) use(plat platform) {
 	r.keyer, _ = plat.(holdKeyer)
 	r.rewriter, _ = plat.(ownRewriter)
 	r.sw, _ = plat.(switcher)
+	r.custody, _ = plat.(custodian)
 }
 
 // Where names the space this reconciler owns, for an operator reading a log
@@ -2844,6 +2847,13 @@ func (r *Reconciler) applyAddresses() (tun []netip.Prefix, listed bool, err erro
 		return nil, false, fmt.Errorf("list addresses: %w", err)
 	}
 	r.unlisted = false
+	// an address of ours the listing does not show as it was added is no longer this reconciler's, whatever holds its prefix later
+	for prefix := range r.owned {
+		if !slices.Contains(actual, prefix) {
+			slog.Warn("kernel no longer owns an address it added, which the tun does not hold as added", "interface", r.rt.Interface, "address", prefix)
+			delete(r.owned, prefix)
+		}
+	}
 	keysByLength := func(netip.Addr) bool { return false }
 	if p, ok := r.plat.(lengthKeyer); ok {
 		keysByLength = p.keysByLength
@@ -2890,14 +2900,11 @@ func (r *Reconciler) applyAddresses() (tun []netip.Prefix, listed bool, err erro
 		if have[prefix] {
 			continue
 		}
-		// Both platforms assign an address by upsert: linux matches an
-		// existing ifa by address alone and darwin's SIOCAIFADDR has no
-		// "already present" at all, so assigning the same address under a
-		// different prefix length rewrites somebody else's entry and reports
-		// success. The reconciler would then record it as its own and take it
-		// away at shutdown, against the rule that only an address it added
-		// itself is ever removed. ranet3 attaches to a tun it did not
-		// necessarily create, so this is reachable without anything unusual.
+		// An address the listing shows at another length is left to whoever
+		// holds it: darwin's SIOCAIFADDR would rewrite that entry in place
+		// and linux refuses an IPv6 address held at any length. Only an
+		// address the reconciler added itself is ever removed, and ranet3
+		// attaches to a tun it did not necessarily create.
 		if existing, taken := held[prefix.Addr()]; taken {
 			if r.warnedAddrs.mark(prefix) {
 				slog.Warn("kernel is leaving an address another writer holds",
@@ -2909,9 +2916,18 @@ func (r *Reconciler) applyAddresses() (tun []netip.Prefix, listed bool, err erro
 			errs = append(errs, fmt.Errorf("add address %s: %w", prefix, err))
 			continue
 		}
-		slog.Info("kernel address assigned", "interface", r.rt.Interface, "address", prefix)
-		r.owned[prefix], r.changed = true, true
+		r.changed = true
 		added = append(added, prefix)
+		// the platform holds no evidence that its own request created the entry, which stays whoever's it is
+		if r.custody != nil && !r.custody.claimed(prefix) {
+			if r.warnedAddrs.mark(prefix) {
+				slog.Warn("kernel assigned an address it cannot prove it created, so it never removes it",
+					"interface", r.rt.Interface, "address", prefix)
+			}
+			continue
+		}
+		slog.Info("kernel address assigned", "interface", r.rt.Interface, "address", prefix)
+		r.owned[prefix] = true
 	}
 	// the rest after the adds, so a renumbered tun is never left without an IPv4 address
 	// linux flushes every IPv4 route out of a device that has none, another writer's among them
@@ -3216,7 +3232,9 @@ func (r *Reconciler) withdrawRules(cause error) (kept map[Family]bool, deleted, 
 }
 
 // release takes each address of ours in prefixes off the link while held shows it as it was added
-// it forgets one held shows otherwise, which is no longer this reconciler's to take
+// it forgets one held shows otherwise, which is no longer this reconciler's to take, and one the platform's read right before the
+// delete shows is no longer the entry its own request made: another writer's delete and add of the same prefix between two listings
+// leaves them alike
 func (r *Reconciler) release(prefixes, held []netip.Prefix) (removed []netip.Prefix, errs []error) {
 	for _, prefix := range prefixes {
 		if !slices.Contains(held, prefix) {
@@ -3224,6 +3242,19 @@ func (r *Reconciler) release(prefixes, held []netip.Prefix) (removed []netip.Pre
 				"interface", r.rt.Interface, "address", prefix)
 			delete(r.owned, prefix)
 			continue
+		}
+		if r.custody != nil {
+			ours, err := r.custody.intact(prefix)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("read the custody of address %s: %w", prefix, err))
+				continue
+			}
+			if !ours {
+				slog.Warn("kernel is leaving an address it cannot prove is still the one it added",
+					"interface", r.rt.Interface, "address", prefix)
+				delete(r.owned, prefix)
+				continue
+			}
 		}
 		if err := r.plat.DelAddr(prefix); err != nil {
 			errs = append(errs, fmt.Errorf("delete address %s: %w", prefix, err))
@@ -3233,6 +3264,15 @@ func (r *Reconciler) release(prefixes, held []netip.Prefix) (removed []netip.Pre
 		removed = append(removed, prefix)
 	}
 	return removed, errs
+}
+
+// custodian is a platform that tells the entry its own AddAddr made from one another writer put at the same prefix
+// claimed answers right after AddAddr returned whether the platform holds evidence that its request created the entry, and intact
+// answers right before DelAddr, by a read made then, whether the entry at prefix is still that one
+// the reconciler owns only a claimed entry and deletes only an intact one
+type custodian interface {
+	claimed(netip.Prefix) bool
+	intact(netip.Prefix) (bool, error)
 }
 
 // lengthKeyer is implemented by a platform whose kernel keys an address of a family by its prefix length as well, which is linux IPv4 alone

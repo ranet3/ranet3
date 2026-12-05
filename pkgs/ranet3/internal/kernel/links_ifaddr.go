@@ -111,10 +111,14 @@ func kernelEventWakes(raw []byte, mesh string) bool {
 }
 
 // assignedAnew reports whether the events read off a kernel event socket opened before one SIOCAIFADDR of address on link prove that the
-// ioctl allocated the address there: exactly one event of the inet subclass names the address on the link, and it is KEV_INET_NEW_ADDR
-// any other event naming it there is another writer's or the ioctl's own over an entry already there, and a read that does not decode or
-// an event the full socket dropped proves nothing (bsd/kern/kern_event.c, kev_post_msg_internal)
-func assignedAnew(events [][]byte, link string, address netip.Addr) bool {
+// ioctl allocated the address there: no event missed a socket meanwhile, by kevtstat's counts, and exactly one event of the inet
+// subclass names the address on the link, KEV_INET_NEW_ADDR
+// any other event naming it there is another writer's or the ioctl's own over an entry already there, and a read that does not decode
+// or an event that missed a socket proves nothing, since it may have been the ioctl's own (bsd/kern/kern_event.c, kev_post_msg_internal)
+func assignedAnew(events [][]byte, missed uint64, link string, address netip.Addr) bool {
+	if missed != 0 {
+		return false
+	}
 	news, others := 0, 0
 	for _, raw := range events {
 		event, ok := decodeKernelEvent(raw)
@@ -132,6 +136,24 @@ func assignedAnew(events [][]byte, link string, address netip.Addr) bool {
 		}
 	}
 	return news == 1 && others == 0
+}
+
+// namesAddress reports whether any of events, read off a kernel event socket, is of the inet subclass and names address on link, or
+// may, as one that does not decode or is too short to carry an address does: another writer's assignment, change or delete of it
+func namesAddress(events [][]byte, link string, address netip.Addr) bool {
+	for _, raw := range events {
+		event, ok := decodeKernelEvent(raw)
+		if !ok {
+			return true
+		}
+		if event.subclass != darwinKEVInet || event.link != link {
+			continue
+		}
+		if len(raw) < darwinKEVInetAddress+4 || netip.AddrFrom4([4]byte(raw[darwinKEVInetAddress:])) == address {
+			return true
+		}
+	}
+	return false
 }
 
 // decodeAddrMessage reads one RTM_NEWADDR of darwin's address dump: the interface's index, and the address under the length of its netmask with
