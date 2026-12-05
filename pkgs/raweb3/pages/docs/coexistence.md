@@ -194,17 +194,20 @@ that takes it. After each pass that applies without error, among the passes
   addresses `cap.table` assigns take every address of the prefix. The prefix is
   taken when the answer is anything but a route out of the tun, from any table,
   or the refusal of an unreachable route, the hold's among them.
-- An unmarked lookup inside each carve-out of an overlay prefix it holds, at the
-  first address after the carve-out's network address that no link of the host
-  holds, or at that first address where the host's links hold every address of
-  the carve-out. Besides the answers above, the host's own route there leaves by
-  a live hop on a link the carve-out is carved for, as the link's connected
-  route in main, at the carve-out's prefix with no gateway, or the local route
-  of the asked address on a link that holds it, and any other answer takes the
-  carve-out. One address stands for each prefix and each carve-out, so a rule or
-  route that takes only part of either goes unseen, and on macOS, which keeps
-  one table and answers a neighbor by its host route, any unicast route out of
-  the carve-out's own link reads as the host's own.
+- An unmarked lookup inside each carve-out of an overlay prefix it holds. The
+  addresses it may ask are those after the carve-out's network address, or the
+  one address of a /32 or /128 carve-out. It asks at the first of them that no
+  link of the host holds. Where the host's links hold every one of them, it asks
+  at the first of them, a held address, even where the network address itself is
+  unheld, as in a /31 or /127 whose second address alone is assigned. Besides
+  the answers above, the host's own route there leaves by a live hop on a link
+  the carve-out is carved for, as the link's connected route in main, at the
+  carve-out's prefix with no gateway, or the local route of the asked address on
+  a link that holds it, and any other answer takes the carve-out. One address
+  stands for each prefix and each carve-out, so a rule or route that takes only
+  part of either goes unseen, and on macOS, which keeps one table and answers a
+  neighbor by its host route, any unicast route out of the carve-out's own link
+  reads as the host's own.
 - A lookup marked 0x72 for each send of a live session, in both families: toward
   the address the session sends its underlay to, from the source and out of the
   interface its datagrams carry where they carry one. A session a peer opened
