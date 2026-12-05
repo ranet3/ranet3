@@ -604,17 +604,23 @@ and reads it again right before the ioctl, refusing an address another writer
 assigned since. It owns the address only when the ioctl's own
 `KEV_INET_NEW_ADDR`, alone and with no event missed by any socket meanwhile,
 proves the entry new. It keeps the socket until the delete, which it skips once
-an event names the address or any event was missed. macOS posts no event for a
-new IPv6 address, so the reconciler never owns one, and each stays until the
-utun closes.
+an event names the address or any event was missed. `SIOCAIFADDR_IN6` posts no
+event for an entry it makes or rewrites, only `KEV_INET6_NEW_USER_ADDR` once
+duplicate address detection ends. So for IPv6 the reconciler opens the socket
+first, reads it, lists the utun last, right before the ioctl, and owns the
+address when no event named it from the opening through the ioctl and none was
+missed. It keeps the socket until the delete, which it skips once a delete of
+the address or a missed event shows, and the end of duplicate address detection
+leaves the entry its own.
 
 What remains is the gap between one read of the kernel and the next write. On
 Linux another writer's delete and add of the prefix between the last read of the
 notifications and the delete goes unseen. On macOS another writer's assignment
 between the last read and the ioctl is rewritten to the reconciler's length. For
 IPv4 the ioctl's own events show it, so the reconciler does not own the entry.
-Another writer's delete and assignment of the address between the last read of
-its events and the delete goes unseen.
+For IPv6 nothing shows it, so an assignment between the listing and the ioctl,
+one call apart, is rewritten and owned. Another writer's delete and assignment
+of the address between the last read of its events and the delete goes unseen.
 
 Only a tun the operator created outlives the process. An instance killed
 outright leaves its addresses on such a device. The next instance finds them
