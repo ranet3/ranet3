@@ -30,7 +30,7 @@ func TestLateHelloAccountsForExpiredNeighborBeforeRenewal(t *testing.T) {
 		clockTime = at
 		packet := EncodePacket([]RawTLV{EncodeHello(Hello{Seqno: seq, Interval: 10})})
 		speaker.mu.Lock()
-		actions, _ := speaker.handlePacketLocked(neighbor, neighbor.addr, packet, at)
+		actions, _ := speaker.handlePacketLocked(neighbor, neighbor.addr, packet, at, nowMicros())
 		speaker.mu.Unlock()
 		return len(actions)
 	}
@@ -106,7 +106,7 @@ func TestBadUpdatesAreSaidOncePerIntervalWithTheirCount(t *testing.T) {
 	start := time.Now()
 	speaker.mu.Lock()
 	for _, at := range []time.Duration{0, 0, refusalLogInterval / 2, refusalLogInterval + time.Second} {
-		speaker.handlePacketLocked(neighbor, neighbor.addr, packet, start.Add(at))
+		speaker.handlePacketLocked(neighbor, neighbor.addr, packet, start.Add(at), nowMicros())
 	}
 	speaker.mu.Unlock()
 	if got, want := saidCounts(said.String(), "babel bad update", "ignored_since_last"), []string{"1", "6"}; !slices.Equal(got, want) {

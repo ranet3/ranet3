@@ -15,9 +15,11 @@ import (
 // seconds"). We only ever difference two nearby samples of our own clock
 // (see microDelta), never compare across nodes' clocks directly, so that
 // ~71-minute wraparound is harmless as long as no single measurement spans
-// it.
+// it. It reads the hold clock, which counts a suspend once and never steps
+// with the wall clock, at both ends of a measurement: a Hello's transmit
+// timestamp and the receive timestamp of the packet that answers it.
 func nowMicros() uint32 {
-	return uint32(time.Now().UnixMicro())
+	return uint32(neighborHoldNow() / time.Microsecond)
 }
 
 // microDelta computes b-a as a wraparound-safe signed duration, the same

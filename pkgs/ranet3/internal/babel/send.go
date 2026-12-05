@@ -145,7 +145,7 @@ func (s *Speaker) emitLocked(actions []sendAction) func() {
 	if refused {
 		// The rollbacks have put the work back where the next pass will find
 		// it, and nothing else will wake for it. See noteSendRetryLocked.
-		s.noteSendRetryLocked(time.Now())
+		s.noteSendRetryLocked(s.clock.now())
 	}
 	if len(packets) == 0 {
 		return func() {}

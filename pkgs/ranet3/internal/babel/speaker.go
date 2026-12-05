@@ -116,6 +116,9 @@ type Speaker struct {
 
 	mesh *netstack.Mesh
 
+	// clock is the one the speaker's protocol timers and its run loop's wake are set from and checked against
+	clock speakerClock
+
 	mu        sync.Mutex
 	neighbors map[string]*neighborState
 	originate map[routeKey]struct{}
@@ -154,6 +157,10 @@ type Speaker struct {
 	routeLog, malformedLog, badUpdateLog spacedLog
 
 	changed chan struct{}
+
+	// observePass, which only tests set, is called under s.mu as each pass of
+	// the run loop ends, with the clock reading the pass ran at
+	observePass func(now time.Time)
 
 	// lost holds the undos of packets a peer's sender queued and then could
 	// not transmit. The sender reports them from its own goroutine, so they
@@ -276,7 +283,7 @@ func (s *Speaker) applyEffective(effective Effective) {
 // the sequence number and every neighbor's Hello history are kept, and selection reruns on the new cost and margin, sections 3.4.3 and 3.6
 func (s *Speaker) SetConfig(cfg Config) {
 	effective := cfg.Effective()
-	now := time.Now()
+	now := s.clock.now()
 	s.mu.Lock()
 	if effective == (Effective{Hello: s.hello, Update: s.update, Cost: s.cost, Margin: s.routes.margin}) && cfg.Cost.Extra.Equal(s.extra) {
 		s.mu.Unlock()
@@ -322,7 +329,7 @@ func (s *Speaker) AddPeer(peer *netstack.Peer, remote identity.Identity) *PeerHa
 		if old.alive {
 			s.neighborDownLocked(old)
 		}
-		s.routes.expireNeighbor(old, time.Now())
+		s.routes.expireNeighbor(old, s.clock.now())
 	}
 	n := &neighborState{peer: peer, identity: remote,
 		advertised: make(map[routeKey]struct{}), owed: make(map[routeKey]struct{})}
@@ -365,7 +372,7 @@ func (s *Speaker) removePeer(n *neighborState) {
 			delete(s.askedSeqno, index)
 		}
 	}
-	s.routes.expireNeighbor(n, time.Now())
+	s.routes.expireNeighbor(n, s.clock.now())
 	s.wake()
 }
 
@@ -382,7 +389,7 @@ func (s *Speaker) Receive(peer *netstack.Peer, raw []byte) bool {
 	if !forSpeaker(src, dst, s.linkLocal) {
 		return false
 	}
-	now := time.Now()
+	now, recvTS := s.clock.now(), nowMicros()
 	payload, err := parsePacket(raw)
 	if err != nil {
 		s.mu.Lock()
@@ -390,7 +397,7 @@ func (s *Speaker) Receive(peer *netstack.Peer, raw []byte) bool {
 		s.mu.Unlock()
 		return true
 	}
-	s.receive(peer, src, payload, now)
+	s.receive(peer, src, payload, now, recvTS)
 	return true
 }
 
@@ -402,15 +409,15 @@ func (s *Speaker) malformedLocked(src netip.Addr, err error, now time.Time) {
 }
 
 // receive hands the payload of one Babel packet from src, read off the network stack at now, to the neighbor registered for peer
-// now is read before s.mu, since RFC 9616 section 3.2 takes the receive timestamp "just after the packet is received from the network stack"
-func (s *Speaker) receive(peer *netstack.Peer, src netip.Addr, payload []byte, now time.Time) {
+// now and recvTS are read before s.mu, since RFC 9616 section 3.2 takes the receive timestamp "just after the packet is received from the network stack"
+func (s *Speaker) receive(peer *netstack.Peer, src netip.Addr, payload []byte, now time.Time, recvTS uint32) {
 	s.mu.Lock()
 	n := s.neighbors[peer.ID]
 	if n == nil || n.peer != peer {
 		s.mu.Unlock()
 		return // never deliver a retired session's control traffic to TUN
 	}
-	actions, acked := s.handlePacketLocked(n, src, payload, now)
+	actions, acked := s.handlePacketLocked(n, src, payload, now, recvTS)
 	send := s.emitLocked(actions)
 	s.wakeForPacketLocked()
 	s.mu.Unlock()
@@ -563,7 +570,7 @@ func (s *Speaker) SetOriginated(routes []OriginatedRoute) {
 	defer s.mu.Unlock()
 	previous := s.originate
 	s.originate = wanted
-	s.replaceOwnLocked("originated", previous, wanted, time.Now())
+	s.replaceOwnLocked("originated", previous, wanted, s.clock.now())
 }
 
 // SetAssigned replaces the addresses cap.table assigns this node. Each is this
@@ -580,7 +587,7 @@ func (s *Speaker) SetAssigned(addresses []netip.Addr) {
 	defer s.mu.Unlock()
 	previous := s.assigned
 	s.assigned = wanted
-	s.replaceOwnLocked("assigned", previous, wanted, time.Now())
+	s.replaceOwnLocked("assigned", previous, wanted, s.clock.now())
 }
 
 // replaceOwnLocked carries out the change of one set of this node's own keys,
@@ -764,13 +771,13 @@ func (s *Speaker) Run(ctx context.Context) error {
 	defer timer.Stop()
 	s.mu.Lock()
 	s.startRunLocked()
-	s.nextHello, s.nextUpdate = time.Now(), time.Now()
+	s.nextHello, s.nextUpdate = s.clock.now(), s.clock.now()
 	s.mu.Unlock()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		now := time.Now()
+		now := s.clock.now()
 		s.mu.Lock()
 		// Cleared before the pass and set again by emitLocked if this pass
 		// also fails to send what it builds, so it always names the most
@@ -811,9 +818,12 @@ func (s *Speaker) Run(ctx context.Context) error {
 		send := s.emitLocked(actions)
 		deadline := s.deadlineLocked()
 		s.sleepUntil = deadline
+		if s.observePass != nil {
+			s.observePass(now)
+		}
 		s.mu.Unlock()
 		send()
-		timer.Reset(max(0, time.Until(deadline)))
+		timer.Reset(max(0, deadline.Sub(s.clock.now())))
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -1063,7 +1073,7 @@ type Stats struct {
 }
 
 func (s *Speaker) Stats() Stats {
-	now := time.Now()
+	now := s.clock.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stats := Stats{
@@ -1149,7 +1159,7 @@ func (s *Speaker) SelectedOrigin(dest netip.Prefix) ([8]byte, bool) {
 // source prefix, a key this node owns, that has not expired, false where none
 // has: of several, the one selection weighs first
 func (s *Speaker) OfferedOrigin(dest netip.Prefix) ([8]byte, bool) {
-	now := time.Now()
+	now := s.clock.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var best *neighborState
