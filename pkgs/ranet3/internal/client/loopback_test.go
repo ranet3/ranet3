@@ -449,6 +449,36 @@ func waitFor(t testing.TB, limit time.Duration, what string, done func() bool) {
 	}
 }
 
+// dialerEndsWithItsTest has build make a node in a test of its own that never
+// runs it and reloads it, which starts its dialers, then waits for each of them
+// to end once that test has, as one left running dials for the rest of the
+// process and writes into the log a later test reads
+func dialerEndsWithItsTest(t *testing.T, build func(*testing.T) *loopbackNode) {
+	t.Helper()
+	var running []*dialer
+	t.Run("reloaded", func(t *testing.T) {
+		node := build(t)
+		if err := node.client.ReloadFrom(node.configPath); err != nil {
+			t.Fatal(err)
+		}
+		node.client.dialersMu.Lock()
+		for _, d := range node.client.dialers {
+			running = append(running, d)
+		}
+		node.client.dialersMu.Unlock()
+		if len(running) == 0 {
+			t.Fatal("the reload started no dialer")
+		}
+	})
+	for _, d := range running {
+		select {
+		case <-d.done:
+		case <-time.After(convergeBudget):
+			t.Fatal("a dialer a reload started outlived the test that built its client")
+		}
+	}
+}
+
 // SIGHUP announcing a new prefix has to reach the peer's forwarding table.
 func TestReloadAnnouncesNewPrefixToPeer(t *testing.T) {
 	alpha, bravo := newLoopbackMesh(t)

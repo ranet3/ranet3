@@ -534,7 +534,7 @@ func (s *sessionSet) liveCount() int {
 	return count
 }
 
-// refuses is why sess, a session with remote, is not admitted, asked under mu: remote names no peer, the trust in force no longer admits remote's node under key, the key that verified it, or the cap.crypto lists in force refuse an SA of sess under pq required
+// refuses is why sess, a session with remote, is not admitted, asked under mu: remote names no peer, the trust in force no longer admits remote's node under key, the key that verified it, the cap.crypto lists in force refuse an SA of sess under pq required, or cap.crypto.ike.sig leaves out the algorithm of an AUTH of sess
 // it asks about the node alone, since a serial selects which endpoint a dial uses and renumbering one is a trust-document edit rather than a revocation
 func (s *sessionSet) refuses(sess *ike.Session, remote identity.Identity, key trustdoc.DeviceVerifier) error {
 	if remote.IsZero() {
@@ -547,7 +547,10 @@ func (s *sessionSet) refuses(sess *ike.Session, remote identity.Identity, key tr
 	if !slices.ContainsFunc(trusted, key.Equal) {
 		return fmt.Errorf("the trust document holds another key for %s", remote.Node())
 	}
-	return sess.PQUnmet()
+	if err := sess.PQUnmet(); err != nil {
+		return err
+	}
+	return sess.AuthUnmet()
 }
 
 // revoke closes every live session refuses turns away, one naming no peer, whose peer's node the trust in force no longer admits under the key that verified it, or holding an SA pq required refuses
