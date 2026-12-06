@@ -455,7 +455,7 @@ func TestNftablesPersistentTableIsNeverDeleted(t *testing.T) {
 	}
 	netnstest.EnterEmptyLoopbackDown(t)
 	setter, err := flaggedTable(t, tableOwner|tablePersist)
-	if errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EINVAL) {
+	if errors.Is(err, unix.EOPNOTSUPP) {
 		t.Skipf("this kernel takes no persist flag: %v", err)
 	}
 	if err != nil {
@@ -511,7 +511,7 @@ func TestNftablesTableALiveSocketOwnsReadsAsThatSocketsOwn(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			netnstest.EnterEmptyLoopbackDown(t)
 			setter, err := flaggedTable(t, c.flags)
-			if c.flags&tablePersist != 0 && (errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EINVAL)) {
+			if c.flags&tablePersist != 0 && errors.Is(err, unix.EOPNOTSUPP) {
 				t.Skipf("this kernel takes no persist flag: %v", err)
 			}
 			if err != nil {
