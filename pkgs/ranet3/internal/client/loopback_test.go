@@ -511,6 +511,45 @@ func TestStoppedResponderRefusesLiveHandshakes(t *testing.T) {
 	})
 }
 
+// a handshake a stopped responder finishes is told the SA is gone and never served, and the responder's hub lets go of the ESP SPI its Child SA took
+func TestStoppedResponderFreesTheChildSPIOfARefusedSession(t *testing.T) {
+	alpha, bravo := newLoopbackMesh(t)
+	for _, node := range []*loopbackNode{alpha, bravo} {
+		quiet := *node.cfg
+		quiet.Dial.To = nil
+		setServingConfig(node.client, &quiet)
+	}
+	if _, err := bravo.client.SetSubsystem(context.Background(), control.SubsystemResponder, false); err != nil {
+		t.Fatal(err)
+	}
+	ctx, _ := run(t, alpha, bravo)
+	probe, err := bravo.client.hub.NewMux(net.IPv4(192, 0, 2, 2), 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+
+	sess, _, _, _ := dialOnce(t, ctx, alpha, nil)
+	// the SPI bravo's Child SA takes ESP on, which alpha sends to
+	spi := sess.Child().RemoteSPI
+	told := make(chan struct{})
+	go func() {
+		defer close(told)
+		_ = sess.Run(ctx)
+	}()
+	select {
+	case <-told:
+	case <-time.After(convergeBudget):
+		t.Fatal("the stopped responder did not tell alpha the SA is gone")
+	}
+	if got := recorded(bravo.events, "ike.session.established"); len(got) != 0 {
+		t.Errorf("a stopped responder recorded %d sessions", len(got))
+	}
+	waitFor(t, convergeBudget, fmt.Sprintf("ESP SPI %08x of the session a stopped responder refused to be free", spi), func() bool {
+		return probe.RegisterESP(spi) == nil
+	})
+}
+
 // Shutting down closes the hub, which ends every dialed session at once. See
 // Client.stopping for what the dialers have to read that as.
 func TestShutdownSaysNothingAboutReconnecting(t *testing.T) {

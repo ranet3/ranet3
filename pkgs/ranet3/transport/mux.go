@@ -516,10 +516,11 @@ func (h *Hub) receiveLoop(fn receiveFunc, failed func(error)) {
 			failed(err)
 			return
 		}
-		// chains and chainOf are cleared rather than only cut, so neither keeps a closed mux alive past the next read
+		// chains, chainOf and ikeDatagrams are cleared rather than only cut, so none keeps a closed mux alive past the next read
 		clear(chains)
 		chains = chains[:0]
 		clear(chainOf)
+		clear(ikeDatagrams)
 		ikeDatagrams = ikeDatagrams[:0]
 		unclaimed = unclaimed[:0]
 		// a batch's first unknown ESP SPI alone reads the clock and the last look, since the hub looks at most once an interval
@@ -916,10 +917,14 @@ func (m *Mux) UnregisterESP(spi uint32) {
 }
 
 // ReleaseESP confirms the keys of every ESP SPI m holds at its close removed, as UnregisterESP confirms one, so another mux may register them
-// a Close still on its way when it runs reserves none of them
+// a Close still on its way when it runs reserves none of them, and on a mux not yet closed it releases nothing, since keys under its SPIs may still be reachable
 func (m *Mux) ReleaseESP() {
 	m.hub.mu.Lock()
 	defer m.hub.mu.Unlock()
+	// Close marks m closed before it takes hub.mu, so a Close on its way is seen here
+	if !m.closed.Load() {
+		return
+	}
 	m.released = true
 	maps.DeleteFunc(m.hub.unconfirmed, func(_ uint32, serial uint64) bool { return serial == m.serial })
 }

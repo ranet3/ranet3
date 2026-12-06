@@ -282,6 +282,59 @@ func testCanceledInitiatorFreesTheChildSPIOfItsAnswer(t *testing.T) {
 	}
 }
 
+// a responder handshake that fails once its Child SA holds an ESP SPI hands no session over, so the responder's hub lets go of that SPI
+func TestFailedResponderHandshakeFreesTheChildSPI(t *testing.T) {
+	bubble.Run(testFailedResponderHandshakeFreesTheChildSPI)(t)
+}
+
+func testFailedResponderHandshakeFreesTheChildSPI(t *testing.T) {
+	refused := &recorder{}
+	h := newResponderHarness(t, nil, refused.record)
+	taken := make(chan uint32, 1)
+	h.responder.createdHalfOpen = func(s *Session, _ *IKEKeys) {
+		// the mux closes under the handshake once the Child SA holds its SPI, so the IKE_AUTH answer is never sent
+		s.SetChildHandler(func(child ChildSA) error {
+			taken <- child.LocalSPI
+			return s.Mux().Close()
+		})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	dialed := make(chan struct{})
+	go func() {
+		defer close(dialed)
+		_, _ = InitiateContext(ctx, h.peerConfig())
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-dialed
+	})
+	var spi uint32
+	select {
+	case spi = <-taken:
+	case <-time.After(answerBudget):
+		t.Fatal("the responder installed no Child SA")
+	}
+	for deadline := time.Now().Add(answerBudget); recordedKind(refused, "ike.handshake.failed") == 0; time.Sleep(recordPoll) {
+		if time.Now().After(deadline) {
+			t.Fatal("the responder did not record the failed handshake when the budget ran out")
+		}
+	}
+	select {
+	case session := <-h.sessions:
+		_ = session.Mux().Close()
+		t.Fatal("the responder handed over a session whose handshake failed")
+	default:
+	}
+	next, err := h.responder.cfg.Hub.NewMux(net.IPv4(127, 0, 0, 1), 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if err := next.RegisterESP(spi); err != nil {
+		t.Errorf("ESP SPI %08x of the failed handshake's Child SA stayed reserved: %v", spi, err)
+	}
+}
+
 func serveResponder(t *testing.T, h *responderHarness) <-chan struct{} {
 	t.Helper()
 	ended := make(chan struct{})

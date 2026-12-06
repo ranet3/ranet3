@@ -23,6 +23,10 @@ const (
 	// closedMuxWait bounds each wait for the receive loop to take what was sent, and closedMuxPoll spaces its looks
 	closedMuxWait = 20 * time.Second
 	closedMuxPoll = time.Millisecond
+	// closedMuxIKESPI is the IKE SPI of the mux whose IKE SA takes a datagram before it closes
+	closedMuxIKESPI = 0x0102030405060708
+	// openReleaseSPI is the ESP SPI of the mux released while still open
+	openReleaseSPI = 0x30000
 )
 
 // a mux that closes as a session's end closes it, its ESP SPI still registered and its receive queue full and undrained, keeps its SPI reserved
@@ -120,5 +124,91 @@ func waitClosedMux(t *testing.T, what string, done func() bool) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
+	}
+}
+
+// a mux whose IKE SA took a datagram and that then closes and is released as a session's end does is not reachable once the receive loop read again
+// the receive loop clears the IKE datagrams of a read with its next read, as it clears its chains
+func TestReceiveLoopKeepsNoClosedMuxOfAnIKEDatagram(t *testing.T) {
+	network := NewMemoryNetwork()
+	hub, err := network.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	peer, err := network.ListenUDP(net.IPv4(198, 51, 100, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	to := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: int(hub.port)}
+	closed := takeIKEAndClose(t, hub, peer, to, closedMuxIKESPI)
+	if _, err := peer.WriteToUDP([]byte{natKeepaliveByte}, to); err != nil {
+		t.Fatal(err)
+	}
+	waitClosedMux(t, "the receive loop to read a keepalive", func() bool { return hub.Keepalives() == 1 })
+	runtime.GC()
+	runtime.GC()
+	if closed.Value() != nil {
+		t.Fatal("a closed mux whose IKE SA took a datagram is still reachable after the receive loop read again")
+	}
+}
+
+// takeIKEAndClose registers spi as the IKE SPI of a new mux of hub, sends it one IKE datagram from peer, waits for the mux's queue to hold it, and closes and releases the mux
+// it hands back a weak pointer alone, so nothing of the test holds the mux
+func takeIKEAndClose(t *testing.T, hub *Hub, peer *MemoryConn, to *net.UDPAddr, spi uint64) weak.Pointer[Mux] {
+	t.Helper()
+	at := peer.LocalAddr().(*net.UDPAddr)
+	m, err := hub.NewMux(at.IP, at.Port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RegisterIKE(spi); err != nil {
+		t.Fatal(err)
+	}
+	// the non-ESP marker and the 28 octets of an IKE header, which opens with the initiator's SPI
+	datagram := make([]byte, nonESPMarkerLen+28)
+	binary.BigEndian.PutUint64(datagram[nonESPMarkerLen:], spi)
+	if _, err := peer.WriteToUDP(datagram, to); err != nil {
+		t.Fatal(err)
+	}
+	waitClosedMux(t, "the mux's IKE SA to take the datagram", func() bool { return len(m.ikeCh) == 1 })
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m.ReleaseESP()
+	return weak.Make(m)
+}
+
+// ReleaseESP on a mux still open releases nothing, so the Close after it reserves the ESP SPI the mux holds, and a release after that Close frees it
+func TestReleaseOfOpenMuxLeavesItsCloseReserving(t *testing.T) {
+	network := NewMemoryNetwork()
+	hub, err := network.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	m, err := hub.NewMux(net.IPv4(198, 51, 100, 1), 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RegisterESP(openReleaseSPI); err != nil {
+		t.Fatal(err)
+	}
+	m.ReleaseESP()
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next, err := hub.NewMux(net.IPv4(198, 51, 100, 2), 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if err := next.RegisterESP(openReleaseSPI); err == nil {
+		t.Fatalf("ESP SPI %08x was taken after a release that ran before its mux closed", openReleaseSPI)
+	}
+	m.ReleaseESP()
+	if err := next.RegisterESP(openReleaseSPI); err != nil {
+		t.Fatalf("ESP SPI %08x stayed reserved after a release of its closed mux: %v", openReleaseSPI, err)
 	}
 }
