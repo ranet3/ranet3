@@ -257,11 +257,12 @@ changes and when it stops being taken, in the log, `status --long`, JSON
   reported by the next periodic pass, `cap.table.reconcile` later at most.
 - macOS has no policy rules and no mark, so it asks the overlay's lookups alone,
   as a socket bound to no interface meets the one table. The prefix is taken
-  when the answer is anything but a route out of the utun or the hold's own
-  reject on `lo0` at the prefix, such as another program's longer route inside
-  it, and the answer names that route as `route -n get` does. The underlay's
-  lookups are not asked, since its datagrams name the interface the selection
-  answers, which never holds the utun.
+  when the answer is anything but a route out of the utun other than a
+  blackhole, which RANet3 never writes, or the hold's own reject on `lo0` at the
+  prefix, such as another program's longer route inside it, and the answer names
+  that route as `route -n get` does. The underlay's lookups are not asked, since
+  its datagrams name the interface the selection answers, which never holds the
+  utun.
 
 ### A BGP speaker on the same host
 

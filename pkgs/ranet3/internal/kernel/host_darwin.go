@@ -140,11 +140,16 @@ func addressFlags6(device string, address netip.Addr) (uint32, error) {
 }
 
 func (runningKernel) Lookup(destination, mask netip.Addr) (RouteAnswer, error) {
-	answer, err := routeRequest(destination, mask)
+	return lookupWith(destination, mask, routeRequest)
+}
+
+// lookupWith is Lookup asking request, which a test answers in the kernel's place
+func lookupWith(destination, mask netip.Addr, request func(netip.Addr, netip.Addr) (*route.RouteMessage, error)) (RouteAnswer, error) {
+	answer, err := request(destination, mask)
 	if err != nil {
 		return RouteAnswer{}, err
 	}
-	out := RouteAnswer{Index: answer.Index, Reject: answer.Flags&unix.RTF_REJECT != 0}
+	out := RouteAnswer{Index: answer.Index, Reject: answer.Flags&unix.RTF_REJECT != 0, Blackhole: answer.Flags&unix.RTF_BLACKHOLE != 0}
 	if prefix, ok := dumpedPrefix(answer); ok {
 		out.Prefix = prefix
 	}

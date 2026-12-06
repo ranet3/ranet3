@@ -238,8 +238,9 @@ func refusal(err error) string {
 // judgeRoute puts the route an overlay lookup inside the hold at prefix ends
 // at as route(8) prints it, and says whether it is taken. The hold's own
 // reject on the loopback link is the hold's refusal and a route out of tun is
-// the mesh's. Any other route is taken, and so is no route at all, since the
-// hold was read back installed.
+// the mesh's, a reject among them, but for a blackhole, which the mesh never
+// writes. Any other route is taken, and so is no route at all, since the hold
+// was read back installed.
 func judgeRoute(prefix netip.Prefix, answer BatchAnswer, tun string) (string, bool) {
 	if answer.Err != nil {
 		return refusal(answer.Err), true
@@ -256,12 +257,15 @@ func judgeRoute(prefix netip.Prefix, answer BatchAnswer, tun string) (string, bo
 	if hop.Device != "" {
 		text += " on " + hop.Device
 	}
-	reject := route.Type == "unreachable"
-	if reject {
+	reject, blackhole := route.Type == "unreachable", route.Type == "blackhole"
+	switch {
+	case reject:
 		text += " reject"
+	case blackhole:
+		text += " blackhole"
 	}
 	hold := reject && route.Prefix == prefix && hop.Device == Loopback && hop.Gateway.IsLoopback()
-	return text, !hold && hop.Device != tun
+	return text, !hold && (hop.Device != tun || blackhole)
 }
 
 // carvedAnswer says an answer inside the carve-out carve is the host's own

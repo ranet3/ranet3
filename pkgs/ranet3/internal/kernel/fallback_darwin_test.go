@@ -599,3 +599,68 @@ func TestDarwinLookupsJudgeTheRouteEachEndsAt(t *testing.T) {
 		}
 	}
 }
+
+// answeringHost is switchHost reading each lookup off the RTM_GET answer
+// answers holds for it as runningKernel reads one, with ErrNoDefaultRoute for
+// an address it holds none for, and naming the tun at testIndex
+type answeringHost struct {
+	*switchHost
+	answers map[netip.Addr]*route.RouteMessage
+}
+
+func (h *answeringHost) Lookup(destination, mask netip.Addr) (RouteAnswer, error) {
+	return lookupWith(destination, mask, func(destination, _ netip.Addr) (*route.RouteMessage, error) {
+		if answer, ok := h.answers[destination]; ok {
+			return answer, nil
+		}
+		return nil, ErrNoDefaultRoute
+	})
+}
+
+func (h *answeringHost) InterfaceName(index int) (string, error) {
+	if index == testIndex {
+		return "utun9", nil
+	}
+	return h.switchHost.InterfaceName(index)
+}
+
+// An RTM_GET answer out of the tun is the mesh's but for one marked
+// RTF_BLACKHOLE, which the reconciler never writes, so a blackhole there, with
+// RTF_REJECT or without, takes the overlay prefix. A reject scoped to the tun,
+// the shape of the mesh's own hold, does not
+func TestDarwinLookupsTakeABlackholeOnTheTun(t *testing.T) {
+	plat, _ := testPlatform(t, Table{}, Runtime{})
+	answer := func(destination netip.Prefix, flags int) *route.RouteMessage {
+		mask, ok := prefixMask(destination)
+		if !ok {
+			t.Fatalf("no netmask for %s", destination)
+		}
+		addrs := make([]route.Addr, unix.RTAX_MAX)
+		addrs[unix.RTAX_DST], addrs[unix.RTAX_GATEWAY], addrs[unix.RTAX_NETMASK] = routeAddr(destination.Addr()), &route.LinkAddr{Index: testIndex}, routeAddr(mask)
+		return &route.RouteMessage{Flags: unix.RTF_UP | unix.RTF_STATIC | flags, Index: testIndex, Addrs: addrs}
+	}
+	plat.host = &answeringHost{switchHost: &switchHost{t: t}, answers: map[netip.Addr]*route.RouteMessage{
+		addr("192.0.2.1"):    answer(prefix("192.0.2.0/25"), unix.RTF_BLACKHOLE),
+		addr("198.51.100.1"): answer(prefix("198.51.100.0/25"), unix.RTF_BLACKHOLE|unix.RTF_REJECT),
+		addr("3fff:c::1"):    answer(prefix("3fff:c::/48"), unix.RTF_REJECT|unix.RTF_IFSCOPE),
+	}}
+	reads := []RouteRead{{Destination: addr("192.0.2.1")}, {Destination: addr("198.51.100.1")}, {Destination: addr("3fff:c::1")}}
+	answers, err := plat.lookups(reads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holds := []netip.Prefix{prefix("192.0.2.0/24"), prefix("198.51.100.0/24"), prefix("3fff:c::/32")}
+	want := []struct {
+		text  string
+		taken bool
+	}{
+		{"192.0.2.0/25 on utun9 blackhole", true},
+		{"198.51.100.0/25 on utun9 blackhole", true},
+		{"3fff:c::/48 on utun9 reject", false},
+	}
+	for i, answer := range answers {
+		if text, taken := plat.judge(holds[i], answer); text != want[i].text || taken != want[i].taken {
+			t.Errorf("the lookup of %s judged %q taken %v, want %q taken %v", reads[i].Destination, text, taken, want[i].text, want[i].taken)
+		}
+	}
+}

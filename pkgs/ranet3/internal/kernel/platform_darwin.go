@@ -685,7 +685,9 @@ func (p *routePlatform) deviceName(index int) string {
 // lookups answers each read by the unbound longest match, as a send naming
 // no interface meets it (rt_lookup_common in bsd/net/route.c). Only the
 // overlay's reads reach it, since nothing here asks under a mark. No route at
-// all is ENETUNREACH, as routeGet answers it.
+// all is ENETUNREACH, as routeGet answers it. A blackhole names the answer
+// ahead of a reject, since the reconciler writes no route carrying
+// RTF_BLACKHOLE (skipRouteFlags, loopApart).
 func (p *routePlatform) lookups(reads []RouteRead) ([]BatchAnswer, error) {
 	answers := make([]BatchAnswer, len(reads))
 	for i, read := range reads {
@@ -698,7 +700,10 @@ func (p *routePlatform) lookups(reads []RouteRead) ([]BatchAnswer, error) {
 			return nil, err
 		}
 		answers[i].Route = MatchedRoute{Prefix: held.Prefix, Type: "unicast", NextHops: []NextHop{{Device: p.deviceName(held.Index), Gateway: held.Gateway}}}
-		if held.Reject {
+		switch {
+		case held.Blackhole:
+			answers[i].Route.Type = "blackhole"
+		case held.Reject:
 			answers[i].Route.Type = "unreachable"
 		}
 	}

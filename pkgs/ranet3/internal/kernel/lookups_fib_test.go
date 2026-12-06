@@ -51,9 +51,11 @@ func endedAt(destination, device string, gateway netip.Addr, reject bool) BatchA
 }
 
 // the hold's own reject on the loopback link at its key and a route out of the
-// tun are the mesh's, and every other route an overlay lookup ends at is
-// taken, a reject of the hold's shape at another key among them and a reject
-// at its key on another link or via another gateway, and so is no route at all
+// tun are the mesh's, a reject among them as the mesh's holds scoped to the tun
+// are, and every other route an overlay lookup ends at is taken, a reject of
+// the hold's shape at another key among them, a reject at its key on another
+// link or via another gateway and a blackhole out of the tun, and so is no
+// route at all
 func TestRouteAnswersAreJudgedByTheRouteTheyEndAt(t *testing.T) {
 	const tun = "utun9"
 	hold := prefix("192.0.2.0/24")
@@ -66,6 +68,8 @@ func TestRouteAnswersAreJudgedByTheRouteTheyEndAt(t *testing.T) {
 	}{
 		{"the hold", endedAt("192.0.2.0/24", Loopback, loop, true), "192.0.2.0/24 via 127.0.0.1 on " + Loopback + " reject", false},
 		{"a half of the mesh's", endedAt("192.0.2.0/25", tun, netip.Addr{}, false), "192.0.2.0/25 on utun9", false},
+		{"a hold of the mesh's on the tun", endedAt("192.0.2.0/26", tun, netip.Addr{}, true), "192.0.2.0/26 on utun9 reject", false},
+		{"a blackhole on the tun", BatchAnswer{Route: MatchedRoute{Prefix: prefix("192.0.2.0/25"), Type: "blackhole", NextHops: []NextHop{{Device: tun}}}}, "192.0.2.0/25 on utun9 blackhole", true},
 		{"another program's utun", endedAt("192.0.2.0/25", "utun10", netip.Addr{}, false), "192.0.2.0/25 on utun10", true},
 		{"a reject of the hold's shape inside it", endedAt("192.0.2.64/26", Loopback, loop, true), "192.0.2.64/26 via 127.0.0.1 on " + Loopback + " reject", true},
 		{"a reject at the key on another link", endedAt("192.0.2.0/24", "en0", netip.Addr{}, true), "192.0.2.0/24 on en0 reject", true},
