@@ -55,9 +55,16 @@ func deliver(t *testing.T, from, to string) {
 // lists it with auth.floor pq, and the daemon's trust load applies both, at the
 // start and at a reload. The same load refuses a classical signer's snapshot
 // under that floor, and the ML-DSA-87 snapshot where auth.authority does not
-// list its key.
+// list its key. A build without ML-DSA refuses the key at key generate.
 func TestMLDSA87SnapshotsFromTheCLIApplyAtTheDaemon(t *testing.T) {
 	dir := t.TempDir()
+	if !mldsaGenerates() {
+		out, stderr, err := runTrustCommand("key", "generate", "--type", "mldsa87", "--out", filepath.Join(dir, "authority.pem"))
+		if err == nil || out != "" || !strings.Contains(stderr, "unavailable") {
+			t.Fatalf("key generate mldsa87 without ML-DSA: stdout %q, stderr %q, error %v", out, stderr, err)
+		}
+		return
+	}
 	generate := func(keyType, path string) (string, trust.AuthorityKey) {
 		t.Helper()
 		out, stderr, err := runTrustCommand("key", "generate", "--type", keyType, "--out", path)

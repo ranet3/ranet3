@@ -56,19 +56,24 @@ func writeMLDSATrustKey(t *testing.T, path string, params mldsa.Parameters) stri
 }
 
 // trust show names the signer's family and the floor only when the
-// configuration it reads sets auth.floor.
+// configuration it reads sets auth.floor. The pq floor lists an ML-DSA
+// authority, so it is read where this build makes one.
 func TestTrustShowNamesFamilyAndFloorOnlyWhenConfigured(t *testing.T) {
 	path, facts := trustVector(t)
-	pq := writeMLDSATrustKey(t, filepath.Join(t.TempDir(), "pq.pem"), mldsa.MLDSA87())
-	for _, test := range []struct {
+	type floorCase struct {
 		floor     string
 		authority []string
 		want      string
-	}{
+	}
+	tests := []floorCase{
 		{"", []string{vectorAuthority}, facts},
 		{"classical", []string{vectorAuthority}, facts + "family classical\nfloor classical\n"},
-		{"pq", []string{vectorAuthority, pq}, facts + "family classical\nfloor pq\n"},
-	} {
+	}
+	if mldsaGenerates() {
+		pq := writeMLDSATrustKey(t, filepath.Join(t.TempDir(), "pq.pem"), mldsa.MLDSA87())
+		tests = append(tests, floorCase{"pq", []string{vectorAuthority, pq}, facts + "family classical\nfloor pq\n"})
+	}
+	for _, test := range tests {
 		out, stderr, err := runTrustCommand("trust", "show", "--config", floorConfig(t, test.floor, test.authority...), path)
 		if err != nil || out != `{"nodes":[]}` || stderr != test.want {
 			t.Fatalf("show under floor %q: stdout %q, stderr %q, error %v", test.floor, out, stderr, err)
@@ -77,11 +82,26 @@ func TestTrustShowNamesFamilyAndFloorOnlyWhenConfigured(t *testing.T) {
 }
 
 // trust sign refuses to publish a successor whose key is below the floor of
-// the configuration it reads, and signs under a key that meets it.
+// the configuration it reads, and signs under a key that meets it. A classical
+// key signs where no floor is configured. The pq floor needs an ML-DSA key, so
+// it is read where this build makes one.
 func TestTrustSignRefusesKeyBelowConfiguredFloor(t *testing.T) {
 	keyPath, input, public := trustSigningFixture(t)
-	paths := publisherTestArgs(t)
 	directory := t.TempDir()
+	classicalPaths := publisherTestArgs(t)
+	classicalParent := filepath.Join(directory, "classical-parent.cose")
+	if _, _, err := runTrustAtPublisher(classicalPaths, "trust", "init", "--key", keyPath, "--out", classicalParent, input); err != nil {
+		t.Fatal(err)
+	}
+	classical := filepath.Join(directory, "classical.cose")
+	out, stderr, err := runTrustAtPublisher(classicalPaths, "trust", "sign", "--key", keyPath, "--previous", classicalParent, "--out", classical, input)
+	if err != nil || out != "" || !strings.HasPrefix(stderr, "height 2\nprevious ") {
+		t.Fatalf("classical key without a configured floor: stdout %q, stderr %q, error %v", out, stderr, err)
+	}
+	if !mldsaGenerates() {
+		return
+	}
+	paths := publisherTestArgs(t)
 	parent := filepath.Join(directory, "parent.cose")
 	pqPath := filepath.Join(directory, "pq.pem")
 	pq := writeMLDSATrustKey(t, pqPath, mldsa.MLDSA65())
@@ -90,7 +110,7 @@ func TestTrustSignRefusesKeyBelowConfiguredFloor(t *testing.T) {
 	}
 	configPath := floorConfig(t, "pq", public, pq)
 	output := filepath.Join(directory, "successor.cose")
-	out, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parent, "--config", configPath, "--out", output, input)
+	out, stderr, err = runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parent, "--config", configPath, "--out", output, input)
 	if want := keyPath + ": a classical key signs below the signature floor pq of " + configPath + "\n"; err == nil || out != "" || stderr != want {
 		t.Fatalf("classical key under a pq floor: stdout %q, stderr %q, error %v", out, stderr, err)
 	}
@@ -100,15 +120,5 @@ func TestTrustSignRefusesKeyBelowConfiguredFloor(t *testing.T) {
 	out, stderr, err = runTrustAtPublisher(paths, "trust", "sign", "--key", pqPath, "--previous", parent, "--config", configPath, "--out", output, input)
 	if err != nil || out != "" || !strings.HasPrefix(stderr, "height 2\nprevious ") || !strings.Contains(stderr, "\nalgorithm ML-DSA-65 (-49)\n") {
 		t.Fatalf("pq key under a pq floor: stdout %q, stderr %q, error %v", out, stderr, err)
-	}
-	classicalPaths := publisherTestArgs(t)
-	classicalParent := filepath.Join(directory, "classical-parent.cose")
-	if _, _, err := runTrustAtPublisher(classicalPaths, "trust", "init", "--key", keyPath, "--out", classicalParent, input); err != nil {
-		t.Fatal(err)
-	}
-	classical := filepath.Join(directory, "classical.cose")
-	out, stderr, err = runTrustAtPublisher(classicalPaths, "trust", "sign", "--key", keyPath, "--previous", classicalParent, "--out", classical, input)
-	if err != nil || out != "" || !strings.HasPrefix(stderr, "height 2\nprevious ") {
-		t.Fatalf("classical key without a configured floor: stdout %q, stderr %q, error %v", out, stderr, err)
 	}
 }

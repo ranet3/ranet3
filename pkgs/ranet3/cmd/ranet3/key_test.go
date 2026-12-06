@@ -20,6 +20,16 @@ func TestKeyGenerateContract(t *testing.T) {
 		t.Run(keyType, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "authority.pem")
 			out, err := execute(t, "key", "generate", "--type", keyType, "--out", path)
+			if strings.HasPrefix(keyType, "mldsa") && !mldsaGenerates() {
+				// a build without ML-DSA refuses the set and writes no key
+				if err == nil || out != "" || !strings.Contains(err.Error(), "unavailable") {
+					t.Fatalf("%s without ML-DSA: output %q, error %v", keyType, out, err)
+				}
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatalf("a refused %s left a key: %v", keyType, err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

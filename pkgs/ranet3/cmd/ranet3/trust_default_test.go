@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/mldsa"
 	"errors"
 	"os"
 	"path/filepath"
@@ -42,6 +41,16 @@ func TestTrustInitWithoutTypeMakesAnMLDSA87Authority(t *testing.T) {
 	admin := t.TempDir()
 	first := filepath.Join(dir, "first.cose")
 	out, stderr, err := runTrustCommand("trust", "init", "--admin-dir", admin, "--mesh", "home", "--backup", t.TempDir(), "--out", first, input)
+	if !mldsaGenerates() {
+		// a build without ML-DSA refuses the default rather than signing with another key
+		if err == nil || out != "" || !strings.HasPrefix(stderr, "--type is required where the default mldsa87 is unavailable") {
+			t.Fatalf("init without --type and without ML-DSA: stdout %q, stderr %q, error %v", out, stderr, err)
+		}
+		if _, err := os.Lstat(filepath.Join(admin, "home")); !os.IsNotExist(err) {
+			t.Fatalf("a refused init left an admin state: %v", err)
+		}
+		return
+	}
 	if err != nil || !strings.Contains(stderr, "\nalgorithm ML-DSA-87 (-50)\n") {
 		t.Fatalf("init without --type: stdout %q, stderr %q, error %v", out, stderr, err)
 	}
@@ -76,11 +85,18 @@ func TestTrustInitWithoutTypeMakesAnMLDSA87Authority(t *testing.T) {
 }
 
 // --type still picks each supported signer type in place of the default, the
-// classical ones as well, and init prints an authority of that type
+// classical ones as well, and init prints an authority of that type. A build
+// without ML-DSA refuses an ML-DSA set
 func TestTrustInitTypeOverridesTheDefault(t *testing.T) {
 	_, input, _ := trustSigningFixture(t)
 	for keyType, algorithm := range map[string]trust.COSEAlgorithm{"ed25519": -19, "p256": -9, "p384": -51, "mldsa44": -48, "mldsa65": -49, "mldsa87": -50} {
 		out, stderr, err := runTrustCommand("trust", "init", "--admin-dir", t.TempDir(), "--mesh", "home", "--type", keyType, "--backup", t.TempDir(), input)
+		if strings.HasPrefix(keyType, "mldsa") && !mldsaGenerates() {
+			if err == nil || out != "" || !strings.Contains(stderr, "unavailable") {
+				t.Errorf("init --type %s without ML-DSA: stdout %q, stderr %q, error %v", keyType, out, stderr, err)
+			}
+			continue
+		}
 		if err != nil {
 			t.Errorf("init --type %s: stdout %q, stderr %q, error %v", keyType, out, stderr, err)
 			continue
@@ -94,7 +110,7 @@ func TestTrustInitTypeOverridesTheDefault(t *testing.T) {
 // init again on an existing mesh with no --type keeps the mesh's own signer, a
 // classical one as well, rather than taking the default. --type naming the
 // signer's own type is taken for an ML-DSA signer as for a classical one, and
-// another type is refused
+// another type is refused. The default's mesh is made where ML-DSA is
 func TestTrustInitAgainKeepsTheMeshSigner(t *testing.T) {
 	_, input, _ := trustSigningFixture(t)
 	for _, test := range []struct {
@@ -102,8 +118,12 @@ func TestTrustInitAgainKeepsTheMeshSigner(t *testing.T) {
 		create  []string
 	}{
 		{"ed25519", []string{"--type", "ed25519"}},
+		{"p384", []string{"--type", "p384"}},
 		{"mldsa87", nil},
 	} {
+		if test.create == nil && !mldsaGenerates() {
+			continue
+		}
 		admin, backup := t.TempDir(), t.TempDir()
 		args := func(extra ...string) []string {
 			return append(append([]string{"trust", "init", "--admin-dir", admin, "--mesh", "home", "--backup", backup}, extra...), input)
@@ -122,6 +142,14 @@ func TestTrustInitAgainKeepsTheMeshSigner(t *testing.T) {
 			t.Errorf("init --type p256 again on the %s mesh: stderr %q, error %v", test.keyType, stderr, err)
 		}
 	}
+}
+
+// mldsaGenerates reports whether this build makes an ML-DSA key, by the
+// generation trust init's default asks for. A build against the FIPS 140-3
+// module v1.0.0, a supported classical-only build, makes none
+func mldsaGenerates() bool {
+	_, err := newGeneratedKey(defaultAuthorityType)
+	return err == nil
 }
 
 // where ML-DSA cannot be generated, as against the FIPS 140-3 module v1.0.0,
@@ -144,7 +172,7 @@ func TestTrustInitWithoutTypeRefusedWithoutMLDSA(t *testing.T) {
 	} else if private, ok := signer.(*ecdsa.PrivateKey); !ok || private.Curve.Params().Name != "P-256" {
 		t.Fatalf("--type p256 where ML-DSA is unavailable generated %T", signer)
 	}
-	if _, err := mldsa.GenerateKey(mldsa.MLDSA87()); err == nil {
+	if mldsaGenerates() {
 		t.Log("this build generates ML-DSA, so init itself is run only against the FIPS 140-3 module v1.0.0")
 		return
 	}

@@ -26,6 +26,13 @@ func TestTrustAlgorithmFacts(t *testing.T) {
 		t.Run(test.keyType, func(t *testing.T) {
 			keyPath := filepath.Join(t.TempDir(), "authority.pem")
 			public, stderr, err := runTrustCommand("key", "generate", "--type", test.keyType, "--out", keyPath)
+			if strings.HasPrefix(test.keyType, "mldsa") && !mldsaGenerates() {
+				// a build without ML-DSA refuses the set, so it signs nothing
+				if err == nil || public != "" || !strings.Contains(stderr, "unavailable") {
+					t.Fatalf("generate %s without ML-DSA: stdout %q, stderr %q, error %v", test.keyType, public, stderr, err)
+				}
+				return
+			}
 			if err != nil || stderr != "" {
 				t.Fatalf("generate %s: %q, %v", test.keyType, stderr, err)
 			}
