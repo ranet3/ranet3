@@ -261,13 +261,22 @@ func (p *netlinkPlatform) dumpRules() ([]DumpedRule, error) {
 	return decodeRuleDump(replies)
 }
 
-// DelRule deletes rule unless a foreign rule its delete matches comes ahead of it
+// DelRule deletes rule once a dump shows no foreign rule its delete matches ahead of it
 // Linux deletes the first rule a delete matches, so that rule would go in place of this one
-// a dump that fails leaves the delete unscreened, as a blind withdrawal's take-back of a lookup needs it
+// where no dump reads it deletes nothing and returns errRulesUnread
 func (p *netlinkPlatform) DelRule(rule Rule) error {
-	if all, err := p.dumpRules(); err == nil && p.shadowed(all, rule) {
+	all, err := p.dumpRules()
+	if err != nil {
+		return fmt.Errorf("kernel: delete rule %s: %w: %w", rule, errRulesUnread, err)
+	}
+	if p.shadowed(all, rule) {
 		return fmt.Errorf("kernel: delete rule %s: a foreign rule the delete matches comes ahead of it", rule)
 	}
+	return p.delRuleUnread(rule)
+}
+
+// delRuleUnread deletes rule with no screen, for the blind take-back delBlind makes
+func (p *netlinkPlatform) delRuleUnread(rule Rule) error {
 	_, err := p.conn.execute(unix.RTM_DELRULE, unix.NLM_F_ACK, p.ruleMessage(rule))
 	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ESRCH) {
 		return nil

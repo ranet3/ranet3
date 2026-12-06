@@ -3180,7 +3180,7 @@ func (r *Reconciler) withdrawRules(cause error) (kept map[Family]bool, deleted, 
 				refusalStands = err == nil
 				if !refusalStands {
 					_, lookup := pairOf(rule.To)
-					if delErr := r.rules.DelRule(lookup); delErr != nil {
+					if delErr := r.delBlind(lookup); delErr != nil {
 						errs = append(errs, fmt.Errorf("delete rule %s: %w", lookup, delErr))
 					}
 				}
@@ -3199,7 +3199,7 @@ func (r *Reconciler) withdrawRules(cause error) (kept map[Family]bool, deleted, 
 			}
 			_, lookup := pairOf(rule.To)
 			if v.broken {
-				if err := r.rules.DelRule(lookup); err != nil {
+				if err := r.delBlind(lookup); err != nil {
 					v.errs = append(v.errs, fmt.Errorf("delete rule %s: %w", lookup, err))
 				}
 			} else {
@@ -3238,6 +3238,21 @@ func (r *Reconciler) withdrawRules(cause error) (kept map[Family]bool, deleted, 
 		r.routePass.Held, r.standing = heldPairs(standing), standing
 	}
 	return kept, deleted, added, errs
+}
+
+// errRulesUnread is a rule delete's refusal where the rules ahead of the rule could not be read
+var errRulesUnread = errors.New("the rules ahead of it could not be read")
+
+// delBlind is a blind withdrawal's take-back of a lookup whose refusal did not go in
+// it goes unscreened where DelRule cannot read the rules ahead, as a lookup without its refusal routes what the refusal holds
+func (r *Reconciler) delBlind(rule Rule) error {
+	err := r.rules.DelRule(rule)
+	unscreened, ok := r.rules.(interface{ delRuleUnread(Rule) error })
+	if !ok || !errors.Is(err, errRulesUnread) {
+		return err
+	}
+	slog.Warn("kernel deleting a rule with the rules ahead of it unread", "rule", rule.String(), "err", err)
+	return unscreened.delRuleUnread(rule)
 }
 
 // release takes each address of ours in prefixes off the link while held shows it as it was added
