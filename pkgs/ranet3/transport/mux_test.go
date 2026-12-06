@@ -1141,6 +1141,26 @@ func TestFailedBindOpenPreservesBothCloseErrors(t *testing.T) {
 	}
 }
 
+// a failed read closes the hub's socket, and the Close of the stop that follows
+// reports that close's failure, which the client joins into the daemon's exit
+// status, rather than nil because the socket was already closed
+func TestCloseAfterAFailedReadReportsTheSocketCloseFailure(t *testing.T) {
+	bindErr := errors.New("bind close failed")
+	hub := &Hub{bind: failingCloseBind{err: bindErr}, muxes: make(map[*Mux]struct{}), done: make(chan struct{}), started: time.Now()}
+	hub.tables.Store(&spiTables{ike: map[uint64]*Mux{}, esp: map[uint32]*Mux{}})
+	hub.readFailed(errors.New("read refused"))
+	select {
+	case <-hub.Done():
+	default:
+		t.Fatal("the failed read left the hub open")
+	}
+	for _, which := range []string{"first", "second"} {
+		if err := hub.Close(); !errors.Is(err, bindErr) {
+			t.Errorf("the %s Close after a failed read reported %v, want the socket's close failure", which, err)
+		}
+	}
+}
+
 // fixedEndpoint is one peer address and nothing else, for a bind that sends nowhere
 type fixedEndpoint struct{ addr netip.AddrPort }
 

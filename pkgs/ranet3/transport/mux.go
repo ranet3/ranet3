@@ -96,6 +96,9 @@ type Hub struct {
 	done      chan struct{}
 	closed    atomic.Bool
 	closeOnce sync.Once
+	// closeErr is the socket's close failure, stored by closeOnce's one close
+	// for every fail and Close after it, a failed read's among them
+	closeErr error
 
 	// dropped counts every datagram refused because its session's receive queue was full or held all its receive buffers, and reported
 	// bounds how often that is said out loud. One receive loop serves every
@@ -448,15 +451,16 @@ func (h *Hub) Done() <-chan struct{} { return h.done }
 // LocalAddr returns the hub's wildcard local address, but only its port is useful.
 func (h *Hub) LocalAddr() net.Addr { return &net.UDPAddr{Port: int(h.port)} }
 
-// Close closes the socket and every mux using it.
+// Close closes the socket and every mux using it, and reports the socket's
+// close failure to every call, where a failed read closed it too.
 func (h *Hub) Close() error {
 	return h.fail(ErrClosed)
 }
 
-func (h *Hub) fail(cause error) (bindErr error) {
+func (h *Hub) fail(cause error) error {
 	h.closeOnce.Do(func() {
 		h.closed.Store(true)
-		bindErr = h.bind.Close()
+		h.closeErr = h.bind.Close()
 		fragmentOwners.Delete(h.bind)
 		h.dropPairs(pairHubClose)
 		close(h.done)
@@ -473,7 +477,7 @@ func (h *Hub) fail(cause error) (bindErr error) {
 			m.closeDone(cause)
 		}
 	})
-	return bindErr
+	return h.closeErr
 }
 
 // readFailed fails the hub on a read error from the socket every session shares
