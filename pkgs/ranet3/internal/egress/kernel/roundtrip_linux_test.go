@@ -1628,7 +1628,12 @@ func TestNftablesKeepsTheSetsCountsAcrossARewrite(t *testing.T) {
 	for _, c := range counted {
 		run("add", "element", "inet", nftables.Table, flowSet(c.family, egress.DefaultFlowsPerSource).Name, "{ "+c.source+" }")
 	}
-	run("add", "set", "inet", nftables.Table, flowSet(egress.FamilyIPv6, egress.DefaultFlowsPerSource).Name, "{ type ipv6_addr; size 100; flags dynamic; }")
+	resized := flowSet(egress.FamilyIPv6, egress.DefaultFlowsPerSource).Name
+	run("add", "set", "inet", nftables.Table, resized, "{ type ipv6_addr; size 100; flags dynamic; }")
+	// a kernel before 6.5 keeps a set's size through an update of it, so there no set is resized for the pass to read back
+	if listing := run("list", "set", "inet", nftables.Table, resized); !regexp.MustCompile(`(?m)^\s*size 100\b`).MatchString(listing) {
+		t.Skipf("kernel does not support updating the size of a set:\n%s", listing)
+	}
 	read, err := be.Rules(tr.desired())
 	if err != nil || read[egress.FamilyIPv6].fault == "" || read[egress.FamilyIPv6].remake || read[egress.FamilyIPv4].fault != "" {
 		t.Errorf("with the ip6 set resized the families read back as %+v (%v), want the ip6 family alone at fault, with no remake", read, err)
