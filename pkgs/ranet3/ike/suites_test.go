@@ -485,27 +485,92 @@ func TestResponderRefusesARekeyItsListsDoNotMeet(t *testing.T) {
 	}
 }
 
-func TestPeerChildRekeyRefusesNoKexUnderHybridPolicy(t *testing.T) {
+// a peer's Child SA rekey under a kex list of joined entries alone is answered without a group where it carries no KE payload, in NONE where it offers NONE
+// and one with a KE payload in a group kex leaves out is refused, though its proposal offers no group
+// RFC 7296 section 1.3: "The CREATE_CHILD_SA request MAY optionally contain a KE payload for an additional Diffie-Hellman exchange to enable stronger guarantees of forward secrecy for the Child SA."
+func TestPeerChildRekeyUnderHybridPolicyRefusesOnlyAnUnlistedKE(t *testing.T) {
 	lists := suitesOf(t, Crypto{IKE: IKESuites{Kex: []string{"x25519+mlkem768"}}})
 	for _, test := range []struct {
 		name       string
 		transforms []Transform
 		keGroup    uint16
+		refused    bool
+		dh         Transform
 	}{
-		{"absent KE and DH", []Transform{encrAES128, esnNone}, 0},
-		{"absent KE and DH NONE", []Transform{encrAES128, esnNone, {Type: TransDH}}, 0},
-		{"unsupported KE and absent DH", []Transform{encrAES128, esnNone}, DH_ECP_256},
+		{"absent KE and DH", []Transform{encrAES128, esnNone}, 0, false, Transform{}},
+		{"absent KE and DH NONE", []Transform{encrAES128, esnNone, {Type: TransDH}}, 0, false, Transform{Type: TransDH}},
+		{"unsupported KE and absent DH", []Transform{encrAES128, esnNone}, DH_ECP_256, true, Transform{}},
 	} {
 		t.Run(test.name, bubble.Run(func(t *testing.T) {
 			mux, _ := lifecycleMuxes(t)
 			old := ChildSA{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, LocalSPI: 21, RemoteSPI: 22}
 			s := answeringSession(t, mux, SASuite{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, PRFID: PRF_HMAC_SHA2_256}, old, 0, lists)
 			answer := answerPeerRekey(t, s, false, peerRekeyOf(t, s, false, []Proposal{{Transforms: test.transforms}}, test.keGroup))
-			if answer.notify.Type != N_NO_PROPOSAL_CHOSEN {
-				t.Errorf("a rekey without a permitted key exchange was answered %+v", answer)
+			if test.refused {
+				if answer.notify.Type != N_NO_PROPOSAL_CHOSEN {
+					t.Errorf("a rekey with a KE payload in a group kex leaves out was answered %+v", answer)
+				}
+				if s.Child().LocalSPI != old.LocalSPI {
+					t.Error("a refused rekey replaced the Child SA")
+				}
+				return
 			}
-			if s.Child().LocalSPI != old.LocalSPI {
-				t.Error("a refused rekey replaced the Child SA")
+			if answer.notify.Type != 0 || groupIn(answer.proposal) != test.dh {
+				t.Errorf("a rekey without a KE payload was answered %+v, want a proposal in %+v", answer, test.dh)
+			}
+			if s.Child().LocalSPI == old.LocalSPI {
+				t.Error("an answered rekey kept the Child SA")
+			}
+		}))
+	}
+}
+
+// two ends listing only x25519+mlkem768 rekey the Child SA from either end, and make a new one from either end once the other end forgot it
+// neither end's request carries a KE payload, so the other end answers it and both key the Child SA from the IKE SA alone
+// RFC 7296 section 1.3: "The CREATE_CHILD_SA request MAY optionally contain a KE payload for an additional Diffie-Hellman exchange to enable stronger guarantees of forward secrecy for the Child SA."
+// RFC 7296 section 2.25: "A peer that receives a CHILD_SA_NOT_FOUND notification SHOULD silently delete the Child SA (if it still exists) and send a request to create a new Child SA from scratch (if the Child SA does not yet exist)."
+func TestEndsListingOnlyAHybridEntryRekeyAndRemakeTheChildSA(t *testing.T) {
+	hybrid := Suites{kex: []kexEntry{entry768}}
+	for _, test := range []struct {
+		name              string
+		answering, remake bool
+	}{
+		{"the dialing end rekeys", false, false},
+		{"the answering end rekeys", true, false},
+		{"the dialing end remakes", false, true},
+		{"the answering end remakes", true, true},
+	} {
+		t.Run(test.name, bubble.Run(func(t *testing.T) {
+			h := newResponderHarness(t, nil)
+			h.lists.Store(&hybrid)
+			cfg := h.peerConfig()
+			cfg.Suites = func() Suites { return hybrid }
+			initiator, responder, _, _ := dialSuited(t, h, cfg, nil)
+			starting, other := initiator, responder
+			if test.answering {
+				starting, other = responder, initiator
+			}
+			if got := starting.Suite().IKEKex; got != "x25519+mlkem768" {
+				t.Fatalf("the IKE SA runs %s, want x25519+mlkem768", got)
+			}
+			if test.remake {
+				if err := other.forgetChild(other.Child()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old := starting.Child()
+			if err := starting.RekeyChild(); err != nil {
+				t.Fatal(err)
+			}
+			got, peer := starting.Child(), other.Child()
+			if got.LocalSPI == old.LocalSPI {
+				t.Error("the Child SA was not replaced")
+			}
+			if got.LocalSPI != peer.RemoteSPI || got.RemoteSPI != peer.LocalSPI || !bytes.Equal(got.OutboundKey, peer.InboundKey) || !bytes.Equal(got.InboundKey, peer.OutboundKey) {
+				t.Errorf("the ends hold Child SAs %08x/%08x and %08x/%08x, or keys that differ", got.LocalSPI, got.RemoteSPI, peer.LocalSPI, peer.RemoteSPI)
+			}
+			if suite, peerSuite := starting.Suite(), other.Suite(); suite.ESPKex != "" || peerSuite.ESP() != suite.ESP() {
+				t.Errorf("the ends run Child SAs %s and %s, want one keyed from the IKE SA alone", suite.ESP(), peerSuite.ESP())
 			}
 		}))
 	}

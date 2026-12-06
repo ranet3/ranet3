@@ -276,7 +276,8 @@ func (e *invalidKEError) Error() string {
 
 // selectChildRequestProposal answers a Child SA offer from ciphers and kex entries, each in this end's order, as chooseIKE answers an IKE SA offer
 // IKE_AUTH passes no entries, so a proposal there requiring a key exchange meets none and is skipped
-// outside IKE_AUTH, an absent KE permits no key exchange only when the policy also permits classical-only entries
+// an offer without a KE payload may be answered without a group whatever kex holds, as this end's own Child SA requests carry none
+// an offer with one is answered only in an entry, never without a group
 func selectChildRequestProposal(body []byte, ciphers []Transform, entries []kexEntry, keGroup uint16) (childProposalSelection, error) {
 	props, err := DecodeSA(body)
 	if err != nil {
@@ -309,8 +310,7 @@ func selectChildRequestProposal(body []byte, ciphers []Transform, entries []kexE
 		met = append(met, selection)
 		offers = append(offers, p.Transforms)
 	}
-	at, kex, retry, ok := chooseKex(offers, entries, keGroup,
-		keGroup == 0 && (entries == nil || slices.ContainsFunc(entries, kexEntry.classical)))
+	at, kex, retry, ok := chooseKex(offers, entries, keGroup, keGroup == 0)
 	if retry != 0 {
 		return childProposalSelection{}, &invalidKEError{retry}
 	}
