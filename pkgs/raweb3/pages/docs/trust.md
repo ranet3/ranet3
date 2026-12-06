@@ -138,6 +138,60 @@ What recovery takes depends on what is lost:
   its key in each node's `auth.authority` and the old key in `auth.revoked`, and
   run `trust reset` with the new snapshot's digest on each stopped node.
 
+### Upgrading from the earlier trust CLI
+
+The earlier trust CLI signed with `--key`, `--previous` and `--out` alone and
+kept no admin state. `trust sign` now needs the mesh's admin state and the
+journaled head of its [publisher state](#publisher-state), so it cannot continue
+a mesh that CLI signed. No command brings such a mesh into an admin state.
+Initialize it again with `trust init`, which creates a new mesh with a new mesh
+ID. Nodes holding the old mesh's snapshot refuse the new mesh, so recover each
+one as the last case above gives: the new signer's key in `auth.authority`, the
+old key in `auth.revoked`, then `trust reset` with the new snapshot's digest on
+the stopped node. `trust reset` needs the stored signer in `auth.revoked`, and a
+key in `auth.revoked` cannot also be in `auth.authority`, so the new mesh needs
+a new signer.
+
+Keep copies of the state that continuing a mesh needs: `admin.json` and
+`authority.pub`, the journal and head of both publisher copies, and the signer,
+`authority.key` or the file `--key` names. The list above gives what losing each
+takes.
+
+`trust init` with neither `--type` nor `--key` makes an ML-DSA-87 signer. The
+earlier build refuses a configuration with an ML-DSA key in `auth.authority` or
+`auth.revoked` (`authority key must be Ed25519, P-256 or P-384`) and a snapshot
+signed under ML-DSA (`unknown protected header`). A snapshot carries one
+signature, so no snapshot serves both builds under an ML-DSA signer. Upgrade in
+this order:
+
+1. Install this build on every node.
+2. Add the ML-DSA public key to each node's `auth.authority`.
+3. Only then sign under the ML-DSA signer.
+
+Until the last node runs this build, keep a signer the earlier build verifies,
+Ed25519, P-256 or P-384, by giving `trust init` `--type ed25519` or `--key` with
+such a key. An admin state keeps its signer and `trust sign` never generates
+one, so an existing mesh changes signer only when `trust sign --key` names
+another signer that it lists.
+
+To go back to the earlier build, move the generator first. With `auth.floor`
+unset or `classical` on every node, sign a successor with `trust sign --key` and
+a signer that the admin state lists, that the earlier build verifies and that
+every node's `auth.authority` lists, and wait until every node holds it. Then
+remove the ML-DSA keys from `auth.authority` and `auth.revoked` and remove
+`auth.floor`, which the earlier build refuses as an unknown key, and install the
+earlier build. A mesh that lists no such signer cannot take this path. Recover
+it before the downgrade, on this build, as a new mesh under such a signer, as
+the last case above gives. The earlier build does not start on a `trust.store`
+that holds a snapshot signed under ML-DSA or an ML-DSA key, as the stored signer
+or among its compromised keys. It reports the store unreadable, and its
+`trust reset` refuses that store too.
+
+A node of either build that cannot verify the configured snapshot under its
+`auth.authority` keys, its algorithm included, keeps the snapshot it holds and
+records the refusal with the reason `not verified`, which does not name the
+algorithm.
+
 ## Publisher state
 
 Each mesh has one logical publisher with recorded approval and custody. Its two

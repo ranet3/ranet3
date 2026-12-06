@@ -243,7 +243,10 @@ takes.
   the mesh's authorities. `--backup` names the second copy for one call in place
   of the recorded one, and `--out` a signed file in place of the recorded output
   directory. `--config` names a node configuration and refuses a signer its
-  `auth.authority` does not list or that is below its `auth.floor`.
+  `auth.authority` does not list or that is below its `auth.floor`. It cannot
+  continue a mesh the earlier trust CLI signed, as
+  [upgrading from the earlier trust CLI](trust.md#upgrading-from-the-earlier-trust-cli)
+  gives.
 - Both refuse a document with a node key matching an authority key of the mesh,
   the signing key included, before writing output. Both compare the authored
   bytes against the canonical render and self-verify the signed output.
