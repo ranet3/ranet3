@@ -485,6 +485,11 @@ func admittedSourcedPairs(conn *sourcedMirrorConn) []DumpedRule {
 		}
 	}
 	conn.mu.Unlock()
+	return unguardedPeers(rules)
+}
+
+// unguardedPeers is each peer rule, 5403, of rules with no guard of its pair, 5402, among them
+func unguardedPeers(rules []DumpedRule) []DumpedRule {
 	var admitted []DumpedRule
 	for _, held := range rules {
 		if held.Priority == prioritySourcedPeer && !slices.ContainsFunc(rules, func(guard DumpedRule) bool {
