@@ -1437,11 +1437,11 @@ cannot be established, the stop deletes its lookup, including one already
 standing before the stop. That delete reads the rules first, as every delete of
 a rule does, and is refused where it cannot read them or where it would take
 another writer's rule. A refused or failed lookup deletion is reported, and a
-lookup left without its refusal answers nothing main at 32766 would not answer
-without it. During a stop, if 32765 is lost after its last confirmation, by a
-foreign root writer or during a crash in the transition, and the kernel refuses
-to add it again and to delete the 32764 lookup, the daemon reports both errors
-and exits 1. Once the tun closes, overlay destinations of that family may follow
+lookup left without its refusal answers nothing its whole pair would not answer.
+During a stop, if 32765 is lost after its last confirmation, by a foreign root
+writer or during a crash in the transition, and the kernel refuses to add it
+again and to delete the 32764 lookup, the daemon reports both errors and
+exits 1. Once the tun closes, overlay destinations of that family may follow
 main's default. Restore the 32765 refusal ahead of 32766 for each affected
 prefix, or start the daemon to establish it. Keep uplink traffic isolated until
 then. That last pass does not retry, so what its withdrawal could not delete

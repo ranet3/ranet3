@@ -28,7 +28,10 @@ same protocol as `FRA_PROTOCOL`, and it reads back and removes only those. A
 delete names its own rule's selectors and the kernel takes the first rule they
 match, so the reconciler reads the rules first and refuses a delete where it
 cannot read them or where the kernel would take another writer's rule for it. It
-never touches another writer's routes or rules.
+never touches another writer's routes, and never deletes another writer's rule
+that its read before the delete saw. A rule another writer adds between that
+read and the delete, and that the delete matches, could still go in place of the
+reconciler's own.
 
 systemd-networkd removes every policy rule it did not ask for whenever it
 configures a link, on resume, on a `.network` change and on its own restart. The

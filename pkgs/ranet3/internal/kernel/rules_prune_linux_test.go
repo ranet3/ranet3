@@ -202,7 +202,7 @@ func TestNetlinkRuleDeleteLeavesAForeignLookalikeAheadOfOurs(t *testing.T) {
 
 // a withdrawal that cannot read the rules deletes no rule, a down lookup whose refusal did not go in among them
 // the lookup stays and the withdrawal's error says the rules ahead of it could not be read
-// a lookup without its refusal answers nothing main at 32766 would not, so its delete gains nothing by going unread
+// a lookup without its refusal answers nothing its whole pair would not, so its delete gains nothing by going unread
 // so it holds where the listing fails, where the view breaks before the deletes, and where a delete's own reread breaks it
 func TestWithdrawalWithTheRulesUnreadLeavesALookupWithoutItsRefusal(t *testing.T) {
 	cause := errors.New("the daemon stops")

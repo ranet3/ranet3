@@ -3203,6 +3203,11 @@ func (r *Reconciler) withdrawRules(cause error) (kept map[Family]bool, deleted, 
 				continue
 			}
 			_, lookup := pairOf(rule.To)
+			// a broken view cannot tell which refusals stand
+			// so it tries the delete of each lookup it reaches
+			// each delete still reads the rules first, as every DelRule does
+			// a lookup gone beside a refusal that stands leaves the refusal to answer, which is stricter
+			// the next pass that reads the rules, or mendDownSet, adds that lookup back
 			if v.broken {
 				if err := r.rules.DelRule(lookup); err != nil {
 					v.errs = append(v.errs, fmt.Errorf("delete rule %s: %w", lookup, err))

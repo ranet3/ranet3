@@ -1607,8 +1607,8 @@ The same holds for every delete of a policy rule. Each reads the rules first,
 and is refused where it cannot read them or where the kernel would take another
 writer's rule for it. A refused delete leaves its rule in place and is reported.
 A withdrawal that cannot read the rules therefore leaves a down lookup whose
-refusal it cannot establish, which answers nothing main at 32766 would not
-answer without it.
+refusal it cannot establish, which answers nothing its whole pair would not
+answer.
 
 The budget of pieces is a quarter of the mesh's table at its limit, so a full
 table's kernel routes grow by a quarter at most. Without it, a peer's
