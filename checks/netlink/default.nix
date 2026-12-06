@@ -132,6 +132,7 @@ testers.runNixOSTest {
             "TestEntryLabCrashHelper": crash,
             "TestExitLabCrashHelper": crash,
             "TestKillSwitchLabCrashHelper": crash,
+            "TestPQFloorRefusedUnderFIPSv1": "it runs only under GOFIPS140=v1.0.0, a build this check does not use, and the test skips",
             "TestSaveFailsWhereTheStateDirectoryWillNotSync": "root reads a directory whatever its mode, so the sync the test needs refused succeeds, and the test skips",
             "TestUpDownViewDoesNotTreatAnUnreadableFlagAsAbsent": "root searches a directory whatever its mode, so the stat the test needs refused succeeds, and the test skips",
         },
