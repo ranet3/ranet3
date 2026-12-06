@@ -596,6 +596,9 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		// so the IKE SA goes with every SA under it and a new handshake under the lists in force replaces it
 		replace := func(why error, sa, suite string) {
 			replacing, replacedFor = true, why
+			// the IKE SA starts to close at the decision, before the goroutine sending its Delete runs
+			// so Run sends no request queued meanwhile but that Delete
+			s.startClosing()
 			s.emit("ike.suite.unlisted", slog.String("sa", sa), slog.String("suite", suite), slog.String("action", "replace"))
 			rekeys.Go(func() { replaced <- s.DeleteIKE() })
 		}
