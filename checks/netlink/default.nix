@@ -138,9 +138,10 @@ testers.runNixOSTest {
         },
         "netnstest-tests": {"TestFenceHelper": "a helper, which runs in a process a test of its package starts and skips anywhere else"},
     }
-    # the tests and subtests that skip only on 6.1, which lacks the kernel feature each needs, persistent table flags,
-    # receive steering's default mask or a set's size update, while every other kernel here must run and pass them, so
-    # the cover below passes over them on 6.1 alone, and they stay out of named, which holds no test that passed
+    # the tests and subtests that skip only on 6.1, which lacks the kernel feature each needs (persistent table flags,
+    # receive steering's default mask, a set's size update, a connection limit in an interval set, a tun's UDP
+    # segmentation offload), while every other kernel here must run and pass them, so the cover below passes over them
+    # on 6.1 alone, and they stay out of named, which holds no test that passed
     lacking: dict[str, list[str]] = {
         "netlink-tests": [
             "TestNetlinkFallbackKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/an_empty_orphaned_persistent_table",
@@ -154,6 +155,17 @@ testers.runNixOSTest {
             "TestKernelExitKeepsItsLabelWhileAnotherWriterRacesItsTable",
             "TestKernelExitShutdownLeavesItsStoppedRulesWhereTheTunOutlivesTheMesh/persistent,_its_receive_steered",
             "TestNftablesKeepsTheSetsCountsAcrossARewrite",
+        ],
+        "nftables-tests": [
+            "TestNftablesElementsNoOwnerWritesReadBackUntilTheOwnerFillsAgain/a_limit_of_no_connections_on_a_start",
+            "TestNftablesSetMadeAgainOtherwiseIsMadeAgainByItsOwner/a_limit_of_no_connections_as_its_expression",
+            "TestNftablesPersistentTableIsNeverDeleted",
+            "TestNftablesTableALiveSocketOwnsReadsAsThatSocketsOwn/an_owned_persistent_table",
+        ],
+        "netstack-tests": [
+            "TestValidUDPGROCoalescesIntoOneTUNPacket/ipv4",
+            "TestValidUDPGROCoalescesIntoOneTUNPacket/ipv6",
+            "TestTUNLaneOutlivesARefusedFrame",
         ],
     } if machine.succeed("uname -r").startswith("6.1.") else {}
     # the subtests a step of these binaries stands on, which the cover of top-level tests leaves out
