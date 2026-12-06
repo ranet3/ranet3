@@ -614,17 +614,11 @@ func blocksWritten(body []byte, c *Config) error {
 // path is the key node stands under, which a refusal names.
 func fillBlocks(node *yaml.Node, target reflect.Value, path string) error {
 	node = schema.Followed(node)
+	if node.Tag == "!!null" && (path == "overlay" || refusesNull(target.Type())) {
+		return fmt.Errorf("line %d: %s is null", node.Line, path)
+	}
 	if decodesItself(target.Type()) {
 		return nil
-	}
-	if node.Tag == "!!null" {
-		if path == "overlay" {
-			return fmt.Errorf("line %d: %s is null", node.Line, path)
-		}
-		switch target.Kind() {
-		case reflect.Map, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-			return fmt.Errorf("line %d: %s is null", node.Line, path)
-		}
 	}
 	if target.Kind() == reflect.Pointer {
 		// A pointer to a scalar is left alone. An explicit null there asks for
@@ -683,6 +677,22 @@ func fillBlocks(node *yaml.Node, target reflect.Value, path string) error {
 		return wholeNumber(node, target.Type())
 	}
 	return nil
+}
+
+// refusesNull reports a field an explicit null cannot stand in for. yaml.v3
+// leaves such a field at its zero, so the file loads as one that wrote nothing
+// there or wrote the zero: a null fallback became the uplink's. That is every
+// scalar, by its kind or by its own decoder, and a map. A pointer takes null for
+// its default, a written block turns its capability on, and a null list is no
+// list
+func refusesNull(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Interface:
+		return false
+	case reflect.Struct:
+		return decodesItself(t)
+	}
+	return true
 }
 
 // refuseMerge refuses a merge key rather than following it, as Announce refuses one

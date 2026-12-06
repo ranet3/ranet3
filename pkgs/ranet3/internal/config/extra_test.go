@@ -4,6 +4,7 @@
 package config
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -97,6 +98,44 @@ func TestExplicitNullInValueIsRefused(t *testing.T) {
 				t.Errorf("cost defaults became %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+// an explicit null for a scalar is refused naming its key in yaml and in json,
+// whatever spells the scalar, where yaml.v3 leaves the field's zero and the
+// file loads as one that wrote nothing there: a null cap.exit fallback became
+// the uplink fallback rather than a refusal. A null pointer setting still asks
+// for its default
+func TestExplicitNullScalarIsRefused(t *testing.T) {
+	const asJSON = `{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json"},` +
+		`"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"to":["example/gateway"]}%s}`
+	bare := fmt.Sprintf(asJSON, "")
+	for key, written := range map[string]struct{ yaml, json string }{
+		"cap.exit.fallback": {exitLeafBody("yaml", "{fallback: null}"), exitLeafBody("json", `{"fallback": null}`)},
+		"dial.all":          {strings.Replace(nodeYAML, "dial:\n", "dial:\n  all: null\n", 1), strings.Replace(bare, `"dial":{`, `"dial":{"all":null,`, 1)},
+		"link.tun":          {strings.Replace(nodeYAML, "link:\n", "link:\n  tun: null\n", 1), strings.Replace(bare, `"link":{`, `"link":{"tun":null,`, 1)},
+		"node":              {strings.Replace(nodeYAML, "node: example/laptop", "node: null", 1), strings.Replace(bare, `"node":"example/laptop"`, `"node":null`, 1)},
+		"cap.babel.hello":   {nodeYAML + "cap:\n  babel:\n    hello: null\n", fmt.Sprintf(asJSON, `,"cap":{"babel":{"hello":null}}`)},
+		"cap.babel.quality": {nodeYAML + "cap:\n  babel:\n    quality: null\n", fmt.Sprintf(asJSON, `,"cap":{"babel":{"quality":null}}`)},
+		"cap.table.id":      {nodeYAML + "cap:\n  table:\n    id: null\n", fmt.Sprintf(asJSON, `,"cap":{"table":{"id":null}}`)},
+	} {
+		for extension, body := range map[string]string{".yaml": written.yaml, ".json": written.json} {
+			if _, err := load(t, extension, body); err == nil || !strings.Contains(err.Error(), key+" is null") {
+				t.Errorf("%s written null in %s was answered with %v, want a refusal naming it", key, extension, err)
+			}
+		}
+	}
+	for extension, body := range map[string]string{
+		".yaml": nodeYAML + "cap:\n  babel:\n    cost:\n      rtt: {min: null, max: null}\n",
+		".json": fmt.Sprintf(asJSON, `,"cap":{"babel":{"cost":{"rtt":{"min":null,"max":null}}}}`),
+	} {
+		cfg, err := load(t, extension, body)
+		if err != nil {
+			t.Fatalf("null rtt bounds in %s: %v", extension, err)
+		}
+		if rtt := cfg.Babel().Cost.RTT; rtt.Min != nil || rtt.Max != nil {
+			t.Errorf("null rtt bounds in %s became %v and %v, want defaults", extension, rtt.Min, rtt.Max)
+		}
 	}
 }
 
