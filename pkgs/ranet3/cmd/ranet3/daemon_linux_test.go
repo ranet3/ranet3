@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -1697,6 +1698,302 @@ func TestDaemonSourcedEnableRefusesForeignMirrorBeforeWrites(t *testing.T) {
 	}
 	stopped = true
 	leftNothing(t, f, was)
+}
+
+// sourcedKey is the cap.table.sourced key of the sourced admission tests below, and sourcedNone that key with cap.exit under
+// fallback = "none", whose start dials only past a first pass that read the kill switch back as written
+const (
+	sourcedKey  = "    sourced:\n      to: [fd5e:db8:10:2::/96]\n"
+	sourcedNone = sourcedKey + leafCaps
+)
+
+// earlierSetFault is the kill switch's fault while a rule of another writer's reads the set own4, the name an earlier switch
+// gave self4: the switch's write leaves that set to the rule, so the switch still does not read back as written after its own
+// write, as sharing a host gives
+const earlierSetFault = "its set own4 is not one the kill switch writes, and chain other holds a rule using it, so it stays until that rule goes"
+
+// readEarlierSet makes, as another writer would, the table with the set own4 and the chain other holding a rule that reads it,
+// and answers the heal, which deletes that chain so the switch's next write deletes the set. A cleanup deletes the table where
+// the test left it.
+func readEarlierSet(t *testing.T) (heal func()) {
+	t.Helper()
+	nft, err := exec.LookPath("nft")
+	if err != nil {
+		t.Fatal("another writer's set is made through nft, which is not on the path")
+	}
+	run := func(script string) {
+		t.Helper()
+		if out, err := exec.Command(nft, script).CombinedOutput(); err != nil {
+			t.Fatalf("nft %s: %v\n%s", script, err, out)
+		}
+	}
+	run(fmt.Sprintf("add table inet %[1]s; add set inet %[1]s own4 { type ipv4_addr; flags interval; }; "+
+		"add chain inet %[1]s other; add rule inet %[1]s other ip daddr @own4 accept", nftables.Table))
+	t.Cleanup(func() { _ = exec.Command(nft, "delete", "table", "inet", nftables.Table).Run() })
+	return func() { run(fmt.Sprintf("delete chain inet %s other", nftables.Table)) }
+}
+
+// ownNamespace runs body as t in a process of its own, in a network namespace netnstest.RunIsolated makes for it that held
+// no route before its loopback came up, so each sourced admission case starts over no rule, table, tun or daemon an earlier
+// case left, one that failed among them. The claim there registers os/signal's goroutine alone, since the namespace is the
+// process's own already and its loopback up, which ClaimProcess refuses. cleanAtStart then reads the namespace, as a
+// precondition apart from the case's assertions.
+func ownNamespace(t *testing.T, body func(t *testing.T)) {
+	t.Helper()
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		claimOnce.Do(func() { notifySignals().close() })
+		claimNamespace(t)
+		cleanAtStart(t)
+		body(t)
+	})
+}
+
+// cleanAtStart fails t, as a precondition and apart from the case's assertions, where the namespace holds before the case's
+// first start a rule of the reconciler's protocol, an nftables table of the kill switch's name or the daemon's tun
+func cleanAtStart(t *testing.T) {
+	t.Helper()
+	rules, err := kernel.DumpRules()
+	if err != nil {
+		t.Fatalf("precondition: dump the case's namespace's rules: %v", err)
+	}
+	for _, rule := range rules {
+		if rule.Protocol == kernel.DefaultProtocol {
+			t.Fatalf("precondition: the case's namespace holds %+v before its first start", rule)
+		}
+	}
+	nft, err := exec.LookPath("nft")
+	if err != nil {
+		t.Fatal("precondition: the case's namespace's tables are read through nft, which is not on the path")
+	}
+	tables, err := exec.Command(nft, "list", "tables").CombinedOutput()
+	if err != nil {
+		t.Fatalf("precondition: nft list tables: %v\n%s", err, tables)
+	}
+	if strings.Contains(string(tables), nftables.Table) {
+		t.Fatalf("precondition: the case's namespace holds a table of the kill switch's name before its first start:\n%s", tables)
+	}
+	if _, err := net.InterfaceByName(daemonTUN); err == nil {
+		t.Fatalf("precondition: the case's namespace holds the daemon's tun %s before its first start", daemonTUN)
+	}
+}
+
+// switchAtStart is the state the last kernel.fallback event before the first daemon.started on bus names, empty where the start
+// recorded no such event or no start
+func switchAtStart(bus *events.Bus) string {
+	state := ""
+	for _, event := range bus.Recorded(func(kind, _ string, _ []slog.Attr) bool {
+		return kind == "kernel.fallback" || kind == "daemon.started"
+	}, 0) {
+		if event.Kind == "daemon.started" {
+			return state
+		}
+		state = event.Attrs["state"]
+	}
+	return ""
+}
+
+// firstKernelError is the first line of text that logs the kernel as the part whose failure makes the exit status 1, empty where
+// none does
+func firstKernelError(text string) string {
+	for line := range strings.Lines(text) {
+		if strings.Contains(line, `msg="daemon part failed, so the exit status is 1" part=kernel`) {
+			return line
+		}
+	}
+	return ""
+}
+
+// refused fails t unless the start code answers for exits 1, recording no start on bus and sending f's peer nothing past dialed,
+// and the first error line it logs for the kernel names fault
+func refused(t *testing.T, f *daemonFiles, bus *atomic.Pointer[events.Bus], code <-chan int, logged *lockedLog, dialed int64, fault string) {
+	t.Helper()
+	if got := exited(t, code); got != 1 {
+		t.Errorf("the start exited %d, want 1", got)
+	}
+	time.Sleep(daemonQuiet)
+	if sent, started := f.dials.Load()-dialed, recorded(bus, "daemon.started"); sent != 0 || started != 0 {
+		t.Errorf("the start sent its peer %d datagrams and recorded %d starts, want neither", sent, started)
+	}
+	if line := firstKernelError(logged.String()); !strings.Contains(line, fault) {
+		t.Errorf("the start's first error for the kernel is %q, want it to name %q:\n%s", line, fault, logged.String())
+	}
+}
+
+// admitted starts f's daemon with s and waits for its start, failing t where the daemon exits first, or unless the last
+// kernel.fallback event before the start names state and the daemon then sends its peer a datagram past dialed, and answers
+// the daemon's exit
+func admitted(t *testing.T, f *daemonFiles, s stages, bus *atomic.Pointer[events.Bus], state kernel.FallbackState) <-chan int {
+	t.Helper()
+	dialed := f.dials.Load()
+	code := runAsync(f, s)
+	// a start that did not dial is stopped here, its status unread, and one that dialed is the caller's to stop
+	settled := false
+	t.Cleanup(func() {
+		if !settled {
+			signalSelf(t, syscall.SIGTERM)
+			_ = exited(t, code)
+		}
+	})
+	early, exit := false, 0
+	waitTill(t, "the start", func() bool {
+		select {
+		case exit = <-code:
+			early = true
+			return true
+		default:
+			return recorded(bus, "daemon.started") != 0
+		}
+	})
+	if early {
+		settled = true
+		t.Fatalf("the start exited %d before it started, want it admitted over a kill switch reading %q", exit, state)
+	}
+	if got := switchAtStart(bus.Load()); got != string(state) {
+		t.Errorf("the kill switch read %q at the start, want %q", got, state)
+	}
+	waitTill(t, "a dial", func() bool { return f.dials.Load() > dialed })
+	settled = true
+	return code
+}
+
+// stopRetiring reloads f's daemon from its file with the sourced key taken out, which retires that key's rules, and stops it on
+// SIGTERM, failing t unless it exits 0, so a sourced test ends on leftNothing
+func stopRetiring(t *testing.T, f *daemonFiles, code <-chan int) {
+	t.Helper()
+	original, err := os.ReadFile(f.opts.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyless := strings.Replace(string(original), sourcedKey, "", 1)
+	if keyless == string(original) {
+		t.Fatal("the sourced key was missing from the file")
+	}
+	if err := os.WriteFile(f.opts.configPath, []byte(keyless), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if status, answer := ask(t, f.opts.controlPath, http.MethodPost, control.PathReload, &control.Request{}); status != http.StatusOK {
+		t.Errorf("the reload without the sourced key answered %d %q", status, answer)
+	}
+	signalSelf(t, syscall.SIGTERM)
+	if got := exited(t, code); got != 0 {
+		t.Errorf("the daemon exited %d after SIGTERM", got)
+	}
+}
+
+// warnLog sends the default logger's lines at warn and above to the log it answers until the test ends
+func warnLog(t *testing.T) *lockedLog {
+	t.Helper()
+	logged := &lockedLog{}
+	was := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(was) })
+	slog.SetDefault(slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	return logged
+}
+
+// A sourced first start under fallback = "none", over a namespace holding no rule of the reconciler's protocol, whose first pass
+// leaves the kill switch not reading back as written after its own write, a rule of another writer's reading a set that write
+// leaves, refuses to dial and exits 1 with the switch's fault in its error. Once that rule goes, the next start's first pass reads
+// the switch back holding and the start dials.
+func TestDaemonSourcedFirstStartRefusesAKillSwitchThatDoesNotReadBack(t *testing.T) {
+	ownNamespace(t, func(t *testing.T) {
+		logged := warnLog(t)
+		f := writeDaemon(t, sourcedNone)
+		heal := readEarlierSet(t)
+		was := before(t)
+		var bus atomic.Pointer[events.Bus]
+		refused(t, f, &bus, runAsync(f, watched(&bus)), logged, 0, earlierSetFault)
+		heal()
+		var healed atomic.Pointer[events.Bus]
+		stopRetiring(t, f, admitted(t, f, watched(&healed), &healed, kernel.FallbackHolding))
+		leftNothing(t, f, was)
+	})
+}
+
+// A sourced restart under fallback = "none" over the rules the stop of an earlier start left, its down set and its held sourced
+// protection, whose first pass leaves the kill switch not reading back as written after its own write, refuses to dial and exits 1
+// with the switch's fault in its error, though that pass wrote its routes and failed nothing else. The earlier start dialed past
+// a first pass that read the switch back holding, and once the other writer's rule goes the next restart does too.
+func TestDaemonSourcedRestartOverItsRulesRefusesAKillSwitchThatDoesNotReadBack(t *testing.T) {
+	ownNamespace(t, func(t *testing.T) {
+		logged := warnLog(t)
+		f := writeDaemon(t, sourcedNone)
+		was := before(t)
+		var first atomic.Pointer[events.Bus]
+		code := admitted(t, f, watched(&first), &first, kernel.FallbackHolding)
+		signalSelf(t, syscall.SIGTERM)
+		if got := exited(t, code); got != 0 {
+			t.Fatalf("precondition of the restart: the first start exited %d after SIGTERM", got)
+		}
+		rules, err := kernel.DumpRules()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, missing := kerneltest.NotDownSet(rules, daemonOverlay); len(missing) != 0 ||
+			!slices.ContainsFunc(rules, func(rule kernel.DumpedRule) bool {
+				return rule.Protocol == kernel.DefaultProtocol && rule.Priority == 5404
+			}) {
+			t.Fatalf("precondition of the restart: the first start's stop left %+v, want its down set and its sourced refusal 5404 among them", rules)
+		}
+		heal := readEarlierSet(t)
+		time.Sleep(daemonQuiet)
+		var second atomic.Pointer[events.Bus]
+		refused(t, f, &second, runAsync(f, watched(&second)), logged, f.dials.Load(), earlierSetFault)
+		heal()
+		var healed atomic.Pointer[events.Bus]
+		stopRetiring(t, f, admitted(t, f, watched(&healed), &healed, kernel.FallbackHolding))
+		leftNothing(t, f, was)
+	})
+}
+
+// A sourced first start under fallback = "none" whose first pass reads the kill switch back holding, no exit being live, dials,
+// and so does its restart over the rules that start's stop left, whose first pass writes the switch again and reads it holding
+func TestDaemonSourcedStartAndRestartDialOverAHoldingKillSwitch(t *testing.T) {
+	ownNamespace(t, func(t *testing.T) {
+		f := writeDaemon(t, sourcedNone)
+		was := before(t)
+		var first atomic.Pointer[events.Bus]
+		code := admitted(t, f, watched(&first), &first, kernel.FallbackHolding)
+		signalSelf(t, syscall.SIGTERM)
+		if got := exited(t, code); got != 0 {
+			t.Fatalf("precondition of the restart: the first start exited %d after SIGTERM", got)
+		}
+		rules, err := kernel.DumpRules()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, missing := kerneltest.NotDownSet(rules, daemonOverlay); len(missing) != 0 {
+			t.Fatalf("precondition of the restart: the first start's stop left %+v, want its down set among them", rules)
+		}
+		var second atomic.Pointer[events.Bus]
+		stopRetiring(t, f, admitted(t, f, watched(&second), &second, kernel.FallbackHolding))
+		leftNothing(t, f, was)
+	})
+}
+
+// A sourced start under fallback = "none" whose first pass finds an exit live, a session the capture counts live and the mesh's
+// default through a peer, which no start has before it dials and which the test gives it, installs that default, reads the kill
+// switch back passing and dials
+func TestDaemonSourcedStartDialsOverAPassingKillSwitch(t *testing.T) {
+	ownNamespace(t, func(t *testing.T) {
+		f := writeDaemon(t, sourcedNone)
+		was := before(t)
+		var bus atomic.Pointer[events.Bus]
+		s := watched(&bus)
+		var node *client.Client
+		built := s.node
+		s.node = func(cfg *config.Config, dir string, b *events.Bus) (*client.Client, error) {
+			c, err := built(cfg, dir, b)
+			node = c
+			return c, err
+		}
+		s.kernel = func(table kernel.Table, runtime kernel.Runtime, source kernel.RouteSource) (*kernel.Reconciler, error) {
+			node.Mesh.Routes.Set(netip.Prefix{}, netip.MustParsePrefix("0.0.0.0/0"), &netstack.Peer{ID: "example/peer"})
+			runtime.Sessions = func() int { return 1 }
+			return production.kernel(table, runtime, source)
+		}
+		stopRetiring(t, f, admitted(t, f, s, &bus, kernel.FallbackPassing))
+		leftNothing(t, f, was)
+	})
 }
 
 // A start with no cap.table over the down set an earlier start's stop left warns once naming each of its rules with the command
