@@ -138,6 +138,15 @@ testers.runNixOSTest {
         },
         "netnstest-tests": {"TestFenceHelper": "a helper, which runs in a process a test of its package starts and skips anywhere else"},
     }
+    # the subtests that skip only on a kernel without persistent table flags, 6.1 here, while their test passes beside them,
+    # so they stay out of named, which holds no test that passed
+    flagless: dict[str, list[str]] = {
+        "netlink-tests": [
+            "TestNetlinkFallbackKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/an_empty_orphaned_persistent_table",
+            "TestNetlinkFallbackKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/an_orphaned_persistent_table_holding_the_switch",
+            "TestNetlinkFallbackKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/a_persistent_table_a_live_socket_owns",
+        ],
+    } if machine.succeed("uname -r").startswith("6.1.") else {}
     # the subtests a step of these binaries stands on, which the cover of top-level tests leaves out
     subtests = {
         "egress-tests": ["TestKernelExitPassesTheExitBehaviorSuite/a_share_the_capability_names"],
@@ -155,14 +164,14 @@ testers.runNixOSTest {
 
     def ran(command):
         """runs command, a binary named as in binaries with its flags and maybe a namespace of its own, under -test.v in the binary's directory,
-        keeps each test and subtest it passed, and fails on a test it skipped that named does not hold"""
+        keeps each test and subtest it passed, and fails on a test it skipped that neither named nor flagless holds"""
         binary = next(name for name in binaries if re.search(rf"(^| ){name}( |$)", command))
         path, directory = binaries[binary]
         out = machine.succeed(f"cd {directory} && {command.replace(binary, path + ' -test.v', 1)} 2>&1")
         print(out)
         passed[binary].update(re.findall(r"^\s*--- PASS: (\S+)", out, re.M))
         for name in re.findall(r"^\s*--- SKIP: (\S+)", out, re.M):
-            assert name.split("/")[0] in named.get(binary, {}), f"{binary} skipped {name} under root:\n{out}"
+            assert name.split("/")[0] in named.get(binary, {}) or name in flagless.get(binary, []), f"{binary} skipped {name} under root:\n{out}"
 
     def pattern(command):
         """the -test.run pattern of command"""
