@@ -120,6 +120,9 @@ func (p *sourcedTransactionPlatform) releaseSourcedGuards(r *Reconciler) error {
 func (p *sourcedTransactionPlatform) retireSourcedStanding(r *Reconciler) error {
 	return p.source.retireSourcedStanding(r)
 }
+func (p *sourcedTransactionPlatform) disarmSourcedPeers(r *Reconciler) error {
+	return p.source.disarmSourcedPeers(r)
+}
 func (p *sourcedTransactionPlatform) withdrawSourcedAdmission(r *Reconciler) (bool, error) {
 	return p.source.withdrawSourcedAdmission(r)
 }
@@ -144,8 +147,15 @@ func (p *sourcedTransactionPlatform) sourcedObserved(r *Reconciler, routes []Rou
 
 func sourcedTransactionHarness(t *testing.T, buses ...*events.Bus) (*Reconciler, *fakeKernel, *sourcedMirrorConn, func()) {
 	t.Helper()
+	return sourcedTransactionHarnessAnnouncing(t, nil, buses...)
+}
+
+// sourcedTransactionHarnessAnnouncing is sourcedTransactionHarness whose node announces announced, each then a supported
+// source network, and whose tun is up where it announces any, so the committed policy arms each pair
+func sourcedTransactionHarnessAnnouncing(t *testing.T, announced []netip.Prefix, buses ...*events.Bus) (*Reconciler, *fakeKernel, *sourcedMirrorConn, func()) {
+	t.Helper()
 	source, raw := writePlatform(t)
-	conn := &sourcedMirrorConn{fakeNetlink: raw}
+	conn := &sourcedMirrorConn{fakeNetlink: raw, up: len(announced) != 0}
 	source.conn = conn
 	source.sourcedFilterApply = func(string, []netip.Prefix, []netip.Prefix) error { return nil }
 	source.sourcedFilterClear = func() error { return nil }
@@ -153,6 +163,7 @@ func sourcedTransactionHarness(t *testing.T, buses ...*events.Bus) (*Reconciler,
 	old := netip.MustParsePrefix("2001:db8:aa::1/128")
 	table := (Table{ID: 200, Proto: DefaultProtocol, Sourced: &Sourced{To: []schema.Prefix{schema.MustPrefix("fd5e:db8:10:2::/96")}, ID: 201},
 		Addresses: []schema.Prefix{schema.PrefixFrom(old)}, Reconcile: schema.Duration(time.Minute)}).Normalized()
+	table.ownAnnounced = announced
 	source.retable(table)
 	conn.view = source.sourcedRouteView(201)
 	ordinary := newFakeKernel(t)
@@ -459,6 +470,84 @@ func TestSourcedReloadRejectsUnverifiedRestorationReadback(t *testing.T) {
 			}
 			if got := sourcedEventAttrs(bus); len(got) != len(beforeEvents)+1 || got[1]["state"] != "failing" {
 				t.Fatalf("unverified restoration must emit only the degraded state: before %v, after %v", beforeEvents, got)
+			}
+		})
+	}
+}
+
+// admittedSourcedPairs is each peer rule, 5403, the fake holds with no guard of its pair, 5402
+func admittedSourcedPairs(conn *sourcedMirrorConn) []DumpedRule {
+	conn.mu.Lock()
+	var rules []DumpedRule
+	for _, message := range conn.rules {
+		if held, ok := decodeDumpedRule(message); ok {
+			rules = append(rules, held)
+		}
+	}
+	conn.mu.Unlock()
+	var admitted []DumpedRule
+	for _, held := range rules {
+		if held.Priority == prioritySourcedPeer && !slices.ContainsFunc(rules, func(guard DumpedRule) bool {
+			return guard.Priority == prioritySourcedGuard && guard.To == held.To && guard.From == held.From
+		}) {
+			admitted = append(admitted, held)
+		}
+	}
+	return admitted
+}
+
+// A keyed restoration whose readback does not verify reports failing with no pair admitted, and the pass that verifies it once
+// the fault clears admits the pairs again
+func TestSourcedUnverifiedRestorationAdmitsNoPair(t *testing.T) {
+	cases := []struct {
+		name          string
+		inject, clear func(*sourcedTransactionPlatform)
+	}{
+		{"unreadable addresses", func(p *sourcedTransactionPlatform) { p.failRestoreRead = true },
+			func(p *sourcedTransactionPlatform) {
+				p.ordinary.mu.Lock()
+				p.ordinary.failAddrs = nil
+				p.ordinary.mu.Unlock()
+			}},
+		{"unexpected address", func(p *sourcedTransactionPlatform) {
+			p.unexpectedAddress = netip.MustParsePrefix("2001:db8:dd::1/128")
+		}, func(p *sourcedTransactionPlatform) {
+			p.ordinary.byHand(p.unexpectedAddress, false)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _, conn, stop := sourcedTransactionHarnessAnnouncing(t, []netip.Prefix{netip.MustParsePrefix("2001:db8:40::/48")})
+			defer stop()
+			committed := len(admittedSourcedPairs(conn))
+			if committed == 0 {
+				t.Fatal("the committed policy admitted no pair, so the check proves nothing")
+			}
+			previous := r.Table()
+			next := previous
+			next.Sourced = &Sourced{To: []schema.Prefix{schema.MustPrefix("fd5e:db8:10:3::/96")}, ID: 201}
+			platform := r.plat.(*sourcedTransactionPlatform)
+			platform.restorePrefix = previous.Sourced.To[0].Prefix
+			tc.inject(platform)
+			conn.failMainOnce = true
+			err := r.SetTable(next, []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}, nil)
+			status, present := r.SourcedStatus()
+			if err == nil || !strings.Contains(err.Error(), "could not be restored") || !present || status.State != "failing" {
+				t.Fatalf("the restoration did not fail as unverified: %v, %+v", err, status)
+			}
+			if admitted := admittedSourcedPairs(conn); len(admitted) != 0 {
+				t.Errorf("an unverified restoration reports failing with %d pairs admitted: %+v", len(admitted), admitted)
+			}
+			tc.clear(platform)
+			before := r.Stats().At
+			select {
+			case r.network <- struct{}{}:
+			default:
+			}
+			waitSyntheticSourcedPass(t, r, before)
+			current, _ := r.SourcedStatus()
+			if admitted := len(admittedSourcedPairs(conn)); current.State == "failing" || admitted != committed {
+				t.Errorf("the pass after the fault cleared reads %+v with %d pairs admitted, want %d", current, admitted, committed)
 			}
 		})
 	}

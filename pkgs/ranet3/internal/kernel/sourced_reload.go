@@ -128,6 +128,11 @@ func (r *Reconciler) restoreSourcedReload(previous error) error {
 	readErr := r.verifySourcedReloadState(*state)
 	r.reloadState = nil
 	if restoreErr != nil || readErr != nil {
+		// the restoration pass armed the old pairs ahead of this readback, and a restoration that does not verify admits none,
+		// as a failed pass admits none (reconcile)
+		if disarm, ok := r.plat.(interface{ disarmSourcedPeers(*Reconciler) error }); ok && r.table.Sourced != nil {
+			restoreErr = errors.Join(restoreErr, disarm.disarmSourcedPeers(r))
+		}
 		degraded := fmt.Errorf("kernel: sourced reload failed and owned kernel state could not be restored: %w", errors.Join(previous, restoreErr, readErr))
 		if r.sourcedUnverified == nil {
 			if r.table.Sourced == nil {
