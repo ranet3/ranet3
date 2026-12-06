@@ -206,10 +206,29 @@ func checkLocalMembership(cfg *config.Config, keys []trustdoc.DeviceSigner, x me
 		}
 		localFamilies[endpoint.Family] = struct{}{}
 	}
+	if err := checkAuthKeys(cfg, keys, localFamilies); err != nil {
+		return nil, err
+	}
 	if err := checkExtraCost(cfg, x); err != nil {
 		return nil, err
 	}
 	return localFamilies, nil
+}
+
+// checkAuthKeys refuses a written cap.crypto.ike.sig naming no algorithm of a key of auth.keys, under which this node signs no AUTH
+// and aliases under which an IKE_AUTH request this node sends passes the reassembly limit of its peer at the floor of the families of its endpoints
+// draft-ietf-ipsecme-ikev2-pqc-auth-12 section 8: "When such authentication is mandatory, an implementation MUST NOT fall back to authentication using a traditional algorithm if a suitable PQC signature algorithm cannot be negotiated."
+func checkAuthKeys(cfg *config.Config, keys []trustdoc.DeviceSigner, localFamilies map[string]struct{}) error {
+	crypto := cfg.Crypto()
+	lists, err := crypto.Suites()
+	if err != nil {
+		return err
+	}
+	if crypto.IKE.Sig != nil && !slices.ContainsFunc(keys, func(key trustdoc.DeviceSigner) bool { return slices.Contains(lists.Sig(), key.Algorithm) }) {
+		return fmt.Errorf("config: cap.crypto.ike.sig names %s, and auth.keys holds a key of none of them", strings.Join(crypto.IKE.Sig, ", "))
+	}
+	_, ipv4 := localFamilies["ip4"]
+	return cfg.Auth.Aliases.CheckAuthBudget(lists, keys, ipv4)
 }
 
 func checkExtraCost(cfg *config.Config, x members) error {

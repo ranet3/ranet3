@@ -131,7 +131,7 @@ func TestPQRequiredHoldsThroughReloadsRekeysAndReconnects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(status), `"ike_pq":{"kex":"required"}`) {
+	if !strings.Contains(string(status), `"ike_pq":{"kex":"required","sig":"preferred"}`) {
 		t.Errorf("alpha's status names no pq required: %s", status)
 	}
 	invalid := *alpha.cfg
