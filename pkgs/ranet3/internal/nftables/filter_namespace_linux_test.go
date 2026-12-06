@@ -1162,8 +1162,11 @@ func TestNftablesBatchFillsASetOfTenThousandIntervals(t *testing.T) {
 	if err := unix.SetsockoptInt(conn.link.Fd(), unix.SOL_SOCKET, unix.SO_SNDBUFFORCE, grown/2); err != nil {
 		path = "SO_SNDBUF, SO_SNDBUFFORCE refused with " + err.Error()
 	}
+	// a kernel before 6.11 keeps net.core.wmem_max in the first network namespace alone, so the test's own has none
 	most, err := os.ReadFile("/proc/sys/net/core/wmem_max")
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
+		most = []byte("not in this namespace")
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("a batch of %d bytes went through a send buffer grown to %d bytes by %s, net.core.wmem_max %s", size, grown, path, strings.TrimSpace(string(most)))
