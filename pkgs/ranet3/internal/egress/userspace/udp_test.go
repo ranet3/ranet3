@@ -1548,16 +1548,6 @@ func TestHairpinnedDatagramAllocatesOnlyItsPacket(t *testing.T) {
 	}
 }
 
-// collected is the memory statistics after two collections, which empty the
-// pools of what they held
-func collected() runtime.MemStats {
-	runtime.GC()
-	runtime.GC()
-	var s runtime.MemStats
-	runtime.ReadMemStats(&s)
-	return s
-}
-
 // udpReader is the function each reader of a UDP flow waits for its socket in
 const udpReader = "(*udpRelay).read("
 
@@ -1565,18 +1555,19 @@ const udpReader = "(*udpRelay).read("
 const readersPoll = time.Millisecond
 
 // waitReadersInPoller waits until n readers of the exit's UDP flows wait in
-// the poller, where a reader holds no pooled buffer, since one holds the
-// buffer of a datagram it laid or of an error it relayed until it waits there
-// again
-func waitReadersInPoller(t *testing.T, n int) {
+// the poller and u has given back every datagram buffer it took. A reader
+// holds the buffer of a datagram it laid or of an error it relayed until it
+// waits there again, so both hold together only where no reader keeps a
+// buffer at rest.
+func waitReadersInPoller(t *testing.T, u *udpRelay, n int) {
 	t.Helper()
 	for deadline := time.Now().Add(exitWait); ; time.Sleep(readersPoll) {
-		waiting := len(lockWaiters(udpReader, "IO wait"))
-		if waiting == n {
+		waiting, held := len(lockWaiters(udpReader, "IO wait")), u.held.Load()
+		if waiting == n && held == 0 {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%d of the %d readers of the UDP flows wait in the poller after %s", waiting, n, exitWait)
+			t.Fatalf("%d of the %d readers of the UDP flows wait in the poller with %d datagram buffers held after %s", waiting, n, held, exitWait)
 		}
 	}
 }
@@ -1693,59 +1684,33 @@ func TestLeafsLargestDatagramReachesItsServer(t *testing.T) {
 }
 
 // A destination's reader waiting for its first datagram or its next holds no
-// pooled buffer: from before every destination but the first opens to once
-// each read one reply, with the pool emptied between the replies so that no
-// two readers share a buffer, the live heap has grown by less than one. The
-// first destination opens the mapping and reads a reply before the first
-// reading, so neither reading holds what a process sets up once. The heap is
-// first read until it settles, so what earlier tests leave to the collector
-// moves neither reading, and the later readers holding one each would pass the
-// bound many times over. Each reading waits for every reader of the mapping to
-// wait in the poller, since a reply is laid before its reader puts the buffer
-// back, and a reader waits there only once it put back every buffer it took.
+// datagram buffer: each time one of 16 destinations of one mapping opens and
+// each time it reads a reply, the relay has given back every buffer it took
+// once each of the mapping's readers waits in the poller. No exit's reader
+// waits there before the mapping opens, so the readers counted are the
+// relay's own, and each reading waits for every reader to wait there, since a
+// reply is laid before its reader gives the buffer back.
 func TestReadersAtRestHoldNoBuffer(t *testing.T) {
 	const destinations = 16
 	h := newRelayHarness(t, nil)
 	leaf := netip.AddrPortFrom(leaf4, freeUDPPort(t, leaf4))
 	servers := make([]*net.UDPConn, destinations)
-	var outside netip.AddrPort
+	waitReadersInPoller(t, h.x.udp, 0)
 	// the mapping's readers once a destination opened, its receiving socket's and each destination's
 	readers := 1
-	live := func() int64 {
-		waitReadersInPoller(t, readers)
-		return int64(collected().HeapAlloc)
+	for i := range servers {
+		servers[i] = loopbackServer(t, netip.MustParseAddr("127.0.0.1"))
 	}
-	open := func(server *net.UDPConn) {
+	for _, server := range servers {
 		h.x.udp.take(udpDatagram(leaf, serverAt(server), []byte("opens")), false)
-		outside = readDatagramFrom(t, server, []byte("opens"))
+		outside := readDatagramFrom(t, server, []byte("opens"))
 		readers++
-	}
-	reply := func(server *net.UDPConn) {
+		waitReadersInPoller(t, h.x.udp, readers)
 		if _, err := server.WriteToUDPAddrPort([]byte("reply"), outside); err != nil {
 			t.Fatal(err)
 		}
 		h.waitLaid(t, "reply", func(raw []byte) bool { return isDatagram(raw, serverAt(server), leaf, []byte("reply")) })
-		live()
-	}
-	for i := range servers {
-		servers[i] = loopbackServer(t, netip.MustParseAddr("127.0.0.1"))
-	}
-	open(servers[0])
-	reply(servers[0])
-	before := live()
-	for settled := 0; settled < 10; settled++ {
-		now := live()
-		if now-before < datagramBuffer/4 && before-now < datagramBuffer/4 {
-			break
-		}
-		before = now
-	}
-	for _, server := range servers[1:] {
-		open(server)
-		reply(server)
-	}
-	if grown := live() - before; grown >= datagramBuffer {
-		t.Errorf("the live heap grew by %d bytes once %d more readers started and read a reply each, %.1f buffers of %d", grown, destinations-1, float64(grown)/datagramBuffer, datagramBuffer)
+		waitReadersInPoller(t, h.x.udp, readers)
 	}
 }
 

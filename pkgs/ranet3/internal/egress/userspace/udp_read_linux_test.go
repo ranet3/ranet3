@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"syscall"
 	"testing"
@@ -45,7 +46,7 @@ func TestReaderWaitingPastAReceiveErrorHoldsNoBuffer(t *testing.T) {
 		}
 	}()
 	// the mapping's two readers, its receiving socket's and the destination's
-	waitReadersInPoller(t, 2)
+	waitReadersInPoller(t, h.x.udp, 2)
 	before := collected().HeapAlloc
 	sendICMP(t, outside.Addr(), append([]byte{3, 3, 0, 0, 0, 0, 0, 0}, udpDatagram(outside, to, payload)...))
 	waitFor(t, "wait of the destination's reader on dst.mu past the failed receive", func() bool {
@@ -77,6 +78,16 @@ func destinationOf(t *testing.T, h *relayHarness, leaf, to netip.AddrPort) *dest
 		t.Fatalf("the mapping holds no destination toward %s", to)
 	}
 	return dst
+}
+
+// collected is the memory statistics after two collections, which empty the
+// pools of what they held
+func collected() runtime.MemStats {
+	runtime.GC()
+	runtime.GC()
+	var s runtime.MemStats
+	runtime.ReadMemStats(&s)
+	return s
 }
 
 // flowCost names the process of its own that
@@ -165,7 +176,7 @@ func TestFlowHoldsAtMostItsBoundsAtRestAndRelayed(t *testing.T) {
 	leaves, outsides := make([]netip.AddrPort, flows), make([]netip.AddrPort, flows)
 	// the pool empties at two collections
 	held := func(readers int) (heap, stack int64) {
-		waitReadersInPoller(t, readers)
+		waitReadersInPoller(t, h.x.udp, readers)
 		s := collected()
 		return int64(s.HeapAlloc), int64(s.StackInuse)
 	}

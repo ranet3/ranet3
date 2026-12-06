@@ -97,6 +97,8 @@ type udpRelay struct {
 
 	// readers counts the goroutines reading the mappings' sockets
 	readers sync.WaitGroup
+	// held counts the datagram buffers the relay took and has not given back
+	held atomic.Int64
 }
 
 // external is m's address and port on the host, which its receiving socket
@@ -923,7 +925,7 @@ func (u *udpRelay) read(m *mapping, conn *net.UDPConn, dst *destination) {
 			readErr error
 		)
 		if err := raw.Read(func(fd uintptr) bool {
-			buf = datagrams.Get().(*[]byte)
+			buf = u.buffer()
 			window := (*buf)[headroom:cap(*buf)]
 			var flags int
 			var sa unix.Sockaddr
@@ -932,7 +934,7 @@ func (u *udpRelay) read(m *mapping, conn *net.UDPConn, dst *destination) {
 				readErr = errTruncated
 			}
 			if readErr != nil {
-				datagrams.Put(buf)
+				u.release(buf)
 				buf = nil
 			}
 			from = sockaddrPort(sa)
@@ -956,19 +958,31 @@ func (u *udpRelay) read(m *mapping, conn *net.UDPConn, dst *destination) {
 			u.x.toLeaf(udpPacket((*buf)[:headroom+n], headroom, from, m.leaf, uint16(ident), u.x.hops(m.leaf.Addr().Is6())), ident)
 		}
 		if buf != nil {
-			datagrams.Put(buf)
+			u.release(buf)
 		}
 	}
 }
 
 var errTruncated = errors.New("userspace: datagram past the buffer")
 
+// buffer takes one of datagrams for u, which release gives back
+func (u *udpRelay) buffer() *[]byte {
+	u.held.Add(1)
+	return datagrams.Get().(*[]byte)
+}
+
+// release gives buf, which buffer took, back to datagrams
+func (u *udpRelay) release(buf *[]byte) {
+	datagrams.Put(buf)
+	u.held.Add(-1)
+}
+
 // relayErrors relays each ICMP error dst's socket queued (relay), which
 // quotes no UDP header, empties the queue, and reports whether it held one.
 // dst.mu is held.
 func (u *udpRelay) relayErrors(dst *destination) bool {
-	buf := datagrams.Get().(*[]byte)
-	defer datagrams.Put(buf)
+	buf := u.buffer()
+	defer u.release(buf)
 	queued := false
 	_ = onSocket(dst.conn, func(fd int) error {
 		drainErrors(fd, (*buf)[:cap(*buf)], func(e icmpError, prefix []byte, padded bool) {
@@ -1318,8 +1332,8 @@ func (u *udpRelay) hairpin(raw []byte, d datagram) {
 		u.x.counts.drop(reasonFiltered)
 		return
 	}
-	buf := datagrams.Get().(*[]byte)
-	defer datagrams.Put(buf)
+	buf := u.buffer()
+	defer u.release(buf)
 	n := copy((*buf)[headroom:cap(*buf)], d.payload())
 	ident := u.x.ident.Add(1)
 	u.x.toLeaf(udpPacket((*buf)[:headroom+n], headroom, from, target.leaf, uint16(ident), u.x.hops(target.leaf.Addr().Is6())), ident)
