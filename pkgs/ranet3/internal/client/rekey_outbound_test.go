@@ -61,7 +61,7 @@ func dialRestoredSpent(t *testing.T, byteLimit uint64) *restoredSpentPair {
 	timing.ChildByteLimit = byteLimit
 	bc := bravo.client
 	responder, err := ike.NewResponder(ike.ResponderConfig{
-		Hub: bc.hub, Local: bc.config().LocalFamilies(), LocalPrivateKey: bc.privateKey, Trust: liveTrust{bc},
+		Hub: bc.hub, Local: bc.config().LocalFamilies(), LocalPrivateKeys: bc.privateKeys, Trust: liveTrust{bc},
 		Aliases: func() ike.Aliases { return bc.config().Auth.Aliases }, RekeyTiming: timing, Suites: bc.suites, CookieAnswers: &bc.cookieAnswers, Events: events,
 	})
 	if err != nil {
@@ -75,11 +75,11 @@ func dialRestoredSpent(t *testing.T, byteLimit uint64) *restoredSpentPair {
 	if err != nil {
 		t.Fatal(err)
 	}
-	remotePub, err := x.Key(ep.ID)
+	remoteKeys, err := x.Keys(ep.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.asker, err = ike.InitiateContext(ctx, ike.PeerConfig{Local: d.localID, LocalPrivateKey: alpha.client.privateKey, Remote: ep.ID, RemotePublicKey: remotePub,
+	p.asker, err = ike.InitiateContext(ctx, ike.PeerConfig{Local: d.localID, LocalPrivateKeys: alpha.client.privateKeys, Remote: ep.ID, RemotePublicKeys: remoteKeys,
 		RemoteAddr: remoteIP, RemotePort: int(bravo.port), Aliases: alpha.cfg.Auth.Aliases, Hub: alpha.client.hub, RekeyTiming: askerTiming, Suites: alpha.client.suites})
 	if err != nil {
 		t.Fatal(err)

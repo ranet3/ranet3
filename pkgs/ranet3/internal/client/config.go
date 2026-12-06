@@ -102,7 +102,7 @@ type memberTarget struct {
 }
 
 type members interface {
-	Key(identity.Identity) (trustdoc.DeviceVerifier, error)
+	Keys(identity.Identity) ([]trustdoc.DeviceVerifier, error)
 	Verifier(identity.Identity, trustdoc.DeviceAlgorithm) (trustdoc.DeviceVerifier, error)
 	Keyless(identity.Identity) bool
 	Nodes() []identity.Identity
@@ -171,7 +171,7 @@ func warnKeyless(cfg *config.Config, x *trustdoc.Index) {
 func checkAliases(aliases ike.Aliases, x members) []error {
 	var problems []error
 	for entry, named := range aliases.Entries() {
-		if _, err := x.Key(named.Node()); err != nil {
+		if _, err := x.Keys(named.Node()); err != nil {
 			if x.Keyless(named) {
 				continue
 			}
@@ -225,7 +225,7 @@ func checkExtraCost(cfg *config.Config, x members) error {
 		}
 	}
 	for _, node := range extra.Nodes() {
-		if _, err := x.Key(node); err != nil {
+		if _, err := x.Keys(node); err != nil {
 			if x.Keyless(node) {
 				continue
 			}
@@ -422,7 +422,7 @@ func dials(cfg *config.Config, x *trustdoc.Index) []dial {
 // peers with no usable endpoint for a local address family.
 func checkPeers(peers []identity.Identity, x members, localFamilies map[string]struct{}) (refuse, skip []error) {
 	for _, peer := range peers {
-		if _, err := x.Key(peer.Node()); err != nil {
+		if _, err := x.Keys(peer.Node()); err != nil {
 			if x.Keyless(peer) {
 				continue
 			}

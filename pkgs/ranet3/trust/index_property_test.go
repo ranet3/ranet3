@@ -50,7 +50,7 @@ func TestIndexProperty(t *testing.T) {
 		var wantUnderlay []netip.Addr
 		for _, node := range document.Nodes {
 			id := identity.MustParse(node.Name)
-			_, keyErr := index.Key(id)
+			_, keyErr := index.Keys(id)
 			if (keyErr == nil) != (node.Key != nil) {
 				ht.Fatalf("node %s keyed %v: %v", id, node.Key != nil, keyErr)
 			}
@@ -74,7 +74,7 @@ func TestIndexProperty(t *testing.T) {
 				if target.ID != wantTargets[j] {
 					ht.Fatalf("node %s target %d: %s, want %s", id, j, target.ID, wantTargets[j])
 				}
-				if _, err := index.Key(target.ID); err != nil || len(index.Targets(target.ID)) != 1 {
+				if _, err := index.Keys(target.ID); err != nil || len(index.Targets(target.ID)) != 1 {
 					ht.Fatalf("node %s endpoint %s not admitted or indexed: %v", id, target.ID, err)
 				}
 			}

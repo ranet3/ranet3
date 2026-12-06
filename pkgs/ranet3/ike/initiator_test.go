@@ -1120,10 +1120,10 @@ func testIKEAuthAuthenticatesBeforeChildFailure(t *testing.T, remoteOrganization
 		t.Fatal(err)
 	}
 	cfg := PeerConfig{
-		Local:           identity.MustParse("ranet-test/initiator:1"),
-		LocalPrivateKey: testSigner(localPrivate),
-		Remote:          identity.MustParse(remoteOrganization + "/responder:2"),
-		RemotePublicKey: testVerifier(remotePublic),
+		Local:            identity.MustParse("ranet-test/initiator:1"),
+		LocalPrivateKeys: testSigners(localPrivate),
+		Remote:           identity.MustParse(remoteOrganization + "/responder:2"),
+		RemotePublicKeys: testVerifiers(remotePublic),
 	}
 
 	const spiI = 0x0102030405060708
@@ -1240,7 +1240,7 @@ func testIKEAuthAuthenticatesBeforeChildFailure(t *testing.T, remoteOrganization
 		}()
 	}()
 
-	err = s.completeIKEAuth(cfg, realMessage1, realMessage2, ni, nr, intAuth{})
+	err = s.completeIKEAuth(cfg, cfg.LocalPrivateKeys[0], realMessage1, realMessage2, ni, nr, intAuth{})
 	if err == nil || err.Error() != "ike: Child SA rejected: notify type 14" {
 		t.Fatalf("completeIKEAuth error = %v, want authenticated Child SA rejection", err)
 	}
@@ -1278,10 +1278,10 @@ func testAuthenticatedSAIsDeletedAgainWhenItsMuxClosesUnderTheDelete(t *testing.
 		t.Fatal(err)
 	}
 	cfg := PeerConfig{
-		Local:           identity.MustParse("ranet-test/initiator:1"),
-		LocalPrivateKey: testSigner(localPrivate),
-		Remote:          identity.MustParse("ranet-test/responder:2"),
-		RemotePublicKey: testVerifier(remotePublic),
+		Local:            identity.MustParse("ranet-test/initiator:1"),
+		LocalPrivateKeys: testSigners(localPrivate),
+		Remote:           identity.MustParse("ranet-test/responder:2"),
+		RemotePublicKeys: testVerifiers(remotePublic),
 	}
 	const spiI = 0x0102030405060708
 	const spiR = 0x1112131415161718
@@ -1369,7 +1369,7 @@ func testAuthenticatedSAIsDeletedAgainWhenItsMuxClosesUnderTheDelete(t *testing.
 		}()
 	}()
 
-	if err := s.completeIKEAuth(cfg, realMessage1, realMessage2, ni, nr, intAuth{}); err == nil {
+	if err := s.completeIKEAuth(cfg, cfg.LocalPrivateKeys[0], realMessage1, realMessage2, ni, nr, intAuth{}); err == nil {
 		t.Fatal("completeIKEAuth took an authenticated Child SA rejection")
 	}
 	if err := <-peerDone; err != nil {
@@ -1512,8 +1512,8 @@ func TestInitiatorRefusesWrongIKEAuthAnswers(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := PeerConfig{
-				Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKey: testSigner(localPrivate),
-				Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKey: testVerifier(remotePublic),
+				Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKeys: testSigners(localPrivate),
+				Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKeys: testVerifiers(remotePublic),
 				Aliases: test.aliases,
 			}
 			const spiI, spiR = 0x0102030405060708, 0x1112131415161718
@@ -1626,7 +1626,7 @@ func TestInitiatorRefusesWrongIKEAuthAnswers(t *testing.T) {
 				}()
 			}()
 
-			err = s.completeIKEAuth(cfg, []byte("test IKE_SA_INIT request"), realMessage2, ni, nr, intAuth{})
+			err = s.completeIKEAuth(cfg, cfg.LocalPrivateKeys[0], []byte("test IKE_SA_INIT request"), realMessage2, ni, nr, intAuth{})
 			if err == nil {
 				t.Fatal("the initiator took an IKE_AUTH answer it should have refused")
 			}
@@ -1753,8 +1753,8 @@ func testInitiatorPassesOverIKESAInitAnswersCarryingAnErrorNotify(t *testing.T) 
 		t.Fatal(err)
 	}
 	cfg := PeerConfig{
-		Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKey: testSigner(localPrivate),
-		Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKey: testVerifier(remotePublic),
+		Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKeys: testSigners(localPrivate),
+		Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKeys: testVerifiers(remotePublic),
 		RemoteAddr: peerAddr.IP, RemotePort: peerAddr.Port, Hub: listenHub(t),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), answerBudget)
@@ -1826,8 +1826,8 @@ func dialPlayedResponder(t *testing.T, shape func(exchange ExchangeType, payload
 		t.Fatal(err)
 	}
 	cfg := PeerConfig{
-		Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKey: testSigner(localPrivate),
-		Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKey: testVerifier(remotePublic),
+		Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKeys: testSigners(localPrivate),
+		Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKeys: testVerifiers(remotePublic),
 		RemoteAddr: peerAddr.IP, RemotePort: peerAddr.Port, Hub: listenHub(t),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), answerBudget)
@@ -2033,13 +2033,13 @@ func dialInitialAnswer(t *testing.T, shape func([]RawPayload) []RawPayload, zero
 			}
 		}
 	})
-	cfg := PeerConfig{Hub: listenHub(t), RemoteAddr: addr.IP, RemotePort: addr.Port}
+	cfg := PeerConfig{Hub: listenHub(t), RemoteAddr: addr.IP, RemotePort: addr.Port, LocalPrivateKeys: dialKeys, RemotePublicKeys: dialRecord}
 	if len(zeroSPI) != 0 && zeroSPI[0] {
 		_, private, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			t.Fatal(err)
 		}
-		cfg.Local, cfg.Remote, cfg.LocalPrivateKey = identity.MustParse("testorg/client:2"), identity.MustParse("testorg/server:1"), testSigner(private)
+		cfg.Local, cfg.Remote, cfg.LocalPrivateKeys = identity.MustParse("testorg/client:2"), identity.MustParse("testorg/server:1"), testSigners(private)
 	}
 	session, err := InitiateContext(ctx, cfg)
 	if session != nil {
@@ -2431,7 +2431,7 @@ func testInitiatorGivesEachIKESAItsOwnSPI(t *testing.T) {
 	hub := listenHub(t)
 	for range 2 {
 		dials.Go(func() {
-			_, _ = InitiateContext(ctx, PeerConfig{RemoteAddr: peerAddr.IP, RemotePort: peerAddr.Port, Hub: hub})
+			_, _ = InitiateContext(ctx, PeerConfig{RemoteAddr: peerAddr.IP, RemotePort: peerAddr.Port, Hub: hub, LocalPrivateKeys: dialKeys, RemotePublicKeys: dialRecord})
 		})
 		if err := peer.SetReadDeadline(time.Now().Add(answerBudget)); err != nil {
 			t.Fatal(err)
@@ -2550,7 +2550,7 @@ func testInitiatorAnswersTheCookieThatFollowsAGroupChange(t *testing.T) {
 	dialed := make(chan error, 1)
 	hub := listenHub(t)
 	go func() {
-		_, err := InitiateContext(ctx, PeerConfig{RemoteAddr: peerAddr.IP, RemotePort: peerAddr.Port, Hub: hub})
+		_, err := InitiateContext(ctx, PeerConfig{RemoteAddr: peerAddr.IP, RemotePort: peerAddr.Port, Hub: hub, LocalPrivateKeys: dialKeys, RemotePublicKeys: dialRecord})
 		dialed <- err
 	}()
 	<-peerDone
@@ -2616,7 +2616,7 @@ func testEachIKESAInitDrawsItsOwnNonce(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
-			_, err := InitiateContext(ctx, PeerConfig{RemoteAddr: peerAddr.IP, RemotePort: peerAddr.Port, Hub: hub})
+			_, err := InitiateContext(ctx, PeerConfig{RemoteAddr: peerAddr.IP, RemotePort: peerAddr.Port, Hub: hub, LocalPrivateKeys: dialKeys, RemotePublicKeys: dialRecord})
 			done <- err
 		}()
 		defer func() {
@@ -2719,7 +2719,7 @@ func testInitiatorRetriesWithTheNamedGroupFirst(t *testing.T) {
 	dialed := make(chan error, 1)
 	hub := listenHub(t)
 	go func() {
-		session, err := InitiateContext(ctx, PeerConfig{RemoteAddr: peerAddr.IP, RemotePort: peerAddr.Port, Hub: hub, Suites: func() Suites { return classicalLists }})
+		session, err := InitiateContext(ctx, PeerConfig{RemoteAddr: peerAddr.IP, RemotePort: peerAddr.Port, Hub: hub, LocalPrivateKeys: dialKeys, RemotePublicKeys: dialRecord, Suites: func() Suites { return classicalLists }})
 		if err == nil {
 			session.Mux().Close()
 		}

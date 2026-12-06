@@ -190,10 +190,11 @@ func TestReloadReportsTUNMTUInForceWhenSetterFails(t *testing.T) {
 	search := newPathDriver(nil, nil, c.events, &c.probes, defaultProbeTimeout, confirmInterval)
 	search.peer = sinkPeer(t, "example/gateway:1@0")
 	remote := identity.MustParse("example/gateway:1")
-	key, err := c.index().Key(remote)
+	keys, err := c.index().Keys(remote)
 	if err != nil {
 		t.Fatal(err)
 	}
+	key := keys[0]
 	c.sessions.live[search.peer.ID] = &liveSession{session: &ike.Session{}, peer: remote, key: key, pmtu: search}
 	defer delete(c.sessions.live, search.peer.ID)
 	old := c.config()

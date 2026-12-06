@@ -117,8 +117,8 @@ func newAuthPeer(t *testing.T) authPeer {
 		t.Fatal(err)
 	}
 	return authPeer{
-		cfg: PeerConfig{Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKey: testSigner(local),
-			Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKey: testVerifier(public)},
+		cfg: PeerConfig{Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKeys: testSigners(local),
+			Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKeys: testVerifiers(public)},
 		private: private,
 		idr:     idBody("ranet-test/responder:2"),
 	}
@@ -146,7 +146,7 @@ func startIKEAuthAfter(s *Session, p authPeer, response []byte) <-chan error {
 	s.current.skpi, s.current.skpr = make([]byte, 32), make([]byte, 32)
 	ended := make(chan error, 1)
 	go func() {
-		_, err := s.doIKEAuth(p.cfg, []byte("the IKE_SA_INIT request"), response, make([]byte, 32), make([]byte, 32), intAuth{})
+		_, err := s.doIKEAuth(p.cfg, p.cfg.LocalPrivateKeys[0], []byte("the IKE_SA_INIT request"), response, make([]byte, 32), make([]byte, 32), intAuth{})
 		ended <- err
 	}()
 	return ended

@@ -659,8 +659,8 @@ func testInitiatorTakesOnlyAnAnswerItsListsOffer(t *testing.T) {
 		initiated := make(chan error, 1)
 		go func() {
 			session, err := InitiateContext(ctx, PeerConfig{
-				Local: identity.MustParse("testorg/client:2"), LocalPrivateKey: testSigner(local),
-				Remote: identity.MustParse("testorg/server:1"), RemotePublicKey: testVerifier(remote),
+				Local: identity.MustParse("testorg/client:2"), LocalPrivateKeys: testSigners(local),
+				Remote: identity.MustParse("testorg/server:1"), RemotePublicKeys: testVerifiers(remote),
 				RemoteAddr: peerAddr.IP, RemotePort: peerAddr.Port, Hub: hub,
 				Suites: func() Suites { return suites },
 			})

@@ -54,7 +54,7 @@ func TestTrustStartupFallbackChecksHeldWithSelectedMembership(t *testing.T) {
 				if tc.acceptS {
 					return nil
 				}
-				_, err := index.Key(identity.MustParse("example/gateway:2"))
+				_, err := index.Keys(identity.MustParse("example/gateway:2"))
 				return err
 			}}
 			persistence := trustPersistence{replace: statefile.ReplaceSynced, syncDir: statefile.SyncDirectory}

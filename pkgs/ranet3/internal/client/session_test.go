@@ -58,11 +58,11 @@ func (c *caseTB) end() {
 
 type adoptedTrust struct{ held ike.Trust }
 
-func (t adoptedTrust) Key(id identity.Identity) (trustdoc.DeviceVerifier, ike.Family, error) {
+func (t adoptedTrust) Keys(id identity.Identity) ([]trustdoc.DeviceVerifier, ike.Family, error) {
 	if id.Node() == adoptedPeer.Node() {
-		return testVerifier(adoptedKey), 0, nil
+		return []trustdoc.DeviceVerifier{testVerifier(adoptedKey)}, 0, nil
 	}
-	return t.held.Key(id)
+	return t.held.Keys(id)
 }
 
 // a session naming no peer is refused under a trust that admits every node, when adopted and when a reload's sweep finds it

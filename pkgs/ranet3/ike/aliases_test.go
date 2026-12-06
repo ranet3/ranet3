@@ -874,7 +874,7 @@ func TestResponderNeedsAFamilyForEachEndpoint(t *testing.T) {
 
 func testResponderNeedsAFamilyForEachEndpoint(t *testing.T) {
 	_, err := NewResponder(ResponderConfig{
-		Hub: listenHub(t), LocalPrivateKey: testSigner(make(ed25519.PrivateKey, ed25519.PrivateKeySize)), Trust: trustsNobody,
+		Hub: listenHub(t), LocalPrivateKeys: testSigners(make(ed25519.PrivateKey, ed25519.PrivateKeySize)), Trust: trustsNobody,
 		Local: map[identity.Identity]Family{identity.MustParse("testorg/server:1"): IPv4, identity.MustParse("testorg/server:2"): 0},
 	})
 	if want := "ike: responder endpoint testorg/server:2 needs a family"; err == nil || err.Error() != want {

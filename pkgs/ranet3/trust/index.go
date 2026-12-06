@@ -84,22 +84,27 @@ func (x *Index) Keyless(id identity.Identity) bool {
 	return ok && node.key.Key == nil && len(node.keys) == 0
 }
 
-// Key admits a node under its raw key, and an endpoint only if it has an id.
-func (x *Index) Key(id identity.Identity) (DeviceVerifier, error) {
+// Keys admits a node under every key it enrolls, one for each algorithm in the order of DeviceAlgorithm, and an endpoint only if it has an id
+func (x *Index) Keys(id identity.Identity) ([]DeviceVerifier, error) {
 	node, ok := x.nodes[id.Node()]
 	if !ok {
-		return DeviceVerifier{}, fmt.Errorf("trust: %s is not in the document", id.Node())
+		return nil, fmt.Errorf("trust: %s is not in the document", id.Node())
 	}
-	if node.key.Key == nil {
-		node.key = node.keys[Ed25519]
-		if node.key.Key == nil {
-			return DeviceVerifier{}, fmt.Errorf("trust: node %s has no Ed25519 key for IKE", id.Node())
+	var keys []DeviceVerifier
+	for _, algorithm := range []DeviceAlgorithm{Ed25519, MLDSA44, MLDSA65, MLDSA87} {
+		if node.key.Key != nil && node.key.Algorithm == algorithm {
+			keys = append(keys, node.key)
+		} else if key := node.keys[algorithm]; key.Key != nil {
+			keys = append(keys, key)
 		}
 	}
-	if id != id.Node() && !slices.ContainsFunc(node.targets, func(target Target) bool { return target.ID == id }) {
-		return DeviceVerifier{}, fmt.Errorf("trust: node %s lists no endpoint %s", id.Node(), id)
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("trust: node %s enrolls no key", id.Node())
 	}
-	return node.key, nil
+	if id != id.Node() && !slices.ContainsFunc(node.targets, func(target Target) bool { return target.ID == id }) {
+		return nil, fmt.Errorf("trust: node %s lists no endpoint %s", id.Node(), id)
+	}
+	return keys, nil
 }
 
 // Verifier returns the enrolled verifier for an algorithm and an admitted identity.

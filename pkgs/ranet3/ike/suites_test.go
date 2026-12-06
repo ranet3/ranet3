@@ -732,8 +732,8 @@ func testInitiatorRefusesAnIKESAInitAnswerOutsideItsLists(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), answerBudget)
 	defer cancel()
 	session, err := InitiateContext(ctx, PeerConfig{
-		Local: identity.MustParse("testorg/client:2"), LocalPrivateKey: testSigner(local),
-		Remote: identity.MustParse("testorg/server:1"), RemotePublicKey: testVerifier(remote),
+		Local: identity.MustParse("testorg/client:2"), LocalPrivateKeys: testSigners(local),
+		Remote: identity.MustParse("testorg/server:1"), RemotePublicKeys: testVerifiers(remote),
 		RemoteAddr: peerAddr.IP, RemotePort: peerAddr.Port, Hub: listenHub(t),
 		Suites: func() Suites { return lists },
 	})

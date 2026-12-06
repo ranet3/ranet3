@@ -71,8 +71,8 @@ func TestMLDSADeviceEnrollment(t *testing.T) {
 			if err != nil || !keys[0].Public().Equal(verifier) || !verifier.Equal(DeviceVerifier{Algorithm: algorithm, Key: private.Public()}) || index.Keyless(id) {
 				t.Fatalf("enrolled verifier: %v, %v", verifier.Algorithm, err)
 			}
-			if _, err := index.Key(id); err == nil {
-				t.Fatal("an ML-DSA-only node received an Ed25519 IKE verifier")
+			if verifiers, err := index.Keys(id); err != nil || len(verifiers) != 1 || !verifiers[0].Equal(verifier) {
+				t.Fatalf("an ML-DSA-only node's IKE keys: %d, %v", len(verifiers), err)
 			}
 			body, err := encodeDocumentCBOR(document)
 			if err != nil {

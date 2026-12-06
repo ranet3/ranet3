@@ -645,7 +645,7 @@ func changedNothing(t *testing.T, c *Client, old *config.Config, bus *events.Bus
 	if c.config() != old {
 		t.Error("the refused reload stored its configuration")
 	}
-	if _, err := c.index().Key(identity.MustParse("example/third")); err == nil {
+	if _, err := c.index().Keys(identity.MustParse("example/third")); err == nil {
 		t.Error("the refused reload stored its trust document")
 	}
 	if got := dialerCount(c); got != 0 {
@@ -831,7 +831,7 @@ func TestReloadRetableRefusalKeepsTheSignedServingSnapshot(t *testing.T) {
 		view.result.Refused == nil || view.result.Refused.Reason != "apply failed: retable" {
 		t.Fatalf("retable refusal published a different serving view: %+v", view)
 	}
-	if _, err := c.index().Key(identity.MustParse("example/third")); err == nil {
+	if _, err := c.index().Keys(identity.MustParse("example/third")); err == nil {
 		t.Error("retable refusal admitted the new signed node")
 	}
 	status := c.Status().Trust
@@ -878,7 +878,7 @@ func TestReloadTUNMTURefusalKeepsTheSignedServingSnapshot(t *testing.T) {
 	if view.cfg != old.cfg || view.held != old.held || view.index != old.index {
 		t.Fatalf("tun mtu refusal published a different serving view: %+v", view)
 	}
-	if _, err := c.index().Key(identity.MustParse("example/third")); err == nil {
+	if _, err := c.index().Keys(identity.MustParse("example/third")); err == nil {
 		t.Error("tun mtu refusal admitted the new signed node")
 	}
 	digest := fmt.Sprintf("%x", stored.Verified.Digest)
