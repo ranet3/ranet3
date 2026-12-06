@@ -20,12 +20,13 @@ import (
 
 // lookalikeRules is a rule table behind the netlink platform's rule writes and dumps
 // an add of a body it holds draws EEXIST
-// so does an add of broad while it holds lookalike, as rule_exists matches the two
+// so does an add of broad while it holds lookalike where matches says rule_exists matches the two
 // neither add goes in
 type lookalikeRules struct {
 	held             [][]byte
 	broad, lookalike []byte
 	failDump         bool
+	matches          bool
 	// refused counts the adds of broad it refused beside lookalike
 	refused int
 }
@@ -46,7 +47,7 @@ func (c *lookalikeRules) execute(kind, _ uint16, body []byte) ([]netlink.Message
 		}
 		return out, nil
 	case unix.RTM_NEWRULE:
-		if bytes.Equal(body, c.broad) && c.holds(c.lookalike) {
+		if bytes.Equal(body, c.broad) && c.matches && c.holds(c.lookalike) {
 			c.refused++
 			return nil, unix.EEXIST
 		}
@@ -159,15 +160,17 @@ func lookalikeReload(t *testing.T, k *lookalikeKernel, lookalike, gone func()) (
 // a reload that deletes capturing defaults under a new refusal writes no route while the broad 5450 of lo does not stand
 // a 5450 of lo with a further selector makes Linux refuse the broad add with EEXIST
 // the pass adds the broad rule blind where it cannot list the rules
-// it lists the lookalike where it can, a destination or a tos
+// it lists the lookalike where it can, a destination, a tos or an ip proto
+// Linux never matches an add with an ip proto lookalike, so the pass adds the broad rule beside it
 func TestRefusalAddOverALookalikeWritesNoRoute(t *testing.T) {
 	for _, row := range []struct {
-		name          string
-		unlisted, tos bool
+		name                   string
+		unlisted, tos, ipProto bool
 	}{
 		{name: "rules unlisted", unlisted: true},
 		{name: "rules listed"},
 		{name: "tos lookalike listed", tos: true},
+		{name: "ip proto lookalike listed", ipProto: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			conn := &lookalikeRules{}
@@ -179,11 +182,14 @@ func TestRefusalAddOverALookalikeWritesNoRoute(t *testing.T) {
 			k := &lookalikeKernel{recordingKernel: newRecording(t), plat: plat, stands: func() bool {
 				return !slices.ContainsFunc(refusals, func(refusal []byte) bool { return !conn.holds(refusal) })
 			}}
-			conn.broad = refusals[0]
+			conn.broad, conn.matches = refusals[0], !row.ipProto
 			conn.lookalike = plat.ruleMessage(Rule{Family: FamilyIPv4, Priority: priorityRefused, IIF: linuxLoopback, To: schema.MustPrefix("198.51.100.0/24"), action: actionUnreachable})
-			if row.tos {
+			switch {
+			case row.tos:
 				conn.lookalike = slices.Clone(conn.broad)
 				conn.lookalike[3] = 0x10
+			case row.ipProto:
+				conn.lookalike = netlink.PutAttr(slices.Clone(conn.broad), unix.FRA_IP_PROTO, []byte{unix.IPPROTO_TCP})
 			}
 			met, stood := lookalikeReload(t, k, func() {
 				conn.held = append(conn.held, conn.lookalike)
@@ -192,10 +198,12 @@ func TestRefusalAddOverALookalikeWritesNoRoute(t *testing.T) {
 				conn.held = slices.DeleteFunc(conn.held, func(held []byte) bool { return bytes.Equal(held, conn.lookalike) })
 				conn.failDump = false
 			})
-			if met == nil {
+			switch {
+			case !conn.matches && (met != nil || !stood):
+				t.Errorf("the pass beside a lookalike Linux does not match returned %v with the broad 5450 standing %t, want it added", met, stood)
+			case conn.matches && met == nil:
 				t.Errorf("the pass whose broad 5450 met the lookalike reported no error, the broad 5450 standing %t after it", stood)
-			}
-			if conn.refused == 0 {
+			case conn.matches && conn.refused == 0:
 				t.Error("the pass never added the broad 5450 beside the lookalike")
 			}
 		})
@@ -215,7 +223,7 @@ func TestRuleAddOverAStandingRuleIsDoneOnlyForItself(t *testing.T) {
 		{name: "the rule itself"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			conn := &lookalikeRules{}
+			conn := &lookalikeRules{matches: true}
 			plat := &netlinkPlatform{table: Table{Proto: DefaultProtocol}, conn: conn}
 			conn.broad = plat.ruleMessage(broad)
 			held := slices.Clone(conn.broad)
