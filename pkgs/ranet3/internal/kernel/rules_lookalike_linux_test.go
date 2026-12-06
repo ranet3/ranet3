@@ -111,7 +111,8 @@ func loRefusals() []Rule {
 // lookalike puts a 5450 lookalike on the rules and gone takes it away
 // it reloads to mode 3 and runs the pass the lookalike meets, then a pass after it is gone
 // that pass writes routes only once both refusals stand and deletes the capturing defaults
-func lookalikeReload(t *testing.T, k *lookalikeKernel, lookalike, gone func()) error {
+// it returns the error of the pass the lookalike met and whether both refusals stood after it
+func lookalikeReload(t *testing.T, k *lookalikeKernel, lookalike, gone func()) (error, bool) {
 	t.Helper()
 	table := netstack.NewRouteTable()
 	r := newReconciler(Table{}.WithMode(&ExitMode{}).Normalized(), Runtime{Interface: "ranet0", Overlay: steeredOverlay, Sessions: func() int { return 1 }}, nil, table, k)
@@ -134,10 +135,11 @@ func lookalikeReload(t *testing.T, k *lookalikeKernel, lookalike, gone func()) e
 		t.Fatal("the reload was not adopted")
 	}
 	met := r.reconcile()
+	stood := k.stands()
 	if len(k.early) > 0 {
 		t.Errorf("the pass wrote %q while the broad 5450 did not stand", k.early)
 	}
-	if got := countedHeld(k.fakeKernel, steeredOverlay); !k.stands() && !slices.Equal(got, old) {
+	if got := countedHeld(k.fakeKernel, steeredOverlay); !stood && !slices.Equal(got, old) {
 		t.Errorf("the pass changed the capturing routes from %v to %v while the broad 5450 did not stand", old, got)
 	}
 	gone()
@@ -151,7 +153,7 @@ func lookalikeReload(t *testing.T, k *lookalikeKernel, lookalike, gone func()) e
 	if !k.stands() || slices.Equal(countedHeld(k.fakeKernel, steeredOverlay), old) {
 		t.Errorf("the pass after the lookalike went left the broad 5450 standing %t and the capturing routes %v", k.stands(), countedHeld(k.fakeKernel, steeredOverlay))
 	}
-	return met
+	return met, stood
 }
 
 // a reload that deletes capturing defaults under a new refusal writes no route while the broad 5450 of lo does not stand
@@ -183,7 +185,7 @@ func TestRefusalAddOverALookalikeWritesNoRoute(t *testing.T) {
 				conn.lookalike = slices.Clone(conn.broad)
 				conn.lookalike[3] = 0x10
 			}
-			met := lookalikeReload(t, k, func() {
+			met, stood := lookalikeReload(t, k, func() {
 				conn.held = append(conn.held, conn.lookalike)
 				conn.failDump = row.unlisted
 			}, func() {
@@ -191,7 +193,7 @@ func TestRefusalAddOverALookalikeWritesNoRoute(t *testing.T) {
 				conn.failDump = false
 			})
 			if met == nil {
-				t.Error("the pass whose broad 5450 met the lookalike reported no error")
+				t.Errorf("the pass whose broad 5450 met the lookalike reported no error, the broad 5450 standing %t after it", stood)
 			}
 			if conn.refused == 0 {
 				t.Error("the pass never added the broad 5450 beside the lookalike")
@@ -233,5 +235,32 @@ func TestRuleAddOverAStandingRuleIsDoneOnlyForItself(t *testing.T) {
 				t.Errorf("the add of %s over itself returned %v, want nil", broad, err)
 			}
 		})
+	}
+}
+
+// on the kernel a tos lookalike at 5450 holds the broad 5450 of lo out where Linux refuses its add with EEXIST
+// the reload's pass then writes no route and reports an error
+// the pass after the lookalike is gone adds the broad 5450 before it deletes a capturing default
+func TestNetlinkRefusalOverATosLookalikeWritesNoRoute(t *testing.T) {
+	plat := rootRulePlatform(t, "ranet0")
+	refusals := loRefusals()
+	k := &lookalikeKernel{recordingKernel: newRecording(t), plat: plat, stands: func() bool {
+		held := rulesNow(t)
+		return !slices.ContainsFunc(refusals, func(rule Rule) bool { return !holding(held, rule) })
+	}}
+	lookalike := plat.ruleMessage(refusals[0])
+	lookalike[3] = 0x10
+	met, stood := lookalikeReload(t, k, func() {
+		if _, err := plat.conn.execute(unix.RTM_NEWRULE, unix.NLM_F_CREATE|unix.NLM_F_EXCL|unix.NLM_F_ACK, lookalike); err != nil {
+			t.Fatalf("put the tos lookalike on the kernel: %v", err)
+		}
+	}, func() {
+		if _, err := plat.conn.execute(unix.RTM_DELRULE, unix.NLM_F_ACK, lookalike); err != nil {
+			t.Fatalf("take the tos lookalike off the kernel: %v", err)
+		}
+	})
+	t.Logf("the kernel held the broad 5450 beside the tos lookalike %t, the pass returned %v", stood, met)
+	if !stood && met == nil {
+		t.Error("the pass whose broad 5450 the tos lookalike held out reported no error")
 	}
 }
