@@ -386,6 +386,9 @@ func TestNftablesElementsNoOwnerWritesReadBackUntilTheOwnerFillsAgain(t *testing
 				t.Fatalf("as written the line drops the datagram to %s %v, want %v", c.to, got, c.before)
 			}
 			if err := another.Batch(c.change); err != nil {
+				if errors.Is(err, unix.EOPNOTSUPP) && c.module == "nft_connlimit" {
+					t.Skipf("kernel does not support a connection limit in an interval set: %v", err)
+				}
 				t.Fatalf("another writer's change: %v", err)
 			}
 			select {
@@ -516,6 +519,9 @@ func TestNftablesSetMadeAgainOtherwiseIsMadeAgainByItsOwner(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := another.Batch(slices.Concat([]Request{chain.Flush(unix.NFPROTO_INET), lan4.Delete(unix.NFPROTO_INET), made}, filled, []Request{line})); err != nil {
+				if errors.Is(err, unix.EOPNOTSUPP) && c.module == "nft_connlimit" {
+					t.Skipf("kernel does not support a connection limit in an interval set: %v", err)
+				}
 				t.Fatalf("another writer makes the set again: %v", err)
 			}
 			if got := dropped(); got != c.after {
