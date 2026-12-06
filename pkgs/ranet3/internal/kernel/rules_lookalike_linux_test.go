@@ -155,3 +155,39 @@ func TestRefusalAddOverALookalikeWritesNoRoute(t *testing.T) {
 		})
 	}
 }
+
+// a rule add Linux answers with EEXIST is done only where the rules dumped after it show the rule asked for itself: not beside a
+// lookalike whose further selector this file cannot write, a tos, which the dump reads into the same rule, and so where the dump
+// shows the rule exactly
+func TestRuleAddOverAStandingRuleIsDoneOnlyForItself(t *testing.T) {
+	broad := Rule{Family: FamilyIPv4, Priority: priorityRefused, IIF: linuxLoopback, action: actionUnreachable}
+	for _, row := range []struct {
+		name   string
+		unread bool
+	}{
+		{name: "an unread selector lookalike", unread: true},
+		{name: "the rule itself"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn := &lookalikeRules{}
+			plat := &netlinkPlatform{table: Table{Proto: DefaultProtocol}, conn: conn}
+			conn.broad = plat.ruleMessage(broad)
+			held := slices.Clone(conn.broad)
+			if row.unread {
+				held[3] = 0x10
+				conn.lookalike = held
+			}
+			conn.held = [][]byte{held}
+			err := plat.AddRule(broad)
+			if len(conn.held) != 1 {
+				t.Fatalf("the add of %s went in beside %d rules", broad, len(conn.held)-1)
+			}
+			switch {
+			case row.unread && !errors.Is(err, unix.EEXIST):
+				t.Errorf("the add of %s beside a lookalike with a tos returned %v, want %v", broad, err, unix.EEXIST)
+			case !row.unread && err != nil:
+				t.Errorf("the add of %s over itself returned %v, want nil", broad, err)
+			}
+		})
+	}
+}

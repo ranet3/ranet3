@@ -238,7 +238,10 @@ func (p *netlinkPlatform) AddRule(rule Rule) error {
 }
 
 // holdsRule reports whether a dump of every rule shows rule as this file
-// writes it, the sourced priorities Rules leaves out among them.
+// writes it, the sourced priorities Rules leaves out among them. A dumped rule
+// with a selector this file cannot write is never it, though ownedRule reads
+// it into the same Rule: Linux matches an add with such a rule where the add
+// names no value of that selector, a tos among them.
 func (p *netlinkPlatform) holdsRule(rule Rule) (bool, error) {
 	body := make([]byte, sizeofFibRuleHdr)
 	body[0] = unix.AF_UNSPEC
@@ -252,7 +255,7 @@ func (p *netlinkPlatform) holdsRule(rule Rule) (bool, error) {
 	}
 	return slices.ContainsFunc(decoded, func(held DumpedRule) bool {
 		owned, ok := p.ownedRule(held)
-		return ok && owned == rule
+		return ok && held.Unread == 0 && owned == rule
 	}), nil
 }
 
