@@ -13,7 +13,7 @@ import (
 func TestKernelStatusReportsUnknownHeldRules(t *testing.T) {
 	c := &Client{}
 	c.SetReconciler(Reconciler{Status: func() control.KernelStatus {
-		return kernelStatusOf("", kernel.Table{}, kernel.Stats{HeldUnknown: true})
+		return kernelStatusOf("", kernel.Table{}, kernel.Stats{HeldUnknown: true}, true)
 	}})
 
 	got := c.kernel()

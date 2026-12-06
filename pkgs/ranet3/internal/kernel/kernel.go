@@ -938,6 +938,10 @@ type Stats struct {
 	// first
 	Owed []string
 	Err  string
+	// Stopped says a stopped pass, a withdrawal, recorded this, which holds
+	// none of what a start asks for: a start reads it as no pass of its own
+	// until the pass it wakes replaces it
+	Stopped bool
 }
 
 // Stats reports the last route pass, and the zero value before the first one
@@ -1516,9 +1520,10 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			// another writer's change since the last pass meets this one, and
 			// a failure meets the retry. Where nothing differs it writes
 			// nothing. The pass recorded reads zero installed, so a diagnostic
-			// does not go on reporting the routes of the last pass that ran.
+			// does not go on reporting the routes of the last pass that ran,
+			// and says it ran stopped.
 			started := time.Now()
-			r.routePass = Stats{}
+			r.routePass = Stats{Stopped: true}
 			err := r.withdraw(errStopped)
 			if err == nil {
 				err = r.observeSourced(nil)

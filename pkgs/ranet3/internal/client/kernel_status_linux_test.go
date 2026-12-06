@@ -10,7 +10,11 @@ import (
 	"net/netip"
 	"os"
 	"reflect"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
@@ -18,6 +22,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/kernel/kerneltest"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
+	"ranet3.com/pkgs/ranet3/sadr"
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
@@ -112,4 +117,112 @@ func TestReconcilerOfStatusNamesResolvers(t *testing.T) {
 	if got := c.Status().Kernel.Exit.Fallback.Resolvers; !reflect.DeepEqual(got, want) {
 		t.Errorf("status names resolvers %v, want %v", got, want)
 	}
+}
+
+// heldRoutes is a route source whose first Snapshot after hold, the read of the
+// mesh's routes a running pass makes ahead of its writes, waits for release, so
+// a test reads the node while the pass a start woke is under way
+type heldRoutes struct {
+	kernel.RouteSource
+	gate    sync.Mutex
+	hold    bool
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (h *heldRoutes) Snapshot() []sadr.Route[*netstack.Peer] {
+	h.gate.Lock()
+	held := h.hold
+	h.hold = false
+	h.gate.Unlock()
+	if held {
+		close(h.reached)
+		<-h.release
+	}
+	return h.RouteSource.Snapshot()
+}
+
+// enable reconciler after a stop under fallback none answers before its pass,
+// and until that pass ends the switch the stop withdrew is still absent, so the
+// status reads the Kernel row not ready with no pass yet and the reconciler
+// running, not disabled, and once the pass has put the switch back it reads ready
+func TestStatusReadsAnEnableNotReadyUntilItsPassEnds(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the reconciler's netlink and nftables writes need root on linux")
+	}
+	ns := netnstest.StartThread(t)
+	c, _, _, _ := reloadOf(t, func(*config.Config) {})
+	runtime := c.KernelRuntime()
+	runtime.Interface = "lo"
+	runtime.Network = func() kernel.NetworkState { return kernel.NetworkState{} }
+	runtime.Sessions = func() int { return 1 }
+	runtime.Resolvers = func() ([]kernel.LinkResolver, error) { return nil, nil }
+	source := &heldRoutes{RouteSource: netstack.NewRouteTable(), reached: make(chan struct{}), release: make(chan struct{})}
+	table := kernel.Table{ID: kernel.DefaultTable, Proto: kernel.DefaultProtocol}.WithMode(&kernel.ExitMode{Fallback: kernel.FallbackNone})
+	var routes *kernel.Reconciler
+	if err := ns.Do(func() (err error) {
+		routes, err = kernel.New(table, runtime, source)
+		return err
+	}); err != nil {
+		t.Fatalf("build the reconciler: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	runner := netnstest.JoinThread(t, ns.Path)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := runner.Do(func() error { return routes.Run(ctx) }); err != nil {
+			t.Errorf("run the reconciler: %v", err)
+		}
+	}()
+	release := sync.OnceFunc(func() { close(source.release) })
+	t.Cleanup(func() { release(); routes.DropHold(); cancel(); <-done })
+	c.SetReconciler(ReconcilerOf(routes))
+	// ReadFallback lists the chains and then dumps each set apart, so a read
+	// crossing a pass's write or delete of them can find a set gone between,
+	// which a wait reads as not settled yet
+	switchRead := func() (bool, error) {
+		var read kernel.FallbackDebug
+		err := ns.Do(func() (err error) { read, err = kernel.ReadFallback(); return err })
+		return read.Held, err
+	}
+	held := func(want bool) bool {
+		got, err := switchRead()
+		return err == nil && got == want
+	}
+	ready := func() bool {
+		row, _ := kernelRendered(c.Status())
+		return strings.HasPrefix(row, "ready")
+	}
+	waitFor(t, convergeBudget, "the first pass to write the switch and read ready", func() bool { return held(true) && ready() })
+
+	if _, err := c.SetSubsystem(context.Background(), control.SubsystemReconciler, false); err != nil {
+		t.Fatalf("disable reconciler: %v", err)
+	}
+	waitFor(t, convergeBudget, "the stop to withdraw the switch", func() bool { return held(false) && c.Status().Kernel.Disabled })
+
+	source.gate.Lock()
+	source.hold = true
+	source.gate.Unlock()
+	if _, err := c.SetSubsystem(context.Background(), control.SubsystemReconciler, true); err != nil {
+		t.Fatalf("enable reconciler: %v", err)
+	}
+	select {
+	case <-source.reached:
+	case <-time.After(convergeBudget):
+		t.Fatal("the enable woke no pass that reads the mesh's routes")
+	}
+	// no pass writes while this one is held, so the read is whole
+	if got, err := switchRead(); err != nil || got {
+		t.Fatalf("with the enable's pass held before its writes the switch read held %v, error %v, want withdrawn", got, err)
+	}
+	status := c.Status()
+	if row, note := kernelRendered(status); !strings.HasPrefix(row, "not ready,") || note != "no pass yet" ||
+		status.Kernel.Disabled || slices.Contains(status.Disabled, control.SubsystemReconciler) {
+		t.Errorf("with the switch withdrawn and the enable's pass under way the status read Kernel %q with the note %q, kernel.disabled %v and Disabled %v, want not ready, no pass yet, false and no reconciler",
+			row, note, status.Kernel.Disabled, status.Disabled)
+	}
+
+	release()
+	waitFor(t, convergeBudget, "the enable's pass to put the switch back and read ready", func() bool { return held(true) && ready() })
 }

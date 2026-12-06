@@ -128,7 +128,7 @@ func TestStatusHandlerSerializesSourcedStates(t *testing.T) {
 	var observed *kernel.SourcedStatus
 	c.SetReconciler(Reconciler{Status: func() control.KernelStatus {
 		status := kernelStatusOf("table 200 protocol 155", kernel.Table{ID: 200, Proto: 155},
-			kernel.Stats{At: time.Now()})
+			kernel.Stats{At: time.Now()}, true)
 		if observed != nil {
 			status.Sourced = sourcedStatus(*observed)
 		}

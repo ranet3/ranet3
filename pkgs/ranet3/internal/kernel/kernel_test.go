@@ -1658,6 +1658,89 @@ func TestStoppedReconcilerWithdrawsAndStartsAgain(t *testing.T) {
 	}
 }
 
+// heldStart is the fake kernel holding the first route add after hold until
+// release, the add of the pass a start wakes, so a test reads the reconciler
+// while that pass is under way
+type heldStart struct {
+	*fakeKernel
+	gate    sync.Mutex
+	hold    bool
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (k *heldStart) AddRoute(route Route) error {
+	k.gate.Lock()
+	held := k.hold
+	k.hold = false
+	k.gate.Unlock()
+	if held {
+		close(k.reached)
+		<-k.release
+	}
+	return k.fakeKernel.AddRoute(route)
+}
+
+// An unsourced start queues its pass and returns, and until that pass ends the
+// record is the stopped pass's, which withdrew everything and failed nothing.
+// That record says it ran stopped, the reconciler reads enabled from the start
+// on, and the pass the start woke records a running pass, so a status can tell
+// a start that has had no pass of its own from one that has.
+func TestStartKeepsTheStoppedRecordUntilItsPassEnds(t *testing.T) {
+	tbl := Table{Reconcile: schema.Duration(time.Minute)}.Normalized()
+	table := netstack.NewRouteTable()
+	table.Set(netip.Prefix{}, prefix("10.0.0.0/8"), nil)
+	k := &heldStart{fakeKernel: newFakeKernel(t), reached: make(chan struct{}), release: make(chan struct{})}
+	r := newReconciler(tbl, Runtime{Interface: "ranet0"}, nil, table, k)
+	route := Route{Destination: prefix("10.0.0.0/8")}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+	release := sync.OnceFunc(func() { close(k.release) })
+	defer func() {
+		release()
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("run: %v", err)
+			}
+		case <-time.After(waitBudget):
+			t.Error("run did not return after cancellation")
+		}
+	}()
+	waitFor(t, func() bool { return k.has(route) && r.Stats().Installed == 1 })
+	if r.Stats().Stopped {
+		t.Fatal("the running pass recorded that it ran stopped")
+	}
+
+	r.SetEnabled(false)
+	waitFor(t, func() bool { return len(k.snapshot()) == 0 && r.Stats().Installed == 0 })
+	if stopped := r.Stats(); !stopped.Stopped || stopped.Err != "" || stopped.HeldUnknown || len(stopped.Owed) != 0 {
+		t.Fatalf("the stopped pass recorded %+v, want a withdrawal that failed nothing and says it ran stopped", stopped)
+	}
+
+	k.gate.Lock()
+	k.hold = true
+	k.gate.Unlock()
+	r.SetEnabled(true)
+	select {
+	case <-k.reached:
+	case <-time.After(waitBudget):
+		t.Fatal("the start woke no pass that adds its route")
+	}
+	if !r.Enabled() {
+		t.Error("the start read as stopped before its pass ended")
+	}
+	if last := r.Stats(); !last.Stopped {
+		t.Errorf("before the start's pass ended the record %+v did not say it ran stopped while the kernel held %v", last, k.snapshot())
+	}
+
+	release()
+	waitFor(t, func() bool { last := r.Stats(); return !last.Stopped && k.has(route) && last.Installed == 1 })
+}
+
 // a stop whose withdrawal failed is still a stop the reconciler owes
 // it tries again rather than recording the routes as gone
 // the sweep is a minute out

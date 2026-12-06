@@ -6,11 +6,29 @@ package client
 import (
 	"net/netip"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 )
+
+// kernelRendered is the Kernel row of status and the Kernel: note below the table, as RenderStatus prints them
+func kernelRendered(status control.Status) (row, note string) {
+	var out strings.Builder
+	control.RenderStatus(&out, status)
+	for line := range strings.Lines(out.String()) {
+		name, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch name {
+		case "Kernel":
+			row = strings.TrimSpace(value)
+		case "Kernel:":
+			note = strings.TrimSpace(value)
+		}
+	}
+	return row, note
+}
 
 // The control surface reports cap.exit's mode as the last pass ran it, each
 // forwarded link, skip and unaddressed family, and no mode at all in mode off.
@@ -83,7 +101,7 @@ func TestExitPathStatusCarriesEachState(t *testing.T) {
 func TestKernelStatusCarriesTheHeldCountOrThatItIsNotKnown(t *testing.T) {
 	table := kernel.Table{ID: kernel.DefaultTable, Proto: kernel.DefaultProtocol}
 	for _, stats := range []kernel.Stats{{Held: 2}, {HeldUnknown: true}} {
-		got := kernelStatusOf("table 200 protocol 155", table, stats)
+		got := kernelStatusOf("table 200 protocol 155", table, stats, true)
 		if got.Held != stats.Held || got.HeldUnknown != stats.HeldUnknown {
 			t.Errorf("the record %+v reports held %d, unknown %v", stats, got.Held, got.HeldUnknown)
 		}
@@ -94,7 +112,34 @@ func TestKernelStatusCarriesTheHeldCountOrThatItIsNotKnown(t *testing.T) {
 func TestKernelStatusCarriesTheWritesOwed(t *testing.T) {
 	table := kernel.Table{ID: kernel.DefaultTable, Proto: kernel.DefaultProtocol}
 	owed := []string{"delete the pair of 192.0.2.0/25 (32765, 32764)", "delete the refusal of 3fff::/21 (32765)"}
-	if got := kernelStatusOf("table 200 protocol 155", table, kernel.Stats{Owed: owed}); !reflect.DeepEqual(got.Owed, owed) || got.Held != 0 {
+	if got := kernelStatusOf("table 200 protocol 155", table, kernel.Stats{Owed: owed}, true); !reflect.DeepEqual(got.Owed, owed) || got.Held != 0 {
 		t.Errorf("the record owing %q reports %q and held %d", owed, got.Owed, got.Held)
+	}
+}
+
+// A start whose pass has not ended still holds the stopped pass's record, which
+// the Kernel row reads as no pass yet rather than ready with the reconciler not
+// disabled, while a stopped reconciler keeps that record's time and reads disabled
+func TestKernelStatusReadsAStoppedRecordAsNoPassOfAStart(t *testing.T) {
+	at := time.Now()
+	table := kernel.Table{ID: kernel.DefaultTable, Proto: kernel.DefaultProtocol}
+	for _, c := range []struct {
+		name    string
+		stats   kernel.Stats
+		enabled bool
+		ready   bool
+		note    string
+		passAt  time.Time
+	}{
+		{"start before its pass", kernel.Stats{At: at, Stopped: true}, true, false, "no pass yet", time.Time{}},
+		{"stopped reconciler", kernel.Stats{At: at, Stopped: true}, false, false, "reconciler disabled", at},
+		{"start after its pass", kernel.Stats{At: at}, true, true, "", at},
+	} {
+		status := kernelStatusOf("table 200 protocol 155", table, c.stats, c.enabled)
+		row, note := kernelRendered(control.Status{Kernel: status})
+		if strings.HasPrefix(row, "ready") != c.ready || note != c.note || !status.PassAt.Equal(c.passAt) || status.Disabled == c.enabled {
+			t.Errorf("%s: the Kernel row read %q with the note %q, pass_at %v and disabled %v, want ready %v, the note %q, pass_at %v and disabled %v",
+				c.name, row, note, status.PassAt, status.Disabled, c.ready, c.note, c.passAt, !c.enabled)
+		}
 	}
 }

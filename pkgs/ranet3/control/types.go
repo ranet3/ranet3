@@ -435,7 +435,8 @@ type KernelStatus struct {
 	Where    string `json:"where,omitempty"`
 	Table    uint32 `json:"table,omitempty"`
 	Protocol uint8  `json:"protocol,omitempty"`
-	// PassAt is zero until the first pass has run.
+	// PassAt is zero until the first pass has run, and from a start until the
+	// pass it wakes has ended.
 	PassAt    time.Time `json:"pass_at,omitzero"`
 	Installed int       `json:"installed"`
 	Skipped   int       `json:"skipped"`
