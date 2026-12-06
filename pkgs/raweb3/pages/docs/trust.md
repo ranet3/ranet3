@@ -92,8 +92,8 @@ directory on the signing machine named by `--mesh` under `--admin-dir`. The
 daemon does not read it. It holds:
 
 - `authority.pub`, the public keys that may sign the mesh, the init signer first
-- `authority.key`, the signer `--type` generated, absent when `--key` named a
-  signer that stays outside
+- `authority.key`, the signer init generated, `mldsa87` unless `--type` named
+  another, absent when `--key` named a signer that stays outside
 - `admin.json`, the backup and output directories init recorded
 - `publisher`, the first [publisher copy](#publisher-state)
 - `snapshots`, the default output directory, unless `--out-dir` named another
@@ -115,7 +115,7 @@ guard against that, as init's notice says. The admin state records the backup's
 path, and `trust sign --backup` names it for one call when the device is mounted
 elsewhere. An absent or empty backup stops issuance.
 
-The signer is the mesh's authority private key. A signer that `--type` generated
+The signer is the mesh's authority private key. A signer that init generated
 exists only in `authority.key`, so copy it once to offline storage, as init's
 notice says. Neither the admin state nor the backup copies it. With `--key` the
 key stays where it is, and each `trust sign` names it with `--key`.

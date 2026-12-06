@@ -223,17 +223,20 @@ takes.
   `.`, `_` or `-`, starting with a letter or digit. An admin state under the
   daemon's default `--state-dir` is refused.
 - `trust init` requires `--backup`, an existing directory for the second
-  publisher copy, and exactly one of `--type` (`ed25519`, `p256` or `p384`),
-  which generates a signer kept in the admin state, or `--key`, an existing
-  authority private key that stays outside it. Each `--authority`, a padded
-  base64 DER SubjectPublicKeyInfo, authorizes another signer of the mesh. It
-  creates the admin state and a UUIDv7 mesh identifier, signs height 1 and
-  writes it to `--out` or else `<height>.cose` in `--out-dir`, by default
-  `<admin state>/snapshots`. It records the backup and output directory, prints
-  the signer's public key for `auth.authority` to standard output and a backup
-  and recovery notice after the verified facts on standard error. On an existing
-  admin state it only delivers the recorded first snapshot again for an
-  identical request.
+  publisher copy. It generates a signer kept in the admin state, of `--type`
+  (`ed25519`, `p256`, `p384`, `mldsa44`, `mldsa65` or `mldsa87`) or else
+  `mldsa87`, unless `--key` names an existing authority private key that stays
+  outside it. `--type` and `--key` exclude each other. A build against the FIPS
+  140-3 module v1.0.0, which has no ML-DSA, refuses a new mesh with neither.
+  Each `--authority`, a padded base64 DER SubjectPublicKeyInfo, authorizes
+  another signer of the mesh. It creates the admin state and a UUIDv7 mesh
+  identifier, signs height 1 and writes it to `--out` or else `<height>.cose` in
+  `--out-dir`, by default `<admin state>/snapshots`. It records the backup and
+  output directory, prints the signer's public key for `auth.authority` to
+  standard output and a backup and recovery notice after the verified facts on
+  standard error. On an existing admin state it only delivers the recorded first
+  snapshot again for an identical request, which takes the admin state's own
+  signer when neither `--type` nor `--key` is given.
 - `trust sign` requires `--previous`, the expected parent, which must verify
   under an authority of the admin state and match its durable head. It signs
   with the admin state's signer, or with `--key` when its public half is one of

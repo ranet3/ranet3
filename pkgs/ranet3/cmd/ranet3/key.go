@@ -53,7 +53,7 @@ func keyCommandWithPublish(publish func(string, []byte, fs.FileMode) error) *cob
 	generate.Flags().StringVar(&keyType, "type", "", "Authority key type")
 	generate.Flags().StringVar(&output, "out", "", "New private key file")
 	generate.RegisterFlagCompletionFunc("type", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
-		return []string{"ed25519", "p256", "p384", "mldsa44", "mldsa65", "mldsa87"}, cobra.ShellCompDirectiveNoFileComp
+		return authorityTypes, cobra.ShellCompDirectiveNoFileComp
 	})
 	generate.MarkFlagFilename("out")
 	cmd.AddCommand(generate)
@@ -76,8 +76,12 @@ func generateKey(w io.Writer, keyType, output string, publish func(string, []byt
 	return err
 }
 
-// newGeneratedKey makes a key generate key: an ML-DSA set or a type of
-// newAuthorityKey, the only types trust init generates
+// authorityTypes is every type of authority key that key generate and trust
+// init make
+var authorityTypes = []string{"ed25519", "p256", "p384", "mldsa44", "mldsa65", "mldsa87"}
+
+// newGeneratedKey makes a new authority key of one of authorityTypes: an
+// ML-DSA set or a type of newAuthorityKey
 func newGeneratedKey(keyType string) (crypto.Signer, error) {
 	switch keyType {
 	case "mldsa44", "mldsa65", "mldsa87":

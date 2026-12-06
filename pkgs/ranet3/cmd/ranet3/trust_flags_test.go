@@ -26,7 +26,6 @@ func TestTrustSigningRequiresNamedSources(t *testing.T) {
 		{"sign mesh", []string{"sign", "--key", key, "--previous", parent, "--out", output}, "--mesh is required\n"},
 		{"sign previous", append([]string{"sign", "--key", key, "--out", output}, paths...), "--previous is required\n"},
 		{"init mesh", []string{"init", "--key", key, "--backup", backup, "--out", output}, "--mesh is required\n"},
-		{"init signer", []string{"init", "--mesh", "other", "--admin-dir", paths[1], "--backup", backup, "--out", output}, "--type or --key is required\n"},
 		{"init both signers", []string{"init", "--mesh", "other", "--admin-dir", paths[1], "--type", "ed25519", "--key", key, "--backup", backup, "--out", output}, "--type and --key exclude each other\n"},
 		{"init backup", []string{"init", "--mesh", "other", "--admin-dir", paths[1], "--key", key, "--out", output}, "--backup is required\n"},
 		{"mesh name", []string{"init", "--mesh", "../other", "--admin-dir", paths[1], "--key", key, "--backup", backup, "--out", output}, "--mesh \"../other\" is not 1 to 64 lowercase letters, digits, '.', '_' or '-' starting with a letter or digit\n"},

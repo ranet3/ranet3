@@ -46,14 +46,14 @@ func trustInitWithPublish(publish func(string, []byte, fs.FileMode) error) *cobr
 		},
 	}
 	admin.flags(command)
-	command.Flags().StringVar(&create.keyType, "type", "", "Type of a new signer kept in the admin state")
+	command.Flags().StringVar(&create.keyType, "type", "", "Type of a new signer kept in the admin state: ed25519, p256, p384, mldsa44, mldsa65 or mldsa87, by default "+defaultAuthorityType)
 	command.Flags().StringVar(&create.keyPath, "key", "", "Existing authority private key file, kept outside the admin state")
 	command.Flags().StringArrayVar(&create.authorities, "authority", nil, "Public key of another authorized signer as base64 DER SPKI")
 	command.Flags().StringVar(&create.backup, "backup", "", "Directory of the second publisher copy, recorded in the admin state")
 	command.Flags().StringVar(&create.outDir, "out-dir", "", "Output directory to record instead of the admin state's snapshots")
 	command.Flags().StringVar(&create.output, "out", "", "Signed output file instead of the recorded output directory")
 	command.RegisterFlagCompletionFunc("type", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
-		return []string{"ed25519", "p256", "p384"}, cobra.ShellCompDirectiveNoFileComp
+		return authorityTypes, cobra.ShellCompDirectiveNoFileComp
 	})
 	command.RegisterFlagCompletionFunc("authority", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 		return nil, cobra.ShellCompDirectiveNoFileComp
@@ -412,13 +412,29 @@ type meshCreation struct {
 	authorities                              []string
 }
 
+// defaultAuthorityType is the signer type init generates for a new mesh
+// without --type
+const defaultAuthorityType = "mldsa87"
+
+// newMeshSigner generates a new mesh's signer through generate, of keyType or
+// else of defaultAuthorityType. A build that cannot generate the default, as
+// against the FIPS 140-3 module v1.0.0 that has no ML-DSA, refuses a mesh
+// without --type rather than giving it a classical signer
+func newMeshSigner(keyType string, generate func(string) (crypto.Signer, error)) (crypto.Signer, error) {
+	if keyType != "" {
+		return generate(keyType)
+	}
+	signer, err := generate(defaultAuthorityType)
+	if err != nil {
+		return nil, fmt.Errorf("--type is required where the default %s is unavailable, and ed25519, p256 or p384 remain: %w", defaultAuthorityType, err)
+	}
+	return signer, nil
+}
+
 func initMesh(stdout, stderr io.Writer, input string, admin adminSelection, create meshCreation, publish func(string, []byte, fs.FileMode) error) error {
 	dir, err := admin.path()
 	if err != nil {
 		return err
-	}
-	if create.keyType == "" && create.keyPath == "" {
-		return errors.New("--type or --key is required")
 	}
 	if create.keyType != "" && create.keyPath != "" {
 		return errors.New("--type and --key exclude each other")
@@ -460,7 +476,7 @@ func initMesh(stdout, stderr io.Writer, input string, admin adminSelection, crea
 			return err
 		}
 	} else {
-		if signer, err = newAuthorityKey(create.keyType); err != nil {
+		if signer, err = newMeshSigner(create.keyType, newGeneratedKey); err != nil {
 			return err
 		}
 		var public []byte
@@ -586,6 +602,12 @@ func keyTypeName(key trust.AuthorityKey) string {
 		return "p256"
 	case -51:
 		return "p384"
+	case -48:
+		return "mldsa44"
+	case -49:
+		return "mldsa65"
+	case -50:
+		return "mldsa87"
 	default:
 		panic("unrecognized authority algorithm")
 	}
