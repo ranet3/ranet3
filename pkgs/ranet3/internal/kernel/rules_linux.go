@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 
 	"golang.org/x/sys/unix"
 	"ranet3.com/pkgs/ranet3/internal/netlink"
@@ -214,15 +215,45 @@ func (p *netlinkPlatform) ownedRule(held DumpedRule) (Rule, bool) {
 func (p *netlinkPlatform) AddRule(rule Rule) error {
 	_, err := p.conn.execute(unix.RTM_NEWRULE,
 		unix.NLM_F_CREATE|unix.NLM_F_EXCL|unix.NLM_F_ACK, p.ruleMessage(rule))
-	// EEXIST is a rule already in place under the same selectors, which a pass
-	// that raced its own notification reaches. The diff wanted it there.
+	// EEXIST says a rule stands that the kernel matches with this one, and it
+	// compares a prefix or a tos only where the add names one (rule_exists),
+	// so a rule of the same priority and action with a further selector
+	// refuses a broader add too. The add is done only where a dump then shows
+	// the rule itself, as after a pass that raced its own notification, and
+	// otherwise the rule is not known to stand.
 	if errors.Is(err, unix.EEXIST) {
+		held, dumpErr := p.holdsRule(rule)
+		if dumpErr != nil {
+			return fmt.Errorf("kernel: add rule %s: %w, and whether it stands is not known: %w", rule, err, dumpErr)
+		}
+		if !held {
+			return fmt.Errorf("kernel: add rule %s: %w, and the rules dumped after it lack it", rule, err)
+		}
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("kernel: add rule %s: %w", rule, err)
 	}
 	return nil
+}
+
+// holdsRule reports whether a dump of every rule shows rule as this file
+// writes it, the sourced priorities Rules leaves out among them.
+func (p *netlinkPlatform) holdsRule(rule Rule) (bool, error) {
+	body := make([]byte, sizeofFibRuleHdr)
+	body[0] = unix.AF_UNSPEC
+	replies, err := p.conn.execute(unix.RTM_GETRULE, unix.NLM_F_DUMP, body)
+	if err != nil {
+		return false, fmt.Errorf("kernel: dump rules: %w", err)
+	}
+	decoded, err := decodeRuleDump(replies)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(decoded, func(held DumpedRule) bool {
+		owned, ok := p.ownedRule(held)
+		return ok && owned == rule
+	}), nil
 }
 
 func (p *netlinkPlatform) DelRule(rule Rule) error {
