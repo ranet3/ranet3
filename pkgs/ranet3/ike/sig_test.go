@@ -5,6 +5,8 @@ package ike
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -374,5 +376,76 @@ func TestAuthUnmetNamesTheAuthTheListsLeaveOut(t *testing.T) {
 	}
 	if err := (&Session{}).AuthUnmet(); err != nil {
 		t.Errorf("a session no AUTH authenticated is unmet: %v", err)
+	}
+}
+
+// enrolledAs is the base64 SPKI DER under which a trust document enrolls the public half of key
+func enrolledAs(t *testing.T, key trust.DeviceSigner) string {
+	t.Helper()
+	der, err := x509.MarshalPKIXPublicKey(key.Public().Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(der)
+}
+
+// authNaming is an AUTH body of the Digital Signature method naming algorithm, by which the verifier is chosen before a signature is read
+func authNaming(algorithm trust.DeviceAlgorithm) []byte {
+	identifier := algorithmIdentifier(algorithm)
+	return append([]byte{AuthDigitalSignature, 0, 0, 0, byte(len(identifier))}, identifier...)
+}
+
+// a peer's AUTH is verified with the key its node's record in the trust document enrolls of the algorithm the AUTH names, looked up from the endpoint it presented, and only under an algorithm the sig list holds
+// a mixed record answers either AUTH with its key of that algorithm, Ed25519 whether the record holds it as its key or in its list, and an ML-DSA-only record its ML-DSA key
+// an AUTH the list leaves out, one of an algorithm or a set the record enrolls no key of, an endpoint the node does not list and a node enrolling no key are refused
+func TestPeerAuthIsVerifiedWithTheRecordKeyOfItsAlgorithm(t *testing.T) {
+	ed, ml44, ml65 := fixedKey(t, trust.Ed25519, 0x11), fixedKey(t, trust.MLDSA44, 0x22), fixedKey(t, trust.MLDSA65, 0x33)
+	preferring := sigLists(false, trust.MLDSA65, trust.Ed25519)
+	for _, test := range []struct {
+		name    string
+		key     *trust.DeviceSigner
+		keys    []trust.DeviceSigner
+		from    string
+		auth    trust.DeviceAlgorithm
+		lists   Suites
+		want    *trust.DeviceSigner
+		refusal string
+	}{
+		{"mixed record, Ed25519 AUTH", &ed, []trust.DeviceSigner{ml65}, "a", trust.Ed25519, preferring, &ed, ""},
+		{"mixed record, ML-DSA-65 AUTH", &ed, []trust.DeviceSigner{ml65}, "a", trust.MLDSA65, preferring, &ml65, ""},
+		{"mixed record, Ed25519 AUTH under required", &ed, []trust.DeviceSigner{ml65}, "a", trust.Ed25519, sigLists(true, trust.MLDSA65), nil, "signed under ed25519, which cap.crypto.ike.sig leaves out"},
+		{"Ed25519 in the keys list", nil, []trust.DeviceSigner{ed, ml65}, "a", trust.Ed25519, preferring, &ed, ""},
+		{"ML-DSA-only record", nil, []trust.DeviceSigner{ml65}, "a", trust.MLDSA65, preferring, &ml65, ""},
+		{"Ed25519-only record, ML-DSA-65 AUTH", &ed, nil, "a", trust.MLDSA65, preferring, nil, "its record enrolls no mldsa65 key"},
+		{"ML-DSA-44 record, ML-DSA-65 AUTH", nil, []trust.DeviceSigner{ml44}, "a", trust.MLDSA65, sigLists(false, trust.MLDSA44, trust.MLDSA65), nil, "its record enrolls no mldsa65 key"},
+		{"unlisted endpoint", &ed, []trust.DeviceSigner{ml65}, "b", trust.Ed25519, preferring, nil, "lists no endpoint"},
+		{"keyless record", nil, nil, "a", trust.Ed25519, preferring, nil, "enrolls no key"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			endpoint := "a"
+			node := trust.Node{Name: "example/member", Endpoints: []trust.Endpoint{{ID: &endpoint, Family: "ip4", Port: 443}}}
+			if test.key != nil {
+				enrolled := enrolledAs(t, *test.key)
+				node.Key = &enrolled
+			}
+			for _, key := range test.keys {
+				node.Keys = append(node.Keys, enrolledAs(t, key))
+			}
+			index, err := trust.NewIndex(trust.Document{Nodes: []trust.Node{node}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var verifier trust.DeviceVerifier
+			remotes, err := index.Keys(identity.MustParse("example/member").At(test.from))
+			if err == nil {
+				verifier, err = test.lists.verifier(remotes, authNaming(test.auth))
+			}
+			switch {
+			case test.want == nil && (err == nil || !strings.Contains(err.Error(), test.refusal)):
+				t.Errorf("the AUTH was answered with the %s key and %v, want a refusal naming %q", algorithmName(verifier.Algorithm), err, test.refusal)
+			case test.want != nil && (err != nil || !verifier.Equal(test.want.Public())):
+				t.Errorf("the AUTH was answered with the %s key and %v, want the record's %s key", algorithmName(verifier.Algorithm), err, algorithmName(test.want.Algorithm))
+			}
+		})
 	}
 }
