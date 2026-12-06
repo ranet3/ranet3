@@ -141,7 +141,8 @@ testers.runNixOSTest {
     # the tests and subtests that skip only on 6.1, which lacks the kernel feature each needs (persistent table flags,
     # receive steering's default mask, a set's size update, a connection limit in an interval set, a tun's UDP
     # segmentation offload), while every other kernel here must run and pass them, so the cover below passes over them
-    # on 6.1 alone, and they stay out of named, which holds no test that passed
+    # on 6.1 alone, and they stay out of named, which holds no test that passed, while the check after the runs holds
+    # each to a skip there
     lacking: dict[str, list[str]] = {
         "netlink-tests": [
             "TestNetlinkFallbackKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/an_empty_orphaned_persistent_table",
@@ -182,10 +183,11 @@ testers.runNixOSTest {
         ],
     }
     passed: dict[str, set[str]] = {binary: set() for binary in binaries}
+    skipped: dict[str, set[str]] = {binary: set() for binary in binaries}
 
     def ran(command):
         """runs command, a binary named as in binaries with its flags and maybe a namespace of its own, under -test.v in the binary's directory,
-        keeps each test and subtest it passed, and fails on a test it skipped that neither named nor lacking holds"""
+        keeps each test and subtest it passed or skipped, and fails on a test it skipped that neither named nor lacking holds"""
         binary = next(name for name in binaries if re.search(rf"(^| ){name}( |$)", command))
         path, directory = binaries[binary]
         out = machine.succeed(f"cd {directory} && {command.replace(binary, path + ' -test.v', 1)} 2>&1")
@@ -193,6 +195,7 @@ testers.runNixOSTest {
         passed[binary].update(re.findall(r"^\s*--- PASS: (\S+)", out, re.M))
         for name in re.findall(r"^\s*--- SKIP: (\S+)", out, re.M):
             assert name.split("/")[0] in named.get(binary, {}) or name in lacking.get(binary, []), f"{binary} skipped {name} under root:\n{out}"
+            skipped[binary].add(name)
 
     def pattern(command):
         """the -test.run pattern of command"""
@@ -228,6 +231,10 @@ testers.runNixOSTest {
         assert not unpassed, f"{binary} lists tests that passed in no run here: {unpassed}, and names {reasons}"
         stale = {name: reason for name, reason in reasons.items() if name not in listed or name in passed[binary]}
         assert not stale, f"{binary} names tests it does not list or that passed in a run here, against these reasons: {stale}"
+        # each name lacking holds on 6.1 is of a test the binary lists, skipped in a run here and passed in none, so one
+        # renamed, dropped from every run or passing there fails rather than standing as an allowance nothing takes up
+        unused = [name for name in lacking.get(binary, []) if name.split("/")[0] not in listed or name not in skipped[binary] or name in passed[binary]]
+        assert not unused, f"{binary} allows on 6.1 skips of tests it does not list, that skipped in no run here or that passed in one: {unused}"
         missing = [name for name in subtests.get(binary, []) if name not in passed[binary]]
         assert not missing, f"{binary} passed none of these subtests: {missing}"
 
