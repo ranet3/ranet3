@@ -100,12 +100,12 @@ daemon does not read it. It holds:
 
 Init creates the directory at mode 0700 and its files at mode 0600. Init and
 sign refuse an admin state whose path lies under the daemon's default state
-directory, by name, and sign refuses an admin state or a stored signer that
-group or other can access. Init refuses a name that already holds an admin
-state, except for an identical request, which delivers the recorded first
-snapshot again. If init stops before it records that snapshot, nothing was
-delivered and the admin state stays refused. Remove it and the backup's
-`journal` and `head`, then run init again.
+directory, by name or through a link, and sign refuses an admin state or a
+stored signer that group or other can access. Init refuses a name that already
+holds an admin state, except for an identical request, which delivers the
+recorded first snapshot again. If init stops before it records that snapshot,
+nothing was delivered and the admin state stays refused. Remove it and the
+backup's `journal` and `head`, then run init again.
 
 `--backup` names the second publisher copy, which must be a different directory
 from the first. Init and every signing write the journal and head to both copies

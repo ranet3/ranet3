@@ -387,3 +387,58 @@ func TestTrustAdminRefusesDaemonStateAndOpenModes(t *testing.T) {
 		t.Fatalf("sign after the modes were restored: %s %v", stderr, err)
 	}
 }
+
+// an admin state inside the daemon state is refused through a link as well,
+// where init would write its signer and publisher state through the link. A
+// link to / reaches the daemon state's parent on every host, whether the state
+// exists or not
+func TestTrustAdminRefusesDaemonStateThroughALink(t *testing.T) {
+	_, input, _ := trustSigningFixture(t)
+	top := filepath.Join(t.TempDir(), "top")
+	if err := os.Symlink(string(filepath.Separator), top); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(top, defaultStateDir)
+	dir := filepath.Join(root, "home")
+	_, before := os.Lstat(dir)
+	out, stderr, err := runTrustCommand("trust", "init", "--admin-dir", root, "--mesh", "home", "--type", "ed25519", "--backup", t.TempDir(), input)
+	if want := dir + ": an admin state stays outside the daemon state directory " + defaultStateDir + "\n"; err == nil || out != "" || stderr != want {
+		t.Fatalf("init under %s: stdout %q, stderr %q, error %v", root, out, stderr, err)
+	}
+	if _, after := os.Lstat(dir); os.IsNotExist(before) && !os.IsNotExist(after) {
+		t.Fatalf("a refused init created %s", dir)
+	}
+}
+
+// inside follows a link to the state itself and a link to a directory above
+// it, through a part of the path that does not exist yet, and a state not made
+// yet is reached through a link to its parent
+func TestTrustAdminInsideFollowsLinks(t *testing.T) {
+	base := t.TempDir()
+	state, alias, up := filepath.Join(base, "state"), filepath.Join(base, "alias"), filepath.Join(base, "up")
+	if err := os.Mkdir(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(state, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(base, up); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		path, parent string
+		inside       bool
+	}{
+		{alias, state, true},
+		{filepath.Join(alias, "home"), state, true},
+		{filepath.Join(alias, "admin", "home"), state, true},
+		{filepath.Join(up, "state", "home"), state, true},
+		{filepath.Join(up, "later", "home"), filepath.Join(base, "later"), true},
+		{filepath.Join(up, "state-admin", "home"), state, false},
+		{filepath.Join(up, "home"), state, false},
+	} {
+		if got := inside(test.path, test.parent); got != test.inside {
+			t.Errorf("inside(%s, %s) = %v, want %v", test.path, test.parent, got, test.inside)
+		}
+	}
+}

@@ -191,7 +191,7 @@ func (a adminSelection) path() (string, error) {
 		return "", fmt.Errorf("--admin-dir: %w", err)
 	}
 	dir := filepath.Join(root, a.mesh)
-	if within(dir, defaultStateDir) {
+	if inside(dir, defaultStateDir) {
 		return "", fmt.Errorf("%s: an admin state stays outside the daemon state directory %s", dir, defaultStateDir)
 	}
 	return dir, nil
@@ -202,6 +202,31 @@ func (a adminSelection) path() (string, error) {
 func within(path, parent string) bool {
 	relative, err := filepath.Rel(parent, path)
 	return err == nil && relative != ".." && !strings.HasPrefix(relative, "../")
+}
+
+// inside reports whether path is parent or lies under it, by name or once the
+// links in the part of each that exists are followed. A link to the daemon
+// state or to a directory above it names a place inside, and init would create
+// the admin state through it
+func inside(path, parent string) bool {
+	return within(path, parent) || within(resolved(path), resolved(parent))
+}
+
+// resolved is the absolute path with the links in its longest existing
+// leading part followed and the rest appended as written
+func resolved(path string) string {
+	rest := ""
+	for {
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			return filepath.Join(real, rest)
+		}
+		up := filepath.Dir(path)
+		if up == path {
+			return filepath.Join(path, rest)
+		}
+		rest = filepath.Join(filepath.Base(path), rest)
+		path = up
+	}
 }
 
 func validMeshName(name string) bool {
