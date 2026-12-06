@@ -225,11 +225,12 @@ func conntrackFlows(host egresstest.Host) ([]egresstest.Flow, error) {
 	return flows, nil
 }
 
-// ctnetlink's request that deletes entries and the attributes forgetConntrack
-// writes, as include/uapi/linux/netfilter/nfnetlink_conntrack.h numbers them,
+// ctnetlink's requests that read and delete entries and the attributes
+// forgetConntrack writes, as include/uapi/linux/netfilter/nfnetlink_conntrack.h numbers them,
 // and the filter's flag for the original source, as net/netfilter's
 // nf_internals.h does, which golang.org/x/sys/unix names none of
 const (
+	ctGet              = 1
 	ctDelete           = 2
 	ctaTupleOrig       = 1
 	ctaFilter          = 25
@@ -245,7 +246,10 @@ const (
 const forgetModule = "nf_conntrack_netlink"
 
 // forgetConntrack deletes every conntrack entry of host's namespace whose
-// original source is source, in one ctnetlink delete filtered on that source
+// original source is source, in one ctnetlink delete filtered on that source.
+// A kernel before 6.12 reads the tuple beside the filter as one entry's whole
+// tuple and refuses a source alone with EINVAL, so there it deletes each entry
+// a dump filtered on the source finds, by that entry's own tuple
 func forgetConntrack(host egresstest.Host, source netip.Addr) error {
 	family, kind := uint8(unix.AF_INET), uint16(ctaIPv4Source)
 	if source.Is6() {
@@ -261,7 +265,26 @@ func forgetConntrack(host egresstest.Host, source netip.Addr) error {
 		}
 		defer conn.Close()
 		_, err = conn.Execute(uint16(unix.NFNL_SUBSYS_CTNETLINK)<<8|ctDelete, unix.NLM_F_ACK, request)
-		return err
+		if !errors.Is(err, unix.EINVAL) {
+			return err
+		}
+		entries, err := conn.Execute(uint16(unix.NFNL_SUBSYS_CTNETLINK)<<8|ctGet, unix.NLM_F_DUMP, request)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			for attr, value := range entry.Attributes(nftables.SizeofNfgenmsg) {
+				if attr != ctaTupleOrig {
+					continue
+				}
+				one := netlink.PutAttr(nftables.PutNfgenmsg(nil, family), ctaTupleOrig|unix.NLA_F_NESTED, value)
+				// an entry that ended since the dump is gone already
+				if _, err := conn.Execute(uint16(unix.NFNL_SUBSYS_CTNETLINK)<<8|ctDelete, unix.NLM_F_ACK, one); err != nil && !errors.Is(err, unix.ENOENT) {
+					return err
+				}
+			}
+		}
+		return nil
 	})
 }
 
