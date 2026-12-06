@@ -54,7 +54,7 @@ func algorithmName(algorithm trust.DeviceAlgorithm) string {
 }
 
 // signer is the local key of the first algorithm of cap.crypto.ike.sig the peer's record also enrolls a key of, the one this end's AUTH is signed with
-// IKEv2 carries no signal of the algorithms a peer verifies that this end reads, and a key enrolled in the trust document is where the peer says it takes the algorithm
+// IKEv2 carries no signal of the algorithms a peer verifies that this end reads, and an enrolled key shows only that the peer holds it, so whether the peer takes the algorithm is its own sig list, which the rollout order keeps in step with this end's
 // draft-ietf-ipsecme-ikev2-pqc-auth-12 section 8: "When such authentication is optional, an implementation may use a traditional signature algorithm when a suitable PQC signature algorithm cannot be negotiated."
 func (s Suites) signer(locals []trust.DeviceSigner, remotes []trust.DeviceVerifier) (trust.DeviceSigner, error) {
 	for _, algorithm := range s.Sig() {

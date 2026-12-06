@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/identity"
@@ -263,8 +264,11 @@ func TestMixedSigListsMeetInTheRolloutOrderAndFailClosedOutOfIt(t *testing.T) {
 					waitFor(t, convergeBudget, "the answering end refusing the request's AUTH", recordedWith(refuser, "ike.handshake.failed", theirs))
 					waitFor(t, convergeBudget, "the dialer naming its refused AUTH", recordedWith(refused, "dial.failed", own))
 				}
-				if held := refuser.client.Sessions(); len(held) != 0 {
-					t.Errorf("the refusing end holds %+v", held)
+				// the dialer redials every pqRedial, so the refusing end is read across three of its attempts
+				for deadline := time.Now().Add(3 * pqRedial); time.Now().Before(deadline); time.Sleep(pqRedial / 10) {
+					if held := refuser.client.Sessions(); len(held) != 0 {
+						t.Fatalf("the refusing end holds %+v", held)
+					}
 				}
 			})
 		}
