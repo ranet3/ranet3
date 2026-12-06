@@ -261,6 +261,10 @@ type childRetirement struct {
 	spi       uint32
 	serial    uint64
 	expiresAt time.Time
+	// keyed is the replaced SA's kex record and suite names its ESP transforms
+	// pq required judges them until the drain ends, as the inbound keys take ESP until then
+	keyed keyedEntry
+	suite string
 }
 
 // RFC 7296 section 1.4.1: "When an SA is closed, both members of the pair MUST be closed (that is, deleted). Each endpoint MUST close its incoming SAs and allow the other endpoint to close the other SA in each pair."
@@ -386,7 +390,9 @@ func (s *Session) retireInboundLocked(spi uint32, serial uint64, replaced bool) 
 			until = s.retiringEnds
 		}
 		if time.Now().Before(until) {
-			s.retired = append(s.retired, childRetirement{spi, serial, until})
+			// a replaced SA is the retiring one, whose kex record it takes along
+			cipher, kex := childSuite(s.retiring, s.retiringKex.entry)
+			s.retired = append(s.retired, childRetirement{spi: spi, serial: serial, expiresAt: until, keyed: s.retiringKex, suite: Suite{ESPCipher: cipher, ESPKex: kex}.ESP()})
 			return nil
 		}
 	}

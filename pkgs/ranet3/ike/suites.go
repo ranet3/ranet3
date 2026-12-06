@@ -626,7 +626,8 @@ func keyedBy(keyed keyedEntry) string {
 var ErrPQUnmet = errors.New("ike: cap.crypto.ike.pq.kex required refuses the key exchanges of an SA the session holds")
 
 // PQUnmet names the SA of the session cap.crypto ike pq required refuses, nil while the lists in force require nothing or take every SA
-// the SAs are the IKE SA, the Child SA and the Child SA it replaced while that one still drains
+// the SAs are the IKE SA and each IKE SA the session retains, a replaced one or a simultaneous rekey's candidate
+// and the Child SA with the Child SA it replaced while that one drains, before its Delete and after it
 func (s *Session) PQUnmet() error {
 	if sa, suite, keys := s.pqUnmet(s.lists()); sa != "" {
 		return fmt.Errorf("%w: %s SA %s, keyed by %s", ErrPQUnmet, sa, suite, keys)
@@ -640,8 +641,13 @@ func (s *Session) pqUnmet(lists Suites) (sa, suite, keys string) {
 	if !lists.required {
 		return "", "", ""
 	}
-	if current := s.currentContext().suite; !lists.meetsIKE(current.entry()) {
-		return "ike", ikeSuite(current).IKE(), kexName(current.entry())
+	s.stateMu.RLock()
+	contexts := []*ikeContext{s.current, s.old, s.collision}
+	s.stateMu.RUnlock()
+	for _, ctx := range contexts {
+		if ctx != nil && !lists.meetsIKE(ctx.suite.entry()) {
+			return "ike", ikeSuite(ctx.suite).IKE(), kexName(ctx.suite.entry())
+		}
 	}
 	s.childMu.RLock()
 	defer s.childMu.RUnlock()
@@ -659,6 +665,14 @@ func (s *Session) pqUnmet(lists Suites) (sa, suite, keys string) {
 		if !lists.meetsChild(child.keyed.keying, child.keyed.entry) {
 			cipher, kex := childSuite(child.sa, child.keyed.entry)
 			return "child", Suite{ESPCipher: cipher, ESPKex: kex}.ESP(), keyedBy(child.keyed)
+		}
+	}
+	for _, drained := range s.retired {
+		if drained.keyed.spi != drained.spi {
+			return "child", drained.suite, "key exchanges no record names"
+		}
+		if !lists.meetsChild(drained.keyed.keying, drained.keyed.entry) {
+			return "child", drained.suite, keyedBy(drained.keyed)
 		}
 	}
 	return "", "", ""
