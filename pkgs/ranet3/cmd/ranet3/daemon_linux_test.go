@@ -30,6 +30,7 @@ import (
 	"runtime/debug"
 	"runtime/pprof"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1803,9 +1804,18 @@ func firstKernelError(text string) string {
 	return ""
 }
 
+// unverifiedSwitch leads the error of a start whose first pass left the kill switch not reading back as written, before the
+// switch's fault (startUnverified)
+const unverifiedSwitch = "kernel: the first pass left the kill switch not reading back as written, so the sourced start does not dial: "
+
+// routesHeld is the failure of a first pass that protects the routes while the kill switch does not read back as written, which
+// leaves them unchanged: a fresh start's first pass protects, and a restart's over the rules an earlier start left stages them
+const routesHeld = "kernel: leave routes unchanged until exit refusal is installed"
+
 // refused fails t unless the start code answers for exits 1, recording no start on bus and sending f's peer nothing past dialed,
-// and the first error line it logs for the kernel names fault
-func refused(t *testing.T, f *daemonFiles, bus *atomic.Pointer[events.Bus], code <-chan int, logged *lockedLog, dialed int64, fault string) {
+// and the first error line it logs for the kernel holds the kill switch's fault alone, followed by routesHeld where held. A pass
+// failure logged before that line fails t unless held and it is routesHeld, so the refusal rests on the switch alone.
+func refused(t *testing.T, f *daemonFiles, bus *atomic.Pointer[events.Bus], code <-chan int, logged *lockedLog, dialed int64, fault string, held bool) {
 	t.Helper()
 	if got := exited(t, code); got != 1 {
 		t.Errorf("the start exited %d, want 1", got)
@@ -1814,8 +1824,20 @@ func refused(t *testing.T, f *daemonFiles, bus *atomic.Pointer[events.Bus], code
 	if sent, started := f.dials.Load()-dialed, recorded(bus, "daemon.started"); sent != 0 || started != 0 {
 		t.Errorf("the start sent its peer %d datagrams and recorded %d starts, want neither", sent, started)
 	}
-	if line := firstKernelError(logged.String()); !strings.Contains(line, fault) {
-		t.Errorf("the start's first error for the kernel is %q, want it to name %q:\n%s", line, fault, logged.String())
+	text := logged.String()
+	line := firstKernelError(text)
+	want := unverifiedSwitch + fault
+	if held {
+		want += "\n" + routesHeld
+	}
+	if !strings.HasSuffix(line, " err="+strconv.Quote(want)+"\n") {
+		t.Errorf("the start's first error for the kernel is %q, want its error %q:\n%s", line, want, text)
+	}
+	prior, _, _ := strings.Cut(text, line)
+	for passed := range strings.Lines(prior) {
+		if strings.Contains(passed, `msg="kernel reconcile failed, retrying"`) && !(held && strings.Contains(passed, " err="+strconv.Quote(routesHeld)+" ")) {
+			t.Errorf("a pass failed before the refusal for a reason other than the kill switch: %s", passed)
+		}
 	}
 }
 
@@ -1892,8 +1914,8 @@ func warnLog(t *testing.T) *lockedLog {
 
 // A sourced first start under fallback = "none", over a namespace holding no rule of the reconciler's protocol, whose first pass
 // leaves the kill switch not reading back as written after its own write, a rule of another writer's reading a set that write
-// leaves, refuses to dial and exits 1 with the switch's fault in its error. Once that rule goes, the next start's first pass reads
-// the switch back holding and the start dials.
+// leaves, refuses to dial and exits 1 with the switch's fault leading its error, that pass failing only as its protection of the
+// routes gives (routesHeld). Once that rule goes, the next start's first pass reads the switch back holding and the start dials.
 func TestDaemonSourcedFirstStartRefusesAKillSwitchThatDoesNotReadBack(t *testing.T) {
 	ownNamespace(t, func(t *testing.T) {
 		logged := warnLog(t)
@@ -1901,7 +1923,7 @@ func TestDaemonSourcedFirstStartRefusesAKillSwitchThatDoesNotReadBack(t *testing
 		heal := readEarlierSet(t)
 		was := before(t)
 		var bus atomic.Pointer[events.Bus]
-		refused(t, f, &bus, runAsync(f, watched(&bus)), logged, 0, earlierSetFault)
+		refused(t, f, &bus, runAsync(f, watched(&bus)), logged, 0, earlierSetFault, true)
 		heal()
 		var healed atomic.Pointer[events.Bus]
 		stopRetiring(t, f, admitted(t, f, watched(&healed), &healed, kernel.FallbackHolding))
@@ -1937,7 +1959,7 @@ func TestDaemonSourcedRestartOverItsRulesRefusesAKillSwitchThatDoesNotReadBack(t
 		heal := readEarlierSet(t)
 		time.Sleep(daemonQuiet)
 		var second atomic.Pointer[events.Bus]
-		refused(t, f, &second, runAsync(f, watched(&second)), logged, f.dials.Load(), earlierSetFault)
+		refused(t, f, &second, runAsync(f, watched(&second)), logged, f.dials.Load(), earlierSetFault, false)
 		heal()
 		var healed atomic.Pointer[events.Bus]
 		stopRetiring(t, f, admitted(t, f, watched(&healed), &healed, kernel.FallbackHolding))
