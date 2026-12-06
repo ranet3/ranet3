@@ -179,7 +179,7 @@ func (p *netlinkPlatform) decodeRule(message netlink.Message) (Rule, bool) {
 
 func (p *netlinkPlatform) ownedRule(held DumpedRule) (Rule, bool) {
 	// a rule with a selector this file cannot write is never ours
-	// Linux matches an add with it where the add names no value of that selector
+	// an add naming no tos or dscp matches one holding either, and a delete matches one holding any
 	if held.Protocol != p.table.Proto || held.Priority == 0 || held.Unread != 0 {
 		return Rule{}, false
 	}
@@ -240,13 +240,7 @@ func (p *netlinkPlatform) AddRule(rule Rule) error {
 // holdsRule reports whether a dump of every rule shows rule as this file writes it
 // the dump holds the sourced priorities Rules leaves out
 func (p *netlinkPlatform) holdsRule(rule Rule) (bool, error) {
-	body := make([]byte, sizeofFibRuleHdr)
-	body[0] = unix.AF_UNSPEC
-	replies, err := p.conn.execute(unix.RTM_GETRULE, unix.NLM_F_DUMP, body)
-	if err != nil {
-		return false, fmt.Errorf("kernel: dump rules: %w", err)
-	}
-	decoded, err := decodeRuleDump(replies)
+	decoded, err := p.dumpRules()
 	if err != nil {
 		return false, err
 	}
@@ -256,7 +250,24 @@ func (p *netlinkPlatform) holdsRule(rule Rule) (bool, error) {
 	}), nil
 }
 
+// dumpRules reads every rule of every protocol in the order Linux matches them
+func (p *netlinkPlatform) dumpRules() ([]DumpedRule, error) {
+	body := make([]byte, sizeofFibRuleHdr)
+	body[0] = unix.AF_UNSPEC
+	replies, err := p.conn.execute(unix.RTM_GETRULE, unix.NLM_F_DUMP, body)
+	if err != nil {
+		return nil, fmt.Errorf("kernel: dump rules: %w", err)
+	}
+	return decodeRuleDump(replies)
+}
+
+// DelRule deletes rule unless a foreign rule its delete matches comes ahead of it
+// Linux deletes the first rule a delete matches, so that rule would go in place of this one
+// a dump that fails leaves the delete unscreened, as a blind withdrawal's take-back of a lookup needs it
 func (p *netlinkPlatform) DelRule(rule Rule) error {
+	if all, err := p.dumpRules(); err == nil && p.shadowed(all, rule) {
+		return fmt.Errorf("kernel: delete rule %s: a foreign rule the delete matches comes ahead of it", rule)
+	}
 	_, err := p.conn.execute(unix.RTM_DELRULE, unix.NLM_F_ACK, p.ruleMessage(rule))
 	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ESRCH) {
 		return nil
@@ -265,4 +276,30 @@ func (p *netlinkPlatform) DelRule(rule Rule) error {
 		return fmt.Errorf("kernel: delete rule %s: %w", rule, err)
 	}
 	return nil
+}
+
+// shadowed reports whether a foreign rule a delete of rule matches comes ahead of rule in all
+// a rule of ours a delete matches is left to the caller, as prune rereads after each delete
+func (p *netlinkPlatform) shadowed(all []DumpedRule, rule Rule) bool {
+	deleted := rule.dumped(p.table.Proto)
+	for _, held := range all {
+		if held == deleted {
+			return false
+		}
+		if _, ours := p.ownedRule(held); !ours && deleteMatches(held, deleted) {
+			return true
+		}
+	}
+	return false
+}
+
+// deleteMatches reports whether Linux takes held for a delete written as del
+// rule_find compares a selector only where the delete names it
+func deleteMatches(held, del DumpedRule) bool {
+	return held.Family == del.Family && held.Priority == del.Priority && held.Protocol == del.Protocol && held.Action == del.Action &&
+		(del.Table == 0 || held.Table == del.Table) &&
+		(!del.To.IsValid() || held.To == del.To) && (!del.From.IsValid() || held.From == del.From) &&
+		(del.IIF == "" || held.IIF == del.IIF) && (del.OIF == "" || held.OIF == del.OIF) &&
+		(del.FWMark == 0 || held.FWMark == del.FWMark) && (del.FWMask == 0 || held.FWMask == del.FWMask) &&
+		(!del.Suppress.set || held.Suppress == del.Suppress) && (!del.L3mdev || held.L3mdev)
 }

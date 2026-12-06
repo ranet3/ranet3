@@ -328,13 +328,20 @@ func TestDeleteTakesOnlyARuleHoldingEverySelectorOfTheDeletedOne(t *testing.T) {
 	})
 }
 
-// sent is the one message write sent for rule
+// sent is the one message write sent for rule, the dump a delete reads first aside
 func sent(ht *hegel.T, conn *fakeNetlink, write func(Rule) error, rule Rule) []byte {
 	conn.sent = nil
-	if err := write(rule); err != nil || len(conn.sent) != 1 {
-		ht.Fatalf("writing %s sent %d messages (err %v)", rule, len(conn.sent), err)
+	err := write(rule)
+	var writes [][]byte
+	for _, message := range conn.sent {
+		if message.kind != unix.RTM_GETRULE {
+			writes = append(writes, message.body)
+		}
 	}
-	return conn.sent[0].body
+	if err != nil || len(writes) != 1 {
+		ht.Fatalf("writing %s sent %d messages (err %v)", rule, len(writes), err)
+	}
+	return writes[0]
 }
 
 // holdsEverySelectorOf is whether rule holds, at deleted's priority and with
