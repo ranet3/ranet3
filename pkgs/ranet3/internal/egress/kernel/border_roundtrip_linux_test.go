@@ -632,6 +632,9 @@ func TestBorderRoundTripKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError(t *
 				Body: nftables.PutAttrBE32(netlink.PutAttrString(nftables.PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_TABLE_NAME, nftables.Table), unix.NFTA_TABLE_FLAGS, c.flags)}
 			if err := setter.Batch([]nftables.Request{made}); err != nil {
 				_ = setter.Close()
+				if errors.Is(err, unix.EOPNOTSUPP) && c.flags&persist != 0 {
+					t.Skipf("kernel does not support persistent table flags %#x: %v", c.flags, err)
+				}
 				t.Fatalf("make the table with flags %#x: %v", c.flags, err)
 			}
 			if c.live {

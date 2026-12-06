@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -970,6 +971,9 @@ func TestKernelExitDownNamesTheFlagOfItsTableMadeAgain(t *testing.T) {
 		defer setter.Close()
 		return setter.Batch([]nftables.Request{nftables.DeleteTable(unix.NFPROTO_INET, nftables.Table), made})
 	}); err != nil {
+		if errors.Is(err, unix.EOPNOTSUPP) {
+			t.Skipf("kernel does not support persistent table flags %#x: %v", owner|persist, err)
+		}
 		t.Fatalf("make the table again with the flags %#x: %v", owner|persist, err)
 	}
 	// a set the write would be refused on too, the flag named ahead of it
