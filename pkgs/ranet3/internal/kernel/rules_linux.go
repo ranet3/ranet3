@@ -178,7 +178,9 @@ func (p *netlinkPlatform) decodeRule(message netlink.Message) (Rule, bool) {
 }
 
 func (p *netlinkPlatform) ownedRule(held DumpedRule) (Rule, bool) {
-	if held.Protocol != p.table.Proto || held.Priority == 0 {
+	// a rule with a selector this file cannot write is never ours
+	// Linux matches an add with it where the add names no value of that selector
+	if held.Protocol != p.table.Proto || held.Priority == 0 || held.Unread != 0 {
 		return Rule{}, false
 	}
 	rule := Rule{
@@ -215,12 +217,10 @@ func (p *netlinkPlatform) ownedRule(held DumpedRule) (Rule, bool) {
 func (p *netlinkPlatform) AddRule(rule Rule) error {
 	_, err := p.conn.execute(unix.RTM_NEWRULE,
 		unix.NLM_F_CREATE|unix.NLM_F_EXCL|unix.NLM_F_ACK, p.ruleMessage(rule))
-	// EEXIST says a rule stands that the kernel matches with this one, and it
-	// compares a prefix or a tos only where the add names one (rule_exists),
-	// so a rule of the same priority and action with a further selector
-	// refuses a broader add too. The add is done only where a dump then shows
-	// the rule itself, as after a pass that raced its own notification, and
-	// otherwise the rule is not known to stand.
+	// EEXIST says only that a rule stands which the kernel matches with this one
+	// rule_exists compares a prefix or a tos only where the add names one
+	// so a rule with a further selector refuses a broader add too
+	// the add is done only where a dump shows the rule itself
 	if errors.Is(err, unix.EEXIST) {
 		held, dumpErr := p.holdsRule(rule)
 		if dumpErr != nil {
@@ -237,11 +237,8 @@ func (p *netlinkPlatform) AddRule(rule Rule) error {
 	return nil
 }
 
-// holdsRule reports whether a dump of every rule shows rule as this file
-// writes it, the sourced priorities Rules leaves out among them. A dumped rule
-// with a selector this file cannot write is never it, though ownedRule reads
-// it into the same Rule: Linux matches an add with such a rule where the add
-// names no value of that selector, a tos among them.
+// holdsRule reports whether a dump of every rule shows rule as this file writes it
+// the dump holds the sourced priorities Rules leaves out
 func (p *netlinkPlatform) holdsRule(rule Rule) (bool, error) {
 	body := make([]byte, sizeofFibRuleHdr)
 	body[0] = unix.AF_UNSPEC
@@ -255,7 +252,7 @@ func (p *netlinkPlatform) holdsRule(rule Rule) (bool, error) {
 	}
 	return slices.ContainsFunc(decoded, func(held DumpedRule) bool {
 		owned, ok := p.ownedRule(held)
-		return ok && held.Unread == 0 && owned == rule
+		return ok && owned == rule
 	}), nil
 }
 

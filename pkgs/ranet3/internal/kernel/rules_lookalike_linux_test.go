@@ -18,9 +18,10 @@ import (
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
-// lookalikeRules is a rule table behind the netlink platform's rule writes and dumps. It answers the add of a body it holds with
-// EEXIST, and where it holds lookalike, a rule Linux matches with broad on the selectors broad names alone (rule_exists), the add
-// of broad too, without taking either
+// lookalikeRules is a rule table behind the netlink platform's rule writes and dumps
+// an add of a body it holds draws EEXIST
+// so does an add of broad while it holds lookalike, as rule_exists matches the two
+// neither add goes in
 type lookalikeRules struct {
 	held             [][]byte
 	broad, lookalike []byte
@@ -67,14 +68,13 @@ func (c *lookalikeRules) link(uint32, string) (linkInfo, error) { return linkInf
 
 func (c *lookalikeRules) Close() error { return nil }
 
-// lookalikeKernel is the recording fake with its rules on a netlink platform over lookalikeRules, noting each route write it
-// takes while a refusal of refusals does not stand
+// lookalikeKernel is the recording fake with its rules on a netlink platform
+// early holds each route write it took while stands reported false
 type lookalikeKernel struct {
 	*recordingKernel
-	plat     *netlinkPlatform
-	conn     *lookalikeRules
-	refusals [][]byte
-	early    []string
+	plat   *netlinkPlatform
+	stands func() bool
+	early  []string
 }
 
 func (k *lookalikeKernel) Rules() ([]Rule, error)  { return k.plat.Rules() }
@@ -94,73 +94,117 @@ func (k *lookalikeKernel) DelRoute(route Route) error {
 }
 
 func (k *lookalikeKernel) wrote(err error, what string) {
-	if err == nil && slices.ContainsFunc(k.refusals, func(refusal []byte) bool { return !k.conn.holds(refusal) }) {
+	if err == nil && !k.stands() {
 		k.early = append(k.early, what)
 	}
 }
 
-// A reload that deletes capturing defaults under a new refusal writes no route while the broad 5450 of lo it adds does not stand,
-// where a 5450 of lo with a further selector another writer put in between the passes makes Linux answer that add with EEXIST,
-// in a pass that cannot list the rules and adds it blind and in one that can
+// loRefusals is the broad 5450 of lo in each family
+func loRefusals() []Rule {
+	return []Rule{
+		{Family: FamilyIPv4, Priority: priorityRefused, IIF: linuxLoopback, action: actionUnreachable},
+		{Family: FamilyIPv6, Priority: priorityRefused, IIF: linuxLoopback, action: actionUnreachable},
+	}
+}
+
+// lookalikeReload runs a mode 2 pass on k, then between and after the passes
+// lookalike puts a 5450 lookalike on the rules and gone takes it away
+// it reloads to mode 3 and runs the pass the lookalike meets, then a pass after it is gone
+// that pass writes routes only once both refusals stand and deletes the capturing defaults
+func lookalikeReload(t *testing.T, k *lookalikeKernel, lookalike, gone func()) error {
+	t.Helper()
+	table := netstack.NewRouteTable()
+	r := newReconciler(Table{}.WithMode(&ExitMode{}).Normalized(), Runtime{Interface: "ranet0", Overlay: steeredOverlay, Sessions: func() int { return 1 }}, nil, table, k)
+	for _, entry := range learnedDefaults() {
+		table.Set(entry.source, entry.destination, entry.value)
+	}
+	if err := r.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	old := countedHeld(k.fakeKernel, steeredOverlay)
+	if len(old) == 0 {
+		t.Fatal("mode 2 holds no capturing route")
+	}
+	lookalike()
+	k.early = nil
+	if err := r.SetTable(modeThree(exitSID), steeredOverlay, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !r.adopt() {
+		t.Fatal("the reload was not adopted")
+	}
+	met := r.reconcile()
+	if len(k.early) > 0 {
+		t.Errorf("the pass wrote %q while the broad 5450 did not stand", k.early)
+	}
+	if got := countedHeld(k.fakeKernel, steeredOverlay); !k.stands() && !slices.Equal(got, old) {
+		t.Errorf("the pass changed the capturing routes from %v to %v while the broad 5450 did not stand", old, got)
+	}
+	gone()
+	k.early = nil
+	if err := r.reconcile(); err != nil {
+		t.Errorf("the pass after the lookalike went: %v", err)
+	}
+	if len(k.early) > 0 {
+		t.Errorf("the pass after the lookalike went wrote %q before the broad 5450 stood", k.early)
+	}
+	if !k.stands() || slices.Equal(countedHeld(k.fakeKernel, steeredOverlay), old) {
+		t.Errorf("the pass after the lookalike went left the broad 5450 standing %t and the capturing routes %v", k.stands(), countedHeld(k.fakeKernel, steeredOverlay))
+	}
+	return met
+}
+
+// a reload that deletes capturing defaults under a new refusal writes no route while the broad 5450 of lo does not stand
+// a 5450 of lo with a further selector makes Linux refuse the broad add with EEXIST
+// the pass adds the broad rule blind where it cannot list the rules
+// it lists the lookalike where it can, a destination or a tos
 func TestRefusalAddOverALookalikeWritesNoRoute(t *testing.T) {
 	for _, row := range []struct {
-		name     string
-		unlisted bool
+		name          string
+		unlisted, tos bool
 	}{
 		{name: "rules unlisted", unlisted: true},
 		{name: "rules listed"},
+		{name: "tos lookalike listed", tos: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			conn := &lookalikeRules{}
 			plat := &netlinkPlatform{table: Table{Proto: DefaultProtocol}, conn: conn}
-			k := &lookalikeKernel{recordingKernel: newRecording(t), plat: plat, conn: conn}
-			for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
-				k.refusals = append(k.refusals, plat.ruleMessage(Rule{Family: family, Priority: priorityRefused, IIF: linuxLoopback, action: actionUnreachable}))
+			var refusals [][]byte
+			for _, rule := range loRefusals() {
+				refusals = append(refusals, plat.ruleMessage(rule))
 			}
-			conn.broad = k.refusals[0]
+			k := &lookalikeKernel{recordingKernel: newRecording(t), plat: plat, stands: func() bool {
+				return !slices.ContainsFunc(refusals, func(refusal []byte) bool { return !conn.holds(refusal) })
+			}}
+			conn.broad = refusals[0]
 			conn.lookalike = plat.ruleMessage(Rule{Family: FamilyIPv4, Priority: priorityRefused, IIF: linuxLoopback, To: schema.MustPrefix("198.51.100.0/24"), action: actionUnreachable})
-			table := netstack.NewRouteTable()
-			r := newReconciler(Table{}.WithMode(&ExitMode{}).Normalized(), Runtime{Interface: "ranet0", Overlay: steeredOverlay, Sessions: func() int { return 1 }}, nil, table, k)
-			for _, entry := range learnedDefaults() {
-				table.Set(entry.source, entry.destination, entry.value)
+			if row.tos {
+				conn.lookalike = slices.Clone(conn.broad)
+				conn.lookalike[3] = 0x10
 			}
-			if err := r.reconcile(); err != nil {
-				t.Fatal(err)
-			}
-			old := countedHeld(k.fakeKernel, steeredOverlay)
-			if len(old) == 0 {
-				t.Fatal("mode 2 holds no capturing route")
-			}
-			conn.held = append(conn.held, conn.lookalike)
-			conn.failDump = row.unlisted
-			k.early = nil
-			if err := r.SetTable(modeThree(exitSID), steeredOverlay, nil); err != nil {
-				t.Fatal(err)
-			}
-			if !r.adopt() {
-				t.Fatal("the reload was not adopted")
-			}
-			if err := r.reconcile(); err == nil {
+			met := lookalikeReload(t, k, func() {
+				conn.held = append(conn.held, conn.lookalike)
+				conn.failDump = row.unlisted
+			}, func() {
+				conn.held = slices.DeleteFunc(conn.held, func(held []byte) bool { return bytes.Equal(held, conn.lookalike) })
+				conn.failDump = false
+			})
+			if met == nil {
 				t.Error("the pass whose broad 5450 met the lookalike reported no error")
 			}
 			if conn.refused == 0 {
-				t.Fatal("the pass never added the broad 5450 beside the lookalike")
-			}
-			if len(k.early) > 0 {
-				t.Errorf("the pass wrote %q while the broad 5450 did not stand", k.early)
-			}
-			if got := countedHeld(k.fakeKernel, steeredOverlay); !slices.Equal(got, old) {
-				t.Errorf("the pass changed the capturing routes from %v to %v while the broad 5450 did not stand", old, got)
+				t.Error("the pass never added the broad 5450 beside the lookalike")
 			}
 		})
 	}
 }
 
-// a rule add Linux answers with EEXIST is done only where the rules dumped after it show the rule asked for itself: not beside a
-// lookalike whose further selector this file cannot write, a tos, which the dump reads into the same rule, and so where the dump
-// shows the rule exactly
+// a rule add Linux answers with EEXIST is done only where a dump shows the rule asked for itself
+// a lookalike with a tos, a selector this file cannot write, is not that rule
+// the rule exactly as written is
 func TestRuleAddOverAStandingRuleIsDoneOnlyForItself(t *testing.T) {
-	broad := Rule{Family: FamilyIPv4, Priority: priorityRefused, IIF: linuxLoopback, action: actionUnreachable}
+	broad := loRefusals()[0]
 	for _, row := range []struct {
 		name   string
 		unread bool
