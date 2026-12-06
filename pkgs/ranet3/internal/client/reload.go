@@ -607,7 +607,7 @@ func sameEgress(old, next *config.Config) bool {
 	return reflect.DeepEqual(normalize(old.Egress()), normalize(next.Egress()))
 }
 
-// sameCrypto compares the timers and the window a session captures when it is created
+// sameCrypto compares the timers, the Child SA byte cap and the window a session captures when it is created
 // as a session reads them
 // so an omitted interval and one spelled out as its own default are no change
 // the lists reload in place
@@ -615,6 +615,7 @@ func sameEgress(old, next *config.Config) bool {
 func sameCrypto(old, next *config.Config) bool {
 	a, b := old.Crypto(), next.Crypto()
 	return a.ChildInterval() == b.ChildInterval() &&
+		a.ChildByteLimit() == b.ChildByteLimit() &&
 		a.IKEInterval() == b.IKEInterval() &&
 		a.Margin() == b.Margin() &&
 		a.Jitter() == b.Jitter() &&

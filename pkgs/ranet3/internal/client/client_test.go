@@ -24,6 +24,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -713,6 +714,9 @@ func TestReloadRefusesChangesItCannotApply(t *testing.T) {
 		"cap.crypto rekey child": func(c *config.Config) {
 			c.Cap.Crypto = &ike.Crypto{Rekey: ike.Rekey{Child: durationOf(2 * ike.DefaultChildRekey)}}
 		},
+		"cap.crypto rekey bytes": func(c *config.Config) {
+			c.Cap.Crypto = &ike.Crypto{Rekey: ike.Rekey{Bytes: 1 << 30}}
+		},
 		"cap.crypto rekey ike": func(c *config.Config) {
 			c.Cap.Crypto = &ike.Crypto{Rekey: ike.Rekey{IKE: durationOf(2 * ike.DefaultIKERekey)}}
 		},
@@ -740,11 +744,59 @@ func TestReloadRefusesChangesItCannotApply(t *testing.T) {
 			}
 		})
 	}
+	// a Child SA keeps the byte cap it was installed under, so taking the cap away needs a restart as adding one does
+	capped := *base
+	capped.Cap.Crypto = &ike.Crypto{Rekey: ike.Rekey{Bytes: 1 << 30}}
+	if err := reloadable(&capped, base); err == nil {
+		t.Error("removing cap.crypto.rekey.bytes was accepted")
+	}
 	unchanged := *base
 	unchanged.Dial.To = []identity.Identity{identity.MustParse("example/a")}
 	if err := reloadable(base, &unchanged); err != nil {
 		t.Fatalf("adding a peer was refused: %v", err)
 	}
+}
+
+// every field of cap.crypto a session captures is refused by a reload, so a field added later cannot slip past sameCrypto
+// the lists reload in place, and 7777 as a count or in seconds is no field's default
+func TestReloadRefusesEveryCapturedCryptoField(t *testing.T) {
+	base := &config.Config{
+		Node: identity.MustParse("example/node"),
+		Link: config.Link{Port: 13000, Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}}},
+	}
+	inPlace := map[string]bool{"IKE": true, "ESP": true}
+	var walk func(path string, index []int, typ reflect.Type)
+	walk = func(path string, index []int, typ reflect.Type) {
+		for i := range typ.NumField() {
+			field, at := typ.Field(i), append(slices.Clone(index), i)
+			switch {
+			case len(index) == 0 && inPlace[field.Name]:
+			case field.Type.Kind() == reflect.Struct:
+				walk(path+field.Name+".", at, field.Type)
+			default:
+				crypto := ike.Crypto{}
+				leaf := reflect.ValueOf(&crypto).Elem().FieldByIndex(at)
+				if leaf.Kind() == reflect.Pointer {
+					leaf.Set(reflect.New(leaf.Type().Elem()))
+					leaf = leaf.Elem()
+				}
+				switch leaf.Kind() {
+				case reflect.Int64:
+					leaf.SetInt(int64(7777 * time.Second))
+				case reflect.Uint32, reflect.Uint64:
+					leaf.SetUint(7777)
+				default:
+					t.Fatalf("cap.crypto %s%s is a %s this test cannot set", path, field.Name, leaf.Kind())
+				}
+				next := *base
+				next.Cap.Crypto = &crypto
+				if err := reloadable(base, &next); err == nil {
+					t.Errorf("a reload that set cap.crypto %s%s was accepted", path, field.Name)
+				}
+			}
+		}
+	}
+	walk("", nil, reflect.TypeFor[ike.Crypto]())
 }
 
 // The babel intervals default inside the speaker rather than in
