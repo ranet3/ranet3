@@ -35,7 +35,12 @@ import (
 // and that is not a failure
 // any other end it returns as a *servedEnd
 func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.ChildSA, local, remote identity.Identity, key trustdoc.DeviceVerifier, dialed bool) error {
-	defer sess.Mux().Close()
+	// a session's ESP keys live in its tunnel alone, which reads only from this mux
+	// so once the mux closed no key under its SPIs is reachable, and the hub may give each to another session
+	defer func() {
+		_ = sess.Mux().Close()
+		sess.Mux().ReleaseESP()
+	}()
 	sessionName := identity.Path(remote, local)
 	// read before adopt publishes the session
 	// after that a rekey may replace the Child SA
@@ -427,6 +432,8 @@ func closeSession(sess *ike.Session) {
 	case <-timer.C:
 	}
 	_ = sess.Mux().Close()
+	// as at the end of serveSession, no key under the mux's SPIs is reachable once it closed
+	sess.Mux().ReleaseESP()
 }
 
 // liveSessionView is one entry of the set, copied out so that a caller reads

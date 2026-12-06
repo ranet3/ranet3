@@ -1055,6 +1055,8 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 		endWait()
 		_ = sess.deleteAuthenticatedIKE()
 		mux.Close()
+		// no handler holds keys of a session never handed over
+		mux.ReleaseESP()
 		return nil, ctx.Err()
 	}
 	sess.noteEstablished()

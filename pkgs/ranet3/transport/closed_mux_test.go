@@ -1,0 +1,124 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+package transport
+
+import (
+	"encoding/binary"
+	"net"
+	"runtime"
+	"testing"
+	"time"
+	"weak"
+)
+
+const (
+	// closedMuxes is how many muxes the test fills and closes, each with the ESP SPI closedMuxSPI plus its index
+	// and each retires closedMuxReplacedSPI plus its index on the way, as a rekey retires the SA it replaced
+	closedMuxes          = 4
+	closedMuxSPI         = 0x10000
+	closedMuxReplacedSPI = 0x20000
+	// retainedDatagramBytes puts each datagram alone in its receive buffer, which its batch then holds whole
+	retainedDatagramBytes = 40000
+	// closedMuxWait bounds each wait for the receive loop to take what was sent, and closedMuxPoll spaces its looks
+	closedMuxWait = 20 * time.Second
+	closedMuxPoll = time.Millisecond
+)
+
+// a mux that closes as a session's end closes it, its ESP SPI still registered and its receive queue full and undrained, keeps its SPI reserved
+// the hub holds nothing of the mux for it, so once the session lets go of the mux neither it nor the receive buffers its queue holds is reachable
+// an SPI a rekey retired while the mux was open is reserved by nothing
+func TestHubKeepsNoClosedMuxOrItsQueue(t *testing.T) {
+	network := NewMemoryNetwork()
+	hub, err := network.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	peer, err := network.ListenUDP(net.IPv4(198, 51, 100, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	to := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: int(hub.port)}
+	closed := make([]weak.Pointer[Mux], closedMuxes)
+	for i := range closed {
+		closed[i] = fillAndClose(t, hub, peer, to, uint32(closedMuxReplacedSPI+i), uint32(closedMuxSPI+i))
+	}
+	// the receive loop holds the muxes of its last read until its next, so one more read lets go of the last
+	if _, err := peer.WriteToUDP([]byte{natKeepaliveByte}, to); err != nil {
+		t.Fatal(err)
+	}
+	waitClosedMux(t, "the receive loop to read a keepalive", func() bool { return hub.Keepalives() == 1 })
+	runtime.GC()
+	runtime.GC()
+	kept := 0
+	for _, m := range closed {
+		if m.Value() != nil {
+			kept++
+		}
+	}
+	if kept != 0 {
+		t.Fatalf("%d of %d closed muxes with a full receive queue are still reachable", kept, closedMuxes)
+	}
+	next, err := hub.NewMux(net.IPv4(198, 51, 100, 2), 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	for i := range closed {
+		if err := next.RegisterESP(uint32(closedMuxSPI + i)); err == nil {
+			t.Errorf("ESP SPI %08x was taken while its keys were not confirmed removed", closedMuxSPI+i)
+		}
+		if err := next.RegisterESP(uint32(closedMuxReplacedSPI + i)); err != nil {
+			t.Errorf("ESP SPI %08x a rekey retired on an open mux stayed reserved: %v", closedMuxReplacedSPI+i, err)
+		}
+	}
+}
+
+// fillAndClose registers replaced and spi on a new mux of hub and retires replaced, as a rekey does, sends spi ESP from peer until the queue refuses, and closes the mux undrained with spi registered
+// it hands back a weak pointer alone, so nothing of the test holds the mux
+func fillAndClose(t *testing.T, hub *Hub, peer *MemoryConn, to *net.UDPAddr, replaced, spi uint32) weak.Pointer[Mux] {
+	t.Helper()
+	at := peer.LocalAddr().(*net.UDPAddr)
+	m, err := hub.NewMux(at.IP, at.Port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, held := range []uint32{replaced, spi} {
+		if err := m.RegisterESP(held); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.UnregisterESP(replaced)
+	payload := make([]byte, retainedDatagramBytes)
+	binary.BigEndian.PutUint32(payload, spi)
+	// twice what the byte bound holds, each datagram charged its whole receive buffer
+	const sent = 2 * espHeldBytes / readBufferSize
+	dropped := hub.Dropped()
+	for range sent {
+		if _, err := peer.WriteToUDP(payload, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// each datagram is either charged to the queue or refused
+	waitClosedMux(t, "the receive loop to take every datagram", func() bool {
+		return m.espHeld.Load()+int64(hub.Dropped()-dropped)*readBufferSize == sent*readBufferSize
+	})
+	if hub.Dropped() == dropped {
+		t.Fatal("the queue took every datagram, so it never filled")
+	}
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return weak.Make(m)
+}
+
+func waitClosedMux(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(closedMuxWait); !done(); time.Sleep(closedMuxPoll) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}

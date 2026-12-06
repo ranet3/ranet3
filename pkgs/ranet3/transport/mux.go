@@ -134,9 +134,12 @@ type Hub struct {
 	scanned atomic.Int64
 	// retired are the ESP SPIs a mux let go of, by UnregisterESP or Close, with when on the clock reported reads, under mu
 	retired map[uint32]int64
-	// unconfirmed reserves SPIs whose last mux closed before key removal was confirmed
-	// only the same mux can release its reservation after successful cleanup
-	unconfirmed map[uint32]*Mux
+	// unconfirmed reserves SPIs whose last mux closed before key removal was confirmed, under that mux's serial
+	// only the same mux can release its reservation after successful cleanup, with UnregisterESP or ReleaseESP
+	// a serial keeps nothing of the mux reachable, so a closed mux and its receive queue go with the session that held them
+	unconfirmed map[uint32]uint64
+	// serial is the last serial a mux took, under mu
+	serial uint64
 }
 
 // spiTables maps each registered SPI to its mux, for the receive loops to demultiplex by
@@ -396,6 +399,8 @@ func (h *Hub) newMux(endpoint Endpoint, dialed bool) (*Mux, error) {
 		h.mu.Unlock()
 		return nil, fmt.Errorf("transport: hub closed")
 	}
+	h.serial++
+	m.serial = h.serial
 	h.muxes[m] = struct{}{}
 	h.mu.Unlock()
 	return m, nil
@@ -752,6 +757,10 @@ type Mux struct {
 	pair atomic.Pointer[pair]
 	// invalidSPI holds an SPI no mux holds that ESP from m's destination carried, for the session to tell its peer of
 	invalidSPI chan uint32
+	// serial names m in the hub's reservations, and no other mux of the hub takes it
+	serial uint64
+	// released says m's owner confirmed the keys of its ESP SPIs removed, under the hub's mu
+	released bool
 }
 
 // hasRoomForESP is consulted before a batch takes its blocks. dispatchESP
@@ -872,7 +881,7 @@ func (m *Mux) RegisterESP(spi uint32) error {
 	if owner == m {
 		return nil
 	}
-	if m.hub.unconfirmed[spi] != nil {
+	if _, held := m.hub.unconfirmed[spi]; held {
 		return fmt.Errorf("transport: ESP SPI %08x awaits key removal", spi)
 	}
 	if owner != nil {
@@ -892,7 +901,7 @@ func (m *Mux) UnregisterESP(spi uint32) {
 	defer m.hub.mu.Unlock()
 	tables := m.hub.tables.Load()
 	if tables.esp[spi] != m {
-		if m.hub.unconfirmed[spi] == m {
+		if m.hub.unconfirmed[spi] == m.serial {
 			delete(m.hub.unconfirmed, spi)
 		}
 		return
@@ -904,6 +913,15 @@ func (m *Mux) UnregisterESP(spi uint32) {
 	now := int64(time.Since(m.hub.started))
 	m.hub.forgetRetired(now)
 	m.hub.retired[spi] = now
+}
+
+// ReleaseESP confirms the keys of every ESP SPI m holds at its close removed, as UnregisterESP confirms one, so another mux may register them
+// a Close still on its way when it runs reserves none of them
+func (m *Mux) ReleaseESP() {
+	m.hub.mu.Lock()
+	defer m.hub.mu.Unlock()
+	m.released = true
+	maps.DeleteFunc(m.hub.unconfirmed, func(_ uint32, serial uint64) bool { return serial == m.serial })
 }
 
 // InvalidSPI carries an SPI that ESP from m's destination named and no mux of the hub holds, for the session to tell its peer of
@@ -1158,10 +1176,13 @@ func (m *Mux) Close() error {
 		if owner == m {
 			delete(next.esp, spi)
 			m.hub.retired[spi] = now
-			if m.hub.unconfirmed == nil {
-				m.hub.unconfirmed = make(map[uint32]*Mux)
+			if m.released {
+				continue
 			}
-			m.hub.unconfirmed[spi] = m
+			if m.hub.unconfirmed == nil {
+				m.hub.unconfirmed = make(map[uint32]uint64)
+			}
+			m.hub.unconfirmed[spi] = m.serial
 		}
 	}
 	m.hub.tables.Store(&next)

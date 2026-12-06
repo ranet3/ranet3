@@ -398,6 +398,8 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	defer func() {
 		if err != nil {
 			_ = mux.Close()
+			// no handler holds keys of a session never handed over
+			mux.ReleaseESP()
 		}
 	}()
 	stopCancel := context.AfterFunc(ctx, func() { _ = mux.Close() })

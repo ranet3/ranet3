@@ -238,6 +238,50 @@ func testCanceledInitiatorDeletesTheSAItsResponderEstablished(t *testing.T) {
 	}
 }
 
+// a canceled initiator whose IKE_AUTH was answered hands no session over, so its hub lets go of the ESP SPI it took for the Child SA the answer made
+func TestCanceledInitiatorFreesTheChildSPIOfItsAnswer(t *testing.T) {
+	bubble.Run(testCanceledInitiatorFreesTheChildSPIOfItsAnswer)(t)
+}
+
+func testCanceledInitiatorFreesTheChildSPIOfItsAnswer(t *testing.T) {
+	ctx, h := canceledHarness(t, func() bool { return true })
+	// the responder's Child SA sends to the SPI the initiator took
+	taken := make(chan uint32, 1)
+	run, stop := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		select {
+		case held := <-h.sessions:
+			<-h.identities
+			taken <- held.Child().RemoteSPI
+			_ = held.Run(run)
+		case <-run.Done():
+		}
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-ended
+	})
+	if _, err := InitiateContext(ctx, h.peerConfig()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the canceled handshake returned %v, want the cancel", err)
+	}
+	var spi uint32
+	select {
+	case spi = <-taken:
+	case <-time.After(answerBudget):
+		t.Fatal("the responder established no session for the canceled initiator")
+	}
+	next, err := h.initiator.NewMux(net.IPv4(127, 0, 0, 1), 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if err := next.RegisterESP(spi); err != nil {
+		t.Errorf("the canceled handshake's ESP SPI %08x stayed reserved: %v", spi, err)
+	}
+}
+
 func serveResponder(t *testing.T, h *responderHarness) <-chan struct{} {
 	t.Helper()
 	ended := make(chan struct{})

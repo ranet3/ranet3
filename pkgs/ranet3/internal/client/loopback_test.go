@@ -741,6 +741,101 @@ func TestRefusedFirstChildSADeletesTheIKESA(t *testing.T) {
 	waitFor(t, refusedChildDeleteBudget, "alpha's Delete to end bravo's session", func() bool { return len(recorded(bravo.events, "ike.session.ended")) > 0 })
 }
 
+// a session's end lets go of the ESP SPI of each Child SA it holds, the one a rekey made and the one it replaced while that drains, whether a replacement or a close ends it
+// a rekey's retirement on a live session reserves nothing, and an SPI another mux closed with stays reserved, since nothing confirmed its keys removed
+func TestEndedSessionFreesItsESPSPIs(t *testing.T) {
+	alpha, bravo := newLoopbackMesh(t)
+	for _, node := range []*loopbackNode{alpha, bravo} {
+		quiet := *node.cfg
+		quiet.Dial.To = nil
+		setServingConfig(node.client, &quiet)
+	}
+	ctx, _ := run(t, alpha, bravo)
+	hub := alpha.client.hub
+	const unconfirmedSPI = 0x0a0b0c0d
+	unconfirmed, err := hub.NewMux(net.IPv4(192, 0, 2, 1), 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unconfirmed.RegisterESP(unconfirmedSPI); err != nil {
+		t.Fatal(err)
+	}
+	if err := unconfirmed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	probe, err := hub.NewMux(net.IPv4(192, 0, 2, 2), 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	// free reports why another mux could not take spi, and gives it back where it could
+	free := func(spi uint32) error {
+		if err := probe.RegisterESP(spi); err != nil {
+			return err
+		}
+		probe.UnregisterESP(spi)
+		return nil
+	}
+	serve := func(sess *ike.Session, local, remote identity.Identity, key trustdoc.DeviceVerifier) <-chan error {
+		served := make(chan error, 1)
+		go func() { served <- alpha.client.serveSession(ctx, sess, sess.Child(), local, remote, key, true) }()
+		return served
+	}
+	ended := func(served <-chan error, what string) {
+		t.Helper()
+		select {
+		case <-served:
+		case <-time.After(convergeBudget):
+			t.Fatalf("%s did not end", what)
+		}
+	}
+	established := func(sessions int) {
+		t.Helper()
+		waitFor(t, convergeBudget, fmt.Sprintf("%d sessions of alpha to hold the path", sessions), func() bool {
+			return len(recorded(alpha.events, "ike.session.established")) >= sessions
+		})
+	}
+	// rekey replaces sess's Child SA and returns the inbound SPI of the one it replaced
+	rekey := func(sess *ike.Session) uint32 {
+		t.Helper()
+		replaced := sess.Child().LocalSPI
+		if err := sess.RekeyChild(); err != nil {
+			t.Fatal(err)
+		}
+		if sess.Child().LocalSPI == replaced {
+			t.Fatal("the rekey left the Child SA in place")
+		}
+		return replaced
+	}
+
+	first, local, remote, key := dialOnce(t, ctx, alpha, nil)
+	servedFirst := serve(first, local, remote, key)
+	established(1)
+	retired := rekey(first)
+	waitFor(t, convergeBudget, "the SA a rekey replaced to drain and give its SPI up", func() bool { return free(retired) == nil })
+	draining := rekey(first)
+	current := first.Child().LocalSPI
+	// the session set ends the first session for a second on the same path while the SA the second rekey replaced still drains
+	second, local, remote, key := dialOnce(t, ctx, alpha, nil)
+	servedSecond := serve(second, local, remote, key)
+	ended(servedFirst, "the replaced session")
+	for _, spi := range []uint32{draining, current} {
+		if err := free(spi); err != nil {
+			t.Errorf("ESP SPI %08x of the replaced session stayed reserved: %v", spi, err)
+		}
+	}
+	established(2)
+	spi := second.Child().LocalSPI
+	_ = second.Mux().Close()
+	ended(servedSecond, "the closed session")
+	if err := free(spi); err != nil {
+		t.Errorf("ESP SPI %08x of the closed session stayed reserved: %v", spi, err)
+	}
+	if err := probe.RegisterESP(unconfirmedSPI); err == nil {
+		t.Errorf("ESP SPI %08x was taken while its keys were not confirmed removed", unconfirmedSPI)
+	}
+}
+
 // dialOnce dials node's first peer as connectPeer does, outside its dialers, with decide as the IKE_AUTH's INITIAL_CONTACT decision
 // it hands back the session with the local and remote endpoints and the key serveSession takes for it
 func dialOnce(t *testing.T, ctx context.Context, node *loopbackNode, decide func(*ike.Session, identity.Identity) bool) (*ike.Session, identity.Identity, identity.Identity, trustdoc.DeviceVerifier) {
