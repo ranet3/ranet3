@@ -69,7 +69,7 @@ func TestKernelExitPassesTheExitBehaviorSuite(t *testing.T) {
 	}
 	egresstest.Run(t, egresstest.Namespaces, egresstest.Arm{
 		Classes: []egresstest.Class{egresstest.Auto, egresstest.Address, egresstest.None},
-		Limits: udpLiteBefore71(t, map[egresstest.Limit]egresstest.Declared{
+		Limits: dccpFrom617(t, udpLiteBefore71(t, map[egresstest.Limit]egresstest.Declared{
 			egresstest.PortDependentFiltering: {
 				Reason: noTranslationPerEndpoint,
 				Row:    "RFC 4787 section 5, RFC 5382 section 4.3, RFC 6888 section 3 (REQ-7)",
@@ -81,10 +81,6 @@ func TestKernelExitPassesTheExitBehaviorSuite(t *testing.T) {
 			egresstest.ResetsUnsolicitedSYN: {
 				Reason: "the exit leaves the host's answer to a SYN as the host gives it, since a rule dropping a SYN no socket takes would silence the host's own closed ports too",
 				Row:    "RFC 5382 section 4.3 (REQ-4), RFC 5382 section 4.2 (REQ-2a)",
-			},
-			egresstest.UnansweredIPv4DCCP: {
-				Reason: "the kernel's reject answers a DCCP packet only where it verifies its checksum, and it verifies an IPv4 one without the pseudo-header the checksum covers",
-				Row:    "RFC 6888 section 3 (REQ-1), RFC 5508 section 6 (REQ-8), RFC 4443 section 3.1",
 			},
 			egresstest.OverloadsPorts: {
 				Reason: "conntrack keeps a translated connection unique with its destination, and no nf_tables statement keeps an external port for 1 inside endpoint",
@@ -102,7 +98,7 @@ func TestKernelExitPassesTheExitBehaviorSuite(t *testing.T) {
 				Reason: "conntrack maps per connection, and no nf_tables statement pins 1 external port per inside endpoint",
 				Row:    "RFC 4787 sections 4.1 and 8, RFC 5382 section 4.1",
 			},
-		}),
+		})),
 		MissesFlows: &egresstest.Missed{
 			Reason:    "the kernel's count of a source's flows can leave a flow open and uncounted",
 			LimitsRow: "Flows of 1 mesh source the kernel exit's count misses",
@@ -139,22 +135,42 @@ const stopCrossings = 40
 // before 7.1
 func udpLiteBefore71(t *testing.T, limits map[egresstest.Limit]egresstest.Declared) map[egresstest.Limit]egresstest.Declared {
 	t.Helper()
-	var uts unix.Utsname
-	if err := unix.Uname(&uts); err != nil {
-		t.Fatalf("read the kernel's release: %v", err)
-	}
-	release := unix.ByteSliceToString(uts.Release[:])
-	var major, minor int
-	if _, err := fmt.Sscanf(release, "%d.%d", &major, &minor); err != nil {
-		t.Fatalf("read the kernel's release %q: %v", release, err)
-	}
-	if major < 7 || major == 7 && minor < 1 {
+	if kernelBefore(t, 7, 1) {
 		limits[egresstest.UnansweredUDPLite] = egresstest.Declared{
 			Reason: "on a kernel before 7.1 connection tracking checks a UDP-Lite checksum against UDP's protocol number while nf_conntrack_checksum is on, its default, so it takes a valid packet for one no flow is tracked for, which the exit drops with no answer, and drops the reply into the mesh to one it carries under none",
 			Row:    "RFC 6888 section 3 (REQ-1), RFC 5508 section 6 (REQ-8), RFC 4443 section 3.1",
 		}
 	}
 	return limits
+}
+
+// dccpFrom617 is limits with IPv4 DCCP declared unanswered on a kernel from
+// 6.17, whose reject verifies a DCCP packet's checksum before it answers,
+// where one before it answers without that check
+func dccpFrom617(t *testing.T, limits map[egresstest.Limit]egresstest.Declared) map[egresstest.Limit]egresstest.Declared {
+	t.Helper()
+	if !kernelBefore(t, 6, 17) {
+		limits[egresstest.UnansweredIPv4DCCP] = egresstest.Declared{
+			Reason: "the kernel's reject answers a DCCP packet only where it verifies its checksum, and it verifies an IPv4 one without the pseudo-header the checksum covers",
+			Row:    "RFC 6888 section 3 (REQ-1), RFC 5508 section 6 (REQ-8), RFC 4443 section 3.1",
+		}
+	}
+	return limits
+}
+
+// kernelBefore is whether the kernel's release is before major.minor
+func kernelBefore(t *testing.T, major, minor int) bool {
+	t.Helper()
+	var uts unix.Utsname
+	if err := unix.Uname(&uts); err != nil {
+		t.Fatalf("read the kernel's release: %v", err)
+	}
+	release := unix.ByteSliceToString(uts.Release[:])
+	var got, gotMinor int
+	if _, err := fmt.Sscanf(release, "%d.%d", &got, &gotMinor); err != nil {
+		t.Fatalf("read the kernel's release %q: %v", release, err)
+	}
+	return got < major || got == major && gotMinor < minor
 }
 
 // serverTookFinalACK reads the server socket after it sent its FIN. Only the
