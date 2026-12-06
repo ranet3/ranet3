@@ -5,7 +5,6 @@ package client
 
 import (
 	"net/netip"
-	"time"
 
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
@@ -96,14 +95,12 @@ func kernelStatus(routes *kernel.Reconciler) control.KernelStatus {
 // kernelStatusOf is kernelStatus of a reconciler at where under table whose
 // last pass recorded stats, enabled unless an operator or a down stopped it. A
 // start whose pass has not ended still holds the stopped pass's record, which
-// proves none of what the start asks for, so it reports no pass yet.
+// proves none of what the start asks for, so it reads as starting.
 func kernelStatusOf(where string, table kernel.Table, stats kernel.Stats, enabled bool) control.KernelStatus {
-	if stats.Stopped && enabled {
-		stats.At = time.Time{}
-	}
 	return control.KernelStatus{
 		Enabled:         true,
 		Disabled:        !enabled,
+		Starting:        stats.Stopped && enabled,
 		Where:           where,
 		Table:           uint32(table.ID),
 		Protocol:        table.Proto,

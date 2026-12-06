@@ -4,6 +4,8 @@
 package client
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/netip"
 	"reflect"
 	"strings"
@@ -117,29 +119,46 @@ func TestKernelStatusCarriesTheWritesOwed(t *testing.T) {
 	}
 }
 
-// A start whose pass has not ended still holds the stopped pass's record, which
-// the Kernel row reads as no pass yet rather than ready with the reconciler not
-// disabled, while a stopped reconciler keeps that record's time and reads disabled
+// A start whose pass has not ended still holds the stopped pass's record. The
+// status answer says it is starting, which the Kernel row reads as not ready
+// with the reconciler not disabled, and keeps the stopped pass's time as the
+// metrics do. A stopped reconciler keeps that time too and reads disabled.
 func TestKernelStatusReadsAStoppedRecordAsNoPassOfAStart(t *testing.T) {
-	at := time.Now()
+	at := time.Unix(1764000000, 0)
+	gauge := fmt.Sprintf("ranet3_kernel_pass_timestamp_seconds %d\n", at.Unix())
 	table := kernel.Table{ID: kernel.DefaultTable, Proto: kernel.DefaultProtocol}
 	for _, c := range []struct {
-		name    string
-		stats   kernel.Stats
-		enabled bool
-		ready   bool
-		note    string
-		passAt  time.Time
+		name     string
+		stats    kernel.Stats
+		enabled  bool
+		ready    bool
+		note     string
+		starting bool
 	}{
-		{"start before its pass", kernel.Stats{At: at, Stopped: true}, true, false, "no pass yet", time.Time{}},
-		{"stopped reconciler", kernel.Stats{At: at, Stopped: true}, false, false, "reconciler disabled", at},
-		{"start after its pass", kernel.Stats{At: at}, true, true, "", at},
+		{"start before its pass", kernel.Stats{At: at, Stopped: true}, true, false, "no pass since it started", true},
+		{"stopped reconciler", kernel.Stats{At: at, Stopped: true}, false, false, "reconciler disabled", false},
+		{"start after its pass", kernel.Stats{At: at}, true, true, "", false},
 	} {
-		status := kernelStatusOf("table 200 protocol 155", table, c.stats, c.enabled)
-		row, note := kernelRendered(control.Status{Kernel: status})
-		if strings.HasPrefix(row, "ready") != c.ready || note != c.note || !status.PassAt.Equal(c.passAt) || status.Disabled == c.enabled {
-			t.Errorf("%s: the Kernel row read %q with the note %q, pass_at %v and disabled %v, want ready %v, the note %q, pass_at %v and disabled %v",
-				c.name, row, note, status.PassAt, status.Disabled, c.ready, c.note, c.passAt, !c.enabled)
+		node := testClient(t)
+		node.SetReconciler(Reconciler{Status: func() control.KernelStatus {
+			return kernelStatusOf("table 200 protocol 155", table, c.stats, c.enabled)
+		}})
+		// the command reads the answer off the socket
+		body, err := json.Marshal(node.Status())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var status control.Status
+		if err := json.Unmarshal(body, &status); err != nil {
+			t.Fatal(err)
+		}
+		row, note := kernelRendered(status)
+		var scrape strings.Builder
+		node.renderKernel(&scrape)
+		if strings.HasPrefix(row, "ready") != c.ready || note != c.note || status.Kernel.Starting != c.starting || !status.Kernel.PassAt.Equal(at) ||
+			status.Kernel.Disabled == c.enabled || !strings.Contains(scrape.String(), gauge) {
+			t.Errorf("%s: the Kernel row read %q with the note %q, starting %v, pass_at %v, disabled %v and the scrape\n%s\nwant ready %v, the note %q, starting %v, pass_at %v, disabled %v and %q",
+				c.name, row, note, status.Kernel.Starting, status.Kernel.PassAt, status.Kernel.Disabled, scrape.String(), c.ready, c.note, c.starting, at, !c.enabled, gauge)
 		}
 	}
 }

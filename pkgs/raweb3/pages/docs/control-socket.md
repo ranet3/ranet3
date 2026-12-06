@@ -4,7 +4,7 @@
 title: "Control socket"
 description: "Asking a running node questions, and the verbs that act on one."
 created: 2026-09-21
-updated: 2026-12-04
+updated: 2026-12-06
 order: 80
 ---
 
@@ -348,6 +348,10 @@ candidate. A refused start has no running status or debug answer. See
 [trust order](trust.md#order-and-refusals).
 
 `kernel.disabled` is true when the configured reconciler is explicitly stopped.
+`kernel.starting` is true from `enable reconciler` or `up` until the pass it
+starts has ended, while the last pass is still the stop's, and `Kernel` reads
+`not ready` meanwhile.
+
 Optional `kernel.sourced` has `named`, `supported`, `pairs`, `rules`, `limited`,
 `state`, `error` and `answers`. Each answer has `to`, optional valid `from`,
 `kind` and `protection`. Only an actual main winner has `main_prefix` and

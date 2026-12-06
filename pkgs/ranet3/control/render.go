@@ -134,7 +134,7 @@ func kernelLine(k KernelStatus) string {
 	state := "off"
 	if k.Enabled {
 		state = "not ready"
-		if !k.Disabled && !k.PassAt.IsZero() && k.Err == "" && !k.HeldUnknown &&
+		if !k.Disabled && !k.Starting && !k.PassAt.IsZero() && k.Err == "" && !k.HeldUnknown &&
 			len(k.Owed) == 0 && (k.Sourced == nil || k.Sourced.State == "active") {
 			state = "ready"
 		}
@@ -157,6 +157,8 @@ func kernelNote(k KernelStatus) string {
 		return k.Sourced.Error
 	case k.Disabled:
 		return "reconciler disabled"
+	case k.Starting:
+		return "no pass since it started"
 	case k.PassAt.IsZero():
 		return "no pass yet"
 	case k.HeldUnknown:

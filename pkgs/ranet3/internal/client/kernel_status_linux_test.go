@@ -7,6 +7,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"os"
 	"reflect"
@@ -144,8 +145,9 @@ func (h *heldRoutes) Snapshot() []sadr.Route[*netstack.Peer] {
 
 // enable reconciler after a stop under fallback none answers before its pass,
 // and until that pass ends the switch the stop withdrew is still absent, so the
-// status reads the Kernel row not ready with no pass yet and the reconciler
-// running, not disabled, and once the pass has put the switch back it reads ready
+// status reads the reconciler starting and the Kernel row not ready, running and
+// not disabled, the metrics keep the stopped pass's time, and once the pass has
+// put the switch back the row reads ready
 func TestStatusReadsAnEnableNotReadyUntilItsPassEnds(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the reconciler's netlink and nftables writes need root on linux")
@@ -216,11 +218,17 @@ func TestStatusReadsAnEnableNotReadyUntilItsPassEnds(t *testing.T) {
 	if got, err := switchRead(); err != nil || got {
 		t.Fatalf("with the enable's pass held before its writes the switch read held %v, error %v, want withdrawn", got, err)
 	}
+	// the metrics keep the last pass that finished, the stopped one
+	var scrape strings.Builder
+	c.renderKernel(&scrape)
+	if last := routes.Stats().At; last.IsZero() || !strings.Contains(scrape.String(), fmt.Sprintf("ranet3_kernel_pass_timestamp_seconds %d\n", last.Unix())) {
+		t.Errorf("with the enable's pass under way the scrape read\n%s\nwant ranet3_kernel_pass_timestamp_seconds at the stopped pass's %v", scrape.String(), last)
+	}
 	status := c.Status()
-	if row, note := kernelRendered(status); !strings.HasPrefix(row, "not ready,") || note != "no pass yet" ||
+	if row, note := kernelRendered(status); !strings.HasPrefix(row, "not ready,") || note != "no pass since it started" || !status.Kernel.Starting ||
 		status.Kernel.Disabled || slices.Contains(status.Disabled, control.SubsystemReconciler) {
-		t.Errorf("with the switch withdrawn and the enable's pass under way the status read Kernel %q with the note %q, kernel.disabled %v and Disabled %v, want not ready, no pass yet, false and no reconciler",
-			row, note, status.Kernel.Disabled, status.Disabled)
+		t.Errorf("with the switch withdrawn and the enable's pass under way the status read Kernel %q with the note %q, kernel.starting %v, kernel.disabled %v and Disabled %v, want not ready, no pass since it started, true, false and no reconciler",
+			row, note, status.Kernel.Starting, status.Kernel.Disabled, status.Disabled)
 	}
 
 	release()

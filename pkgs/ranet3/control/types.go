@@ -435,13 +435,16 @@ type KernelStatus struct {
 	Where    string `json:"where,omitempty"`
 	Table    uint32 `json:"table,omitempty"`
 	Protocol uint8  `json:"protocol,omitempty"`
-	// PassAt is zero until the first pass has run, and from a start until the
-	// pass it wakes has ended.
+	// PassAt is zero until the first pass has run.
 	PassAt    time.Time `json:"pass_at,omitzero"`
 	Installed int       `json:"installed"`
 	Skipped   int       `json:"skipped"`
 	Added     int       `json:"added"`
 	Removed   int       `json:"removed"`
+	// Starting is set from an enable until the pass it wakes has ended, while
+	// the last pass is still the stop's, which proves none of what the start
+	// asks for. The Kernel row reads not ready while it is set.
+	Starting bool `json:"starting,omitempty"`
 	// Held is the distinct overlay prefixes whose pair of down rules the last
 	// pass or withdrawal found standing by its listing of the rules and its
 	// writes: rules that stand, not packets refused. A running node counts them
