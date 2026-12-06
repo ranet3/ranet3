@@ -6,6 +6,7 @@ package client
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -323,6 +324,88 @@ func TestTrustAuthenticatedOverlapPrecedesRuntimeChecks(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.dir, trustStoreName)); !os.IsNotExist(err) {
 		t.Fatalf("overlap wrote store: %v", err)
+	}
+}
+
+// A configured authority key that did not sign a snapshot, as one the admin
+// state that signed it does not hold, is still an authority key: the start and
+// a reload refuse a snapshot giving it to a node, as its key or as an ML-DSA
+// device key, and the reload keeps serving the snapshot it served.
+func TestTrustRefusesANodeKeyOfAnAuthorityThatDidNotSign(t *testing.T) {
+	pqPrivate, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), bytes.Repeat([]byte{0x77}, mldsa.PrivateKeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqDER, err := x509.MarshalPKIXPublicKey(pqPrivate.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqText := base64.StdEncoding.EncodeToString(pqDER)
+	for _, held := range []struct {
+		name   string
+		assign func(f localTrustFixture, node *trustdoc.Node)
+	}{
+		{"key", func(f localTrustFixture, node *trustdoc.Node) {
+			key := base64.StdEncoding.EncodeToString(f.newKey.DER)
+			node.Key = &key
+		}},
+		{"mldsa device key", func(_ localTrustFixture, node *trustdoc.Node) {
+			node.Keys = []string{pqText}
+		}},
+	} {
+		for _, start := range []bool{true, false} {
+			stage := "reload"
+			if start {
+				stage = "start"
+			}
+			t.Run(held.name+"/"+stage, func(t *testing.T) {
+				f := localTrustFixtureOf(t)
+				f.cfg.Auth.Authority = []string{base64.StdEncoding.EncodeToString(f.oldKey.DER), base64.StdEncoding.EncodeToString(f.newKey.DER), pqText}
+				payload := f.firstProof.Payload
+				payload.Document.Nodes = slices.Clone(payload.Document.Nodes)
+				held.assign(f, &payload.Document.Nodes[1])
+				var first TrustResult
+				if !start {
+					var err error
+					if first, err = LoadTrust(f.cfg, f.dir, nil, nil, nil); err != nil || first.Row != trustdoc.D2 || first.Prepared == nil {
+						t.Fatalf("first snapshot: %+v, %v", first, err)
+					}
+					previous := f.firstProof.Digest
+					payload.Height, payload.Previous = 2, &previous
+				}
+				file, err := trustdoc.SignPayload(payload, f.oldPrivate)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(f.cfg.Auth.Trust, file, 0600); err != nil {
+					t.Fatal(err)
+				}
+				var result TrustResult
+				if start {
+					result, _, err = loadStartTrust(f.cfg, f.dir, syncedTrustStore)
+				} else {
+					result, err = LoadTrust(f.cfg, f.dir, first.Record, first.Prepared, nil)
+				}
+				t.Logf("row %s, failure %q, offered %t, prepared %t, applies %t, refused %+v", result.Row, result.Failure, result.Offered != nil, result.Prepared != nil, result.Applies, result.Refused)
+				want := "trust: authority key also belongs to node \"example/gateway\""
+				if err != nil || result.Row != trustdoc.D16 || result.Failure != want || result.Offered != nil || result.Prepared != nil || result.Applies {
+					t.Fatalf("snapshot giving a node a configured authority key: %+v, %v", result, err)
+				}
+				image, present, err := readTrustStore(filepath.Join(f.dir, trustStoreName))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if start {
+					if present || result.Status(f.cfg) != nil {
+						t.Fatalf("refused start stored or served a snapshot: store %t, status %+v", present, result.Status(f.cfg))
+					}
+					return
+				}
+				if result.Held != first.Prepared || !present || image.Verified == nil || image.Verified.Digest != f.firstProof.Digest {
+					t.Fatalf("refused reload left its snapshot: held %+v, store %t %+v", result.Held, present, image.Verified)
+				}
+			})
+		}
 	}
 }
 
