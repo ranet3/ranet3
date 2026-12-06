@@ -287,9 +287,6 @@ func (r TrustResult) Debug(cfg *config.Config) *control.TrustDebug {
 
 // ApplyFailure records a supplied pre-publication stage, without performing it.
 func (r *TrustResult) ApplyFailure(stage string) {
-	if stage != "retable" && stage != "reborder" {
-		return
-	}
 	r.Row = trustdoc.D15
 	r.Prepared = nil
 	r.Applies = false

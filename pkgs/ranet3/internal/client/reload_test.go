@@ -850,6 +850,56 @@ func TestReloadRetableRefusalKeepsTheSignedServingSnapshot(t *testing.T) {
 	}
 }
 
+// a signed successor the device's tun mtu write refuses is not published, as at retable
+// status and debug report it refused against the serving snapshot, and no trust.accepted names it
+func TestReloadTUNMTURefusalKeepsTheSignedServingSnapshot(t *testing.T) {
+	c, path, _, bus := reloadOf(t, func(*config.Config) {})
+	refused := errors.New("tun mtu refused")
+	c.Mesh = netstack.NewOnDeviceWithMTU(&routeTun{}, func(string, int) error { return refused })
+	t.Cleanup(c.Mesh.Close)
+	old := c.serving.Load()
+	document := old.held.Verified.Payload.Document
+	document.Nodes = append(slices.Clone(document.Nodes), syntheticNode("example/third"))
+	signedSuccessor(t, old.cfg.Auth.Trust, old.held, document)
+	next := *old.cfg
+	next.Link.MTU = 2000
+	writeConfig(t, path, &next)
+	// the fixture uses New's initial trust assignment without SetStateDir
+	c.stateDir = ""
+	if err := c.ReloadFrom(path); !errors.Is(err, refused) {
+		t.Fatalf("reload answered %v, want the tun setter error", err)
+	}
+	stored, _, err := readTrustStore(filepath.Join(c.trustDir, trustStoreName))
+	if err != nil || stored.Verified == nil || stored.Verified.Payload.Height != 2 {
+		t.Fatalf("signed successor was not prepared before the tun write: %+v, %v", stored, err)
+	}
+	const reason = "apply failed: tun mtu"
+	view := c.serving.Load()
+	if view.cfg != old.cfg || view.held != old.held || view.index != old.index {
+		t.Fatalf("tun mtu refusal published a different serving view: %+v", view)
+	}
+	if _, err := c.index().Key(identity.MustParse("example/third")); err == nil {
+		t.Error("tun mtu refusal admitted the new signed node")
+	}
+	digest := fmt.Sprintf("%x", stored.Verified.Digest)
+	status := c.Status().Trust
+	if status == nil || status.Height == nil || *status.Height != 1 ||
+		status.Nodes == nil || *status.Nodes != 2 ||
+		status.Refused == nil || status.Refused.Height == nil || *status.Refused.Height != 2 ||
+		status.Refused.Digest != digest || status.Refused.Reason != reason {
+		t.Errorf("status did not retain the serving snapshot and refused successor: %+v, refused %+v", status, status.Refused)
+	}
+	debug := c.DebugTrust()
+	if debug.Height == nil || *debug.Height != 1 || debug.Refused == nil || debug.Refused.Reason != reason ||
+		debug.Refused.HeldHeight == nil || *debug.Refused.HeldHeight != 1 || debug.Refused.Digest != digest {
+		t.Errorf("debug did not retain the serving snapshot and refused successor: %+v, refused %+v", debug, debug.Refused)
+	}
+	reload := lastReload(t, bus)
+	if reload["stage"] != "tun mtu" || len(recorded(bus, "trust.accepted")) != 0 {
+		t.Errorf("tun mtu stage and acceptance events: reload %v, accepted %v", reload, recorded(bus, "trust.accepted"))
+	}
+}
+
 func TestInitialTrustServingUsesTheStartDirectoryOnReload(t *testing.T) {
 	c, path := reloadFixture(t)
 	dir := filepath.Dir(path)
