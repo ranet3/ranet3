@@ -24,8 +24,12 @@ another writer's route. `RTM_DELROUTE` carries `rtm_protocol` as well, so the
 kernel refuses too.
 
 The reconciler writes routes only into its own table. Its policy rules carry the
-same protocol as `FRA_PROTOCOL`, and it reads back and removes only those. It
-never touches another writer's routes or rules.
+same protocol as `FRA_PROTOCOL`, and it reads back and removes only those. A
+delete names its own rule's selectors and the kernel takes the first rule they
+match, so the reconciler reads the rules first and refuses a delete the kernel
+would take another writer's rule for. It never touches another writer's routes
+or rules, except in a withdrawal that cannot read the rules, as
+[limits](design/limits.md#kernel-routes) gives.
 
 systemd-networkd removes every policy rule it did not ask for whenever it
 configures a link, on resume, on a `.network` change and on its own restart. The

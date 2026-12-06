@@ -20,9 +20,12 @@ import (
 
 // firstMatchRules is a rule table that deletes as Linux does, the first rule in its order a delete matches
 // it takes the match from the model of rule_find the property tests hold (found)
+// failDump fails each dump past the first dumpsLeft, and failAdd fails every add
 type firstMatchRules struct {
-	held     [][]byte
-	failDump bool
+	held      [][]byte
+	failDump  bool
+	dumpsLeft int
+	failAdd   bool
 }
 
 func (c *firstMatchRules) holds(body []byte) bool {
@@ -32,8 +35,11 @@ func (c *firstMatchRules) holds(body []byte) bool {
 func (c *firstMatchRules) execute(kind, _ uint16, body []byte) ([]netlink.Message, error) {
 	switch kind {
 	case unix.RTM_GETRULE:
-		if c.failDump {
+		if c.failDump && c.dumpsLeft == 0 {
 			return nil, errors.New("the rule dump fails")
+		}
+		if c.failDump {
+			c.dumpsLeft--
 		}
 		out := make([]netlink.Message, 0, len(c.held))
 		for _, held := range c.held {
@@ -41,6 +47,9 @@ func (c *firstMatchRules) execute(kind, _ uint16, body []byte) ([]netlink.Messag
 		}
 		return out, nil
 	case unix.RTM_NEWRULE:
+		if c.failAdd {
+			return nil, unix.ENOSPC
+		}
 		if c.holds(body) {
 			return nil, unix.EEXIST
 		}
@@ -65,6 +74,11 @@ func (c *firstMatchRules) execute(kind, _ uint16, body []byte) ([]netlink.Messag
 func (c *firstMatchRules) link(uint32, string) (linkInfo, error) { return linkInfo{}, unix.ENODEV }
 
 func (c *firstMatchRules) Close() error { return nil }
+
+// blindKernel is lookalikeKernel with the unscreened delete netlinkPlatform has, which delBlind reaches for
+type blindKernel struct{ *lookalikeKernel }
+
+func (k blindKernel) delRuleUnread(rule Rule) error { return k.plat.delRuleUnread(rule) }
 
 // a stop deletes each rule of ours with a delete naming the selectors that rule holds
 // Linux deletes the first rule a delete matches, and a selector the delete does not name matches any value
@@ -199,5 +213,47 @@ func TestNetlinkRuleDeleteLeavesAForeignLookalikeAheadOfOurs(t *testing.T) {
 	})
 	if err == nil || !foreign || !holding(held, ours) {
 		t.Errorf("the delete of %s returned %v with the lookalike standing %t and ours %t, want an error and both standing", ours, err, foreign, holding(held, ours))
+	}
+}
+
+// a withdrawal that cannot read the rules takes back a down lookup whose refusal did not go in
+// it deletes the lookup unscreened, as the lookup alone would route what its refusal holds
+// the take-back where the listing failed and the one where the view broke after it both do
+func TestBlindWithdrawalTakesBackALookupWithTheRulesUnread(t *testing.T) {
+	cause := errors.New("the daemon stops")
+	for _, row := range []struct {
+		name      string
+		dumpsLeft int
+	}{
+		{name: "listing fails"},
+		{name: "reread fails", dumpsLeft: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn := &firstMatchRules{}
+			plat := &netlinkPlatform{table: Table{Proto: DefaultProtocol}, conn: conn}
+			k := blindKernel{&lookalikeKernel{recordingKernel: newRecording(t), plat: plat, stands: func() bool { return true }}}
+			r := newReconciler(Table{}.WithMode(&ExitMode{}).Normalized(), Runtime{Interface: "ranet0", Overlay: steeredOverlay, Sessions: func() int { return 1 }}, nil, netstack.NewRouteTable(), k)
+			if err := r.withdraw(cause); err != nil {
+				t.Fatal(err)
+			}
+			held, err := plat.Rules()
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(held, func(rule Rule) bool { return rule.Priority == priorityDownRefused })
+			if i < 0 {
+				t.Fatal("the withdrawal left no down pair")
+			}
+			refusal, lookup := pairOf(held[i].To)
+			conn.held = slices.DeleteFunc(conn.held, func(body []byte) bool { return bytes.Equal(body, plat.ruleMessage(refusal)) })
+			if !conn.holds(plat.ruleMessage(lookup)) {
+				t.Fatalf("the withdrawal left no %s", lookup)
+			}
+			conn.failDump, conn.dumpsLeft, conn.failAdd = true, row.dumpsLeft, true
+			err = r.withdraw(cause)
+			if conn.holds(plat.ruleMessage(lookup)) {
+				t.Errorf("the withdrawal kept %s without its refusal and returned %v", lookup, err)
+			}
+		})
 	}
 }

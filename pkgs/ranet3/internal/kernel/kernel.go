@@ -3244,7 +3244,11 @@ func (r *Reconciler) withdrawRules(cause error) (kept map[Family]bool, deleted, 
 var errRulesUnread = errors.New("the rules ahead of it could not be read")
 
 // delBlind is a blind withdrawal's take-back of a lookup whose refusal did not go in
-// it goes unscreened where DelRule cannot read the rules ahead, as a lookup without its refusal routes what the refusal holds
+// a lookup without its refusal routes what the refusal holds
+// so where DelRule cannot read the rules ahead the take-back goes unscreened
+// only a blind withdrawal goes so, as it could not read the rules and a screened take-back there would never delete
+// mendDownSet's take-back follows a listing that read them
+// where the dump after that listing fails its lookup stays and the error is reported
 func (r *Reconciler) delBlind(rule Rule) error {
 	err := r.rules.DelRule(rule)
 	unscreened, ok := r.rules.(interface{ delRuleUnread(Rule) error })
