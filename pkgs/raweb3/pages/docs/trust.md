@@ -156,7 +156,8 @@ case above gives:
 2. Start or reload the node with that configuration. A start or reload records
    the keys in `auth.revoked` in the list of compromised keys in `trust.store`,
    also when it refuses the new snapshot, unless it refuses the configuration
-   itself or reports `compromised keys not persisted`.
+   itself, finds the store unreadable at a start or reports
+   `compromised keys not persisted`.
 3. Stop the node and run `trust reset` with the new snapshot's digest. Reset
    refuses a store whose signer that list does not hold.
 
@@ -196,23 +197,32 @@ order:
    `--authority`.
 2. Install this build on every node and move its configuration from `auth.key`
    to `auth.keys` with it. This build refuses `auth.key` and the earlier build
-   refuses `auth.keys`.
+   refuses `auth.keys`. This build also refuses a document naming a node whose
+   organization or name, once unescaped, is over 64 characters or not UTF-8,
+   which the earlier build accepts, and such a name as `node`. It reports a
+   store whose snapshot names such a node unreadable, and its `trust reset`
+   refuses that store, so first make every node hold a snapshot without such a
+   name, signed with the earlier trust CLI.
 3. Add the ML-DSA public key to each node's `auth.authority`.
 4. Only then sign under the ML-DSA signer, with `trust sign --key` and its key
    file.
 
 To go back to the earlier build, first make every node hold a snapshot the
-earlier build reads. With `auth.floor` unset or `classical` on every node, sign
-a successor with `trust sign --key` and a signer that the admin state lists,
-that the earlier build verifies and that every node's `auth.authority` lists,
-from a document that uses no `keys` member, and wait until every node holds it.
-Then on each node remove the ML-DSA keys from `auth.authority`, remove
-`auth.floor`, which the earlier build refuses as an unknown key, move
-`auth.keys` back to `auth.key`, which names one Ed25519 key file, and install
-the earlier build. The earlier build does not start on a `trust.store` whose
-snapshot is signed under ML-DSA or uses the `keys` member, or that holds an
-ML-DSA key as the stored signer or among its compromised keys. It reports the
-store unreadable, and its `trust reset` refuses that store too.
+earlier build reads. A node takes a snapshot only if it holds, for that node,
+the public half of each key in its `auth.keys`, and without the `keys` member a
+snapshot holds only each node's Ed25519 `key`. So first cut each node's
+`auth.keys` to its one Ed25519 key and restart it, since a reload refuses
+removing a local key. Then, with `auth.floor` unset or `classical` on every
+node, sign a successor with `trust sign --key` and a signer that the admin state
+lists, that the earlier build verifies and that every node's `auth.authority`
+lists, from a document that uses no `keys` member, and wait until every node
+holds it. Then on each node remove the ML-DSA keys from `auth.authority` and
+`auth.revoked`, remove `auth.floor`, which the earlier build refuses as an
+unknown key, move `auth.keys` back to `auth.key`, which names one Ed25519 key
+file, and install the earlier build. The earlier build does not start on a
+`trust.store` whose snapshot is signed under ML-DSA or uses the `keys` member,
+or that holds an ML-DSA key as the stored signer or among its compromised keys.
+It reports the store unreadable, and its `trust reset` refuses that store too.
 
 Revoking an ML-DSA key cannot be undone for a downgrade. A key that a start or
 reload has recorded from `auth.revoked` stays in `trust.store`: later loads keep
