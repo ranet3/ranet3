@@ -1211,7 +1211,9 @@ func (r *Reconciler) DropHold() { r.dropHold.Store(true) }
 // withdrawal for a reconciler started disabled, whether or not it failed
 func (r *Reconciler) FirstPass() <-chan struct{} { return r.firstPass }
 
-// FirstPassError returns the first sourced pass failure after FirstPass closes.
+// FirstPassError returns, once FirstPass has closed, the first pass's failure
+// under a sourced key, and under fallback = "none" also why that pass left the
+// kill switch unverified (startUnverified), nil where neither holds
 func (r *Reconciler) FirstPassError() error {
 	if err := r.firstPassErr.Load(); err != nil {
 		return *err
@@ -1511,6 +1513,8 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	var keptHold bool
 	for ctx.Err() == nil {
 		var firstErr error
+		// reconciled says this turn ran a pass, not the withdrawal of a stopped reconciler
+		reconciled := false
 		switch {
 		case !r.enabled.Load():
 			// Stopped over the control socket. Every pass converges as a
@@ -1541,6 +1545,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				r.stopped = true
 			}
 		default:
+			reconciled = true
 			if err := r.reconcile(); err != nil {
 				firstErr = err
 				slog.Warn("kernel reconcile failed, retrying", "err", err, "retry_in", retry.Failed(r.table.Reconcile.Duration()))
@@ -1566,8 +1571,14 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		select {
 		case <-r.firstPass:
 		default:
-			if firstErr != nil && r.table.Sourced != nil {
-				r.firstPassErr.Store(&firstErr)
+			if r.table.Sourced != nil {
+				err := firstErr
+				if reconciled {
+					err = errors.Join(r.startUnverified(), err)
+				}
+				if err != nil {
+					r.firstPassErr.Store(&err)
+				}
 			}
 			close(r.firstPass)
 		}
