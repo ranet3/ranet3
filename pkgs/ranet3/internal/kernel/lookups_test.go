@@ -213,6 +213,39 @@ func TestPassAsksIntoEachOverlayHoldItInstalled(t *testing.T) {
 	}
 }
 
+// a pass passes over each address the tun holds and no more of its prefix, so
+// it asks where the configured addresses alone would: inside the /25 another
+// writer holds the configured address at, inside the /64 of another writer's
+// address, and past a configured /25, and finds another program's host route
+// out of eth0 there taken
+func TestPassAsksWhereTheConfiguredAddressesLeaveRoom(t *testing.T) {
+	for _, test := range []struct {
+		overlay, configured, other netip.Prefix
+		want                       netip.Addr
+	}{
+		{prefix("192.0.2.0/24"), prefix("192.0.2.1/24"), prefix("192.0.2.1/25"), addr("192.0.2.2")},
+		{prefix("3fff::/20"), prefix("3fff::1/128"), prefix("3fff::5/64"), addr("3fff::2")},
+		{prefix("192.0.2.0/24"), prefix("192.0.2.1/25"), netip.Prefix{}, addr("192.0.2.128")},
+	} {
+		reconciler, _, look := lookingHarness(t, Table{Addresses: prefixes(test.configured)}, Runtime{Overlay: prefixes(test.overlay)})
+		if test.other.IsValid() {
+			look.byHand(test.other, true)
+		}
+		look.answer = func(read RouteRead) BatchAnswer {
+			if read.Destination == test.want {
+				return answeredBy(uint32(schema.TableMain), "eth0")
+			}
+			return refused(syscall.EHOSTUNREACH)
+		}
+		if err := reconciler.reconcile(); err == nil {
+			t.Errorf("%s configured and %v held by another writer: the pass reported success, want the host route at %s taken", test.configured, test.other, test.want)
+		}
+		if lookups := reconciler.Stats().Lookups; len(lookups) != 1 || lookups[0].Address != test.want || !lookups[0].Taken {
+			t.Errorf("%s configured and %v held by another writer: the pass published %+v, want %s asked and taken", test.configured, test.other, lookups, test.want)
+		}
+	}
+}
+
 // the underlay's marked lookup asks each distinct live endpoint once, in
 // address order, whatever the mesh's table holds, and a taken lookup no
 // longer asked clears once

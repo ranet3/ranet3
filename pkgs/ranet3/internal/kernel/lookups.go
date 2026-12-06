@@ -89,11 +89,18 @@ func (r *Reconciler) lookUp(network passNetwork) error {
 	// carved holds, by the index of its lookup, the links a lookup inside a
 	// carve-out may end on as the host's own route
 	carved := map[int][]string{}
+	// probes pass over the configured addresses and each address the tun
+	// holds, another writer's among them, which local answers, and no more of
+	// a held address's prefix
+	assigned := slices.Clone(r.addresses)
+	for _, held := range r.tun {
+		assigned = append(assigned, netip.PrefixFrom(held.Addr(), held.Addr().BitLen()))
+	}
 	for _, hold := range r.overlayHolds(nil, nil) {
 		if !r.installed[hold] {
 			continue
 		}
-		if address, ok := lookupAddress(hold.Destination, r.addresses, network.carved); ok {
+		if address, ok := lookupAddress(hold.Destination, assigned, network.carved); ok {
 			asked = append(asked, Lookup{Family: familyOf(address), Prefix: hold.Destination, Address: address})
 			reads = append(reads, RouteRead{Destination: address})
 		}
