@@ -780,26 +780,28 @@ them, and needs the whole path with one that does not, as
 of [RFC 8420](https://www.rfc-editor.org/rfc/rfc8420.html), and pure ML-DSA with
 an empty context as
 [draft-ietf-ipsecme-ikev2-pqc-auth-12](https://datatracker.ietf.org/doc/html/draft-ietf-ipsecme-ikev2-pqc-auth-12)
-gives it. IKEv2 carries no list of the algorithms a peer verifies, so a node
-signs with the key of the first `sig` algorithm that it holds in `auth.keys` and
-that the peer's record in the trust document also enrolls, and a dial with no
-such algorithm sends nothing. It verifies a peer's AUTH only under an algorithm
-`sig` lists, with the key of that algorithm in the peer's record, and answers
-any other AUTH with `AUTHENTICATION_FAILED` without trying another key. Startup
-and reload refuse a written `sig` that names no algorithm of a key in
-`auth.keys`.
+gives it. A node sends and reads no `SUPPORTED_AUTH_METHODS` notification of
+[RFC 9593](https://www.rfc-editor.org/rfc/rfc9593.html) and no Certificate
+Request, as [protocol deviations](design/protocol-deviations.md#authentication)
+gives, so it signs with the key of the first `sig` algorithm that it holds in
+`auth.keys` and that the peer's record in the trust document also enrolls, and a
+dial with no such algorithm sends nothing. It verifies a peer's AUTH only under
+an algorithm `sig` lists, with the key of that algorithm in the peer's record,
+and answers any other AUTH with `AUTHENTICATION_FAILED` without trying another
+key. Startup and reload refuse a written `sig` that names no algorithm of a key
+in `auth.keys`.
 
 A record shows which keys a peer holds, not which algorithms its own `sig`
-takes, and IKEv2 carries neither. So a node that lists a set first signs under
-it toward every peer whose record enrolls that set, and a peer whose list leaves
-the set out answers with `AUTHENTICATION_FAILED`. The two ends then make no
-session, and no AUTH is sent again under another algorithm. Since such a refusal
-may come from the algorithm, every `AUTHENTICATION_FAILED` an end receives names
-the algorithm of its own AUTH, in its `dial.failed` event where it dialed and in
-its `ike.session.ended` event where it answered, though an ID or a key the peer
-refuses is answered the same way. The refusing end names the algorithm as the
-peer's in its `ike.handshake.failed` or `dial.failed` event. Lists and records
-must agree, which this rollout order keeps:
+takes. So a node that lists a set first signs under it toward every peer whose
+record enrolls that set, and a peer whose list leaves the set out answers with
+`AUTHENTICATION_FAILED`. The two ends then make no session, and no AUTH is sent
+again under another algorithm. Since such a refusal may come from the algorithm,
+every `AUTHENTICATION_FAILED` an end receives names the algorithm of its own
+AUTH, in its `dial.failed` event where it dialed and in its `ike.session.ended`
+event where it answered, though an ID or a key the peer refuses is answered the
+same way. The refusing end names the algorithm as the peer's in its
+`ike.handshake.failed` or `dial.failed` event. Lists and records must agree,
+which this rollout order keeps:
 
 1. Each node holds a key of the set in `auth.keys`, and the trust document
    enrolls it.
