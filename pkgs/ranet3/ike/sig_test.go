@@ -244,7 +244,7 @@ func TestEndsAuthenticateUnderEachMLDSASetInFragments(t *testing.T) {
 }
 
 // a responder refuses with AUTHENTICATION_FAILED an AUTH under an algorithm its sig list leaves out, or its pq.sig required refuses, before it is verified
-// as it does an AUTH whose set the peer's record enrolls no key of
+// as it does an AUTH whose set the peer's record enrolls no key of, and the dial it refuses names the algorithm its own AUTH was signed under
 // draft-ietf-ipsecme-ikev2-pqc-auth-12 section 9: "Deployments requiring protection against such an attack MUST require authentication using a PQC signature algorithm and MUST NOT allow fallback to traditional signature algorithm authentication."
 func TestResponderRefusesAnAuthItsListsOrTheRecordLeaveOut(t *testing.T) {
 	ed, ml65, ml87 := fixedKey(t, trust.Ed25519, 1), fixedKey(t, trust.MLDSA65, 2), fixedKey(t, trust.MLDSA87, 3)
@@ -255,16 +255,18 @@ func TestResponderRefusesAnAuthItsListsOrTheRecordLeaveOut(t *testing.T) {
 		answer    Suites
 		recorded  []trust.DeviceVerifier
 		want      string
+		// signed is the algorithm of the dial's AUTH, which its refusal names
+		signed string
 	}{
 		"ML-DSA AUTH against the default list": {
 			[]trust.DeviceSigner{ml65}, sigLists(false, trust.MLDSA65), []trust.DeviceSigner{ed, ml65}, Suites{}, nil,
-			"the peer's AUTH is signed under mldsa65, which cap.crypto.ike.sig leaves out"},
+			"the peer's AUTH is signed under mldsa65, which cap.crypto.ike.sig leaves out", "mldsa65"},
 		"Ed25519 AUTH under required": {
 			[]trust.DeviceSigner{ed}, Suites{}, []trust.DeviceSigner{ed, ml87}, sigLists(true, trust.MLDSA87), nil,
-			"the peer's AUTH is signed under ed25519, which cap.crypto.ike.sig leaves out"},
+			"the peer's AUTH is signed under ed25519, which cap.crypto.ike.sig leaves out", "ed25519"},
 		"ML-DSA AUTH of a set the record leaves out": {
 			[]trust.DeviceSigner{ml65}, sigLists(true, trust.MLDSA65), []trust.DeviceSigner{ml65}, sigLists(true, trust.MLDSA65), publics([]trust.DeviceSigner{ed}),
-			"the peer's AUTH is signed under mldsa65, and its record enrolls no mldsa65 key"},
+			"the peer's AUTH is signed under mldsa65, and its record enrolls no mldsa65 key", "mldsa65"},
 	} {
 		t.Run(name, bubble.Run(func(t *testing.T) {
 			cfg, h, refused, _ := signedPair(t, test.dialing, test.answering, test.dial, test.answer)
@@ -274,8 +276,8 @@ func TestResponderRefusesAnAuthItsListsOrTheRecordLeaveOut(t *testing.T) {
 				h.responder.cfg.Trust = ring
 			}
 			err := dialRefused(t, cfg)
-			if !strings.Contains(err.Error(), fmt.Sprintf("notify type %d", N_AUTHENTICATION_FAILED)) {
-				t.Errorf("the dial ended with %v, want the responder's AUTHENTICATION_FAILED", err)
+			if !strings.Contains(err.Error(), fmt.Sprintf("notify type %d, answering this end's AUTH signed under %s", N_AUTHENTICATION_FAILED, test.signed)) {
+				t.Errorf("the dial ended with %v, want the responder's AUTHENTICATION_FAILED naming this end's AUTH under %s", err, test.signed)
 			}
 			refused.awaitFailure(t, test.want)
 		}))
