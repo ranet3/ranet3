@@ -186,36 +186,114 @@ func TestDaemonRequiringMLDSAMakesNoSessionWithAnEd25519OnlyPeer(t *testing.T) {
 	}
 }
 
-// a daemon preferring ML-DSA authenticates under it with a peer whose record enrolls the set and that prefers it too, and under Ed25519 with a peer whose record enrolls Ed25519 alone, whichever of them dials
-// draft-ietf-ipsecme-ikev2-pqc-auth-12 section 8: "When such authentication is optional, an implementation may use a traditional signature algorithm when a suitable PQC signature algorithm cannot be negotiated."
-func TestDaemonPreferringMLDSAMeetsEachPeerUnderWhatItsRecordEnrolls(t *testing.T) {
-	for _, peer := range []struct {
-		name     string
-		enrolled bool
-		want     string
+// recordedWith reports whether node recorded an event of kind whose err holds want
+func recordedWith(node *loopbackNode, kind, want string) func() bool {
+	return func() bool {
+		return slices.ContainsFunc(recorded(node.events, kind), func(event control.Event) bool { return strings.Contains(event.Attrs["err"], want) })
+	}
+}
+
+// authenticatedAs reports whether node holds one session whose AUTH payloads were signed under local at this end and remote at the peer
+func authenticatedAs(node *loopbackNode, local, remote string) bool {
+	held := node.client.Sessions()
+	return len(held) == 1 && held[0].IKEAuth == local && held[0].IKEPeerAuth == remote
+}
+
+// sigEnd is one end of TestMixedSigListsMeetInTheRolloutOrderAndFailClosedOutOfIt: whether its record enrolls ML-DSA-65 beside Ed25519, its pq.sig and its sig list, nil for the default
+type sigEnd struct {
+	enrolled bool
+	pq       string
+	sig      []string
+}
+
+// a peer verifies only under its own sig list, which neither its record nor the wire shows, so two ends meet where the rollout order holds: each lists ML-DSA-65 after ed25519 before either lists it first, and a peer lists it first before the other end requires it
+// out of that order the end whose AUTH the other refuses fails closed, under no other algorithm, and both ends name the refused algorithm: the refusing end as the peer's, in its dial.failed where it dialed and in ike.handshake.failed where it answered, and the refused end as its own, in its dial.failed where it dialed and in ike.session.ended where it answered
+// draft-ietf-ipsecme-ikev2-pqc-auth-12 section 8: "When such authentication is mandatory, an implementation MUST NOT fall back to authentication using a traditional algorithm if a suitable PQC signature algorithm cannot be negotiated."
+func TestMixedSigListsMeetInTheRolloutOrderAndFailClosedOutOfIt(t *testing.T) {
+	preferring := sigEnd{true, "preferred", []string{"mldsa65", "ed25519"}}
+	after := sigEnd{true, "preferred", []string{"ed25519", "mldsa65"}}
+	requiring := sigEnd{true, "required", []string{"mldsa65"}}
+	for _, test := range []struct {
+		name         string
+		alpha, bravo sigEnd
+		// auth is the algorithms of alpha's AUTH and of bravo's where the two meet
+		auth [2]string
+		// refused is the algorithm of the AUTH the end at refuser refuses where they do not
+		refused string
+		refuser int
 	}{
-		{"Ed25519-only peer", false, "ed25519"},
-		{"peer preferring mldsa65", true, "mldsa65"},
+		{"preferring against an Ed25519-only peer", preferring, sigEnd{}, [2]string{"ed25519", "ed25519"}, "", 0},
+		{"preferring against a peer preferring the set", preferring, preferring, [2]string{"mldsa65", "mldsa65"}, "", 0},
+		{"both listing the set after ed25519", after, after, [2]string{"ed25519", "ed25519"}, "", 0},
+		{"preferring against a peer listing the set after ed25519", preferring, after, [2]string{"mldsa65", "ed25519"}, "", 0},
+		{"requiring against a peer preferring the set", requiring, preferring, [2]string{"mldsa65", "mldsa65"}, "", 0},
+		{"preferring against a peer keeping ed25519 alone", preferring, sigEnd{enrolled: true}, [2]string{}, "mldsa65", 1},
+		{"requiring against a peer listing the set after ed25519", requiring, after, [2]string{}, "ed25519", 0},
 	} {
 		for _, dialing := range []int{0, 1} {
-			t.Run(fmt.Sprintf("%s, node %d dialing", peer.name, dialing), func(t *testing.T) {
-				alpha, bravo := newSignedMesh(t, trustdoc.MLDSA65, [2]bool{true, peer.enrolled})
+			t.Run(fmt.Sprintf("%s, node %d dialing", test.name, dialing), func(t *testing.T) {
+				alpha, bravo := newSignedMesh(t, trustdoc.MLDSA65, [2]bool{test.alpha.enrolled, test.bravo.enrolled})
 				nodes := []*loopbackNode{alpha, bravo}
-				cfgs := []config.Config{*alpha.cfg, *bravo.cfg}
-				cfgs[1-dialing].Dial.To = nil
-				setServingConfig(alpha.client, withSig(t, alpha, cfgs[0], "preferred", "mldsa65", "ed25519"))
-				if peer.enrolled {
-					setServingConfig(bravo.client, withSig(t, bravo, cfgs[1], "preferred", "mldsa65", "ed25519"))
-				} else {
-					setServingConfig(bravo.client, &cfgs[1])
+				for i, end := range []sigEnd{test.alpha, test.bravo} {
+					cfg := *nodes[i].cfg
+					if i != dialing {
+						cfg.Dial.To = nil
+					}
+					if end.sig == nil {
+						setServingConfig(nodes[i].client, &cfg)
+						continue
+					}
+					setServingConfig(nodes[i].client, withSig(t, nodes[i], cfg, end.pq, end.sig...))
 				}
 				nodes[dialing].client.dialRetry = pqRedial
 				run(t, alpha, bravo)
-				waitFor(t, convergeBudget, "a session under "+peer.want+" at both ends", func() bool {
-					return authenticatedUnder(alpha, peer.want) && authenticatedUnder(bravo, peer.want)
-				})
+				if test.refused == "" {
+					waitFor(t, convergeBudget, fmt.Sprintf("a session of alpha's AUTH under %s and bravo's under %s", test.auth[0], test.auth[1]), func() bool {
+						return authenticatedAs(alpha, test.auth[0], test.auth[1]) && authenticatedAs(bravo, test.auth[1], test.auth[0])
+					})
+					return
+				}
+				refuser, refused := nodes[test.refuser], nodes[1-test.refuser]
+				theirs := fmt.Sprintf("the peer's AUTH is signed under %s, which cap.crypto.ike.sig leaves out", test.refused)
+				own := "answering this end's AUTH signed under " + test.refused
+				if dialing == test.refuser {
+					waitFor(t, convergeBudget, "the dialer refusing the answer's AUTH", recordedWith(refuser, "dial.failed", theirs))
+					waitFor(t, convergeBudget, "the answering end naming its refused AUTH as its session ends", recordedWith(refused, "ike.session.ended", own))
+				} else {
+					waitFor(t, convergeBudget, "the answering end refusing the request's AUTH", recordedWith(refuser, "ike.handshake.failed", theirs))
+					waitFor(t, convergeBudget, "the dialer naming its refused AUTH", recordedWith(refused, "dial.failed", own))
+				}
+				if held := refuser.client.Sessions(); len(held) != 0 {
+					t.Errorf("the refusing end holds %+v", held)
+				}
 			})
 		}
+	}
+}
+
+// a session whose handshake ends while a reload narrows cap.crypto.ike.sig past the algorithm of one of its AUTH payloads is refused at adoption
+// the test holds bravo's session set, so bravo's first session, under Ed25519 at both ends, waits in adopt with its handshake done, outside the set the reload's sweep reads
+func TestSessionAdoptedAfterTheSigListNarrowsIsRefused(t *testing.T) {
+	alpha, bravo := newSignedMesh(t, trustdoc.MLDSA65, [2]bool{true, true})
+	quiet := *bravo.cfg
+	quiet.Dial.To = nil
+	setServingConfig(bravo.client, &quiet)
+	required := withSig(t, bravo, quiet, "required", "mldsa65")
+	// a second dial comes after this test gives up
+	alpha.client.dialRetry = 2 * convergeBudget
+	unlock := lockAfterDecision(bravo.client.sessions)
+	defer unlock()
+	run(t, alpha, bravo)
+	waitFor(t, convergeBudget, "bravo's first session waiting for its session set in adopt", waitingInAdopt)
+	setServingConfig(bravo.client, required)
+	unlock()
+	waitFor(t, convergeBudget, "bravo refusing the session at adoption", func() bool {
+		return slices.ContainsFunc(recorded(bravo.events, "ike.session.revoked"), func(event control.Event) bool {
+			return event.Attrs["reason"] == "handshake" && strings.Contains(event.Attrs["err"], "cap.crypto.ike.sig leaves out an algorithm an AUTH of the session was signed under")
+		})
+	})
+	if held := bravo.client.Sessions(); len(held) != 0 {
+		t.Errorf("bravo holds %+v, want the session the narrower list refuses gone", held)
 	}
 }
 

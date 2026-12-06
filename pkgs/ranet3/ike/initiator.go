@@ -1423,6 +1423,10 @@ func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, realMessa
 	// RFC 7296 section 2.21.2: "In an IKE_AUTH exchange, or in the INFORMATIONAL exchange immediately following it (in case an error happened when processing a response to IKE_AUTH), the UNSUPPORTED_CRITICAL_PAYLOAD, INVALID_SYNTAX, and AUTHENTICATION_FAILED notifications are the only ones to cause the IKE SA to be deleted or not created, without a Delete payload."
 	// an answer carrying one failed at the responder, which has nothing to be told
 	if failure, found := authFailure(respInner); found {
+		// the algorithm this end signed under is the cause of a refusal it can name, since the responder's own list is not on the wire
+		if failure == N_AUTHENTICATION_FAILED {
+			return false, fmt.Errorf("ike: IKE_AUTH rejected inside SK: notify type %d, answering this end's AUTH signed under %s", failure, algorithmName(signer.Algorithm))
+		}
 		return false, fmt.Errorf("ike: IKE_AUTH rejected inside SK: notify type %d", failure)
 	}
 	respMsg := &Message{Header: resp.Header, Payloads: respInner}
