@@ -207,7 +207,7 @@ func keyFile(t *testing.T, node *loopbackNode) (der, body []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if der, err = x509.MarshalPKCS8PrivateKey(node.client.privateKey.Key); err != nil {
+	if der, err = x509.MarshalPKCS8PrivateKey(node.client.privateKeys[0].Key); err != nil {
 		t.Fatal(err)
 	}
 	if block, _ := pem.Decode(file); block == nil || !bytes.Equal(block.Bytes, der) {
@@ -403,13 +403,13 @@ func TestDebugViewsCarryNoKeyOfALiveSession(t *testing.T) {
 	if bytes.Equal(liveIKE["SK_d"], replacedIKE["SK_d"]) {
 		t.Fatal("the IKE SA rekey left SK_d in place")
 	}
-	if alpha.client.privateKey.Public().Equal(bravo.client.privateKey.Public()) {
+	if alpha.client.privateKeys[0].Public().Equal(bravo.client.privateKeys[0].Public()) {
 		t.Fatal("alpha and bravo run on one private key")
 	}
 	keys := map[string][]byte{}
 	for _, node := range []*loopbackNode{alpha, bravo} {
 		role, _, _ := strings.Cut(node.name, "-")
-		private := node.client.privateKey.Key.(ed25519.PrivateKey)
+		private := node.client.privateKeys[0].Key.(ed25519.PrivateKey)
 		keys[role+"'s private key"], keys[role+"'s private key's seed"] = private, private.Seed()
 		keys[role+"'s private key's PKCS #8 DER"], keys[role+"'s key file's PEM body"] = keyFile(t, node)
 	}

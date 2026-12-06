@@ -457,7 +457,7 @@ func cryptos() hegel.Generator[ike.Crypto] {
 				Jitter: hegel.Draw(tc, hegel.Optional(between(0, 10*time.Minute))),
 				Retry:  ike.Retry{Max: hegel.Draw(tc, hegel.Optional(between(time.Minute, time.Hour)))},
 			},
-			IKE: ike.IKESuites{Cipher: pbt.List(tc, cipherNames), PRF: pbt.List(tc, prfNames), Kex: pbt.List(tc, kexEntries)},
+			IKE: ike.IKESuites{Cipher: pbt.List(tc, cipherNames), PRF: pbt.List(tc, prfNames), Kex: pbt.List(tc, kexEntries), Sig: pbt.List(tc, sigNames)},
 			ESP: ike.ESPSuites{Cipher: pbt.List(tc, cipherNames)},
 		}
 		on := crypto.ChildInterval() != 0 || crypto.IKEInterval() != 0
@@ -480,6 +480,7 @@ var (
 	cipherNames = []string{"aes256gcm", "aes128gcm", "chacha20poly1305"}
 	prfNames    = []string{"sha384", "sha256"}
 	kexNames    = []string{"x25519", "p384", "p256"}
+	sigNames    = []string{"ed25519", "mldsa44", "mldsa65", "mldsa87"}
 	// postQuantum are the key exchanges a kex entry joins after a classical one
 	postQuantum = []string{"mlkem768", "mlkem1024"}
 )
@@ -501,6 +502,7 @@ var cryptoLists = []cryptoList{
 	{"ike", "cipher", "ike cipher", cipherNames},
 	{"ike", "prf", "ike prf", prfNames},
 	{"ike", "kex", "ike kex", kexEntries},
+	{"ike", "sig", "ike sig", sigNames},
 	{"esp", "cipher", "esp cipher", cipherNames},
 }
 
@@ -534,7 +536,7 @@ func defective(tc hegel.TestCase, list cryptoList, kind string) ([]string, strin
 		return slices.Insert(names, again, names[at]), fmt.Sprintf("cap.crypto %s names %s twice", list.field, names[at])
 	case "unknown":
 		var others []string
-		for _, name := range slices.Concat(cipherNames, prfNames, kexEntries, postQuantum, strangers) {
+		for _, name := range slices.Concat(cipherNames, prfNames, kexEntries, postQuantum, sigNames, strangers) {
 			if !slices.Contains(list.every, name) && !(list.key == "kex" && slices.Contains(postQuantum, name)) && !slices.Contains(others, name) {
 				others = append(others, name)
 			}
@@ -622,7 +624,7 @@ func cryptoFile(extension string, lists [][]string) string {
 "cap": {"crypto": ` + crypto + `}}`
 }
 
-// the four cap.crypto lists load as written, names and order, in each of the three formats, where each is left out or a run of distinct names it takes
+// the five cap.crypto lists load as written, names and order, in each of the three formats, where each is left out or a run of distinct names it takes
 // one defect drawn into one list is refused, naming the list and the defect, for each list and each defect it can carry
 func TestCryptoListsLoadAsWrittenOrAreRefusedByName(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
@@ -645,7 +647,7 @@ func TestCryptoListsLoadAsWrittenOrAreRefusedByName(t *testing.T) {
 		if err != nil {
 			ht.Fatalf("a %s file writing %q was refused: %v", extension, written, err)
 		}
-		read := [][]string{cfg.Cap.Crypto.IKE.Cipher, cfg.Cap.Crypto.IKE.PRF, cfg.Cap.Crypto.IKE.Kex, cfg.Cap.Crypto.ESP.Cipher}
+		read := [][]string{cfg.Cap.Crypto.IKE.Cipher, cfg.Cap.Crypto.IKE.PRF, cfg.Cap.Crypto.IKE.Kex, cfg.Cap.Crypto.IKE.Sig, cfg.Cap.Crypto.ESP.Cipher}
 		for i, list := range cryptoLists {
 			if !slices.Equal(read[i], written[i]) || (read[i] == nil) != (written[i] == nil) {
 				ht.Fatalf("a %s file writing %s %q read back %q", extension, list.field, written[i], read[i])

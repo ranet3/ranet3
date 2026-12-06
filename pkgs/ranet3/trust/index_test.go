@@ -50,16 +50,16 @@ func TestIndexSkipsKeylessAndUnidentifiedEndpoints(t *testing.T) {
 		index.Keyless(identity.MustParse("example/missing")) {
 		t.Fatal("keyless lookup confused keyed, absent, and keyless nodes")
 	}
-	if _, err := index.Key(idle); err == nil || index.Targets(idle) != nil || index.Targets(idle.At(a)) != nil {
+	if _, err := index.Keys(idle); err == nil || index.Targets(idle) != nil || index.Targets(idle.At(a)) != nil {
 		t.Fatal("keyless record admitted or dialed")
 	}
-	if _, err := index.Key(live.At("missing")); err == nil || index.Targets(live.At("missing")) != nil {
+	if _, err := index.Keys(live.At("missing")); err == nil || index.Targets(live.At("missing")) != nil {
 		t.Fatal("unknown endpoint admitted or dialed")
 	}
 	expectedKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x37}, ed25519.SeedSize)).Public().(ed25519.PublicKey)
 	for _, who := range []identity.Identity{live, live.At(a), live.At(b), live.At(c)} {
-		actual, err := index.Key(who)
-		if err != nil || !actual.Equal(DeviceVerifier{Algorithm: Ed25519, Key: expectedKey}) {
+		actual, err := index.Keys(who)
+		if err != nil || len(actual) != 1 || !actual[0].Equal(DeviceVerifier{Algorithm: Ed25519, Key: expectedKey}) {
 			t.Fatalf("key for %s: %v, %v", who, actual, err)
 		}
 	}

@@ -885,16 +885,16 @@ func dialOnce(t *testing.T, ctx context.Context, node *loopbackNode, decide func
 	if err != nil {
 		t.Fatal(err)
 	}
-	remotePub, err := x.Key(ep.ID)
+	remoteKeys, err := x.Keys(ep.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sess, err := ike.InitiateContext(ctx, ike.PeerConfig{Local: d.localID, LocalPrivateKey: node.client.privateKey, Remote: ep.ID, RemotePublicKey: remotePub,
+	sess, err := ike.InitiateContext(ctx, ike.PeerConfig{Local: d.localID, LocalPrivateKeys: node.client.privateKeys, Remote: ep.ID, RemotePublicKeys: remoteKeys,
 		RemoteAddr: remoteIP, RemotePort: int(ep.Port), Aliases: node.cfg.Auth.Aliases, Hub: node.client.hub, InitialContact: decide})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return sess, d.localID, ep.ID, remotePub
+	return sess, d.localID, ep.ID, sess.PeerKey()
 }
 
 // refusedChildDeleteBudget is shorter than the idle time after which a session starts a liveness check, so only a Delete ends the peer's session within it

@@ -540,11 +540,11 @@ func (s *sessionSet) refuses(sess *ike.Session, remote identity.Identity, key tr
 	if remote.IsZero() {
 		return errors.New("the session names no peer")
 	}
-	trusted, _, err := s.trust.Key(remote.Node())
+	trusted, _, err := s.trust.Keys(remote.Node())
 	if err != nil {
 		return err
 	}
-	if !trusted.Equal(key) {
+	if !slices.ContainsFunc(trusted, key.Equal) {
 		return fmt.Errorf("the trust document holds another key for %s", remote.Node())
 	}
 	return sess.PQUnmet()

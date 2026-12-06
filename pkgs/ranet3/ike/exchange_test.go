@@ -47,7 +47,7 @@ func testInitiateCancellationLeavesSharedHubOpen(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := InitiateContext(ctx, PeerConfig{RemoteAddr: address.IP, RemotePort: address.Port, Hub: hub})
+		_, err := InitiateContext(ctx, PeerConfig{RemoteAddr: address.IP, RemotePort: address.Port, Hub: hub, LocalPrivateKeys: dialKeys, RemotePublicKeys: dialRecord})
 		done <- err
 	}()
 	peer.SetReadDeadline(time.Now().Add(time.Second))

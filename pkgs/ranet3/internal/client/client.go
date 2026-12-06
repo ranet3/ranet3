@@ -45,9 +45,9 @@ type Client struct {
 
 	// serving is one published configuration, verified snapshot and index.
 	// reloadMu owns loader effects.
-	serving     atomic.Pointer[servingState]
-	loader      *TrustRecord
-	privateKey  trustdoc.DeviceSigner
+	serving atomic.Pointer[servingState]
+	loader  *TrustRecord
+	// privateKeys is every key of auth.keys, each AUTH this node sends signed under the one ike's cap.crypto.ike.sig picks for its peer
 	privateKeys []trustdoc.DeviceSigner
 	speaker     *babel.Speaker
 	hub         *transport.Hub
@@ -302,14 +302,7 @@ func New(cfg *config.Config, dir string, bus *events.Bus) (_ *Client, err error)
 	}
 	mesh.SetSegments(segments)
 	mesh.SetSteering(steering)
-	var ed trustdoc.DeviceSigner
-	for _, key := range privateKeys {
-		if key.Algorithm == trustdoc.Ed25519 {
-			ed = key
-			break
-		}
-	}
-	c, err := newClient(cfg, ed, result.Index, mesh, nil, bus)
+	c, err := newClient(cfg, privateKeys[0], result.Index, mesh, nil, bus)
 	if err != nil {
 		return nil, err
 	}
@@ -419,7 +412,7 @@ func newClientWith(cfg *config.Config, privateKey trustdoc.DeviceSigner, x *trus
 	selection, _ := hubRuntime.Selection.(kernel.UnderlaySelection)
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Client{
-		Mesh: mesh, privateKey: privateKey, privateKeys: []trustdoc.DeviceSigner{privateKey},
+		Mesh: mesh, privateKeys: []trustdoc.DeviceSigner{privateKey},
 		speaker: speaker, hub: hub, closeHub: closeHub, closeUnderlay: closeUnderlay, underlayRoutes: routes, selection: selection, underlaySelection: hubRuntime.Selection, prepare: hubRuntime.Prepare,
 		host:     host,
 		sessions: sessions,

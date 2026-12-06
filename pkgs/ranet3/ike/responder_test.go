@@ -62,9 +62,12 @@ const quietPeriod = 300 * time.Millisecond
 
 type trustFunc func(identity.Identity) (ed25519.PublicKey, Family, error)
 
-func (f trustFunc) Key(id identity.Identity) (trust.DeviceVerifier, Family, error) {
+func (f trustFunc) Keys(id identity.Identity) ([]trust.DeviceVerifier, Family, error) {
 	key, family, err := f(id)
-	return testVerifier(key), family, err
+	if err != nil {
+		return nil, family, err
+	}
+	return testVerifiers(key), family, nil
 }
 
 // errUntrusted is the refusal of a trust that admits nobody a test asks about
@@ -139,7 +142,7 @@ func newConfiguredResponderHarness(t *testing.T, local map[identity.Identity]Fam
 	cfg := ResponderConfig{
 		Hub:              responderHub,
 		Local:            local,
-		LocalPrivateKey:  testSigner(private),
+		LocalPrivateKeys: testSigners(private),
 		Trust:            trust,
 		HandshakeTimeout: 10 * time.Second,
 		Aliases: func() Aliases {
@@ -574,14 +577,14 @@ func relay(t *testing.T, responderPort int, pass func(fromInitiator bool, header
 // peerConfig dials h's responder under classicalLists, as the harness's responder answers
 func (h *responderHarness) peerConfig() PeerConfig {
 	return PeerConfig{
-		Local:           identity.MustParse("testorg/client:2"),
-		LocalPrivateKey: testSigner(h.private),
-		Remote:          identity.MustParse("testorg/server:1"),
-		RemotePublicKey: testVerifier(h.public),
-		RemoteAddr:      net.ParseIP("127.0.0.1"),
-		RemotePort:      h.remotePort,
-		Hub:             h.initiator,
-		Suites:          func() Suites { return classicalLists },
+		Local:            identity.MustParse("testorg/client:2"),
+		LocalPrivateKeys: testSigners(h.private),
+		Remote:           identity.MustParse("testorg/server:1"),
+		RemotePublicKeys: testVerifiers(h.public),
+		RemoteAddr:       net.ParseIP("127.0.0.1"),
+		RemotePort:       h.remotePort,
+		Hub:              h.initiator,
+		Suites:           func() Suites { return classicalLists },
 	}
 }
 
@@ -758,7 +761,7 @@ func TestInitiatorRefusesResponderItCannotAuthenticate(t *testing.T) {
 		told   bool // the responder established an SA, which its session ends on the initiator's refusal
 	}{
 		"a public key the responder does not sign with": {
-			func(cfg *PeerConfig) { cfg.RemotePublicKey = testVerifier(other) }, "AUTH signature verification failed", true},
+			func(cfg *PeerConfig) { cfg.RemotePublicKeys = testVerifiers(other) }, "AUTH signature verification failed", true},
 		"a common name the responder does not hold": {
 			func(cfg *PeerConfig) { cfg.Remote = identity.MustParse("testorg/elsewhere:1") }, fmt.Sprintf("notify type %d", N_AUTHENTICATION_FAILED), false},
 	} {
@@ -1778,13 +1781,13 @@ func testResponderRefusesIdentityItDoesNotAnswerTo(t *testing.T) {
 	// Everything is as the working dial except the name asked for, which this
 	// responder is not configured with.
 	session, err := InitiateContext(ctx, PeerConfig{
-		Local:           identity.MustParse("testorg/client:2"),
-		LocalPrivateKey: testSigner(h.private),
-		Remote:          identity.MustParse("testorg/someone-else:1"),
-		RemotePublicKey: testVerifier(h.public),
-		RemoteAddr:      net.ParseIP("127.0.0.1"),
-		RemotePort:      h.remotePort,
-		Hub:             h.initiator,
+		Local:            identity.MustParse("testorg/client:2"),
+		LocalPrivateKeys: testSigners(h.private),
+		Remote:           identity.MustParse("testorg/someone-else:1"),
+		RemotePublicKeys: testVerifiers(h.public),
+		RemoteAddr:       net.ParseIP("127.0.0.1"),
+		RemotePort:       h.remotePort,
+		Hub:              h.initiator,
 	})
 	if err == nil {
 		session.Mux().Close()
@@ -2483,7 +2486,7 @@ func testHalfOpenShareIsPerAddressNotPerFlow(t *testing.T) {
 	}
 }
 
-// An initiator that does not advertise the Ed25519 Identity hash is offering
+// An initiator that does not advertise the Identity hash is offering
 // an authentication method this responder cannot use, which RFC 7296 section
 // 3.10.1 calls NO_PROPOSAL_CHOSEN: "any case where the offered proposals
 // (including but not limited to SA payload values, USE_TRANSPORT_MODE notify,
@@ -4102,7 +4105,7 @@ func TestCookieAnswerSpendsNoReport(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg := h.peerConfig()
-		cfg.LocalPrivateKey = testSigner(wrongKey)
+		cfg.LocalPrivateKeys = testSigners(wrongKey)
 		ctx, cancel := context.WithTimeout(context.Background(), answerBudget)
 		defer cancel()
 		if session, err := InitiateContext(ctx, cfg); err == nil {
@@ -4258,7 +4261,7 @@ func TestFirstHandshakeFailureOfANodesLifeIsSaid(t *testing.T) {
 
 func testFirstHandshakeFailureOfANodesLifeIsSaid(t *testing.T) {
 	responder, err := NewResponder(ResponderConfig{
-		Hub: listenHub(t), LocalPrivateKey: testSigner(make(ed25519.PrivateKey, ed25519.PrivateKeySize)),
+		Hub: listenHub(t), LocalPrivateKeys: testSigners(make(ed25519.PrivateKey, ed25519.PrivateKeySize)),
 		Local: map[identity.Identity]Family{identity.MustParse("example/node:0"): IPv4}, Trust: trustsNobody,
 	})
 	if err != nil {

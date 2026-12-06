@@ -36,22 +36,17 @@ func BuildAuth(priv trust.DeviceSigner, signedOctets []byte) ([]byte, error) {
 // and: "This document specifies the use of pure mode for signature-based authentication in IKEv2"
 // section 6 allows either signing mode, "with a preference for the hedged mode"
 func sign(priv trust.DeviceSigner, signedOctets []byte) ([]byte, error) {
-	info, err := priv.Algorithm.Info()
-	if err != nil {
-		return nil, fmt.Errorf("ike: unsupported local signature algorithm %d", priv.Algorithm)
+	if !validSigner(priv) {
+		return nil, fmt.Errorf("ike: invalid %s private key", algorithmName(priv.Algorithm))
 	}
 	switch key := priv.Key.(type) {
 	case ed25519.PrivateKey:
-		if priv.Algorithm == trust.Ed25519 && len(key) == ed25519.PrivateKeySize {
-			return ed25519.Sign(key, signedOctets), nil
-		}
+		return ed25519.Sign(key, signedOctets), nil
 	case *mldsa.PrivateKey:
-		if priv.Algorithm != trust.Ed25519 && key.PublicKey().Parameters() == info.Parameters {
-			// nil options sign the octets themselves under the empty context, with fresh randomness
-			return key.Sign(nil, signedOctets, nil)
-		}
+		// nil options sign the octets themselves under the empty context, with fresh randomness
+		return key.Sign(nil, signedOctets, nil)
 	}
-	return nil, fmt.Errorf("ike: invalid %s private key", info.Name)
+	return nil, fmt.Errorf("ike: invalid %s private key", algorithmName(priv.Algorithm))
 }
 
 // authAlgorithm is the device algorithm an RFC 7427 Digital Signature AUTH body names and the signature it carries

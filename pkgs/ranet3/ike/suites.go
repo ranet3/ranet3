@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"ranet3.com/pkgs/ranet3/trust"
 )
 
 // IKESuites is cap.crypto.ike, the IKE SA's transforms by name, each list most preferred first
@@ -19,13 +21,18 @@ type IKESuites struct {
 	// an entry of Kex is a classical key exchange, which runs in IKE_SA_INIT or a rekey's CREATE_CHILD_SA, alone or joined with + to mlkem768 or mlkem1024, which runs after it in an IKE_INTERMEDIATE or IKE_FOLLOWUP_KE exchange of its own
 	// RFC 9370 section 2.2.1: "Additional key exchanges negotiated via newly defined transforms MUST take place in a series of IKE_INTERMEDIATE exchanges following the IKE_SA_INIT exchange, performed in an order of the values of their Transform Types."
 	Kex []string `yaml:"kex,omitempty" json:"kex,omitempty" toml:"kex,omitempty"`
-	// PQ controls whether IKE and Child SAs require a listed hybrid key exchange
-	// draft-ietf-ipsecme-ikev2-mlkem-09 section 3: "The simplest way to prevent such active attacks is to disable support for traditional-only sequences of key exchanges whenever possible."
-	PQ PQPolicy `yaml:"pq,omitempty" json:"pq,omitempty" toml:"pq,omitempty"`
+	// Sig is the device algorithms an AUTH payload is signed and verified under, of the names deviceAlgorithms spells, and a sig list left out holds ed25519 alone
+	// draft-ietf-ipsecme-ikev2-pqc-auth-12 section 8: "Deployments should configure the PQC algorithms and security levels appropriate for their security requirements."
+	Sig []string `yaml:"sig,omitempty" json:"sig,omitempty" toml:"sig,omitempty"`
+	PQ  PQPolicy `yaml:"pq,omitempty" json:"pq,omitempty" toml:"pq,omitempty"`
 }
 
+// PQPolicy is whether IKE and Child SAs require a listed hybrid key exchange, and whether both AUTH payloads of an IKE SA require a listed ML-DSA set
 type PQPolicy struct {
+	// draft-ietf-ipsecme-ikev2-mlkem-09 section 3: "The simplest way to prevent such active attacks is to disable support for traditional-only sequences of key exchanges whenever possible."
 	Kex string `yaml:"kex,omitempty" json:"kex,omitempty" toml:"kex,omitempty"`
+	// draft-ietf-ipsecme-ikev2-pqc-auth-12 section 8: "When such authentication is mandatory, an implementation MUST NOT fall back to authentication using a traditional algorithm if a suitable PQC signature algorithm cannot be negotiated."
+	Sig string `yaml:"sig,omitempty" json:"sig,omitempty" toml:"sig,omitempty"`
 }
 
 // ESPSuites is cap.crypto.esp, the Child SA's ciphers by name, most preferred first
@@ -69,6 +76,9 @@ type Suites struct {
 	kex                          []kexEntry
 	// required refuses every SA whose key exchanges are not a listed hybrid
 	required bool
+	// sig is cap.crypto.ike.sig, nil where it holds ed25519 alone, and sigRequired is pq.sig required, which holds sig to ML-DSA sets
+	sig         []trust.DeviceAlgorithm
+	sigRequired bool
 }
 
 // kexEntry is one entry of cap.crypto ike kex, the key exchange IKE_SA_INIT runs and the one additional key exchange of RFC 9370 after it
@@ -106,6 +116,9 @@ func (c Crypto) Suites() (Suites, error) {
 		return Suites{}, err
 	}
 	if s.required, err = resolvePQ(c.IKE); err != nil {
+		return Suites{}, err
+	}
+	if s.sig, s.sigRequired, err = resolveSig(c.IKE); err != nil {
 		return Suites{}, err
 	}
 	if s.espCipher, err = resolve("esp cipher", c.ESP.Cipher, cipherNames); err != nil {
@@ -204,6 +217,45 @@ func resolvePQ(suites IKESuites) (bool, error) {
 	return true, nil
 }
 
+// resolveSig reads cap.crypto.ike.sig and refuses a required pq.sig without an explicit list of ML-DSA sets
+func resolveSig(suites IKESuites) ([]trust.DeviceAlgorithm, bool, error) {
+	var sig []trust.DeviceAlgorithm
+	if suites.Sig != nil {
+		if len(suites.Sig) == 0 {
+			return nil, false, fmt.Errorf("ike: cap.crypto ike sig is empty, which leaves nothing to authenticate under")
+		}
+		names := make([]string, len(deviceAlgorithms))
+		for i, algorithm := range deviceAlgorithms {
+			info, _ := algorithm.Info()
+			names[i] = info.Name
+		}
+		for i, name := range suites.Sig {
+			if slices.Contains(suites.Sig[:i], name) {
+				return nil, false, fmt.Errorf("ike: cap.crypto ike sig names %s twice", name)
+			}
+			at := slices.Index(names, name)
+			if at < 0 {
+				return nil, false, fmt.Errorf("ike: cap.crypto ike sig names %q, which is not one of %s", name, spelled(names))
+			}
+			sig = append(sig, deviceAlgorithms[at])
+		}
+	}
+	switch suites.PQ.Sig {
+	case "", pqPreferred:
+		return sig, false, nil
+	case pqRequired:
+	default:
+		return nil, false, fmt.Errorf("ike: cap.crypto.ike.pq.sig is %q, which is not one of %s and %s", suites.PQ.Sig, pqPreferred, pqRequired)
+	}
+	if sig == nil {
+		return nil, false, fmt.Errorf("ike: cap.crypto.ike.pq.sig required needs a sig list, as in [mldsa87]")
+	}
+	if slices.Contains(sig, trust.Ed25519) {
+		return nil, false, fmt.Errorf("ike: cap.crypto.ike.pq.sig required refuses ed25519 in the sig list")
+	}
+	return sig, true, nil
+}
+
 // PQ is cap.crypto.ike.pq.kex in force, preferred where the file leaves it out
 func (c Crypto) PQ() string {
 	if c.IKE.PQ.Kex == "" {
@@ -214,6 +266,22 @@ func (c Crypto) PQ() string {
 
 // PQRequired reports whether cap.crypto.ike.pq.kex is required
 func (c Crypto) PQRequired() bool { return c.IKE.PQ.Kex == pqRequired }
+
+// PQSig is cap.crypto.ike.pq.sig in force, preferred where the file leaves it out
+func (c Crypto) PQSig() string {
+	if c.IKE.PQ.Sig == "" {
+		return pqPreferred
+	}
+	return c.IKE.PQ.Sig
+}
+
+// Sig is the algorithms of cap.crypto.ike.sig, most preferred first
+func (s Suites) Sig() []trust.DeviceAlgorithm {
+	if s.sig != nil {
+		return s.sig
+	}
+	return []trust.DeviceAlgorithm{trust.Ed25519}
+}
 
 func namesOf(table []suiteName) []string {
 	names := make([]string, len(table))
@@ -286,6 +354,8 @@ func (s Suites) Changed(next Suites) []string {
 		{"cap.crypto.ike.prf", slices.Equal(s.ikePRFs(), next.ikePRFs())},
 		{"cap.crypto.ike.kex", slices.Equal(s.kexEntries(), next.kexEntries())},
 		{"cap.crypto.ike.pq.kex", s.required == next.required},
+		{"cap.crypto.ike.sig", slices.Equal(s.Sig(), next.Sig())},
+		{"cap.crypto.ike.pq.sig", s.sigRequired == next.sigRequired},
 		{"cap.crypto.esp.cipher", slices.Equal(s.espCiphers(), next.espCiphers())},
 	} {
 		if !list.same {

@@ -337,10 +337,13 @@ func testHub(t *testing.T) *transport.Hub {
 
 type trustFunc func(identity.Identity) (ed25519.PublicKey, error)
 
-// Key gives no family, since the session set asks about a node alone
-func (f trustFunc) Key(id identity.Identity) (trustdoc.DeviceVerifier, ike.Family, error) {
+// Keys gives no family, since the session set asks about a node alone
+func (f trustFunc) Keys(id identity.Identity) ([]trustdoc.DeviceVerifier, ike.Family, error) {
 	key, err := f(id)
-	return testVerifier(key), 0, err
+	if err != nil {
+		return nil, 0, err
+	}
+	return []trustdoc.DeviceVerifier{testVerifier(key)}, 0, nil
 }
 
 func testSigner(key ed25519.PrivateKey) trustdoc.DeviceSigner {
@@ -1437,7 +1440,7 @@ func TestReloadAppliesTrustPeersAndOriginations(t *testing.T) {
 	if got := len(c.config().Dial.To); got != 2 {
 		t.Errorf("the reloaded config has %d peers, want 2", got)
 	}
-	if _, err := c.index().Key(identity.MustParse("example/third")); err != nil {
+	if _, err := c.index().Keys(identity.MustParse("example/third")); err != nil {
 		t.Error("the reloaded trust document does not have the node that just joined")
 	}
 	// And the announcements reached the speaker, rather than only the copy of
@@ -1760,10 +1763,10 @@ func TestReloadSkipsPeerTrustNoLongerNames(t *testing.T) {
 	if err := c.ReloadFrom(configPath); err != nil {
 		t.Fatalf("one stale peer refused the whole reload: %v", err)
 	}
-	if _, err := c.index().Key(identity.MustParse("example/fourth")); err != nil {
+	if _, err := c.index().Keys(identity.MustParse("example/fourth")); err != nil {
 		t.Error("the node that joined in the same rewrite never reached this node")
 	}
-	if _, err := c.index().Key(thirdID.Node()); err == nil {
+	if _, err := c.index().Keys(thirdID.Node()); err == nil {
 		t.Error("the decommissioned node is still in the signed document this node holds")
 	}
 	if len(revoked) != 1 || revoked[0] != third {
@@ -2194,7 +2197,7 @@ func TestRenumberedSerialDoesNotRevokeASession(t *testing.T) {
 	}
 
 	set.trust = admittingUnder(key, identity.MustParse("example/gateway:2"))
-	if _, _, err := set.trust.Key(peer); err == nil {
+	if _, _, err := set.trust.Keys(peer); err == nil {
 		t.Fatal("the renumbered trust admits the endpoint it renumbered, so this proves nothing")
 	}
 	set.revoke()
@@ -2631,7 +2634,7 @@ func TestDialerGivesUpOnANodeAReloadRemoved(t *testing.T) {
 	c.prepare = nil
 
 	d := dialTo(t, cfg, c.index(), cfg.Dial.To[0])
-	if _, err := c.index().Key(d.peer.Node()); err != nil {
+	if _, err := c.index().Keys(d.peer.Node()); err != nil {
 		t.Fatal("the fixture's own peer is not in its signed document, so this proves nothing")
 	}
 	done := make(chan struct{})
