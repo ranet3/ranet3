@@ -538,23 +538,32 @@ func (r *rows) keeps(t *testing.T, began time.Time, want timer) {
 	t.Logf("%s left, %s", got.Left, got.Phase)
 }
 
-// tracked reads the flows the backend tracks and answers want's
+// tracked reads the flows the backend tracks until want's is among them,
+// within stepBudget, and answers it. One read can miss a flow the backend
+// tracks: the kernel's listing of its connection tracking table is no
+// snapshot, it resumes each page by counting the entries before it, and an
+// entry that leaves the table ahead of that point, as a stale one the listing
+// itself reaps does before Linux 6.18, moves the count past one it never listed
 func (r *rows) tracked(t *testing.T, want timer) Flow {
 	t.Helper()
-	flows, err := r.flows(r.exit.host)
-	if err != nil {
-		t.Fatalf("read the flows the backend tracks: %v", err)
-	}
-	i := slices.IndexFunc(flows, func(f Flow) bool {
-		if want.byLeaf {
-			return f.Protocol == want.protocol && f.From == netip.AddrPortFrom(want.from, want.to.Port())
+	for deadline := time.Now().Add(stepBudget); ; time.Sleep(pollInterval) {
+		flows, err := r.flows(r.exit.host)
+		if err != nil {
+			t.Fatalf("read the flows the backend tracks: %v", err)
 		}
-		return f.Protocol == want.protocol && f.From.Addr() == want.from && f.To == want.to
-	})
-	if i < 0 {
-		t.Fatalf("the backend tracks no flow of protocol %d from %s to %s among its %d", want.protocol, want.from, want.to, len(flows))
+		i := slices.IndexFunc(flows, func(f Flow) bool {
+			if want.byLeaf {
+				return f.Protocol == want.protocol && f.From == netip.AddrPortFrom(want.from, want.to.Port())
+			}
+			return f.Protocol == want.protocol && f.From.Addr() == want.from && f.To == want.to
+		})
+		if i >= 0 {
+			return flows[i]
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the backend tracks no flow of protocol %d from %s to %s among its %d, read for %s", want.protocol, want.from, want.to, len(flows), stepBudget)
+		}
 	}
-	return flows[i]
 }
 
 // keepsNone reads the flows the backend tracks until none is of protocol from
