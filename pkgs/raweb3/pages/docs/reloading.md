@@ -71,7 +71,7 @@ border readback failure, see
 | `cap.table.reconcile`, `cap.table.grace`                       | applied                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `cap.table.addresses`, `cap.table.localize`                    | applied                                  | Refused when it moves a mesh address of a family `cap.egress` translates.                                                                                                                                                                                                                                                                                                                                                                              |
 | `cap.segment` and every key under it                           | applied                                  | Refused when it adds the first egress segment or removes the last.                                                                                                                                                                                                                                                                                                                                                                                     |
-| `cap.crypto.ike`, `cap.crypto.esp` and every key under them    | applied                                  | To each exchange after it. An SA holding a transform they leave out is rekeyed or replaced, as [`cap.crypto`](#capcrypto) says. A required `pq.kex` policy admits only the listed hybrids.                                                                                                                                                                                                                                                             |
+| `cap.crypto.ike`, `cap.crypto.esp` and every key under them    | applied                                  | To each exchange after it. An SA holding a transform they leave out is rekeyed or replaced, as [`cap.crypto`](#capcrypto) says. A required `pq.kex` policy admits only the listed hybrids, and a required `pq.sig` policy only sessions whose AUTH payloads are of listed ML-DSA sets.                                                                                                                                                                 |
 | `cap.crypto.replay`, `cap.crypto.rekey` and every key under it | refused when its effective value changes |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `cap.egress`, written, removed, or any key under it            | refused when its effective value changes | A new order of `advertise` or `translate`, a class of `auto` from `0.0.0.0/0` or `::/0`, and `share` or `sweep` written as its default are no change.                                                                                                                                                                                                                                                                                                  |
 | `overlay`, written or removed                                  | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -332,6 +332,18 @@ rejected reload keeps the old policy and its sessions. A reload may also turn
 `required` back to `preferred` and keeps sessions it still admits. See
 [the key exchange policy](configuration-reference.md#capcryptoike).
 
+A reload that turns `cap.crypto.ike.pq.sig` to `required` or leaves out of
+`cap.crypto.ike.sig` the algorithm either AUTH of a session was signed under
+closes that session the same way, since a rekey signs nothing, and the
+`daemon.reload` event lists `cap.crypto.ike.sig` and `cap.crypto.ike.pq.sig`
+among what it applied when they change. A reload is refused whose
+`cap.crypto.ike.sig` names no algorithm of a key of `auth.keys`, or whose
+aliases with the largest AUTH it signs pass the budget
+[`auth.aliases`](configuration-reference.md#authaliases) gives. A reload that
+lists a set first signs under it from the next handshake toward each peer whose
+record enrolls it, and a peer whose list leaves the set out refuses that AUTH,
+so lists change in the [rollout order](configuration-reference.md#capcryptoike).
+
 A peer's offer the new lists refuse with `NO_PROPOSAL_CHOSEN` has the session
 check its SAs as well. A peer's rekey of an SA the lists left out then starts
 this end's own rekey or replacement of it.
@@ -342,15 +354,15 @@ A reload is recorded as a `daemon.reload` event that names the file in `path`.
 Its `applied` lists the blocks the reload changed among `auth.aliases.local`,
 `auth.aliases.remote`, `cap.antispoof`, `cap.babel`, `cap.crypto.esp.cipher`,
 `cap.crypto.ike.cipher`, `cap.crypto.ike.kex`, `cap.crypto.ike.pq.kex`,
-`cap.crypto.ike.prf`, `cap.exit`, `cap.route`, `cap.segment`, `cap.table`,
-`link.listen`, `link.mtu` and `overlay`, comma separated, such as
-`applied=cap.table` for one that changed the table. A reload that changed only
-the trust document or the peers dialed carries no `applied`. A refused reload
-carries `err` instead. Where the device refused the new tun MTU, it also names
-`tun mtu` in `stage` and carries in `tun_mtu` the MTU the device reads back, the
-one in force, unless the device cannot answer. `cap.route` is listed when
-`announce` changed. `cap.transit` is never listed, since a reload that would
-change it is refused.
+`cap.crypto.ike.pq.sig`, `cap.crypto.ike.prf`, `cap.crypto.ike.sig`, `cap.exit`,
+`cap.route`, `cap.segment`, `cap.table`, `link.listen`, `link.mtu` and
+`overlay`, comma separated, such as `applied=cap.table` for one that changed the
+table. A reload that changed only the trust document or the peers dialed carries
+no `applied`. A refused reload carries `err` instead. Where the device refused
+the new tun MTU, it also names `tun mtu` in `stage` and carries in `tun_mtu` the
+MTU the device reads back, the one in force, unless the device cannot answer.
+`cap.route` is listed when `announce` changed. `cap.transit` is never listed,
+since a reload that would change it is refused.
 
 The speaker records a `babel.config.applied` with the intervals, the cost and
 the margin it took, and a `babel.neighbor.extra` for each neighbor whose amount
