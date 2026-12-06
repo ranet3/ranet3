@@ -5,6 +5,7 @@ package egresstest
 
 import (
 	"net/netip"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -31,5 +32,40 @@ func TestTrackedReadsAgainPastAListingThatMissesTheFlow(t *testing.T) {
 	}
 	if reads != 2 {
 		t.Errorf("tracked read the flows %d times, want 2", reads)
+	}
+}
+
+// a flow one read misses and the next lists is still held, so keepsNone reads on past the read that missed it until
+// two reads in a row list none
+func TestKeepsNoneTakesNoFlowForGoneFromOneReadThatMissesIt(t *testing.T) {
+	to := netip.MustParseAddrPort("203.0.113.17:10000")
+	flow := Flow{Protocol: syscall.IPPROTO_UDP, From: netip.MustParseAddrPort("192.0.2.2:40000"), To: to}
+	listings := [][]Flow{nil, {flow}, nil, nil}
+	reads := 0
+	r := &rows{exit: &running{}, flows: func(Host) ([]Flow, error) {
+		reads++
+		if reads > len(listings) {
+			return nil, nil
+		}
+		return listings[reads-1], nil
+	}}
+	r.keepsNone(t, syscall.IPPROTO_UDP, flow.From.Addr(), to)
+	if reads != len(listings) {
+		t.Errorf("keepsNone read the flows %d times, want %d, past the first read, which missed the flow the second lists", reads, len(listings))
+	}
+}
+
+// a flow either of two reads lists stands in flowsTwice's answer, so a check of absence fails where one read missed it
+func TestFlowsTwiceHoldsAFlowEitherReadLists(t *testing.T) {
+	flow := Flow{Protocol: syscall.IPPROTO_UDP, From: netip.MustParseAddrPort("192.0.2.2:40000"), To: netip.MustParseAddrPort("203.0.113.17:10000")}
+	for _, listings := range [][][]Flow{{nil, {flow}}, {{flow}, nil}} {
+		reads := 0
+		got := flowsTwice(t, func(Host) ([]Flow, error) {
+			reads++
+			return listings[reads-1], nil
+		}, Host{})
+		if !slices.Contains(got, flow) || reads != 2 {
+			t.Errorf("flowsTwice answered %v from %d reads of %v, want the flow from 2", got, reads, listings)
+		}
 	}
 }

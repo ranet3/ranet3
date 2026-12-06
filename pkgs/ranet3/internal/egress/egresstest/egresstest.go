@@ -1146,10 +1146,8 @@ func (r *running) judgedBeforeStop(t *testing.T, network Network, class Class) {
 		}
 	}
 	if r.flows != nil {
-		flows, err := r.flows(r.host)
-		if err != nil {
-			t.Fatalf("read the backend's flows: %v", err)
-		}
+		// two reads, since one can miss a flow the backend tracks (tracked)
+		flows := flowsTwice(t, r.flows, r.host)
 		for _, j := range batch {
 			if !j.passed && !j.carried && slices.ContainsFunc(flows, func(f Flow) bool { return f.Protocol == syscall.IPPROTO_UDP && f.From == j.from && f.To == j.to }) {
 				t.Errorf("the first datagram from %s to %s, sent before the stop and dropped, left a flow", j.from, j.to)

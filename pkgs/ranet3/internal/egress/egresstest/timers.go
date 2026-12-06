@@ -540,10 +540,13 @@ func (r *rows) keeps(t *testing.T, began time.Time, want timer) {
 
 // tracked reads the flows the backend tracks until want's is among them,
 // within stepBudget, and answers it. One read can miss a flow the backend
-// tracks: the kernel's listing of its connection tracking table is no
-// snapshot, it resumes each page by counting the entries before it, and an
-// entry that leaves the table ahead of that point, as a stale one the listing
-// itself reaps does before Linux 6.18, moves the count past one it never listed
+// tracks, since the kernel lists its connection tracking table a page at a
+// time and an entry that leaves the table ahead of where the next page
+// resumes moves that page past one it never listed. Linux 6.1 resumes by
+// counting entries from the start of the table, so any entry gone ahead of
+// that point does it, a stale one the listing itself reaps among them, and a
+// kernel from 6.16 resumes within the bucket it reached, where an entry gone
+// earlier in that bucket still can
 func (r *rows) tracked(t *testing.T, want timer) Flow {
 	t.Helper()
 	for deadline := time.Now().Add(stepBudget); ; time.Sleep(pollInterval) {
@@ -566,16 +569,33 @@ func (r *rows) tracked(t *testing.T, want timer) Flow {
 	}
 }
 
-// keepsNone reads the flows the backend tracks until none is of protocol from
-// from to to, within stepBudget, since the backend gives a flow back just
-// after its last packet toward the leaf
-func (r *rows) keepsNone(t *testing.T, protocol byte, from netip.Addr, to netip.AddrPort) {
+// flowsTwice reads the flows the backend tracks twice, pollInterval apart,
+// and answers both reads' flows together, for a check that a flow is absent,
+// which one read cannot judge, since it can miss a flow the backend tracks
+// (tracked)
+func flowsTwice(t *testing.T, flows func(Host) ([]Flow, error), host Host) []Flow {
 	t.Helper()
-	for deadline := time.Now().Add(stepBudget); ; time.Sleep(pollInterval) {
-		flows, err := r.flows(r.exit.host)
+	var both []Flow
+	for read := range 2 {
+		if read > 0 {
+			time.Sleep(pollInterval)
+		}
+		listed, err := flows(host)
 		if err != nil {
 			t.Fatalf("read the flows the backend tracks: %v", err)
 		}
+		both = append(both, listed...)
+	}
+	return both
+}
+
+// keepsNone reads the flows the backend tracks until neither of two reads
+// lists one of protocol from from to to, within stepBudget, since the backend
+// gives a flow back just after its last packet toward the leaf
+func (r *rows) keepsNone(t *testing.T, protocol byte, from netip.Addr, to netip.AddrPort) {
+	t.Helper()
+	for deadline := time.Now().Add(stepBudget); ; time.Sleep(pollInterval) {
+		flows := flowsTwice(t, r.flows, r.exit.host)
 		i := slices.IndexFunc(flows, func(f Flow) bool { return f.Protocol == protocol && f.From.Addr() == from && f.To == to })
 		if i < 0 {
 			return
