@@ -325,6 +325,9 @@ func TestTUNLaneOutlivesAOneByteFrame(t *testing.T) {
 // the mesh has one lane, so the datagram after the frame is read by the reader that refused the frame
 func TestTUNLaneOutlivesARefusedFrame(t *testing.T) {
 	netnstest.EnterEmpty(t)
+	if !tunTakesUDPOffload(t) {
+		t.Skip("kernel does not support UDP segmentation offload on a tun, so no UDP GSO frame reaches one whole")
+	}
 	previous := runtime.GOMAXPROCS(1)
 	t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
 	m, err := NewNamed(DefaultMTU, "refused0", false, nil)
@@ -526,6 +529,36 @@ func persistTUN(t *testing.T, name string, flags uint16) {
 	if err := unix.IoctlSetInt(fd, unix.TUNSETPERSIST, 1); err != nil {
 		t.Fatalf("keep tun %s past its descriptor: %v", name, err)
 	}
+}
+
+// tunTakesUDPOffload is whether the kernel's tun takes UDP segmentation
+// offload, asked of a tun of its own in the namespace the test runs in. A
+// kernel before 6.2 refuses TUN_F_USO4 and TUN_F_USO6 with EINVAL, and the
+// mesh's tun then writes each UDP datagram as a packet of its own
+func tunTakesUDPOffload(t *testing.T) bool {
+	t.Helper()
+	const cloneDevice, name = "/dev/net/tun", "usoprobe0"
+	fd, err := unix.Open(cloneDevice, unix.O_RDWR|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("open %s: %v", cloneDevice, err)
+	}
+	defer unix.Close(fd)
+	ifr, err := unix.NewIfreq(name)
+	if err != nil {
+		t.Fatalf("build an ifreq for %s: %v", name, err)
+	}
+	ifr.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI | unix.IFF_VNET_HDR)
+	if err := unix.IoctlIfreq(fd, unix.TUNSETIFF, ifr); err != nil {
+		t.Fatalf("create tun %s: %v", name, err)
+	}
+	err = unix.IoctlSetInt(fd, unix.TUNSETOFFLOAD, unix.TUN_F_CSUM|unix.TUN_F_TSO4|unix.TUN_F_TSO6|unix.TUN_F_USO4|unix.TUN_F_USO6)
+	if errors.Is(err, unix.EINVAL) {
+		return false
+	}
+	if err != nil {
+		t.Fatalf("set the offloads of tun %s: %v", name, err)
+	}
+	return true
 }
 
 // gsoMaxSegs is the GSO segment limit the kernel holds for the link name

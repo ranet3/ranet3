@@ -173,6 +173,9 @@ func TestValidUDPGROCoalescesIntoOneTUNPacket(t *testing.T) {
 	for _, version := range []int{4, 6} {
 		t.Run(fmt.Sprintf("ipv%d", version), func(t *testing.T) {
 			m := checksumMesh(t, version)
+			if !tunTakesUDPOffload(t) {
+				t.Skip("kernel does not support UDP segmentation offload on a tun")
+			}
 			sock := checksumUDPListener(t, version)
 			checksumUDPGROWitness(t, m, sock, version)
 		})
@@ -332,8 +335,13 @@ func checksumUDPGROWitness(t *testing.T, m *Mesh, sock *net.UDPConn, version int
 			t.Fatalf("good UDP control value %d: read %d bytes, %v", value, n, err)
 		}
 	}
-	if written := tunPackets(t, m.Name, receivedPackets) - before; written != 1 {
-		t.Fatalf("two valid UDP datagrams used %d TUN receive packets, want one coalesced packet", written)
+	want, packets := uint64(1), "one coalesced packet"
+	if !tunTakesUDPOffload(t) {
+		// with no UDP segmentation offload on the tun each datagram is a packet of its own
+		want, packets = 2, "a packet for each"
+	}
+	if written := tunPackets(t, m.Name, receivedPackets) - before; written != want {
+		t.Fatalf("two valid UDP datagrams used %d TUN receive packets, want %s", written, packets)
 	}
 }
 
