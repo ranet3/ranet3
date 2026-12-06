@@ -979,11 +979,12 @@ peer's record also enrolls a key of. The record shows only which keys a peer
 holds, and only the peer's own list says which algorithms it takes, so nodes
 change their lists in the
 [rollout order](../configuration-reference.md#capcryptoike) the configuration
-reference gives, and an AUTH out of that order fails closed with an event naming
-its algorithm at both ends. An AUTH under an algorithm the list leaves out, or
-one the record enrolls no key of, is answered with `AUTHENTICATION_FAILED`
-before it is verified, and no AUTH is sent again under another algorithm. The
-draft's section 3.2.1 has every peer of the method support the fragmentation of
+reference gives, and an AUTH out of that order fails closed with events at both
+ends naming the algorithm the refusal may come from. An AUTH under an algorithm
+the list leaves out, or one the record enrolls no key of, is answered with
+`AUTHENTICATION_FAILED` before it is verified, and no AUTH is sent again under
+another algorithm. The draft's section 3.2.1 has every peer of the method
+support the fragmentation of
 [RFC 7383](https://www.rfc-editor.org/rfc/rfc7383.html), and a node sends an
 ML-DSA AUTH, larger than a datagram at either floor carries, to no peer that did
 not send `IKEV2_FRAGMENTATION_SUPPORTED`, whatever its path MTU. It signs in the

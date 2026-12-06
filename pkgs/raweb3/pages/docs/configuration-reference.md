@@ -793,18 +793,28 @@ A record shows which keys a peer holds, not which algorithms its own `sig`
 takes, and IKEv2 carries neither. So a node that lists a set first signs under
 it toward every peer whose record enrolls that set, and a peer whose list leaves
 the set out answers with `AUTHENTICATION_FAILED`. The two ends then make no
-session, and no AUTH is sent again under another algorithm. The refused end
-names the algorithm of its AUTH in its `dial.failed` event where it dialed and
-in its `ike.session.ended` event where it answered, and the refusing end names
-it as the peer's in its `ike.handshake.failed` or `dial.failed` event. Lists and
-records must agree, which this rollout order keeps:
+session, and no AUTH is sent again under another algorithm. Since such a refusal
+may come from the algorithm, every `AUTHENTICATION_FAILED` an end receives names
+the algorithm of its own AUTH, in its `dial.failed` event where it dialed and in
+its `ike.session.ended` event where it answered, though an ID or a key the peer
+refuses is answered the same way. The refusing end names the algorithm as the
+peer's in its `ike.handshake.failed` or `dial.failed` event. Lists and records
+must agree, which this rollout order keeps:
 
-1. Every node lists the set after ed25519, as in `[ed25519, mldsa65]`, and still
+1. Each node holds a key of the set in `auth.keys`, and the trust document
+   enrolls it.
+2. Every node lists the set after ed25519, as in `[ed25519, mldsa65]`, and still
    signs under Ed25519 while it takes both.
-2. Then any node may list the set first, as in `[mldsa65, ed25519]`.
-3. A node turns `pq.sig` to `required` only once every peer it meets lists the
+3. Then any node may list the set first, as in `[mldsa65, ed25519]`.
+4. A node turns `pq.sig` to `required` only once every peer it meets lists the
    set first, since a peer listing ed25519 first signs under Ed25519 toward a
    node whose record enrolls an Ed25519 key.
+
+To roll back, take the steps in reverse while each node still holds an Ed25519
+key its record enrolls: each node that requires the set turns `pq.sig` back to
+`preferred` with ed25519 listed after the set, every node then lists the set
+after ed25519, and only then does a node leave the set out of its list, before
+the trust document withdraws its key.
 
 A node that leaves `sig` out and holds no Ed25519 key loads, takes an Ed25519
 AUTH alone and signs none, so each of its dials fails as no common algorithm,
