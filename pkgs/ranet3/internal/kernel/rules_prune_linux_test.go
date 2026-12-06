@@ -75,11 +75,6 @@ func (c *firstMatchRules) link(uint32, string) (linkInfo, error) { return linkIn
 
 func (c *firstMatchRules) Close() error { return nil }
 
-// blindKernel is lookalikeKernel with the unscreened delete netlinkPlatform has, which delBlind reaches for
-type blindKernel struct{ *lookalikeKernel }
-
-func (k blindKernel) delRuleUnread(rule Rule) error { return k.plat.delRuleUnread(rule) }
-
 // a stop deletes each rule of ours with a delete naming the selectors that rule holds
 // Linux deletes the first rule a delete matches, and a selector the delete does not name matches any value
 // so a foreign rule with a further selector, ahead of a rule of ours, would go in place of ours
@@ -172,25 +167,14 @@ func TestStopLeavesAForeignLookalikeAheadOfARuleOfOurs(t *testing.T) {
 }
 
 // a delete whose read of the rules ahead fails sends nothing and returns that failure
-// only a blind withdrawal's take-back of a lookup goes unscreened then
-func TestRuleDeleteWithTheRulesUnreadIsBlindOnlyForATakeBack(t *testing.T) {
+func TestRuleDeleteWithTheRulesUnreadDeletesNothing(t *testing.T) {
 	ours := loRefusals()[0]
-	for _, blind := range []bool{false, true} {
-		conn := &firstMatchRules{failDump: true}
-		plat := &netlinkPlatform{table: Table{Proto: DefaultProtocol}, conn: conn}
-		conn.held = [][]byte{plat.ruleMessage(ours)}
-		var err error
-		if blind {
-			err = (&Reconciler{rules: plat}).delBlind(ours)
-		} else {
-			err = plat.DelRule(ours)
-		}
-		switch deleted := len(conn.held) == 0; {
-		case blind && (err != nil || !deleted):
-			t.Errorf("the blind take-back of %s returned %v with it deleted %t, want it deleted", ours, err, deleted)
-		case !blind && (!errors.Is(err, errRulesUnread) || deleted):
-			t.Errorf("the delete of %s returned %v with it deleted %t, want %v and nothing deleted", ours, err, deleted, errRulesUnread)
-		}
+	conn := &firstMatchRules{failDump: true}
+	plat := &netlinkPlatform{table: Table{Proto: DefaultProtocol}, conn: conn}
+	conn.held = [][]byte{plat.ruleMessage(ours)}
+	err := plat.DelRule(ours)
+	if stands := conn.holds(plat.ruleMessage(ours)); !errors.Is(err, errRulesUnread) || !stands {
+		t.Errorf("the delete of %s returned %v with it standing %t, want %v and it standing", ours, err, stands, errRulesUnread)
 	}
 }
 
@@ -216,10 +200,11 @@ func TestNetlinkRuleDeleteLeavesAForeignLookalikeAheadOfOurs(t *testing.T) {
 	}
 }
 
-// a withdrawal that cannot read the rules takes back a down lookup whose refusal did not go in
-// it deletes the lookup unscreened, as the lookup alone would route what its refusal holds
-// the take-back where the listing failed and the one where the view broke after it both do
-func TestBlindWithdrawalTakesBackALookupWithTheRulesUnread(t *testing.T) {
+// a withdrawal that cannot read the rules deletes no rule, a down lookup whose refusal did not go in among them
+// the lookup stays and the withdrawal's error says the rules ahead of it could not be read
+// a lookup without its refusal answers nothing main at 32766 would not, so its delete gains nothing by going unread
+// so it holds where the listing fails, where the view breaks before the deletes, and where a delete's own reread breaks it
+func TestWithdrawalWithTheRulesUnreadLeavesALookupWithoutItsRefusal(t *testing.T) {
 	cause := errors.New("the daemon stops")
 	for _, row := range []struct {
 		name      string
@@ -227,11 +212,12 @@ func TestBlindWithdrawalTakesBackALookupWithTheRulesUnread(t *testing.T) {
 	}{
 		{name: "listing fails"},
 		{name: "reread fails", dumpsLeft: 1},
+		{name: "delete fails and its reread fails", dumpsLeft: 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			conn := &firstMatchRules{}
 			plat := &netlinkPlatform{table: Table{Proto: DefaultProtocol}, conn: conn}
-			k := blindKernel{&lookalikeKernel{recordingKernel: newRecording(t), plat: plat, stands: func() bool { return true }}}
+			k := &lookalikeKernel{recordingKernel: newRecording(t), plat: plat, stands: func() bool { return true }}
 			r := newReconciler(Table{}.WithMode(&ExitMode{}).Normalized(), Runtime{Interface: "ranet0", Overlay: steeredOverlay, Sessions: func() int { return 1 }}, nil, netstack.NewRouteTable(), k)
 			if err := r.withdraw(cause); err != nil {
 				t.Fatal(err)
@@ -251,8 +237,8 @@ func TestBlindWithdrawalTakesBackALookupWithTheRulesUnread(t *testing.T) {
 			}
 			conn.failDump, conn.dumpsLeft, conn.failAdd = true, row.dumpsLeft, true
 			err = r.withdraw(cause)
-			if conn.holds(plat.ruleMessage(lookup)) {
-				t.Errorf("the withdrawal kept %s without its refusal and returned %v", lookup, err)
+			if stands := conn.holds(plat.ruleMessage(lookup)); !stands || !errors.Is(err, errRulesUnread) {
+				t.Errorf("the withdrawal returned %v with %s standing %t, want %v and it standing", err, lookup, stands, errRulesUnread)
 			}
 		})
 	}

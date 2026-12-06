@@ -26,11 +26,9 @@ kernel refuses too.
 The reconciler writes routes only into its own table. Its policy rules carry the
 same protocol as `FRA_PROTOCOL`, and it reads back and removes only those. A
 delete names its own rule's selectors and the kernel takes the first rule they
-match, so the reconciler reads the rules first and refuses a delete the kernel
-would take another writer's rule for. It never touches another writer's routes.
-It touches another writer's rules only in a withdrawal that cannot read the
-rules, where a delete of its own lookup can take such a rule in its place, as
-[limits](design/limits.md#kernel-routes) gives.
+match, so the reconciler reads the rules first and refuses a delete where it
+cannot read them or where the kernel would take another writer's rule for it. It
+never touches another writer's routes or rules.
 
 systemd-networkd removes every policy rule it did not ask for whenever it
 configures a link, on resume, on a `.network` change and on its own restart. The

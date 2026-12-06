@@ -1433,18 +1433,19 @@ same where a listing or a delete fails. A stopped reconciler tries again on its
 retry. A stop of the daemon runs the withdrawal once more, then lists the rules
 again and restores the missing down set, including rules another writer deleted
 in between. Each lookup goes in only while its refusal stands. If a refusal
-cannot be established, the stop removes its lookup, including one already
-standing before the stop. Where the rule listing fails, it attempts to delete
-the lookup after a failed refusal add without relying on the listing. A failed
-lookup deletion is reported. During a stop, if 32765 is lost after its last
-confirmation, by a foreign root writer or during a crash in the transition, and
-the kernel refuses to add it again and to delete the 32764 lookup, the daemon
-reports both errors and exits 1. Once the tun closes, overlay destinations of
-that family may follow main's default. Restore the 32765 refusal ahead of 32766
-for each affected prefix, or start the daemon to establish it. Keep uplink
-traffic isolated until then. That last pass does not retry, so what its
-withdrawal could not delete stays, apart from the routes through the tun, which
-go with it.
+cannot be established, the stop deletes its lookup, including one already
+standing before the stop. That delete reads the rules first, as every delete of
+a rule does, and is refused where it cannot read them or where it would take
+another writer's rule. A refused or failed lookup deletion is reported, and a
+lookup left without its refusal answers nothing main at 32766 would not answer
+without it. During a stop, if 32765 is lost after its last confirmation, by a
+foreign root writer or during a crash in the transition, and the kernel refuses
+to add it again and to delete the 32764 lookup, the daemon reports both errors
+and exits 1. Once the tun closes, overlay destinations of that family may follow
+main's default. Restore the 32765 refusal ahead of 32766 for each affected
+prefix, or start the daemon to establish it. Keep uplink traffic isolated until
+then. That last pass does not retry, so what its withdrawal could not delete
+stays, apart from the routes through the tun, which go with it.
 
 While the reconciler is stopped, each of its passes, at each wake, the sweep,
 the retry, a verb, a reload and a change of the network or the endpoints among

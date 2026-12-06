@@ -3144,7 +3144,7 @@ func logsOnlyAWrite(cause error) bool { return cause == errStopped }
 // it, in the order a start that stages writes them (rePair), so a withdrawal
 // that finds the kernel as the stop asks writes nothing, and deletes every
 // other rule of its protocol in withdrawOrder. Where the listing fails it
-// adds each refusal before its lookup, deleting the lookup if the refusal fails.
+// adds each refusal before its lookup, trying the lookup's delete if the refusal fails.
 // Rules go the same way routes do, read back under this reconciler's own
 // protocol rather than remembered, so one an earlier instance left behind
 // leaves with them. A family whose down set did not all go in, or
@@ -3185,7 +3185,7 @@ func (r *Reconciler) withdrawRules(cause error) (kept map[Family]bool, deleted, 
 				refusalStands = err == nil
 				if !refusalStands {
 					_, lookup := pairOf(rule.To)
-					if delErr := r.delBlind(lookup); delErr != nil {
+					if delErr := r.rules.DelRule(lookup); delErr != nil {
 						errs = append(errs, fmt.Errorf("delete rule %s: %w", lookup, delErr))
 					}
 				}
@@ -3204,7 +3204,7 @@ func (r *Reconciler) withdrawRules(cause error) (kept map[Family]bool, deleted, 
 			}
 			_, lookup := pairOf(rule.To)
 			if v.broken {
-				if err := r.delBlind(lookup); err != nil {
+				if err := r.rules.DelRule(lookup); err != nil {
 					v.errs = append(v.errs, fmt.Errorf("delete rule %s: %w", lookup, err))
 				}
 			} else {
@@ -3243,25 +3243,6 @@ func (r *Reconciler) withdrawRules(cause error) (kept map[Family]bool, deleted, 
 		r.routePass.Held, r.standing = heldPairs(standing), standing
 	}
 	return kept, deleted, added, errs
-}
-
-// errRulesUnread is a rule delete's refusal where the rules ahead of the rule could not be read
-var errRulesUnread = errors.New("the rules ahead of it could not be read")
-
-// delBlind is a blind withdrawal's take-back of a lookup whose refusal did not go in
-// a lookup without its refusal routes what the refusal holds
-// so where DelRule cannot read the rules ahead the take-back goes unscreened
-// only a blind withdrawal goes so, as it could not read the rules and a screened take-back there would never delete
-// mendDownSet's take-back follows a listing that read them
-// where the dump after that listing fails its lookup stays and the error is reported
-func (r *Reconciler) delBlind(rule Rule) error {
-	err := r.rules.DelRule(rule)
-	unscreened, ok := r.rules.(interface{ delRuleUnread(Rule) error })
-	if !ok || !errors.Is(err, errRulesUnread) {
-		return err
-	}
-	slog.Warn("kernel deleting a rule with the rules ahead of it unread", "rule", rule.String(), "err", err)
-	return unscreened.delRuleUnread(rule)
 }
 
 // release takes each address of ours in prefixes off the link while held shows it as it was added
