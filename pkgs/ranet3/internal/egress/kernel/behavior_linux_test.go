@@ -611,7 +611,7 @@ func TestKernelExitShutdownLeavesItsStoppedRulesWhereTheTunOutlivesTheMesh(t *te
 		{"made by each mesh", shutdownLayout{mask: every}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if _, err := os.Stat(rpsDefaultMask); err != nil && c.layout.mask != "0" {
+			if _, err := os.Stat(rpsDefaultMask); errors.Is(err, os.ErrNotExist) && c.layout.mask != "0" {
 				if c.steered {
 					t.Skipf("the kernel has no %s, as one built without receive packet steering has none, so it steers no tun's receive: %v", rpsDefaultMask, err)
 				}
