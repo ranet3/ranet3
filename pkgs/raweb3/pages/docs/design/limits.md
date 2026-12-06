@@ -1605,11 +1605,13 @@ as proof of refusal.
 
 The same holds for every delete of a policy rule. Each reads the rules first,
 and is refused where it cannot read them or where the kernel would take another
-rule for it. The one exception is a withdrawal that cannot read the rules. Where
-it cannot add the refusal of a down pair at 32765, it deletes that pair's lookup
-at 32764 unread, since a lookup without its refusal routes what the refusal
-holds. A rule at 32764 that carries the reconciler's protocol and a selector the
-reconciler cannot write can then go in its place.
+writer's rule for it. The one exception is a withdrawal that cannot read the
+rules. Where it cannot establish the refusal of a down pair at 32765, it deletes
+that pair's lookup at 32764 unread, since a lookup without its refusal routes
+what the refusal holds. Where its listing fails, that is each pair whose refusal
+add fails. Where the rules become unreadable after the listing, it is every down
+pair, its refusal standing or not. A rule at 32764 that carries the reconciler's
+protocol and a selector the reconciler cannot write can then go in its place.
 
 The budget of pieces is a quarter of the mesh's table at its limit, so a full
 table's kernel routes grow by a quarter at most. Without it, a peer's
