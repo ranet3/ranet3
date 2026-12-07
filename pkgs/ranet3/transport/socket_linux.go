@@ -412,8 +412,8 @@ func (p *udpPair) Close() error { return p.socket.conn.Close() }
 
 // receiver reads a full recvmmsg vector even when UDP_GRO is enabled. Each
 // message may contain many datagrams. A message whose datagrams do not all fit
-// what is left of a call goes out whole on the next, before any message is read
-// into again. Only IKE packets retain a reply endpoint.
+// what is left of a call goes out on the next, before any message is read into
+// again. Only IKE packets retain a reply endpoint.
 func (s *udpSocket) receiver(vector int) receiveFunc {
 	messages := receiveVector(vector)
 	return s.walk(messages, newUDPReader(s.raw, messages).read)
@@ -478,8 +478,8 @@ func (s *udpSocket) walk(messages []ipv4.Message, read func() (int, error)) rece
 				if segment == 0 {
 					segment = m.N
 				}
-				// a message goes out whole in one call, so no batch of a later call holds a view of a buffer a batch of this one holds, and each buffer is charged once to the mux its datagrams are for
-				// GRO coalesces at most 64 datagrams, so a message fits a call that has handed out nothing yet
+				// a message of at most len(bufs) datagrams goes out whole in one call, so no batch of a later call holds a view of a buffer a batch of this one holds, and each buffer is charged once to the mux its datagrams are for
+				// a longer one starts a call and goes out over as many as it fills, and each batch holding part of its buffer is charged the whole buffer, so the buffer is charged once more for each call past its first
 				if n != 0 && n+(m.N+segment-1)/segment > len(bufs) {
 					break
 				}
