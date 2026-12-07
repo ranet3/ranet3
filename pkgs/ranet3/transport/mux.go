@@ -1025,18 +1025,22 @@ func (h *Hub) ReceiveStorage() ReceiveStorage {
 // ceiling is the most receive storage the hub's muxes hold at once, twice the budget, the shares within one and what muxes past theirs borrowed within the other
 func (h *Hub) ceiling() int64 { return 2 * h.receiveBudget() }
 
-// reserve takes charge if the hub then holds at most limit, and reports whether it did
-func (h *Hub) reserve(charge, limit int64) bool {
+// reserve takes charge if the hub then holds at most limit, and reports whether it did and what the hub held once it had
+func (h *Hub) reserve(charge, limit int64) (int64, bool) {
 	for {
 		held := h.held.Load()
 		if held+charge > limit {
-			return false
+			return held, false
 		}
 		if h.held.CompareAndSwap(held, held+charge) {
-			for peak := h.heldPeak.Load(); held+charge > peak && !h.heldPeak.CompareAndSwap(peak, held+charge); peak = h.heldPeak.Load() {
-			}
-			return true
+			return held + charge, true
 		}
+	}
+}
+
+// notePeak raises heldPeak to held, what the hub held once a reservation its batch kept took its charge
+func (h *Hub) notePeak(held int64) {
+	for peak := h.heldPeak.Load(); held > peak && !h.heldPeak.CompareAndSwap(peak, held); peak = h.heldPeak.Load() {
 	}
 }
 
@@ -1054,12 +1058,15 @@ func (m *Mux) dispatchESP(batch *Received) (dropCause, bool) {
 	cause := dropClosed
 	if !m.closed.Load() {
 		var limit int64
-		if limit, cause = m.hub.limit(m.espHeld.Load(), m.hub.share(), charge); m.hub.reserve(charge, limit) {
+		limit, cause = m.hub.limit(m.espHeld.Load(), m.hub.share(), charge)
+		// the peak counts a reservation only once the queue took its batch, since one a full queue backs out held nothing
+		if held, ok := m.hub.reserve(charge, limit); ok {
 			batch.ticket, batch.mux = m.espTicket, m
 			m.espHeld.Add(charge)
 			select {
 			case m.espCh <- batch:
 				m.espTicket++
+				m.hub.notePeak(held)
 				return 0, true
 			default:
 				m.espHeld.Add(-charge)

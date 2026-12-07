@@ -547,3 +547,22 @@ func TestInterleavedChainsDispatchInTheOrderTheyEnded(t *testing.T) {
 		t.Fatalf("the session under its share queued %d of 4 datagrams and the borrowing one %d of 2, the hub dropped %+v, want all and nothing", got, borrowing, d)
 	}
 }
+
+// the peak counts what a batch the queue took held and nothing of a batch a full queue backed out, which held no byte
+func TestPeakCountsOnlyAKeptReservation(t *testing.T) {
+	var pool blockPool
+	h := &Hub{budget: 4 * espHeldBytes, muxes: make(map[*Mux]struct{})}
+	h.receiving.Store(8)
+	full := &Mux{hub: h, espCh: make(chan *Received), done: make(chan struct{})}
+	if cause, ok := full.dispatchESP(&Received{pool: &pool, charge: 1 << 20}); ok || cause != dropQueueFull || h.held.Load() != 0 || h.heldPeak.Load() != 0 {
+		t.Fatalf("a full queue took the batch %t for %s, leaving the hub holding %d and a peak of %d, want it refused at the full queue and both 0", ok, dropCauses[cause], h.held.Load(), h.heldPeak.Load())
+	}
+	open := &Mux{hub: h, espCh: make(chan *Received, 1), done: make(chan struct{})}
+	if _, ok := open.dispatchESP(&Received{pool: &pool, charge: 1 << 19}); !ok || h.heldPeak.Load() != 1<<19 {
+		t.Fatalf("a queue with room took the batch %t, the peak %d, want it taken and a peak of %d", ok, h.heldPeak.Load(), 1<<19)
+	}
+	(<-open.espCh).Release()
+	if h.held.Load() != 0 || h.heldPeak.Load() != 1<<19 {
+		t.Fatalf("once the batch is released the hub holds %d and its peak is %d, want 0 and %d", h.held.Load(), h.heldPeak.Load(), 1<<19)
+	}
+}
