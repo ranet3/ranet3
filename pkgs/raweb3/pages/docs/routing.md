@@ -1129,11 +1129,13 @@ read of the chains found, their drop counts with it, where all of these hold:
 A change the monitor reports while a pass runs has that pass or the next one
 read the chains. After the monitor loses notifications, each notification it
 reads until its queue is empty has the next pass read, and so does the read that
-finds it empty. The monitor stops reading at a read error that is not a loss of
-notifications, and no pass opens it again while the switch is asked for, so
-every pass then reads. The drop counts status and a scrape show are as old as
-the last read of the chains, which the periodic pass every `cap.table.reconcile`
-makes at the latest.
+finds it empty. At a read error that is not a loss of notifications, or a failed
+read of the handles of the switch's chains after a loss, the monitor stops
+reading and subscribes again, after 100 milliseconds and twice as long after
+each failure, 5 seconds at most, then reads those handles. Every pass reads the
+chains until then, and the rejoin has the next pass read them. The drop counts
+status and a scrape show are as old as the last read of the chains, which the
+periodic pass every `cap.table.reconcile` makes at the latest.
 
 A rule in a chain of another writer's own in the table `inet ranet3` that adds
 elements to or deletes them from the set `forwarded` leaves the switch reading
@@ -2421,7 +2423,9 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel could not delete a kill switch an earlier instance may have left, which keeps the host's traffic off the uplink until it is deleted`                   | warn  | a start or reload asking for no switch, or a start with no `cap.table`, failed to delete the switch, on macOS or the holds at its configuration's prefixes, with `where`, `err` and `fix`                                                                                                                       |
 | `kernel's first pass has not ended within the wait`                                                                                                            | warn  | under `fallback = "none"` or a sourced key the start waited `waited` for the reconciler's first pass, and then dials without it, or with a sourced key refuses the start                                                                                                                                        |
 | `kernel could not read the DNS servers systemd-resolved queries through each link`                                                                             | warn  | status could not name the resolvers beyond the LAN, once until it can                                                                                                                                                                                                                                           |
-| `stopped reading nf_tables notifications`                                                                                                                      | warn  | a read of the switch's notification socket failed, with `table`, `chains` and `err`, after which another writer's change waits for the next periodic pass                                                                                                                                                       |
+| `nf_tables notification read failed, reconnecting`                                                                                                             | warn  | a read of the switch's notification socket failed, with `table`, `chains` and `err`, and the monitor subscribes again, every pass reading the switch until it has, and its rejoin wakes a pass                                                                                                                  |
+| `nf_tables notification subscription failed, retrying`                                                                                                         | warn  | the monitor's subscription after a read error failed, with `table`, `chains` and `err`, and it tries again after twice the last wait, 5 seconds at most                                                                                                                                                         |
+| `nf_tables chain handles unread after a loss, reconnecting`                                                                                                    | warn  | after lost notifications the monitor could not read the handles of the switch's chains, with `table`, `chains` and `err`, and subscribes again as after a read error                                                                                                                                            |
 
 The 2 route lines share 1 limit of 1 line per second. Each carries
 `changes_since_last`, the number of changes since the last line. A lookup's
