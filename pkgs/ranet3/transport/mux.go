@@ -143,8 +143,8 @@ type Hub struct {
 	// held is the receive storage the batches dispatched to the hub's muxes and not yet released hold, at most the hub's ceiling
 	held atomic.Int64
 	// budget is the receive storage the hub's muxes share evenly, from its Runtime, written once at start
-	// each open mux that took an ESP SPI has an even part of it, at most espHeldBytes and at least one receive buffer and its batch, and stops at that share until its consumer releases
-	// a mux under its share takes past the budget while the hub holds under twice it, so one that joins after the others filled the larger shares of a smaller count finds its own unless they hold a whole budget past their present shares
+	// each open mux that took an ESP SPI is kept an even part of it, at most espHeldBytes and at least one receive buffer and its batch
+	// a mux past its share borrows up to espHeldBytes only while the hub holds at most the budget, so storage no other mux uses goes to the one that needs it
 	// without it the storage grows with the sessions, espHeldBytes each, past the host's memory
 	budget int64
 	// receiving is how many open muxes took an ESP SPI, the muxes a share is kept for, written under mu and read without it
@@ -342,7 +342,7 @@ type espChain struct {
 	charge int
 	// marked says a datagram of the chain arrived with an outer ECN field other than Not-ECT
 	marked bool
-	// room is the charge the mux had left under its share when the read reached it, and refused counts the datagrams past it, which the chain does not hold
+	// room is the charge the mux could still take, under its share or borrowed, when the read reached it, and refused counts the datagrams past it, which the chain does not hold
 	room, refused int
 }
 
@@ -799,19 +799,33 @@ type Mux struct {
 // still decides, while this keeps a batch that is about to be dropped anyway
 // from holding a block the reader could read into again.
 func (m *Mux) hasRoomForESP(charge int) bool {
-	return len(m.espCh) < cap(m.espCh) && m.espHeld.Load()+int64(charge) <= m.hub.share() && m.hub.held.Load()+int64(charge) <= m.hub.ceiling()
+	limit, ok := m.limit(int64(charge))
+	return ok && len(m.espCh) < cap(m.espCh) && m.hub.held.Load()+int64(charge) <= limit
 }
 
-// room is the receive storage m may still take under its share and the hub's ceiling, below zero where it holds more than a share that fell since
+// limit is the most the hub may hold once m took charge more, the hub's ceiling while m stays within its share and its budget past it, and false where m would pass espHeldBytes
+func (m *Mux) limit(charge int64) (int64, bool) {
+	switch held := m.espHeld.Load(); {
+	case held+charge <= m.hub.share():
+		return m.hub.ceiling(), true
+	case held+charge <= espHeldBytes:
+		return m.hub.receiveBudget(), true
+	}
+	return 0, false
+}
+
+// room is the receive storage m may still take, the most a charge may be that limit lets the hub take, below zero where m holds more than a share that fell since and the hub lends it nothing
+// a share is at most espHeldBytes and the budget half the ceiling, so the larger of the two terms is the one limit applies to that charge
 func (m *Mux) room() int {
-	return int(min(m.hub.share()-m.espHeld.Load(), m.hub.ceiling()-m.hub.held.Load()))
+	held, hubHeld := m.espHeld.Load(), m.hub.held.Load()
+	return int(max(min(m.hub.share()-held, m.hub.ceiling()-hubHeld), min(espHeldBytes-held, m.hub.receiveBudget()-hubHeld)))
 }
 
-// share is the receive storage one mux may hold, espHeldBytes or an even part of the budget among the hub's open muxes that took an ESP SPI where that is less,
+// share is the receive storage one mux is kept, espHeldBytes or an even part of the budget among the hub's open muxes that took an ESP SPI where that is less,
 // and never less than one receive buffer and its batch, so a datagram GRO coalesced into a whole buffer is taken however many muxes share the budget
-// a mux at its share takes nothing more until its consumer releases, and one under it takes past the budget up to the hub's ceiling
-// so while the muxes keep to the share of the moment and it is above its least they hold at most the budget,
-// and one that joins after the others filled the larger shares of a smaller count still finds its own unless they hold a whole budget past theirs
+// a mux under its share takes up to the hub's ceiling, and one at it borrows up to espHeldBytes while the hub holds at most the budget
+// so what was borrowed is at most the budget, and while the share of the moment is above its least the shares come to at most the budget too,
+// and a mux under its share finds its own unless the others hold a whole budget past shares that fell since
 func (h *Hub) share() int64 {
 	return max(int64(readBufferSize+batchBytes), min(espHeldBytes, h.receiveBudget()/max(1, h.receiving.Load())))
 }
@@ -828,14 +842,14 @@ func (h *Hub) receiveBudget() int64 {
 // the node counts HeldBytes for each session it may hold in its own Go heap, and never more than this
 func (h *Hub) ReceiveHeldBytes() int64 { return h.ceiling() }
 
-// ceiling is the most receive storage the hub's muxes hold at once, twice the budget, the room a mux under its share takes past the shares of the others
+// ceiling is the most receive storage the hub's muxes hold at once, twice the budget, the shares within one and what muxes past theirs borrowed within the other
 func (h *Hub) ceiling() int64 { return 2 * h.receiveBudget() }
 
-// reserve takes charge of the hub's ceiling if it fits, and reports whether it did
-func (h *Hub) reserve(charge int64) bool {
+// reserve takes charge if the hub then holds at most limit, and reports whether it did
+func (h *Hub) reserve(charge, limit int64) bool {
 	for {
 		held := h.held.Load()
-		if held+charge > h.ceiling() {
+		if held+charge > limit {
 			return false
 		}
 		if h.held.CompareAndSwap(held, held+charge) {
@@ -854,7 +868,7 @@ func (m *Mux) dispatchESP(batch *Received) bool {
 	m.espDispatchMu.Lock()
 	defer m.espDispatchMu.Unlock()
 	charge := int64(batch.charge)
-	if !m.closed.Load() && m.espHeld.Load()+charge <= m.hub.share() && m.hub.reserve(charge) {
+	if limit, ok := m.limit(charge); ok && !m.closed.Load() && m.hub.reserve(charge, limit) {
 		batch.ticket, batch.mux = m.espTicket, m
 		m.espHeld.Add(charge)
 		select {

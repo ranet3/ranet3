@@ -15,7 +15,7 @@ import (
 const boundSPI = 0x40000
 
 // fillStalled registers boundSPI plus its serial on each of muxes, all before the first datagram so every share is the same throughout, and sends each twice what espHeldBytes holds in datagrams alone in their receive buffers, which nothing reads
-// it returns once the receive loop has read the keepalive sent after the last of them, and so every one before it
+// it returns once the receive loop has dispatched every one of them, each queued on its mux or refused
 func fillStalled(t *testing.T, hub *Hub, peer *MemoryConn, to *net.UDPAddr, muxes []*Mux) {
 	t.Helper()
 	keepalives := hub.Keepalives()
@@ -33,19 +33,28 @@ func fillStalled(t *testing.T, hub *Hub, peer *MemoryConn, to *net.UDPAddr, muxe
 			}
 		}
 	}
-	if _, err := peer.WriteToUDP([]byte{natKeepaliveByte}, to); err != nil {
-		t.Fatal(err)
+	// the loop counts a keepalive as it walks a read and dispatches the read's ESP datagrams once the walk is done, so a keepalive counted says only that its read was taken
+	// a second keepalive sent once the first is counted lies in a later read, which the loop takes only once it has dispatched the first's, and so every datagram before the first
+	for sent := range uint64(2) {
+		if _, err := peer.WriteToUDP([]byte{natKeepaliveByte}, to); err != nil {
+			t.Fatal(err)
+		}
+		waitClosedMux(t, "the receive loop to dispatch every datagram", func() bool { return hub.Keepalives() == keepalives+sent+1 })
 	}
-	waitClosedMux(t, "the receive loop to read every datagram", func() bool { return hub.Keepalives() == keepalives+1 })
 }
 
 func newBoundHub(t *testing.T) (*Hub, *MemoryConn, *net.UDPAddr) {
 	t.Helper()
+	return newBudgetHub(t, receiveHeldBytes)
+}
+
+// newBudgetHub is a hub of a memory network given budget, a peer on the network and the hub's address there
+func newBudgetHub(t *testing.T, budget int64) (*Hub, *MemoryConn, *net.UDPAddr) {
+	t.Helper()
 	network := NewMemoryNetwork()
-	hub, err := network.NewHub()
-	if err != nil {
-		t.Fatal(err)
-	}
+	port := network.hold(netip.Addr{})
+	bind := &memoryBind{network: network, port: port}
+	hub := startHub(bind, []receiveFunc{bind.receiver(port.queues[0]), bind.receiver(port.queues[1])}, port.port, Runtime{ReceiveBudget: budget})
 	t.Cleanup(func() { _ = hub.Close() })
 	peer, err := network.ListenUDP(net.IPv4(198, 51, 100, 1))
 	if err != nil {
@@ -69,29 +78,38 @@ func openBoundMuxes(t *testing.T, hub *Hub, n int) []*Mux {
 	return muxes
 }
 
-// twice as many muxes as receiveHeldBytes holds at espHeldBytes each, every session behind with its queue never read, together hold no more receive storage than receiveHeldBytes
+// four times as many muxes as the hub's budget holds at espHeldBytes each, every session behind with its queue never read,
+// together hold no more receive storage than twice the budget, no more than the budget past their shares, and none past espHeldBytes
 // a node holds a mux for each session, and with a bound on each alone the storage grows with the sessions past the host's memory
 func TestHubBoundsTheReceiveStorageOfAllItsMuxes(t *testing.T) {
-	hub, peer, to := newBoundHub(t)
-	muxes := openBoundMuxes(t, hub, 2*receiveHeldBytes/espHeldBytes)
+	const budget = 2 * espHeldBytes
+	hub, peer, to := newBudgetHub(t, budget)
+	muxes := openBoundMuxes(t, hub, 4*budget/espHeldBytes)
 	fillStalled(t, hub, peer, to, muxes)
-	var held int64
-	for _, m := range muxes {
-		held += m.espHeld.Load()
+	share := hub.share()
+	var held, borrowed int64
+	for i, m := range muxes {
+		mux := m.espHeld.Load()
+		if mux > espHeldBytes {
+			t.Fatalf("stalled mux %d holds %d bytes of receive storage, past espHeldBytes", i, mux)
+		}
+		held += mux
+		borrowed += max(0, mux-share)
 	}
-	if held > receiveHeldBytes {
-		t.Fatalf("%d muxes whose queues nobody reads hold %d bytes of receive storage, past the hub's bound of %d", len(muxes), held, receiveHeldBytes)
+	if held > 2*budget || borrowed > budget {
+		t.Fatalf("%d muxes whose queues nobody reads hold %d bytes of receive storage, %d of them past shares of %d, past twice the hub's budget of %d or past the budget", len(muxes), held, borrowed, share, budget)
 	}
 	if hub.Dropped() == 0 {
 		t.Fatal("the hub refused nothing, so no queue filled")
 	}
 }
 
-// a mux under its share takes a datagram while every other mux of the hub holds its whole share and nothing reads them
+// a mux under its share takes a datagram while every other mux of the hub holds at least its whole share, those that filled first what the budget lent them past it, and nothing reads them
 // and the muxes' close gives back to the hub what their queues held, so a session's end leaves none of the bound taken
 func TestReceiveBoundLeavesEachMuxItsShare(t *testing.T) {
-	hub, peer, to := newBoundHub(t)
-	muxes := openBoundMuxes(t, hub, 2*receiveHeldBytes/espHeldBytes+1)
+	const budget = 2 * espHeldBytes
+	hub, peer, to := newBudgetHub(t, budget)
+	muxes := openBoundMuxes(t, hub, 4*budget/espHeldBytes+1)
 	stalled, healthy := muxes[:len(muxes)-1], muxes[len(muxes)-1]
 	// the healthy mux holds its SPI before the others fill, so every share is the same throughout
 	if err := healthy.RegisterESP(boundSPI - 1); err != nil {
@@ -100,20 +118,18 @@ func TestReceiveBoundLeavesEachMuxItsShare(t *testing.T) {
 	fillStalled(t, hub, peer, to, stalled)
 	share := hub.share()
 	for i, m := range stalled {
-		if held := m.espHeld.Load(); held > share || held <= share-readBufferSize-int64(batchBytes) {
-			t.Fatalf("stalled mux %d holds %d bytes, want its share of %d less at most one batch", i, held, share)
+		if held := m.espHeld.Load(); held > espHeldBytes || held <= share-readBufferSize-int64(batchBytes) {
+			t.Fatalf("stalled mux %d holds %d bytes, want at least its share of %d less one batch and at most espHeldBytes", i, held, share)
 		}
 	}
-	dropped, keepalives := hub.Dropped(), hub.Keepalives()
+	dropped := hub.Dropped()
 	payload := make([]byte, retainedDatagramBytes)
 	binary.BigEndian.PutUint32(payload, boundSPI-1)
 	if _, err := peer.WriteToUDP(payload, to); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := peer.WriteToUDP([]byte{natKeepaliveByte}, to); err != nil {
-		t.Fatal(err)
-	}
-	waitClosedMux(t, "the receive loop to read the datagram", func() bool { return hub.Keepalives() == keepalives+1 })
+	// the loop queues the datagram's batch or counts its refusal as it dispatches the read, so the test waits for one of the two
+	waitClosedMux(t, "the receive loop to queue or refuse the datagram", func() bool { return len(healthy.espCh) != 0 || hub.Dropped() != dropped })
 	if hub.Dropped() != dropped || len(healthy.espCh) != 1 {
 		t.Fatalf("the mux under its share was refused while the others held theirs: %d refused, %d batches queued", hub.Dropped()-dropped, len(healthy.espCh))
 	}
