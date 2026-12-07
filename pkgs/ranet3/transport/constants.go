@@ -38,7 +38,7 @@ const (
 	// unclaimedQueueSize is the IKE datagrams no mux claimed that wait for the responder
 	// a full queue refuses the next one, which costs its sender a retransmission
 	unclaimedQueueSize = 64
-	// dropReportInterval is the least time between two log lines about datagrams refused because their session's receive queue, its share of the receive storage or the whole receive storage was full
+	// dropReportInterval is the least time between two log lines about datagrams received for a session and dropped for one cause, each cause timed on its own
 	// the counter keeps the exact count, and the line only has to point at it
 	dropReportInterval = 10 * time.Second
 	// invalidSPIInterval is the least time between two looks for the session an unknown ESP SPI came from, between two SPIs the hub hands one mux, and how long the hub keeps an SPI a mux let go of
