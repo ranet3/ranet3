@@ -99,8 +99,11 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 				n.multicastHistory = helloHistory{}
 				n.multicastHistory.record(h.Seqno)
 			}
+			// a Hello without timestamps ends the whole penalty of an
+			// unmeasured link, see unmeasured
+			n.haveTheirHello = h.HasTS
 			if h.HasTS {
-				n.theirHelloTxTS, n.theirHelloRxTS, n.haveTheirHello = h.TxTS, recvTS, true
+				n.theirHelloTxTS, n.theirHelloRxTS = h.TxTS, recvTS
 			}
 			linkChanged = true
 

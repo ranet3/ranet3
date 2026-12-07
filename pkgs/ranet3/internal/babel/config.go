@@ -148,12 +148,13 @@ func (c Config) Validate() error {
 	if cost.RTT.Min < 0 || cost.RTT.Max < cost.RTT.Min {
 		return fmt.Errorf("babel: cap.babel cost rtt min %s is negative or larger than rtt max %s", cost.RTT.Min, cost.RTT.Max)
 	}
-	// A link whose cost saturates is a link a neighbor cannot use at all, so a
-	// configuration that reaches infinity at rtt max is rejected rather than
-	// silently making the peer unreachable.
-	if cost.RxCost == 0 || saturatingAdd(cost.RxCost, cost.RTT.Weight) == MetricInfinity {
+	// A link at its whole penalty, at rtt max or without a usable sample,
+	// costs rx plus the weight, and a path of wholePenaltyHops such links has
+	// to stay short of infinity, so neither a slow link nor an unmeasured one
+	// takes a route it carries to unreachable.
+	if cost.RxCost == 0 || uint32(cost.RxCost)+uint32(cost.RTT.Weight) > uint32(maxWholeLinkCost) {
 		return fmt.Errorf("babel: cap.babel cost rx %d plus rtt weight %d must be between 1 and %d",
-			cost.RxCost, cost.RTT.Weight, MetricInfinity-1)
+			cost.RxCost, cost.RTT.Weight, maxWholeLinkCost)
 	}
 	if margin := c.MarginEffective(); margin == MetricInfinity {
 		return fmt.Errorf("babel: cap.babel margin %d is more than %d", margin, MetricInfinity-1)

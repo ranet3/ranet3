@@ -174,5 +174,34 @@ func (n *neighborState) linkCost(_ time.Time, cost CostParams) uint16 {
 	}
 	return max(1, addExtra(saturatingAdd(
 		cost.linkQualityCost(&n.multicastHistory, n.reportedCost),
-		cost.RTTPenalty(n.measuredRTT, n.haveRTT)), n.extra))
+		n.rttPenalty(cost)), n.extra))
 }
+
+// rttPenalty is the round-trip penalty linkCost adds. A link with a
+// measurement takes the measured round trip's. A neighbor that timestamps its
+// Hellos is answering this node's with IHUs that should carry samples, so
+// without a usable one, before the first or after rttExpiry dropped the last,
+// its round trip is unknown because the answers are overdue or unusable, and
+// the link takes the whole penalty: at none it would rank above every measured
+// link. A neighbor that timestamps nothing is not measured at all and takes
+// none. When every link to
+// a destination is unmeasured they all take the same penalty, so their order
+// is unchanged, and a healthy link's first sample comes one round trip after
+// its session starts, since each end answers a neighbor's first Hello at once.
+func (n *neighborState) rttPenalty(cost CostParams) uint16 {
+	switch {
+	case n.haveRTT:
+		return cost.RTTPenalty(n.measuredRTT, true)
+	case n.unmeasured():
+		return cost.RTTPenalty(cost.RTT.Max.Duration(), true)
+	default:
+		return 0
+	}
+}
+
+// unmeasured reports whether n's link takes the whole penalty for want of a
+// usable sample: n timestamps its Hellos, the last one included, and no sample
+// of its round trip is in force. A neighbor whose Hellos stop carrying
+// timestamps falls back to no penalty, as RFC 9616 section 8 has a node treat
+// one that sends none.
+func (n *neighborState) unmeasured() bool { return !n.haveRTT && n.haveTheirHello }

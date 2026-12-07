@@ -238,6 +238,16 @@ const (
 // a share rather than a fixed time keeps the margin under every interval Config.Validate accepts
 const sendAheadShare = 16
 
+// wholePenaltyHops is how many links, each at rx plus the whole rtt weight,
+// a path can cross with its metric still finite. A link without a usable
+// round-trip sample takes the whole weight (see neighborState.unmeasured), and
+// Config.Validate bounds rx plus the weight to maxWholeLinkCost, so a route
+// over such links stays finite for that many of them.
+const wholePenaltyHops = 8
+
+// maxWholeLinkCost is the most rx plus rtt weight Config.Validate accepts
+const maxWholeLinkCost = (MetricInfinity - 1) / wholePenaltyHops
+
 // hysteresisHellos is the small multiple of the Hello interval RFC 8966 Appendix A.3 recommends as the hysteresis time constant
 const hysteresisHellos = 3
 

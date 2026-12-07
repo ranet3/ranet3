@@ -34,8 +34,8 @@ func drawnConfig(ht *hegel.T) Config {
 		cfg.Quality = LinkQualityNone
 	}
 	if hegel.Draw(ht, hegel.Booleans()) {
-		rx := hegel.Draw(ht, pbt.Spanning[uint16](1, MetricInfinity-1))
-		weight := hegel.Draw(ht, pbt.Spanning[uint16](0, MetricInfinity-1-rx))
+		rx := hegel.Draw(ht, pbt.Spanning[uint16](1, maxWholeLinkCost))
+		weight := hegel.Draw(ht, pbt.Spanning[uint16](0, maxWholeLinkCost-rx))
 		low := hegel.Draw(ht, pbt.Spanning[int64](0, 2000))
 		high := hegel.Draw(ht, pbt.Spanning(low, 4000))
 		minimum, maximum := schema.Duration(time.Duration(low)*time.Millisecond), schema.Duration(time.Duration(high)*time.Millisecond)

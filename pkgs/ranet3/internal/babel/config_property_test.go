@@ -100,7 +100,7 @@ func TestIntervalOutsideItsBoundsIsRefusedNamingTheBoundsAndTheValue(t *testing.
 }
 
 // a link cost that breaks a rule is refused, whatever else the block says
-// the window of round trip times starts at or above zero and does not end before it starts, rx is positive, and rx with the weight stays short of infinity
+// the window of round trip times starts at or above zero and does not end before it starts, rx is positive, and rx with the weight stays within maxWholeLinkCost
 // the cost it starts from is inside every rule, so the refusal is the one rule that was broken
 func TestCostBreakingARuleIsRefused(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
@@ -126,8 +126,8 @@ func TestCostBreakingARuleIsRefused(t *testing.T) {
 			none := uint16(0)
 			cost.Rx, broke = &none, "an rx of zero"
 		default:
-			saturating := uint16(MetricInfinity - rx)
-			cost.RTT.Weight, broke = &saturating, "an rx and a weight that reach infinity"
+			over := uint16(maxWholeLinkCost + 1 - rx)
+			cost.RTT.Weight, broke = &over, "an rx and a weight past maxWholeLinkCost"
 		}
 		if err := (Config{Cost: cost}).Validate(); err == nil {
 			ht.Fatalf("%s was accepted: rx %d, weight %d, rtt %s to %s", broke, *cost.Rx, *cost.RTT.Weight, *cost.RTT.Min, *cost.RTT.Max)
