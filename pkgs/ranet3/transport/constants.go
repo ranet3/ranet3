@@ -28,10 +28,10 @@ const (
 	// the queue fills before anything is authenticated, from an SPI anyone who saw one packet can aim at it
 	// the bound is sized for 2 milliseconds of a 20 Gbit/s flow from read to tun write, with GRO reads filling 43 percent of a buffer
 	espHeldBytes = 16 << 20
-	// receiveHeldBytes is the receive storage all of one hub's muxes hold at once, counted as espHeldBytes counts one mux's
-	// each mux's share of it is an even part among the hub's muxes, at most espHeldBytes, so a mux whose session falls behind stops at its share while one under its share still finds room
-	// without it the storage grows with the sessions, espHeldBytes each, past the memory of the 2 GiB servers a node runs on
-	// it holds 8 muxes at espHeldBytes, and live with as much again of the collector's headroom it stays under an eighth of such a host
+	// receiveHeldBytes is the receive storage a hub's muxes share evenly, counted as espHeldBytes counts one mux's
+	// each mux that holds an ESP SPI has an even part of it, at most espHeldBytes, and stops at that share until its consumer releases
+	// a mux under its share takes past it while the hub holds under twice it, so one that joins after the others filled the larger shares of a smaller count finds its own while they drain
+	// without it the storage grows with the sessions, espHeldBytes each, past the host's memory
 	receiveHeldBytes = 128 << 20
 	// ikeQueueSize is the IKE datagrams one mux queues for its session
 	// IKE keeps one request in flight each way, so a few hold a burst of retransmissions and answers
@@ -80,6 +80,6 @@ const (
 // HeldBytes is the most receive storage one mux's batches hold from dispatch to release, queued or on their way to the tun, each batch and each receive buffer and copy counted whole
 const HeldBytes = espHeldBytes
 
-// ReceiveHeldBytes is the most receive storage all of one hub's muxes hold at once, counted as HeldBytes counts one mux's
+// ReceiveHeldBytes is the most receive storage all of one hub's muxes hold at once, counted as HeldBytes counts one mux's, twice what they share evenly
 // the node counts HeldBytes for each session it may hold in its own Go heap, and never more than this
-const ReceiveHeldBytes = receiveHeldBytes
+const ReceiveHeldBytes = 2 * receiveHeldBytes

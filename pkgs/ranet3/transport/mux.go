@@ -140,7 +140,7 @@ type Hub struct {
 	unconfirmed map[uint32]uint64
 	// serial is the last serial a mux took, under mu
 	serial uint64
-	// held is the receive storage the batches dispatched to the hub's muxes and not yet released hold, at most receiveHeldBytes
+	// held is the receive storage the batches dispatched to the hub's muxes and not yet released hold, at most the hub's ceiling
 	held atomic.Int64
 	// receiving is how many muxes hold an ESP SPI, the muxes a share is kept for, written under mu and read without it
 	// a responder's half-open SA holds none, so a sender that never authenticated cannot cut the shares of established sessions
@@ -788,23 +788,27 @@ type Mux struct {
 // still decides, while this keeps a batch that is about to be dropped anyway
 // from holding a block the reader could read into again.
 func (m *Mux) hasRoomForESP(charge int) bool {
-	return len(m.espCh) < cap(m.espCh) && m.espHeld.Load()+int64(charge) <= m.hub.share() && m.hub.held.Load()+int64(charge) <= receiveHeldBytes
+	return len(m.espCh) < cap(m.espCh) && m.espHeld.Load()+int64(charge) <= m.hub.share() && m.hub.held.Load()+int64(charge) <= m.hub.ceiling()
 }
 
 // room is the receive storage m may still take under its share, below zero where it holds more than a share that fell since
 func (m *Mux) room() int { return int(m.hub.share() - m.espHeld.Load()) }
 
 // share is the receive storage one mux may hold, espHeldBytes or an even part of receiveHeldBytes among the hub's muxes that hold an ESP SPI where that is less
-// a mux at its share takes nothing more until its consumer releases, so while every mux keeps to the share of the moment, one under it finds room under receiveHeldBytes whatever the others hold
+// a mux at its share takes nothing more until its consumer releases, and one under it takes past receiveHeldBytes up to the hub's ceiling
+// so while the muxes keep to the share of the moment they hold at most receiveHeldBytes, and one that joins after the others filled the larger shares of a smaller count still finds its own unless they hold a whole receiveHeldBytes past theirs
 func (h *Hub) share() int64 {
 	return min(espHeldBytes, receiveHeldBytes/max(1, h.receiving.Load()))
 }
 
-// reserve takes charge of the hub's bound if it fits, and reports whether it did
+// ceiling is the most receive storage the hub's muxes hold at once, twice receiveHeldBytes, the room a mux under its share takes past the shares of the others
+func (h *Hub) ceiling() int64 { return 2 * receiveHeldBytes }
+
+// reserve takes charge of the hub's ceiling if it fits, and reports whether it did
 func (h *Hub) reserve(charge int64) bool {
 	for {
 		held := h.held.Load()
-		if held+charge > receiveHeldBytes {
+		if held+charge > h.ceiling() {
 			return false
 		}
 		if h.held.CompareAndSwap(held, held+charge) {

@@ -190,3 +190,24 @@ func TestShareCountsOnlyMuxesThatReceiveESP(t *testing.T) {
 		t.Fatalf("once a mux let go of its only SPI the share is %d bytes, want %d", got, want)
 	}
 }
+
+// a mux that registers its SPI after the others filled their shares takes its own share all the same, past receiveHeldBytes, and the hub holds at most twice receiveHeldBytes
+// the older muxes hold the larger shares of a smaller count, which only their consumers give back, and those may not read for as long as they stall
+func TestMuxThatJoinsAFullHubFindsItsShare(t *testing.T) {
+	hub, peer, to := newBoundHub(t)
+	muxes := openBoundMuxes(t, hub, receiveHeldBytes/espHeldBytes+1)
+	stalled, late := muxes[:len(muxes)-1], muxes[len(muxes)-1:]
+	fillStalled(t, hub, peer, to, stalled)
+	batch := int64(readBufferSize + batchBytes)
+	if held := hub.held.Load(); held <= receiveHeldBytes-int64(len(stalled))*batch {
+		t.Fatalf("%d stalled muxes hold %d bytes, want receiveHeldBytes less at most a batch each", len(stalled), held)
+	}
+	fillStalled(t, hub, peer, to, late)
+	share := hub.share()
+	if held := late[0].espHeld.Load(); held <= share-batch || held > share {
+		t.Fatalf("the mux that joined a full hub holds %d bytes, want its share of %d less at most one batch", held, share)
+	}
+	if held := hub.held.Load(); held > 2*receiveHeldBytes {
+		t.Fatalf("the hub holds %d bytes, past twice receiveHeldBytes", held)
+	}
+}
