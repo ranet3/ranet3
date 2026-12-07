@@ -142,13 +142,12 @@ sources a node keeps buckets for is RANet3's own:
 - **Per node**: every answer, of either family, also draws from 1 cap for the
   node, 10,000 at once and 10,000 a second.
 
-The Linux kernel holds back no Packet Too Big or fragmentation needed, and
-RANet3 limits both, so a sender forging another's source draws no more of them
-toward it than that source's bucket and the cap allow. They share each source's
-bucket with its other errors, so a burst of expired or refused packets from a
-source, or forged under its address, holds back that source's path MTU answers
-until the bucket earns 1 back, and a flood past the cap holds back every
-sender's while it lasts.
+RANet3 limits Packet Too Big and fragmentation needed, so a sender forging
+another's source draws no more of them toward it than that source's bucket and
+the cap allow. They share each source's bucket with its other errors, so a burst
+of expired or refused packets from a source, or forged under its address, holds
+back that source's path MTU answers until the bucket earns 1 back, and a flood
+past the cap holds back every sender's while it lasts.
 [The deviations](design/protocol-deviations.md#icmp-answers) give the reason for
 this trade-off.
 
