@@ -52,12 +52,14 @@
 package transport
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -415,9 +417,10 @@ type espChain struct {
 	charge int
 	// marked says a datagram of the chain arrived with an outer ECN field other than Not-ECT
 	marked bool
-	// at is the mux's standing when the read reached it, room the charge it could still take then, under its share or borrowed, and refused counts the datagrams past it, which the chain does not hold
-	at            standing
-	room, refused int
+	// at is the mux's standing when the read reached it, others the charge of the read's other chains holding a datagram when room was last worked out, room the charge the chain could take beside them, under its share or borrowed,
+	// and refused counts the datagrams past it, which the chain does not hold
+	at                    standing
+	others, room, refused int
 	// cause is the check that refused the first datagram past room, asked the charge it was asked to take, and refusedBuffers the receive buffers of the datagrams past room, the last of them refusedBlock
 	cause          dropCause
 	asked          int
@@ -604,6 +607,8 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 	copies := make([]int, batch)
 	// chains holds each mux's chain of one read, and chainOf a mux's index in chains
 	chains, chainOf := make([]espChain, 0, batch), make(map[*Mux]int)
+	// pending is the charge of the read's chains holding a datagram, which the hub holds once they dispatch
+	pending := 0
 	ikeDatagrams := make([]pendingIKE, 0, batch)
 	unclaimed := make([]int, 0, batch)
 	var refused refusals
@@ -613,7 +618,7 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 			failed(err)
 			return
 		}
-		unclaimed = unclaimed[:0]
+		unclaimed, pending = unclaimed[:0], 0
 		// a batch's first unknown ESP SPI alone reads the clock and the last look, since the hub looks at most once an interval
 		looked := false
 		// one load for the whole batch, under no lock
@@ -658,8 +663,7 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 					if !ok {
 						k = len(chains)
 						chainOf[m] = k
-						at := m.standing()
-						chains = append(chains, espChain{mux: m, charge: batchBytes, at: at, room: h.room(at)})
+						chains = append(chains, espChain{mux: m, charge: batchBytes, at: m.standing(), others: -1})
 					}
 					c := &chains[k]
 					c.bytes += len(raw)
@@ -674,9 +678,25 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 					if cost == 0 && block != c.block {
 						cost = len(block.data)
 					}
+					// the hub holds the read's other chains as well once they dispatch, which those whose last datagram came first do before this one, so the room counts what they hold so far
+					// a read for one mux works its room out once, at its first datagram
+					if c.refused == 0 {
+						others := pending
+						if c.count != 0 {
+							others -= c.charge
+						}
+						if others != c.others {
+							c.others = others
+							at := c.at
+							at.hubHeld += int64(others)
+							c.room = h.room(at)
+						}
+					}
 					// the mux takes the datagrams of the read that fit its room in the order they arrived and refuses those after
 					if c.refused != 0 || c.charge+cost > c.room {
 						if c.refused == 0 {
+							// the standing the refusal is judged at, the read's other chains counted, which its report names
+							c.at.hubHeld += int64(c.others)
 							c.cause, _ = h.refuses(c.at, int64(c.charge+cost))
 							c.asked = c.charge + cost
 						}
@@ -687,6 +707,10 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 						}
 						continue
 					}
+					if c.count == 0 {
+						pending += c.charge
+					}
+					pending += cost
 					prev[i], c.last = c.last, i
 					c.count++
 					c.charge += cost
@@ -745,6 +769,10 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 			}
 		}
 		h.addRefusals(&refused)
+		// a chain dispatches after each chain whose last datagram came before its own, so the hub holds no more of the read than its room counted beside them
+		if len(chains) > 1 {
+			slices.SortFunc(chains, func(a, b espChain) int { return cmp.Compare(a.last, b.last) })
+		}
 		for _, c := range chains {
 			m := c.mux
 			if p := m.pair.Load(); p != nil {

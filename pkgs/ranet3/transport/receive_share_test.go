@@ -489,3 +489,61 @@ func TestShortDatagramsOnKnownSPIsHoldAtMostTheBorrowLimit(t *testing.T) {
 		})
 	}
 }
+
+// nearBudget is a hub of budget 5 * espHeldBytes / 2 holding all of it but free, sessions 3 and 4 at their shares, so both borrow, and sessions 0, 1 and 2 the rest
+func nearBudget(t *testing.T, free int64) (*Hub, []chan<- []groMessage, []*Mux) {
+	t.Helper()
+	const budget = 5 * espHeldBytes / 2
+	hub, loops, muxes := groHub(t, budget, burstSessions, 1)
+	share := hub.share()
+	for _, c := range []struct {
+		mux    int
+		charge int64
+	}{{3, share}, {4, share}, {0, espHeldBytes}, {1, espHeldBytes}, {2, budget - free - 2*share - 2*espHeldBytes}} {
+		if !dispatched(muxes[c.mux], &Received{pool: &hub.pool, charge: int(c.charge)}) {
+			t.Fatalf("session %d was refused a charge of %d setting the hub up", c.mux, c.charge)
+		}
+	}
+	if got := hub.held.Load(); got != budget-free {
+		t.Fatalf("the hub holds %d bytes, want %d", got, budget-free)
+	}
+	return hub, loops, muxes
+}
+
+// two sessions borrowing in one read, the first with one receive buffer and the second with four, on a hub with room for two batches and three buffers under its budget:
+// the second takes the two buffers the first left room for and drops the rest at its share, so the read loses only what does not fit
+func TestChainsOfOneReadBorrowTheBudgetInTurn(t *testing.T) {
+	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+3*readBufferSize))
+	read := append([]groMessage{{spi: boundSPI + 3, segments: 2, size: espDatagram}}, groRead(boundSPI+4, 4, 2)...)
+	send(loops[0], read)
+	if first, second, d := queuedPackets(muxes[3]), queuedPackets(muxes[4]), hub.Dropped(); first != 2 || second != 4 || d != (Dropped{SessionShare: 4}) {
+		t.Fatalf("the first session queued %d of 2 datagrams and the second %d of 8, the hub dropped %+v, want 2, 4 and 4 at the share", first, second, d)
+	}
+	if held, budget := hub.held.Load(), hub.receiveBudget(); held > budget || budget-held >= int64(readBufferSize) {
+		t.Fatalf("the hub holds %d bytes of its budget of %d, want all of it but less than one buffer", held, budget)
+	}
+}
+
+// the same with two buffers of 32 datagrams for each session on a hub with room for two batches and three buffers: the second session takes the one buffer left
+func TestSecondBorrowingChainTakesTheBufferLeft(t *testing.T) {
+	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+3*readBufferSize))
+	send(loops[0], append(groRead(boundSPI+3, 2, 32), groRead(boundSPI+4, 2, 32)...))
+	if first, second, d := queuedPackets(muxes[3]), queuedPackets(muxes[4]), hub.Dropped(); first != 64 || second != 32 || d != (Dropped{SessionShare: 32}) {
+		t.Fatalf("the first session queued %d of 64 datagrams and the second %d of 64, the hub dropped %+v, want 64, 32 and 32 at the share", first, second, d)
+	}
+}
+
+// a session under its share whose datagrams come before and after those of a session borrowing in one read: the borrowing session's chain, sized beside the first datagrams of the other,
+// dispatches first, since its last datagram came first, so neither is dropped where the read fits under the budget in the order it came
+func TestInterleavedChainsDispatchInTheOrderTheyEnded(t *testing.T) {
+	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+2*readBufferSize))
+	under := groMux(t, hub, burstSessions)
+	send(loops[0], []groMessage{
+		{spi: boundSPI + burstSessions, segments: 2, size: espDatagram},
+		{spi: boundSPI + 4, segments: 2, size: espDatagram},
+		{spi: boundSPI + burstSessions, segments: 2, size: espDatagram},
+	})
+	if got, borrowing, d := queuedPackets(under), queuedPackets(muxes[4]), hub.Dropped(); got != 4 || borrowing != 2 || d != (Dropped{}) {
+		t.Fatalf("the session under its share queued %d of 4 datagrams and the borrowing one %d of 2, the hub dropped %+v, want all and nothing", got, borrowing, d)
+	}
+}
