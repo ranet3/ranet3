@@ -1120,22 +1120,24 @@ A pass started by any trigger but a change in the mesh or a kernel notification
 reads the chains. A pass started only by one of those two keeps what the last
 read of the chains found, their drop counts with it, where all of these hold:
 
-- the reconciler's monitor still reads
+- the reconciler's monitor reads, and has read without a stop since that read
+  began
 - it reported no change and no lost notification since the pass that made that
   read took its report, at the start of that read
 - the sets the pass derives are those that read found
 - that read found the chains as written
 
 A change the monitor reports while a pass runs has that pass or the next one
-read the chains. After the monitor loses notifications, each notification it
-reads until its queue is empty has the next pass read, and so does the read that
-finds it empty. At a read error that is not a loss of notifications, or a failed
-read of the handles of the switch's chains after a loss, the monitor stops
-reading and subscribes again, after 100 milliseconds and twice as long after
-each failure, 5 seconds at most, then reads those handles. Every pass reads the
-chains until then, and the rejoin has the next pass read them. The drop counts
-status and a scrape show are as old as the last read of the chains, which the
-periodic pass every `cap.table.reconcile` makes at the latest.
+read the chains. The monitor stops reading at a loss of notifications, an
+overflow or a notification it cannot parse, until the read that finds its queue
+empty has read the handles of the switch's chains again. It stops at a read
+error that is not a loss, or a failed read of those handles after a loss, until
+it has subscribed again, after 100 milliseconds and twice as long after each
+failure, 5 seconds at most, and read those handles. Every pass reads the chains
+while the monitor is stopped, and so does the first pass after it reads again,
+which takes what another writer changed meanwhile. The drop counts status and a
+scrape show are as old as the last read of the chains, which the periodic pass
+every `cap.table.reconcile` makes at the latest.
 
 A rule in a chain of another writer's own in the table `inet ranet3` that adds
 elements to or deletes them from the set `forwarded` leaves the switch reading
