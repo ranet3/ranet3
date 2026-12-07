@@ -14,6 +14,7 @@ import (
 	"hegel.dev/go/hegel"
 
 	"ranet3.com/pkgs/ranet3/internal/pbt"
+	"ranet3.com/pkgs/ranet3/transport"
 )
 
 // for any Go limit, physical figure, node's heap and descriptors, Within takes
@@ -201,5 +202,17 @@ func TestWithinRefusesWhatBoundsNothing(t *testing.T) {
 				t.Errorf("%+v refused with %q, which names no %q", c.memory, err, name)
 			}
 		}
+	}
+}
+
+// the hub's receive budget from a host with no Go limit is the exit's budget from the same physical memory, so both sizing rules read the host the same way
+func TestReceiveBudgetIsTheExitsShareOfTheHost(t *testing.T) {
+	memory := Memory{Physical: 2 << 30}
+	limits, err := Within(memory, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := transport.ReceiveBudget(0, memory.Physical); got != limits.Budget {
+		t.Fatalf("a host of %d bytes gives the hub a receive budget of %d and the exit %d", memory.Physical, got, limits.Budget)
 	}
 }

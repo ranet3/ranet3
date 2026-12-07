@@ -7,6 +7,9 @@ package client
 
 import (
 	"errors"
+	"runtime/debug"
+
+	"golang.org/x/sys/unix"
 
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/underlay"
@@ -37,7 +40,16 @@ func underlayRuntime(mesh string, host kernel.Host) (transport.Runtime, kernel.W
 	closeAll := func() error {
 		return closeDarwinUnderlay(selection.Close, watcher.Close)
 	}
-	return transport.Runtime{Prepare: underlay.Bound(selection.Interface), Selection: selection}, watcher.Reader(), closeAll, nil
+	return transport.Runtime{Prepare: underlay.Bound(selection.Interface), Selection: selection, ReceiveBudget: transport.ReceiveBudget(debug.SetMemoryLimit(-1), physicalMemory())}, watcher.Reader(), closeAll, nil
+}
+
+// physicalMemory is the host's physical memory as hw.memsize gives it, the figure userspace.HostMemory reads, zero where it reads none
+func physicalMemory() uint64 {
+	physical, err := unix.SysctlUint64("hw.memsize")
+	if err != nil {
+		return 0
+	}
+	return physical
 }
 
 func closeDarwinUnderlay(closeSelection, closeWatcher func() error) error {

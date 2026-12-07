@@ -5,7 +5,9 @@ package transport
 
 import (
 	"encoding/binary"
+	"math"
 	"net"
+	"net/netip"
 	"testing"
 )
 
@@ -209,5 +211,60 @@ func TestMuxThatJoinsAFullHubFindsItsShare(t *testing.T) {
 	}
 	if held := hub.held.Load(); held > 2*receiveHeldBytes {
 		t.Fatalf("the hub holds %d bytes, past twice receiveHeldBytes", held)
+	}
+}
+
+// a hub shares the budget its Runtime names among its muxes that hold an ESP SPI and holds at most twice it, and a budget of zero names receiveHeldBytes
+func TestHubSharesTheBudgetItIsGiven(t *testing.T) {
+	const budget = 32 << 20
+	network := NewMemoryNetwork()
+	port := network.hold(netip.Addr{})
+	hub := startHub(&memoryBind{network: network, port: port}, nil, port.port, Runtime{ReceiveBudget: budget})
+	t.Cleanup(func() { _ = hub.Close() })
+	for i := range 4 {
+		m, err := hub.NewMux(net.IPv4(198, 51, 100, byte(10+i)), 9)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Close() })
+		if err := m.RegisterESP(uint32(boundSPI + i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := hub.share(), int64(budget/4); got != want {
+		t.Fatalf("4 muxes of a hub given %d bytes each have a share of %d, want %d", budget, got, want)
+	}
+	if got, want := hub.ReceiveHeldBytes(), int64(2*budget); got != want {
+		t.Fatalf("a hub given %d bytes holds at most %d, want %d", budget, got, want)
+	}
+	if got, want := (&Hub{}).ReceiveHeldBytes(), int64(2*receiveHeldBytes); got != want {
+		t.Fatalf("a hub given no budget holds at most %d bytes, want %d", got, want)
+	}
+}
+
+// a share never falls below one receive buffer and its batch, so a datagram GRO coalesced into a whole buffer is taken however many muxes share the budget
+func TestShareKeepsOneReceiveBuffer(t *testing.T) {
+	hub := &Hub{budget: 1 << 20}
+	hub.receiving.Store(64)
+	if got, want := hub.share(), int64(readBufferSize+batchBytes); got != want {
+		t.Fatalf("64 muxes sharing %d bytes each have a share of %d, want one receive buffer and its batch, %d", hub.budget, got, want)
+	}
+}
+
+// the budget of a host is a sixteenth of Go's memory limit where one is set, else of the physical memory, and receiveHeldBytes where neither is known
+func TestReceiveBudgetOfTheHost(t *testing.T) {
+	for _, c := range []struct {
+		limit    int64
+		physical uint64
+		want     int64
+	}{
+		{1 << 30, 64 << 30, 64 << 20},
+		{0, 2 << 30, 128 << 20},
+		{math.MaxInt64, 2 << 30, 128 << 20},
+		{-1, 0, receiveHeldBytes},
+	} {
+		if got := ReceiveBudget(c.limit, c.physical); got != c.want {
+			t.Errorf("a host of Go limit %d and %d bytes of physical memory has a receive budget of %d, want %d", c.limit, c.physical, got, c.want)
+		}
 	}
 }

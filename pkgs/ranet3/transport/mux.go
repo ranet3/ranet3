@@ -142,6 +142,11 @@ type Hub struct {
 	serial uint64
 	// held is the receive storage the batches dispatched to the hub's muxes and not yet released hold, at most the hub's ceiling
 	held atomic.Int64
+	// budget is the receive storage the hub's muxes share evenly, from its Runtime, written once at start
+	// each mux that holds an ESP SPI has an even part of it, at most espHeldBytes and at least one receive buffer and its batch, and stops at that share until its consumer releases
+	// a mux under its share takes past the budget while the hub holds under twice it, so one that joins after the others filled the larger shares of a smaller count finds its own unless they hold a whole budget past their present shares
+	// without it the storage grows with the sessions, espHeldBytes each, past the host's memory
+	budget int64
 	// receiving is how many muxes hold an ESP SPI, the muxes a share is kept for, written under mu and read without it
 	// a responder's half-open SA holds none, so a sender that never authenticated cannot cut the shares of established sessions
 	receiving atomic.Int64
@@ -359,7 +364,7 @@ func NewHub(port uint16, rt Runtime) (*Hub, error) {
 }
 
 func startHub(bind packetBind, fns []receiveFunc, port uint16, rt Runtime) *Hub {
-	h := &Hub{bind: bind, port: port, events: rt.Events,
+	h := &Hub{bind: bind, port: port, events: rt.Events, budget: rt.ReceiveBudget,
 		muxes: make(map[*Mux]struct{}), done: make(chan struct{}), started: time.Now(), retired: make(map[uint32]int64)}
 	h.tables.Store(&spiTables{ike: map[uint64]*Mux{}, esp: map[uint32]*Mux{}})
 	h.reported.Store(-int64(dropReportInterval))
@@ -794,15 +799,29 @@ func (m *Mux) hasRoomForESP(charge int) bool {
 // room is the receive storage m may still take under its share, below zero where it holds more than a share that fell since
 func (m *Mux) room() int { return int(m.hub.share() - m.espHeld.Load()) }
 
-// share is the receive storage one mux may hold, espHeldBytes or an even part of receiveHeldBytes among the hub's muxes that hold an ESP SPI where that is less
-// a mux at its share takes nothing more until its consumer releases, and one under it takes past receiveHeldBytes up to the hub's ceiling
-// so while the muxes keep to the share of the moment they hold at most receiveHeldBytes, and one that joins after the others filled the larger shares of a smaller count still finds its own unless they hold a whole receiveHeldBytes past theirs
+// share is the receive storage one mux may hold, espHeldBytes or an even part of the budget among the hub's muxes that hold an ESP SPI where that is less,
+// and never less than one receive buffer and its batch, so a datagram GRO coalesced into a whole buffer is taken however many muxes share the budget
+// a mux at its share takes nothing more until its consumer releases, and one under it takes past the budget up to the hub's ceiling
+// so while the muxes keep to the share of the moment and it is above its least they hold at most the budget,
+// and one that joins after the others filled the larger shares of a smaller count still finds its own unless they hold a whole budget past theirs
 func (h *Hub) share() int64 {
-	return min(espHeldBytes, receiveHeldBytes/max(1, h.receiving.Load()))
+	return max(int64(readBufferSize+batchBytes), min(espHeldBytes, h.receiveBudget()/max(1, h.receiving.Load())))
 }
 
-// ceiling is the most receive storage the hub's muxes hold at once, twice receiveHeldBytes, the room a mux under its share takes past the shares of the others
-func (h *Hub) ceiling() int64 { return 2 * receiveHeldBytes }
+// receiveBudget is the budget the hub's Runtime named, receiveHeldBytes where it named none
+func (h *Hub) receiveBudget() int64 {
+	if h.budget > 0 {
+		return h.budget
+	}
+	return receiveHeldBytes
+}
+
+// ReceiveHeldBytes is the most receive storage all of the hub's muxes hold at once, counted as HeldBytes counts one mux's, twice the budget they share evenly
+// the node counts HeldBytes for each session it may hold in its own Go heap, and never more than this
+func (h *Hub) ReceiveHeldBytes() int64 { return h.ceiling() }
+
+// ceiling is the most receive storage the hub's muxes hold at once, twice the budget, the room a mux under its share takes past the shares of the others
+func (h *Hub) ceiling() int64 { return 2 * h.receiveBudget() }
 
 // reserve takes charge of the hub's ceiling if it fits, and reports whether it did
 func (h *Hub) reserve(charge int64) bool {

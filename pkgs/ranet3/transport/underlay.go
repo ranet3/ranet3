@@ -5,6 +5,7 @@ package transport
 
 import (
 	"log/slog"
+	"math"
 	"net/netip"
 
 	"ranet3.com/pkgs/ranet3/internal/underlay"
@@ -24,6 +25,21 @@ type Runtime struct {
 	// connected to one peer that opens or closes, and on darwin each interface
 	// the selection names for an endpoint. Nil records nothing.
 	Events func(kind string, attrs ...slog.Attr)
+	// ReceiveBudget is the receive storage the hub's muxes share evenly, counted as HeldBytes counts one mux's, which ReceiveBudget gives from the host
+	// zero or less names receiveHeldBytes, for a caller that reads no figure of the host
+	ReceiveBudget int64
+}
+
+// ReceiveBudget is the receive storage a hub's muxes share evenly on a host whose Go memory limit is goLimit and whose physical memory is physical,
+// a sixteenth of the limit where one is set, a limit of zero or less or math.MaxInt64 read as none, else a sixteenth of the physical memory as the userspace exit budgets it, and receiveHeldBytes where neither is known
+func ReceiveBudget(goLimit int64, physical uint64) int64 {
+	switch {
+	case goLimit > 0 && goLimit < math.MaxInt64:
+		return goLimit / receiveHostShare
+	case physical > 0:
+		return int64(min(physical/receiveHostShare, math.MaxInt64))
+	}
+	return receiveHeldBytes
 }
 
 // Selection answers which interface the host's own routes send a datagram by,
