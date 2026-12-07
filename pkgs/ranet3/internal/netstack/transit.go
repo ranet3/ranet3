@@ -857,7 +857,7 @@ func buildAnswer(raw []byte, version byte, kind answerKind, value int, source ne
 // an untraced answer takes (*Mesh).takeICMPToken itself, and a traced one an answerDraw's take
 type takeAnswer func(m *Mesh, sender netip.Addr) bool
 
-// allowAnswer is the draw an answer to a packet from sender makes through take, on sender's bucket and the node's cap, and on neither for the zero Addr
+// allowAnswer is the draw an answer to a packet from sender makes through take, on sender's bucket and the node's cap, and on the cap alone for the zero Addr
 func (m *Mesh) allowAnswer(take takeAnswer, sender netip.Addr) func() bool {
 	return func() bool { return take(m, sender) }
 }

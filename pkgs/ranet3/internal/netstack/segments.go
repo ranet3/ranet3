@@ -964,7 +964,6 @@ func (m *Mesh) sendThrough(peer *Peer, raw []byte, nextHeader byte) bool {
 }
 
 // takeICMPToken reports whether this node may send one more ICMP error to sender, the source of the packet it answers
-// sender is the zero Addr for packet too big and fragmentation needed, which no limit holds back
 func (m *Mesh) takeICMPToken(sender netip.Addr) bool {
 	now := int64(time.Since(m.segmentsStarted))
 	verdict := m.icmpLimit.take(now, sender)
