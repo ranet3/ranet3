@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-05
+updated: 2026-12-07
 order: 45
 ---
 
@@ -83,8 +83,11 @@ The second part is a round-trip penalty (RFC 9616). The penalty is 0 at or below
 `cap.babel.cost.rtt.min` (10 milliseconds). It is `cap.babel.cost.rtt.weight`
 (1024) at or above `cap.babel.cost.rtt.max` (1024 milliseconds), and linear
 between them. Each new sample moves the smoothed round trip 16.4 percent of the
-way toward it. This node adds the penalty to its own cost of the link and does
-not advertise it.
+way toward it. A neighbor that timestamps its Hellos but whose link has no
+usable sample, before the first or after the last expired, takes the whole
+penalty until one comes, and a neighbor whose Hellos carry no timestamps takes
+none. This node adds the penalty to its own cost of the link and does not
+advertise it.
 
 A third part is the amount `cap.babel.cost.extra` charges the neighbor, chosen
 by the identity its session authenticated: by its node, by its organization, or

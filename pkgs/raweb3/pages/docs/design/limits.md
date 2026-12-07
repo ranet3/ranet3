@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-05
+updated: 2026-12-07
 order: 10
 ---
 
@@ -876,9 +876,17 @@ over feasible routes only, against the source table. A speaker that
 re-advertises what it learns cannot rely on the structural loop freedom of
 [RFC 8966 Appendix E](https://www.rfc-editor.org/rfc/rfc8966.html#appendix-E).
 Every finite advertisement leaves through 1 function, which records the
-feasibility distance before the packet is built. Local prefixes take precedence
-even after a router id change. Remote Hello, IHU, and Update expiration is
-scheduled independently of local send intervals.
+feasibility distance before the packet is built. A Hello or IHU reruns selection
+only for the prefixes its neighbor's changed cost can move: those whose selected
+route is the neighbor's, those the neighbor's route now costs less than the
+selected one for, and those whose selection a timer or a cheaper route held back
+by the switching margin has left open. Each session's receive path takes the
+mutex for every Babel packet it delivers, and a full reselection of every prefix
+a neighbor offers walks every neighbor's route for each. A packet or a run-loop
+pass reads the hold clock once, and every route cost it weighs takes that
+reading. Local prefixes take precedence even after a router id change. Remote
+Hello, IHU, and Update expiration is scheduled independently of local send
+intervals.
 
 When a neighbor comes up, a node sends it a Hello at once and asks it for its
 whole table with a wildcard Route Request, which

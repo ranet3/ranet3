@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-05
+updated: 2026-12-07
 order: 35
 ---
 
@@ -383,8 +383,10 @@ other 3 as they were.
 | `rtt.max`    | duration | `"1024ms"` | Round trip at which `rtt.weight` is added |
 
 - Between `rtt.min` and `rtt.max` the penalty scales linearly.
-- `rx` is at least 1. `rx` plus `rtt.weight` is at most 65534, since 65535 means
-  unreachable.
+- `rx` is at least 1. `rx` plus `rtt.weight` is at most 8191, so a path of 8
+  links, each at its whole penalty, stays below 65535, which means unreachable.
+  A link takes the whole penalty at `rtt.max` and while it has no usable round
+  trip sample from a neighbor that timestamps its Hellos.
 - `rtt.min` is at least 0 and at most `rtt.max`.
 
 ### `cap.babel.cost.extra`
