@@ -375,6 +375,15 @@ func newSwitchLab(t *testing.T) *switchLab {
 	lab := &switchLab{exitLab: newExitLab(t), ping: exitPingBase, neighbor: switchNeighbor}
 	lab.d = startExitDaemon(t, lab.leaf)
 	masqueradeBridge(t, lab.leaf)
+	// the far host answers the leaf's ARP from any source, the overlay address of a packet routed again out of the uplink among them,
+	// which the rp_filter 2 a namespace inherits from the host's would drop as martian with no route back to the overlay, and the
+	// packet would wait on the gateway's neighbor out of the capture's sight
+	if err := lab.far.Do(func() error {
+		return errors.Join(os.WriteFile("/proc/sys/net/ipv4/conf/all/rp_filter", []byte("0\n"), 0o644),
+			os.WriteFile("/proc/sys/net/ipv4/conf/"+rulesFar+"/rp_filter", []byte("0\n"), 0o644))
+	}); err != nil {
+		t.Fatalf("turn the far host's reverse path filter off: %v", err)
+	}
 	if err := errors.Join(
 		lab.leaf.Do(func() (err error) { lab.tunCapture, err = openCapture(rulesTUN, labRetry); return err }),
 		lab.far.Do(func() (err error) { lab.farCapture, err = openCapture(rulesFar, labRetry); return err }),
