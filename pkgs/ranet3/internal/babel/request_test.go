@@ -233,8 +233,8 @@ func TestReceiveFailoverWakesTheLoopForAnOverdueRefresh(t *testing.T) {
 	key := routeKey{dest: netip.MustParsePrefix("2001:db8:3:7::/64")}
 	hold := deadTimeout(failoverRefreshInterval)
 	learned := time.Now().Add(-refreshAfter(hold))
-	speaker.receive(near.peer, near.addr, updatePacket(1, key, 60, failoverRefreshInterval), learned, nowMicros())
-	speaker.receive(far.peer, far.addr, updatePacket(1, key, 61, failoverRefreshInterval), learned, nowMicros())
+	speaker.receive(near.peer, near.addr, updatePacket(1, key, 60, failoverRefreshInterval), learned, neighborHoldNow())
+	speaker.receive(far.peer, far.addr, updatePacket(1, key, 61, failoverRefreshInterval), learned, neighborHoldNow())
 	select {
 	case <-speaker.changed:
 	default:

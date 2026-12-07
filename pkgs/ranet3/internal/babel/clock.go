@@ -54,7 +54,17 @@ type speakerClock struct {
 }
 
 func (c *speakerClock) now() time.Time {
-	return time.Now().Add(c.applied(max(0, (holdLead() - startLead).Truncate(suspendStep))))
+	now, _ := c.read()
+	return now
+}
+
+// read is now together with the hold-clock reading it was taken from, so a
+// packet or a pass that needs both reads the boot clock once, see
+// routeTable.at
+func (c *speakerClock) read() (time.Time, time.Duration) {
+	wall := time.Now()
+	hold := neighborHoldNow()
+	return wall.Add(c.applied(max(0, (hold - monoTime() - startLead).Truncate(suspendStep)))), hold
 }
 
 // applied records lead and returns the longest lead the clock has added, lead included

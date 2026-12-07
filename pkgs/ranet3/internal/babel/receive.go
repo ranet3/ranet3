@@ -15,7 +15,10 @@ import (
 // RFC 8966 section 4.2 has one with a wrong magic or version silently ignored, and one whose header or body runs past the packet's end, or with a TLV that runs past the body's end, cannot be framed
 // the caller reports the nonces once s.mu is released
 // recvTS is the packet's RFC 9616 receive timestamp, which nowMicros read as the packet came off the network stack
+// the hold clock is read once for the whole packet: receive has set the reading it took with now, and holdClock reads one otherwise
 func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byte, now time.Time, recvTS uint32) (actions []sendAction, acked []uint16) {
+	clock := s.routes.holdClock()
+	defer s.routes.at(clock)()
 	tlvs, err := DecodePacket(raw)
 	if err != nil {
 		s.malformedLocked(src, err, now)
@@ -57,10 +60,10 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 			// again, which costs a pair of log lines and a full reselection per
 			// Hello. A promise that has lapsed is no promise: reading only
 			// whether one was ever made takes every later unscheduled Hello.
-			if h.Interval == 0 && !freshNeighborDeadline(neighborHoldNow(), n.helloHoldExpiry()) {
+			if h.Interval == 0 && !freshNeighborDeadline(clock, n.helloHoldExpiry()) {
 				continue
 			}
-			if n.alive && !n.isAlive(now) {
+			if n.alive && !n.isAlive(clock) {
 				// The late Hello reports the missed hold without taking down a
 				// neighbor whose receive path is about to renew it.
 				s.events.Emit("babel.neighbor.timeout", n.peer.ID)
@@ -76,11 +79,11 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 			if h.Interval != 0 {
 				if h.Unicast {
 					n.unicastHelloTime = now
-					n.unicastHelloHold = neighborHoldNow()
+					n.unicastHelloHold = clock
 					n.unicastHelloInterval = time.Duration(h.Interval) * 10 * time.Millisecond
 				} else {
 					n.lastHelloTime = now
-					n.lastHelloHold = neighborHoldNow()
+					n.lastHelloHold = clock
 					n.helloInterval = time.Duration(h.Interval) * 10 * time.Millisecond
 					// Appendix A.1 resets the timer to 1.5 times the advertised
 					// interval, the margin absorbing jitter, and this node's own
@@ -131,7 +134,7 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 			}
 			n.reportedCost, n.haveReportedCost = ihu.RxCost, true
 			n.ihuExpiry = now.Add(deadTimeout(time.Duration(ihu.Interval) * 10 * time.Millisecond))
-			n.ihuHoldExpiry = neighborHoldNow() + deadTimeout(time.Duration(ihu.Interval)*10*time.Millisecond)
+			n.ihuHoldExpiry = clock + deadTimeout(time.Duration(ihu.Interval)*10*time.Millisecond)
 			// A new Hello can overtake the reply to an older one. RFC 9616
 			// bounds timestamp ages. It does not require the latest local Hello.
 			if ihu.HasTS && haveHelloTS &&

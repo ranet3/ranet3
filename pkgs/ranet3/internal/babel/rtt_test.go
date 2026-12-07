@@ -47,7 +47,7 @@ func TestRoundTripPenaltyLandsOnTheCostThisNodeComputes(t *testing.T) {
 		return n
 	}
 	near, far := neighbor(10*time.Millisecond), neighbor(307*time.Millisecond)
-	nearCost, farCost := near.linkCost(now, params), far.linkCost(now, params)
+	nearCost, farCost := near.linkCost(neighborHoldNow(), params), far.linkCost(neighborHoldNow(), params)
 	if nearCost != 96 {
 		t.Errorf("a 10ms link costs %d, want the reported 96 with no penalty", nearCost)
 	}
@@ -67,7 +67,7 @@ func TestNoRoundTripSampleAddsNoPenalty(t *testing.T) {
 	n.ihuHoldExpiry = neighborHoldNow() + time.Minute
 	n.helloInterval, n.lastHelloTime = time.Minute, now
 	n.lastHelloHold = neighborHoldNow()
-	if got := n.linkCost(now, DefaultCostParams()); got != 96 {
+	if got := n.linkCost(neighborHoldNow(), DefaultCostParams()); got != 96 {
 		t.Errorf("an unmeasured link costs %d, want 96", got)
 	}
 }

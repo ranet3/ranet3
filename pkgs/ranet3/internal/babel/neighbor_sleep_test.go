@@ -40,9 +40,9 @@ func TestNeighborSleepWithdrawsStaleRoutes(t *testing.T) {
 			neighborHoldNow = func() time.Duration { return at + simulatedSleep }
 			t.Cleanup(func() { neighborHoldNow = boot })
 			s.mu.Lock()
-			beforeSweep := n.linkCost(time.Now(), s.cost)
+			beforeSweep := n.linkCost(neighborHoldNow(), s.cost)
 			s.sweepExpiredLocked(time.Now())
-			cost := n.linkCost(time.Now(), s.cost)
+			cost := n.linkCost(neighborHoldNow(), s.cost)
 			timedOut := n.helloTimedOut
 			s.mu.Unlock()
 			if beforeSweep != MetricInfinity {
@@ -72,7 +72,7 @@ func TestNeighborWallStepKeepsLiveRoute(t *testing.T) {
 
 	s.mu.Lock()
 	s.sweepExpiredLocked(time.Now().Round(0).Add(simulatedSleep))
-	cost := n.linkCost(time.Now(), s.cost)
+	cost := n.linkCost(neighborHoldNow(), s.cost)
 	timedOut := n.helloTimedOut
 	s.mu.Unlock()
 	if timedOut || cost == MetricInfinity {

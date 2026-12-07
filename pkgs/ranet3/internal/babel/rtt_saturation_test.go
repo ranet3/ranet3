@@ -38,7 +38,7 @@ func TestLinkCostRTTThresholdSelectsOnlyFiniteRoutes(t *testing.T) {
 				ihuExpiry: now.Add(time.Minute), ihuHoldExpiry: neighborHoldNow() + time.Minute,
 				haveRTT: true, measuredRTT: tc.rtt, extra: tc.extra,
 			}
-			if got := n.linkCost(now, params); got != tc.want {
+			if got := n.linkCost(neighborHoldNow(), params); got != tc.want {
 				t.Fatalf("link cost = %d, want %d", got, tc.want)
 			}
 			var installed routeSelection

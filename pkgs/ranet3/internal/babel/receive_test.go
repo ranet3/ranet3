@@ -70,7 +70,7 @@ func TestLateHelloAccountsForExpiredNeighborBeforeRenewal(t *testing.T) {
 	if speaker.routes.offers[key][neighbor] == nil {
 		t.Error("late Hello dropped the neighbor's unexpired offer")
 	}
-	if !neighbor.isAlive(at.Add(2 * hold)) {
+	if !neighbor.isAlive(neighborHoldNow()) {
 		t.Error("the replacement Hello left the neighbor down")
 	}
 	if stats := speaker.Stats(); len(stats.Neighbors) != 1 || stats.Neighbors[0].TimedOut {

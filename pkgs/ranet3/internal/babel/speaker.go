@@ -283,12 +283,13 @@ func (s *Speaker) applyEffective(effective Effective) {
 // the sequence number and every neighbor's Hello history are kept, and selection reruns on the new cost and margin, sections 3.4.3 and 3.6
 func (s *Speaker) SetConfig(cfg Config) {
 	effective := cfg.Effective()
-	now := s.clock.now()
+	now, clock := s.clock.read()
 	s.mu.Lock()
 	if effective == (Effective{Hello: s.hello, Update: s.update, Cost: s.cost, Margin: s.routes.margin}) && cfg.Cost.Extra.Equal(s.extra) {
 		s.mu.Unlock()
 		return
 	}
+	restore := s.routes.at(clock)
 	s.applyEffective(effective)
 	s.extra = cfg.Cost.Extra
 	// A pace set under the old intervals ends no later than the new pace from
@@ -316,6 +317,7 @@ func (s *Speaker) SetConfig(cfg Config) {
 		slog.Int("rtt_weight", int(s.cost.RTT.Weight)),
 		slog.Duration("rtt_min", s.cost.RTT.Min.Duration()), slog.Duration("rtt_max", s.cost.RTT.Max.Duration()),
 		slog.Int("margin", int(s.routes.margin)))
+	restore()
 	s.mu.Unlock()
 	send()
 }
@@ -329,7 +331,10 @@ func (s *Speaker) AddPeer(peer *netstack.Peer, remote identity.Identity) *PeerHa
 		if old.alive {
 			s.neighborDownLocked(old)
 		}
-		s.routes.expireNeighbor(old, s.clock.now())
+		now, clock := s.clock.read()
+		restore := s.routes.at(clock)
+		s.routes.expireNeighbor(old, now)
+		restore()
 	}
 	n := &neighborState{peer: peer, identity: remote,
 		advertised: make(map[routeKey]struct{}), owed: make(map[routeKey]struct{})}
@@ -372,7 +377,9 @@ func (s *Speaker) removePeer(n *neighborState) {
 			delete(s.askedSeqno, index)
 		}
 	}
-	s.routes.expireNeighbor(n, s.clock.now())
+	now, clock := s.clock.read()
+	defer s.routes.at(clock)()
+	s.routes.expireNeighbor(n, now)
 	s.wake()
 }
 
@@ -389,7 +396,7 @@ func (s *Speaker) Receive(peer *netstack.Peer, raw []byte) bool {
 	if !forSpeaker(src, dst, s.linkLocal) {
 		return false
 	}
-	now, recvTS := s.clock.now(), nowMicros()
+	now, clock := s.clock.read()
 	payload, err := parsePacket(raw)
 	if err != nil {
 		s.mu.Lock()
@@ -397,7 +404,7 @@ func (s *Speaker) Receive(peer *netstack.Peer, raw []byte) bool {
 		s.mu.Unlock()
 		return true
 	}
-	s.receive(peer, src, payload, now, recvTS)
+	s.receive(peer, src, payload, now, clock)
 	return true
 }
 
@@ -409,17 +416,20 @@ func (s *Speaker) malformedLocked(src netip.Addr, err error, now time.Time) {
 }
 
 // receive hands the payload of one Babel packet from src, read off the network stack at now, to the neighbor registered for peer
-// now and recvTS are read before s.mu, since RFC 9616 section 3.2 takes the receive timestamp "just after the packet is received from the network stack"
-func (s *Speaker) receive(peer *netstack.Peer, src netip.Addr, payload []byte, now time.Time, recvTS uint32) {
+// now and clock, the hold-clock reading now was taken from, are read before s.mu, since RFC 9616 section 3.2 takes the receive timestamp "just after the packet is received from the network stack"
+// clock is also the present of every route cost the packet weighs, so the packet reads the boot clock once, see routeTable.at
+func (s *Speaker) receive(peer *netstack.Peer, src netip.Addr, payload []byte, now time.Time, clock time.Duration) {
 	s.mu.Lock()
 	n := s.neighbors[peer.ID]
 	if n == nil || n.peer != peer {
 		s.mu.Unlock()
 		return // never deliver a retired session's control traffic to TUN
 	}
-	actions, acked := s.handlePacketLocked(n, src, payload, now, recvTS)
+	restore := s.routes.at(clock)
+	actions, acked := s.handlePacketLocked(n, src, payload, now, microsAt(clock))
 	send := s.emitLocked(actions)
 	s.wakeForPacketLocked()
+	restore()
 	s.mu.Unlock()
 	send()
 	for _, nonce := range acked {
@@ -570,7 +580,9 @@ func (s *Speaker) SetOriginated(routes []OriginatedRoute) {
 	defer s.mu.Unlock()
 	previous := s.originate
 	s.originate = wanted
-	s.replaceOwnLocked("originated", previous, wanted, s.clock.now())
+	now, clock := s.clock.read()
+	defer s.routes.at(clock)()
+	s.replaceOwnLocked("originated", previous, wanted, now)
 }
 
 // SetAssigned replaces the addresses cap.table assigns this node. Each is this
@@ -587,7 +599,9 @@ func (s *Speaker) SetAssigned(addresses []netip.Addr) {
 	defer s.mu.Unlock()
 	previous := s.assigned
 	s.assigned = wanted
-	s.replaceOwnLocked("assigned", previous, wanted, s.clock.now())
+	now, clock := s.clock.read()
+	defer s.routes.at(clock)()
+	s.replaceOwnLocked("assigned", previous, wanted, now)
 }
 
 // replaceOwnLocked carries out the change of one set of this node's own keys,
@@ -777,8 +791,9 @@ func (s *Speaker) Run(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		now := s.clock.now()
+		now, clock := s.clock.read()
 		s.mu.Lock()
+		restore := s.routes.at(clock)
 		// Cleared before the pass and set again by emitLocked if this pass
 		// also fails to send what it builds, so it always names the most
 		// recent attempt rather than an old one.
@@ -821,6 +836,7 @@ func (s *Speaker) Run(ctx context.Context) error {
 		if s.observePass != nil {
 			s.observePass(now)
 		}
+		restore()
 		s.mu.Unlock()
 		send()
 		timer.Reset(max(0, deadline.Sub(s.clock.now())))
@@ -888,6 +904,8 @@ func (s *Speaker) timeoutNeighborLocked(n *neighborState) {
 }
 
 func (s *Speaker) sweepExpiredLocked(now time.Time) {
+	clock := s.routes.holdClock()
+	defer s.routes.at(clock)()
 	for _, n := range s.neighbors {
 		// The timer half of RFC 8966 Appendix A.1, before liveness, so a
 		// neighbor going quiet writes zeros into its history on the way down
@@ -899,10 +917,10 @@ func (s *Speaker) sweepExpiredLocked(now time.Time) {
 			n.multicastHistory.missed()
 			n.nextHelloDue = n.nextHelloDue.Add(n.helloInterval)
 		}
-		if n.alive && !n.isAlive(now) {
+		if n.alive && !n.isAlive(clock) {
 			s.timeoutNeighborLocked(n)
 		}
-		if n.haveReportedCost && !freshNeighborDeadline(neighborHoldNow(), n.ihuHoldExpiry) {
+		if n.haveReportedCost && !freshNeighborDeadline(clock, n.ihuHoldExpiry) {
 			n.haveReportedCost = false
 		}
 		if n.haveRTT && !now.Before(n.rttExpiry) {
@@ -1073,7 +1091,7 @@ type Stats struct {
 }
 
 func (s *Speaker) Stats() Stats {
-	now := s.clock.now()
+	now, clock := s.clock.read()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stats := Stats{
@@ -1097,9 +1115,9 @@ func (s *Speaker) Stats() Stats {
 		stats.Neighbors = append(stats.Neighbors, NeighborStat{
 			Peer:             neighbor.peer.ID,
 			Addr:             neighbor.addr,
-			Alive:            neighbor.isAlive(now),
+			Alive:            neighbor.isAlive(clock),
 			TimedOut:         neighbor.helloTimedOut && !neighbor.alive,
-			Cost:             neighbor.linkCost(now, s.cost),
+			Cost:             neighbor.linkCost(clock, s.cost),
 			Extra:            neighbor.extra,
 			ReportedCost:     neighbor.reportedCost,
 			HaveReportedCost: neighbor.haveReportedCost,
@@ -1159,14 +1177,14 @@ func (s *Speaker) SelectedOrigin(dest netip.Prefix) ([8]byte, bool) {
 // source prefix, a key this node owns, that has not expired, false where none
 // has: of several, the one selection weighs first
 func (s *Speaker) OfferedOrigin(dest netip.Prefix) ([8]byte, bool) {
-	now := s.clock.now()
+	now, clock := s.clock.read()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var best *neighborState
 	var bestCost uint16
 	var origin [8]byte
 	for n, offer := range s.routes.offers[routeKey{dest: dest.Masked()}] {
-		if cost := offer.cost(n, now, s.routes.cost); now.Before(offer.expiresAt) && goesBefore(n, cost, best, bestCost) {
+		if cost := offer.cost(n, clock, s.routes.cost); now.Before(offer.expiresAt) && goesBefore(n, cost, best, bestCost) {
 			best, bestCost, origin = n, cost, offer.routerID
 		}
 	}

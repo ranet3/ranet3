@@ -19,7 +19,12 @@ import (
 // with the wall clock, at both ends of a measurement: a Hello's transmit
 // timestamp and the receive timestamp of the packet that answers it.
 func nowMicros() uint32 {
-	return uint32(neighborHoldNow() / time.Microsecond)
+	return microsAt(neighborHoldNow())
+}
+
+// microsAt is the nowMicros value of the hold-clock reading hold
+func microsAt(hold time.Duration) uint32 {
+	return uint32(hold / time.Microsecond)
 }
 
 // microDelta computes b-a as a wraparound-safe signed duration, the same

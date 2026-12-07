@@ -911,11 +911,11 @@ func TestUnscheduledHelloDoesNotFlapANeighbor(t *testing.T) {
 	// A scheduled one does, and an unscheduled one then keeps it up rather
 	// than being ignored.
 	s.handlePacket(neighbor, EncodePacket([]RawTLV{EncodeHello(Hello{Seqno: 2, Interval: 100})}))
-	if !neighbor.alive || !neighbor.isAlive(now) {
+	if !neighbor.alive || !neighbor.isAlive(neighborHoldNow()) {
 		t.Fatal("a scheduled Hello did not bring the neighbor up")
 	}
 	s.handlePacket(neighbor, unscheduled)
-	if !neighbor.isAlive(now) {
+	if !neighbor.isAlive(neighborHoldNow()) {
 		t.Error("an unscheduled Hello took a live neighbor down")
 	}
 

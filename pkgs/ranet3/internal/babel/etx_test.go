@@ -238,7 +238,7 @@ func TestHelloLossReachesTheCostSelectionUses(t *testing.T) {
 	cost := func() uint16 {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return s.neighbors[a.ID].linkCost(time.Now(), s.cost)
+		return s.neighbors[a.ID].linkCost(neighborHoldNow(), s.cost)
 	}
 
 	for seqno := uint16(1); seqno <= betaWindow; seqno++ {
@@ -263,10 +263,10 @@ func TestHelloLossReachesTheCostSelectionUses(t *testing.T) {
 	// cost to infinity and the assertion would pass either way.
 	s.mu.Lock()
 	quiet := s.neighbors[a.ID]
-	before := quiet.linkCost(time.Now(), s.cost)
+	before := quiet.linkCost(neighborHoldNow(), s.cost)
 	later := time.Now().Add(3 * time.Second)
 	s.sweepExpiredLocked(later)
-	after := quiet.linkCost(later, s.cost)
+	after := quiet.linkCost(neighborHoldNow(), s.cost)
 	s.mu.Unlock()
 	if after == MetricInfinity {
 		t.Fatal("the neighbor expired instead of degrading, so this proves nothing")
@@ -301,7 +301,7 @@ func TestLinkThatComesBackIsNotCostedByItsOutage(t *testing.T) {
 	}
 	s.mu.Lock()
 	n := s.neighbors[a.ID]
-	healthy := n.linkCost(start, s.cost)
+	healthy := n.linkCost(neighborHoldNow(), s.cost)
 	s.mu.Unlock()
 	if healthy != 96 {
 		t.Fatalf("a link that lost nothing costs %d, want the configured 96", healthy)
@@ -327,7 +327,7 @@ func TestLinkThatComesBackIsNotCostedByItsOutage(t *testing.T) {
 	sent++
 	deliver()
 	s.mu.Lock()
-	back := n.linkCost(time.Now(), s.cost)
+	back := n.linkCost(neighborHoldNow(), s.cost)
 	s.mu.Unlock()
 	if back != healthy {
 		t.Errorf("the link came back costing %d against %d before the outage", back, healthy)
@@ -411,7 +411,7 @@ func TestAdjacencyFormsOneRoundTripAfterTheFirstHello(t *testing.T) {
 	linkCost := func(s *Speaker, n *neighborState) uint16 {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return n.linkCost(time.Now(), s.cost)
+		return n.linkCost(neighborHoldNow(), s.cost)
 	}
 	deliver := func(packets *capture, to *Speaker, from *neighborState) int {
 		sent := packets.sent()

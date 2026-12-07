@@ -136,7 +136,11 @@ type routeTable struct {
 	// cost carries the round-trip parameters into selection, since RFC 9616
 	// section 4.2 feeds its penalty to the metric computation a node runs on
 	// its own routes rather than to what it advertises.
-	cost    CostParams
+	cost CostParams
+	// clock is the hold-clock reading of the packet or pass in progress, which
+	// every route cost weighed for it takes as the present, and 0 outside one,
+	// where holdClock reads the clock itself. See at.
+	clock   time.Duration
 	install func(routeKey, routeSelection)
 	// forget writes the forwarding entry of a key the table has no route
 	// for, unreachable while held is true and none otherwise
@@ -363,7 +367,8 @@ func (rt *routeTable) restore(key routeKey, now time.Time) bool {
 // order and the same rule.
 func (rt *routeTable) wouldWin(key routeKey, entry *keyEntry, n *neighborState, now time.Time) bool {
 	route := entry.routes[n]
-	cost := route.cost(n, now, rt.cost)
+	clock := rt.holdClock()
+	cost := route.cost(n, clock, rt.cost)
 	if cost == MetricInfinity {
 		return false
 	}
@@ -374,7 +379,7 @@ func (rt *routeTable) wouldWin(key routeKey, entry *keyEntry, n *neighborState, 
 		if other == n {
 			continue
 		}
-		cost := candidate.cost(other, now, rt.cost)
+		cost := candidate.cost(other, clock, rt.cost)
 		if cost == MetricInfinity || !rt.feasible(key, candidate.advertised(), other.peer.ID) {
 			continue
 		}
@@ -414,6 +419,7 @@ func (rt *routeTable) selectRoute(key routeKey, entry *keyEntry, now time.Time) 
 	var bestSmoothed float64
 	var unfeasible []*neighborState
 	flushed := false
+	clock := rt.holdClock()
 	for n, route := range entry.routes {
 		if !now.Before(route.expiresAt) {
 			// RFC 8966 section 3.5.3 expires a route to infinity before flushing it
@@ -430,7 +436,7 @@ func (rt *routeTable) selectRoute(key routeKey, entry *keyEntry, now time.Time) 
 		if now.Before(route.refreshAt) {
 			rt.noteExpiry(route.refreshAt)
 		}
-		cost := route.cost(n, now, rt.cost)
+		cost := route.cost(n, clock, rt.cost)
 		if cost == MetricInfinity {
 			// smoothing infinity would delay reuse of a recovered route
 			continue
@@ -585,8 +591,28 @@ func (r *routeInfo) advertised() advertisement {
 
 // cost is M(c, m) of RFC 8966 section 3.5.2 with the recommended additive
 // metric, strictly monotonic because linkCost is at least 1.
-func (r *routeInfo) cost(n *neighborState, now time.Time, cost CostParams) uint16 {
-	return saturatingAdd(n.linkCost(now, cost), r.rxMetric)
+// clock is the hold-clock reading linkCost judges the link at.
+func (r *routeInfo) cost(n *neighborState, clock time.Duration, cost CostParams) uint16 {
+	return saturatingAdd(n.linkCost(clock, cost), r.rxMetric)
+}
+
+// at makes the hold-clock reading the present for every route cost weighed
+// until the returned func restores the one before, so a packet or a pass reads
+// the boot clock once however many routes it weighs. A call inside one takes
+// holdClock, the outer reading, and changes nothing.
+func (rt *routeTable) at(reading time.Duration) (restore func()) {
+	previous := rt.clock
+	rt.clock = reading
+	return func() { rt.clock = previous }
+}
+
+// holdClock is the hold-clock reading of the packet or pass in progress, or a
+// fresh one outside any or with no table
+func (rt *routeTable) holdClock() time.Duration {
+	if rt != nil && rt.clock != 0 {
+		return rt.clock
+	}
+	return neighborHoldNow()
 }
 
 // smooth maintains ms(R) of RFC 8966 Appendix A.3 as an exponentially smoothed

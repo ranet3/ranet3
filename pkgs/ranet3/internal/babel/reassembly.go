@@ -103,7 +103,7 @@ func (s *Speaker) receiveFragment(peer *netstack.Peer, raw []byte) bool {
 	if !forSpeaker(src, dst, s.linkLocal) {
 		return false
 	}
-	now, recvTS := s.clock.now(), nowMicros()
+	now, clock := s.clock.read()
 	s.mu.Lock()
 	n := s.neighbors[peer.ID]
 	if n == nil || n.peer != peer {
@@ -128,7 +128,7 @@ func (s *Speaker) receiveFragment(peer *netstack.Peer, raw []byte) bool {
 	stats.Read++
 	stats.Largest = max(stats.Largest, len(whole))
 	s.mu.Unlock()
-	s.receive(peer, src, payload, now, recvTS)
+	s.receive(peer, src, payload, now, clock)
 	return true
 }
 

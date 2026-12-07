@@ -135,8 +135,10 @@ func (n *neighborState) helloHoldExpiry() time.Duration {
 	return deadline
 }
 
-func (n *neighborState) isAlive(_ time.Time) bool {
-	return n.alive && freshNeighborDeadline(neighborHoldNow(), n.helloHoldExpiry())
+// isAlive reports whether n is up and its Hello hold has not run out at now,
+// a hold-clock reading
+func (n *neighborState) isAlive(now time.Duration) bool {
+	return n.alive && freshNeighborDeadline(now, n.helloHoldExpiry())
 }
 
 // forgetLink drops what this node learned about a neighbor's Hello stream, the
@@ -166,8 +168,12 @@ func (n *neighborState) forgetLink() {
 // It is at least 1 for a neighbor reporting an rxcost of zero, since section
 // 3.4.3 has the cost "strictly positive", and M(c, m) of section 3.5.2 is then
 // strictly monotonic, without which persistent routing loops are possible.
-func (n *neighborState) linkCost(_ time.Time, cost CostParams) uint16 {
-	now := neighborHoldNow()
+//
+// now is the hold-clock reading of the packet or pass the cost is weighed for,
+// which its caller reads once, see routeTable.at. Selection weighs every
+// neighbor's route of a key, and where Linux serves CLOCK_BOOTTIME without the
+// vDSO, as under KVM, each read is a system call.
+func (n *neighborState) linkCost(now time.Duration, cost CostParams) uint16 {
 	if !n.alive || !freshNeighborDeadline(now, n.helloHoldExpiry()) ||
 		!n.haveReportedCost || !freshNeighborDeadline(now, n.ihuHoldExpiry) {
 		return MetricInfinity

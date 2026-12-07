@@ -45,7 +45,7 @@ func TestOverdueAnswerKeepsTheRTTPenalty(t *testing.T) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.sweepExpiredLocked(start.Add(elapsed))
-		return n.linkCost(start.Add(elapsed), s.cost)
+		return n.linkCost(neighborHoldNow(), s.cost)
 	}
 
 	answer(1, 100*time.Second)
@@ -97,7 +97,7 @@ func TestLapsedRTTTakesTheWholePenalty(t *testing.T) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.sweepExpiredLocked(start.Add(elapsed))
-		return n.linkCost(start.Add(elapsed), s.cost)
+		return n.linkCost(neighborHoldNow(), s.cost)
 	}
 
 	answer(1, true)
@@ -154,7 +154,7 @@ func TestUnansweredLinkTakesTheWholePenalty(t *testing.T) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.sweepExpiredLocked(start.Add(elapsed))
-			return n.linkCost(start.Add(elapsed), s.cost)
+			return n.linkCost(neighborHoldNow(), s.cost)
 		}
 		for seqno := uint16(1); seqno <= 4; seqno++ {
 			elapsed += 4 * time.Second
@@ -204,7 +204,7 @@ func TestNeighborThatStopsTimestampingTakesNoPenalty(t *testing.T) {
 	cost := func() uint16 {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return n.linkCost(start.Add(elapsed), s.cost)
+		return n.linkCost(neighborHoldNow(), s.cost)
 	}
 	for i, step := range []struct {
 		stamped bool
@@ -237,7 +237,7 @@ func TestWholePenaltyKeepsAFiniteRouteFinite(t *testing.T) {
 	n := &neighborState{peer: &netstack.Peer{ID: "new"}}
 	makeNeighborReachable(n)
 	n.reportedCost, n.haveTheirHello = rx, true
-	if link := n.linkCost(time.Now(), params); link != maxWholeLinkCost {
+	if link := n.linkCost(neighborHoldNow(), params); link != maxWholeLinkCost {
 		t.Fatalf("the unmeasured link costs %d, want the whole %d, so the case proves nothing", link, maxWholeLinkCost)
 	}
 	key := routeKey{dest: netip.MustParsePrefix("2001:db8:9::/48")}

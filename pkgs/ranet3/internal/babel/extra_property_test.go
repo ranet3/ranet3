@@ -41,7 +41,7 @@ func TestExtraCostKeepsFiniteCostsFiniteAndInfiniteOnesInfinite(t *testing.T) {
 				n.alive, n.lastHelloTime, n.helloInterval = true, now, time.Minute
 				n.lastHelloHold = neighborHoldNow()
 			}
-			link = n.linkCost(now, cost)
+			link = n.linkCost(neighborHoldNow(), cost)
 			action := speaker.helloAction(n, now)
 			decoded, _, err := DecodeIHU(action.tlvs[1].Body)
 			if err != nil {

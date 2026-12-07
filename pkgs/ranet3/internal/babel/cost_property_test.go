@@ -30,7 +30,7 @@ func TestLinkCostOfANeighborReportingZeroIsOne(t *testing.T) {
 	}
 	speaker.mu.Lock()
 	defer speaker.mu.Unlock()
-	if cost := neighbor.linkCost(time.Now(), speaker.cost); cost != 1 {
+	if cost := neighbor.linkCost(neighborHoldNow(), speaker.cost); cost != 1 {
 		t.Errorf("the link cost of a neighbor reporting rxcost 0 is %d, want 1", cost)
 	}
 }
@@ -63,13 +63,13 @@ func TestLinkCostIsStrictlyPositive(t *testing.T) {
 			alive:         true, lastHelloTime: now, helloInterval: time.Minute,
 			lastHelloHold:    neighborHoldNow(),
 			multicastHistory: helloHistory{bits: hegel.Draw(ht, pbt.Spanning[uint16](0, 0xffff)), started: samples > 0, samples: samples}}
-		link := n.linkCost(now, cost)
+		link := n.linkCost(neighborHoldNow(), cost)
 		if link == 0 {
 			ht.Fatalf("a neighbor reporting rxcost %d with an extra of %d costs 0", reported, extra)
 		}
 		metric := hegel.Draw(ht, pbt.Spanning[uint16](0, MetricInfinity-1))
 		route := &routeInfo{rxMetric: metric}
-		if got := route.cost(n, now, cost); got != MetricInfinity && got <= metric {
+		if got := route.cost(n, neighborHoldNow(), cost); got != MetricInfinity && got <= metric {
 			ht.Fatalf("a route advertised at %d over a link costing %d costs %d", metric, link, got)
 		}
 	})

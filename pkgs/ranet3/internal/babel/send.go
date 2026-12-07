@@ -378,7 +378,7 @@ func (s *Speaker) helloAction(n *neighborState, now time.Time) sendAction {
 	// selecting routes through a direction that is dead.
 	// the extra goes in the rxcost too, so the neighbor's link cost toward this node carries it, scaled by the neighbor's own reception
 	rxcost := addExtra(s.cost.rxCost(&n.multicastHistory), n.extra)
-	if !n.isAlive(now) {
+	if !n.isAlive(s.routes.holdClock()) {
 		rxcost = MetricInfinity
 	}
 	// an IHU goes with every Hello, against RFC 8966 section 3.4.2, for the

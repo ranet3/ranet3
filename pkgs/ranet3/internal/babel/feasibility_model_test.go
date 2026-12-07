@@ -771,7 +771,7 @@ func TestFeasibilityUnreachableNeighborRetainsRouteUntilExpiryAndRecovery(t *tes
 	if !m.links[2][0] || m.reachable[2][0] || relay.selected != -1 ||
 		!relay.routes[0].present || relay.routes[0].retracted ||
 		relay.table.route(direct, modelKey) == nil ||
-		direct.linkCost(modelTime(m.tick), relay.table.cost) != MetricInfinity {
+		direct.linkCost(neighborHoldNow(), relay.table.cost) != MetricInfinity {
 		t.Fatalf("unreachable neighbor lost its finite candidate or stayed selected: %v", m.trace)
 	}
 	step(feasibilityEvent{kind: "sweep", index: 2})

@@ -126,7 +126,7 @@ func ihuRxCost(t *testing.T, speaker *Speaker, n *neighborState) uint16 {
 // the amount goes on the link cost and on the IHU's rxcost, a finite sum stops one short of infinity and an infinite figure stays as it was
 func TestExtraCostSaturatesBelowInfinityInBothPlaces(t *testing.T) {
 	speaker, n := extraNeighbor(t, 1024)
-	if got := n.linkCost(time.Now(), speaker.cost); got != 32+1024 {
+	if got := n.linkCost(neighborHoldNow(), speaker.cost); got != 32+1024 {
 		t.Errorf("the link costs %d, want the reported 32 and the 1024 extra", got)
 	}
 	if got := ihuRxCost(t, speaker, n); got != 96+1024 {
@@ -134,7 +134,7 @@ func TestExtraCostSaturatesBelowInfinityInBothPlaces(t *testing.T) {
 	}
 
 	speaker, n = extraNeighbor(t, MetricInfinity-1)
-	if got := n.linkCost(time.Now(), speaker.cost); got != MetricInfinity-1 {
+	if got := n.linkCost(neighborHoldNow(), speaker.cost); got != MetricInfinity-1 {
 		t.Errorf("the link costs %d with the largest extra, want %d", got, MetricInfinity-1)
 	}
 	if got := ihuRxCost(t, speaker, n); got != MetricInfinity-1 {
@@ -142,7 +142,7 @@ func TestExtraCostSaturatesBelowInfinityInBothPlaces(t *testing.T) {
 	}
 
 	n.reportedCost = MetricInfinity
-	if got := n.linkCost(time.Now(), speaker.cost); got != MetricInfinity {
+	if got := n.linkCost(neighborHoldNow(), speaker.cost); got != MetricInfinity {
 		t.Errorf("an infinite txcost with an extra costs %d, want infinity", got)
 	}
 	speaker.cost.Quality = LinkQualityETX

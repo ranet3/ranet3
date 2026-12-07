@@ -175,7 +175,7 @@ func TestReconfiguredSpeakerRunsAsASpeakerBuiltFromItsConfig(t *testing.T) {
 			}
 			kept := *neighbor
 			kept.multicastHistory = history
-			want := kept.linkCost(time.Now(), fresh.cost)
+			want := kept.linkCost(neighborHoldNow(), fresh.cost)
 			s.mu.Unlock()
 			for _, stat := range s.Stats().Neighbors {
 				if stat.Cost != want {
