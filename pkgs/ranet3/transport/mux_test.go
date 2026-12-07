@@ -908,8 +908,8 @@ func TestZeroSPIIsRefusedOnBothProtocols(t *testing.T) {
 	}
 }
 
-// A datagram refused because its session's receive queue was full or held all
-// its receive buffers is the only signal that this node is behind on receive
+// A datagram refused because its session's receive queue, its share of the
+// receive storage or the whole receive storage was full is the only signal that this node is behind on receive
 // rather than losing packets on the wire, and anyone who can reach the port can
 // cause one. An operator reads the count, and the log line is rate limited
 // because one receive loop serves every session on the hub and a line per
@@ -926,7 +926,7 @@ func TestFullReceiveQueueIsCountedAndReportedOnce(t *testing.T) {
 	}
 
 	const dropped = 500
-	const dropLine = "transport refused datagrams because their session's receive queue was full or held all its receive buffers"
+	const dropLine = "transport refused datagrams because their session's receive queue, its share of the receive storage or the whole receive storage was full"
 	for range dropped {
 		hub.noteDrop(1, "a peer's ESP receive queue")
 	}

@@ -72,7 +72,7 @@ func TestRefusedESPPacketsAreCountedExactlyAndSaidRarely(t *testing.T) {
 // A datagram naming no SPI this node holds is refused by the hub, and the
 // metric is the only way an operator tells that from silence. It is its own
 // series because ranet3_receive_dropped_total, of datagrams refused because
-// their session's receive queue was full or held all its receive buffers, means
+// their session's receive queue, its share of the receive storage or the whole receive storage was full, means
 // something else entirely. The scrape carries the counts of the hub the
 // client receives on.
 func TestMetricsRendersWhatTheHubRefused(t *testing.T) {

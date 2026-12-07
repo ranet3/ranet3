@@ -100,7 +100,7 @@ type Hub struct {
 	// for every fail and Close after it, a failed read's among them
 	closeErr error
 
-	// dropped counts every datagram refused because its session's receive queue was full or held all its receive buffers, and reported
+	// dropped counts every datagram refused because its session's receive queue, its share of the receive storage or the whole receive storage was full, and reported
 	// bounds how often that is said out loud. One receive loop serves every
 	// session on this hub, and anyone who can reach the port can fill a
 	// queue: at line rate a line per datagram is a synchronous write to
@@ -163,9 +163,9 @@ type spiTables struct {
 }
 
 // Dropped is how many inbound datagrams were refused because their session's
-// receive queue was full or held all its receive buffers. It is the inbound
-// counterpart of Peer.Dropped, and the only signal that this node is behind on
-// receive rather than losing packets on the wire.
+// receive queue, its share of the receive storage or the whole receive storage
+// was full. It is the inbound counterpart of Peer.Dropped, and the only signal
+// that this node is behind on receive rather than losing packets on the wire.
 func (h *Hub) Dropped() uint64 { return h.dropped.Load() }
 
 // Refused is how many inbound datagrams this node read and had nowhere to put:
@@ -257,7 +257,7 @@ func (h *Hub) noteDrop(count int, reason string) {
 	if now-last < int64(dropReportInterval) || !h.reported.CompareAndSwap(last, now) {
 		return
 	}
-	slog.Warn("transport refused datagrams because their session's receive queue was full or held all its receive buffers", "detail", reason, "dropped_total", total)
+	slog.Warn("transport refused datagrams because their session's receive queue, its share of the receive storage or the whole receive storage was full", "detail", reason, "dropped_total", total)
 }
 
 // Unclaimed is one IKE datagram whose SPI belongs to no registered Mux, which
