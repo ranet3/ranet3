@@ -142,8 +142,9 @@ type Hub struct {
 	serial uint64
 	// held is the receive storage the batches dispatched to the hub's muxes and not yet released hold, at most receiveHeldBytes
 	held atomic.Int64
-	// open is how many muxes muxes holds, written under mu and read without it
-	open atomic.Int64
+	// receiving is how many muxes hold an ESP SPI, the muxes a share is kept for, written under mu and read without it
+	// a responder's half-open SA holds none, so a sender that never authenticated cannot cut the shares of established sessions
+	receiving atomic.Int64
 }
 
 // spiTables maps each registered SPI to its mux, for the receive loops to demultiplex by
@@ -408,7 +409,6 @@ func (h *Hub) newMux(endpoint Endpoint, dialed bool) (*Mux, error) {
 	h.serial++
 	m.serial = h.serial
 	h.muxes[m] = struct{}{}
-	h.open.Add(1)
 	h.mu.Unlock()
 	return m, nil
 }
@@ -483,7 +483,7 @@ func (h *Hub) fail(cause error) error {
 		}
 		h.tables.Store(&spiTables{ike: map[uint64]*Mux{}, esp: map[uint32]*Mux{}, listen: h.tables.Load().listen})
 		h.muxes = make(map[*Mux]struct{})
-		h.open.Store(0)
+		h.receiving.Store(0)
 		h.mu.Unlock()
 		for _, m := range muxes {
 			m.closed.Store(true)
@@ -780,6 +780,8 @@ type Mux struct {
 	serial uint64
 	// released says m's owner confirmed the keys of its ESP SPIs removed, under the hub's mu
 	released bool
+	// spis is how many ESP SPIs the hub routes to m, under the hub's mu, and m counts in the hub's receiving while it holds one
+	spis int
 }
 
 // hasRoomForESP is consulted before a batch takes its blocks. dispatchESP
@@ -792,10 +794,10 @@ func (m *Mux) hasRoomForESP(charge int) bool {
 // room is the receive storage m may still take under its share, below zero where it holds more than a share that fell since
 func (m *Mux) room() int { return int(m.hub.share() - m.espHeld.Load()) }
 
-// share is the receive storage one mux may hold, espHeldBytes or an even part of receiveHeldBytes among the hub's muxes where that is less
+// share is the receive storage one mux may hold, espHeldBytes or an even part of receiveHeldBytes among the hub's muxes that hold an ESP SPI where that is less
 // a mux at its share takes nothing more until its consumer releases, so while every mux keeps to the share of the moment, one under it finds room under receiveHeldBytes whatever the others hold
 func (h *Hub) share() int64 {
-	return min(espHeldBytes, receiveHeldBytes/max(1, h.open.Load()))
+	return min(espHeldBytes, receiveHeldBytes/max(1, h.receiving.Load()))
 }
 
 // reserve takes charge of the hub's bound if it fits, and reports whether it did
@@ -949,6 +951,10 @@ func (m *Mux) RegisterESP(spi uint32) error {
 	next.esp = maps.Clone(tables.esp)
 	next.esp[spi] = m
 	m.hub.tables.Store(&next)
+	m.spis++
+	if m.spis == 1 {
+		m.hub.receiving.Add(1)
+	}
 	return nil
 }
 
@@ -968,6 +974,10 @@ func (m *Mux) UnregisterESP(spi uint32) {
 	next.esp = maps.Clone(tables.esp)
 	delete(next.esp, spi)
 	m.hub.tables.Store(&next)
+	m.spis--
+	if m.spis == 0 {
+		m.hub.receiving.Add(-1)
+	}
 	now := int64(time.Since(m.hub.started))
 	m.hub.forgetRetired(now)
 	m.hub.retired[spi] = now
@@ -1248,10 +1258,12 @@ func (m *Mux) Close() error {
 		}
 	}
 	m.hub.tables.Store(&next)
-	if _, held := m.hub.muxes[m]; held {
-		delete(m.hub.muxes, m)
-		m.hub.open.Add(-1)
+	// a mux the hub's failure already let go of was counted out with every other
+	if _, held := m.hub.muxes[m]; held && m.spis != 0 {
+		m.hub.receiving.Add(-1)
 	}
+	delete(m.hub.muxes, m)
+	m.spis = 0
 	m.hub.mu.Unlock()
 	m.leavePair()
 	m.closeDone(ErrClosed)

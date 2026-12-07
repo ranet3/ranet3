@@ -12,17 +12,19 @@ import (
 // boundSPI is the ESP SPI of the first mux the receive bound tests fill, each next mux taking the next SPI
 const boundSPI = 0x40000
 
-// fillStalled registers boundSPI plus its index on each of muxes and sends each twice what espHeldBytes holds in datagrams alone in their receive buffers, which nothing reads
+// fillStalled registers boundSPI plus its serial on each of muxes, all before the first datagram so every share is the same throughout, and sends each twice what espHeldBytes holds in datagrams alone in their receive buffers, which nothing reads
 // it returns once the receive loop has read the keepalive sent after the last of them, and so every one before it
 func fillStalled(t *testing.T, hub *Hub, peer *MemoryConn, to *net.UDPAddr, muxes []*Mux) {
 	t.Helper()
 	keepalives := hub.Keepalives()
 	payload := make([]byte, retainedDatagramBytes)
-	for i, m := range muxes {
-		if err := m.RegisterESP(uint32(boundSPI + i)); err != nil {
+	for _, m := range muxes {
+		if err := m.RegisterESP(uint32(boundSPI) + uint32(m.serial)); err != nil {
 			t.Fatal(err)
 		}
-		binary.BigEndian.PutUint32(payload, uint32(boundSPI+i))
+	}
+	for _, m := range muxes {
+		binary.BigEndian.PutUint32(payload, uint32(boundSPI)+uint32(m.serial))
 		for range 2 * espHeldBytes / readBufferSize {
 			if _, err := peer.WriteToUDP(payload, to); err != nil {
 				t.Fatal(err)
@@ -89,15 +91,16 @@ func TestReceiveBoundLeavesEachMuxItsShare(t *testing.T) {
 	hub, peer, to := newBoundHub(t)
 	muxes := openBoundMuxes(t, hub, 2*receiveHeldBytes/espHeldBytes+1)
 	stalled, healthy := muxes[:len(muxes)-1], muxes[len(muxes)-1]
+	// the healthy mux holds its SPI before the others fill, so every share is the same throughout
+	if err := healthy.RegisterESP(boundSPI - 1); err != nil {
+		t.Fatal(err)
+	}
 	fillStalled(t, hub, peer, to, stalled)
 	share := hub.share()
 	for i, m := range stalled {
 		if held := m.espHeld.Load(); held > share || held <= share-readBufferSize-int64(batchBytes) {
 			t.Fatalf("stalled mux %d holds %d bytes, want its share of %d less at most one batch", i, held, share)
 		}
-	}
-	if err := healthy.RegisterESP(boundSPI - 1); err != nil {
-		t.Fatal(err)
 	}
 	dropped, keepalives := hub.Dropped(), hub.Keepalives()
 	payload := make([]byte, retainedDatagramBytes)
@@ -144,8 +147,13 @@ func TestClosedMuxTakesNoBatch(t *testing.T) {
 func TestClosedMuxesLeaveTheShare(t *testing.T) {
 	hub, _, _ := newBoundHub(t)
 	muxes := openBoundMuxes(t, hub, 2*receiveHeldBytes/espHeldBytes)
+	for i, m := range muxes {
+		if err := m.RegisterESP(uint32(boundSPI + i)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if got, want := hub.share(), int64(receiveHeldBytes/len(muxes)); got != want {
-		t.Fatalf("%d open muxes each have a share of %d bytes, want %d", len(muxes), got, want)
+		t.Fatalf("%d muxes holding an ESP SPI each have a share of %d bytes, want %d", len(muxes), got, want)
 	}
 	for _, m := range muxes {
 		if err := m.Close(); err != nil {
@@ -154,5 +162,31 @@ func TestClosedMuxesLeaveTheShare(t *testing.T) {
 	}
 	if got := hub.share(); got != espHeldBytes {
 		t.Fatalf("once every mux closed the share is %d bytes, want espHeldBytes, %d", got, espHeldBytes)
+	}
+}
+
+// the share counts the muxes that hold an ESP SPI and no others, so muxes opened for exchanges that never registered one, as a responder opens one for each IKE_SA_INIT, leave the shares of established sessions as they are
+// a mux counts from its first SPI to its close or the release of its last
+func TestShareCountsOnlyMuxesThatReceiveESP(t *testing.T) {
+	hub, _, _ := newBoundHub(t)
+	receiving := openBoundMuxes(t, hub, 2*receiveHeldBytes/espHeldBytes)
+	for i, m := range receiving {
+		if err := m.RegisterESP(uint32(boundSPI + i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 256 {
+		m, err := hub.NewMux(net.IPv4(203, 0, 113, byte(i)), 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Close() })
+	}
+	if got, want := hub.share(), int64(receiveHeldBytes/len(receiving)); got != want {
+		t.Fatalf("%d muxes holding an ESP SPI beside 256 holding none each have a share of %d bytes, want %d", len(receiving), got, want)
+	}
+	receiving[0].UnregisterESP(boundSPI)
+	if got, want := hub.share(), int64(receiveHeldBytes/(len(receiving)-1)); got != want {
+		t.Fatalf("once a mux let go of its only SPI the share is %d bytes, want %d", got, want)
 	}
 }
