@@ -121,3 +121,38 @@ func TestReceiveBoundLeavesEachMuxItsShare(t *testing.T) {
 		t.Fatalf("the hub still counts %d bytes of receive storage once every mux closed", held)
 	}
 }
+
+// a batch dispatched to a mux after its close is refused and freed, since the close gave back what the queue held and no worker reads it again
+// a batch taken there would keep its charge from the hub until the hub closes, a part of the bound no open mux could use
+func TestClosedMuxTakesNoBatch(t *testing.T) {
+	hub, _, _ := newBoundHub(t)
+	m := openBoundMuxes(t, hub, 1)[0]
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var pool blockPool
+	if m.dispatchESP(testBatch(&pool, make([]byte, 1))) {
+		t.Fatal("a closed mux took a batch")
+	}
+	if held, queued := hub.held.Load(), len(m.espCh); held != 0 || queued != 0 || m.espHeld.Load() != 0 {
+		t.Fatalf("after a dispatch to a closed mux the hub holds %d bytes, the mux %d bytes in %d batches, want none", held, m.espHeld.Load(), queued)
+	}
+}
+
+// a mux's close gives its part of the hub's bound back to the muxes still open, so once every mux closed the share is espHeldBytes again
+// a close that left its mux counted would cut every later session's share for the life of the hub
+func TestClosedMuxesLeaveTheShare(t *testing.T) {
+	hub, _, _ := newBoundHub(t)
+	muxes := openBoundMuxes(t, hub, 2*receiveHeldBytes/espHeldBytes)
+	if got, want := hub.share(), int64(receiveHeldBytes/len(muxes)); got != want {
+		t.Fatalf("%d open muxes each have a share of %d bytes, want %d", len(muxes), got, want)
+	}
+	for _, m := range muxes {
+		if err := m.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := hub.share(); got != espHeldBytes {
+		t.Fatalf("once every mux closed the share is %d bytes, want espHeldBytes, %d", got, espHeldBytes)
+	}
+}
