@@ -167,8 +167,8 @@ func TestClosedMuxesLeaveTheShare(t *testing.T) {
 	}
 }
 
-// the share counts the muxes that hold an ESP SPI and no others, so muxes opened for exchanges that never registered one, as a responder opens one for each IKE_SA_INIT, leave the shares of established sessions as they are
-// a mux counts from its first SPI to its close or the release of its last
+// the share counts the muxes that took an ESP SPI and no others, so muxes opened for exchanges that never registered one, as a responder opens one for each IKE_SA_INIT, leave the shares of established sessions as they are
+// a mux counts from its first SPI to its close, so one that let go of its last SPI while its queue still holds storage leaves the others' shares as they were
 func TestShareCountsOnlyMuxesThatReceiveESP(t *testing.T) {
 	hub, _, _ := newBoundHub(t)
 	receiving := openBoundMuxes(t, hub, 2*receiveHeldBytes/espHeldBytes)
@@ -188,8 +188,14 @@ func TestShareCountsOnlyMuxesThatReceiveESP(t *testing.T) {
 		t.Fatalf("%d muxes holding an ESP SPI beside 256 holding none each have a share of %d bytes, want %d", len(receiving), got, want)
 	}
 	receiving[0].UnregisterESP(boundSPI)
+	if got, want := hub.share(), int64(receiveHeldBytes/len(receiving)); got != want {
+		t.Fatalf("once a mux let go of its only SPI the share is %d bytes, want %d until it closes", got, want)
+	}
+	if err := receiving[0].Close(); err != nil {
+		t.Fatal(err)
+	}
 	if got, want := hub.share(), int64(receiveHeldBytes/(len(receiving)-1)); got != want {
-		t.Fatalf("once a mux let go of its only SPI the share is %d bytes, want %d", got, want)
+		t.Fatalf("once that mux closed the share is %d bytes, want %d", got, want)
 	}
 }
 

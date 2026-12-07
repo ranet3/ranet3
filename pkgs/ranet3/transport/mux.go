@@ -143,12 +143,13 @@ type Hub struct {
 	// held is the receive storage the batches dispatched to the hub's muxes and not yet released hold, at most the hub's ceiling
 	held atomic.Int64
 	// budget is the receive storage the hub's muxes share evenly, from its Runtime, written once at start
-	// each mux that holds an ESP SPI has an even part of it, at most espHeldBytes and at least one receive buffer and its batch, and stops at that share until its consumer releases
+	// each open mux that took an ESP SPI has an even part of it, at most espHeldBytes and at least one receive buffer and its batch, and stops at that share until its consumer releases
 	// a mux under its share takes past the budget while the hub holds under twice it, so one that joins after the others filled the larger shares of a smaller count finds its own unless they hold a whole budget past their present shares
 	// without it the storage grows with the sessions, espHeldBytes each, past the host's memory
 	budget int64
-	// receiving is how many muxes hold an ESP SPI, the muxes a share is kept for, written under mu and read without it
-	// a responder's half-open SA holds none, so a sender that never authenticated cannot cut the shares of established sessions
+	// receiving is how many open muxes took an ESP SPI, the muxes a share is kept for, written under mu and read without it
+	// a responder's half-open SA takes none, so a sender that never authenticated cannot cut the shares of established sessions
+	// a mux counts until its close, since its queue may hold storage after its last SPI went
 	receiving atomic.Int64
 }
 
@@ -787,8 +788,8 @@ type Mux struct {
 	serial uint64
 	// released says m's owner confirmed the keys of its ESP SPIs removed, under the hub's mu
 	released bool
-	// spis is how many ESP SPIs the hub routes to m, under the hub's mu, and m counts in the hub's receiving while it holds one
-	spis int
+	// counted says m took an ESP SPI and counts in the hub's receiving until its close, under the hub's mu
+	counted bool
 }
 
 // hasRoomForESP is consulted before a batch takes its blocks. dispatchESP
@@ -801,7 +802,7 @@ func (m *Mux) hasRoomForESP(charge int) bool {
 // room is the receive storage m may still take under its share, below zero where it holds more than a share that fell since
 func (m *Mux) room() int { return int(m.hub.share() - m.espHeld.Load()) }
 
-// share is the receive storage one mux may hold, espHeldBytes or an even part of the budget among the hub's muxes that hold an ESP SPI where that is less,
+// share is the receive storage one mux may hold, espHeldBytes or an even part of the budget among the hub's open muxes that took an ESP SPI where that is less,
 // and never less than one receive buffer and its batch, so a datagram GRO coalesced into a whole buffer is taken however many muxes share the budget
 // a mux at its share takes nothing more until its consumer releases, and one under it takes past the budget up to the hub's ceiling
 // so while the muxes keep to the share of the moment and it is above its least they hold at most the budget,
@@ -976,8 +977,8 @@ func (m *Mux) RegisterESP(spi uint32) error {
 	next.esp = maps.Clone(tables.esp)
 	next.esp[spi] = m
 	m.hub.tables.Store(&next)
-	m.spis++
-	if m.spis == 1 {
+	if !m.counted {
+		m.counted = true
 		m.hub.receiving.Add(1)
 	}
 	return nil
@@ -999,10 +1000,6 @@ func (m *Mux) UnregisterESP(spi uint32) {
 	next.esp = maps.Clone(tables.esp)
 	delete(next.esp, spi)
 	m.hub.tables.Store(&next)
-	m.spis--
-	if m.spis == 0 {
-		m.hub.receiving.Add(-1)
-	}
 	now := int64(time.Since(m.hub.started))
 	m.hub.forgetRetired(now)
 	m.hub.retired[spi] = now
@@ -1284,11 +1281,10 @@ func (m *Mux) Close() error {
 	}
 	m.hub.tables.Store(&next)
 	// a mux the hub's failure already let go of was counted out with every other
-	if _, held := m.hub.muxes[m]; held && m.spis != 0 {
+	if _, held := m.hub.muxes[m]; held && m.counted {
 		m.hub.receiving.Add(-1)
 	}
 	delete(m.hub.muxes, m)
-	m.spis = 0
 	m.hub.mu.Unlock()
 	m.leavePair()
 	m.closeDone(ErrClosed)
