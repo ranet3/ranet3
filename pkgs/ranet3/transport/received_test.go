@@ -384,3 +384,24 @@ func TestBatchIsChargedTheClassItIsAllocatedIn(t *testing.T) {
 	}
 	runtime.KeepAlive(batches)
 }
+
+// the receive loop lets go of a read's datagrams, records and endpoints before it waits for the next read
+// a block a batch released would stay reachable from the loop for as long as the socket is quiet, outside every bound
+func TestReceiveLoopHoldsNothingOfAReadWhileItWaits(t *testing.T) {
+	h, _ := ecnHub(1)
+	var blocks []*rxBlock
+	first := laidRead([][]byte{espTo(0, 0), espTo(0, 1)}, 1, &blocks)
+	reads := 0
+	h.receiveLoop(func(pool *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, records []receiveRecord, refused *refusals) (int, error) {
+		reads++
+		if reads == 1 {
+			return first(pool, bufs, sizes, endpoints, records, refused)
+		}
+		for i := range bufs {
+			if bufs[i] != nil || records[i].block != nil || endpoints[i] != nil {
+				t.Errorf("waiting for its next read the loop still holds datagram %d of the last", i)
+			}
+		}
+		return 0, errScriptDone
+	}, func(error) {})
+}

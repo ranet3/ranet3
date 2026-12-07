@@ -532,12 +532,6 @@ func (h *Hub) receiveLoop(fn receiveFunc, failed func(error)) {
 			failed(err)
 			return
 		}
-		// chains, chainOf and ikeDatagrams are cleared rather than only cut, so none keeps a closed mux alive past the next read
-		clear(chains)
-		chains = chains[:0]
-		clear(chainOf)
-		clear(ikeDatagrams)
-		ikeDatagrams = ikeDatagrams[:0]
 		unclaimed = unclaimed[:0]
 		// a batch's first unknown ESP SPI alone reads the clock and the last look, since the hub looks at most once an interval
 		looked := false
@@ -675,6 +669,15 @@ func (h *Hub) receiveLoop(fn receiveFunc, failed func(error)) {
 				h.noteDrop(refused, "a peer's ESP receive queue")
 			}
 		}
+		// the read's datagrams, records, chains and IKE datagrams are cleared before the loop waits for the next read, so none keeps a block a batch released or a closed mux alive while the socket is quiet
+		clear(bufs[:n])
+		clear(eps[:n])
+		clear(records[:n])
+		clear(chains)
+		chains = chains[:0]
+		clear(chainOf)
+		clear(ikeDatagrams)
+		ikeDatagrams = ikeDatagrams[:0]
 	}
 }
 
