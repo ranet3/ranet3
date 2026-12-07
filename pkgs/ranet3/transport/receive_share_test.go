@@ -423,3 +423,69 @@ func TestReceiveStorageCountsWhatIsHeldAndItsPeak(t *testing.T) {
 		t.Fatalf("once a session holding %d of %d bytes closed the hub reports %+v", gave, held, got)
 	}
 }
+
+// shortRead is a read to the mux of boundSPI plus i of datagrams of 4 bytes, the SPI alone, which demultiplexing takes before any check of an ESP header
+// coalesced lays them 2 to a receive buffer, so each 8 bytes charge a whole buffer, and otherwise 1 to a buffer, so each charges a copy of the least size
+func shortRead(i int, coalesced bool) []groMessage {
+	segments := 1
+	if coalesced {
+		segments = 2
+	}
+	read := make([]groMessage, espSendBatch/segments)
+	for k := range read {
+		read[k] = groMessage{spi: uint32(boundSPI + i), segments: segments, size: 4}
+	}
+	return read
+}
+
+// a sender who knows the SPIs of sessions and sends them datagrams of 4 bytes, each charged a whole receive buffer where 2 share one and a copy where 1 has one to itself,
+// takes no session past espHeldBytes and the sessions it floods together no further past their shares than the budget, while each keeps its share and a session under its share still takes a whole read
+func TestShortDatagramsOnKnownSPIsHoldAtMostTheBorrowLimit(t *testing.T) {
+	const budget = 5 * espHeldBytes / 2
+	const flooded = 4
+	for _, c := range []struct {
+		name      string
+		coalesced bool
+	}{{"two to a buffer", true}, {"one to a buffer", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			hub, loops, muxes := groHub(t, budget, burstSessions, 1)
+			share := hub.share()
+			// the least a read of short datagrams charges, so a session at espHeldBytes refuses one within as many reads and one more
+			least := int64(batchBytes + espSendBatch*smallestCopy)
+			if c.coalesced {
+				least = int64(batchBytes + espSendBatch/2*readBufferSize)
+			}
+			for pass := range 2 {
+				for i := range flooded {
+					dropped := droppedTotal(hub)
+					for range espHeldBytes/least + 1 {
+						send(loops[0], shortRead(i, c.coalesced))
+						if droppedTotal(hub) != dropped {
+							break
+						}
+					}
+					if droppedTotal(hub) == dropped {
+						t.Fatalf("pass %d: session %d took every short read the bound should refuse, holding %d bytes", pass, i, muxes[i].espHeld.Load())
+					}
+				}
+			}
+			for i, m := range muxes[:flooded] {
+				if held := m.espHeld.Load(); held > espHeldBytes || held < share-least {
+					t.Fatalf("flooded session %d holds %d bytes, want at least its share of %d less one read and at most espHeldBytes", i, held, share)
+				}
+			}
+			if held, lent := hub.held.Load(), borrowed(muxes[:flooded], share); held > 2*budget || lent > budget || lent <= budget-flooded*share-least {
+				t.Fatalf("the flooded sessions hold %d bytes of ceiling %d, %d of them past shares of %d, want all of the budget of %d lent but less than one read and no more", held, 2*budget, lent, share, budget)
+			}
+			if d := hub.Dropped(); d.BorrowLimit == 0 || d.SessionShare == 0 || d.HubCeiling != 0 || d.QueueFull != 0 {
+				t.Fatalf("the hub dropped %+v, want the first flooded sessions at the borrow limit, the last at its share and nothing at the ceiling or a full queue", d)
+			}
+			dropped := droppedTotal(hub)
+			victim := muxes[flooded]
+			send(loops[0], denseRead(flooded))
+			if got, want := queuedPackets(victim), espSendBatch/(readBufferSize/espDatagram)*(readBufferSize/espDatagram); got != want || droppedTotal(hub) != dropped {
+				t.Fatalf("a session under its share took %d of %d datagrams and %d were dropped while %d sessions held what short datagrams took", got, want, droppedTotal(hub)-dropped, flooded)
+			}
+		})
+	}
+}
