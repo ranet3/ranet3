@@ -37,14 +37,14 @@ func groRead(spi uint32, messages, segments int) []groMessage {
 }
 
 // groReceiver hands out each read sent on reads as one receive call, laying each message into a block of the pool, and an empty read hands out nothing
-// it lets go of its hold on the blocks of a read at its next call, as the socket receivers' refill does, and a read past what one call takes goes over the calls after
+// it lets go of its hold on the blocks of a read at its next call, as the socket receivers' refill does, and a read past what one call takes goes over the calls after, each message whole in one call as walk hands it out
 func groReceiver(reads <-chan []groMessage) receiveFunc {
 	type laid struct {
 		raw   []byte
 		block *rxBlock
 	}
 	var held []*rxBlock
-	var pending []laid
+	var pending [][]laid
 	source := netip.MustParseAddrPort("198.51.100.1:4500")
 	return func(pool *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, records []receiveRecord, _ *refusals) (int, error) {
 		if len(pending) == 0 {
@@ -59,18 +59,23 @@ func groReceiver(reads <-chan []groMessage) receiveFunc {
 			for _, msg := range read {
 				block := pool.get()
 				held = append(held, block)
+				var message []laid
 				for s := range msg.segments {
 					raw := block.data[s*msg.size : (s+1)*msg.size]
 					binary.BigEndian.PutUint32(raw, msg.spi)
-					pending = append(pending, laid{raw, block})
+					message = append(message, laid{raw, block})
 				}
+				pending = append(pending, message)
 			}
 		}
-		n := min(len(pending), len(bufs))
-		for i, d := range pending[:n] {
-			bufs[i], sizes[i], endpoints[i], records[i] = d.raw, len(d.raw), nil, receiveRecord{source: source, block: d.block}
+		n := 0
+		for len(pending) != 0 && (n == 0 || n+len(pending[0]) <= len(bufs)) {
+			for _, d := range pending[0] {
+				bufs[n], sizes[n], endpoints[n], records[n] = d.raw, len(d.raw), nil, receiveRecord{source: source, block: d.block}
+				n++
+			}
+			pending = pending[1:]
 		}
-		pending = pending[n:]
 		return n, nil
 	}
 }

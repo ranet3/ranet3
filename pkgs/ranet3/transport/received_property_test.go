@@ -211,8 +211,8 @@ func TestReceiveBuffersAgainstAModel(t *testing.T) {
 		}
 		model := &poolModel{holders: make(map[*byte]int)}
 		var held []heldBatch
-		// pending is the datagrams of the last read the walks have not handed out, each its mux, tag, size and block
-		var pendingMuxes, pendingSizes []int
+		// pending is the datagrams of the last read the walks have not handed out, each its mux, tag, size and block, and pendingCounts the datagrams of each of its messages
+		var pendingMuxes, pendingSizes, pendingCounts []int
 		var pendingTags []uint32
 		var pendingBlocks []*byte
 		tag := uint32(0)
@@ -297,6 +297,7 @@ func TestReceiveBuffersAgainstAModel(t *testing.T) {
 				}
 				for i := range drawn {
 					key := model.slots[i]
+					pendingCounts = append(pendingCounts, len(drawn[i].segments))
 					for j := range drawn[i].segments {
 						drawn[i].segments[j].tag = tag
 						pendingMuxes = append(pendingMuxes, drawn[i].segments[j].mux)
@@ -309,9 +310,18 @@ func TestReceiveBuffersAgainstAModel(t *testing.T) {
 				reads <- drawn
 			}
 			<-entered
+			// a walk hands out whole messages, as many as fit one call
+			want, messages := 0, 0
+			for _, count := range pendingCounts {
+				if want+count > espSendBatch {
+					break
+				}
+				want, messages = want+count, messages+1
+			}
+			pendingCounts = pendingCounts[messages:]
 			n := len(handed)
-			if n != min(len(pendingTags), espSendBatch) {
-				ht.Fatalf("step %d: the walk handed out %d datagrams, want %d", step, n, min(len(pendingTags), espSendBatch))
+			if n != want {
+				ht.Fatalf("step %d: the walk handed out %d datagrams, want the %d of %d whole messages", step, n, want, messages)
 			}
 			model.dispatch(pendingMuxes[:n], pendingTags[:n], pendingSizes[:n], pendingBlocks[:n])
 			pendingMuxes, pendingTags, pendingSizes, pendingBlocks = pendingMuxes[n:], pendingTags[n:], pendingSizes[n:], pendingBlocks[n:]

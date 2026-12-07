@@ -4,9 +4,18 @@
 package transport
 
 import (
+	"encoding/binary"
 	"fmt"
+	"math/rand/v2"
+	"net"
+	"net/netip"
+	"sync"
 	"testing"
 	"time"
+	"unsafe"
+
+	"golang.org/x/net/ipv4"
+	"golang.org/x/sys/unix"
 )
 
 // burstHostMemory is the physical memory a host of 2 GiB reports, which a hub with no Go memory limit takes a sixteenth of as its budget
@@ -140,5 +149,138 @@ func BenchmarkReceiveBurst(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// walkHub is a hub given budget whose one receive loop reads through walk what the test sends on the channel it returns, each message a coalesced read of its datagrams, with sessions muxes that each took an ESP SPI, boundSPI plus its index
+func walkHub(t *testing.T, budget int64, sessions int) (*Hub, chan<- []groMessage, []*Mux) {
+	t.Helper()
+	reads := make(chan []groMessage)
+	receive := scriptedReceiver(&udpSocket{}, func(messages []ipv4.Message) (int, error) {
+		read, ok := <-reads
+		if !ok {
+			return 0, net.ErrClosed
+		}
+		for i, msg := range read {
+			m := &messages[i]
+			for s := range msg.segments {
+				binary.BigEndian.PutUint32(m.Buffers[0][s*msg.size:], msg.spi)
+			}
+			m.N, m.Flags = msg.segments*msg.size, 0
+			control := appendUDPSegment(m.OOB[:0], msg.size)
+			(*unix.Cmsghdr)(unsafe.Pointer(&control[0])).Type = unix.UDP_GRO
+			m.NN = len(control)
+		}
+		return len(read), nil
+	})
+	network := NewMemoryNetwork()
+	port := network.hold(netip.Addr{})
+	hub := startHub(&memoryBind{network: network, port: port}, []receiveFunc{receive}, port.port, Runtime{ReceiveBudget: budget})
+	t.Cleanup(func() {
+		close(reads)
+		_ = hub.Close()
+	})
+	muxes := make([]*Mux, sessions)
+	for i := range muxes {
+		muxes[i] = groMux(t, hub, i)
+	}
+	return hub, reads, muxes
+}
+
+// taken takes every batch queued for muxes and checks that no receive buffer lies in two of them, nor in one of held, and that each is charged itself and each buffer it holds once
+func taken(t *testing.T, held []*Received, muxes ...*Mux) []*Received {
+	t.Helper()
+	owner := make(map[*rxBlock]*Received)
+	for _, b := range held {
+		for _, block := range b.blocks {
+			owner[block] = b
+		}
+	}
+	for _, m := range muxes {
+		for len(m.espCh) != 0 {
+			b := <-m.espCh
+			for _, block := range b.blocks {
+				if owner[block] != nil {
+					t.Fatalf("a receive buffer lies in two batches held at once, charged %d and %d", owner[block].charge, b.charge)
+				}
+				owner[block] = b
+			}
+			if want := batchBytes + len(b.blocks)*readBufferSize; b.charge != want {
+				t.Fatalf("a batch of %d datagrams holding %d buffers is charged %d, want %d", len(b.packets), len(b.blocks), b.charge, want)
+			}
+			held = append(held, b)
+		}
+	}
+	return held
+}
+
+// one read of four coalesced buffers of 44 datagrams for one session is more than one receive call hands out, and each buffer goes out whole in one call,
+// so the two batches hold the four buffers between them once each and the session and the hub are charged the two batches and the four buffers, what they retain
+func TestBufferPastOneCallIsChargedOnce(t *testing.T) {
+	hub, reads, muxes := walkHub(t, ReceiveBudget(0, burstHostMemory), 1)
+	send(reads, groRead(boundSPI, 4, 44))
+	var held []*Received
+	datagrams, buffers := 0, make(map[*rxBlock]bool)
+	for len(muxes[0].espCh) != 0 {
+		b := <-muxes[0].espCh
+		held, datagrams = append(held, b), datagrams+len(b.packets)
+		for _, block := range b.blocks {
+			buffers[block] = true
+		}
+	}
+	retained := int64(len(held)*batchBytes + len(buffers)*readBufferSize)
+	if datagrams != 4*44 || len(held) != 2 || len(buffers) != 4 || muxes[0].espHeld.Load() != retained || hub.held.Load() != retained {
+		t.Fatalf("%d batches hold %d of %d datagrams in %d buffers, the session is charged %d and the hub %d, want 2 batches holding the 4 buffers and charged what they retain, %d",
+			len(held), datagrams, 4*44, len(buffers), muxes[0].espHeld.Load(), hub.held.Load(), retained)
+	}
+	for _, b := range held {
+		b.Release()
+	}
+	if muxes[0].espHeld.Load() != 0 || hub.held.Load() != 0 {
+		t.Fatalf("once both batches are released the session holds %d bytes and the hub %d", muxes[0].espHeld.Load(), hub.held.Load())
+	}
+}
+
+// reads of drawn coalesced buffers for drawn sessions, the batches of several reads held at once and then released together from as many goroutines while the next read dispatches:
+// no receive buffer lies in two batches held at once, the hub holds what the batches it queued retain, and once every batch is released nothing is held
+func TestEachBufferIsChargedOnceUnderConcurrentRelease(t *testing.T) {
+	hub, reads, muxes := walkHub(t, ReceiveBudget(0, burstHostMemory), 4)
+	draw := rand.New(rand.NewPCG(7, 11))
+	var held []*Received
+	for turn := range 64 {
+		read := make([]groMessage, 1+draw.IntN(4))
+		for i := range read {
+			read[i] = groMessage{spi: uint32(boundSPI + draw.IntN(len(muxes))), segments: 2 + draw.IntN(43), size: espDatagram}
+		}
+		var releasing sync.WaitGroup
+		if turn%4 == 3 {
+			for _, b := range held {
+				releasing.Go(b.Release)
+			}
+			held = nil
+		}
+		send(reads, read)
+		releasing.Wait()
+		held = taken(t, held, muxes...)
+		var charged int64
+		for _, b := range held {
+			charged += int64(b.charge)
+		}
+		if got := hub.held.Load(); got != charged || droppedTotal(hub) != 0 {
+			t.Fatalf("turn %d: the hub holds %d bytes and dropped %d datagrams, want the %d its held batches retain and none", turn, got, droppedTotal(hub), charged)
+		}
+	}
+	var releasing sync.WaitGroup
+	for _, b := range held {
+		releasing.Go(b.Release)
+	}
+	releasing.Wait()
+	for i, m := range muxes {
+		if got := m.espHeld.Load(); got != 0 {
+			t.Fatalf("session %d holds %d bytes once every batch is released", i, got)
+		}
+	}
+	if got := hub.held.Load(); got != 0 {
+		t.Fatalf("the hub holds %d bytes once every batch is released", got)
 	}
 }
