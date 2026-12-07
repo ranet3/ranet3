@@ -4,7 +4,7 @@
 title: "Metrics"
 description: "The Prometheus series a node exports."
 created: 2026-09-12
-updated: 2026-12-04
+updated: 2026-12-07
 order: 90
 ---
 

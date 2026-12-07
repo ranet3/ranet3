@@ -1853,8 +1853,8 @@ gets no answer, but in a /31 or a /127, whose 2 addresses are hosts (RFC 3021,
 RFC 6164). Neither may be an error's source (RFC 4443 section 2.2, RFC 1812
 section 4.2.2.11), and no error answers a broadcast (RFC 1812 section 4.3.2.7).
 
-Every transit answer draws on the bucket of the answered packet's source and on
-the node's cap, a Packet Too Big or Fragmentation Needed on neither, as
+Every transit answer, Packet Too Big and Fragmentation Needed among them, draws
+on the bucket of the answered packet's source and on the node's cap, as
 [path MTU](../path-mtu.md#packets-that-do-not-fit) gives them, and so does the
 answer to a tun read. It draws once, where Linux draws twice for a packet with
 no route, as that page says too.
