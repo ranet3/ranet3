@@ -352,6 +352,18 @@ type fallbackStager interface {
 type switchRecord struct {
 	moved atomic.Bool
 	clean *fallbackSets
+	// state is the monitor's count of stops and returns at the loop's last look
+	state uint64
+}
+
+// at is the record under a monitor whose count of stops and returns is state,
+// moved where the count moved since the last look
+func (rec *switchRecord) at(state uint64) *switchRecord {
+	if state != rec.state {
+		rec.state = state
+		rec.moved.Store(true)
+	}
+	return rec
 }
 
 // takeMoved is whether the monitor reported a change or a loss since the last
