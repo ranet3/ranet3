@@ -60,6 +60,12 @@ type routeSelection struct {
 type keyEntry struct {
 	routes   map[*neighborState]*routeInfo
 	selected routeSelection
+	// settled is set by selectRoute when it selected a route and no route of
+	// the key, feasible or not, cost less than the selected one. Only a cheaper
+	// route can replace a selection, see wins, so while it holds a link cost
+	// moving on a neighbor whose route is not selected changes the selection
+	// only if that route now costs less. recomputeNeighbor reads it.
+	settled bool
 	// The origin of the last selected route, so a withdrawal can be advertised
 	// as an explicit retraction instead of going silent. All zeroes until a
 	// route is selected, which no stored route's router-id is.
@@ -140,7 +146,10 @@ type routeTable struct {
 	// clock is the hold-clock reading of the packet or pass in progress, which
 	// every route cost weighed for it takes as the present, and 0 outside one,
 	// where holdClock reads the clock itself. See at.
-	clock   time.Duration
+	clock time.Duration
+	// weighed counts the route costs selection has weighed, the work a packet
+	// does under the speaker's lock, see weigh
+	weighed int
 	install func(routeKey, routeSelection)
 	// forget writes the forwarding entry of a key the table has no route
 	// for, unreachable while held is true and none otherwise
@@ -368,7 +377,7 @@ func (rt *routeTable) restore(key routeKey, now time.Time) bool {
 func (rt *routeTable) wouldWin(key routeKey, entry *keyEntry, n *neighborState, now time.Time) bool {
 	route := entry.routes[n]
 	clock := rt.holdClock()
-	cost := route.cost(n, clock, rt.cost)
+	cost := rt.weigh(route, n, clock)
 	if cost == MetricInfinity {
 		return false
 	}
@@ -379,7 +388,7 @@ func (rt *routeTable) wouldWin(key routeKey, entry *keyEntry, n *neighborState, 
 		if other == n {
 			continue
 		}
-		cost := candidate.cost(other, clock, rt.cost)
+		cost := rt.weigh(candidate, other, clock)
 		if cost == MetricInfinity || !rt.feasible(key, candidate.advertised(), other.peer.ID) {
 			continue
 		}
@@ -419,6 +428,9 @@ func (rt *routeTable) selectRoute(key routeKey, entry *keyEntry, now time.Time) 
 	var bestSmoothed float64
 	var unfeasible []*neighborState
 	flushed := false
+	// floor is the lowest finite cost of any route, feasible or not, which is
+	// what settled is read from
+	floor := MetricInfinity
 	clock := rt.holdClock()
 	for n, route := range entry.routes {
 		if !now.Before(route.expiresAt) {
@@ -436,11 +448,12 @@ func (rt *routeTable) selectRoute(key routeKey, entry *keyEntry, now time.Time) 
 		if now.Before(route.refreshAt) {
 			rt.noteExpiry(route.refreshAt)
 		}
-		cost := route.cost(n, clock, rt.cost)
+		cost := rt.weigh(route, n, clock)
 		if cost == MetricInfinity {
 			// smoothing infinity would delay reuse of a recovered route
 			continue
 		}
+		floor = min(floor, cost)
 		route.smooth(cost, now, rt.tau)
 		if !rt.feasible(key, route.advertised(), n.peer.ID) {
 			// a stored route can turn unfeasible after receipt
@@ -477,6 +490,7 @@ func (rt *routeTable) selectRoute(key routeKey, entry *keyEntry, now time.Time) 
 		rt.dirty[key] = struct{}{}
 	}
 	entry.selected = selected
+	entry.settled = selected.neighbor != nil && floor >= selected.cost
 	if selected.neighbor != nil {
 		entry.retractID, entry.retractSeqno = selected.routerID, selected.seqno
 		route := entry.routes[selected.neighbor]
@@ -606,6 +620,13 @@ func (rt *routeTable) at(reading time.Duration) (restore func()) {
 	return func() { rt.clock = previous }
 }
 
+// weigh is r's cost through n at the hold-clock reading clock, counted in
+// weighed
+func (rt *routeTable) weigh(r *routeInfo, n *neighborState, clock time.Duration) uint16 {
+	rt.weighed++
+	return r.cost(n, clock, rt.cost)
+}
+
 // holdClock is the hold-clock reading of the packet or pass in progress, or a
 // fresh one outside any or with no table
 func (rt *routeTable) holdClock() time.Duration {
@@ -663,12 +684,59 @@ func (rt *routeTable) route(n *neighborState, key routeKey) *routeInfo {
 	return entry.routes[n]
 }
 
+// recomputeNeighbor runs route selection, after n's link cost may have moved,
+// for each key whose selection that can change, RFC 8966 sections 3.4.1 and
+// 3.4.2. A key n holds no route for keeps its selection, and so does a settled
+// key whose selected route is another neighbor's, still unexpired, feasible and
+// at the cost it was selected at, when n's route does not now cost less than
+// it: selectRoute would weigh the same routes and keep the same one. The other
+// keys, those n's route is selected for among them, are reselected in full.
+//
+// Each selection walks every neighbor's route for its key, so reselecting every
+// key n holds would cost a Hello neighbors x prefixes route costs on a transit
+// node whose neighbors all offer the whole table, under the speaker's lock that
+// every session's receive path takes for each babel packet it delivers.
 func (rt *routeTable) recomputeNeighbor(n *neighborState, now time.Time) {
 	for key, entry := range rt.entries {
-		if _, ok := entry.routes[n]; ok {
+		if route, ok := entry.routes[n]; ok && !rt.keepsSelection(key, entry, n, route, now) {
 			rt.selectRoute(key, entry, now)
 		}
 	}
+}
+
+// keepsSelection reports whether selectRoute would keep key's selection after
+// n's link cost moved, reading only n's route and the selected one, and
+// smooths n's route as selectRoute would. Every other route's cost is where
+// selection last found it or higher: a neighbor's cost falls only through its
+// own packets, which run recomputeNeighbor for it, or in a run-loop pass, which
+// reselects every key, and it rises to infinity on its own as a hold runs out.
+func (rt *routeTable) keepsSelection(key routeKey, entry *keyEntry, n *neighborState, route *routeInfo, now time.Time) bool {
+	selected := entry.selected
+	if !entry.settled || selected.neighbor == nil || selected.neighbor == n || !now.Before(route.expiresAt) {
+		return false
+	}
+	clock := rt.holdClock()
+	incumbent := entry.routes[selected.neighbor]
+	switch {
+	case incumbent == nil, !now.Before(incumbent.expiresAt):
+		return false
+	case !incumbent.refreshAt.IsZero() && !now.Before(incumbent.refreshAt):
+		// the refresh request is selectRoute's to queue
+		return false
+	case rt.weigh(incumbent, selected.neighbor, clock) != selected.cost:
+		return false
+	case !rt.feasible(key, incumbent.advertised(), selected.neighbor.peer.ID):
+		return false
+	}
+	cost := rt.weigh(route, n, clock)
+	switch {
+	case cost == MetricInfinity:
+		return true
+	case cost < selected.cost:
+		return false
+	}
+	route.smooth(cost, now, rt.tau)
+	return true
 }
 
 // expireNeighbor discards a neighbor's routes and offers outright. It is for a
