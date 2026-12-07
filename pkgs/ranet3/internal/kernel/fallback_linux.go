@@ -389,18 +389,14 @@ type fallbackWatch struct {
 }
 
 // liveRecord is the open watch's record, nil where no watch is open or its
-// monitor has stopped, which no pass opens again while the switch is asked for
+// monitor is not reading, from a read error until it has rejoined, while no
+// other writer's change would reach the record
 func (p *netlinkPlatform) liveRecord() *switchRecord {
 	w := p.fallback
-	if w == nil {
+	if w == nil || !w.monitor.Reading() {
 		return nil
 	}
-	select {
-	case <-w.monitor.Done():
-		return nil
-	default:
-		return &w.rec
-	}
+	return &w.rec
 }
 
 // watchFallback is the socket the switch is written through, opening it with

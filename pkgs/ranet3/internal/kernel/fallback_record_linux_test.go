@@ -153,10 +153,11 @@ func watchedSwitch(t *testing.T, device, uplink string) (*netlinkPlatform, *nets
 	return plat, routes, other, written
 }
 
-// With the switch's monitor stopped, as a read error other than an overflow
-// stops it, another writer's flush of the switch's chain wakes no pass, and the
-// next pass a route change alone wakes reads the switch and writes it back
-func TestNetlinkFallbackStoppedMonitorLeavesEveryPassReading(t *testing.T) {
+// With the switch's monitor not reading, as from a read error until it
+// rejoins, another writer's flush of the switch's chain wakes no pass, and the
+// next pass a route change alone wakes reads the switch and writes it back.
+// Close stands in for the read error, as a closed monitor reads nothing either
+func TestNetlinkFallbackMonitorNotReadingLeavesEveryPassReading(t *testing.T) {
 	plat, routes, other, written := watchedSwitch(t, "ranetrec0", "ranetrup0")
 	if err := plat.fallback.monitor.Close(); err != nil {
 		t.Fatal(err)
@@ -166,7 +167,7 @@ func TestNetlinkFallbackStoppedMonitorLeavesEveryPassReading(t *testing.T) {
 	}
 	time.Sleep(secondPassWindow)
 	if written() {
-		t.Fatal("a pass wrote the flushed chain back with the switch's monitor stopped, so something else woke it")
+		t.Fatal("a pass wrote the flushed chain back with the switch's monitor not reading, so something else woke it")
 	}
 	routes.Set(netip.Prefix{}, prefix("2001:db8:1::/48"), nil)
 	changed := time.Now()
