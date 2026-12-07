@@ -169,9 +169,17 @@ testers.runNixOSTest {
             "TestTUNLaneOutlivesARefusedFrame",
         ],
     } if machine.succeed("uname -r").startswith("6.1.") else {}
+    # the subtests that skip where the kernel refuses what they send, each with the refusal its skip prints, by binary
+    # a kernel before 6.9 may refuse 128 datagrams in one UDP_SEGMENT send, or carry the larger limit of 6.9 as 6.1.192 does, so
+    # there the subtest that sends them may skip with that refusal or pass, while a kernel from 6.9 must run and pass it
+    refusable: dict[str, dict[str, str]] = {
+        "transport-tests": {"TestCoalescedMessageGoesOutWholeInOneCall/128_datagrams": "the kernel refuses 128 datagrams in one UDP_SEGMENT send"},
+    } if tuple(int(part) for part in machine.succeed("uname -r").split(".")[:2]) < (6, 9) else {}
     # the subtests a step of these binaries stands on, which the cover of top-level tests leaves out
     subtests = {
         "egress-tests": ["TestKernelExitPassesTheExitBehaviorSuite/a_share_the_capability_names"],
+        # both arms of the coalesced message test on every kernel, the one of 128 passed or, where refusable holds it, skipped with its refusal
+        "transport-tests": ["TestCoalescedMessageGoesOutWholeInOneCall/64_datagrams", "TestCoalescedMessageGoesOutWholeInOneCall/128_datagrams"],
         "client-tests": ["TestTUNKillSwitchHoldsInModeThree/the_antispoof_filter's_chains_the_stop_for_the_mesh's_failure_leaves"],
         "daemon-tests": [
             "TestDaemonStoppedWhileItBuildsStartsNothing/SIGTERM",
@@ -187,14 +195,18 @@ testers.runNixOSTest {
 
     def ran(command):
         """runs command, a binary named as in binaries with its flags and maybe a namespace of its own, under -test.v in the binary's directory,
-        keeps each test and subtest it passed or skipped, and fails on a test it skipped that neither named nor lacking holds"""
+        keeps each test and subtest it passed or skipped, and fails on a test it skipped that neither named nor lacking holds and
+        refusable does not hold with the refusal it printed"""
         binary = next(name for name in binaries if re.search(rf"(^| ){name}( |$)", command))
         path, directory = binaries[binary]
         out = machine.succeed(f"cd {directory} && {command.replace(binary, path + ' -test.v', 1)} 2>&1")
         print(out)
         passed[binary].update(re.findall(r"^\s*--- PASS: (\S+)", out, re.M))
         for name in re.findall(r"^\s*--- SKIP: (\S+)", out, re.M):
-            assert name.split("/")[0] in named.get(binary, {}) or name in lacking.get(binary, []), f"{binary} skipped {name} under root:\n{out}"
+            refusal = refusable.get(binary, {}).get(name)
+            assert (
+                name.split("/")[0] in named.get(binary, {}) or name in lacking.get(binary, []) or (refusal is not None and refusal in out)
+            ), f"{binary} skipped {name} under root:\n{out}"
             skipped[binary].add(name)
 
     def pattern(command):
@@ -235,8 +247,8 @@ testers.runNixOSTest {
         # renamed, dropped from every run or passing there fails rather than standing as an allowance nothing takes up
         unused = [name for name in lacking.get(binary, []) if name.split("/")[0] not in listed or name not in skipped[binary] or name in passed[binary]]
         assert not unused, f"{binary} allows on 6.1 skips of tests it does not list, that skipped in no run here or that passed in one: {unused}"
-        missing = [name for name in subtests.get(binary, []) if name not in passed[binary]]
-        assert not missing, f"{binary} passed none of these subtests: {missing}"
+        missing = [name for name in subtests.get(binary, []) if name not in passed[binary] and not (name in refusable.get(binary, {}) and name in skipped[binary])]
+        assert not missing, f"{binary} neither passed these subtests nor skipped them with a refusal refusable holds: {missing}"
 
     # Nothing the tests wrote may outlive them. A binary that runs
     # netnstest.Main runs its tests in a network namespace of its own, which goes

@@ -5,10 +5,17 @@ package transport
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"net"
+	"net/netip"
 	"runtime"
+	"slices"
+	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -22,6 +29,8 @@ const (
 	groBenchSize = 1000
 	// groSPI is the SPI the GRO test and benchmark send on
 	groSPI = 0x4242
+	// wholeSize is the size of each datagram of the whole-message test, so that 128 of them fit one UDP_SEGMENT send
+	wholeSize = 400
 )
 
 // groPair is a socket of a bind as a hub opens it, UDP_GRO on, and a bind sending to it over loopback with UDP_SEGMENT
@@ -192,4 +201,156 @@ func BenchmarkHubReceivesGRO(b *testing.B) {
 	runtime.ReadMemStats(&after)
 	b.ReportMetric(float64(received)/elapsed.Seconds(), "datagrams/s")
 	b.ReportMetric(float64(after.NumGC-before.NumGC)*1e6/float64(received), "gc/Mdatagram")
+}
+
+// UDP_SEGMENT sends over loopback of 40 datagrams and then twice 64, or twice 128 where the kernel takes that many in one send, reach a socket with UDP_GRO as one message each
+// read together, each message goes out whole in one call of the hub's receive loop, the one of 40 alone where the next does not fit beside it, and the session is charged each buffer once
+func TestCoalescedMessageGoesOutWholeInOneCall(t *testing.T) {
+	for _, segments := range []int{64, 128} {
+		t.Run(fmt.Sprintf("%d datagrams", segments), func(t *testing.T) {
+			// loopback hands the receiving socket each send at once unless the kernel defers its receive work, so a try whose first read missed a message is made again
+			for range 5 {
+				if wholeMessages(t, []int{40, segments, segments}) {
+					return
+				}
+			}
+			t.Fatal("no read of 5 tries held the three messages together")
+		})
+	}
+}
+
+// wholeMessages sends a message of each count of datagrams over loopback to a socket with UDP_GRO, and a hub's receive loop reads them through walk once every send is queued
+// it reports false when the first read held fewer than all the messages, and otherwise checks each message went out in one call, a call ended where the next message did not fit beside it, and each buffer was charged once
+func wholeMessages(t *testing.T, counts []int) bool {
+	t.Helper()
+	bind, _, port, err := openPacketBind(0, testPrepare(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = bind.Close() })
+	socket := bind.(*udpBind).v4
+	if socket == nil {
+		t.Skip("IPv4 unavailable")
+	}
+	conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(port)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	total := 0
+	for mark, count := range counts {
+		payload := make([]byte, count*wholeSize)
+		for i := range count {
+			datagram := payload[i*wholeSize:]
+			binary.BigEndian.PutUint32(datagram, groSPI)
+			datagram[4], datagram[5] = byte(mark), byte(i)
+		}
+		if _, _, err := conn.WriteMsgUDP(payload, appendUDPSegment(nil, wholeSize), nil); err != nil {
+			if count > gsoMaxSegments && errors.Is(err, unix.EINVAL) {
+				t.Skipf("the kernel refuses %d datagrams in one UDP_SEGMENT send: %v", count, err)
+			}
+			t.Fatal(err)
+		}
+		total += count
+	}
+	start := make(chan struct{})
+	messages := receiveVector(espSendBatch)
+	reader := newUDPReader(socket.raw, messages)
+	var mu sync.Mutex
+	var reads []int
+	var calls [][]byte
+	walk := socket.walk(messages, func() (int, error) {
+		n, err := reader.read()
+		mu.Lock()
+		reads = append(reads, n)
+		mu.Unlock()
+		return n, err
+	})
+	receive := func(pool *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, records []receiveRecord, refused *refusals) (int, error) {
+		<-start
+		n, err := walk(pool, bufs, sizes, endpoints, records, refused)
+		if n != 0 {
+			marks := make([]byte, n)
+			for i := range n {
+				marks[i] = bufs[i][4]
+			}
+			mu.Lock()
+			calls = append(calls, marks)
+			mu.Unlock()
+		}
+		return n, err
+	}
+	network := NewMemoryNetwork()
+	p := network.hold(netip.Addr{})
+	hub := startHub(&memoryBind{network: network, port: p}, []receiveFunc{receive}, p.port, Runtime{})
+	defer hub.Close()
+	mux, err := hub.NewMux(net.IPv4(127, 0, 0, 1), 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mux.RegisterESP(groSPI); err != nil {
+		t.Fatal(err)
+	}
+	close(start)
+	var held []*Received
+	defer func() {
+		for _, b := range held {
+			b.Release()
+		}
+	}()
+	buffers := make(map[*rxBlock]int)
+	for datagrams, deadline := 0, time.Now().Add(arrivalBudget); datagrams < total; {
+		select {
+		case b := <-mux.espCh:
+			held, datagrams = append(held, b), datagrams+len(b.packets)
+			for _, block := range b.blocks {
+				buffers[block]++
+			}
+		case <-time.After(time.Until(deadline)):
+			t.Fatalf("the session queued %d of %d datagrams, the hub dropped %d", datagrams, total, droppedTotal(hub))
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if reads[0] != len(counts) {
+		t.Logf("the first read held %d of the %d messages, so the try is made again", reads[0], len(counts))
+		return false
+	}
+	// the calls of one read a walk handing out whole messages makes: each takes messages while the next fits beside them
+	var want []int
+	for _, count := range counts {
+		if len(want) == 0 || want[len(want)-1]+count > espSendBatch {
+			want = append(want, 0)
+		}
+		want[len(want)-1] += count
+	}
+	shape := make([]int, len(calls))
+	for call, marks := range calls {
+		shape[call] = len(marks)
+	}
+	if !slices.Equal(shape, want) {
+		t.Fatalf("the calls handed out %v datagrams, want %v", shape, want)
+	}
+	in := make(map[byte]int)
+	for call, marks := range calls {
+		for _, mark := range marks {
+			if first, ok := in[mark]; ok && first != call {
+				t.Fatalf("the message of %d datagrams went out over calls %d and %d", counts[mark], first, call)
+			}
+			in[mark] = call
+		}
+	}
+	for _, holders := range buffers {
+		if holders != 1 {
+			t.Fatalf("a buffer lies in %d batches", holders)
+		}
+	}
+	charged := 0
+	for _, b := range held {
+		charged += b.charge
+	}
+	if want := len(held)*batchBytes + len(counts)*readBufferSize; len(buffers) != len(counts) || charged != want || mux.espHeld.Load() != int64(want) {
+		t.Fatalf("%d batches hold %d buffers, charged %d and the session %d, want the %d buffers once, %d", len(held), len(buffers), charged, mux.espHeld.Load(), len(counts), want)
+	}
+	return true
 }
