@@ -76,7 +76,7 @@ func groReceiver(reads <-chan []groMessage) receiveFunc {
 }
 
 // groHub is a hub given budget whose receive loops, one for each channel it returns, hand out what the test sends on it, with sessions muxes that each took an ESP SPI, boundSPI plus its index
-func groHub(t *testing.T, budget int64, sessions, loops int) (*Hub, []chan<- []groMessage, []*Mux) {
+func groHub(t testing.TB, budget int64, sessions, loops int) (*Hub, []chan<- []groMessage, []*Mux) {
 	t.Helper()
 	network := NewMemoryNetwork()
 	port := network.hold(netip.Addr{})
@@ -97,7 +97,7 @@ func groHub(t *testing.T, budget int64, sessions, loops int) (*Hub, []chan<- []g
 }
 
 // groMux is a mux of hub that took the ESP SPI boundSPI plus i
-func groMux(t *testing.T, hub *Hub, i int) *Mux {
+func groMux(t testing.TB, hub *Hub, i int) *Mux {
 	t.Helper()
 	m, err := hub.NewMux(net.IPv4(198, 51, 100, byte(i)), 4500)
 	if err != nil {
