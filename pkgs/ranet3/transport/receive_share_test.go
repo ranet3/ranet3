@@ -5,8 +5,10 @@ package transport
 
 import (
 	"encoding/binary"
+	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -125,10 +127,10 @@ func denseCharge() int64 {
 
 // fillSession sends the dense read of session i until the hub refuses one, and reports whether it did within what espHeldBytes holds and one more
 func fillSession(reads chan<- []groMessage, hub *Hub, i int) bool {
-	dropped := hub.Dropped()
+	dropped := droppedTotal(hub)
 	for range espHeldBytes/denseCharge() + 1 {
 		send(reads, denseRead(i))
-		if hub.Dropped() != dropped {
+		if droppedTotal(hub) != dropped {
 			return true
 		}
 	}
@@ -183,11 +185,14 @@ func TestBorrowingKeepsTheBoundAndEveryShare(t *testing.T) {
 	if held, lent := hub.held.Load(), borrowed(stalled, share); held > 2*budget || lent > budget {
 		t.Fatalf("the hub holds %d bytes of ceiling %d, %d of them borrowed past shares of %d, past budget %d", held, 2*budget, lent, share, budget)
 	}
-	dropped := hub.Dropped()
+	if d := hub.Dropped(); d.BorrowLimit == 0 || d.SessionShare == 0 || d.HubCeiling != 0 || d.QueueFull != 0 {
+		t.Fatalf("the hub dropped %+v, want the flooded sessions at the borrow limit, the others at their shares and nothing at the ceiling or a full queue", d)
+	}
+	dropped := droppedTotal(hub)
 	read := denseRead(len(muxes) - 1)
 	send(loops[0], read)
-	if got, want := queuedPackets(victim), len(read)*read[0].segments; hub.Dropped() != dropped || got != want {
-		t.Fatalf("a session under its share took %d of %d datagrams and %d were refused while the others held their shares and what they borrowed", got, want, hub.Dropped()-dropped)
+	if got, want := queuedPackets(victim), len(read)*read[0].segments; droppedTotal(hub) != dropped || got != want {
+		t.Fatalf("a session under its share took %d of %d datagrams and %d were refused while the others held their shares and what they borrowed", got, want, droppedTotal(hub)-dropped)
 	}
 }
 
@@ -236,12 +241,12 @@ func TestBorrowersAtOnceKeepTheBound(t *testing.T) {
 	if held, lent := hub.held.Load(), borrowed(muxes[:borrowers], share); lent > budget || held <= budget-denseCharge() || held > 2*budget {
 		t.Fatalf("%d sessions borrowing at once hold %d bytes, %d of them past shares of %d, want at most the budget of %d borrowed and all of it but less than one read lent", borrowers, held, lent, share, budget)
 	}
-	dropped := hub.Dropped()
+	dropped := droppedTotal(hub)
 	victim := len(muxes) - 1
 	read := denseRead(victim)
 	send(loops[0], read)
-	if got, want := queuedPackets(muxes[victim]), len(read)*read[0].segments; hub.Dropped() != dropped || got != want {
-		t.Fatalf("a session under its share took %d of %d datagrams and %d were refused while %d others borrowed", got, want, hub.Dropped()-dropped, borrowers)
+	if got, want := queuedPackets(muxes[victim]), len(read)*read[0].segments; droppedTotal(hub) != dropped || got != want {
+		t.Fatalf("a session under its share took %d of %d datagrams and %d were refused while %d others borrowed", got, want, droppedTotal(hub)-dropped, borrowers)
 	}
 }
 
@@ -261,6 +266,9 @@ func TestCeilingBoundsBorrowedStorageAndFallenShares(t *testing.T) {
 	}
 	if held := hub.held.Load(); held > 2*budget || held <= 2*budget-denseCharge() {
 		t.Fatalf("the hub holds %d bytes, want all of its ceiling of %d but less than one read", held, 2*budget)
+	}
+	if d := hub.Dropped(); d.HubCeiling == 0 {
+		t.Fatalf("the hub dropped %+v, nothing at its ceiling", d)
 	}
 }
 
@@ -282,9 +290,113 @@ func TestClosedBorrowerGivesBackWhatItBorrowed(t *testing.T) {
 	if held, now := closing.espHeld.Load(), hub.held.Load(); held != 0 || now != before-gave {
 		t.Fatalf("once the session holding %d bytes closed it holds %d and the hub %d, want 0 and %d", gave, held, now, before-gave)
 	}
-	dropped, queued := hub.Dropped(), len(stopped.espCh)
+	dropped, queued := droppedTotal(hub), len(stopped.espCh)
 	send(loops[0], denseRead(2))
-	if hub.Dropped() != dropped || len(stopped.espCh) != queued+1 {
-		t.Fatalf("the session the budget stopped was refused %d datagrams of what the closed one gave back", hub.Dropped()-dropped)
+	if droppedTotal(hub) != dropped || len(stopped.espCh) != queued+1 {
+		t.Fatalf("the session the budget stopped was refused %d datagrams of what the closed one gave back", droppedTotal(hub)-dropped)
+	}
+}
+
+// the room a read gives a mux takes a charge exactly where the check before a batch takes its blocks and the dispatch take it, and the two name the same cause where they refuse it
+// over the boundaries the bound branches on: a share at espHeldBytes, under it and at its least, a mux and a hub at and past the share, espHeldBytes, the budget and the ceiling
+func TestRoomAgreesWithTheChecks(t *testing.T) {
+	const budget = 4 * espHeldBytes
+	var pool blockPool
+	for _, receiving := range []int64{1, 8, 4 * budget / (readBufferSize + int64(batchBytes))} {
+		h := &Hub{budget: budget, muxes: make(map[*Mux]struct{})}
+		h.receiving.Store(receiving)
+		m := &Mux{hub: h, espCh: make(chan *Received, espChanSize), done: make(chan struct{})}
+		share := h.share()
+		for _, held := range []int64{0, share - 1, share, share + 1, espHeldBytes - 1, espHeldBytes} {
+			for _, hubHeld := range []int64{0, budget - 1, budget, budget + 1, 2*budget - 1, 2 * budget} {
+				for _, charge := range []int64{1, readBufferSize, share - held, share - held + 1, espHeldBytes - held, budget - hubHeld, 2*budget - hubHeld, 2*budget - hubHeld + 1} {
+					if charge <= 0 {
+						continue
+					}
+					m.espHeld.Store(held)
+					h.held.Store(hubHeld)
+					at := m.standing()
+					fits := charge <= int64(h.room(at))
+					cause, refused := h.refuses(at, charge)
+					early, before := m.hasRoomForESP(int(charge))
+					late, taken := m.dispatchESP(&Received{pool: &pool, charge: int(charge)})
+					if taken {
+						(<-m.espCh).Release()
+					}
+					if fits == refused || before != fits || taken != fits || (!fits && (early != cause || late != cause)) {
+						t.Fatalf("a mux holding %d of share %d on a hub holding %d of budget %d: a charge of %d fits its room %t, refuses says %t for %s, the check before the blocks %t for %s, the dispatch %t for %s",
+							held, share, hubHeld, budget, charge, fits, refused, dropCauses[cause], before, dropCauses[early], taken, dropCauses[late])
+					}
+				}
+			}
+		}
+	}
+}
+
+// each check names the cause it refuses for, the same before a batch takes its blocks and at its dispatch
+func TestEachCheckNamesItsCause(t *testing.T) {
+	const budget = 4 * espHeldBytes
+	var pool blockPool
+	for _, c := range []struct {
+		name          string
+		receiving     int64
+		held, hubHeld int64
+		full, closed  bool
+		early, late   dropCause
+	}{
+		{"a session within its share past the ceiling", 8, 0, 2 * budget, false, false, dropHubCeiling, dropHubCeiling},
+		{"a session at its share on a hub past its budget", 8, budget / 8, budget, false, false, dropSessionShare, dropSessionShare},
+		{"a session at espHeldBytes", 8, espHeldBytes, 0, false, false, dropBorrowLimit, dropBorrowLimit},
+		{"a session whose share is espHeldBytes at it", 1, espHeldBytes, 0, false, false, dropBorrowLimit, dropBorrowLimit},
+		{"a full queue", 8, 0, 0, true, false, dropQueueFull, dropQueueFull},
+		{"a closed session", 8, 0, 0, false, true, dropHubCeiling, dropClosed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := &Hub{budget: budget, muxes: make(map[*Mux]struct{})}
+			h.receiving.Store(c.receiving)
+			size := espChanSize
+			if c.full {
+				size = 0
+			}
+			m := &Mux{hub: h, espCh: make(chan *Received, size), done: make(chan struct{})}
+			m.espHeld.Store(c.held)
+			h.held.Store(c.hubHeld)
+			m.closed.Store(c.closed)
+			early, before := m.hasRoomForESP(1)
+			late, taken := m.dispatchESP(&Received{pool: &pool, charge: 1})
+			if taken || (!c.closed && before) || (!c.closed && early != c.early) || late != c.late {
+				t.Fatalf("the check before the blocks took it %t, refusing for %s, and the dispatch %t, refusing for %s, want %s and %s", before, dropCauses[early], taken, dropCauses[late], dropCauses[c.early], dropCauses[c.late])
+			}
+		})
+	}
+}
+
+// a read a session takes only part of is reported by the cause that refused the rest, the datagrams refused, the receive buffers among theirs and the charge the check was asked to take, on the socket it came from
+func TestDropReportNamesWhatTheReadRefused(t *testing.T) {
+	logs := captureTransportLogs(t)
+	const budget = 5 * espHeldBytes / 2
+	hub, loops, muxes := groHub(t, budget, burstSessions, 1)
+	for i := range 3 {
+		fillSession(loops[0], hub, i)
+	}
+	if hub.held.Load() <= budget-denseCharge() {
+		t.Fatalf("three sessions borrowing hold %d bytes, short of the budget of %d", hub.held.Load(), budget)
+	}
+	share := hub.share()
+	// the buffers that fit the share, each charged whole, then the first buffer past it
+	fit := (share - int64(batchBytes)) / readBufferSize
+	asked := int64(batchBytes) + (fit+1)*readBufferSize
+	before := hub.Dropped().SessionShare
+	hub.reported[dropSessionShare].Store(-int64(dropReportInterval))
+	const messages, segments = espSendBatch / 2, 2
+	send(loops[0], groRead(boundSPI+3, messages, segments))
+	refused := (messages - fit) * segments
+	if got := hub.Dropped().SessionShare - before; int64(got) != refused || int64(queuedPackets(muxes[3])) != fit*segments {
+		t.Fatalf("a session of share %d took %d datagrams and %d were dropped at its share, want %d and %d", share, queuedPackets(muxes[3]), got, fit*segments, refused)
+	}
+	fields := fmt.Sprintf("cause=session_share peer=198.51.100.3:4500 socket=shared held=0 share=%d", share)
+	counts := fmt.Sprintf("budget=%d ceiling=%d datagrams=%d buffers=%d charge=%d", budget, 2*budget, refused, messages-fit, asked)
+	if !strings.Contains(logs.String(), fields) || !strings.Contains(logs.String(), counts) {
+		t.Fatalf("no line carries %q and %q:\n%s", fields, counts, logs.String())
 	}
 }

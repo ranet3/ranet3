@@ -25,9 +25,9 @@ func TestSparseBurstOfOneSessionIsTakenWhole(t *testing.T) {
 				send(loops[0], read)
 				sent += shape.messages * segments
 			}
-			if got := queuedPackets(muxes[0]); hub.Dropped() != 0 || got != sent {
-				t.Fatalf("a session of %d took %d of a burst of %d datagrams and %d were refused, its share %d bytes, the hub holding %d of its budget of %d",
-					burstSessions, got, sent, hub.Dropped(), hub.share(), hub.held.Load(), hub.receiveBudget())
+			if got, dropped := queuedPackets(muxes[0]), hub.Dropped(); dropped != (Dropped{}) || got != sent {
+				t.Fatalf("a session of %d took %d of a burst of %d datagrams and the hub dropped %+v, its share %d bytes, the hub holding %d of its budget of %d",
+					burstSessions, got, sent, dropped, hub.share(), hub.held.Load(), hub.receiveBudget())
 			}
 		})
 	}

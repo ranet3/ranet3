@@ -1047,9 +1047,14 @@ func TestMetricsExposesBabelAndSessionState(t *testing.T) {
 		fmt.Sprintf(`ranet3_receive_refused_total{cause="unclaimed_full"} %d`, refused),
 		`ranet3_receive_refused_total{cause="unknown_esp"} 0`,
 		// Nothing here fills a session's receive queue or holds all its
-		// receive buffers, the only things that raise the other one, so it
-		// reads zero and says so.
-		"ranet3_receive_dropped_total 0",
+		// receive buffers, the only things that raise the other one, so each
+		// cause reads zero and says so.
+		`ranet3_receive_dropped_total{cause="session_share"} 0`,
+		`ranet3_receive_dropped_total{cause="borrow_limit"} 0`,
+		`ranet3_receive_dropped_total{cause="hub_ceiling"} 0`,
+		`ranet3_receive_dropped_total{cause="queue_full"} 0`,
+		`ranet3_receive_dropped_total{cause="closed"} 0`,
+		`ranet3_receive_dropped_total{cause="ike_queue"} 0`,
 		// nor does anything fail a tun write
 		"ranet3_tun_writes_failed_total 0",
 		"ranet3_sessions 1",

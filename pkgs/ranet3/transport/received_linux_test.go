@@ -179,12 +179,12 @@ func BenchmarkHubReceivesGRO(b *testing.B) {
 		}
 		sent += groBenchSegments
 	}
-	for received < sent-int(hub.Dropped()) {
+	for received < sent-int(droppedTotal(hub)) {
 		select {
 		case n := <-taken:
 			received += n
 		case <-time.After(arrivalBudget):
-			b.Fatalf("the hub took %d of %d datagrams, and dropped %d", received, sent, hub.Dropped())
+			b.Fatalf("the hub took %d of %d datagrams, and dropped %d", received, sent, droppedTotal(hub))
 		}
 	}
 	elapsed := time.Since(start)

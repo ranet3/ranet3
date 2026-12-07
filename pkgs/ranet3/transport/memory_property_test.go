@@ -107,9 +107,9 @@ func (n *scriptNetwork) gather(h, want int) {
 				drained = false
 			}
 		}
-		counted := int(hub.Refused() + hub.Keepalives() + hub.Dropped())
+		counted := int(hub.Refused() + hub.Keepalives() + droppedTotal(hub))
 		if n.delivered[h]+counted >= want || time.Now().After(deadline) {
-			n.note("hub %d refused %d keepalives %d dropped %d", h, hub.Refused(), hub.Keepalives(), hub.Dropped())
+			n.note("hub %d refused %d keepalives %d dropped %d", h, hub.Refused(), hub.Keepalives(), droppedTotal(hub))
 			return
 		}
 		time.Sleep(scriptPoll)

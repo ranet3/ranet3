@@ -467,16 +467,18 @@ func unixOrZero(at time.Time) int64 {
 
 // renderReceiveCounters writes the three the hub keeps. They are separate
 // series on purpose: a rising dropped means this node is behind on receive,
-// which is the only signal there is for that. A rising refused means somebody
+// which is the only signal there is for that, and its cause label names the check that dropped. A rising refused means somebody
 // is sending it datagrams it has nowhere to put. Keepalives are the RFC
 // 3948 section 2.3 datagrams a NATed peer sends to hold its mapping open,
 // which are expected rather than unwanted. Anyone who can reach the port can
 // raise any of them, so none is a fault by itself, and mixing them would make
 // the first two unreadable.
 func (c *Client) renderReceiveCounters(w io.Writer) {
-	fmt.Fprint(w, "# HELP ranet3_receive_dropped_total Inbound datagrams refused because their session's receive queue, its share of the receive storage or the whole receive storage was full.\n")
+	fmt.Fprint(w, "# HELP ranet3_receive_dropped_total Inbound datagrams received for a session and dropped, by the check that dropped them.\n")
 	fmt.Fprint(w, "# TYPE ranet3_receive_dropped_total counter\n")
-	fmt.Fprintf(w, "ranet3_receive_dropped_total %d\n", c.hub.Dropped())
+	for _, drop := range control.ReceiveDropped(c.hub.Dropped()).Causes() {
+		fmt.Fprintf(w, "ranet3_receive_dropped_total{cause=%q} %d\n", drop.Label, drop.Datagrams)
+	}
 
 	fmt.Fprint(w, "# HELP ranet3_receive_refused_total Inbound datagrams nothing here wanted, by cause.\n")
 	fmt.Fprint(w, "# TYPE ranet3_receive_refused_total counter\n")

@@ -42,6 +42,7 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 		sess.Mux().ReleaseESP()
 	}()
 	sessionName := identity.Path(remote, local)
+	sess.Mux().SetPeer(sessionName)
 	// read before adopt publishes the session
 	// after that a rekey may replace the Child SA
 	suite := sess.Suite()

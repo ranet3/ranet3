@@ -1,7 +1,7 @@
 41822931 in, 0 dropped by their sessions, 14 datagrams refused
 41822931 in, 0 dropped by their sessions, 14 datagrams refused, 1207 marked CE
-41822931 in, 0 dropped by their sessions, 14 datagrams refused, 5 dropped because their session's receive queue, its share of the receive storage or the whole receive storage was full
-41822931 in, 3 dropped by their sessions, 14 datagrams refused, 5 dropped because their session's receive queue, its share of the receive storage or the whole receive storage was full, 1207 marked CE, 2 with an unused ECN combination
+41822931 in, 0 dropped by their sessions, 14 datagrams refused, 5 dropped on receive (5 session share)
+41822931 in, 3 dropped by their sessions, 14 datagrams refused, 21 dropped on receive (5 session share, 4 borrow limit, 3 hub ceiling, 2 queue full, 1 closed, 6 IKE queue), 1207 marked CE, 2 with an unused ECN combination
 
 Node        example/gateway
 Version     v0.1.0
@@ -22,4 +22,4 @@ Originate   2001:db8:a::/48
 Segments    off
 Steering    off
 Transit     0 forwarded, 0 delivered, 0 dropped
-ESP         41822931 in, 3 dropped by their sessions, 14 datagrams refused, 5 dropped because their session's receive queue, its share of the receive storage or the whole receive storage was full, 1207 marked CE, 2 with an unused ECN combination
+ESP         41822931 in, 3 dropped by their sessions, 14 datagrams refused, 21 dropped on receive (5 session share, 4 borrow limit, 3 hub ceiling, 2 queue full, 1 closed, 6 IKE queue), 1207 marked CE, 2 with an unused ECN combination

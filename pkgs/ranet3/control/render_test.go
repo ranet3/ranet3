@@ -251,18 +251,19 @@ func TestStatusTransitLineRendersAsTheGoldenFile(t *testing.T) {
 }
 
 // the ESP line always names in, the packets their sessions dropped and the datagrams refused
-// and names those dropped because their session's receive queue, its share of the receive storage or the whole receive storage was full, the packets marked CE and those of an unused ECN combination only while each is above 0
+// and names those dropped on receive with each check that dropped them, the packets marked CE and those of an unused ECN combination only while each is above 0
 // and --json carries every count under esp
 func TestStatusESPLineRendersAsTheGoldenFile(t *testing.T) {
 	status := downStatus()
 	status.Down = nil
 	status.Kernel.Disabled = false
-	every := ESPCounters{InboundPackets: 41822931, InboundDropped: 3, InboundCE: 1207, InboundECNUnused: 2, ReceiveDropped: 5, ReceiveRefused: 14, Keepalives: 9}
+	every := ESPCounters{InboundPackets: 41822931, InboundDropped: 3, InboundCE: 1207, InboundECNUnused: 2,
+		ReceiveDropped: ReceiveDropped{SessionShare: 5, BorrowLimit: 4, HubCeiling: 3, QueueFull: 2, Closed: 1, IKEQueue: 6}, ReceiveRefused: 14, Keepalives: 9}
 	var out strings.Builder
 	for _, counters := range []ESPCounters{
 		{InboundPackets: 41822931, ReceiveRefused: 14},
 		{InboundPackets: 41822931, ReceiveRefused: 14, InboundCE: 1207},
-		{InboundPackets: 41822931, ReceiveRefused: 14, ReceiveDropped: 5},
+		{InboundPackets: 41822931, ReceiveRefused: 14, ReceiveDropped: ReceiveDropped{SessionShare: 5}},
 		every,
 	} {
 		out.WriteString(espLine(counters) + "\n")

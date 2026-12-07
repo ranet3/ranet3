@@ -237,7 +237,7 @@ func TestReceiveBuffersAgainstAModel(t *testing.T) {
 					ht.Fatalf("step %d: mux %d holds %d bytes, want %d", step, i, got, model.charge[i])
 				}
 			}
-			if got := hub.Dropped(); got != model.dropped {
+			if got := droppedTotal(hub); got != model.dropped {
 				ht.Fatalf("step %d: the hub dropped %d datagrams, want %d", step, got, model.dropped)
 			}
 		}
@@ -393,7 +393,7 @@ func TestHeldStorageAgainstTheBound(t *testing.T) {
 				datagrams[j] = append(espTo(0, uint32(total+j)), make([]byte, size-espHeaderLen)...)
 			}
 			total += count
-			h.receiveLoop(laidRead(datagrams, perBlock, &reads[i].blocks), func(error) {})
+			h.receiveLoop(socketShared, laidRead(datagrams, perBlock, &reads[i].blocks), func(error) {})
 			charge, alone := batchBytes, 0
 			for k := range reads[i].blocks {
 				one := min((k+1)*perBlock, count)-k*perBlock == 1

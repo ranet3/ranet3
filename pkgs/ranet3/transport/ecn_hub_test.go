@@ -94,7 +94,7 @@ func TestHubCarriesEachPacketsOuterECN(t *testing.T) {
 	}
 	h, muxes := ecnHub(2)
 	var failed error
-	h.receiveLoop(scriptedReads(reads)(), func(err error) { failed = err })
+	h.receiveLoop(socketShared, scriptedReads(reads)(), func(err error) { failed = err })
 	if !errors.Is(failed, errScriptDone) {
 		t.Fatalf("the receive loop ended with %v", failed)
 	}
@@ -149,7 +149,7 @@ func TestHubReadAllocatesNothingPerRead(t *testing.T) {
 			receiver := scriptedReads(reads)
 			return testing.AllocsPerRun(1, func() {
 				h, muxes := ecnHub(1)
-				h.receiveLoop(releasing(muxes, receiver()), func(error) {})
+				h.receiveLoop(socketShared, releasing(muxes, receiver()), func(error) {})
 			})
 		}
 		// under -race a run can count a stray allocation outside the loop, which moves the per-read count by 1/hubAllocReads

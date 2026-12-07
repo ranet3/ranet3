@@ -117,3 +117,24 @@ func (r *espReader) next(deadline time.Time) ([]byte, error) {
 	r.pending = r.pending[1:]
 	return packet, nil
 }
+
+// droppedTotal is every datagram received for a session that h dropped, whatever the check
+func droppedTotal(h *Hub) uint64 {
+	var total uint64
+	for i := range h.dropped {
+		total += h.dropped[i].Load()
+	}
+	return total
+}
+
+// dispatched reports whether m's queue took batch
+func dispatched(m *Mux, batch *Received) bool {
+	_, ok := m.dispatchESP(batch)
+	return ok
+}
+
+// hasRoom reports whether the check before a batch takes its blocks lets m take charge more
+func hasRoom(m *Mux, charge int) bool {
+	_, ok := m.hasRoomForESP(charge)
+	return ok
+}

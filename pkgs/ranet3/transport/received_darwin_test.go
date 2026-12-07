@@ -102,7 +102,7 @@ func TestDarwinCopiesEachDatagramOutOfItsBlock(t *testing.T) {
 		var block *rxBlock
 		done := false
 		var failed error
-		h.receiveLoop(func(pool *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, records []receiveRecord, refused *refusals) (int, error) {
+		h.receiveLoop(socketShared, func(pool *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, records []receiveRecord, refused *refusals) (int, error) {
 			if done {
 				return 0, errScriptDone
 			}

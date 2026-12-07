@@ -99,7 +99,7 @@ func fillAndClose(t *testing.T, hub *Hub, peer *MemoryConn, to *net.UDPAddr, rep
 	binary.BigEndian.PutUint32(payload, spi)
 	// twice what the byte bound holds, each datagram charged its whole receive buffer
 	const sent = 2 * espHeldBytes / readBufferSize
-	dropped := hub.Dropped()
+	dropped := droppedTotal(hub)
 	for range sent {
 		if _, err := peer.WriteToUDP(payload, to); err != nil {
 			t.Fatal(err)
@@ -107,9 +107,9 @@ func fillAndClose(t *testing.T, hub *Hub, peer *MemoryConn, to *net.UDPAddr, rep
 	}
 	// each datagram is either charged to the queue or refused, and each batch the queue holds charged its own size too
 	waitClosedMux(t, "the receive loop to take every datagram", func() bool {
-		return m.espHeld.Load()-int64(len(m.espCh)*batchBytes)+int64(hub.Dropped()-dropped)*readBufferSize == sent*readBufferSize
+		return m.espHeld.Load()-int64(len(m.espCh)*batchBytes)+int64(droppedTotal(hub)-dropped)*readBufferSize == sent*readBufferSize
 	})
-	if hub.Dropped() == dropped {
+	if droppedTotal(hub) == dropped {
 		t.Fatal("the queue took every datagram, so it never filled")
 	}
 	if err := m.Close(); err != nil {

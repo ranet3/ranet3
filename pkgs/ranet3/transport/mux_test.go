@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -204,7 +205,7 @@ func TestSendOnAClosedMuxAnswersErrClosed(t *testing.T) {
 func TestConcurrentESPReceiveCarriesDispatchOrder(t *testing.T) {
 	var pool blockPool
 	m := &Mux{hub: &Hub{}, espCh: make(chan *Received, 2), done: make(chan struct{})}
-	if !m.dispatchESP(testBatch(&pool, []byte("first"))) || !m.dispatchESP(testBatch(&pool, []byte("second"))) {
+	if !dispatched(m, testBatch(&pool, []byte("first"))) || !dispatched(m, testBatch(&pool, []byte("second"))) {
 		t.Fatal("dispatch unexpectedly dropped a batch")
 	}
 
@@ -240,10 +241,10 @@ func TestConcurrentESPReceiveCarriesDispatchOrder(t *testing.T) {
 func TestDroppedESPBatchDoesNotLeaveTicketGap(t *testing.T) {
 	var pool blockPool
 	m := &Mux{hub: &Hub{}, espCh: make(chan *Received, 1), done: make(chan struct{})}
-	if !m.dispatchESP(testBatch(&pool, []byte("accepted"))) {
+	if !dispatched(m, testBatch(&pool, []byte("accepted"))) {
 		t.Fatal("first dispatch was dropped")
 	}
-	if m.dispatchESP(testBatch(&pool, []byte("dropped"))) {
+	if dispatched(m, testBatch(&pool, []byte("dropped"))) {
 		t.Fatal("dispatch to a full queue succeeded")
 	}
 	batch, err := m.RecvESPBatchConcurrent()
@@ -251,7 +252,7 @@ func TestDroppedESPBatchDoesNotLeaveTicketGap(t *testing.T) {
 		t.Fatal(err)
 	}
 	batch.Release()
-	if !m.dispatchESP(testBatch(&pool, []byte("next"))) {
+	if !dispatched(m, testBatch(&pool, []byte("next"))) {
 		t.Fatal("dispatch after draining was dropped")
 	}
 	batch, err = m.RecvESPBatchConcurrent()
@@ -689,10 +690,10 @@ func TestESPReceiveQueueIsBoundedInBytes(t *testing.T) {
 	packet := make([]byte, 1)
 	held, accepted := 0, 0
 	for range espChanSize {
-		if !m.hasRoomForESP(readBufferSize) {
+		if !hasRoom(m, readBufferSize) {
 			break
 		}
-		if !m.dispatchESP(testBatch(&pool, packet)) {
+		if !dispatched(m, testBatch(&pool, packet)) {
 			break
 		}
 		held += readBufferSize
@@ -717,7 +718,7 @@ func TestESPReceiveQueueIsBoundedInBytes(t *testing.T) {
 	if got := m.espHeld.Load(); got != 0 {
 		t.Fatalf("%d bytes are still charged after every batch was released", got)
 	}
-	if !m.hasRoomForESP(readBufferSize) {
+	if !hasRoom(m, readBufferSize) {
 		t.Fatal("a released queue still reports itself full")
 	}
 }
@@ -852,7 +853,7 @@ func TestEachESPByteBoundRefusesOnItsOwn(t *testing.T) {
 		// Deliberately not consulting hasRoomForESP: this is the check that
 		// has to hold on its own.
 		for range espChanSize {
-			if !m.dispatchESP(testBatch(&pool, packet)) {
+			if !dispatched(m, testBatch(&pool, packet)) {
 				break
 			}
 			accepted++
@@ -869,14 +870,14 @@ func TestEachESPByteBoundRefusesOnItsOwn(t *testing.T) {
 		// Charged the way a queued batch charges it, without going through
 		// dispatchESP, so only the check before the blocks can notice.
 		m.espHeld.Store(espHeldBytes - readBufferSize)
-		if !m.hasRoomForESP(readBufferSize) {
+		if !hasRoom(m, readBufferSize) {
 			t.Error("a batch that exactly fits was refused")
 		}
-		if m.hasRoomForESP(readBufferSize + 1) {
+		if hasRoom(m, readBufferSize+1) {
 			t.Error("a batch one byte past the budget was accepted")
 		}
 		m.espHeld.Store(espHeldBytes)
-		if m.hasRoomForESP(1) {
+		if hasRoom(m, 1) {
 			t.Error("a full queue accepted another byte")
 		}
 	})
@@ -908,41 +909,85 @@ func TestZeroSPIIsRefusedOnBothProtocols(t *testing.T) {
 	}
 }
 
-// A datagram refused because its session's receive queue, its share of the
-// receive storage or the whole receive storage was full is the only signal that this node is behind on receive
+// A datagram received for a session and dropped is the only signal that this node is behind on receive
 // rather than losing packets on the wire, and anyone who can reach the port can
-// cause one. An operator reads the count, and the log line is rate limited
-// because one receive loop serves every session on the hub and a line per
-// datagram is a synchronous write to stderr per packet.
-func TestFullReceiveQueueIsCountedAndReportedOnce(t *testing.T) {
+// cause one. An operator reads the count of each cause, and the log line of each
+// cause is rate limited because one receive loop serves every session on the hub
+// and a line per datagram is a synchronous write to stderr per packet.
+// the line names the cause, the peer, the socket, the session's and the hub's storage against the bound and what the check dropped
+func TestDropsAreCountedAndReportedOnceEachCause(t *testing.T) {
 	logs := captureTransportLogs(t)
 	hub, err := NewHub(0, Runtime{Prepare: testPrepare()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer hub.Close()
-	if got := hub.Dropped(); got != 0 {
+	m, err := hub.NewMux(net.IPv4(198, 51, 100, 7), 4500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetPeer("example/gateway")
+	if got := droppedTotal(hub); got != 0 {
 		t.Fatalf("a fresh hub has already dropped %d", got)
 	}
 
 	const dropped = 500
-	const dropLine = "transport refused datagrams because their session's receive queue, its share of the receive storage or the whole receive storage was full"
+	const dropLine = "transport dropped datagrams received for a session"
+	full := drop{cause: dropQueueFull, mux: m, socket: socketPair, datagrams: 1, buffers: 1, charge: readBufferSize + batchBytes, at: standing{held: 3, hubHeld: 5, share: 7}}
 	for range dropped {
-		hub.noteDrop(1, "a peer's ESP receive queue")
+		hub.noteDrop(full)
 	}
-	if got := hub.Dropped(); got != dropped {
-		t.Errorf("the hub counted %d of %d refused datagrams", got, dropped)
+	if got := hub.Dropped(); got != (Dropped{QueueFull: dropped}) {
+		t.Errorf("the hub counted %+v of %d datagrams its queue had no slot for", got, dropped)
 	}
 	if got := bytes.Count(logs.Bytes(), []byte(dropLine)); got != 1 {
 		t.Errorf("%d datagrams produced %d log lines, want one", dropped, got)
 	}
+	fields := fmt.Sprintf("cause=queue_full peer=example/gateway socket=pair held=3 share=7 hub_held=5 budget=%d ceiling=%d datagrams=1 buffers=1 charge=%d dropped_total=1",
+		receiveHeldBytes, 2*receiveHeldBytes, readBufferSize+batchBytes)
+	if !strings.Contains(logs.String(), fields) {
+		t.Errorf("the line does not carry %q:\n%s", fields, logs.String())
+	}
+
+	// Another cause is said on its own within the interval, so a full queue
+	// does not hide a session refused at its share.
+	hub.noteDrop(drop{cause: dropSessionShare, mux: m, socket: socketShared, datagrams: 2, at: standing{}})
+	if got := bytes.Count(logs.Bytes(), []byte(dropLine)); got != 2 || !strings.Contains(logs.String(), "cause=session_share") {
+		t.Errorf("a second cause within the interval wrote %d lines in total, want 2, the second naming it:\n%s", got, logs.String())
+	}
 
 	// Past the interval it says so again, so a queue that stays full is not
 	// silent for the life of the process.
-	hub.reported.Store(hub.reported.Load() - int64(dropReportInterval))
-	hub.noteDrop(1, "a peer's ESP receive queue")
-	if got := bytes.Count(logs.Bytes(), []byte(dropLine)); got != 2 {
+	hub.reported[dropQueueFull].Store(hub.reported[dropQueueFull].Load() - int64(dropReportInterval))
+	hub.noteDrop(full)
+	if got := bytes.Count(logs.Bytes(), []byte(dropLine)); got != 3 {
 		t.Errorf("the report never came back after the interval: %d lines", got)
+	}
+}
+
+// each cause counts in its own field of Dropped, and a mux no session named is reported by its endpoint
+func TestDroppedCountsEachCauseApart(t *testing.T) {
+	logs := captureTransportLogs(t)
+	hub, err := NewHub(0, Runtime{Prepare: testPrepare()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	m, err := hub.NewMux(net.IPv4(198, 51, 100, 7), 4500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cause := range dropCauseCount {
+		hub.noteDrop(drop{cause: cause, mux: m, socket: socketShared, datagrams: int(cause) + 1})
+	}
+	want := Dropped{SessionShare: 1, BorrowLimit: 2, HubCeiling: 3, QueueFull: 4, Closed: 5, IKEQueue: 6}
+	if got := hub.Dropped(); got != want {
+		t.Errorf("the hub counted %+v, want %+v", got, want)
+	}
+	for _, cause := range dropCauses {
+		if !strings.Contains(logs.String(), "cause="+cause+" peer=198.51.100.7:4500 ") {
+			t.Errorf("no line names cause %s and the endpoint of the mux no session named:\n%s", cause, logs.String())
+		}
 	}
 }
 
@@ -992,8 +1037,8 @@ func TestDatagramsWithNowhereToGoAreCounted(t *testing.T) {
 			if got := hub.Refused() - before; got != 1 {
 				t.Errorf("one datagram raised the counter by %d", got)
 			}
-			if hub.Dropped() != 0 {
-				t.Errorf("it also raised the counter of dropped datagrams to %d, which means something else", hub.Dropped())
+			if droppedTotal(hub) != 0 {
+				t.Errorf("it also raised the counter of dropped datagrams to %d, which means something else", droppedTotal(hub))
 			}
 		})
 	}
@@ -1026,12 +1071,14 @@ func refusedByLabel(h *Hub) map[string]uint64 {
 func TestWhatTheReceiverRefusedReachesTheCounter(t *testing.T) {
 	h := &Hub{bind: closedBind{}, muxes: make(map[*Mux]struct{}), done: make(chan struct{}), started: time.Now()}
 	h.tables.Store(&spiTables{ike: map[uint64]*Mux{}, esp: map[uint32]*Mux{}})
-	h.reported.Store(-int64(dropReportInterval))
+	for i := range h.reported {
+		h.reported[i].Store(-int64(dropReportInterval))
+	}
 	done := make(chan struct{})
 	calls := 0
 	go func() {
 		defer close(done)
-		h.receiveLoop(func(_ *blockPool, _ [][]byte, _ []int, _ []Endpoint, _ []receiveRecord, refused *refusals) (int, error) {
+		h.receiveLoop(socketShared, func(_ *blockPool, _ [][]byte, _ []int, _ []Endpoint, _ []receiveRecord, refused *refusals) (int, error) {
 			calls++
 			switch calls {
 			case 1:
@@ -1053,7 +1100,7 @@ func TestWhatTheReceiverRefusedReachesTheCounter(t *testing.T) {
 	if got, want := refusedByLabel(h), map[string]uint64{"truncated": 3, "control": 2, "endpoint": 4}; !maps.Equal(got, want) {
 		t.Errorf("the hub counted %v by label, want %v", got, want)
 	}
-	if got := h.Dropped(); got != 0 {
+	if got := droppedTotal(h); got != 0 {
 		t.Errorf("it also raised the counter of dropped datagrams to %d, which means something else", got)
 	}
 }
@@ -1064,7 +1111,9 @@ func TestWhatTheReceiverRefusedReachesTheCounter(t *testing.T) {
 func TestEachRefusalIsCountedUnderItsCause(t *testing.T) {
 	h := &Hub{bind: closedBind{}, muxes: make(map[*Mux]struct{}), done: make(chan struct{}), started: time.Now()}
 	h.tables.Store(&spiTables{ike: map[uint64]*Mux{}, esp: map[uint32]*Mux{}, listen: make(chan Unclaimed)})
-	h.reported.Store(-int64(dropReportInterval))
+	for i := range h.reported {
+		h.reported[i].Store(-int64(dropReportInterval))
+	}
 	ike := binary.BigEndian.AppendUint64(make([]byte, nonESPMarkerLen), 7)
 	type datagram struct {
 		raw      []byte
@@ -1088,7 +1137,7 @@ func TestEachRefusalIsCountedUnderItsCause(t *testing.T) {
 	calls := 0
 	go func() {
 		defer close(done)
-		h.receiveLoop(func(_ *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, _ []receiveRecord, _ *refusals) (int, error) {
+		h.receiveLoop(socketShared, func(_ *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, _ []receiveRecord, _ *refusals) (int, error) {
 			calls++
 			if calls > 1 {
 				return 0, errors.New("closed")
@@ -1104,8 +1153,8 @@ func TestEachRefusalIsCountedUnderItsCause(t *testing.T) {
 	if got := refusedByLabel(h); !maps.Equal(got, want) {
 		t.Errorf("the hub counted %v by label, want %v", got, want)
 	}
-	if h.Refused() != 15 || h.Keepalives() != 1 || h.Dropped() != 0 {
-		t.Errorf("the hub counted %d refused, %d keepalives and %d dropped, want 15, 1 and 0", h.Refused(), h.Keepalives(), h.Dropped())
+	if h.Refused() != 15 || h.Keepalives() != 1 || droppedTotal(h) != 0 {
+		t.Errorf("the hub counted %d refused, %d keepalives and %d dropped, want 15, 1 and 0", h.Refused(), h.Keepalives(), droppedTotal(h))
 	}
 }
 
@@ -1303,14 +1352,14 @@ func TestUnclaimedFloodDoesNotReadAsBeingBehind(t *testing.T) {
 		}
 	}
 	deadline := time.Now().Add(arrivalBudget)
-	for hub.Refused() == 0 && hub.Dropped() == 0 {
+	for hub.Refused() == 0 && droppedTotal(hub) == 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("the flood raised neither counter, so nothing here is being exercised")
 		}
 		time.Sleep(pollInterval)
 	}
 	time.Sleep(settleWait)
-	if got := hub.Dropped(); got != 0 {
+	if got := droppedTotal(hub); got != 0 {
 		t.Errorf("the flood raised the counter of dropped datagrams to %d, which an operator reads as this node falling behind", got)
 	}
 	if hub.Refused() == 0 {

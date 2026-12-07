@@ -888,9 +888,41 @@ type ESPCounters struct {
 	InboundCE uint64 `json:"inbound_ce"`
 	// InboundECNUnused is the packets whose inner and outer ECN fields were a combination RFC 6040 section 4.2 lists as currently unused, the dropped ones among them
 	InboundECNUnused uint64 `json:"inbound_ecn_unused"`
-	ReceiveDropped   uint64 `json:"receive_dropped"`
-	ReceiveRefused   uint64 `json:"receive_refused"`
-	Keepalives       uint64 `json:"keepalives"`
+	// ReceiveDropped is the datagrams received for a session that the hub dropped, by the check that dropped them
+	ReceiveDropped ReceiveDropped `json:"receive_dropped"`
+	ReceiveRefused uint64         `json:"receive_refused"`
+	Keepalives     uint64         `json:"keepalives"`
+}
+
+// ReceiveDropped counts the datagrams received for a session that the hub dropped, by the check that dropped them, in the order of transport.Dropped's fields
+// SessionShare is those past their session's share while the hub held too much of its budget to lend it more, BorrowLimit those that would take their session past the most one session holds,
+// HubCeiling those within their session's share past the hub's ceiling, QueueFull those of a batch their session's queue had no slot for, Closed those for a session that closed before they were queued,
+// and IKEQueue IKE datagrams their session's IKE queue had no room for
+type ReceiveDropped struct {
+	SessionShare uint64 `json:"session_share"`
+	BorrowLimit  uint64 `json:"borrow_limit"`
+	HubCeiling   uint64 `json:"hub_ceiling"`
+	QueueFull    uint64 `json:"queue_full"`
+	Closed       uint64 `json:"closed"`
+	IKEQueue     uint64 `json:"ike_queue"`
+}
+
+// ReceiveDrop is one check the hub drops a received datagram at, as the metrics label it and as status words it, and its count
+type ReceiveDrop struct {
+	Label, Words string
+	Datagrams    uint64
+}
+
+// Causes are d's counts in the order of its fields
+func (d ReceiveDropped) Causes() []ReceiveDrop {
+	return []ReceiveDrop{
+		{"session_share", "session share", d.SessionShare},
+		{"borrow_limit", "borrow limit", d.BorrowLimit},
+		{"hub_ceiling", "hub ceiling", d.HubCeiling},
+		{"queue_full", "queue full", d.QueueFull},
+		{"closed", "closed", d.Closed},
+		{"ike_queue", "IKE queue", d.IKEQueue},
+	}
 }
 
 // Originated is one prefix this node announces itself, with the source prefix

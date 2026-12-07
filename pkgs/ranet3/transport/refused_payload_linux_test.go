@@ -49,7 +49,7 @@ func TestUnparseableControlRefusesOnlyItsPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	go hub.receiveLoop(receive, func(err error) {
+	go hub.receiveLoop(socketShared, receive, func(err error) {
 		if !errors.Is(err, net.ErrClosed) {
 			t.Errorf("receive loop stopped with %v", err)
 		}

@@ -99,7 +99,7 @@ func TestHubBoundsTheReceiveStorageOfAllItsMuxes(t *testing.T) {
 	if held > 2*budget || borrowed > budget {
 		t.Fatalf("%d muxes whose queues nobody reads hold %d bytes of receive storage, %d of them past shares of %d, past twice the hub's budget of %d or past the budget", len(muxes), held, borrowed, share, budget)
 	}
-	if hub.Dropped() == 0 {
+	if droppedTotal(hub) == 0 {
 		t.Fatal("the hub refused nothing, so no queue filled")
 	}
 }
@@ -122,16 +122,16 @@ func TestReceiveBoundLeavesEachMuxItsShare(t *testing.T) {
 			t.Fatalf("stalled mux %d holds %d bytes, want at least its share of %d less one batch and at most espHeldBytes", i, held, share)
 		}
 	}
-	dropped := hub.Dropped()
+	dropped := droppedTotal(hub)
 	payload := make([]byte, retainedDatagramBytes)
 	binary.BigEndian.PutUint32(payload, boundSPI-1)
 	if _, err := peer.WriteToUDP(payload, to); err != nil {
 		t.Fatal(err)
 	}
 	// the loop queues the datagram's batch or counts its refusal as it dispatches the read, so the test waits for one of the two
-	waitClosedMux(t, "the receive loop to queue or refuse the datagram", func() bool { return len(healthy.espCh) != 0 || hub.Dropped() != dropped })
-	if hub.Dropped() != dropped || len(healthy.espCh) != 1 {
-		t.Fatalf("the mux under its share was refused while the others held theirs: %d refused, %d batches queued", hub.Dropped()-dropped, len(healthy.espCh))
+	waitClosedMux(t, "the receive loop to queue or refuse the datagram", func() bool { return len(healthy.espCh) != 0 || droppedTotal(hub) != dropped })
+	if droppedTotal(hub) != dropped || len(healthy.espCh) != 1 {
+		t.Fatalf("the mux under its share was refused while the others held theirs: %d refused, %d batches queued", droppedTotal(hub)-dropped, len(healthy.espCh))
 	}
 	for _, m := range muxes {
 		if err := m.Close(); err != nil {
@@ -152,7 +152,7 @@ func TestClosedMuxTakesNoBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	var pool blockPool
-	if m.dispatchESP(testBatch(&pool, make([]byte, 1))) {
+	if dispatched(m, testBatch(&pool, make([]byte, 1))) {
 		t.Fatal("a closed mux took a batch")
 	}
 	if held, queued := hub.held.Load(), len(m.espCh); held != 0 || queued != 0 || m.espHeld.Load() != 0 {

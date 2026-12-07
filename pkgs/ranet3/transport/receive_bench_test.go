@@ -99,7 +99,7 @@ func BenchmarkHubReceivesESP(b *testing.B) {
 			b.SetBytes(int64(bench.vector * benchDatagramSize))
 			b.ReportAllocs()
 			b.ResetTimer()
-			hub.receiveLoop(receive, func(error) {})
+			hub.receiveLoop(socketShared, receive, func(error) {})
 			if bench.spi == knownSPI && taken != vectors {
 				b.Fatalf("the session took %d of %d vectors", taken, vectors)
 			}

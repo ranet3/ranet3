@@ -41,7 +41,7 @@ func TestPairReadDropsOnContinuousICMP(t *testing.T) {
 	}
 	stop := make(chan struct{})
 	done := make(chan error, 1)
-	go hub.receiveLoop(retryICMP(func(*blockPool, [][]byte, []int, []Endpoint, []receiveRecord, *refusals) (int, error) {
+	go hub.receiveLoop(socketShared, retryICMP(func(*blockPool, [][]byte, []int, []Endpoint, []receiveRecord, *refusals) (int, error) {
 		select {
 		case <-stop:
 			return 0, unix.EBADF

@@ -78,7 +78,7 @@ func (c *Client) Status() control.Status {
 			InboundDropped:   c.inboundDropped.Load(),
 			InboundCE:        c.inboundCE.Load(),
 			InboundECNUnused: c.inboundECNUnused.Load(),
-			ReceiveDropped:   c.hub.Dropped(),
+			ReceiveDropped:   control.ReceiveDropped(c.hub.Dropped()),
 			ReceiveRefused:   c.hub.Refused(),
 			Keepalives:       c.hub.Keepalives(),
 		},

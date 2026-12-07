@@ -71,8 +71,8 @@ func TestRefusedESPPacketsAreCountedExactlyAndSaidRarely(t *testing.T) {
 
 // A datagram naming no SPI this node holds is refused by the hub, and the
 // metric is the only way an operator tells that from silence. It is its own
-// series because ranet3_receive_dropped_total, of datagrams refused because
-// their session's receive queue, its share of the receive storage or the whole receive storage was full, means
+// series because ranet3_receive_dropped_total, of datagrams received for a
+// session and dropped by the check its cause names, means
 // something else entirely. The scrape carries the counts of the hub the
 // client receives on.
 func TestMetricsRendersWhatTheHubRefused(t *testing.T) {
@@ -112,7 +112,7 @@ func TestMetricsRendersWhatTheHubRefused(t *testing.T) {
 	// the flood's SPI is registered, so none of it is refused or a keepalive and the scrape carries one of each and no refusal of another cause
 	flood := append([]byte{7, 7, 7, 7}, make([]byte, 60)...)
 	deadline = time.Now().Add(hubCountWait)
-	for hub.Dropped() == 0 {
+	for receiveDropped(hub) == 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("the hub dropped nothing for the full queue, so this proves nothing")
 		}
@@ -121,15 +121,17 @@ func TestMetricsRendersWhatTheHubRefused(t *testing.T) {
 		}
 	}
 
-	// the flood's last datagrams may still be dropping, so the line holds a count between the two reads
+	// the flood's last datagrams may still be dropping, so each cause's line holds a count between the two reads
 	var out strings.Builder
-	before := hub.Dropped()
+	before := control.ReceiveDropped(hub.Dropped()).Causes()
 	c.renderReceiveCounters(&out)
-	after := hub.Dropped()
-	_, line, _ := strings.Cut(out.String(), "\nranet3_receive_dropped_total ")
-	var dropped uint64
-	if _, err := fmt.Sscanf(line, "%d", &dropped); err != nil || dropped < before || dropped > after {
-		t.Errorf("the scrape's dropped line reads %d (%v), want the hub's count, from %d to %d:\n%s", dropped, err, before, after, out.String())
+	after := control.ReceiveDropped(hub.Dropped()).Causes()
+	for i, cause := range before {
+		_, line, _ := strings.Cut(out.String(), fmt.Sprintf("\nranet3_receive_dropped_total{cause=%q} ", cause.Label))
+		var dropped uint64
+		if _, err := fmt.Sscanf(line, "%d", &dropped); err != nil || dropped < cause.Datagrams || dropped > after[i].Datagrams {
+			t.Errorf("the scrape's line of cause %s reads %d (%v), want the hub's count, from %d to %d:\n%s", cause.Label, dropped, err, cause.Datagrams, after[i].Datagrams, out.String())
+		}
 	}
 	want := []string{
 		"# TYPE ranet3_receive_refused_total counter",
@@ -550,4 +552,13 @@ func TestCookieAnswerMetricSurvivesResponderReload(t *testing.T) {
 			}
 		}
 	}
+}
+
+// receiveDropped is every datagram received for a session that hub dropped, whatever the check
+func receiveDropped(hub *transport.Hub) uint64 {
+	var total uint64
+	for _, cause := range control.ReceiveDropped(hub.Dropped()).Causes() {
+		total += cause.Datagrams
+	}
+	return total
 }

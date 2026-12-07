@@ -364,7 +364,9 @@ func kernelBind(kernel *fakeKernel, events *eventLog) *udpBind {
 func kernelHub(kernel *fakeKernel, events *eventLog) *Hub {
 	h := &Hub{bind: kernelBind(kernel, events), muxes: make(map[*Mux]struct{}), done: make(chan struct{}), started: time.Now()}
 	h.tables.Store(&spiTables{ike: map[uint64]*Mux{}, esp: map[uint32]*Mux{}})
-	h.reported.Store(-int64(dropReportInterval))
+	for i := range h.reported {
+		h.reported[i].Store(-int64(dropReportInterval))
+	}
 	return h
 }
 

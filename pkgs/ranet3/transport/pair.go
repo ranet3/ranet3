@@ -194,7 +194,7 @@ func (h *Hub) openPair(p *pair, gen uint64) {
 	p.socket.Store(&socket)
 	slog.Debug("transport connected a socket to a busy peer", "local", socket.local(), "remote", p.key.remote)
 	t.record("transport.pair.connected", p, socket)
-	go h.receiveLoop(receive, func(err error) { h.dropPair(p, &socket, err) })
+	go h.receiveLoop(socketPair, receive, func(err error) { h.dropPair(p, &socket, err) })
 }
 
 // dropPair closes p's socket after a send or a read on it failed with err, and leaves p on the shared socket until the next sweep

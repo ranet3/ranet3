@@ -172,9 +172,9 @@ func TestReceivedPacketsReachTheTunAsSent(t *testing.T) {
 			}
 		}
 		deadline := time.Now().Add(pathBudget)
-		for len(dev.written())+int(hub.Dropped())+int(refused.Load()) < len(sizes) {
+		for len(dev.written())+int(receiveDropped(hub))+int(refused.Load()) < len(sizes) {
 			if time.Now().After(deadline) {
-				ht.Fatalf("%d of %d packets reached the tun, the hub dropped %d and %d failed to open", len(dev.written()), len(sizes), hub.Dropped(), refused.Load())
+				ht.Fatalf("%d of %d packets reached the tun, the hub dropped %d and %d failed to open", len(dev.written()), len(sizes), receiveDropped(hub), refused.Load())
 			}
 			time.Sleep(pathPoll)
 		}

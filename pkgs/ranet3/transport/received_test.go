@@ -59,7 +59,7 @@ func queued(t *testing.T, m *Mux) *Received {
 func TestReceivedPacketsEndAtTheirDatagrams(t *testing.T) {
 	h, muxes := ecnHub(2)
 	var blocks []*rxBlock
-	h.receiveLoop(laidRead([][]byte{espTo(0, 0), espTo(1, 1), espTo(0, 2)}, 3, &blocks), func(error) {})
+	h.receiveLoop(socketShared, laidRead([][]byte{espTo(0, 0), espTo(1, 1), espTo(0, 2)}, 3, &blocks), func(error) {})
 	for i, m := range muxes {
 		batch := queued(t, m)
 		for j, packet := range batch.Packets() {
@@ -76,7 +76,7 @@ func TestReceivedHoldsEachBlockOnce(t *testing.T) {
 	h, muxes := ecnHub(2)
 	var blocks []*rxBlock
 	// mux 0 has two packets in the first block and one in the second, and mux 1 one in each
-	h.receiveLoop(laidRead([][]byte{espTo(0, 0), espTo(1, 1), espTo(0, 2), espTo(0, 3), espTo(1, 4)}, 3, &blocks), func(error) {})
+	h.receiveLoop(socketShared, laidRead([][]byte{espTo(0, 0), espTo(1, 1), espTo(0, 2), espTo(0, 3), espTo(1, 4)}, 3, &blocks), func(error) {})
 	if len(blocks) != 2 {
 		t.Fatalf("the read took %d blocks, want 2", len(blocks))
 	}
@@ -114,7 +114,7 @@ func TestDatagramAloneInItsBlockIsCopied(t *testing.T) {
 		datagrams[i] = append(head, make([]byte, size-len(head))...)
 	}
 	var blocks []*rxBlock
-	h.receiveLoop(laidRead(datagrams, 1, &blocks), func(error) {})
+	h.receiveLoop(socketShared, laidRead(datagrams, 1, &blocks), func(error) {})
 	batch := queued(t, muxes[0])
 	charge := batchBytes
 	for i, packet := range batch.Packets() {
@@ -163,7 +163,7 @@ func TestHubCopiesComeBackFromTheirPool(t *testing.T) {
 			h, muxes := ecnHub(1)
 			slots := make([]*rxBlock, len(datagrams))
 			reads := 0
-			h.receiveLoop(releasing(muxes, func(pool *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, records []receiveRecord, _ *refusals) (int, error) {
+			h.receiveLoop(socketShared, releasing(muxes, func(pool *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, records []receiveRecord, _ *refusals) (int, error) {
 				if reads == n {
 					return 0, errScriptDone
 				}
@@ -186,7 +186,7 @@ func TestHubCopiesComeBackFromTheirPool(t *testing.T) {
 func TestDatagramsSharingABlockAreNotCopied(t *testing.T) {
 	h, muxes := ecnHub(2)
 	var blocks []*rxBlock
-	h.receiveLoop(laidRead([][]byte{espTo(0, 0), espTo(1, 1)}, 2, &blocks), func(error) {})
+	h.receiveLoop(socketShared, laidRead([][]byte{espTo(0, 0), espTo(1, 1)}, 2, &blocks), func(error) {})
 	for i, m := range muxes {
 		batch := queued(t, m)
 		if packet := batch.Packets()[0]; &packet[0] != &blocks[0].data[i*8] {
@@ -245,8 +245,8 @@ func TestRefusedChainHoldsNoBlock(t *testing.T) {
 	h, muxes := ecnHub(1)
 	muxes[0].espHeld.Store(espHeldBytes)
 	var blocks []*rxBlock
-	h.receiveLoop(laidRead([][]byte{espTo(0, 0), espTo(0, 1), espTo(0, 2)}, 2, &blocks), func(error) {})
-	if got := h.Dropped(); got != 3 {
+	h.receiveLoop(socketShared, laidRead([][]byte{espTo(0, 0), espTo(0, 1), espTo(0, 2)}, 2, &blocks), func(error) {})
+	if got := droppedTotal(h); got != 3 {
 		t.Errorf("the hub dropped %d datagrams, want all 3", got)
 	}
 	if len(muxes[0].espCh) != 0 {
@@ -270,7 +270,7 @@ func TestRefusedDispatchFreesTheBatch(t *testing.T) {
 	short := &Mux{hub: &Hub{}, espCh: make(chan *Received, espChanSize), done: make(chan struct{})}
 	short.espHeld.Store(espHeldBytes - readBufferSize + 1)
 	full := &Mux{hub: &Hub{}, espCh: make(chan *Received, 1), done: make(chan struct{})}
-	if !full.dispatchESP(testBatch(&pool, []byte("first"))) {
+	if !dispatched(full, testBatch(&pool, []byte("first"))) {
 		t.Fatal("the first batch was refused")
 	}
 	for _, refusal := range []struct {
@@ -282,7 +282,7 @@ func TestRefusedDispatchFreesTheBatch(t *testing.T) {
 		block := refused.blocks[0]
 		// the reader's reference, which a batch of a read retains beside
 		block.retain()
-		if refusal.m.dispatchESP(refused) {
+		if dispatched(refusal.m, refused) {
 			t.Fatalf("a mux with %s took the batch", refusal.name)
 		}
 		if got := block.refs.Load(); got != 1 {
@@ -310,7 +310,7 @@ func TestReceivedECNIsEachBatchsOwn(t *testing.T) {
 		batch.Release()
 	}
 	read := scriptedReads(reads)()
-	h.receiveLoop(func(pool *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, records []receiveRecord, refused *refusals) (int, error) {
+	h.receiveLoop(socketShared, func(pool *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, records []receiveRecord, refused *refusals) (int, error) {
 		if len(muxes[0].espCh) != 0 {
 			take()
 		}
@@ -392,7 +392,7 @@ func TestReceiveLoopHoldsNothingOfAReadWhileItWaits(t *testing.T) {
 	var blocks []*rxBlock
 	first := laidRead([][]byte{espTo(0, 0), espTo(0, 1)}, 1, &blocks)
 	reads := 0
-	h.receiveLoop(func(pool *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, records []receiveRecord, refused *refusals) (int, error) {
+	h.receiveLoop(socketShared, func(pool *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, records []receiveRecord, refused *refusals) (int, error) {
 		reads++
 		if reads == 1 {
 			return first(pool, bufs, sizes, endpoints, records, refused)
@@ -411,10 +411,10 @@ func TestReadTakesWhatFitsUnderTheHubCeiling(t *testing.T) {
 	h, muxes := ecnHub(1)
 	h.held.Store(h.ceiling() - int64(batchBytes+smallestCopy))
 	var blocks []*rxBlock
-	h.receiveLoop(laidRead([][]byte{espTo(0, 0), espTo(0, 1)}, 1, &blocks), func(error) {})
+	h.receiveLoop(socketShared, laidRead([][]byte{espTo(0, 0), espTo(0, 1)}, 1, &blocks), func(error) {})
 	batch := queued(t, muxes[0])
-	if got := len(batch.Packets()); got != 1 || h.Dropped() != 1 {
-		t.Fatalf("a hub with room for one copy and its batch took %d datagrams and refused %d, want the first taken and the second refused", got, h.Dropped())
+	if got := len(batch.Packets()); got != 1 || h.Dropped() != (Dropped{HubCeiling: 1}) {
+		t.Fatalf("a hub with room for one copy and its batch took %d datagrams and dropped %+v, want the first taken and the second dropped at the ceiling", got, h.Dropped())
 	}
 	batch.Release()
 }

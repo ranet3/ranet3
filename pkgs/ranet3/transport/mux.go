@@ -100,13 +100,13 @@ type Hub struct {
 	// for every fail and Close after it, a failed read's among them
 	closeErr error
 
-	// dropped counts every datagram refused because its session's receive queue, its share of the receive storage or the whole receive storage was full, and reported
-	// bounds how often that is said out loud. One receive loop serves every
+	// dropped counts every datagram received for a session and dropped, by the check that dropped it, and reported
+	// bounds how often each cause is said out loud. One receive loop serves every
 	// session on this hub, and anyone who can reach the port can fill a
 	// queue: at line rate a line per datagram is a synchronous write to
 	// stderr per packet, on the goroutine that receives for all of them.
-	// An operator reads the counter, and the log line only has to point at it.
-	dropped atomic.Uint64
+	// An operator reads the counters, and the log line only has to point at them.
+	dropped [dropCauseCount]atomic.Uint64
 	// refused counts datagrams this node read and did not deliver because
 	// nothing here wanted them: too short to carry an SPI, zero length, cut by
 	// the kernel or with a control message it cut, naming an SPI no Mux holds,
@@ -123,12 +123,12 @@ type Hub struct {
 	// refused: an operator watching that number for a flood should not see it
 	// move because a peer is holding its mapping open.
 	keepalives atomic.Uint64
-	// reported is nanoseconds since started, which is read through time.Since
+	// reported is nanoseconds since started for each cause, which is read through time.Since
 	// so it comes from the monotonic clock: on the wall clock a step backwards
 	// silences the report for the length of the step. It starts one interval
 	// in the past, so the first drop is said out loud rather than swallowed by
 	// a hub that has only just opened.
-	reported atomic.Int64
+	reported [dropCauseCount]atomic.Int64
 	started  time.Time
 	// scanned is when an unknown ESP SPI last made the hub look for a mux whose destination sent it, on the clock reported reads
 	scanned atomic.Int64
@@ -163,11 +163,81 @@ type spiTables struct {
 	listen chan Unclaimed
 }
 
-// Dropped is how many inbound datagrams were refused because their session's
-// receive queue, its share of the receive storage or the whole receive storage
-// was full. It is the inbound counterpart of Peer.Dropped, and the only signal
-// that this node is behind on receive rather than losing packets on the wire.
-func (h *Hub) Dropped() uint64 { return h.dropped.Load() }
+// Dropped is the datagrams received for a session that the hub dropped, by the
+// check that dropped them. It is the inbound counterpart of Peer.Dropped, and
+// the only signal that this node is behind on receive rather than losing
+// packets on the wire.
+func (h *Hub) Dropped() Dropped {
+	count := func(cause dropCause) uint64 { return h.dropped[cause].Load() }
+	return Dropped{
+		SessionShare: count(dropSessionShare),
+		BorrowLimit:  count(dropBorrowLimit),
+		HubCeiling:   count(dropHubCeiling),
+		QueueFull:    count(dropQueueFull),
+		Closed:       count(dropClosed),
+		IKEQueue:     count(dropIKEQueue),
+	}
+}
+
+// Dropped counts the datagrams received for a session that its hub dropped, by the check that dropped them
+type Dropped struct {
+	// SessionShare is those past their session's share while the hub held too much of its budget to lend it more
+	SessionShare uint64
+	// BorrowLimit is those that would take their session past HeldBytes, the most one session holds
+	BorrowLimit uint64
+	// HubCeiling is those within their session's share past the hub's ceiling, twice its budget
+	HubCeiling uint64
+	// QueueFull is those of a batch their session's queue had no slot for
+	QueueFull uint64
+	// Closed is those of a batch for a session that closed before it was queued
+	Closed uint64
+	// IKEQueue is IKE datagrams their session's IKE queue had no room for
+	IKEQueue uint64
+}
+
+// dropCause is the check that dropped a datagram received for a session, in the order of Dropped's fields
+type dropCause int
+
+const (
+	dropSessionShare dropCause = iota
+	dropBorrowLimit
+	dropHubCeiling
+	dropQueueFull
+	dropClosed
+	dropIKEQueue
+	dropCauseCount
+)
+
+// dropCauses names each dropCause as the cause label of ranet3_receive_dropped_total does
+var dropCauses = [dropCauseCount]string{
+	dropSessionShare: "session_share",
+	dropBorrowLimit:  "borrow_limit",
+	dropHubCeiling:   "hub_ceiling",
+	dropQueueFull:    "queue_full",
+	dropClosed:       "closed",
+	dropIKEQueue:     "ike_queue",
+}
+
+// socketKind names the socket a receive loop reads, as a drop's log line does
+type socketKind string
+
+const (
+	// socketShared is a socket every peer shares
+	socketShared socketKind = "shared"
+	// socketPair is a socket connected to one peer
+	socketPair socketKind = "pair"
+)
+
+// drop is datagrams received for one mux that a check dropped, as noteDrop counts and reports them
+type drop struct {
+	cause  dropCause
+	mux    *Mux
+	socket socketKind
+	// datagrams is the datagrams dropped, buffers the receive buffers among theirs a batch of them would hold whole, and charge what the check that dropped them was asked to take
+	datagrams, buffers, charge int
+	// at is the mux's standing the check read
+	at standing
+}
 
 // Refused is how many inbound datagrams this node read and had nowhere to put:
 // see Hub.refused.
@@ -250,15 +320,18 @@ func (h *Hub) addRefusals(r *refusals) {
 // ignored.
 func (h *Hub) Keepalives() uint64 { return h.keepalives.Load() }
 
-// noteDrop counts refused datagrams and reports them at most once an interval.
-func (h *Hub) noteDrop(count int, reason string) {
-	total := h.dropped.Add(uint64(count))
+// noteDrop counts d's datagrams under its cause and reports the cause at most once an interval
+func (h *Hub) noteDrop(d drop) {
+	total := h.dropped[d.cause].Add(uint64(d.datagrams))
 	now := int64(time.Since(h.started))
-	last := h.reported.Load()
-	if now-last < int64(dropReportInterval) || !h.reported.CompareAndSwap(last, now) {
+	reported := &h.reported[d.cause]
+	last := reported.Load()
+	if now-last < int64(dropReportInterval) || !reported.CompareAndSwap(last, now) {
 		return
 	}
-	slog.Warn("transport refused datagrams because their session's receive queue, its share of the receive storage or the whole receive storage was full", "detail", reason, "dropped_total", total)
+	slog.Warn("transport dropped datagrams received for a session", "cause", dropCauses[d.cause], "peer", d.mux.peer(), "socket", string(d.socket),
+		"held", d.at.held, "share", d.at.share, "hub_held", d.at.hubHeld, "budget", h.receiveBudget(), "ceiling", h.ceiling(),
+		"datagrams", d.datagrams, "buffers", d.buffers, "charge", d.charge, "dropped_total", total)
 }
 
 // Unclaimed is one IKE datagram whose SPI belongs to no registered Mux, which
@@ -342,8 +415,14 @@ type espChain struct {
 	charge int
 	// marked says a datagram of the chain arrived with an outer ECN field other than Not-ECT
 	marked bool
-	// room is the charge the mux could still take, under its share or borrowed, when the read reached it, and refused counts the datagrams past it, which the chain does not hold
+	// at is the mux's standing when the read reached it, room the charge it could still take then, under its share or borrowed, and refused counts the datagrams past it, which the chain does not hold
+	at            standing
 	room, refused int
+	// cause is the check that refused the first datagram past room, asked the charge it was asked to take, and refusedBuffers the receive buffers of the datagrams past room, the last of them refusedBlock
+	cause          dropCause
+	asked          int
+	refusedBuffers int
+	refusedBlock   *rxBlock
 }
 
 // errUnprepared refuses a hub whose runtime names no Prepare, never read as one that does nothing,
@@ -368,13 +447,15 @@ func startHub(bind packetBind, fns []receiveFunc, port uint16, rt Runtime) *Hub 
 	h := &Hub{bind: bind, port: port, events: rt.Events, budget: rt.ReceiveBudget,
 		muxes: make(map[*Mux]struct{}), done: make(chan struct{}), started: time.Now(), retired: make(map[uint32]int64)}
 	h.tables.Store(&spiTables{ike: map[uint64]*Mux{}, esp: map[uint32]*Mux{}})
-	h.reported.Store(-int64(dropReportInterval))
+	for i := range h.reported {
+		h.reported[i].Store(-int64(dropReportInterval))
+	}
 	h.scanned.Store(-int64(invalidSPIInterval))
 	if p, ok := bind.(poisoner); ok {
 		h.pool.poison = p.poison
 	}
 	for _, fn := range fns {
-		go h.receiveLoop(fn, h.readFailed)
+		go h.receiveLoop(socketShared, fn, h.readFailed)
 	}
 	if connector, ok := bind.(pairConnector); ok {
 		h.pairs = &pairTable{connector: connector, events: rt.Events, pairs: make(map[pairKey]*pair)}
@@ -506,8 +587,8 @@ func (h *Hub) readFailed(err error) {
 	h.fail(fmt.Errorf("transport: read: %w", err))
 }
 
-// receiveLoop demultiplexes what fn reads until it fails, and then hands failed the error
-func (h *Hub) receiveLoop(fn receiveFunc, failed func(error)) {
+// receiveLoop demultiplexes what fn reads from socket until it fails, and then hands failed the error
+func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error)) {
 	batch := espSendBatch
 	bufs, sizes, eps, records := make([][]byte, batch), make([]int, batch), make([]Endpoint, batch), make([]receiveRecord, batch)
 	// demultiplexing records where each datagram goes and copies nothing
@@ -577,7 +658,8 @@ func (h *Hub) receiveLoop(fn receiveFunc, failed func(error)) {
 					if !ok {
 						k = len(chains)
 						chainOf[m] = k
-						chains = append(chains, espChain{mux: m, charge: batchBytes, room: m.room()})
+						at := m.standing()
+						chains = append(chains, espChain{mux: m, charge: batchBytes, at: at, room: h.room(at)})
 					}
 					c := &chains[k]
 					c.bytes += len(raw)
@@ -594,7 +676,15 @@ func (h *Hub) receiveLoop(fn receiveFunc, failed func(error)) {
 					}
 					// the mux takes the datagrams of the read that fit its room in the order they arrived and refuses those after
 					if c.refused != 0 || c.charge+cost > c.room {
+						if c.refused == 0 {
+							c.cause, _ = h.refuses(c.at, int64(c.charge+cost))
+							c.asked = c.charge + cost
+						}
 						c.refused++
+						if copies[i] == 0 && block != c.block && block != c.refusedBlock {
+							c.refusedBuffers++
+							c.refusedBlock = block
+						}
 						continue
 					}
 					prev[i], c.last = c.last, i
@@ -620,7 +710,7 @@ func (h *Hub) receiveLoop(fn receiveFunc, failed func(error)) {
 		// may be gone by the time this one gets there.
 		for _, pending := range ikeDatagrams {
 			if len(pending.mux.ikeCh) == cap(pending.mux.ikeCh) {
-				h.noteDrop(1, "an IKE SA's receive queue")
+				h.noteDrop(drop{cause: dropIKEQueue, mux: pending.mux, socket: socket, datagrams: 1, at: pending.mux.standing()})
 				continue
 			}
 			raw := bufs[pending.index][:sizes[pending.index]]
@@ -631,7 +721,7 @@ func (h *Hub) receiveLoop(fn receiveFunc, failed func(error)) {
 			select {
 			case pending.mux.ikeCh <- datagram:
 			default:
-				h.noteDrop(1, "an IKE SA's receive queue")
+				h.noteDrop(drop{cause: dropIKEQueue, mux: pending.mux, socket: socket, datagrams: 1, at: pending.mux.standing()})
 			}
 		}
 		// Counted as refused rather than dropped, on a responder as much as
@@ -660,13 +750,19 @@ func (h *Hub) receiveLoop(fn receiveFunc, failed func(error)) {
 			if p := m.pair.Load(); p != nil {
 				h.carry(p, c.bytes)
 			}
-			// tested before the batch takes a block, a copy or a pooled batch, so a refused chain leaves each block to the reader's next read
-			refused := c.refused
-			if c.count != 0 && (!m.hasRoomForESP(c.charge) || !m.dispatchESP(h.received(c, bufs, sizes, records, prev, copies))) {
-				refused += c.count
+			if c.refused != 0 {
+				h.noteDrop(drop{cause: c.cause, mux: m, socket: socket, datagrams: c.refused, buffers: c.refusedBuffers, charge: c.asked, at: c.at})
 			}
-			if refused != 0 {
-				h.noteDrop(refused, "a peer's ESP receive queue")
+			if c.count == 0 {
+				continue
+			}
+			// tested before the batch takes a block, a copy or a pooled batch, so a refused chain leaves each block to the reader's next read
+			cause, ok := m.hasRoomForESP(c.charge)
+			if ok {
+				cause, ok = m.dispatchESP(h.received(c, bufs, sizes, records, prev, copies))
+			}
+			if !ok {
+				h.noteDrop(drop{cause: cause, mux: m, socket: socket, datagrams: c.count, buffers: c.buffers(prev, copies, records), charge: c.charge, at: m.standing()})
 			}
 		}
 		// the read's datagrams, records, chains and IKE datagrams are cleared before the loop waits for the next read, so none keeps a block a batch released or a closed mux alive while the socket is quiet
@@ -679,6 +775,18 @@ func (h *Hub) receiveLoop(fn receiveFunc, failed func(error)) {
 		clear(ikeDatagrams)
 		ikeDatagrams = ikeDatagrams[:0]
 	}
+}
+
+// buffers counts the receive buffers c's datagrams are charged whole for, walking the chain, which only a drop's report does
+func (c *espChain) buffers(prev, copies []int, records []receiveRecord) int {
+	n := 0
+	var last *rxBlock
+	for j, i := c.count-1, c.last; j >= 0; j, i = j-1, prev[i] {
+		if block := records[i].block; copies[i] == 0 && block != last {
+			n, last = n+1, block
+		}
+	}
+	return n
 }
 
 // received is c's datagrams as a batch holding each copy copies names and a reference to each block the others lie in
@@ -793,32 +901,64 @@ type Mux struct {
 	released bool
 	// counted says m took an ESP SPI and counts in the hub's receiving until its close, under the hub's mu
 	counted bool
+	// name is the peer's name SetPeer gave, nil until it gave one
+	name atomic.Pointer[string]
+}
+
+// SetPeer names the peer m carries in the hub's log lines, which name m's endpoint until a session named it
+func (m *Mux) SetPeer(name string) { m.name.Store(&name) }
+
+// peer is the name SetPeer gave m, or its endpoint where it gave none
+func (m *Mux) peer() string {
+	if name := m.name.Load(); name != nil {
+		return *name
+	}
+	return m.Endpoint().String()
 }
 
 // hasRoomForESP is consulted before a batch takes its blocks. dispatchESP
 // still decides, while this keeps a batch that is about to be dropped anyway
 // from holding a block the reader could read into again.
-func (m *Mux) hasRoomForESP(charge int) bool {
-	limit, ok := m.limit(int64(charge))
-	return ok && len(m.espCh) < cap(m.espCh) && m.hub.held.Load()+int64(charge) <= limit
-}
-
-// limit is the most the hub may hold once m took charge more, the hub's ceiling while m stays within its share and its budget past it, and false where m would pass espHeldBytes
-func (m *Mux) limit(charge int64) (int64, bool) {
-	switch held := m.espHeld.Load(); {
-	case held+charge <= m.hub.share():
-		return m.hub.ceiling(), true
-	case held+charge <= espHeldBytes:
-		return m.hub.receiveBudget(), true
+// It reports the check that refuses the charge where one does.
+func (m *Mux) hasRoomForESP(charge int) (dropCause, bool) {
+	if len(m.espCh) >= cap(m.espCh) {
+		return dropQueueFull, false
 	}
-	return 0, false
+	cause, refused := m.hub.refuses(m.standing(), int64(charge))
+	return cause, !refused
 }
 
-// room is the receive storage m may still take, the most a charge may be that limit lets the hub take, below zero where m holds more than a share that fell since and the hub lends it nothing
+// standing is a mux's receive storage, its hub's and its share at one moment, which the bound decides a charge by
+type standing struct {
+	held, hubHeld, share int64
+}
+
+func (m *Mux) standing() standing {
+	return standing{held: m.espHeld.Load(), hubHeld: m.hub.held.Load(), share: m.hub.share()}
+}
+
+// limit is the most the hub may hold once a mux holding held of share took charge more, and the cause the bound refuses the charge for past it
+// the hub's ceiling while the mux stays within its share, its budget past the share, and no room at all where the mux would pass espHeldBytes
+func (h *Hub) limit(held, share, charge int64) (int64, dropCause) {
+	switch {
+	case held+charge <= share:
+		return h.ceiling(), dropHubCeiling
+	case held+charge <= espHeldBytes:
+		return h.receiveBudget(), dropSessionShare
+	}
+	return 0, dropBorrowLimit
+}
+
+// refuses reports whether the bound refuses a mux at at charge more, and the cause it refuses it for
+func (h *Hub) refuses(at standing, charge int64) (dropCause, bool) {
+	limit, cause := h.limit(at.held, at.share, charge)
+	return cause, at.hubHeld+charge > limit
+}
+
+// room is the receive storage a mux at at may still take, the most a charge may be that refuses lets through, below zero where the mux holds more than a share that fell since and the hub lends it nothing
 // a share is at most espHeldBytes and the budget half the ceiling, so the larger of the two terms is the one limit applies to that charge
-func (m *Mux) room() int {
-	held, hubHeld := m.espHeld.Load(), m.hub.held.Load()
-	return int(max(min(m.hub.share()-held, m.hub.ceiling()-hubHeld), min(espHeldBytes-held, m.hub.receiveBudget()-hubHeld)))
+func (h *Hub) room(at standing) int {
+	return int(max(min(at.share-at.held, h.ceiling()-at.hubHeld), min(espHeldBytes-at.held, h.receiveBudget()-at.hubHeld)))
 }
 
 // share is the receive storage one mux is kept, espHeldBytes or an even part of the budget among the hub's open muxes that took an ESP SPI where that is less,
@@ -864,24 +1004,30 @@ func (h *Hub) reserve(charge, limit int64) bool {
 // IPv6 receive loops and the gap would stall whichever emitter waits for it.
 // A dropped batch is freed at once, and a taken one charged to the mux and the hub before a worker can release it.
 // a closed mux takes none, since its Close gives back what its queue held under the same lock
-func (m *Mux) dispatchESP(batch *Received) bool {
+// it reports the check that refused a dropped batch
+func (m *Mux) dispatchESP(batch *Received) (dropCause, bool) {
 	m.espDispatchMu.Lock()
 	defer m.espDispatchMu.Unlock()
 	charge := int64(batch.charge)
-	if limit, ok := m.limit(charge); ok && !m.closed.Load() && m.hub.reserve(charge, limit) {
-		batch.ticket, batch.mux = m.espTicket, m
-		m.espHeld.Add(charge)
-		select {
-		case m.espCh <- batch:
-			m.espTicket++
-			return true
-		default:
-			m.espHeld.Add(-charge)
-			m.hub.held.Add(-charge)
+	cause := dropClosed
+	if !m.closed.Load() {
+		var limit int64
+		if limit, cause = m.hub.limit(m.espHeld.Load(), m.hub.share(), charge); m.hub.reserve(charge, limit) {
+			batch.ticket, batch.mux = m.espTicket, m
+			m.espHeld.Add(charge)
+			select {
+			case m.espCh <- batch:
+				m.espTicket++
+				return 0, true
+			default:
+				m.espHeld.Add(-charge)
+				m.hub.held.Add(-charge)
+				cause = dropQueueFull
+			}
 		}
 	}
 	batch.free()
-	return false
+	return cause, false
 }
 
 // releaseQueued releases each batch still queued for m's workers, which stop reading at its close
