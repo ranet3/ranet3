@@ -121,11 +121,10 @@ fields under `kernel`.
   and not sent (`unsent`), as [transit counters](metrics.md#transit-counters)
   gives, each above 0. `--json` carries them under `transit`.
 - `status` names on its `ESP` line the ESP packets in, those their sessions
-  dropped and the datagrams refused, and, each above 0, the datagrams dropped
-  because their session's receive queue, its share of the receive storage or the
-  whole receive storage was full, the packets marked CE and those of an unused
-  ECN combination. `--json` carries them under `esp`, as
-  [metrics](metrics.md#series) counts them.
+  dropped and the datagrams refused, and, each above 0, the datagrams dropped on
+  receive with the count of each [cause](metrics.md#dropped-on-receive) above 0,
+  the packets marked CE and those of an unused ECN combination. `--json` carries
+  them under `esp`, as [metrics](metrics.md#series) counts them.
 - `peers` reports `trust` as the source of generated peers from the held
   snapshot. A keyless node does not generate a dial target.
 - `status` on a node with `cap.egress` names, on its `Egress` line, the families
