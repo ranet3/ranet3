@@ -802,8 +802,10 @@ func (m *Mux) hasRoomForESP(charge int) bool {
 	return len(m.espCh) < cap(m.espCh) && m.espHeld.Load()+int64(charge) <= m.hub.share() && m.hub.held.Load()+int64(charge) <= m.hub.ceiling()
 }
 
-// room is the receive storage m may still take under its share, below zero where it holds more than a share that fell since
-func (m *Mux) room() int { return int(m.hub.share() - m.espHeld.Load()) }
+// room is the receive storage m may still take under its share and the hub's ceiling, below zero where it holds more than a share that fell since
+func (m *Mux) room() int {
+	return int(min(m.hub.share()-m.espHeld.Load(), m.hub.ceiling()-m.hub.held.Load()))
+}
 
 // share is the receive storage one mux may hold, espHeldBytes or an even part of the budget among the hub's open muxes that took an ESP SPI where that is less,
 // and never less than one receive buffer and its batch, so a datagram GRO coalesced into a whole buffer is taken however many muxes share the budget

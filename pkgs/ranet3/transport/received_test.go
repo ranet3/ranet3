@@ -405,3 +405,16 @@ func TestReceiveLoopHoldsNothingOfAReadWhileItWaits(t *testing.T) {
 		return 0, errScriptDone
 	}, func(error) {})
 }
+
+// a read's datagrams for a mux under its share are taken in order while they fit under the hub's ceiling too, so a hub near it takes the first of a read and refuses the rest instead of all of them
+func TestReadTakesWhatFitsUnderTheHubCeiling(t *testing.T) {
+	h, muxes := ecnHub(1)
+	h.held.Store(h.ceiling() - int64(batchBytes+smallestCopy))
+	var blocks []*rxBlock
+	h.receiveLoop(laidRead([][]byte{espTo(0, 0), espTo(0, 1)}, 1, &blocks), func(error) {})
+	batch := queued(t, muxes[0])
+	if got := len(batch.Packets()); got != 1 || h.Dropped() != 1 {
+		t.Fatalf("a hub with room for one copy and its batch took %d datagrams and refused %d, want the first taken and the second refused", got, h.Dropped())
+	}
+	batch.Release()
+}
