@@ -268,3 +268,28 @@ func TestReceiveBudgetOfTheHost(t *testing.T) {
 		}
 	}
 }
+
+// a hub's close gives back what every mux's queue held, as a mux's own close does, since no worker reads a queue once the hub has closed
+// the close of a mux its hub already closed returns at once, so nothing else would release them
+func TestHubCloseReleasesWhatItsMuxesQueued(t *testing.T) {
+	hub, peer, to := newBoundHub(t)
+	muxes := openBoundMuxes(t, hub, 2)
+	fillStalled(t, hub, peer, to, muxes)
+	if hub.held.Load() == 0 {
+		t.Fatal("the muxes queued nothing")
+	}
+	if err := hub.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for i, m := range muxes {
+		if err := m.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if held, queued := m.espHeld.Load(), len(m.espCh); held != 0 || queued != 0 {
+			t.Fatalf("mux %d holds %d bytes in %d batches after its hub closed", i, held, queued)
+		}
+	}
+	if held := hub.held.Load(); held != 0 {
+		t.Fatalf("the hub counts %d bytes once it and every mux closed", held)
+	}
+}

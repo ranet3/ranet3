@@ -493,6 +493,8 @@ func (h *Hub) fail(cause error) error {
 		for _, m := range muxes {
 			m.closed.Store(true)
 			m.closeDone(cause)
+			// the mux's own close returns at once on a mux the hub closed, so the hub gives back what its queue held
+			m.releaseQueued()
 		}
 	})
 	return h.closeErr
