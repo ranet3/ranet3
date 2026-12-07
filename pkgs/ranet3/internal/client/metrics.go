@@ -115,6 +115,7 @@ func (c *Client) Metrics(w io.Writer) {
 	c.renderPathMTU(w)
 	c.renderSenders(w)
 	c.renderReceiveCounters(w)
+	c.renderReceiveStorage(w)
 	c.renderPairSockets(w)
 	c.renderSegmentCounters(w)
 	c.renderTransitCounters(w)
@@ -490,6 +491,25 @@ func (c *Client) renderReceiveCounters(w io.Writer) {
 	fmt.Fprint(w, "# HELP ranet3_receive_keepalives_total Inbound RFC 3948 NAT keepalives, ignored on arrival.\n")
 	fmt.Fprint(w, "# TYPE ranet3_receive_keepalives_total counter\n")
 	fmt.Fprintf(w, "ranet3_receive_keepalives_total %d\n", c.hub.Keepalives())
+}
+
+// renderReceiveStorage writes the hub's receive storage against its bound, each count read once
+func (c *Client) renderReceiveStorage(w io.Writer) {
+	storage := c.hub.ReceiveStorage()
+	for _, gauge := range []struct {
+		name, help string
+		value      int64
+	}{
+		{"ranet3_receive_held_bytes", "Receive storage the batches queued for the sessions or on their way to the tun hold.", storage.Held},
+		{"ranet3_receive_held_peak_bytes", "The most receive storage the sessions held at once since startup.", storage.HeldPeak},
+		{"ranet3_receive_budget_bytes", "Receive storage the sessions share evenly, which a session past its share borrows from while the sessions hold at most it.", storage.Budget},
+		{"ranet3_receive_ceiling_bytes", "The most receive storage the sessions hold at once, twice the budget.", storage.Ceiling},
+		{"ranet3_receive_sessions", "Sessions that took an ESP SPI, among which the budget is shared.", storage.Sessions},
+	} {
+		fmt.Fprintf(w, "# HELP %s %s\n", gauge.name, gauge.help)
+		fmt.Fprintf(w, "# TYPE %s gauge\n", gauge.name)
+		fmt.Fprintf(w, "%s %d\n", gauge.name, gauge.value)
+	}
 }
 
 // renderPairSockets writes the sockets the hub holds connected to one busy peer each, under the prefix of their transport.pair events

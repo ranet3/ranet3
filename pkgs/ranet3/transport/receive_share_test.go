@@ -400,3 +400,26 @@ func TestDropReportNamesWhatTheReadRefused(t *testing.T) {
 		t.Fatalf("no line carries %q and %q:\n%s", fields, counts, logs.String())
 	}
 }
+
+// a hub reports the storage its sessions hold now and the most they held at once, a release lowering only the first, beside the budget, the ceiling and the sessions that share it
+func TestReceiveStorageCountsWhatIsHeldAndItsPeak(t *testing.T) {
+	const budget = 5 * espHeldBytes / 2
+	hub, loops, muxes := groHub(t, budget, burstSessions, 1)
+	for i := range 2 {
+		fillSession(loops[0], hub, i)
+	}
+	var held int64
+	for _, m := range muxes {
+		held += m.espHeld.Load()
+	}
+	if got := hub.ReceiveStorage(); got != (ReceiveStorage{Held: held, HeldPeak: held, Budget: budget, Ceiling: 2 * budget, Sessions: burstSessions}) {
+		t.Fatalf("a hub whose sessions hold %d bytes reports %+v", held, got)
+	}
+	gave := muxes[0].espHeld.Load()
+	if err := muxes[0].Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := hub.ReceiveStorage(); got != (ReceiveStorage{Held: held - gave, HeldPeak: held, Budget: budget, Ceiling: 2 * budget, Sessions: burstSessions - 1}) {
+		t.Fatalf("once a session holding %d of %d bytes closed the hub reports %+v", gave, held, got)
+	}
+}

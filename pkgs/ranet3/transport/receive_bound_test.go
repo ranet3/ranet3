@@ -256,10 +256,10 @@ func TestHubSharesTheBudgetItIsGiven(t *testing.T) {
 	if got, want := hub.share(), int64(budget/4); got != want {
 		t.Fatalf("4 muxes of a hub given %d bytes each have a share of %d, want %d", budget, got, want)
 	}
-	if got, want := hub.ReceiveHeldBytes(), int64(2*budget); got != want {
+	if got, want := hub.ReceiveStorage().Ceiling, int64(2*budget); got != want {
 		t.Fatalf("a hub given %d bytes holds at most %d, want %d", budget, got, want)
 	}
-	if got, want := (&Hub{}).ReceiveHeldBytes(), int64(2*receiveHeldBytes); got != want {
+	if got, want := (&Hub{}).ReceiveStorage().Ceiling, int64(2*receiveHeldBytes); got != want {
 		t.Fatalf("a hub given no budget holds at most %d bytes, want %d", got, want)
 	}
 }

@@ -140,8 +140,8 @@ type Hub struct {
 	unconfirmed map[uint32]uint64
 	// serial is the last serial a mux took, under mu
 	serial uint64
-	// held is the receive storage the batches dispatched to the hub's muxes and not yet released hold, at most the hub's ceiling
-	held atomic.Int64
+	// held is the receive storage the batches dispatched to the hub's muxes and not yet released hold, at most the hub's ceiling, and heldPeak the most it held
+	held, heldPeak atomic.Int64
 	// budget is the receive storage the hub's muxes share evenly, from its Runtime, written once at start
 	// each open mux that took an ESP SPI is kept an even part of it, at most espHeldBytes and at least one receive buffer and its batch
 	// a mux past its share borrows up to espHeldBytes only while the hub holds at most the budget, so storage no other mux uses goes to the one that needs it
@@ -978,9 +978,21 @@ func (h *Hub) receiveBudget() int64 {
 	return receiveHeldBytes
 }
 
-// ReceiveHeldBytes is the most receive storage all of the hub's muxes hold at once, counted as HeldBytes counts one mux's, twice the budget they share evenly
-// the node counts HeldBytes for each session it may hold in its own Go heap, and never more than this
-func (h *Hub) ReceiveHeldBytes() int64 { return h.ceiling() }
+// ReceiveStorage is a hub's receive storage, counted as HeldBytes counts one mux's
+type ReceiveStorage struct {
+	// Held counts the storage the batches dispatched to the hub's muxes and not yet released hold, and HeldPeak the most they held at once
+	Held, HeldPeak int64
+	// Budget counts the storage the muxes share evenly, and Ceiling the most they hold at once, twice the budget
+	// the node counts HeldBytes for each session it may hold in its own Go heap, and never more than Ceiling
+	Budget, Ceiling int64
+	// Sessions is how many open muxes took an ESP SPI, those the budget is shared among
+	Sessions int64
+}
+
+// ReceiveStorage reads the hub's receive storage, each count on its own
+func (h *Hub) ReceiveStorage() ReceiveStorage {
+	return ReceiveStorage{Held: h.held.Load(), HeldPeak: h.heldPeak.Load(), Budget: h.receiveBudget(), Ceiling: h.ceiling(), Sessions: h.receiving.Load()}
+}
 
 // ceiling is the most receive storage the hub's muxes hold at once, twice the budget, the shares within one and what muxes past theirs borrowed within the other
 func (h *Hub) ceiling() int64 { return 2 * h.receiveBudget() }
@@ -993,6 +1005,8 @@ func (h *Hub) reserve(charge, limit int64) bool {
 			return false
 		}
 		if h.held.CompareAndSwap(held, held+charge) {
+			for peak := h.heldPeak.Load(); held+charge > peak && !h.heldPeak.CompareAndSwap(peak, held+charge); peak = h.heldPeak.Load() {
+			}
 			return true
 		}
 	}

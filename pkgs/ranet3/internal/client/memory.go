@@ -77,11 +77,11 @@ func unlimited(given int64) bool {
 	return given <= 0 || given == math.MaxInt64
 }
 
-// NodeHeap is N, the most Go heap the node holds outside an exit: transport.HeldBytes for each session config and the trust document allow at once, the receive storage one mux's batches hold, at most the hub's ReceiveHeldBytes for all of them, and the mesh's pools
+// NodeHeap is N, the most Go heap the node holds outside an exit: transport.HeldBytes for each session config and the trust document allow at once, the receive storage one mux's batches hold, at most the hub's receive ceiling for all of them, and the mesh's pools
 // the socket buffers are the kernel's and not in it
 func (c *Client) NodeHeap() int64 {
 	view := c.serving.Load()
-	return nodeHeap(view.cfg, view.index, c.Mesh, c.hub.ReceiveHeldBytes())
+	return nodeHeap(view.cfg, view.index, c.Mesh, c.hub.ReceiveStorage().Ceiling)
 }
 
 func nodeHeap(cfg *config.Config, x *trustdoc.Index, mesh *netstack.Mesh, received int64) int64 {

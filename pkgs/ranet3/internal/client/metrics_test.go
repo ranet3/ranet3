@@ -554,6 +554,30 @@ func TestCookieAnswerMetricSurvivesResponderReload(t *testing.T) {
 	}
 }
 
+// the scrape carries the hub's receive storage against its bound, each gauge with its HELP and TYPE
+func TestMetricsRenderTheReceiveStorage(t *testing.T) {
+	c := testClient(t)
+	storage := c.hub.ReceiveStorage()
+	var out strings.Builder
+	c.renderReceiveStorage(&out)
+	for name, value := range map[string]int64{
+		"ranet3_receive_held_bytes":      storage.Held,
+		"ranet3_receive_held_peak_bytes": storage.HeldPeak,
+		"ranet3_receive_budget_bytes":    storage.Budget,
+		"ranet3_receive_ceiling_bytes":   storage.Ceiling,
+		"ranet3_receive_sessions":        storage.Sessions,
+	} {
+		for _, line := range []string{"# HELP " + name + " ", "# TYPE " + name + " gauge\n", fmt.Sprintf("\n%s %d\n", name, value)} {
+			if !strings.Contains(out.String(), line) {
+				t.Errorf("the scrape does not carry %q:\n%s", line, out.String())
+			}
+		}
+	}
+	if storage.Budget <= 0 || storage.Ceiling != 2*storage.Budget {
+		t.Errorf("the hub reports a budget of %d and a ceiling of %d, want a budget and twice it", storage.Budget, storage.Ceiling)
+	}
+}
+
 // receiveDropped is every datagram received for a session that hub dropped, whatever the check
 func receiveDropped(hub *transport.Hub) uint64 {
 	var total uint64
