@@ -4,7 +4,7 @@
 title: "The antispoof filter"
 description: "Dropping a mesh source that arrives from outside the mesh, carving an interface's own network out of the overlay, exempting what the operator names, and letting into the mesh only what this node owns."
 created: 2026-10-19
-updated: 2026-11-30
+updated: 2026-12-07
 order: 55
 ---
 
@@ -546,14 +546,15 @@ where [the translator](exit-nodes.md#the-nftables-chains) and
 
 | Chain       | Type     | Hook          | Priority          | Policy   | When                       |
 | ----------- | -------- | ------------- | ----------------- | -------- | -------------------------- |
-| `antispoof` | `filter` | `prerouting`  | -300 (`raw`)      | `accept` | where `overlay` is written |
+| `antispoof` | `filter` | `prerouting`  | -450              | `accept` | where `overlay` is written |
 | `entry`     | `filter` | `postrouting` | 110 (`srcnat`+10) | `accept` | every Linux node           |
 
 Prerouting comes before the routing decision, so a forged packet to one of this
-node's own addresses is dropped as well as one to forward. Priority `raw` comes
-after defragmentation and before conntrack, so a forged packet creates no
-conntrack entry. Each rule carries its spelling as its comment, which
-`nft list ruleset` shows: `accept via ranet3`, `drop ipv4 source @carved4`,
+node's own addresses is dropped as well as one to forward. Priority -450 comes
+before defragmentation and conntrack, so a fragment with a forged source is
+dropped before it waits for reassembly, and a forged packet creates no conntrack
+entry. Each rule carries its spelling as its comment, which `nft list ruleset`
+shows: `accept via ranet3`, `drop ipv4 source @carved4`,
 `accept via eth0 source 203.0.113.0/26`,
 `accept exempt via wl* source 203.0.113.64/26`,
 `drop ipv4 source 203.0.113.0/24`, `drop ipv6 entering the mesh`. Only the drops
