@@ -42,9 +42,11 @@ type routeInfo struct {
 	// is kept while unselected and cleared once a request is queued.
 	refreshAt time.Time
 	// smoothed is ms(R) of RFC 8966 Appendix A.3. It only damps selection and
-	// is never advertised.
-	smoothed   float64
-	smoothedAt time.Time
+	// is never advertised. smoothedCost is the cost the sample at smoothedAt
+	// read, which smooth takes to hold until the next sample.
+	smoothed     float64
+	smoothedAt   time.Time
+	smoothedCost uint16
 }
 
 // A selection is a value, independent of mutable candidate and neighbor state.
@@ -588,29 +590,31 @@ func (r *routeInfo) cost(n *neighborState, now time.Time, cost CostParams) uint1
 }
 
 // smooth maintains ms(R) of RFC 8966 Appendix A.3 as an exponentially smoothed
-// average of the route's metric. It runs on every selection pass, so the sample
-// interval is irregular and the decay is taken from elapsed time rather than
-// from a sample count.
+// average of the route's metric, sampled whenever selection weighs the route,
+// so at irregular intervals. The cost a sample reads is taken to hold until the
+// next sample: ms(R) decays toward it from that sample on, and the new cost
+// applies from the moment it is read. ms(R) at a given time is then the same
+// however often the route was sampled before it, so it does not depend on how
+// often other neighbors' packets reselect its prefix.
 //
 // An increase is not smoothed: ms(R) is the worst this route has been over the
 // last few time constants, a departure from Appendix A.3 the protocol
 // deviations page gives with its reason under Updates and requests.
 func (r *routeInfo) smooth(cost uint16, now time.Time, tau time.Duration) {
-	elapsed := now.Sub(r.smoothedAt)
-	switch {
-	// A cost at or above the running average is the unsmoothed increase the
-	// paragraph above describes, and the max on the last line already settles
-	// it at cost: with (smoothed - cost) <= 0 the damped value cannot exceed
-	// cost whatever the decay works out to. Taking it here is the same number
-	// without math.Exp, which selectRoute would otherwise run once per route
-	// per pass, and a converged mesh reports the same cost every time, so
-	// that is the steady state rather than a corner.
-	case r.smoothedAt.IsZero() || tau <= 0 || float64(cost) >= r.smoothed:
-		r.smoothed = float64(cost)
-	case elapsed > 0:
-		r.smoothed = float64(cost) + (r.smoothed-float64(cost))*math.Exp(-float64(elapsed)/float64(tau))
+	if r.smoothedAt.IsZero() || tau <= 0 {
+		r.smoothed, r.smoothedAt, r.smoothedCost = float64(cost), now, cost
+		return
 	}
-	r.smoothed, r.smoothedAt = max(r.smoothed, float64(cost)), now
+	// ms(R) never sits below the cost its last sample read, and at that cost
+	// it has nothing to decay toward. That skips math.Exp, which selectRoute
+	// would otherwise run once per route per pass, in the steady state, where
+	// a converged mesh reports the same cost every time.
+	if held := float64(r.smoothedCost); r.smoothed > held {
+		if elapsed := now.Sub(r.smoothedAt); elapsed > 0 {
+			r.smoothed = held + (r.smoothed-held)*math.Exp(-float64(elapsed)/float64(tau))
+		}
+	}
+	r.smoothed, r.smoothedAt, r.smoothedCost = max(r.smoothed, float64(cost)), now, cost
 }
 
 // starve asks n's origin for a seqno past the distance the source table holds

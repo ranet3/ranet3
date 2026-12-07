@@ -741,7 +741,8 @@ func TestRouteTableRefusesMorePrefixesThanItsLimit(t *testing.T) {
 // disagreement anywhere changes routing. Driven over the shapes a selection
 // pass produces (a first sample, a decay with no elapsed time, an
 // improvement, a degradation, and a zero tau) against the arithmetic written
-// out in full.
+// out in full, from every state a sample can leave: ms(R) at or above the cost
+// that sample read.
 func TestSmoothTakesTheShortcutOnlyWhereItAgrees(t *testing.T) {
 	reference := func(r routeInfo, cost uint16, now time.Time, tau time.Duration) float64 {
 		elapsed := now.Sub(r.smoothedAt)
@@ -749,7 +750,8 @@ func TestSmoothTakesTheShortcutOnlyWhereItAgrees(t *testing.T) {
 		case r.smoothedAt.IsZero() || tau <= 0:
 			r.smoothed = float64(cost)
 		case elapsed > 0:
-			r.smoothed = float64(cost) + (r.smoothed-float64(cost))*math.Exp(-float64(elapsed)/float64(tau))
+			held := float64(r.smoothedCost)
+			r.smoothed = held + (r.smoothed-held)*math.Exp(-float64(elapsed)/float64(tau))
 		}
 		return max(r.smoothed, float64(cost))
 	}
@@ -757,22 +759,27 @@ func TestSmoothTakesTheShortcutOnlyWhereItAgrees(t *testing.T) {
 	for _, tau := range []time.Duration{0, -time.Second, time.Millisecond, 12 * time.Second} {
 		for _, elapsed := range []time.Duration{-time.Second, 0, time.Nanosecond, time.Second, time.Hour} {
 			for _, smoothed := range []float64{0, 1, 41.5, 96, 65535} {
-				for _, cost := range []uint16{0, 1, 42, 96, 65535} {
-					for _, zero := range []bool{false, true} {
-						start := routeInfo{smoothed: smoothed, smoothedAt: base}
-						if zero {
-							start.smoothedAt = time.Time{}
-						}
-						now := base.Add(elapsed)
-						want := reference(start, cost, now, tau)
-						got := start
-						got.smooth(cost, now, tau)
-						if got.smoothed != want {
-							t.Fatalf("smooth(cost=%d, elapsed=%v, tau=%v, smoothed=%v, unset=%v) = %v, want %v",
-								cost, elapsed, tau, smoothed, zero, got.smoothed, want)
-						}
-						if !got.smoothedAt.Equal(now) {
-							t.Fatalf("smooth did not stamp the sample time")
+				for _, held := range []uint16{0, 1, 42, 96, 65535} {
+					if float64(held) > smoothed {
+						continue
+					}
+					for _, cost := range []uint16{0, 1, 42, 96, 65535} {
+						for _, zero := range []bool{false, true} {
+							start := routeInfo{smoothed: smoothed, smoothedAt: base, smoothedCost: held}
+							if zero {
+								start.smoothedAt = time.Time{}
+							}
+							now := base.Add(elapsed)
+							want := reference(start, cost, now, tau)
+							got := start
+							got.smooth(cost, now, tau)
+							if got.smoothed != want {
+								t.Fatalf("smooth(cost=%d, elapsed=%v, tau=%v, smoothed=%v, held=%d, unset=%v) = %v, want %v",
+									cost, elapsed, tau, smoothed, held, zero, got.smoothed, want)
+							}
+							if !got.smoothedAt.Equal(now) || got.smoothedCost != cost {
+								t.Fatalf("smooth did not stamp the sample time and cost")
+							}
 						}
 					}
 				}
