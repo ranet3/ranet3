@@ -140,6 +140,10 @@ type Hub struct {
 	unconfirmed map[uint32]uint64
 	// serial is the last serial a mux took, under mu
 	serial uint64
+	// held is the receive storage the batches dispatched to the hub's muxes and not yet released hold, at most receiveHeldBytes
+	held atomic.Int64
+	// open is how many muxes muxes holds, written under mu and read without it
+	open atomic.Int64
 }
 
 // spiTables maps each registered SPI to its mux, for the receive loops to demultiplex by
@@ -326,11 +330,13 @@ type Datagram struct {
 type espChain struct {
 	mux                *Mux
 	last, count, bytes int
-	// block is the receive buffer of the chain's last datagram not copied, and charge the size of each copy and of each distinct such buffer, which counts them exactly since a buffer's datagrams are consecutive in a read
+	// block is the receive buffer of the chain's last datagram not copied, and charge the batch's own size and the size of each copy and of each distinct such buffer, which counts them exactly since a buffer's datagrams are consecutive in a read
 	block  *rxBlock
 	charge int
 	// marked says a datagram of the chain arrived with an outer ECN field other than Not-ECT
 	marked bool
+	// room is the charge the mux had left under its share when the read reached it, and refused counts the datagrams past it, which the chain does not hold
+	room, refused int
 }
 
 // errUnprepared refuses a hub whose runtime names no Prepare, never read as one that does nothing,
@@ -402,6 +408,7 @@ func (h *Hub) newMux(endpoint Endpoint, dialed bool) (*Mux, error) {
 	h.serial++
 	m.serial = h.serial
 	h.muxes[m] = struct{}{}
+	h.open.Add(1)
 	h.mu.Unlock()
 	return m, nil
 }
@@ -476,6 +483,7 @@ func (h *Hub) fail(cause error) error {
 		}
 		h.tables.Store(&spiTables{ike: map[uint64]*Mux{}, esp: map[uint32]*Mux{}, listen: h.tables.Load().listen})
 		h.muxes = make(map[*Mux]struct{})
+		h.open.Store(0)
 		h.mu.Unlock()
 		for _, m := range muxes {
 			m.closed.Store(true)
@@ -526,8 +534,7 @@ func (h *Hub) receiveLoop(fn receiveFunc, failed func(error)) {
 		// a batch's first unknown ESP SPI alone reads the clock and the last look, since the hub looks at most once an interval
 		looked := false
 		// one load for the whole batch, under no lock
-		// a mux that closes after this load can still be handed this batch
-		// nobody reads that mux's queues any more, and the collector frees the batch with the mux
+		// a mux that closes after this load refuses this batch at dispatch
 		tables := h.tables.Load()
 		for i := range n {
 			raw := bufs[i][:sizes[i]]
@@ -568,11 +575,9 @@ func (h *Hub) receiveLoop(fn receiveFunc, failed func(error)) {
 					if !ok {
 						k = len(chains)
 						chainOf[m] = k
-						chains = append(chains, espChain{mux: m})
+						chains = append(chains, espChain{mux: m, charge: batchBytes, room: m.room()})
 					}
 					c := &chains[k]
-					prev[i], c.last = c.last, i
-					c.count++
 					c.bytes += len(raw)
 					// a block's datagrams are consecutive in a read, so one whose neighbors lie in other blocks is the only one of its block the read hands out
 					// a copy charges its mux the copy's size, where a read of one datagram a buffer would otherwise pin a whole buffer for each
@@ -581,11 +586,20 @@ func (h *Hub) receiveLoop(fn receiveFunc, failed func(error)) {
 					if (i == 0 || records[i-1].block != block) && (i == n-1 || records[i+1].block != block) {
 						copies[i] = copySize(len(raw))
 					}
-					if copies[i] != 0 {
-						c.charge += copies[i]
-					} else if block != c.block {
+					cost := copies[i]
+					if cost == 0 && block != c.block {
+						cost = len(block.data)
+					}
+					// the mux takes the datagrams of the read that fit its room in the order they arrived and refuses those after
+					if c.refused != 0 || c.charge+cost > c.room {
+						c.refused++
+						continue
+					}
+					prev[i], c.last = c.last, i
+					c.count++
+					c.charge += cost
+					if copies[i] == 0 {
 						c.block = block
-						c.charge += len(block.data)
 					}
 					c.marked = c.marked || records[i].ecn != packet.NotECT
 				} else {
@@ -645,8 +659,12 @@ func (h *Hub) receiveLoop(fn receiveFunc, failed func(error)) {
 				h.carry(p, c.bytes)
 			}
 			// tested before the batch takes a block, a copy or a pooled batch, so a refused chain leaves each block to the reader's next read
-			if !m.hasRoomForESP(c.charge) || !m.dispatchESP(h.received(c, bufs, sizes, records, prev, copies)) {
-				h.noteDrop(c.count, "a peer's ESP receive queue")
+			refused := c.refused
+			if c.count != 0 && (!m.hasRoomForESP(c.charge) || !m.dispatchESP(h.received(c, bufs, sizes, records, prev, copies))) {
+				refused += c.count
+			}
+			if refused != 0 {
+				h.noteDrop(refused, "a peer's ESP receive queue")
 			}
 		}
 	}
@@ -768,19 +786,42 @@ type Mux struct {
 // still decides, while this keeps a batch that is about to be dropped anyway
 // from holding a block the reader could read into again.
 func (m *Mux) hasRoomForESP(charge int) bool {
-	return len(m.espCh) < cap(m.espCh) && m.espHeld.Load()+int64(charge) <= espHeldBytes
+	return len(m.espCh) < cap(m.espCh) && m.espHeld.Load()+int64(charge) <= m.hub.share() && m.hub.held.Load()+int64(charge) <= receiveHeldBytes
+}
+
+// room is the receive storage m may still take under its share, below zero where it holds more than a share that fell since
+func (m *Mux) room() int { return int(m.hub.share() - m.espHeld.Load()) }
+
+// share is the receive storage one mux may hold, espHeldBytes or an even part of receiveHeldBytes among the hub's muxes where that is less
+// a mux at its share takes nothing more until its consumer releases, so while every mux keeps to the share of the moment, one under it finds room under receiveHeldBytes whatever the others hold
+func (h *Hub) share() int64 {
+	return min(espHeldBytes, receiveHeldBytes/max(1, h.open.Load()))
+}
+
+// reserve takes charge of the hub's bound if it fits, and reports whether it did
+func (h *Hub) reserve(charge int64) bool {
+	for {
+		held := h.held.Load()
+		if held+charge > receiveHeldBytes {
+			return false
+		}
+		if h.held.CompareAndSwap(held, held+charge) {
+			return true
+		}
+	}
 }
 
 // dispatchESP hands one demultiplexed batch to this peer's receive queue under
 // the ticket that fixes its order, and reports whether the queue took it. A
 // dropped batch consumes no ticket, because a hub may have separate IPv4 and
 // IPv6 receive loops and the gap would stall whichever emitter waits for it.
-// A dropped batch is freed at once, and a taken one charged before a worker can release it.
+// A dropped batch is freed at once, and a taken one charged to the mux and the hub before a worker can release it.
+// a closed mux takes none, since its Close gives back what its queue held under the same lock
 func (m *Mux) dispatchESP(batch *Received) bool {
 	m.espDispatchMu.Lock()
 	defer m.espDispatchMu.Unlock()
 	charge := int64(batch.charge)
-	if m.espHeld.Load()+charge <= espHeldBytes {
+	if !m.closed.Load() && m.espHeld.Load()+charge <= m.hub.share() && m.hub.reserve(charge) {
 		batch.ticket, batch.mux = m.espTicket, m
 		m.espHeld.Add(charge)
 		select {
@@ -789,10 +830,26 @@ func (m *Mux) dispatchESP(batch *Received) bool {
 			return true
 		default:
 			m.espHeld.Add(-charge)
+			m.hub.held.Add(-charge)
 		}
 	}
 	batch.free()
 	return false
+}
+
+// releaseQueued releases each batch still queued for m's workers, which stop reading at its close
+// a batch left for the collector would give its charge back to neither the mux nor the hub
+func (m *Mux) releaseQueued() {
+	m.espDispatchMu.Lock()
+	defer m.espDispatchMu.Unlock()
+	for {
+		select {
+		case batch := <-m.espCh:
+			batch.Release()
+		default:
+			return
+		}
+	}
 }
 
 func dialOn(h *Hub, remoteIP net.IP, remotePort int) (*Mux, error) {
@@ -1191,10 +1248,14 @@ func (m *Mux) Close() error {
 		}
 	}
 	m.hub.tables.Store(&next)
-	delete(m.hub.muxes, m)
+	if _, held := m.hub.muxes[m]; held {
+		delete(m.hub.muxes, m)
+		m.hub.open.Add(-1)
+	}
 	m.hub.mu.Unlock()
 	m.leavePair()
 	m.closeDone(ErrClosed)
+	m.releaseQueued()
 	// a refused last release must retain a retry owner even after this mux
 	// is gone, until the hub's close ends the retry
 	if err := m.Fragment(false); err != nil {

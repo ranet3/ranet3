@@ -77,7 +77,7 @@ func unlimited(given int64) bool {
 	return given <= 0 || given == math.MaxInt64
 }
 
-// NodeHeap is N, the most Go heap the node holds outside an exit: transport.HeldBytes for each session config and the trust document allow at once, the receive storage one mux's batches hold, and the mesh's pools
+// NodeHeap is N, the most Go heap the node holds outside an exit: transport.HeldBytes for each session config and the trust document allow at once, the receive storage one mux's batches hold, at most transport.ReceiveHeldBytes for all of them, and the mesh's pools
 // the socket buffers are the kernel's and not in it
 func (c *Client) NodeHeap() int64 {
 	view := c.serving.Load()
@@ -85,7 +85,7 @@ func (c *Client) NodeHeap() int64 {
 }
 
 func nodeHeap(cfg *config.Config, x *trustdoc.Index, mesh *netstack.Mesh) int64 {
-	return int64(pathCeiling(cfg, x))*transport.HeldBytes + mesh.PoolBytes()
+	return min(int64(pathCeiling(cfg, x))*transport.HeldBytes, transport.ReceiveHeldBytes) + mesh.PoolBytes()
 }
 
 // pathCeiling is the most sessions cfg and x allow at once, one a path: each local endpoint with each endpoint of every other node x names where link.listen is on, since any of them may dial in, else the paths this node dials

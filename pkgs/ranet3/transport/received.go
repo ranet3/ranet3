@@ -5,8 +5,10 @@ package transport
 
 import (
 	"math/bits"
+	"runtime"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"ranet3.com/pkgs/ranet3/internal/packet"
 )
@@ -98,7 +100,7 @@ type Received struct {
 	// ecn holds the outer ECN field of each packet, nil when every one arrived Not-ECT
 	ecn    []packet.ECN
 	blocks []*rxBlock
-	// charge is the receive storage this batch holds against its mux's bound, each buffer it holds a view of counted whole
+	// charge is the receive storage this batch holds against its mux's share and its hub's bound, batchBytes for itself and each buffer it holds a view of counted whole
 	charge int
 	mux    *Mux
 	pool   *blockPool
@@ -106,6 +108,22 @@ type Received struct {
 	packetSlots [espSendBatch][]byte
 	ecnSlots    [espSendBatch]packet.ECN
 	blockSlots  [espSendBatch]*rxBlock
+}
+
+// batchBytes counts the receive storage one batch holds for itself, the slots of a whole read beside its fields, at the size class the allocator gives it
+// a queue of batches of one small datagram each holds more in its batches than in their copies
+var batchBytes = sizeClass(int(unsafe.Sizeof(Received{})))
+
+// sizeClass is the size the allocator gives an object of size bytes, the least of the classes it reports that holds it, or size past them
+func sizeClass(size int) int {
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	for _, class := range stats.BySize {
+		if int(class.Size) >= size {
+			return int(class.Size)
+		}
+	}
+	return size
 }
 
 func (p *blockPool) batch() *Received {
@@ -125,9 +143,11 @@ func (r *Received) Packets() [][]byte { return r.packets }
 // ECN is the outer ECN field of each packet, nil when every one arrived Not-ECT
 func (r *Received) ECN() []packet.ECN { return r.ecn }
 
-// Release gives back the batch's share of its mux's bound and its hold on each receive buffer
+// Release gives back the batch's charge to its mux and its hub and its hold on each receive buffer
 func (r *Received) Release() {
-	r.mux.espHeld.Add(-int64(r.charge))
+	charge := int64(r.charge)
+	r.mux.espHeld.Add(-charge)
+	r.mux.hub.held.Add(-charge)
 	r.free()
 }
 

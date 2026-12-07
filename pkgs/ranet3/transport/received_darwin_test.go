@@ -124,8 +124,8 @@ func TestDarwinCopiesEachDatagramOutOfItsBlock(t *testing.T) {
 	if len(packet) != 1400 || binary.BigEndian.Uint32(packet[4:]) != 1 || &packet[0] == &block.data[0] {
 		t.Fatalf("the datagram of 1400 bytes reads %d bytes numbered %d, in its block %v", len(packet), binary.BigEndian.Uint32(packet[4:]), &packet[0] == &block.data[0])
 	}
-	if len(batch.blocks) != 1 || len(batch.blocks[0].data) != 2048 || batch.charge != 2048 {
-		t.Errorf("the batch holds %d buffers and is charged %d, want one copy of 2048 bytes charged at its size", len(batch.blocks), batch.charge)
+	if len(batch.blocks) != 1 || len(batch.blocks[0].data) != 2048 || batch.charge != batchBytes+2048 {
+		t.Errorf("the batch holds %d buffers and is charged %d, want one copy of 2048 bytes charged at its size beside the batch itself", len(batch.blocks), batch.charge)
 	}
 	if got := block.refs.Load(); got != 1 {
 		t.Errorf("the block the datagram was read into counts %d references, want the reader's alone", got)

@@ -80,27 +80,37 @@ func (m *poolModel) dispatch(muxes []int, tags []uint32, sizes []int, blocks []*
 		if m.closed[mux] {
 			continue
 		}
-		var batch modelBatch
+		// the mux takes the datagrams that fit beside what it holds in the order they came and refuses the rest, the batch charged itself too
+		batch := modelBatch{charge: batchBytes}
 		var last *byte
+		refused := 0
 		for i := range muxes {
 			if muxes[i] != mux {
 				continue
 			}
-			batch.tags = append(batch.tags, tags[i])
 			alone := !slices.Contains(blocks[:i], blocks[i]) && !slices.Contains(blocks[i+1:], blocks[i])
-			if size := modelCopy(sizes[i]); alone && size != 0 {
-				batch.charge += size
+			cost, size := 0, modelCopy(sizes[i])
+			switch {
+			case alone && size != 0:
+				cost = size
+			case blocks[i] != last:
+				cost = readBufferSize
+			}
+			if refused != 0 || m.charge[mux]+batch.charge+cost > espHeldBytes {
+				refused++
 				continue
 			}
-			if blocks[i] != last {
+			batch.tags = append(batch.tags, tags[i])
+			batch.charge += cost
+			if cost == readBufferSize {
 				batch.blocks, last = append(batch.blocks, blocks[i]), blocks[i]
-				batch.charge += readBufferSize
 			}
 		}
+		m.dropped += uint64(refused)
 		if len(batch.tags) == 0 {
 			continue
 		}
-		if len(m.queues[mux]) == espChanSize || m.charge[mux]+batch.charge > espHeldBytes {
+		if len(m.queues[mux]) == espChanSize {
 			m.dropped += uint64(len(batch.tags))
 			continue
 		}
@@ -141,7 +151,7 @@ func tagsOf(packets [][]byte) []uint32 {
 // after every step each datagram a consumer holds still carries its tag, each block counts the reader where it is a message's buffer and each live batch with a datagram in it not copied,
 // and each mux holds the model's charge, at most espHeldBytes, and the hub dropped what the model did
 // a read goes only into blocks no live batch holds, and a message keeps a block no live batch holds
-// once every batch of an open mux is released, each block counts the reader and the batches closed muxes kept, and each open mux holds nothing
+// a mux's close releases the batches its queue held, and once every batch is released, each block counts the reader alone and each open mux holds nothing
 func TestReceiveBuffersAgainstAModel(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		network := NewMemoryNetwork()
@@ -321,7 +331,11 @@ func TestReceiveBuffersAgainstAModel(t *testing.T) {
 				case 5:
 					mux := hegel.Draw(ht, hegel.Integers(0, poolMuxes-1))
 					_ = muxes[mux].Close()
-					model.closed[mux] = true
+					// a closing mux gives back what its queue held, which no worker reads any more
+					for _, batch := range model.queues[mux] {
+						model.release(mux, batch)
+					}
+					model.queues[mux], model.closed[mux] = nil, true
 				}
 			}
 			check(step)
@@ -356,16 +370,16 @@ func TestReceiveBuffersAgainstAModel(t *testing.T) {
 
 // one mux's held receive storage against the bound, over reads it never releases, of drawn datagram sizes laid a drawn number to a block
 // a block of several datagrams is counted whole, and a datagram alone in its block goes into a copy counted at its size, the least power of two of 2 KiB or more that holds it
-// a read's batch is taken exactly while its charge fits under espHeldBytes beside what the mux holds, and a refused read's blocks count the reader alone, as does a block whose one datagram was copied
+// a read's blocks are taken in order while the batch, charged itself and them, fits under espHeldBytes beside what the mux holds, and a refused block counts the reader alone, as does a block whose one datagram was copied
 // so datagrams of a few bytes each in a block of its own hold no block and no more than espHeldBytes / 2 KiB copies, and those sharing blocks no more than espHeldBytes / readBufferSize blocks
 func TestHeldStorageAgainstTheBound(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		h, muxes := ecnHub(1)
 		type laid struct {
 			blocks []*rxBlock
-			// alone says the block of that index holds one datagram
+			// alone says the block of that index holds one datagram, and taken how many blocks from the first the mux took
 			alone []bool
-			taken bool
+			taken int
 		}
 		// enough reads that blocks of two datagrams each pass the bound
 		reads := make([]laid, hegel.Draw(ht, pbt.Spanning(1, 16)))
@@ -380,34 +394,36 @@ func TestHeldStorageAgainstTheBound(t *testing.T) {
 			}
 			total += count
 			h.receiveLoop(laidRead(datagrams, perBlock, &reads[i].blocks), func(error) {})
-			charge, alone := 0, 0
+			charge, alone := batchBytes, 0
 			for k := range reads[i].blocks {
 				one := min((k+1)*perBlock, count)-k*perBlock == 1
 				reads[i].alone = append(reads[i].alone, one)
+				cost := readBufferSize
 				if one {
-					charge, alone = charge+2048, alone+1
-				} else {
-					charge += readBufferSize
+					cost = 2048
+				}
+				if reads[i].taken != k || held+charge+cost > espHeldBytes {
+					continue
+				}
+				charge, reads[i].taken = charge+cost, k+1
+				if one {
+					alone++
 				}
 			}
-			reads[i].taken = held+charge <= espHeldBytes
-			if reads[i].taken {
+			if reads[i].taken != 0 {
 				held, taken, copies = held+charge, taken+1, copies+alone
 			}
 			if got := len(muxes[0].espCh); got != taken {
 				ht.Fatalf("read %d of %d blocks left the mux %d batches, want %d", i, len(reads[i].blocks), got, taken)
 			}
-			if reads[i].taken {
-				continue
-			}
-			// a refused read's blocks go back to the pool once checked, so the reads after take them again
-			for _, block := range reads[i].blocks {
+			// a refused block goes back to the pool once checked, so the reads after take it again
+			for _, block := range reads[i].blocks[reads[i].taken:] {
 				if got := block.refs.Load(); got != 1 {
-					ht.Fatalf("a block of refused read %d counts %d references, want the reader's", i, got)
+					ht.Fatalf("a refused block of read %d counts %d references, want the reader's", i, got)
 				}
 				block.release()
 			}
-			reads[i].blocks, reads[i].alone = nil, nil
+			reads[i].blocks, reads[i].alone = reads[i].blocks[:reads[i].taken], reads[i].alone[:reads[i].taken]
 		}
 		if got := muxes[0].espHeld.Load(); got != int64(held) || got > espHeldBytes {
 			ht.Fatalf("the mux holds %d bytes, want %d", got, held)
@@ -416,11 +432,11 @@ func TestHeldStorageAgainstTheBound(t *testing.T) {
 		for i, read := range reads {
 			for k, block := range read.blocks {
 				want := int32(1)
-				if read.taken && !read.alone[k] {
+				if !read.alone[k] {
 					want, blocks = 2, blocks+1
 				}
 				if got := block.refs.Load(); got != want {
-					ht.Fatalf("block %d of read %d, taken %v, alone %v, counts %d references, want %d", k, i, read.taken, read.alone[k], got, want)
+					ht.Fatalf("taken block %d of read %d, alone %v, counts %d references, want %d", k, i, read.alone[k], got, want)
 				}
 			}
 		}

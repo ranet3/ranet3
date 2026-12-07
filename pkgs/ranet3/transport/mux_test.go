@@ -203,7 +203,7 @@ func TestSendOnAClosedMuxAnswersErrClosed(t *testing.T) {
 
 func TestConcurrentESPReceiveCarriesDispatchOrder(t *testing.T) {
 	var pool blockPool
-	m := &Mux{espCh: make(chan *Received, 2), done: make(chan struct{})}
+	m := &Mux{hub: &Hub{}, espCh: make(chan *Received, 2), done: make(chan struct{})}
 	if !m.dispatchESP(testBatch(&pool, []byte("first"))) || !m.dispatchESP(testBatch(&pool, []byte("second"))) {
 		t.Fatal("dispatch unexpectedly dropped a batch")
 	}
@@ -239,7 +239,7 @@ func TestConcurrentESPReceiveCarriesDispatchOrder(t *testing.T) {
 
 func TestDroppedESPBatchDoesNotLeaveTicketGap(t *testing.T) {
 	var pool blockPool
-	m := &Mux{espCh: make(chan *Received, 1), done: make(chan struct{})}
+	m := &Mux{hub: &Hub{}, espCh: make(chan *Received, 1), done: make(chan struct{})}
 	if !m.dispatchESP(testBatch(&pool, []byte("accepted"))) {
 		t.Fatal("first dispatch was dropped")
 	}
@@ -685,7 +685,7 @@ func TestHubDoneIsClosedOnFailure(t *testing.T) {
 // holds a view of up to espSendBatch receive buffers.
 func TestESPReceiveQueueIsBoundedInBytes(t *testing.T) {
 	var pool blockPool
-	m := &Mux{espCh: make(chan *Received, espChanSize), done: make(chan struct{})}
+	m := &Mux{hub: &Hub{}, espCh: make(chan *Received, espChanSize), done: make(chan struct{})}
 	packet := make([]byte, 1)
 	held, accepted := 0, 0
 	for range espChanSize {
@@ -847,7 +847,7 @@ func TestEachESPByteBoundRefusesOnItsOwn(t *testing.T) {
 	packet := make([]byte, 1)
 	t.Run("dispatchESP", func(t *testing.T) {
 		var pool blockPool
-		m := &Mux{espCh: make(chan *Received, espChanSize), done: make(chan struct{})}
+		m := &Mux{hub: &Hub{}, espCh: make(chan *Received, espChanSize), done: make(chan struct{})}
 		accepted := 0
 		// Deliberately not consulting hasRoomForESP: this is the check that
 		// has to hold on its own.
@@ -865,7 +865,7 @@ func TestEachESPByteBoundRefusesOnItsOwn(t *testing.T) {
 		}
 	})
 	t.Run("hasRoomForESP", func(t *testing.T) {
-		m := &Mux{espCh: make(chan *Received, espChanSize), done: make(chan struct{})}
+		m := &Mux{hub: &Hub{}, espCh: make(chan *Received, espChanSize), done: make(chan struct{})}
 		// Charged the way a queued batch charges it, without going through
 		// dispatchESP, so only the check before the blocks can notice.
 		m.espHeld.Store(espHeldBytes - readBufferSize)

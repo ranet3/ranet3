@@ -105,9 +105,9 @@ func fillAndClose(t *testing.T, hub *Hub, peer *MemoryConn, to *net.UDPAddr, rep
 			t.Fatal(err)
 		}
 	}
-	// each datagram is either charged to the queue or refused
+	// each datagram is either charged to the queue or refused, and each batch the queue holds charged its own size too
 	waitClosedMux(t, "the receive loop to take every datagram", func() bool {
-		return m.espHeld.Load()+int64(hub.Dropped()-dropped)*readBufferSize == sent*readBufferSize
+		return m.espHeld.Load()-int64(len(m.espCh)*batchBytes)+int64(hub.Dropped()-dropped)*readBufferSize == sent*readBufferSize
 	})
 	if hub.Dropped() == dropped {
 		t.Fatal("the queue took every datagram, so it never filled")

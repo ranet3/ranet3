@@ -5,9 +5,11 @@ package transport
 
 import (
 	"encoding/binary"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
+	"unsafe"
 
 	"ranet3.com/pkgs/ranet3/internal/packet"
 )
@@ -85,8 +87,8 @@ func TestReceivedHoldsEachBlockOnce(t *testing.T) {
 	}
 	for i, m := range muxes {
 		batch := queued(t, m)
-		if got, want := batch.charge, 2*readBufferSize; got != want {
-			t.Errorf("mux %d's batch is charged %d, want both its blocks whole, %d", i, got, want)
+		if got, want := batch.charge, batchBytes+2*readBufferSize; got != want {
+			t.Errorf("mux %d's batch is charged %d, want itself and both its blocks whole, %d", i, got, want)
 		}
 		batch.Release()
 		if got := m.espHeld.Load(); got != 0 {
@@ -114,7 +116,7 @@ func TestDatagramAloneInItsBlockIsCopied(t *testing.T) {
 	var blocks []*rxBlock
 	h.receiveLoop(laidRead(datagrams, 1, &blocks), func(error) {})
 	batch := queued(t, muxes[0])
-	charge := 0
+	charge := batchBytes
 	for i, packet := range batch.Packets() {
 		inBlock := &packet[0] == &blocks[i].data[0]
 		if inBlock != (copies[i] == 0) || !slices.Equal(packet, datagrams[i]) {
@@ -190,8 +192,8 @@ func TestDatagramsSharingABlockAreNotCopied(t *testing.T) {
 		if packet := batch.Packets()[0]; &packet[0] != &blocks[0].data[i*8] {
 			t.Errorf("the datagram of mux %d was copied out of the block it shares", i)
 		}
-		if batch.charge != readBufferSize {
-			t.Errorf("the batch of mux %d is charged %d, want the block whole", i, batch.charge)
+		if batch.charge != batchBytes+readBufferSize {
+			t.Errorf("the batch of mux %d is charged %d, want itself and the block whole", i, batch.charge)
 		}
 		defer batch.Release()
 	}
@@ -265,9 +267,9 @@ func TestRefusedChainHoldsNoBlock(t *testing.T) {
 // a receive loop of the other family may take the room hasRoomForESP saw in the mux's held storage, or the last slot of its queue
 func TestRefusedDispatchFreesTheBatch(t *testing.T) {
 	var pool blockPool
-	short := &Mux{espCh: make(chan *Received, espChanSize), done: make(chan struct{})}
+	short := &Mux{hub: &Hub{}, espCh: make(chan *Received, espChanSize), done: make(chan struct{})}
 	short.espHeld.Store(espHeldBytes - readBufferSize + 1)
-	full := &Mux{espCh: make(chan *Received, 1), done: make(chan struct{})}
+	full := &Mux{hub: &Hub{}, espCh: make(chan *Received, 1), done: make(chan struct{})}
 	if !full.dispatchESP(testBatch(&pool, []byte("first"))) {
 		t.Fatal("the first batch was refused")
 	}
@@ -350,4 +352,35 @@ func TestRefillReplacesOnlyAHeldBlock(t *testing.T) {
 	if got := kept.refs.Load(); got != 1 {
 		t.Errorf("the held block holds %d references once the reader let go of it, want the batch's", got)
 	}
+}
+
+// a batch is charged the size class the allocator puts a Received in, so a Received that outgrows the class it is charged,
+// or one the allocator places in a larger class for a header of its own, fails here instead of holding more than the bound counts
+func TestBatchIsChargedTheClassItIsAllocatedIn(t *testing.T) {
+	if size := int(unsafe.Sizeof(Received{})); batchBytes < size {
+		t.Fatalf("a batch of %d bytes is charged %d", size, batchBytes)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	class := -1
+	for i, c := range before.BySize {
+		if int(c.Size) == batchBytes {
+			class = i
+		}
+	}
+	if class < 0 {
+		t.Fatalf("the allocator reports no class of %d bytes, the charge of a batch", batchBytes)
+	}
+	const n = 256
+	pool := &blockPool{}
+	batches := make([]*Received, n)
+	for i := range batches {
+		batches[i] = pool.batch()
+	}
+	// ReadMemStats flushes each P's cache first, so the count holds every allocation made before it
+	runtime.ReadMemStats(&after)
+	if got := after.BySize[class].Mallocs - before.BySize[class].Mallocs; got < n {
+		t.Fatalf("%d batches the pool made took %d allocations of the %d-byte class each is charged, want all of them there", n, got, batchBytes)
+	}
+	runtime.KeepAlive(batches)
 }
