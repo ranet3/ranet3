@@ -569,6 +569,22 @@ func TestChainCountsWhatAnotherTookSinceItsLastDatagram(t *testing.T) {
 	}
 }
 
+// two borrowing sessions taking turns twice in one read, A B A B, on a hub with room for two batches and three buffers under its budget: the first takes two buffers and the second one,
+// and the second's next buffer counts the first's second, taken after the second's own first, so it is dropped at the share
+// rather than let in against the room the second worked out before and leaving its whole chain to be refused at dispatch
+func TestChainCountsWhatAnotherTookAfterItsOwnLastDatagram(t *testing.T) {
+	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+3*readBufferSize))
+	send(loops[0], []groMessage{
+		{spi: boundSPI + 3, segments: 2, size: espDatagram},
+		{spi: boundSPI + 4, segments: 2, size: espDatagram},
+		{spi: boundSPI + 3, segments: 2, size: espDatagram},
+		{spi: boundSPI + 4, segments: 2, size: espDatagram},
+	})
+	if first, second, d := queuedPackets(muxes[3]), queuedPackets(muxes[4]), hub.Dropped(); first != 4 || second != 2 || d != (Dropped{SessionShare: 2}) {
+		t.Fatalf("the first session queued %d of 4 datagrams and the second %d of 4, the hub dropped %+v, want 4, 2 and 2 at the share", first, second, d)
+	}
+}
+
 // a read whose datagrams for one mux name its two SPIs in turn, with another mux's and an SPI no mux holds between them, gives the mux one batch of all of its datagrams in the order they came,
 // the other mux its own, and refuses the stranger's, however the read's SPIs follow one another
 func TestSPIsOfOneMuxInTurnMakeOneChainInOrder(t *testing.T) {
