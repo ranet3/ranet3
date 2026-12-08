@@ -775,7 +775,8 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 		if len(chains) > 1 {
 			slices.SortFunc(chains, func(a, b espChain) int { return cmp.Compare(a.last, b.last) })
 		}
-		for _, c := range chains {
+		for k := range chains {
+			c := &chains[k]
 			m := c.mux
 			if p := m.pair.Load(); p != nil {
 				h.carry(p, c.bytes)
@@ -821,7 +822,7 @@ func (c *espChain) buffers(prev, copies []int, records []receiveRecord) int {
 
 // received is c's datagrams as a batch holding each copy copies names and a reference to each block the others lie in
 // each packet ends at its datagram, since past it lie datagrams other workers decrypt for other batches
-func (h *Hub) received(c espChain, bufs [][]byte, sizes []int, records []receiveRecord, prev, copies []int) *Received {
+func (h *Hub) received(c *espChain, bufs [][]byte, sizes []int, records []receiveRecord, prev, copies []int) *Received {
 	r := h.pool.batch()
 	r.packets, r.blocks, r.charge = r.packetSlots[:c.count], r.blockSlots[:0], c.charge
 	if c.marked {
