@@ -607,8 +607,9 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 	copies := make([]int, batch)
 	// chains holds each mux's chain of one read, and chainOf a mux's index in chains
 	chains, chainOf := make([]espChain, 0, batch), make(map[*Mux]int)
-	// pending is the charge of the read's chains holding a datagram, which the hub holds once they dispatch
-	pending := 0
+	// pending is the charge of the read's chains holding a datagram, which the hub holds once they dispatch,
+	// and admitted the index in chains of the chain that took the read's last datagram taken, -1 before any
+	pending, admitted := 0, -1
 	ikeDatagrams := make([]pendingIKE, 0, batch)
 	unclaimed := make([]int, 0, batch)
 	var refused refusals
@@ -618,7 +619,7 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 			failed(err)
 			return
 		}
-		unclaimed, pending = unclaimed[:0], 0
+		unclaimed, pending, admitted = unclaimed[:0], 0, -1
 		// a batch's first unknown ESP SPI alone reads the clock and the last look, since the hub looks at most once an interval
 		looked := false
 		// one load for the whole batch, under no lock
@@ -679,8 +680,9 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 						cost = len(block.data)
 					}
 					// the hub holds the read's other chains as well once they dispatch, which those whose last datagram came first do before this one, so the room counts what they hold so far
-					// a read for one mux works its room out once, at its first datagram
-					if c.refused == 0 {
+					// only another chain taking a datagram moves what they hold, so a chain that took the datagram taken last finds its room as it left it,
+					// and a read for one mux works its room out once, at its first datagram
+					if c.refused == 0 && k != admitted {
 						others := pending
 						if c.count != 0 {
 							others -= c.charge
@@ -710,7 +712,7 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 					if c.count == 0 {
 						pending += c.charge
 					}
-					pending += cost
+					pending, admitted = pending+cost, k
 					prev[i], c.last = c.last, i
 					c.count++
 					c.charge += cost

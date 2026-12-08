@@ -553,6 +553,21 @@ func TestInterleavedChainsDispatchInTheOrderTheyEnded(t *testing.T) {
 	}
 }
 
+// two borrowing sessions alternating in one read on a hub with room for two batches and two buffers under its budget: the first takes a buffer, the second the buffer left,
+// and the first's next buffer counts what the second took since, so it is dropped at the share where the room the first worked out at its first datagram would have taken it
+// and left the whole chain to be refused at dispatch
+func TestChainCountsWhatAnotherTookSinceItsLastDatagram(t *testing.T) {
+	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+2*readBufferSize))
+	send(loops[0], []groMessage{
+		{spi: boundSPI + 3, segments: 2, size: espDatagram},
+		{spi: boundSPI + 4, segments: 2, size: espDatagram},
+		{spi: boundSPI + 3, segments: 2, size: espDatagram},
+	})
+	if first, second, d := queuedPackets(muxes[3]), queuedPackets(muxes[4]), hub.Dropped(); first != 2 || second != 2 || d != (Dropped{SessionShare: 2}) {
+		t.Fatalf("the first session queued %d of 4 datagrams and the second %d of 2, the hub dropped %+v, want 2, 2 and 2 at the share", first, second, d)
+	}
+}
+
 // the peak counts what a batch the queue took held and nothing of a batch a full queue backed out, which held no byte
 func TestPeakCountsOnlyAKeptReservation(t *testing.T) {
 	var pool blockPool
