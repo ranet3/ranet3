@@ -182,6 +182,8 @@ func tryLoopbackMesh(t *testing.T, bravoMesh *netstack.Mesh, keyed bool) (_, _ *
 			return nil, nil, fmt.Errorf("%s: %w", node.name, err)
 		}
 		node.client = client
+		// a client the test never runs keeps each dialer a reload starts on it until it closes
+		t.Cleanup(func() { _ = client.Close() })
 		setSignedServing(client, node.cfg, filepath.Dir(node.configPath), loaded)
 	}
 	return nodes[0], nodes[1], nil
@@ -477,6 +479,21 @@ func dialerEndsWithItsTest(t *testing.T, build func(*testing.T) *loopbackNode) {
 			t.Fatal("a dialer a reload started outlived the test that built its client")
 		}
 	}
+}
+
+// a dialer a reload starts on a client of a loopback mesh, or of a PQ trio, ends with the test that built the client
+func TestLoopbackMeshDialerEndsWithItsTest(t *testing.T) {
+	dialerEndsWithItsTest(t, func(t *testing.T) *loopbackNode {
+		alpha, _ := newLoopbackMesh(t)
+		return alpha
+	})
+}
+
+func TestPQTrioDialerEndsWithItsTest(t *testing.T) {
+	dialerEndsWithItsTest(t, func(t *testing.T) *loopbackNode {
+		_, first, _ := newPQTrio(t, [3]*ike.Crypto{})
+		return first
+	})
 }
 
 // SIGHUP announcing a new prefix has to reach the peer's forwarding table.

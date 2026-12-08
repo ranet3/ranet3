@@ -105,6 +105,8 @@ func tryPQTrio(t *testing.T, crypto [3]*ike.Crypto) ([]*loopbackNode, error) {
 			return nil, fmt.Errorf("%s: %w", node.name, err)
 		}
 		node.client = client
+		// a client the test never runs keeps each dialer a reload starts on it until it closes
+		t.Cleanup(func() { _ = client.Close() })
 		setSignedServing(client, node.cfg, filepath.Dir(node.configPath), loaded)
 	}
 	return nodes, nil
