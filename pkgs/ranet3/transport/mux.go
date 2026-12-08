@@ -613,6 +613,12 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 	ikeDatagrams := make([]pendingIKE, 0, batch)
 	unclaimed := make([]int, 0, batch)
 	var refused refusals
+	// lastSPI is the SPI of the read's last ESP datagram that named a mux, lastMux that mux and lastChain its chain's index in chains, lastMux nil between reads
+	// the read's datagrams of one SPI come one after another as GRO coalesced them, and its tables and chains stay put through the read,
+	// so a datagram of the SPI before finds its mux and chain without a look in either map
+	var lastSPI uint32
+	var lastMux *Mux
+	lastChain := 0
 	for {
 		n, err := fn(&h.pool, bufs, sizes, eps, records, &refused)
 		if err != nil {
@@ -657,15 +663,21 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 				}
 			} else {
 				spi := uint32(raw[0])<<24 | uint32(raw[1])<<16 | uint32(raw[2])<<8 | uint32(raw[3])
-				if m := tables.esp[spi]; m != nil {
-					// A chain names datagrams of this read alone, and only the
-					// batch made of it below holds their blocks past the read.
-					k, ok := chainOf[m]
-					if !ok {
-						k = len(chains)
-						chainOf[m] = k
-						chains = append(chains, espChain{mux: m, charge: batchBytes, at: m.standing(), others: -1})
+				m, k := lastMux, lastChain
+				if m == nil || spi != lastSPI {
+					if m = tables.esp[spi]; m != nil {
+						// A chain names datagrams of this read alone, and only the
+						// batch made of it below holds their blocks past the read.
+						var ok bool
+						if k, ok = chainOf[m]; !ok {
+							k = len(chains)
+							chainOf[m] = k
+							chains = append(chains, espChain{mux: m, charge: batchBytes, at: m.standing(), others: -1})
+						}
+						lastSPI, lastMux, lastChain = spi, m, k
 					}
+				}
+				if m != nil {
 					c := &chains[k]
 					c.bytes += len(raw)
 					// a block's datagrams are consecutive in a read, so one whose neighbors lie in other blocks is the only one of its block the read hands out
@@ -803,6 +815,7 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 		clear(chains)
 		chains = chains[:0]
 		clear(chainOf)
+		lastMux = nil
 		clear(ikeDatagrams)
 		ikeDatagrams = ikeDatagrams[:0]
 	}
