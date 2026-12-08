@@ -237,7 +237,21 @@ that takes it. After each pass that applies without error, among the passes
 The reconciler reports a lookup when it becomes taken, when a taken one's answer
 changes and when it stops being taken, in the log, `status --long`, JSON
 `kernel.taken`, 2 gauges and the `kernel.taken` event, as
-[watching it](routing.md#watching-it) lists. The check has these limits:
+[watching it](routing.md#watching-it) lists. A taken lookup also fails the pass
+that asked it. The lookups come after the pass's address, route and rule writes,
+which stand, and the pass's error names the first taken lookup it asked and the
+kernel's answer, as
+`kernel: lookup of <address> is taken by table 51820 dev wg0`. The pass logs
+`kernel reconcile failed, retrying`, the `Kernel` row of `ranet3 status` reads
+`not ready` and `ranet3_kernel_pass_failed` reads 1. With a sourced key the pass
+also reports the sourced failure and disarms positive admission, as every failed
+pass does. A failed pass is retried after 1 second, doubling up to
+`cap.table.reconcile` (30 seconds by default), so a lookup that stays taken
+fails a pass and logs the warning at least once each `cap.table.reconcile`.
+`ranet3_kernel_pass_failed` reads 0 again after the first pass that finds none
+taken and fails at nothing else. A batch of lookups that fails fails the pass
+too, with `kernel: lookups:` and the batch's error, and keeps the last answers.
+The check has these limits:
 
 - It asks 1 address of each prefix, so a rule that takes only part of a prefix
   is reported only where that part holds the address, and another program's
