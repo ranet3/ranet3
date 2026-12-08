@@ -52,7 +52,6 @@
 package transport
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -607,6 +606,9 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 	copies := make([]int, batch)
 	// chains holds each mux's chain of one read, and chainOf a mux's index in chains
 	chains, chainOf := make([]espChain, 0, batch), make(map[*Mux]int)
+	// order holds each chain of a read of more than one as the index of its last datagram and its index in chains, last*espSendBatch+chain,
+	// so sorting it sorts the chains by where they ended and moves an int a chain rather than the chain
+	var order [espSendBatch]int
 	// pending is the charge of the read's chains holding a datagram, which the hub holds once they dispatch,
 	// and admitted the index in chains of the chain that took the read's last datagram taken, -1 before any
 	pending, admitted := 0, -1
@@ -785,9 +787,16 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 		h.addRefusals(&refused)
 		// a chain dispatches after each chain whose last datagram came before its own, so the hub holds no more of the read than its room counted beside them
 		if len(chains) > 1 {
-			slices.SortFunc(chains, func(a, b espChain) int { return cmp.Compare(a.last, b.last) })
+			for k := range chains {
+				order[k] = chains[k].last*espSendBatch + k
+			}
+			slices.Sort(order[:len(chains)])
 		}
-		for k := range chains {
+		for j := range chains {
+			k := j
+			if len(chains) > 1 {
+				k = order[j] % espSendBatch
+			}
 			c := &chains[k]
 			m := c.mux
 			if p := m.pair.Load(); p != nil {
