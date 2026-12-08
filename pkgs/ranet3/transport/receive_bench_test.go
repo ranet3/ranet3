@@ -106,3 +106,85 @@ func BenchmarkHubReceivesESP(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkHubReceivesESPOfMuxes runs the hub's receive loop on the benchmark's goroutine over vectors of ESP datagrams of several muxes' SPIs in turn, one vector an op, as a shared socket reads many sessions at once
+// each vector holds espSendBatch datagrams in as many GRO messages as the hub has muxes, each message of the next mux's SPI in a block of its own, so the loop makes a chain for each mux and dispatches them in the order they ended
+// the receive function takes each mux's batch of the vector before and releases them only once it has refilled the blocks for the next, as BenchmarkHubReceivesESP does
+func BenchmarkHubReceivesESPOfMuxes(b *testing.B) {
+	for _, bench := range []struct {
+		name  string
+		muxes int
+	}{
+		{"4 muxes' SPIs", 4},
+		{"16 muxes' SPIs", 16},
+	} {
+		b.Run(bench.name, func(b *testing.B) {
+			network := NewMemoryNetwork()
+			p := network.hold(netip.Addr{})
+			hub := startHub(&memoryBind{network: network, port: p}, nil, p.port, Runtime{})
+			defer hub.Close()
+			hub.pool.poison = nil
+			muxes := make([]*Mux, bench.muxes)
+			for k := range muxes {
+				m, err := hub.NewMux(net.IPv4(192, 0, 2, byte(1+k)), 4500)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if err := m.RegisterESP(knownSPI + uint32(k)); err != nil {
+					b.Fatal(err)
+				}
+				muxes[k] = m
+			}
+			perBlock := espSendBatch / bench.muxes
+			source := netip.MustParseAddrPort("198.51.100.7:4500")
+			slots := make([]*rxBlock, bench.muxes)
+			held := make([]*Received, 0, bench.muxes)
+			vectors, taken := 0, 0
+			receive := func(pool *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, records []receiveRecord, _ *refusals) (int, error) {
+				held = held[:0]
+				for _, m := range muxes {
+					select {
+					case r := <-m.espCh:
+						if packets := r.Packets(); len(packets) != perBlock {
+							b.Fatalf("a session took %d datagrams, want its message of %d", len(packets), perBlock)
+						}
+						held = append(held, r)
+						taken++
+					default:
+					}
+				}
+				if vectors == b.N {
+					for _, r := range held {
+						r.Release()
+					}
+					return 0, net.ErrClosed
+				}
+				vectors++
+				for k := range slots {
+					// a block the pool hands again may hold another mux's datagrams
+					if spi := knownSPI + uint32(k); pool.refill(&slots[k]) && binary.BigEndian.Uint32(slots[k].data) != spi {
+						for offset := 0; offset+benchDatagramSize <= len(slots[k].data); offset += benchDatagramSize {
+							binary.BigEndian.PutUint32(slots[k].data[offset:], spi)
+						}
+					}
+				}
+				for _, r := range held {
+					r.Release()
+				}
+				for i := range espSendBatch {
+					block, offset := slots[i/perBlock], i%perBlock*benchDatagramSize
+					bufs[i], sizes[i], endpoints[i] = block.data[offset:offset+benchDatagramSize], benchDatagramSize, nil
+					records[i] = receiveRecord{source: source, ecn: packet.NotECT, block: block}
+				}
+				return espSendBatch, nil
+			}
+			b.SetBytes(int64(espSendBatch * benchDatagramSize))
+			b.ReportAllocs()
+			b.ResetTimer()
+			hub.receiveLoop(socketShared, receive, func(error) {})
+			if taken != vectors*bench.muxes {
+				b.Fatalf("the sessions took %d of %d batches", taken, vectors*bench.muxes)
+			}
+		})
+	}
+}
