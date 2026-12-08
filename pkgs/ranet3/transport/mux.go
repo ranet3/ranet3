@@ -591,6 +591,8 @@ func (h *Hub) readFailed(err error) {
 
 // receiveLoop demultiplexes what fn reads from socket until it fails, and then hands failed the error
 func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error)) {
+	// the receive batch is espSendBatch by design, and order below is sized and keyed by espSendBatch on that ground:
+	// a read hands out at most batch datagrams, so it makes at most batch chains, each ending below batch, and last*espSendBatch+chain is distinct for each and decodes exactly
 	batch := espSendBatch
 	bufs, sizes, eps, records := make([][]byte, batch), make([]int, batch), make([]Endpoint, batch), make([]receiveRecord, batch)
 	// demultiplexing records where each datagram goes and copies nothing
@@ -607,7 +609,7 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 	// chains holds each mux's chain of one read, and chainOf a mux's index in chains
 	chains, chainOf := make([]espChain, 0, batch), make(map[*Mux]int)
 	// order holds each chain of a read of more than one as the index of its last datagram and its index in chains, last*espSendBatch+chain,
-	// so sorting it sorts the chains by where they ended and moves an int a chain rather than the chain
+	// so sorting it sorts the chains by where they ended, those ending alike at 0 (refused whole, or ending at the read's first datagram) in the order they were made, and moves an int a chain rather than the chain
 	var order [espSendBatch]int
 	// pending is the charge of the read's chains holding a datagram, which the hub holds once they dispatch,
 	// and admitted the index in chains of the chain that took the read's last datagram taken, -1 before any
