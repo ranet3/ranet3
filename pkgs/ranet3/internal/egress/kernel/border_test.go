@@ -1134,6 +1134,37 @@ func TestAnotherWritersChangeTakesTheBorderDownUntilThePassRestoresIt(t *testing
 	}
 }
 
+// A change of another writer's that a pass has already put right leaves the
+// antispoof filter ready: the pass the change wakes reads the filter back as
+// written, so its readiness never moves and it writes nothing. A not ready
+// report for it would be a second loss for a change a pass already read and
+// repaired, as when a sweep pass that repaired a deleted table runs ahead of
+// the change's wake.
+func TestChangeAPassHasAlreadyPutRightKeepsTheBorderReady(t *testing.T) {
+	bus := events.New()
+	be := &fakeBorder{changed: make(chan struct{}, 1)}
+	f, err := startBorderFilter(overlay(t), borderRuntime(bus), be)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.sweep = lateSweep
+	runBorder(t, f)
+	mark, before := len(be.entries()), f.Stats().At
+	be.changed <- struct{}{}
+	// a pass that writes nothing records no event, and its stats mark its end
+	for deadline := time.Now().Add(PassWait); f.Stats().At.Equal(before); time.Sleep(passPoll) {
+		if time.Now().After(deadline) {
+			t.Fatal("the change woke no pass")
+		}
+	}
+	if got, want := be.entries()[mark:], []string{"rules"}; !slices.Equal(got, want) {
+		t.Errorf("after a change a pass had already put right the antispoof filter went %q, want %q", got, want)
+	}
+	if got, want := readyMoves(bus), []string{"true"}; !slices.Equal(got, want) {
+		t.Errorf("for a change a pass had already put right the antispoof filter's readiness moved %q, want %q", got, want)
+	}
+}
+
 // A change the pass it wakes reads back makes status and debug not ready
 // before that pass writes the changed chains again, then both become ready
 // when that pass repairs them
