@@ -17,9 +17,18 @@ var (
 	errCommitted       = errors.New("esp: packet was already committed")
 )
 
+var (
+	// ErrShort is a packet too short for the ESP header, IV and ICV of its SA
+	ErrShort = errors.New("esp: packet too short")
+	// ErrAuthentication is a packet whose ICV does not verify under its SA's key
+	ErrAuthentication = errors.New("esp: authentication failed")
+	// ErrTrailer is an authenticated packet whose padding, pad length or alignment no conforming sender produces
+	ErrTrailer = errors.New("esp: invalid trailer")
+)
+
 func (in *InboundSA) checkHeader(pkt []byte) (uint32, error) {
 	if len(pkt) < headerLen+in.params.IVLen+in.params.ICVLen {
-		return 0, fmt.Errorf("esp: packet too short")
+		return 0, ErrShort
 	}
 	if spi := binary.BigEndian.Uint32(pkt[:4]); spi != in.spi {
 		return 0, fmt.Errorf("esp: SPI mismatch (got %08x, want %08x)", spi, in.spi)
@@ -34,7 +43,8 @@ func (in *InboundSA) decrypt(pkt []byte, nonce []byte) ([]byte, error) {
 	copy(nonce[len(in.salt):], iv)
 	plain, err := in.aead.Open(ciphertext[:0], nonce, ciphertext, pkt[:headerLen])
 	if err != nil {
-		return nil, fmt.Errorf("esp: authentication failed: %w", err)
+		// the AEAD's error says no more than the sentinel, and wrapping it would allocate for each forged packet, which needs no key
+		return nil, ErrAuthentication
 	}
 	return plain, nil
 }
@@ -129,19 +139,19 @@ func (p *AuthenticatedPacket) commitLocked() {
 
 func parseTrailer(plain []byte) ([]byte, byte, error) {
 	if len(plain) < 2 {
-		return nil, 0, fmt.Errorf("esp: plaintext too short")
+		return nil, 0, fmt.Errorf("%w: plaintext too short", ErrTrailer)
 	}
 	// RFC 4303 section 2.4 right-aligns the Pad Length and Next Header octets
 	// in a four-byte word, so a conformant sender's plaintext is always a
 	// multiple of four. Accepting anything else would take a payload whose
 	// length no sender should have produced.
 	if len(plain)%4 != 0 {
-		return nil, 0, fmt.Errorf("esp: plaintext length %d is not four-byte aligned", len(plain))
+		return nil, 0, fmt.Errorf("%w: plaintext length %d is not four-byte aligned", ErrTrailer, len(plain))
 	}
 	padLen := int(plain[len(plain)-2])
 	nextHeader := plain[len(plain)-1]
 	if padLen+2 > len(plain) {
-		return nil, 0, fmt.Errorf("esp: invalid padding")
+		return nil, 0, fmt.Errorf("%w: invalid padding", ErrTrailer)
 	}
 	// RFC 4303 section 2.4: "If Padding bytes are needed but the encryption
 	// algorithm does not specify the padding contents, then the following
@@ -158,7 +168,7 @@ func parseTrailer(plain []byte) ([]byte, byte, error) {
 	// sender this end does not understand, not an attacker.
 	for i, value := range plain[len(plain)-2-padLen : len(plain)-2] {
 		if value != byte(i+1) {
-			return nil, 0, fmt.Errorf("esp: invalid padding contents")
+			return nil, 0, fmt.Errorf("%w: invalid padding contents", ErrTrailer)
 		}
 	}
 	return plain[:len(plain)-2-padLen], nextHeader, nil
@@ -174,6 +184,21 @@ func (p *AuthenticatedPacket) Plaintext() ([]byte, byte, error) {
 		return nil, 0, p.Err
 	}
 	return p.plain, p.nextHeader, nil
+}
+
+// Header is the SPI and sequence number of the packet's ESP header as its datagram holds them, both 0 for a datagram too short to hold them
+// a frame's headroom may cover them, so they read as the packet arrived only until the frame's holder writes there
+func (p *AuthenticatedPacket) Header() (spi, seq uint32) {
+	if p == nil || len(p.datagram) < headerLen {
+		return 0, 0
+	}
+	return binary.BigEndian.Uint32(p.datagram[:4]), binary.BigEndian.Uint32(p.datagram[4:headerLen])
+}
+
+// Refused is the result of a datagram refused with err before any SA took it, one on an SPI with no SA installed among them
+// it commits to err and never opens, and its Header reads datagram
+func Refused(datagram []byte, err error) AuthenticatedPacket {
+	return AuthenticatedPacket{datagram: datagram, Err: err}
 }
 
 // Frame is Plaintext with headroom bytes of its datagram in front of it, the tail of the ESP header and IV it was decrypted behind

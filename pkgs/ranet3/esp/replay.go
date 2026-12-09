@@ -4,7 +4,19 @@
 
 package esp
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+var (
+	// ErrSequenceZero is a packet with sequence number 0, which no sender sends
+	ErrSequenceZero = errors.New("esp: sequence number 0 is invalid")
+	// ErrTooOld is a sequence number the window's width or more behind the highest one committed
+	ErrTooOld = errors.New("esp: sequence number too old")
+	// ErrReplayed is a sequence number the window holds as committed
+	ErrReplayed = errors.New("esp: sequence number replayed")
+)
 
 // replayWindow is an XFRM-style circular anti-replay bitmap. A zero window
 // disables replay checking, matching strongSwan's replay_window = 0 behavior.
@@ -23,17 +35,17 @@ func (w *replayWindow) check(seq uint32) error {
 		return nil
 	}
 	if seq == 0 {
-		return fmt.Errorf("esp: sequence number 0 is invalid")
+		return ErrSequenceZero
 	}
 	if w.last == 0 || seq > w.last {
 		return nil
 	}
 	diff := w.last - seq
 	if diff >= w.window {
-		return fmt.Errorf("esp: sequence %d too old (window is %d packets behind %d)", seq, w.window, w.last)
+		return fmt.Errorf("%w: %d is %d or more behind %d", ErrTooOld, seq, w.window, w.last)
 	}
 	if w.set(w.bit(w.last, diff)) {
-		return fmt.Errorf("esp: sequence %d replayed", seq)
+		return fmt.Errorf("%w: %d", ErrReplayed, seq)
 	}
 	return nil
 }
