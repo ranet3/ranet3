@@ -52,6 +52,7 @@
 package transport
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -234,6 +235,8 @@ type drop struct {
 	cause  dropCause
 	mux    *Mux
 	socket socketKind
+	// datagram is the last ESP datagram dropped, whose SPI and sequence number a report names, read only once the check that dropped it is past and nil for IKE datagrams
+	datagram []byte
 	// datagrams is the datagrams dropped, buffers the receive buffers among theirs a batch of them would hold whole, and charge what the check that dropped them was asked to take
 	datagrams, buffers, charge int
 	// at is the mux's standing the check read
@@ -330,9 +333,23 @@ func (h *Hub) noteDrop(d drop) {
 	if now-last < int64(dropReportInterval) || !reported.CompareAndSwap(last, now) {
 		return
 	}
-	slog.Warn("transport dropped datagrams received for a session", "cause", dropCauses[d.cause], "peer", d.mux.peer(), "socket", string(d.socket),
+	attrs := []any{"cause", dropCauses[d.cause], "peer", d.mux.peer(), "socket", string(d.socket),
 		"held", d.at.held, "share", d.at.share, "hub_held", d.at.hubHeld, "budget", h.receiveBudget(), "ceiling", h.ceiling(),
-		"datagrams", d.datagrams, "buffers", d.buffers, "charge", d.charge, "dropped_total", total)
+		"datagrams", d.datagrams, "buffers", d.buffers, "charge", d.charge, "dropped_total", total}
+	if d.datagram != nil {
+		spi, seq := espHeader(d.datagram)
+		attrs = append(attrs, "spi", fmt.Sprintf("%08x", spi), "seq", seq)
+	}
+	slog.Warn("transport dropped datagrams received for a session", attrs...)
+}
+
+// espHeader is the SPI and sequence number of the ESP datagram raw, which names an SPI, its sequence number 0 where raw is too short to hold one
+func espHeader(raw []byte) (spi, seq uint32) {
+	spi = binary.BigEndian.Uint32(raw)
+	if len(raw) >= 8 {
+		seq = binary.BigEndian.Uint32(raw[4:8])
+	}
+	return spi, seq
 }
 
 // Unclaimed is one IKE datagram whose SPI belongs to no registered Mux, which
@@ -420,11 +437,13 @@ type espChain struct {
 	// and refused counts the datagrams past it, which the chain does not hold
 	at                    standing
 	others, room, refused int
-	// cause is the check that refused the first datagram past room, asked the charge it was asked to take, and refusedBuffers the receive buffers of the datagrams past room, the last of them refusedBlock
+	// cause is the check that refused the first datagram past room, asked the charge it was asked to take, refusedBuffers the receive buffers of the datagrams past room, the last of them refusedBlock,
+	// and refusedLast the index of the last of those datagrams in the read
 	cause          dropCause
 	asked          int
 	refusedBuffers int
 	refusedBlock   *rxBlock
+	refusedLast    int
 }
 
 // errUnprepared refuses a hub whose runtime names no Prepare, never read as one that does nothing,
@@ -719,6 +738,7 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 							c.asked = c.charge + cost
 						}
 						c.refused++
+						c.refusedLast = i
 						if copies[i] == 0 && block != c.block && block != c.refusedBlock {
 							c.refusedBuffers++
 							c.refusedBlock = block
@@ -804,8 +824,9 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 			if p := m.pair.Load(); p != nil {
 				h.carry(p, c.bytes)
 			}
+			// a dropped datagram's report reads it from the read, which the reader holds until its next read
 			if c.refused != 0 {
-				h.noteDrop(drop{cause: c.cause, mux: m, socket: socket, datagrams: c.refused, buffers: c.refusedBuffers, charge: c.asked, at: c.at})
+				h.noteDrop(drop{cause: c.cause, mux: m, socket: socket, datagram: bufs[c.refusedLast][:sizes[c.refusedLast]], datagrams: c.refused, buffers: c.refusedBuffers, charge: c.asked, at: c.at})
 			}
 			if c.count == 0 {
 				continue
@@ -813,10 +834,10 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 			// tested before the batch takes a block, a copy or a pooled batch, so a refused chain leaves each block to the reader's next read
 			cause, ok := m.hasRoomForESP(c.charge)
 			if ok {
-				cause, ok = m.dispatchESP(h.received(c, bufs, sizes, records, prev, copies))
+				cause, ok = m.dispatchESP(h.received(c, socket, bufs, sizes, records, prev, copies))
 			}
 			if !ok {
-				h.noteDrop(drop{cause: cause, mux: m, socket: socket, datagrams: c.count, buffers: c.buffers(prev, copies, records), charge: c.charge, at: m.standing()})
+				h.noteDrop(drop{cause: cause, mux: m, socket: socket, datagram: bufs[c.last][:sizes[c.last]], datagrams: c.count, buffers: c.buffers(prev, copies, records), charge: c.charge, at: m.standing()})
 			}
 		}
 		// the read's datagrams, records, chains and IKE datagrams are cleared before the loop waits for the next read, so none keeps a block a batch released or a closed mux alive while the socket is quiet
@@ -844,11 +865,11 @@ func (c *espChain) buffers(prev, copies []int, records []receiveRecord) int {
 	return n
 }
 
-// received is c's datagrams as a batch holding each copy copies names and a reference to each block the others lie in
+// received is c's datagrams read from socket as a batch holding each copy copies names and a reference to each block the others lie in
 // each packet ends at its datagram, since past it lie datagrams other workers decrypt for other batches
-func (h *Hub) received(c *espChain, bufs [][]byte, sizes []int, records []receiveRecord, prev, copies []int) *Received {
+func (h *Hub) received(c *espChain, socket socketKind, bufs [][]byte, sizes []int, records []receiveRecord, prev, copies []int) *Received {
 	r := h.pool.batch()
-	r.packets, r.blocks, r.charge = r.packetSlots[:c.count], r.blockSlots[:0], c.charge
+	r.packets, r.blocks, r.charge, r.socket = r.packetSlots[:c.count], r.blockSlots[:0], c.charge, socket
 	if c.marked {
 		r.ecn = r.ecnSlots[:c.count]
 	}

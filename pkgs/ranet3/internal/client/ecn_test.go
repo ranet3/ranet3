@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -46,7 +47,7 @@ func ecnNode(t *testing.T) *Client {
 	return c
 }
 
-// espCounts is c's ESP counters as ranet3 status reads them, each checked against the metric that carries it, the dropped count against the sum of its causes
+// espCounts is c's ESP counters as ranet3 status reads them, each checked against the metric that carries it, the dropped count against the sum of its causes and each cause against its own
 func espCounts(t *testing.T, c *Client) control.ESPCounters {
 	t.Helper()
 	counts := c.Status().ESP
@@ -61,12 +62,20 @@ func espCounts(t *testing.T, c *Client) control.ESPCounters {
 			t.Errorf("the scrape does not read %q, which ranet3 status reads", strings.TrimSpace(line))
 		}
 	}
+	scrapedCauses := droppedByCause(t, scraped.String())
 	var dropped uint64
-	for _, n := range droppedByCause(t, scraped.String()) {
+	for _, n := range scrapedCauses {
 		dropped += n
 	}
 	if dropped != counts.InboundDropped {
 		t.Errorf("the causes of ranet3_esp_inbound_dropped_total in the scrape add up to %d, where ranet3 status reads %d", dropped, counts.InboundDropped)
+	}
+	statusCauses := map[string]uint64{}
+	for _, cause := range counts.InboundDroppedByCause.Causes() {
+		statusCauses[cause.Label] = cause.Packets
+	}
+	if !maps.Equal(scrapedCauses, statusCauses) {
+		t.Errorf("the scrape reads the causes %v, where ranet3 status reads %v", scrapedCauses, statusCauses)
 	}
 	return counts
 }

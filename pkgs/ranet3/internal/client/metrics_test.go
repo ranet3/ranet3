@@ -73,8 +73,8 @@ func TestRefusedESPPacketsAreCountedExactlyAndSaidRarely(t *testing.T) {
 // refusedBatch is the drops of a batch of n packets each refused with err, whose results hold no datagram
 func refusedBatch(n int, err error) *inboundDrops {
 	drops := &inboundDrops{}
-	for range n {
-		drops.note(&inboundDecrypted{}, err)
+	for i := range n {
+		drops.note(i, &inboundDecrypted{}, err)
 	}
 	return drops
 }
@@ -82,30 +82,38 @@ func refusedBatch(n int, err error) *inboundDrops {
 // each check a session drops an ESP packet at counts under a cause of its own, an error wrapping the check's sentinel included,
 // and an error no check names counts under the last cause, other
 func TestEachESPDropCheckCountsUnderItsOwnCause(t *testing.T) {
+	causes := control.InboundDropCauses{}.Causes()
+	if len(causes) != len(espDrops) {
+		t.Fatalf("ranet3 status names %d causes for %d checks", len(causes), len(espDrops))
+	}
+	causeOf := func(err error) string { return causes[espDropOf(err)].Label }
 	named := map[string]bool{}
-	for i, drop := range espDrops {
-		if named[drop.cause] {
-			t.Errorf("cause %q is named twice", drop.cause)
+	for _, cause := range causes {
+		if named[cause.Label] {
+			t.Errorf("cause %q is named twice", cause.Label)
 		}
-		named[drop.cause] = true
-		if drop.err == nil {
-			if i != len(espDrops)-1 {
-				t.Errorf("cause %q in place %d names no check, which only the last may", drop.cause, i)
-			}
-			continue
-		}
-		if got := espDropOf(fmt.Errorf("refused: %w", drop.err)); got != i {
-			t.Errorf("an error wrapping %q counts under %q, want %q", drop.err, espDrops[got].cause, drop.cause)
+		named[cause.Label] = true
+	}
+	for i, dropped := range espDrops[:len(espDrops)-1] {
+		if dropped == nil {
+			t.Errorf("cause %q in place %d names no check, which only the last may", causes[i].Label, i)
 		}
 	}
-	if got := espDrops[espDropOf(errors.New("refused for no named check"))].cause; got != "other" {
+	for err, want := range map[error]string{errUnknownSPI: "no_sa", esp.ErrShort: "short", esp.ErrSequenceZero: "zero_sequence", esp.ErrTooOld: "too_old",
+		esp.ErrReplayed: "replayed", esp.ErrAuthentication: "authentication", esp.ErrTrailer: "trailer", esp.ErrByteLimit: "byte_limit",
+		errTunnelPayload: "payload", errECNDropped: "ecn"} {
+		if got := causeOf(fmt.Errorf("refused: %w", err)); got != want {
+			t.Errorf("an error wrapping %q counts under %q, want %q", err, got, want)
+		}
+	}
+	if got := causeOf(errors.New("refused for no named check")); got != "other" {
 		t.Errorf("an error no check names counts under %q, want other", got)
 	}
 	// an IPv6 header behind an ESP Next Header of IPv4
 	inner := make([]byte, 40)
 	inner[0] = 0x60
-	if _, _, err := validateESPTunnelPayload(inner, esp.NextHeaderIPv4); err == nil || espDrops[espDropOf(err)].cause != "payload" {
-		t.Errorf("a payload of the wrong IP version is refused with %v, counted under %q, want payload", err, espDrops[espDropOf(err)].cause)
+	if _, _, err := validateESPTunnelPayload(inner, esp.NextHeaderIPv4); err == nil || causeOf(err) != "payload" {
+		t.Errorf("a payload of the wrong IP version is refused with %v, counted under %q, want payload", err, causeOf(err))
 	}
 }
 
@@ -126,13 +134,14 @@ func (w countedWrap) Unwrap() error {
 // so the cause of an error wrapping a check's own is found with one unwrap and not a walk of its chain for each check before it,
 // and an error wrapped deeper still counts under its check
 func TestDropCauseIsFoundWithOneUnwrap(t *testing.T) {
-	for i, drop := range espDrops[:len(espDrops)-1] {
+	causes := control.InboundDropCauses{}.Causes()
+	for i, dropped := range espDrops[:len(espDrops)-1] {
 		unwraps := 0
-		if got := espDropOf(countedWrap{drop.err, &unwraps}); got != i || unwraps > 1 {
-			t.Errorf("an error wrapping %q counts under %q after %d unwraps, want %q after at most one", drop.err, espDrops[got].cause, unwraps, drop.cause)
+		if got := espDropOf(countedWrap{dropped, &unwraps}); got != i || unwraps > 1 {
+			t.Errorf("an error wrapping %q counts under %q after %d unwraps, want %q after at most one", dropped, causes[got].Label, unwraps, causes[i].Label)
 		}
-		if got := espDropOf(fmt.Errorf("refused: %w", fmt.Errorf("checked: %w", drop.err))); got != i {
-			t.Errorf("an error wrapping %q twice counts under %q, want %q", drop.err, espDrops[got].cause, drop.cause)
+		if got := espDropOf(fmt.Errorf("refused: %w", fmt.Errorf("checked: %w", dropped))); got != i {
+			t.Errorf("an error wrapping %q twice counts under %q, want %q", dropped, causes[got].Label, causes[i].Label)
 		}
 	}
 }

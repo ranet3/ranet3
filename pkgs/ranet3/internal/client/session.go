@@ -124,7 +124,7 @@ func (e *servedEnd) Error() string { return e.err.Error() }
 func (e *servedEnd) Unwrap() error { return e.err }
 
 // inboundEmit is the emit of the session at path, which receiveESP calls on one goroutine with each batch of results in receive order
-// beside the outer ECN field of each, nil when every one arrived Not-ECT, and the hold on the storage they lie in
+// beside the outer ECN field of each, nil when every one arrived Not-ECT, and the hold on the storage they lie in, the delivery of the batches their datagrams were received in
 func (c *Client) inboundEmit(path string, noteTraffic func(), peer *netstack.Peer) func([]inboundDecrypted, []inboundECN, netstack.Hold) {
 	var frames [][]byte
 	var ecn sessionECN
@@ -132,22 +132,22 @@ func (c *Client) inboundEmit(path string, noteTraffic func(), peer *netstack.Pee
 		esp.CommitBatch(results)
 		frames = frames[:0]
 		mtu := peer.MTU()
-		var drops inboundDrops
+		drops := inboundDrops{hold: hold}
 		for i, result := range results {
 			// each datagram's view is this session's alone, so each packet the loop keeps goes on as a slice of the datagram it was decrypted in, under hold, and the loop copies nothing itself
 			frame, nextHeader, err := result.Frame(netstack.TUNHeadroom)
 			if err != nil {
-				drops.note(&result, err)
+				drops.note(i, &result, err)
 				continue
 			}
 			noteTraffic()
 			inner, deliver, err := validateESPTunnelPayload(frame[netstack.TUNHeadroom:], nextHeader)
 			if err != nil {
-				drops.note(&result, err)
+				drops.note(i, &result, err)
 				continue
 			}
 			if deliver && outer != nil && !ecn.decapsulate(inner, outer[i]) {
-				drops.note(&result, errECNDropped)
+				drops.note(i, &result, errECNDropped)
 				continue
 			}
 			if deliver && !c.speaker.Receive(peer, inner) {

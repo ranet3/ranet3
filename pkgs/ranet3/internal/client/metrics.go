@@ -96,8 +96,8 @@ func (c *Client) Metrics(w io.Writer) {
 	fmt.Fprintf(w, "ranet3_esp_inbound_packets_total %d\n", c.inboundPackets.Load())
 	fmt.Fprint(w, "# HELP ranet3_esp_inbound_dropped_total ESP packets a session took and dropped, by the check that dropped them.\n")
 	fmt.Fprint(w, "# TYPE ranet3_esp_inbound_dropped_total counter\n")
-	for i, drop := range espDrops {
-		fmt.Fprintf(w, "ranet3_esp_inbound_dropped_total{cause=%q} %d\n", drop.cause, c.inboundDropped[i].Load())
+	for _, drop := range c.inboundDropCauses().Causes() {
+		fmt.Fprintf(w, "ranet3_esp_inbound_dropped_total{cause=%q} %d\n", drop.Label, drop.Packets)
 	}
 	fmt.Fprint(w, "# HELP ranet3_esp_inbound_ce_total ESP packets whose inner ECT packet left CE because a hop on the underlay marked their datagram CE.\n")
 	fmt.Fprint(w, "# TYPE ranet3_esp_inbound_ce_total counter\n")
@@ -594,24 +594,9 @@ func (c *Client) countInbound(delivered int) {
 	}
 }
 
-// espDrops names each check a session drops an ESP packet at, as the cause label of ranet3_esp_inbound_dropped_total does, beside the error its packet's result matches
+// espDrops is the error the result of a packet matches for each check a session drops an ESP packet at, in the order of control.InboundDropCauses' fields, which name each as the cause label of ranet3_esp_inbound_dropped_total does
 // the last takes every error none of the others matches
-var espDrops = [...]struct {
-	cause string
-	err   error
-}{
-	{"no_sa", errUnknownSPI},
-	{"short", esp.ErrShort},
-	{"zero_sequence", esp.ErrSequenceZero},
-	{"too_old", esp.ErrTooOld},
-	{"replayed", esp.ErrReplayed},
-	{"authentication", esp.ErrAuthentication},
-	{"trailer", esp.ErrTrailer},
-	{"byte_limit", esp.ErrByteLimit},
-	{"payload", errTunnelPayload},
-	{"ecn", errECNDropped},
-	{"other", nil},
-}
+var espDrops = [...]error{errUnknownSPI, esp.ErrShort, esp.ErrSequenceZero, esp.ErrTooOld, esp.ErrReplayed, esp.ErrAuthentication, esp.ErrTrailer, esp.ErrByteLimit, errTunnelPayload, errECNDropped, nil}
 
 // espDropOf is the place in espDrops of the check that dropped a packet with err
 // it runs for each packet dropped on the session's one emitter, which a flood of replayed or forged datagrams keeps busy,
@@ -619,43 +604,57 @@ var espDrops = [...]struct {
 // and only an error neither matches walks its chain for each check
 func espDropOf(err error) int {
 	checks := espDrops[:len(espDrops)-1]
-	for _, e := range [...]error{err, errors.Unwrap(err)} {
-		for i, drop := range checks {
-			if drop.err == e {
-				return i
-			}
-		}
+	if i := slices.Index(checks, err); i >= 0 {
+		return i
 	}
-	for i, drop := range checks {
-		if errors.Is(err, drop.err) {
+	if i := slices.Index(checks, errors.Unwrap(err)); i >= 0 {
+		return i
+	}
+	for i, dropped := range checks {
+		if errors.Is(err, dropped) {
 			return i
 		}
 	}
 	return len(espDrops) - 1
 }
 
+// inboundDropCauses is the packets the sessions dropped by the check that dropped them, as ranet3 status and the metrics read them
+func (c *Client) inboundDropCauses() control.InboundDropCauses {
+	var n [len(espDrops)]uint64
+	for i := range n {
+		n[i] = c.inboundDropped[i].Load()
+	}
+	return control.InboundDropCauses{NoSA: n[0], Short: n[1], ZeroSequence: n[2], TooOld: n[3], Replayed: n[4], Authentication: n[5],
+		Trailer: n[6], ByteLimit: n[7], Payload: n[8], ECN: n[9], Other: n[10]}
+}
+
 // inboundDrops is the packets one batch of a session dropped, counted by the place in espDrops of the check that dropped each
 type inboundDrops struct {
 	count  int
 	counts [len(espDrops)]int
-	// last is the error of the last packet dropped, cause the place of its check and spi and seq its ESP header's, which a report names
+	// last is the error of the last packet dropped, cause the place of its check, spi and seq its ESP header's and index its place among the batch's results, which a report names
 	last     error
 	cause    int
 	spi, seq uint32
+	index    int
+	// hold is the batch's hold, whose received batches a report reads the socket of the last packet dropped from
+	hold netstack.Hold
 }
 
-// note counts result, dropped with err
-func (d *inboundDrops) note(result *inboundDecrypted, err error) {
+// note counts result, the batch's result i, dropped with err
+func (d *inboundDrops) note(i int, result *inboundDecrypted, err error) {
 	d.cause = espDropOf(err)
 	d.count++
 	d.counts[d.cause]++
 	d.last = err
 	d.spi, d.seq = result.Header()
+	d.index = i
 }
 
 // noteInboundDropped counts the ESP packets one batch of a session dropped under
 // the checks that dropped them, and reports the last of them at most once an
-// interval with its check, SPI and sequence number.
+// interval with its check, SPI and sequence number and the socket its datagram
+// came on.
 //
 // The inbound SPI is cleartext in every datagram, so anyone who has seen one
 // can send datagrams that are refused at the replay check, before any crypto,
@@ -674,15 +673,16 @@ func (c *Client) noteInboundDropped(peer string, drops *inboundDrops) {
 	if now-previous < int64(espDropReportInterval) || !c.dropReported.CompareAndSwap(previous, now) {
 		return
 	}
-	slog.Warn("esp inbound packets dropped", "peer", peer, "cause", espDrops[drops.cause].cause, "spi", fmt.Sprintf("%08x", drops.spi), "seq", drops.seq,
-		"dropped_total", c.inboundDroppedTotal(), "err", drops.last)
+	socket := ""
+	if held, _ := drops.hold.(*delivery); held != nil {
+		socket = held.socket(drops.index)
+	}
+	causes := control.InboundDropCauses{}.Causes()
+	slog.Warn("esp inbound packets dropped", "peer", peer, "cause", causes[drops.cause].Label, "spi", fmt.Sprintf("%08x", drops.spi), "seq", drops.seq,
+		"socket", socket, "dropped_total", c.inboundDroppedTotal(), "err", drops.last)
 }
 
 // inboundDroppedTotal is the packets the sessions dropped, every check's together
 func (c *Client) inboundDroppedTotal() uint64 {
-	var total uint64
-	for i := range c.inboundDropped {
-		total += c.inboundDropped[i].Load()
-	}
-	return total
+	return c.inboundDropCauses().Total()
 }

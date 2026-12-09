@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,6 +23,19 @@ const receivedSPI = 0x1000
 // receivedBatches is count batches of one datagram each read off a memory hub, which a test hands the emitter as a worker would, each datagram's fifth byte its index
 // a datagram past them is read too, so every block the batches lie in is one the reader read past, which a release puts back in the pool and the memory hub overwrites
 func receivedBatches(t *testing.T, count int) []*transport.Received {
+	t.Helper()
+	read := memoryReader(t, receivedSPI)
+	batches := make([]*transport.Received, 0, count)
+	for i := range count + 1 {
+		datagram := binary.BigEndian.AppendUint32(nil, receivedSPI)
+		batches = append(batches, read(append(datagram, byte(i), 0, 0, 0)))
+	}
+	batches[count].Release()
+	return batches[:count]
+}
+
+// memoryReader sends each datagram it is handed to a mux of a memory hub that took the ESP SPI spi, and returns the batch the mux reads of it
+func memoryReader(t *testing.T, spi uint32) func(datagram []byte) *transport.Received {
 	t.Helper()
 	network := transport.NewMemoryNetwork()
 	hub, err := network.NewHub()
@@ -39,24 +53,40 @@ func receivedBatches(t *testing.T, count int) []*transport.Received {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := mux.RegisterESP(receivedSPI); err != nil {
+	if err := mux.RegisterESP(spi); err != nil {
 		t.Fatal(err)
 	}
 	destination := &net.UDPAddr{IP: loopback, Port: hub.LocalAddr().(*net.UDPAddr).Port}
-	batches := make([]*transport.Received, 0, count)
-	for i := range count + 1 {
-		datagram := binary.BigEndian.AppendUint32(nil, receivedSPI)
-		if _, err := sender.WriteToUDP(append(datagram, byte(i), 0, 0, 0), destination); err != nil {
+	return func(datagram []byte) *transport.Received {
+		t.Helper()
+		if _, err := sender.WriteToUDP(datagram, destination); err != nil {
 			t.Fatal(err)
 		}
 		batch, err := mux.RecvESPBatchConcurrent()
 		if err != nil {
 			t.Fatal(err)
 		}
-		batches = append(batches, batch)
+		return batch
 	}
-	batches[count].Release()
-	return batches[:count]
+}
+
+// datagramBatch is a batch of n datagrams, as a mux hands one to the emitter
+type datagramBatch struct{ n int }
+
+func (b *datagramBatch) Packets() [][]byte { return make([][]byte, b.n) }
+
+// one emit merges batches of different lengths, read off the shared socket and a peer's own alike,
+// and each result is found in the batch its datagram came in, so a drop warning names that batch's socket and not a neighbour's
+func TestEachResultIsFoundInTheBatchItsDatagramCameIn(t *testing.T) {
+	batches := []*datagramBatch{{n: 2}, {n: 1}, {n: 3}}
+	for i, want := range []int{0, 0, 1, 2, 2, 2} {
+		if got, ok := batchOf(batches, i); !ok || got != batches[want] {
+			t.Errorf("result %d is found in batch %d, want %d", i, slices.Index(batches, got), want)
+		}
+	}
+	if got, ok := batchOf(batches, 6); ok {
+		t.Errorf("a result past the batches is found in batch %d", slices.Index(batches, got))
+	}
 }
 
 const (

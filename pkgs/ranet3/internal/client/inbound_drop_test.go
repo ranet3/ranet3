@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/esp"
 	"ranet3.com/pkgs/ranet3/internal/bubble"
 	"ranet3.com/pkgs/ranet3/internal/packet"
@@ -38,7 +39,7 @@ func droppedByCause(t *testing.T, scrape string) map[string]uint64 {
 }
 
 // a packet of the SA a rekey replaced that arrives behind that SA's window, a repeat and a forgery on the SA that replaced it, and a packet on an SPI with no SA installed
-// are each counted under the check that dropped it alone, and each one's warning names that check with the packet's SPI and sequence number
+// are each counted under the check that dropped it alone, in the scrape and in ranet3 status, and each one's warning names that check with the packet's SPI and sequence number
 func TestDroppedESPPacketsAreCountedByCauseAndNamedBySPIAndSequence(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		written := capturedLog(t)
@@ -128,8 +129,54 @@ func TestDroppedESPPacketsAreCountedByCauseAndNamedBySPIAndSequence(t *testing.T
 		if got := droppedByCause(t, scrape()); !maps.Equal(got, want) {
 			t.Errorf("the scrape reads the causes %v, want %v", got, want)
 		}
-		if counts := espCounts(t, c); counts.InboundDropped != 4 {
+		counts := espCounts(t, c)
+		if counts.InboundDropped != 4 {
 			t.Errorf("ranet3 status reads %d packets dropped, want 4", counts.InboundDropped)
 		}
+		if want := (control.InboundDropCauses{NoSA: 1, TooOld: 1, Replayed: 1, Authentication: 1}); counts.InboundDroppedByCause != want {
+			t.Errorf("ranet3 status reads the causes %+v, want %+v", counts.InboundDroppedByCause, want)
+		}
 	})(t)
+}
+
+// a repeat in the second of two batches one emit is handed has its warning name the socket its datagram came on, as the batch it was received in names it
+// the memory hub reads every datagram on the socket all peers share
+func TestDropWarningNamesTheSocketItsDatagramCameOn(t *testing.T) {
+	written := capturedLog(t)
+	c := ecnNode(t)
+	child := tunnelChild(1)
+	session := newECNSession(t, c, "example/gateway:0@0", child)
+	read := memoryReader(t, child.LocalSPI)
+	sealed, err := session.remote.Seal(ecnPacket(4, packet.NotECT, 1), esp.NextHeaderIPv4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, repeat := read(sealed), read(sealed)
+	hold := newDelivery()
+	hold.batches = append(hold.batches, first, repeat)
+	// both authenticate before the emit commits either, so the commit refuses the second
+	results := session.tunnel.decryptBatch(first.Packets(), nil)
+	results = session.tunnel.decryptBatch(repeat.Packets(), results)
+	session.emit(results, nil, hold)
+	hold.Release()
+	lines := written.lines("esp inbound packets dropped")
+	if len(lines) != 1 {
+		t.Fatalf("the repeat drew the warnings %q, want one", lines)
+	}
+	for _, want := range []string{" cause=replayed ", fmt.Sprintf(" spi=%08x ", child.LocalSPI), " seq=1 ", " socket=shared "} {
+		if !strings.Contains(lines[0], want) {
+			t.Errorf("the repeat drew the warning %q, which does not name %q", lines[0], strings.TrimSpace(want))
+		}
+	}
+}
+
+// a batch's drops keep the place among its results of the last packet dropped, whose batch the warning reads the socket from
+func TestDropsKeepThePlaceOfTheLastPacketDropped(t *testing.T) {
+	var drops inboundDrops
+	for _, i := range []int{1, 4} {
+		drops.note(i, &inboundDecrypted{}, esp.ErrReplayed)
+	}
+	if drops.count != 2 || drops.index != 4 {
+		t.Errorf("two packets dropped at places 1 and 4 read as %d dropped, the last at %d", drops.count, drops.index)
+	}
 }

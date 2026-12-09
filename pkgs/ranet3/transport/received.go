@@ -104,6 +104,8 @@ type Received struct {
 	charge int
 	mux    *Mux
 	pool   *blockPool
+	// socket is the socket the batch was read from
+	socket socketKind
 
 	packetSlots [espSendBatch][]byte
 	ecnSlots    [espSendBatch]packet.ECN
@@ -143,6 +145,9 @@ func (r *Received) Packets() [][]byte { return r.packets }
 // ECN is the outer ECN field of each packet, nil when every one arrived Not-ECT
 func (r *Received) ECN() []packet.ECN { return r.ecn }
 
+// Socket names the socket the batch was read from, shared for the one every peer shares and pair for one connected to its peer, as a drop's report names it
+func (r *Received) Socket() string { return string(r.socket) }
+
 // Release gives back the batch's charge to its mux and its hub and its hold on each receive buffer
 func (r *Received) Release() {
 	charge := int64(r.charge)
@@ -158,6 +163,6 @@ func (r *Received) free() {
 	}
 	clear(r.packets)
 	clear(r.blocks)
-	r.ticket, r.packets, r.ecn, r.blocks, r.charge, r.mux = 0, nil, nil, nil, 0, nil
+	r.ticket, r.packets, r.ecn, r.blocks, r.charge, r.mux, r.socket = 0, nil, nil, nil, 0, nil, ""
 	r.pool.batches.Put(r)
 }

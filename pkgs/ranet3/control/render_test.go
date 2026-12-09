@@ -252,19 +252,21 @@ func TestStatusTransitLineRendersAsTheGoldenFile(t *testing.T) {
 }
 
 // the ESP line always names in, the packets their sessions dropped and the datagrams refused
-// and names those dropped on receive with each check that dropped them, the packets marked CE and those of an unused ECN combination only while each is above 0
-// and --json carries every count under esp
+// and names each check above 0 their sessions dropped at, those dropped on receive with each check that dropped them, the packets marked CE and those of an unused ECN combination only while each is above 0
+// and --json carries every count under esp, the packets their sessions dropped both as one count and by check
 func TestStatusESPLineRendersAsTheGoldenFile(t *testing.T) {
 	status := downStatus()
 	status.Down = nil
 	status.Kernel.Disabled = false
-	every := ESPCounters{InboundPackets: 41822931, InboundDropped: 3, InboundCE: 1207, InboundECNUnused: 2,
-		ReceiveDropped: ReceiveDropped{SessionShare: 5, BorrowLimit: 4, HubCeiling: 3, QueueFull: 2, Closed: 1, IKEQueue: 6}, ReceiveRefused: 14, Keepalives: 9}
+	every := ESPCounters{InboundPackets: 41822931, InboundDropped: 66, InboundCE: 1207, InboundECNUnused: 2,
+		InboundDroppedByCause: InboundDropCauses{NoSA: 1, Short: 2, ZeroSequence: 3, TooOld: 4, Replayed: 5, Authentication: 6, Trailer: 7, ByteLimit: 8, Payload: 9, ECN: 10, Other: 11},
+		ReceiveDropped:        ReceiveDropped{SessionShare: 5, BorrowLimit: 4, HubCeiling: 3, QueueFull: 2, Closed: 1, IKEQueue: 6}, ReceiveRefused: 14, Keepalives: 9}
 	var out strings.Builder
 	for _, counters := range []ESPCounters{
 		{InboundPackets: 41822931, ReceiveRefused: 14},
 		{InboundPackets: 41822931, ReceiveRefused: 14, InboundCE: 1207},
 		{InboundPackets: 41822931, ReceiveRefused: 14, ReceiveDropped: ReceiveDropped{SessionShare: 5}},
+		{InboundPackets: 41822931, ReceiveRefused: 14, InboundDropped: 3, InboundDroppedByCause: InboundDropCauses{TooOld: 1, Authentication: 2}},
 		every,
 	} {
 		out.WriteString(espLine(counters) + "\n")

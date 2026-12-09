@@ -43,6 +43,8 @@ func (c *Client) Status() control.Status {
 	for _, route := range originate {
 		announced = append(announced, control.Originated{Prefix: route.Destination, From: route.Source})
 	}
+	// the total is the causes' sum, read once, so the two never disagree
+	dropped := c.inboundDropCauses()
 	return control.Status{
 		Version:      version.String(),
 		Node:         cfg.Node.String(),
@@ -75,13 +77,14 @@ func (c *Client) Status() control.Status {
 		},
 		BabelNeighborsDown: neighborsDown,
 		ESP: control.ESPCounters{
-			InboundPackets:   c.inboundPackets.Load(),
-			InboundDropped:   c.inboundDroppedTotal(),
-			InboundCE:        c.inboundCE.Load(),
-			InboundECNUnused: c.inboundECNUnused.Load(),
-			ReceiveDropped:   control.ReceiveDropped(c.hub.Dropped()),
-			ReceiveRefused:   c.hub.Refused(),
-			Keepalives:       c.hub.Keepalives(),
+			InboundPackets:        c.inboundPackets.Load(),
+			InboundDropped:        dropped.Total(),
+			InboundDroppedByCause: dropped,
+			InboundCE:             c.inboundCE.Load(),
+			InboundECNUnused:      c.inboundECNUnused.Load(),
+			ReceiveDropped:        control.ReceiveDropped(c.hub.Dropped()),
+			ReceiveRefused:        c.hub.Refused(),
+			Keepalives:            c.hub.Keepalives(),
 		},
 		Originate:       announced,
 		MeshAddresses:   MeshAddresses(cfg),
