@@ -4,7 +4,7 @@
 title: "Path MTU"
 description: "How each session finds the largest packet its path carries, and what happens to a packet that does not fit."
 created: 2026-10-16
-updated: 2026-12-07
+updated: 2026-12-10
 order: 65
 ---
 
@@ -54,30 +54,42 @@ The search works like this:
    same datagram length, up to the target. The search then probes halfway
    between the largest size the path carried and the least it lost, until the 2
    meet.
-5. A size is lost after 3 probes of it in a row go unanswered.
+5. A small Ack Request goes behind each probe. A size is lost after the path
+   loses 3 probes of it while it answers the small request behind each. A probe
+   lost with its small request says nothing of the size, since loss that takes
+   small packets too, such as a receiver past the storage it holds for the
+   session, takes both. After 3 such probes in a row the session keeps its
+   budget and probes again 30 seconds later.
 
 Once settled, the session keeps checking its path:
 
-- Every 30 seconds while it carries data, it probes its budget again. If that
-  probe is lost, the budget drops to 1280 bytes at once and the session searches
-  the sizes below the one it lost.
+- Every 30 seconds while it carries data, it probes its budget again. If the
+  path loses that size as step 5 says, the budget drops to 1280 bytes at once
+  and the session searches the sizes below the one it lost. Probes lost with
+  their small requests count nothing, so a black hole that opens while the path
+  loses the small requests too is found only once they get through again.
 - Every 10 minutes it reads the route again and searches up. This finds a path
-  that widened.
+  that widened. The read waits while a probe is out or held after probes lost
+  with their small requests, so loss that keeps taking them puts it off.
 - When the host refuses a send as too large, the route's MTU lowers the budget
   at once. A refusal never raises it.
 - A session that moves to another endpoint searches the new path from the start.
 - A move of the host's default or one of its addresses, as
   [moving hosts](platforms.md#moving-hosts) describes, or `ranet3 debug probe`,
-  makes sessions probe their budget at once.
+  makes each settled session probe its budget at once. A session whose probe is
+  out, or waits after probes lost with their small requests, sends no other, and
+  that probe goes on while the route read at that move or command still carries
+  it.
 
 The budget always stays between 1280 bytes and `link.mtu`.
 
-| Timer or count               | Value      | Why                                                             |
-| ---------------------------- | ---------- | --------------------------------------------------------------- |
-| Probe timeout                | 6 seconds  | FRRouting (FRR) took up to 4.8 seconds to answer an Ack Request |
-| Probes before a size is lost | 3          | `MAX_PROBES` of RFC 8899                                        |
-| Confirmation interval        | 30 seconds | Bounds how long a new black hole drops the largest packets      |
-| Raise interval               | 10 minutes | `PMTU_RAISE_TIMER` of RFC 8899                                  |
+| Timer or count                                 | Value      | Why                                                                        |
+| ---------------------------------------------- | ---------- | -------------------------------------------------------------------------- |
+| Probe timeout                                  | 6 seconds  | FRRouting (FRR) took up to 4.8 seconds to answer an Ack Request            |
+| Probes before a size is lost                   | 3          | `MAX_PROBES` of RFC 8899, counting probes whose small request was answered |
+| Probes in a row lost with their small requests | 3          | Then the probe waits the confirmation interval with the budget kept        |
+| Confirmation interval                          | 30 seconds | Bounds a new black hole's drops while small requests get through           |
+| Raise interval                                 | 10 minutes | `PMTU_RAISE_TIMER` of RFC 8899                                             |
 
 RFC 8899 recommends a probe timeout over 15 seconds. A search through 12 sizes
 would then take minutes, so RANet3 waits 6 seconds.

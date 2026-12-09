@@ -441,8 +441,9 @@ again to its next. Both count for the node as a whole.
 left, by `result`: `acked`, or `lost` when no Ack came within the time a probe
 waits, and [debugging](development/debug.md) says which probes count in neither.
 Lost probes climbing on a node whose sessions have settled say a path loses its
-session's largest packets now and then, and
-[`ranet3 debug pmtu`](development/debug.md) names the session and shows its
+session's largest packets now and then, or drops packets of every size under
+load, since `lost` counts a probe lost with the small request behind it as well,
+and [`ranet3 debug pmtu`](development/debug.md) names the session and shows its
 search. [Path MTU](path-mtu.md) describes the search itself.
 
 `ranet3_icmp_withheld_total` counts the ICMP errors the

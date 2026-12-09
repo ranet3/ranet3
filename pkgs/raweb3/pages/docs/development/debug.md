@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-02
+updated: 2026-12-09
 order: 30
 ---
 
@@ -381,19 +381,22 @@ The duration flags take the
   endpoint and whether its datagrams leave with DF, the state of its search,
   which is `confirming`, `searching up`, `searching down`, `confirmed` or
   `under the floor`, its budget and the MSS it clamps to, the route's MTU when
-  last read and the target it sets, the probe out and how the last one ended,
-  its probes sent, acked and lost, the reports the search took of sends the host
-  refused as too large for the path, a burst of such sends counting once for
-  each report the search takes during it, far fewer than its sends, and the
-  budget's last change with its reason. A probe whose target the search moves
-  while it is out counts as sent, and as neither acked nor lost. A refusal, the
-  route read lower after a move of the host's default or one of its addresses or
-  `debug probe`, a change of `link.mtu` and a move to another endpoint can each
-  move the target. A probe answered after its wait ran out counts as both acked
-  and lost, so the 3 counts need not add up. `ranet3_pmtu_probes_total` counts
-  acked and lost probes the same way and has no series for probes sent. The peer
-  is named as `rekey` names one, and completes to the nodes of the sessions the
-  daemon holds. The command fails for a peer the node holds no session with.
+  last read and the target it sets, the probe out with its attempt numbered
+  among those the path lost while it answered the small request behind each, or
+  how long a held probe waits before its next attempt, and how the last one
+  ended, its probes sent, acked and lost, the reports the search took of sends
+  the host refused as too large for the path, a burst of such sends counting
+  once for each report the search takes during it, far fewer than its sends, and
+  the budget's last change with its reason. A probe whose target the search
+  moves while it is out counts as sent, and as neither acked nor lost. A
+  refusal, the route read lower after a move of the host's default or one of its
+  addresses or `debug probe`, a change of `link.mtu` and a move to another
+  endpoint can each move the target. A probe answered after its wait ran out
+  counts as both acked and lost, so the 3 counts need not add up.
+  `ranet3_pmtu_probes_total` counts acked and lost probes the same way and has
+  no series for probes sent. The peer is named as `rekey` names one, and
+  completes to the nodes of the sessions the daemon holds. The command fails for
+  a peer the node holds no session with.
 - `debug sender [peer]` is the sender of every session, or of one peer's: for
   each session its path and peer node, the bytes of the data budget and the
   places of the control budget its batches hold of their limits, then 3
