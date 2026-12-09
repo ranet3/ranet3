@@ -216,6 +216,7 @@ testers.runNixOSTest {
             "TestNetlinkFallbackTakenWriteKeepsAnOrphanedPersistentTableDormant",
         ],
         "egress-tests": [
+            "TestBorderReadsTheTableTheCloseOfItsOwnersSocketLeftWithinAPoll/a_persistent_table_a_live_socket_owns",
             "TestBorderRoundTripKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/an_orphaned_persistent_table",
             "TestBorderRoundTripKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/a_persistent_table_a_live_socket_owns",
             "TestBorderTakenWriteKeepsAnOrphanedPersistentTableDormant",
@@ -225,6 +226,7 @@ testers.runNixOSTest {
             "TestNftablesKeepsTheSetsCountsAcrossARewrite",
         ],
         "nftables-tests": [
+            "TestMonitorWakesChangedAtTheCloseThatReleasesAnOwnedTable/a_persistent_table_owned_before_the_monitor_opened",
             "TestNftablesElementsNoOwnerWritesReadBackUntilTheOwnerFillsAgain/a_limit_of_no_connections_on_a_start",
             "TestNftablesSetMadeAgainOtherwiseIsMadeAgainByItsOwner/a_limit_of_no_connections_as_its_expression",
             "TestNftablesPersistentTableIsNeverDeleted",

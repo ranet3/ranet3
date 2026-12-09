@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -717,6 +718,132 @@ func TestBorderRoundTripKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError(t *
 				t.Errorf("after the pass the table is held with %v (%v), want it kept with the flags %#x", tables, err, want)
 			}
 		})
+	}
+}
+
+// The close of the socket that owns table inet ranet3, which nf_tables
+// notifies to no one, has a writer whose retry backed off to the sweep read
+// the table as the close left it within releasedBudget, a few of the
+// monitor's polls. refusals is how many passes in a row the owned table
+// refuses before the retry, doubling from a second at each, reaches the 30 s
+// sweep, and heldQuiet how long a test watches the writer while the socket
+// stays open, past two of the polls.
+const (
+	releasedBudget = 5 * time.Second
+	refusals       = 6
+	heldQuiet      = 2500 * time.Millisecond
+)
+
+// Another program that replaces table inet ranet3 with one its socket owns
+// keeps the antispoof filter not ready while the socket stays open, with no
+// pass, and the close of that socket, which nf_tables notifies to no one, has
+// the filter read the table as the close left it within releasedBudget, where
+// its retry has backed off to the sweep. The pass that reads it is the
+// monitor's wake, its trigger changed, and neither the retry nor the sweep.
+// Without the persist flag the close deletes the table, which the pass after
+// writes again, and the filter reads ready. With it the table stays, and the
+// filter stays not ready, its fault naming the delete that clears the table.
+func TestBorderReadsTheTableTheCloseOfItsOwnersSocketLeftWithinAPoll(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	const owner, persist = 0x2, 0x4
+	for _, c := range []struct {
+		name  string
+		flags uint32
+		ready bool
+		fault string
+	}{
+		{"a table a live socket owns", owner, true, ""},
+		{"a persistent table a live socket owns", owner | persist, false, orphanedFix},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			netnstest.EnterEmpty(t)
+			be, err := newBorderBackend(nil, egress.BorderRuntime{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			bus := events.New()
+			f := newBorderFilter(overlay(t), entryRuntime(bus), be)
+			if err := f.reconcile(); err != nil || !f.ready {
+				_ = f.Close()
+				t.Fatalf("the first pass returned %v and reads ready %v", err, f.ready)
+			}
+			if releasedBudget >= f.sweep {
+				t.Fatalf("the budget %s is not within the sweep %s", releasedBudget, f.sweep)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- f.Run(ctx) }()
+			t.Cleanup(func() {
+				cancel()
+				<-done
+			})
+			setter, err := nftables.Dial()
+			if err != nil {
+				t.Fatal(err)
+			}
+			release := sync.OnceValue(setter.Close)
+			t.Cleanup(func() { _ = release() })
+			at := f.Stats().At
+			owned := nftables.Request{Kind: nftables.Command(unix.NFT_MSG_NEWTABLE), Flags: unix.NLM_F_CREATE,
+				Body: nftables.PutAttrBE32(netlink.PutAttrString(nftables.PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_TABLE_NAME, nftables.Table), unix.NFTA_TABLE_FLAGS, c.flags)}
+			if err := setter.Batch([]nftables.Request{nftables.DeleteTable(unix.NFPROTO_INET, nftables.Table), owned}); err != nil {
+				if errors.Is(err, unix.EOPNOTSUPP) && c.flags&persist != 0 {
+					t.Skipf("kernel does not support persistent table flags %#x: %v", c.flags, err)
+				}
+				t.Fatalf("replace the table with one owned under the flags %#x: %v", c.flags, err)
+			}
+			// the replacement wakes a pass, and each wake after another, each of which the owned table refuses
+			for i := range refusals {
+				if i > 0 {
+					f.wake <- struct{}{}
+				}
+				at = passedAfter(t, f, at)
+				if stats := f.Stats(); stats.Ready || !strings.Contains(stats.Unready, unix.EPERM.Error()) {
+					t.Fatalf("pass %d over the owned table reads ready %v with %q, want not ready with %v", i+1, stats.Ready, stats.Unready, unix.EPERM)
+				}
+			}
+			time.Sleep(heldQuiet)
+			if stats := f.Stats(); stats.Ready || !stats.At.Equal(at) {
+				t.Fatalf("while the socket that owns the table stays open the filter reads ready %v from a pass at %s, want not ready from the last refused one at %s", stats.Ready, stats.At, at)
+			}
+			pass := func(kind, _ string, _ []slog.Attr) bool { return kind == "antispoof.pass" }
+			before := len(bus.Recorded(pass, 0))
+			closed := time.Now()
+			if err := release(); err != nil {
+				t.Fatal(err)
+			}
+			for stats := f.Stats(); stats.Ready != c.ready || !strings.Contains(stats.Unready, c.fault); stats = f.Stats() {
+				if time.Since(closed) > releasedBudget {
+					t.Fatalf("%s after the close of the socket that owned the table the filter reads ready %v with %q, want ready %v with %q, where its sweep is %s", releasedBudget, stats.Ready, stats.Unready, c.ready, c.fault, f.sweep)
+				}
+				time.Sleep(passPoll)
+			}
+			// each pass after the close writes the table or fails, and records itself once it has stored the stats the loop reads
+			after := bus.Recorded(pass, 0)
+			for deadline := time.Now().Add(notificationWait); len(after) <= before && time.Now().Before(deadline); after = bus.Recorded(pass, 0) {
+				time.Sleep(passPoll)
+			}
+			if len(after) <= before || after[before].Attrs["trigger"] != "changed" {
+				t.Errorf("the passes after the close recorded %v, want the first woken by the monitor, its trigger changed", after[before:])
+			}
+			t.Logf("the filter read the table the close left %s after it", time.Since(closed))
+		})
+	}
+}
+
+// passedAfter waits for a pass of f to end after at, failing t where none does
+// within notificationWait, and answers when it ended
+func passedAfter(t *testing.T, f *BorderFilter, at time.Time) time.Time {
+	t.Helper()
+	for deadline := time.Now().Add(notificationWait); ; time.Sleep(passPoll) {
+		if stats := f.Stats(); stats.At.After(at) {
+			return stats.At
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no pass ended within %s of the one at %s", notificationWait, at)
+		}
 	}
 }
 

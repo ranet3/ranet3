@@ -10,6 +10,8 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -62,6 +64,20 @@ func feedMonitor(t *testing.T) *fedMonitor {
 // the read at its start finds them
 func feedMonitorHolding(t *testing.T, held chainHandles) *fedMonitor {
 	t.Helper()
+	return feedMonitorWith(t, held, nil)
+}
+
+// feedMonitorWatching is feedMonitor's monitor with watch reading the table's
+// flags through tables, as OpenMonitor starts it
+func feedMonitorWatching(t *testing.T, tables func() (map[uint8]uint32, error)) *fedMonitor {
+	t.Helper()
+	return feedMonitorWith(t, chainHandles{}, tables)
+}
+
+// feedMonitorWith is feedMonitorHolding's monitor, and where tables is not nil
+// its watch reads the table's flags through it
+func feedMonitorWith(t *testing.T, held chainHandles, tables func() (map[uint8]uint32, error)) *fedMonitor {
+	t.Helper()
 	f := &fedMonitor{answers: make(chan monitorRead), asked: make(chan struct{})}
 	f.Monitor = &Monitor{
 		read: func(buf []byte) (int, error) {
@@ -86,6 +102,7 @@ func feedMonitorHolding(t *testing.T, held chainHandles) *fedMonitor {
 		missed:  make(chan struct{}, 1),
 		done:    make(chan struct{}),
 		stop:    make(chan struct{}),
+		owned:   make(chan struct{}, 1),
 	}
 	t.Cleanup(func() {
 		if f.closing.CompareAndSwap(false, true) {
@@ -97,6 +114,10 @@ func feedMonitorHolding(t *testing.T, held chainHandles) *fedMonitor {
 			t.Error("the monitor did not stop during cleanup")
 		}
 	})
+	if tables != nil {
+		f.watching.Add(1)
+		go f.watch(tables)
+	}
 	go f.run()
 	f.next(t)
 	return f
@@ -122,6 +143,82 @@ func (f *fedMonitor) answer(t *testing.T, read monitorRead) (changed, missed boo
 	f.answers <- read
 	f.next(t)
 	return woke(f.Changed()), woke(f.Missed())
+}
+
+// ownedWait bounds the wait for watch's wake, a few of its polls, and
+// doneHeld is how long a test watches Done stay open while a read of watch's
+// is out
+const (
+	ownedWait = 5 * ownedPoll
+	doneHeld  = 300 * time.Millisecond
+)
+
+// A loss may take a NEWTABLE that set the owner flag, which nothing else
+// announces, and each wake of Missed has watch read the table's flags each
+// ownedPoll. The read that finds the flag cleared wakes Changed, the first one
+// after a read that found it set.
+func TestMonitorReadsTheOwnerFlagFromALoss(t *testing.T) {
+	var reads atomic.Int32
+	f := feedMonitorWatching(t, func() (map[uint8]uint32, error) {
+		if reads.Add(1) == 1 {
+			return map[uint8]uint32{unix.NFPROTO_INET: ownerFlag}, nil
+		}
+		return map[uint8]uint32{}, nil
+	})
+	if changed, missed := f.answer(t, monitorRead{err: unix.ENOBUFS}); changed || !missed {
+		t.Fatalf("an overflow woke Changed %v and Missed %v, want Missed alone", changed, missed)
+	}
+	select {
+	case <-f.Changed():
+	case <-time.After(ownedWait):
+		t.Fatalf("no Changed within %s of the loss, after %d reads of the table's flags", ownedWait, reads.Load())
+	}
+	if n := reads.Load(); n != 2 {
+		t.Errorf("Changed woke after %d reads of the table's flags, want the second, which found the flag cleared", n)
+	}
+}
+
+// Close stops watch with run, and Done closes only once a read of the
+// table's flags that was out at the close has returned, which keeps every
+// wake of Changed before Done
+func TestMonitorDoneWaitsForTheReadOfTheOwnerFlagOut(t *testing.T) {
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	f := feedMonitorWatching(t, func() (map[uint8]uint32, error) {
+		entered <- struct{}{}
+		<-release
+		return map[uint8]uint32{}, nil
+	})
+	// before the monitor's cleanup, which waits for Done
+	released := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(released)
+	notify(f.owned)
+	select {
+	case <-entered:
+	case <-time.After(ownedWait):
+		t.Fatalf("watch read no flags within %s of a wake of owned", ownedWait)
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- f.Close() }()
+	select {
+	case <-f.Done():
+		t.Fatal("Done closed while a read of the table's flags was out")
+	case <-time.After(doneHeld):
+	}
+	released()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(monitorWait):
+		t.Fatal("Close did not return once the read of the flags did")
+	}
+	woke(f.Changed())
+	select {
+	case <-f.Changed():
+		t.Error("Changed woke after Done")
+	case <-time.After(doneHeld):
+	}
 }
 
 func woke(signal <-chan struct{}) bool {

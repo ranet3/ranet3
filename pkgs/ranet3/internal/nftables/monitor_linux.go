@@ -88,6 +88,18 @@ func (s Scope) set(name string) bool { return slices.Contains(s.Sets, name) }
 // more: the kernel clears the congestion in the read that empties the queue,
 // so whatever it dropped was committed before that EAGAIN, and the owner's
 // pass it wakes reads what changed.
+//
+// A socket that makes the table with the owner flag owns it: nf_tables refuses
+// every other socket's change to it, and at that socket's close deletes the
+// table, or clears the flag where the persist flag keeps it, with no
+// notification (nft_rcv_nl_event in nf_tables_api.c). From each NEWTABLE of
+// the table carrying the flag, from a read at the start that finds it, and from
+// each wake of Missed, since a loss may take such a NEWTABLE, the monitor reads
+// the table's flags each ownedPoll until a read finds the table gone or the
+// flag cleared. That read wakes Changed, and the owner's pass then reads the
+// table as the close left it. After a loss while no socket owns the table, the
+// first read finds the flag clear and wakes Changed once more, a poll after the
+// loss.
 type Monitor struct {
 	mu   sync.Mutex
 	file *os.File
@@ -113,6 +125,12 @@ type Monitor struct {
 	// held is the handles of the scope's chains, which only run reads or
 	// writes once it starts
 	held chainHandles
+	// owned has watch read the table's flags until it finds the owner flag
+	// cleared, poll is watch's own socket, opened where owner was, and
+	// watching holds run's return until watch has returned
+	owned    chan struct{}
+	poll     *Conn
+	watching sync.WaitGroup
 }
 
 // OpenMonitor joins the nf_tables notification group. owner is the socket
@@ -123,6 +141,8 @@ func OpenMonitor(owner *Conn, scope Scope) (*Monitor, error) {
 	if err != nil {
 		return nil, err
 	}
+	m.watching.Add(1)
+	go m.watch(func() (map[uint8]uint32, error) { return Tables(m.poll, Table) })
 	go m.run()
 	return m, nil
 }
@@ -138,6 +158,7 @@ func openMonitor(owner *Conn, scope Scope) (*Monitor, error) {
 		missed:  make(chan struct{}, 1),
 		done:    make(chan struct{}),
 		stop:    make(chan struct{}),
+		owned:   make(chan struct{}, 1),
 	}
 	m.reopen = m.subscribe
 	if err := m.subscribe(); err != nil {
@@ -151,8 +172,17 @@ func openMonitor(owner *Conn, scope Scope) (*Monitor, error) {
 		return nil, err
 	}
 	m.held = held
+	// a read that fails takes the owner flag as set, which watch reads again
+	if tables, err := Tables(owner, Table); err != nil || tables[unix.NFPROTO_INET]&ownerFlag != 0 {
+		notify(m.owned)
+	}
 	if m.dump, err = Dial(); err != nil {
 		_ = m.file.Close()
+		return nil, err
+	}
+	if m.poll, err = Dial(); err != nil {
+		_ = m.file.Close()
+		_ = m.dump.Close()
 		return nil, err
 	}
 	m.handles = func(s Scope) (chainHandles, error) { return heldHandles(m.dump, s) }
@@ -198,7 +228,7 @@ func (m *Monitor) reconnect() bool {
 		err := m.rejoin()
 		if err == nil {
 			m.resume()
-			notify(m.missed)
+			m.miss()
 			return true
 		}
 		if errors.Is(err, os.ErrClosed) && m.closing.Load() {
@@ -303,6 +333,11 @@ func (m *Monitor) run() {
 	if m.dump != nil {
 		defer func() { _ = m.dump.Close() }()
 	}
+	if m.poll != nil {
+		defer func() { _ = m.poll.Close() }()
+	}
+	// watch returns once Close stops it, as run does, and run waits for it here, which keeps every wake of Changed before done
+	defer m.watching.Wait()
 	buf := make([]byte, notificationReadSize)
 	pending, lost := false, false
 	end := func() {
@@ -317,7 +352,7 @@ func (m *Monitor) run() {
 		end()
 		lost = true
 		m.lapse()
-		notify(m.missed)
+		m.miss()
 	}
 	for {
 		n, err := m.read(buf)
@@ -330,7 +365,7 @@ func (m *Monitor) run() {
 				// lost notification named
 				if err := m.refresh(); err == nil {
 					m.resume()
-					notify(m.missed)
+					m.miss()
 				} else {
 					slog.Warn("nf_tables chain handles unread after a loss, reconnecting", "table", Table, "chains", m.scope.Chains, "err", err)
 					if !m.reconnect() {
@@ -353,7 +388,7 @@ func (m *Monitor) run() {
 			continue
 		}
 		if lost {
-			notify(m.missed)
+			m.miss()
 		}
 		messages, err := netlink.ParseMessages(buf[:n])
 		if err != nil {
@@ -364,6 +399,9 @@ func (m *Monitor) run() {
 			// tracked for every message, the owner's own included, whose
 			// writes make the scope's chains
 			renamed := m.held.track(m.scope, message, m.pid)
+			if ownerFlagged(message) {
+				notify(m.owned)
+			}
 			switch {
 			case message.Kind == Command(unix.NFT_MSG_NEWGEN):
 				end()
@@ -375,6 +413,59 @@ func (m *Monitor) run() {
 			}
 		}
 	}
+}
+
+// miss wakes Missed, and has watch read the table's flags until it finds the
+// owner flag cleared, since the loss may have taken a NEWTABLE that set it
+func (m *Monitor) miss() {
+	notify(m.missed)
+	notify(m.owned)
+}
+
+// watch reads the table's flags through tables each ownedPoll from a wake of
+// owned, and wakes Changed at the first read that finds the table gone or the
+// owner flag cleared. A failed read polls on, and a wake of owned while it
+// polls keeps it polling, which reads a flag set again after the clear.
+func (m *Monitor) watch(tables func() (map[uint8]uint32, error)) {
+	defer m.watching.Done()
+	var poll <-chan time.Time
+	for {
+		select {
+		case <-m.stop:
+			return
+		case <-m.owned:
+			if poll == nil {
+				poll = time.After(ownedPoll)
+			}
+			continue
+		case <-poll:
+		}
+		held, err := tables()
+		if err != nil || held[unix.NFPROTO_INET]&ownerFlag != 0 {
+			poll = time.After(ownedPoll)
+			continue
+		}
+		poll = nil
+		notify(m.changed)
+	}
+}
+
+// ownerFlagged is whether message is a NEWTABLE of Table in inet that carries
+// the owner flag
+func ownerFlagged(message netlink.Message) bool {
+	if message.Kind != Command(unix.NFT_MSG_NEWTABLE) || len(message.Data) < SizeofNfgenmsg || message.Data[0] != unix.NFPROTO_INET {
+		return false
+	}
+	named, flagged := false, false
+	for kind, value := range message.Attributes(SizeofNfgenmsg) {
+		switch kind {
+		case unix.NFTA_TABLE_NAME:
+			named = unix.ByteSliceToString(value) == Table
+		case unix.NFTA_TABLE_FLAGS:
+			flagged = len(value) == 4 && binary.BigEndian.Uint32(value)&ownerFlag != 0
+		}
+	}
+	return named && flagged
 }
 
 func notify(signal chan<- struct{}) {

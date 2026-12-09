@@ -900,8 +900,9 @@ func TestKernelExitKeepsItsLabelWhileAnotherWriterRacesItsTable(t *testing.T) {
 // refuses the exit's writes into it with EOPNOTSUPP. Another writer then makes
 // untranslated4 in the table without the interval flag and holds it from a
 // chain of its own, and each stop's fault names the flag ahead of that set.
-// The stop the change wakes and each retry after it are refused, and the stop
-// goes on retrying: each warning and egress.pass event names in its err the
+// The stops the change wakes, the close's among them, which the monitor finds
+// by reading the owner flag gone, and each retry after them are refused, and
+// the stop goes on retrying: each warning and egress.pass event names in its err the
 // refusal beside the fault the readback found, and the events count a retry
 // among their triggers. A stop whose write came before the socket closed is
 // refused with the kernel's EPERM, its readback finding the owner's flag among
@@ -1043,8 +1044,11 @@ func TestKernelExitDownNamesTheFlagOfItsTableMadeAgain(t *testing.T) {
 		}
 		return triggers, errs
 	}
-	// the change's wake, then 2 retries the refusal takes
-	waitFor(t, "the stop retried twice", func() bool { return len(warned()) >= 3 })
+	// the change's wakes, the close's among them, then a retry the refusal takes
+	waitFor(t, "the stop retried", func() bool {
+		triggers, _ := recorded()
+		return len(warned()) >= 3 && slices.Contains(triggers, "retry")
+	})
 	if errs := warned(); slices.ContainsFunc(errs, func(err string) bool { return !refused(err) }) {
 		t.Errorf("the retries warned with the errors %q, want each the refusal beside the flags read and what clears them", errs)
 	}

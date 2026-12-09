@@ -7,10 +7,12 @@ package nftables
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -282,4 +284,103 @@ func renameRequest(handle uint64, name string) Request {
 	body = netlink.PutAttr(body, unix.NFTA_CHAIN_HANDLE, binary.BigEndian.AppendUint64(nil, handle))
 	body = netlink.PutAttrString(body, unix.NFTA_CHAIN_NAME, name)
 	return Request{Kind: Command(unix.NFT_MSG_NEWCHAIN), Body: body}
+}
+
+// heldQuiet is how long a test watches Changed for a wake it must not make
+// while the socket that owns the table stays open, past two of the monitor's
+// polls, and releaseWait bounds the wait for the wake that socket's close
+// brings, a few of them
+const (
+	heldQuiet   = 2500 * time.Millisecond
+	releaseWait = 5 * time.Second
+)
+
+// The close of the socket that owns the table deletes it, or clears the owner
+// flag where the persist flag keeps it, and nf_tables notifies neither. The
+// monitor reads the table's flags until it finds the flag cleared and wakes
+// Changed within a few of its polls of the close: where the read at the start
+// found the table owned, and where another program's NEWTABLE set the flag
+// after. While the socket stays open, no poll wakes Changed.
+func TestMonitorWakesChangedAtTheCloseThatReleasesAnOwnedTable(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	for _, c := range []struct {
+		name  string
+		flags uint32
+		early bool
+	}{
+		{"a table owned before the monitor opened", tableOwner, true},
+		{"a table owned after the monitor opened", tableOwner, false},
+		{"a persistent table owned before the monitor opened", tableOwner | tablePersist, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			netnstest.EnterEmptyLoopbackDown(t)
+			owner := dial(t)
+			var release func() error
+			if c.early {
+				release = ownTable(t, c.flags)
+			}
+			monitor, err := OpenMonitor(owner, Scope{Chains: []string{"forward"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = monitor.Close() })
+			if !c.early {
+				release = ownTable(t, c.flags)
+				// a NEWTABLE that sets a flag wakes Changed
+				select {
+				case <-monitor.Changed():
+				case <-time.After(monitorWait):
+					t.Fatalf("the table made owned woke no Changed within %s", monitorWait)
+				}
+			}
+			select {
+			case <-monitor.Changed():
+				t.Fatal("Changed woke while the socket that owns the table stayed open")
+			case <-time.After(heldQuiet):
+			}
+			closed := time.Now()
+			if err := release(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-monitor.Changed():
+				t.Logf("Changed woke %s after the close", time.Since(closed))
+			case <-time.After(releaseWait):
+				t.Fatalf("the close of the socket that owned the table woke no Changed within %s", releaseWait)
+			}
+			// the persist flag keeps the table, whose owner flag went with the socket
+			want, kept := uint32(0), c.flags&tablePersist != 0
+			if kept {
+				want = tablePersist
+			}
+			tables, err := Tables(owner, Table)
+			if flags, held := tables[unix.NFPROTO_INET]; err != nil || held != kept || flags != want {
+				t.Errorf("after the close the table is held %v with the flags %#x (%v), want held %v with %#x", held, flags, err, kept, want)
+			}
+		})
+	}
+}
+
+// ownTable makes the table with flags through a socket of its own, and
+// answers that socket's close, which the test's end makes where the test does
+// not
+func ownTable(t *testing.T, flags uint32) func() error {
+	t.Helper()
+	setter, err := Dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceValue(setter.Close)
+	t.Cleanup(func() { _ = release() })
+	made := Request{Kind: Command(unix.NFT_MSG_NEWTABLE), Flags: unix.NLM_F_CREATE,
+		Body: PutAttrBE32(netlink.PutAttrString(PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_TABLE_NAME, Table), unix.NFTA_TABLE_FLAGS, flags)}
+	if err := setter.Batch([]Request{made}); err != nil {
+		if errors.Is(err, unix.EOPNOTSUPP) && flags&tablePersist != 0 {
+			t.Skipf("this kernel takes no persist flag: %v", err)
+		}
+		t.Fatalf("make the table with flags %#x: %v", flags, err)
+	}
+	return release
 }
