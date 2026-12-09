@@ -1317,11 +1317,11 @@ const (
 	meshRoundTrip       = 300 * time.Millisecond
 )
 
-// the first ask's delay leaves the rest of the sequence margin to the exchange and its retries, and still parts two ends that reached the mark in the same round trip
+// the latest first ask, an inbound SA's after inboundRekeyWait and its own draw, leaves the rest of the sequence margin to the exchange and its retries, and the draw still parts two ends that reached the mark in the same round trip
 func TestProactiveRekeyJitterStaysFarInsideTheSequenceMargin(t *testing.T) {
 	lasts := time.Duration(0xffffffff-esp.ProactiveRekeySequence) * time.Second / highestSAPacketRate
-	if 10*proactiveRekeyJitter > lasts {
-		t.Errorf("the first ask waits up to %s, more than a tenth of the %s the sequence margin lasts at %d packets a second", proactiveRekeyJitter, lasts, highestSAPacketRate)
+	if latest := inboundRekeyWait + proactiveRekeyJitter; 10*latest > lasts {
+		t.Errorf("an inbound SA's first ask waits up to %s, more than a tenth of the %s the sequence margin lasts at %d packets a second", latest, lasts, highestSAPacketRate)
 	}
 	if proactiveRekeyJitter < 3*meshRoundTrip {
 		t.Errorf("the first ask waits up to %s, under three round trips of %s", proactiveRekeyJitter, meshRoundTrip)
