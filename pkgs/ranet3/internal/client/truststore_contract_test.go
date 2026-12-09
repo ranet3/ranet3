@@ -83,7 +83,7 @@ func TestTrustStorePathReaderCapBeforeDecode(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, present, err := readTrustStore(path); err == nil || present {
+	if _, _, present, err := readTrustStore(path); err == nil || present {
 		t.Fatalf("capped path read: present %t, %v", present, err)
 	}
 	result, err := LoadTrust(f.cfg, f.dir, nil, nil, nil)
@@ -166,7 +166,7 @@ func TestTrustStorePersistsMLDSA87ImageNearSignedLimit(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), trustStoreName)
 	image := trustdoc.StoreImage{Signed: signed, Signer: signer, Verified: &verified, Compromised: list}
-	if err := replaceTrustMarker(path, &TrustRecord{}, image, statefile.ReplaceSynced); err != nil {
+	if err := replaceTrustMarker(path, &TrustRecord{}, image, statefile.ReplaceSynced, trustWrite{}); err != nil {
 		t.Fatal(err)
 	}
 	stat, err := os.Stat(path)
@@ -176,7 +176,7 @@ func TestTrustStorePersistsMLDSA87ImageNearSignedLimit(t *testing.T) {
 	if beside := int(stat.Size()) - len(signed); beside != 170884 || trustdoc.MaxSignedBytes+beside > trustdoc.MaxStoreBytes {
 		t.Fatalf("store holds %d bytes beside the signed file, want 170884 within the bound", beside)
 	}
-	stored, present, err := readTrustStore(path)
+	stored, _, present, err := readTrustStore(path)
 	if err != nil || !present || !bytes.Equal(stored.Signed, signed) || !bytes.Equal(stored.Signer.DER, signer.DER) || stored.Verified == nil || stored.Verified.Digest != verified.Digest || !equalCompromised(stored.Compromised, list) {
 		t.Fatalf("stored image read back as signer %t, %d compromised keys, %v", present, len(stored.Compromised), err)
 	}

@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
+	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/statefile"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
@@ -46,7 +48,7 @@ func resetTrust(configPath, dir, digest string, replace func(string, []byte) err
 	if len(cfg.Auth.Authority) == 0 {
 		return step("1", "config: auth.authority must contain at least one key")
 	}
-	image, present, err := readTrustStore(path)
+	image, _, present, err := readTrustStore(path)
 	if err != nil {
 		return refuse("the store is unreadable")
 	}
@@ -114,7 +116,10 @@ func resetTrust(configPath, dir, digest string, replace func(string, []byte) err
 	if err != nil {
 		return "", err
 	}
-	if err := replace(path, encoded); err != nil {
+	err = replace(path, encoded)
+	origin := TrustOrigin{Trigger: "reset", Caller: &control.Caller{UID: uint32(os.Getuid()), PID: int32(os.Getpid())}}
+	logTrustWrite(path, trustWrite{origin: origin, kind: "snapshot", input: cfg.Auth.Trust}, image.Verified, replacement, encoded, err)
+	if err != nil {
 		var failure *statefile.ReplaceError
 		if !errors.As(err, &failure) {
 			return "", err

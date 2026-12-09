@@ -215,7 +215,7 @@ func TestPQFloorResetInstallsOnlyPQSnapshot(t *testing.T) {
 		if _, err := ResetTrust(f.configPath, f.dir, hex.EncodeToString(pqProof.Digest[:])); err != nil {
 			t.Fatalf("pq reset: %v", err)
 		}
-		image, present, err := readTrustStore(filepath.Join(f.dir, trustStoreName))
+		image, _, present, err := readTrustStore(filepath.Join(f.dir, trustStoreName))
 		if err != nil || !present || image.Verified == nil || image.Verified.Digest != pqProof.Digest {
 			t.Fatalf("pq reset store: %+v, %t, %v", image, present, err)
 		}
@@ -289,7 +289,7 @@ func TestPQFloorEqualPQCopyReplacesRetiredClassicalHeld(t *testing.T) {
 			!bytes.Equal(start.Prepared.Verified.Key.DER, f.pqKey.DER) {
 			t.Fatalf("start: row %s, applies %t, prepared %t, %v", start.Row, start.Applies, start.Prepared != nil, err)
 		}
-		image, _, err := readTrustStore(filepath.Join(f.dir, trustStoreName))
+		image, _, _, err := readTrustStore(filepath.Join(f.dir, trustStoreName))
 		if err != nil || !bytes.Equal(image.Signer.DER, f.pqKey.DER) {
 			t.Fatalf("start left a classical signer in the store: %v", err)
 		}

@@ -822,7 +822,7 @@ func TestReloadRetableRefusalKeepsTheSignedServingSnapshot(t *testing.T) {
 	if err := c.ReloadFrom(path); !errors.Is(err, reconciler.refusal) {
 		t.Fatalf("reload answered %v, want retable refusal", err)
 	}
-	stored, _, err := readTrustStore(filepath.Join(c.trustDir, trustStoreName))
+	stored, _, _, err := readTrustStore(filepath.Join(c.trustDir, trustStoreName))
 	if err != nil || stored.Verified == nil || stored.Verified.Payload.Height != 2 {
 		t.Fatalf("signed successor was not prepared before retable refused: %+v, %v", stored, err)
 	}
@@ -869,7 +869,7 @@ func TestReloadTUNMTURefusalKeepsTheSignedServingSnapshot(t *testing.T) {
 	if err := c.ReloadFrom(path); !errors.Is(err, refused) {
 		t.Fatalf("reload answered %v, want the tun setter error", err)
 	}
-	stored, _, err := readTrustStore(filepath.Join(c.trustDir, trustStoreName))
+	stored, _, _, err := readTrustStore(filepath.Join(c.trustDir, trustStoreName))
 	if err != nil || stored.Verified == nil || stored.Verified.Payload.Height != 2 {
 		t.Fatalf("signed successor was not prepared before the tun write: %+v, %v", stored, err)
 	}
@@ -911,7 +911,7 @@ func TestInitialTrustServingUsesTheStartDirectoryOnReload(t *testing.T) {
 	if err := c.ReloadFrom(path); err != nil {
 		t.Fatalf("signed successor reload without SetStateDir: %v", err)
 	}
-	stored, _, err := readTrustStore(filepath.Join(dir, trustStoreName))
+	stored, _, _, err := readTrustStore(filepath.Join(dir, trustStoreName))
 	view := c.serving.Load()
 	if err != nil || stored.Verified == nil || stored.Verified.Payload.Height != 2 ||
 		view.held == nil || view.held.Verified.Digest != stored.Verified.Digest {

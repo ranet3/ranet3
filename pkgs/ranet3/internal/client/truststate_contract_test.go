@@ -126,7 +126,7 @@ func TestTrustRefusedRowsRecordEAndPreserveFloors(t *testing.T) {
 			if err != nil || result.Row != row || result.Record == nil || len(result.Record.List) != 1 || result.Record.List[0].Floor != 0 || result.Prepared != nil {
 				t.Fatalf("refused E: %+v, %v", result, err)
 			}
-			image, _, err := readTrustStore(filepath.Join(f.dir, trustStoreName))
+			image, _, _, err := readTrustStore(filepath.Join(f.dir, trustStoreName))
 			if err != nil || len(image.Compromised) != 1 || image.Compromised[0].Floor != 0 {
 				t.Fatalf("durable E: %+v, %v", image, err)
 			}
@@ -182,7 +182,7 @@ func TestTrustFloorRetainedAcrossLoads(t *testing.T) {
 	if err != nil || second.Record.List[0].Floor != 2 || second.Prepared != nil || second.Row != trustdoc.D13 {
 		t.Fatalf("retained floor: %+v, %v", second, err)
 	}
-	image, _, err := readTrustStore(filepath.Join(f.dir, trustStoreName))
+	image, _, _, err := readTrustStore(filepath.Join(f.dir, trustStoreName))
 	if err != nil || image.Compromised[0].Floor != 2 || image.Verified.Digest != f.newProof.Digest {
 		t.Fatalf("stored floor: %+v, %v", image, err)
 	}

@@ -62,7 +62,7 @@ func TestNewWithoutAuthKeyRefusesAtTheMembershipCheckAfterWritingTheList(t *test
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("New without auth.keys returned %v, want an error starting %q", err, want)
 	}
-	image, present, err := readTrustStore(filepath.Join(f.dir, trustStoreName))
+	image, _, present, err := readTrustStore(filepath.Join(f.dir, trustStoreName))
 	if err != nil || !present || image.Verified != nil || len(image.Compromised) != 1 || !bytes.Equal(image.Compromised[0].Key.DER, revoked.DER) {
 		t.Fatalf("trust.store after the refusal: present %t, held %t, compromised %d, %v", present, image.Verified != nil, len(image.Compromised), err)
 	}
