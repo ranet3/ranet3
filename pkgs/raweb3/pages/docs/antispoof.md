@@ -4,7 +4,7 @@
 title: "The antispoof filter"
 description: "Dropping a mesh source that arrives from outside the mesh, carving an interface's own network out of the overlay, exempting what the operator names, and letting into the mesh only what this node owns."
 created: 2026-10-19
-updated: 2026-12-07
+updated: 2026-12-10
 order: 55
 ---
 
@@ -634,15 +634,28 @@ again or by finding the filter already as it wants.
 A pass runs every 30 seconds, and a failed one is retried after 1 second,
 doubling up to the 30. Another writer deleting the table or setting a flag on
 it, or adding, changing or deleting one of the filter's chains, a rule in one or
-an element of one of its sets, wakes a pass at once, and the filter reads not
-ready until a pass puts them back in 1 transaction, and stays not ready while
-another writer holds a chain or set of the filter's that the pass would
-otherwise delete and make again, as above. Between the change and that
+an element of one of its sets, wakes a pass at once. The first pass to read the
+change back, whatever woke it, the change's own wake, the sweep or lost
+notifications, reads the filter not ready from that readback until a pass puts
+them back in 1 transaction, and the filter stays not ready while another writer
+holds a chain or set of the filter's that the pass would otherwise delete and
+make again, as above. Where another pass read the change first, the pass the
+change woke then reads the chains back as written and leaves the filter ready. A
+pass whose rules changed since the last pass that read the filter ready, on a
+reload or a move of the routes or the network, reads the chains back otherwise
+against the new rules whatever another writer did, so it judges that one read
+against the earlier rules too, and reads the filter not ready as above only
+where they read back otherwise as well, as after a deletion. A filter already
+not ready, as after a write the host refused, reports no change of another
+writer's: its readiness does not move, and status keeps the reason its last pass
+gave until the pass that reads the change ends. Between the change and that
 transaction forged packets may pass. The filter's own writes wake no pass of the
 filter's, nor do the translator's and the kill switch's writes of their chains,
 rules and sets. Lost notifications wake passes as
-[sharing a host](coexistence.md#the-nftables-table) gives, and those passes
-leave readiness as it was, since each reads the chains back.
+[sharing a host](coexistence.md#the-nftables-table) gives. Such a pass leaves
+readiness as it was where it reads the chains back as written, and where it
+finds a change the lost notifications told of, a deletion among them, it reads
+the filter not ready before the transaction that puts them back, as above.
 
 The lifetime of its chains and sets:
 
@@ -794,8 +807,10 @@ A node does not run without its entry chain.
 
 On macOS the pass runs every 5 seconds, since pf tells no program of another's
 change, so another program's change to the anchor goes unnoticed for up to 5
-seconds. The anchor reading back as written is not enough there, and the filter
-is ready only while pf evaluates it too:
+seconds. The first pass to read such a change back reads the filter not ready
+from that readback until it loads the anchor again, as on Linux. The anchor
+reading back as written is not enough there, and the filter is ready only while
+pf evaluates it too:
 
 - pf lists the daemon's reference under the daemon's pid. `pfctl -d` ends every
   reference and stops pf, and another program's `pfctl -X` ends one, which stops
@@ -848,7 +863,13 @@ last one found, or for the first fault after a pass's readback that read every
 ruleset and table of the anchor, so a change past the cut that keeps the fault's
 length logs nothing. A program that puts its rule back after each load is logged
 once a pass where the readback that follows the load finds the rule gone, and
-where its rule is back by then, again only when the cut text changes.
+where its rule is back by then, again only when the cut text changes. A pass
+that finds such a rule back after a pass that read the filter ready reads the
+filter not ready, and a readback after its load that finds the rule gone reads
+it ready again. The filter logs `antispoof filter not ready`, with
+`another writer changed its table`, and `antispoof filter ready` on these moves
+alone, so a filter the rule holds not ready across passes logs neither again
+until it reads ready.
 
 ## Nodes that forward without it
 
