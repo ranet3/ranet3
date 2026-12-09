@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"ranet3.com/pkgs/ranet3/internal/netlink"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/internal/nftables"
@@ -371,4 +372,80 @@ func TestNetlinkSourcedFilterReadsTheRefusalOfAnOrphanedPersistentTableWithinAPo
 			t.Fatalf("the pass after the close left %s, want the orphaned table's refusal %v", s, unix.EOPNOTSUPP)
 		}
 	})
+}
+
+// The sourced filter's monitor opens at the filter's first stand and stays the
+// one open across the stands after it. The filter's clear, and the platform's
+// close after a stand again, each stop the monitor and what forwards its wakes.
+func TestNetlinkSourcedFilterMonitorOpensAtTheFirstStandAndStopsAtClearAndClose(t *testing.T) {
+	const device = "ranetwatch0"
+	plat := rootRulePlatform(t, device)
+	to, from := []netip.Prefix{prefix("2001:db8:1::/64")}, []netip.Prefix{prefix("2001:db8:2::/64")}
+	stand := func() *sourcedWatch {
+		t.Helper()
+		if err := plat.standSourcedFilter(device, to, from); err != nil {
+			t.Fatal(err)
+		}
+		if plat.sourcedWatch == nil {
+			t.Fatal("no monitor is open after a stand")
+		}
+		return plat.sourcedWatch
+	}
+	stopped := func(w *sourcedWatch, by string) {
+		t.Helper()
+		for _, done := range []<-chan struct{}{w.done, w.monitor.Done()} {
+			select {
+			case <-done:
+			case <-time.After(waitBudget):
+				t.Fatalf("the filter's monitor runs on after %s", by)
+			}
+		}
+	}
+	if plat.sourcedWatch != nil {
+		t.Fatal("a monitor is open before the first stand")
+	}
+	first := stand()
+	if stand() != first {
+		t.Fatal("a second stand opened another monitor")
+	}
+	if err := plat.clearSourcedFilter(); err != nil {
+		t.Fatal(err)
+	}
+	if plat.sourcedWatch != nil {
+		t.Fatal("a monitor is open after the clear")
+	}
+	stopped(first, "the clear")
+	again := stand()
+	if err := plat.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if plat.sourcedWatch != nil {
+		t.Fatal("a monitor is open after the close")
+	}
+	stopped(again, "the close")
+}
+
+// Each change and each loss the sourced filter's monitor reports wakes the
+// route monitor's signal, the channel Notify hands the reconcile loop, where
+// the route monitor itself wakes on nothing
+func TestSourcedWatchWakesRouteMonitorSignalOnEachChangeAndLoss(t *testing.T) {
+	for _, report := range []string{"a change", "a loss"} {
+		t.Run(report, func(t *testing.T) {
+			plat := &netlinkPlatform{monitor: startMonitor("scripted", newScriptedSource(nil), func(netlink.Message) bool { return false })}
+			t.Cleanup(func() { _ = plat.monitor.Close() })
+			changed, missed := make(chan struct{}, 1), make(chan struct{}, 1)
+			w := &sourcedWatch{stop: make(chan struct{}), done: make(chan struct{})}
+			go w.forward(changed, missed, plat.monitor.wake)
+			t.Cleanup(func() {
+				close(w.stop)
+				<-w.done
+			})
+			if report == "a change" {
+				changed <- struct{}{}
+			} else {
+				missed <- struct{}{}
+			}
+			awaitWake(t, plat.Notify(), report+" the filter's monitor reported")
+		})
+	}
 }

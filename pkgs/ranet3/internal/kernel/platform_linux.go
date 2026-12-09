@@ -61,6 +61,11 @@ type netlinkPlatform struct {
 	sourcedFilterApply func(string, []netip.Prefix, []netip.Prefix) error
 	sourcedFilterRead  func() SourcedFilter
 	sourcedFilterClear func() error
+	// sourcedWatch is the socket the sourced filter is written through and the
+	// monitor that wakes Notify on another writer's change to its chains or to
+	// the table, open from the first stand of the filter to its clear or Close.
+	// Only the reconcile loop touches it.
+	sourcedWatch *sourcedWatch
 
 	// hostAddresses belongs to the last complete Addrs listing, on the reconcile goroutine alone.
 	hostAddresses []netip.Prefix
@@ -170,7 +175,7 @@ func (p *netlinkPlatform) Close() error {
 	}
 	p.fallbackHeld.Release()
 	p.sourcedFilterHeld.Release()
-	return errors.Join(p.unwatchFallback(), p.monitor.Close(), p.conn.Close())
+	return errors.Join(p.unwatchFallback(), p.unwatchSourced(), p.monitor.Close(), p.conn.Close())
 }
 
 func (p *netlinkPlatform) Routes() ([]Route, error) {

@@ -177,8 +177,8 @@ func openSourcedPMTULab(t *testing.T) sourcedPMTULab {
 	writeBatchAddress(t, conn, index["lan0"], prefix("2001:db8:2::1/64"))
 	router := addr("2001:db8:1::1")
 	writeBatchRoute(t, conn, unix.RT_TABLE_MAIN, prefix("::/0"), batchHop{index: index["up0"], gateway: router})
-	// the route monitor a fallback watch wakes is open before any watch and
-	// closed after the last one, as newPlatform and Close keep it
+	// the route monitor a fallback or filter watch wakes is open before any
+	// watch and closed after the last one, as newPlatform and Close keep it
 	p := &netlinkPlatform{conn: conn, table: Table{Proto: 99}}
 	monitor, err := newRouteMonitor(uint32(p.table.ID), p.table.Proto, p.index, conn.socket.Pid(), &p.sourced)
 	if err != nil {
@@ -187,6 +187,7 @@ func openSourcedPMTULab(t *testing.T) sourcedPMTULab {
 	p.monitor = monitor
 	t.Cleanup(func() {
 		_ = p.unwatchFallback()
+		_ = p.unwatchSourced()
 		_ = monitor.Close()
 	})
 	return sourcedPMTULab{conn: conn, p: p,

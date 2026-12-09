@@ -557,6 +557,16 @@ func TestSourcedFilterSurvivesRestart(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	p := &netlinkPlatform{conn: conn, table: Table{Proto: 99}, rt: Runtime{Interface: "mesh0"}, index: lab.index["mesh0"]}
+	// the route monitor the filter's watch wakes outlives the watch, as Close keeps it
+	monitor, err := newRouteMonitor(uint32(p.table.ID), p.table.Proto, p.index, conn.socket.Pid(), &p.sourced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.monitor = monitor
+	t.Cleanup(func() {
+		_ = p.unwatchSourced()
+		_ = monitor.Close()
+	})
 	destination := schema.MustPrefix("2001:db8:ffff::/96")
 	r := newReconciler(Table{Proto: 99, Sourced: &Sourced{To: []schema.Prefix{destination}},
 		ownAnnounced: lab.sources}, Runtime{Interface: "mesh0"}, nil, netstack.NewRouteTable(), p)
