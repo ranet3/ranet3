@@ -185,7 +185,8 @@ func TestReplayCommitCostDoesNotFollowJumpDistance(t *testing.T) {
 // rate.
 func TestProactiveRekeyLeavesTimeAndNotJustPackets(t *testing.T) {
 	margin := uint64(0xffffffff) - ProactiveRekeySequence
-	const perSecond = 1_000_000
+	// above the packet rate one SA carries at small packets, twice the rate one carried from tun to tun with both of its ends on one host
+	const perSecond = 4_000_000
 	if seconds := margin / perSecond; seconds < 60 {
 		t.Errorf("the rekey margin is %d packets, %d seconds at %d packets per second, "+
 			"which is not enough for two round trips behind a pending exchange",
