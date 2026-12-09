@@ -490,6 +490,143 @@ func testDiscoveryReceiveDatagrams(t *testing.T) {
 	}
 }
 
+// discoveryFlood is the datagrams the flood test sends at once, many times what a link's arrival limit takes in
+const discoveryFlood = 64 * lan.ArrivalRate
+
+// countedNetwork counts the reads of the host's network state
+type countedNetwork struct {
+	*discoveryNetwork
+	reads int
+}
+
+func (n *countedNetwork) State() (kernel.NetworkState, kernel.NetworkChange) {
+	n.reads++
+	return n.discoveryNetwork.State()
+}
+
+// a flood on a discovery link reads the host's network state, its interface and the platform's readiness once for each datagram the link's arrival limit takes in and never for the rest, which the link counts
+// a flood on no discovery link reads none of them, and a peer's query after a flood is learned
+func TestDiscoveryFloodReadsHostStateWithinArrivalLimit(t *testing.T) {
+	c, d, network, peer := discoveryFixture(t)
+	counted := &countedNetwork{discoveryNetwork: network}
+	c.network = counted
+	interfaces, readiness := 0, 0
+	interfaceOf := d.interfaceOf
+	d.interfaceOf = func(name string) (*net.Interface, error) {
+		interfaces++
+		return interfaceOf(name)
+	}
+	d.ready = func() error {
+		readiness++
+		return nil
+	}
+	reads := func() [3]int { return [3]int{counted.reads, interfaces, readiness} }
+	junk := make([]byte, lan.DatagramSize)
+	flood := func(at time.Time, index int) {
+		for range discoveryFlood {
+			d.arrived(at, &ipv4.ControlMessage{IfIndex: index, TTL: 255}, discoveryRemote, 17000, junk)
+		}
+	}
+	flood(discoveryNow, 6)
+	if got := reads(); got != [3]int{} {
+		t.Fatalf("a flood on no discovery link read the network state, interfaces and readiness %v times", got)
+	}
+	link := d.links["link-a"]
+	for second := range 3 {
+		flood(discoveryNow.Add(time.Duration(second)*time.Second), 5)
+		taken := (second + 1) * lan.ArrivalRate
+		if got := reads(); got != [3]int{taken, taken, taken} {
+			t.Fatalf("through second %d of the flood the network state, interfaces and readiness were read %v times, want %d each", second+1, got, taken)
+		}
+		if got, want := link.refused[lan.Flood], uint64((second+1)*(discoveryFlood-lan.ArrivalRate)); got != want {
+			t.Fatalf("through second %d of the flood the link counted %d datagrams past its arrival limit, want %d", second+1, got, want)
+		}
+	}
+	after := discoveryNow.Add(3 * time.Second)
+	query, err := peer.Send(lan.Query, 13000, discoveryRemote, netip.Addr{}, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.arrived(after, &ipv4.ControlMessage{IfIndex: 5, TTL: 255}, discoveryRemote, 17000, query[:])
+	if link.active[discoveryPeer].Last != after {
+		t.Fatal("a peer's query after the flood was not learned")
+	}
+}
+
+// datagrams on a discovery link that crossed a router are refused for their TTL and spend none of the link's arrivals, so an on-link peer's query that follows them is learned
+func TestDiscoveryOffLinkFloodLeavesLinkPeer(t *testing.T) {
+	_, d, _, peer := discoveryFixture(t)
+	junk := make([]byte, lan.DatagramSize)
+	for range 4 * lan.ArrivalRate {
+		d.arrived(discoveryNow, &ipv4.ControlMessage{IfIndex: 5, TTL: 64}, discoveryRemote, 17000, junk)
+	}
+	query, err := peer.Send(lan.Query, 13000, discoveryRemote, netip.Addr{}, discoveryNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.arrived(discoveryNow, &ipv4.ControlMessage{IfIndex: 5, TTL: 255}, discoveryRemote, 17000, query[:])
+	link := d.links["link-a"]
+	if link.active[discoveryPeer].Last != discoveryNow {
+		t.Fatal("datagrams that crossed a router kept an on-link peer's query from being learned")
+	}
+	if got := link.refused[lan.Hop]; got != 4*lan.ArrivalRate {
+		t.Errorf("the link refused %d datagrams for their TTL, want %d", got, 4*lan.ArrivalRate)
+	}
+	if got := link.refused[lan.Flood]; got != 0 {
+		t.Errorf("datagrams that crossed a router spent %d of the link's arrivals", got)
+	}
+}
+
+// an arrival reads the host's state, the platform's readiness among it, only
+// once its link takes it in: one on no discovery link, one that crossed a
+// router and one past its link's arrival limit leave discovery as it was with
+// nothing read, though the platform would refuse discovery, as macOS does with
+// IPv4 forwarding on, and the next arrival its link takes in reads the refusal
+// and closes discovery until its retry
+func TestDiscoveryArrivalReadsAPlatformRefusalOnlyOnceItsLinkTakesItIn(t *testing.T) {
+	_, d, _, _ := discoveryFixture(t)
+	link := d.links["link-a"]
+	if link == nil {
+		t.Fatal("eligible link missing")
+	}
+	refusal := errors.New("lan discovery requires IPv4 forwarding off")
+	reads, refusing := 0, false
+	d.ready = func() error {
+		reads++
+		if refusing {
+			return refusal
+		}
+		return nil
+	}
+	junk := make([]byte, lan.DatagramSize)
+	// the link's arrivals for this second, spent while the platform lets discovery run
+	for range lan.ArrivalRate {
+		d.arrived(discoveryNow, &ipv4.ControlMessage{IfIndex: link.index, TTL: 255}, discoveryRemote, 17000, junk)
+	}
+	if reads != lan.ArrivalRate {
+		t.Fatalf("the link's %d arrivals read the platform's readiness %d times", lan.ArrivalRate, reads)
+	}
+	reads, refusing = 0, true
+	for _, arrival := range []struct {
+		name       string
+		index, ttl int
+	}{
+		{"on no discovery link", link.index + 1, 255},
+		{"that crossed a router", link.index, 254},
+		{"past its link's arrival limit", link.index, 255},
+	} {
+		d.arrived(discoveryNow, &ipv4.ControlMessage{IfIndex: arrival.index, TTL: arrival.ttl}, discoveryRemote, 17000, junk)
+		if reads != 0 || d.wire == nil || d.links["link-a"] != link || !d.retryAt.IsZero() {
+			t.Fatalf("an arrival %s read the platform's readiness %d times, and discovery reads enabled %v", arrival.name, reads, d.wire != nil)
+		}
+	}
+	next := discoveryNow.Add(time.Second)
+	d.arrived(next, &ipv4.ControlMessage{IfIndex: link.index, TTL: 255}, discoveryRemote, 17000, junk)
+	if reads != 1 || d.wire != nil || len(d.links) != 0 || !d.retryAt.Equal(next.Add(discoveryBindRetryInterval)) || d.reason != refusal.Error() {
+		t.Fatalf("the arrival its link took in read the platform's readiness %d times, and left discovery enabled %v, its retry at %s and its reason %q", reads, d.wire != nil, d.retryAt, d.reason)
+	}
+}
+
 func TestDiscoveryClosedReasonsAndEventBound(t *testing.T) {
 	c, d, network, peer := discoveryFixture(t)
 	clock := discoveryNow.Add(121 * time.Second)

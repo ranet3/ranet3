@@ -26,6 +26,7 @@ type Link struct {
 	backoffs    map[identity.Identity]backoff
 	answers     map[netip.Addr][answerLimit]time.Time
 	lastCleanup time.Time
+	arrivals    bucket
 }
 
 type Peer struct {
@@ -44,6 +45,15 @@ type backoff struct {
 func (l *Link) Start(now time.Time, random *rand.Rand) {
 	*l = Link{burst: burstCount, peers: make(map[identity.Identity]Peer), backoffs: make(map[identity.Identity]backoff), answers: make(map[netip.Addr][answerLimit]time.Time)}
 	l.next = now.Add(burstMin + time.Duration(random.Int64N(int64(burstMax-burstMin)+1)))
+}
+
+// Arrived charges one datagram that came in on the link and reports whether the link takes it in, at most ArrivalRate a second
+func (l *Link) Arrived(now time.Time) bool {
+	if !l.arrivals.available(now, ArrivalRate) {
+		return false
+	}
+	l.arrivals.balance--
+	return true
 }
 
 func (l *Link) Next() time.Time { return l.next }

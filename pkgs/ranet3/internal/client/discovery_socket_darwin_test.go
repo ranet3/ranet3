@@ -224,10 +224,30 @@ func TestDiscoveryDarwinTwoLinksAndDefaultKillSwitch(t *testing.T) {
 		if !errors.Is(err, errDiscoveryForwarding) {
 			t.Fatalf("forwarding did not refuse discovery before binding: %v", err)
 		}
-		d.ready = discoveryPlatformReady
-		d.arrived(time.Now(), &ipv4.ControlMessage{IfIndex: indices[0], TTL: 255}, addresses[1], lan.DiscoveryPort, nil)
-		if d.wire != nil || len(d.links) != 0 || d.retryAt.IsZero() {
-			t.Fatal("forwarding left discovery active after an arrival")
+		// the fixture's discovery runs on its own link alone: a datagram on a
+		// feth end is one on no discovery link, which stops ahead of the host's
+		// state and leaves discovery as it was, and one on the fixture's link
+		// reads forwarding once the link takes it in and closes discovery
+		reads := 0
+		d.ready = func() error {
+			reads++
+			return discoveryPlatformReady()
+		}
+		link := d.links["link-a"]
+		if link == nil {
+			t.Fatal("the fixture's discovery link is missing")
+		}
+		outside := indices[0]
+		if outside == link.index {
+			outside = indices[1]
+		}
+		d.arrived(time.Now(), &ipv4.ControlMessage{IfIndex: outside, TTL: 255}, addresses[1], lan.DiscoveryPort, nil)
+		if reads != 0 || d.wire == nil {
+			t.Fatalf("an arrival on no discovery link read forwarding %d times, and discovery reads enabled %v", reads, d.wire != nil)
+		}
+		d.arrived(time.Now(), &ipv4.ControlMessage{IfIndex: link.index, TTL: 255}, addresses[1], lan.DiscoveryPort, nil)
+		if reads != 1 || d.wire != nil || len(d.links) != 0 || d.retryAt.IsZero() || d.reason != errDiscoveryForwarding.Error() {
+			t.Fatalf("forwarding left discovery active after an arrival on its link: forwarding read %d times, reason %q", reads, d.reason)
 		}
 		_, refreshing, _, _ := discoveryFixture(t)
 		refreshing.ready = discoveryPlatformReady

@@ -313,6 +313,7 @@ const (
 	Clock     Reason = "discovery.skew"
 	Unknown   Reason = "unknown tag"
 	Limited   Reason = "verification rate exceeded"
+	Flood     Reason = "arrival rate exceeded"
 	Signature Reason = "invalid signature"
 	Self      Reason = "own node"
 	Target    Reason = "answer to another address"

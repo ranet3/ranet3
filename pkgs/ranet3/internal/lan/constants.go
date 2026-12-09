@@ -19,6 +19,9 @@ const (
 	ordinaryMax  = 360 * time.Second
 	burstMin     = 20 * time.Millisecond
 	burstMax     = 120 * time.Millisecond
+	// ArrivalRate is how many datagrams a second, and at once, a link takes in before its receiver reads the host's state for them
+	// twice linkRate, so echoes of the link's own queries and exact repeats, which take no verification, leave room for linkRate's
+	ArrivalRate = 2 * linkRate
 )
 
 const (

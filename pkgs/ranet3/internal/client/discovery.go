@@ -437,15 +437,30 @@ func (d *discovery) arrival(source netip.Addr, ttl, index int) lan.Arrival {
 }
 
 func (d *discovery) arrived(now time.Time, cm *ipv4.ControlMessage, source netip.Addr, port uint16, packet []byte) {
+	index, ttl := 0, 0
+	if cm != nil {
+		index, ttl = cm.IfIndex, cm.TTL
+	}
+	// the arrival limit of the link the kernel names comes before the reads of the host's state below, so a flood past it costs none of them
+	// a datagram on no discovery link stops here, since those reads could only find it outside one
+	limited := d.linkAt(index)
+	if limited == nil {
+		return
+	}
+	// a datagram that crossed a router fails the wire's TTL check whatever it carries, so it is refused before it spends the link's arrivals
+	if ttl != 255 {
+		d.refuse(limited, now, lan.Hop, packet)
+		return
+	}
+	if !limited.link.Arrived(now) {
+		d.refuse(limited, now, lan.Flood, packet)
+		return
+	}
 	if err := d.ready(); err != nil {
 		d.disable(now, err.Error())
 		d.retryAt = now.Add(discoveryBindRetryInterval)
 		d.signal()
 		return
-	}
-	index, ttl := 0, 0
-	if cm != nil {
-		index, ttl = cm.IfIndex, cm.TTL
 	}
 	arrival := d.arrival(source, ttl, index)
 	link := d.links[arrival.Link]
@@ -457,25 +472,7 @@ func (d *discovery) arrived(now time.Time, cm *ipv4.ControlMessage, source netip
 		return
 	}
 	if verdict.Reason != lan.Accepted {
-		link.refused[verdict.Reason]++
-		kind := "discovery.refused"
-		event := discoveryRefusedEvent
-		reason := string(verdict.Reason)
-		if verdict.Reason == lan.Clock {
-			kind = "discovery.skew"
-			event = discoverySkewEvent
-			message, _ := lan.Decode(packet)
-			reason = "clock behind"
-			if message.Time > now.Unix() {
-				reason = "clock ahead"
-			}
-		}
-		if now.Sub(link.lastEvent[event]) >= discoveryEventInterval {
-			d.client.events.Emit(kind, "", slog.String("link", link.name), slog.String("reason", reason), slog.Uint64("suppressed", link.suppressed[event]))
-			link.suppressed[event], link.lastEvent[event] = 0, now
-		} else {
-			link.suppressed[event]++
-		}
+		d.refuse(link, now, verdict.Reason, packet)
 		return
 	}
 	if verdict.Duplicate {
@@ -495,4 +492,37 @@ func (d *discovery) arrived(now time.Time, cm *ipv4.ControlMessage, source netip
 		}
 	}
 	d.signal()
+}
+
+// linkAt is the discovery link with the interface index the kernel gave an arrival, nil for none
+func (d *discovery) linkAt(index int) *discoveryLink {
+	for _, link := range d.links {
+		if link.index == index {
+			return link
+		}
+	}
+	return nil
+}
+
+// refuse counts a datagram link refused for reason, in an event at most once a discoveryEventInterval for each kind
+func (d *discovery) refuse(link *discoveryLink, now time.Time, reason lan.Reason, packet []byte) {
+	link.refused[reason]++
+	kind := "discovery.refused"
+	event := discoveryRefusedEvent
+	text := string(reason)
+	if reason == lan.Clock {
+		kind = "discovery.skew"
+		event = discoverySkewEvent
+		message, _ := lan.Decode(packet)
+		text = "clock behind"
+		if message.Time > now.Unix() {
+			text = "clock ahead"
+		}
+	}
+	if now.Sub(link.lastEvent[event]) >= discoveryEventInterval {
+		d.client.events.Emit(kind, "", slog.String("link", link.name), slog.String("reason", text), slog.Uint64("suppressed", link.suppressed[event]))
+		link.suppressed[event], link.lastEvent[event] = 0, now
+	} else {
+		link.suppressed[event]++
+	}
 }
