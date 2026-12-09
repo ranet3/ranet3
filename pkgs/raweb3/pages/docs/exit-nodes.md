@@ -554,14 +554,19 @@ the flag left as it is, and clears it in a write of its own once the
 translator's chains, and the sets and objects their lines use, read back as
 written, since nf_tables
 [wakes the table's chains as it reads a write that clears the flag](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_tables_api.c?id=940de590b839f71d6dc846160534bf202401b8b7#n1471),
-before it takes or refuses the write. So a write the host refuses runs none of
-the table's chains, and the table wakes with the translator's chains as written.
-After a write whose acknowledgments overflowed the socket, which leaves whether
-the host took it unknown, the flag is cleared only once every chain, set and
-object of the translator's in the table reads back as written. When a chain, set
-or object of the translator's reads back otherwise than written and the
-difference is one nf_tables will not change in place, the pass deletes it and
-makes it again in the same transaction, except where another writer holds it, as
+before it takes or refuses the write. So a write of the translator's that the
+host refuses runs none of the table's chains, and the translator clears the flag
+only with its chains as written. Each other writer of the table leaves the flag
+the same way, as [the nftables table](coexistence.md#the-nftables-table) gives,
+so no write the host refuses wakes the table, whoever sends it, while a write of
+any writer's that the host takes and that reads back as written clears the flag,
+and the table then wakes with the translator's chains as they stand. After a
+write whose acknowledgments overflowed the socket, which leaves whether the host
+took it unknown, the flag is cleared only once every chain, set and object of
+the translator's in the table reads back as written. When a chain, set or object
+of the translator's reads back otherwise than written and the difference is one
+nf_tables will not change in place, the pass deletes it and makes it again in
+the same transaction, except where another writer holds it, as
 [sharing a host](coexistence.md#a-writers-own-that-another-writer-holds) gives.
 The pass leaves every chain, set and object of another writer's as it is beyond
 [what goes of another writer's](coexistence.md#what-goes-of-another-writers).
@@ -1704,9 +1709,13 @@ dormant flag where the table carries it, and the first chain, or set or object a
 stopped line uses, that reads back otherwise than the stopped state writes it,
 IPv4's and then IPv6's, each unless they named it already. A dormant table runs
 none of its chains, so while it is dormant nothing in it filters or translates a
-packet, while a write the host refuses is under way as at any other time, as
-[refusing to advertise](#refusing-to-advertise) gives. The stop is tried again
-until the stopped rules read back as written. A write the host refused and
+packet, while a write the host refuses is under way, of the translator's or of
+another writer of the table, as at any other time, as
+[refusing to advertise](#refusing-to-advertise) gives. It stays dormant until a
+write of any of its writers that the host takes reads back as written, the
+antispoof filter's among them, which wakes it with the translator's chains as
+they stand, the running rules where the stop was refused. The stop is tried
+again until the stopped rules read back as written. A write the host refused and
 acknowledged reads
 `the translator is stopping: the host refused the stopped rules, which are not in place:`
 and how. A refused write whose acknowledgments overflowed the socket, as those
