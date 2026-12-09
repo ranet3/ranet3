@@ -19,6 +19,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -538,6 +539,45 @@ func (c Contents) Rewrite(proto uint8, stale Contents, strays []string) []Reques
 // nf_tables takes the transaction or refuses it
 func (c Contents) RewriteDormant(proto uint8, stale Contents, strays []string) []Request {
 	return c.rewrite(AdoptTable(proto, Table), proto, stale, strays)
+}
+
+// Wake follows an owner's write to the table in proto that it read dormant and
+// wrote by RewriteDormant, written being the write's result. A write the host
+// refused leaves the table dormant. After one it took, or one whose answers the
+// socket lost (CommitUnknown), Wake reads the table's flags again and, where
+// the table is still dormant, clears the flag in a transaction of its own once
+// read, over those flags with the dormant one cleared, so that it hides no
+// other fault, names none: what the owner holds in the table reads back as
+// written, so the chains the table wakes with run that. It returns written,
+// joined with any failure of its own.
+func Wake(conn *Conn, proto uint8, written error, read func(tables map[uint8]uint32) (string, error)) error {
+	if _, unknown := errors.AsType[*CommitUnknown](written); written != nil && !unknown {
+		return written
+	}
+	tables, err := Tables(conn, Table)
+	if err != nil {
+		return errors.Join(written, err)
+	}
+	flags, held := tables[proto]
+	if !held || flags&unix.NFT_TABLE_F_DORMANT == 0 {
+		return written
+	}
+	tables = maps.Clone(tables)
+	tables[proto] = flags &^ unix.NFT_TABLE_F_DORMANT
+	fault, err := read(tables)
+	if err != nil || fault != "" {
+		return errors.Join(written, err)
+	}
+	if err := conn.Batch([]Request{NewTable(proto, Table)}); err != nil {
+		return errors.Join(written, fmt.Errorf("nftables: clear the dormant flag of table %s: %w", Table, err))
+	}
+	return written
+}
+
+// Dormant is whether tables, as Tables reads them, hold the table in proto
+// with the dormant flag
+func Dormant(tables map[uint8]uint32, proto uint8) bool {
+	return tables[proto]&unix.NFT_TABLE_F_DORMANT != 0
 }
 
 func (c Contents) rewrite(table Request, proto uint8, stale Contents, strays []string) []Request {

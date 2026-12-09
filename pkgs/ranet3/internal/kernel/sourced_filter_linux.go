@@ -194,10 +194,15 @@ func (s sourcedFilter) fault(conn *nftables.Conn, read nftables.Readback) (strin
 	return s.read(conn, sourcedContents.Chains, s.lines(nftables.Table), read.Rules)
 }
 
-// batch is the transaction that writes s over stale: the chains made and
+// batch is the transaction that writes s over stale: the table, with no flags
+// where dormant (nftables.Contents.RewriteDormant), the chains made and
 // flushed, then each line behind the anonymous sets it reads
-func (s sourcedFilter) batch(stale nftables.Contents) ([]nftables.Request, error) {
-	requests := sourcedContents.Rewrite(unix.NFPROTO_INET, stale, nil)
+func (s sourcedFilter) batch(stale nftables.Contents, dormant bool) ([]nftables.Request, error) {
+	rewrite := sourcedContents.Rewrite
+	if dormant {
+		rewrite = sourcedContents.RewriteDormant
+	}
+	requests := rewrite(unix.NFPROTO_INET, stale, nil)
 	return sourcedRequests(requests, sourcedContents.Chains, s.lines(nftables.Table))
 }
 
@@ -228,7 +233,11 @@ func sourcedRequests(requests []nftables.Request, chains []nftables.Chain, lines
 }
 
 // standSourcedFilter writes the filter for to and from where it does not
-// read back as written, and leaves it as it stands on any failure
+// read back as written, and leaves it as it stands on any failure. Where the
+// table is dormant, the write leaves its flags as they are, so a write the
+// host refuses runs none of the table's chains, and the flag is cleared in a
+// transaction of its own once the filter reads back as written
+// (nftables.Wake).
 func (p *netlinkPlatform) standSourcedFilter(tun string, to, from []netip.Prefix) error {
 	s := sourcedFilter{to: to, from: from, tun: tun}
 	if err := nftables.DeviceName(tun); err != nil {
@@ -239,11 +248,7 @@ func (p *netlinkPlatform) standSourcedFilter(tun string, to, from []netip.Prefix
 		return err
 	}
 	defer conn.Close()
-	read := func() (nftables.Readback, string, error) {
-		tables, err := nftables.Tables(conn, nftables.Table)
-		if err != nil {
-			return nftables.Readback{}, "", err
-		}
+	readOver := func(tables map[uint8]uint32) (nftables.Readback, string, error) {
 		current, err := sourcedContents.Read(conn, tables, unix.NFPROTO_INET, sourcedScope)
 		if err != nil {
 			return nftables.Readback{}, "", err
@@ -251,19 +256,34 @@ func (p *netlinkPlatform) standSourcedFilter(tun string, to, from []netip.Prefix
 		fault, err := s.fault(conn, current)
 		return current, fault, err
 	}
-	current, fault, err := read()
+	read := func() (nftables.Readback, string, bool, error) {
+		tables, err := nftables.Tables(conn, nftables.Table)
+		if err != nil {
+			return nftables.Readback{}, "", false, err
+		}
+		current, fault, err := readOver(tables)
+		return current, fault, nftables.Dormant(tables, unix.NFPROTO_INET), err
+	}
+	current, fault, dormant, err := read()
 	if err != nil {
 		return err
 	}
 	if fault != "" {
-		requests, err := s.batch(current.Stale)
+		requests, err := s.batch(current.Stale, dormant)
 		if err != nil {
 			return err
 		}
-		if err := p.sourcedFilterHeld.Write(conn, requests); err != nil {
+		err = p.sourcedFilterHeld.Write(conn, requests)
+		if dormant {
+			err = nftables.Wake(conn, unix.NFPROTO_INET, err, func(tables map[uint8]uint32) (string, error) {
+				_, fault, err := readOver(tables)
+				return fault, err
+			})
+		}
+		if err != nil {
 			return fmt.Errorf("write sourced forward refusal: %w", err)
 		}
-		if _, fault, err = read(); err != nil {
+		if _, fault, _, err = read(); err != nil {
 			return err
 		}
 	}

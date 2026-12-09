@@ -317,11 +317,17 @@ func addressLine(proto uint8, set string, lookup []byte, anonymous *nftables.Set
 }
 
 // fallbackBatch is the switch in one transaction: the table with no owner
-// flag, each chain made and flushed, its named sets made, flushed and filled,
+// flag, and no flags at all where dormant (nftables.Contents.RewriteDormant),
+// each chain made and flushed, its named sets made, flushed and filled,
 // and each line behind the anonymous set it reads, deleting first each chain
 // and set of stale, and leftovers retired last
-func fallbackBatch(s fallbackSets, stale nftables.Contents, leftovers []nftables.Retired) ([]nftables.Request, error) {
-	requests := nftables.Contents{Chains: fallbackChains}.Rewrite(unix.NFPROTO_INET, stale, nil)
+func fallbackBatch(s fallbackSets, stale nftables.Contents, leftovers []nftables.Retired, dormant bool) ([]nftables.Request, error) {
+	switched := nftables.Contents{Chains: fallbackChains}
+	rewrite := switched.Rewrite
+	if dormant {
+		rewrite = switched.RewriteDormant
+	}
+	requests := rewrite(unix.NFPROTO_INET, stale, nil)
 	elements := s.elements()
 	for _, set := range fallbackNamed {
 		replaced, err := set.Replace(unix.NFPROTO_INET, elements[set.Name])
@@ -456,18 +462,25 @@ func (p *netlinkPlatform) unwatchFallback() error {
 }
 
 // writeFallback reads the switch again where remake, for the chains and sets
-// the batch deletes first, and writes it as nftables.Hold.Rewrite does
+// the batch deletes first, and writes it as nftables.Hold.Rewrite does. Where
+// the table is dormant, the write leaves its flags as they are, so a write the
+// host refuses runs none of the table's chains, and the flag is cleared in a
+// transaction of its own once the switch reads back as written
+// (nftables.Wake).
 func (p *netlinkPlatform) writeFallback(s fallbackSets, remake bool) error {
 	conn, err := p.watchFallback()
 	if err != nil {
 		return err
 	}
+	flags, err := nftables.Tables(conn, nftables.Table)
+	if err != nil {
+		return err
+	}
+	dormant := nftables.Dormant(flags, unix.NFPROTO_INET)
 	var tables map[uint8]uint32
 	var stale nftables.Contents
 	if remake {
-		if tables, err = nftables.Tables(conn, nftables.Table); err != nil {
-			return err
-		}
+		tables = flags
 		read, err := readFallback(conn, s, tables)
 		if err != nil {
 			return err
@@ -479,10 +492,16 @@ func (p *netlinkPlatform) writeFallback(s fallbackSets, remake bool) error {
 		return err
 	}
 	err = p.fallbackHeld.Rewrite(conn, fallbackNamed, stale, func(stale nftables.Contents) ([]nftables.Request, error) {
-		return fallbackBatch(s, stale, leftovers)
+		return fallbackBatch(s, stale, leftovers, dormant)
 	})
 	p.fallback.written = err == nil
-	return err
+	if !dormant {
+		return err
+	}
+	return nftables.Wake(conn, unix.NFPROTO_INET, err, func(tables map[uint8]uint32) (string, error) {
+		read, _, err := faultOver(connReads(conn, s), tables)
+		return read.fault, err
+	})
 }
 
 // readFallback is readFallbackThrough over nftables.Tables

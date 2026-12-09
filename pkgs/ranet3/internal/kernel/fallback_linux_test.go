@@ -1741,7 +1741,7 @@ func flaggedTable(t *testing.T, flags uint32, live bool, held *fallbackSets) {
 	requests := []nftables.Request{{Kind: nftables.Command(unix.NFT_MSG_NEWTABLE), Flags: unix.NLM_F_CREATE,
 		Body: nftables.PutAttrBE32(netlink.PutAttrString(nftables.PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_TABLE_NAME, nftables.Table), unix.NFTA_TABLE_FLAGS, flags)}}
 	if held != nil {
-		batch, err := fallbackBatch(*held, nftables.Contents{}, nil)
+		batch, err := fallbackBatch(*held, nftables.Contents{}, nil, false)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -50,12 +50,12 @@ func TestFallbackBatchKeepsItsBytes(t *testing.T) {
 			}
 		}
 	}
-	whole, err := fallbackBatch(fallbackSample, nftables.Contents{}, nil)
+	whole, err := fallbackBatch(fallbackSample, nftables.Contents{}, nil, false)
 	write("the switch of every line", whole, err)
-	requests, err := fallbackBatch(fallbackSets{tun: "ranetsw0"}, nftables.Contents{}, nil)
+	requests, err := fallbackBatch(fallbackSets{tun: "ranetsw0"}, nftables.Contents{}, nil, false)
 	write("the switch with nothing forwarded, no LAN, no own prefix and no service", requests, err)
 	stale := nftables.Contents{Chains: fallbackChains[:1], Sets: fallbackNamed[:1]}
-	remade, err := fallbackBatch(fallbackSample, stale, nil)
+	remade, err := fallbackBatch(fallbackSample, stale, nil, false)
 	write("the switch remaking its first chain and its first set", remade, err)
 	goldentest.Check(t, "./internal/kernel", "testdata/fallback.golden", old.Bytes())
 	if got := fmt.Sprintf("%x", sha256.Sum256(all.Bytes())); got != "41649a8b27d7da2f4687de01a1e5e62c86420a6af3cf57a52b42ea9d223b9452" {
@@ -80,7 +80,7 @@ func TestFallbackBatchTakesAnyNumberOfServices(t *testing.T) {
 		many.tcp = append(many.tcp, Service{Protocol: "tcp", First: port, Last: port})
 		many.udp = append(many.udp, Service{Protocol: "udp", First: port, Last: port})
 	}
-	if _, err := fallbackBatch(many, nftables.Contents{}, nil); err != nil {
+	if _, err := fallbackBatch(many, nftables.Contents{}, nil, false); err != nil {
 		t.Fatalf("the table of a hundred services of each protocol: %v", err)
 	}
 }
@@ -91,12 +91,12 @@ func TestFallbackBatchTakesAnyNumberOfServices(t *testing.T) {
 // read them, so the commit that writes the switch's sets deletes them, and one
 // another writer's rule reads stays
 func TestFallbackBatchDeletesTheEarlierSetsInItsTransaction(t *testing.T) {
-	without, err := fallbackBatch(fallbackSample, nftables.Contents{}, nil)
+	without, err := fallbackBatch(fallbackSample, nftables.Contents{}, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	leftovers := []nftables.Retired{{Kind: "set", Name: "own4", Handle: 1}, {Kind: "set", Name: "own6", Handle: 2}, {Kind: "set", Name: "tcp_ports", HeldBy: "chain other", Handle: 3}, {Kind: "set", Name: "udp_ports", Handle: 4}}
-	with, err := fallbackBatch(fallbackSample, nftables.Contents{}, leftovers)
+	with, err := fallbackBatch(fallbackSample, nftables.Contents{}, leftovers, false)
 	if err != nil {
 		t.Fatal(err)
 	}

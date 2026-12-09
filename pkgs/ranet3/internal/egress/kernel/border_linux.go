@@ -130,11 +130,20 @@ func (b *borderTable) Read([]BorderRule) (chainReadback, error) {
 // readBorder reads the filter's chains and sets back, each chain's lines
 // against rules and each set's elements against sets where it is not nil
 func readBorder(conn *nftables.Conn, rules []BorderRule, sets borderSets) (chainReadback, error) {
+	tables, err := nftables.Tables(conn, nftables.Table)
+	if err != nil {
+		return chainReadback{}, err
+	}
+	return readBorderOver(conn, rules, sets, tables)
+}
+
+// readBorderOver is readBorder over tables as nftables.Tables reads them
+func readBorderOver(conn *nftables.Conn, rules []BorderRule, sets borderSets, tables map[uint8]uint32) (chainReadback, error) {
 	contents := borderContents
 	if sets != nil {
 		contents.Elements = sets.elements()
 	}
-	tables, read, err := readBorderContents(conn, contents)
+	read, err := readBorderContents(conn, contents, tables)
 	if err != nil {
 		return chainReadback{}, err
 	}
@@ -158,16 +167,12 @@ func readBorder(conn *nftables.Conn, rules []BorderRule, sets borderSets) (chain
 	return out, nil
 }
 
-func readBorderContents(conn *nftables.Conn, contents nftables.Contents) (map[uint8]uint32, nftables.Readback, error) {
-	tables, err := nftables.Tables(conn, nftables.Table)
-	if err != nil {
-		return nil, nftables.Readback{}, err
-	}
+func readBorderContents(conn *nftables.Conn, contents nftables.Contents, tables map[uint8]uint32) (nftables.Readback, error) {
 	read, err := contents.Read(conn, tables, unix.NFPROTO_INET, borderScope)
 	if err != nil {
-		return nil, nftables.Readback{}, fmt.Errorf("egress: read table inet %s: %w", nftables.Table, err)
+		return nftables.Readback{}, fmt.Errorf("egress: read table inet %s: %w", nftables.Table, err)
 	}
-	return tables, read, nil
+	return read, nil
 }
 
 // borderRulesFault names how either chain holds lines other than rules write,
@@ -255,10 +260,19 @@ func intervals(ranges []egress.Range) []nftables.Interval {
 // Linux 6.14 nf_tables counts each start and end the fill sends against the
 // set's size, so it refuses every pass that fills a kept set smaller than that
 // count.
+//
+// Where the table is dormant as Apply reads it, the write leaves its flags as
+// they are (nftables.Contents.RewriteDormant), so a write the host refuses runs
+// none of the table's chains, and the flag is cleared in a transaction of its
+// own once the filter's chains and sets read back as written (nftables.Wake).
 func (b *borderTable) Apply(rules []BorderRule, sets borderSets) error {
 	contents := borderContents
 	contents.Elements = sets.elements()
-	tables, read, err := readBorderContents(b.conn, contents)
+	tables, err := nftables.Tables(b.conn, nftables.Table)
+	if err != nil {
+		return err
+	}
+	read, err := readBorderContents(b.conn, contents, tables)
 	if err != nil {
 		return err
 	}
@@ -270,18 +284,27 @@ func (b *borderTable) Apply(rules []BorderRule, sets borderSets) error {
 	if err != nil {
 		return err
 	}
-	return b.holder.Rewrite(b.conn, borderNamed, read.Stale, func(stale nftables.Contents) ([]nftables.Request, error) {
-		return borderBatch(rules, sets, stale, held, leftovers)
+	dormant := nftables.Dormant(tables, unix.NFPROTO_INET)
+	err = b.holder.Rewrite(b.conn, borderNamed, read.Stale, func(stale nftables.Contents) ([]nftables.Request, error) {
+		return borderBatch(rules, sets, stale, held, leftovers, dormant)
+	})
+	if !dormant {
+		return err
+	}
+	return nftables.Wake(b.conn, unix.NFPROTO_INET, err, func(tables map[uint8]uint32) (string, error) {
+		read, err := readBorderOver(b.conn, rules, sets, tables)
+		return read.fault, err
 	})
 }
 
 // borderBatch is the transaction Apply sends over the chains TableChains lists,
 // held, those of the filter's chains and sets stale names, and leftovers: the
-// table with no owner flag, so it outlives this process, the chains the rules
+// table with no owner flag, so it outlives this process, and no flags at all
+// where dormant (nftables.Contents.RewriteDormant), the chains the rules
 // sit in made and emptied, a chain of the filter's no rule sits in deleted
 // where it is held, a chain of borderRetired emptied where it is held, the sets
 // made, emptied and filled, the rules, and leftovers retired
-func borderBatch(rules []BorderRule, sets borderSets, stale nftables.Contents, held []string, leftovers []nftables.Retired) ([]nftables.Request, error) {
+func borderBatch(rules []BorderRule, sets borderSets, stale nftables.Contents, held []string, leftovers []nftables.Retired, dormant bool) ([]nftables.Request, error) {
 	var written nftables.Contents
 	for _, chain := range borderContents.Chains {
 		switch {
@@ -292,7 +315,11 @@ func borderBatch(rules []BorderRule, sets borderSets, stale nftables.Contents, h
 		}
 	}
 	strays := slices.DeleteFunc(slices.Clone(borderRetired.Chains), func(name string) bool { return !slices.Contains(held, name) })
-	requests := written.Rewrite(unix.NFPROTO_INET, stale, strays)
+	rewrite := written.Rewrite
+	if dormant {
+		rewrite = written.RewriteDormant
+	}
+	requests := rewrite(unix.NFPROTO_INET, stale, strays)
 	elements := sets.elements()
 	for _, set := range borderNamed {
 		replaced, err := set.Replace(unix.NFPROTO_INET, elements[set.Name])

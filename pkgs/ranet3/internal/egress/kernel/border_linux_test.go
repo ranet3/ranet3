@@ -26,7 +26,7 @@ func encodedTable(t testing.TB, cfg *egress.Border, sets egress.BorderSets) ([]B
 	t.Helper()
 	rt := egress.BorderRuntime{Tun: "ranet3", Inside: []string{"ranet3", "lo"}, Sets: func(*egress.Border) egress.BorderSets { return sets }}
 	rules, written, _ := newBorderFilter(cfg, rt, &fakeBorder{}).desired()
-	requests, err := borderBatch(rules, written, nftables.Contents{}, nil, nil)
+	requests, err := borderBatch(rules, written, nftables.Contents{}, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,12 +136,12 @@ func TestBorderRuleEncodesTheExpressionsItsCommentDescribes(t *testing.T) {
 // and never deletes the table.
 func TestBorderChainFiltersAtPreroutingBeforeConntrack(t *testing.T) {
 	rules, sets, _ := newBorderFilter(overlay(t), borderRuntime(nil), &fakeBorder{}).desired()
-	requests, err := borderBatch(rules, sets, nftables.Contents{}, nil, nil)
+	requests, err := borderBatch(rules, sets, nftables.Contents{}, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stale := nftables.Contents{Chains: []nftables.Chain{prerouting}, Sets: borderNamed[:1]}
-	remade, err := borderBatch(rules, sets, stale, []string{BorderChain, EntryChain}, nil)
+	remade, err := borderBatch(rules, sets, stale, []string{BorderChain, EntryChain}, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,11 +229,11 @@ func TestBorderChainFiltersAtPreroutingBeforeConntrack(t *testing.T) {
 func TestBorderBatchDeletesTheEarlierEntryChainInItsTransaction(t *testing.T) {
 	rules, sets, _ := newBorderFilter(overlay(t), borderRuntime(nil), &fakeBorder{}).desired()
 	held := []string{BorderChain, EntryChain, "mesh_entry"}
-	without, err := borderBatch(rules, sets, nftables.Contents{}, held, nil)
+	without, err := borderBatch(rules, sets, nftables.Contents{}, held, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	with, err := borderBatch(rules, sets, nftables.Contents{}, held, []nftables.Retired{{Kind: "chain", Name: "mesh_entry"}})
+	with, err := borderBatch(rules, sets, nftables.Contents{}, held, []nftables.Retired{{Kind: "chain", Name: "mesh_entry"}}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestBorderBatchDeletesTheEarlierEntryChainInItsTransaction(t *testing.T) {
 // class of none, is a fault nf_tables will not change in place.
 func TestBorderChainReadsBackOnlyAsWritten(t *testing.T) {
 	rules, sets, _ := newBorderFilter(overlay(t), borderRuntime(nil), &fakeBorder{}).desired()
-	requests, err := borderBatch(rules, sets, nftables.Contents{}, nil, nil)
+	requests, err := borderBatch(rules, sets, nftables.Contents{}, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
