@@ -2113,12 +2113,21 @@ func TestRefusedStopIsRetried(t *testing.T) {
 	}
 }
 
-// Another writer's change logs the families not ready at warn, where a stop
-// logs them at info (TestStoppingReportsTheEgressSegmentsNotReadyFirst)
+// Another writer's change logs the families not ready at warn, each with the
+// change as its detail, where a stop logs them at info
+// (TestStoppingReportsTheEgressSegmentsNotReadyFirst)
 func TestAnotherWritersChangeLogsNotReadyAtWarn(t *testing.T) {
 	cfg := egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0")}
-	count := func(lines, level, message string) int {
-		return strings.Count(lines, "level="+level+" msg=\""+message+"\"")
+	// count is how many of lines log message at level, each with detail
+	// where detail is not empty
+	count := func(lines, level, message, detail string) int {
+		n := 0
+		for line := range strings.Lines(lines) {
+			if strings.Contains(line, "level="+level+" msg=\""+message+"\"") && (detail == "" || strings.Contains(line, "detail=\""+detail+"\"")) {
+				n++
+			}
+		}
+		return n
 	}
 	var lines strings.Builder
 	logtest.SetDefault(t, slog.New(slog.NewTextHandler(&lines, nil)))
@@ -2144,8 +2153,8 @@ func TestAnotherWritersChangeLogsNotReadyAtWarn(t *testing.T) {
 	if err := tr.Run(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := lines.String(); count(got, "WARN", "egress not ready") != 2 || count(got, "INFO", "egress not ready") != 0 {
-		t.Errorf("another writer's change logged other than both families not ready at warn:\n%s", got)
+	if got := lines.String(); count(got, "WARN", "egress not ready", "another writer changed its table") != 2 || count(got, "INFO", "egress not ready", "") != 0 {
+		t.Errorf("another writer's change logged other than both families not ready at warn for the change:\n%s", got)
 	}
 }
 
