@@ -1689,7 +1689,7 @@ tun.
 
 | Limit                                                      | Value                                                                                                                                                                                                                                                   | Past it                                                                                                                                             |
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Sequence numbers                                           | 32 bits, no extended sequence numbers                                                                                                                                                                                                                   | An SA asks for a rekey 2^28 packets before they run out                                                                                             |
+| Sequence numbers                                           | 32 bits, no extended sequence numbers                                                                                                                                                                                                                   | An SA asks for a rekey 2^31 packets before they run out                                                                                             |
 | Last sequence number                                       | `2^32 - 1`                                                                                                                                                                                                                                              | The SA refuses to send                                                                                                                              |
 | Replaced inbound SA after its Delete                       | 5 seconds, and no longer than its lifetime                                                                                                                                                                                                              | The SA is removed                                                                                                                                   |
 | Replaced inbound SA without a Delete                       | 30 seconds after the rekey, then 5 seconds                                                                                                                                                                                                              | This end deletes the SA, which drains and is removed                                                                                                |
@@ -1698,9 +1698,11 @@ tun.
 
 The scheduled rekey, hourly by default, comes long before the sequence numbers
 run out. The early request covers a link fast enough to use them up within 1
-rekey interval. An inbound SA asks too, once it receives an authenticated packet
-past the mark, so a peer that does not rekey on a packet count is asked before
-its sequence numbers run out. An outbound SA's first ask past the mark waits a
+rekey interval, and the 2^31 packets left past the mark last at least a minute
+up to 20 million packets a second on an SA, time for a rekey that fails to be
+retried. An inbound SA asks too, once it receives an authenticated packet past
+the mark, so a peer that does not rekey on a packet count is asked before its
+sequence numbers run out. An outbound SA's first ask past the mark waits a
 random 0 to 1 second, so 2 ends whose outbound SAs cross it at the same time ask
 at once only when their delays fall within a round trip of each other. An
 inbound SA's first ask waits a random 1 to 2 seconds, so a peer that rekeys on a
@@ -1710,12 +1712,22 @@ the mark ask again, at most every 250 milliseconds, until a rekey completes.
 Once the last sequence number is used, the SA refuses to send, and the session
 logs `ike Child SA ran out of sequence numbers` once for the SA, with both SPIs,
 both identities, the local socket address, the peer's address and the sequence
-number the refused packet needed. Unless a rekey replaces the SA, the IKE SA is
-then deleted as at the end of a lifetime. An inbound SA whose peer uses its last
-sequence number before a rekey completes closes nothing: the IKE SA stays up,
-and a peer that then refuses to send sends nothing on the Child SA until its
-scheduled rekey or until the peer acts, a known gap that
-[protocol deviations](protocol-deviations.md#esp) describes.
+number the refused packet needed. An inbound SA that commits an authenticated
+packet with the peer's last sequence number, `2^32 - 1`, tells the session too,
+once for the SA, and the session logs
+`ike Child SA received its last sequence number` with its SPI, both identities
+and that number. The SA tells it at the commit, before the trailer is read, so
+an authenticated last packet with a malformed trailer tells it too, since an
+authenticated last packet has spent the peer's last number whatever its trailer
+holds. Telling the session changes neither the replay check nor the packet's own
+trailer and byte-limit checks, which deliver or refuse it as they would any
+other. A Child SA is logged as spent once, by whichever of these, or of a packet
+refused past its byte lifetime, comes first. Once no rekey is under way and none
+has replaced the SA, as after a rekey that failed, the session deletes the IKE
+SA as at the end of a lifetime. A last packet lost on the way, or a peer that
+stops 1 short of it, closes nothing at this end. This is revisited once a peer
+is seen stopping short of `2^32 - 1`, or a last packet is seen lost while rekeys
+fail.
 
 A look that finds the session whose peer's address and port sent ESP on an SPI
 no session holds has that session send its peer 1 `INVALID_SPI` notify, unless a
