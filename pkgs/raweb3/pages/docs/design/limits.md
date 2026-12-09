@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-07
+updated: 2026-12-09
 order: 10
 ---
 
@@ -1688,13 +1688,24 @@ tun.
 
 The scheduled rekey, hourly by default, comes long before the sequence numbers
 run out. The early request covers a link fast enough to use them up within 1
-rekey interval. The first ask past the mark waits a random 0 to 1 second, so 2
-ends that cross it together do not ask at once. Once the last sequence number is
-used, the SA refuses to send, and the session logs
-`ike Child SA ran out of sequence numbers` once for the SA, with both SPIs, both
-identities, the local socket address, the peer's address and the sequence number
-the refused packet needed. Unless a rekey replaces the SA, the IKE SA is then
-deleted as at the end of a lifetime.
+rekey interval. An inbound SA asks too, once it receives an authenticated packet
+past the mark, so a peer that does not rekey on a packet count is asked before
+its sequence numbers run out. An outbound SA's first ask past the mark waits a
+random 0 to 1 second, so 2 ends whose outbound SAs cross it at the same time ask
+at once only when their delays fall within a round trip of each other. An
+inbound SA's first ask waits a random 1 to 2 seconds, so a peer that rekeys on a
+packet count, as RANet3 does, asks first, and once its request has arrived, the
+new SA it has this end hold keeps this end from asking too. Later packets past
+the mark ask again, at most every 250 milliseconds, until a rekey completes.
+Once the last sequence number is used, the SA refuses to send, and the session
+logs `ike Child SA ran out of sequence numbers` once for the SA, with both SPIs,
+both identities, the local socket address, the peer's address and the sequence
+number the refused packet needed. Unless a rekey replaces the SA, the IKE SA is
+then deleted as at the end of a lifetime. An inbound SA whose peer uses its last
+sequence number before a rekey completes closes nothing: the IKE SA stays up,
+and a peer that then refuses to send sends nothing on the Child SA until its
+scheduled rekey or until the peer acts, a known gap that
+[protocol deviations](protocol-deviations.md#esp) describes.
 
 A look that finds the session whose peer's address and port sent ESP on an SPI
 no session holds has that session send its peer 1 `INVALID_SPI` notify, unless a
