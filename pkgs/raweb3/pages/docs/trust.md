@@ -4,7 +4,7 @@
 title: "Trust document and keys"
 description: "The document naming who may join the mesh, and the key files nodes authenticate with."
 created: 2026-10-16
-updated: 2026-12-06
+updated: 2026-12-09
 order: 38
 ---
 
@@ -83,7 +83,58 @@ persistence failure uses
 The stage is `while writing`, `at the file sync`, `at the rename` or
 `at the directory sync`. The first three report `store unchanged`. Directory
 sync reports `replacement not durable`, even if the replacement is at the path.
-These are command diagnostics, not D24's running-daemon event grammar.
+These are command diagnostics, not D24's running-daemon event grammar. A reset
+that reaches its write prints the `trust store written` or
+`trust store write failed` line of
+[store writes in the log](#store-writes-in-the-log) to stderr before
+`reset done` or `reset failed`.
+
+### Store writes in the log
+
+Each write of `trust.store` is logged. A write by the daemon, at a start or at a
+reload asked for by `SIGHUP` or the control socket, goes to the daemon's own
+output, as [the journal](service.md#the-journal) describes, and the host's
+journal or log file settings decide how long it is kept. A write by
+`trust reset` goes only to that command's standard error, kept only if the
+operator keeps it. The daemon sends none of these lines off the node itself, and
+it keeps no history of the store across restarts. The written and found lines
+are at info, which `--log-level warn` or `error` drops, and the failure and
+reload lines are at warn.
+
+A write logs `trust store written` at info, or `trust store write failed` at
+warn with `stage` and `err` added. The line carries `store`, `write` (`snapshot`
+for a new signed file, `list` for a changed list of compromised keys around the
+held snapshot), `trigger` (`start`, `sighup`, `socket` or `reset`), `row` for a
+daemon load, `uid` and `pid` of the control socket's caller where the socket
+reports them or of the reset's process, `input` and `input_digest`, the SHA-256
+of the signed file's bytes, for a snapshot, `before_height`, `before_digest`,
+`after_height`, `after_digest`, `signer` and `store_sha256`. `before_digest` and
+`after_digest` are payload digests, the kind `trust reset --digest` takes.
+
+`before_height` and `before_digest` name the snapshot this daemon last read or
+wrote at the path, and for a reset the one it read. Where another writer changed
+the store since, as a reset beside a running daemon does, they do not name the
+snapshot the store held, and the reload's
+`trust store changed since this daemon last read or wrote it` warning before the
+write line names what it held. On `trust store written`, `after_height`,
+`after_digest`, `signer` and `store_sha256` name the image now at the path. On
+`trust store write failed` they name the image the write attempted, which is at
+the path only where `stage` is `directory sync`.
+
+Each start logs `trust store found` with `store` and `store_sha256`, and with
+`height`, `digest` and `signer` where the store holds a snapshot it can decode,
+or `trust store absent`. A store the start cannot open or read logs neither
+line, and one it cannot decode logs only `store_sha256`. Either refuses the
+start with D14. A store changed while no daemon ran, by `trust reset` or
+anything else, shows only as a `store_sha256` that differs from the one on the
+last `trust store written` or `trust store found` line before the start, where
+the log still holds both. A reload that finds the store other than the daemon
+last read or wrote it logs the warning
+`trust store changed since this daemon last read or wrote it`, with
+`last_store_sha256`, `last_height` and `last_digest` of what it knew and the
+fields of what it found, and repeats it at each reload until the daemon writes
+the store. A reload that cannot read the store, or finds no regular file at the
+path, logs `trust store unreadable at reload`.
 
 ## Admin state
 
