@@ -644,10 +644,12 @@ ones, fail whenever RANet3 logs that it stopped ESP on a Child SA past its
 lifetime, whenever its scrape counts an ESP datagram a session dropped or one of
 an SPI no session holds, and whenever strongSwan's journal shows an
 `N(INVAL_SPI)`, an `INVALID_SPI` notify from RANet3, across the rekeys. They
-read the first in `ranet3_esp_inbound_dropped_total` and the second in
-`ranet3_receive_refused_total{cause="unknown_esp"}`, which
-[metrics](../metrics.md#series) and its
-[refused datagrams](../metrics.md#refused-datagrams) define. They read neither
+read the first in every cause of `ranet3_esp_inbound_dropped_total` and the
+second in `ranet3_receive_refused_total{cause="unknown_esp"}`, which
+[metrics](../metrics.md#series), its
+[dropped by a session](../metrics.md#dropped-by-a-session) and its
+[refused datagrams](../metrics.md#refused-datagrams) define, and a script that
+finds either above 0 prints the whole scrape. They read neither
 `ranet3_receive_dropped_total` nor the other causes of
 `ranet3_receive_refused_total`. The two they read start at 0 with each start of
 the daemon, so a script that restarts it reads them before each restart.
