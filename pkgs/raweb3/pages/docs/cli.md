@@ -4,7 +4,7 @@
 title: "Command line"
 description: "Every RANet3 command and flag, the signals the daemon takes and the exit status of each command."
 created: 2026-10-16
-updated: 2026-12-06
+updated: 2026-12-09
 order: 75
 ---
 
@@ -121,7 +121,8 @@ fields under `kernel`.
   and not sent (`unsent`), as [transit counters](metrics.md#transit-counters)
   gives, each above 0. `--json` carries them under `transit`.
 - `status` names on its `ESP` line the ESP packets in, those their sessions
-  dropped and the datagrams refused, and, each above 0, the datagrams dropped on
+  dropped with the count of each [cause](metrics.md#dropped-by-a-session) above
+  0, and the datagrams refused, and, each above 0, the datagrams dropped on
   receive with the count of each [cause](metrics.md#dropped-on-receive) above 0,
   the packets marked CE and those of an unused ECN combination. `--json` carries
   them under `esp`, as [metrics](metrics.md#series) counts them.

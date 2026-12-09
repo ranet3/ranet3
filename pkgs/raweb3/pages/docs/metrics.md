@@ -318,14 +318,19 @@ address and port before it has one, the socket the datagrams came on as
 `socket`, `shared` or `pair` for one connected to a busy peer, the session's
 `held` storage and `share`, all sessions' `hub_held` storage, the `budget` R and
 the `ceiling` 2R, and the `datagrams` dropped, the 64 KiB `buffers` they lay in
-and the `charge` in bytes the check was asked to take.
+and the `charge` in bytes the check was asked to take. A warning of ESP
+datagrams ends with the last one dropped, its SPI in 8 hex digits as `spi` and
+its sequence number as `seq`, 0 for a datagram too short to hold one, and an
+`ike_queue` warning names neither.
 
 ## Dropped by a session
 
 `ranet3_esp_inbound_dropped_total` counts each ESP packet a session took and
 dropped under the `cause` of the check that dropped it. Every cause is written
 from startup, at 0 on a node that dropped nothing for it, and their sum is the
-`dropped by their sessions` of the `ESP` line of `ranet3 status`.
+`dropped by their sessions` of the `ESP` line of `ranet3 status`, which names
+each cause above 0, and its `--json` carries the sum as `inbound_dropped` and
+each cause under `inbound_dropped_by_cause`.
 
 | `cause`          | Counts                                                                                                                                              |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -344,8 +349,9 @@ from startup, at 0 on a node that dropped nothing for it, and their sum is the
 The daemon logs an `esp inbound packets dropped` warning at most every 10
 seconds for the whole node. It names the session as `peer`, the last packet
 dropped by the `cause` of its check, its SPI in 8 hex digits as `spi` and its
-sequence number as `seq`, the drops of all sessions since startup as
-`dropped_total` and the check's error as `err`.
+sequence number as `seq`, the socket its datagram came on as `socket`, as
+[dropped on receive](#dropped-on-receive) names it, the drops of all sessions
+since startup as `dropped_total` and the check's error as `err`.
 
 ## Packets a peer did not send
 
