@@ -58,11 +58,13 @@ The daemon serves 14 debug paths:
 
 `/v0/debug/trust` and `debug trust` show only verified held snapshot facts:
 height, previous digest if present, payload digest, signing algorithm and
-fingerprint, read time and counts. The JSON answer also includes the held
-document. A refusal adds its reason and time, and offered height only when the
-offered file verified. Only the JSON answer adds that offered digest. With no
-held snapshot the views show the path and `no snapshot`, not zero counts or
-unverified document contents. The
+fingerprint, read time and counts. The read time, `read_at` in the status
+answer, is when this daemon process read the snapshot, never when the store was
+written, which [the store's write lines](../trust.md#store-writes-in-the-log)
+give. The JSON answer also includes the held document. A refusal adds its reason
+and time, and offered height only when the offered file verified. Only the JSON
+answer adds that offered digest. With no held snapshot the views show the path
+and `no snapshot`, not zero counts or unverified document contents. The
 [status answer](../control-socket.md#requests-and-answers) carries the paired
 held snapshot and persistence facts.
 

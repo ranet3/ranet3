@@ -68,15 +68,29 @@ eligible authority, checks its local membership and requires the expected digest
 before replacing the store. Unlike automatic recovery, this digest-approved
 reset can select a different mesh or a lower height than the stored snapshot. It
 does not enforce the loader's successor, same-mesh or recovery-height checks. It
-retains the store's compromise list and does not contact or stop a running
-daemon. It cannot repair a malformed store.
+retains the store's compromise list. It does not contact or stop a running
+daemon. A daemon that holds the store lock makes it refuse: such a daemon holds
+a shared lock on `<state dir>/trust.store.lock` from before its first store read
+at start until it exits, and reset holds the lock exclusively from before it
+reads the store until after it replaces it, so a daemon starting meanwhile waits
+for the reset to end. Leave the lock file in place, since a reset cannot see a
+daemon holding a removed one. A daemon that cannot open or lock the file warns
+`trust store lock not taken, so trust reset cannot tell this daemon runs` and
+starts without it. Such a daemon does not itself make reset refuse, so a reset
+that passes its own checks, its lock among them, replaces the store under it.
+The daemon's next reload detects a store that differs from the one it last read
+or wrote and logs `trust store changed since this daemon last read or wrote it`,
+as [store writes in the log](#store-writes-in-the-log) gives. Reset cannot
+repair a malformed store.
 
 Reset's refusal has empty stdout and this stderr grammar:
 `reset refused: config <selected file>, store <state dir>/trust.store: <reason>`.
 The reason names a malformed `--digest`, an absent or unreadable configuration
-or store, an absent configured file, a configured file that cannot be read or
-does not verify (`not verified`), a missing or uncompromised stored signer, a
-configured file signed below `auth.floor`, a digest mismatch or
+or store, a store whose lock a running daemon or another reset holds
+(`a running daemon or another reset holds the store`) or that cannot be locked,
+an absent configured file, a configured file that cannot be read or does not
+verify (`not verified`), a missing or uncompromised stored signer, a configured
+file signed below `auth.floor`, a digest mismatch or
 `the configuration refuses the replacement: load step <step>, <diagnostic>`. A
 persistence failure uses
 `reset failed <stage>: config <selected file>, store <state dir>/trust.store: <reason>`.
@@ -113,13 +127,13 @@ of the signed file's bytes, for a snapshot, `before_height`, `before_digest`,
 
 `before_height` and `before_digest` name the snapshot this daemon last read or
 wrote at the path, and for a reset the one it read. Where another writer changed
-the store since, as a reset beside a running daemon does, they do not name the
-snapshot the store held, and the reload's
-`trust store changed since this daemon last read or wrote it` warning before the
-write line names what it held. On `trust store written`, `after_height`,
-`after_digest`, `signer` and `store_sha256` name the image now at the path. On
-`trust store write failed` they name the image the write attempted, which is at
-the path only where `stage` is `directory sync`.
+the store since, as a reset beside a daemon that holds no store lock or an edit
+outside RANet3 does, they do not name the snapshot the store held, and the
+reload's `trust store changed since this daemon last read or wrote it` warning
+before the write line names what it held. On `trust store written`,
+`after_height`, `after_digest`, `signer` and `store_sha256` name the image now
+at the path. On `trust store write failed` they name the image the write
+attempted, which is at the path only where `stage` is `directory sync`.
 
 Each start logs `trust store found` with `store` and `store_sha256`, and with
 `height`, `digest` and `signer` where the store holds a snapshot it can decode,
@@ -135,6 +149,15 @@ last read or wrote it logs the warning
 fields of what it found, and repeats it at each reload until the daemon writes
 the store. A reload that cannot read the store, or finds no regular file at the
 path, logs `trust store unreadable at reload`.
+
+A file more than one height above the held snapshot, at row D8 or D21, is taken
+without the snapshots between, which the node never holds, and its line names
+both heights. A recovery below the held height at D9 and a reset to a lower
+height show as an `after_height` under the `before_height`, and a start after
+the store was deleted as `trust store absent` and then a write without
+`before_height`. Each line's time is the time of its write, which the status
+`read_at` is not, as [the status answer](control-socket.md#requests-and-answers)
+gives.
 
 ## Admin state
 
@@ -379,11 +402,21 @@ construction. A key in both `auth.authority` (K) and `auth.revoked` (E) is
 refused before a store read. A present unreadable or unsupported-layout store
 refuses a start byte for byte unchanged, before checking whether E would exceed
 the stored list's 64-key cap. The store's held snapshot S verifies under its
-recorded signer k, not under K. The configured file F verifies under K excluding
-the union of the stored compromised-key list L and proposed E. A key of K equal
-to a record key in S or authenticated F refuses the configuration. Only a
-signature-verified F has its payload decoded. Only a fully verified F
-contributes offered height and digest to diagnostics.
+recorded signer k, not under K. An S whose k is in neither K nor L, as after k
+left `auth.authority` without being declared compromised, keeps a held
+snapshot's place in the order, which a write of `trust.store` alone can arrange
+([R1.11](design/trust-residual-tradeoffs.md#r111-a-store-that-vouches-for-itself)).
+A trust load whose outcome keeps such an S warns
+`trust snapshot in force has a signer in neither auth.authority nor the compromised keys`
+with `store`, `row`, `height`, `digest` and `signer`, judged under the
+configuration that load read. A reload that takes a file and then fails at a
+later step keeps the earlier S without this warning. The status
+`stored_signer_status`, judged under the configuration in force, reads
+`signer not listed` while such an S is held. The configured file F verifies
+under K excluding the union of the stored compromised-key list L and proposed E.
+A key of K equal to a record key in S or authenticated F refuses the
+configuration. Only a signature-verified F has its payload decoded. Only a fully
+verified F contributes offered height and digest to diagnostics.
 
 The loader checks the rest of the configuration against the snapshot it would
 serve. A failing local node, key, endpoint or other membership check refuses the

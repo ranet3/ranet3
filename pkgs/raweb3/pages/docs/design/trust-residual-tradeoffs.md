@@ -4,7 +4,7 @@
 title: "Trust document residual tradeoffs"
 description: "Security and availability limits of signed membership, recovery and the store."
 created: 2026-11-28
-updated: 2026-12-04
+updated: 2026-12-09
 order: 15
 ---
 
@@ -172,7 +172,29 @@ store member, an older binary reads the store as before. Sources:
 [trust order](../trust.md#order-and-refusals). Evidence: local start, reload,
 recovery and reset tests under each ML-DSA parameter set, not a deployment.
 
-These ten risks are not ten completed qualification rows. Four isolated
+## R1.11: a store that vouches for itself
+
+The store verifies its held snapshot under the signer it records, not under
+`auth.authority`, and keeps a snapshot whose signer neither `auth.authority` nor
+the compromised-key list names, as it must once an authority key is retired. A
+process that can write the state directory can therefore install a snapshot
+under its own key, with the mesh identifier of a valid file, which is not
+secret, any membership, the local node's included, and a height above every
+valid file. From the next start each valid file is refused as older, and the
+snapshot outlasts a configuration deployed again from elsewhere, which does not
+rewrite the state directory. That process can also read `auth.keys` and edit the
+configuration, which makes this a limit of defense in depth rather than a path
+open to a peer. A load that keeps such a snapshot warns, and the status reads
+`stored_signer_status: signer not listed`
+([trust order](../trust.md#order-and-refusals)). Listing that signer in
+`auth.revoked` at the height of the current valid file declares it compromised,
+and the file then recovers the store as for any compromised signer. Deleting the
+store also ends it, at the cost R1.2 gives. Sources:
+`pkgs/ranet3/trust/store.go`, `pkgs/ranet3/internal/client/truststate.go`,
+`pkgs/ranet3/internal/client/trustsigner.go`. Evidence: local start, reload and
+recovery tests on a store under a key no configuration names, not a deployment.
+
+These eleven risks are not eleven completed qualification rows. Four isolated
 membership/reset consumer tests passed on the signed Trust D source. Complete
 public start/reload/reset, status/debug/events and command consumers, concurrent
 publication and adoption, signed Nix inputs, native and platform confinement,
