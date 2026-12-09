@@ -123,20 +123,21 @@ func BenchmarkDispatchRoutedToPeers(b *testing.B) {
 
 // readers dispatching reads of 128 packets over the hosts of 1 peer or 64 that take no place at any peer, so a read's dispatch is its handoff to the workers
 // and, with routes=table, its check of every packet against the mesh's table, the cost the table's lock and lookups add to each read where nothing else differs
+// routes=stamped is a table at the generation the read carries, as classify stamps it, which takes the table's lock and checks no packet
 // ns/read is the readers' time for one read
 func BenchmarkDispatchRouteCheck(b *testing.B) {
 	for _, readers := range []int{1, runtime.GOMAXPROCS(0)} {
 		for _, peers := range []int{1, 64} {
-			for _, routes := range []string{"none", "table"} {
+			for _, routes := range []string{"none", "table", "stamped"} {
 				b.Run(fmt.Sprintf("readers=%d/peers=%d/routes=%s", readers, peers, routes), func(b *testing.B) {
-					benchmarkRouteCheck(b, readers, peers, routes == "table")
+					benchmarkRouteCheck(b, readers, peers, routes != "none", routes == "stamped")
 				})
 			}
 		}
 	}
 }
 
-func benchmarkRouteCheck(b *testing.B, readers, count int, routed bool) {
+func benchmarkRouteCheck(b *testing.B, readers, count int, routed, stamped bool) {
 	peers := make([]*Peer, count)
 	for i := range peers {
 		peers[i] = benchPeer(b)
@@ -176,6 +177,9 @@ func benchmarkRouteCheck(b *testing.B, readers, count int, routed bool) {
 					read.packets[i], read.peers[i], read.headers[i] = packets[i%count], peers[i%count], 4
 				}
 				read.n = dispatchReadPackets
+				if stamped {
+					read.generation = m.Routes.generation.Load()
+				}
 				m.dispatchOutbound(read)
 			}
 		})
