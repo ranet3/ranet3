@@ -377,7 +377,11 @@ func (t *tunnel) moveOffLimit(current *tunnelSAs, spent func(uint32, uint64)) bo
 	return moved
 }
 
-var errUnknownSPI = errors.New("no matching inbound ESP SA")
+var (
+	errUnknownSPI = errors.New("no matching inbound ESP SA")
+	// errTunnelPayload is a decrypted payload that is not one packet of the IP version its Next Header names
+	errTunnelPayload = errors.New("invalid IP tunnel payload")
+)
 
 // decryptBatch appends one result per packet in their order, an unknown SPI or
 // a packet too short to name one included, which the receive path pairs with
@@ -403,7 +407,7 @@ func (t *tunnel) decryptBatch(packets [][]byte, results []inboundDecrypted) []in
 				continue
 			}
 		}
-		results = append(results, inboundDecrypted{Err: errUnknownSPI})
+		results = append(results, esp.Refused(raw, errUnknownSPI))
 		packets = packets[1:]
 	}
 	return results
@@ -424,5 +428,5 @@ func validateESPTunnelPayload(plain []byte, nextHeader byte) ([]byte, bool, erro
 	if (nextHeader == esp.NextHeaderIPv4 && version == 4) || (nextHeader == esp.NextHeaderIPv6 && version == 6) {
 		return inner, true, nil
 	}
-	return nil, false, fmt.Errorf("invalid IP tunnel payload for ESP Next Header %d", nextHeader)
+	return nil, false, fmt.Errorf("%w for ESP Next Header %d", errTunnelPayload, nextHeader)
 }

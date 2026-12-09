@@ -182,7 +182,8 @@ type Client struct {
 
 	cookieAnswers  atomic.Uint64
 	inboundPackets atomic.Uint64
-	inboundDropped atomic.Uint64
+	// inboundDropped counts the packets the sessions dropped by the place in espDrops of the check that dropped them
+	inboundDropped [len(espDrops)]atomic.Uint64
 	// inboundCE counts the packets the decapsulation set to CE from an ECT inner field, inboundECNUnused those of an ECN combination no tunnel sends, the dropped ones among them
 	inboundCE        atomic.Uint64
 	inboundECNUnused atomic.Uint64

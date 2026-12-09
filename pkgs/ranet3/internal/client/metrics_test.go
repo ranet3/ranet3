@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"ranet3.com/pkgs/ranet3/control"
+	"ranet3.com/pkgs/ranet3/esp"
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/egress"
@@ -51,9 +52,9 @@ func TestRefusedESPPacketsAreCountedExactlyAndSaidRarely(t *testing.T) {
 	c.dropReported.Store(-int64(espDropReportInterval))
 	const batches = 20000
 	for range batches {
-		c.noteInboundDropped("peer", 1, errors.New("replayed"))
+		c.noteInboundDropped("peer", refusedBatch(1, esp.ErrReplayed))
 	}
-	if got := c.inboundDropped.Load(); got != batches {
+	if got := c.inboundDroppedTotal(); got != batches {
 		t.Errorf("the counter reads %d for %d refused packets", got, batches)
 	}
 	if got := lines.Load(); got != 1 {
@@ -63,9 +64,76 @@ func TestRefusedESPPacketsAreCountedExactlyAndSaidRarely(t *testing.T) {
 	// The interval bounds it, not a once-ever flag: an operator has to hear
 	// about a flood that is still going.
 	c.dropReported.Store(int64(time.Since(c.started)) - int64(espDropReportInterval))
-	c.noteInboundDropped("peer", 1, errors.New("replayed"))
+	c.noteInboundDropped("peer", refusedBatch(1, esp.ErrReplayed))
 	if got := lines.Load(); got != 2 {
 		t.Errorf("after the interval passed the report wrote %d lines in total, want 2", got)
+	}
+}
+
+// refusedBatch is the drops of a batch of n packets each refused with err, whose results hold no datagram
+func refusedBatch(n int, err error) *inboundDrops {
+	drops := &inboundDrops{}
+	for range n {
+		drops.note(&inboundDecrypted{}, err)
+	}
+	return drops
+}
+
+// each check a session drops an ESP packet at counts under a cause of its own, an error wrapping the check's sentinel included,
+// and an error no check names counts under the last cause, other
+func TestEachESPDropCheckCountsUnderItsOwnCause(t *testing.T) {
+	named := map[string]bool{}
+	for i, drop := range espDrops {
+		if named[drop.cause] {
+			t.Errorf("cause %q is named twice", drop.cause)
+		}
+		named[drop.cause] = true
+		if drop.err == nil {
+			if i != len(espDrops)-1 {
+				t.Errorf("cause %q in place %d names no check, which only the last may", drop.cause, i)
+			}
+			continue
+		}
+		if got := espDropOf(fmt.Errorf("refused: %w", drop.err)); got != i {
+			t.Errorf("an error wrapping %q counts under %q, want %q", drop.err, espDrops[got].cause, drop.cause)
+		}
+	}
+	if got := espDrops[espDropOf(errors.New("refused for no named check"))].cause; got != "other" {
+		t.Errorf("an error no check names counts under %q, want other", got)
+	}
+	// an IPv6 header behind an ESP Next Header of IPv4
+	inner := make([]byte, 40)
+	inner[0] = 0x60
+	if _, _, err := validateESPTunnelPayload(inner, esp.NextHeaderIPv4); err == nil || espDrops[espDropOf(err)].cause != "payload" {
+		t.Errorf("a payload of the wrong IP version is refused with %v, counted under %q, want payload", err, espDrops[espDropOf(err)].cause)
+	}
+}
+
+// countedWrap is an error wrapping err that counts how often it is unwrapped
+type countedWrap struct {
+	err     error
+	unwraps *int
+}
+
+func (w countedWrap) Error() string { return "refused: " + w.err.Error() }
+
+func (w countedWrap) Unwrap() error {
+	*w.unwraps++
+	return w.err
+}
+
+// a session counts each packet it drops on its one emitter, which a flood of replayed or forged datagrams keeps busy,
+// so the cause of an error wrapping a check's own is found with one unwrap and not a walk of its chain for each check before it,
+// and an error wrapped deeper still counts under its check
+func TestDropCauseIsFoundWithOneUnwrap(t *testing.T) {
+	for i, drop := range espDrops[:len(espDrops)-1] {
+		unwraps := 0
+		if got := espDropOf(countedWrap{drop.err, &unwraps}); got != i || unwraps > 1 {
+			t.Errorf("an error wrapping %q counts under %q after %d unwraps, want %q after at most one", drop.err, espDrops[got].cause, unwraps, drop.cause)
+		}
+		if got := espDropOf(fmt.Errorf("refused: %w", fmt.Errorf("checked: %w", drop.err))); got != i {
+			t.Errorf("an error wrapping %q twice counts under %q, want %q", drop.err, espDrops[got].cause, drop.cause)
+		}
 	}
 }
 

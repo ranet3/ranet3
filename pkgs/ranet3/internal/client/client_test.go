@@ -1023,7 +1023,7 @@ func TestMetricsExposesBabelAndSessionState(t *testing.T) {
 	}
 	defer release()
 	c.countInbound(7)
-	c.noteInboundDropped("peer", 2, errors.New("replayed"))
+	c.noteInboundDropped("peer", refusedBatch(2, esp.ErrReplayed))
 
 	// A hello, an IHU and one route, so every per-neighbor line below reads
 	// something other than the zero it would read with the counting deleted.
@@ -1062,7 +1062,9 @@ func TestMetricsExposesBabelAndSessionState(t *testing.T) {
 		"ranet3_tun_writes_failed_total 0",
 		"ranet3_sessions 1",
 		"ranet3_esp_inbound_packets_total 7",
-		"ranet3_esp_inbound_dropped_total 2",
+		`ranet3_esp_inbound_dropped_total{cause="replayed"} 2`,
+		// and no other check dropped anything
+		`ranet3_esp_inbound_dropped_total{cause="too_old"} 0`,
 		`ranet3_session_up{path="example/gateway:1@0"} 1`,
 		fmt.Sprintf(`ranet3_babel_neighbor_up{peer="gateway"} %d`, boolValue(stats.Neighbors[0].Alive)),
 		fmt.Sprintf(`ranet3_babel_routes_received{peer="gateway"} %d`, stats.Neighbors[0].Routes),

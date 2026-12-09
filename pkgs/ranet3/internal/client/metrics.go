@@ -4,6 +4,7 @@
 package client
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"ranet3.com/pkgs/ranet3/control"
+	"ranet3.com/pkgs/ranet3/esp"
 	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/egress"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
@@ -92,9 +94,11 @@ func (c *Client) Metrics(w io.Writer) {
 	fmt.Fprint(w, "# HELP ranet3_esp_inbound_packets_total ESP packets that authenticated and passed validation, including babel control traffic and dummy packets.\n")
 	fmt.Fprint(w, "# TYPE ranet3_esp_inbound_packets_total counter\n")
 	fmt.Fprintf(w, "ranet3_esp_inbound_packets_total %d\n", c.inboundPackets.Load())
-	fmt.Fprint(w, "# HELP ranet3_esp_inbound_dropped_total ESP packets a session took that named an SPI with no SA installed, failed to decrypt or validate, or whose inner Not-ECT packet arrived in a datagram marked CE, which RFC 6040 section 4.2 drops.\n")
+	fmt.Fprint(w, "# HELP ranet3_esp_inbound_dropped_total ESP packets a session took and dropped, by the check that dropped them.\n")
 	fmt.Fprint(w, "# TYPE ranet3_esp_inbound_dropped_total counter\n")
-	fmt.Fprintf(w, "ranet3_esp_inbound_dropped_total %d\n", c.inboundDropped.Load())
+	for i, drop := range espDrops {
+		fmt.Fprintf(w, "ranet3_esp_inbound_dropped_total{cause=%q} %d\n", drop.cause, c.inboundDropped[i].Load())
+	}
 	fmt.Fprint(w, "# HELP ranet3_esp_inbound_ce_total ESP packets whose inner ECT packet left CE because a hop on the underlay marked their datagram CE.\n")
 	fmt.Fprint(w, "# TYPE ranet3_esp_inbound_ce_total counter\n")
 	fmt.Fprintf(w, "ranet3_esp_inbound_ce_total %d\n", c.inboundCE.Load())
@@ -590,10 +594,68 @@ func (c *Client) countInbound(delivered int) {
 	}
 }
 
-// noteInboundDropped counts the ESP packets a session dropped and reports them
-// at most once an interval: those that failed to decrypt or validate, those on
-// an SPI the session holds with no SA installed, and those whose inner Not-ECT
-// packet arrived in a datagram marked CE.
+// espDrops names each check a session drops an ESP packet at, as the cause label of ranet3_esp_inbound_dropped_total does, beside the error its packet's result matches
+// the last takes every error none of the others matches
+var espDrops = [...]struct {
+	cause string
+	err   error
+}{
+	{"no_sa", errUnknownSPI},
+	{"short", esp.ErrShort},
+	{"zero_sequence", esp.ErrSequenceZero},
+	{"too_old", esp.ErrTooOld},
+	{"replayed", esp.ErrReplayed},
+	{"authentication", esp.ErrAuthentication},
+	{"trailer", esp.ErrTrailer},
+	{"byte_limit", esp.ErrByteLimit},
+	{"payload", errTunnelPayload},
+	{"ecn", errECNDropped},
+	{"other", nil},
+}
+
+// espDropOf is the place in espDrops of the check that dropped a packet with err
+// it runs for each packet dropped on the session's one emitter, which a flood of replayed or forged datagrams keeps busy,
+// so the error and the one it wraps, which is how every check reports, are compared to each check's first,
+// and only an error neither matches walks its chain for each check
+func espDropOf(err error) int {
+	checks := espDrops[:len(espDrops)-1]
+	for _, e := range [...]error{err, errors.Unwrap(err)} {
+		for i, drop := range checks {
+			if drop.err == e {
+				return i
+			}
+		}
+	}
+	for i, drop := range checks {
+		if errors.Is(err, drop.err) {
+			return i
+		}
+	}
+	return len(espDrops) - 1
+}
+
+// inboundDrops is the packets one batch of a session dropped, counted by the place in espDrops of the check that dropped each
+type inboundDrops struct {
+	count  int
+	counts [len(espDrops)]int
+	// last is the error of the last packet dropped, cause the place of its check and spi and seq its ESP header's, which a report names
+	last     error
+	cause    int
+	spi, seq uint32
+}
+
+// note counts result, dropped with err
+func (d *inboundDrops) note(result *inboundDecrypted, err error) {
+	d.cause = espDropOf(err)
+	d.count++
+	d.counts[d.cause]++
+	d.last = err
+	d.spi, d.seq = result.Header()
+}
+
+// noteInboundDropped counts the ESP packets one batch of a session dropped under
+// the checks that dropped them, and reports the last of them at most once an
+// interval with its check, SPI and sequence number.
 //
 // The inbound SPI is cleartext in every datagram, so anyone who has seen one
 // can send datagrams that are refused at the replay check, before any crypto,
@@ -601,12 +663,26 @@ func (c *Client) countInbound(delivered int) {
 // the one goroutine that also hands babel its packets, and it takes the
 // process-wide log mutex that babel, IKE and the kernel reconciler share.
 // Hub.noteDrop and installRoute are the same limiter for the same reason.
-func (c *Client) noteInboundDropped(peer string, count int, last error) {
-	total := c.inboundDropped.Add(uint64(count))
+func (c *Client) noteInboundDropped(peer string, drops *inboundDrops) {
+	for cause, n := range drops.counts {
+		if n > 0 {
+			c.inboundDropped[cause].Add(uint64(n))
+		}
+	}
 	now := int64(time.Since(c.started))
 	previous := c.dropReported.Load()
 	if now-previous < int64(espDropReportInterval) || !c.dropReported.CompareAndSwap(previous, now) {
 		return
 	}
-	slog.Warn("esp inbound packets dropped", "peer", peer, "dropped_total", total, "err", last)
+	slog.Warn("esp inbound packets dropped", "peer", peer, "cause", espDrops[drops.cause].cause, "spi", fmt.Sprintf("%08x", drops.spi), "seq", drops.seq,
+		"dropped_total", c.inboundDroppedTotal(), "err", drops.last)
+}
+
+// inboundDroppedTotal is the packets the sessions dropped, every check's together
+func (c *Client) inboundDroppedTotal() uint64 {
+	var total uint64
+	for i := range c.inboundDropped {
+		total += c.inboundDropped[i].Load()
+	}
+	return total
 }

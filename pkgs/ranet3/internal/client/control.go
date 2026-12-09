@@ -76,7 +76,7 @@ func (c *Client) Status() control.Status {
 		BabelNeighborsDown: neighborsDown,
 		ESP: control.ESPCounters{
 			InboundPackets:   c.inboundPackets.Load(),
-			InboundDropped:   c.inboundDropped.Load(),
+			InboundDropped:   c.inboundDroppedTotal(),
 			InboundCE:        c.inboundCE.Load(),
 			InboundECNUnused: c.inboundECNUnused.Load(),
 			ReceiveDropped:   control.ReceiveDropped(c.hub.Dropped()),
