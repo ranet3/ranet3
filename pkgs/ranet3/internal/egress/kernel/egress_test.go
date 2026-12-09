@@ -85,8 +85,11 @@ type fakeBackend struct {
 	// reads counts the debug reads, and failRead makes them fail
 	reads    int
 	failRead bool
-	// failConflicts makes a host whose other chains cannot be listed
+	// failConflicts makes a host whose other chains cannot be listed, and
+	// passes counts their listings, which every pass makes once after its
+	// readback
 	failConflicts bool
+	passes        int
 	// seen, where set, is read as a withdrawal begins and logged ahead of it
 	seen func() string
 }
@@ -240,6 +243,7 @@ func placed(rules []Rule) []Installed {
 func (f *fakeBackend) Conflicts() ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.passes++
 	if f.failConflicts {
 		return nil, errors.New("no")
 	}
@@ -2297,6 +2301,39 @@ func TestAnotherWritersChangeStopsTheMeshUntilThePassRestoresIt(t *testing.T) {
 	}
 	if triggers, named := passTriggers(bus, "changed"); !named {
 		t.Errorf("the passes were woken by %q, none by the change", triggers)
+	}
+}
+
+// A change of another writer's that a pass has already put right tells the
+// mesh nothing: the change is queued before the first pass, which writes the
+// rules and reads them back as written, and the pass the change wakes reads
+// them back as written again, so the exit stays ready throughout. A loss
+// reported for it would be a second one for a change the first pass already
+// read and repaired, as when a sweep pass that repaired a deleted table runs
+// ahead of the change's wake.
+func TestChangeAPassHasAlreadyPutRightTellsTheMeshNothing(t *testing.T) {
+	bus := events.New()
+	tr, be := readyLog(t, egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0"), Sweep: schema.Duration(lateSweep)}, bus)
+	be.changed <- struct{}{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- tr.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	// with no sweep due the second pass is the change's, and any loss it reports comes before its listing of the other chains
+	awaiting(t, be, tr)("the pass the change wakes", func() bool {
+		be.mu.Lock()
+		defer be.mu.Unlock()
+		return be.passes >= 2
+	})
+	entries := be.entries()
+	if slices.Contains(entries, "ready false false sid false") || slices.Contains(entries, "retract") {
+		t.Errorf("for a change the first pass had already put right the translator went %q, want it ready throughout", entries)
+	}
+	if got := strings.Count(strings.Join(entries, ","), "apply"); got != 1 {
+		t.Errorf("the translator wrote %d times, want the first pass's write alone: %q", got, entries)
 	}
 }
 
