@@ -65,6 +65,13 @@ const (
 	stoppedPoll = 10 * time.Millisecond
 	// waitPoll is how often waitRead and waitFor look again within PassWait
 	waitPoll = time.Millisecond
+	// dormantClasses is how many classes that translate the exit of a down in a
+	// dormant table holds, whose lines make each write of its stop that the host
+	// refuses last many times waitPoll
+	dormantClasses = 600
+	// dormantTries is how many tries of the stop of a down in a dormant table
+	// the leaf's datagrams are sent through: the down's, then its retries
+	dormantTries = 3
 )
 
 // exitModules are the modules the kernel exit's rules use, which a root test
@@ -1510,8 +1517,11 @@ type stopWriter struct {
 // the exit, name the same faults, after the write's answer where it was not
 // taken. Where the stop's write is taken over a change that keeps them in
 // place, as a held stray chain does, the reason names the fault without
-// those words, and no flow leaves. When the table is dormant, the separate
-// source guard also keeps new mesh-source flows from leaving untranslated.
+// those words, and no flow leaves. A write taken in a dormant table leaves it
+// dormant where the stopped rules read back otherwise than written but for
+// the flag, as a held timeout object of other seconds makes them. When the
+// table is dormant, the separate source guard also keeps new mesh-source flows
+// from leaving untranslated.
 func TestKernelExitDownSaysWhetherAPacketMeetsItsStoppedRules(t *testing.T) {
 	nft := asRootWithNft(t)
 	none4, none6 := netip.MustParsePrefix("198.18.0.0/24"), netip.MustParsePrefix("100::/64")
@@ -1643,6 +1653,11 @@ func TestKernelExitDownSaysWhetherAPacketMeetsItsStoppedRules(t *testing.T) {
 			return retimed(t, w.chain(kernelexit.ChainName))
 		}, head: outOfPlace, parts: func(read) []string { return nil }, rest: func(_ read, after string) bool {
 			return strings.HasPrefix(after, "its ct timeout udp4 reads back as ") && strings.HasSuffix(after, ", and chain other holds a rule using it, so it stays until that rule goes")
+		}},
+		{name: "a held timeout object with other seconds in a dormant table after a taken stop", stopFirst: true, script: func(t *testing.T, w stopWriter) string {
+			return retimed(t, w.chain(kernelexit.ChainName)) + fmt.Sprintf("add table inet %s { flags dormant; }\n", nftables.Table)
+		}, head: outOfPlace, parts: func(read) []string { return []string{dormantFault} }, rest: func(_ read, after string) bool {
+			return strings.HasPrefix(after, ", and its ct timeout udp4 reads back as ") && strings.HasSuffix(after, ", and chain other holds a rule using it, so it stays until that rule goes")
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -1838,6 +1853,160 @@ func TestKernelExitDownSaysWhetherAPacketMeetsItsStoppedRules(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestKernelExitDownInADormantTableLetsNoFlowLeaveWhileItsStopIsRefused runs
+// an exit that translates both families under dormantClasses classes, has
+// another writer hold untranslated4 and make the table dormant, and takes it
+// down, as "a dormant table, first stop" does. The host refuses each try of
+// the stop, whose write the classes make long. From the down's first refused
+// try until the stop has been tried dormantTries times, the leaf sends a
+// datagram of each family every waitPoll from one port, and the server reads
+// none: a dormant table runs none of its chains, while a write the host
+// refuses is under way as at any other time, and the source guard drops each
+// datagram the exit does not translate. The table is still dormant after the
+// last try.
+func TestKernelExitDownInADormantTableLetsNoFlowLeaveWhileItsStopIsRefused(t *testing.T) {
+	nft := asRootWithNft(t)
+	lines := &syncedLines{}
+	logtest.SetDefault(t, slog.New(slog.NewTextHandler(lines, nil)))
+	network := egresstest.Namespaces(t)
+	host := network.Exit()
+	families := []egresstest.Family{network.Family(false), network.Family(true)}
+	var current atomic.Pointer[kernelexit.Translator]
+	downCarry(network, current.Load)
+	// the mesh is the network's to close, so the tun outlives the exit's
+	// shutdown, which closed starts
+	closed := make(chan struct{})
+	host.Done = closed
+	mesh := host.Lanes
+	hooks := egress.Hooks{Ready: func(v4, v6, _ bool) { mesh.SetEgressReady(v4, v6); mesh.SetAdvertisedReady(v4, v6) }, Republish: func() {}}
+	cfg := egress.Egress{Advertise: []schema.Prefix{schema.MustPrefix("0.0.0.0/0"), schema.MustPrefix("::/0")}, Sweep: schema.Duration(time.Hour)}
+	from := netip.MustParseAddr("10.0.0.0")
+	for range dormantClasses {
+		from = from.Next()
+		cfg.Translate = append(cfg.Translate, egress.Class{From: schema.MustPrefix(netip.PrefixFrom(from, 32).String()), To: egress.Translation{Auto: true}})
+	}
+	exit := newKernelExit(t, host, cfg, hooks).(*kernelexit.Translator)
+	current.Store(exit)
+	ctx, cancel := context.WithCancel(context.Background())
+	ran := make(chan error, 1)
+	go func() { ran <- exit.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		close(closed)
+		select {
+		case <-ran:
+		case <-time.After(kernelexit.PassWait):
+			t.Errorf("the exit's Run had not returned %s after its context ended", kernelexit.PassWait)
+		}
+	})
+	waitFor(t, "both families ready", func() bool { v4, v6 := mesh.EgressReady(); return v4 && v6 })
+	script := heldSet("untranslated4") + fmt.Sprintf("add table inet %s { flags dormant; }\n", nftables.Table)
+	if _, err := nftIn(host, nft, script, "-f", "-"); err != nil {
+		t.Fatalf("another writer's change: %v\n%s", err, script)
+	}
+	waitFor(t, "the running pass to read the change", func() bool { v4, _ := mesh.EgressReady(); return !v4 })
+	// tries is how many tries of the stop warned that they failed
+	tries := func() int { return strings.Count(lines.String(), `msg="egress could not stop its chains, retrying"`) }
+	exit.SetEnabled(false)
+	waitFor(t, "the down's first try refused", func() bool { return tries() >= 1 })
+
+	// a flow of the leaf's in one family, its datagrams written without error
+	type flow struct {
+		family       egresstest.Family
+		leaf, server *net.UDPConn
+		sent         int
+	}
+	var mu sync.Mutex
+	var arrivals []string
+	var reading sync.WaitGroup
+	started := time.Now()
+	flows := make([]*flow, 0, len(families))
+	for j, family := range families {
+		f := &flow{family: family}
+		to := netip.AddrPortFrom(family.Server, downPort+uint16(j))
+		if err := network.Server(func() (err error) {
+			f.server, err = net.ListenUDP("udp", net.UDPAddrFromAddrPort(to))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.server.Close() })
+		if err := network.Leaf(func() (err error) {
+			f.leaf, err = net.DialUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(family.Leaf, leafDownPort+uint16(j))), net.UDPAddrFromAddrPort(to))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.leaf.Close() })
+		flows = append(flows, f)
+		reading.Go(func() {
+			buf := make([]byte, 64)
+			for {
+				_, source, err := f.server.ReadFromUDPAddrPort(buf)
+				if err != nil {
+					return
+				}
+				how := "from neither the exit's uplink nor the leaf"
+				switch source.Addr().Unmap() {
+				case family.Uplink:
+					how = "translated"
+				case family.Leaf:
+					how = "untranslated"
+				}
+				mu.Lock()
+				arrivals = append(arrivals, fmt.Sprintf("%s %s %s after the first try", family.Name, how, time.Since(started).Round(time.Millisecond)))
+				mu.Unlock()
+			}
+		})
+	}
+	stop := make(chan struct{})
+	sending := sync.WaitGroup{}
+	sending.Go(func() {
+		tick := time.NewTicker(waitPoll)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+			}
+			for _, f := range flows {
+				if _, err := f.leaf.Write([]byte("fresh")); err == nil {
+					f.sent++
+				}
+			}
+		}
+	})
+	stopSending := sync.OnceFunc(func() {
+		close(stop)
+		sending.Wait()
+	})
+	t.Cleanup(stopSending)
+	waitFor(t, fmt.Sprintf("the stop tried %d times", dormantTries), func() bool { return tries() >= dormantTries })
+	stopSending()
+	// a datagram sent within the last try may still be on its way through the mesh
+	time.Sleep(downQuiet)
+	for _, f := range flows {
+		_ = f.server.Close()
+	}
+	reading.Wait()
+	t.Logf("the leaf sent %d %s and %d %s datagrams through %d tries of the stop in %s", flows[0].sent, flows[0].family.Name, flows[1].sent, flows[1].family.Name, tries(), time.Since(started).Round(time.Millisecond))
+	for _, f := range flows {
+		if f.sent == 0 {
+			t.Errorf("the leaf wrote no %s datagram without error", f.family.Name)
+		}
+	}
+	if len(arrivals) > 0 {
+		t.Errorf("while the host refused the stop of the exit in a dormant table the server read %d of the leaf's datagrams, the first %q", len(arrivals), arrivals[:min(len(arrivals), 4)])
+	}
+	if listing, err := nftIn(host, nft, "", "list", "table", "inet", nftables.Table); err != nil || !strings.Contains(listing, "flags dormant") {
+		t.Errorf("after the stop's tries the table lists no dormant flag (%v)", err)
+	}
+	if t.Failed() {
+		t.Logf("the exit logged:\n%s", lines.String())
 	}
 }
 
