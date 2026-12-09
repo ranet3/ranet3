@@ -166,11 +166,14 @@ fields under `kernel`.
   `cap.crypto` names. A Child SA the peer's creation or rekey keyed with key
   exchanges of its own has their kex entry after its cipher, such as
   `aes256gcm/x25519+mlkem768`, until this node's own rekey of it, which runs
-  none. Its Fragments column is `no` where the 2 ends did not both say they
-  support the IKE fragmentation of RFC 7383, and otherwise the path's threshold,
-  the largest IP datagram this node cuts a new IKE message to fit. Its Invalid
-  SPI column counts the `INVALID_SPI` notifies the session sent its peer about
-  ESP on an SPI this node does not hold, as
+  none. Its Auth column names the algorithm this node's AUTH was signed under,
+  then the peer's, `ike_auth` and `ike_peer_auth` of
+  [the session answer](control-socket.md#requests-and-answers), such as
+  `ed25519/mldsa65`. Its Fragments column is `no` where the 2 ends did not both
+  say they support the IKE fragmentation of RFC 7383, and otherwise the path's
+  threshold, the largest IP datagram this node cuts a new IKE message to fit.
+  Its Invalid SPI column counts the `INVALID_SPI` notifies the session sent its
+  peer about ESP on an SPI this node does not hold, as
   [protocol deviations](design/protocol-deviations.md#errors-outside-an-exchange)
   describes. Its End column is the `role` of
   [the session answer](control-socket.md#requests-and-answers).

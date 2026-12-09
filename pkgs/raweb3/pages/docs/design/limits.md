@@ -1142,6 +1142,16 @@ can configure are in
 The second row holds even for a request with a valid cookie. More than 16 nodes
 behind 1 NAT that restart at once therefore wait for their retransmissions.
 
+A send the host refuses spends 1 of a request's sends in the rows above, and the
+next follows on the same schedule, so an exchange with a peer the host cannot
+reach fails as one with a silent peer does. In the exchanges of a handshake
+after `IKE_SA_INIT` only `EHOSTUNREACH`, `ENETUNREACH` and `ENOBUFS` are taken
+that way, and any other refusal ends the exchange at once. A refused
+`IKE_SA_INIT` ends the dial, which then waits the reconnect delay, or the wait
+after a dial the host has no route for where the refusal is `ENETUNREACH`. Once
+the session runs, every refusal spends a send, and the first of a run of them is
+recorded in an `ike.send.failed` event.
+
 The errors the third row limits are `INVALID_MAJOR_VERSION`,
 `UNSUPPORTED_CRITICAL_PAYLOAD` and `NO_PROPOSAL_CHOSEN`, sent in the clear to a
 request that no IKE SA protects. Each of them ends the exchange. A `COOKIE`, an
