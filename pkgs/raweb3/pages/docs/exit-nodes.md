@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-12-09
+updated: 2026-12-10
 order: 50
 ---
 
@@ -697,9 +697,20 @@ host's forwarding check stands for it.
 Another writer deleting the table `inet ranet3` or setting a flag on it, or
 adding, changing or deleting one of the translator's chains, rules, sets or set
 elements in it, such as a `nftables.service` reload that flushes the ruleset, a
-rule put in one of the translator's chains or a table set dormant, holds both
-families not ready until the pass it wakes restores them, rather than until the
-next sweep. A chain another writer adds to the table wakes no pass unless it
+rule put in one of the translator's chains or a table set dormant, wakes a pass.
+The first pass to read the change back in a family the last pass read back as
+written holds both families not ready from that readback until it restores them,
+rather than until the next sweep, whatever woke it: the change's own wake, the
+sweep, a retry or lost notifications, even where another writer's rule already
+holds the other family not ready. A further change within a family whose rules
+the last pass already read back otherwise than written is not reported on any
+wake: status keeps showing that family's fault as the pass reads it, nothing
+more is reported for it, and the other family is left as it was: one that was
+ready stays ready and keeps serving. A family not ready for a cause of its host
+alone, such as its forwarding off, keeps its rules as written, and another
+writer's change to them is reported as above. Where another pass read the change
+first, the pass the change woke then reads the rules back as written and reports
+nothing more. A chain another writer adds to the table wakes no pass unless it
 carries one of the translator's names or one an earlier version wrote, as
 [refusing to advertise](#refusing-to-advertise) names. A chain under any other
 name holds a family not ready only where a rule of it goes to or uses a chain,
@@ -709,14 +720,18 @@ as [sharing a host](coexistence.md#the-packet-filter) gives. The translator's
 own writes wake no pass of its own, and the antispoof filter's and the kill
 switch's writes of their chains, rules and sets in the same table wake none of
 the translator's either. Lost notifications wake passes as
-[sharing a host](coexistence.md#the-nftables-table) gives, and those passes
-leave readiness as it was, since each reads the rules back. A pass that reads
-another writer's change back and cannot undo it holds the family the change is
-in not ready, IPv6 alone for a change to `forward6`, and both families for a
-change to another chain, `forward` among them, since it holds IPv6's goto ahead
-of IPv4's lines, with a reason that names what of the translator's reads back
-otherwise and what holds it where anything does, and withholds its prefixes
-until a later pass does.
+[sharing a host](coexistence.md#the-nftables-table) gives. Such a pass leaves
+readiness as it was where it reads the rules back as written or finds a change
+alone within a family whose rules the last pass already read back otherwise, and
+where it finds a change the lost notifications told of in a family the last pass
+read back as written, a deletion among them, it holds both families not ready
+before the write that restores them, as above. A pass that reads another
+writer's change back and cannot undo it holds the family the change is in not
+ready, IPv6 alone for a change to `forward6`, and both families for a change to
+another chain, `forward` among them, since it holds IPv6's goto ahead of IPv4's
+lines, with a reason that names what of the translator's reads back otherwise
+and what holds it where anything does, and withholds its prefixes until a later
+pass does.
 
 ## The exit on macOS
 
