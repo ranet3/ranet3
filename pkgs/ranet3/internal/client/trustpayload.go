@@ -136,7 +136,7 @@ func (r *TrustResult) finishTrust(distributionPath, storePath string, absent boo
 	}
 	if r.Row == trustdoc.D11 || r.Row == trustdoc.D22 || r.Row == trustdoc.D23 {
 		if len(r.Events) != 0 && r.Events[len(r.Events)-1].Kind == "trust.refused" {
-			r.Events[len(r.Events)-1].Attrs["stored_signer_status"] = "signer not listed"
+			r.Events[len(r.Events)-1].Attrs["stored_signer_status"] = signerNotListed
 		}
 	}
 	if r.FailureStage != "" && r.Row != trustdoc.D15 && r.Refused == nil {
@@ -211,7 +211,9 @@ func (r TrustResult) Status(cfg *config.Config) *control.TrustStatus {
 		status.Nodes, status.Organizations, status.Shared = &nodes, &orgs, &shared
 		status.ReadAt = held.ReadAt.UTC().Format(time.RFC3339)
 	}
+	var compromised []trustdoc.CompromisedKey
 	if r.Record != nil {
+		compromised = r.Record.List
 		for _, item := range r.Record.List {
 			entry := control.TrustCompromised{Key: base64.StdEncoding.EncodeToString(item.Key.DER)}
 			if item.Floor != 0 {
@@ -226,6 +228,9 @@ func (r TrustResult) Status(cfg *config.Config) *control.TrustStatus {
 			}
 			status.Compromised = append(status.Compromised, entry)
 		}
+	}
+	if held != nil && !signerListed(held.Verified.Key.DER, cfg.Auth.Authority, compromised) {
+		status.StoredSignerStatus = signerNotListed
 	}
 	if r.FailureStage != "" {
 		keys := make([]string, 0, len(r.NotPersisted))

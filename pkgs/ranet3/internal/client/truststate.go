@@ -577,6 +577,13 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 	result.keepConflict(dir, persistence)
 	result.Applies = result.Row != trustdoc.D15 && !rowRefuses(result.Row, start, result.Held, result.Offered, floor, entryHeight) ||
 		start && result.Row == trustdoc.D15 && result.CanFallback && result.Held != nil
+	served := result.Prepared
+	if served == nil {
+		served = result.Held
+	}
+	if served != nil && (result.Applies || !start) && !signerListed(served.Verified.Key.DER, cfg.Auth.Authority, list) {
+		warnUnlistedSigner(path, served, result.Row)
+	}
 	if result.Applies {
 		if result.Prepared != nil {
 			result.Index = offeredIndex

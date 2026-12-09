@@ -70,5 +70,9 @@ const (
 	trustConflictName = "trust.conflict"
 )
 
+// signerNotListed is the status of a held snapshot whose signer neither auth.authority nor the compromised keys name, which
+// only the store vouches for, since the store verifies its snapshot under the signer it records
+const signerNotListed = "signer not listed"
+
 // routeHopLimit is the hop limit of the packet debug route follows, the one linux and darwin send with by default
 const routeHopLimit = 64
