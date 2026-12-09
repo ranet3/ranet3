@@ -108,7 +108,7 @@ func TestLimitLineCountsToItsRulesLimit(t *testing.T) {
 // refusal of the rule is told from the refusal that ends the probe
 func TestLabelProbeIsRefusedWhateverTheKernelMakesOfTheLabel(t *testing.T) {
 	for _, key := range []uint32{unix.NFT_CT_LABELS, 255} {
-		requests, at, err := labelProbe(key)
+		requests, at, err := labelProbe(key, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -136,7 +136,7 @@ func TestLabelProbeIsRefusedWhateverTheKernelMakesOfTheLabel(t *testing.T) {
 // EOPNOTSUPP alone. Every other answer, of the probe's own requests or of the
 // socket, is an error that says neither.
 func TestLabelTakenReadsTheProbesAnswer(t *testing.T) {
-	requests, at, err := labelProbe(unix.NFT_CT_LABELS)
+	requests, at, err := labelProbe(unix.NFT_CT_LABELS, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,6 +188,51 @@ func TestRefusedIsTheHostsRefusalOfTheWriteAlone(t *testing.T) {
 			t.Errorf("the error %v reads refused %v, want %v", c.err, got, c.refused)
 		}
 	}
+}
+
+// The translator's write and its probe of the label each send one NEWTABLE,
+// their first request. In a table read dormant it writes no flags, which
+// leaves the table dormant whether the host takes the transaction or refuses
+// it, and in any other it writes them as 0.
+func TestTranslatorWritesInADormantTableLeaveItsFlags(t *testing.T) {
+	rules := everyTranslation()
+	contents := translatorContents([]uint8{egress.FamilyIPv4, egress.FamilyIPv6}, egress.DefaultFlowsPerSource, rules)
+	for _, dormant := range []bool{false, true} {
+		written, err := translatorBatch(contents, rules, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, dormant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe, _, err := labelProbe(unix.NFT_CT_LABELS, dormant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, requests := range map[string][]nftables.Request{"write": written, "probe of the label": probe} {
+			var tables []int
+			for i, request := range requests {
+				if request.Kind&0xff == unix.NFT_MSG_NEWTABLE {
+					tables = append(tables, i)
+				}
+			}
+			flags, carried := tableFlagsWritten(requests[0])
+			if !slices.Equal(tables, []int{0}) || carried == dormant || flags != 0 {
+				t.Errorf("the translator's %s in a table read dormant %v sends a NEWTABLE at %v, the first writing flags %v as %#x, want one at 0 writing them %v as 0", name, dormant, tables, carried, flags, !dormant)
+			}
+		}
+	}
+}
+
+// tableFlagsWritten is the flags request writes for its table, and whether it
+// writes any
+func tableFlagsWritten(request nftables.Request) (uint32, bool) {
+	if len(request.Body) < nftables.SizeofNfgenmsg {
+		return 0, false
+	}
+	for _, attr := range nftables.Nested(request.Body[nftables.SizeofNfgenmsg:]) {
+		if attr.Kind == unix.NFTA_TABLE_FLAGS && len(attr.Value) == 4 {
+			return binary.BigEndian.Uint32(attr.Value), true
+		}
+	}
+	return 0, false
 }
 
 // readsKey is whether request writes a rule holding a ct expression of key
@@ -264,23 +309,25 @@ func TestTranslatorAndBorderMessagesKeepTheirBytes(t *testing.T) {
 	}
 	both, rules, limit := []uint8{egress.FamilyIPv4, egress.FamilyIPv6}, everyTranslation(), egress.DefaultFlowsPerSource
 	contents := translatorContents(both, limit, rules)
-	requests, err := translatorBatch(contents, rules, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS)
+	requests, err := translatorBatch(contents, rules, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, false)
 	write("translator in both families", requests, err)
-	requests, err = translatorBatch(contents, rules, nftables.Contents{}, nil, nil, 0)
+	requests, err = translatorBatch(contents, rules, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, true)
+	write("translator in both families in a table read dormant", requests, err)
+	requests, err = translatorBatch(contents, rules, nftables.Contents{}, nil, nil, 0, false)
 	write("translator in both families on a kernel that refuses connection labels", requests, err)
-	requests, err = translatorBatch(contents, rules, nftables.Contents{Chains: []nftables.Chain{forward}, Sets: contents.Sets, Timeouts: contents.Timeouts}, nil, nil, unix.NFT_CT_LABELS)
+	requests, err = translatorBatch(contents, rules, nftables.Contents{Chains: []nftables.Chain{forward}, Sets: contents.Sets, Timeouts: contents.Timeouts}, nil, nil, unix.NFT_CT_LABELS, false)
 	write("translator remaking its forward chain and both families' sets and timeout objects", requests, err)
 	ipv6 := translatorContents([]uint8{egress.FamilyIPv6}, limit, nil)
-	requests, err = translatorBatch(contents, rules, nftables.Contents{Sets: ipv6.Sets, Timeouts: ipv6.Timeouts[:1]}, nil, nil, unix.NFT_CT_LABELS)
+	requests, err = translatorBatch(contents, rules, nftables.Contents{Sets: ipv6.Sets, Timeouts: ipv6.Timeouts[:1]}, nil, nil, unix.NFT_CT_LABELS, false)
 	write("translator remaking the ipv6 set and one ipv6 timeout object alone", requests, err)
 	ipv4 := translatorContents([]uint8{egress.FamilyIPv4}, limit, nil)
-	requests, err = translatorBatch(ipv4, nil, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS)
+	requests, err = translatorBatch(ipv4, nil, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, false)
 	write("translator in ipv4 with no rule", requests, err)
 	// a table holding three chains an earlier translator wrote for classes of
 	// none, one of which a goto of another names and one a rule of another
 	// writer's chain goes to, which stays
 	stray := []noneStray{{name: "none_198_51_100_0_24"}, {name: "none_198_51_100_0_25"}, {name: "none_203_0_113_0_24", heldBy: "chain other"}}
-	requests, err = translatorBatch(ipv4, nil, nftables.Contents{}, stray, nil, unix.NFT_CT_LABELS)
+	requests, err = translatorBatch(ipv4, nil, nftables.Contents{}, stray, nil, unix.NFT_CT_LABELS, false)
 	write("translator in ipv4 deleting the chains an earlier translator wrote", requests, err)
 	// what a pass writes for the default capability and for one of each kind of
 	// class, one that translates inside one of none among them, without return
@@ -306,14 +353,16 @@ func TestTranslatorAndBorderMessagesKeepTheirBytes(t *testing.T) {
 		{"translator of that capability under return", returned},
 	} {
 		desired := newTranslator(c.cfg, node, &fakeBackend{}).desired()
-		requests, err = translatorBatch(translatorContents(both, limit, desired), desired, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS)
+		requests, err = translatorBatch(translatorContents(both, limit, desired), desired, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, false)
 		write(c.name, requests, err)
 	}
 	stopped := newTranslator(returned, node, &fakeBackend{}).stopped()
-	requests, err = translatorBatch(translatorContents(both, limit, stopped), stopped, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS)
+	requests, err = translatorBatch(translatorContents(both, limit, stopped), stopped, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, false)
 	write("stopped translator of that capability under return", requests, err)
-	requests, _, err = labelProbe(unix.NFT_CT_LABELS)
+	requests, _, err = labelProbe(unix.NFT_CT_LABELS, false)
 	write("translator's probe of the connection label", requests, err)
+	requests, _, err = labelProbe(unix.NFT_CT_LABELS, true)
+	write("translator's probe of the connection label in a table read dormant", requests, err)
 
 	sets := egress.BorderSets{
 		CarveOuts: []egress.CarveOut{{Link: "eth0", Prefix: netip.MustParsePrefix("192.0.2.0/25")}},

@@ -195,9 +195,18 @@ func (n *natTables) Read(desired []Rule) (map[uint8]chainReadback, error) {
 // the chains' lines against desired where lines holds. IPv6's chain is read
 // whether or not IPv6 is translated, since it is written either way.
 func (n *natTables) read(conn *nftables.Conn, desired []Rule, lines bool) (map[uint8]chainReadback, error) {
+	out, _, err := n.readAwake(conn, desired, lines)
+	return out, err
+}
+
+// readAwake is read, and for each family the first fault it names of the
+// table, of the translator's chains and, where lines holds, their lines, or of
+// its sets and objects, as in a table without the dormant flag, so the flag
+// hides none, empty where all of them read back as written
+func (n *natTables) readAwake(conn *nftables.Conn, desired []Rule, lines bool) (map[uint8]chainReadback, map[uint8]string, error) {
 	tables, err := nftables.Tables(conn, nftables.Table)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	flags, there := tables[unix.NFPROTO_INET]
 	flag, dormant := tableFlags(flags)
@@ -211,31 +220,32 @@ func (n *natTables) read(conn *nftables.Conn, desired []Rule, lines bool) (map[u
 	common := slices.DeleteFunc(slices.Clone(translatorChains), func(chain nftables.Chain) bool { return chain.Name == forward6.Name })
 	shared, err := nftables.Contents{Chains: common}.Read(conn, tables, unix.NFPROTO_INET, translatorScope)
 	if err != nil {
-		return nil, fmt.Errorf("egress: read table inet %s: %w", nftables.Table, err)
+		return nil, nil, fmt.Errorf("egress: read table inet %s: %w", nftables.Table, err)
 	}
 	leftovers, err := nftables.Leftovers(conn, tables, translatorRetired, translatorScope)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	fault := cmp.Or(flag, shared.Fault)
 	if there && fault == "" {
 		if fault, err = noneChainsRead(conn, shared.Chains); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if fault == "" && len(leftovers) > 0 {
 		fault = leftovers[0].Fault("the translator")
 	}
+	asAwake := fault
 	fault = cmp.Or(fault, dormant)
 	var linesFault string
 	if lines {
 		if linesFault, err = translatorRulesFault(common, desired, shared.Rules, label); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	own, err := nftables.Contents{Chains: []nftables.Chain{forward6}}.Read(conn, tables, unix.NFPROTO_INET, translatorScope)
 	if err != nil {
-		return nil, fmt.Errorf("egress: read table inet %s: %w", nftables.Table, err)
+		return nil, nil, fmt.Errorf("egress: read table inet %s: %w", nftables.Table, err)
 	}
 	ownFault := own.Fault
 	if there && ownFault == "" && !slices.Contains(own.Chains, forward6.Name) {
@@ -243,7 +253,7 @@ func (n *natTables) read(conn *nftables.Conn, desired []Rule, lines bool) (map[u
 	}
 	if lines && ownFault == "" {
 		if ownFault, err = translatorRulesFault([]nftables.Chain{forward6}, desired, own.Rules, label); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	// the rules in the order desired writes them: IPv6's chain past the forward hook's
@@ -253,14 +263,15 @@ func (n *natTables) read(conn *nftables.Conn, desired []Rule, lines bool) (map[u
 	}
 	placed, err := placeRules(slices.Concat(shared.Rules[:past], own.Rules, shared.Rules[past:]), desired, n.families, label, lines && (linesFault != "" || ownFault != ""))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	guardFault, err := n.guard.Read(conn, desired)
 	if err != nil {
-		return nil, fmt.Errorf("egress: read source guard: %w", err)
+		return nil, nil, fmt.Errorf("egress: read source guard: %w", err)
 	}
 	families := []uint8{egress.FamilyIPv4, egress.FamilyIPv6}
 	out := make(map[uint8]chainReadback, len(families))
+	awake := make(map[uint8]string, len(families))
 	for _, family := range families {
 		chainFault, remake, held := "", shared.Remake(), shared.Held
 		if family == egress.FamilyIPv6 {
@@ -269,7 +280,7 @@ func (n *natTables) read(conn *nftables.Conn, desired []Rule, lines bool) (map[u
 		var objects nftables.Readback
 		if slices.Contains(n.families, family) {
 			if objects, err = familyContents(family, n.limit, desired).Read(conn, tables, unix.NFPROTO_INET, translatorScope); err != nil {
-				return nil, fmt.Errorf("egress: read table inet %s: %w", nftables.Table, err)
+				return nil, nil, fmt.Errorf("egress: read table inet %s: %w", nftables.Table, err)
 			}
 		}
 		// the fault of an object the pass is refused on, which names what holds it, then that of any stale, goes ahead of the lines' faults that holder's remake brings
@@ -281,10 +292,11 @@ func (n *natTables) read(conn *nftables.Conn, desired []Rule, lines bool) (map[u
 		if lines {
 			misplaced = cmp.Or(shared.Fault, linesFault, chainFault, usedFault(objects, desired, family))
 		}
+		awake[family] = cmp.Or(asAwake, objects.Refused, stale, linesFault, chainFault, objects.Fault)
 		out[family] = chainReadback{rules: placed[family], fault: cmp.Or(fault, objects.Refused, stale, linesFault, chainFault, objects.Fault, guardFault), flag: flag, dormant: dormant,
 			misplaced: misplaced, refusedOn: objects.Refused, remake: remake || objects.Remake(), held: held || objects.Held}
 	}
-	return out, nil
+	return out, awake, nil
 }
 
 // tableFlags is the faults of the table's flags: flag where they hold a flag
@@ -513,12 +525,24 @@ func translatorRulesFault(chains []nftables.Chain, desired []Rule, held []nftabl
 // without it and the rules that read it by what that learned. The answer to a
 // write is never read for the label, so neither a refusal of the write nor an
 // overflow of its answers turns the label off.
+//
+// Where the table is dormant as Apply reads it, neither the probe of the label
+// nor the write touches its flags (nftables.AdoptTable), so a write the host
+// refuses runs none of its chains. After a write the host took the flag is
+// cleared in a transaction of its own once the chains, and the sets and
+// objects their lines use, read back as written, and after one whose answers
+// the socket lost once all the translator holds in the table does (wake).
 func (n *natTables) Apply(rules []Rule, remake bool) error {
 	startingGuard := !n.guard.started
 	if err := n.guard.Apply(rules); err != nil {
 		return err
 	}
-	if err := n.learnLabel(); err != nil {
+	tables, err := nftables.Tables(n.conn, nftables.Table)
+	if err != nil {
+		return err
+	}
+	dormant := tables[unix.NFPROTO_INET]&unix.NFT_TABLE_F_DORMANT != 0
+	if err := n.learnLabel(dormant); err != nil {
 		return err
 	}
 	if startingGuard {
@@ -532,13 +556,8 @@ func (n *natTables) Apply(rules []Rule, remake bool) error {
 	}
 	rules = n.written(rules)
 	contents := translatorContents(n.families, n.limit, rules)
-	var tables map[uint8]uint32
 	var stale nftables.Contents
 	if remake {
-		var err error
-		if tables, err = nftables.Tables(n.conn, nftables.Table); err != nil {
-			return err
-		}
 		read, err := contents.Read(n.conn, tables, unix.NFPROTO_INET, translatorScope)
 		if err != nil {
 			return fmt.Errorf("egress: read table inet %s: %w", nftables.Table, err)
@@ -558,9 +577,45 @@ func (n *natTables) Apply(rules []Rule, remake bool) error {
 		return err
 	}
 	label := n.label.Load()
-	return n.holder.Rewrite(n.conn, contents.Sets, stale, func(stale nftables.Contents) ([]nftables.Request, error) {
-		return translatorBatch(contents, rules, stale, strays(held, in), leftovers, label)
+	err = n.holder.Rewrite(n.conn, contents.Sets, stale, func(stale nftables.Contents) ([]nftables.Request, error) {
+		return translatorBatch(contents, rules, stale, strays(held, in), leftovers, label, dormant)
 	})
+	// a write whose answers the socket lost may or may not have been taken
+	_, unknown := errors.AsType[*nftables.CommitUnknown](err)
+	if !dormant || err != nil && !unknown {
+		return err
+	}
+	if woken := n.wake(rules, unknown); woken != nil {
+		return errors.Join(err, woken)
+	}
+	return err
+}
+
+// wake clears the dormant flag of the table in a transaction of its own where
+// the translator's chains, and the sets and objects their lines use, read back
+// as rules writes them, the flag apart, so the chains the table wakes with run
+// rules alone. After a write whose answers the socket lost, unknown, it clears
+// the flag only where all the translator holds in the table reads back as
+// written, the flag apart, which a write the host refused, for a stale set or
+// object another writer holds among others, does not leave. It leaves the
+// table dormant where they read back otherwise, for the next pass or stop to
+// write them and read them again.
+func (n *natTables) wake(rules []Rule, unknown bool) error {
+	read, awake, err := n.readAwake(n.conn, rules, true)
+	if err != nil {
+		return err
+	}
+	v4, v6 := read[egress.FamilyIPv4], read[egress.FamilyIPv6]
+	if v4.dormant == "" || v4.misplaced != "" || v6.misplaced != "" {
+		return nil
+	}
+	if unknown && (awake[egress.FamilyIPv4] != "" || awake[egress.FamilyIPv6] != "") {
+		return nil
+	}
+	if err := n.conn.Batch([]nftables.Request{nftables.NewTable(unix.NFPROTO_INET, nftables.Table)}); err != nil {
+		return fmt.Errorf("egress: clear the dormant flag of table inet %s: %w", nftables.Table, err)
+	}
+	return nil
 }
 
 // learnLabel learns, once, whether the kernel takes a rule that sets or reads
@@ -572,12 +627,13 @@ func (n *natTables) Apply(rules []Rule, remake bool) error {
 // answers of a large one overflow the socket's receive buffer, which reads as
 // ENOBUFS ahead of the refusal. An answer that reads neither way, an error of
 // the socket among them, leaves the label as it was and fails the Apply, so
-// the next asks again.
-func (n *natTables) learnLabel() error {
+// the next asks again. Where dormant, the probe leaves the table's flags as
+// they are.
+func (n *natTables) learnLabel(dormant bool) error {
 	if n.learned {
 		return nil
 	}
-	requests, at, err := labelProbe(n.label.Load())
+	requests, at, err := labelProbe(n.label.Load(), dormant)
 	if err != nil {
 		return err
 	}
@@ -618,13 +674,13 @@ const probeChain = "label_probe"
 // labelProbe is a transaction the kernel refuses whatever it makes of the
 // label, so it changes nothing on the host and notifies no monitor, nf_tables
 // notifying at a commit alone, and small enough for each answer to arrive: the
-// table, a regular chain, a rule that sets the label under the key label, its
-// index at, and the same chain made again under NLM_F_EXCL, which the kernel
-// refuses with EEXIST once it has taken the rest. A kernel without connection
-// labels refuses a rule that reads one as it refuses one that sets it
-// (nft_ct.c:419-428 and :575-583 at 940de590b), so the one rule answers for
-// both.
-func labelProbe(label uint32) (requests []nftables.Request, at int, err error) {
+// table, adopted with its flags as they are where dormant, a regular chain, a
+// rule that sets the label under the key label, its index at, and the same
+// chain made again under NLM_F_EXCL, which the kernel refuses with EEXIST once
+// it has taken the rest. A kernel without connection labels refuses a rule
+// that reads one as it refuses one that sets it (nft_ct.c:419-428 and
+// :575-583 at 940de590b), so the one rule answers for both.
+func labelProbe(label uint32, dormant bool) (requests []nftables.Request, at int, err error) {
 	chain := regularChain(probeChain)
 	sets, err := chain.Rule(unix.NFPROTO_INET, "sets the label", labelFlow(label))
 	if err != nil {
@@ -632,7 +688,11 @@ func labelProbe(label uint32) (requests []nftables.Request, at int, err error) {
 	}
 	again := chain.Create(unix.NFPROTO_INET)
 	again.Flags |= unix.NLM_F_EXCL
-	requests = []nftables.Request{nftables.NewTable(unix.NFPROTO_INET, nftables.Table), chain.Create(unix.NFPROTO_INET)}
+	table := nftables.NewTable(unix.NFPROTO_INET, nftables.Table)
+	if dormant {
+		table = nftables.AdoptTable(unix.NFPROTO_INET, nftables.Table)
+	}
+	requests = []nftables.Request{table, chain.Create(unix.NFPROTO_INET)}
 	at = len(requests)
 	return append(requests, sets, again), at, nil
 }
@@ -685,9 +745,10 @@ func familyContents(family uint8, limit int, rules []Rule) nftables.Contents {
 // translatorBatch is the transaction Apply sends: contents over the stale
 // chains, sets and objects of stale, the stray chains as stray names them, the
 // forward hook's first line, rules in their order under the label key label,
-// and leftovers retired. A set contents fills is emptied and filled, and the
-// others made, keeping their elements.
-func translatorBatch(contents nftables.Contents, rules []Rule, stale nftables.Contents, stray []noneStray, leftovers []nftables.Retired, label uint32) ([]nftables.Request, error) {
+// and leftovers retired, in a table whose flags it leaves as they are where
+// dormant. A set contents fills is emptied and filled, and the others made,
+// keeping their elements.
+func translatorBatch(contents nftables.Contents, rules []Rule, stale nftables.Contents, stray []noneStray, leftovers []nftables.Retired, label uint32, dormant bool) ([]nftables.Request, error) {
 	names := make([]string, 0, len(stray))
 	for _, chain := range stray {
 		names = append(names, chain.name)
@@ -696,7 +757,11 @@ func translatorBatch(contents nftables.Contents, rules []Rule, stale nftables.Co
 	// their rules, before it deletes a stale set such a line uses, and before
 	// any stray is deleted, since a goto in one keeps another it names from
 	// being deleted
-	requests := contents.Rewrite(unix.NFPROTO_INET, stale, names)
+	rewrite := contents.Rewrite
+	if dormant {
+		rewrite = contents.RewriteDormant
+	}
+	requests := rewrite(unix.NFPROTO_INET, stale, names)
 	for _, object := range contents.Timeouts {
 		requests = append(requests, object.Create(unix.NFPROTO_INET))
 	}

@@ -120,9 +120,18 @@ func decodeInstalled(reply netlink.Message) (table string, rule Installed) {
 // instance left behind is taken over. It writes the flags as none over
 // whatever another writer set, so a dormant table is woken.
 func NewTable(proto uint8, name string) Request {
-	table := tableRequest(unix.NFT_MSG_NEWTABLE, unix.NLM_F_CREATE, proto, name)
+	table := AdoptTable(proto, name)
 	table.Body = PutAttrBE32(table.Body, unix.NFTA_TABLE_FLAGS, 0)
 	return table
+}
+
+// AdoptTable is NewTable with no flags, which leaves the flags of the table
+// it adopts as they are, the dormant flag among them, and makes one with none.
+// nf_tables wakes a dormant table's base chains as it prepares a request that
+// clears the flag, and puts them to sleep again only at the end of a
+// transaction it refuses (nf_tables_updtable, __nf_tables_abort).
+func AdoptTable(proto uint8, name string) Request {
+	return tableRequest(unix.NFT_MSG_NEWTABLE, unix.NLM_F_CREATE, proto, name)
 }
 
 // DeleteTable's request takes every chain in the table with it
@@ -521,7 +530,18 @@ func (c Contents) table() string {
 // Its owner then makes c's sets and objects, fills the sets and writes its
 // rules, which makes every one stale named again.
 func (c Contents) Rewrite(proto uint8, stale Contents, strays []string) []Request {
-	requests := []Request{NewTable(proto, Table)}
+	return c.rewrite(NewTable(proto, Table), proto, stale, strays)
+}
+
+// RewriteDormant is Rewrite of a table read dormant, its head AdoptTable's, so
+// no request of the transaction wakes the table, which stays dormant whether
+// nf_tables takes the transaction or refuses it
+func (c Contents) RewriteDormant(proto uint8, stale Contents, strays []string) []Request {
+	return c.rewrite(AdoptTable(proto, Table), proto, stale, strays)
+}
+
+func (c Contents) rewrite(table Request, proto uint8, stale Contents, strays []string) []Request {
+	requests := []Request{table}
 	for _, chain := range stale.Chains {
 		requests = append(requests, chain.Delete(proto))
 	}

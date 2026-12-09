@@ -2156,6 +2156,61 @@ func TestNftablesPutsBackAnotherWritersChangeToItsTable(t *testing.T) {
 	requireEmptyRuleset(t, check)
 }
 
+// A write whose answers the socket lost may or may not have been taken, so
+// after one the translator clears the dormant flag of its table only where all
+// it holds there reads back as written. While another writer holds the set of
+// untranslated IPv4 sources it made again without the interval flag, which no
+// line of an exit without a class of none uses and which the translator's
+// write is refused on, the chains and what their lines use read back as
+// written and the table stays dormant. Once the other writer lets the set go,
+// the pass the host takes makes it again and wakes the table, every object
+// reading back as written.
+func TestNftablesWakesADormantTableAfterALostAnswerOnlyAsWritten(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	netnstest.EnterEmpty(t)
+	run := nftRun(t)
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
+	be, err := newBackend(egress.Egress{}, rt)
+	if err != nil {
+		t.Fatalf("open the nftables backend: %v", err)
+	}
+	t.Cleanup(func() { _ = be.Close() })
+	requireEmptyRuleset(t, be)
+	tr := newTranslator(egress.Egress{}, rt, be)
+	if err := tr.reconcile(); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	n := be.(*natTables)
+	desired := tr.desired()
+	set := untranslatedSources(egress.FamilyIPv4).Name
+	run(fmt.Sprintf("delete set inet %[1]s %[2]s; add set inet %[1]s %[2]s { type ipv4_addr; }; add chain inet %[1]s other; add rule inet %[1]s other ip saddr @%[2]s counter; add table inet %[1]s { flags dormant; }",
+		nftables.Table, set))
+	dormant := func() bool { return strings.Contains(run("list", "table", "inet", nftables.Table), "flags dormant") }
+	read, awake, err := n.readAwake(n.conn, desired, true)
+	if v4 := read[egress.FamilyIPv4]; err != nil || v4.dormant == "" || v4.misplaced != "" || awake[egress.FamilyIPv4] == "" {
+		t.Fatalf("with %s held as another writer made it the ip family reads back as %+v and %q (%v), want the table dormant, the chains and what their lines use as written and a fault beside them", set, v4, awake[egress.FamilyIPv4], err)
+	}
+	if err := n.wake(desired, true); err != nil {
+		t.Fatalf("the wake after a write whose answers were lost: %v", err)
+	}
+	if !dormant() {
+		t.Errorf("after a write whose answers were lost, with %s held as another writer made it, the table is awake, want it dormant", set)
+	}
+	run(fmt.Sprintf("flush chain inet %[1]s other; delete chain inet %[1]s other", nftables.Table))
+	if err := tr.reconcile(); err != nil {
+		t.Fatalf("the pass once the set is let go: %v", err)
+	}
+	if dormant() {
+		t.Errorf("after the pass the host took the table is dormant, want it awake")
+	}
+	read, err = n.read(n.conn, desired, true)
+	if _, faulted, remake := flatten(read); err != nil || faulted || remake {
+		t.Errorf("after the pass the chains read back as %+v (%v), want %v as written", read, err, desired)
+	}
+}
+
 // foreignTransaction is another writer's table, chain and count rules, never naming this tool's table
 func foreignTransaction(table string, count int) []nftables.Request {
 	const chain = "input"
