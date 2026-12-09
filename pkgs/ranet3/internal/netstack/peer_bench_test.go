@@ -6,6 +6,7 @@ package netstack
 import (
 	"encoding/binary"
 	"fmt"
+	"net/netip"
 	"runtime"
 	"slices"
 	"sync"
@@ -87,11 +88,12 @@ func BenchmarkPeerEnqueueParallelBatched(b *testing.B) {
 	benchmarkPeerEnqueue(b, runtime.GOMAXPROCS(0), 128)
 }
 
-// dispatchReadPackets is the packets of each read the dispatch benchmark hands the workers, split evenly over its peers
+// dispatchReadPackets is the packets of each read the dispatch benchmark hands the workers, split evenly over its peers, and dispatchPacketBytes the size of each
 // dispatchStamps is how many reservation times each peer's stand-in keeps at once, twice the batches its budget holds
 // so a stamp is written again only after the batch that carried it was transmitted
 const (
 	dispatchReadPackets = 128
+	dispatchPacketBytes = 1400
 	dispatchStamps      = 2 * peerDataBudget / leastPacketBytes
 )
 
@@ -104,9 +106,91 @@ const (
 func BenchmarkDispatchToPeers(b *testing.B) {
 	for _, readers := range []int{1, 9, runtime.GOMAXPROCS(0)} {
 		for _, peers := range []int{1, 64} {
-			b.Run(fmt.Sprintf("readers=%d/peers=%d", readers, peers), func(b *testing.B) { benchmarkDispatch(b, readers, peers) })
+			b.Run(fmt.Sprintf("readers=%d/peers=%d", readers, peers), func(b *testing.B) { benchmarkDispatch(b, readers, peers, false) })
 		}
 	}
+}
+
+// BenchmarkDispatchToPeers with each peer's host routed to it in the mesh's table
+// so each reader checks every packet of its read against the table as it dispatches, and each peer's sender takes the table's lock before it transmits
+func BenchmarkDispatchRoutedToPeers(b *testing.B) {
+	for _, readers := range []int{1, 9, runtime.GOMAXPROCS(0)} {
+		for _, peers := range []int{1, 64} {
+			b.Run(fmt.Sprintf("readers=%d/peers=%d", readers, peers), func(b *testing.B) { benchmarkDispatch(b, readers, peers, true) })
+		}
+	}
+}
+
+// readers dispatching reads of 128 packets over the hosts of 1 peer or 64 that take no place at any peer, so a read's dispatch is its handoff to the workers
+// and, with routes=table, its check of every packet against the mesh's table, the cost the table's lock and lookups add to each read where nothing else differs
+// ns/read is the readers' time for one read
+func BenchmarkDispatchRouteCheck(b *testing.B) {
+	for _, readers := range []int{1, runtime.GOMAXPROCS(0)} {
+		for _, peers := range []int{1, 64} {
+			for _, routes := range []string{"none", "table"} {
+				b.Run(fmt.Sprintf("readers=%d/peers=%d/routes=%s", readers, peers, routes), func(b *testing.B) {
+					benchmarkRouteCheck(b, readers, peers, routes == "table")
+				})
+			}
+		}
+	}
+}
+
+func benchmarkRouteCheck(b *testing.B, readers, count int, routed bool) {
+	peers := make([]*Peer, count)
+	for i := range peers {
+		peers[i] = benchPeer(b)
+	}
+	m := &Mesh{closed: make(chan struct{})}
+	if routed {
+		m.Routes = NewRouteTable()
+	}
+	packets := make([][]byte, count)
+	host := transitFar[6]
+	for i := range packets {
+		packets[i] = udpPacket(transitOwn[6], host, dispatchPacketBytes, false)
+		if routed {
+			m.Routes.Set(netip.Prefix{}, hostPrefix(host), peers[i])
+		}
+		host = host.Next()
+	}
+	workers := runtime.GOMAXPROCS(0)
+	m.outboundFree = make(chan *outboundBatch, outboundJobsPerWorker*workers+readers)
+	m.outboundJobs = make(chan *outboundBatch, cap(m.outboundFree))
+	for range cap(m.outboundFree) {
+		m.outboundFree <- newOutboundBatch(dispatchReadPackets)
+	}
+	m.outboundWorkerWG.Add(workers)
+	for range workers {
+		go m.outboundWorker()
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	var group sync.WaitGroup
+	each := max(b.N/readers, 1)
+	for range readers {
+		group.Go(func() {
+			for range each {
+				read := <-m.outboundFree
+				for i := range dispatchReadPackets {
+					read.packets[i], read.peers[i], read.headers[i] = packets[i%count], peers[i%count], 4
+				}
+				read.n = dispatchReadPackets
+				m.dispatchOutbound(read)
+			}
+		})
+	}
+	group.Wait()
+	b.StopTimer()
+	close(m.closed)
+	close(m.outboundJobs)
+	m.outboundWorkerWG.Wait()
+	for _, p := range peers {
+		if p.Dropped() != 0 {
+			b.Fatalf("peer %s dropped %d packets of reads that hold no place", p.ID, p.Dropped())
+		}
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(each*readers), "ns/read")
 }
 
 // dispatchStand is one peer's stand-in SA and transport for the dispatch benchmark
@@ -146,7 +230,7 @@ func (s *dispatchStand) transmit(packets [][]byte) error {
 	return nil
 }
 
-func benchmarkDispatch(b *testing.B, readers, count int) {
+func benchmarkDispatch(b *testing.B, readers, count int, routed bool) {
 	start := time.Now()
 	stands := make([]*dispatchStand, count)
 	peers := make([]*Peer, count)
@@ -157,6 +241,19 @@ func benchmarkDispatch(b *testing.B, readers, count int) {
 	}
 	workers := runtime.GOMAXPROCS(0)
 	m := &Mesh{closed: make(chan struct{})}
+	if routed {
+		m.Routes = NewRouteTable()
+	}
+	// a packet to each peer's host, the hosts counting up from transitFar's
+	packets := make([][]byte, count)
+	host := transitFar[6]
+	for i := range packets {
+		packets[i] = udpPacket(transitOwn[6], host, dispatchPacketBytes, false)
+		if routed {
+			m.Routes.Set(netip.Prefix{}, hostPrefix(host), peers[i])
+		}
+		host = host.Next()
+	}
 	m.outboundFree = make(chan *outboundBatch, outboundJobsPerWorker*workers+readers)
 	m.outboundJobs = make(chan *outboundBatch, cap(m.outboundFree))
 	for range cap(m.outboundFree) {
@@ -166,7 +263,6 @@ func benchmarkDispatch(b *testing.B, readers, count int) {
 	for range workers {
 		go m.outboundWorker()
 	}
-	payload := make([]byte, 1400)
 	b.ReportAllocs()
 	b.ResetTimer()
 	var group sync.WaitGroup
@@ -177,13 +273,13 @@ func benchmarkDispatch(b *testing.B, readers, count int) {
 				read := <-m.outboundFree
 				for i := range dispatchReadPackets {
 					peer := peers[i%count]
-					read.packets[i], read.peers[i], read.headers[i] = payload, peer, 4
+					read.packets[i], read.peers[i], read.headers[i] = packets[i%count], peer, 4
 					share, ok := read.shares[peer]
 					if !ok {
 						read.peerOrder = append(read.peerOrder, peer)
 					}
 					share.count++
-					share.bytes += len(payload)
+					share.bytes += dispatchPacketBytes
 					read.shares[peer] = share
 				}
 				read.n = dispatchReadPackets
@@ -214,7 +310,7 @@ func benchmarkDispatch(b *testing.B, readers, count int) {
 	share := dispatchReadPackets / count
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(reads), "ns/read")
 	b.ReportMetric(float64(dropped)/float64(reads), "dropped/read")
-	b.ReportMetric(float64(held)/float64(dataCharge(share, share*len(payload))), "queued-batches")
+	b.ReportMetric(float64(held)/float64(dataCharge(share, share*dispatchPacketBytes)), "queued-batches")
 	if len(waits) != 0 {
 		slices.Sort(waits)
 		b.ReportMetric(float64(waits[len(waits)*99/100]), "transmit-p99-ns")
