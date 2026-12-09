@@ -1416,27 +1416,28 @@ func putBack(t *testing.T, listing, chain, set, element string) string {
 	return b.String()
 }
 
-// retimed is another writer's change that gives the timeout object udp4 other
-// seconds and holds it from the chain other: each line of postrouting, as
-// listing lists it with handles, that attaches udp4 attaches an object of the
-// writer's in its place, and udp4 is deleted and made again
-func retimed(t *testing.T, listing string) string {
+// retimed is another writer's change that gives the timeout object name, of
+// the family l3proto, other seconds and holds it from the chain other: each
+// line of postrouting, as listing lists it with handles, that attaches name
+// attaches an object of the writer's in its place, and name is deleted and made
+// again
+func retimed(t *testing.T, listing, name, l3proto string) string {
 	t.Helper()
-	const object = `{ protocol udp; l3proto ip; policy = { unreplied : 7, replied : 11 }; }`
+	object := fmt.Sprintf(`{ protocol udp; l3proto %s; policy = { unreplied : 7, replied : 11 }; }`, l3proto)
 	var b strings.Builder
 	fmt.Fprintf(&b, "add ct timeout inet %s stopheld %s\n", nftables.Table, object)
 	replaced := 0
 	for _, line := range handled.FindAllStringSubmatch(listing, -1) {
-		if strings.Contains(line[1], `ct timeout set "udp4"`) {
-			fmt.Fprintf(&b, "replace rule inet %s %s handle %s %s\n", nftables.Table, kernelexit.ChainName, line[2], strings.Replace(line[1], `"udp4"`, `"stopheld"`, 1))
+		if strings.Contains(line[1], `ct timeout set "`+name+`"`) {
+			fmt.Fprintf(&b, "replace rule inet %s %s handle %s %s\n", nftables.Table, kernelexit.ChainName, line[2], strings.Replace(line[1], `"`+name+`"`, `"stopheld"`, 1))
 			replaced++
 		}
 	}
 	if replaced == 0 {
-		t.Fatalf("no line of the chain %s attaches udp4:\n%s", kernelexit.ChainName, listing)
+		t.Fatalf("no line of the chain %s attaches %s:\n%s", kernelexit.ChainName, name, listing)
 	}
-	fmt.Fprintf(&b, "delete ct timeout inet %[1]s udp4\nadd ct timeout inet %[1]s udp4 %[2]s\n", nftables.Table, object)
-	fmt.Fprintf(&b, "add chain inet %[1]s other\nadd rule inet %[1]s other meta l4proto udp ct timeout set \"udp4\"\n", nftables.Table)
+	fmt.Fprintf(&b, "delete ct timeout inet %[1]s %[2]s\nadd ct timeout inet %[1]s %[2]s %[3]s\n", nftables.Table, name, object)
+	fmt.Fprintf(&b, "add chain inet %[1]s other\nadd rule inet %[1]s other meta l4proto udp ct timeout set %[2]q\n", nftables.Table, name)
 	return b.String()
 }
 
@@ -1650,14 +1651,20 @@ func TestKernelExitDownSaysWhetherAPacketMeetsItsStoppedRules(t *testing.T) {
 			return putBack(t, w.chain("forward6"), "forward6", "untranslated6", w.leaf[1].String())
 		}, head: refusedOut, parts: func(read) []string { return []string{held6Fault} }, leaves: [2]bool{false, true}},
 		{name: "a held timeout object with other seconds after a taken stop", stopFirst: true, script: func(t *testing.T, w stopWriter) string {
-			return retimed(t, w.chain(kernelexit.ChainName))
+			return retimed(t, w.chain(kernelexit.ChainName), "udp4", "ip")
 		}, head: outOfPlace, parts: func(read) []string { return nil }, rest: func(_ read, after string) bool {
 			return strings.HasPrefix(after, "its ct timeout udp4 reads back as ") && strings.HasSuffix(after, ", and chain other holds a rule using it, so it stays until that rule goes")
 		}},
 		{name: "a held timeout object with other seconds in a dormant table after a taken stop", stopFirst: true, script: func(t *testing.T, w stopWriter) string {
-			return retimed(t, w.chain(kernelexit.ChainName)) + fmt.Sprintf("add table inet %s { flags dormant; }\n", nftables.Table)
+			return retimed(t, w.chain(kernelexit.ChainName), "udp4", "ip") + fmt.Sprintf("add table inet %s { flags dormant; }\n", nftables.Table)
 		}, head: outOfPlace, parts: func(read) []string { return []string{dormantFault} }, rest: func(_ read, after string) bool {
 			return strings.HasPrefix(after, ", and its ct timeout udp4 reads back as ") && strings.HasSuffix(after, ", and chain other holds a rule using it, so it stays until that rule goes")
+		}},
+		// IPv4 reads back in place, so IPv6's object alone keeps the table dormant
+		{name: "a held IPv6 timeout object with other seconds in a dormant table after a taken stop", stopFirst: true, script: func(t *testing.T, w stopWriter) string {
+			return retimed(t, w.chain(kernelexit.ChainName), "udp6", "ip6") + fmt.Sprintf("add table inet %s { flags dormant; }\n", nftables.Table)
+		}, head: outOfPlace, parts: func(read) []string { return []string{dormantFault} }, rest: func(_ read, after string) bool {
+			return strings.HasPrefix(after, ", and its ct timeout udp6 reads back as ") && strings.HasSuffix(after, ", and chain other holds a rule using it, so it stays until that rule goes")
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

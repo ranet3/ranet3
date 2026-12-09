@@ -2211,6 +2211,60 @@ func TestNftablesWakesADormantTableAfterALostAnswerOnlyAsWritten(t *testing.T) {
 	}
 }
 
+// lostClasses is how many classes that translate make each write of the
+// translator's lose its acknowledgments, the answers overflowing the socket's
+// receive buffer at its forced 2 MiB too, which 600 classes' answers fit on
+// Linux 6.1, whose acknowledgments take less of it than later kernels'
+const lostClasses = 2400
+
+// A pass in a table another writer set dormant, with nothing of the
+// translator's held, whose write loses its acknowledgments, leaves whether the
+// host took it unknown, and clears the flag once all the translator holds in
+// the table reads back as written. Under lostClasses classes the pass's write
+// is one whose answers the socket lost, and after the pass the table is awake,
+// every chain, set and object of the translator's reading back as written.
+func TestNftablesWakesADormantTableAfterAPassWhoseAnswersWereLost(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	netnstest.EnterEmpty(t)
+	run := nftRun(t)
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
+	var cfg egress.Egress
+	from := netip.MustParseAddr("3fff::")
+	for range lostClasses {
+		from = from.Next()
+		cfg.Translate = append(cfg.Translate, egress.Class{From: schema.MustPrefix(netip.PrefixFrom(from, 128).String()), To: egress.Translation{Auto: true}})
+	}
+	be, err := newBackend(cfg, rt)
+	if err != nil {
+		t.Fatalf("open the nftables backend: %v", err)
+	}
+	t.Cleanup(func() { _ = be.Close() })
+	requireEmptyRuleset(t, be)
+	tr := newTranslator(cfg, rt, be)
+	// the first pass's write loses its answers too, and its next readback finds it taken
+	_ = tr.reconcile()
+	n := be.(*natTables)
+	desired := tr.desired()
+	read, err := n.read(n.conn, desired, true)
+	if _, faulted, remake := flatten(read); err != nil || faulted || remake {
+		t.Fatalf("after the first pass the chains read back as %+v (%v), want the %d rules as written", read, err, len(desired))
+	}
+	run("add", "table", "inet", nftables.Table, "{ flags dormant; }")
+	err = tr.reconcile()
+	if _, lost := errors.AsType[*nftables.CommitUnknown](err); !lost {
+		t.Fatalf("the pass in the dormant table returned %v, want the error of a write whose answers were lost", err)
+	}
+	if listing := run("list", "table", "inet", nftables.Table); strings.Contains(listing, "flags dormant") {
+		t.Errorf("after the pass whose answers were lost the table is still dormant, want it awake:\n%.400s", listing)
+	}
+	read, err = n.read(n.conn, desired, true)
+	if _, faulted, remake := flatten(read); err != nil || faulted || remake {
+		t.Errorf("after the pass the chains read back as %+v (%v), want the %d rules as written", read, err, len(desired))
+	}
+}
+
 // foreignTransaction is another writer's table, chain and count rules, never naming this tool's table
 func foreignTransaction(table string, count int) []nftables.Request {
 	const chain = "input"
