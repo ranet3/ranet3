@@ -542,12 +542,7 @@ func TestHeldReplacementSilencesTheAskPastTheMark(t *testing.T) {
 			asks.Add(1)
 			return true
 		}
-		for range 3 {
-			if _, err := tun.reserve(1 << 30); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := tun.reserve(int(esp.ProactiveRekeySequence - 3<<30)); err != nil {
+		if _, err := tun.reserve(int(esp.ProactiveRekeySequence)); err != nil {
 			t.Fatal(err)
 		}
 		sendingOn(t, tun)
@@ -1003,14 +998,8 @@ func TestFirstAskPastTheSequenceMarkWaitsItsJitter(t *testing.T) {
 	if err := tunnel.install(tunnelChild(1)); err != nil {
 		t.Fatal(err)
 	}
-	// three reservations of 2^30 and the rest up to the mark, each of which fits an int on a 32-bit build
-	for range 3 {
-		if _, err := tunnel.reserve(1 << 30); err != nil {
-			t.Fatal(err)
-		}
-	}
 	marked := time.Now()
-	if _, err := tunnel.reserve(int(esp.ProactiveRekeySequence - 3<<30)); err != nil {
+	if _, err := tunnel.reserve(int(esp.ProactiveRekeySequence)); err != nil {
 		t.Fatal(err)
 	}
 	var first time.Time
@@ -1148,13 +1137,8 @@ func TestInboundAskPastTheSequenceMarkComesAfterTheSenders(t *testing.T) {
 			receiver.askJitter = func(time.Duration) time.Duration { return received }
 			receive := inboundBelowTheMark(t, receiver, child)
 			receive()
-			for range 3 {
-				if _, err := sender.reserve(1 << 30); err != nil {
-					t.Fatal(err)
-				}
-			}
 			crossed := time.Now()
-			if _, err := sender.reserve(int(esp.ProactiveRekeySequence - 3<<30)); err != nil {
+			if _, err := sender.reserve(int(esp.ProactiveRekeySequence)); err != nil {
 				t.Fatal(err)
 			}
 			receive()
@@ -1258,13 +1242,8 @@ func TestInboundSequenceExhaustionClosesTheIKESAAfterFailedRekey(t *testing.T) {
 		_, _, err = in.Open(packet)
 		return err
 	}
-	// three reservations of 2^30 and the rest up to one short of the mark, each of which fits an int on a 32-bit build, so the peer's next packet is the first past the mark
-	for range 3 {
-		if _, err := peer.ReserveSequenceRange(1 << 30); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := peer.ReserveSequenceRange(int(esp.ProactiveRekeySequence - 3<<30 - 1)); err != nil {
+	// the peer's next packet is the first past the mark
+	if _, err := peer.ReserveSequenceRange(int(esp.ProactiveRekeySequence - 1)); err != nil {
 		t.Fatal(err)
 	}
 	// the first packet past the mark starts the inbound SA's wait, and the first once inboundRekeyWait has passed asks
@@ -1315,13 +1294,7 @@ func TestInboundSequenceExhaustionClosesTheIKESAAfterFailedRekey(t *testing.T) {
 func inboundBelowTheMark(t *testing.T, tun *tunnel, child esp.ChildSA) func() {
 	t.Helper()
 	peer := remoteSA(t, child)
-	// three reservations of 2^30 and the rest up to two short of the mark, each of which fits an int on a 32-bit build
-	for range 3 {
-		if _, err := peer.ReserveSequenceRange(1 << 30); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := peer.ReserveSequenceRange(int(esp.ProactiveRekeySequence - 3<<30 - 2)); err != nil {
+	if _, err := peer.ReserveSequenceRange(int(esp.ProactiveRekeySequence - 2)); err != nil {
 		t.Fatal(err)
 	}
 	in := tun.sas.Load().inbound[child.LocalSPI]
@@ -1337,7 +1310,7 @@ func inboundBelowTheMark(t *testing.T, tun *tunnel, child esp.ChildSA) func() {
 	}
 }
 
-// highestSAPacketRate is above the packet rate esp measured one SA carrying at small packets, in packets a second
+// highestSAPacketRate is a conservative packet rate for one SA, in packets a second, above the rate one SA's decrypt and ordered commit reached when measured on one host, and the sequence margin of 2^31 packets lasts a minute up to 35 million packets a second
 // meshRoundTrip is a round trip between two nodes on opposite sides of the earth
 const (
 	highestSAPacketRate = 20_000_000

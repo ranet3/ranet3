@@ -56,14 +56,8 @@ func TestSequenceMarkAskFromRetiredSARekeysNoSuccessor(t *testing.T) {
 		return true
 	}
 	out := tun.sas.Load().outbound
-	// three reservations of 2^30 and the rest up to the mark, each of which fits an int on a 32-bit build
-	for range 3 {
-		if _, err := out.ReserveSequenceRange(1 << 30); err != nil {
-			t.Fatal(err)
-		}
-	}
 	// the first reservation past the mark starts its jitter wait of zero, so the next one asks
-	if _, err := out.ReserveSequenceRange(int(esp.ProactiveRekeySequence - 3<<30)); err != nil {
+	if _, err := out.ReserveSequenceRange(int(esp.ProactiveRekeySequence)); err != nil {
 		t.Fatal(err)
 	}
 	if err := tun.retire(old.LocalSPI); err != nil {
