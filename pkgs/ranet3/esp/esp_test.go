@@ -183,6 +183,95 @@ func TestInboundAsksForRekeyPastTheSequenceMark(t *testing.T) {
 	}
 }
 
+// The last sequence number a non-ESN SA holds, 2^32-1, spends it, so the
+// inbound SA reports the packet it commits with that number. The number
+// before it, a forgery of it and a replay of it, refused before decryption or
+// at its commit, report nothing. An authenticated packet at it whose trailer is
+// malformed reports, since the sender spent the number all the same.
+func TestInboundReportsTheLastSequenceNumber(t *testing.T) {
+	child := testChild(t)
+	child.LocalSPI = child.RemoteSPI
+	out, err := NewOutbound(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inbound := func(reports *int) *InboundSA {
+		t.Helper()
+		in, err := NewInbound(child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.SetSequenceSpentCallback(func() { *reports++ })
+		return in
+	}
+	var reports int
+	in := inbound(&reports)
+	seal := func() []byte {
+		t.Helper()
+		packet, err := out.Seal(nil, NextHeaderIPv4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return packet
+	}
+	out.seq.Store(0xfffffffd)
+	if _, _, err := in.Open(seal()); err != nil || reports != 0 {
+		t.Fatalf("the packet before the last opened with %v and reported %d times, want none", err, reports)
+	}
+	last := seal()
+	forged := slices.Clone(last)
+	forged[len(forged)-1] ^= 1
+	if _, _, err := in.Open(forged); !errors.Is(err, ErrAuthentication) || reports != 0 {
+		t.Fatalf("a forged last packet opened with %v and reported %d times, want ErrAuthentication and none", err, reports)
+	}
+	// a copy in the same batch passes the check before decryption and meets the window at its commit
+	results := in.AuthenticateBatchInPlace([][]byte{slices.Clone(last), slices.Clone(last)}, nil)
+	CommitBatch(results)
+	if _, _, err := results[0].Plaintext(); err != nil || reports != 1 {
+		t.Fatalf("the last packet opened with %v and reported %d times, want once", err, reports)
+	}
+	if _, _, err := results[1].Plaintext(); !errors.Is(err, ErrReplayed) || reports != 1 {
+		t.Fatalf("its copy committed after it opened with %v and drew %d reports in all, want ErrReplayed and one", err, reports)
+	}
+	if _, _, err := in.Open(last); !errors.Is(err, ErrReplayed) || reports != 1 {
+		t.Fatalf("a replay of the last packet opened with %v and drew %d reports in all, want ErrReplayed and one", err, reports)
+	}
+	// padding out of sequence, under a valid ICV, on an SA that has not taken the number
+	var malformedReports int
+	malformed := sealPlaintext(out, []byte{1, 7, 1, NextHeaderIPv4}, 0xffffffff)
+	if _, _, err := inbound(&malformedReports).Open(malformed); !errors.Is(err, ErrTrailer) || malformedReports != 1 {
+		t.Fatalf("an authenticated last packet with a malformed trailer opened with %v and reported %d times, want ErrTrailer and once", err, malformedReports)
+	}
+}
+
+// A zero replay window turns replay checks off, so a copy of the last packet
+// commits again and is delivered as before, and the inbound SA still reports
+// the number once, at its first commit.
+func TestInboundReportsTheLastSequenceNumberOnceWithoutReplayChecks(t *testing.T) {
+	child := testChild(t)
+	child.LocalSPI = child.RemoteSPI
+	out, err := NewOutbound(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := NewInbound(child, WithReplayWindow(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reports int
+	in.SetSequenceSpentCallback(func() { reports++ })
+	out.seq.Store(0xfffffffe)
+	last, err := out.Seal(nil, NextHeaderIPv4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for opened := 1; opened <= 2; opened++ {
+		if _, _, err := in.Open(last); err != nil || reports != 1 {
+			t.Fatalf("the last packet opened %d times, the last with %v, and drew %d reports, want it open each time and one report", opened, err, reports)
+		}
+	}
+}
+
 // Refusing to send is right (RFC 4303 section 3.3.3 forbids reusing a
 // sequence number), but the refusal has to be recognizable, because the
 // caller's answer is to replace the SA rather than to tear the session down.

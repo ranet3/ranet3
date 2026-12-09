@@ -108,6 +108,9 @@ type InboundSA struct {
 	// sequenceRekey is set once onSequenceRekey accepted an ask, guarded by mu
 	sequenceRekey   bool
 	onSequenceRekey func() bool
+	// sequenceSpent is set once onSequenceSpent ran, guarded by mu
+	sequenceSpent   bool
+	onSequenceSpent func()
 	window          replayWindow
 }
 
@@ -125,6 +128,13 @@ func (in *InboundSA) SetByteSpentCallback(fn func()) { in.onByteSpent = fn }
 // It runs with the replay mutex held, so it must not block. Configure it
 // before authenticating concurrently.
 func (in *InboundSA) SetSequenceRekeyCallback(fn func() bool) { in.onSequenceRekey = fn }
+
+// SetSequenceSpentCallback installs a notification called once, for the first
+// packet committed with sequence number 2^32-1, the last a non-ESN SA holds,
+// also where a zero replay window lets a copy of that packet commit again. It
+// runs with the replay mutex held, so it must not block. Configure it before
+// authenticating concurrently.
+func (in *InboundSA) SetSequenceSpentCallback(fn func()) { in.onSequenceSpent = fn }
 
 // AuthenticatedPacket carries an authentication result until its replay check
 // is committed. Receive workers authenticate in parallel, then the ordered

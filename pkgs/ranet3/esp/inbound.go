@@ -123,6 +123,11 @@ func (p *AuthenticatedPacket) commitLocked() {
 	if uint64(p.seq) >= ProactiveRekeySequence && !p.sa.sequenceRekey && p.sa.onSequenceRekey != nil {
 		p.sa.sequenceRekey = p.sa.onSequenceRekey()
 	}
+	// once for the SA, since a zero replay window lets a copy of the last packet commit again
+	if p.seq == 0xffffffff && !p.sa.sequenceSpent && p.sa.onSequenceSpent != nil {
+		p.sa.sequenceSpent = true
+		p.sa.onSequenceSpent()
+	}
 	p.plain, p.nextHeader, p.Err = parseTrailer(p.plain)
 	if p.Err == nil && p.sa.byteLimit != 0 {
 		n := uint64(len(p.datagram))
