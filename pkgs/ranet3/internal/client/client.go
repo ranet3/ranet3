@@ -18,6 +18,7 @@ import (
 	"maps"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sync"
@@ -33,6 +34,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
+	"ranet3.com/pkgs/ranet3/internal/statefile"
 	"ranet3.com/pkgs/ranet3/internal/underlay"
 	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/srv6"
@@ -102,6 +104,8 @@ type Client struct {
 	stateDir string
 	// trustDir is the directory New selected for trust.store, independent of SetStateDir
 	trustDir string
+	// trustStoreLock is New's shared claim on trust.store, which trust reset refuses beside, nil where New could not take it
+	trustStoreLock *statefile.Lock
 	// downSince is when the node went off the mesh, nil while it is on it
 	// down and up move it under reloadMu, and nothing of the mesh starts while it is set
 	downSince atomic.Pointer[time.Time]
@@ -273,6 +277,16 @@ func New(cfg *config.Config, dir string, bus *events.Bus) (_ *Client, err error)
 	if err := os.MkdirAll(dir, stateDirMode); err != nil {
 		return nil, fmt.Errorf("state: %w", err)
 	}
+	// a start waits out a running trust reset, and a reset refuses while a daemon holds this
+	storeLock, lockErr := statefile.TakeShared(filepath.Join(dir, trustStoreName))
+	if lockErr != nil {
+		slog.Warn("trust store lock not taken, so trust reset cannot tell this daemon runs", "err", lockErr.Error())
+	}
+	defer func() {
+		if err != nil && storeLock != nil {
+			storeLock.Close()
+		}
+	}()
 	result, privateKeys, err := loadStartTrust(cfg, dir, syncedTrustStore)
 	if err != nil {
 		return nil, err
@@ -308,6 +322,7 @@ func New(cfg *config.Config, dir string, bus *events.Bus) (_ *Client, err error)
 	if err != nil {
 		return nil, err
 	}
+	c.trustStoreLock = storeLock
 	c.privateKeys = privateKeys
 	c.setInitialTrust(cfg, dir, result)
 	warnKeyless(cfg, result.Index)
@@ -605,7 +620,13 @@ func (c *Client) Close() error {
 		if underlayErr != nil {
 			underlayErr = fmt.Errorf("underlay: close: %w", underlayErr)
 		}
-		c.closeErr = errors.Join(hubErr, watchErr, underlayErr)
+		var lockErr error
+		if c.trustStoreLock != nil {
+			if lockErr = c.trustStoreLock.Close(); lockErr != nil {
+				lockErr = fmt.Errorf("trust: release store lock: %w", lockErr)
+			}
+		}
+		c.closeErr = errors.Join(hubErr, watchErr, underlayErr, lockErr)
 	})
 	return c.closeErr
 }

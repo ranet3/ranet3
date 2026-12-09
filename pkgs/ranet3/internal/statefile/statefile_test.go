@@ -11,8 +11,16 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
+)
+
+const (
+	// sharedWaitObserved is how long a shared claim stays waiting behind a Take, which only a claim that does not wait ends early
+	sharedWaitObserved = 100 * time.Millisecond
+	// sharedWaitBound is how long a shared claim may take once the Take let go, far past a flock wakeup on a loaded host
+	sharedWaitBound = 10 * time.Second
 )
 
 // a record one process holds is refused to a second until the first lets go
@@ -51,6 +59,59 @@ func TestRecordWithNoPathIsRefused(t *testing.T) {
 	}
 	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
 		t.Errorf("the working directory holds %v (%v)", entries, err)
+	}
+}
+
+// shared claims stand together, a Take is refused beside them, and a shared claim waits while a Take holds the record
+func TestTakeSharedStandsBesideSharedAndWaitsOnTake(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "trust.store")
+	first, err := TakeShared(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path + ".lock"); err != nil || info.Mode().Perm() != mode {
+		t.Errorf("the lock file reads %v (%v), want mode %o", info, err, mode)
+	}
+	second, err := TakeShared(path)
+	if err != nil {
+		t.Fatalf("a second shared claim: %v", err)
+	}
+	if exclusive, err := Take(path); !errors.Is(err, unix.EWOULDBLOCK) {
+		if err == nil {
+			_ = exclusive.Close()
+		}
+		t.Errorf("a Take beside shared claims answered %v, want EWOULDBLOCK", err)
+	}
+	if err := errors.Join(first.Close(), second.Close()); err != nil {
+		t.Fatal(err)
+	}
+	exclusive, err := Take(path)
+	if err != nil {
+		t.Fatalf("a Take after the shared claims let go: %v", err)
+	}
+	taken := make(chan error, 1)
+	go func() {
+		shared, err := TakeShared(path)
+		if err == nil {
+			err = shared.Close()
+		}
+		taken <- err
+	}()
+	select {
+	case err := <-taken:
+		t.Fatalf("a shared claim returned while a Take held the record: %v", err)
+	case <-time.After(sharedWaitObserved):
+	}
+	if err := exclusive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-taken:
+		if err != nil {
+			t.Fatalf("the shared claim after the Take let go: %v", err)
+		}
+	case <-time.After(sharedWaitBound):
+		t.Fatal("the shared claim still waits after the Take let go")
 	}
 }
 
