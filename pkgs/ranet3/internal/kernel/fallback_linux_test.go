@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1731,8 +1732,9 @@ const persistentTableFlag = 0x4
 
 // flaggedTable makes table inet ranet3 with flags through a socket of its own,
 // holding the switch's chains and sets of held where it is not nil, and closes
-// that socket at once or, where live, at the test's end
-func flaggedTable(t *testing.T, flags uint32, live bool, held *fallbackSets) {
+// that socket at once or, where live, at the test's end or the call of the
+// release it answers, whichever comes first
+func flaggedTable(t *testing.T, flags uint32, live bool, held *fallbackSets) (release func() error) {
 	t.Helper()
 	setter, err := nftables.Dial()
 	if err != nil {
@@ -1755,10 +1757,14 @@ func flaggedTable(t *testing.T, flags uint32, live bool, held *fallbackSets) {
 		t.Fatalf("make the table with flags %#x: %v", flags, err)
 	}
 	if live {
-		t.Cleanup(func() { _ = setter.Close() })
-	} else if err := setter.Close(); err != nil {
+		release = sync.OnceValue(setter.Close)
+		t.Cleanup(func() { _ = release() })
+		return release
+	}
+	if err := setter.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return nil
 }
 
 // The switch over table inet ranet3 another socket flagged keeps the read's

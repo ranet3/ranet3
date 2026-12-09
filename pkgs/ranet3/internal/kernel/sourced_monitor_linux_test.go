@@ -1,0 +1,374 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//go:build linux && !android
+
+package kernel
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"ranet3.com/pkgs/ranet3/internal/netnstest"
+	"ranet3.com/pkgs/ranet3/internal/netstack"
+	"ranet3.com/pkgs/ranet3/internal/nftables"
+	"ranet3.com/pkgs/ranet3/schema"
+)
+
+const (
+	// sourcedRestoreBudget is how soon a pass answers another writer's change
+	// to the sourced filter, the settle window and one pass, with a tenfold
+	// margin over the slowest such answer measured, 481 ms
+	sourcedRestoreBudget = 5 * time.Second
+	sourcedPoll          = 20 * time.Millisecond
+)
+
+// sourcedEnforced is whether the kernel enforces the sourced filter, as a
+// socket of the test's own reads it: table inet ranet3 with no flag holding
+// each of the filter's chains with a line, the check's last line among them,
+// and what it read where not
+func sourcedEnforced() (bool, string) {
+	conn, err := nftables.Dial()
+	if err != nil {
+		return false, err.Error()
+	}
+	defer conn.Close()
+	tables, err := nftables.Tables(conn, nftables.Table)
+	if err != nil {
+		return false, err.Error()
+	}
+	flags, held := tables[unix.NFPROTO_INET]
+	if !held {
+		return false, "no table inet " + nftables.Table
+	}
+	if flags != 0 {
+		return false, fmt.Sprintf("table inet %s with flags %#x", nftables.Table, flags)
+	}
+	chains, err := nftables.TableChains(conn, unix.NFPROTO_INET, nftables.Table)
+	if err != nil {
+		return false, err.Error()
+	}
+	rules, err := nftables.TableRules(conn, unix.NFPROTO_INET, nftables.Table)
+	if err != nil {
+		return false, err.Error()
+	}
+	lines := map[string]int{}
+	drop := false
+	for _, rule := range rules {
+		lines[rule.Chain]++
+		drop = drop || rule.Chain == sourcedCheck.Name && rule.Spec == sourcedDrop
+	}
+	for _, chain := range sourcedContents.Chains {
+		if !slices.Contains(chains, chain.Name) || lines[chain.Name] == 0 {
+			drop = false
+		}
+	}
+	return drop, fmt.Sprintf("chains %v with lines %v", chains, lines)
+}
+
+// sourcedSample is the reconciler's sourced status and last pass, and then
+// the kernel's filter. After the one change a test makes only a pass writes
+// the filter, which means a sample whose kernel read finds it unenforced found
+// it unenforced at the status read too.
+type sourcedSample struct {
+	at        time.Duration
+	status    SourcedStatus
+	passAt    time.Time
+	enforcing bool
+	kernel    string
+}
+
+func readSourcedSample(r *Reconciler, since time.Time) sourcedSample {
+	status, _ := r.SourcedStatus()
+	s := sourcedSample{at: time.Since(since), status: status, passAt: r.Stats().At}
+	s.enforcing, s.kernel = sourcedEnforced()
+	return s
+}
+
+// healthy is a status that reads the filter held and the key not failing
+func (s sourcedSample) healthy() bool {
+	return s.status.Filter.State == "held" && s.status.State != "failing"
+}
+
+func (s sourcedSample) String() string {
+	return fmt.Sprintf("at %s the status read %s (%q) with the filter %s after the pass that ended %s, and the kernel enforced it %t, %s",
+		s.at.Round(time.Millisecond), s.status.State, s.status.Error, s.status.Filter.State, s.passAt.Format("15:04:05.000"), s.enforcing, s.kernel)
+}
+
+// sourcedLoop runs the loop of a sourced key on a fresh tun until the test
+// ends, in mode 0 or, with killSwitch, mode 2 under fallback = "none", and
+// answers it and its mesh once its first pass has ended. before runs ahead of
+// the loop where it is not nil.
+func sourcedLoop(t *testing.T, killSwitch bool, before func()) (*Reconciler, *netstack.RouteTable) {
+	t.Helper()
+	if os.Getuid() != 0 {
+		t.Skip("the real netlink path needs root in an isolated namespace")
+	}
+	netnstest.EnterEmpty(t)
+	const device = "ranetfilter0"
+	createTUN(t, device)
+	source := prefix("2001:db8:40::/48")
+	host := netip.PrefixFrom(source.Addr().Next(), 128)
+	destination := schema.MustPrefix("2001:db8:64::/96")
+	table, runtime := platformFor(device)
+	table.Addresses = []schema.Prefix{schema.PrefixFrom(host)}
+	table.ownAnnounced = []netip.Prefix{source}
+	table.Sourced = &Sourced{To: []schema.Prefix{destination}, ID: 201}
+	table.Reconcile = schema.Duration(DefaultReconcileInterval)
+	if killSwitch {
+		table = table.WithMode(&ExitMode{Fallback: FallbackNone}).WithPathSource(host.Addr())
+	}
+	table = table.Normalized()
+	if sourcedRestoreBudget >= DefaultReconcileInterval || releasedBudget >= DefaultReconcileInterval {
+		t.Fatalf("the budgets %s and %s are not within the periodic pass %s", sourcedRestoreBudget, releasedBudget, DefaultReconcileInterval)
+	}
+	runtime.Overlay = []schema.Prefix{schema.PrefixFrom(source)}
+	runtime.Announced = []netip.Prefix{source}
+	runtime.Sessions = func() int { return 1 }
+	opened, err := newPlatform(table, runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = opened.Close() })
+	p := opened.(*netlinkPlatform)
+	setLinkFlags(t, p.conn.(*nlConn), p.index, unix.IFF_UP)
+	if (p.fallback != nil) != killSwitch {
+		t.Fatalf("with the kill switch %t the switch's monitor is open %t", killSwitch, p.fallback != nil)
+	}
+	mesh := netstack.NewRouteTable()
+	mesh.Set(source, destination.Prefix, &netstack.Peer{ID: "gateway"})
+	r := newReconciler(table, runtime, table.Assigned(runtime.Announced), mesh, p)
+	if before != nil {
+		before()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	go func() { ended <- r.Run(ctx) }()
+	t.Cleanup(func() {
+		// a dropped hold has the loop's withdrawal clear the filter and its standing rules
+		r.DropHold()
+		cancel()
+		select {
+		case err := <-ended:
+			if err != nil {
+				t.Errorf("the loop's withdrawal: %v", err)
+			}
+		case <-time.After(waitBudget):
+			t.Error("the loop did not stop")
+		}
+	})
+	select {
+	case <-r.FirstPass():
+	case <-time.After(waitBudget):
+		t.Fatal("the first pass did not end")
+	}
+	return r, mesh
+}
+
+// awaitSourced waits for a sample of r that ok takes, failing t where none
+// does within within
+func awaitSourced(t *testing.T, r *Reconciler, within time.Duration, what string, ok func(sourcedSample) bool) sourcedSample {
+	t.Helper()
+	start := time.Now()
+	for {
+		s := readSourcedSample(r, start)
+		if ok(s) {
+			return s
+		}
+		if s.at > within {
+			t.Fatalf("%s within %s: %s", what, within, s)
+		}
+		time.Sleep(sourcedPoll)
+	}
+}
+
+// quietSourced waits until no pass of r has ended for secondPassWindow
+func quietSourced(t *testing.T, r *Reconciler) {
+	t.Helper()
+	last, since := r.Stats().At, time.Now()
+	for deadline := since.Add(waitBudget); time.Since(since) < secondPassWindow; time.Sleep(sourcedPoll) {
+		if time.Now().After(deadline) {
+			t.Fatalf("passes still end %s after the start, the last at %s", waitBudget, last.Format("15:04:05.000"))
+		}
+		if at := r.Stats().At; !at.Equal(last) {
+			last, since = at, time.Now()
+		}
+	}
+}
+
+// Another writer that deletes table inet ranet3, empties the sourced filter's
+// check or sets the table dormant leaves the host's protected traffic
+// unfiltered while the status still reads the filter held, until a pass
+// writes it again. The filter's own monitor wakes that pass, in mode 0 as
+// under the kill switch: within sourcedRestoreBudget of the change the kernel
+// enforces the filter and the status reads it held from a pass after the
+// change. In mode 0, where no other monitor watches the table, no pass
+// follows the one that writes the filter again within secondPassWindow, as
+// one would where the filter's own writes woke the loop.
+func TestNetlinkSourcedFilterIsWrittenAgainWithinASettleOfAnotherWritersChange(t *testing.T) {
+	another := func(t *testing.T, request nftables.Request) {
+		conn, err := nftables.Dial()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.Batch([]nftables.Request{request}); err != nil {
+			t.Fatalf("another writer's change: %v", err)
+		}
+	}
+	for _, mode := range []int{0, 2} {
+		for _, change := range []struct {
+			name  string
+			apply func(t *testing.T)
+		}{
+			{"deleted", func(t *testing.T) { another(t, nftables.DeleteTable(unix.NFPROTO_INET, nftables.Table)) }},
+			{"flushed", func(t *testing.T) { another(t, sourcedCheck.Flush(unix.NFPROTO_INET)) }},
+			{"dormant", func(t *testing.T) { flaggedTable(t, unix.NFT_TABLE_F_DORMANT, false, nil) }},
+		} {
+			t.Run(fmt.Sprintf("mode%d/%s", mode, change.name), func(t *testing.T) {
+				netnstest.RunIsolated(t, func(t *testing.T) {
+					r, _ := sourcedLoop(t, mode == 2, nil)
+					if err := r.FirstPassError(); err != nil {
+						t.Fatal(err)
+					}
+					awaitSourced(t, r, waitBudget, "no healthy status over an enforced filter", func(s sourcedSample) bool { return s.healthy() && s.enforcing })
+					quietSourced(t, r)
+					change.apply(t)
+					changed := time.Now()
+					if enforcing, held := sourcedEnforced(); enforcing {
+						t.Fatalf("the change left the filter enforced, %s", held)
+					}
+					s := awaitSourced(t, r, sourcedRestoreBudget, "no pass after the change wrote the filter again", func(s sourcedSample) bool {
+						return s.enforcing && s.healthy() && s.passAt.After(changed)
+					})
+					t.Logf("written again and read held %s after the change", s.at.Round(time.Millisecond))
+					if mode != 0 {
+						return
+					}
+					time.Sleep(secondPassWindow)
+					if at := r.Stats().At; !at.Equal(s.passAt) {
+						t.Errorf("a pass ended at %s after the one at %s that wrote the filter again, with no other change made", at.Format("15:04:05.000"), s.passAt.Format("15:04:05.000"))
+					}
+				})
+			})
+		}
+	}
+}
+
+// ownedSourcedLoop runs the loop of a sourced key in mode 0 over table inet
+// ranet3 another socket made with flags, the owner flag among them, and
+// answers once refusals passes in a row have been refused, the first and each
+// a route change woke, so the retry has backed off to the periodic pass, and
+// the status has not read the filter held for heldQuiet. release closes that
+// socket.
+func ownedSourcedLoop(t *testing.T, flags uint32) (r *Reconciler, release func() error) {
+	t.Helper()
+	r, mesh := sourcedLoop(t, false, func() { release = flaggedTable(t, flags, true, nil) })
+	var at time.Time
+	for i := range refusals {
+		if i > 0 {
+			mesh.Set(netip.Prefix{}, prefix(fmt.Sprintf("2001:db8:%x::/48", i)), nil)
+		}
+		at = refusedAfter(t, r, at)
+	}
+	for held := time.Now(); time.Since(held) < heldQuiet; time.Sleep(sourcedPoll) {
+		if s := readSourcedSample(r, held); s.healthy() {
+			t.Fatalf("the status reads the filter held while another socket owns its table: %s", s)
+		}
+	}
+	return r, release
+}
+
+// The close of the socket that owns table inet ranet3, which nf_tables
+// notifies to no one, deletes the table, and the pass after writes the
+// sourced filter within releasedBudget, where the retry has backed off to the
+// periodic pass. The status never reads the filter held in between.
+func TestNetlinkSourcedFilterIsWrittenAgainWithinAPollOfTheCloseThatReleasesAnOwnedTable(t *testing.T) {
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		r, release := ownedSourcedLoop(t, 0x2)
+		if err := release(); err != nil {
+			t.Fatal(err)
+		}
+		s := awaitSourced(t, r, releasedBudget, "the filter not written again after the close", func(s sourcedSample) bool {
+			if s.healthy() && !s.enforcing {
+				t.Fatalf("the status reads the filter held over an unenforced one: %s", s)
+			}
+			return s.healthy()
+		})
+		t.Logf("written again and read held %s after the close", s.at.Round(time.Millisecond))
+	})
+}
+
+// skipWithoutPersistentTables skips t under root where the kernel refuses
+// table inet ranet3 with the owner and persist flags, as flaggedTable does,
+// asking from a thread in a namespace of its own ahead of RunIsolated, which
+// fails a test whose body skips
+func skipWithoutPersistentTables(t *testing.T) {
+	t.Helper()
+	if os.Getuid() != 0 {
+		return
+	}
+	const flags = 0x2 | persistentTableFlag
+	made := nftables.AdoptTable(unix.NFPROTO_INET, nftables.Table)
+	made.Body = nftables.PutAttrBE32(made.Body, unix.NFTA_TABLE_FLAGS, flags)
+	err := netnstest.StartThread(t).Do(func() error {
+		conn, err := nftables.Dial()
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		return conn.Batch([]nftables.Request{made})
+	})
+	if errors.Is(err, unix.EOPNOTSUPP) {
+		t.Skipf("kernel does not support persistent table flags %#x: %v", flags, err)
+	}
+	if err != nil {
+		t.Fatalf("make the table with flags %#x: %v", flags, err)
+	}
+}
+
+// The close of the socket that owns table inet ranet3 under the persist flag
+// leaves the table, which takes no write of the sourced filter's while the
+// flag stands. A pass within releasedBudget of the close, which nf_tables
+// notifies to no one, reads that refusal into the status in place of the
+// owner's, and the status never reads the filter held.
+func TestNetlinkSourcedFilterReadsTheRefusalOfAnOrphanedPersistentTableWithinAPollOfTheClose(t *testing.T) {
+	skipWithoutPersistentTables(t)
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		r, release := ownedSourcedLoop(t, 0x2|persistentTableFlag)
+		// the orphaned table goes before the loop's withdrawal, as nft delete table does
+		t.Cleanup(func() {
+			conn, err := nftables.Dial()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			if err := conn.Batch([]nftables.Request{nftables.DeleteTable(unix.NFPROTO_INET, nftables.Table)}); err != nil {
+				t.Errorf("delete the orphaned table: %v", err)
+			}
+		})
+		released := time.Now()
+		if err := release(); err != nil {
+			t.Fatal(err)
+		}
+		s := awaitSourced(t, r, releasedBudget, "no pass after the close", func(s sourcedSample) bool {
+			if s.healthy() {
+				t.Fatalf("the status reads the filter held over the orphaned table: %s", s)
+			}
+			return s.passAt.After(released)
+		})
+		if s.status.State != "failing" || !strings.Contains(s.status.Error, unix.EOPNOTSUPP.Error()) {
+			t.Fatalf("the pass after the close left %s, want the orphaned table's refusal %v", s, unix.EOPNOTSUPP)
+		}
+	})
+}
