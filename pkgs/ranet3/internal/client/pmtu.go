@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"ranet3.com/pkgs/ranet3/esp"
+	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/srv6"
@@ -94,19 +95,31 @@ type pathSearch struct {
 // probeTally counts a search's attempts that left, those an Ack answered and those whose wait ran out
 type probeTally struct{ sent, acked, lost uint64 }
 
+// companionBit marks the nonce of the companion, the smallest Ack Request that goes behind each attempt of a probe, as the attempt's nonce with its top bit flipped
+// an attempt's loss says something of its size only where the path carried the companion
+// loss that takes small packets as well, a receiver past the storage it holds for the session or a link going down, says nothing of the size
+// a probe counts at most maxProbes*maxProbes attempts before it is lost or held, and an Ack only of its last attempts nonces, so no nonce it counts is the companion of a recent attempt
+const companionBit = 0x8000
+
 // pathProbe is the probe a search has out
 type pathProbe struct {
 	// size is zero while none is out
 	size int
-	// attempts counts its attempts
-	// they hold the search's last attempts nonces
+	// attempts counts its attempts since it started or was last held, less those taken back
+	// an Ack of one of the search's last attempts nonces counts for it, where a nonce a failed attempt left taken stands in place of an earlier attempt's
 	attempts int
+	// losses counts its attempts the path lost while it answered their companions, which lose the size at maxProbes, and a hold keeps them
+	// congested counts its attempts in a row the path lost with their companions, which hold the probe at maxProbes
+	losses, congested int
 	// until starts when the transport accepts the packet, not when it queues
 	// out says the last attempt was accepted by the transport
 	// pending holds a queued packet awaiting its transport outcome
 	until   time.Time
 	out     bool
 	pending bool
+	// answered says the path answered the last attempt's companion
+	// wait says no attempt is out, the last one taken back or the probe held, and held says it is held
+	answered, wait, held bool
 }
 
 // probeOutcome is how one attempt ended
@@ -168,16 +181,39 @@ func (s *pathSearch) attempt(now time.Time) {
 	s.nonce++
 	s.probe.attempts++
 	s.probe.until = now.Add(s.timeout)
-	s.probe.out = false
+	s.probe.out, s.probe.answered, s.probe.wait, s.probe.held = false, false, false, false
 	s.send = true
 }
 
-// expired counts an attempt whose wait ran out as lost, where it left
+// expired takes the probe out once its wait ran out, and counts an attempt that left as lost
+// an attempt counts against its size only where the path answered its companion, and maxProbes such attempts lose the size
+// one lost with its companion says nothing of its size and goes again uncounted, and maxProbes such attempts in a row hold the probe
+// a held probe sends its next attempt after the search's interval, a probe timeout at least, and leaves the budget where it stood
+// a probe waiting to go again sends its next attempt
 func (s *pathSearch) expired(now time.Time) {
 	if s.probe.out {
 		s.tally.lost++
 		s.last = probeOutcome{size: s.probe.size, at: now}
 	}
+	switch {
+	case s.probe.wait:
+	case s.probe.answered:
+		s.probe.losses++
+		s.probe.congested = 0
+		if s.probe.losses >= maxProbes {
+			s.lostProbe(now)
+			return
+		}
+	default:
+		s.probe.congested++
+		if s.probe.congested >= maxProbes {
+			s.probe.attempts, s.probe.congested = 0, 0
+			s.probe.out, s.probe.wait, s.probe.held = false, true, true
+			s.probe.until = now.Add(max(s.interval, s.timeout))
+			return
+		}
+	}
+	s.attempt(now)
 }
 
 // sent starts the loss clock when the transport accepts the current attempt.
@@ -190,10 +226,12 @@ func (s *pathSearch) sent(nonce uint16, at time.Time) {
 	s.probe.until = at.Add(s.timeout)
 }
 
-// failed returns a queued attempt to the search without counting a path loss.
+// failed takes back a queued attempt the transport failed, without counting a path loss
+// the companion queued behind it may still leave, so the attempt keeps its nonce and the retry takes the next, which no Ack of that companion names
 func (s *pathSearch) failed(nonce uint16, now time.Time) {
 	if s.probe.pending && s.nonce == nonce {
 		s.unsent(now)
+		s.nonce++
 	}
 }
 
@@ -210,13 +248,19 @@ func (s *pathSearch) unsent(now time.Time) {
 	s.nonce--
 	s.probe.attempts--
 	s.probe.until = now.Add(s.timeout)
+	s.probe.answered, s.probe.wait = false, true
 }
 
 // acked takes the Ack of nonce
-// it counts for the probe out when nonce is among the last attempts nonces taken
+// the Ack of the last attempt's companion says the path carried it
+// any other counts for the probe out when nonce is among the last attempts nonces taken
 // the distance back from the last nonce is taken in uint16
 // an Ack of a nonce from before the wrap past 65535 therefore still counts
 func (s *pathSearch) acked(nonce uint16, now time.Time) {
+	if s.probe.size != 0 && nonce == s.nonce^companionBit {
+		s.probe.answered = true
+		return
+	}
 	if s.probe.size == 0 || s.nonce-nonce >= uint16(s.probe.attempts) {
 		return
 	}
@@ -235,7 +279,7 @@ func (s *pathSearch) acked(nonce uint16, now time.Time) {
 	s.next(now)
 }
 
-// lostProbe takes a size that lost maxProbes probes in a row
+// lostProbe takes a size the path lost maxProbes attempts of while it carried their companions, or that the host refused
 // a size the budget stood on going sends the search down from the floor, with the budget at the floor while it searches
 func (s *pathSearch) lostProbe(now time.Time) {
 	lost := class(s.probe.size)
@@ -279,12 +323,8 @@ func (s *pathSearch) timer(now time.Time, flowed bool, route func() int) {
 	s.flowed = s.flowed || flowed
 	switch {
 	case s.probe.size != 0 && now.Before(s.probe.until):
-	case s.probe.size != 0 && s.probe.attempts < maxProbes:
-		s.expired(now)
-		s.attempt(now)
 	case s.probe.size != 0:
 		s.expired(now)
-		s.lostProbe(now)
 	case (s.phase == confirmed || s.phase == underFloor) && !now.Before(s.raise):
 		s.raised(route(), now)
 	case s.phase == confirmed && !now.Before(s.tick):
@@ -467,7 +507,7 @@ type probeTotals struct{ acked, lost atomic.Uint64 }
 // interval is how often a settled search confirms its budget
 func newPathDriver(mux *transport.Mux, probe func(peer *netstack.Peer, size int, nonce uint16, complete func(error)) error, bus *events.Bus, totals *probeTotals, timeout, interval time.Duration) *pathDriver {
 	return &pathDriver{mux: mux, fragment: mux.Fragment, probe: probe, events: bus, totals: totals, timeout: timeout, interval: interval,
-		acks: make(chan uint16, maxProbes), reports: make(chan *transport.PathMTUError, 1), nudges: make(chan struct{}, 1)}
+		acks: make(chan uint16, 2*maxProbes), reports: make(chan *transport.PathMTUError, 1), nudges: make(chan struct{}, 1)}
 }
 
 // transmit is the peer's transmit, which hands a path report to the search
@@ -668,6 +708,9 @@ func (d *pathDriver) apply(before pathSearch, now time.Time, timer *time.Timer) 
 				s.unsent(now)
 			} else {
 				s.probe.pending = true
+				// the companion goes behind the attempt, so loss that takes small packets as well takes it too
+				// a companion the speaker refuses never goes, which leaves a loss of its attempt uncounted
+				_ = d.probe(d.peer, babel.SmallestProbe, nonce^companionBit, func(error) {})
 			}
 		}
 	}
@@ -682,6 +725,7 @@ func (d *pathDriver) apply(before pathSearch, now time.Time, timer *time.Timer) 
 }
 
 // ack hands the search an Ack the speaker heard through the session, and drops it while the inbox is full
+// the inbox holds the Acks of maxProbes attempts and of their companions
 func (d *pathDriver) ack(nonce uint16) {
 	select {
 	case d.acks <- nonce:

@@ -46,12 +46,15 @@ const (
 	// FRR answered an Ack Request within 4.8 seconds where it was measured, babeld within 1.5 and BIRD and ranet3 at once
 	// RFC 8899 section 5.1.1 asks at least 1 second and recommends more than 15, which a search through a dozen sizes would wait minutes on
 	defaultProbeTimeout = 6 * time.Second
-	// maxProbes is how many probes of one size go unanswered in a row before the path counts as losing the size, RFC 8899's MAX_PROBES
+	// maxProbes is how many attempts of one size the path loses while it answers the small companion behind each before it counts as losing the size, RFC 8899's MAX_PROBES
+	// it is also how many attempts in a row lost with their companions hold the probe for the confirmation interval, or a probe timeout where that is longer
 	maxProbes = 3
 	// confirmInterval is how often a confirmed search probes its budget while data flows
-	// a black hole that opens on the path loses the session's largest packets for this long and three probe timeouts at most
+	// a black hole that opens on the path loses the session's largest packets for this long and three probe timeouts at most, while the path answers the companions behind the probes
+	// attempts lost with their companions count nothing against the size, so no time bounds a black hole while that loss lasts
 	confirmInterval = 30 * time.Second
 	// raiseInterval is how long a confirmed search keeps its budget before it reads the route again and searches up
+	// the read waits while a probe of the search is out or held
 	// RFC 8899's PMTU_RAISE_TIMER, and as long as linux keeps a path MTU it learned
 	raiseInterval = 10 * time.Minute
 )

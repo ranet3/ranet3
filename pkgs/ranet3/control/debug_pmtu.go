@@ -97,10 +97,13 @@ type PMTUSession struct {
 
 // PMTUProbe is a probe out and how many times it has gone
 type PMTUProbe struct {
-	Size     int `json:"size"`
+	Size int `json:"size"`
+	// Attempts numbers the attempt out among those that count, the ones the path lost while it answered the small companion sent behind each
 	Attempts int `json:"attempts"`
-	// MaxAttempts is how many attempts of a size go unanswered before the path counts as losing it
+	// MaxAttempts is how many of those attempts the path loses before it counts as losing the size
 	MaxAttempts int `json:"max_attempts"`
+	// Held is how long the probe waits before its next attempt, after attempts in a row the path lost with their companions, absent while an attempt is out
+	Held Duration `json:"held,omitempty"`
 }
 
 // PMTUOutcome is how one attempt ended
@@ -212,6 +215,9 @@ func probeLine(probe *PMTUProbe, last *PMTUOutcome) string {
 	line := "none out"
 	if probe != nil {
 		line = fmt.Sprintf("%d B out, attempt %d of %d", probe.Size, probe.Attempts, probe.MaxAttempts)
+		if probe.Held != 0 {
+			line = fmt.Sprintf("%d B held after attempts lost with the small packets behind them, attempt %d of %d in %s", probe.Size, probe.Attempts, probe.MaxAttempts, sinceText(time.Duration(probe.Held)))
+		}
 	}
 	if last == nil {
 		return line
