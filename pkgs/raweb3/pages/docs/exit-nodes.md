@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-12-07
+updated: 2026-12-09
 order: 50
 ---
 
@@ -548,10 +548,20 @@ as a [conflict](#watching-it). Each pass first rewrites a chain that reads back
 otherwise, such as one missing a rule, holding another writer's, a rule edited
 under the comment it was written with or in a dormant table, and fills again a
 set of untranslated sources whose elements read back otherwise. nf_tables clears
-no table flag in place but dormant. When a chain, set or object of the
-translator's reads back otherwise than written and the difference is one
-nf_tables will not change in place, the pass deletes it and makes it again in
-the same transaction, except where another writer holds it, as
+no table flag in place but dormant. A pass, or the stop of
+[`ranet3 down`](#reloads-down-and-up), that finds the table dormant writes with
+the flag left as it is, and clears it in a write of its own once the
+translator's chains, and the sets and objects their lines use, read back as
+written, since nf_tables
+[wakes the table's chains as it reads a write that clears the flag](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_tables_api.c?id=940de590b839f71d6dc846160534bf202401b8b7#n1471),
+before it takes or refuses the write. So a write the host refuses runs none of
+the table's chains, and the table wakes with the translator's chains as written.
+After a write whose acknowledgments overflowed the socket, which leaves whether
+the host took it unknown, the flag is cleared only once every chain, set and
+object of the translator's in the table reads back as written. When a chain, set
+or object of the translator's reads back otherwise than written and the
+difference is one nf_tables will not change in place, the pass deletes it and
+makes it again in the same transaction, except where another writer holds it, as
 [sharing a host](coexistence.md#a-writers-own-that-another-writer-holds) gives.
 The pass leaves every chain, set and object of another writer's as it is beyond
 [what goes of another writer's](coexistence.md#what-goes-of-another-writers).
@@ -1694,8 +1704,10 @@ dormant flag where the table carries it, and the first chain, or set or object a
 stopped line uses, that reads back otherwise than the stopped state writes it,
 IPv4's and then IPv6's, each unless they named it already. A dormant table runs
 none of its chains, so while it is dormant nothing in it filters or translates a
-packet. The stop is tried again until the stopped rules read back as written. A
-write the host refused and acknowledged reads
+packet, while a write the host refuses is under way as at any other time, as
+[refusing to advertise](#refusing-to-advertise) gives. The stop is tried again
+until the stopped rules read back as written. A write the host refused and
+acknowledged reads
 `the translator is stopping: the host refused the stopped rules, which are not in place:`
 and how. A refused write whose acknowledgments overflowed the socket, as those
 of an exit of some hundreds of classes can, reads

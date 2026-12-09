@@ -4,7 +4,7 @@
 title: "Sharing a host"
 description: "Sharing a host with other routing daemons, firewalls and VPNs."
 created: 2026-09-12
-updated: 2026-12-07
+updated: 2026-12-09
 order: 110
 ---
 
@@ -931,15 +931,17 @@ clears its flags. One that deletes the table wakes them whatever it carries. A
 flush of the whole ruleset deletes the table and another program setting it
 dormant sets a flag on it, so each wakes every writer once, and the first write
 of a writer's that the host takes after it, a pass or the translator's stop,
-makes the table again or clears the flag, which wakes no other but the kill
-switch for the chains it makes: the table it makes holds none of their chains,
-and with the flag cleared it bypasses none. A writer's monitor that loses
-notifications wakes that writer's pass at the loss, at each notification it
-reads until its queue is empty, and at the read that finds it empty. One whose
-read fails subscribes again and wakes that writer's pass at the failure and once
-it has rejoined. No writer's write wakes another writer's pass, but for the
-chain writes above that wake the kill switch. Each writer makes the table where
-it is missing.
+makes the table again or clears the flag. The translator's leaves the flag to a
+write of its own that follows once its chains read back as written, as
+[refusing to advertise](exit-nodes.md#refusing-to-advertise) gives. None of them
+wakes another writer but the kill switch for the chains it makes: the table it
+makes holds none of their chains, and with the flag cleared it bypasses none. A
+writer's monitor that loses notifications wakes that writer's pass at the loss,
+at each notification it reads until its queue is empty, and at the read that
+finds it empty. One whose read fails subscribes again and wakes that writer's
+pass at the failure and once it has rejoined. No writer's write wakes another
+writer's pass, but for the chain writes above that wake the kill switch. Each
+writer makes the table where it is missing.
 
 A writer's rewrite is the transaction that writes its chains and sets whole:
 every write of the translator and of the kill switch, and every write of the
