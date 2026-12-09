@@ -98,16 +98,25 @@ func dialerWasDropped(dial, node context.Context) bool {
 	return dial.Err() != nil && node.Err() == nil
 }
 
-// requestRekey asks for a replacement of outbound, where nil names no outbound
-// SA, at most one attempt at a time, and reports whether it scheduled an attempt.
+// requestRekey is requestRekeyAt at the time of the call
 func (t *tunnel) requestRekey(outbound *esp.OutboundSA, accepted func()) bool {
-	// a replacement already waits to take over, and the session refuses a rekey until the SA it replaces is deleted, so the ask is skipped before it uses the floor, which the ask made once the replacement is canceled needs
-	if t.rekey == nil || staleAsk(t.sas.Load(), outbound) || !t.rekeying.CompareAndSwap(false, true) {
+	return t.requestRekeyAt(outbound, int64(time.Since(t.started)), accepted)
+}
+
+// requestRekeyAt asks for a replacement of outbound, where nil names no outbound
+// SA, at most one attempt at a time, and reports whether it scheduled an attempt.
+// now is nanoseconds since started.
+func (t *tunnel) requestRekeyAt(outbound *esp.OutboundSA, now int64, accepted func()) bool {
+	// a batch or a packet past the sequence mark asks each time, so an ask the floor or a running attempt turns away writes nothing
+	previous := t.askedAt.Load()
+	if t.rekey == nil || now-previous < int64(rekeyAskInterval) || t.rekeying.Load() {
 		return false
 	}
-	now := int64(time.Since(t.started))
-	previous := t.askedAt.Load()
-	if now-previous < int64(rekeyAskInterval) || !t.askedAt.CompareAndSwap(previous, now) {
+	// a replacement already waits to take over, and the session refuses a rekey until the SA it replaces is deleted, so the ask is skipped before it uses the floor, which the ask made once the replacement is canceled needs
+	if staleAsk(t.sas.Load(), outbound) || !t.rekeying.CompareAndSwap(false, true) {
+		return false
+	}
+	if !t.askedAt.CompareAndSwap(previous, now) {
 		t.rekeying.Store(false)
 		return false
 	}
@@ -140,18 +149,20 @@ func staleAsk(state *tunnelSAs, outbound *esp.OutboundSA) bool {
 }
 
 // RFC 7296 section 2.8.1: "To reduce the probability of this happening, the timing of rekeying requests SHOULD be jittered (delayed by a random amount of time after the need for rekeying is noticed)."
-func (t *tunnel) askPastTheMark(outbound *esp.OutboundSA) func() {
+// the first ask waits wait and then a random delay below proactiveRekeyJitter
+// accepted runs once an ask of the returned function completes a rekey, and nil runs nothing
+func (t *tunnel) askPastTheMark(outbound *esp.OutboundSA, wait time.Duration, accepted func()) func() {
 	// nanoseconds since started plus one, so that zero reads as the mark not yet reached
 	var from atomic.Int64
 	return func() {
 		now := int64(time.Since(t.started))
 		at := from.Load()
 		if at == 0 {
-			from.CompareAndSwap(0, now+int64(t.askDelay(proactiveRekeyJitter))+1)
+			from.CompareAndSwap(0, now+int64(wait+t.askDelay(proactiveRekeyJitter))+1)
 			return
 		}
 		if now+1 >= at {
-			t.requestRekey(outbound, nil)
+			t.requestRekeyAt(outbound, now, accepted)
 		}
 	}
 }
@@ -216,7 +227,17 @@ func (t *tunnel) place(child esp.ChildSA, hold bool) error {
 	if err != nil {
 		return err
 	}
-	out.SetRekeyCallback(t.askPastTheMark(out))
+	out.SetRekeyCallback(t.askPastTheMark(out, 0, nil))
+	// RFC 4303 section 3.3.3 has the peer refuse to send past the last sequence number, which a peer that rekeys on time or bytes alone reaches within its rekey interval at a high packet rate
+	// so the inbound SA asks past the mark as the outbound one does, for out, which rekeys nothing once another SA sends in its place
+	var marked atomic.Bool
+	inboundPastTheMark := t.askPastTheMark(out, inboundRekeyWait, func() { marked.Store(true) })
+	in.SetSequenceRekeyCallback(func() bool {
+		if !marked.Load() {
+			inboundPastTheMark()
+		}
+		return marked.Load()
+	})
 	if child.ByteLimit != 0 {
 		var asked atomic.Bool
 		ask := func() bool {

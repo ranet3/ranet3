@@ -36,6 +36,9 @@ const (
 	// proactiveRekeyJitter bounds the random delay of the first ask for a rekey past esp.ProactiveRekeySequence
 	// it is at most a tenth of the time the sequence margin lasts at the highest packet rate one SA carries, and at least three round trips of an exchange across the mesh
 	proactiveRekeyJitter = time.Second
+	// inboundRekeyWait comes before the random delay of an inbound SA's first ask past esp.ProactiveRekeySequence
+	// a peer that counts packets, as RANet3 does, asks within proactiveRekeyJitter of sending past the mark, so its request comes first and the replacement it holds here leaves this end's ask stale rather than crossing it
+	inboundRekeyWait = proactiveRekeyJitter
 )
 
 const (

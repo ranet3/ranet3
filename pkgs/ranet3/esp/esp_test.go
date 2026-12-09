@@ -102,6 +102,87 @@ func TestProactivePacketCountRekey(t *testing.T) {
 	}
 }
 
+// A peer with no packet limit of its own sends until its sequence space runs
+// out, so the inbound SA asks for each packet it commits at or past the mark
+// until the callback accepts an ask, and asks no more once it has. A packet
+// below the mark, one that fails authentication and one the window refuses,
+// before decryption or at its commit, ask nothing, so neither a forgery nor a
+// replay draws an ask. An authenticated packet whose trailer is malformed asks,
+// since the sender spent its number all the same.
+func TestInboundAsksForRekeyPastTheSequenceMark(t *testing.T) {
+	child := testChild(t)
+	child.LocalSPI = child.RemoteSPI
+	out, err := NewOutbound(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := NewInbound(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asks int
+	accept := false
+	in.SetSequenceRekeyCallback(func() bool {
+		asks++
+		return accept
+	})
+	seal := func() []byte {
+		t.Helper()
+		packet, err := out.Seal(nil, NextHeaderIPv4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return packet
+	}
+	open := func(packet []byte) error {
+		_, _, err := in.Open(packet)
+		return err
+	}
+	out.seq.Store(ProactiveRekeySequence - 2)
+	if err := open(seal()); err != nil {
+		t.Fatal(err)
+	}
+	if asks != 0 {
+		t.Fatalf("a packet below the mark asked %d times, want none", asks)
+	}
+	atMark := seal()
+	forged := slices.Clone(atMark)
+	forged[len(forged)-1] ^= 1
+	if err := open(forged); !errors.Is(err, ErrAuthentication) || asks != 0 {
+		t.Fatalf("a forged packet past the mark opened with %v and asked %d times, want ErrAuthentication and none", err, asks)
+	}
+	if err := open(atMark); err != nil || asks != 1 {
+		t.Fatalf("the packet at the mark opened with %v and asked %d times, want once", err, asks)
+	}
+	if err := open(atMark); !errors.Is(err, ErrReplayed) || asks != 1 {
+		t.Fatalf("a replay past the mark opened with %v and drew %d asks in all, want ErrReplayed and one", err, asks)
+	}
+	// a copy in the same batch passes the check before decryption and meets the window at its commit
+	next := seal()
+	results := in.AuthenticateBatchInPlace([][]byte{slices.Clone(next), slices.Clone(next)}, nil)
+	CommitBatch(results)
+	if _, _, err := results[0].Plaintext(); err != nil || asks != 2 {
+		t.Fatalf("the packet after a refused ask opened with %v and drew %d asks in all, want two", err, asks)
+	}
+	if _, _, err := results[1].Plaintext(); !errors.Is(err, ErrReplayed) || asks != 2 {
+		t.Fatalf("its copy committed after it opened with %v and drew %d asks in all, want ErrReplayed and two", err, asks)
+	}
+	// padding out of sequence, under a valid ICV
+	malformed := sealPlaintext(out, []byte{1, 7, 1, NextHeaderIPv4}, uint32(out.seq.Add(1)))
+	if err := open(malformed); !errors.Is(err, ErrTrailer) || asks != 3 {
+		t.Fatalf("an authenticated packet past the mark with a malformed trailer opened with %v and drew %d asks in all, want ErrTrailer and three", err, asks)
+	}
+	accept = true
+	for range 3 {
+		if err := open(seal()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if asks != 4 {
+		t.Fatalf("the packets after an accepted ask drew %d asks in all, want four", asks)
+	}
+}
+
 // Refusing to send is right (RFC 4303 section 3.3.3 forbids reusing a
 // sequence number), but the refusal has to be recognizable, because the
 // caller's answer is to replace the SA rather than to tear the session down.

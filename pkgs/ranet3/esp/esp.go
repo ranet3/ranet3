@@ -105,7 +105,10 @@ type InboundSA struct {
 	byteRekey   bool
 	onByteRekey func() bool
 	onByteSpent func()
-	window      replayWindow
+	// sequenceRekey is set once onSequenceRekey accepted an ask, guarded by mu
+	sequenceRekey   bool
+	onSequenceRekey func() bool
+	window          replayWindow
 }
 
 // SetByteRekeyCallback installs a notification retried until the callback accepts it.
@@ -116,6 +119,12 @@ func (in *InboundSA) SetByteRekeyCallback(fn func() bool) { in.onByteRekey = fn 
 // packet the byte lifetime refuses. It runs with the replay mutex held, so it
 // must not block. Configure it before authenticating concurrently.
 func (in *InboundSA) SetByteSpentCallback(fn func()) { in.onByteSpent = fn }
+
+// SetSequenceRekeyCallback installs a notification called for each packet
+// committed at or past ProactiveRekeySequence until the callback accepts it.
+// It runs with the replay mutex held, so it must not block. Configure it
+// before authenticating concurrently.
+func (in *InboundSA) SetSequenceRekeyCallback(fn func() bool) { in.onSequenceRekey = fn }
 
 // AuthenticatedPacket carries an authentication result until its replay check
 // is committed. Receive workers authenticate in parallel, then the ordered

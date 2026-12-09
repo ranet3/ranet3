@@ -119,6 +119,10 @@ func (p *AuthenticatedPacket) commitLocked() {
 	}
 	// An authenticated malformed trailer still consumes the sequence number.
 	p.sa.window.commit(p.seq)
+	// the sender spent the number whatever the trailer holds
+	if uint64(p.seq) >= ProactiveRekeySequence && !p.sa.sequenceRekey && p.sa.onSequenceRekey != nil {
+		p.sa.sequenceRekey = p.sa.onSequenceRekey()
+	}
 	p.plain, p.nextHeader, p.Err = parseTrailer(p.plain)
 	if p.Err == nil && p.sa.byteLimit != 0 {
 		n := uint64(len(p.datagram))
