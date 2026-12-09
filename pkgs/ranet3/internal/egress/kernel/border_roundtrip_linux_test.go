@@ -672,6 +672,58 @@ func TestBorderRoundTripKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError(t *
 	}
 }
 
+// A dormant table that outlived its owner under the persist flag takes the
+// antispoof filter's write, which leaves the table's flags as they are, and
+// keeps the persist flag the filter's read names. So the filter leaves the
+// table dormant, whose wake nf_tables would refuse for the change to persist,
+// and the write returns no error
+func TestBorderTakenWriteKeepsAnOrphanedPersistentTableDormant(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	const owner, persist = 0x2, 0x4
+	netnstest.EnterEmpty(t)
+	setter, err := nftables.Dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags := uint32(owner | persist | unix.NFT_TABLE_F_DORMANT)
+	made := nftables.Request{Kind: nftables.Command(unix.NFT_MSG_NEWTABLE), Flags: unix.NLM_F_CREATE,
+		Body: nftables.PutAttrBE32(netlink.PutAttrString(nftables.PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_TABLE_NAME, nftables.Table), unix.NFTA_TABLE_FLAGS, flags)}
+	if err := setter.Batch([]nftables.Request{made}); err != nil {
+		_ = setter.Close()
+		if errors.Is(err, unix.EOPNOTSUPP) {
+			t.Skipf("kernel does not support persistent table flags %#x: %v", flags, err)
+		}
+		t.Fatalf("make the table with flags %#x: %v", flags, err)
+	}
+	if err := setter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	be, err := newBorderBackend(nil, egress.BorderRuntime{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = be.Close() })
+	desired, sets, _ := newBorderFilter(overlay(t), entryRuntime(nil), be).desired()
+	if err := be.(*borderTable).Apply(desired, sets); err != nil {
+		t.Errorf("the write in the dormant persistent table returned %v, want it taken and the table left dormant", err)
+	}
+	reader, err := nftables.Dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	// the owner flag goes with its socket where the persist flag keeps the table
+	want := flags &^ owner
+	if tables, err := nftables.Tables(reader, nftables.Table); err != nil || len(tables) != 1 || tables[unix.NFPROTO_INET] != want {
+		t.Errorf("after the write the table is held with %v (%v), want it kept with the flags %#x", tables, err, want)
+	}
+	if read, err := be.Rules(desired, sets); err != nil || read.fault == "" {
+		t.Errorf("after the write the filter reads back with %q (%v), want the persist flag named", read.fault, err)
+	}
+}
+
 // the crash helper of TestBorderRoundTripOutlivesAKilledOwner, which writes the
 // filter in the namespace its environment names and waits to be killed
 func TestBorderCrashHelper(t *testing.T) {
