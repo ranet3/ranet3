@@ -4,7 +4,7 @@
 title: "Sharing a host"
 description: "Sharing a host with other routing daemons, firewalls and VPNs."
 created: 2026-09-12
-updated: 2026-12-09
+updated: 2026-12-10
 order: 110
 ---
 
@@ -942,9 +942,19 @@ chains it makes: the table it makes holds none of their chains, and with the
 flag cleared it bypasses none. A writer's monitor that loses notifications wakes
 that writer's pass at the loss, at each notification it reads until its queue is
 empty, and at the read that finds it empty. One whose read fails subscribes
-again and wakes that writer's pass at the failure and once it has rejoined. No
-writer's write wakes another writer's pass, but for the chain writes above that
-wake the kill switch. Each writer makes the table where it is missing.
+again and wakes that writer's pass at the failure and once it has rejoined.
+nf_tables tells no writer of the close of a socket that owns the table. While
+another program's socket owns it, the monitors of the antispoof filter, the kill
+switch and the translator each read the table's flags once a second, until a
+read finds the table gone or its `owner` flag cleared, and then wake their
+writer's pass. Where that read and the pass succeed, the writer reads the table
+as the close left it within about a second or two of the close, where it would
+otherwise wait for its next retry or periodic pass, at most 30 seconds by
+default. That is an expectation, not a bound: a read of the flags can wait on
+the kernel, up to 10 seconds for each answer, and a read that fails is tried
+again a second later. No writer's write wakes another writer's pass, but for the
+chain writes above that wake the kill switch. Each writer makes the table where
+it is missing.
 
 A writer's rewrite is the transaction that writes its chains and sets whole:
 every write of the translator and of the kill switch, and every write of the
