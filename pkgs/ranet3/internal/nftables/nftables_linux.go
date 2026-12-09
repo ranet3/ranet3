@@ -548,8 +548,10 @@ func (c Contents) RewriteDormant(proto uint8, stale Contents, strays []string) [
 // the table is still dormant, clears the flag in a transaction of its own once
 // read, over those flags with the dormant one cleared, so that it hides no
 // other fault, names none: what the owner holds in the table reads back as
-// written, so the chains the table wakes with run that. It returns written,
-// joined with any failure of its own.
+// written, so the chains the table wakes with run that. The owner's read leaves
+// out the leftovers another writer holds (Unheld), which its write keeps
+// whether nf_tables takes it or not. It returns written, joined with any
+// failure of its own.
 func Wake(conn *Conn, proto uint8, written error, read func(tables map[uint8]uint32) (string, error)) error {
 	if _, unknown := errors.AsType[*CommitUnknown](written); written != nil && !unknown {
 		return written

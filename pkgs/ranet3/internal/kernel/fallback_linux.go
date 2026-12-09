@@ -465,8 +465,8 @@ func (p *netlinkPlatform) unwatchFallback() error {
 // the batch deletes first, and writes it as nftables.Hold.Rewrite does. Where
 // the table is dormant, the write leaves its flags as they are, so a write the
 // host refuses runs none of the table's chains, and the flag is cleared in a
-// transaction of its own once the switch reads back as written
-// (nftables.Wake).
+// transaction of its own once the switch reads back as written, a set of
+// fallbackRetired another writer holds apart (nftables.Wake).
 func (p *netlinkPlatform) writeFallback(s fallbackSets, remake bool) error {
 	conn, err := p.watchFallback()
 	if err != nil {
@@ -499,7 +499,13 @@ func (p *netlinkPlatform) writeFallback(s fallbackSets, remake bool) error {
 		return err
 	}
 	return nftables.Wake(conn, unix.NFPROTO_INET, err, func(tables map[uint8]uint32) (string, error) {
-		read, _, err := faultOver(connReads(conn, s), tables)
+		reads := connReads(conn, s)
+		leftovers := reads.leftovers
+		reads.leftovers = func(tables map[uint8]uint32) ([]nftables.Retired, error) {
+			held, err := leftovers(tables)
+			return nftables.Unheld(held), err
+		}
+		read, _, err := faultOver(reads, tables)
 		return read.fault, err
 	})
 }

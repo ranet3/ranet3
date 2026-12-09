@@ -134,11 +134,13 @@ func readBorder(conn *nftables.Conn, rules []BorderRule, sets borderSets) (chain
 	if err != nil {
 		return chainReadback{}, err
 	}
-	return readBorderOver(conn, rules, sets, tables)
+	return readBorderOver(conn, rules, sets, tables, false)
 }
 
-// readBorderOver is readBorder over tables as nftables.Tables reads them
-func readBorderOver(conn *nftables.Conn, rules []BorderRule, sets borderSets, tables map[uint8]uint32) (chainReadback, error) {
+// readBorderOver is readBorder over tables as nftables.Tables reads them, which
+// where unheld leaves out the leftovers another writer holds, as the read
+// nftables.Wake asks for does (nftables.Unheld)
+func readBorderOver(conn *nftables.Conn, rules []BorderRule, sets borderSets, tables map[uint8]uint32, unheld bool) (chainReadback, error) {
 	contents := borderContents
 	if sets != nil {
 		contents.Elements = sets.elements()
@@ -150,6 +152,9 @@ func readBorderOver(conn *nftables.Conn, rules []BorderRule, sets borderSets, ta
 	leftovers, err := nftables.Leftovers(conn, tables, borderRetired, borderScope)
 	if err != nil {
 		return chainReadback{}, err
+	}
+	if unheld {
+		leftovers = nftables.Unheld(leftovers)
 	}
 	// the fault of a set the pass is refused on, which names what holds it, leads
 	out := chainReadback{fault: cmp.Or(read.Refused, read.Fault), remake: read.Remake(), held: read.Held}
@@ -264,7 +269,8 @@ func intervals(ranges []egress.Range) []nftables.Interval {
 // Where the table is dormant as Apply reads it, the write leaves its flags as
 // they are (nftables.Contents.RewriteDormant), so a write the host refuses runs
 // none of the table's chains, and the flag is cleared in a transaction of its
-// own once the filter's chains and sets read back as written (nftables.Wake).
+// own once the filter's chains and sets read back as written, a chain of
+// borderRetired another writer holds apart (nftables.Wake).
 func (b *borderTable) Apply(rules []BorderRule, sets borderSets) error {
 	contents := borderContents
 	contents.Elements = sets.elements()
@@ -292,7 +298,7 @@ func (b *borderTable) Apply(rules []BorderRule, sets borderSets) error {
 		return err
 	}
 	return nftables.Wake(b.conn, unix.NFPROTO_INET, err, func(tables map[uint8]uint32) (string, error) {
-		read, err := readBorderOver(b.conn, rules, sets, tables)
+		read, err := readBorderOver(b.conn, rules, sets, tables, true)
 		return read.fault, err
 	})
 }

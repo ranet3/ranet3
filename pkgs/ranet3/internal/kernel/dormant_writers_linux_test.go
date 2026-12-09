@@ -96,6 +96,31 @@ func TestSourcedFilterRefusedWritesInADormantTableRunNoChainOfIt(t *testing.T) {
 	}
 }
 
+// A set of fallbackRetired that another writer holds, own4 by a rule of a
+// chain of its own, stays in the table after each write of the kill switch's,
+// which the host takes. It serves no line of the switch's, so it keeps no
+// dormant table dormant: the taken write wakes the table, and the switch names
+// the held set as its fault until the other writer lets go
+func TestNetlinkFallbackTakenWriteWakesADormantTableOverAnEarlierNameAnotherWriterHolds(t *testing.T) {
+	plat := rootRulePlatform(t, "ranetsw0")
+	run := nftRunner(t)
+	if err := plat.writeFallback(fallbackSample, true); err != nil {
+		t.Fatalf("the first write in an awake table: %v", err)
+	}
+	held := fallbackRetired.Sets[0]
+	run(fmt.Sprintf("add set inet %[1]s %[2]s { type ipv4_addr; }; add chain inet %[1]s other; add rule inet %[1]s other ip saddr @%[2]s counter; add table inet %[1]s { flags dormant; }", nftables.Table, held))
+	if err := plat.writeFallback(fallbackSample, true); err != nil {
+		t.Fatalf("the write over the held set %s: %v", held, err)
+	}
+	if listing := run("list", "table", "inet", nftables.Table); strings.Contains(listing, "flags dormant") {
+		t.Errorf("after the taken write of the kill switch over the held set %s the table still lists the dormant flag:\n%s", held, listing)
+	}
+	want := fmt.Sprintf("its set %s is not one the kill switch writes, and chain other holds a rule using it, so it stays until that rule goes", held)
+	if read, err := plat.readFallback(fallbackSample); err != nil || read.fault != want {
+		t.Errorf("after the taken write the switch reads back with %q (%v), want %q", read.fault, err, want)
+	}
+}
+
 // nftRunner runs nft with args, failing t where it fails
 func nftRunner(t *testing.T) func(args ...string) string {
 	t.Helper()

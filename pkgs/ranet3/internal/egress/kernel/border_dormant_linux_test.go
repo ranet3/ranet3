@@ -74,6 +74,42 @@ func TestBorderRefusedWritesInADormantTableRunNoChainOfIt(t *testing.T) {
 	}
 }
 
+// A chain of borderRetired that another writer holds, mesh_entry by a jump of
+// a chain of its own, stays in the table after each write of the antispoof
+// filter's, which the host takes. It runs nothing of the filter's, so it keeps
+// no dormant table dormant: the taken write wakes the table, and the filter
+// names the held chain as its fault until the other writer lets go
+func TestBorderTakenWriteWakesADormantTableOverAnEarlierNameAnotherWriterHolds(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	netnstest.EnterEmpty(t)
+	run := nftRun(t)
+	be, err := newBorderBackend(nil, egress.BorderRuntime{})
+	if err != nil {
+		t.Fatalf("open the antispoof filter's backend: %v", err)
+	}
+	t.Cleanup(func() { _ = be.Close() })
+	rt := borderRuntime(events.New())
+	rt.Tun, rt.Inside = "ranet3", []string{"ranet3", "lo"}
+	desired, sets, _ := newBorderFilter(overlay(t), rt, be).desired()
+	if err := be.(*borderTable).Apply(desired, sets); err != nil {
+		t.Fatalf("the first write in an awake table: %v", err)
+	}
+	held := retiredEntry[0]
+	run(fmt.Sprintf("add chain inet %[1]s %[2]s; add chain inet %[1]s other; add rule inet %[1]s other jump %[2]s; add table inet %[1]s { flags dormant; }", nftables.Table, held))
+	if err := be.(*borderTable).Apply(desired, sets); err != nil {
+		t.Fatalf("the write over the held chain %s: %v", held, err)
+	}
+	if listing := run("list", "table", "inet", nftables.Table); strings.Contains(listing, "flags dormant") {
+		t.Errorf("after the taken write of the antispoof filter over the held chain %s the table still lists the dormant flag:\n%s", held, listing)
+	}
+	want := fmt.Sprintf("its chain %s is not one the filter writes, and chain other holds a rule going to it, so it stays until that rule goes", held)
+	if read, err := be.Rules(desired, sets); err != nil || read.fault != want {
+		t.Errorf("after the taken write the filter reads back with %q (%v), want %q", read.fault, err, want)
+	}
+}
+
 // watchPort is the port the loopback's datagrams go to, which another
 // writer's chain counts
 const watchPort = 9
