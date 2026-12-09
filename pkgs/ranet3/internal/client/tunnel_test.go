@@ -9,8 +9,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -436,6 +438,9 @@ type handlerSession struct {
 	failed        []error
 	rekeyResults  []error
 	rekeySkips    int
+	// the inbound SA's report of the peer's last sequence number, kept apart from the outbound and byte reports in spent
+	inSpent   []uint32
+	inSerials []uint64
 }
 
 func (h *handlerSession) RekeyChildProactively() error {
@@ -464,6 +469,10 @@ func (h *handlerSession) ChildSequenceSpent(spi uint32, serial uint64) {
 
 func (h *handlerSession) ChildBytesSpent(spi uint32, serial uint64) {
 	h.spent, h.spentSerials = append(h.spent, spi), append(h.spentSerials, serial)
+}
+
+func (h *handlerSession) ChildInboundSequenceSpent(spi uint32, serial uint64) {
+	h.inSpent, h.inSerials = append(h.inSpent, spi), append(h.inSerials, serial)
 }
 
 func (h *handlerSession) ChildFailed(err error) { h.failed = append(h.failed, err) }
@@ -1168,6 +1177,136 @@ func TestInboundAskPastTheSequenceMarkComesAfterTheSenders(t *testing.T) {
 				t.Fatalf("the receiver asked for %d rekeys %s after its first packet past the sequence mark, want one", sess.asked, due)
 			}
 		}))
+	}
+}
+
+// RFC 7296 section 2.8: "If an SA has expired or is about to expire and rekeying attempts using the mechanisms described here fail, an implementation MUST close the IKE SA and any associated Child SAs and then MAY start new ones."
+// an inbound SA that commits the peer's last sequence number tells the session which Child SA it was, through the entry of its own and not the outbound or byte one, whose log lines speak of this end's sending, and the number before it and a replay of it tell the session nothing
+func TestInboundSATakingTheLastSequenceNumberReportsItsChildSA(t *testing.T) {
+	child := tunnelChild(1)
+	child.Serial = 5
+	sess := &handlerSession{}
+	tun, err := sessionTunnel(sess, child, esp.DefaultReplayWindow, func(error) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun.launchAsk = func(ask func()) { ask() }
+	peer := remoteSA(t, child)
+	// two reservations, each of which fits an int on a 32-bit build, leave the peer's next packet at 2^32-2
+	for _, n := range []int{math.MaxInt32, math.MaxInt32 - 1} {
+		if _, err := peer.ReserveSequenceRange(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := tun.sas.Load().inbound[child.LocalSPI]
+	seal := func() []byte {
+		t.Helper()
+		packet, err := peer.Seal(nil, esp.NextHeaderIPv4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return packet
+	}
+	open := func(packet []byte) error {
+		_, _, err := in.Open(packet)
+		return err
+	}
+	if err := open(seal()); err != nil || len(sess.inSpent) != 0 || len(sess.spent) != 0 {
+		t.Fatalf("the peer's packet before its last opened with %v and reported %08x spent through the inbound entry and %08x through the others, want it open and none spent", err, sess.inSpent, sess.spent)
+	}
+	last := seal()
+	if err := open(last); err != nil || !slices.Equal(sess.inSpent, []uint32{child.LocalSPI}) || !slices.Equal(sess.inSerials, []uint64{child.Serial}) || len(sess.spent) != 0 {
+		t.Fatalf("the peer's last packet opened with %v and reported %08x spent with serials %v through the inbound entry and %08x through the outbound and byte ones, want it open and %08x with %d through the inbound entry alone", err, sess.inSpent, sess.inSerials, sess.spent, child.LocalSPI, child.Serial)
+	}
+	if err := open(last); !errors.Is(err, esp.ErrReplayed) || len(sess.inSpent) != 1 || len(sess.spent) != 0 {
+		t.Fatalf("a replay of the peer's last packet opened with %v and left %08x reported spent through the inbound entry and %08x through the others, want ErrReplayed and the one inbound report", err, sess.inSpent, sess.spent)
+	}
+}
+
+// RFC 7296 section 2.8: "If an SA has expired or is about to expire and rekeying attempts using the mechanisms described here fail, an implementation MUST close the IKE SA and any associated Child SAs and then MAY start new ones."
+// a running session's inbound SA passes the sequence mark, the rekey it asks for fails and the IKE SA stays, as section 1.3.1 asks, and the peer's last sequence number then closes the IKE SA
+func TestInboundSequenceExhaustionClosesTheIKESAAfterFailedRekey(t *testing.T) {
+	p := dialRestoredSpent(t, 0)
+	close(p.refuse)
+	child := p.answerer.Child()
+	refused := errors.New("the answering end's dataplane refuses the Child SA")
+	refusedInstall := make(chan struct{})
+	var refuseOnce sync.Once
+	p.answerer.SetChildHandler(func(esp.ChildSA) error {
+		refuseOnce.Do(func() { close(refusedInstall) })
+		return refused
+	})
+	asks := make(chan bool, 1)
+	rekey := p.tun.rekey
+	p.tun.rekey = func() bool {
+		completed := rekey()
+		select {
+		case asks <- completed:
+		default:
+		}
+		return completed
+	}
+	p.tun.askJitter = func(time.Duration) time.Duration { return 0 }
+	peer := remoteSA(t, child)
+	in := p.tun.sas.Load().inbound[child.LocalSPI]
+	open := func() error {
+		t.Helper()
+		packet, err := peer.Seal(nil, esp.NextHeaderIPv4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = in.Open(packet)
+		return err
+	}
+	// three reservations of 2^30 and the rest up to one short of the mark, each of which fits an int on a 32-bit build, so the peer's next packet is the first past the mark
+	for range 3 {
+		if _, err := peer.ReserveSequenceRange(1 << 30); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := peer.ReserveSequenceRange(int(esp.ProactiveRekeySequence - 3<<30 - 1)); err != nil {
+		t.Fatal(err)
+	}
+	// the first packet past the mark starts the inbound SA's wait, and the first once inboundRekeyWait has passed asks
+	if err := open(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(inboundRekeyWait)
+	if err := open(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case completed := <-asks:
+		if completed {
+			t.Fatal("the rekey asked for past the inbound sequence mark completed, want it refused")
+		}
+	case <-time.After(restoredSpentWait):
+		t.Fatal("the inbound SA past the sequence mark asked for no rekey")
+	}
+	select {
+	case <-refusedInstall:
+	default:
+		t.Fatal("the rekey asked for past the inbound sequence mark ended before its Child SA reached the dataplane")
+	}
+	select {
+	case err := <-p.ended:
+		t.Fatalf("the session ended with %v after a failed rekey and before the peer's last sequence number", err)
+	default:
+	}
+	// the peer's next packet carries its last sequence number
+	if _, err := peer.ReserveSequenceRange(int(0xfffffffd - esp.ProactiveRekeySequence)); err != nil {
+		t.Fatal(err)
+	}
+	if err := open(); err != nil {
+		t.Fatalf("the peer's last packet: %v", err)
+	}
+	select {
+	case err := <-p.ended:
+		if err == nil || !strings.Contains(err.Error(), "ran out of sequence numbers before a rekey replaced it") {
+			t.Errorf("the session ended with %v, want its spent Child SA closing the IKE SA", err)
+		}
+	case <-time.After(restoredSpentWait):
+		t.Fatal("the session went on with the peer's last sequence number taken and its rekey failed")
 	}
 }
 

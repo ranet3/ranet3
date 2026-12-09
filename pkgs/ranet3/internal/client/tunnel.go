@@ -41,6 +41,8 @@ type tunnel struct {
 	rekey        func() bool
 	// spent tells the session the outbound SA named by its inbound SPI and serial has run out of sequence numbers
 	spent func(uint32, uint64)
+	// inboundSpent tells the session the inbound SA named by its SPI and serial took the last sequence number its peer can send
+	inboundSpent func(uint32, uint64)
 	// byteSpent tells the session the Child SA named by its inbound SPI and serial refused a packet past its byte lifetime, in either direction
 	byteSpent func(uint32, uint64)
 	// failed tells the session a reservation was refused for a reason that ends it
@@ -178,6 +180,7 @@ func (t *tunnel) askDelay(bound time.Duration) time.Duration {
 type tunnelSession interface {
 	RekeyChildIfReady() (bool, error)
 	ChildSequenceSpent(uint32, uint64)
+	ChildInboundSequenceSpent(uint32, uint64)
 	ChildFailed(error)
 	SetChildHandler(func(esp.ChildSA) error)
 	SetChildRetireHandler(func(uint32) error)
@@ -202,6 +205,7 @@ func sessionTunnel(sess tunnelSession, child esp.ChildSA, replayWindow uint32, r
 		return started
 	}
 	t.spent = sess.ChildSequenceSpent
+	t.inboundSpent = sess.ChildInboundSequenceSpent
 	t.byteSpent = sess.ChildBytesSpent
 	t.failed = sess.ChildFailed
 	if err := t.install(child); err != nil {
@@ -237,6 +241,12 @@ func (t *tunnel) place(child esp.ChildSA, hold bool) error {
 			inboundPastTheMark()
 		}
 		return marked.Load()
+	})
+	// an inbound SA that took the peer's last sequence number has expired as an outbound one out of numbers has, so it tells the session, which closes the IKE SA once no rekey runs to replace the SA, as RFC 7296 section 2.8 asks
+	in.SetSequenceSpentCallback(func() {
+		if t.inboundSpent != nil {
+			t.inboundSpent(child.LocalSPI, child.Serial)
+		}
 	})
 	if child.ByteLimit != 0 {
 		var asked atomic.Bool
