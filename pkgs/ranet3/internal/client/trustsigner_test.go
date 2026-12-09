@@ -111,6 +111,45 @@ func TestReloadReplacingUnlistedStoredSignerEndsTheReport(t *testing.T) {
 	}
 }
 
+// A refused reload leaves the unlisted stored signer's snapshot in force and warns of it again
+func TestRefusedReloadUnderUnlistedStoredSignerWarns(t *testing.T) {
+	f := localTrustFixtureOf(t)
+	proof, key := unlistedStore(t, f)
+	start, _, err := loadStartTrust(f.cfg, f.dir, syncedTrustStore)
+	if err != nil || start.Row != trustdoc.D22 {
+		t.Fatalf("start on an unlisted stored signer: row %s, %v", start.Row, err)
+	}
+	signed, _ := signedBy(t, atHeight(f, 6), f.oldPrivate, f.oldKey)
+	if err := os.WriteFile(f.cfg.Auth.Trust, signed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	logged := trustLog(t)
+	refused, err := LoadTrust(f.cfg, f.dir, start.Record, start.Held, nil)
+	if err != nil || refused.Row != trustdoc.D23 || refused.Applies {
+		t.Fatalf("reload of a successor with another parent: row %s, applies %t, %v", refused.Row, refused.Applies, err)
+	}
+	wantUnlistedWarning(t, logged, f, trustdoc.D23, proof, key)
+}
+
+// Declaring an unlisted stored signer compromised at the height of a valid file lets that file recover the store, lower as
+// it is, and ends the report
+func TestRevokingUnlistedStoredSignerRecoversTheStore(t *testing.T) {
+	f := localTrustFixtureOf(t)
+	_, key := unlistedStore(t, f)
+	f.cfg.Auth.Revoked = []config.RevokedKey{{Key: base64.StdEncoding.EncodeToString(key.DER), Height: 1}}
+	logged := trustLog(t)
+	result, _, err := loadStartTrust(f.cfg, f.dir, syncedTrustStore)
+	if err != nil || result.Row != trustdoc.D9 || result.Prepared == nil || result.Prepared.Verified.Digest != f.firstProof.Digest {
+		t.Fatalf("start revoking the unlisted stored signer: row %s, %v", result.Row, err)
+	}
+	if encoded := statusJSON(t, result, f.cfg); strings.Contains(encoded, "stored_signer_status") {
+		t.Fatalf("status after the recovery still reports the signer: %s", encoded)
+	}
+	if warned := logged.records(t, unlistedSigner); len(warned) != 0 {
+		t.Fatalf("recovery warned of an unlisted signer: %v", warned)
+	}
+}
+
 // A stored signer that auth.authority or the compromised keys name is not reported
 func TestListedStoredSignerIsNotReported(t *testing.T) {
 	for _, tc := range []struct {
