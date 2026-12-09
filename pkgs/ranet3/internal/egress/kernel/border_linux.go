@@ -108,8 +108,8 @@ func (b *borderTable) generation() uint32 {
 
 // Rules counts the filter among the table's holders where it finds any of
 // the filter's chains or sets, as a start that takes them over keeps them
-func (b *borderTable) Rules(rules []BorderRule, sets borderSets) (chainReadback, error) {
-	read, err := readBorder(b.conn, rules, sets)
+func (b *borderTable) Rules(rules []BorderRule, sets borderSets, last ...BorderRule) (chainReadback, error) {
+	read, err := readBorder(b.conn, rules, sets, last...)
 	if err == nil && read.held {
 		err = b.holder.Found(b.conn)
 	}
@@ -128,19 +128,20 @@ func (b *borderTable) Read([]BorderRule) (chainReadback, error) {
 }
 
 // readBorder reads the filter's chains and sets back, each chain's lines
-// against rules and each set's elements against sets where it is not nil
-func readBorder(conn *nftables.Conn, rules []BorderRule, sets borderSets) (chainReadback, error) {
+// against rules and each set's elements against sets where it is not nil, and
+// the same dump against last where it is given
+func readBorder(conn *nftables.Conn, rules []BorderRule, sets borderSets, last ...BorderRule) (chainReadback, error) {
 	tables, err := nftables.Tables(conn, nftables.Table)
 	if err != nil {
 		return chainReadback{}, err
 	}
-	return readBorderOver(conn, rules, sets, tables, false)
+	return readBorderOver(conn, rules, sets, tables, false, last...)
 }
 
 // readBorderOver is readBorder over tables as nftables.Tables reads them, which
 // where unheld leaves out the leftovers another writer holds, as the read
 // nftables.Wake asks for does (nftables.Unheld)
-func readBorderOver(conn *nftables.Conn, rules []BorderRule, sets borderSets, tables map[uint8]uint32, unheld bool) (chainReadback, error) {
+func readBorderOver(conn *nftables.Conn, rules []BorderRule, sets borderSets, tables map[uint8]uint32, unheld bool, last ...BorderRule) (chainReadback, error) {
 	contents := borderContents
 	if sets != nil {
 		contents.Elements = sets.elements()
@@ -163,6 +164,15 @@ func readBorderOver(conn *nftables.Conn, rules []BorderRule, sets borderSets, ta
 	}
 	for _, rule := range read.Rules {
 		out.rules = append(out.rules, Installed{Spec: rule.Spec, Chain: rule.Chain, Counted: rule.Counted, Packets: rule.Packets, Bytes: rule.Bytes})
+	}
+	// the same dump judged against the last pass's rules, a fault of the
+	// table, a set or a leftover being theirs as much as rules'
+	if last != nil {
+		if out.lastFault = out.fault; out.lastFault == "" {
+			if out.lastFault, err = borderRulesFault(last, read.Rules); err != nil {
+				return chainReadback{}, err
+			}
+		}
 	}
 	if rules != nil && out.fault == "" {
 		if out.fault, err = borderRulesFault(rules, read.Rules); err != nil {

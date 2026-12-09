@@ -370,6 +370,54 @@ func TestBorderRoundTripPutsBackWhatAnotherWriterChanged(t *testing.T) {
 // namespace it writes the filter in
 const borderCrashNamespace = "RANET3_BORDER_CRASH_NAMESPACE"
 
+// A read given the rules the last pass read back ready judges the same dump
+// against them too: chains written for those rules read back otherwise
+// against new rules alone, and a set another writer flushed beside chains as
+// written, chains another writer changed since or a table another writer
+// deleted read back otherwise against both, a fault of the table or a set
+// counting against the last ready rules as much as one of the chains
+func TestBorderRoundTripJudgesOneReadAgainstTheLastReadyRulesToo(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	netnstest.EnterEmpty(t)
+	run := nftRun(t)
+	be, err := newBorderBackend(nil, egress.BorderRuntime{})
+	if err != nil {
+		t.Fatalf("open the antispoof filter's backend: %v", err)
+	}
+	f, err := startBorderFilter(overlay(t, "198.18.0.0/15", "3fff::/20"), entryRuntime(nil), be)
+	if err != nil {
+		t.Fatalf("start the antispoof filter: %v", err)
+	}
+	t.Cleanup(func() { _ = f.finish() })
+	last, sets, _ := f.desired()
+	f.config.Store(overlay(t, "198.18.0.0/15"))
+	rules, _, _ := f.desired()
+	if read, err := be.Rules(last, sets); err != nil || read.fault != "" || read.lastFault != "" {
+		t.Fatalf("the chains as written read fault %q and against no earlier rules %q (%v), want neither", read.fault, read.lastFault, err)
+	}
+	if read, err := be.Rules(rules, sets, last...); err != nil || read.fault == "" || read.lastFault != "" {
+		t.Errorf("the chains as written read against new rules fault %q and against the earlier rules %q (%v), want the first alone", read.fault, read.lastFault, err)
+	}
+	run("flush", "set", "inet", nftables.Table, ownedSet+"4")
+	if read, err := be.Rules(rules, sets, last...); err != nil || read.fault == "" || read.lastFault == "" {
+		t.Errorf("a set another writer flushed beside the chains as written reads against new rules fault %q and against the earlier rules %q (%v), want both", read.fault, read.lastFault, err)
+	}
+	run("add", "element", "inet", nftables.Table, ownedSet+"4", "{ 192.0.2.7 }")
+	if read, err := be.Rules(rules, sets, last...); err != nil || read.fault == "" || read.lastFault != "" {
+		t.Fatalf("the set put back as written reads against new rules fault %q and against the earlier rules %q (%v), want the first alone", read.fault, read.lastFault, err)
+	}
+	run("insert", "rule", "inet", nftables.Table, BorderChain, "accept")
+	if read, err := be.Rules(rules, sets, last...); err != nil || read.fault == "" || read.lastFault == "" {
+		t.Errorf("chains another writer changed read against new rules fault %q and against the earlier rules %q (%v), want both", read.fault, read.lastFault, err)
+	}
+	run("delete", "table", "inet", nftables.Table)
+	if read, err := be.Rules(rules, sets, last...); err != nil || read.fault == "" || read.lastFault == "" {
+		t.Errorf("a table another writer deleted reads against new rules fault %q and against the earlier rules %q (%v), want both", read.fault, read.lastFault, err)
+	}
+}
+
 // entrySets is sets of each kind in both families, for a filter whose sets a
 // readback can find flushed
 func entrySets(*egress.Border) egress.BorderSets {

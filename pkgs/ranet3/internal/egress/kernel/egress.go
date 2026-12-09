@@ -542,6 +542,11 @@ type chainReadback struct {
 	// which no rule this package writes has
 	rules []Installed
 	fault string
+	// lastFault is, for a read of the antispoof filter's chains given the
+	// rules the last pass read back ready, how the same read differs from
+	// those rules, as fault is how it differs from the rules asked for. It is
+	// empty where no such rules were given.
+	lastFault string
 	// flag is the fault of a flag other than dormant another writer gave the
 	// table, which the translator's write is refused for and which fault
 	// starts with in every family. Its text names every flag the table holds.

@@ -585,6 +585,58 @@ func TestPfBorderRewritesEveryAnchorThatReadsBackOtherwise(t *testing.T) {
 	}
 }
 
+// A read given the rules the last pass read back ready judges the same read of
+// the anchor against them too: an anchor the filter wrote for those rules reads
+// back otherwise against new rules alone, one whose table another writer
+// flushed beside rules as written, one another writer changed since or one the
+// parsers cannot read reads back otherwise against both, and a read given no
+// earlier rules judges none
+func TestPfBorderJudgesOneReadAgainstTheLastReadyRulesToo(t *testing.T) {
+	f, p, _ := pfFilter(t, nil, gateway(t), gatewaySets)
+	last, sets, _ := f.desired()
+	// the new rules leave out the last ready rules' first
+	rules := slices.Clone(last[1:])
+	reads := func() int {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return strings.Count(strings.Join(p.calls, " "), "Read")
+	}
+	p.mu.Lock()
+	tables := slices.Clone(p.tables)
+	carved := slices.IndexFunc(tables, func(table pf.Table) bool { return table.Name == pfCarvedTable })
+	p.mu.Unlock()
+	if carved < 0 {
+		t.Fatalf("the anchor holds no table %s, of the carved sets", pfCarvedTable)
+	}
+	for _, step := range []struct {
+		name         string
+		change       func(p *fakePF)
+		rules, last  []BorderRule
+		fault, older bool
+	}{
+		{name: "the anchor as written, read against the same rules", rules: last, last: nil},
+		{name: "the anchor as written, read against new rules", rules: rules, last: last, fault: true},
+		{name: "a table another writer flushed, the rules as written", change: func(p *fakePF) { p.tables[carved].Prefixes = nil }, rules: rules, last: last, fault: true, older: true},
+		{name: "a rule another writer changed", change: func(p *fakePF) { p.tables, p.rules[0].Rule.Quick = slices.Clone(tables), false }, rules: rules, last: last, fault: true, older: true},
+		{name: "a rule another writer changed, no earlier rules given", rules: rules, last: nil, fault: true},
+		{name: "an anchor the parsers cannot read", change: func(p *fakePF) { p.unreadable = true }, rules: rules, last: last, fault: true, older: true},
+	} {
+		if step.change != nil {
+			p.mu.Lock()
+			step.change(p)
+			p.mu.Unlock()
+		}
+		before := reads()
+		read, err := f.be.Rules(step.rules, sets, step.last...)
+		if err != nil || (read.fault != "") != step.fault || (read.lastFault != "") != step.older {
+			t.Errorf("%s: the read finds fault %q and against the earlier rules %q (%v), want a fault %v and one against the earlier rules %v", step.name, read.fault, read.lastFault, err, step.fault, step.older)
+		}
+		if got := reads() - before; got != 1 {
+			t.Errorf("%s: the read read the anchor %d times, want once", step.name, got)
+		}
+	}
+}
+
 // the readback's fault names what it read: another interface, and a label of
 // another class at a place
 func TestPfBorderNamesWhatItReadOtherwise(t *testing.T) {

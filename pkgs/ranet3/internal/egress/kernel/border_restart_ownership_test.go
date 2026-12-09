@@ -23,12 +23,12 @@ type abortBorderRead struct {
 	failure error
 }
 
-func (b *abortBorderRead) Rules(rules []BorderRule, sets borderSets) (chainReadback, error) {
+func (b *abortBorderRead) Rules(rules []BorderRule, sets borderSets, last ...BorderRule) (chainReadback, error) {
 	b.reads++
 	if b.reads == 2 {
 		return chainReadback{}, b.failure
 	}
-	return b.borderBackend.Rules(rules, sets)
+	return b.borderBackend.Rules(rules, sets, last...)
 }
 
 func TestBorderStartLeavesPriorLayoutAfterAbort(t *testing.T) {

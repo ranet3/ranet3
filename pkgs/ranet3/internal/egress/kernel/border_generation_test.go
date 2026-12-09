@@ -44,8 +44,8 @@ func (c *countedBorder) generation() uint32 {
 
 // Rules reads the host and then takes during, as a dump misses a transaction
 // that commits after it read
-func (c *countedBorder) Rules(rules []BorderRule, sets borderSets) (chainReadback, error) {
-	read, err := c.fakeBorder.Rules(rules, sets)
+func (c *countedBorder) Rules(rules []BorderRule, sets borderSets, last ...BorderRule) (chainReadback, error) {
+	read, err := c.fakeBorder.Rules(rules, sets, last...)
 	if during := c.during; during != nil {
 		c.during = nil
 		during()

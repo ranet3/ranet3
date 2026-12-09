@@ -1234,6 +1234,69 @@ func TestPfBorderRestoresItsAnchor(t *testing.T) {
 	}
 }
 
+// A reload that changes the rules judges its one read of the anchor against
+// the last ready rules too, on the real pf: an anchor the filter wrote for
+// them reads back otherwise against the new rules alone, so the reload's pass
+// rewrites it with the filter ready throughout, and an anchor another writer
+// changed reads back otherwise against both, so the reload's pass reads the
+// filter not ready before its write and ready after it. The passes run with
+// no run goroutine, so no sweep reads the change first.
+func TestPfBorderReloadJudgesOneReadAgainstTheLastReadyRules(t *testing.T) {
+	requirePF(t)
+	mesh := newPFUTUN(t)
+	mesh.owned(t)
+	bus := events.New()
+	f, err := NewBorderFilter(overlay(t, "192.0.2.0/24", "3fff:10::/32"), pfRuntime(mesh.name, t.TempDir(), bus))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f == nil {
+		t.Fatal("no filter runs where overlay is written")
+	}
+	t.Cleanup(func() {
+		if err := f.finish(); err != nil {
+			t.Errorf("the filter's stop: %v", err)
+		}
+	})
+	if stats := f.Stats(); !stats.Ready {
+		t.Fatalf("the first pass reads not ready (%q)", stats.Unready)
+	}
+	for _, step := range []struct {
+		name   string
+		change func()
+		next   *egress.Border
+		// older is whether the read finds the anchor otherwise than the last ready rules too
+		older bool
+		moves []string
+	}{
+		{name: "the anchor as written", next: overlay(t, "192.0.2.0/24")},
+		{name: "the anchor another writer changed", change: func() { pfLoad(t, pfAnchor, "block drop in quick on "+mesh.name+" all\n") },
+			next: overlay(t, "192.0.2.0/24", "3fff:10::/32"), older: true, moves: []string{"false", "true"}},
+	} {
+		if step.change != nil {
+			step.change()
+		}
+		last, sets, _ := f.desired()
+		f.config.Store(step.next)
+		rules, _, _ := f.desired()
+		read, err := f.be.Rules(rules, sets, last...)
+		if err != nil || read.fault == "" || (read.lastFault != "") != step.older {
+			t.Errorf("%s: the read finds fault %q and against the last ready rules %q (%v), want a fault, and one against the last ready rules %v", step.name, read.fault, read.lastFault, err, step.older)
+		}
+		mark := len(readyMoves(bus))
+		f.trigger = "reload"
+		if err := f.reconcile(); err != nil {
+			t.Fatalf("%s: the reload's pass: %v", step.name, err)
+		}
+		if got := readyMoves(bus)[mark:]; !slices.Equal(got, step.moves) {
+			t.Errorf("%s: the reload's pass moved readiness %q, want %q", step.name, got, step.moves)
+		}
+		if stats := f.Stats(); !stats.Ready {
+			t.Errorf("%s: after the reload's pass the filter reads not ready (%q)", step.name, stats.Unready)
+		}
+	}
+}
+
 // a stop empties the anchor and the record, gives the reference back, and
 // leaves pf running as it found it
 func TestPfBorderWithdrawsOnStop(t *testing.T) {

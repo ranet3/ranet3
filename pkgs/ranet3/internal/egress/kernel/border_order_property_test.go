@@ -122,12 +122,12 @@ type orderFake struct {
 	landed func(string)
 }
 
-func (b *orderFake) Rules(rules []BorderRule, sets borderSets) (chainReadback, error) {
+func (b *orderFake) Rules(rules []BorderRule, sets borderSets, last ...BorderRule) (chainReadback, error) {
 	if during := b.during; during != nil {
 		b.during = nil
 		during()
 	}
-	return b.fakeBorder.Rules(rules, sets)
+	return b.fakeBorder.Rules(rules, sets, last...)
 }
 
 func (b *orderFake) Fill(rules []BorderRule, was, sets borderSets) error {

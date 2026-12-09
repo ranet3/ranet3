@@ -74,7 +74,7 @@ func orderTake(n *atomic.Int32) bool {
 	}
 }
 
-func (b *orderBackend) Rules(rules []BorderRule, sets borderSets) (chainReadback, error) {
+func (b *orderBackend) Rules(rules []BorderRule, sets borderSets, last ...BorderRule) (chainReadback, error) {
 	defer b.read.Store(true)
 	if d := b.holdRules.Swap(0); d > 0 {
 		if b.filled.Load() {
@@ -88,7 +88,7 @@ func (b *orderBackend) Rules(rules []BorderRule, sets borderSets) (chainReadback
 		}
 		return chainReadback{}, fmt.Errorf("dump rules: %w", netlink.ErrDumpInterrupted)
 	}
-	return b.borderBackend.Rules(rules, sets)
+	return b.borderBackend.Rules(rules, sets, last...)
 }
 
 func (b *orderBackend) Fill(rules []BorderRule, was, sets borderSets) error {

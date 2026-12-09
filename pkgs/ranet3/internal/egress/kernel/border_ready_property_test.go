@@ -114,7 +114,10 @@ func borderPassAfter(now borderStep, desired []BorderRule) (log, chain []string,
 // Over a run of passes on a host drawn anew for each, the antispoof filter lists,
 // rewrites and reads back as borderPassAfter does, leaves the host holding the
 // model's chain, and reports the model's readiness and reason in Stats and
-// in an antispoof.ready event, recorded only on a change.
+// in an antispoof.ready event, recorded only on a change. A pass that rewrites
+// what the pass before it read back ready reads another writer's change, and
+// reports the filter not ready before the rewrite, as the change's own pass
+// would.
 func TestBorderReadinessFollowsWhatThePassReadBack(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		be := &fakeBorder{}
@@ -146,8 +149,18 @@ func TestBorderReadinessFollowsWhatThePassReadBack(t *testing.T) {
 			if stats := f.Stats(); stats.Ready != wantReady || stats.Unready != unready || stats.Installed != installed {
 				ht.Fatalf("over %+v the pass reports ready %v (%q) over %d rules, want ready %v (%q) over %d", now, stats.Ready, stats.Unready, stats.Installed, wantReady, unready, installed)
 			}
-			if wantReady == ready && len(calls) != told || wantReady != ready && !slices.Equal(calls[told:], []string{strconv.FormatBool(wantReady)}) {
-				ht.Fatalf("over %+v readiness moved %q after %v, want only a change to %v", now, calls[told:], ready, wantReady)
+			var moves []string
+			switch {
+			case ready && slices.Contains(log, "apply"):
+				moves = []string{"false"}
+				if wantReady {
+					moves = append(moves, "true")
+				}
+			case wantReady != ready:
+				moves = []string{strconv.FormatBool(wantReady)}
+			}
+			if got := calls[told:]; !slices.Equal(got, moves) {
+				ht.Fatalf("over %+v readiness moved %q after %v, want %q", now, got, ready, moves)
 			}
 			ready = wantReady
 		}
