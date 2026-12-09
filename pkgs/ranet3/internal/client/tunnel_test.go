@@ -1109,7 +1109,7 @@ func testInboundSAPastTheSequenceMarkAsksAgainAfterARefusal(t *testing.T) {
 }
 
 // a peer that counts packets, as RANet3 does, asks within proactiveRekeyJitter of sending past the sequence mark, and an inbound SA's first ask past it waits inboundRekeyWait and then its own draw below proactiveRekeyJitter
-// so whatever the two ends draw, the sender asks first, and the replacement its request has the receiver hold leaves the receiver's ask stale rather than crossing it
+// so whatever the two ends draw, the sender asks first
 func TestInboundAskPastTheSequenceMarkComesAfterTheSenders(t *testing.T) {
 	for _, draws := range [][2]time.Duration{{proactiveRekeyJitter - time.Nanosecond, 0}, {0, proactiveRekeyJitter - time.Nanosecond}} {
 		sent, received := draws[0], draws[1]
