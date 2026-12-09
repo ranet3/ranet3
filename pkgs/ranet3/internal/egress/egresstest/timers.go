@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -218,7 +219,13 @@ func (r *rows) timerClosing(t *testing.T) {
 // its FIN while the leaf's final ACK is lost. It then retransmits the server's
 // FIN and waits for the server to take the leaf's final ACK, checking the flow
 // at each crossing. It holds the backend to the phase and the timer its arm
-// records (Arm.ReorderedClose) exactly, so a change either way fails.
+// records (Arm.ReorderedClose) exactly, so a change either way fails. For
+// the retransmission the leaf's path carries the next final ACK alone and
+// loses each after it. The leaf answers each FIN that reaches it, the server's
+// stack retransmits its FIN on its own timer, and hand judges each of the
+// leaf's packets only when it reads it, so final ACKs sent while the path lost
+// them can still be on their way, and a second one would reach the server
+// after the first closed it and draw a reset, which takes the entry to CLOSE.
 func (r *rows) timerReordered(t *testing.T) {
 	to := netip.AddrPortFrom(r.family.Server, reorderedPort)
 	leaf, server := r.connect(t, listen(t, r.network.Server, to), to, netip.AddrPort{})
@@ -239,7 +246,7 @@ func (r *rows) timerReordered(t *testing.T) {
 	if !ok {
 		t.Fatalf("no segment from %s to %s reached the exit", from, to)
 	}
-	release := r.withhold(t, from, to)
+	carryOne := r.withhold(t, from, to)
 	began := time.Now()
 	if err := server.CloseWrite(); err != nil {
 		t.Fatal(err)
@@ -297,6 +304,9 @@ func (r *rows) timerReordered(t *testing.T) {
 	for attempt := range 2 {
 		mark := len(r.network.Back())
 		handed := r.exit.handedCount()
+		if attempt == 1 {
+			carryOne()
+		}
 		began = time.Now()
 		sendFIN()
 		retransmitted := func(packet []byte) bool {
@@ -314,7 +324,6 @@ func (r *rows) timerReordered(t *testing.T) {
 		}
 		t.Logf("after the server's retransmitted FIN: %s left, %s", got.Left, got.Phase)
 		if attempt == 0 {
-			release()
 			continue
 		}
 		acknowledgedFIN := func(packet []byte) bool {
@@ -500,23 +509,27 @@ func (r *rows) acknowledged(t *testing.T, back, handed int, leaf, server netip.A
 }
 
 // withhold has the leaf's path lose each TCP segment from from, restricted
-// to the destination to when to is valid, until release or test cleanup
-func (r *rows) withhold(t *testing.T, from, to netip.AddrPort) func() {
+// to the destination to when to is valid, until test cleanup, and answers what
+// has the path carry the next such segment and lose each after it
+func (r *rows) withhold(t *testing.T, from, to netip.AddrPort) (carryOne func()) {
 	set := func(withheld func(packet []byte) bool) {
 		r.exit.mu.Lock()
 		defer r.exit.mu.Unlock()
 		r.exit.withheld = withheld
 	}
-	set(func(packet []byte) bool {
+	lose := func(packet []byte) bool {
 		p, ok := parse(packet)
 		if !ok || p.protocol != syscall.IPPROTO_TCP || p.src != from.Addr() || len(p.payload) < 4 || binary.BigEndian.Uint16(p.payload) != from.Port() {
 			return false
 		}
 		return !to.IsValid() || p.dst == to.Addr() && binary.BigEndian.Uint16(p.payload[2:]) == to.Port()
-	})
-	release := func() { set(nil) }
-	t.Cleanup(release)
-	return release
+	}
+	set(lose)
+	t.Cleanup(func() { set(nil) })
+	return func() {
+		var carried atomic.Bool
+		set(func(packet []byte) bool { return lose(packet) && !carried.CompareAndSwap(false, true) })
+	}
 }
 
 // keeps reads the flows the backend tracks and holds want's to its phase and
