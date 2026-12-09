@@ -353,6 +353,12 @@ func TestJoinPastItsBoundWaitsForAReturnedEndpoint(t *testing.T) {
 		close(created)
 		<-enterNow
 	}
+	// joined closes as the stop's join begins. The stop stops the link once
+	// before it has the link take resets again and begins the join
+	// (Exit.withdraw), so the link reads stopped for good before the join by
+	// design, and from the join on only once the join returned
+	joined := make(chan struct{})
+	h.exit.tcp.joining = sync.OnceFunc(func() { close(joined) })
 	h.run(t)
 	leaf := netip.AddrPortFrom(leaf4, 43055)
 	if !h.exit.link.deliver(tcpSegment(leaf, server, leafISN, 0, tcpSYN, nil)) {
@@ -378,6 +384,11 @@ func TestJoinPastItsBoundWaitsForAReturnedEndpoint(t *testing.T) {
 	}
 	stopped := time.Now()
 	h.exit.SetEnabled(false)
+	select {
+	case <-joined:
+	case <-time.After(exitWait):
+		t.Fatalf("no join begun within %s of the stop", exitWait)
+	}
 	waitFor(t, "the stop waiting in join past its bound", func() bool {
 		if h.exit.link.stoppedForGood() {
 			t.Fatal("the stop left a handshake whose CreateEndpoint had returned and stopped the link before its reset")
