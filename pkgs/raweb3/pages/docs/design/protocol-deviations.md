@@ -5,7 +5,7 @@
 title: "Deliberate protocol deviations"
 description: "Where RANet3 departs from the IKEv2, ESP, Babel, IPv6, ICMP and NAT specifications on purpose."
 created: 2026-08-23
-updated: 2026-12-09
+updated: 2026-12-11
 order: 20
 ---
 
@@ -2497,9 +2497,15 @@ says "If the IP checksum of the embedded packet fails to validate, the NAT
 SHOULD silently drop the Error packet". The kernel exit translates such an error
 and passes it on, since Linux checks only the outer ICMP checksum. The userspace
 exit on Linux relays one too, since the error queue hands it the quoted payload
-alone, with no embedded header whose checksum it could check. On macOS it reads
-the embedded header off its ICMP socket and drops an error whose checksum fails,
-counted as `quoted checksum`.
+alone, with no embedded header whose checksum it could check. On macOS the
+userspace exit reads the embedded header off its ICMP socket and never relays an
+error whose quoted IPv4 checksum fails. It counts `quoted checksum` only when
+the quoted UDP addresses and ports name a destination this exit has written to,
+or the quoted TCP SYN names a live dial whose SYN it captured. An error about
+the exit's own loopback UDP datagram whose quoted header has an unfilled
+checksum is therefore counted and not relayed. An error naming no such flow,
+including one about another program's loopback datagram, counts as
+`icmp not ours`.
 
 A connection whose inside port is free toward its destination leaves the kernel
 exit from that port, so the port keeps its parity. On a clash the kernel exit
