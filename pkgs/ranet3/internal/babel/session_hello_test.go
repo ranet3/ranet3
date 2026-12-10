@@ -5,6 +5,8 @@ package babel
 
 import (
 	"fmt"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,12 +72,73 @@ func twoNeighbors(t *testing.T, hello time.Duration) (*Speaker, *testPeer, *test
 	return speaker, b, c, handle
 }
 
-// passAt runs the Hello half of a run loop pass at now and sends what it built
+// passAt runs the Hello half of a run loop pass at now and sends what it built, clearing the retry the pass before set as Run does
 func passAt(s *Speaker, now time.Time) {
 	s.mu.Lock()
+	s.retryAt = time.Time{}
 	send := s.emitLocked(s.scheduledHellosLocked(now))
 	s.mu.Unlock()
 	send()
+}
+
+// setAt gives neighbor id the Hello interval at now, as SetHelloInterval does at its clock's reading, and sends what that built
+func setAt(s *Speaker, id string, interval time.Duration, now time.Time) {
+	s.mu.Lock()
+	send := s.setHelloIntervalLocked(s.neighbors[id], interval, now)
+	s.mu.Unlock()
+	send()
+}
+
+// drivenPasses bounds the passes atDeadlines runs, against a deadline that stops moving
+const drivenPasses = 256
+
+// atDeadlines calls pass at each deadline the run loop sets after now, up to until, a deadline already past being taken at now, and returns the time of the last
+// pass runs the pass itself, passAt and whatever the test notes beside it
+func atDeadlines(t *testing.T, s *Speaker, now, until time.Time, pass func(time.Time)) time.Time {
+	t.Helper()
+	for range drivenPasses {
+		s.mu.Lock()
+		next := s.deadlineLocked()
+		s.mu.Unlock()
+		if next.After(until) {
+			return now
+		}
+		if next.After(now) {
+			now = next
+		}
+		pass(now)
+	}
+	t.Fatalf("%d passes did not reach %s, so the deadline stopped moving", drivenPasses, until.Sub(now))
+	return now
+}
+
+// heldHellos is how many more Hellos a steady interval sends inside the 3.5 intervals a far end holds the last one for, each 15/16 of the interval after the one before
+const heldHellos = 3
+
+// helloLog is the time each of some peers was sent each Hello, noted after each send a test drives
+type helloLog struct {
+	seen map[*testPeer]int
+	at   map[*testPeer][]time.Time
+}
+
+func newHelloLog(peers ...*testPeer) *helloLog {
+	log := &helloLog{seen: map[*testPeer]int{}, at: map[*testPeer][]time.Time{}}
+	for _, peer := range peers {
+		log.at[peer] = nil
+	}
+	return log
+}
+
+// note records each Hello the peers were sent since the last note as sent at now
+func (l *helloLog) note(t tester, now time.Time) {
+	t.Helper()
+	for peer := range l.at {
+		sent := len(sentPairs(t, peer.sent(t)))
+		for range sent - l.seen[peer] {
+			l.at[peer] = append(l.at[peer], now)
+		}
+		l.seen[peer] = sent
+	}
 }
 
 // heldFor is how long a receiver holds the neighbor whose Hello and IHU raw carries up, by its Hello and by its IHU
@@ -224,68 +287,106 @@ func TestShorterNeighborHelloIntervalIsSentAtOnce(t *testing.T) {
 }
 
 // RFC 8966 sections 3.4.1 and 3.4.2 let the Hello and IHU interval grow only immediately before a Hello and an IHU name it
-// the change sends c that Hello at once, and every Hello before it named the shorter interval
+// the change sends c that Hello at once, every Hello before it named the shorter interval and every one from it names the longer
+// a far end may still hold c's sender by the last Hello naming the shorter, for 3.5 shorter intervals after it, and until then c's Hellos keep the shorter one's schedule, so a far end that lost the announcement still hears as many inside that hold as at a steady interval, and then they go on the speaker's timer with b's
 func TestLongerNeighborHelloIntervalIsAnnouncedBeforeItIsInForce(t *testing.T) {
-	const speakerHello, own = 4 * time.Second, time.Second
-	speaker, _, c, handle := twoNeighbors(t, speakerHello)
-	if err := handle.SetHelloInterval(own); err != nil {
-		t.Fatal(err)
+	const speakerHello, own = 8 * time.Second, time.Second
+	speaker, b, c, _ := twoNeighbors(t, speakerHello)
+	log := newHelloLog(b, c)
+	pass := func(at time.Time) {
+		passAt(speaker, at)
+		log.note(t, at)
 	}
-	passAt(speaker, time.Now())
-	before := time.Now()
-	if err := handle.SetHelloInterval(0); err != nil {
-		t.Fatal(err)
+	start := time.Now()
+	setAt(speaker, "c", own, start)
+	pass(start)
+	now := atDeadlines(t, speaker, start, start.Add(3*time.Second), pass)
+	before := len(log.at[c])
+	last := log.at[c][before-1]
+	// as late before c's next Hello as the shorter interval allows, with the most of its hold spent
+	change := last.Add(sendPeriod(own) - time.Millisecond)
+	if change.Before(now) {
+		t.Fatalf("a pass %s in came after c's last Hello %s in, so the change cannot go between two of c's", now.Sub(start), last.Sub(start))
 	}
-	after := time.Now()
-	got := sentPairs(t, c.sent(t))
-	if len(got) < 2 || got[len(got)-1] != (sentPair{centis(speakerHello), centis(speakerHello)}) {
-		t.Fatalf("c was sent Hellos and IHUs naming %v, want the last, at the change, naming %d", got, centis(speakerHello))
+	setAt(speaker, "c", 0, change)
+	log.note(t, change)
+	atDeadlines(t, speaker, change, change.Add(3*speakerHello), pass)
+
+	times, pairs := log.at[c], sentPairs(t, c.sent(t))
+	if len(times) != len(pairs) || len(times) <= before {
+		t.Fatalf("c was noted %d Hellos and sent %d, so none at the change", len(times), len(pairs))
 	}
-	for i, pair := range got[:len(got)-1] {
-		if pair != (sentPair{centis(own), centis(own)}) {
-			t.Errorf("c's Hello %d named %d and its IHU %d before the change, want %d", i, pair.hello, pair.ihu, centis(own))
+	named := make([]time.Duration, len(pairs))
+	for i, pair := range pairs {
+		named[i] = own
+		if i >= before {
+			named[i] = speakerHello
+		}
+		if pair != (sentPair{centis(named[i]), centis(named[i])}) {
+			t.Errorf("c's Hello %d named %d and its IHU %d, want %d", i, pair.hello, pair.ihu, centis(named[i]))
 		}
 	}
-	// back on the speaker's timer: a pass before it is due sends c nothing, and the one when it is sends c the speaker's interval
-	sent := len(got)
-	passAt(speaker, after)
-	if got := sentPairs(t, c.sent(t)); len(got) != sent {
-		t.Errorf("c was sent %v by a pass %s after the change, before the speaker's interval was due", got[sent:], time.Since(before))
+	if !times[before].Equal(change) {
+		t.Errorf("c's first Hello naming %s went %s after the change, want at it", speakerHello, times[before].Sub(change))
 	}
-	speaker.mu.Lock()
-	due := speaker.nextHello
-	speaker.mu.Unlock()
-	passAt(speaker, due)
-	if got := sentPairs(t, c.sent(t)); len(got) != sent+1 || got[sent] != (sentPair{centis(speakerHello), centis(speakerHello)}) {
-		t.Errorf("c was sent %v by the pass at the speaker's interval, want one Hello and IHU naming %d", got[sent:], centis(speakerHello))
+	held, inHold := last.Add(deadTimeout(own)), 0
+	for _, at := range times[before:] {
+		if at.Before(held) {
+			inHold++
+		}
+	}
+	if inHold < heldHellos {
+		t.Errorf("c was sent %d Hellos in the %s a far end holds it by its last naming %s, want %d as at a steady interval", inHold, deadTimeout(own), own, heldHellos)
+	}
+	for i := 1; i < len(times); i++ {
+		if gap := times[i].Sub(times[i-1]); gap > named[i-1] {
+			t.Errorf("c was sent Hello %d %s after one naming %s", i, gap, named[i-1])
+		}
+	}
+	if tail := times[len(times)-1]; !slices.ContainsFunc(log.at[b], tail.Equal) {
+		t.Errorf("c's last Hello went %s after the change, in none of b's passes, so not on the speaker's timer", tail.Sub(change))
 	}
 }
 
 // a refused Hello is tried again within a quarter of the interval its neighbor is sent, see sendRetriesPerHello
+// after the interval grew, that is a quarter of the shorter one the neighbor may still hold this node by rather than of the longer, so the retries fit inside that hold
 func TestRefusedHelloIsRetriedWithinAQuarterOfItsNeighborsInterval(t *testing.T) {
 	const speakerHello, own = time.Minute, time.Second
-	speaker, err := New(Config{Hello: dur(speakerHello)}, Routes{}, Runtime{}, netstack.NewRoutesOnly())
-	if err != nil {
-		t.Fatal(err)
-	}
-	stuck := refusingPeer("stuck")
-	t.Cleanup(stuck.Close)
-	handle := speaker.AddPeer(stuck, identity.Identity{})
-	t.Cleanup(handle.Close)
-	before := time.Now()
-	if err := handle.SetHelloInterval(own); err != nil {
-		t.Fatal(err)
-	}
-	speaker.mu.Lock()
-	defer speaker.mu.Unlock()
-	if speaker.neighbors["stuck"].sentHello {
-		t.Fatal("the refusing peer took the Hello, so this proves nothing")
-	}
-	speaker.retryAt = time.Time{}
-	speaker.emitLocked([]sendAction{speaker.helloAction(speaker.neighbors["stuck"], before)})
-	after := time.Now()
-	if quarter := own / sendRetriesPerHello; speaker.retryAt.Before(before.Add(quarter)) || speaker.retryAt.After(after.Add(quarter)) {
-		t.Errorf("the refused Hello is tried again %s after it, want %s", speaker.retryAt.Sub(before), quarter)
+	for _, change := range []struct {
+		name     string
+		from, to time.Duration
+	}{{"shorter", 0, own}, {"longer", own, 0}} {
+		t.Run(change.name, func(t *testing.T) {
+			speaker, err := New(Config{Hello: dur(speakerHello)}, Routes{}, Runtime{}, netstack.NewRoutesOnly())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var refusing atomic.Bool
+			stuck := refusablePeer(t, "stuck", &refusing)
+			handle := speaker.AddPeer(stuck.Peer, identity.Identity{})
+			t.Cleanup(handle.Close)
+			passAt(speaker, time.Now())
+			if err := handle.SetHelloInterval(change.from); err != nil {
+				t.Fatal(err)
+			}
+			refusing.Store(true)
+			speaker.mu.Lock()
+			speaker.retryAt = time.Time{}
+			speaker.mu.Unlock()
+			before := time.Now()
+			if err := handle.SetHelloInterval(change.to); err != nil {
+				t.Fatal(err)
+			}
+			after := time.Now()
+			speaker.mu.Lock()
+			defer speaker.mu.Unlock()
+			if speaker.neighbors["stuck"].sentHello {
+				t.Fatal("the session took the Hello, so this proves nothing")
+			}
+			if quarter := own / sendRetriesPerHello; speaker.retryAt.Before(before.Add(quarter)) || speaker.retryAt.After(after.Add(quarter)) {
+				t.Errorf("the refused Hello is tried again %s after it, want %s", speaker.retryAt.Sub(before), quarter)
+			}
+		})
 	}
 }
 

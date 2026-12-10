@@ -127,7 +127,7 @@ func (s *Speaker) emitLocked(actions []sendAction) func() {
 	slices.SortStableFunc(merged, func(a, b sendAction) int {
 		return int(a.priority) - int(b.priority)
 	})
-	// retry is the shortest interval a refused action's neighbor is sent Hellos at
+	// retry is the shortest retryIntervalOf of a refused action's neighbor
 	var retry time.Duration
 	for _, action := range merged {
 		reserved, lost, whole := s.reserveBatchesTo(action)
@@ -138,11 +138,12 @@ func (s *Speaker) emitLocked(actions []sendAction) func() {
 		if whole {
 			continue
 		}
-		if interval := s.helloIntervalOf(action.neighbor); retry == 0 || interval < retry {
-			retry = interval
-		}
 		for _, restore := range action.whenRefused {
 			restore()
+		}
+		// after the rollback, which gives back what the neighbor was last sent
+		if interval := s.retryIntervalOf(action.neighbor); retry == 0 || interval < retry {
+			retry = interval
 		}
 	}
 	if retry != 0 {
@@ -372,8 +373,15 @@ func (s *Speaker) reserveBatchesTo(action sendAction) ([]reservedPacket, []tlvUn
 func (s *Speaker) helloAction(n *neighborState, now time.Time) sendAction {
 	interval := s.helloIntervalOf(n)
 	centis := uint16(interval / centisecond)
-	if n.sendHello != 0 {
-		n.nextHello = now.Add(sendPeriod(interval))
+	// what this Hello changes below, given back if its reservation is refused
+	lastHello, lastNamed, holdPeriod, nextHello := n.lastHello, n.lastNamed, n.holdPeriod, n.nextHello
+	n.lastHello, n.lastNamed = now, interval
+	// the shorter schedule after the interval grew ends with the last Hello before the neighbor's hold by the shorter interval does, or with one naming an interval no longer than it, which the interval's own schedule then keeps to, as after a change or reload that shortened it
+	if n.holdPeriod != 0 && (interval <= n.holdPeriod || !n.nextHello.Before(n.holdUntil)) {
+		n.holdPeriod = 0
+		if n.sendHello != 0 {
+			n.nextHello = now.Add(sendPeriod(n.sendHello))
+		}
 	}
 	n.sentHello = true
 	n.helloSeqno++
@@ -404,6 +412,7 @@ func (s *Speaker) helloAction(n *neighborState, now time.Time) sendAction {
 		// loss.
 		n.helloSeqno--
 		n.sentHello = false
+		n.lastHello, n.lastNamed, n.holdPeriod, n.nextHello = lastHello, lastNamed, holdPeriod, nextHello
 	}}}
 }
 

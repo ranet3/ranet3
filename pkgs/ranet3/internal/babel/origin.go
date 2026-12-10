@@ -57,6 +57,14 @@ func (s *Speaker) startRunLocked() {
 	s.ran = true
 }
 
+// startTimersLocked makes the speaker's Hello and update due at once, as Run
+// does when it starts. Run makes its first pass once it takes the lock again,
+// so a Hello can go between the two, and that pass, as late as the scheduler
+// makes it, sends what is due.
+func (s *Speaker) startTimersLocked() {
+	s.nextHello, s.nextUpdate = s.clock.now(), s.clock.now()
+}
+
 // seqnoRequestedLocked records a request naming this node and reports whether it needs a newer local seqno.
 // Requests inside the raise limit are discarded, as the protocol deviations page describes.
 func (s *Speaker) seqnoRequestedLocked(n *neighborState, key routeKey, asked uint16, now time.Time) bool {
