@@ -901,6 +901,40 @@ func BringUp(name string) error {
 	return nil
 }
 
+// TUNTakesUDPOffload is whether the kernel's tun takes UDP segmentation
+// offload, asked of a tun of its own in the namespace t runs in, and skips t
+// without root, which a tun needs. A kernel before 6.2 refuses TUN_F_USO4 and
+// TUN_F_USO6 with EINVAL, and a tun then carries each UDP datagram as a packet
+// of its own
+func TUNTakesUDPOffload(t testing.TB) bool {
+	t.Helper()
+	if os.Getuid() != 0 {
+		t.Skip("creating a tun needs root on linux")
+	}
+	const cloneDevice, name = "/dev/net/tun", "usoprobe0"
+	fd, err := unix.Open(cloneDevice, unix.O_RDWR|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("open %s: %v", cloneDevice, err)
+	}
+	defer unix.Close(fd)
+	ifr, err := unix.NewIfreq(name)
+	if err != nil {
+		t.Fatalf("build an ifreq for %s: %v", name, err)
+	}
+	ifr.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI | unix.IFF_VNET_HDR)
+	if err := unix.IoctlIfreq(fd, unix.TUNSETIFF, ifr); err != nil {
+		t.Fatalf("create tun %s: %v", name, err)
+	}
+	err = unix.IoctlSetInt(fd, unix.TUNSETOFFLOAD, unix.TUN_F_CSUM|unix.TUN_F_TSO4|unix.TUN_F_TSO6|unix.TUN_F_USO4|unix.TUN_F_USO6)
+	if errors.Is(err, unix.EINVAL) {
+		return false
+	}
+	if err != nil {
+		t.Fatalf("set the offloads of tun %s: %v", name, err)
+	}
+	return true
+}
+
 // Thread runs functions on a thread of its own, in a network namespace of its own that held nothing, whose loopback is up
 // the thread stays locked, and the runtime retires it and its hold on the namespace with the goroutine
 type Thread struct {

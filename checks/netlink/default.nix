@@ -238,6 +238,9 @@ testers.runNixOSTest {
             "TestValidUDPGROCoalescesIntoOneTUNPacket/ipv6",
             "TestTUNLaneOutlivesARefusedFrame",
         ],
+        "client-tests": [
+            "TestLabNeighborStaysUpThroughAFloodItsHubRefuses",
+        ],
     } if machine.succeed("uname -r").startswith("6.1.") else {}
     # the subtests that skip where the kernel refuses what they send, each with the refusal its skip prints, by binary
     # a kernel before 6.9 may refuse 128 datagrams in one UDP_SEGMENT send, or carry the larger limit of 6.9 as 6.1.192 does, so

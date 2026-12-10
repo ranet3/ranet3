@@ -181,7 +181,8 @@ func (h *Hub) Dropped() Dropped {
 	}
 }
 
-// Dropped counts the datagrams received for a session that its hub dropped, by the check that dropped them
+// Dropped counts the datagrams received for a session that its hub dropped, by the check that dropped them,
+// those of one read a session's room refused by the check that refused the first of them
 type Dropped struct {
 	// SessionShare is those past their session's share while the hub held too much of its budget to lend it more
 	SessionShare uint64
@@ -437,13 +438,21 @@ type espChain struct {
 	// and refused counts the datagrams past it, which the chain does not hold
 	at                    standing
 	others, room, refused int
-	// cause is the check that refused the first datagram past room, asked the charge it was asked to take, refusedBuffers the receive buffers of the datagrams past room, the last of them refusedBlock,
-	// and refusedLast the index of the last of those datagrams in the read
+	// cause is the check that refused the first datagram past room, refusedOthers the others it was judged beside, asked the charge it was asked to take, refusedBuffers the receive buffers of the datagrams past room, the last of them refusedBlock,
+	// and refusedLast the index in the read of the last datagram past room, wherever it lies among those the chain took, which the chain's report names
 	cause          dropCause
+	refusedOthers  int
 	asked          int
 	refusedBuffers int
 	refusedBlock   *rxBlock
 	refusedLast    int
+}
+
+// refusedAt is the standing the chain's first refusal was judged at, the read's other chains counted, which its report names
+func (c *espChain) refusedAt() standing {
+	at := c.at
+	at.hubHeld += int64(c.refusedOthers)
+	return at
 }
 
 // errUnprepared refuses a hub whose runtime names no Prepare, never read as one that does nothing,
@@ -717,7 +726,7 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 					// the hub holds the read's other chains as well once they dispatch, which those whose last datagram came first do before this one, so the room counts what they hold so far
 					// only another chain taking a datagram moves what they hold, so a chain that took the datagram taken last finds its room as it left it,
 					// and a read for one mux works its room out once, at its first datagram
-					if c.refused == 0 && k != admitted {
+					if k != admitted {
 						others := pending
 						if c.count != 0 {
 							others -= c.charge
@@ -729,12 +738,11 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 							c.room = h.room(at)
 						}
 					}
-					// the mux takes the datagrams of the read that fit its room in the order they arrived and refuses those after
-					if c.refused != 0 || c.charge+cost > c.room {
+					// the room goes to the read's datagrams in the order they arrived
+					if c.charge+cost > c.room {
 						if c.refused == 0 {
-							// the standing the refusal is judged at, the read's other chains counted, which its report names
-							c.at.hubHeld += int64(c.others)
-							c.cause, _ = h.refuses(c.at, int64(c.charge+cost))
+							c.refusedOthers = c.others
+							c.cause, _ = h.refuses(c.refusedAt(), int64(c.charge+cost))
 							c.asked = c.charge + cost
 						}
 						c.refused++
@@ -826,7 +834,7 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 			}
 			// a dropped datagram's report reads it from the read, which the reader holds until its next read
 			if c.refused != 0 {
-				h.noteDrop(drop{cause: c.cause, mux: m, socket: socket, datagram: bufs[c.refusedLast][:sizes[c.refusedLast]], datagrams: c.refused, buffers: c.refusedBuffers, charge: c.asked, at: c.at})
+				h.noteDrop(drop{cause: c.cause, mux: m, socket: socket, datagram: bufs[c.refusedLast][:sizes[c.refusedLast]], datagrams: c.refused, buffers: c.refusedBuffers, charge: c.asked, at: c.refusedAt()})
 			}
 			if c.count == 0 {
 				continue
