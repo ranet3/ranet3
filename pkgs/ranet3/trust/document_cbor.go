@@ -9,16 +9,18 @@ import (
 )
 
 // cborNode differs from Node only where JSON stores the key as base64 text.
-// Endpoints retain their backing array when the two representations are converted.
+// Endpoints and addresses retain their backing array when converted.
 type cborDocument struct {
-	Nodes []cborNode `cbor:"1,keyasint"`
+	Nodes   []cborNode `cbor:"1,keyasint"`
+	Overlay []string   `cbor:"2,keyasint,omitempty"`
 }
 
 type cborNode struct {
-	Name      string     `cbor:"1,keyasint"`
-	Key       []byte     `cbor:"2,keyasint,omitempty"`
-	Endpoints []Endpoint `cbor:"3,keyasint"`
-	Keys      [][]byte   `cbor:"5,keyasint,omitempty"`
+	Name      string        `cbor:"1,keyasint"`
+	Key       []byte        `cbor:"2,keyasint,omitempty"`
+	Endpoints []Endpoint    `cbor:"3,keyasint"`
+	Addresses []HostAddress `cbor:"4,keyasint,omitempty"`
+	Keys      [][]byte      `cbor:"5,keyasint,omitempty"`
 }
 
 func encodeDocumentCBOR(document Document) ([]byte, error) {
@@ -33,9 +35,9 @@ func documentToWire(document Document) (cborDocument, error) {
 	if err := document.Validate(); err != nil {
 		return cborDocument{}, err
 	}
-	wire := cborDocument{Nodes: make([]cborNode, len(document.Nodes))}
+	wire := cborDocument{Nodes: make([]cborNode, len(document.Nodes)), Overlay: document.Overlay}
 	for i, node := range document.Nodes {
-		wire.Nodes[i] = cborNode{Name: node.Name, Endpoints: node.Endpoints}
+		wire.Nodes[i] = cborNode{Name: node.Name, Endpoints: node.Endpoints, Addresses: node.Addresses}
 		if node.Key != nil {
 			der, err := base64.StdEncoding.DecodeString(*node.Key)
 			if err != nil {
@@ -70,9 +72,9 @@ func decodeDocumentCBOR(body []byte) (Document, error) {
 }
 
 func documentFromWire(wire cborDocument) Document {
-	document := Document{Nodes: make([]Node, len(wire.Nodes))}
+	document := Document{Nodes: make([]Node, len(wire.Nodes)), Overlay: wire.Overlay}
 	for i, node := range wire.Nodes {
-		document.Nodes[i] = Node{Name: node.Name, Endpoints: node.Endpoints}
+		document.Nodes[i] = Node{Name: node.Name, Endpoints: node.Endpoints, Addresses: node.Addresses}
 		if node.Key != nil {
 			document.Nodes[i].Key = new(base64.StdEncoding.EncodeToString(node.Key))
 		}
