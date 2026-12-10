@@ -465,7 +465,7 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 	if preRunDelete {
 		return errTerminalDeleteClaimed
 	}
-	defer s.serving.Store(false)
+	defer s.endNextSends()
 	lastAuthenticated := time.Now()
 	// heard is the latest proof of the peer a spent liveness check reads: authenticated IKE on the current IKE SA at its receipt, and ESP when the session noted it, which can come before a send Run takes it in after
 	// RFC 7296 section 2.8: "An IKE SA so created inherits all of the original IKE SA's Child SAs", so the ESP of the session's Child SAs is proof of its current IKE SA
@@ -850,6 +850,8 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 
 		// ESP does not wake the select, so no wait outlasts one interval and the readers take its edge in within one
 		timer.Reset(min(max(time.Until(deadline), 0), s.dpdEvery))
+		// an ask is answered here, between passes, where the deadline is that of the send Run makes next
+		s.answerNextSends(pending)
 		// a nil channel takes no local request while an exchange is outstanding, the window of one above
 		var requests <-chan *localRequest
 		if pending == nil {
@@ -900,6 +902,9 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			continue
 		case err := <-s.childFailed:
 			fail(childSchedule, err)
+			continue
+		// answered at the top of the loop
+		case <-s.asked:
 			continue
 		case <-s.probes:
 			// a quiet session's rekey or the peer's chain it waits on proves the path, and a liveness check beside them is a request the peer may destroy the IKE SA for
@@ -1016,6 +1021,65 @@ func (s *Session) startLiveness(inner ...RawPayload) (*pendingRequest, error) {
 		return nil, fmt.Errorf("ike: start a liveness check: %w", err)
 	}
 	return pending, nil
+}
+
+// NextScheduledSend reports when the request outstanding on the session goes out again, while it has a send left and has gone out fewer than maxRetransmits times
+// a close whose Delete waits behind that request waits for that send, since until its fifth send goes unanswered the peer has not shown it no longer responds
+// RFC 7296 section 2.4: "In this case, an IKE endpoint SHOULD send a Delete payload indicating that it has closed the IKE SA unless the other endpoint is no longer responding."
+// Run answers it between passes, where no send is under way, so the send it reports is the one Run makes next and never one already made
+// it reports none where Run is not running or has not answered by until
+func (s *Session) NextScheduledSend(until time.Time) (time.Time, bool) {
+	reply := make(chan nextSend, 1)
+	s.nextSendMu.Lock()
+	if !s.serving.Load() {
+		s.nextSendMu.Unlock()
+		return time.Time{}, false
+	}
+	s.nextSendAsks = append(s.nextSendAsks, reply)
+	s.nextSendMu.Unlock()
+	select {
+	case s.asked <- struct{}{}:
+	default:
+	}
+	timer := time.NewTimer(time.Until(until))
+	defer timer.Stop()
+	select {
+	case next := <-reply:
+		return next.at, next.ok
+	case <-timer.C:
+		return time.Time{}, false
+	}
+}
+
+// nextSend is NextScheduledSend's answer
+type nextSend struct {
+	at time.Time
+	ok bool
+}
+
+// answerNextSends answers the asks of NextScheduledSend with pending's next scheduled send, none where no request is outstanding, it has gone out maxRetransmits times or it has no send left
+func (s *Session) answerNextSends(pending *pendingRequest) {
+	var next nextSend
+	if pending != nil && pending.sent < maxRetransmits && !pendingRetransmitsExhausted(pending, true) {
+		next = nextSend{pending.deadline, true}
+	}
+	s.nextSendMu.Lock()
+	defer s.nextSendMu.Unlock()
+	for _, reply := range s.nextSendAsks {
+		reply <- next
+	}
+	s.nextSendAsks = nil
+}
+
+// endNextSends ends Run's answers, so every ask waiting and every later one is answered none
+func (s *Session) endNextSends() {
+	s.nextSendMu.Lock()
+	defer s.nextSendMu.Unlock()
+	s.serving.Store(false)
+	for _, reply := range s.nextSendAsks {
+		reply <- nextSend{}
+	}
+	s.nextSendAsks = nil
 }
 
 // Probe asks Run to prove the path to the peer now, and never blocks

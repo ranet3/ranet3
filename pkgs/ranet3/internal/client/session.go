@@ -424,22 +424,42 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 // closeSession tells the peer the SA is gone and then drops it, whether or not
 // the Delete was answered.
 func closeSession(sess *ike.Session) {
+	waitDelete(sess.DeleteIKE, sess.Mux().Done(), sess.NextScheduledSend)
+	_ = sess.Mux().Close()
+	// as at the end of serveSession, no key under the mux's SPIs is reachable once it closed
+	sess.Mux().ReleaseESP()
+}
+
+// waitDelete runs del, a session's DeleteIKE, and waits deleteGrace for it to return, closed ending a del that failed
+// RFC 7296 section 2.4: "In this case, an IKE endpoint SHOULD send a Delete payload indicating that it has closed the IKE SA unless the other endpoint is no longer responding."
+// a Delete waits behind the request outstanding, and one that next reports, with a send left and fewer than 5 sends, shows nothing of the peer yet
+// so the wait goes on past the grace to that send and deleteAnswerMargin more, for its answer and the Delete's, at most deleteWaitCap
+// one past its fifth send has gone unanswered 5 times, the peer no longer responding, and the close goes on without its Delete
+func waitDelete(del func() error, closed <-chan struct{}, next func(until time.Time) (time.Time, bool)) {
 	done := make(chan struct{})
 	timer := time.NewTimer(deleteGrace)
 	defer timer.Stop()
 	go func() {
 		defer close(done)
-		if err := sess.DeleteIKE(); err != nil {
-			<-sess.Mux().Done()
+		if err := del(); err != nil {
+			<-closed
 		}
 	}()
 	select {
 	case <-done:
+		return
 	case <-timer.C:
 	}
-	_ = sess.Mux().Close()
-	// as at the end of serveSession, no key under the mux's SPIs is reachable once it closed
-	sess.Mux().ReleaseESP()
+	capped := time.Now().Add(deleteWaitCap)
+	at, ok := next(capped)
+	if !ok {
+		return
+	}
+	timer.Reset(min(max(time.Until(at), 0)+deleteAnswerMargin, time.Until(capped)))
+	select {
+	case <-done:
+	case <-timer.C:
+	}
 }
 
 // liveSessionView is one entry of the set, copied out so that a caller reads

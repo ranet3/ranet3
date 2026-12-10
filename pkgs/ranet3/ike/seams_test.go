@@ -21,5 +21,8 @@ func seamed(s *Session) *Session {
 	if s.ikeRekeyNonce == nil {
 		s.ikeRekeyNonce = made.ikeRekeyNonce
 	}
+	if s.asked == nil {
+		s.asked = made.asked
+	}
 	return s
 }
