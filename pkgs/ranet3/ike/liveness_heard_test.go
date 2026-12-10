@@ -5,7 +5,9 @@ package ike
 
 import (
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -364,6 +366,9 @@ func testLivenessCheckReadsProofOnItsOwnIKESAAlone(t *testing.T) {
 	var sends, answered atomic.Int32
 	var reopened atomic.Bool
 	fifth := make(chan struct{})
+	// sent is when each send of the check went out
+	var mu sync.Mutex
+	var sent []time.Time
 	cfg := h.peerConfig()
 	cfg.RemotePort = relay(t, h.remotePort, func(fromInitiator bool, header *Header, _ []byte) bool {
 		if header == nil || header.ExchangeType != INFORMATIONAL {
@@ -379,6 +384,9 @@ func testLivenessCheckReadsProofOnItsOwnIKESAAlone(t *testing.T) {
 		case checked.Load():
 			// the path drops every send of the check
 			if fromInitiator && !header.IsResponse() {
+				mu.Lock()
+				sent = append(sent, time.Now())
+				mu.Unlock()
 				if sends.Add(1) == maxRetransmits {
 					close(fifth)
 				}
@@ -425,8 +433,10 @@ func testLivenessCheckReadsProofOnItsOwnIKESAAlone(t *testing.T) {
 	if err := responder.Mux().SendIKE(request); err != nil {
 		t.Fatal(err)
 	}
+	var ended time.Time
 	select {
 	case err := <-run:
+		ended = time.Now()
 		if want := fmt.Sprintf("unresponsive after %d attempts", maxRetransmits); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("the session ended with %v, want %s", err, want)
 		}
@@ -436,7 +446,171 @@ func testLivenessCheckReadsProofOnItsOwnIKESAAlone(t *testing.T) {
 	if got := sends.Load(); got != maxRetransmits {
 		t.Errorf("the check went out %d times, want %d", got, maxRetransmits)
 	}
+	mu.Lock()
+	log := sinceFirst(sent, sent...)
+	end := ended.Sub(sent[0])
+	mu.Unlock()
+	if want, wantEnd := checkSends(unansweredRetransmit, maxRetransmits), 31*unansweredRetransmit; !slices.Equal(log, want) || end != wantEnd {
+		t.Errorf("the check went out at %v and ended at %s, want %v and %s", log, end, want, wantEnd)
+	}
 	if answered.Load() == 0 {
 		t.Error("the session did not answer the request on the replaced IKE SA")
+	}
+}
+
+// checkEnd is when a liveness check whose sends go unanswered ends at the daemon's own timers, from its first send: its fifth send's deadline
+const checkEnd = requestTimeout * (1<<maxRetransmits - 1)
+
+// reaskedEnd is when one that sent once more ends unanswered, a first send's wait after that send at checkEnd
+const reaskedEnd = checkEnd + requestTimeout
+
+// checkSends is when the first n sends of a liveness check whose first wait is first go out, from its first send
+// the waits double from first, so at the daemon's requestTimeout they go out at 0, 2, 6, 14 and 30 seconds, and a send once more goes at the fifth's deadline, 62
+func checkSends(first time.Duration, n int) []time.Duration {
+	at := []time.Duration{0}
+	for attempt := 1; len(at) < n; attempt++ {
+		at = append(at, at[len(at)-1]+retransmitDelay(first, attempt))
+	}
+	return at[:n]
+}
+
+// sinceFirst is each of times from first
+func sinceFirst(first []time.Time, times ...time.Time) []time.Duration {
+	out := make([]time.Duration, 0, len(times))
+	for _, at := range times {
+		out = append(out, at.Sub(first[0]))
+	}
+	return out
+}
+
+// a liveness check's sends and end, from its first send at the daemon's own timers, as the peer's path and traffic vary
+// it sends at 0, 2, 6, 14 and 30 seconds and ends at 62, and where the peer proved alive after the fifth send it sends once more at 62
+// and ends at 64 unless that send is answered within those 2 seconds, so a later answer finds the session gone
+func TestLivenessCheckSendLog(t *testing.T) {
+	five, six := checkSends(requestTimeout, maxRetransmits), checkSends(requestTimeout, maxRetransmits+1)
+	var through []time.Duration
+	for at := 50 * time.Second; at <= 70*time.Second; at += 2 * time.Second {
+		through = append(through, at)
+	}
+	for _, test := range []struct {
+		name string
+		// esp is when the session notes ESP of its Child SA, a time before the check's first send noting it that long before
+		esp []time.Duration
+		// back is when the path carries the check and the peer's answer again, zero for never
+		back time.Duration
+		// late holds the peer's answer until then, zero for no hold
+		late  time.Duration
+		sends []time.Duration
+		// ended is zero for a session that holds
+		ended time.Duration
+	}{
+		{"silence", nil, 0, 0, five, checkEnd},
+		{"stale-esp-before-the-check", []time.Duration{-5 * time.Second}, 0, 0, five, checkEnd},
+		{"esp-through-and-after-the-last-send", through, 0, 0, six, reaskedEnd},
+		{"timely-reply", []time.Duration{50 * time.Second}, 50 * time.Second, 0, six, 0},
+		{"late-reply-after-the-final-window", []time.Duration{50 * time.Second}, 50 * time.Second, 65 * time.Second, six, reaskedEnd},
+	} {
+		t.Run(test.name, bubble.Run(func(t *testing.T) {
+			h := newResponderHarness(t, nil)
+			var mu sync.Mutex
+			var sent []time.Time
+			// check is the Message ID of the check's sends, the first INFORMATIONAL request the session sends
+			var check atomic.Int64
+			check.Store(-1)
+			var held atomic.Pointer[[]byte]
+			var released atomic.Bool
+			cfg := h.peerConfig()
+			cfg.RemotePort = relay(t, h.remotePort, func(fromInitiator bool, header *Header, raw []byte) bool {
+				if header == nil || header.ExchangeType != INFORMATIONAL || fromInitiator == header.IsResponse() {
+					return true
+				}
+				if fromInitiator {
+					check.CompareAndSwap(-1, int64(header.MessageID))
+				}
+				if int64(header.MessageID) != check.Load() {
+					return true
+				}
+				mu.Lock()
+				if fromInitiator {
+					sent = append(sent, time.Now())
+				}
+				first := sent[0]
+				mu.Unlock()
+				if test.back == 0 || time.Since(first) < test.back {
+					return false
+				}
+				if !fromInitiator && test.late != 0 && !released.Load() {
+					answer := slices.Clone(raw)
+					held.Store(&answer)
+					return false
+				}
+				return true
+			})
+			initiator, responder := dialPaused(t, h, cfg)
+			initiator.dpdEvery, responder.dpdEvery = noDPD, noDPD
+			runSession(t, responder)
+			run := runSession(t, initiator)
+
+			var after []time.Duration
+			for _, at := range test.esp {
+				if at < 0 {
+					initiator.NoteTraffic()
+					time.Sleep(-at)
+					continue
+				}
+				after = append(after, at)
+			}
+			initiator.Probe()
+			synctest.Wait()
+			mu.Lock()
+			if len(sent) == 0 {
+				mu.Unlock()
+				t.Fatal("the probe started no liveness check")
+			}
+			first := sent[0]
+			mu.Unlock()
+			// the test waits for its own goroutines, which the bubble needs ended before it returns
+			var helpers sync.WaitGroup
+			defer helpers.Wait()
+			helpers.Go(func() {
+				for _, at := range after {
+					time.Sleep(time.Until(first.Add(at)))
+					initiator.NoteTraffic()
+				}
+			})
+			if test.late != 0 {
+				helpers.Go(func() {
+					time.Sleep(time.Until(first.Add(test.late)))
+					released.Store(true)
+					if answer := held.Load(); answer != nil {
+						_ = responder.Mux().SendIKE(*answer)
+					}
+				})
+			}
+			select {
+			case err := <-run:
+				end := time.Since(first)
+				if test.ended == 0 {
+					t.Errorf("the session ended %s after the check's first send: %v", end, err)
+					break
+				}
+				if end != test.ended {
+					t.Errorf("the session ended %s after the check's first send, want %s: %v", end, test.ended, err)
+				}
+				if want := fmt.Sprintf("unresponsive after %d attempts", len(test.sends)); err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("the session ended with %v, want %s", err, want)
+				}
+			case <-time.After(time.Until(first.Add(max(test.ended, reaskedEnd) + quietPeriod))):
+				if test.ended != 0 {
+					t.Errorf("the session held past %s after the check's first send", test.ended)
+				}
+			}
+			mu.Lock()
+			log := sinceFirst(sent, sent...)
+			mu.Unlock()
+			if !slices.Equal(log, test.sends) {
+				t.Errorf("the check went out at %v, want %v", log, test.sends)
+			}
+		}))
 	}
 }
