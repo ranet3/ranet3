@@ -132,3 +132,81 @@ func TestSignedHostOwnershipProperty(t *testing.T) {
 		}
 	})
 }
+
+// an allocation is attested to exactly the identities of its owner's node that the document admits: the node itself and each endpoint it lists with an id, where the node enrolls a key as key, in keys or both
+func TestSignedHostAttestationProperty(t *testing.T) {
+	ed25519 := indexKey(t)
+	_, _, mldsa44 := mldsaFixture(t, MLDSA44, 1)
+	_, _, mldsa87 := mldsaFixture(t, MLDSA87, 2)
+	// nodes of one organization may share a key, so a node that holds another's key is still no owner of its address
+	enrollments := []struct {
+		key  *string
+		keys []string
+	}{
+		{},
+		{key: &ed25519},
+		{keys: []string{ed25519}},
+		{keys: []string{mldsa44}},
+		{keys: []string{mldsa87, mldsa44}},
+		{key: &ed25519, keys: []string{mldsa87}},
+	}
+	const nodes, serials = 4, 2
+	address := func(node, family int) netip.Addr {
+		if family == 0 {
+			return netip.AddrFrom4([4]byte{192, 0, 2, byte(node + 1)})
+		}
+		return netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 15: byte(node + 1)})
+	}
+	pbt.Check(t, func(ht *hegel.T) {
+		document := Document{Nodes: []Node{}, Overlay: []string{"192.0.2.0/24", "2001:db8::/48"}}
+		type pair struct {
+			id      identity.Identity
+			address netip.Addr
+		}
+		want := map[pair]bool{}
+		for i := range hegel.Draw(ht, pbt.Spanning(1, nodes)) {
+			enrolled := enrollments[hegel.Draw(ht, pbt.Spanning(0, len(enrollments)-1))]
+			node := Node{Name: fmt.Sprintf("example/n%d", i), Key: enrolled.key, Keys: enrolled.keys, Endpoints: []Endpoint{}}
+			admitted := []identity.Identity{identity.MustParse(node.Name)}
+			for serial := range serials {
+				endpoint := Endpoint{Family: "ip4", Port: 13000}
+				switch hegel.Draw(ht, pbt.Spanning(0, 2)) {
+				case 0:
+					continue
+				case 1:
+					endpoint.ID = new(fmt.Sprint(serial))
+					admitted = append(admitted, admitted[0].At(*endpoint.ID))
+				}
+				node.Endpoints = append(node.Endpoints, endpoint)
+			}
+			for family := range 2 {
+				if hegel.Draw(ht, pbt.Spanning(0, 1)) == 0 {
+					continue
+				}
+				node.Addresses = append(node.Addresses, HostAddress{Address: address(i, family).String()})
+				for _, id := range admitted {
+					want[pair{id, address(i, family)}] = enrolled.key != nil || len(enrolled.keys) != 0
+				}
+			}
+			document.Nodes = append(document.Nodes, node)
+		}
+		index, err := NewIndex(document)
+		if err != nil {
+			ht.Fatal(err)
+		}
+		// every node a document may hold, listed or not, and each of its endpoints, against every address one may be allocated
+		for i := range nodes {
+			node := identity.MustParse(fmt.Sprintf("example/n%d", i))
+			for _, id := range []identity.Identity{node, node.At("0"), node.At("1")} {
+				for owner := range nodes {
+					for family := range 2 {
+						asked := address(owner, family)
+						if got := index.Attests(id, asked); got != want[pair{id, asked}] {
+							ht.Fatalf("%s attested to %s: %v, want %v in %+v", asked, id, got, want[pair{id, asked}], document.Nodes)
+						}
+					}
+				}
+			}
+		}
+	})
+}
