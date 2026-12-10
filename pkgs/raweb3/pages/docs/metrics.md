@@ -4,7 +4,7 @@
 title: "Metrics"
 description: "The Prometheus series a node exports."
 created: 2026-09-12
-updated: 2026-12-09
+updated: 2026-12-10
 order: 90
 ---
 
@@ -311,6 +311,12 @@ as [the design's limits](design/limits.md) give.
 | `queue_full`    | datagrams of a batch their session's queue of 1,024 batches had no slot for                       |
 | `closed`        | datagrams for a session that closed before they were queued                                       |
 | `ike_queue`     | IKE datagrams their session's queue of 16 had no room for                                         |
+
+The datagrams of one read that their session had no room for as they were read
+all count under the cause that refused the first of them, `session_share`,
+`borrow_limit` or `hub_ceiling`, also a later one that another of these would
+refuse. A datagram the session took that one of these then refused as its batch
+was queued counts under that check's own cause.
 
 The daemon logs a warning for each cause at most every 10 seconds, with the
 cause's count since startup. It names the session as `peer`, its path, or its
