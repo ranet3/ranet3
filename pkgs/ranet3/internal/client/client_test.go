@@ -1037,7 +1037,7 @@ func TestMetricsExposesBabelAndSessionState(t *testing.T) {
 
 	stats := speaker.Stats()
 	if len(stats.Neighbors) != 1 || stats.Neighbors[0].Cost == 0 || stats.Neighbors[0].Dropped == 0 ||
-		stats.Neighbors[0].Routes == 0 || !stats.Neighbors[0].Alive {
+		stats.Neighbors[0].Routes == 0 || !stats.Neighbors[0].Alive || stats.RouteChanges == 0 {
 		t.Fatalf("the fixture leaves %+v, so asserting the per-neighbor lines proves nothing", stats.Neighbors)
 	}
 	var out bytes.Buffer
@@ -1046,6 +1046,7 @@ func TestMetricsExposesBabelAndSessionState(t *testing.T) {
 	for _, want := range []string{
 		"ranet3_babel_routes_originated 1",
 		fmt.Sprintf("ranet3_babel_routes_selected %d", stats.Selected),
+		fmt.Sprintf("ranet3_babel_route_changes_total %d", stats.RouteChanges),
 		// each refusal the hub counted is of an IKE_SA_INIT the full queue had no room for, so this cause's line carries the whole count
 		fmt.Sprintf(`ranet3_receive_refused_total{cause="unclaimed_full"} %d`, refused),
 		`ranet3_receive_refused_total{cause="unknown_esp"} 0`,
