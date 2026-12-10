@@ -4,7 +4,7 @@
 title: "Trust document residual tradeoffs"
 description: "Security and availability limits of signed membership, recovery and the store."
 created: 2026-11-28
-updated: 2026-12-09
+updated: 2026-12-11
 order: 15
 ---
 
@@ -28,12 +28,18 @@ records and 720.5 MiB taken from the system after verification on its own
 estimate before index and runtime headroom, not a resident-memory bound. The
 file cap and signature-before-payload order bound what an unauthenticated writer
 can make the loader decode, but do not promise that a host or phone fits a
-particular memory budget. A worst-file `trust.Index` measure and isolated
-start-with-store and two-snapshot-reload peak RSS and heap measurements remain
-due. Sources: `pkgs/ranet3/trust/verify.go`,
+particular memory budget. Two current measurements exist, with no bound
+asserted. `TestPeakMemory` records the isolated peak RSS of a process that
+builds the `trust.Index` of a signed file within 16 KiB of the 64 MiB limit, 140
+keyed nodes holding 4,576,752 identified endpoints. `TestHostMapMaxEntries`
+records the isolated peak RSS of a process that builds the `trust.Index` of the
+largest host allocation, two addresses on each of 131,072 nodes under two
+overlay prefixes. Isolated start-with-store and two-snapshot-reload peak RSS and
+heap measurements remain due. Sources: `pkgs/ranet3/trust/verify.go`,
+`pkgs/ranet3/trust/peak_memory_test.go`,
 `pkgs/ranet3/internal/client/truststate.go`,
 [limits](limits.md#configuration-bounds). Evidence: historical probe
-measurements and design arithmetic only. No current Trust peak measurement.
+measurements, design arithmetic and the two isolated `trust.Index` measurements.
 
 Contract: TD:101,361-367.
 
@@ -144,12 +150,13 @@ Contract: TD:473,610-611.
 
 A signed snapshot has no expiry: elapsed time alone does not stop its membership
 from serving. A compromised-key declaration does not expire after a month
-either, even if an offline node was expected back by then. The signed membership
-does not itself grant an address or prefix. Prefix admission is separate work.
-These choices preserve an offline node's chance to recover only when the
-declaration still reaches it, and leave stale-but-valid membership and prefix
-control as separate risks. Sources: `pkgs/ranet3/trust/order.go`,
-[trust order](../trust.md#order-and-refusals),
+either, even if an offline node was expected back by then. The snapshot can
+allocate
+[one overlay host address per family per node](../trust.md#host-addresses). It
+grants no prefix admission. These choices preserve an offline node's chance to
+recover only when the declaration still reaches it, and leave stale-but-valid
+membership and prefix control as separate risks. Sources:
+`pkgs/ranet3/trust/order.go`, [trust order](../trust.md#order-and-refusals),
 [limits](limits.md#configuration-bounds). Evidence: protocol and source rules,
 not a signed Nix, host-network or platform result.
 

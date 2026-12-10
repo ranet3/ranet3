@@ -4,7 +4,7 @@
 title: "Trust document and keys"
 description: "The document naming who may join the mesh, and the key files nodes authenticate with."
 created: 2026-10-16
-updated: 2026-12-09
+updated: 2026-12-13
 order: 38
 ---
 
@@ -27,13 +27,13 @@ every node that should accept that signature.
 [Signed trust commands](cli.md#signed-trust-commands) gives the flags and file
 checks.
 
-An authored document is canonical JSON with a `nodes` array. The signed payload
-carries a height, an optional previous payload digest, the document and a mesh
-ID. The digest is SHA-256 of the payload, not of the signed file. Signing a
-snapshot again at the same height does not create a new height. The mesh ID is a
-UUIDv7 created for a first snapshot and copied from a verified parent by
-successor signing. It is not a configuration setting. The snapshot has no
-expiry.
+An authored document is canonical JSON with a `nodes` array and, optionally, the
+[overlay allocation](#host-addresses). The signed payload carries a height, an
+optional previous payload digest, the document and a mesh ID. The digest is
+SHA-256 of the payload, not of the signed file. Signing a snapshot again at the
+same height does not create a new height. The mesh ID is a UUIDv7 created for a
+first snapshot and copied from a verified parent by successor signing. It is not
+a configuration setting. The snapshot has no expiry.
 
 At startup the daemon checks `trust.store` and the signed file named by
 `auth.trust`. A stored verified snapshot outranks an older signed file, even
@@ -302,12 +302,14 @@ and these endpoints omit `id`, so they have no wire identity.
 | `key`       | Its Ed25519 public key as padded base64 DER SPKI, optional |
 | `keys`      | Additional typed public keys as padded base64 DER SPKI     |
 | `endpoints` | The node's endpoints, including ones no peer can dial      |
+| `addresses` | Its overlay host addresses, at most one a family, optional |
 
-The top-level object has exactly one member, `nodes`, present even when empty.
-Each node has a present `endpoints` array. The optional `keys` member accepts
-Ed25519 and ML-DSA-44, -65 and -87. Each algorithm occurs at most once across
-`key` and `keys`, and no node key may equal an authority key. The CBOR node map
-uses key 5 for this member and leaves key 4 unused.
+The top-level object has `nodes`, present even when empty, and an optional
+`overlay`, described under [host addresses](#host-addresses). Each node has a
+present `endpoints` array. The optional `keys` member accepts Ed25519 and
+ML-DSA-44, -65 and -87. Each algorithm occurs at most once across `key` and
+`keys`, and no node key may equal an authority key. The CBOR node map uses key 4
+for `addresses` and key 5 for `keys`.
 
 Give each device its own key. For community peers that still authenticate
 several nodes under one shared key, put equal `key` values in those nodes'
@@ -375,6 +377,62 @@ bounded by the [input limits](design/limits.md#configuration-bounds).
   still dial out and be answered.
 - Peers dial the `port` listed here. Keep it equal to the node's own
   `link.port`, which RANet3 does not check.
+
+### Host addresses
+
+The authority that signs membership also signs the optional `overlay` list and
+each node's optional `addresses`. `overlay` lists 1 to 131,072 canonical masked
+prefixes from which the mesh numbers its nodes, with no IPv4-mapped prefix and
+none written twice. Prefixes may overlap, and an address inside any of them is
+inside the overlay. Each address is an object containing exactly one `address`
+member, and a node's `addresses` lists one or two. An empty `overlay` or
+`addresses` array is refused, so a document that signs none leaves the member
+out. The order of both lists is kept in the signed document, as the order of
+nodes and endpoints is, so two orderings of one allocation are two snapshots
+with two digests. This canonical JSON line signs both fields:
+
+```text
+{"nodes":[{"addresses":[{"address":"192.0.2.10"},{"address":"2001:db8::10"}],"endpoints":[],"key":"MCowBQYDK2VwAyEAO2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik=","name":"example/gateway"},{"endpoints":[],"name":"example/my-laptop"}],"overlay":["192.0.2.0/24","2001:db8::/48"]}
+```
+
+An address must be a canonical IP literal with no zone, port, prefix length or
+IPv4-mapped form. It must lie inside a signed overlay prefix of its family. A
+node has at most one address of each family. No address may be held by two
+nodes, including nodes of different organizations, and addresses without an
+overlay are refused. A duplicate-owner offer is refused as a whole, keeping any
+held snapshot. Where a held snapshot goes on serving, the `trust.refused` event
+names `duplicate_overlay_host`, the address family and both nodes, and the trust
+status shows the reason, with the family and both nodes in its JSON alone. A
+refused reload, and a start the offer stops, name the address and both nodes in
+their error.
+
+A stored signer that is compromised (D24) or below `auth.floor` (D25) comes
+first in the [trust order](#order-and-refusals), and the event and the status
+then give that reason in place of the duplicate. At D24 the error of a refused
+reload still names the address and both nodes, and a start that goes on with the
+held snapshot names them nowhere. At D25 the error names the floor alone. A
+refusal that comes earlier still in that order, such as a configuration check
+that fails, hides the duplicate until it is repaired.
+
+An allocation attests an address only to an admitted keyed identity of its
+owner's node. Routes, reachability and a successful exchange do not grant
+ownership. Prefix admission remains separate work.
+
+Older daemons reject the new fields as unknown and retain their held snapshot.
+Before the authority signs an allocation, upgrade every daemon that reads the
+trust document or a `trust.store` written from it. A peer that runs other
+software and is only named in the document reads neither. Once a daemon has
+stored a snapshot with these fields, an older release cannot decode its
+`trust.store` and does not start, and its `trust reset` refuses that store too.
+Going back to an older release therefore takes one more document first. The
+authority signs a successor that leaves out `overlay` and every `addresses`,
+each daemon of this release takes it and writes its store anew, and an older
+release can read that store, with the compromised keys, the height and the mesh
+pin as they were. If the older release is installed already and does not start,
+install this one again, let it take the successor, and then go back. Only a node
+on which this release cannot run needs its store removed by hand, at the cost
+[R1.2](design/trust-residual-tradeoffs.md#r12-older-or-missing-stored-trust)
+gives: the list of compromised keys, the accepted height and the mesh pin.
 
 ## What is refused
 
