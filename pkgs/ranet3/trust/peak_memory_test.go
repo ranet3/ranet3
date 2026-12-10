@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"runtime"
@@ -15,6 +16,58 @@ import (
 	"strings"
 	"testing"
 )
+
+// TestHostMapMaxEntries measures the maximum two allocations per node in an isolated process.
+func TestHostMapMaxEntries(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("peak RSS is read from Linux procfs")
+	}
+	const childEnv = "RANET3_TRUST_HOST_PEAK_CHILD"
+	if os.Getenv(childEnv) == "" {
+		run := exec.Command(os.Args[0], "-test.run=^TestHostMapMaxEntries$", "-test.count=1", "-test.v")
+		run.Env = append(os.Environ(), childEnv+"=1")
+		out, err := run.CombinedOutput()
+		if err != nil {
+			t.Fatalf("isolated host measurement: %v\n%s", err, out)
+		}
+		marker := strings.Index(string(out), "HOST_PEAK ")
+		if marker < 0 {
+			t.Fatalf("isolated host measurement has no peak: %s", out)
+		}
+		var entries, signedBytes int
+		var peakRSS uint64
+		if _, err := fmt.Sscanf(string(out[marker:]), "HOST_PEAK %d %d %d", &entries, &signedBytes, &peakRSS); err != nil {
+			t.Fatal(err)
+		}
+		if entries != 2*MaxEntries || signedBytes > MaxSignedBytes || peakRSS == 0 {
+			t.Fatalf("host entries %d, signed %d, peak RSS %d", entries, signedBytes, peakRSS)
+		}
+		t.Logf("largest host snapshot: hosts=%d signed=%d isolated-peak-RSS=%d bytes", entries, signedBytes, peakRSS)
+		return
+	}
+	document := Document{Nodes: make([]Node, MaxEntries), Overlay: []string{"10.0.0.0/8", "2001:db8::/32"}}
+	for i := range document.Nodes {
+		node := &document.Nodes[i]
+		node.Name = fmt.Sprintf("example/n%d", i)
+		node.Endpoints = []Endpoint{}
+		node.Addresses = []HostAddress{
+			{Address: fmt.Sprintf("10.%d.%d.%d", i>>16, i>>8&255, i&255)},
+			{Address: netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, byte(i >> 24), byte(i >> 16), byte(i >> 8), byte(i), 0, 0, 0, 0, 0, 0, 0, 1}).String()},
+		}
+	}
+	body, err := encodePayload(Payload{Height: 1, Document: document, Mesh: MeshID{6: 0x70, 8: 0x80}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, _ := signTestFile(t, body, ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)), algorithmEd25519)
+	index, err := NewIndex(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("HOST_PEAK %d %d %d\n", len(index.hosts), len(file), linuxPeakRSS(t))
+	runtime.KeepAlive(index)
+	runtime.KeepAlive(file)
+}
 
 func TestPeakMemory(t *testing.T) {
 	if runtime.GOOS != "linux" {
