@@ -66,9 +66,9 @@ const (
 	// before the stop ends within that ACK's processing and a scheduling
 	// delay, while one whose leaf never answers would hold the stop until
 	// gVisor ends it, about 127 s on. Two seconds keeps a down, an up behind
-	// it and the stop at Run's end well inside the service units' stop
-	// timeouts, TimeoutStopSec 15 s on systemd and ExitTimeOut 20 s on
-	// launchd.
+	// it and the stop at Run's end inside the service units' stop timeouts,
+	// TimeoutStopSec 30 s on systemd and ExitTimeOut 30 s on launchd, after
+	// the up to 19 s the sessions take to close.
 	pendingHandshakeWait = 2 * time.Second
 
 	// mappingTimeout keeps a UDP mapping past its last datagram out, RFC

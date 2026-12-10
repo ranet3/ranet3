@@ -112,8 +112,11 @@ in
         # a delay of 5 seconds keeps a failing daemon under systemd's limit of 5 starts in 10 seconds
         RestartSec = "5s";
         # shutdown closes every session with a grace period and withdraws the
-        # routes it installed, and a kill partway through leaves them behind
-        TimeoutStopSec = "15s";
+        # routes it installed, and a kill partway through leaves them behind.
+        # A session whose Delete waits behind a lost request takes up to 2 + 17
+        # seconds to close, egress's stop up to 2 more, and the rest is the
+        # loops' and the routes'.
+        TimeoutStopSec = "30s";
         # control.DefaultSocket is /var/run/ranet3/control.sock, which
         # linux resolves to /run, so this is the directory it is bound in
         RuntimeDirectory = "ranet3";
