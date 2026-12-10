@@ -4,7 +4,7 @@
 package babel
 
 import (
-	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -289,31 +289,61 @@ func TestRefusedHelloIsRetriedWithinAQuarterOfItsNeighborsInterval(t *testing.T)
 	}
 }
 
-// ownWindow is how long a running speaker is watched sending a neighbor Hellos on an interval of its own
-const ownWindow = time.Second
+// ownRounds is how many of a neighbor's own intervals TestRunningSpeakerSendsANeighborHellosOnItsOwnInterval moves the clock through
+const ownRounds = 3
 
 // the run loop wakes for a neighbor's own interval rather than sleeping out the speaker's
+// the interval is given after the loop's first pass, so only the wake the change makes can move the deadline the loop sleeps to, and the clock moves to each deadline the loop recorded rather than the test waiting out real time
 func TestRunningSpeakerSendsANeighborHellosOnItsOwnInterval(t *testing.T) {
-	const speakerHello, own = time.Minute, 50 * time.Millisecond
-	speaker, _, c, handle := twoNeighbors(t, speakerHello)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() { defer close(done); _ = speaker.Run(ctx) }()
-	defer func() { cancel(); <-done }()
+	const speakerHello, own = 10 * time.Minute, 10 * time.Second
+	slept := sleepingClock(t)
+	speaker, err := New(Config{Hello: dur(speakerHello), Update: dur(speakerHello)}, Routes{}, Runtime{}, netstack.NewRoutesOnly())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, c := newHeldPeer(t, "b", nil), newHeldPeer(t, "c", nil)
+	t.Cleanup(speaker.AddPeer(b.Peer, identity.Identity{}).Close)
+	handle := speaker.AddPeer(c.Peer, identity.Identity{})
+	t.Cleanup(handle.Close)
+	runSpeaker(t, speaker)
+	speaker.mu.Lock()
+	asleep := speaker.sleepUntil.Sub(speaker.clock.now())
+	speaker.mu.Unlock()
+	if asleep < own {
+		t.Fatalf("the run loop sleeps %s, inside c's interval, so this proves nothing", asleep)
+	}
 	if err := handle.SetHelloInterval(own); err != nil {
 		t.Fatal(err)
 	}
-	before := len(sentPairs(t, c.sent(t)))
-	time.Sleep(ownWindow)
-	sent := sentPairs(t, c.sent(t))[before:]
-	// about 21 at the interval less a sixteenth, and 1 with the loop asleep on the speaker's
-	if len(sent) < 5 {
-		t.Errorf("c was sent %d Hellos in the %s after it took %s, want the run loop to keep sending them", len(sent), ownWindow, own)
+	toB, toC := len(sentPairs(t, b.sent(t))), len(sentPairs(t, c.sent(t)))
+	var last time.Time
+	for step := range ownRounds {
+		var due time.Time
+		waitFor(t, firstPassWait, fmt.Sprintf("interval %d: the run loop sleeps past c's next Hello", step), func() bool {
+			speaker.mu.Lock()
+			defer speaker.mu.Unlock()
+			due = speaker.neighbors["c"].nextHello
+			return due.After(last) && !speaker.sleepUntil.IsZero() && !speaker.sleepUntil.After(due)
+		})
+		// the clock moves to that deadline and the loop wakes, as its timer would
+		slept.Add(int64(max(0, due.Sub(speaker.clock.now())) + suspendStep))
+		speaker.wake()
+		waitFor(t, firstPassWait, fmt.Sprintf("interval %d: c was sent no Hello at its deadline", step), func() bool {
+			return len(sentPairs(t, c.sent(t))) > toC+step
+		})
+		last = due
+	}
+	sent := sentPairs(t, c.sent(t))[toC:]
+	if len(sent) != ownRounds {
+		t.Errorf("c was sent %d Hellos in %d of its intervals, want %d", len(sent), ownRounds, ownRounds)
 	}
 	for i, pair := range sent {
 		if pair != (sentPair{centis(own), centis(own)}) {
 			t.Errorf("c's Hello %d named %d and its IHU %d, want %d", i, pair.hello, pair.ihu, centis(own))
 		}
+	}
+	if sent := len(sentPairs(t, b.sent(t))) - toB; sent != 0 {
+		t.Errorf("b was sent %d Hellos with the speaker's interval not due", sent)
 	}
 }
 
