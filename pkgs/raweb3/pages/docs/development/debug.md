@@ -412,17 +412,19 @@ The duration flags take the
   every session, to send a liveness check now and to probe their path MTU
   budget, as each does after a move of the host's default or one of its
   addresses ([moving hosts](../platforms.md#moving-hosts)), and name the
-  sessions asked. A session with a request outstanding resends that request
-  instead. One with none sends no liveness check while its IKE SA is past its
-  lifetime, closing or a Delete of it has gone out, or while a rekey of its own
-  may run an `IKE_FOLLOWUP_KE` exchange or, having lost a simultaneous rekey to
-  the peer's, waits on the peer's `IKE_FOLLOWUP_KE`, a wait that ends when the
-  peer's rekey replaces the IKE SA or is dropped, or when the IKE SA starts to
-  close. The schedule holds back its liveness checks under the same conditions.
-  It is an action, so it takes a POST, and it is recorded as a `control.verb`
-  like the other verbs. It completes to the peers the node dials and the nodes
-  it holds a session with. The daemon refuses it while the node is down, and
-  when no session matches.
+  sessions asked. A session with a request outstanding reports that request and
+  sends nothing, so the request keeps its schedule, unless the path's MTU fell
+  and the request goes cut again, which starts its backoff over. One with none
+  sends no liveness check while its IKE SA is past its lifetime, closing or a
+  Delete of it has gone out, or while a rekey of its own may run an
+  `IKE_FOLLOWUP_KE` exchange or, having lost a simultaneous rekey to the peer's,
+  waits on the peer's `IKE_FOLLOWUP_KE`, a wait that ends when the peer's rekey
+  replaces the IKE SA or is dropped, or when the IKE SA starts to close. The
+  schedule holds back its liveness checks under the same conditions. It is an
+  action, so it takes a POST, and it is recorded as a `control.verb` like the
+  other verbs. It completes to the peers the node dials and the nodes it holds a
+  session with. The daemon refuses it while the node is down, and when no
+  session matches.
 - `debug updown` is whether the node is on the mesh and since when, the flag
   that keeps it off through a restart and whether the flag is there, and the
   last move between up and down with its cause, a request or the flag at start.
@@ -639,7 +641,7 @@ connections to the reads.
 | `ike.suite.unlisted`                      | an SA runs a transform the lists left out, and its rekey or replacement                                                                                                                                                                                                                                                                                                                                                                                           |
 | `ike.endpoint.moved`                      | a session moved to the addresses of its peer's latest fresh request or answer                                                                                                                                                                                                                                                                                                                                                                                     |
 | `ike.send.failed`, `.recovered`           | a session's sends to its peer began to fail, and one went out again                                                                                                                                                                                                                                                                                                                                                                                               |
-| `ike.probe`                               | asked to prove its path, a session started a check or resent its request                                                                                                                                                                                                                                                                                                                                                                                          |
+| `ike.probe`                               | asked to prove its path, a session started a check, reported its request outstanding or sent it cut again                                                                                                                                                                                                                                                                                                                                                         |
 | `ike.notify.invalid_spi`                  | a session told its peer of ESP on an SPI this node does not hold                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `ike.message.fragmented`                  | a session cut an IKE message into the fragments of RFC 7383                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `babel.neighbor.up`, `.down`              | a neighbor's Hellos started arriving, or stopped or its session ended                                                                                                                                                                                                                                                                                                                                                                                             |

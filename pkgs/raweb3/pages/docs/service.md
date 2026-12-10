@@ -150,7 +150,7 @@ Members of `group` run every subcommand, as
 | `ExecStart`                                    | `ranet3 daemon --config /etc/ranet3/config.<extension> --log-level <logLevel> --state-dir /var/lib/ranet3`, then `extraArgs` |
 | `ExecReload`                                   | `ranet3 reload`, with the last `--control` that `extraArgs` gives                                                            |
 | `Restart`, `RestartSec`                        | `on-failure`, `5s`                                                                                                           |
-| `TimeoutStopSec`                               | `15s`, the time a shutdown has to close every session and withdraw its routes                                                |
+| `TimeoutStopSec`                               | `30s`, the time a shutdown has to close every session and withdraw its routes, counted below                                 |
 | `RuntimeDirectory`                             | `ranet3` at mode 0750, the control socket's directory                                                                        |
 | `StateDirectory`                               | `ranet3` at mode 0700                                                                                                        |
 | `Group`                                        | `group`                                                                                                                      |
@@ -160,6 +160,14 @@ Members of `group` run every subcommand, as
 | `reloadTriggers`                               | `configFile`                                                                                                                 |
 | `stopIfChanged`                                | `false`                                                                                                                      |
 | `StandardOutput`, `StandardError`              | `append:<logFile>`, when `logFile` is set                                                                                    |
+
+A shutdown closes every session at once. Each waits 2 seconds for its Delete to
+be answered, and up to 17 seconds more where the Delete waits behind a request
+whose datagram was lost, as [IKE limits](design/limits.md#ike) gives. The loops
+then stop, the routes go, and egress waits up to 2 seconds for the handshakes
+under way. Those waits come to 21 seconds at most, inside the 30 seconds
+`TimeoutStopSec` and `ExitTimeOut` give, and the module check fails where either
+gives 21 seconds or less.
 
 The unit sets no `User`, so the daemon runs as root with only those
 capabilities. A `configFile` set by hand gets no `CAP_NET_BIND_SERVICE`, so its
@@ -372,7 +380,7 @@ with stand-ins for `ranet3` and `launchctl`.
 | `UserName`                             | `root`                                                                                                            |
 | `GroupName`                            | `group`                                                                                                           |
 | `StandardOutPath`, `StandardErrorPath` | `logFile`                                                                                                         |
-| `ExitTimeOut`                          | `20`, the seconds launchd gives a shutdown to close every session and withdraw its routes before it sends SIGKILL |
+| `ExitTimeOut`                          | `30`, the seconds launchd gives a shutdown to close every session and withdraw its routes before it sends SIGKILL |
 
 The job runs
 `ranet3 daemon --config /etc/ranet3/config.<extension> --log-level <logLevel>`,
