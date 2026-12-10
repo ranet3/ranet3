@@ -187,6 +187,8 @@ type Speaker struct {
 	// budgets are held that long by entries that serve nothing. Only ever
 	// moved earlier between sweeps. sweepRequestsLocked rebuilds it exactly.
 	nextRequestSweep time.Time
+	// routeChanges counts installRoute's selections, see Stats.RouteChanges
+	routeChanges uint64
 	// passes counts what wakeForPacketLocked exists to keep down: one pass is
 	// a reselection of the whole route table. Kept because the decision is
 	// otherwise unobservable from outside (a test can watch the wake
@@ -899,17 +901,23 @@ func (s *Speaker) scheduledHellosLocked(now time.Time) []sendAction {
 	return actions
 }
 
-// installRoute publishes one selection to the forwarding table. Called only
-// with s.mu held, after route selection, so the log line and the forwarding
-// entry see the same immutable selection.
-func (s *Speaker) installRoute(key routeKey, sel routeSelection) {
+// installRoute publishes one selection to the forwarding table, previous
+// being the next hop it replaces, nil for none, and counts it in
+// routeChanges. Called only with s.mu held, after route selection, so the log
+// line and the forwarding entry see the same immutable selection.
+func (s *Speaker) installRoute(key routeKey, sel routeSelection, previous *neighborState) {
+	s.routeChanges++
 	desc := describeRoute(key)
 	peer := ""
 	if sel.neighbor != nil {
 		peer = sel.neighbor.peer.ID
 		s.mesh.Routes.Set(key.source, key.dest, sel.neighbor.peer)
 		slog.Debug("babel route installed", "route", desc, "peer", peer, "metric", sel.cost)
-		s.events.Emit("babel.route.selected", peer, slog.String("route", desc), slog.Int("metric", int(sel.cost)))
+		attrs := append(make([]slog.Attr, 0, 3), slog.String("route", desc), slog.Int("metric", int(sel.cost)))
+		if previous != nil {
+			attrs = append(attrs, slog.String("from", previous.peer.ID))
+		}
+		s.events.Emit("babel.route.selected", peer, attrs...)
 	} else {
 		// Held as unreachable rather than removed. The entry still exists,
 		// RFC 8966 section 3.5.4, and until it is flushed a packet for this
@@ -1138,6 +1146,10 @@ type Stats struct {
 	// nothing at all.
 	Prefixes   int
 	Originated int
+	// RouteChanges counts every time selection moved a prefix to another next
+	// hop, to none or from none, since the speaker started, each one
+	// babel.route.selected or babel.route.retracted event
+	RouteChanges uint64
 }
 
 func (s *Speaker) Stats() Stats {
@@ -1145,8 +1157,9 @@ func (s *Speaker) Stats() Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stats := Stats{
-		Neighbors:  make([]NeighborStat, 0, len(s.neighbors)),
-		Originated: len(s.originate),
+		Neighbors:    make([]NeighborStat, 0, len(s.neighbors)),
+		Originated:   len(s.originate),
+		RouteChanges: s.routeChanges,
 	}
 	received := make(map[*neighborState]int, len(s.neighbors))
 	for _, entry := range s.routes.entries {

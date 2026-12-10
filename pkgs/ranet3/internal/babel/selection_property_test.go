@@ -72,7 +72,7 @@ func passAfter(ht *hegel.T, margin uint16, state int64, challengerFirst bool,
 	incumbent, challenger := &neighborState{peer: &netstack.Peer{ID: names[0]}}, &neighborState{peer: &netstack.Peer{ID: names[1]}}
 	makeNeighborReachable(incumbent)
 	makeNeighborReachable(challenger)
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	rt.tau, rt.margin = marginTau, margin
 	now := time.Now()
 	incumbentID, challengerID := [8]byte{1}, [8]byte{2}

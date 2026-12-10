@@ -449,7 +449,7 @@ func TestStarvationNamesTheUnfeasibleRoutesRouterIDNotTheLostOnes(t *testing.T) 
 	y := &neighborState{peer: &netstack.Peer{ID: "y"}}
 	makeNeighborReachable(x)
 	makeNeighborReachable(y)
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	r1, r2 := [8]byte{1}, [8]byte{2}
 	// this node once advertised origin r2 at (1, 10), and r1 at (5, 200)
 	rt.observe(key, advertisement{routerID: r2, seqno: 1, metric: 10}, "y", now)

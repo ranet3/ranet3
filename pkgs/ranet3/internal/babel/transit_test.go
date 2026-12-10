@@ -725,7 +725,7 @@ func TestSeqnoRequestUnderAnInvalidRouterIDIsNotForwardedToAnUnfeasibleRoute(t *
 }
 
 func TestSourceTableGarbageCollection(t *testing.T) {
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	key := routeKey{dest: netip.MustParsePrefix("10.0.0.0/24")}
 	adv := advertisement{routerID: [8]byte{1}, seqno: 1, metric: 10}
 	now := time.Now()
@@ -904,7 +904,7 @@ func TestForwardedSeqnoRequestsAreBounded(t *testing.T) {
 // RFC 8966 Appendix B keeps each one for three minutes after the last time it
 // was advertised.
 func TestSourceTableRefusesUnknownOriginWhenFull(t *testing.T) {
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	key := routeKey{dest: netip.MustParsePrefix("fd00:1::/64")}
 	now := time.Now()
 	for i := range maxSources {
@@ -921,7 +921,7 @@ func TestSourceTableRefusesUnknownOriginWhenFull(t *testing.T) {
 	// And a prefix cannot spend the whole table on its own, or one neighbor
 	// churning the origin of one prefix stops this node learning any new
 	// origin anywhere, a restarted peer's new router id included.
-	elsewhere := newRouteTable(func(routeKey, routeSelection) {})
+	elsewhere := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	crowded := routeKey{dest: netip.MustParsePrefix("fd00:2::/64")}
 	// Spread across enough neighbors that the prefix's own budget runs out
 	// rather than any one neighbor's share of it.
@@ -942,7 +942,7 @@ func TestSourceTableRefusesUnknownOriginWhenFull(t *testing.T) {
 	// And one neighbor cannot spend a prefix's whole budget either, or a peer
 	// that restarted and drew a new router id is refused by the node that
 	// should learn it.
-	flooded := newRouteTable(func(routeKey, routeSelection) {})
+	flooded := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	for i := range maxOriginsPerPrefixPerNeighbor {
 		var id [8]byte
 		binary.BigEndian.PutUint64(id[:], uint64(i))
@@ -976,7 +976,7 @@ func TestOfferTheFullSourceTableRefusesDrawsNoRequest(t *testing.T) {
 	for _, n := range []*neighborState{b, w, y, z} {
 		makeNeighborReachable(n)
 	}
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	known, early := [8]byte{0xff}, [8]byte{0xfd}
 	rt.observe(key, advertisement{routerID: known, seqno: 1, metric: 400}, "b", now)
 	rt.update(b, key, advertisement{routerID: known, seqno: 1, metric: 100}, time.Hour, now)
@@ -1895,7 +1895,7 @@ func TestRestartChurnDoesNotBlackholePrefix(t *testing.T) {
 // rechecks feasibility, a refused origin is a route dropped rather than a
 // route not learned.
 func TestSourceChargeFollowsWhoeverKeepsItAlive(t *testing.T) {
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	key := routeKey{dest: netip.MustParsePrefix("fd00:1::/64")}
 	now := time.Now()
 	adv := advertisement{routerID: [8]byte{1}, seqno: 1, metric: 64}
@@ -1928,7 +1928,7 @@ func TestSourceChargeFollowsWhoeverKeepsItAlive(t *testing.T) {
 // that, and refusing an origin refuses a route, because selectRoute rechecks
 // feasibility for routes already stored.
 func TestOneNeighborCannotSpendTheWholeSourceTable(t *testing.T) {
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	now := time.Now()
 	adv := advertisement{routerID: [8]byte{1}, seqno: 1, metric: 64}
 	for i := range maxSourcesPerNeighbor + 512 {
@@ -1958,7 +1958,7 @@ func TestOneNeighborCannotSpendTheWholeSourceTable(t *testing.T) {
 // when many neighbors each stay inside their own share. Nothing else caps the
 // router-id dimension, which the sender chooses.
 func TestSourceTableHasGlobalCeilingToo(t *testing.T) {
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	now := time.Now()
 	key := routeKey{dest: netip.MustParsePrefix("fd00:1::/64")}
 	// Enough neighbors that no per-neighbor share is reached first.

@@ -24,7 +24,7 @@ func TestLongUpdateKeepsSourceDistanceUntilNeighborExpires(t *testing.T) {
 	a, b := &neighborState{peer: &netstack.Peer{ID: "a"}}, &neighborState{peer: &netstack.Peer{ID: "b"}}
 	makeNeighborReachable(a)
 	makeNeighborReachable(b)
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	rt.updateExpiry = deadTimeout(long.UpdateInterval()) + long.HelloInterval()
 	rt.update(a, key, advertisement{routerID: origin, seqno: 1, metric: 10}, time.Hour, now)
 	rt.observe(key, advertisement{routerID: origin, seqno: 1, metric: 100}, a.peer.ID, now)
