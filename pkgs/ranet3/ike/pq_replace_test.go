@@ -71,12 +71,12 @@ func testPQRequiredReplacementSendsNoChildSARequestQueuedBeforeIt(t *testing.T) 
 	// the goroutine that sends the replacement's Delete waits in deleteIKEOnce until release
 	// as one the scheduler has not run yet
 	// the bubble's clock stands still meanwhile, so the test waits on channels alone
-	gate, entered := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(gate) })
+	released, entered := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
 	defer release()
 	go initiator.deleteIKEOnce.Do(func() {
 		close(entered)
-		<-gate
+		<-released
 		initiator.deleteIKEErr = initiator.deleteIKE()
 	})
 	<-entered
