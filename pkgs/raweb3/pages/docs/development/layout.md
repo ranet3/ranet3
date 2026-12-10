@@ -4,7 +4,7 @@
 title: "Repository layout"
 description: "Where everything lives in the repository."
 created: 2026-10-03
-updated: 2026-12-06
+updated: 2026-12-10
 order: 10
 ---
 
@@ -22,8 +22,7 @@ readme.md               the front page of the repository
 .gitattributes          line endings and diff drivers by file type
 .gitignore              build results, test binaries, root-level PEM files
                         and files named trust.cose
-.github/workflows/      ci.yaml runs the flake through atelier, merge.yaml merges bot
-                        pull requests whose checks pass, pages.yaml deploys raweb3
+.github/workflows/      ci.yaml runs the flake through atelier, pages.yaml deploys raweb3
 .github/dependabot.yaml weekly updates of the actions and the flake inputs
 .github/codeowners      the owner of every path
 licenses/               the license texts every file names
