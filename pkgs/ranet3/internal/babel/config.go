@@ -132,8 +132,7 @@ func (c Config) Validate() error {
 		interval time.Duration
 		longest  time.Duration
 	}{{"hello", c.HelloInterval(), maxInterval}, {"update", c.UpdateInterval(), maxUpdateInterval}} {
-		// the wire names it in centiseconds as an upper bound, RFC 8966 section 4.6.5, so a part of one would be named shorter than it is
-		if named.interval < 10*time.Millisecond || named.interval > named.longest || named.interval%(10*time.Millisecond) != 0 {
+		if !validInterval(named.interval, named.longest) {
 			return fmt.Errorf("babel: cap.babel %s must be a whole number of centiseconds between 10ms and %s, not %s",
 				named.field, named.longest, named.interval)
 		}
@@ -160,6 +159,12 @@ func (c Config) Validate() error {
 		return fmt.Errorf("babel: cap.babel margin %d is more than %d", margin, MetricInfinity-1)
 	}
 	return c.Cost.Extra.Validate()
+}
+
+// validInterval reports whether interval is a whole number of centiseconds from 10ms to longest
+// the wire names an interval in centiseconds as an upper bound, RFC 8966 section 4.6.5, so a part of one would be named shorter than it is
+func validInterval(interval, longest time.Duration) bool {
+	return interval >= centisecond && interval <= longest && interval%centisecond == 0
 }
 
 // resolve fills in what the speaker was not given: a random router id and a

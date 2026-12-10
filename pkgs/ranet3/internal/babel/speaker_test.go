@@ -3472,7 +3472,7 @@ func TestSendRetryFitsInsideTheDeadTimeout(t *testing.T) {
 	speaker.mu.Lock()
 	defer speaker.mu.Unlock()
 	speaker.retryAt = time.Time{}
-	speaker.noteSendRetryLocked(now)
+	speaker.noteSendRetryLocked(now, speaker.hello)
 
 	dead := deadTimeout(shortest)
 	delay := speaker.retryAt.Sub(now)

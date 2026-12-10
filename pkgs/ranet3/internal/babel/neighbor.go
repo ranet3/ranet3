@@ -51,6 +51,13 @@ type neighborState struct {
 	// neighbors would repeat a seqno to a neighbor that draws an extra Hello
 	// between two intervals.
 	helloSeqno uint16
+	// sendHello is the interval of the Hellos and IHUs this node sends the
+	// neighbor where it has one of its own, see PeerHandle.SetHelloInterval,
+	// and zero where it takes the speaker's. nextHello is when its next Hello
+	// goes, kept only for such a neighbor, since the speaker's own nextHello
+	// times every other.
+	sendHello time.Duration
+	nextHello time.Time
 	// owed holds the prefixes this neighbor still needs a triggered update
 	// for, RFC 8966 section 3.7.2. It is per neighbor rather than one set for
 	// the speaker, because a packet is dropped per neighbor, and a shared set

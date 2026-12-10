@@ -127,7 +127,8 @@ func (s *Speaker) emitLocked(actions []sendAction) func() {
 	slices.SortStableFunc(merged, func(a, b sendAction) int {
 		return int(a.priority) - int(b.priority)
 	})
-	refused := false
+	// retry is the shortest interval a refused action's neighbor is sent Hellos at
+	var retry time.Duration
 	for _, action := range merged {
 		reserved, lost, whole := s.reserveBatchesTo(action)
 		packets = append(packets, reserved...)
@@ -137,15 +138,17 @@ func (s *Speaker) emitLocked(actions []sendAction) func() {
 		if whole {
 			continue
 		}
-		refused = true
+		if interval := s.helloIntervalOf(action.neighbor); retry == 0 || interval < retry {
+			retry = interval
+		}
 		for _, restore := range action.whenRefused {
 			restore()
 		}
 	}
-	if refused {
+	if retry != 0 {
 		// The rollbacks have put the work back where the next pass will find
 		// it, and nothing else will wake for it. See noteSendRetryLocked.
-		s.noteSendRetryLocked(s.clock.now())
+		s.noteSendRetryLocked(s.clock.now(), retry)
 	}
 	if len(packets) == 0 {
 		return func() {}
@@ -367,7 +370,11 @@ func (s *Speaker) reserveBatchesTo(action sendAction) ([]reservedPacket, []tlvUn
 
 // The action builders below require s.mu. They never perform I/O.
 func (s *Speaker) helloAction(n *neighborState, now time.Time) sendAction {
-	centis := uint16(s.hello / (10 * time.Millisecond))
+	interval := s.helloIntervalOf(n)
+	centis := uint16(interval / centisecond)
+	if n.sendHello != 0 {
+		n.nextHello = now.Add(sendPeriod(interval))
+	}
 	n.sentHello = true
 	n.helloSeqno++
 	// The rxcost is the only thing that tells the far end about the direction
