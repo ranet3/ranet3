@@ -48,7 +48,8 @@ const (
 	// boundsApart is how far apart a kept SA's lifetime and its retention's bound lie, and dropLate how late the pass that drops it runs
 	boundsApart, dropLate = 10 * time.Millisecond, 50 * time.Millisecond
 	// failedEndWithin bounds how long after the rekey's answer a session that failed behind the Delete of the old SA takes to end
-	failedEndWithin = 10 * time.Second
+	// that Delete keeps its schedule through the failure, its teardownRetransmits sends over 6 seconds, and the session's own Delete then takes as long
+	failedEndWithin = 2 * requestTimeout * (1<<teardownRetransmits - 1)
 	// closeAfter is when after the rekey's answer a node closes the session
 	closeAfter = 10 * time.Second
 )

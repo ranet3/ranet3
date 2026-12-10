@@ -59,7 +59,7 @@ type pendingRequest struct {
 	// sent counts transmissions. attempts drives the backoff and stops
 	// growing at maxRetransmits, so it cannot also bound the exchange.
 	sent int
-	// lastSent is when the request last went out, a probe's resend among the sends
+	// lastSent is when the request last went out, a probe's send of it cut again among the sends
 	lastSent time.Time
 	deadline time.Time
 	// reasked marks the send a spent liveness check took for a peer heard after its last send
@@ -666,7 +666,6 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		foldTraffic()
 		return time.Since(lastAuthenticated) < s.dpdEvery && !s.ikeExpired(request.context)
 	}
-	closeSignal := s.closingSignal()
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for {
@@ -787,18 +786,14 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 				return fmt.Errorf("%w, and its Delete could not be sent: %v", s.endedBy, err)
 			}
 			deleted = true
-			pending, ender, closeSignal = started, started, nil
+			pending, ender = started, started
 		}
 		if pending == nil {
 			select {
 			case req := <-s.requests:
 				var err error
 				deletes := deletesIKE(req.inner)
-				// the close's own send is for the request outstanding as the close began, so a request taken once it began drops the signal
 				closingSeen := s.closing.Load()
-				if closingSeen {
-					closeSignal = nil
-				}
 				switch {
 				case deletes && s.oldDeleteBlocked.Load() && (req.context == nil || req.context == s.currentContext()):
 					err = errOldDeleteBlocked
@@ -860,12 +855,9 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		if pending == nil {
 			requests = s.requests
 		}
-		// the window of one keeps the IKE SA's Delete behind the request outstanding as the close begins, so that request's next send goes at once and its answer frees the window within a round trip of the close
-		// a request whose sends are spent keeps its last wait
-		var closeNow <-chan struct{}
-		if pending != nil && !pendingRetransmitsExhausted(pending, peerAlive(pending)) {
-			closeNow = closeSignal
-		}
+		// the window of one keeps the IKE SA's Delete behind the request outstanding as the close begins, and that request keeps its schedule
+		// RFC 7296 section 2.4: "To be a good network citizen, retransmission times MUST increase exponentially to avoid flooding the network and making an existing congestion situation worse."
+		// so the Delete goes once the request is answered or ends, which past internal/client's grace for it leaves the peer the IKE SA until its own liveness check
 		select {
 		case datagram := <-s.mux.IKE():
 			if s.dispatch(datagram.Raw, datagram.Endpoint, &pending) {
@@ -905,10 +897,6 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		case <-s.childRekeyEnded:
 			continue
 		case <-s.childSpent:
-			continue
-		case <-closeNow:
-			closeSignal = nil
-			s.sendPending(pending)
 			continue
 		case err := <-s.childFailed:
 			fail(childSchedule, err)
@@ -1039,9 +1027,13 @@ func (s *Session) Probe() {
 	}
 }
 
-// probe starts a liveness check, or sends the outstanding request again within its budget
-// a new cut restarts the backoff, while a resend of the same cut keeps its deadline
+// probe starts a liveness check where no request is outstanding
+// RFC 7296 section 2.4: "An endpoint should suspect that the other endpoint has failed based on routing information and initiate a request to see whether the other endpoint is alive."
+// a request outstanding keeps its schedule, and a probe sends it only cut again, for a path MTU that fell or a step to its family's floor, which starts its backoff over
+// RFC 7296 section 2.4: "To be a good network citizen, retransmission times MUST increase exponentially to avoid flooding the network and making an existing congestion situation worse."
+// RFC 7383 section 2.5.2: "When starting a new probe, the node MUST reset its retransmission timers so that if it employs exponential back-off the timers will start over."
 // no probe counts toward stepDownSends, and one after the backoff's stepDownSends sends under the request's cut steps it down to its family's floor
+// every send of a request, a cut's included, counts toward maxRetransmitsWhileBusy, which bounds them all
 func (s *Session) probe(pending *pendingRequest, peerAlive bool) (*pendingRequest, error) {
 	if pending == nil {
 		started, err := s.startLiveness()
@@ -1055,11 +1047,17 @@ func (s *Session) probe(pending *pendingRequest, peerAlive bool) (*pendingReques
 		s.emit("ike.probe", slog.String("action", "budget spent"), slog.Uint64("message_id", uint64(pending.msgID)))
 		return pending, nil
 	}
+	// a request the path's threshold leaves as it stands, or that cannot be cut again, is reported and not sent
+	threshold, size := s.cutFor(&pending.transmission, 0)
+	if size == 0 || s.cut(&pending.transmission, threshold, size) != nil {
+		s.emit("ike.probe", slog.String("action", "outstanding"), slog.Uint64("message_id", uint64(pending.msgID)))
+		return pending, nil
+	}
 	pending.lastSent = time.Now()
-	again, err := s.resend(&pending.transmission, 0, s.mux.SendIKE)
-	s.counted(pending, again, again)
+	err := sendEach(s.mux.SendIKE, pending.datagrams)
+	s.counted(pending, true, true)
 	s.noteSend(err)
-	s.emit("ike.probe", slog.String("action", "retransmission"), slog.Uint64("message_id", uint64(pending.msgID)))
+	s.emit("ike.probe", slog.String("action", "cut again"), slog.Uint64("message_id", uint64(pending.msgID)))
 	return pending, nil
 }
 

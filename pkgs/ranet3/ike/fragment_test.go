@@ -842,8 +842,8 @@ func testFragmentedFollowupNamesItsExchange(t *testing.T) {
 	}
 }
 
-// a probe after the path MTU fell sends the request cut again and restarts its backoff
-// a probe under the same cut still spends a send but leaves the deadline unchanged
+// a probe after the path MTU fell sends the request cut again and restarts its backoff, once
+// a probe under the same cut sends nothing and leaves the request as it was, and the sends stay within maxRetransmitsWhileBusy
 // RFC 7383 section 2.5.2: "While doing probes, it MUST start from larger values and refragment the original message, using the next smaller value of the threshold if it did not receive a response in a reasonable time after several retransmissions."
 // RFC 7383 section 2.5.2: "When starting a new probe, the node MUST reset its retransmission timers so that if it employs exponential back-off the timers will start over."
 func TestProbeCutsTheRequestAgainOnceThePathMTUFalls(t *testing.T) {
@@ -864,27 +864,29 @@ func testProbeCutsTheRequestAgainOnceThePathMTUFalls(t *testing.T) {
 	}
 	mtu = 1280
 	room := 1280 - 20 - 8 - NonESPMarkerLen
-	var first [][]byte
-	for probe := range 2 {
-		at := time.Now()
-		if _, err := s.probe(pending, false); err != nil {
-			t.Fatal(err)
-		}
-		sent := peerReads(t, peer, answerBudget)
-		wantFits(t, sent, room)
-		_, inner, _, total := assembled(t, s.current.suite, s.current.localEncryptionKey(), sent)
-		if total < 2 || len(inner) != 1 || !bytes.Equal(inner[0].Body, bulkyStatus(2000).Body) {
-			t.Fatalf("probe %d sent payload types %v in %d fragments, want the request cut again", probe+1, payloadTypes(inner), total)
-		}
-		if pending.attempts != probe+1 || pending.sent != probe+3 || pending.deadline.After(at.Add(requestTimeout+time.Second)) {
-			t.Errorf("after probe %d the request counts %d attempts of %d sends and waits until %s after it, want %d attempts and %d sends",
-				probe+1, pending.attempts, pending.sent, pending.deadline.Sub(at), probe+1, probe+3)
-		}
-		if probe == 0 {
-			first = sent
-		} else if !slices.EqualFunc(sent, first, bytes.Equal) {
-			t.Error("a probe under the same path MTU sent datagrams other than the last send's")
-		}
+	at := time.Now()
+	if _, err := s.probe(pending, false); err != nil {
+		t.Fatal(err)
+	}
+	sent := peerReads(t, peer, answerBudget)
+	wantFits(t, sent, room)
+	_, inner, _, total := assembled(t, s.current.suite, s.current.localEncryptionKey(), sent)
+	if total < 2 || len(inner) != 1 || !bytes.Equal(inner[0].Body, bulkyStatus(2000).Body) {
+		t.Fatalf("the probe sent payload types %v in %d fragments, want the request cut again", payloadTypes(inner), total)
+	}
+	if pending.attempts != 1 || pending.sent != 3 || pending.deadline.After(at.Add(requestTimeout+time.Second)) {
+		t.Errorf("after the probe the request counts %d attempts of %d sends and waits until %s after it, want its backoff started over at 1 attempt of 3 sends",
+			pending.attempts, pending.sent, pending.deadline.Sub(at))
+	}
+	deadline := pending.deadline
+	if _, err := s.probe(pending, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := peerReads(t, peer, time.Millisecond); len(got) != 0 {
+		t.Errorf("a probe under the same path MTU sent %d datagrams", len(got))
+	}
+	if pending.attempts != 1 || pending.sent != 3 || !pending.deadline.Equal(deadline) || pending.sent > maxRetransmitsWhileBusy {
+		t.Errorf("a probe under the same path MTU left %d attempts of %d sends due %s after the cut, want the request as the cut left it", pending.attempts, pending.sent, pending.deadline.Sub(at))
 	}
 }
 
@@ -1291,7 +1293,7 @@ func testRunStepsARequestDownToTheFloorAndSendsItThereUntilItsBudgetEnds(t *test
 	}
 }
 
-// two probes right after the first send of an IKE_FOLLOWUP_KE request of ML-KEM-768, which a path MTU of 1500 carries whole and the IPv4 floor does not, send it whole again and leave its cut as it was, as a network change or an operator asks for them
+// two probes right after the first send of an IKE_FOLLOWUP_KE request of ML-KEM-768, which a path MTU of 1500 carries whole and the IPv4 floor does not, send nothing and leave its cut as it was, as a network change or an operator asks for them
 // the backoff's own sends then step it to the floor after stepDownSends of them, as they would without the probes
 // the send after them steps it, the backoff's or a probe's, and starts its backoff over
 // RFC 7383 section 2.5.2: "While doing probes, it MUST start from larger values and refragment the original message, using the next smaller value of the threshold if it did not receive a response in a reasonable time after several retransmissions."
@@ -1313,8 +1315,8 @@ func TestProbesCountNoSendTowardTheStepToTheFloor(t *testing.T) {
 				if _, err := s.probe(pending, true); err != nil {
 					t.Fatal(err)
 				}
-				if pending.total != 0 || pending.threshold != 1500 || !slices.EqualFunc(pending.datagrams, first, bytes.Equal) {
-					t.Fatalf("probe %d sent the request in %d fragments under %d, want it whole under 1500 as its first send went", probe+1, pending.total, pending.threshold)
+				if pending.total != 0 || pending.threshold != 1500 || !slices.EqualFunc(pending.datagrams, first, bytes.Equal) || pending.sent != 1 {
+					t.Fatalf("probe %d left the request in %d fragments under %d after %d sends, want it whole under 1500 after its first send alone", probe+1, pending.total, pending.threshold, pending.sent)
 				}
 			}
 			for send := 2; send <= stepDownSends; send++ {
