@@ -62,6 +62,8 @@ type pendingRequest struct {
 	// lastSent is when the request last went out, a probe's resend among the sends
 	lastSent time.Time
 	deadline time.Time
+	// reasked marks the send a spent liveness check took for a peer heard after its last send
+	reasked bool
 }
 
 type rekeySchedule struct {
@@ -960,6 +962,15 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		if pending != nil && !time.Now().Before(pending.deadline) {
 			// RFC 7296 section 2.1: "the initiator MUST retransmit a request until it either receives a corresponding response or deems the IKE SA to have failed."
 			if pendingRetransmitsExhausted(pending, peerAlive(pending)) {
+				// peerAlive took in the ESP that arrived since the last pass, so lastAuthenticated is current here
+				if !livenessHeld() && pending.reasks(s.currentContext(), lastAuthenticated) {
+					pending.reasked = true
+					s.sendPending(pending)
+					// RFC 7296 section 2.3: "An IKE endpoint MUST keep a copy of (or be able to regenerate exactly) the number of previous responses equal to its declared window size in case its response was lost and the initiator requests its retransmission by retransmitting the request."
+					// a peer that took an earlier send answers this one from the answer it kept, and one that took none answers it as a first send, so it waits a first send's wait and an answer later than that or lost ends the check
+					pending.deadline = time.Now().Add(s.retransmitAfter)
+					continue
+				}
 				// section 2.1 goes on: "In the latter case, the initiator discards all state associated with the IKE SA and any Child SAs that were negotiated using that IKE SA."
 				// section 2.8: "An IKE SA so created inherits all of the original IKE SA's Child SAs", so a retained IKE SA holds none and is deemed failed alone
 				if deletesIKE(pending.inner) && s.keepReplaced(pending.context) {
@@ -1177,6 +1188,13 @@ func pendingRetransmitsExhausted(pending *pendingRequest, peerAlive bool) bool {
 	// a peer that keeps authenticated traffic flowing gets more room, bounded since this exchange holds the one outstanding request and a peer answering ESP alone would hold it forever
 	// RFC 7296 section 2.1: "IKE is a reliable protocol: the initiator MUST retransmit a request until it either receives a corresponding response or deems the IKE SA to have failed."
 	return pending.sent >= maxRetransmitsWhileBusy
+}
+
+// reasks reports whether a liveness check whose sends are spent sends once more, having heard the peer after its last send
+// RFC 7296 section 2.4: "Receipt of a fresh cryptographically protected message on an IKE SA or any of its Child SAs ensures liveness of the IKE SA and all of its Child SAs."
+// a peer heard after the last send has had nothing to answer since, and the one send more stays within the sends that bound every request, on the current IKE SA alone
+func (p *pendingRequest) reasks(current *ikeContext, heard time.Time) bool {
+	return p.dpd && !p.reasked && p.sent < maxRetransmitsWhileBusy && p.context == current && heard.After(p.lastSent)
 }
 
 func retransmitDelay(first time.Duration, attempt int) time.Duration {
