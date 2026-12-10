@@ -6,6 +6,7 @@
 package kernel
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -281,7 +282,8 @@ func (p *netlinkPlatform) standSourcedFilter(tun string, to, from []netip.Prefix
 			})
 		}
 		if err != nil {
-			return fmt.Errorf("write sourced forward refusal: %w", err)
+			// the read's fault, which leads with any flag on the table, says whether a write can mend the table
+			return fmt.Errorf("write sourced forward refusal: %s, and the write failed: %w", fault, err)
 		}
 		if _, fault, _, err = read(); err != nil {
 			return err
@@ -305,7 +307,9 @@ func (p *netlinkPlatform) sourcedFilterObserved() SourcedFilter {
 // readSourcedFilter reads the filter's chains: held where they read back
 // as the last filter stood wrote them, absent where none of them is there, and
 // unknown where the read fails or they differ, a filter not stood since the
-// process started among them
+// process started among them. In a table that carries a flag, an absent
+// filter or one that differs names the flag, which says whether a write can
+// mend the table.
 func (p *netlinkPlatform) readSourcedFilter() SourcedFilter {
 	unknown := func(err error) SourcedFilter { return SourcedFilter{State: "unknown", Error: err.Error()} }
 	conn, err := nftables.Dial()
@@ -322,7 +326,7 @@ func (p *netlinkPlatform) readSourcedFilter() SourcedFilter {
 		return unknown(err)
 	}
 	if !read.Held {
-		return SourcedFilter{State: "absent"}
+		return SourcedFilter{State: "absent", Error: read.Fault}
 	}
 	out := SourcedFilter{State: "held", Lines: len(read.Rules)}
 	for _, rule := range read.Rules {
@@ -330,7 +334,7 @@ func (p *netlinkPlatform) readSourcedFilter() SourcedFilter {
 			out.Refused += rule.Packets
 		}
 	}
-	fault := "no filter stood since the start"
+	fault := cmp.Or(read.Fault, "no filter stood since the start")
 	if p.sourcedFilterStood.tun != "" {
 		if fault, err = p.sourcedFilterStood.fault(conn, read); err != nil {
 			fault = err.Error()
