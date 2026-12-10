@@ -55,10 +55,12 @@ func (q quotedError) quotesSYN(local netip.AddrPort, sequence uint32) bool {
 // It uses the quoted IPv4 total length only for the legacy too-big plateau:
 // XNU hands it in host byte order. It checks the quoted IPv4 header checksum
 // with that field written back in network order (RFC 5508
-// REQ-3 (a)), the one field XNU turns. A too big carries its next-hop MTU,
-// or the RFC 1191 section 5 plateau below the quoted IPv4 packet length where
-// an older router sent zero. Where an RFC 4884 extension follows the quote, the
-// quote ends where the message's length attribute says (original).
+// REQ-3 (a)), the one field XNU turns. A failed checksum still returns the
+// quoted tuple for ownership matching, but never permits relay. A too big
+// carries its next-hop MTU, or the RFC 1191 section 5 plateau below the quoted
+// IPv4 packet length where an older router sent zero. Where an RFC 4884
+// extension follows the quote, the quote ends where the message's length
+// attribute says (original).
 func readQuotedError(message []byte, ipv6 bool, offender netip.Addr, _ func(netip.Addr) int) (quotedError, string) {
 	var q quotedError
 	if len(message) < 8 {
@@ -97,12 +99,6 @@ func readQuotedError(message []byte, ipv6 bool, offender netip.Addr, _ func(neti
 		if header < 20 || len(quote) < header+8 || binary.BigEndian.Uint16(quote[6:8])&0x1fff != 0 {
 			return q, reasonNotOurs
 		}
-		var written [60]byte
-		copy(written[:], quote[:header])
-		binary.BigEndian.PutUint16(written[2:4], binary.NativeEndian.Uint16(quote[2:4]))
-		if packet.Sum(0, written[:header]) != 0xffff {
-			return q, reasonQuotedChecksum
-		}
 		q.protocol = quote[9]
 		q.from = netip.AddrPortFrom(netip.AddrFrom4([4]byte(quote[12:16])), binary.BigEndian.Uint16(quote[header:]))
 		q.to = netip.AddrPortFrom(netip.AddrFrom4([4]byte(quote[16:20])), binary.BigEndian.Uint16(quote[header+2:]))
@@ -112,6 +108,12 @@ func readQuotedError(message []byte, ipv6 bool, offender netip.Addr, _ func(neti
 			q.length = binary.BigEndian.Uint16(quote[header+4:])
 		}
 		q.prefix = quote[header+8:]
+		var written [60]byte
+		copy(written[:], quote[:header])
+		binary.BigEndian.PutUint16(written[2:4], binary.NativeEndian.Uint16(quote[2:4]))
+		if packet.Sum(0, written[:header]) != 0xffff {
+			return q, reasonQuotedChecksum
+		}
 		switch {
 		case q.kind == 3 && q.code == 4:
 			q.info = uint32(binary.BigEndian.Uint16(message[6:8]))
