@@ -1803,20 +1803,26 @@ every setting. These bounds have consequences the ranges do not show:
 
 The signed trust file is at most 64 MiB, checked before reading the whole file.
 An authored canonical JSON document is at most 256 MiB for each signer, never
-the daemon's input. Each node and endpoint array holds at most 131,072 entries.
-The stored image is capped at 64 MiB plus 192 KiB, room for a signed file at its
-limit with an ML-DSA-87 signer and 64 ML-DSA-87 compromised keys. These are
-input bounds, not resident-memory limits.
+the daemon's input. Each node, endpoint and overlay array holds at most 131,072
+entries, and a node at most two addresses. The stored image is capped at 64 MiB
+plus 192 KiB, room for a signed file at its limit with an ML-DSA-87 signer and
+64 ML-DSA-87 compromised keys. These are input bounds, not resident-memory
+limits.
 
 A historical probe with different record types measured 127.9 MiB in outer
 payload copies and 473.6 MiB in decoded records for its 63.97 MiB file. Roughly
 256 MiB pre-signature copying versus roughly 128 MiB with slices are inferred
 figures. Roughly 0.9 to 1.1 GiB for a held and offered snapshot is a sizing
 estimate before index and runtime headroom, not a measured peak or a
-small-device budget. The actual worst-file `trust.Index` measure and
-start-with-store and two-snapshot reload peaks remain unmeasured.
-[Trust residual tradeoffs](trust-residual-tradeoffs.md) separates those
-estimates from the other availability and security risks.
+small-device budget. Two current measurements exist, with no bound asserted.
+`TestPeakMemory` records the isolated peak RSS of a process that builds the
+`trust.Index` of a signed file within 16 KiB of the 64 MiB limit, 140 keyed
+nodes holding 4,576,752 identified endpoints. `TestHostMapMaxEntries` records
+the isolated peak RSS of a process that builds the `trust.Index` of the largest
+host allocation, two addresses on each of 131,072 nodes under two overlay
+prefixes. Isolated start-with-store and two-snapshot-reload peak RSS and heap
+measurements remain due. [Trust residual tradeoffs](trust-residual-tradeoffs.md)
+separates those estimates from the other availability and security risks.
 
 For NAT traversal, see
 [protocol deviations](protocol-deviations.md#nat-traversal-and-ports).
