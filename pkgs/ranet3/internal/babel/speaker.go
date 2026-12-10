@@ -258,7 +258,7 @@ func (s *Speaker) setHelloIntervalLocked(n *neighborState, interval time.Duratio
 		}
 	}
 	if period := n.schedulePeriod(); period != 0 {
-		n.nextHello = now.Add(sendPeriod(period))
+		n.nextHello = s.phaseLocked(n, period, now)
 	}
 	send := s.emitLocked([]sendAction{s.helloAction(n, now)})
 	s.wakeForPacketLocked()
@@ -845,6 +845,31 @@ func (s *Speaker) deadlineLocked() time.Time {
 // sendPeriod is how long after a Hello or a periodic update the next one goes: the interval the last one named, less the sendAheadShare of it that is the margin
 func sendPeriod(interval time.Duration) time.Duration { return interval - interval/sendAheadShare }
 
+// tickAfter is the first time after now of the schedule that passes through next and steps by the sendPeriod of period
+// a schedule kept this way stays on its phase whenever its passes run, so neighbors put on one phase stay on it
+func tickAfter(next time.Time, period time.Duration, now time.Time) time.Time {
+	if next.After(now) {
+		return next
+	}
+	step := sendPeriod(period)
+	return next.Add((now.Sub(next)/step + 1) * step)
+}
+
+// phaseLocked is when n, put on a schedule of period at now, is next sent a scheduled Hello, which is when the other neighbors on that period are, so one pass serves them all, or a period from now where there are none
+// joining them sends early, as RFC 8966 section 3.4.1 allows, since each of them is due within a period from now
+func (s *Speaker) phaseLocked(n *neighborState, period time.Duration, now time.Time) time.Time {
+	next := now.Add(sendPeriod(period))
+	for _, other := range s.neighbors {
+		if other == n || other.schedulePeriod() != period {
+			continue
+		}
+		if at := tickAfter(other.nextHello, period, now); at.Before(next) {
+			next = at
+		}
+	}
+	return next
+}
+
 // Run owns the timers and waits for all of its work before returning.
 // Remote Hello, IHU and Update deadlines are independent of our send intervals.
 func (s *Speaker) Run(ctx context.Context) error {
@@ -919,7 +944,7 @@ func (s *Speaker) scheduledHellosLocked(now time.Time) []sendAction {
 		due := helloDue
 		if period := n.schedulePeriod(); period != 0 {
 			if due = !now.Before(n.nextHello); due {
-				n.nextHello = now.Add(sendPeriod(period))
+				n.nextHello = tickAfter(n.nextHello, period, now)
 			}
 		}
 		if due || !n.sentHello {

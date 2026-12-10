@@ -380,7 +380,7 @@ func (s *Speaker) helloAction(n *neighborState, now time.Time) sendAction {
 	if n.holdPeriod != 0 && (interval <= n.holdPeriod || !n.nextHello.Before(n.holdUntil)) {
 		n.holdPeriod = 0
 		if n.sendHello != 0 {
-			n.nextHello = now.Add(sendPeriod(n.sendHello))
+			n.nextHello = s.phaseLocked(n, n.sendHello, now)
 		}
 	}
 	n.sentHello = true
