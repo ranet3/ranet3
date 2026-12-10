@@ -170,6 +170,16 @@ func (x *Index) Owner(address netip.Addr) (identity.Identity, bool) {
 	return owner, ok
 }
 
+// Attests reports an allocation to an admitted keyed identity.
+func (x *Index) Attests(id identity.Identity, address netip.Addr) bool {
+	owner, ok := x.Owner(address)
+	if !ok || owner != id.Node() {
+		return false
+	}
+	_, err := x.Keys(id)
+	return err == nil
+}
+
 // Hosts returns a copy of the signed address ownership table.
 func (x *Index) Hosts() map[netip.Addr]identity.Identity {
 	if x.hosts == nil {

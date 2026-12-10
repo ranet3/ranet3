@@ -117,3 +117,177 @@ func TestIndexKeylessAnswersWithoutNodeOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestIndexAttestsKeyedOwnerAcrossOrganizations(t *testing.T) {
+	document := Document{Nodes: make([]Node, 5), Overlay: []string{"192.0.2.0/24", "2001:db8::/48"}}
+	for i := range document.Nodes {
+		name := [...]string{"org-a/node-1", "org-b/node-2", "org-c/node-3", "org-d/node-4", "org-e/keyless"}[i]
+		node := &document.Nodes[i]
+		node.Name, node.Endpoints = name, []Endpoint{}
+		if i == 4 {
+			node.Addresses = []HostAddress{{Address: "192.0.2.5"}}
+			continue
+		}
+		private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{byte(i + 1)}, ed25519.SeedSize))
+		der, err := x509.MarshalPKIXPublicKey(private.Public())
+		if err != nil {
+			t.Fatal(err)
+		}
+		node.Key = new(base64.StdEncoding.EncodeToString(der))
+		node.Addresses = []HostAddress{
+			{Address: netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 1)}).String()},
+			{Address: netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, byte(i + 1)}).String()},
+		}
+	}
+	serial := "0"
+	document.Nodes[1].Endpoints = []Endpoint{{ID: &serial, Family: "ip4", Port: 13000}}
+	index, err := NewIndex(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, node := range document.Nodes {
+		id := identity.MustParse(node.Name)
+		for _, host := range node.Addresses {
+			address := netip.MustParseAddr(host.Address)
+			if got := index.Attests(id, address); got != (i < 4) {
+				t.Fatalf("attestation of %s: %v", id, got)
+			}
+			for j, other := range document.Nodes {
+				if j != i && index.Attests(identity.MustParse(other.Name), address) {
+					t.Fatalf("address of node %d attested to node %d", i, j)
+				}
+			}
+		}
+	}
+	b := identity.MustParse("org-b/node-2")
+	bAddress := netip.MustParseAddr("192.0.2.2")
+	if !index.Attests(b.At("0"), bAddress) || index.Attests(b.At("unlisted"), bAddress) ||
+		index.Attests(identity.MustParse("org-x/unknown"), bAddress) ||
+		index.Attests(b, netip.MustParseAddr("192.0.2.9")) ||
+		index.Attests(b, netip.MustParseAddr("198.51.100.1")) {
+		t.Fatal("attested an absent address or inadmissible identity")
+	}
+	empty := Document{Nodes: slices.Clone(document.Nodes)}
+	for i := range empty.Nodes {
+		empty.Nodes[i].Addresses = nil
+	}
+	noAllocation, err := NewIndex(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range document.Nodes {
+		for _, host := range node.Addresses {
+			if noAllocation.Attests(identity.MustParse(node.Name), netip.MustParseAddr(host.Address)) {
+				t.Fatal("unsigned allocation attested an address")
+			}
+		}
+	}
+}
+
+func TestIndexAttestationIsImmutableAcrossSuccessorBuild(t *testing.T) {
+	key := indexKey(t)
+	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x38}, ed25519.SeedSize))
+	der, err := x509.MarshalPKIXPublicKey(private.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondKey := base64.StdEncoding.EncodeToString(der)
+	firstDocument := Document{Overlay: []string{"192.0.2.0/24"}, Nodes: []Node{
+		{Name: "org-c/node-3", Key: &key, Endpoints: []Endpoint{}, Addresses: []HostAddress{{Address: "192.0.2.3"}}},
+		{Name: "org-d/node-4", Key: &secondKey, Endpoints: []Endpoint{}},
+	}}
+	first, err := NewIndex(firstDocument)
+	if err != nil {
+		t.Fatal(err)
+	}
+	successor := Document{Overlay: slices.Clone(firstDocument.Overlay), Nodes: slices.Clone(firstDocument.Nodes)}
+	successor.Nodes[0].Addresses = nil
+	successor.Nodes[1].Addresses = []HostAddress{{Address: "192.0.2.3"}}
+	address := netip.MustParseAddr("192.0.2.3")
+	id := identity.MustParse("org-c/node-3")
+	built := make(chan *Index, 1)
+	go func() {
+		next, err := NewIndex(successor)
+		if err != nil {
+			t.Error(err)
+		}
+		built <- next
+	}()
+	for range 1000 {
+		owner, ok := first.Owner(address)
+		if !ok || owner != id || !first.Attests(id, address) || !slices.Equal(first.Addresses(id), []netip.Addr{address}) {
+			t.Fatal("building a successor changed the held attestation")
+		}
+	}
+	next := <-built
+	if next == nil {
+		t.Fatal("successor has no index")
+	}
+	if owner, ok := next.Owner(address); !ok || owner != identity.MustParse("org-d/node-4") ||
+		next.Attests(id, address) || !next.Attests(owner, address) {
+		t.Fatal("successor did not transfer attestation to the new keyed owner")
+	}
+}
+
+func TestIndexAttestsOnlyNamedNodeWithinOrganization(t *testing.T) {
+	key := indexKey(t)
+	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x39}, ed25519.SeedSize))
+	der, err := x509.MarshalPKIXPublicKey(private.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := base64.StdEncoding.EncodeToString(der)
+	index, err := NewIndex(Document{Overlay: []string{"192.0.2.0/24", "2001:db8::/48"}, Nodes: []Node{
+		{Name: "org-a/node-1", Key: &key, Endpoints: []Endpoint{}, Addresses: []HostAddress{{Address: "192.0.2.1"}, {Address: "2001:db8::1"}}},
+		{Name: "org-a/node-5", Key: &other, Endpoints: []Endpoint{}, Addresses: []HostAddress{{Address: "192.0.2.5"}, {Address: "2001:db8::5"}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, five := identity.MustParse("org-a/node-1"), identity.MustParse("org-a/node-5")
+	for _, tc := range []struct {
+		id      identity.Identity
+		address string
+		want    bool
+	}{
+		{one, "192.0.2.1", true}, {one, "2001:db8::1", true}, {five, "192.0.2.5", true}, {five, "2001:db8::5", true},
+		{five, "192.0.2.1", false}, {five, "2001:db8::1", false}, {one, "192.0.2.5", false}, {one, "2001:db8::5", false},
+		{one, "::ffff:192.0.2.1", false}, {one, "2001:db8::1%eth0", false},
+	} {
+		if got := index.Attests(tc.id, netip.MustParseAddr(tc.address)); got != tc.want {
+			t.Errorf("attestation of %s to %s: %v, want %v", tc.address, tc.id, got, tc.want)
+		}
+	}
+}
+
+// TestIndexSharedKeyAttestsEachNameOnlyItsOwnAddress records what the index
+// does with one key that two node names of an organization share: the key is
+// admitted under either name, and each name is attested only for its own
+// address
+func TestIndexSharedKeyAttestsEachNameOnlyItsOwnAddress(t *testing.T) {
+	key := indexKey(t)
+	index, err := NewIndex(Document{Overlay: []string{"192.0.2.0/24"}, Nodes: []Node{
+		{Name: "org-a/node-1", Key: &key, Endpoints: []Endpoint{}, Addresses: []HostAddress{{Address: "192.0.2.1"}}},
+		{Name: "org-a/node-2", Key: &key, Endpoints: []Endpoint{}, Addresses: []HostAddress{{Address: "192.0.2.2"}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, two := identity.MustParse("org-a/node-1"), identity.MustParse("org-a/node-2")
+	first, firstErr := index.Keys(one)
+	second, secondErr := index.Keys(two)
+	if firstErr != nil || secondErr != nil || len(first) != 1 || len(second) != 1 || !first[0].Equal(second[0]) {
+		t.Fatalf("shared key admitted as %v (%v) and %v (%v)", first, firstErr, second, secondErr)
+	}
+	for _, tc := range []struct {
+		id      identity.Identity
+		address string
+		want    bool
+	}{
+		{one, "192.0.2.1", true}, {two, "192.0.2.2", true}, {two, "192.0.2.1", false}, {one, "192.0.2.2", false},
+	} {
+		if got := index.Attests(tc.id, netip.MustParseAddr(tc.address)); got != tc.want {
+			t.Errorf("attestation of %s to %s: %v, want %v", tc.address, tc.id, got, tc.want)
+		}
+	}
+}
