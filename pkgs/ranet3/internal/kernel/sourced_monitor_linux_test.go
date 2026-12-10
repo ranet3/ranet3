@@ -7,7 +7,6 @@ package kernel
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -319,21 +318,16 @@ func skipWithoutPersistentTables(t *testing.T) {
 		return
 	}
 	const flags = 0x2 | persistentTableFlag
-	made := nftables.AdoptTable(unix.NFPROTO_INET, nftables.Table)
-	made.Body = nftables.PutAttrBE32(made.Body, unix.NFTA_TABLE_FLAGS, flags)
 	err := netnstest.StartThread(t).Do(func() error {
 		conn, err := nftables.Dial()
 		if err != nil {
 			return err
 		}
 		defer conn.Close()
-		return conn.Batch([]nftables.Request{made})
+		return makeFlaggedTable(conn, flags, nil)
 	})
-	if errors.Is(err, unix.EOPNOTSUPP) {
-		t.Skipf("kernel does not support persistent table flags %#x: %v", flags, err)
-	}
 	if err != nil {
-		t.Fatalf("make the table with flags %#x: %v", flags, err)
+		refusedFlaggedTable(t, flags, err)
 	}
 }
 
@@ -341,7 +335,8 @@ func skipWithoutPersistentTables(t *testing.T) {
 // leaves the table, which takes no write of the sourced filter's while the
 // flag stands. A pass within releasedBudget of the close, which nf_tables
 // notifies to no one, reads that refusal into the status in place of the
-// owner's, and the status never reads the filter held.
+// owner's, with the delete that clears the flag named in the pass's error and
+// in the filter's read, and the status never reads the filter held.
 func TestNetlinkSourcedFilterReadsTheRefusalOfAnOrphanedPersistentTableWithinAPollOfTheClose(t *testing.T) {
 	skipWithoutPersistentTables(t)
 	netnstest.RunIsolated(t, func(t *testing.T) {
@@ -368,8 +363,8 @@ func TestNetlinkSourcedFilterReadsTheRefusalOfAnOrphanedPersistentTableWithinAPo
 			}
 			return s.passAt.After(released)
 		})
-		if s.status.State != "failing" || !strings.Contains(s.status.Error, unix.EOPNOTSUPP.Error()) {
-			t.Fatalf("the pass after the close left %s, want the orphaned table's refusal %v", s, unix.EOPNOTSUPP)
+		if s.status.State != "failing" || !strings.Contains(s.status.Error, unix.EOPNOTSUPP.Error()) || !strings.Contains(s.status.Error, orphanedFix) || !strings.Contains(s.status.Filter.Error, orphanedFix) {
+			t.Fatalf("the pass after the close left %s with the filter read %q, want the orphaned table's refusal %v and %q in both", s, s.status.Filter.Error, unix.EOPNOTSUPP, orphanedFix)
 		}
 	})
 }
