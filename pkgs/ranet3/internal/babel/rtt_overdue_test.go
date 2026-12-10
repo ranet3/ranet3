@@ -242,7 +242,7 @@ func TestWholePenaltyKeepsAFiniteRouteFinite(t *testing.T) {
 	}
 	key := routeKey{dest: netip.MustParsePrefix("2001:db8:9::/48")}
 	var installed routeSelection
-	rt := newRouteTable(func(_ routeKey, sel routeSelection) { installed = sel })
+	rt := newRouteTable(func(_ routeKey, sel routeSelection, _ *neighborState) { installed = sel })
 	rt.cost = params
 	metric := uint16((wholePenaltyHops - 1) * maxWholeLinkCost)
 	rt.update(n, key, advertisement{routerID: [8]byte{9}, seqno: 1, metric: metric}, time.Hour, time.Now())

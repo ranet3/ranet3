@@ -151,8 +151,10 @@ type routeTable struct {
 	// does under the speaker's lock, see weigh
 	weighed int
 	// judged counts the routes feasible has judged, map reads under the same lock
-	judged  int
-	install func(routeKey, routeSelection)
+	judged int
+	// install publishes a selection whose next hop changed, with the next hop
+	// it replaces, nil for none
+	install func(key routeKey, sel routeSelection, previous *neighborState)
 	// forget writes the forwarding entry of a key the table has no route
 	// for, unreachable while held is true and none otherwise
 	forget func(key routeKey, held bool)
@@ -186,7 +188,7 @@ type routeTable struct {
 	nextExpiryAt time.Time
 }
 
-func newRouteTable(install func(routeKey, routeSelection)) *routeTable {
+func newRouteTable(install func(key routeKey, sel routeSelection, previous *neighborState)) *routeTable {
 	return &routeTable{
 		entries:         make(map[routeKey]*keyEntry),
 		offers:          make(map[routeKey]map[*neighborState]*routeInfo),
@@ -501,7 +503,7 @@ func (rt *routeTable) selectRoute(key routeKey, entry *keyEntry, now time.Time) 
 			// RFC 8966 section 3.5.4 ends the hold when a finite route is selected
 			delete(rt.held, key)
 		}
-		rt.install(key, selected)
+		rt.install(key, selected, previous.neighbor)
 	}
 	if rt.significant(key, previous, selected, now) {
 		rt.dirty[key] = struct{}{}

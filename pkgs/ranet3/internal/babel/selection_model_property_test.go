@@ -123,7 +123,7 @@ func TestSelectionAgreesWithAModelThatJudgesEveryRoute(t *testing.T) {
 			neighbors[i] = &neighborState{peer: &netstack.Peer{ID: string(rune('a' + i))}}
 			makeNeighborReachable(neighbors[i])
 		}
-		rt := newRouteTable(func(routeKey, routeSelection) {})
+		rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 		rt.tau, rt.margin, rt.updateExpiry = marginTau, oneOf[uint16](rng, 0, defaultMargin, 100), time.Minute
 		rt.at(neighborHoldNow())
 		// a newer or an older seqno than the origins' is across the wrap half the time

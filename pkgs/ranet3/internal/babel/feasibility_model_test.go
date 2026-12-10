@@ -90,7 +90,7 @@ func newFeasibilityNetwork() *feasibilityNetwork {
 		s := &m.speakers[i]
 		s.selected = -1
 		s.sources = make(feasibilityReference)
-		s.table = newRouteTable(func(routeKey, routeSelection) {})
+		s.table = newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 		s.table.updateExpiry = modelHold * modelTick
 		for j := range m.speakers {
 			if i == j {

@@ -42,7 +42,7 @@ func TestLinkCostRTTThresholdSelectsOnlyFiniteRoutes(t *testing.T) {
 				t.Fatalf("link cost = %d, want %d", got, tc.want)
 			}
 			var installed routeSelection
-			rt := newRouteTable(func(got routeKey, sel routeSelection) {
+			rt := newRouteTable(func(got routeKey, sel routeSelection, _ *neighborState) {
 				if got != key {
 					t.Fatalf("installed route %v, want %v", got, key)
 				}
