@@ -347,20 +347,19 @@ func (p *netlinkPlatform) readSourcedFilter() SourcedFilter {
 }
 
 func (p *netlinkPlatform) clearSourcedFilter() error {
-	// the monitor closes ahead of the withdrawal, whose own notifications would wake a pass
-	if err := p.unwatchSourced(); err != nil {
-		return err
-	}
+	// the watch stops ahead of the withdrawal, whose own notifications would
+	// wake a pass, whatever the close of its monitor and socket returns
+	unwatched := p.unwatchSourced()
 	conn, err := nftables.Dial()
 	if err != nil {
-		return err
+		return errors.Join(err, unwatched)
 	}
 	defer conn.Close()
 	if _, err := p.sourcedFilterHeld.Withdraw(conn, sourcedScope); err != nil {
-		return err
+		return errors.Join(err, unwatched)
 	}
 	p.sourcedFilterStood = sourcedFilter{}
-	return nil
+	return unwatched
 }
 
 // sourcedWatch is the socket the sourced filter is written through, whose own
