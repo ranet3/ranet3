@@ -223,7 +223,8 @@ func (h *PeerHandle) Close() {
 
 // SetHelloInterval gives the neighbor a Hello interval of its own, which its Hellos and their IHUs name and its schedule runs on, or the speaker's again for 0
 // the other neighbors keep the speaker's, and a reload of cap.babel leaves this one's alone
-// a change sends the neighbor a Hello and an IHU at once, so a longer interval is announced before it is in force, RFC 8966 sections 3.4.1 and 3.4.2
+// a change sends the neighbor a Hello and an IHU at once, RFC 8966 sections 3.4.1 and 3.4.2, and a longer interval keeps the shorter one's schedule while the neighbor may still hold this node by it, see neighborState.holdPeriod
+// that Hello is sealed and sent on the caller's goroutine once the speaker's lock is released, so the caller must hold no lock the send path takes
 // a handle whose registration was closed or replaced changes nothing
 func (h *PeerHandle) SetHelloInterval(interval time.Duration) error {
 	if interval != 0 && !validInterval(interval, maxInterval) {
@@ -242,11 +243,23 @@ func (h *PeerHandle) SetHelloInterval(interval time.Duration) error {
 }
 
 // setHelloIntervalLocked gives n the interval of SetHelloInterval at now and returns the send of the Hello announcing it, which runs after s.mu is released
+// a shorter interval is in force at once. A longer one is named from that Hello on, and while the neighbor may still hold this node by the last interval a Hello its session took named, for 3.5 times that interval after it, the Hellos keep that interval's schedule
 func (s *Speaker) setHelloIntervalLocked(n *neighborState, interval time.Duration, now time.Time) func() {
 	if n.sendHello == interval {
 		return func() {}
 	}
 	n.sendHello = interval
+	if named := s.helloIntervalOf(n); !n.lastHello.IsZero() && named > n.lastNamed {
+		until := n.lastHello.Add(deadTimeout(n.lastNamed))
+		if n.holdPeriod == 0 {
+			n.holdPeriod, n.holdUntil = n.lastNamed, until
+		} else if until.After(n.holdUntil) {
+			n.holdUntil = until
+		}
+	}
+	if period := n.schedulePeriod(); period != 0 {
+		n.nextHello = now.Add(sendPeriod(period))
+	}
 	send := s.emitLocked([]sendAction{s.helloAction(n, now)})
 	s.wakeForPacketLocked()
 	return send
@@ -258,6 +271,19 @@ func (s *Speaker) helloIntervalOf(n *neighborState) time.Duration {
 		return n.sendHello
 	}
 	return s.hello
+}
+
+// retryIntervalOf is the interval a quarter of which a send refused to n waits before it is tried again, see sendRetriesPerHello
+// for a neighbor with a schedule of its own it is the shortest of the interval its Hellos name, the one they go on and the one the last its session took named, so the retries fit inside the hold of whichever the neighbor may still hold this node by
+func (s *Speaker) retryIntervalOf(n *neighborState) time.Duration {
+	interval := s.helloIntervalOf(n)
+	if period := n.schedulePeriod(); period != 0 {
+		interval = min(interval, period)
+		if n.lastNamed != 0 {
+			interval = min(interval, n.lastNamed)
+		}
+	}
+	return interval
 }
 
 // New builds the speaker from the two capabilities that configure it and the
@@ -761,7 +787,7 @@ func (s *Speaker) pendingWorkLocked() bool {
 }
 
 // noteSendRetryLocked schedules the retry for a pass that built something it
-// could not send, interval being the shortest Hello interval of a neighbor it
+// could not send, interval being the shortest retryIntervalOf of a neighbor it
 // could not send to. The rollback has put the work back, and nothing else will
 // pick it up: a Hello is retried by `!n.sentHello` and a triggered update by
 // the neighbor's own `owed`, both on the next pass, whenever that is. The
@@ -786,7 +812,7 @@ func (s *Speaker) deadlineLocked() time.Time {
 	deadline = earlier(earlier(deadline, s.nextStarveRetry), s.retryAt)
 	deadline = earlier(deadline, s.nextRequestSweep)
 	for _, n := range s.neighbors {
-		if n.sendHello != 0 {
+		if n.schedulePeriod() != 0 {
 			deadline = earlier(deadline, n.nextHello)
 		}
 		if n.alive {
@@ -826,7 +852,7 @@ func (s *Speaker) Run(ctx context.Context) error {
 	defer timer.Stop()
 	s.mu.Lock()
 	s.startRunLocked()
-	s.nextHello, s.nextUpdate = s.clock.now(), s.clock.now()
+	s.startTimersLocked()
 	s.mu.Unlock()
 	for {
 		if err := ctx.Err(); err != nil {
@@ -880,7 +906,7 @@ func (s *Speaker) Run(ctx context.Context) error {
 }
 
 // scheduledHellosLocked builds the Hellos a pass at now owes: one to each neighbor whose interval is due, and one to each not yet sent one
-// a neighbor with an interval of its own is due on its own timer, every other on the speaker's
+// a neighbor with a schedule of its own, see neighborState.schedulePeriod, is due on its own timer, every other on the speaker's
 func (s *Speaker) scheduledHellosLocked(now time.Time) []sendAction {
 	// RFC 8966 section 3.1's jitter and spacing are left out, for the
 	// reason the protocol deviations page gives under Sending and link cost
@@ -891,8 +917,10 @@ func (s *Speaker) scheduledHellosLocked(now time.Time) []sendAction {
 	var actions []sendAction
 	for _, n := range s.neighbors {
 		due := helloDue
-		if n.sendHello != 0 {
-			due = !now.Before(n.nextHello)
+		if period := n.schedulePeriod(); period != 0 {
+			if due = !now.Before(n.nextHello); due {
+				n.nextHello = now.Add(sendPeriod(period))
+			}
 		}
 		if due || !n.sentHello {
 			actions = append(actions, s.helloAction(n, now))
