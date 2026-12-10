@@ -1,0 +1,50 @@
+{
+  "path": "/etc/ranet3/trust.cose",
+  "height": 3,
+  "previous": "0a0b",
+  "digest": "0c0d",
+  "algorithm": "Ed25519",
+  "key": "SHA256:AAAA",
+  "read_at": "2026-12-04T12:00:00Z",
+  "nodes": 2,
+  "organizations": 1,
+  "shared": 0,
+  "document": {
+    "nodes": [
+      {
+        "addresses": [
+          {
+            "address": "192.0.2.10"
+          },
+          {
+            "address": "2001:db8::10"
+          }
+        ],
+        "endpoints": [],
+        "name": "example/gateway"
+      },
+      {
+        "addresses": [
+          {
+            "address": "192.0.2.20"
+          }
+        ],
+        "endpoints": [],
+        "name": "example/my-laptop"
+      }
+    ],
+    "overlay": [
+      "192.0.2.0/24",
+      "2001:db8::/48"
+    ]
+  },
+  "refused": {
+    "reason": "duplicate_overlay_host",
+    "at": "2026-12-04T12:01:00Z",
+    "held_height": 3,
+    "held_digest": "0c0d",
+    "family": "ipv4",
+    "owner": "example/gateway",
+    "other": "example/my-laptop"
+  }
+}

@@ -90,9 +90,18 @@ func (r *TrustResult) finishTrust(distributionPath, storePath string, absent boo
 	case trustdoc.D26:
 		refused("signer below floor")
 	case trustdoc.D11, trustdoc.D13:
-		if absent {
+		switch {
+		case absent:
 			refused("configured file absent")
-		} else {
+		case r.duplicate != nil:
+			attrs["family"] = "ipv6"
+			if r.duplicate.Address.Is4() {
+				attrs["family"] = "ipv4"
+			}
+			attrs["owner"], attrs["other"] = r.duplicate.Owner, r.duplicate.Other
+			refused("duplicate_overlay_host")
+			r.Refused.Family, r.Refused.Owner, r.Refused.Other = attrs["family"], attrs["owner"], attrs["other"]
+		default:
 			refused("not verified")
 		}
 	case trustdoc.D24:
@@ -244,7 +253,11 @@ func (r TrustResult) Status(cfg *config.Config) *control.TrustStatus {
 		status.FloorStatus, status.StoredHeightStatus, status.FileMeshStatus = r.FloorStatus, r.StoredHeightStatus, r.FileMeshStatus
 	}
 	if r.Refused != nil {
-		status.Refused = &control.TrustRefusalView{Reason: r.Refused.Reason, At: r.Refused.At.UTC().Format(time.RFC3339), Height: r.Refused.Height, Digest: r.Refused.Digest}
+		status.Refused = &control.TrustRefusalView{
+			Reason: r.Refused.Reason, At: r.Refused.At.UTC().Format(time.RFC3339),
+			Height: r.Refused.Height, Digest: r.Refused.Digest,
+			Family: r.Refused.Family, Owner: r.Refused.Owner, Other: r.Refused.Other,
+		}
 	}
 	return status
 }

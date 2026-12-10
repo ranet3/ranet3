@@ -5,9 +5,12 @@ package client
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -198,6 +201,183 @@ func TestTrustLoadedD24QualifiersFromVerifiedSnapshots(t *testing.T) {
 				if !strings.Contains(text.String(), phrase) {
 					t.Errorf("status text %q omitted %q", text.String(), phrase)
 				}
+			}
+		})
+	}
+}
+
+func hostCBORBytes(t *testing.T, data []byte) (value, rest []byte) {
+	t.Helper()
+	if len(data) == 0 || data[0]>>5 != 2 {
+		t.Fatal("expected a CBOR byte string")
+	}
+	n, head := int(data[0]&31), 1
+	switch n {
+	case 24:
+		n, head = int(data[1]), 2
+	case 25:
+		n, head = int(binary.BigEndian.Uint16(data[1:])), 3
+	case 26:
+		n, head = int(binary.BigEndian.Uint32(data[1:])), 5
+	}
+	if len(data) < head+n {
+		t.Fatal("truncated CBOR byte string")
+	}
+	return data[head : head+n], data[head+n:]
+}
+
+func appendHostCBORBytes(out, value []byte) []byte {
+	switch n := len(value); {
+	case n < 24:
+		out = append(out, 0x40|byte(n))
+	case n < 256:
+		out = append(out, 0x58, byte(n))
+	case n < 65536:
+		out = binary.BigEndian.AppendUint16(append(out, 0x59), uint16(n))
+	default:
+		out = binary.BigEndian.AppendUint32(append(out, 0x5a), uint32(n))
+	}
+	return append(out, value...)
+}
+
+// signHostMutation simulates a signer producing an authenticated invalid payload.
+func signHostMutation(t *testing.T, signed []byte, signer ed25519.PrivateKey, from, to string) []byte {
+	t.Helper()
+	if len(from) != len(to) || !bytes.HasPrefix(signed, []byte{0xd2, 0x84}) {
+		t.Fatal("invalid mutation request")
+	}
+	protected, rest := hostCBORBytes(t, signed[2:])
+	if len(rest) == 0 || rest[0] != 0xa0 {
+		t.Fatal("unexpected protected header")
+	}
+	payload, _ := hostCBORBytes(t, rest[1:])
+	if bytes.Count(payload, []byte(from)) != 1 {
+		t.Fatalf("mutation target %q is not present once", from)
+	}
+	payload = bytes.Replace(payload, []byte(from), []byte(to), 1)
+	structure := appendHostCBORBytes(append([]byte{0x84, 0x6a}, "Signature1"...), protected)
+	structure = appendHostCBORBytes(append(structure, 0x40), payload)
+	out := append(appendHostCBORBytes([]byte{0xd2, 0x84}, protected), 0xa0)
+	return appendHostCBORBytes(appendHostCBORBytes(out, payload), ed25519.Sign(signer, structure))
+}
+
+func TestTrustDuplicateHostRefusalKeepsHeldAcrossOrganizations(t *testing.T) {
+	for _, tc := range []struct {
+		family, held, taken string
+	}{
+		{"ipv4", "192.0.2.4", "192.0.2.3"},
+		{"ipv6", "2001:db8::4", "2001:db8::3"},
+	} {
+		t.Run(tc.family, func(t *testing.T) {
+			f := localTrustFixtureOf(t)
+			before := f.writeStore(t, f.oldKey, f.first, f.firstProof, nil)
+			first, err := LoadTrust(f.cfg, f.dir, nil, nil, nil)
+			if err != nil || first.Row != trustdoc.D3 {
+				t.Fatalf("held snapshot: %+v, %v", first, err)
+			}
+			valid, signed := duplicateHostOffer(t, f, tc.held, tc.taken)
+			f.cfg.Auth.Authority = append(f.cfg.Auth.Authority, base64.StdEncoding.EncodeToString(f.newKey.DER))
+			if _, err := trustdoc.AuthenticateSignedFile(signed, []trustdoc.AuthorityKey{f.newKey}); err != nil {
+				t.Fatalf("duplicate offer did not authenticate: %v", err)
+			}
+			var duplicate *trustdoc.DuplicateHostError
+			if _, err := trustdoc.VerifySignedFile(signed, []trustdoc.AuthorityKey{f.newKey}); !errors.As(err, &duplicate) {
+				t.Fatalf("duplicate offer verified: %v", err)
+			}
+			if err := os.WriteFile(f.cfg.Auth.Trust, signed, 0600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := LoadTrust(f.cfg, f.dir, first.Record, first.Held, nil)
+			if err != nil || result.Row != trustdoc.D13 || result.Held != first.Held || result.Offered != nil || result.Prepared != nil {
+				t.Fatalf("duplicate reload: row %s, error %v", result.Row, err)
+			}
+			if !namesDuplicate(result.Failure, tc.taken) {
+				t.Fatalf("duplicate reload failure %q names neither the address nor both nodes", result.Failure)
+			}
+			want := map[string]string{
+				"path": f.cfg.Auth.Trust, "reason": "duplicate_overlay_host", "family": tc.family,
+				"owner": "org-c/node-3", "other": "org-d/node-4",
+				"held_height": "1", "held_digest": hex.EncodeToString(f.firstProof.Digest[:]),
+			}
+			status := result.Status(f.cfg)
+			if len(result.Events) != 1 || result.Events[0].Kind != "trust.refused" || !equalTrustAttrs(result.Events[0].Attrs, want) ||
+				result.Refused == nil || result.Refused.Reason != "duplicate_overlay_host" ||
+				status == nil || status.Refused == nil || status.Refused.Reason != "duplicate_overlay_host" ||
+				status.Refused.Family != tc.family || status.Refused.Owner != "org-c/node-3" || status.Refused.Other != "org-d/node-4" {
+				t.Fatalf("duplicate refusal: %+v, status %+v, want %+v", result.Events, status, want)
+			}
+			encoded, err := json.Marshal(control.Status{Trust: status})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var received control.Status
+			if err := json.Unmarshal(encoded, &received); err != nil || received.Trust == nil || received.Trust.Refused == nil ||
+				received.Trust.Refused.Family != tc.family || received.Trust.Refused.Owner != "org-c/node-3" || received.Trust.Refused.Other != "org-d/node-4" {
+				t.Fatalf("status JSON lost refusal fields: %s: %v", encoded, err)
+			}
+			if got, err := os.ReadFile(filepath.Join(f.dir, trustStoreName)); err != nil || !bytes.Equal(got, before) {
+				t.Fatalf("held store changed: %v", err)
+			}
+			// A different invalid document must retain the ordinary refusal.
+			notCanonical := signHostMutation(t, valid, f.newPrivate, "2001:db8::/48", "2001:DB8::/48")
+			if err := os.WriteFile(f.cfg.Auth.Trust, notCanonical, 0600); err != nil {
+				t.Fatal(err)
+			}
+			other, err := LoadTrust(f.cfg, f.dir, result.Record, result.Held, nil)
+			if err != nil || other.Row != trustdoc.D13 || other.Refused == nil || other.Refused.Reason != "not verified" {
+				t.Fatalf("unrelated validation failure: row %s refusal %+v, %v", other.Row, other.Refused, err)
+			}
+		})
+	}
+}
+
+// duplicateHostOffer signs an offer allocating held to org-d/node-4 and then
+// re-signs it with taken in its place, which org-c/node-3 already holds
+func duplicateHostOffer(t *testing.T, f localTrustFixture, held, taken string) (valid, signed []byte) {
+	t.Helper()
+	offered := f.newProof.Payload
+	offered.Document.Nodes = slices.Clone(offered.Document.Nodes)
+	offered.Document.Nodes = append(offered.Document.Nodes,
+		trustdoc.Node{Name: "org-c/node-3", Endpoints: []trustdoc.Endpoint{}, Addresses: []trustdoc.HostAddress{{Address: taken}}},
+		trustdoc.Node{Name: "org-d/node-4", Endpoints: []trustdoc.Endpoint{}, Addresses: []trustdoc.HostAddress{{Address: held}}})
+	offered.Document.Overlay = []string{"192.0.2.0/24", "2001:db8::/48"}
+	valid, err := trustdoc.SignPayload(offered, f.newPrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return valid, signHostMutation(t, valid, f.newPrivate, held, taken)
+}
+
+func namesDuplicate(failure, address string) bool {
+	return strings.Contains(failure, address) && strings.Contains(failure, `"org-c/node-3"`) && strings.Contains(failure, `"org-d/node-4"`)
+}
+
+func TestTrustDuplicateHostRefusedAtFirstStartNamesBothNodes(t *testing.T) {
+	for _, tc := range []struct {
+		family, held, taken string
+	}{
+		{"ipv4", "192.0.2.4", "192.0.2.3"},
+		{"ipv6", "2001:db8::4", "2001:db8::3"},
+	} {
+		t.Run(tc.family, func(t *testing.T) {
+			f := localTrustFixtureOf(t)
+			_, signed := duplicateHostOffer(t, f, tc.held, tc.taken)
+			f.cfg.Auth.Authority = append(f.cfg.Auth.Authority, base64.StdEncoding.EncodeToString(f.newKey.DER))
+			if err := os.WriteFile(f.cfg.Auth.Trust, signed, 0600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := LoadTrust(f.cfg, f.dir, nil, nil, nil)
+			if err != nil || result.Row != trustdoc.D1 || result.Applies || result.Held != nil || result.Offered != nil {
+				t.Fatalf("first start on a duplicate offer: row %s, applies %v, error %v", result.Row, result.Applies, err)
+			}
+			if len(result.Events) != 0 || result.Status(f.cfg) != nil {
+				t.Fatalf("a refused first start reported %+v and a status", result.Events)
+			}
+			if !namesDuplicate(result.Failure, tc.taken) {
+				t.Fatalf("first start failure %q names neither the address nor both nodes", result.Failure)
+			}
+			if _, err := os.Stat(filepath.Join(f.dir, trustStoreName)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("a refused first start wrote the store: %v", err)
 			}
 		})
 	}

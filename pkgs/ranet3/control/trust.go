@@ -98,6 +98,9 @@ type TrustRefusalView struct {
 	Digest     string  `json:"digest,omitempty"`
 	HeldHeight *uint64 `json:"held_height,omitempty"`
 	HeldDigest string  `json:"held_digest,omitempty"`
+	Family     string  `json:"family,omitempty"`
+	Owner      string  `json:"owner,omitempty"`
+	Other      string  `json:"other,omitempty"`
 }
 
 // TrustDebug includes the verified document held by the daemon, not the
