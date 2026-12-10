@@ -216,13 +216,19 @@ A reload hands a changed `cap.babel` to the running speaker, every field of it:
 sequence number and the Hello history of every neighbor, computes each link cost
 again and reruns route selection under the new cost and margin. It then sends
 every neighbor a Hello with its IHU and its whole table at once, and runs its
-timers on the new intervals from there. RFC 8966 sections 3.4.1 and 3.4.2 let a
-node lengthen its Hello and IHU intervals only when it sends a Hello announcing
-them at once. A neighbor expires a route at 3.5 times the last update interval
-it heard (RFC 8966 Appendix B). Sending everything at once lets every neighbor
-learn the new intervals before the old ones run out. A `cap.babel` that
-describes the speaker already running, an omitted field written out as its
-default for instance, changes nothing and sends nothing.
+timers on the new intervals from there, with the exception below for a longer
+Hello interval. RFC 8966 sections 3.4.1 and 3.4.2 let a node lengthen its Hello
+and IHU intervals only when it sends a Hello announcing them at once. A neighbor
+expires a route at 3.5 times the last update interval it heard (RFC 8966
+Appendix B), and the table sent at once names the new interval before that. A
+`cap.babel` that describes the speaker already running, an omitted field written
+out as its default for instance, changes nothing and sends nothing.
+
+A neighbor that loses the Hello announcing a longer interval still holds this
+node by the last one it heard, for 3.5 times the shorter interval that one
+named. Until that time has passed, the node keeps sending Hellos on the shorter
+interval, each naming the longer one, so losing one of them does not take the
+neighbor down.
 
 A changed `cost.extra` takes the same path. The speaker charges every running
 neighbor the amount the new block selects for it, before selection reruns, so a
