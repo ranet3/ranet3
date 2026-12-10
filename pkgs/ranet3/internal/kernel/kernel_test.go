@@ -1663,17 +1663,17 @@ func TestStoppedReconcilerWithdrawsAndStartsAgain(t *testing.T) {
 // while that pass is under way
 type heldStart struct {
 	*fakeKernel
-	gate    sync.Mutex
+	holdMu  sync.Mutex
 	hold    bool
 	reached chan struct{}
 	release chan struct{}
 }
 
 func (k *heldStart) AddRoute(route Route) error {
-	k.gate.Lock()
+	k.holdMu.Lock()
 	held := k.hold
 	k.hold = false
-	k.gate.Unlock()
+	k.holdMu.Unlock()
 	if held {
 		close(k.reached)
 		<-k.release
@@ -1721,9 +1721,9 @@ func TestStartKeepsTheStoppedRecordUntilItsPassEnds(t *testing.T) {
 		t.Fatalf("the stopped pass recorded %+v, want a withdrawal that failed nothing and says it ran stopped", stopped)
 	}
 
-	k.gate.Lock()
+	k.holdMu.Lock()
 	k.hold = true
-	k.gate.Unlock()
+	k.holdMu.Unlock()
 	r.SetEnabled(true)
 	select {
 	case <-k.reached:
