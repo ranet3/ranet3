@@ -318,3 +318,35 @@ func testLivenessCheckTakesTheAnswerItsPeerKeptForItsFifthSend(t *testing.T) {
 		t.Errorf("the peer's kept answer came through %d times, want 1", got)
 	}
 }
+
+// ESP the session noted before a liveness check's fifth send is no proof of the peer after that send, though Run takes it in only after it
+// so the check sends nothing more and ends the session at its deadline
+func TestLivenessCheckDatesESPByWhenTheSessionNotedIt(t *testing.T) {
+	bubble.Run(testLivenessCheckDatesESPByWhenTheSessionNotedIt)(t)
+}
+
+func testLivenessCheckDatesESPByWhenTheSessionNotedIt(t *testing.T) {
+	const fifthSend = defaultDPDInterval + requestTimeout*(1<<(maxRetransmits-1)-1)
+	const deadline = fifthSend + requestTimeout<<(maxRetransmits-1)
+	s, peer, run := silentPeerSession(t, nil)
+	started := time.Now()
+	for sent := range maxRetransmits {
+		if _, err := recvIKEUntil(peer.Mux(), started.Add(fifthSend+quietPeriod)); err != nil {
+			t.Fatalf("the path dropped %d sends of the check: %v", sent, err)
+		}
+	}
+	// Run waits again with the fifth send gone, and ESP the session noted just before that send waits for its next pass
+	synctest.Wait()
+	s.trafficSeen.Store(&trafficProof{time.Since(s.started) - time.Nanosecond, s.activeTime()})
+	select {
+	case err := <-run:
+		if elapsed := time.Since(started); elapsed != deadline {
+			t.Errorf("the session ended %s after Run started, want %s: %v", elapsed, deadline, err)
+		}
+		if want := fmt.Sprintf("unresponsive after %d attempts", maxRetransmits); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the session ended with %v, want %s", err, want)
+		}
+	case <-time.After(time.Until(started.Add(2 * deadline))):
+		t.Fatal("the session held past its check's deadline with no proof after its fifth send")
+	}
+}

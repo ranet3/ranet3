@@ -467,6 +467,8 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 	}
 	defer s.serving.Store(false)
 	lastAuthenticated := time.Now()
+	// heard is the latest proof of the peer a spent liveness check reads: authenticated IKE at its receipt and ESP when the session noted it, which can come before a send Run takes it in after
+	var heard time.Time
 	if s.timing.RekeyRetryInitial == 0 && s.timing.RekeyRetryMax == 0 {
 		s.timing.RekeyRetryInitial = DefaultRetryFirst
 		s.timing.RekeyRetryMax = DefaultRetryMax
@@ -645,6 +647,9 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 	foldTraffic := func() {
 		if proof := s.trafficSeen.Swap(nil); proof != nil {
 			lastAuthenticated = time.Now()
+			if noted := s.started.Add(proof.mono); noted.After(heard) {
+				heard = noted
+			}
 			s.noteActiveAt(proof.mono, proof.boot)
 		}
 	}
@@ -864,6 +869,7 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		case datagram := <-s.mux.IKE():
 			if s.dispatch(datagram.Raw, datagram.Endpoint, &pending) {
 				lastAuthenticated = time.Now()
+				heard = lastAuthenticated
 				// an authenticated exchange proves the peer alive as ESP does, and on a link that carries nothing else it is the only proof
 				s.noteActive()
 			}
@@ -962,8 +968,8 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		if pending != nil && !time.Now().Before(pending.deadline) {
 			// RFC 7296 section 2.1: "the initiator MUST retransmit a request until it either receives a corresponding response or deems the IKE SA to have failed."
 			if pendingRetransmitsExhausted(pending, peerAlive(pending)) {
-				// peerAlive took in the ESP that arrived since the last pass, so lastAuthenticated is current here
-				if !livenessHeld() && pending.reasks(s.currentContext(), lastAuthenticated) {
+				// peerAlive took in the ESP noted since the last pass, so heard is current here
+				if !livenessHeld() && pending.reasks(s.currentContext(), heard) {
 					pending.reasked = true
 					s.sendPending(pending)
 					// RFC 7296 section 2.3: "An IKE endpoint MUST keep a copy of (or be able to regenerate exactly) the number of previous responses equal to its declared window size in case its response was lost and the initiator requests its retransmission by retransmitting the request."
