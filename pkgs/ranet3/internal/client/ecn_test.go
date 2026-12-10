@@ -86,7 +86,7 @@ func newECNSession(t *testing.T, c *Client, path string, child esp.ChildSA) *ecn
 	peer := netstack.NewPeer(path, func(int) (netstack.BatchSealer, error) { return nil, errors.New("this peer sends nothing") },
 		func([][]byte) error { return nil }, nil)
 	t.Cleanup(peer.Close)
-	session := &ecnSession{emit: c.inboundEmit(path, func() {}, peer), tunnel: &tunnel{replayWindow: 4096}, remote: remoteSA(t, child)}
+	session := &ecnSession{emit: c.inboundEmit(path, func() {}, 4096, peer), tunnel: &tunnel{replayWindow: 4096}, remote: remoteSA(t, child)}
 	if err := session.tunnel.install(child); err != nil {
 		t.Fatal(err)
 	}
