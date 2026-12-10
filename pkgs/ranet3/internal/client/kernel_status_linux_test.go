@@ -125,17 +125,17 @@ func TestReconcilerOfStatusNamesResolvers(t *testing.T) {
 // a test reads the node while the pass a start woke is under way
 type heldRoutes struct {
 	kernel.RouteSource
-	gate    sync.Mutex
+	mu      sync.Mutex
 	hold    bool
 	reached chan struct{}
 	release chan struct{}
 }
 
 func (h *heldRoutes) Snapshot() []sadr.Route[*netstack.Peer] {
-	h.gate.Lock()
+	h.mu.Lock()
 	held := h.hold
 	h.hold = false
-	h.gate.Unlock()
+	h.mu.Unlock()
 	if held {
 		close(h.reached)
 		<-h.release
@@ -203,9 +203,9 @@ func TestStatusReadsAnEnableNotReadyUntilItsPassEnds(t *testing.T) {
 	}
 	waitFor(t, convergeBudget, "the stop to withdraw the switch", func() bool { return held(false) && c.Status().Kernel.Disabled })
 
-	source.gate.Lock()
+	source.mu.Lock()
 	source.hold = true
-	source.gate.Unlock()
+	source.mu.Unlock()
 	if _, err := c.SetSubsystem(context.Background(), control.SubsystemReconciler, true); err != nil {
 		t.Fatalf("enable reconciler: %v", err)
 	}
