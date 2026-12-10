@@ -350,3 +350,93 @@ func testLivenessCheckDatesESPByWhenTheSessionNotedIt(t *testing.T) {
 		t.Fatal("the session held past its check's deadline with no proof after its fifth send")
 	}
 }
+
+// a fresh request on a replaced IKE SA the session still holds proves nothing of the IKE SA a liveness check runs on
+// so a check on the current IKE SA whose peer is heard only there after its fifth send sends nothing more and ends the session at its deadline
+func TestLivenessCheckReadsProofOnItsOwnIKESAAlone(t *testing.T) {
+	bubble.Run(testLivenessCheckReadsProofOnItsOwnIKESAAlone)(t)
+}
+
+func testLivenessCheckReadsProofOnItsOwnIKESAAlone(t *testing.T) {
+	const lastWait = unansweredRetransmit << (maxRetransmits - 1)
+	h := newResponderHarness(t, nil)
+	var replaced, checked atomic.Uint64
+	var sends, answered atomic.Int32
+	var reopened atomic.Bool
+	fifth := make(chan struct{})
+	cfg := h.peerConfig()
+	cfg.RemotePort = relay(t, h.remotePort, func(fromInitiator bool, header *Header, _ []byte) bool {
+		if header == nil || header.ExchangeType != INFORMATIONAL {
+			return true
+		}
+		switch header.SPIInitiator {
+		case replaced.Load():
+			// the peer's Delete of the IKE SA its rekey replaced is lost, so the session holds that SA, and the path is back for the request the test makes there
+			if fromInitiator && header.IsResponse() {
+				answered.Add(1)
+			}
+			return reopened.Load()
+		case checked.Load():
+			// the path drops every send of the check
+			if fromInitiator && !header.IsResponse() {
+				if sends.Add(1) == maxRetransmits {
+					close(fifth)
+				}
+				return false
+			}
+		}
+		return true
+	})
+	initiator, responder := dialPaused(t, h, cfg)
+	old := initiator.currentContext()
+	replaced.Store(old.spiI)
+	initiator.retransmitAfter, responder.retransmitAfter = unansweredRetransmit, unansweredRetransmit
+	initiator.dpdEvery, responder.dpdEvery = noDPD, noDPD
+	runSession(t, responder)
+	run := runSession(t, initiator)
+
+	if err := responder.RekeyIKE(); err != nil {
+		t.Fatalf("the peer's rekey failed: %v", err)
+	}
+	current := initiator.currentContext()
+	if current == old {
+		t.Fatal("the peer's rekey did not replace the IKE SA")
+	}
+	checked.Store(current.spiI)
+	initiator.Probe()
+	select {
+	case <-fifth:
+	case <-time.After(answerBudget):
+		t.Fatalf("the check went out %d times", sends.Load())
+	}
+	time.Sleep(lastWait / 2)
+	header := Header{SPIInitiator: old.spiI, SPIResponder: old.spiR, ExchangeType: INFORMATIONAL}
+	initiator.stateMu.RLock()
+	header.MessageID = old.nextPeerMID
+	initiator.stateMu.RUnlock()
+	if old.responder {
+		header.Flags = FlagInitiator
+	}
+	request, err := EncryptMessage(old.suite, old.peerEncryptionKey(), header, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened.Store(true)
+	if err := responder.Mux().SendIKE(request); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-run:
+		if want := fmt.Sprintf("unresponsive after %d attempts", maxRetransmits); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the session ended with %v, want %s", err, want)
+		}
+	case <-time.After(answerBudget):
+		t.Fatal("the session held with its check unanswered")
+	}
+	if got := sends.Load(); got != maxRetransmits {
+		t.Errorf("the check went out %d times, want %d", got, maxRetransmits)
+	}
+	if answered.Load() == 0 {
+		t.Error("the session did not answer the request on the replaced IKE SA")
+	}
+}

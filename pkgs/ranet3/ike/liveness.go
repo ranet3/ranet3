@@ -467,7 +467,8 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 	}
 	defer s.serving.Store(false)
 	lastAuthenticated := time.Now()
-	// heard is the latest proof of the peer a spent liveness check reads: authenticated IKE at its receipt and ESP when the session noted it, which can come before a send Run takes it in after
+	// heard is the latest proof of the peer a spent liveness check reads: authenticated IKE on the current IKE SA at its receipt, and ESP when the session noted it, which can come before a send Run takes it in after
+	// RFC 7296 section 2.8: "An IKE SA so created inherits all of the original IKE SA's Child SAs", so the ESP of the session's Child SAs is proof of its current IKE SA
 	var heard time.Time
 	if s.timing.RekeyRetryInitial == 0 && s.timing.RekeyRetryMax == 0 {
 		s.timing.RekeyRetryInitial = DefaultRetryFirst
@@ -869,7 +870,10 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		case datagram := <-s.mux.IKE():
 			if s.dispatch(datagram.Raw, datagram.Endpoint, &pending) {
 				lastAuthenticated = time.Now()
-				heard = lastAuthenticated
+				// a check runs on the current IKE SA, and a message on a replaced one proves nothing of it
+				if s.onCurrentContext(datagram.Raw) {
+					heard = lastAuthenticated
+				}
 				// an authenticated exchange proves the peer alive as ESP does, and on a link that carries nothing else it is the only proof
 				s.noteActive()
 			}
@@ -1194,6 +1198,12 @@ func pendingRetransmitsExhausted(pending *pendingRequest, peerAlive bool) bool {
 	// a peer that keeps authenticated traffic flowing gets more room, bounded since this exchange holds the one outstanding request and a peer answering ESP alone would hold it forever
 	// RFC 7296 section 2.1: "IKE is a reliable protocol: the initiator MUST retransmit a request until it either receives a corresponding response or deems the IKE SA to have failed."
 	return pending.sent >= maxRetransmitsWhileBusy
+}
+
+// onCurrentContext reports whether raw, an IKE message dispatch took, came on the session's current IKE SA
+func (s *Session) onCurrentContext(raw []byte) bool {
+	hdr, err := decodeHeader(raw)
+	return err == nil && s.contextForHeader(hdr) == s.currentContext()
 }
 
 // reasks reports whether a liveness check whose sends are spent sends once more, having heard the peer after its last send
