@@ -8,6 +8,7 @@ package kernel
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"slices"
@@ -17,6 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"ranet3.com/pkgs/ranet3/internal/logtest"
 	"ranet3.com/pkgs/ranet3/internal/netlink"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
@@ -264,15 +266,22 @@ func TestNetlinkSourcedFilterIsWrittenAgainWithinASettleOfAnotherWritersChange(t
 	}
 }
 
-// ownedSourcedLoop runs the loop of a sourced key in mode 0 over table inet
-// ranet3 another socket made with flags, the owner flag among them, and
-// answers once refusals passes in a row have been refused, the first and each
-// a route change woke, so the retry has backed off to the periodic pass, and
-// the status has not read the filter held for heldQuiet. release closes that
-// socket.
-func ownedSourcedLoop(t *testing.T, flags uint32) (r *Reconciler, release func() error) {
+// ownedSourcedLoop runs the loop of a sourced key in mode 0, where the kill
+// switch's monitor is not open, over table inet ranet3 another socket made
+// with flags, the owner flag among them, and answers once refusals passes in a
+// row have been refused, the first and each a route change woke. It requires
+// the retry the reconciler logs after the last refused pass to be at least
+// heldQuiet and releasedBudget together, no pass to end in heldQuiet, the
+// kernel not to enforce the filter and the status not to read it held through
+// heldQuiet, and at its end the status to read the owned table's refusal with
+// the filter absent beside diagnosis. release closes that socket.
+func ownedSourcedLoop(t *testing.T, flags uint32, diagnosis string) (r *Reconciler, release func() error) {
 	t.Helper()
-	r, mesh := sourcedLoop(t, false, func() { release = flaggedTable(t, flags, true, nil) })
+	delays := &retryDelays{}
+	r, mesh := sourcedLoop(t, false, func() {
+		release = flaggedTable(t, flags, true, nil)
+		logtest.SetDefault(t, slog.New(delays))
+	})
 	var at time.Time
 	for i := range refusals {
 		if i > 0 {
@@ -280,21 +289,35 @@ func ownedSourcedLoop(t *testing.T, flags uint32) (r *Reconciler, release func()
 		}
 		at = refusedAfter(t, r, at)
 	}
+	var s sourcedSample
 	for held := time.Now(); time.Since(held) < heldQuiet; time.Sleep(sourcedPoll) {
-		if s := readSourcedSample(r, held); s.healthy() {
-			t.Fatalf("the status reads the filter held while another socket owns its table: %s", s)
+		if s = readSourcedSample(r, held); s.healthy() || s.enforcing {
+			t.Fatalf("the filter reads held or enforced while another socket owns its table: %s", s)
 		}
+	}
+	// a retry in the window would have run a refused pass by now
+	if last := r.Stats().At; !last.Equal(at) {
+		t.Fatalf("a pass ended at %s while the socket that owns the table stayed open, after the last refused one at %s", last, at)
+	}
+	if seen := delays.seen(); len(seen) == 0 || seen[len(seen)-1] < heldQuiet+releasedBudget {
+		t.Fatalf("the refused passes logged the retries %v, want the last at least %s", seen, heldQuiet+releasedBudget)
+	}
+	if s.status.State != "failing" || !strings.Contains(s.status.Error, unix.EPERM.Error()) || s.status.Filter.State != "absent" || !strings.Contains(s.status.Filter.Error, diagnosis) {
+		t.Fatalf("while another socket owns the table %s with the filter read %q, want the refusal %v and the filter absent beside %q", s, s.status.Filter.Error, unix.EPERM, diagnosis)
 	}
 	return r, release
 }
 
 // The close of the socket that owns table inet ranet3, which nf_tables
-// notifies to no one, deletes the table, and the pass after writes the
-// sourced filter within releasedBudget, where the retry has backed off to the
-// periodic pass. The status never reads the filter held in between.
+// notifies to no one, deletes the table, and a pass that ends after the close
+// writes the sourced filter within releasedBudget of it, where the retry has
+// backed off to the periodic pass: the kernel enforces the filter and the
+// status reads it held. The status never reads the filter held over an
+// unenforced one in between.
 func TestNetlinkSourcedFilterIsWrittenAgainWithinAPollOfTheCloseThatReleasesAnOwnedTable(t *testing.T) {
 	netnstest.RunIsolated(t, func(t *testing.T) {
-		r, release := ownedSourcedLoop(t, 0x2)
+		r, release := ownedSourcedLoop(t, 0x2, liveOwner)
+		released := time.Now()
 		if err := release(); err != nil {
 			t.Fatal(err)
 		}
@@ -302,7 +325,7 @@ func TestNetlinkSourcedFilterIsWrittenAgainWithinAPollOfTheCloseThatReleasesAnOw
 			if s.healthy() && !s.enforcing {
 				t.Fatalf("the status reads the filter held over an unenforced one: %s", s)
 			}
-			return s.healthy()
+			return s.healthy() && s.passAt.After(released)
 		})
 		t.Logf("written again and read held %s after the close", s.at.Round(time.Millisecond))
 	})
@@ -340,7 +363,7 @@ func skipWithoutPersistentTables(t *testing.T) {
 func TestNetlinkSourcedFilterReadsTheRefusalOfAnOrphanedPersistentTableWithinAPollOfTheClose(t *testing.T) {
 	skipWithoutPersistentTables(t)
 	netnstest.RunIsolated(t, func(t *testing.T) {
-		r, release := ownedSourcedLoop(t, 0x2|persistentTableFlag)
+		r, release := ownedSourcedLoop(t, 0x2|persistentTableFlag, livePersistentOwner)
 		// the orphaned table goes before the loop's withdrawal, as nft delete table does
 		t.Cleanup(func() {
 			conn, err := nftables.Dial()
