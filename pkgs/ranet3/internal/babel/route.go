@@ -336,12 +336,14 @@ func (rt *routeTable) dropOffersOf(n *neighborState) {
 	rt.dropOffers(func(neighbor *neighborState, _ *routeInfo) bool { return neighbor == n })
 }
 
-func (rt *routeTable) setAside(key routeKey, now time.Time) {
+// setAside keeps key's routes that have not expired as its offers, for this node to take the key as its own, and reports whether one of them was selected
+func (rt *routeTable) setAside(key routeKey, now time.Time) bool {
 	entry := rt.entries[key]
 	if entry == nil {
-		return
+		return false
 	}
-	if sel := entry.selected; sel.neighbor != nil {
+	sel := entry.selected
+	if sel.neighbor != nil {
 		rt.releaseReservation(sourceKey{route: key, routerID: sel.routerID})
 	}
 	delete(rt.entries, key)
@@ -350,6 +352,7 @@ func (rt *routeTable) setAside(key routeKey, now time.Time) {
 	}); len(entry.routes) != 0 {
 		rt.offers[key] = entry.routes
 	}
+	return sel.neighbor != nil
 }
 
 // restore makes the offers for key, which this node no longer owns, that have

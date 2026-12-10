@@ -187,7 +187,7 @@ type Speaker struct {
 	// budgets are held that long by entries that serve nothing. Only ever
 	// moved earlier between sweeps. sweepRequestsLocked rebuilds it exactly.
 	nextRequestSweep time.Time
-	// routeChanges counts installRoute's selections, see Stats.RouteChanges
+	// routeChanges counts the moves of a prefix off or onto a next hop, see Stats.RouteChanges
 	routeChanges uint64
 	// passes counts what wakeForPacketLocked exists to keep down: one pass is
 	// a reselection of the whole route table. Kept because the decision is
@@ -547,13 +547,17 @@ func (s *Speaker) Probe(peer *netstack.Peer, size int, nonce uint16, complete fu
 //
 // an assigned address or an unsourced local host route covers every source
 // a sourced host origination covers only its own source
+// each learned route it moves off its next hop counts as a route change, as giving the key back counts the one it selects again, see Stats.RouteChanges
 func (s *Speaker) adoptOwnLocked(key routeKey, now time.Time) {
-	s.routes.setAside(key, now)
+	if s.routes.setAside(key, now) {
+		s.routeChanges++
+	}
 	if key.dest.IsSingleIP() && s.ownsHostLocked(key.dest) {
 		for learned := range s.routes.entries {
 			if learned.dest == key.dest {
 				if selected := s.routes.entries[learned].selected; selected.neighbor != nil {
 					s.routes.releaseReservation(sourceKey{route: learned, routerID: selected.routerID})
+					s.routeChanges++
 				}
 				delete(s.routes.entries, learned)
 				s.mesh.Routes.Remove(learned.source, learned.dest)
@@ -955,12 +959,20 @@ func (s *Speaker) scheduledHellosLocked(now time.Time) []sendAction {
 }
 
 // installRoute publishes one selection to the forwarding table, previous
-// being the next hop it replaces, nil for none, and counts it in
-// routeChanges. Called only with s.mu held, after route selection, so the log
-// line and the forwarding entry see the same immutable selection.
+// being the next hop it replaces, nil for none. A selection that moves the
+// prefix to another next hop, to none or from none, is counted in
+// routeChanges and recorded as an event. One that keeps its next hop, as a
+// refresh of the forwarding entry does, rewrites the entry alone. Called only
+// with s.mu held, after route selection, so the log line and the forwarding
+// entry see the same immutable selection.
 func (s *Speaker) installRoute(key routeKey, sel routeSelection, previous *neighborState) {
-	s.routeChanges++
 	desc := describeRoute(key)
+	if sel.neighbor != nil && sel.neighbor == previous {
+		s.mesh.Routes.Set(key.source, key.dest, sel.neighbor.peer)
+		slog.Debug("babel route refreshed", "route", desc, "peer", sel.neighbor.peer.ID, "metric", sel.cost)
+		return
+	}
+	s.routeChanges++
 	peer := ""
 	if sel.neighbor != nil {
 		peer = sel.neighbor.peer.ID
@@ -1199,9 +1211,15 @@ type Stats struct {
 	// nothing at all.
 	Prefixes   int
 	Originated int
-	// RouteChanges counts every time selection moved a prefix to another next
-	// hop, to none or from none, since the speaker started, each one
-	// babel.route.selected or babel.route.retracted event
+	// RouteChanges counts, since the speaker started, each time selection
+	// moved a prefix to another next hop, to none or from none, each recorded
+	// as one babel.route.selected or babel.route.retracted event, and each
+	// selected learned route this node moved off its next hop by taking a
+	// prefix as its own: the route to that key and, for a host address it is
+	// assigned or originates with no source, the route to it from each
+	// source. Those are counted without an event of their own. The one
+	// babel.own.changed event of the change names the keys it added, not the
+	// routes it displaced.
 	RouteChanges uint64
 }
 
