@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+name: Label
+
+on:
+  # runs master's copy of this file with a token that can write, so it must never check out
+  # or run anything of the pull request
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+    types: [opened, synchronize, reopened, edited]
+
+permissions: {}
+
+concurrency:
+  group: label-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  Label:
+    # an edit matters only when it moves the pull request to another base
+    if: github.event.action != 'edited' || github.event.changes.base
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Label
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          configuration-path: .github/labeler.yaml
+          sync-labels: true

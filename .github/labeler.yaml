@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# a label named here follows the changed paths alone, so one set by hand is taken off again
+# every other label, the kind family and `scope: cli` among them, is set by hand and stays
+
+"scope: runtime":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/common/**
+          - modules/darwin/**
+          - modules/nixos/**
+          - pkgs/ranet3/**
+          - pkgs/wireguard/**
+
+"scope: website":
+  # most changes edit a page under docs, which says nothing of the site unless it is all they edit
+  - changed-files:
+      - all-globs-to-any-file:
+          - pkgs/raweb3/**
+          - "!pkgs/raweb3/pages/docs/**"
+  - changed-files:
+      - any-glob-to-all-files: pkgs/raweb3/**
+
+"scope: ci":
+  - changed-files:
+      - any-glob-to-any-file:
+          - .github/**
+          - atelier.toml
+          - checks/**
+          - flake.lock
+          - flake.nix
+          - lib/**
+          - modules/flake/**
+
+"subsystem: babel":
+  - changed-files:
+      - any-glob-to-any-file: pkgs/ranet3/internal/babel/**
+
+"subsystem: daemon":
+  - changed-files:
+      - any-glob-to-any-file:
+          - pkgs/ranet3/cmd/**
+          - pkgs/ranet3/control/**
+          - pkgs/ranet3/internal/client/**
+          - pkgs/ranet3/internal/config/**
+          - pkgs/ranet3/internal/events/**
+          - pkgs/ranet3/internal/statefile/**
+          - pkgs/ranet3/schema/**
+
+"subsystem: dataplane":
+  - changed-files:
+      - any-glob-to-any-file:
+          - pkgs/ranet3/internal/codel/**
+          - pkgs/ranet3/internal/netstack/**
+          - pkgs/ranet3/internal/packet/**
+          - pkgs/ranet3/sadr/**
+          - pkgs/ranet3/srv6/**
+          - pkgs/wireguard/tun/**
+
+"subsystem: egress":
+  - changed-files:
+      - any-glob-to-any-file: pkgs/ranet3/internal/egress/**
+
+"subsystem: esp":
+  - changed-files:
+      - any-glob-to-any-file: pkgs/ranet3/esp/**
+
+"subsystem: ike":
+  - changed-files:
+      - any-glob-to-any-file: pkgs/ranet3/ike/**
+
+"subsystem: kernel":
+  - changed-files:
+      - any-glob-to-any-file:
+          - pkgs/ranet3/internal/kernel/**
+          - pkgs/ranet3/internal/netlink/**
+          - pkgs/ranet3/internal/nftables/**
+          - pkgs/ranet3/internal/pf/**
+
+"subsystem: lan":
+  - changed-files:
+      - any-glob-to-any-file: pkgs/ranet3/internal/lan/**
+
+"subsystem: transport":
+  - changed-files:
+      - any-glob-to-any-file:
+          - pkgs/ranet3/internal/underlay/**
+          - pkgs/ranet3/transport/**
+          - pkgs/wireguard/conn/**
+
+"subsystem: trust":
+  - changed-files:
+      - any-glob-to-any-file:
+          - pkgs/ranet3/identity/**
+          - pkgs/ranet3/trust/**
