@@ -28,12 +28,16 @@ const (
 	leftPriority = 4321
 )
 
-// TestFenceHelper plays the part fenceHelper names in a process a test of this file starts, and skips anywhere else
+// TestFenceHelper runs as a child-process helper when fenceHelper names a role. Without one it passes, except in a
+// process RunIsolated started, where a pass would read as its body's
 func TestFenceHelper(t *testing.T) {
 	role := os.Getenv(fenceHelper)
 	switch role {
 	case "":
-		t.Skip("a helper, which runs in a process a test of its file starts and skips anywhere else")
+		if _, marked := os.LookupEnv(isolatedTest); marked {
+			t.Fatal("the process RunIsolated started for the helper names no role")
+		}
+		return
 	case "says where its run started":
 		fmt.Printf("fence helper: the run started in %s\n", runOrigin)
 		fmt.Printf("fence helper: real uid %d, effective uid %d\n", os.Getuid(), os.Geteuid())
@@ -58,9 +62,10 @@ func TestFenceHelper(t *testing.T) {
 		}
 		leaveRule(t, downMain)
 		leaveRule(t, downRefused)
+		fmt.Println("fence helper: left the down set in the namespace it claimed")
 	case "says whether it is fenced":
 		fmt.Printf("fence helper: fenced %v\n", fenced)
-	default:
+	case "fails", "fails after a pass line", "skips", "leaves a rule isolated", "leaves the down set isolated":
 		RunIsolated(t, func(t *testing.T) {
 			switch role {
 			case "fails":
@@ -75,10 +80,22 @@ func TestFenceHelper(t *testing.T) {
 			case "leaves the down set isolated":
 				leaveRule(t, downMain)
 				leaveRule(t, downRefused)
+				fmt.Println("fence helper: left the down set in the namespace RunIsolated made")
 			default:
 				t.Fatalf("no part %q", role)
 			}
 		})
+	default:
+		t.Fatalf("no part %q", role)
+	}
+}
+
+func TestFenceHelperRejectsUnknownRole(t *testing.T) {
+	const role = "unknown role"
+	out, code := runHelper(t, role, false, nil)
+	if code != 1 || !regexp.MustCompile(`(?m)^--- FAIL: TestFenceHelper \(`).MatchString(out) ||
+		!strings.Contains(out, `no part "`+role+`"`) {
+		t.Errorf("the helper with an unknown role exited %d, want 1 with its test failed on the unknown role:\n%s", code, out)
 	}
 }
 
@@ -284,12 +301,15 @@ func TestOnlyANamespaceATestTookMayHoldTheDownSet(t *testing.T) {
 		t.Skip("Main and RunIsolated make a network namespace under root alone")
 	}
 	// a fresh run in a namespace of its own whose loopback is down, which Main's process mirrors and ClaimProcess takes
-	for role, attr := range map[string]*syscall.SysProcAttr{
-		"leaves the down set isolated":   nil,
-		"claims and leaves the down set": {Cloneflags: syscall.CLONE_NEWNET},
+	for role, run := range map[string]struct {
+		attr *syscall.SysProcAttr
+		done string
+	}{
+		"leaves the down set isolated":   {nil, "fence helper: left the down set in the namespace RunIsolated made"},
+		"claims and leaves the down set": {&syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET}, "fence helper: left the down set in the namespace it claimed"},
 	} {
-		if out, code := runHelper(t, role, attr != nil, attr); code != 0 {
-			t.Errorf("the helper that %s exited %d, want 0:\n%s", role, code, out)
+		if out, code := runHelper(t, role, run.attr != nil, run.attr); code != 0 || !strings.Contains(out, run.done) {
+			t.Errorf("the helper that %s exited %d, want 0 with %q:\n%s", role, code, run.done, out)
 		}
 	}
 	want := fmt.Sprintf("netnstest: the tests left a rule of protocol %d at ipv4 priority %d", reconcilerProtocol, downMain)

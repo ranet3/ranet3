@@ -201,7 +201,6 @@ testers.runNixOSTest {
             "TestSaveFailsWhereTheStateDirectoryWillNotSync": "root reads a directory whatever its mode, so the sync the test needs refused succeeds, and the test skips",
             "TestUpDownViewDoesNotTreatAnUnreadableFlagAsAbsent": "root searches a directory whatever its mode, so the stat the test needs refused succeeds, and the test skips",
         },
-        "netnstest-tests": {"TestFenceHelper": "a helper, which runs in a process a test of its package starts and skips anywhere else"},
     }
     # the tests and subtests that skip only on 6.1, which lacks the kernel feature each needs (persistent table flags,
     # receive steering's default mask, a set's size update, a connection limit in an interval set, a tun's UDP
