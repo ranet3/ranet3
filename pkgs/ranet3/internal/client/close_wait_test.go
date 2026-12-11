@@ -80,3 +80,22 @@ func TestShutdownWaitsForTheLongestDeleteAlone(t *testing.T) {
 		}
 	})(t)
 }
+
+// a session whose Run does not answer before the close's bound, the cap past the grace, leaves the close at that bound
+func TestCloseEndsAtItsBoundWhereTheSessionDoesNotAnswer(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		start := time.Now()
+		var dels sync.WaitGroup
+		defer dels.Wait()
+		release := make(chan struct{})
+		defer close(release)
+		dels.Add(1)
+		waitDelete(func() error { defer dels.Done(); <-release; return nil }, nil, func(until time.Time) (time.Time, bool) {
+			time.Sleep(time.Until(until))
+			return time.Time{}, false
+		})
+		if took := time.Since(start); took != deleteGrace+deleteWaitCap {
+			t.Errorf("the close waited %s, want %s", took, deleteGrace+deleteWaitCap)
+		}
+	})(t)
+}

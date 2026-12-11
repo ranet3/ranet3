@@ -1,0 +1,219 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+package client
+
+import (
+	"encoding/binary"
+	"net"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"ranet3.com/pkgs/ranet3/ike"
+)
+
+// lossRelay carries every datagram between alpha and bravo, alpha sending to it in place of bravo's port
+// once armed it records each INFORMATIONAL request alpha sends, and drops bravo's answers to the first of them, its check, until it has dropped lost of them
+// it holds each answer to the check it does not drop for late, and drops every answer to a later request where deaf
+type lossRelay struct {
+	alphaSide, bravoSide *net.UDPConn
+	bravo                *net.UDPAddr
+
+	mu    sync.Mutex
+	alpha *net.UDPAddr
+	armed bool
+	lost  int
+	late  time.Duration
+	deaf  bool
+	// requests is the Message ID of each request recorded, in the order the relay took them
+	requests []uint32
+	// seen gets a value at each request recorded
+	seen chan struct{}
+}
+
+// newLossRelay starts the relay and points alpha at it, so it must run before either node does
+func newLossRelay(t *testing.T, alpha, bravo *loopbackNode, lost int) *lossRelay {
+	t.Helper()
+	loopback := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	alphaSide, err := net.ListenUDP("udp4", loopback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bravoSide, err := net.ListenUDP("udp4", loopback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &lossRelay{alphaSide: alphaSide, bravoSide: bravoSide, bravo: &net.UDPAddr{IP: loopback.IP, Port: int(bravo.port)}, lost: lost, seen: make(chan struct{}, 64)}
+	pointAlphaAt(t, alpha, bravo, alphaSide.LocalAddr().(*net.UDPAddr).Port)
+	var relaying sync.WaitGroup
+	relaying.Go(r.fromAlpha)
+	relaying.Go(r.fromBravo)
+	t.Cleanup(func() {
+		_ = alphaSide.Close()
+		_ = bravoSide.Close()
+		relaying.Wait()
+	})
+	return r
+}
+
+// messageID is the Message ID of datagram, an IKE message behind the four zero octets of RFC 3948 section 2.2
+func messageID(datagram []byte) uint32 {
+	return binary.BigEndian.Uint32(datagram[4+20:])
+}
+
+func (r *lossRelay) fromAlpha() {
+	buf := make([]byte, 65536)
+	for {
+		n, from, err := r.alphaSide.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		r.mu.Lock()
+		r.alpha = from
+		if r.armed && ikeExchange(buf[:n], ike.INFORMATIONAL, false) {
+			r.requests = append(r.requests, messageID(buf[:n]))
+			r.seen <- struct{}{}
+		}
+		r.mu.Unlock()
+		_, _ = r.bravoSide.WriteToUDP(buf[:n], r.bravo)
+	}
+}
+
+func (r *lossRelay) fromBravo() {
+	buf := make([]byte, 65536)
+	for {
+		n, _, err := r.bravoSide.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		r.mu.Lock()
+		check, later := false, false
+		if len(r.requests) > 0 && ikeExchange(buf[:n], ike.INFORMATIONAL, true) {
+			id := messageID(buf[:n])
+			check = id == r.requests[0]
+			later = !check && slices.Contains(r.requests[1:], id)
+		}
+		drop := check && r.lost > 0 || later && r.deaf
+		if check && r.lost > 0 {
+			r.lost--
+		}
+		var late time.Duration
+		if check && !drop {
+			late = r.late
+		}
+		alpha := r.alpha
+		r.mu.Unlock()
+		switch {
+		case drop || alpha == nil:
+		case late > 0:
+			answer := slices.Clone(buf[:n])
+			time.AfterFunc(late, func() { _, _ = r.alphaSide.WriteToUDP(answer, alpha) })
+		default:
+			_, _ = r.alphaSide.WriteToUDP(buf[:n], alpha)
+		}
+	}
+}
+
+// taken is a copy of the requests the relay recorded
+func (r *lossRelay) taken() []uint32 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.requests)
+}
+
+// count is how many of requests are sends of id
+func count(requests []uint32, id uint32) int {
+	n := 0
+	for _, request := range requests {
+		if request == id {
+			n++
+		}
+	}
+	return n
+}
+
+// a close begun after the second send of a liveness check whose answers to its first two sends were lost waits past its grace for the check's third send
+// whose answer frees the window, and the Delete goes, inside the close
+// RFC 7296 section 2.4: "In this case, an IKE endpoint SHOULD send a Delete payload indicating that it has closed the IKE SA unless the other endpoint is no longer responding."
+// the relay reads each request some time after alpha sent it, so the test asserts the order the relay took them in and the state as the close begins
+// and TestCloseSendsItsDeleteOnceTheLostRequestIsAnswered and TestCloseWaitsForTheNextSendOfARequestWithSendsLeft assert the times on a virtual clock
+func TestCloseSendsItsDeleteAfterTheLostRequestsNextSend(t *testing.T) {
+	alpha, bravo := newLoopbackMesh(t)
+	// bravo answers and never dials, so both ends hold the one session alpha dials
+	quiet := *bravo.cfg
+	quiet.Dial.To = nil
+	setServingConfig(bravo.client, &quiet)
+	relay := newLossRelay(t, alpha, bravo, 2)
+	run(t, alpha, bravo)
+	waitFor(t, convergeBudget, "both ends established", func() bool {
+		return len(alpha.client.sessions.paths()) == 1 && len(bravo.client.sessions.paths()) == 1
+	})
+	sess := alpha.client.sessions.snapshot()[0].session
+	relay.mu.Lock()
+	relay.armed = true
+	relay.mu.Unlock()
+	sess.Probe()
+	for range 2 {
+		select {
+		case <-relay.seen:
+		case <-time.After(convergeBudget):
+			t.Fatal("the liveness check sent no request")
+		}
+	}
+	// the check's second wait, twice its first, outlasts deleteGrace, so a close begun in it that does not wait for the check's third send ends before that send and the Delete behind it
+	_, outstanding := sess.NextScheduledSend(time.Now().Add(convergeBudget))
+	if sent := len(relay.taken()); !outstanding || sent != 2 {
+		t.Fatalf("as the close begins the session reports a next send %v after the relay took %d sends of the check, want the check outstanding after its second send", outstanding, sent)
+	}
+	closeSession(sess)
+	took := relay.taken()
+	// as the relay took them, the check went three times, the third answered, and the Delete after it, all before the close returned
+	if sent := count(took, took[0]); sent != 3 {
+		t.Errorf("before the close returned the relay took %d sends of the check, want 3", sent)
+	}
+	switch first := slices.IndexFunc(took, func(id uint32) bool { return id != took[0] }); {
+	case first < 0:
+		t.Error("the close returned before any Delete went, want it after the Delete that follows the check's third send")
+	case first < 3:
+		t.Errorf("the Delete went after %d sends of the check, want it after the third", first)
+	}
+}
+
+// a close whose Delete no answer reaches, its second send still to come at the grace's end, waits for that send and deleteAnswerMargin more, and the Delete goes twice
+// here the Delete waits behind a check whose answer the relay holds, so it goes only after the close began and its second send falls due past the grace's end
+// a close begun with nothing outstanding sends its Delete as its grace starts, so its second send falls due as the grace ends, and the close waits for it only where Run answers the ask first
+// the test asserts the state as the close begins and the order the relay took the requests in
+// and TestNextScheduledSendReportsTheSecondSendOfTheSessionsOwnDelete and TestCloseWaitsForTheNextSendOfARequestWithSendsLeft assert the times on a virtual clock
+func TestCloseWaitsForItsOwnDeletesSecondSend(t *testing.T) {
+	// late is how long the relay holds the answer to the check, less than the check's first wait
+	const late = 500 * time.Millisecond
+	alpha, bravo := newLoopbackMesh(t)
+	quiet := *bravo.cfg
+	quiet.Dial.To = nil
+	setServingConfig(bravo.client, &quiet)
+	relay := newLossRelay(t, alpha, bravo, 0)
+	run(t, alpha, bravo)
+	waitFor(t, convergeBudget, "both ends established", func() bool {
+		return len(alpha.client.sessions.paths()) == 1 && len(bravo.client.sessions.paths()) == 1
+	})
+	sess := alpha.client.sessions.snapshot()[0].session
+	relay.mu.Lock()
+	relay.armed, relay.late, relay.deaf = true, late, true
+	relay.mu.Unlock()
+	sess.Probe()
+	select {
+	case <-relay.seen:
+	case <-time.After(convergeBudget):
+		t.Fatal("the liveness check sent no request")
+	}
+	if _, outstanding := sess.NextScheduledSend(time.Now().Add(convergeBudget)); !outstanding {
+		t.Fatal("as the close begins the session reports no next send of the check, want the check outstanding while the relay holds its answer")
+	}
+	closeSession(sess)
+	took := relay.taken()
+	if sent := len(took) - count(took, took[0]); sent != 2 {
+		t.Errorf("before the close returned the relay took %d sends of the Delete, want 2, the close returning only after the second", sent)
+	}
+}
