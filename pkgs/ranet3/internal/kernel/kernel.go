@@ -218,6 +218,9 @@ type Runtime struct {
 	// node an exit. A reload never changes it, since it refuses adding the
 	// first egress segment and removing the last.
 	EgressSegment bool
+	// LocalSID reports whether the dataplane currently serves this node's SID.
+	// Nil means no local SID is served.
+	LocalSID func(netip.Addr) bool
 	// Sessions reports how many of this node's mesh sessions have recently
 	// proved their peer is there. Until one has, and once none has for
 	// Table.CaptureGrace, no route that would carry this machine's own
@@ -1315,6 +1318,17 @@ func (r *Reconciler) NetworkChanged(change NetworkChange) {
 	}
 	select {
 	case r.network <- struct{}{}:
+	default:
+	}
+}
+
+// SegmentsChanged wakes mode 3 after its local SID table is replaced
+func (r *Reconciler) SegmentsChanged() {
+	if !r.Table().steers() {
+		return
+	}
+	select {
+	case r.reload <- struct{}{}:
 	default:
 	}
 }

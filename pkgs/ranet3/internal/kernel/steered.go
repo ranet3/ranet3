@@ -72,7 +72,25 @@ func (r *Reconciler) unresolvedSegment() (netip.Addr, string) {
 	for i, sid := range r.table.mode.Via {
 		_, verdict, match := r.src.Resolve(r.table.pathSource, sid.Addr)
 		switch {
+		case verdict == netstack.RouteLocal && i > 0 && match.Bits == sid.Addr.BitLen():
+			local, sourceBits := false, -2
+			for _, entry := range r.src.Snapshot() {
+				if entry.Destination != netip.PrefixFrom(sid.Addr, 128) || entry.Source.IsValid() && !entry.Source.Contains(r.table.pathSource) {
+					continue
+				}
+				bits := -1
+				if entry.Source.IsValid() {
+					bits = entry.Source.Bits()
+				}
+				if bits > sourceBits {
+					local, sourceBits = entry.Value == netstack.Local, bits
+				}
+			}
+			if !local || r.rt.LocalSID == nil || !r.rt.LocalSID(sid.Addr) {
+				return sid.Addr, "no local SID of its own"
+			}
 		case verdict == netstack.RouteLocal && i > 0:
+			return sid.Addr, "no local SID of its own"
 		case verdict == netstack.RouteNone:
 			return sid.Addr, "no route"
 		case verdict == netstack.RouteHeld:

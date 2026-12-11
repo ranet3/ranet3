@@ -1171,6 +1171,11 @@ func (c *Config) validateVia() error {
 		if segment.SID.Addr == via[0].Addr || segment.SID.Addr == via[len(via)-1].Addr {
 			return fmt.Errorf("config: cap.exit via starts or ends at %s, a segment of this node's own cap.segment local, which acts only on a packet another node sends it", segment.SID)
 		}
+		for i := 1; i+1 < len(via); i++ {
+			if segment.SID.Addr == via[i].Addr && segment.Behavior != srv6.BehaviorEnd {
+				return fmt.Errorf("config: cap.exit via uses %s as a waypoint, but cap.segment local behavior %s does not forward to the next segment", segment.SID, segment.Behavior)
+			}
+		}
 	}
 	switch source, _ := c.ExitPath(); {
 	case !source.IsValid():

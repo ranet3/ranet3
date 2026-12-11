@@ -245,6 +245,9 @@ func (c *Client) ReloadFrom(path string) (err error) {
 		c.discovery.mu.Unlock()
 		if tun.tables {
 			c.Mesh.SetSegments(tun.segments)
+			if wake := c.reconcilerNow().SegmentsChanged; wake != nil {
+				wake()
+			}
 		}
 	})
 	c.discovery.signal()

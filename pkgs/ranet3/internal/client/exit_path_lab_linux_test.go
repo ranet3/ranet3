@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -766,4 +767,119 @@ func TestTUNExitPathLeavesByTheNamedExitAndNoOther(t *testing.T) {
 			}
 		}
 	})
+}
+
+const pathReloadSweep = time.Hour
+
+func TestReloadWithdrawsSteeredDefaultAfterLocalSIDChanges(t *testing.T) {
+	lab := startPathLab(t, pathSIDA)
+	leaf := lab.nodes[pathLeaf]
+	// segmentWakes counts the reload wakes the client hands the reconciler, one owed by every reload of the local SID table
+	hooks := ReconcilerOf(lab.routes)
+	var segmentWakes atomic.Int64
+	segmentsChanged := hooks.SegmentsChanged
+	hooks.SegmentsChanged = func() {
+		segmentWakes.Add(1)
+		segmentsChanged()
+	}
+	leaf.client.SetReconciler(hooks)
+	passes := func() []control.Event {
+		return leaf.events.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "kernel.pass" }, 0)
+	}
+	lastSeq := func() uint64 {
+		records := passes()
+		if len(records) == 0 {
+			return 0
+		}
+		return records[len(records)-1].Seq
+	}
+	first := lastSeq()
+	// sidHeld reads back whether the leaf's table holds the mesh's route for sid
+	sidHeld := func(sid netip.Addr) bool {
+		var routes []kernelRoute
+		if err := leaf.ns.Do(func() (err error) { routes, err = dumpRoutes(); return err }); err != nil {
+			t.Fatalf("read the leaf's routes: %v", err)
+		}
+		return slices.ContainsFunc(routes, func(route kernelRoute) bool {
+			return route.table == kernel.DefaultTable && route.protocol == kernel.DefaultProtocol && route.destination == netip.PrefixFrom(sid, 128)
+		})
+	}
+	old := netip.MustParseAddr("3fff:0:0:e::1")
+	moved := netip.MustParseAddr("3fff:0:0:e::2")
+	for _, sid := range []netip.Addr{old, moved} {
+		before := lastSeq()
+		leaf.client.Mesh.Routes.Set(netip.Prefix{}, netip.PrefixFrom(sid, 128), netstack.Local)
+		// the pass that installs the route may be one another wake started, since Run takes whichever wake is ready and the
+		// mesh wake's own pass then changes nothing and records nothing, so the wait holds the route and a pass after the change
+		waitFor(t, convergeBudget, "the reconciler to install the mesh route for "+sid.String(), func() bool {
+			return sidHeld(sid) && slices.ContainsFunc(passes(), func(pass control.Event) bool {
+				return pass.Seq > before && pass.Attrs["added"] != "0"
+			})
+		})
+	}
+	// checkWithdrawal holds the reload to the wake it owes the reconciler and the withdrawal to a recorded route removal
+	// which wake started the removing pass is not checked: Run takes whichever wake is ready, so a grace or mesh pass may read
+	// the replaced SID table first, and kernel's TestSegmentsChangedRunsAReloadPass holds the reload wake to its pass alone
+	checkWithdrawal := func(before uint64, wakes int64) {
+		t.Helper()
+		if segmentWakes.Load() <= wakes {
+			t.Fatal("the reload handed the reconciler no segment reload wake")
+		}
+		for _, pass := range passes() {
+			if pass.Seq > before && pass.Attrs["removed"] != "0" {
+				return
+			}
+		}
+		t.Fatal("the SID withdrawal has no recorded route removal")
+	}
+	reload := func(segment netip.Addr, via netip.Addr) {
+		t.Helper()
+		next := *leaf.client.config()
+		mode := *next.Cap.Exit
+		table := *next.Cap.Table
+		table.Reconcile = schema.Duration(pathReloadSweep)
+		table.CaptureGrace = schema.Duration(pathReloadSweep)
+		next.Cap.Table = &table
+		mode.Via = []schema.Addr{schema.AddrFrom(pathSIDW), schema.AddrFrom(via), schema.AddrFrom(pathSIDA)}
+		next.Cap.Exit = &mode
+		if segment.IsValid() {
+			next.Cap.Segment = &srv6.Segments{Local: []srv6.Segment{{SID: schema.AddrFrom(segment), Behavior: srv6.BehaviorEnd}}}
+		} else {
+			next.Cap.Segment = nil
+		}
+		writeConfig(t, leaf.configPath, &next)
+		if err := leaf.ns.Do(func() error { return leaf.client.ReloadFrom(leaf.configPath) }); err != nil {
+			t.Fatalf("reload local SID %s and via %s: %v", segment, via, err)
+		}
+	}
+	reload(old, old)
+	lab.routes.NetworkChanged(kernel.NetworkChange{})
+	waitFor(t, convergeBudget, "the reconciler to adopt the new exit path", func() bool {
+		path := lab.path(t)
+		return slices.Equal(path.Via, []string{pathSIDW.String(), old.String(), pathSIDA.String()}) && path.State == "up"
+	})
+	lab.settle(t, true)
+	before, wakes := lastSeq(), segmentWakes.Load()
+	reload(moved, old)
+	lab.settle(t, false)
+	waitFor(t, convergeBudget, "the replaced SID to take the exit path down", func() bool {
+		path := lab.path(t)
+		return path.Down == old.String() && path.Verdict == "no local SID of its own"
+	})
+	checkWithdrawal(before, wakes)
+	reload(moved, moved)
+	lab.settle(t, true)
+	before, wakes = lastSeq(), segmentWakes.Load()
+	reload(netip.Addr{}, moved)
+	lab.settle(t, false)
+	waitFor(t, convergeBudget, "the withdrawn SID to take the exit path down", func() bool {
+		path := lab.path(t)
+		return path.Down == moved.String() && path.Verdict == "no local SID of its own"
+	})
+	checkWithdrawal(before, wakes)
+	for _, pass := range passes() {
+		if pass.Seq > first && pass.Attrs["err"] != "" {
+			t.Errorf("the reconciler pass %q failed before a retry could mask a missing reload wake: %s", pass.Attrs["trigger"], pass.Attrs["err"])
+		}
+	}
 }

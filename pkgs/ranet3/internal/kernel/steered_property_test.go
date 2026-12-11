@@ -125,13 +125,13 @@ func modelResolve(entries []mirrorEntry, source, destination netip.Addr) (mirror
 	return best, found
 }
 
-// modelPathUp is every SID of via resolving to a peer through its own /128, a
-// SID after the first being this node's own allowed
-func modelPathUp(entries []mirrorEntry, via []netip.Addr) bool {
+// modelPathUp is every SID of via resolving to a peer through its own /128, or
+// a later SID served locally through its exact Local /128
+func modelPathUp(entries []mirrorEntry, via []netip.Addr, localSID bool) bool {
 	for i, sid := range via {
 		entry, ok := modelResolve(entries, steeredSource, sid)
 		switch {
-		case ok && i > 0 && (entry.value == netstack.Local || entry.value == netstack.Assigned):
+		case ok && i > 0 && sid == ownSID && localSID && entry.value == netstack.Local && entry.destination == netip.PrefixFrom(sid, 128):
 		case !ok, entry.value != learned, entry.destination != netip.PrefixFrom(sid, 128):
 			return false
 		}
@@ -191,6 +191,8 @@ func TestMirrorInModeThreeHoldsTheSteeredDefaultsAndNoRouteThatCounts(t *testing
 			plat = routesOnly{inner: plat.(*fakeKernel)}
 		}
 		routes := netstack.NewRouteTable()
+		localSID := hegel.Draw(ht, hegel.Booleans())
+		rt.LocalSID = func(sid netip.Addr) bool { return localSID && sid == ownSID }
 		r := newReconciler(table.Normalized(), rt, nil, routes, plat)
 		r.capture = hegel.Draw(ht, hegel.Booleans())
 		for _, entry := range steeredEntries(ht) {
@@ -204,7 +206,7 @@ func TestMirrorInModeThreeHoldsTheSteeredDefaultsAndNoRouteThatCounts(t *testing
 		want := sectionOneThree(held, overlay, carved, rt.EgressSegment, r.capture, policy)
 		if mode == "3" {
 			maps.DeleteFunc(want, func(route Route, _ bool) bool { return schema.CapturesTheMachine(route.Destination, overlay) })
-			if r.capture && modelPathUp(held, via) {
+			if r.capture && modelPathUp(held, via, localSID) {
 				for _, route := range steered() {
 					want[route] = true
 				}

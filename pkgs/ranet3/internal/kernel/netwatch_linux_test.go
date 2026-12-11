@@ -60,6 +60,7 @@ func hostRouteMessage(table, index uint32, destination netip.Prefix, gateway net
 
 // the watch wakes on a link, an address or a main table default outside the mesh's device
 // another table, a route that is no default and the mesh's own device never wake it
+// a main default with a hop that does not read wakes it, whatever device its first hop names
 func TestHostWakesOutsideTheMeshAndOtherTables(t *testing.T) {
 	const uplink, mesh = 2, 9
 	link := func(index uint32) []byte {
@@ -82,6 +83,7 @@ func TestHostWakesOutsideTheMeshAndOtherTables(t *testing.T) {
 		"a default in another table":           {netlink.Message{Kind: unix.RTM_DELROUTE, Data: hostRouteMessage(otherTable, uplink, prefix("0.0.0.0/0"), netip.Addr{})}, mesh, false},
 		"a main default on a node without one": {netlink.Message{Kind: unix.RTM_NEWROUTE, Data: hostRouteMessage(unix.RT_TABLE_MAIN, mesh, prefix("0.0.0.0/0"), netip.Addr{})}, 0, true},
 		"a rule":                               {netlink.Message{Kind: unix.RTM_DELRULE, Data: make([]byte, sizeofFibRuleHdr)}, mesh, false},
+		"a malformed main default on the mesh": {multipathDefault(nexthop(mesh, 0, netip.Addr{}), sizedHop(nexthop(uplink, 0, netip.Addr{}), 64)), mesh, true},
 	} {
 		if got := hostWakes(arm.mesh)(arm.message); got != arm.want {
 			t.Errorf("%s: the watch woke %v, want %v", name, got, arm.want)
@@ -660,8 +662,23 @@ func nexthop(index uint32, flags uint8, gateway netip.Addr) []byte {
 	return hop
 }
 
+// multipathDefault is the RTM_NEWROUTE of one IPv4 unicast default in main whose RTA_MULTIPATH holds hops
+func multipathDefault(hops ...[]byte) netlink.Message {
+	body := make([]byte, unix.SizeofRtMsg)
+	body[0] = unix.AF_INET
+	body[7] = unix.RTN_UNICAST
+	body = netlink.PutAttrU32(body, unix.RTA_TABLE, unix.RT_TABLE_MAIN)
+	return netlink.Message{Kind: unix.RTM_NEWROUTE, Data: netlink.PutAttr(body, unix.RTA_MULTIPATH, slices.Concat(hops...))}
+}
+
+// sizedHop is hop with its rtnh_len set to size
+func sizedHop(hop []byte, size uint16) []byte {
+	binary.NativeEndian.PutUint16(hop, size)
+	return hop
+}
+
 // the hop of a route is its own device unless the kernel marks it dead or without carrier, and the first live one of a multipath route
-// a hop whose length does not fit ends the walk, and so does a last hop of unaligned length at the attribute's end
+// a hop whose length does not fit leaves the route no hop, behind a live one too, and a last hop of unaligned length at the attribute's end ends the walk
 func TestRouteHopTakesTheFirstLiveHop(t *testing.T) {
 	first, second := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("198.51.100.1")
 	single := func(flags uint32) netlink.Message {
@@ -669,19 +686,8 @@ func TestRouteHopTakesTheFirstLiveHop(t *testing.T) {
 		binary.NativeEndian.PutUint32(body[8:], flags)
 		return netlink.Message{Kind: unix.RTM_NEWROUTE, Data: body}
 	}
-	multipath := func(hops ...[]byte) netlink.Message {
-		body := make([]byte, unix.SizeofRtMsg)
-		body[0] = unix.AF_INET
-		body[7] = unix.RTN_UNICAST
-		body = netlink.PutAttrU32(body, unix.RTA_TABLE, unix.RT_TABLE_MAIN)
-		return netlink.Message{Kind: unix.RTM_NEWROUTE, Data: netlink.PutAttr(body, unix.RTA_MULTIPATH, slices.Concat(hops...))}
-	}
-	sized := func(hop []byte, size uint16) []byte {
-		binary.NativeEndian.PutUint16(hop, size)
-		return hop
-	}
 	unaligned := func(hop []byte) []byte {
-		return sized(append(hop, 0), uint16(len(hop)+1))
+		return sizedHop(append(hop, 0), uint16(len(hop)+1))
 	}
 	for _, arm := range []struct {
 		name    string
@@ -692,13 +698,14 @@ func TestRouteHopTakesTheFirstLiveHop(t *testing.T) {
 		{"a single hop", single(0), 2, first},
 		{"a single hop without carrier", single(unix.RTNH_F_LINKDOWN), 0, netip.Addr{}},
 		{"a single dead hop", single(unix.RTNH_F_DEAD), 0, netip.Addr{}},
-		{"a live first hop", multipath(nexthop(2, 0, first), nexthop(3, 0, second)), 2, first},
-		{"a dead first hop", multipath(nexthop(2, unix.RTNH_F_DEAD, first), nexthop(3, 0, second)), 3, second},
-		{"a first hop without carrier", multipath(nexthop(2, unix.RTNH_F_LINKDOWN, first), nexthop(3, 0, second)), 3, second},
-		{"every hop down", multipath(nexthop(2, unix.RTNH_F_DEAD, first), nexthop(3, unix.RTNH_F_LINKDOWN, second)), 0, netip.Addr{}},
-		{"a hop shorter than its header", multipath(sized(nexthop(2, 0, first), unix.SizeofRtNexthop-1), nexthop(3, 0, second)), 0, netip.Addr{}},
-		{"a hop longer than the attribute", multipath(sized(nexthop(2, 0, first), 64)), 0, netip.Addr{}},
-		{"a dead last hop of unaligned length", multipath(unaligned(nexthop(2, unix.RTNH_F_DEAD, first))), 0, netip.Addr{}},
+		{"a live first hop", multipathDefault(nexthop(2, 0, first), nexthop(3, 0, second)), 2, first},
+		{"a dead first hop", multipathDefault(nexthop(2, unix.RTNH_F_DEAD, first), nexthop(3, 0, second)), 3, second},
+		{"a first hop without carrier", multipathDefault(nexthop(2, unix.RTNH_F_LINKDOWN, first), nexthop(3, 0, second)), 3, second},
+		{"every hop down", multipathDefault(nexthop(2, unix.RTNH_F_DEAD, first), nexthop(3, unix.RTNH_F_LINKDOWN, second)), 0, netip.Addr{}},
+		{"a hop shorter than its header", multipathDefault(sizedHop(nexthop(2, 0, first), unix.SizeofRtNexthop-1), nexthop(3, 0, second)), 0, netip.Addr{}},
+		{"a hop longer than the attribute", multipathDefault(sizedHop(nexthop(2, 0, first), 64)), 0, netip.Addr{}},
+		{"a live hop before a hop longer than the attribute", multipathDefault(nexthop(2, 0, first), sizedHop(nexthop(3, 0, second), 64)), 0, netip.Addr{}},
+		{"a dead last hop of unaligned length", multipathDefault(unaligned(nexthop(2, unix.RTNH_F_DEAD, first))), 0, netip.Addr{}},
 		{"a message shorter than its header", netlink.Message{Kind: unix.RTM_NEWROUTE, Data: make([]byte, unix.SizeofRtMsg-1)}, 0, netip.Addr{}},
 	} {
 		if device, gateway := routeHop(arm.message, 0); device != arm.device || gateway != arm.gateway {
@@ -729,6 +736,35 @@ func TestMixedMultipathDefaultWatch(t *testing.T) {
 		}
 		if change, moved := diffFamily(FamilyIPv4, NetworkFamily{}, NetworkFamily{Default: got}); !moved || !change.DefaultMoved() {
 			t.Errorf("hops %v: uplink default did not signal a change", indexes)
+		}
+	}
+}
+
+// a multipath default is one the reader takes only when every hop of its RTA_MULTIPATH reads, a live first hop before a malformed one included
+// a malformed default gives way to a well formed one of higher metric, and a live uplink behind a hop on the mesh is refused the same way
+func TestReaderRefusesAMultipathDefaultWithAMalformedLaterHop(t *testing.T) {
+	const mesh = 9
+	up := map[uint32]string{2: "eth0", 3: "eth1", 4: "wlan0"}
+	first, second, wifiGateway := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("198.51.100.1"), netip.MustParseAddr("203.0.113.1")
+	wifi := defaultMessage(4, wifiGateway, unix.RTN_UNICAST, 600)
+	overrun := multipathDefault(nexthop(2, 0, first), sizedHop(nexthop(3, 0, second), 64))
+	ownDevice := defaultMessage(2, first, unix.RTN_UNICAST, 0)
+	ownDevice.Data = netlink.PutAttr(ownDevice.Data, unix.RTA_MULTIPATH, sizedHop(nexthop(3, 0, second), 64))
+	for _, arm := range []struct {
+		name  string
+		dump  []netlink.Message
+		route DefaultRoute
+	}{
+		{"every hop whole", []netlink.Message{multipathDefault(nexthop(2, 0, first), nexthop(3, 0, second))}, DefaultRoute{Interface: "eth0", Gateway: first}},
+		{"a later hop shorter than its header", []netlink.Message{multipathDefault(nexthop(2, 0, first), sizedHop(nexthop(3, 0, second), unix.SizeofRtNexthop-1))}, DefaultRoute{}},
+		{"a later hop longer than the rest", []netlink.Message{overrun}, DefaultRoute{}},
+		{"a later hop cut inside its header", []netlink.Message{multipathDefault(nexthop(2, 0, first), nexthop(3, 0, second)[:unix.SizeofRtNexthop-1])}, DefaultRoute{}},
+		{"a malformed multipath beside a device of its own", []netlink.Message{ownDevice}, DefaultRoute{}},
+		{"a malformed hop behind the mesh and a live uplink", []netlink.Message{multipathDefault(nexthop(mesh, 0, first), nexthop(2, 0, second), sizedHop(nexthop(3, 0, second), 64))}, DefaultRoute{}},
+		{"a malformed default before the wifi", []netlink.Message{overrun, wifi}, DefaultRoute{Interface: "wlan0", Gateway: wifiGateway}},
+	} {
+		if got := upDefault(arm.dump, unix.AF_INET, up, mesh); got != arm.route {
+			t.Errorf("%s: the reader takes %+v, want %+v", arm.name, got, arm.route)
 		}
 	}
 }

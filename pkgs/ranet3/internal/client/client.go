@@ -781,6 +781,7 @@ func (c *Client) KernelRuntime() kernel.Runtime {
 		Classes:       classes,
 		Advertised:    cfg.Advertised(),
 		EgressSegment: len(cfg.Segments().Egress()) > 0,
+		LocalSID:      func(sid netip.Addr) bool { return c.Mesh.Segments().Holds(sid) },
 		Sessions:      c.LiveSessions,
 		Sends:         c.liveSends,
 		Host:          c.host,
