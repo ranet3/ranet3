@@ -134,8 +134,21 @@ func TestNextScheduledSendReportsNoneWithoutRun(t *testing.T) {
 		s, _, _ := probedSession(t)
 		s.serving.Store(true)
 		start := time.Now()
-		if at, ok := s.NextScheduledSend(start.Add(5 * time.Second)); ok || time.Since(start) != 5*time.Second {
-			t.Errorf("unanswered, the session reports a next send %v at %s after %s, want none at its bound of 5s", ok, at, time.Since(start))
+		type answer struct {
+			at    time.Time
+			ok    bool
+			after time.Duration
+		}
+		asked := make(chan answer, 1)
+		go func() {
+			at, ok := s.NextScheduledSend(start.Add(5 * time.Second))
+			asked <- answer{at, ok, time.Since(start)}
+		}()
+		// an ask no bound ends waits on until Run's end answers it, a minute on
+		time.Sleep(time.Minute)
+		s.endNextSends()
+		if got := <-asked; got.ok || got.after != 5*time.Second {
+			t.Errorf("unanswered, the session reports a next send %v at %s after %s, want none at its bound of 5s", got.ok, got.at, got.after)
 		}
 	}))
 	t.Run("asked as it ends", bubble.Run(func(t *testing.T) {
@@ -151,4 +164,52 @@ func TestNextScheduledSendReportsNoneWithoutRun(t *testing.T) {
 		s.endNextSends()
 		<-done
 	}))
+}
+
+// a Delete of the IKE SA a rekey replaced reports its end, the deadline after its last send, before its second send and after it
+// a peer that took it answers no resend, so its sends show nothing of the peer, and only its end frees the window for the session's own Delete
+// so a close behind it waits for that end and deleteAnswerMargin more, in which its own Delete goes
+// RFC 7296 section 2.4: "In this case, an IKE endpoint SHOULD send a Delete payload indicating that it has closed the IKE SA unless the other endpoint is no longer responding."
+func TestNextScheduledSendReportsTheEndOfADeleteOfAReplacedIKESA(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		u := newUnansweredReplacedDelete(t, func(*Session) {})
+		<-u.deleting
+		first := time.Now()
+		end := first.Add(teardownBudget(u.s))
+		for _, asked := range []time.Duration{u.s.retransmitAfter / 2, u.s.retransmitAfter + time.Second} {
+			time.Sleep(time.Until(first.Add(asked)))
+			if at, ok := u.s.NextScheduledSend(time.Now().Add(time.Minute)); !ok || !at.Equal(end) {
+				t.Errorf("asked %s into the Delete of the replaced IKE SA, the session reports %s, %v, want its end at %s", asked, at.Sub(first), ok, end.Sub(first))
+			}
+		}
+		if err := answeredWithin(t, u.rekeyDone, "the IKE SA rekey"); err != nil {
+			t.Fatalf("the rekey failed: %v", err)
+		}
+		stillRunning(t, u.run)
+	})(t)
+}
+
+// the session's own Delete, on its current IKE SA, reports its second send before it goes and none after it
+// so a close whose Delete goes unanswered, its second send still to come at the grace's end, waits to that send and deleteAnswerMargin more
+func TestNextScheduledSendReportsTheSecondSendOfTheSessionsOwnDelete(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		s, peer, run := silentPeerSession(t, nil)
+		deleted := make(chan error, 1)
+		go func() { deleted <- s.DeleteIKE() }()
+		<-peer.Mux().IKE()
+		first := time.Now()
+		time.Sleep(s.retransmitAfter / 2)
+		if at, ok := s.NextScheduledSend(time.Now().Add(time.Minute)); !ok || at.Sub(first) != s.retransmitAfter {
+			t.Errorf("before its second send the Delete reports %s, %v, want its second send at %s", at.Sub(first), ok, s.retransmitAfter)
+		}
+		<-peer.Mux().IKE()
+		time.Sleep(time.Second)
+		if at, ok := s.NextScheduledSend(time.Now().Add(time.Minute)); ok {
+			t.Errorf("after its second send the Delete reports a send at %s, want none", at.Sub(first))
+		}
+		if err := <-deleted; err == nil {
+			t.Error("the Delete no peer answered returned no error")
+		}
+		<-run
+	})(t)
 }

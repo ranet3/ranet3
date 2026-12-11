@@ -1024,6 +1024,7 @@ func (s *Session) startLiveness(inner ...RawPayload) (*pendingRequest, error) {
 }
 
 // NextScheduledSend reports when the request outstanding on the session goes out again, while it has a send left and has gone out fewer than maxRetransmits times
+// and when a Delete of an IKE SA other than the current one ends, its sends left or not, since only its end frees the window behind it
 // a close whose Delete waits behind that request waits for that send, since until its fifth send goes unanswered the peer has not shown it no longer responds
 // RFC 7296 section 2.4: "In this case, an IKE endpoint SHOULD send a Delete payload indicating that it has closed the IKE SA unless the other endpoint is no longer responding."
 // Run answers it between passes, where no send is under way, so the send it reports is the one Run makes next and never one already made
@@ -1058,9 +1059,15 @@ type nextSend struct {
 }
 
 // answerNextSends answers the asks of NextScheduledSend with pending's next scheduled send, none where no request is outstanding, it has gone out maxRetransmits times or it has no send left
+// a Delete of an IKE SA a rekey replaced, or of a redundant one, is answered with its end, the deadline after its last send, before that send and after it
+// a peer that took it deleted that SA and answers no resend, so its unanswered sends show nothing of the peer, and its end frees the window for the session's own Delete
 func (s *Session) answerNextSends(pending *pendingRequest) {
 	var next nextSend
-	if pending != nil && pending.sent < maxRetransmits && !pendingRetransmitsExhausted(pending, true) {
+	switch {
+	case pending == nil:
+	case deletesIKE(pending.inner) && pending.context != s.currentContext():
+		next = nextSend{deleteEnd(pending, s.retransmitAfter), true}
+	case pending.sent < maxRetransmits && !pendingRetransmitsExhausted(pending, true):
 		next = nextSend{pending.deadline, true}
 	}
 	s.nextSendMu.Lock()
@@ -1069,6 +1076,15 @@ func (s *Session) answerNextSends(pending *pendingRequest) {
 		reply <- next
 	}
 	s.nextSendAsks = nil
+}
+
+// deleteEnd is the end of pending, a Delete of an IKE SA, which no cut changes: its deadline, and past it the waits after the sends of teardownRetransmits it has left
+func deleteEnd(pending *pendingRequest, first time.Duration) time.Time {
+	end := pending.deadline
+	for attempt := pending.attempts + 1; attempt <= teardownRetransmits; attempt++ {
+		end = end.Add(retransmitDelay(first, attempt))
+	}
+	return end
 }
 
 // endNextSends ends Run's answers, so every ask waiting and every later one is answered none
