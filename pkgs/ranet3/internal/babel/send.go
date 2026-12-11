@@ -620,7 +620,7 @@ func (s *Speaker) oweAgain(n *neighborState, undo tlvUndo) {
 // neighbor was told is reachable, which is exactly the set that still needs
 // retracting.
 func (s *Speaker) updateActions(now time.Time) []sendAction {
-	s.raiseOwedLocked()
+	s.raiseOwedLocked(now)
 	keys := s.advertisableKeys()
 	s.routes.takeDirty()
 	for _, n := range s.neighbors {
@@ -644,7 +644,7 @@ func (s *Speaker) triggeredActions(now time.Time) []sendAction {
 		if len(n.owed) == 0 || now.Before(n.nextTriggered) {
 			continue
 		}
-		s.raiseOwedLocked()
+		s.raiseOwedLocked(now)
 		keys := slices.Collect(maps.Keys(n.owed))
 		clear(n.owed)
 		// "Whenever it changes the selected router-id for a given destination,

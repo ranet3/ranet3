@@ -2346,6 +2346,7 @@ func TestOnlyUsableUnauthenticatedInitNotifiesAreActedOn(t *testing.T) {
 	}{
 		"a cookie of the smallest allowed length":   {Notify{Type: N_COOKIE, Data: bytes.Repeat([]byte{1}, 1)}, true},
 		"a cookie of the largest allowed length":    {Notify{Type: N_COOKIE, Data: bytes.Repeat([]byte{1}, 64)}, true},
+		"a cookie with an IKE SPI":                  {Notify{Type: N_COOKIE, Protocol: ProtoIKE, SPI: []byte{0, 0, 0, 1}, Data: []byte{1}}, false},
 		"an empty cookie":                           {Notify{Type: N_COOKIE, Data: nil}, false},
 		"a cookie one octet past the bound":         {Notify{Type: N_COOKIE, Data: bytes.Repeat([]byte{1}, 65)}, false},
 		"a cookie far past the bound":               {Notify{Type: N_COOKIE, Data: bytes.Repeat([]byte{1}, 4096)}, false},

@@ -735,19 +735,19 @@ func TestSourceTableGarbageCollection(t *testing.T) {
 	if len(rt.sources) != 1 {
 		t.Fatal("a feasibility distance was dropped before its timer expired")
 	}
-	// And goes when it expires, whether or not a route still references it.
-	// RFC 8966 section 3.7.3 makes the removal unconditional, and Appendix B
-	// sets the source GC time longer than the route expiry time so that it is
-	// safe. Keeping a referenced entry instead makes a prefix whose only path
-	// worsened unreachable for the life of the process: the route stays
-	// unfeasible, so it stays referenced, so the distance that refuses it is
-	// never collected.
+	// The feasibility distance expires even while a selected route refers
+	// to it. That route must still reserve its source share until it leaves.
 	n := &neighborState{peer: &netstack.Peer{ID: "peer"}}
 	makeNeighborReachable(n)
 	rt.update(n, key, advertisement{routerID: adv.routerID, seqno: 2, metric: 1}, time.Hour, now)
 	rt.sweepSources(now.Add(2 * sourceGCTime))
-	if len(rt.sources) != 0 {
-		t.Fatal("a feasibility distance outlived its garbage-collection timer")
+	index := sourceKey{route: key, routerID: adv.routerID}
+	if source := rt.sources[index]; source == nil || !source.reserved || rt.sourcesByPeer[n.peer.ID] != 1 {
+		t.Fatal("an expired distance lost the selected route's source reservation")
+	}
+	rt.expireNeighbor(n, now)
+	if rt.sources[index] != nil || rt.sourcesByPeer[n.peer.ID] != 0 {
+		t.Fatal("the withdrawn route kept its source reservation")
 	}
 }
 
@@ -1545,8 +1545,8 @@ const coalescedRequests = 40
 
 // a peer chooses how many seqno requests it sends, eighty to a packet, and RFC 8966 section 3.2.2 asks a node not to raise its own seqno unasked
 // one packet of eighty requests asking ever further past the seqno raises it once, made as the triggered update is built
-// that update goes at once, and forty more requests in packets of their own inside the pacing window that follows raise it once more, at the window's end, in the update sent then
-func TestSeqnoRequestsInOneWindowRaiseTheSeqnoOnce(t *testing.T) {
+// Requests after that update do not queue another raise inside the update interval.
+func TestSeqnoRequestsCoalesceBeforeRaiseAndDiscardDuringInterval(t *testing.T) {
 	speaker, neighbor, packets := captureSpeaker(t, Config{})
 	dest := netip.MustParsePrefix("fd00:a::/64")
 	speaker.Originate(dest)
@@ -1583,8 +1583,8 @@ func TestSeqnoRequestsInOneWindowRaiseTheSeqnoOnce(t *testing.T) {
 	}
 	speaker.sendTriggered(start.Add(pace))
 	updates := updatesIn(t, packets.sent(), dest)
-	if raised := seqno() - before; raised != 2 || len(updates) != 1 || updates[0].Seqno != before+2 {
-		t.Errorf("the window's end raised the seqno to %d past the start and sent %+v, want 2 and one update carrying it", raised, updates)
+	if raised := seqno() - before; raised != 1 || len(updates) != 0 {
+		t.Errorf("the pacing window's end raised the seqno by %d and sent %+v, want 1 and no update", raised, updates)
 	}
 }
 

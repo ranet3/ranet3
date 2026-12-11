@@ -376,6 +376,38 @@ func TestBudgetComesBackOnEveryPath(t *testing.T) {
 	}
 }
 
+func TestBudgetTakenBeforeTheCloseComesBack(t *testing.T) {
+	p := NewPeer("peer", func(int) (BatchSealer, error) { return passThrough, nil }, func([][]byte) error { return nil }, nil)
+	p.Close()
+
+	n := dataCharge(3, 3*leastPacketBytes)
+	if !p.dataBudget.take(n) {
+		t.Fatal("an empty data budget refused a charge")
+	}
+	if p.reservePlace(3, n, 3*leastPacketBytes, false) != nil {
+		t.Error("a closed peer admitted a data batch")
+	}
+	if got := p.dataBudget.used.Load(); got != 0 {
+		t.Errorf("the closed peer holds %d data bytes, want zero", got)
+	}
+	if got := p.Dropped(); got != 3 {
+		t.Errorf("the closed peer counted %d drops, want 3", got)
+	}
+
+	if !p.controlBudget.take(2) {
+		t.Fatal("an empty control budget refused two places")
+	}
+	if p.reservePlace(2, 2, 2, true) != nil {
+		t.Error("a closed peer admitted control places")
+	}
+	if got := p.controlBudget.used.Load(); got != 0 {
+		t.Errorf("the closed peer holds %d control places, want zero", got)
+	}
+	if got := p.Dropped(); got != 5 {
+		t.Errorf("the closed peer counted %d drops, want 5", got)
+	}
+}
+
 // every batch with a place holds at least leastPacketBytes of the data budget or one packet of the control one
 // so the budgets admit peerDataBudget / leastPacketBytes single data packets and controlQueueSize control ones together, the data budget refusing the next
 // and the queue carries every one they admit to the transport, or to the delay control's drops, however few bytes each carries

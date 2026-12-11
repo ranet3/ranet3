@@ -1090,6 +1090,9 @@ func supportsSignatureHash(payloads []RawPayload, wanted uint16) (bool, error) {
 		if notify.Type != N_SIGNATURE_HASH_ALGORITHMS {
 			continue
 		}
+		if len(notify.SPI) != 0 {
+			continue
+		}
 		if len(notify.Data) == 0 || len(notify.Data)%2 != 0 {
 			return false, fmt.Errorf("ike: malformed signature hash algorithms notification")
 		}
@@ -1513,6 +1516,9 @@ func usefulInitNotify(m *Message, cookieUsed, groupUsed bool, offered []Transfor
 		if err != nil {
 			continue
 		}
+		if notify.Type == N_COOKIE && len(notify.SPI) != 0 {
+			continue
+		}
 		switch {
 		case notify.Type == N_COOKIE && !cookieUsed:
 			// RFC 7296 section 2.6: "The data associated with this notification MUST be between 1 and 64 octets in length"
@@ -1538,7 +1544,7 @@ func carriesNotify(m *Message, notifyType NotifyType) bool {
 		if payload.Type != PayloadN {
 			continue
 		}
-		if notify, err := DecodeNotify(payload.Body); err == nil && notify.Type == notifyType {
+		if notify, err := DecodeNotify(payload.Body); err == nil && notify.Type == notifyType && len(notify.SPI) == 0 {
 			return true
 		}
 	}

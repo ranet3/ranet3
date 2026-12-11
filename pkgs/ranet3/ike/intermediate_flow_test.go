@@ -1107,13 +1107,14 @@ type played struct {
 	// forge sends a response under another key ahead of each IKE_INTERMEDIATE response
 	forge bool
 	// fragments answers IKE_SA_INIT with IKEV2_FRAGMENTATION_SUPPORTED, cut, where it is set, sends each response in IKE Fragment messages of that many octets of plaintext, and last is the datagrams of the last request read
-	fragments bool
-	cut       int
-	last      [][]byte
-	cancel    context.CancelFunc
-	done      chan struct{}
-	session   *Session
-	err       error
+	fragments   bool
+	fragmentSPI []byte
+	cut         int
+	last        [][]byte
+	cancel      context.CancelFunc
+	done        chan struct{}
+	session     *Session
+	err         error
 }
 
 // dialPlayed starts a dial under lists of a responder the test plays, recording into events, and reads its IKE_SA_INIT request
@@ -1253,7 +1254,11 @@ func (p *played) answerSAInit(number uint8, transforms []Transform, notify bool,
 		payloads = append(payloads, RawPayload{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_INTERMEDIATE_EXCHANGE_SUPPORTED, Data: data})})
 	}
 	if p.fragments {
-		payloads = append(payloads, fragmentationSupported)
+		notify := Notify{Type: N_IKEV2_FRAGMENTATION_SUPPORTED, SPI: p.fragmentSPI}
+		if len(p.fragmentSPI) != 0 {
+			notify.Protocol = ProtoIKE
+		}
+		payloads = append(payloads, RawPayload{Type: PayloadN, Body: EncodeNotify(notify)})
 	}
 	p.message2 = (&Message{Header: Header{SPIInitiator: p.spiI, SPIResponder: p.spiR, ExchangeType: IKE_SA_INIT, Flags: FlagResponse}, Payloads: payloads}).Encode()
 	if _, err := p.peer.WriteToUDP(withNonESPMarker(p.message2), p.from); err != nil {

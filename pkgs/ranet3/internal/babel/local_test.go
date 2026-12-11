@@ -156,6 +156,119 @@ func TestRouteToAHostAddressOfThisNodeFromASourceIsDropped(t *testing.T) {
 	}
 }
 
+func TestAssigningLocalHostReleasesSiblingReservation(t *testing.T) {
+	fabric := newRoutedFabric(t, Config{}, Routes{}, true, "a-b")
+	a := fabric.speakers["a"]
+	dest := netip.MustParsePrefix("2001:db8:5::1/128")
+	source := netip.MustParsePrefix("2001:db8:9::/48")
+	key := routeKey{source: source, dest: dest}
+
+	a.mu.Lock()
+	a.routes.sourcesByPeer["b"] = maxSourcesPerNeighbor - 1
+	a.mu.Unlock()
+	fabric.offer("a", "b", "b", key, 1, 1)
+	a.mu.Lock()
+	entry := a.routes.entries[key]
+	var selected routeSelection
+	if entry != nil {
+		selected = entry.selected
+	}
+	index := sourceKey{route: key, routerID: selected.routerID}
+	reserved := a.routes.sources[index] != nil && a.routes.sources[index].reserved
+	charge := a.routes.sourcesByPeer["b"]
+	a.mu.Unlock()
+	if selected.neighbor != a.neighbors["b"] || !reserved || charge != maxSourcesPerNeighbor {
+		t.Fatalf("the route selected via b with reservation %t and charge %d, want a selected reservation at the share limit", reserved, charge)
+	}
+
+	a.SetAssigned([]netip.Addr{dest.Addr()})
+	a.mu.Lock()
+	_, learned := a.routes.entries[key]
+	_, reservation := a.routes.sources[index]
+	charge = a.routes.sourcesByPeer["b"]
+	a.mu.Unlock()
+	if learned || reservation || charge != maxSourcesPerNeighbor-1 {
+		t.Fatalf("local assignment left learned %t, reservation %t and charge %d, want none and one free share", learned, reservation, charge)
+	}
+
+	later := routeKey{source: source, dest: netip.MustParsePrefix("2001:db8:6::1/128")}
+	fabric.offer("a", "b", "b", later, 1, 1)
+	a.mu.Lock()
+	entry = a.routes.entries[later]
+	admitted := entry != nil && entry.selected.neighbor == a.neighbors["b"]
+	charge = a.routes.sourcesByPeer["b"]
+	a.mu.Unlock()
+	if !admitted || charge != maxSourcesPerNeighbor {
+		t.Errorf("the later route was admitted %t with charge %d, want admission at the share limit", admitted, charge)
+	}
+}
+
+// Sourced local ownership covers only its source. A learned route to the same
+// destination from a disjoint source must remain usable across adoption and
+// later updates.
+func TestSourcedLocalHostPreservesDisjointLearnedRoute(t *testing.T) {
+	fabric := newMeshFabric(t, Config{}, "a-b")
+	a := fabric.speakers["a"]
+	dest := netip.MustParsePrefix("2001:db8:5::1/128")
+	local := netip.MustParsePrefix("2001:db8:10::/48")
+	remote := netip.MustParsePrefix("2001:db8:20::/48")
+	key := routeKey{source: remote, dest: dest}
+	fabric.speakers["b"].OriginateFrom(dest, remote)
+	fabric.flush("b")
+	if got := fabric.nextHop("a", key); got != "b" {
+		t.Fatalf("initial learned route has next hop %q, want b", got)
+	}
+	a.OriginateFrom(dest, local)
+	if got := fabric.nextHop("a", key); got != "b" {
+		t.Errorf("adopting a disjoint local source removed the learned next hop %q", got)
+	}
+	fabric.offer("a", "b", "b", key, 2, 1)
+	if got := fabric.nextHop("a", key); got != "b" {
+		t.Errorf("renewing a disjoint learned source left next hop %q, want b", got)
+	}
+	for _, sample := range []struct {
+		source netip.Addr
+		want   netstack.Verdict
+	}{
+		{netip.MustParseAddr("2001:db8:10::1"), netstack.RouteLocal},
+		{netip.MustParseAddr("2001:db8:20::1"), netstack.RoutePeer},
+	} {
+		if _, verdict, _ := fabric.meshes["a"].Routes.Resolve(sample.source, dest.Addr()); verdict != sample.want {
+			t.Errorf("source %s resolves to %d, want %d", sample.source, verdict, sample.want)
+		}
+	}
+}
+
+// An unsourced learned route remains beside a sourced local host route.
+// Retraction holds the learned key after it has been relayed and its peer goes.
+func TestSourcedLocalHostKeepsUnsourcedLearnedRouteAndHold(t *testing.T) {
+	fabric := newMeshFabric(t, Config{}, "a-b", "a-c")
+	a := fabric.speakers["a"]
+	dest := netip.MustParsePrefix("2001:db8:5::1/128")
+	own := routeKey{source: netip.MustParsePrefix("2001:db8:10::/48"), dest: dest}
+	learned := routeKey{dest: dest}
+	a.OriginateFrom(own.dest, own.source)
+	fabric.speakers["b"].Originate(dest)
+	fabric.flush("b")
+	if got := fabric.nextHop("a", learned); got != "b" {
+		t.Fatalf("unsourced host route went through %q, want b", got)
+	}
+	if value, ok := entryAt(fabric.meshes["a"], own); !ok || value != netstack.Local {
+		t.Fatal("the sourced host route ceased to be local")
+	}
+	fabric.flush("a")
+	if got := fabric.nextHop("c", learned); got != "a" {
+		t.Fatalf("unsourced host route relayed through %q, want a", got)
+	}
+	a.removePeer(fabric.neighbor("a", "b"))
+	if value, ok := entryAt(fabric.meshes["a"], learned); !ok || value != netstack.Unreachable {
+		t.Fatal("the relayed unsourced route lost its retraction hold")
+	}
+	if value, ok := entryAt(fabric.meshes["a"], own); !ok || value != netstack.Local {
+		t.Fatal("the sourced host route ceased to be local when its neighbor went")
+	}
+}
+
 // An address cap.table assigns is this node's own and is never announced. A
 // neighbor told of it before, as a route this node relayed, is sent a
 // retraction by the next dump, and no dump after that mentions it. A route

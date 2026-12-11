@@ -32,7 +32,8 @@ import (
 // it go with the process that created it, so a route out of it with this shape
 // is this process's, and one another program wrote there is withdrawn with the
 // rest. That rests on one condition: nothing else writes routes out of a utun
-// ranet3 created. Give it a device no other daemon writes.
+// ranet3 created. Give it a device no other daemon writes. RTF_PROTO1 and
+// RTF_PROTO2 are not reserved for this process and confer no ownership.
 //
 // The kernel's own entries for the interface are excluded by shape. An address
 // creates a host route whose gateway is the address, and the per-interface
@@ -725,6 +726,9 @@ func (p *routePlatform) scopeRoute(r Route) bool {
 	if p.heldApart(r) {
 		return false
 	}
+	if p.hosts.unknown {
+		return true
+	}
 	// Row L6: a route of the mesh's outside the overlay beneath an unscoped route
 	// of the host's longer than /0 on another interface goes in scoped, so an
 	// unbound lookup ends by the host's route there as Linux's rule 5410 ends
@@ -836,7 +840,7 @@ func (p *routePlatform) DelRoute(r Route) error {
 	delete(p.ours, p.owned(r, withdrawn))
 	if r.Scoped {
 		delete(p.scoped, r.Destination)
-	} else {
+	} else if p.heldApart(r) {
 		delete(p.holds, r.Destination)
 	}
 	delete(p.covering, withdrawn)

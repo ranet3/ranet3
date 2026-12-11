@@ -440,9 +440,10 @@ refusing it: before the first session is live, after `cap.table.grace`, while
 the mesh's defaults are retracted, and after the daemon is killed with `SIGKILL`
 and the tun goes with it, whose rules stay until the next start, while every
 stop that withdraws, a failure's included, withdraws them. A family the tun
-holds no overlay address of, an address inside no prefix of `overlay` counting
-for none, is left out of the mode and runs mode off's rules whatever the mesh's
-table holds, with 5445 and 5450 beside them under
+holds no usable overlay address of, as
+[exit mode on Linux](../routing.md#exit-mode-on-linux) defines, is left out of
+the mode and runs mode off's rules whatever the mesh's table holds, with 5445
+and 5450 beside them under
 [the kill switch](../routing.md#the-kill-switch-on-linux). A lookup of that
 family ends where rows L1 to L12 of
 [where a lookup ends](../routing.md#where-a-lookup-ends-on-linux) give, but
@@ -459,7 +460,7 @@ in place of the mesh's choice: in such a family 5440 is absent, so a lookup ends
 as above, at 5450 under the switch, mode 3's default, and by main under
 `fallback = "uplink"`, and a socket bound to an address of this node's own on
 `lo` meets 5430 and the steered default and leaves by `via`'s exit.
-`status --long` names the family, and an overlay address on the tun, from
+`status --long` names the family, and a usable overlay address on the tun, from
 `cap.table` or another writer, brings mode 2's rules back on the pass it
 [wakes](../routing.md#when-a-pass-runs). Another program's rule ahead of 5440,
 such as Tailscale's at 5270 while it uses an exit node, takes the host's traffic
@@ -615,7 +616,9 @@ has [its own](#the-kill-switch-on-macos).
   refused where no other line passes it, and falls back to its broadcast, and so
   is a DHCPv6 client's message to a server beyond the LAN under Server Unicast,
   which falls back to `ff02::1:2`.
-- The switch holds from RANet3's start, not from boot. What each stop leaves of
+- The switch holds from RANet3's start, not from boot. The NixOS module starts
+  the daemon after `network-online.target` and loads no earlier filter. Before
+  the daemon starts, RANet3 provides no kill switch. What each stop leaves of
   it, and how to remove that by hand, is in
   [its lifetime](../routing.md#the-kill-switch-on-linux).
 - A TCP connect the chain refuses waits out its retransmissions rather than
@@ -1038,6 +1041,24 @@ within the largest datagram of the peer's request in fragments, or of the repeat
 that draws it again, where that is smaller, never under the floor. A responder
 behind such a hop thereby follows the initiator's step, and the first answer to
 a request in fragments already fits the datagrams that request came in.
+
+## One-sided kex reload
+
+An IKE SA of `x25519+mlkem768` cannot rekey after only 1 end reloads
+`cap.crypto.ike.kex` to classical entries while the other still lists
+`x25519+mlkem768`. The reloaded end offers only classical entries, which the
+unchanged end refuses because its rekeys must keep ML-KEM-768. The unchanged end
+offers only entries joining ML-KEM-768, which the reloaded end no longer
+permits. Both answer `NO_PROPOSAL_CHOSEN`. The refused rekeys leave the session
+on its existing joined IKE SA and retry with
+[backoff](../configuration-reference.md#capcryptorekeyretry).
+
+Reload both ends with lists that permit a common classical entry to let rekey
+proceed, or wait for the existing IKE SA's
+[lifetime](../configuration-reference.md#capcryptorekey) to end the session and
+the dialing node to reconnect under the new lists. Waiting does not end an IKE
+SA whose lifetime is disabled. A one-sided reload therefore leaves a session
+interruption at the lifetime unless the lists are reconciled before it.
 
 ## ML-KEM and the path
 
@@ -1572,6 +1593,18 @@ too unless a host hold still owns it. Expiration is not counted as an early
 TIME_WAIT close.
 
 ### Kernel routes
+
+**On macOS the mesh's utun has one route writer.** RANet3 identifies its routes
+by their output interface and shape, not by a reserved protocol bit. Nothing
+else may write routes out of a utun RANet3 created. A matching route another
+program writes there is treated as RANet3's and may be withdrawn. Routes on
+other interfaces, routes with a gateway on another interface or an address
+gateway, and the utun's next-hop, local, multicast, broadcast, cloned and
+blackhole entries are excluded. Neighbor entries (`RTF_LLINFO`) are excluded
+unless they are host routes (`RTF_HOST`) whose link gateway names the utun. The
+other exclusions still apply to those host routes. The loopback rejects and
+overlay holds have their own
+[ownership rules](../routing.md#the-kill-switch-on-macos).
 
 | Route                                                                                                                                 | What the reconciler does                                                                                                                                                                                |
 | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

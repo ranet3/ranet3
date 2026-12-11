@@ -293,8 +293,9 @@ handshake reads an ID.
   start when a device called `ranet3` exists. On macOS, `tun` takes only `utun`
   and `utunN`, and the daemon refuses any other name at startup.
 - The device runs at `mtu` less the header of the longest `cap.segment.steer`
-  list. A value that leaves the device under 1280 bytes, or a value over 65470,
-  is refused at load. [Path MTU](path-mtu.md) describes how sessions use it.
+  list or `cap.exit.via` path, whichever is longer. A value that leaves the
+  device under 1280 bytes, or a value over 65470, is refused at load.
+  [Path MTU](path-mtu.md) describes how sessions use it.
 
 ## `dial`
 
@@ -892,8 +893,10 @@ proposal in that group ahead of the rest, which keep their order.
 
 An offer the lists share no transform of one kind with is refused with
 `NO_PROPOSAL_CHOSEN`, in `IKE_SA_INIT`, in the Child SA of `IKE_AUTH` and in
-every `CREATE_CHILD_SA`. A dialing node refuses an answer that takes a transform
-its lists do not hold.
+every `CREATE_CHILD_SA` but one: a request for another Child SA without
+`REKEY_SA`, while the node holds one, is answered with `NO_ADDITIONAL_SAS`
+before its transforms are compared. A dialing node refuses an answer that takes
+a transform its lists do not hold.
 
 A Child SA rekey this node starts offers only the cipher of the SA it replaces
 while `esp.cipher` holds it. Answering a peer's Child SA rekey, it takes that
@@ -918,6 +921,13 @@ of it is already due, under way or backing off, which goes on its own timer
 under the lists then in force. A Child SA whose IKE SA is rekeyed for the same
 reload waits for that rekey to end or fail. An IKE SA whose PRF they leave out
 is deleted, and a new handshake replaces it.
+
+A reload to classical-only `kex` at 1 end can leave both ends refusing each
+other's IKE SA rekeys with `NO_PROPOSAL_CHOSEN`, keeping the joined IKE SA until
+its lifetime ends the session.
+[One-sided kex reload](design/limits.md#one-sided-kex-reload) describes when
+this happens and how to proceed by reloading both ends or waiting for the
+lifetime.
 
 ## `cap.egress`
 

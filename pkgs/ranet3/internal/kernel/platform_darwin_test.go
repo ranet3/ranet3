@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -294,6 +295,66 @@ func TestDarwinScopedDefaultReachesOnlyASocketBoundToTheTun(t *testing.T) {
 	}
 	if !probe(true) {
 		t.Error("a socket bound to the mesh address could not reach the announced default")
+	}
+}
+
+func TestDarwinRouteOwnershipIgnoresProtocolBits(t *testing.T) {
+	destination := prefix("198.51.100.0/24")
+	for _, protocol := range []int{0, unix.RTF_PROTO1, unix.RTF_PROTO2, unix.RTF_PROTO1 | unix.RTF_PROTO2} {
+		for _, c := range []struct {
+			name    string
+			index   int
+			gateway route.Addr
+			flags   int
+			owned   bool
+		}{
+			{"interface route", testIndex, ourGateway(), 0, true},
+			{"scoped route", testIndex, ourGateway(), unix.RTF_IFSCOPE, true},
+			{"held route", testIndex, ourGateway(), unix.RTF_REJECT, true},
+			{"implicit link index", testIndex, &route.LinkAddr{}, 0, true},
+			{"other interface", testIndex + 1, ourGateway(), 0, false},
+			{"other gateway interface", testIndex, &route.LinkAddr{Index: testIndex + 1}, 0, false},
+			{"address gateway", testIndex, routeAddr(destination.Addr()), 0, false},
+			{"next hop", testIndex, ourGateway(), unix.RTF_GATEWAY, false},
+			{"local address", testIndex, ourGateway(), unix.RTF_LOCAL, false},
+			{"multicast", testIndex, ourGateway(), unix.RTF_MULTICAST, false},
+			{"broadcast", testIndex, ourGateway(), unix.RTF_BROADCAST, false},
+			{"clone", testIndex, ourGateway(), unix.RTF_WASCLONED, false},
+			{"neighbor", testIndex, ourGateway(), unix.RTF_LLINFO, false},
+			{"blackhole", testIndex, ourGateway(), unix.RTF_BLACKHOLE, false},
+		} {
+			t.Run(fmt.Sprintf("%s/%x", c.name, protocol), func(t *testing.T) {
+				plat, sock := testPlatform(t, Table{}, Runtime{})
+				actual, err := plat.ownedRoutes(dumpRIB(t, dumpEntry{
+					index: c.index, gateway: c.gateway, dst: destination,
+					flags: unix.RTF_UP | unix.RTF_STATIC | c.flags | protocol,
+				}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, withdraw := diffRoutes(nil, actual, plat.scopes)
+				if !c.owned {
+					if len(withdraw) != 0 {
+						t.Fatal("a foreign route reached the withdrawal list")
+					}
+					return
+				}
+				want := Route{Destination: destination, Scoped: c.flags&unix.RTF_IFSCOPE != 0,
+					Unreachable: c.flags&unix.RTF_REJECT != 0}
+				want.Metric = routeMetric(destination, want.Unreachable)
+				if !slices.Equal(withdraw, []Route{want}) {
+					t.Fatalf("withdrawal is %v, want %v", withdraw, want)
+				}
+				if err := plat.DelRoute(withdraw[0]); err != nil {
+					t.Fatal(err)
+				}
+				sent := sock.messages(t)
+				if len(sent) != 1 || sent[0].Type != unix.RTM_DELETE ||
+					sent[0].Index != testIndex || sent[0].Flags&(unix.RTF_PROTO1|unix.RTF_PROTO2) != 0 {
+					t.Fatal("withdrawal did not select the owned interface without protocol bits")
+				}
+			})
+		}
 	}
 }
 

@@ -150,8 +150,10 @@ type Speaker struct {
 	// raiseOwedTo is the neighbor whose seqno request first owed a raise not
 	// yet made, see seqnoRequestedLocked, and empty where none is owed. A peer
 	// ID is never empty: it is a session's identity.Path.
-	raiseOwedTo   string
-	updatePending bool
+	raiseOwedTo string
+	// lastRequestRaise bounds request-driven raises across all neighbors and prefixes.
+	lastRequestRaise time.Time
+	updatePending    bool
 	// routeLog, malformedLog and badUpdateLog space the selection-change line, the malformed packet warning and the bad Update warning
 	// each is touched only under s.mu
 	routeLog, malformedLog, badUpdateLog spacedLog
@@ -437,15 +439,10 @@ func (s *Speaker) receive(peer *netstack.Peer, src netip.Addr, payload []byte, n
 	}
 }
 
-// Probe sends the neighbor registered for peer one Ack Request carrying nonce, padded with PadN to size octets
-// size counts the whole inner IPv6 packet with its IPv6 and UDP headers, from smallestProbe to largestProbe
-// RFC 8966 section 4 has the caller keep it within the link's MTU
-// the probe leaves through peer like the speaker's other packets, crossing the path the session's data takes
-// the speaker keeps no record of it
-// Runtime.ProbeAcked hears its Ack, possibly before Probe returns
-// Probe refuses any peer but the session registered under its ID
-// Receive ignores the others too
-func (s *Speaker) Probe(peer *netstack.Peer, size int, nonce uint16) error {
+// Probe sends a padded Ack Request through the registered session. Completion
+// reports transport acceptance or failure, possibly before Probe returns.
+// The path search starts its loss deadline only after acceptance.
+func (s *Speaker) Probe(peer *netstack.Peer, size int, nonce uint16, complete func(error)) error {
 	if size < smallestProbe || size > largestProbe {
 		return fmt.Errorf("babel: a probe of %d bytes is outside %d to %d", size, smallestProbe, largestProbe)
 	}
@@ -461,6 +458,7 @@ func (s *Speaker) Probe(peer *netstack.Peer, size int, nonce uint16) error {
 		return fmt.Errorf("babel: peer %s refused a probe", peer.ID)
 	}
 	place.MarkProbe()
+	place.OnResult(complete)
 	return place.Send()
 }
 
@@ -480,13 +478,16 @@ func (s *Speaker) Probe(peer *netstack.Peer, size int, nonce uint16) error {
 // is straight back out to a neighbor which learned this prefix from here at
 // metric 0 and returns it.
 //
-// a host prefix takes with it every route learned to the same address from a source, which receive drops from then on
-// since the host delivers its own address whatever the source
+// an assigned address or an unsourced local host route covers every source
+// a sourced host origination covers only its own source
 func (s *Speaker) adoptOwnLocked(key routeKey, now time.Time) {
 	s.routes.setAside(key, now)
-	if key.dest.IsSingleIP() {
+	if key.dest.IsSingleIP() && s.ownsHostLocked(key.dest) {
 		for learned := range s.routes.entries {
 			if learned.dest == key.dest {
+				if selected := s.routes.entries[learned].selected; selected.neighbor != nil {
+					s.routes.releaseReservation(sourceKey{route: learned, routerID: selected.routerID})
+				}
 				delete(s.routes.entries, learned)
 				s.mesh.Routes.Remove(learned.source, learned.dest)
 			}
@@ -504,8 +505,7 @@ func (s *Speaker) adoptOwnLocked(key routeKey, now time.Time) {
 // however long ago it stopped being announced. A key this node still owns the
 // other way keeps an entry of this node's, the one ownEntryLocked names for it
 // now.
-// A key to a host address this node still holds drops its offers, as receive
-// drops what a neighbor sends for it.
+// An unsourced local host route retains catch-all protection when released.
 func (s *Speaker) releaseOwnLocked(key routeKey, now time.Time) bool {
 	if !s.ownsLocked(key) {
 		if key.dest.IsSingleIP() && s.ownsHostLocked(key.dest) {
@@ -549,17 +549,13 @@ func (s *Speaker) ownsLocked(key routeKey) bool {
 	return originated || assigned
 }
 
-// ownsHostLocked reports a host prefix this node holds as its own under any source, an address cap.table assigns it or a /32 or /128 it originates
+// ownsHostLocked reports whether a host prefix belongs to this node for every source
 func (s *Speaker) ownsHostLocked(dest netip.Prefix) bool {
 	if _, assigned := s.assigned[routeKey{dest: dest}]; assigned {
 		return true
 	}
-	for key := range s.originate {
-		if key.dest == dest {
-			return true
-		}
-	}
-	return false
+	_, originated := s.originate[routeKey{dest: dest}]
+	return originated
 }
 
 // SetOriginated replaces the whole originated set, as a

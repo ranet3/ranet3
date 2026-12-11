@@ -228,8 +228,8 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 			// route to a directly attached prefix to a route learnt over the
 			// Babel protocol, even when the prefixes are the same", and this
 			// node treats every key it holds as its own the same way.
-			// a host address of this node's is delivered whatever the source, as the host's kernel delivers it
-			// so no neighbor's route to it from a source takes its packets by RFC 9079 section 4's order
+			// an assigned address or unsourced local host route covers every source
+			// a sourced local route covers only its own source
 			owned := s.ownsLocked(key)
 			if !owned && dest.IsSingleIP() && s.ownsHostLocked(dest) {
 				continue
@@ -338,8 +338,8 @@ func (s *Speaker) routeReply(n *neighborState, request RouteRequest, now time.Ti
 // it one hop along a route toward the origin.
 func (s *Speaker) seqnoReply(n *neighborState, request SeqnoRequest, now time.Time) []sendAction {
 	key := routeKey{source: request.SourcePrefix, dest: request.Prefix}
-	if request.RouterID == s.routerID && s.seqnoRequestedLocked(n, key, request.Seqno) {
-		return nil // the triggered update the raise owes the prefix answers it
+	if request.RouterID == s.routerID && s.seqnoRequestedLocked(n, key, request.Seqno, now) {
+		return nil
 	}
 	if _, local := s.originate[key]; local {
 		advertised, spent := s.advertiseTo(n, key, true, now)

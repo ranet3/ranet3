@@ -62,6 +62,9 @@ type netlinkPlatform struct {
 	sourcedFilterRead  func() SourcedFilter
 	sourcedFilterClear func() error
 
+	// hostAddresses belongs to the last complete Addrs listing, on the reconcile goroutine alone.
+	hostAddresses []netip.Prefix
+
 	table   Table
 	rt      Runtime
 	index   uint32
@@ -98,6 +101,7 @@ var (
 	_ auditor     = (*netlinkPlatform)(nil)
 	_ ruler       = (*netlinkPlatform)(nil)
 	_ lengthKeyer = (*netlinkPlatform)(nil)
+	_ hostScoper  = (*netlinkPlatform)(nil)
 	_ looker      = (*netlinkPlatform)(nil)
 )
 
@@ -379,6 +383,7 @@ func (p *netlinkPlatform) DelRoute(route Route) error {
 
 func (p *netlinkPlatform) Addrs() ([]netip.Prefix, error) {
 	var out []netip.Prefix
+	var host []netip.Prefix
 	for _, family := range []uint8{unix.AF_INET, unix.AF_INET6} {
 		replies, err := p.dumpAddrs(family)
 		if err != nil {
@@ -387,6 +392,9 @@ func (p *netlinkPlatform) Addrs() ([]netip.Prefix, error) {
 		for _, reply := range replies {
 			if prefix, ok := p.decodeAddr(reply); ok {
 				out = append(out, prefix)
+				if reply.Data[3] == unix.RT_SCOPE_HOST {
+					host = append(host, prefix)
+				}
 			}
 		}
 	}
@@ -399,6 +407,7 @@ func (p *netlinkPlatform) Addrs() ([]netip.Prefix, error) {
 			p.dropCustody(prefix)
 		}
 	}
+	p.hostAddresses = host
 	return out, nil
 }
 
@@ -416,6 +425,10 @@ func (p *netlinkPlatform) dumpAddrs(family uint8) ([]netlink.Message, error) {
 		return nil, nil
 	}
 	return replies, err
+}
+
+func (p *netlinkPlatform) hostScoped(address netip.Prefix) bool {
+	return slices.Contains(p.hostAddresses, address)
 }
 
 func (p *netlinkPlatform) decodeAddr(message netlink.Message) (netip.Prefix, bool) {
