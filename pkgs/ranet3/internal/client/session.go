@@ -91,11 +91,22 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 	// so one that lost the path is recorded only as resolved
 	c.events.Emit("ike.session.established", sessionName, established...)
 	// without a Delete the peer sends into a dead SPI until its own liveness check gives up
-	defer c.tellDropped(ctx, sessionName, sess)
+	// Run serves under the node's context, so the end of ctx reaches the session only through tellDropped, whose Delete goes before the mux closes
+	// and the session ends only once that close has
+	told := make(chan struct{})
+	stopTell := context.AfterFunc(ctx, func() {
+		defer close(told)
+		c.tellDropped(ctx, sessionName, sess)
+	})
+	defer func() {
+		if !stopTell() {
+			<-told
+		}
+	}()
 
 	emit := c.inboundEmit(sessionName, sess.NoteTraffic, tunnel, peer)
 	results := make(chan sessionResult, 2)
-	go func() { results <- sessionResult{ikeControl, sess.Run(ctx)} }()
+	go func() { results <- sessionResult{ikeControl, sess.Run(c.ctx)} }()
 	go func() {
 		defer close(receiveDone)
 		results <- sessionResult{"ESP receive", receiveESP(sess.Mux(), c.workers, tunnel.decryptBatch, emit)}
