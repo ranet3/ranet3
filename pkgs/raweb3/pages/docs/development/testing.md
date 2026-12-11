@@ -5,7 +5,7 @@
 title: "Testing"
 description: "The unit and property tests, the root-only tests, the Nix checks and CI, the VM tests and the benchmarks."
 created: 2026-08-17
-updated: 2026-12-06
+updated: 2026-12-11
 order: 20
 ---
 
@@ -468,8 +468,9 @@ nix build .#checks.x86_64-linux.walkthrough -L
 nix build .#checks.x86_64-linux.modules -L
 ```
 
-`nix flake check -L` builds every check of the host's system. The VM tests below
-have commands of their own.
+The daemon a check builds carries no revision, so a result holds at every commit
+that changes nothing the check builds. `nix flake check -L` builds every check
+of the host's system. The VM tests below have commands of their own.
 
 | Check                  | Systems | CI runs it on                    | What it runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------------------- | ------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -488,10 +489,11 @@ have commands of their own.
 | `integration-*`        | Linux   | `x86_64-linux`                   | the VM tests below                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 The 3 systems are `x86_64-linux`, `aarch64-linux` and `aarch64-darwin`. CI
-builds through atelier, and `atelier.toml` sets what it skips. The
-`aarch64-linux` runner has no KVM, so CI runs the VM tests on `x86_64-linux`
-alone. CI also builds every package, every dev shell and the formatter on all 3
-systems, and never builds `legacyPackages.*.profile`.
+builds through atelier, and `atelier.toml` sets what it skips. It runs on a push
+to any branch, and on a pull request from a fork, whose results stay out of the
+binary cache. The `aarch64-linux` runner has no KVM, so CI runs the VM tests on
+`x86_64-linux` alone. CI also builds every package, every dev shell and the
+formatter on all 3 systems, and never builds `legacyPackages.*.profile`.
 
 The `tree` check fails when an `aarch64-linux` check whose derivation requires
 the `kvm` system feature has no `checks.aarch64-linux.<name>` line in the
