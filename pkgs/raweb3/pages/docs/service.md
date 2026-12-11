@@ -174,8 +174,9 @@ beside the rest. [The antispoof filter](antispoof.md#where-it-runs) goes last.
 Those waits come to 9 seconds at most, and to 6 behind a `redial`. A `down`
 under way closes the sessions itself, in the same 9 seconds. Behind a reload
 they come to 13: 5 for the antispoof filter to read back where the reload
-changes it, 2 for the sessions it closes and 2 for a dial it cancels, then 4 for
-the shutdown's own. All stay inside the 30 seconds `TimeoutStopSec` and
+changes it, 2 for the sessions it no longer admits and those of the responder it
+stops, 2 for those of the dialers it stops, beside any dial it cancels, then 4
+for the shutdown's own. All stay inside the 30 seconds `TimeoutStopSec` and
 `ExitTimeOut` give, and the module check fails where either gives 9 seconds or
 less.
 

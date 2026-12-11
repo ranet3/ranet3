@@ -131,11 +131,13 @@ therefore decide which handshakes are taken. Once a reload moves a peer's
 endpoint to the other family, its next handshake in the old family is refused.
 
 A session this node dialed also ends when its dialer does, and taking the peer
-out of `dial.to` stops that dialer. A session the peer opened against this node
-is not closed just because `dial.to` stops, since nothing was dialing it. It
-still follows [trust revocation](#sessions-the-trust-document-no-longer-admits)
-and [`cap.crypto`](#capcrypto), and closes if the reload turns `link.listen` off
-or a changed border's [readback fails or times out](#prepublication-failures).
+out of `dial.to` stops that dialer. The session closes with a Delete and the
+wait of [a reload's close](design/limits.md#ike), and the reload returns once
+every such close has. A session the peer opened against this node is not closed
+just because `dial.to` stops, since nothing was dialing it. It still follows
+[trust revocation](#sessions-the-trust-document-no-longer-admits) and
+[`cap.crypto`](#capcrypto), and closes if the reload turns `link.listen` off or
+a changed border's [readback fails or times out](#prepublication-failures).
 
 A dialer stopped while its `IKE_AUTH` request is unanswered waits up to 2
 seconds for the answer, and closes with a Delete the session that answer opened
@@ -271,11 +273,13 @@ search.
 
 ## `link.listen`
 
-Turning `link.listen` on starts the responder. Turning it off stops it
-answering, closes every session this node answered with a Delete, and wakes
-every dialer, so a peer this node also dials comes back at once rather than
-after the reconnect delay. Turning `link.listen` off does not itself close the
-sessions this node dialed. A changed border whose
+Turning `link.listen` on starts the responder. Turning it off stops it answering
+as the reload takes effect, before the reload waits for any session to close. It
+closes every session this node answered with a Delete and the wait of
+[a reload's close](design/limits.md#ike), and then wakes every dialer, so a peer
+this node also dials comes back at once rather than after the reconnect delay.
+The reload returns once every such close has. Turning `link.listen` off does not
+itself close the sessions this node dialed. A changed border whose
 [readback fails or times out](#prepublication-failures) closes the client and
 drops all sessions. The daemon drops the handshakes it had queued for the
 responder and queues none while it is off, so a responder started again later
