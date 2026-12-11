@@ -728,13 +728,16 @@ that packet is refused, including after an installed main route withdraws. The
 filter remains across failed passes and restores, and leaves only after sourced
 policy is fully disarmed. A destination or source a reload removes keeps its
 lines until its refusal and guard rules read back gone. A failed installation or
-readback does not admit 5401 or 5399. A stopped daemon or reboot before startup
-does not install a new filter. External boot or link isolation is an operator
-option, not a daemon guarantee. A clean stop or `down` leaves read-back held
-protection, while explicit disable and key removal withdraw it. A failing
-withdrawal remains visible as an unverified status instead of claiming that
-protection ended. This policy applies only to the named D and the supported
-sources, not to arbitrary destinations or non-Linux hosts.
+readback does not admit 5401 or 5399. Under `fallback = "none"` a sourced start
+dials only past a first pass that read
+[the kill switch](#the-kill-switch-on-linux) back as written, as the switch's
+lifetime gives. A stopped daemon or reboot before startup does not install a new
+filter. External boot or link isolation is an operator option, not a daemon
+guarantee. A clean stop or `down` leaves read-back held protection, while
+explicit disable and key removal withdraw it. A failing withdrawal remains
+visible as an unverified status instead of claiming that protection ended. This
+policy applies only to the named D and the supported sources, not to arbitrary
+destinations or non-Linux hosts.
 
 Routed protected delivery is refused in this release. A main route inside D, or
 a route to a sub-LAN inside a supported source, that names a router meets the
@@ -1011,13 +1014,24 @@ the process that wrote them:
   key it starts without the chains until a retry writes them. With a sourced
   key, even a pass that fails before ordinary route writes repairs the switch
   independently, reports the sourced failure and disarms positive admission.
-  Chains left by an earlier instance are taken over: a pass that reads them back
-  as written keeps them, with their drop's count, and one that does not rewrites
-  them. That transaction deletes `own4`, `own6`, `tcp_ports` and `udp_ports`,
-  the sets an earlier version held `self4`, `self6`, `tcpports` and `udpports`
-  in, and a withdrawal deletes them with the rest. Neither deletes a set that a
-  rule of another writer's uses, as
-  [sharing a host](coexistence.md#the-nftables-table) gives.
+  With a sourced key the start dials only past a first pass that failed nothing
+  and read the chains back as written, `holding` while no exit is live or
+  `passing` while one is and its capturing route is installed. A first pass that
+  fails, one whose chains still do not read back as written after its own write,
+  and one that has not ended within the 10 s each refuse the start, whether the
+  host holds no rule of the reconciler's or the rules an earlier instance left.
+  The daemon logs the refusal's error, which where the chains do not read back
+  leads with the switch's fault, that they do not read back as written and then
+  what the read found, as `daemon part failed, so the exit status is 1` with
+  `part=kernel`, stops as on `SIGTERM` and exits 1 for
+  [the supervisor's restart](service.md#restarts-and-the-network). Chains left
+  by an earlier instance are taken over: a pass that reads them back as written
+  keeps them, with their drop's count, and one that does not rewrites them. That
+  transaction deletes `own4`, `own6`, `tcp_ports` and `udp_ports`, the sets an
+  earlier version held `self4`, `self6`, `tcpports` and `udpports` in, and a
+  withdrawal deletes them with the rest. Neither deletes a set that a rule of
+  another writer's uses, as [sharing a host](coexistence.md#the-nftables-table)
+  gives.
 - A clean stop, `ranet3 down`, `ranet3 disable reconciler` and a reload to
   `"uplink"` or without `cap.exit` withdraw its chains and sets with the rules,
   and the table as [sharing a host](coexistence.md#the-nftables-table) gives. A
@@ -2394,7 +2408,7 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel's kill switch does not read back as written`                                                                                                           | warn  | the switch stopped reading back, with `where`, `fault` and `detail`, where the host's traffic goes meanwhile, once for each fault until it does                                                                                                                                                                 |
 | `kernel's kill switch table was deleted during its read, and the pass writes the switch again`                                                                 | warn  | on Linux a pass's read found the switch's table gone, as [the kill switch on Linux](#the-kill-switch-on-linux) gives, with `where` and `err`, once for each pass that finds it                                                                                                                                  |
 | `kernel could not delete a kill switch an earlier instance may have left, which keeps the host's traffic off the uplink until it is deleted`                   | warn  | a start or reload asking for no switch, or a start with no `cap.table`, failed to delete the switch, on macOS or the holds at its configuration's prefixes, with `where`, `err` and `fix`                                                                                                                       |
-| `kernel's first pass has not ended, so sessions are dialed before the kill switch is written`                                                                  | warn  | under `fallback = "none"` the start waited `waited` for the reconciler's first pass and dials without it                                                                                                                                                                                                        |
+| `kernel's first pass has not ended within the wait`                                                                                                            | warn  | under `fallback = "none"` or a sourced key the start waited `waited` for the reconciler's first pass, and then dials without it, or with a sourced key refuses the start                                                                                                                                        |
 | `kernel could not read the DNS servers systemd-resolved queries through each link`                                                                             | warn  | status could not name the resolvers beyond the LAN, once until it can                                                                                                                                                                                                                                           |
 | `stopped reading nf_tables notifications`                                                                                                                      | warn  | a read of the switch's notification socket failed, with `table`, `chains` and `err`, after which another writer's change waits for the next periodic pass                                                                                                                                                       |
 

@@ -444,6 +444,24 @@ func (r *Reconciler) reportFallbackState(status *FallbackStatus) {
 	r.fallbackState, r.fallbackFault = state, fault
 }
 
+// startUnverified is why the first pass of a start leaves the kill switch
+// fallback = "none" asks for unverified, nil where the mode asks for no switch
+// or the pass read the switch back as written: holding while no exit is live,
+// or passing while one is and its capturing route is installed. A sourced
+// start dials only past a first pass this answers nil for (FirstPassError).
+func (r *Reconciler) startUnverified() error {
+	if !r.refuses() {
+		return nil
+	}
+	switch r.fallbackState {
+	case FallbackHolding, FallbackPassing:
+		return nil
+	case FallbackNotHolding:
+		return fmt.Errorf("kernel: the first pass left the kill switch not reading back as written, so the sourced start does not dial: %s", r.fallbackFault)
+	}
+	return errors.New("kernel: the first pass did not read the kill switch back, so the sourced start does not dial")
+}
+
 // switchForm is the form of the platform's switch, the zero form on a
 // platform with none
 func (r *Reconciler) switchForm() fallbackForm {
