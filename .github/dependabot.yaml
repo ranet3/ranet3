@@ -13,6 +13,8 @@ updates:
       timezone: "Etc/UTC"
     commit-message:
       prefix: "ci"
+    labels:
+      - "scope: ci"
     groups:
       actions:
         patterns:
@@ -29,6 +31,8 @@ updates:
       default-days: 0
     commit-message:
       prefix: "flake"
+    labels:
+      - "scope: ci"
     groups:
       inputs:
         patterns:
