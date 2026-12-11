@@ -35,9 +35,9 @@ type readCountedTable struct {
 	short         bool
 }
 
-func (b *readCountedTable) Rules(rules []BorderRule, sets borderSets) (chainReadback, error) {
+func (b *readCountedTable) Rules(rules []BorderRule, sets borderSets, last ...BorderRule) (chainReadback, error) {
 	b.reads.Add(1)
-	return b.borderTable.Rules(rules, sets)
+	return b.borderTable.Rules(rules, sets, last...)
 }
 
 func (b *readCountedTable) Fill(rules []BorderRule, was, sets borderSets) error {

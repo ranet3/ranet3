@@ -263,8 +263,11 @@ func byFamily(ranges []egress.Range) (v4, v6 []egress.Range) {
 type borderBackend interface {
 	// Rules reads the filter's own chains and sets back: both chains' rules
 	// against rules, each by its comment and by what it does, and each set's
-	// elements against sets
-	Rules(rules []BorderRule, sets borderSets) (chainReadback, error)
+	// elements against sets. Where last is given it judges the same read
+	// against last too, in lastFault, so a pass whose rules changed since the
+	// last pass tells another writer's change from its own change of rules
+	// with no second read.
+	Rules(rules []BorderRule, sets borderSets, last ...BorderRule) (chainReadback, error)
 	// Apply writes the filter's chains and sets whole in one transaction: the
 	// sets filled with sets and the chains holding rules, deleting first each
 	// of its own the host holds that cannot change in place, on nftables each
@@ -914,9 +917,8 @@ func (f *BorderFilter) Run(ctx context.Context) error {
 		case <-f.rt.Network:
 			f.trigger = "network"
 		case <-f.be.Changed():
-			// the filter's chains may be gone or bypassed already, so it reads not ready until the pass puts them back
+			// the pass reads the change back before it reads not ready for it
 			f.trigger = "changed"
-			f.setReady(false, "another writer changed its table")
 		case <-f.be.Missed():
 			// another table's large transaction overflows the socket as readily as a flush of this one, so only the pass's readback decides
 			f.trigger = "missed"
@@ -1097,7 +1099,12 @@ func (f *BorderFilter) reconcile() (err error) {
 		slices.Equal(rules, f.last) && fill != nil
 	var read chainReadback
 	if !skipped {
-		read, err = f.be.Rules(rules, want)
+		// a pass whose rules changed since the last pass judges its one read against the last pass's rules too
+		var last []BorderRule
+		if !slices.Equal(rules, f.last) {
+			last = f.last
+		}
+		read, err = f.be.Rules(rules, want, last...)
 	}
 	if f.trigger == "start" {
 		// a failed read tells nothing of the filter, which is then left
@@ -1110,6 +1117,20 @@ func (f *BorderFilter) reconcile() (err error) {
 	case err != nil:
 		err = fmt.Errorf("list rules: %w", err)
 	case read.fault != "":
+		// another writer may already have removed or bypassed the filter's
+		// chains, so the filter reads not ready before the write that puts them
+		// back. The pass that finds the host no longer holding the rules the
+		// last pass read back ready says so, whatever woke it: the change's own,
+		// or a sweep's or lost notifications' that runs ahead of the change's
+		// wake. A pass whose rules changed since, on a reload or a move of the
+		// routes or the network, reads the old chains back otherwise against
+		// the new rules whatever another writer did, so it judges the same read
+		// against the last ready rules too. A change a pass already put right
+		// reads back as written and leaves the filter ready, and a filter
+		// already not ready keeps the reason its last pass gave.
+		if f.ready && (slices.Equal(rules, f.last) || read.lastFault != "") {
+			f.setReady(false, "another writer changed its table")
+		}
 		// a rewrite makes what the filter writes again whole, and touches nothing beside it
 		// but what nf_tables ties to a rule of another writer's in the filter's chains
 		if applyErr := f.be.Apply(rules, sets); applyErr != nil {

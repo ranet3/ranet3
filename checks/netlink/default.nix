@@ -213,10 +213,12 @@ testers.runNixOSTest {
             "TestNetlinkFallbackKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/an_empty_orphaned_persistent_table",
             "TestNetlinkFallbackKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/an_orphaned_persistent_table_holding_the_switch",
             "TestNetlinkFallbackKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/a_persistent_table_a_live_socket_owns",
+            "TestNetlinkFallbackTakenWriteKeepsAnOrphanedPersistentTableDormant",
         ],
         "egress-tests": [
             "TestBorderRoundTripKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/an_orphaned_persistent_table",
             "TestBorderRoundTripKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/a_persistent_table_a_live_socket_owns",
+            "TestBorderTakenWriteKeepsAnOrphanedPersistentTableDormant",
             "TestKernelExitDownNamesTheFlagOfItsTableMadeAgain",
             "TestKernelExitKeepsItsLabelWhileAnotherWriterRacesItsTable",
             "TestKernelExitShutdownLeavesItsStoppedRulesWhereTheTunOutlivesTheMesh/persistent,_its_receive_steered",

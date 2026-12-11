@@ -887,3 +887,41 @@ func TestFillSplitsWhatOneAttributeCannotSay(t *testing.T) {
 		t.Error(fault)
 	}
 }
+
+// RewriteDormant sends what Rewrite does but for its head, which adopts the
+// table with no flags where Rewrite's writes them as 0, so a dormant table
+// stays dormant through its transaction, taken or refused
+func TestRewriteDormantLeavesTheTablesFlags(t *testing.T) {
+	forward := Chain{Table: Table, Name: "forward", Type: "filter", Hook: unix.NF_INET_FORWARD}
+	c := Contents{Chains: []Chain{forward}, Sets: []Set{{Table: Table, Name: "flows4"}}}
+	stale := Contents{Chains: c.Chains, Sets: c.Sets}
+	woken, kept := c.Rewrite(unix.NFPROTO_INET, stale, []string{"none_a"}), c.RewriteDormant(unix.NFPROTO_INET, stale, []string{"none_a"})
+	same := func(a, b Request) bool { return a.Kind == b.Kind && a.Flags == b.Flags && slices.Equal(a.Body, b.Body) }
+	if len(woken) != len(kept) || !slices.EqualFunc(woken[1:], kept[1:], same) {
+		t.Fatalf("the dormant rewrite sends %d requests past its head other than the rewrite's %d", len(kept)-1, len(woken)-1)
+	}
+	// flags is the flags a NEWTABLE of Table under NLM_F_CREATE writes, and
+	// whether it is one and writes any
+	flags := func(r Request) (uint32, bool, bool) {
+		if r.Kind != Command(unix.NFT_MSG_NEWTABLE) || r.Flags != unix.NLM_F_CREATE || len(r.Body) < SizeofNfgenmsg {
+			return 0, false, false
+		}
+		var named, written bool
+		var value uint32
+		for _, attr := range Nested(r.Body[SizeofNfgenmsg:]) {
+			switch {
+			case attr.Kind == unix.NFTA_TABLE_NAME:
+				named = unix.ByteSliceToString(attr.Value) == Table
+			case attr.Kind == unix.NFTA_TABLE_FLAGS && len(attr.Value) == 4:
+				value, written = binary.BigEndian.Uint32(attr.Value), true
+			}
+		}
+		return value, named, written
+	}
+	if value, table, written := flags(woken[0]); !table || !written || value != 0 {
+		t.Errorf("the rewrite opens with %+v, a NEWTABLE of %s %v writing flags %v as %#x, want one writing them as 0", woken[0], Table, table, written, value)
+	}
+	if value, table, written := flags(kept[0]); !table || written {
+		t.Errorf("the dormant rewrite opens with %+v, a NEWTABLE of %s %v writing flags %v as %#x, want one writing none", kept[0], Table, table, written, value)
+	}
+}

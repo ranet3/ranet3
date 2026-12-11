@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-12-07
+updated: 2026-12-10
 order: 50
 ---
 
@@ -548,8 +548,23 @@ as a [conflict](#watching-it). Each pass first rewrites a chain that reads back
 otherwise, such as one missing a rule, holding another writer's, a rule edited
 under the comment it was written with or in a dormant table, and fills again a
 set of untranslated sources whose elements read back otherwise. nf_tables clears
-no table flag in place but dormant. When a chain, set or object of the
-translator's reads back otherwise than written and the difference is one
+no table flag in place but dormant. A pass, or the stop of
+[`ranet3 down`](#reloads-down-and-up), that finds the table dormant writes with
+the flag left as it is, and clears it in a write of its own once the
+translator's chains, and the sets and objects their lines use, read back as
+written, since nf_tables
+[wakes the table's chains as it reads a write that clears the flag](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_tables_api.c?id=940de590b839f71d6dc846160534bf202401b8b7#n1471),
+before it takes or refuses the write. So a write of the translator's that the
+host refuses runs none of the table's chains, and the translator clears the flag
+only with its chains as written. Each other writer of the table leaves the flag
+the same way, as [the nftables table](coexistence.md#the-nftables-table) gives,
+so no write the host refuses wakes the table, whoever sends it, while a write of
+any writer's that the host takes and that reads back as written clears the flag,
+and the table then wakes with the translator's chains as they stand. After a
+write whose acknowledgments overflowed the socket, which leaves whether the host
+took it unknown, the flag is cleared only once every chain, set and object of
+the translator's in the table reads back as written. When a chain, set or object
+of the translator's reads back otherwise than written and the difference is one
 nf_tables will not change in place, the pass deletes it and makes it again in
 the same transaction, except where another writer holds it, as
 [sharing a host](coexistence.md#a-writers-own-that-another-writer-holds) gives.
@@ -682,9 +697,20 @@ host's forwarding check stands for it.
 Another writer deleting the table `inet ranet3` or setting a flag on it, or
 adding, changing or deleting one of the translator's chains, rules, sets or set
 elements in it, such as a `nftables.service` reload that flushes the ruleset, a
-rule put in one of the translator's chains or a table set dormant, holds both
-families not ready until the pass it wakes restores them, rather than until the
-next sweep. A chain another writer adds to the table wakes no pass unless it
+rule put in one of the translator's chains or a table set dormant, wakes a pass.
+The first pass to read the change back in a family the last pass read back as
+written holds both families not ready from that readback until it restores them,
+rather than until the next sweep, whatever woke it: the change's own wake, the
+sweep, a retry or lost notifications, even where another writer's rule already
+holds the other family not ready. A further change within a family whose rules
+the last pass already read back otherwise than written is not reported on any
+wake: status keeps showing that family's fault as the pass reads it, nothing
+more is reported for it, and the other family is left as it was: one that was
+ready stays ready and keeps serving. A family not ready for a cause of its host
+alone, such as its forwarding off, keeps its rules as written, and another
+writer's change to them is reported as above. Where another pass read the change
+first, the pass the change woke then reads the rules back as written and reports
+nothing more. A chain another writer adds to the table wakes no pass unless it
 carries one of the translator's names or one an earlier version wrote, as
 [refusing to advertise](#refusing-to-advertise) names. A chain under any other
 name holds a family not ready only where a rule of it goes to or uses a chain,
@@ -694,14 +720,18 @@ as [sharing a host](coexistence.md#the-packet-filter) gives. The translator's
 own writes wake no pass of its own, and the antispoof filter's and the kill
 switch's writes of their chains, rules and sets in the same table wake none of
 the translator's either. Lost notifications wake passes as
-[sharing a host](coexistence.md#the-nftables-table) gives, and those passes
-leave readiness as it was, since each reads the rules back. A pass that reads
-another writer's change back and cannot undo it holds the family the change is
-in not ready, IPv6 alone for a change to `forward6`, and both families for a
-change to another chain, `forward` among them, since it holds IPv6's goto ahead
-of IPv4's lines, with a reason that names what of the translator's reads back
-otherwise and what holds it where anything does, and withholds its prefixes
-until a later pass does.
+[sharing a host](coexistence.md#the-nftables-table) gives. Such a pass leaves
+readiness as it was where it reads the rules back as written or finds a change
+alone within a family whose rules the last pass already read back otherwise, and
+where it finds a change the lost notifications told of in a family the last pass
+read back as written, a deletion among them, it holds both families not ready
+before the write that restores them, as above. A pass that reads another
+writer's change back and cannot undo it holds the family the change is in not
+ready, IPv6 alone for a change to `forward6`, and both families for a change to
+another chain, `forward` among them, since it holds IPv6's goto ahead of IPv4's
+lines, with a reason that names what of the translator's reads back otherwise
+and what holds it where anything does, and withholds its prefixes until a later
+pass does.
 
 ## The exit on macOS
 
@@ -1694,8 +1724,14 @@ dormant flag where the table carries it, and the first chain, or set or object a
 stopped line uses, that reads back otherwise than the stopped state writes it,
 IPv4's and then IPv6's, each unless they named it already. A dormant table runs
 none of its chains, so while it is dormant nothing in it filters or translates a
-packet. The stop is tried again until the stopped rules read back as written. A
-write the host refused and acknowledged reads
+packet, while a write the host refuses is under way, of the translator's or of
+another writer of the table, as at any other time, as
+[refusing to advertise](#refusing-to-advertise) gives. It stays dormant until a
+write of any of its writers that the host takes reads back as written, the
+antispoof filter's among them, which wakes it with the translator's chains as
+they stand, the running rules where the stop was refused. The stop is tried
+again until the stopped rules read back as written. A write the host refused and
+acknowledged reads
 `the translator is stopping: the host refused the stopped rules, which are not in place:`
 and how. A refused write whose acknowledgments overflowed the socket, as those
 of an exit of some hundreds of classes can, reads

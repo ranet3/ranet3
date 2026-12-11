@@ -32,8 +32,10 @@ type fakeBorder struct {
 	held      []Installed
 	applied   int
 	withdrawn int
-	// failRules makes a host whose chain cannot be listed
-	failRules bool
+	// failRules makes a host whose chain cannot be listed, and failLast one
+	// whose read given earlier rules fails, as a judgement that cannot render
+	// them would
+	failRules, failLast bool
 	// failApply makes a host that will not take the chain
 	failApply bool
 	// failWithdraw makes a host that will not let the filter's chains go
@@ -67,6 +69,8 @@ type fakeBorder struct {
 	unready string
 	// every is the sweep the host asks for, zero for the default
 	every time.Duration
+	// applying, where set, runs as Apply begins, before the host takes the write
+	applying func()
 }
 
 func (f *fakeBorder) entries() []string {
@@ -94,14 +98,20 @@ func (f *fakeBorder) readback(rules []BorderRule, sets borderSets) chainReadback
 	return read
 }
 
-func (f *fakeBorder) Rules(rules []BorderRule, sets borderSets) (chainReadback, error) {
+// Rules reads the filter back against rules and sets, and the same host
+// against last where it is given
+func (f *fakeBorder) Rules(rules []BorderRule, sets borderSets, last ...BorderRule) (chainReadback, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log = append(f.log, "rules")
-	if f.failRules {
+	if f.failRules || f.failLast && last != nil {
 		return chainReadback{}, errors.New("no")
 	}
-	return f.readback(rules, sets), nil
+	read := f.readback(rules, sets)
+	if last != nil {
+		read.lastFault = f.readback(last, sets).fault
+	}
+	return read, nil
 }
 
 func (f *fakeBorder) Read([]BorderRule) (chainReadback, error) {
@@ -135,6 +145,9 @@ func (f *fakeBorder) Fill(_ []BorderRule, was, sets borderSets) error {
 var errApplyRefused = errors.New("no")
 
 func (f *fakeBorder) Apply(rules []BorderRule, sets borderSets) error {
+	if f.applying != nil {
+		f.applying()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log = append(f.log, "apply")
@@ -1121,9 +1134,41 @@ func TestAnotherWritersChangeTakesTheBorderDownUntilThePassRestoresIt(t *testing
 	}
 }
 
-// A change signal makes status and debug not ready before the pass can read
-// the changed chains, then both become ready when that pass repairs them
-func TestBorderChangePublishesReadinessBeforeReadback(t *testing.T) {
+// A change of another writer's that a pass has already put right leaves the
+// antispoof filter ready: the pass the change wakes reads the filter back as
+// written, so its readiness never moves and it writes nothing. A not ready
+// report for it would be a second loss for a change a pass already read and
+// repaired, as when a sweep pass that repaired a deleted table runs ahead of
+// the change's wake.
+func TestChangeAPassHasAlreadyPutRightKeepsTheBorderReady(t *testing.T) {
+	bus := events.New()
+	be := &fakeBorder{changed: make(chan struct{}, 1)}
+	f, err := startBorderFilter(overlay(t), borderRuntime(bus), be)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.sweep = lateSweep
+	runBorder(t, f)
+	mark, before := len(be.entries()), f.Stats().At
+	be.changed <- struct{}{}
+	// a pass that writes nothing records no event, and its stats mark its end
+	for deadline := time.Now().Add(PassWait); f.Stats().At.Equal(before); time.Sleep(passPoll) {
+		if time.Now().After(deadline) {
+			t.Fatal("the change woke no pass")
+		}
+	}
+	if got, want := be.entries()[mark:], []string{"rules"}; !slices.Equal(got, want) {
+		t.Errorf("after a change a pass had already put right the antispoof filter went %q, want %q", got, want)
+	}
+	if got, want := readyMoves(bus), []string{"true"}; !slices.Equal(got, want) {
+		t.Errorf("for a change a pass had already put right the antispoof filter's readiness moved %q, want %q", got, want)
+	}
+}
+
+// A change the pass it wakes reads back makes status and debug not ready
+// before that pass writes the changed chains again, then both become ready
+// when that pass repairs them
+func TestBorderChangePublishesReadinessBeforeRewrite(t *testing.T) {
 	bus := events.New()
 	be := &fakeBorder{changed: make(chan struct{}, 1)}
 	f, err := startBorderFilter(overlay(t), borderRuntime(bus), be)
@@ -1134,12 +1179,11 @@ func TestBorderChangePublishesReadinessBeforeReadback(t *testing.T) {
 	f.sweep = lateSweep
 	entered, resume := make(chan struct{}), make(chan struct{})
 	var paused atomic.Bool
-	f.rt.Sets = func(*egress.Border) egress.BorderSets {
+	be.applying = func() {
 		if !paused.Swap(true) {
 			close(entered)
 			<-resume
 		}
-		return egress.BorderSets{}
 	}
 	runBorder(t, f)
 	release := sync.OnceFunc(func() { close(resume) })
@@ -1151,11 +1195,11 @@ func TestBorderChangePublishesReadinessBeforeReadback(t *testing.T) {
 	select {
 	case <-entered:
 	case <-time.After(PassWait):
-		t.Fatal("the change did not wake a pass")
+		t.Fatal("the change did not wake a pass that rewrites the filter")
 	}
 	stats, debug := f.Stats(), f.Debug()
 	if stats.Ready || debug.Ready || stats.Unready != "another writer changed its table" || debug.Unready != stats.Unready || stats.At != before.At || stats.Installed != before.Installed {
-		t.Errorf("before readback status is %+v and debug readiness is %v (%q), want not ready with the previous pass's counts", stats, debug.Ready, debug.Unready)
+		t.Errorf("before the rewrite status is %+v and debug readiness is %v (%q), want not ready with the previous pass's counts", stats, debug.Ready, debug.Unready)
 	}
 	release()
 	waitForPass(t, bus, "changed")
@@ -1210,32 +1254,110 @@ func TestBorderRewritesWhatReadsBackOtherThanWritten(t *testing.T) {
 	}
 }
 
-// Notifications the backend lost wake a pass with no sweep due that puts back
-// whatever a lost deletion took, and never report the border not ready, since
-// another table's large transaction overflows the socket as readily as a flush
-// of this one
-func TestMissedNotificationsWakeTheBorderAndLeaveItReady(t *testing.T) {
-	bus := events.New()
-	be := &fakeBorder{missed: make(chan struct{}, 1)}
-	f, err := startBorderFilter(overlay(t), borderRuntime(bus), be)
-	if err != nil {
-		t.Fatal(err)
+// Notifications the backend lost wake a pass with no sweep due. Where that pass
+// reads the filter back as written it leaves the border ready, since another
+// table's large transaction overflows the socket as readily as a flush of this
+// one, and where it finds whatever a lost deletion took it reports the border
+// not ready before the write that puts the chains back and ready again after
+// it, as the change's own pass would.
+func TestMissedNotificationsWakeABorderPassThatReportsOnlyWhatItReadsBack(t *testing.T) {
+	for name, lost := range map[string]struct {
+		deleted       bool
+		writes, moves []string
+	}{
+		"nothing changed": {false, []string{"rules"}, []string{"true"}},
+		"a lost deletion": {true, []string{"rules", "apply", "rules"}, []string{"true", "false", "true"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bus := events.New()
+			be := &fakeBorder{missed: make(chan struct{}, 1)}
+			f, err := startBorderFilter(overlay(t), borderRuntime(bus), be)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.sweep = lateSweep
+			runBorder(t, f)
+			if lost.deleted {
+				be.mu.Lock()
+				be.held = nil
+				be.mu.Unlock()
+			}
+			mark, before := len(be.entries()), f.Stats().At
+			be.missed <- struct{}{}
+			// a pass that writes nothing records no event, and its stats mark its end
+			for deadline := time.Now().Add(PassWait); f.Stats().At.Equal(before); time.Sleep(passPoll) {
+				if time.Now().After(deadline) {
+					t.Fatal("the lost notifications woke no pass")
+				}
+			}
+			if got := be.entries()[mark:]; !slices.Equal(got, lost.writes) {
+				t.Errorf("after the lost notifications the antispoof filter went %q, want %q", got, lost.writes)
+			}
+			if got := readyMoves(bus); !slices.Equal(got, lost.moves) {
+				t.Errorf("after the lost notifications the antispoof filter's readiness moved %q, want %q", got, lost.moves)
+			}
+		})
 	}
-	f.sweep = lateSweep
-	runBorder(t, f)
-	be.mu.Lock()
-	be.held = nil
-	be.mu.Unlock()
-	mark := len(be.entries())
-	be.missed <- struct{}{}
-	waitForPass(t, bus, "missed")
-	if got, want := be.entries()[mark:], []string{"rules", "apply", "rules"}; !slices.Equal(got, want) {
-		t.Errorf("after the lost notifications the antispoof filter went %q, want %q", got, want)
+}
+
+// Another writer deleting the filter's table is reported, the border not ready
+// and then ready again, whichever wake brings the pass that reads the deletion
+// back: a sweep's pass or a pass lost notifications woke, run ahead of the
+// change's own wake, reports it as the change's pass would
+func TestAnotherWritersDeletionTakesTheBorderDownWhicheverPassReadsItBack(t *testing.T) {
+	for name, ahead := range map[string]struct {
+		sweep time.Duration
+		// wake wakes the pass ahead of the change's, where no sweep does
+		wake func(*fakeBorder)
+	}{
+		"a sweep's pass":           {sweep: sweepEvery},
+		"lost notifications' pass": {sweep: lateSweep, wake: func(be *fakeBorder) { be.missed <- struct{}{} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bus := events.New()
+			be := &fakeBorder{changed: make(chan struct{}, 1), missed: make(chan struct{}, 1)}
+			f, err := startBorderFilter(overlay(t), borderRuntime(bus), be)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.sweep = ahead.sweep
+			runBorder(t, f)
+			wait := func(what string, ok func() bool) {
+				t.Helper()
+				for deadline := time.Now().Add(PassWait); !ok(); time.Sleep(passPoll) {
+					if time.Now().After(deadline) {
+						t.Fatalf("timed out waiting for %s, the readiness moving %q and the host going %q", what, readyMoves(bus), be.entries())
+					}
+				}
+			}
+			wait("the filter ready", func() bool { return slices.Contains(readyMoves(bus), "true") })
+			mark := len(readyMoves(bus))
+			be.mu.Lock()
+			applied := be.applied
+			be.held = nil
+			be.mu.Unlock()
+			if ahead.wake != nil {
+				ahead.wake(be)
+			}
+			wait("the pass ahead of the change's to put the chains back", func() bool {
+				be.mu.Lock()
+				defer be.mu.Unlock()
+				return be.applied > applied
+			})
+			be.changed <- struct{}{}
+			wait("the deletion reported, the border not ready and then ready again", func() bool {
+				moved := readyMoves(bus)[mark:]
+				down := slices.Index(moved, "false")
+				return down >= 0 && slices.Contains(moved[down:], "true")
+			})
+		})
 	}
 }
 
 // A reload hands the filter a new overlay, and the run goroutine rewrites the
-// chain at once rather than at the next sweep
+// chain at once rather than at the next sweep. The old chain the reload's pass
+// reads back otherwise is no other writer's change, so the filter stays ready
+// throughout.
 func TestBorderReloadRewritesTheChainInPlace(t *testing.T) {
 	bus := events.New()
 	be := &fakeBorder{}
@@ -1252,6 +1374,337 @@ func TestBorderReloadRewritesTheChainInPlace(t *testing.T) {
 	want := []string{mappedDrop, "accept via ranet0", "accept via lo", "drop ipv4 source 192.0.2.0/24"}
 	if got := be.specs(); !slices.Equal(got, want) {
 		t.Errorf("after the reload the chain holds %q, want %q", got, want)
+	}
+	if got := readyMoves(bus); !slices.Equal(got, []string{"true"}) {
+		t.Errorf("over the reload the filter's readiness moved %q, want it ready throughout", got)
+	}
+	if stats := f.Stats(); !stats.Ready || stats.Unready != "" {
+		t.Errorf("after the reload the filter reads ready %v (%q), want ready", stats.Ready, stats.Unready)
+	}
+}
+
+// A pass reports another writer's change only where the host no longer holds
+// the rules the last pass read back ready, whatever woke it and whatever the
+// rules ask for now. A reload stores its rules before the run goroutine takes
+// its wake, so whichever wake comes first, the change's, a sweep's, lost
+// notifications', the reload's own or a move of the routes, the network or
+// the reconciler's report, brings the pass that reads the old chains back
+// otherwise against the new rules. That pass judges its one read against the
+// last ready rules too: where the old chains read back as written against
+// them, as after a change a sweep's pass already put right, it leaves the
+// filter ready, and where another writer changed or deleted them it takes the
+// border down before the write that puts the new chains in. A retry's pass
+// reads the same, though no retry comes over a ready filter. A filter the last
+// pass left not ready for a cause of its own keeps that cause as its reason
+// through the write, and reads ready after it.
+func TestBorderReportsDamageToTheLastReadyRulesAloneWhateverTheWake(t *testing.T) {
+	for _, old := range []struct {
+		name string
+		// refused refuses the sweep's rewrite, so the filter is not ready when the rules change
+		refused bool
+		change  func(be *fakeBorder)
+		// moves is the readiness the pass moves, and down whether it reads not
+		// ready for another writer's change at its write
+		moves []string
+		down  bool
+	}{
+		{name: "the old chains as written"},
+		{name: "the old chains changed", change: func(be *fakeBorder) { be.held = append([]Installed{{}}, be.held...) }, moves: []string{"false", "true"}, down: true},
+		{name: "the old table deleted", change: func(be *fakeBorder) { be.held, be.sets = nil, nil }, moves: []string{"false", "true"}, down: true},
+		{name: "a filter not ready, the old table deleted", refused: true, moves: []string{"true"}},
+	} {
+		for _, trigger := range []string{"changed", "sweep", "retry", "missed", "reload", "routes", "network", "kernel"} {
+			t.Run(old.name+", "+trigger, func(t *testing.T) {
+				bus := events.New()
+				be := &fakeBorder{}
+				f, err := startBorderFilter(overlay(t), borderRuntime(bus), be)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// another writer deletes the table, and a sweep's pass reads it ahead of the change's wake
+				be.mu.Lock()
+				be.held, be.failApply = nil, old.refused
+				be.mu.Unlock()
+				f.trigger = "sweep"
+				swept := []string{"true", "false", "true"}
+				if err := f.reconcile(); old.refused {
+					swept = swept[:2]
+					if err == nil {
+						t.Fatal("a sweep's pass the host refused the rewrite of reported no error")
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if got := readyMoves(bus); !slices.Equal(got, swept) {
+					t.Fatalf("the sweep's pass over the deletion moved readiness %q, want %q", got, swept)
+				}
+				be.mu.Lock()
+				be.failApply = false
+				if old.change != nil {
+					old.change(be)
+				}
+				be.mu.Unlock()
+				before := f.Stats()
+				var at egress.BorderStats
+				be.applying = func() { at = f.Stats() }
+				mark, read := len(readyMoves(bus)), len(be.entries())
+				// the reload stores its rules before the run goroutine takes the wake
+				f.config.Store(overlay(t, "192.0.2.0/24"))
+				f.trigger = trigger
+				if err := f.reconcile(); err != nil {
+					t.Fatal(err)
+				}
+				if got := readyMoves(bus)[mark:]; !slices.Equal(got, old.moves) {
+					t.Errorf("the %s pass moved readiness %q, want %q", trigger, got, old.moves)
+				}
+				if got := be.entries()[read:]; !slices.Equal(got, rewrite) {
+					t.Errorf("the %s pass went %q, want %q", trigger, got, rewrite)
+				}
+				switch {
+				case old.down:
+					if at.Ready || at.Unready != "another writer changed its table" {
+						t.Errorf("at the %s pass's write the filter reads ready %v (%q), want not ready for another writer's change", trigger, at.Ready, at.Unready)
+					}
+				case old.refused:
+					if at.Ready || at.Unready != before.Unready {
+						t.Errorf("at the %s pass's write the filter reads ready %v (%q), want not ready for its refused write (%q)", trigger, at.Ready, at.Unready, before.Unready)
+					}
+				case !at.Ready:
+					t.Errorf("at the %s pass's write the filter reads not ready (%q), want ready", trigger, at.Unready)
+				}
+				want := []string{mappedDrop, "accept via ranet0", "accept via lo", "drop ipv4 source 192.0.2.0/24"}
+				if got := be.specs(); !slices.Equal(got, want) {
+					t.Errorf("after the %s pass the chain holds %q, want %q", trigger, got, want)
+				}
+				if stats := f.Stats(); !stats.Ready {
+					t.Errorf("after the %s pass the filter reads not ready (%q), want ready", trigger, stats.Unready)
+				}
+			})
+		}
+	}
+}
+
+// A pass whose rules and sets both changed since the last ready pass, as a
+// reload or a move of the routes or the network gives, judges its one read
+// against the rules and the sets that pass wrote, not the sets it derives now:
+// old chains and sets as written leave the filter ready through the write that
+// puts the new ones in, and old chains, a set or a table another writer changed
+// take the border down before that write and up after it, whichever wake brings
+// the pass. A retry's pass reads the same, though no retry comes over a ready
+// filter.
+func TestBorderJudgesARulesAndSetsChangeAgainstWhatTheLastReadyPassWrote(t *testing.T) {
+	for _, old := range []struct {
+		name   string
+		change func(be *fakeBorder)
+		// moves is the readiness the pass moves, none where it reads ready at its write
+		moves []string
+	}{
+		{name: "the old chains and sets as written"},
+		{name: "the old chains changed", change: func(be *fakeBorder) { be.held = append([]Installed{{}}, be.held...) }, moves: []string{"false", "true"}},
+		{name: "an old set another writer flushed", change: func(be *fakeBorder) { be.sets[ownedSet+"4"] = nil }, moves: []string{"false", "true"}},
+		{name: "the old table deleted", change: func(be *fakeBorder) { be.held, be.sets = nil, nil }, moves: []string{"false", "true"}},
+	} {
+		for _, trigger := range []string{"changed", "sweep", "retry", "missed", "reload", "routes", "network", "kernel"} {
+			t.Run(old.name+", "+trigger, func(t *testing.T) {
+				bus := events.New()
+				be := &fakeBorder{}
+				derived := egress.BorderSets{Owned: ranges("198.51.100.1/32"), None: ranges("203.0.113.0/24")}
+				rt := borderRuntime(bus)
+				rt.Sets = func(*egress.Border) egress.BorderSets { return derived }
+				f, err := startBorderFilter(overlay(t), rt, be)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if stats := f.Stats(); !stats.Ready {
+					t.Fatalf("the first pass reads not ready (%q)", stats.Unready)
+				}
+				be.mu.Lock()
+				if old.change != nil {
+					old.change(be)
+				}
+				be.mu.Unlock()
+				var at egress.BorderStats
+				be.applying = func() { at = f.Stats() }
+				mark, read := len(readyMoves(bus)), len(be.entries())
+				// the pass's rules and its sets both move: a new overlay, and a set the routes give
+				f.config.Store(overlay(t, "192.0.2.0/24"))
+				derived.None = ranges("203.0.113.0/24", "2001:db8::/48")
+				f.trigger = trigger
+				if err := f.reconcile(); err != nil {
+					t.Fatal(err)
+				}
+				if got := readyMoves(bus)[mark:]; !slices.Equal(got, old.moves) {
+					t.Errorf("the %s pass over %s moved readiness %q, want %q", trigger, old.name, got, old.moves)
+				}
+				if got := be.entries()[read:]; !slices.Equal(got, rewrite) {
+					t.Errorf("the %s pass over %s went %q, want %q", trigger, old.name, got, rewrite)
+				}
+				switch {
+				case old.moves == nil && !at.Ready:
+					t.Errorf("at the %s pass's write over %s the filter reads not ready (%q), want ready", trigger, old.name, at.Unready)
+				case old.moves != nil && (at.Ready || at.Unready != "another writer changed its table"):
+					t.Errorf("at the %s pass's write over %s the filter reads ready %v (%q), want not ready for another writer's change", trigger, old.name, at.Ready, at.Unready)
+				}
+				be.mu.Lock()
+				none6 := slices.Clone(be.sets[noneSet+"6"])
+				be.mu.Unlock()
+				if want := ranges("2001:db8::/48"); !slices.Equal(none6, want) {
+					t.Errorf("after the %s pass over %s the host's set %s6 holds %v, want %v", trigger, old.name, noneSet, none6, want)
+				}
+				if stats := f.Stats(); !stats.Ready {
+					t.Errorf("after the %s pass over %s the filter reads not ready (%q), want ready", trigger, old.name, stats.Unready)
+				}
+			})
+		}
+	}
+}
+
+// Another writer's change to a ready filter is reported, the border not ready
+// from the readback before the write that puts the chains back and ready again
+// after it, whichever wake brings the pass that reads it back: the change's
+// own, a sweep's, lost notifications', a reload's that asks for the rules as
+// they were, and a move of the routes, the network or the reconciler's report
+// that moves a set. A retry's pass reads the same, though no retry comes over
+// a ready filter. A move that moves no set over a ready filter reads nothing,
+// and the next sweep or change reads the change back.
+func TestAnotherWritersChangeToAReadyBorderIsReportedWhicheverPassReadsItBack(t *testing.T) {
+	for _, change := range []struct {
+		name string
+		make func(be *fakeBorder)
+	}{
+		{"a rule with no comment at the head of the chain", func(be *fakeBorder) { be.held = append([]Installed{{}}, be.held...) }},
+		{"the table deleted", func(be *fakeBorder) { be.held, be.sets = nil, nil }},
+	} {
+		for _, trigger := range []string{"changed", "sweep", "retry", "missed", "reload", "routes", "network", "kernel"} {
+			t.Run(change.name+", "+trigger, func(t *testing.T) {
+				bus := events.New()
+				be := &fakeBorder{}
+				derived := egress.BorderSets{Owned: ranges("192.0.2.1/32"), None: ranges("203.0.113.0/24")}
+				rt := borderRuntime(bus)
+				rt.Sets = func(*egress.Border) egress.BorderSets { return derived }
+				f, err := startBorderFilter(nil, rt, be)
+				if err != nil {
+					t.Fatal(err)
+				}
+				be.mu.Lock()
+				change.make(be)
+				be.mu.Unlock()
+				if trigger == "routes" || trigger == "network" || trigger == "kernel" {
+					derived.None = ranges("203.0.113.0/24", "2001:db8::/48")
+				}
+				var at egress.BorderStats
+				be.applying = func() { at = f.Stats() }
+				mark, read := len(readyMoves(bus)), len(be.entries())
+				f.trigger = trigger
+				if err := f.reconcile(); err != nil {
+					t.Fatal(err)
+				}
+				if got := be.entries()[read:]; !slices.Equal(got, rewrite) {
+					t.Errorf("the %s pass over %s went %q, want %q", trigger, change.name, got, rewrite)
+				}
+				if at.Ready || at.Unready != "another writer changed its table" {
+					t.Errorf("at the %s pass's write the filter reads ready %v (%q), want not ready for another writer's change", trigger, at.Ready, at.Unready)
+				}
+				if got, want := readyMoves(bus)[mark:], []string{"false", "true"}; !slices.Equal(got, want) {
+					t.Errorf("the %s pass over %s moved readiness %q, want %q", trigger, change.name, got, want)
+				}
+			})
+		}
+	}
+}
+
+// A read that cannot be judged against the last ready rules fails the pass as a
+// read that fails does: the pass writes nothing and reads not ready for the
+// failed pass, never for another writer's change, which nothing showed, and
+// the retry that reads the host again puts the new chains in
+func TestBorderReadNotJudgedAgainstTheLastReadyRulesFailsThePass(t *testing.T) {
+	bus := events.New()
+	be := &fakeBorder{}
+	f, err := startBorderFilter(overlay(t), borderRuntime(bus), be)
+	if err != nil {
+		t.Fatal(err)
+	}
+	be.mu.Lock()
+	be.failLast = true
+	be.mu.Unlock()
+	mark, read := len(readyMoves(bus)), len(be.entries())
+	f.config.Store(overlay(t, "192.0.2.0/24"))
+	f.trigger = "reload"
+	if err := f.reconcile(); err == nil {
+		t.Fatal("a pass whose read failed reported no error")
+	}
+	if got := be.entries()[read:]; !slices.Equal(got, []string{"rules"}) {
+		t.Errorf("the pass whose read failed went %q, want the read alone", got)
+	}
+	if stats := f.Stats(); stats.Ready || !strings.HasPrefix(stats.Unready, "a pass failed: list rules: ") {
+		t.Errorf("after the failed read the filter reads ready %v (%q), want not ready for the failed pass", stats.Ready, stats.Unready)
+	}
+	be.mu.Lock()
+	be.failLast = false
+	be.mu.Unlock()
+	f.trigger = "retry"
+	if err := f.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := readyMoves(bus)[mark:], []string{"false", "true"}; !slices.Equal(got, want) {
+		t.Errorf("over the failed read and its retry the readiness moved %q, want %q", got, want)
+	}
+	want := []string{mappedDrop, "accept via ranet0", "accept via lo", "drop ipv4 source 192.0.2.0/24"}
+	if got := be.specs(); !slices.Equal(got, want) {
+		t.Errorf("after the retry the chain holds %q, want %q", got, want)
+	}
+}
+
+// A filter not ready for a cause of its own, a write the host refused, keeps
+// that cause as its reason through a pass that reads the chains back otherwise
+// than written, as its own refused write left them, which is no other writer's
+// change: status and debug say what failed at that pass's write too, and the
+// readiness moves only where the pass reads the filter ready
+func TestBorderNotReadyForItsOwnFailedWriteNamesNoOtherWriter(t *testing.T) {
+	bus := events.New()
+	be := &fakeBorder{}
+	f, err := startBorderFilter(overlay(t), borderRuntime(bus), be)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a reload whose write the host refuses leaves the old chains, which read back otherwise against the new rules
+	be.mu.Lock()
+	be.failApply = true
+	be.mu.Unlock()
+	f.config.Store(overlay(t, "192.0.2.0/24"))
+	f.trigger = "reload"
+	if err := f.reconcile(); err == nil {
+		t.Fatal("a reload the host refused the write of reported no error")
+	}
+	failed := f.Stats().Unready
+	if f.ready || !strings.HasPrefix(failed, "a pass failed: ") {
+		t.Fatalf("after its refused write the filter reads ready %v (%q), want not ready for the failed pass", f.ready, failed)
+	}
+	mark := len(readyMoves(bus))
+	type reading struct {
+		ready   bool
+		unready string
+	}
+	var at []reading
+	be.applying = func() {
+		stats, debug := f.Stats(), f.Debug()
+		at = append(at, reading{stats.Ready || debug.Ready, stats.Unready}, reading{stats.Ready || debug.Ready, debug.Unready})
+	}
+	for _, refused := range []bool{true, false} {
+		be.mu.Lock()
+		be.failApply = refused
+		be.mu.Unlock()
+		f.trigger = "retry"
+		if err := f.reconcile(); (err != nil) != refused {
+			t.Fatalf("the retry's pass the host refused the write of %v answered %v", refused, err)
+		}
+	}
+	want := []reading{{false, failed}, {false, failed}, {false, failed}, {false, failed}}
+	if !slices.Equal(at, want) {
+		t.Errorf("at each retry's write status and debug read %+v, want %+v", at, want)
+	}
+	if got, want := readyMoves(bus)[mark:], []string{"true"}; !slices.Equal(got, want) {
+		t.Errorf("over the retries the readiness moved %q, want %q", got, want)
 	}
 }
 
@@ -1373,6 +1826,8 @@ func TestBorderLogsItsStopAtInfo(t *testing.T) {
 		cancel()
 		return egress.BorderSets{}
 	}
+	// the change took the filter's rules, which the pass reads back
+	be.held = nil
 	be.changed <- struct{}{}
 	if err := f.Run(ctx); err != nil {
 		t.Fatal(err)

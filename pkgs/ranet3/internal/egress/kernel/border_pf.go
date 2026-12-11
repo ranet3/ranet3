@@ -131,8 +131,9 @@ func (b *borderPF) readings(sets borderSets) []egress.BorderSetReading {
 // dummynet rule, is a fault, which the pass rewrites whole like any other, cut
 // past pfFaultMax bytes, and logged unless the last readback of this method
 // that read the anchor found the same text. The readbacks of Read and
-// Withdraw leave that record as it was.
-func (b *borderPF) Rules(rules []BorderRule, sets borderSets) (chainReadback, error) {
+// Withdraw leave that record as it was. Where last is given, the same read is
+// judged against the anchor last and sets render too.
+func (b *borderPF) Rules(rules []BorderRule, sets borderSets, last ...BorderRule) (chainReadback, error) {
 	state, unready, err := b.hold()
 	if err != nil {
 		return chainReadback{}, err
@@ -140,6 +141,14 @@ func (b *borderPF) Rules(rules []BorderRule, sets borderSets) (chainReadback, er
 	want, err := pfRuleset(b.tun, rules, sets)
 	if err != nil {
 		return chainReadback{}, err
+	}
+	var earlier *pf.Ruleset
+	if last != nil {
+		ruleset, err := pfRuleset(b.tun, last, sets)
+		if err != nil {
+			return chainReadback{}, err
+		}
+		earlier = &ruleset
 	}
 	var out chainReadback
 	switch read, err := b.ctl.Read(b.anchor); {
@@ -153,12 +162,18 @@ func (b *borderPF) Rules(rules []BorderRule, sets borderSets) (chainReadback, er
 			slog.Warn("antispoof filter found its pf anchor holding what it never writes, which the pass replaces", "fault", out.fault, "where", b.where(nil))
 		}
 		b.foreign = out.fault
+		if earlier != nil {
+			out.lastFault = out.fault
+		}
 	case err != nil:
 		return chainReadback{}, err
 	default:
 		b.foreign = ""
 		out = pfReadback(read, rules)
 		out.fault = anchorFault(read.Ruleset(), want)
+		if earlier != nil {
+			out.lastFault = anchorFault(read.Ruleset(), *earlier)
+		}
 	}
 	out.pf, out.unready = state, unready
 	return out, nil

@@ -14,6 +14,7 @@ import (
 	"hegel.dev/go/hegel"
 
 	"ranet3.com/pkgs/ranet3/internal/egress"
+	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/pbt"
 )
 
@@ -73,10 +74,10 @@ func (w *watchedBorder) view() hostView {
 	return v
 }
 
-func (w *watchedBorder) Rules(rules []BorderRule, sets borderSets) (chainReadback, error) {
+func (w *watchedBorder) Rules(rules []BorderRule, sets borderSets, last ...BorderRule) (chainReadback, error) {
 	seen := w.view()
 	w.missed = w.during != nil
-	read, err := w.countedBorder.Rules(rules, sets)
+	read, err := w.countedBorder.Rules(rules, sets, last...)
 	w.clean = nil
 	if err == nil && read.fault == "" {
 		seen.rules = rules
@@ -96,7 +97,9 @@ var borderTriggers = []string{"sweep", "retry", "reload", "routes", "kernel", "n
 // sets and chains the last read found as written for the rules it writes,
 // unless a transaction the generation does not show came since that read. A
 // pass that touched the host and ended ready leaves the host as written,
-// unless its last read missed a transaction that committed while it ran.
+// unless its last read missed a transaction that committed while it ran. A
+// pass another writer's change woke that finds a ready filter as written,
+// with nothing to rewrite, leaves it ready throughout.
 func TestBorderSkipFillsOnlyOverWhatTheLastReadFoundAsWritten(t *testing.T) {
 	cfg := overlay(t)
 	pbt.Check(t, func(ht *hegel.T) {
@@ -112,7 +115,8 @@ func TestBorderSkipFillsOnlyOverWhatTheLastReadFoundAsWritten(t *testing.T) {
 			}
 			return egress.BorderSets{None: ranges(raw...)}
 		}
-		rt := borderRuntime(nil)
+		bus := events.New()
+		rt := borderRuntime(bus)
 		rt.Sets = func(*egress.Border) egress.BorderSets { return derived() }
 		f, err := startBorderFilter(nil, rt, be)
 		if err != nil {
@@ -207,13 +211,13 @@ func TestBorderSkipFillsOnlyOverWhatTheLastReadFoundAsWritten(t *testing.T) {
 			before, clean := be.view(), be.clean
 			mark := len(host.entries())
 			be.missed = false
-			if trigger == "changed" {
-				// as Run takes another writer's change
-				f.setReady(false, "another writer changed its table")
-			}
+			wasReady, moved := f.ready, len(readyMoves(bus))
 			f.trigger = trigger
 			_ = f.reconcile()
 			log := host.entries()[mark:]
+			if trigger == "changed" && wasReady && !slices.Contains(log, "apply") && f.Stats().Ready && len(readyMoves(bus)) != moved {
+				ht.Fatalf("after %q the changed pass went %q over a ready filter it found as written, and readiness moved %q", steps, log, readyMoves(bus)[moved:])
+			}
 			host.mu.Lock()
 			host.failFill, host.failRules = false, false
 			host.mu.Unlock()

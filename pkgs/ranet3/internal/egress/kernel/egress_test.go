@@ -85,8 +85,11 @@ type fakeBackend struct {
 	// reads counts the debug reads, and failRead makes them fail
 	reads    int
 	failRead bool
-	// failConflicts makes a host whose other chains cannot be listed
+	// failConflicts makes a host whose other chains cannot be listed, and
+	// passes counts their listings, which every pass makes once after its
+	// readback
 	failConflicts bool
+	passes        int
 	// seen, where set, is read as a withdrawal begins and logged ahead of it
 	seen func() string
 }
@@ -240,6 +243,7 @@ func placed(rules []Rule) []Installed {
 func (f *fakeBackend) Conflicts() ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.passes++
 	if f.failConflicts {
 		return nil, errors.New("no")
 	}
@@ -941,9 +945,10 @@ func TestUnreadChainsHoldBothFamiliesNotReady(t *testing.T) {
 // chain, which a host refusing the rewrite leaves there, holds that family not
 // ready and its prefixes withheld although every rule the translator wrote
 // still reads back, since the chain no longer does to a packet what was
-// written. The pass that rewrites the chain makes the family ready again, and
-// the other family, whose read finds the chain as written, stays ready
-// throughout.
+// written. The pass that finds the rule reports both families not ready before
+// the rewrite, as the change's own pass would, the other family, whose read
+// finds the chain as written, is ready again once the host refuses the
+// rewrite, and the pass that rewrites the chain makes the family ready again.
 func TestAnotherWritersRuleInAChainHoldsItsFamilyNotReady(t *testing.T) {
 	cfg := egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0")}
 	tr, be := readyLog(t, cfg, events.New())
@@ -989,7 +994,7 @@ func TestAnotherWritersRuleInAChainHoldsItsFamilyNotReady(t *testing.T) {
 			moved = append(moved, entry)
 		}
 	}
-	if want := []string{"ready true true sid true", "ready false true sid false", "ready true true sid true"}; !slices.Equal(moved, want) {
+	if want := []string{"ready true true sid true", "ready false false sid false", "ready false true sid false", "ready true true sid true"}; !slices.Equal(moved, want) {
 		t.Errorf("Ready was told %q, want %q", moved, want)
 	}
 }
@@ -2108,22 +2113,38 @@ func TestRefusedStopIsRetried(t *testing.T) {
 	}
 }
 
-// Another writer's change logs the families not ready at warn, where a stop
-// logs them at info (TestStoppingReportsTheEgressSegmentsNotReadyFirst)
+// Another writer's change logs the families not ready at warn, each with the
+// change as its detail, where a stop logs them at info
+// (TestStoppingReportsTheEgressSegmentsNotReadyFirst)
 func TestAnotherWritersChangeLogsNotReadyAtWarn(t *testing.T) {
 	cfg := egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0")}
-	count := func(lines, level, message string) int {
-		return strings.Count(lines, "level="+level+" msg=\""+message+"\"")
+	// count is how many of lines log message at level, each with detail
+	// where detail is not empty
+	count := func(lines, level, message, detail string) int {
+		n := 0
+		for line := range strings.Lines(lines) {
+			if strings.Contains(line, "level="+level+" msg=\""+message+"\"") && (detail == "" || strings.Contains(line, "detail=\""+detail+"\"")) {
+				n++
+			}
+		}
+		return n
 	}
 	var lines strings.Builder
 	logtest.SetDefault(t, slog.New(slog.NewTextHandler(&lines, nil)))
 	ctx, cancel := context.WithCancel(context.Background())
 	be := &fakeBackend{changed: make(chan struct{}, 1)}
-	be.changed <- struct{}{}
-	// the change reports both families not ready, which ends the run, so Run
-	// returns on this goroutine
+	// the first pass reports both families ready, whereupon another writer
+	// takes the rules away and the host refuses them again. The pass the
+	// change wakes reads that back and reports both families not ready, which
+	// ends the run, so Run returns on this goroutine
 	rt := Runtime{Ready: func(v4, v6, _ bool) {
-		if !v4 && !v6 {
+		switch {
+		case v4 && v6:
+			be.mu.Lock()
+			be.held, be.failApply = nil, true
+			be.mu.Unlock()
+			be.changed <- struct{}{}
+		case !v4 && !v6:
 			cancel()
 		}
 	}}
@@ -2132,8 +2153,8 @@ func TestAnotherWritersChangeLogsNotReadyAtWarn(t *testing.T) {
 	if err := tr.Run(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := lines.String(); count(got, "WARN", "egress not ready") != 2 || count(got, "INFO", "egress not ready") != 0 {
-		t.Errorf("another writer's change logged other than both families not ready at warn:\n%s", got)
+	if got := lines.String(); count(got, "WARN", "egress not ready", "another writer changed its table") != 2 || count(got, "INFO", "egress not ready", "") != 0 {
+		t.Errorf("another writer's change logged other than both families not ready at warn for the change:\n%s", got)
 	}
 }
 
@@ -2252,9 +2273,9 @@ func TestNarrowerAnnouncementLogsAtWarn(t *testing.T) {
 }
 
 // Another writer changing the translator's chains, a firewall reload flushing
-// the ruleset for one, wakes the translator, which reports the egress segments
-// not ready before the pass that puts the rules back and ready again after
-// it, with no sweep due
+// the ruleset for one, wakes the translator, whose pass reports the egress
+// segments not ready once it reads the change back, before the write that puts
+// the rules back, and ready again after it, with no sweep due
 func TestAnotherWritersChangeStopsTheMeshUntilThePassRestoresIt(t *testing.T) {
 	bus := events.New()
 	tr, be := readyLog(t, egress.Egress{Sweep: schema.Duration(lateSweep)}, bus)
@@ -2284,11 +2305,44 @@ func TestAnotherWritersChangeStopsTheMeshUntilThePassRestoresIt(t *testing.T) {
 	be.changed <- struct{}{}
 	ready(2)
 	after := be.entries()[mark:]
-	if want := []string{"ready false false sid false", "rules", "apply", "rules", "ready true true sid true"}; !slices.Equal(after, want) {
+	if want := []string{"rules", "ready false false sid false", "apply", "rules", "ready true true sid true"}; !slices.Equal(after, want) {
 		t.Errorf("after the change the translator went %q, want %q", after, want)
 	}
 	if triggers, named := passTriggers(bus, "changed"); !named {
 		t.Errorf("the passes were woken by %q, none by the change", triggers)
+	}
+}
+
+// A change of another writer's that a pass has already put right tells the
+// mesh nothing: the change is queued before the first pass, which writes the
+// rules and reads them back as written, and the pass the change wakes reads
+// them back as written again, so the exit stays ready throughout. A loss
+// reported for it would be a second one for a change the first pass already
+// read and repaired, as when a sweep pass that repaired a deleted table runs
+// ahead of the change's wake.
+func TestChangeAPassHasAlreadyPutRightTellsTheMeshNothing(t *testing.T) {
+	bus := events.New()
+	tr, be := readyLog(t, egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0"), Sweep: schema.Duration(lateSweep)}, bus)
+	be.changed <- struct{}{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- tr.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	// with no sweep due the second pass is the change's, and any loss it reports comes before its listing of the other chains
+	awaiting(t, be, tr)("the pass the change wakes", func() bool {
+		be.mu.Lock()
+		defer be.mu.Unlock()
+		return be.passes >= 2
+	})
+	entries := be.entries()
+	if slices.Contains(entries, "ready false false sid false") || slices.Contains(entries, "retract") {
+		t.Errorf("for a change the first pass had already put right the translator went %q, want it ready throughout", entries)
+	}
+	if got := strings.Count(strings.Join(entries, ","), "apply"); got != 1 {
+		t.Errorf("the translator wrote %d times, want the first pass's write alone: %q", got, entries)
 	}
 }
 
@@ -2308,11 +2362,444 @@ func passTriggers(bus *events.Bus, want string) ([]string, bool) {
 
 // Notifications the backend lost, which another table's large transaction
 // overflows the socket with as readily as a flush of this one, wake a pass
-// with no sweep due and leave the egress segments ready, since that pass reads
-// the rules back and finds whatever a lost deletion took
-func TestMissedNotificationsWakeAPassAndLeaveReadinessAlone(t *testing.T) {
-	bus := events.New()
-	tr, be := readyLog(t, egress.Egress{Sweep: schema.Duration(lateSweep)}, bus)
+// with no sweep due. Where that pass reads the rules back as written it leaves
+// the egress segments ready, and where it finds whatever a lost deletion took
+// it reports both families not ready before the write that puts the rules back
+// and ready again after it, as the change's own pass would.
+func TestMissedNotificationsWakeAPassThatReportsOnlyWhatItReadsBack(t *testing.T) {
+	for name, lost := range map[string]struct {
+		deleted bool
+		want    []string
+	}{
+		"nothing changed": {false, []string{"rules"}},
+		"a lost deletion": {true, []string{"rules", "ready false false sid false", "apply", "rules", "ready true true sid true"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bus := events.New()
+			tr, be := readyLog(t, egress.Egress{Sweep: schema.Duration(lateSweep)}, bus)
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- tr.Run(ctx) }()
+			t.Cleanup(func() {
+				cancel()
+				<-done
+			})
+			settled := func(mark int, entries ...string) []string {
+				t.Helper()
+				for deadline := time.Now().Add(PassWait); ; time.Sleep(passPoll) {
+					if after := be.entries()[mark:]; slices.Equal(after, entries) {
+						return after
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("the translator went %q, want %q", be.entries()[mark:], entries)
+					}
+				}
+			}
+			settled(0, "rules", "apply", "rules", "ready true true sid true", "retract")
+			wait := awaiting(t, be, tr)
+			// every pass stores its record last, after its readiness and its announcement
+			var before time.Time
+			wait("the first pass's record", func() bool {
+				if record := tr.stats.Load(); record != nil {
+					before = record.At
+					return true
+				}
+				return false
+			})
+			if lost.deleted {
+				be.mu.Lock()
+				be.held = nil
+				be.mu.Unlock()
+			}
+			mark := len(be.entries())
+			be.missed <- struct{}{}
+			wait("the pass the lost notifications wake", func() bool { return !tr.stats.Load().At.Equal(before) })
+			settled(mark, lost.want...)
+			if !lost.deleted {
+				return
+			}
+			if triggers, named := passTriggers(bus, "missed"); !named {
+				t.Errorf("the passes were woken by %q, none by the lost notifications", triggers)
+			}
+		})
+	}
+}
+
+// Another writer deleting the table is reported, both families not ready and
+// then ready again, whichever wake brings the pass that reads the deletion
+// back: a sweep's pass or a pass lost notifications woke, run ahead of the
+// change's own wake, reports it as the change's pass would, so the report does
+// not hang on which wake the run goroutine takes first
+func TestAnotherWritersDeletionIsReportedWhicheverPassReadsItBack(t *testing.T) {
+	for name, ahead := range map[string]struct {
+		sweep time.Duration
+		// wake wakes the pass ahead of the change's, where no sweep does
+		wake func(*fakeBackend)
+	}{
+		"a sweep's pass":           {sweep: sweepEvery},
+		"lost notifications' pass": {sweep: lateSweep, wake: func(be *fakeBackend) { be.missed <- struct{}{} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bus := events.New()
+			tr, be := readyLog(t, egress.Egress{Sweep: schema.Duration(ahead.sweep)}, bus)
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- tr.Run(ctx) }()
+			t.Cleanup(func() {
+				cancel()
+				<-done
+			})
+			wait := awaiting(t, be, tr)
+			wait("the first pass to report both families ready", func() bool { return slices.Contains(readyPairs(bus), "true true") })
+			mark := len(readyPairs(bus))
+			be.mu.Lock()
+			applied := be.applied
+			be.held = nil
+			be.mu.Unlock()
+			if ahead.wake != nil {
+				ahead.wake(be)
+			}
+			wait("the pass ahead of the change's to put the rules back", func() bool {
+				be.mu.Lock()
+				defer be.mu.Unlock()
+				return be.applied > applied
+			})
+			be.changed <- struct{}{}
+			wait("the deletion reported, both families not ready and then ready again", func() bool {
+				moved := readyPairs(bus)[mark:]
+				down := slices.Index(moved, "false false")
+				return down >= 0 && slices.Contains(moved[down:], "true true")
+			})
+		})
+	}
+}
+
+// Another writer's deletion is reported whichever pass reads it back first,
+// though another writer's rule the host will not let the translator remove
+// holds one family not ready already: the other family read back as written at
+// the last pass, so the pass that finds it gone takes both families down before
+// the write that puts them back, as the change's own pass does
+func TestAnotherWritersDeletionBesideAFamilyHeldNotReadyIsReportedWhicheverPassReadsItBack(t *testing.T) {
+	for _, trigger := range []string{"changed", "sweep", "retry", "missed", "enable"} {
+		t.Run(trigger, func(t *testing.T) {
+			tr, be := readyLog(t, egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0")}, events.New())
+			if err := tr.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			// another writer's rule ahead of the IPv4 lines, which the host refuses to let the rewrite take away
+			be.mu.Lock()
+			be.held = append([]Installed{{Family: egress.FamilyIPv4}}, be.held...)
+			be.failApply = true
+			be.mu.Unlock()
+			if err := tr.reconcile(); err == nil {
+				t.Fatal("a pass the host refused the rewrite of reported no error")
+			}
+			if stats := tr.lastPass(); stats.Ready4 || !stats.Ready6 {
+				t.Fatalf("with another writer's rule held in the IPv4 chain the pass reports ready %v and %v, want IPv6 alone", stats.Ready4, stats.Ready6)
+			}
+			// another writer then deletes the table, and the host takes the rewrite
+			be.mu.Lock()
+			be.held, be.failApply = nil, false
+			be.mu.Unlock()
+			mark := len(be.entries())
+			tr.trigger = trigger
+			if err := tr.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			// the withdrawal of the advertisement says nothing of the order the readiness moves in
+			got := slices.DeleteFunc(be.entries()[mark:], func(entry string) bool { return entry == "retract" })
+			if want := []string{"rules", "ready false false sid false", "apply", "rules", "ready true true sid true"}; !slices.Equal(got, want) {
+				t.Errorf("the %s pass over the deletion went %q, want %q", trigger, got, want)
+			}
+		})
+	}
+}
+
+// withdrawLog is readyLog with each withdrawal of the exit's queued writes
+// logged too, as withdraw
+func withdrawLog(t *testing.T, cfg egress.Egress, bus *events.Bus) (*Translator, *fakeBackend) {
+	t.Helper()
+	be := &fakeBackend{changed: make(chan struct{}, 1), missed: make(chan struct{}, 1)}
+	var tr *Translator
+	rt := Runtime{
+		Steered:  true,
+		Events:   bus,
+		Ready:    func(v4, v6, serves bool) { be.record(fmt.Sprintf("ready %v %v sid %v", v4, v6, serves)) },
+		Withdraw: func() { be.record("withdraw") },
+		Republish: func() {
+			if len(tr.Announce()) == 0 {
+				be.record("retract")
+			}
+		},
+	}
+	tr = translator(t, cfg, rt, be)
+	return tr, be
+}
+
+// Another writer's change to a ready exit is reported, the exit's queued
+// writes withdrawn and both families not ready before the write that puts the
+// rules back and ready again after it, whichever wake brings the pass that
+// reads it back: the change's own, a sweep's, a retry's, lost notifications'
+// or an enable's. A retry comes over a ready exit where the last pass failed to
+// list the other chains alone, and an enable where the exit was enabled
+// already, as a reload that leaves it up gives.
+func TestAnotherWritersChangeToAReadyExitIsReportedWhicheverPassReadsItBack(t *testing.T) {
+	for _, change := range []struct {
+		name string
+		make func(be *fakeBackend)
+	}{
+		{"another writer's rule in the IPv4 chains", func(be *fakeBackend) {
+			be.held = append([]Installed{{Family: egress.FamilyIPv4}}, be.held...)
+		}},
+		{"another writer's rule in the IPv6 chains", func(be *fakeBackend) {
+			be.held = append([]Installed{{Family: egress.FamilyIPv6}}, be.held...)
+		}},
+		{"the table deleted", func(be *fakeBackend) { be.held = nil }},
+	} {
+		for _, trigger := range []string{"changed", "sweep", "retry", "missed", "enable"} {
+			t.Run(change.name+", "+trigger, func(t *testing.T) {
+				tr, be := withdrawLog(t, egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0")}, events.New())
+				if err := tr.reconcile(); err != nil {
+					t.Fatal(err)
+				}
+				be.mu.Lock()
+				change.make(be)
+				be.mu.Unlock()
+				mark := len(be.entries())
+				tr.trigger = trigger
+				if err := tr.reconcile(); err != nil {
+					t.Fatal(err)
+				}
+				want := []string{"rules", "withdraw", "retract", "ready false false sid false", "apply", "rules", "ready true true sid true"}
+				if got := be.entries()[mark:]; !slices.Equal(got, want) {
+					t.Errorf("the %s pass over %s went %q, want %q", trigger, change.name, got, want)
+				}
+			})
+		}
+	}
+}
+
+// Another writer's change to a family whose rules the last pass read back as
+// written is reported whatever else holds that family not ready: with IPv6 not
+// ready for its forwarding off and its chains as written, and IPv4 ready,
+// another writer's rule in the IPv6 chains withdraws the exit's queued writes
+// and takes both families down before the write that puts the rules back, and
+// IPv4 ready again after it, whichever wake brings the pass that reads it back.
+// A further change goes unreported only in a family whose rules the last pass
+// already read back otherwise.
+func TestAnotherWritersChangeToAFamilyNotReadyForItsHostIsReportedWhicheverPassReadsItBack(t *testing.T) {
+	for _, trigger := range []string{"changed", "sweep", "retry", "missed", "enable"} {
+		t.Run(trigger, func(t *testing.T) {
+			tr, be := withdrawLog(t, egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0")}, events.New())
+			tr.rt.Forwarding = func() (*bool, *bool) { return new(true), new(false) }
+			if err := tr.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			if stats := tr.lastPass(); !stats.Ready4 || stats.Ready6 {
+				t.Fatalf("with IPv6 forwarding off the pass reports ready %v and %v, want IPv4 alone", stats.Ready4, stats.Ready6)
+			}
+			be.mu.Lock()
+			be.held = append([]Installed{{Family: egress.FamilyIPv6}}, be.held...)
+			be.mu.Unlock()
+			mark := len(be.entries())
+			tr.trigger = trigger
+			if err := tr.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"rules", "withdraw", "retract", "ready false false sid false", "apply", "rules", "ready true false sid true"}
+			if got := be.entries()[mark:]; !slices.Equal(got, want) {
+				t.Errorf("the %s pass over another writer's rule in the IPv6 chains went %q, want %q", trigger, got, want)
+			}
+		})
+	}
+}
+
+// A pass reports another writer's change only where its readback finds a
+// family the last pass read back as written read back otherwise. With IPv4
+// held not ready by another writer's rule the host will not let the rewrite
+// take away, another writer deleting IPv6's table is reported by the first
+// pass to read the deletion back, whatever woke it, and that pass puts IPv6
+// back. The change's own wake, queued behind that pass, then brings a pass
+// that reads the IPv4 fault alone, which no pass read back as written, so it
+// withdraws nothing and moves no readiness, as a sweep's, a retry's or lost
+// notifications' pass over the same host would not, and nor does the run
+// goroutine's first pass ahead of it. Where both families are held not ready,
+// no family read back as written, and the change's pass reports nothing either.
+func TestChangeWithinAFamilyAlreadyNotReadyIsNotReported(t *testing.T) {
+	for name, at := range map[string]struct {
+		// first is the wake of the pass that reads the deletion of IPv6's
+		// table first, none where both families are held
+		first string
+	}{
+		"IPv6 put back by the change's own pass":      {"changed"},
+		"IPv6 put back by a sweep's pass":             {"sweep"},
+		"IPv6 put back by a retry's pass":             {"retry"},
+		"IPv6 put back by lost notifications' pass":   {"missed"},
+		"IPv6 put back by an enable's pass":           {"enable"},
+		"both families held, no deletion to put back": {""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bus := events.New()
+			tr, be := withdrawLog(t, egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0"), Sweep: schema.Duration(lateSweep)}, bus)
+			if err := tr.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			// another writer's rule the host will not let the rewrite take away holds IPv4, or both families, not ready
+			held := map[uint8]string{egress.FamilyIPv4: "its chain postrouting holds another writer's rule"}
+			if at.first == "" {
+				held[egress.FamilyIPv6] = held[egress.FamilyIPv4]
+			}
+			be.mu.Lock()
+			be.faults, be.stuck = held, true
+			be.mu.Unlock()
+			tr.trigger = "sweep"
+			if err := tr.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			if stats := tr.lastPass(); stats.Ready4 || stats.Ready6 != (at.first != "") {
+				t.Fatalf("with another writer's rule held the pass reports ready %v and %v", stats.Ready4, stats.Ready6)
+			}
+			if at.first != "" {
+				// another writer deletes IPv6's table
+				be.mu.Lock()
+				be.held = slices.DeleteFunc(be.held, func(rule Installed) bool { return rule.Family == egress.FamilyIPv6 })
+				be.mu.Unlock()
+				mark := len(be.entries())
+				tr.trigger = at.first
+				if err := tr.reconcile(); err != nil {
+					t.Fatal(err)
+				}
+				want := []string{"rules", "withdraw", "retract", "ready false false sid false", "apply", "rules", "ready false true sid false"}
+				if got := be.entries()[mark:]; !slices.Equal(got, want) {
+					t.Fatalf("the %s pass over the deletion went %q, want %q", at.first, got, want)
+				}
+			}
+			mark, changes := len(be.entries()), wokenPasses(bus, "changed")
+			be.changed <- struct{}{}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- tr.Run(ctx) }()
+			woken := awaitWoken(bus, "changed", changes)
+			got := be.entries()[mark:]
+			cancel()
+			<-done
+			if !woken {
+				t.Fatal("the change woke no pass")
+			}
+			// the run goroutine's first pass and the change's each read the IPv4 fault, write and read again
+			if want := []string{"rules", "apply", "rules", "rules", "apply", "rules"}; !slices.Equal(got, want) {
+				t.Errorf("the passes over the held fault alone went %q, want %q, withdrawing nothing and moving no readiness", got, want)
+			}
+		})
+	}
+}
+
+// Another writer's further change to a family already held not ready, which
+// no pass read back as written, moves no readiness and withdraws nothing,
+// whichever wake brings the pass that reads it: the change's own, a sweep's, a
+// retry's, lost notifications' or an enable's. The family already shows its
+// fault and nothing the mesh relies on changed: with IPv4 held the other
+// family stays ready and keeps its advertisement, and with both families held
+// neither a further rule nor a deletion of the table withdraws the exit again.
+func TestFurtherChangeToAFamilyHeldNotReadyIsNotReported(t *testing.T) {
+	reported := func(entries []string) bool {
+		return slices.ContainsFunc(entries, func(entry string) bool {
+			return entry == "withdraw" || entry == "retract" || strings.HasPrefix(entry, "ready ")
+		})
+	}
+	for _, at := range []struct {
+		name string
+		// held is each family another writer's rule holds not ready
+		held   []uint8
+		change func(be *fakeBackend)
+	}{
+		{"IPv4 held, another rule in its chains", []uint8{egress.FamilyIPv4}, func(be *fakeBackend) {
+			be.held = append([]Installed{{Family: egress.FamilyIPv4}}, be.held...)
+		}},
+		{"both held, another rule in the IPv4 chains", []uint8{egress.FamilyIPv4, egress.FamilyIPv6}, func(be *fakeBackend) {
+			be.held = append([]Installed{{Family: egress.FamilyIPv4}}, be.held...)
+		}},
+		{"both held, the table deleted", []uint8{egress.FamilyIPv4, egress.FamilyIPv6}, func(be *fakeBackend) { be.held = nil }},
+	} {
+		for _, wake := range []string{"changed", "sweep", "retry", "missed", "enable"} {
+			t.Run(at.name+", "+wake, func(t *testing.T) {
+				bus := events.New()
+				tr, be := withdrawLog(t, egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0"), Sweep: schema.Duration(lateSweep)}, bus)
+				if err := tr.reconcile(); err != nil {
+					t.Fatal(err)
+				}
+				// another writer's rule ahead of each held family's lines, which the host refuses to let the rewrite take away
+				be.mu.Lock()
+				for _, family := range at.held {
+					be.held = append([]Installed{{Family: family}}, be.held...)
+				}
+				be.failApply = true
+				be.mu.Unlock()
+				if err := tr.reconcile(); err == nil {
+					t.Fatal("a pass the host refused the rewrite of reported no error")
+				}
+				if stats := tr.lastPass(); stats.Ready4 || stats.Ready6 != (len(at.held) == 1) {
+					t.Fatalf("with another writer's rule held the pass reports ready %v and %v", stats.Ready4, stats.Ready6)
+				}
+				be.mu.Lock()
+				at.change(be)
+				be.mu.Unlock()
+				mark := len(be.entries())
+				if wake == "sweep" || wake == "retry" || wake == "missed" {
+					tr.trigger = wake
+					if err := tr.reconcile(); err == nil {
+						t.Fatal("a pass the host refused the rewrite of reported no error")
+					}
+					if got := be.entries()[mark:]; reported(got) || !slices.Equal(got, []string{"rules", "apply"}) {
+						t.Errorf("the %s pass over the further change went %q, want %q", wake, got, []string{"rules", "apply"})
+					}
+					return
+				}
+				// the change's wake is queued before the run goroutine starts, and the enable's comes after its first pass
+				had, started := wokenPasses(bus, wake), wokenPasses(bus, "start")
+				if wake == "changed" {
+					be.changed <- struct{}{}
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				done := make(chan error, 1)
+				go func() { done <- tr.Run(ctx) }()
+				if wake == "enable" {
+					if !awaitWoken(bus, "start", started) {
+						cancel()
+						<-done
+						t.Fatal("the run goroutine ran no first pass")
+					}
+					tr.SetEnabled(true)
+				}
+				woken := awaitWoken(bus, wake, had)
+				got := be.entries()[mark:]
+				cancel()
+				<-done
+				if !woken {
+					t.Fatalf("the %s wake woke no pass", wake)
+				}
+				if reported(got) {
+					t.Errorf("the passes over the further change went %q, want neither a withdrawal nor a readiness move", got)
+				}
+			})
+		}
+	}
+}
+
+// A start after a stop reads back the stopped rules its own stop wrote, which
+// are no other writer's change, so the pass that puts its rules back stops no
+// queued exit write: the stop already withdrew the exit
+func TestStartAfterAStopTakesItsOwnStoppedRulesForNoChange(t *testing.T) {
+	be := &fakeBackend{}
+	var mu sync.Mutex
+	withdrawals := 0
+	rt := Runtime{Events: events.New()}
+	rt.Withdraw = func() {
+		mu.Lock()
+		withdrawals++
+		mu.Unlock()
+	}
+	tr := translator(t, egress.Egress{Advertise: prefixes(t, "0.0.0.0/0"), Sweep: schema.Duration(lateSweep)}, rt, be)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- tr.Run(ctx) }()
@@ -2320,27 +2807,52 @@ func TestMissedNotificationsWakeAPassAndLeaveReadinessAlone(t *testing.T) {
 		cancel()
 		<-done
 	})
-	settled := func(mark int, entries ...string) []string {
-		t.Helper()
-		for deadline := time.Now().Add(PassWait); ; time.Sleep(passPoll) {
-			if after := be.entries()[mark:]; slices.Equal(after, entries) {
-				return after
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the translator went %q, want %q", be.entries()[mark:], entries)
-			}
+	wait := awaiting(t, be, tr)
+	running, stopped := specsOf(tr.desired()), specsOf(tr.stopped())
+	wait("the first pass", func() bool { return slices.Equal(be.specs(), running) && len(tr.Announce()) == 1 })
+	tr.SetEnabled(false)
+	wait("the stop", func() bool { return slices.Equal(be.specs(), stopped) && len(tr.Announce()) == 0 })
+	mu.Lock()
+	atStop := withdrawals
+	mu.Unlock()
+	tr.SetEnabled(true)
+	wait("the start", func() bool { return slices.Equal(be.specs(), running) && len(tr.Announce()) == 1 })
+	mu.Lock()
+	defer mu.Unlock()
+	if more := withdrawals - atStop; more != 0 {
+		t.Errorf("the start after the stop withdrew the exit's queued writes again (withdrawals: %d), want none, the stopped rules being its own", more)
+	}
+}
+
+// wokenPasses is how many passes bus recorded that trigger woke
+func wokenPasses(bus *events.Bus, trigger string) int {
+	n := 0
+	for _, event := range bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "egress.pass" }, 0) {
+		if event.Attrs["trigger"] == trigger {
+			n++
 		}
 	}
-	settled(0, "rules", "apply", "rules", "ready true true sid true", "retract")
-	be.mu.Lock()
-	be.held = nil
-	be.mu.Unlock()
-	mark := len(be.entries())
-	be.missed <- struct{}{}
-	settled(mark, "rules", "apply", "rules")
-	if triggers, named := passTriggers(bus, "missed"); !named {
-		t.Errorf("the passes were woken by %q, none by the lost notifications", triggers)
+	return n
+}
+
+// awaitWoken is whether bus records more than had passes that trigger woke
+// within PassWait. A pass records its event after its last call of the backend.
+func awaitWoken(bus *events.Bus, trigger string, had int) bool {
+	for deadline := time.Now().Add(PassWait); wokenPasses(bus, trigger) <= had; time.Sleep(passPoll) {
+		if time.Now().After(deadline) {
+			return false
+		}
 	}
+	return true
+}
+
+// readyPairs is each egress.ready bus recorded, as its ipv4 and ipv6
+func readyPairs(bus *events.Bus) []string {
+	var out []string
+	for _, event := range bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "egress.ready" }, 0) {
+		out = append(out, event.Attrs["ipv4"]+" "+event.Attrs["ipv6"])
+	}
+	return out
 }
 
 // A host that stops forwarding a family whose egress segments are already not

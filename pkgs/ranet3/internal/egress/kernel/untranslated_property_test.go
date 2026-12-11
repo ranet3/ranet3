@@ -263,7 +263,7 @@ func TestPassChangesTheUntranslatedSetsInTheTransactionOfItsRules(t *testing.T) 
 	}}
 	both := []uint8{egress.FamilyIPv4, egress.FamilyIPv6}
 	desired := newTranslator(cfg, Runtime{Interface: "ranet0", Steered: true}, &fakeBackend{}).desired()
-	requests, err := translatorBatch(translatorContents(both, cfg.SourceLimit(), desired), desired, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS)
+	requests, err := translatorBatch(translatorContents(both, cfg.SourceLimit(), desired), desired, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, false)
 	if err != nil {
 		t.Fatal(err)
 	}

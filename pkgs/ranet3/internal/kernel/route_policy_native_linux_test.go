@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -61,11 +62,22 @@ func runNativePolicy(t *testing.T, r *Reconciler) {
 	}
 }
 
+// nativeReloadWait bounds how long the loop takes to reach the keyed reload
+// pass a native test holds, and to finish it once released
+const nativeReloadWait = 3 * time.Second
+
+// The loop takes a keyed reload and holds its pass until the test releases
+// it, so the table read in between is the one a working adoption leaves
+// published, and the reload's confirmation publishes the table it took
 func TestNativeAcceptedTableDoesNotFollowWorkingAdoption(t *testing.T) {
 	netnstest.RunIsolated(t, func(t *testing.T) {
 		r, p := nativePolicy(t, true)
-		r.use(&nativeSourcedFault{netlinkPlatform: p})
+		fault := &nativeSourcedFault{netlinkPlatform: p, hold: make(chan chan struct{}, 1), held: make(chan struct{}, 1)}
+		r.use(fault)
 		r.table = r.table.Normalized()
+		// runs after the loop has ended, which ends the reload below
+		var adopting sync.WaitGroup
+		t.Cleanup(adopting.Wait)
 		runNativePolicy(t, r)
 		first := r.Table()
 		candidate := first
@@ -76,12 +88,32 @@ func TestNativeAcceptedTableDoesNotFollowWorkingAdoption(t *testing.T) {
 		published := r.Table()
 		later := published
 		later.Reconcile *= 2
-		r.next.Store(&accepted{table: later, done: make(chan error, 1)})
-		if !r.adopt() {
+		release := make(chan struct{})
+		released := sync.OnceFunc(func() { close(release) })
+		// runs before the loop is stopped, which a held pass would keep from ending
+		t.Cleanup(released)
+		fault.hold <- release
+		adopted := make(chan error, 1)
+		adopting.Go(func() { adopted <- r.SetTable(later, nil, nil) })
+		select {
+		case <-fault.held:
+		case <-time.After(nativeReloadWait):
 			t.Fatal("later keyed adoption did not start")
 		}
 		if got := r.Table(); got.Reconcile != published.Reconcile {
 			t.Fatalf("unaccepted working interval reached published table: got %v, accepted %v", got.Reconcile, published.Reconcile)
+		}
+		released()
+		select {
+		case err := <-adopted:
+			if err != nil {
+				t.Fatalf("later keyed adoption: %v", err)
+			}
+		case <-time.After(nativeReloadWait):
+			t.Fatal("later keyed adoption did not finish")
+		}
+		if got := r.Table(); got.Reconcile != later.Reconcile {
+			t.Fatalf("confirmed interval did not reach published table: got %v, want %v", got.Reconcile, later.Reconcile)
 		}
 	})
 }
@@ -91,11 +123,23 @@ type nativeSourcedFault struct {
 	failStanding, failAfterStanding, failRemoval, failOrdinary bool
 
 	triggers chan string
+	// hold carries a release to the next pass of a keyed reload, which reports
+	// on held that it took it and waits until the release closes
+	hold chan chan struct{}
+	held chan struct{}
 }
 
 func (p *nativeSourcedFault) standSourced(r *Reconciler, n passNetwork) error {
 	if p.triggers != nil {
 		p.triggers <- r.trigger
+	}
+	if p.hold != nil && r.activeReload != nil {
+		select {
+		case release := <-p.hold:
+			p.held <- struct{}{}
+			<-release
+		default:
+		}
 	}
 	if p.failStanding {
 		return syscall.EIO

@@ -19,6 +19,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -120,9 +121,18 @@ func decodeInstalled(reply netlink.Message) (table string, rule Installed) {
 // instance left behind is taken over. It writes the flags as none over
 // whatever another writer set, so a dormant table is woken.
 func NewTable(proto uint8, name string) Request {
-	table := tableRequest(unix.NFT_MSG_NEWTABLE, unix.NLM_F_CREATE, proto, name)
+	table := AdoptTable(proto, name)
 	table.Body = PutAttrBE32(table.Body, unix.NFTA_TABLE_FLAGS, 0)
 	return table
+}
+
+// AdoptTable is NewTable with no flags, which leaves the flags of the table
+// it adopts as they are, the dormant flag among them, and makes one with none.
+// nf_tables wakes a dormant table's base chains as it prepares a request that
+// clears the flag, and puts them to sleep again only at the end of a
+// transaction it refuses (nf_tables_updtable, __nf_tables_abort).
+func AdoptTable(proto uint8, name string) Request {
+	return tableRequest(unix.NFT_MSG_NEWTABLE, unix.NLM_F_CREATE, proto, name)
 }
 
 // DeleteTable's request takes every chain in the table with it
@@ -521,7 +531,59 @@ func (c Contents) table() string {
 // Its owner then makes c's sets and objects, fills the sets and writes its
 // rules, which makes every one stale named again.
 func (c Contents) Rewrite(proto uint8, stale Contents, strays []string) []Request {
-	requests := []Request{NewTable(proto, Table)}
+	return c.rewrite(NewTable(proto, Table), proto, stale, strays)
+}
+
+// RewriteDormant is Rewrite of a table read dormant, its head AdoptTable's, so
+// no request of the transaction wakes the table, which stays dormant whether
+// nf_tables takes the transaction or refuses it
+func (c Contents) RewriteDormant(proto uint8, stale Contents, strays []string) []Request {
+	return c.rewrite(AdoptTable(proto, Table), proto, stale, strays)
+}
+
+// Wake follows an owner's write to the table in proto that it read dormant and
+// wrote by RewriteDormant, written being the write's result. A write the host
+// refused leaves the table dormant. After one it took, or one whose answers the
+// socket lost (CommitUnknown), Wake reads the table's flags again and, where
+// the table is still dormant, clears the flag in a transaction of its own once
+// read, over those flags with the dormant one cleared, so that it hides no
+// other fault, names none: what the owner holds in the table reads back as
+// written, so the chains the table wakes with run that. The owner's read leaves
+// out the leftovers another writer holds (Unheld), which its write keeps
+// whether nf_tables takes it or not. It returns written, joined with any
+// failure of its own.
+func Wake(conn *Conn, proto uint8, written error, read func(tables map[uint8]uint32) (string, error)) error {
+	if _, unknown := errors.AsType[*CommitUnknown](written); written != nil && !unknown {
+		return written
+	}
+	tables, err := Tables(conn, Table)
+	if err != nil {
+		return errors.Join(written, err)
+	}
+	flags, held := tables[proto]
+	if !held || flags&unix.NFT_TABLE_F_DORMANT == 0 {
+		return written
+	}
+	tables = maps.Clone(tables)
+	tables[proto] = flags &^ unix.NFT_TABLE_F_DORMANT
+	fault, err := read(tables)
+	if err != nil || fault != "" {
+		return errors.Join(written, err)
+	}
+	if err := conn.Batch([]Request{NewTable(proto, Table)}); err != nil {
+		return errors.Join(written, fmt.Errorf("nftables: clear the dormant flag of table %s: %w", Table, err))
+	}
+	return written
+}
+
+// Dormant is whether tables, as Tables reads them, hold the table in proto
+// with the dormant flag
+func Dormant(tables map[uint8]uint32, proto uint8) bool {
+	return tables[proto]&unix.NFT_TABLE_F_DORMANT != 0
+}
+
+func (c Contents) rewrite(table Request, proto uint8, stale Contents, strays []string) []Request {
+	requests := []Request{table}
 	for _, chain := range stale.Chains {
 		requests = append(requests, chain.Delete(proto))
 	}

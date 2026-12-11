@@ -241,6 +241,16 @@ func Retire(leftovers []Retired) []Request {
 	return requests
 }
 
+// Unheld is leftovers without those another writer's rule or map element
+// holds, which Retire keeps, so a write that keeps one is taken and the next
+// Leftovers names it again. A writer's read for Wake reads its leftovers
+// through Unheld: a held chain is emptied, or binding and run only from the
+// rule going to it, and a held set or object serves no line of the writer's,
+// so none of them keeps the table dormant
+func Unheld(leftovers []Retired) []Retired {
+	return slices.DeleteFunc(slices.Clone(leftovers), func(r Retired) bool { return r.HeldBy != "" })
+}
+
 // Fault names r in its owner's readback, owner naming the owner as the
 // readback does
 func (r Retired) Fault(owner string) string {

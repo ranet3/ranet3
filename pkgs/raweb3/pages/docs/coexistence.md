@@ -4,7 +4,7 @@
 title: "Sharing a host"
 description: "Sharing a host with other routing daemons, firewalls and VPNs."
 created: 2026-09-12
-updated: 2026-12-07
+updated: 2026-12-09
 order: 110
 ---
 
@@ -908,16 +908,17 @@ with no such rule.
 
 ### The nftables table
 
-On Linux the antispoof filter, kill switch and translator share `inet ranet3`,
-each owning its chains and other objects by name. The translator alone also
-holds [the source guard](exit-nodes.md#the-nftables-chains) in
+On Linux the antispoof filter, kill switch, sourced filter and translator share
+`inet ranet3`, each owning its chains and other objects by name. The translator
+alone also holds [the source guard](exit-nodes.md#the-nftables-chains) in
 `inet ranet3guard`, on a socket of its own:
 
-| Writer                                                                                     | Chains                                                                                                                                                                | Sets and objects                                                                                                                                                                                                  |
-| ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [the antispoof filter](antispoof.md#where-it-runs), on every node                          | `entry`, filter at postrouting, priority 110, and with `overlay` `antispoof`, filter at prerouting, priority -450                                                     | the interval sets `carved4`, `carved6`, `owned4`, `owned6`, `none4` and `none6`                                                                                                                                   |
-| [the kill switch](routing.md#the-kill-switch-on-linux), under `cap.exit.fallback = "none"` | `fallback`, filter at postrouting, `output`, filter at output, and `routed`, filter at forward, all at priority 2147483646                                            | the nine sets `forwarded`, `from4`, `from6`, `lan4`, `lan6`, `self4`, `self6`, `tcpports` and `udpports`                                                                                                          |
-| [the translator](exit-nodes.md#the-nftables-chains), under `cap.egress`                    | `postrouting`, nat at postrouting, priority 99, `forward`, filter at forward, priority 0, the regular chain `forward6`, which `forward`'s first line sends IPv6 on to | for each family it translates the set `flows4` or `flows6`, the interval set `untranslated4` or `untranslated6` and 3 timeout objects, `udp4`, `tcp4` and `icmp4` in IPv4, and `udp6`, `tcp6` and `icmp6` in IPv6 |
+| Writer                                                                                     | Chains                                                                                                                                                                        | Sets and objects                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [the antispoof filter](antispoof.md#where-it-runs), on every node                          | `entry`, filter at postrouting, priority 110, and with `overlay` `antispoof`, filter at prerouting, priority -450                                                             | the interval sets `carved4`, `carved6`, `owned4`, `owned6`, `none4` and `none6`                                                                                                                                   |
+| [the kill switch](routing.md#the-kill-switch-on-linux), under `cap.exit.fallback = "none"` | `fallback`, filter at postrouting, `output`, filter at output, and `routed`, filter at forward, all at priority 2147483646                                                    | the nine sets `forwarded`, `from4`, `from6`, `lan4`, `lan6`, `self4`, `self6`, `tcpports` and `udpports`                                                                                                          |
+| [the sourced filter](routing.md#sourced-routing-on-linux), under `cap.table.sourced`       | `sourced`, filter at forward, and `sourcedoutput`, filter at output, both at priority 2147483646, and the regular chain `sourcedcheck`, which both send a protected packet to | only anonymous sets, each going with the line that reads it                                                                                                                                                       |
+| [the translator](exit-nodes.md#the-nftables-chains), under `cap.egress`                    | `postrouting`, nat at postrouting, priority 99, `forward`, filter at forward, priority 0, the regular chain `forward6`, which `forward`'s first line sends IPv6 on to         | for each family it translates the set `flows4` or `flows6`, the interval set `untranslated4` or `untranslated6` and 3 timeout objects, `udp4`, `tcp4` and `icmp4` in IPv4, and `udp6`, `tcp6` and `icmp6` in IPv6 |
 
 Each writer reads back, rewrites and deletes only what its names give, beyond
 [what goes of another writer's](#what-goes-of-another-writers). Another writer's
@@ -929,17 +930,21 @@ next read finds a change to one. A table message wakes every writer but its
 sender, unless it is a `NEWTABLE` whose flags are 0, which makes the table or
 clears its flags. One that deletes the table wakes them whatever it carries. A
 flush of the whole ruleset deletes the table and another program setting it
-dormant sets a flag on it, so each wakes every writer once, and the first write
-of a writer's that the host takes after it, a pass or the translator's stop,
-makes the table again or clears the flag, which wakes no other but the kill
-switch for the chains it makes: the table it makes holds none of their chains,
-and with the flag cleared it bypasses none. A writer's monitor that loses
-notifications wakes that writer's pass at the loss, at each notification it
-reads until its queue is empty, and at the read that finds it empty. One whose
-read fails subscribes again and wakes that writer's pass at the failure and once
-it has rejoined. No writer's write wakes another writer's pass, but for the
-chain writes above that wake the kill switch. Each writer makes the table where
-it is missing.
+dormant sets a flag on it, so each wakes every writer once. After a flush the
+first write of a writer's that the host takes, a pass or the translator's stop,
+makes the table again. A writer that reads the table dormant writes with the
+flag left as it is, and clears it in a write of its own once what it holds in
+the table reads back as written, so a write the host refuses runs none of the
+table's chains, which nf_tables wakes as it reads a write that clears the flag,
+as [refusing to advertise](exit-nodes.md#refusing-to-advertise) gives for the
+translator. Neither write wakes another writer but the kill switch for the
+chains it makes: the table it makes holds none of their chains, and with the
+flag cleared it bypasses none. A writer's monitor that loses notifications wakes
+that writer's pass at the loss, at each notification it reads until its queue is
+empty, and at the read that finds it empty. One whose read fails subscribes
+again and wakes that writer's pass at the failure and once it has rejoined. No
+writer's write wakes another writer's pass, but for the chain writes above that
+wake the kill switch. Each writer makes the table where it is missing.
 
 A writer's rewrite is the transaction that writes its chains and sets whole:
 every write of the translator and of the kill switch, and every write of the
@@ -972,18 +977,21 @@ those earlier names, the pass keeps that chain, emptied, or that set or object,
 and writes the rest, and the writer names it as a fault until that goes and the
 next pass deletes it: the antispoof filter in its readiness, the kill switch in
 its `not holding` reason and the translator in the reason both families are not
-ready. The fault names what holds it: the chain of a rule, a named map by its
-name where its element goes to a chain, and a map alone where its element uses
-an object. The pass and a withdrawal alike keep the writer's chain under an
-earlier name emptied where it is a regular chain, and as it is where another
-writer flagged it [binding](#what-goes-of-another-writers), since nf_tables
-refuses its flush. A withdrawal deletes every set and object of the writer's,
-whatever uses it, but for an [anonymous set](#what-goes-of-another-writers)
-under one of its names, which it does not delete by name, since that set goes
-with the rule that uses it. So while a rule or a map element of another writer's
-uses a set or object the withdrawal deletes, the writer's own or an earlier
-version's, nf_tables refuses the whole withdrawal and the writer's chains,
-rules, sets and objects stay as they were.
+ready. Such a name carries none of the lines the writer writes, so a write of
+the writer's that the host takes clears a dormant flag over it once the rest
+reads back as written. The fault names what holds it: the chain of a rule, a
+named map by its name where its element goes to a chain, and a map alone where
+its element uses an object. The pass and a withdrawal alike keep the writer's
+chain under an earlier name emptied where it is a regular chain, and as it is
+where another writer flagged it [binding](#what-goes-of-another-writers), since
+nf_tables refuses its flush. A withdrawal deletes every set and object of the
+writer's, whatever uses it, but for an
+[anonymous set](#what-goes-of-another-writers) under one of its names, which it
+does not delete by name, since that set goes with the rule that uses it. So
+while a rule or a map element of another writer's uses a set or object the
+withdrawal deletes, the writer's own or an earlier version's, nf_tables refuses
+the whole withdrawal and the writer's chains, rules, sets and objects stay as
+they were.
 
 A table another writer gave a flag other than dormant refuses every writer's
 rewrite, and each writer names the flag beside the refusal: the translator in

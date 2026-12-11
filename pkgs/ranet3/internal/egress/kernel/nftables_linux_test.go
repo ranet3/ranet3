@@ -478,7 +478,7 @@ func TestChainsAnEarlierTranslatorWroteGo(t *testing.T) {
 		if got := noneChainsFault(c.held, c.in); got != c.want {
 			t.Errorf("%s reads back with the fault %q, want %q", name, got, c.want)
 		}
-		requests, err := translatorBatch(translatorContents([]uint8{egress.FamilyIPv4}, egress.DefaultFlowsPerSource, nil), nil, nftables.Contents{}, strays(c.held, c.in), nil, unix.NFT_CT_LABELS)
+		requests, err := translatorBatch(translatorContents([]uint8{egress.FamilyIPv4}, egress.DefaultFlowsPerSource, nil), nil, nftables.Contents{}, strays(c.held, c.in), nil, unix.NFT_CT_LABELS, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -498,7 +498,7 @@ func TestChainsAnEarlierTranslatorWroteGo(t *testing.T) {
 func TestTranslatorBatchDeletesTheEarlierTimeoutObjectsInItsTransaction(t *testing.T) {
 	rules := everyTranslation()
 	contents := translatorContents([]uint8{egress.FamilyIPv4, egress.FamilyIPv6}, egress.DefaultFlowsPerSource, rules)
-	without, err := translatorBatch(contents, rules, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS)
+	without, err := translatorBatch(contents, rules, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +508,7 @@ func TestTranslatorBatchDeletesTheEarlierTimeoutObjectsInItsTransaction(t *testi
 		leftovers = append(leftovers, nftables.Retired{Kind: "ct timeout", Name: name})
 		want = append(want, nftables.Timeout{Table: nftables.Table, Name: name}.Delete(unix.NFPROTO_INET))
 	}
-	with, err := translatorBatch(contents, rules, nftables.Contents{}, nil, leftovers, unix.NFT_CT_LABELS)
+	with, err := translatorBatch(contents, rules, nftables.Contents{}, nil, leftovers, unix.NFT_CT_LABELS, false)
 	if err != nil {
 		t.Fatal(err)
 	}

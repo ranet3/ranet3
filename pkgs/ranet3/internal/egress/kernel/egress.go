@@ -542,6 +542,11 @@ type chainReadback struct {
 	// which no rule this package writes has
 	rules []Installed
 	fault string
+	// lastFault is, for a read of the antispoof filter's chains given the
+	// rules the last pass read back ready, how the same read differs from
+	// those rules, as fault is how it differs from the rules asked for. It is
+	// empty where no such rules were given.
+	lastFault string
 	// flag is the fault of a flag other than dormant another writer gave the
 	// table, which the translator's write is refused for and which fault
 	// starts with in every family. Its text names every flag the table holds.
@@ -684,6 +689,14 @@ type Translator struct {
 	warned []string
 	// trigger names what woke the run goroutine for the pass it runs, and belongs to that goroutine
 	trigger string
+	// wrote is each family the last pass read back as written, none where it
+	// read them back otherwise or not at all, or where a stop followed it. A
+	// translator's rules are fixed for its life, so a pass that reads back
+	// otherwise a family the last pass read back as written reads another
+	// writer's change, whatever woke it, whatever else holds that family not
+	// ready and whatever holds the other family.
+	// It belongs to the run goroutine.
+	wrote map[uint8]bool
 	// down is the run goroutine's record of the stop it recorded, which the
 	// next pass clears
 	down bool
@@ -819,12 +832,9 @@ func (t *Translator) Run(ctx context.Context) error {
 	defer retry.Stop()
 
 	t.trigger = "start"
-	// passing is whether this turn ran a pass rather than a stop, so another
-	// writer's change is reported only for an exit a pass has judged
-	var passing bool
 	for ctx.Err() == nil {
-		passing = t.Enabled.Load()
-		if !passing {
+		if !t.Enabled.Load() {
+			t.wrote = nil
 			// read back on every wake, so a change another writer makes to the
 			// stopped chains is written over as a pass writes over one to its own
 			if _, err := t.stop(); err != nil {
@@ -857,12 +867,8 @@ func (t *Translator) Run(ctx context.Context) error {
 				t.trigger = "enable"
 			}
 		case <-t.be.Changed():
-			// another writer may already have removed or bypassed the chains, so the mesh stops handing this exit its packets before the pass that puts them back
+			// the pass reads the change back, and reports it only where that readback finds it
 			t.trigger = "changed"
-			// a stopped exit already reads not ready, and its next pass reads its chains back whatever was changed
-			if passing {
-				t.SetUnready("another writer changed its table")
-			}
 		case <-t.be.Missed():
 			// another table's large transaction overflows the socket as readily as a flush of this one, so only the pass's readback decides
 			t.trigger = "missed"
@@ -928,6 +934,23 @@ func (t *Translator) reconcile() error {
 	if err != nil {
 		err = fmt.Errorf("list rules: %w", err)
 	} else if faulted {
+		// another writer may already have removed or bypassed the chains, so
+		// the mesh stops handing this exit its packets before the write that
+		// puts them back. The first pass to read back otherwise a family the
+		// last pass read back as written says so, whatever woke it: the
+		// change's own, or a sweep's, a retry's or lost notifications' that runs
+		// ahead of the change's wake, though the other family reads back
+		// otherwise for a cause of its own. A family is ready only where the
+		// last pass read it back as written, so that pass finds every change to
+		// a ready family. A change a pass already put right reads back as
+		// written, and a further change within a family whose rules the last
+		// pass already read back otherwise moves no readiness, so neither tells
+		// the mesh anything. A change to rules the last pass read back as
+		// written is reported whatever else holds their family not ready, such
+		// as its forwarding off.
+		if t.unwritten(read) {
+			t.SetUnready("another writer changed its table")
+		}
 		if applyErr := t.be.Apply(desired, remake); applyErr != nil {
 			err = fmt.Errorf("install rules: %w", applyErr)
 		} else {
@@ -943,6 +966,10 @@ func (t *Translator) reconcile() error {
 			listed = err == nil
 			held, _, _ = flatten(read)
 		}
+	}
+	t.wrote = map[uint8]bool{}
+	for family, back := range read {
+		t.wrote[family] = listed && back.fault == ""
 	}
 	conflicts, conflictErr := t.be.Conflicts()
 	err = errors.Join(err, conflictErr)
@@ -1085,6 +1112,17 @@ func (t *Translator) reportRefused(last, now passStats) {
 			t.rt.Events.Emit("egress.refused", "", slog.String("family", egress.FamilyName(family.family)), slog.Uint64("refused", since))
 		}
 	}
+}
+
+// unwritten is whether read reads back otherwise a family the last pass read
+// back as written
+func (t *Translator) unwritten(read map[uint8]chainReadback) bool {
+	for family, written := range t.wrote {
+		if written && read[family].fault != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // flatten is every family's rules in the order desired groups them, whether

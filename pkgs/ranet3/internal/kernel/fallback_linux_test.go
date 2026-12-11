@@ -1741,7 +1741,7 @@ func flaggedTable(t *testing.T, flags uint32, live bool, held *fallbackSets) {
 	requests := []nftables.Request{{Kind: nftables.Command(unix.NFT_MSG_NEWTABLE), Flags: unix.NLM_F_CREATE,
 		Body: nftables.PutAttrBE32(netlink.PutAttrString(nftables.PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_TABLE_NAME, nftables.Table), unix.NFTA_TABLE_FLAGS, flags)}}
 	if held != nil {
-		batch, err := fallbackBatch(*held, nftables.Contents{}, nil)
+		batch, err := fallbackBatch(*held, nftables.Contents{}, nil, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1820,6 +1820,34 @@ func TestNetlinkFallbackKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError(t *
 				t.Errorf("after the pass the table is held with %v (%v), want it kept with the flags %#x", tables, err, want)
 			}
 		})
+	}
+}
+
+// A dormant table that outlived its owner under the persist flag takes the
+// kill switch's write, which leaves the table's flags as they are, and keeps
+// the persist flag the switch's read names. So the switch leaves the table
+// dormant, whose wake nf_tables would refuse for the change to persist, and the
+// write returns no error
+func TestNetlinkFallbackTakenWriteKeepsAnOrphanedPersistentTableDormant(t *testing.T) {
+	const owner, persist = 0x2, persistentTableFlag
+	plat := rootRulePlatform(t, "ranetsw0")
+	flags := uint32(owner | persist | unix.NFT_TABLE_F_DORMANT)
+	flaggedTable(t, flags, false, nil)
+	if err := plat.writeFallback(fallbackSample, true); err != nil {
+		t.Errorf("the write in the dormant persistent table returned %v, want it taken and the table left dormant", err)
+	}
+	reader, err := nftables.Dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	// the owner flag goes with its socket where the persist flag keeps the table
+	want := flags &^ owner
+	if tables, err := nftables.Tables(reader, nftables.Table); err != nil || len(tables) != 1 || tables[unix.NFPROTO_INET] != want {
+		t.Errorf("after the write the table is held with %v (%v), want it kept with the flags %#x", tables, err, want)
+	}
+	if read, err := plat.readFallback(fallbackSample); err != nil || read.fault == "" {
+		t.Errorf("after the write the switch reads back with %q (%v), want the persist flag named", read.fault, err)
 	}
 }
 
