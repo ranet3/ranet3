@@ -7,6 +7,7 @@ package kernel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -34,6 +35,8 @@ const (
 	// margin over the slowest such answer measured, 481 ms
 	sourcedRestoreBudget = 5 * time.Second
 	sourcedPoll          = 20 * time.Millisecond
+	// sourcedLoopDevice is the tun sourcedLoop runs the loop on
+	sourcedLoopDevice = "ranetfilter0"
 )
 
 // sourcedEnforced is whether the kernel enforces the sourced filter, as a
@@ -192,7 +195,14 @@ func sourcedLoop(t *testing.T, killSwitch bool, before func()) (*Reconciler, *ne
 		t.Skip("the real netlink path needs root in an isolated namespace")
 	}
 	netnstest.EnterEmpty(t)
-	const device = "ranetfilter0"
+	return sourcedLoopHere(t, killSwitch, before)
+}
+
+// sourcedLoopHere is sourcedLoop in the network namespace the whole process
+// runs in, as the crash helper's does
+func sourcedLoopHere(t *testing.T, killSwitch bool, before func()) (*Reconciler, *netstack.RouteTable) {
+	t.Helper()
+	const device = sourcedLoopDevice
 	createTUN(t, device)
 	source := prefix("2001:db8:40::/48")
 	host := netip.PrefixFrom(source.Addr().Next(), 128)
@@ -542,6 +552,35 @@ func TestNetlinkSourcedFilterMonitorOpensAtTheFirstStandAndStopsAtClearAndClose(
 		t.Fatal("a monitor is open after the close")
 	}
 	stopped(again, "the close")
+}
+
+// The watch's socket closed ahead of the sourced filter's clear, the clear's
+// own close of it fails with EBADF, which the clear returns, and the clear
+// leaves no watch open and the filter unenforced and read absent.
+func TestNetlinkSourcedFilterClearWithdrawsTheFilterWhereItsWatchFailsToClose(t *testing.T) {
+	const device = "ranetwatch1"
+	plat := rootRulePlatform(t, device)
+	if err := plat.standSourcedFilter(device, []netip.Prefix{prefix("2001:db8:1::/64")}, []netip.Prefix{prefix("2001:db8:2::/64")}); err != nil {
+		t.Fatal(err)
+	}
+	if enforcing, held := sourcedEnforced(); !enforcing {
+		t.Fatalf("the stand left the filter unenforced, %s", held)
+	}
+	if err := plat.sourcedWatch.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := plat.clearSourcedFilter(); !errors.Is(err, unix.EBADF) {
+		t.Errorf("the clear returned %v, want the failed close of the watch's socket, %v", err, unix.EBADF)
+	}
+	if plat.sourcedWatch != nil {
+		t.Error("a watch is open after the clear")
+	}
+	if enforcing, held := sourcedEnforced(); enforcing {
+		t.Errorf("the clear left the filter enforced, %s", held)
+	}
+	if filter := plat.readSourcedFilter(); filter.State != "absent" {
+		t.Errorf("after the clear the filter reads %s (%q), want absent", filter.State, filter.Error)
+	}
 }
 
 // Each change and each loss the sourced filter's monitor reports wakes the
