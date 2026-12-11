@@ -4,7 +4,7 @@
 name: CI
 on:
   push:
-    branches: [master]
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
 
@@ -15,5 +15,9 @@ permissions:
 
 jobs:
   Atelier:
-    uses: stepbrobd/atelier/.github/workflows/discover.yaml@master
-    secrets: inherit
+    # a branch of this repository already runs on its push, at the commit that lands and not at a merge of it
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    uses: stepbrobd/atelier/.github/workflows/discover.yaml@6b7ece8957540e8ecca66332142e81f214d40100 # 2026.1211.0
+    with:
+      # what a fork builds never reaches the cache
+      push: ${{ github.event_name != 'pull_request' }}
