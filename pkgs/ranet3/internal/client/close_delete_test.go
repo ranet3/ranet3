@@ -27,8 +27,9 @@ type lossRelay struct {
 	lost  int
 	late  time.Duration
 	deaf  bool
-	// requests is the Message ID of each request recorded, in the order the relay took them
+	// requests is the Message ID of each request recorded, in the order the relay took them, and at when it took each
 	requests []uint32
+	at       []time.Time
 	// seen gets a value at each request recorded
 	seen chan struct{}
 }
@@ -74,6 +75,7 @@ func (r *lossRelay) fromAlpha() {
 		r.alpha = from
 		if r.armed && ikeExchange(buf[:n], ike.INFORMATIONAL, false) {
 			r.requests = append(r.requests, messageID(buf[:n]))
+			r.at = append(r.at, time.Now())
 			r.seen <- struct{}{}
 		}
 		r.mu.Unlock()
@@ -121,6 +123,13 @@ func (r *lossRelay) taken() []uint32 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.requests)
+}
+
+// tookAt is a copy of when the relay took each request, in the order taken gives them
+func (r *lossRelay) tookAt() []time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.at)
 }
 
 // count is how many of requests are sends of id
@@ -181,10 +190,10 @@ func TestCloseSendsItsDeleteAfterTheLostRequestsNextSend(t *testing.T) {
 	}
 }
 
-// a close whose Delete no answer reaches, its second send still to come at the grace's end, waits for that send and deleteAnswerMargin more, and the Delete goes twice
+// a close whose Delete no answer reaches, its second send still to come at the grace's end, waits for that send and deleteAnswerMargin more and no longer, and the Delete goes twice
 // here the Delete waits behind a check whose answer the relay holds, so it goes only after the close began and its second send falls due past the grace's end
 // a close begun with nothing outstanding sends its Delete as its grace starts, so its second send falls due as the grace ends, and the close waits for it only where Run answers the ask first
-// the test asserts the state as the close begins and the order the relay took the requests in
+// the test asserts the state as the close begins, the order the relay took the requests in, and the close's return against when the relay took the second send, which is no earlier than alpha sent it
 // and TestNextScheduledSendReportsTheSecondSendOfTheSessionsOwnDelete and TestCloseWaitsForTheNextSendOfARequestWithSendsLeft assert the times on a virtual clock
 func TestCloseWaitsForItsOwnDeletesSecondSend(t *testing.T) {
 	// late is how long the relay holds the answer to the check, less than the check's first wait
@@ -212,8 +221,21 @@ func TestCloseWaitsForItsOwnDeletesSecondSend(t *testing.T) {
 		t.Fatal("as the close begins the session reports no next send of the check, want the check outstanding while the relay holds its answer")
 	}
 	closeSession(sess)
-	took := relay.taken()
-	if sent := len(took) - count(took, took[0]); sent != 2 {
-		t.Errorf("before the close returned the relay took %d sends of the Delete, want 2, the close returning only after the second", sent)
+	returned := time.Now()
+	took, at := relay.taken(), relay.tookAt()
+	var deletes []time.Time
+	for i, id := range took {
+		if id != took[0] {
+			deletes = append(deletes, at[i])
+		}
+	}
+	switch {
+	case len(deletes) != 2:
+		t.Errorf("before the close returned the relay took %d sends of the Delete, want 2, the close returning only after the second", len(deletes))
+	case returned.Sub(deletes[1]) > deleteAnswerMargin+closeLateness:
+		t.Errorf("the close returned %s after the relay took the Delete's second send, want at most deleteAnswerMargin, %s, and %s of lateness", returned.Sub(deletes[1]), deleteAnswerMargin, closeLateness)
 	}
 }
+
+// closeLateness is how late past its bound a close may return on a loaded machine, less than deleteAnswerMargin so a close that waits a margin too long fails
+const closeLateness = deleteAnswerMargin / 2
