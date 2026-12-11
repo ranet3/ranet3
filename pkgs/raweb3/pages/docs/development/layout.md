@@ -22,7 +22,9 @@ readme.md               the front page of the repository
 .gitattributes          line endings and diff drivers by file type
 .gitignore              build results, test binaries, root-level PEM files
                         and files named trust.cose
-.github/workflows/      ci.yaml runs the flake through atelier, pages.yaml deploys raweb3
+.github/workflows/      ci.yaml runs the flake through atelier, label.yaml labels pull requests,
+                        pages.yaml deploys raweb3
+.github/labeler.yaml    the labels a pull request gets from the paths it changes
 .github/dependabot.yaml weekly updates of the actions and the flake inputs
 .github/codeowners      the owner of every path
 licenses/               the license texts every file names
