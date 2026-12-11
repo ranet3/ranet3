@@ -730,8 +730,8 @@ func (s *sessionSet) startProbe(live liveSessionView) {
 
 // closeAll tells every live peer the session is ending and drops it, and shuts
 // the set so nothing can be adopted behind the sweep. Each is closed in
-// parallel, so one unreachable peer costs deleteGrace rather than deleteGrace
-// per peer.
+// parallel, so one unreachable peer costs at most deleteGrace and
+// deleteWaitCap rather than that per peer.
 // it reports the paths it closed, sorted
 func (s *sessionSet) closeAll() []string {
 	s.mu.Lock()
