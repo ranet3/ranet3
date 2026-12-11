@@ -4,7 +4,7 @@
 title: "Sharing a host"
 description: "Sharing a host with other routing daemons, firewalls and VPNs."
 created: 2026-09-12
-updated: 2026-12-04
+updated: 2026-12-07
 order: 110
 ---
 
@@ -807,8 +807,8 @@ load wakes.
 [The antispoof filter](antispoof.md) writes its chains in the same table,
 `inet ranet3`, on every Linux node: filter chain `entry` at postrouting,
 priority `srcnat` + 10 (110), and with `overlay` filter chain `antispoof` at
-prerouting, priority `raw` (-300). The same rules hold: it writes only its own
-chains and sets and replaces them in 1 transaction.
+prerouting, priority -450. The same rules hold: it writes only its own chains
+and sets and replaces them in 1 transaction.
 [Its lifetime](antispoof.md#where-it-runs) says when its chains are taken over,
 kept and removed. The conflict report above leaves its chains out, since they
 are filter chains and translate nothing. Another base chain at the same hook,
@@ -915,7 +915,7 @@ holds [the source guard](exit-nodes.md#the-nftables-chains) in
 
 | Writer                                                                                     | Chains                                                                                                                                                                | Sets and objects                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [the antispoof filter](antispoof.md#where-it-runs), on every node                          | `entry`, filter at postrouting, priority 110, and with `overlay` `antispoof`, filter at prerouting, priority -300                                                     | the interval sets `carved4`, `carved6`, `owned4`, `owned6`, `none4` and `none6`                                                                                                                                   |
+| [the antispoof filter](antispoof.md#where-it-runs), on every node                          | `entry`, filter at postrouting, priority 110, and with `overlay` `antispoof`, filter at prerouting, priority -450                                                     | the interval sets `carved4`, `carved6`, `owned4`, `owned6`, `none4` and `none6`                                                                                                                                   |
 | [the kill switch](routing.md#the-kill-switch-on-linux), under `cap.exit.fallback = "none"` | `fallback`, filter at postrouting, `output`, filter at output, and `routed`, filter at forward, all at priority 2147483646                                            | the nine sets `forwarded`, `from4`, `from6`, `lan4`, `lan6`, `self4`, `self6`, `tcpports` and `udpports`                                                                                                          |
 | [the translator](exit-nodes.md#the-nftables-chains), under `cap.egress`                    | `postrouting`, nat at postrouting, priority 99, `forward`, filter at forward, priority 0, the regular chain `forward6`, which `forward`'s first line sends IPv6 on to | for each family it translates the set `flows4` or `flows6`, the interval set `untranslated4` or `untranslated6` and 3 timeout objects, `udp4`, `tcp4` and `icmp4` in IPv4, and `udp6`, `tcp6` and `icmp6` in IPv6 |
 
@@ -935,9 +935,11 @@ makes the table again or clears the flag, which wakes no other but the kill
 switch for the chains it makes: the table it makes holds none of their chains,
 and with the flag cleared it bypasses none. A writer's monitor that loses
 notifications wakes that writer's pass at the loss, at each notification it
-reads until its queue is empty, and at the read that finds it empty. No writer's
-write wakes another writer's pass, but for the chain writes above that wake the
-kill switch. Each writer makes the table where it is missing.
+reads until its queue is empty, and at the read that finds it empty. One whose
+read fails subscribes again and wakes that writer's pass at the failure and once
+it has rejoined. No writer's write wakes another writer's pass, but for the
+chain writes above that wake the kill switch. Each writer makes the table where
+it is missing.
 
 A writer's rewrite is the transaction that writes its chains and sets whole:
 every write of the translator and of the kill switch, and every write of the

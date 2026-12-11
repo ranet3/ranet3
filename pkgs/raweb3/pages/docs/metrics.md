@@ -4,7 +4,7 @@
 title: "Metrics"
 description: "The Prometheus series a node exports."
 created: 2026-09-12
-updated: 2026-12-04
+updated: 2026-12-07
 order: 90
 ---
 
@@ -416,10 +416,10 @@ search. [Path MTU](path-mtu.md) describes the search itself.
 [rate limits](path-mtu.md#packets-that-do-not-fit) held back, as the kernel's
 `IcmpOutRateLimitHost` and `IcmpOutRateLimitGlobal` do. `limit="source"` rising
 alone is a sender drawing past its own bucket, such as a flood of expired
-probes, and costs no other sender anything. `limit="node"` rising is answers
-past the node's cap, from many sources at once, and the cap then holds back
-every sender's answers but Packet Too Big and fragmentation needed, which
-neither limit holds back.
+probes, and costs no other sender anything, though that sender's own Packet Too
+Big waits for the bucket too. `limit="node"` rising is answers past the node's
+cap, from many sources at once, and the cap then holds back every sender's
+answers, Packet Too Big and fragmentation needed among them.
 
 ## Babel fragments
 

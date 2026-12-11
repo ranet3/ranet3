@@ -25,7 +25,7 @@ type RouteTable struct {
 	readers   []chan struct{}
 	// mu orders the writers, so each entry takes its flags from the overlay and the egress prefixes in force as it enters
 	// and a change of either flags every entry again with no write lost between
-	mu sync.Mutex
+	mu sync.RWMutex
 	// overlay is the overlay as written, nil where it is not
 	overlay []schema.Prefix
 	// egress is the prefixes cap.egress advertises, masked

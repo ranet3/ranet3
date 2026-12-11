@@ -39,7 +39,7 @@ func openTrace(t testing.TB, m *Mesh, filter TraceFilter, payload, rate int) *Tr
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(feed.Close)
+	t.Cleanup(func() { feed.Close() })
 	return feed
 }
 
@@ -383,6 +383,39 @@ func TestMeshCloseEndsEveryFeed(t *testing.T) {
 		t.Error("a closed mesh opened a feed")
 	}
 	feed.Close()
+}
+
+func TestTraceCloseChoosesFirstCause(t *testing.T) {
+	m := traceMesh(t)
+	feed := openTrace(t, m, TraceFilter{}, 0, control.TraceRateDefault)
+	secondary := openTrace(t, m, TraceFilter{}, 0, control.TraceRateDefault)
+	m.traceMu.Lock()
+	meshDone := make(chan struct{})
+	go func() {
+		m.Close()
+		close(meshDone)
+	}()
+	<-m.closed
+	readerDone := make(chan bool, 1)
+	go func() { readerDone <- feed.Close() }()
+	m.traceMu.Unlock()
+	if !<-readerDone {
+		t.Error("mesh closed before the reader, but the trace recorded the reader")
+	}
+	<-meshDone
+	if !secondary.Close() {
+		t.Error("mesh closed its feed first, but the trace recorded the reader")
+	}
+
+	other := traceMesh(t)
+	reader := openTrace(t, other, TraceFilter{}, 0, control.TraceRateDefault)
+	if reader.Close() {
+		t.Error("reader closed before the mesh, but the trace recorded the mesh")
+	}
+	other.Close()
+	if reader.Close() {
+		t.Error("mesh close changed the reader's earlier reason")
+	}
 }
 
 func TestTraceRefusesWhatItsBoundsLeaveOut(t *testing.T) {

@@ -173,6 +173,13 @@ func (w *NetworkWatch) Health() WatchHealth {
 	return w.health
 }
 
+// Snapshot keeps the network reading and its read health from the same watch update
+func (w *NetworkWatch) Snapshot() (NetworkState, NetworkChange, WatchHealth) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.current, w.last, w.health
+}
+
 // HealthChanged wakes once the reads start or stop failing, a wake not yet taken standing for every one since
 func (w *NetworkWatch) HealthChanged() <-chan struct{} { return w.healthChanged }
 

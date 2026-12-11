@@ -857,7 +857,7 @@ func buildAnswer(raw []byte, version byte, kind answerKind, value int, source ne
 // an untraced answer takes (*Mesh).takeICMPToken itself, and a traced one an answerDraw's take
 type takeAnswer func(m *Mesh, sender netip.Addr) bool
 
-// allowAnswer is the draw an answer to a packet from sender makes through take, on sender's bucket and the node's cap, and on neither for the zero Addr
+// allowAnswer is the draw an answer to a packet from sender makes through take, on sender's bucket and the node's cap, and on the cap alone for the zero Addr
 func (m *Mesh) allowAnswer(take takeAnswer, sender netip.Addr) func() bool {
 	return func() bool { return take(m, sender) }
 }
@@ -922,12 +922,7 @@ func (m *Mesh) answerPrefix(raw []byte) netip.Prefix {
 func (m *Mesh) answerTaking(raw []byte, version byte, kind answerKind, value int, take takeAnswer) TraceOutcome {
 	src, dst := addressesOf(raw, version)
 	route := m.answerPrefix(raw)
-	// packet too big and fragmentation needed draw on no limit, as answerTooBig's do
-	sender := src
-	if kind == answerTooBig {
-		sender = netip.Addr{}
-	}
-	allow := m.allowAnswer(take, sender)
+	allow := m.allowAnswer(take, src)
 	// an answer to a packet this host or a network behind it sent goes into the tun, from the answered packet's destination
 	// the one source every reverse path check of the host takes
 	// the host drops an IPv4 packet from an address of its own, fib_validate_source

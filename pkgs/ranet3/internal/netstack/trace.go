@@ -183,14 +183,25 @@ func (f *TraceFeed) Counts() TraceCounts {
 // Payload is how many bytes of its packet a record of the feed carries at most
 func (f *TraceFeed) Payload() int { return f.c.payload }
 
-// Close takes the feed off the mesh, and is safe to call more than once
-func (f *TraceFeed) Close() {
+// Close takes the feed off the mesh and reports whether mesh shutdown ended it first
+// it is safe to call more than once
+func (f *TraceFeed) Close() bool {
 	f.m.traceMu.Lock()
+	defer f.m.traceMu.Unlock()
 	if current := f.m.tracer.Load(); current != nil {
 		f.m.tracer.Store(current.without(f.c))
 	}
-	f.m.traceMu.Unlock()
-	f.c.end()
+	select {
+	case <-f.c.done:
+	default:
+		select {
+		case <-f.m.closed:
+			f.c.meshClosed = true
+		default:
+		}
+		close(f.c.done)
+	}
+	return f.c.meshClosed
 }
 
 // Trace opens a feed of the records filter selects, at most rate a second, each carrying up to payload bytes of its packet
@@ -242,11 +253,16 @@ func (m *Mesh) TraceClients() int {
 // closeTraces ends every feed once the mesh closes
 func (m *Mesh) closeTraces() {
 	m.traceMu.Lock()
+	defer m.traceMu.Unlock()
 	t := m.tracer.Swap(nil)
-	m.traceMu.Unlock()
 	if t != nil {
 		for _, c := range t.clients {
-			c.end()
+			select {
+			case <-c.done:
+			default:
+				c.meshClosed = true
+				close(c.done)
+			}
 		}
 	}
 }
@@ -298,11 +314,9 @@ type traceClient struct {
 	// queue is never closed, since an emitter may hold the tracer that holds it after the client leaves
 	queue                               chan TraceRecord
 	done                                chan struct{}
-	endOnce                             sync.Once
+	meshClosed                          bool // guarded by traceMu
 	recorded, refusedRate, refusedQueue atomic.Uint64
 }
-
-func (c *traceClient) end() { c.endOnce.Do(func() { close(c.done) }) }
 
 // draw takes one record's room from the rate at now, a burst of one second's worth allowed
 func (c *traceClient) draw(now int64) bool {

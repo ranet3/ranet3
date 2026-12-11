@@ -26,8 +26,8 @@ import (
 // readCountedTable is the filter's nftables backend with its reads and fills
 // counted, a step another writer takes before or after the next fill, and
 // short, which makes the next fill send one range less of each set it
-// changes. Its monitor's wakes never reach Run, as a monitor stopped on a read
-// error leaves them.
+// changes. Its monitor's wakes never reach Run, as none reaches a monitor from
+// a read error until it rejoins.
 type readCountedTable struct {
 	*borderTable
 	reads, fills  atomic.Int32

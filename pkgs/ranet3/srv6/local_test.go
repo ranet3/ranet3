@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -555,24 +556,26 @@ func TestDeliverSpellsMeshOrEgress(t *testing.T) {
 		Deliver Delivery `yaml:"deliver,omitempty" json:"deliver,omitempty" toml:"deliver,omitempty"`
 	}
 	for name, c := range map[string]struct {
-		decode func(string, *holder) error
-		mesh   string
-		egress string
-		other  string
+		decode  func(string, *holder) error
+		written func(string) string
 	}{
-		"toml": {func(s string, h *holder) error { _, err := toml.Decode(s, h); return err }, `deliver = "mesh"`, `deliver = "egress"`, `deliver = "kernel"`},
-		"yaml": {func(s string, h *holder) error { return yaml.Unmarshal([]byte(s), h) }, "deliver: mesh", "deliver: egress", "deliver: kernel"},
-		"json": {func(s string, h *holder) error { return json.Unmarshal([]byte(s), h) }, `{"deliver": "mesh"}`, `{"deliver": "egress"}`, `{"deliver": "kernel"}`},
+		"toml": {func(s string, h *holder) error { _, err := toml.Decode(s, h); return err }, func(s string) string { return fmt.Sprintf("deliver = %q", s) }},
+		"yaml": {func(s string, h *holder) error { return yaml.Unmarshal([]byte(s), h) }, func(s string) string { return fmt.Sprintf("deliver: %q", s) }},
+		"json": {func(s string, h *holder) error { return json.Unmarshal([]byte(s), h) }, func(s string) string { return fmt.Sprintf(`{"deliver": %q}`, s) }},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for written, want := range map[string]Delivery{c.mesh: DeliverMesh, c.egress: DeliverEgress} {
+			for word, want := range map[string]Delivery{"mesh": DeliverMesh, "egress": DeliverEgress} {
+				written := c.written(word)
 				got := holder{Deliver: 7}
 				if err := c.decode(written, &got); err != nil || got.Deliver != want {
 					t.Errorf("%s read as %v (%v), want %v", written, got.Deliver, err, want)
 				}
 			}
-			if err := c.decode(c.other, &holder{}); err == nil || !strings.Contains(err.Error(), `deliver "kernel" is not mesh or egress`) {
-				t.Errorf("%s was not refused by name: %v", c.other, err)
+			for _, word := range []string{"kernel", "Mesh", "EGRESS", " mesh ", "meshy"} {
+				written := c.written(word)
+				if err := c.decode(written, &holder{}); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("deliver %q is not mesh or egress", word)) {
+					t.Errorf("%s was not refused by name: %v", written, err)
+				}
 			}
 		})
 	}
@@ -596,7 +599,7 @@ func TestBehaviorSpellsItselfAsRFC8986Does(t *testing.T) {
 			t.Errorf("ParseBehavior(%q) = %v (%v), want %v", name, got, err, want)
 		}
 	}
-	for _, name := range []string{"", "End.DT4", "End.X", "uN"} {
+	for _, name := range []string{"", "End.DT4", "End.X", "uN", "End.DT460", "End.DT46x", "End x", "Ender"} {
 		if _, err := ParseBehavior(name); err == nil {
 			t.Errorf("ParseBehavior(%q) was accepted", name)
 		}

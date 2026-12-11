@@ -128,6 +128,9 @@ A peer is named by its path, by org/name:serial, by org/name or by name.`,
 				if !ok {
 					return unwatched(cmd, fmt.Errorf("--attr takes key=value, not %q", attr))
 				}
+				if _, exists := query.Attrs[key]; exists {
+					return unwatched(cmd, fmt.Errorf("--attr repeats key %q", key))
+				}
 				query.Attrs[key] = value
 			}
 			// read the whole recorder so an event between this start and the subscription is not lost

@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-12-03
+updated: 2026-12-07
 order: 50
 ---
 
@@ -1804,7 +1804,9 @@ kernel exit's on Linux:
 | `egress translator started`                                                   | info  | the translator starts, with the tun as `interface` and whether the node holds an egress segment as `steered`                                                                                                                                                     |
 | `egress ready`                                                                | info  | a family went ready, or was ready at the exit's first pass, with `family`                                                                                                                                                                                        |
 | `egress not ready`                                                            | warn  | a family stopped being ready, or was not ready at the exit's first pass, with `family` and the reason as `detail`                                                                                                                                                |
-| `stopped reading nf_tables notifications`                                     | warn  | a read of the notification socket failed, with `table`, `chains` and `err`, after which another writer's change waits for the next sweep                                                                                                                         |
+| `nf_tables notification read failed, reconnecting`                            | warn  | a read of the translator's notification socket failed, with `table`, `chains` and `err`, and the monitor subscribes again, whose rejoin wakes a pass that reads what another writer changed meanwhile                                                            |
+| `nf_tables notification subscription failed, retrying`                        | warn  | the monitor's subscription after a read error failed, with `table`, `chains` and `err`, and it tries again after twice the last wait, 5 seconds at most                                                                                                          |
+| `nf_tables chain handles unread after a loss, reconnecting`                   | warn  | after lost notifications the monitor could not read the handles of the translator's chains, with `table`, `chains` and `err`, and subscribes again as after a read error                                                                                         |
 | `egress rules installed`                                                      | info  | a pass wrote the chains                                                                                                                                                                                                                                          |
 | `egress advertisement changed`                                                | warn  | the announced prefixes changed after the first pass                                                                                                                                                                                                              |
 | `egress is sharing the source translation hook with another writer`           | warn  | a new chain appears at the same hook, once each                                                                                                                                                                                                                  |

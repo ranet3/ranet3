@@ -368,22 +368,20 @@ func emptyBuckets(tb testing.TB, m *Mesh) {
 	capHolding(m, 0)
 }
 
-// stillLimited fails unless an answer of another kind, to a source with a full bucket, is withheld by the node's cap
-func stillLimited(tb testing.TB, m *Mesh) {
+// stillLimited fails unless one more answer is withheld by the spent cap, beside prior withheld answers
+func stillLimited(tb testing.TB, m *Mesh, prior int) {
 	tb.Helper()
 	if m.takeICMPToken(freshSource(0)) {
 		tb.Error("an answer to a fresh source went out past the spent cap")
 	}
-	if source, node := m.ICMPWithheld(); source != 0 || node != 1 {
-		tb.Errorf("the limits withheld %d answers by source and %d by the node's cap, want only the last answer withheld, by the cap", source, node)
+	if source, node := m.ICMPWithheld(); source != 0 || node != uint64(prior+1) {
+		tb.Errorf("the limits withheld %d answers by source and %d by the node's cap, want 0 and %d", source, node, prior+1)
 	}
 }
 
-// RFC 4443 section 2.4 (f): "an IPv6 node MUST limit the rate of ICMPv6 error messages it originates", from which packet too big and fragmentation needed depart as Linux's icmpv4_mask_allow and default icmpv6 ratemask do
-// a waypoint answers every segment too large for the session to its next segment, a flood of them carrying IPv6 and IPv4 with DF in turn from sources whose buckets other errors emptied, with the node's cap spent too
-// no limit withholds any of them, while an answer of another kind stays withheld
-// and each answer goes to the source of the packet the segment carries rather than to the node that steered it
-func TestSegmentsPastTheirNextSessionAreAnsweredPastEveryLimit(t *testing.T) {
+// an exhausted node cap withholds every ICMP error, including Packet Too Big and fragmentation needed
+// a waypoint drops segments too large for their next session without sending another answer
+func TestSegmentsPastTheirNextSessionAreWithheldByNodeCap(t *testing.T) {
 	const flood = 64
 	after := segAddr("3fff:b:0:206::1")
 	session, next := sessionOf(t, srv6.MinimumIPv6MTU+srv6.Overhead(2))
@@ -398,23 +396,10 @@ func TestSegmentsPastTheirNextSessionAreAnsweredPastEveryLimit(t *testing.T) {
 		t.Fatalf("%d segments reached the tun", len(left))
 	}
 	answers := sender.packets(t)
-	if len(answers) != flood {
-		t.Errorf("%d segments past their next session were answered %d times past every limit, want each one", flood, len(answers))
+	if len(answers) != 0 {
+		t.Errorf("%d segments past their next session drew %d answers on a spent cap, want none", flood, len(answers))
 	}
-	stillLimited(t, m)
-	to4 := 0
-	for i, answer := range answers {
-		_, to, _ := packet.Addrs(answer)
-		if to != tooBigSource[4] && to != tooBigSource[6] {
-			t.Errorf("answer %d goes to %s, want the source of the packet the segment carries", i, to)
-		}
-		if to.Is4() {
-			to4++
-		}
-	}
-	if to4 != flood/2 {
-		t.Errorf("%d of %d answers carry fragmentation needed, want half, since the families take turns", to4, len(answers))
-	}
+	stillLimited(t, m, flood)
 	if sent := next.packets(t); len(sent) != 0 {
 		t.Errorf("%d of %d segments past their next session went on to it", len(sent), flood)
 	}
@@ -423,6 +408,38 @@ func TestSegmentsPastTheirNextSessionAreAnsweredPastEveryLimit(t *testing.T) {
 	}
 	if got := m.TooBigAnswered(); got != uint64(len(answers)) {
 		t.Errorf("the waypoint counted %d answers sent, want the %d its sources were sent", got, len(answers))
+	}
+}
+
+// a member can forge the carried packet's source to send Packet Too Big to another member
+// even without a validated source, the node's remaining cap bounds the reflected answers
+func TestForgedInnerSourceCannotReflectUnboundedPacketTooBig(t *testing.T) {
+	const flood = 64
+	after := segAddr("3fff:b:0:206::1")
+	session, next := sessionOf(t, srv6.MinimumIPv6MTU+srv6.Overhead(2))
+	m, target := waypointOf(t, after, session)
+	capHolding(m, icmpSourceBurst)
+	attacker := (&recordingPeer{}).peer(t, "attacker")
+	inner := udpPacket(tooBigSource[6], tooBigDestination[6], DefaultMTU, false)
+	batch := make([][]byte, flood)
+	for i := range batch {
+		batch[i] = steeredThrough(t, inner, after)
+	}
+	if left, _ := m.applySegments(framed(batch...), DefaultMTU, attacker, nil); len(left) != 0 {
+		t.Fatalf("%d oversized segments reached the tun", len(left))
+	}
+	answers := target.packets(t)
+	if len(answers) != icmpSourceBurst {
+		t.Fatalf("%d forged segments reflected %d answers, want the node's remaining %d", flood, len(answers), icmpSourceBurst)
+	}
+	for _, answer := range answers {
+		checkAnswer(t, answer, inner, srv6.MinimumIPv6MTU, thisWaypoint)
+	}
+	if sent := next.packets(t); len(sent) != 0 {
+		t.Errorf("%d oversized segments reached the next peer", len(sent))
+	}
+	if source, node := m.ICMPWithheld(); source != 0 || node != flood-icmpSourceBurst {
+		t.Errorf("the limits withheld %d by source and %d by node, want 0 and %d", source, node, flood-icmpSourceBurst)
 	}
 }
 
@@ -475,8 +492,7 @@ func TestTooBigAnswerCountsOnlyOnceQueued(t *testing.T) {
 
 // a packet a segment too large for its next session carries, from a host behind an entry of this node's own that counts as no default, is answered into the tun from its destination
 // in either family and whatever router-id the node holds, as the forwarding decision answers that host
-// with packet too big and fragmentation needed past every limit, and the parameter problem for options the cut refuses within the bucket of the packet's source and the node's cap
-// so a burst of one more such segment than a bucket holds, from one host, gets a size answer each, or as many parameter problems as the source's bucket holds, whatever the destination's holds
+// packet too big, fragmentation needed and a parameter problem for refused options draw on the packet source's bucket and the node's cap
 // each answer counts among the waypoint's answers, and a size answer among those to packets past their session
 // a host only this node's own default reaches, or one under a hold, gets none, since no session leads back to it either
 func TestSegmentCarryingAPacketOfAHostOfThisNodeIsAnsweredIntoTheTun(t *testing.T) {
@@ -504,12 +520,13 @@ func TestSegmentCarryingAPacketOfAHostOfThisNodeIsAnsweredIntoTheTun(t *testing.
 	for _, family := range []int{4, 6} {
 		inner, kind := packets[family], sizeKind[family]
 		cases = append(cases,
-			burst{name: fmt.Sprintf("ipv%d", family), family: family, inner: inner, kind: kind, answers: icmpSourceBurst + 1, tooBig: icmpSourceBurst + 1},
-			burst{name: fmt.Sprintf("ipv%d and a router-id of each family", family), family: family, inner: inner, held: true, kind: kind, answers: icmpSourceBurst + 1, tooBig: icmpSourceBurst + 1},
+			burst{name: fmt.Sprintf("ipv%d", family), family: family, inner: inner, kind: kind, answers: icmpSourceBurst, withheld: 1, tooBig: icmpSourceBurst},
+			burst{name: fmt.Sprintf("ipv%d and a router-id of each family", family), family: family, inner: inner, held: true, kind: kind, answers: icmpSourceBurst, withheld: 1, tooBig: icmpSourceBurst},
 			burst{name: fmt.Sprintf("ipv%d, only this node's own default reaching the host", family), family: family, inner: inner, own: everyone[family], kind: kind},
 			burst{name: fmt.Sprintf("ipv%d, the host under a hold", family), family: family, inner: inner, value: Unreachable, kind: kind},
 		)
 	}
+	cases = append(cases, burst{name: "ipv6, the source's bucket spent", family: 6, inner: packets[6], spent: tooBigSource[6], kind: sizeKind[6], withheld: icmpSourceBurst + 1})
 	cases = append(cases,
 		burst{name: "ipv4 without DF, its options refused", family: 4, inner: misframed, kind: 12, answers: icmpSourceBurst, withheld: 1},
 		burst{name: "ipv4 without DF, its options refused, the destination's bucket spent", family: 4, inner: misframed, spent: tooBigDestination[4], kind: 12, answers: icmpSourceBurst, withheld: 1},
@@ -637,21 +654,25 @@ func TestSegmentPastItsNextSessionNamingNoPacketIsAnsweredAboutItself(t *testing
 
 // a segment too large for its next session that names no packet, from a source behind an entry of this node's own that counts as no default, is answered about itself into the tun
 // from its destination as End rewrote it, the next segment, whatever router-id the node holds, as the forwarding decision answers a packet of this host
+// a spent source bucket withholds it even while the node's cap holds answers
 // a source only this node's own default reaches, or one under a hold, gets none, since no session leads back to it either
 func TestSegmentNamingNoPacketFromAHostOfThisNodeIsAnsweredIntoTheTun(t *testing.T) {
 	after := segAddr("3fff:b:0:206::1")
 	mtu := srv6.MinimumIPv6MTU + srv6.Overhead(2)
 	for _, c := range []struct {
-		name    string
-		own     netip.Prefix
-		value   *Peer
-		held    bool
-		answers int
+		name     string
+		own      netip.Prefix
+		value    *Peer
+		held     bool
+		answers  int
+		spent    bool
+		withheld uint64
 	}{
-		{"a source of this node's own", hostPrefix(steeredFrom), Local, false, 1},
-		{"a source of this node's own and an ipv6 router-id", hostPrefix(steeredFrom), Local, true, 1},
-		{"a source only this node's own default reaches", segPrefix("::/0"), Local, false, 0},
-		{"a source under a hold", hostPrefix(steeredFrom), Unreachable, false, 0},
+		{"a source of this node's own", hostPrefix(steeredFrom), Local, false, 1, false, 0},
+		{"a source of this node's own and an ipv6 router-id", hostPrefix(steeredFrom), Local, true, 1, false, 0},
+		{"a source whose bucket is spent", hostPrefix(steeredFrom), Local, false, 0, true, 1},
+		{"a source only this node's own default reaches", segPrefix("::/0"), Local, false, 0, false, 0},
+		{"a source under a hold", hostPrefix(steeredFrom), Unreachable, false, 0, false, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			session, next := sessionOf(t, mtu)
@@ -660,6 +681,9 @@ func TestSegmentNamingNoPacketFromAHostOfThisNodeIsAnsweredIntoTheTun(t *testing
 			m.setDevice(dev)
 			m.SetAnswerSources(holding(map[int]bool{6: c.held}))
 			m.Routes.Set(netip.Prefix{}, c.own, c.value)
+			if c.spent {
+				spend(t, m, steeredFrom)
+			}
 			outer := steeredThrough(t, udpPacket(tooBigSource[6], tooBigDestination[6], DefaultMTU, false), after)
 			// no next header, RFC 8200 section 4.7, so nothing behind the routing header is a packet with a source to tell
 			outer[40] = 59
@@ -676,6 +700,9 @@ func TestSegmentNamingNoPacketFromAHostOfThisNodeIsAnsweredIntoTheTun(t *testing
 			}
 			for _, answer := range answers {
 				checkICMPv6(t, answer, rewritten, after, 2, 0, uint32(mtu))
+			}
+			if bySource, byNode := m.ICMPWithheld(); bySource != c.withheld || byNode != 0 {
+				t.Errorf("the limits withheld %d answers by source and %d by the node's cap, want %d and 0", bySource, byNode, c.withheld)
 			}
 			if back, sent := sender.packets(t), next.packets(t); len(back)+len(sent) != 0 {
 				t.Errorf("%d answers went back through the mesh and %d segments went on, want none", len(back), len(sent))
@@ -837,10 +864,8 @@ func TestBatchCutsEveryReadIntoTheStorageOfItsFirst(t *testing.T) {
 	}
 }
 
-// no limit holds back the answers to packets read off the tun past their session, as RFC 4443 section 2.4 (f) departs for them in Linux
-// a read full of them, IPv6 and IPv4 with DF in turn from sources whose buckets other errors emptied, with the node's cap spent too, gets an answer for each
-// while an answer of another kind stays withheld, and nothing reaches the peer
-func TestPacketsPastTheirSessionAreAnsweredPastEveryLimit(t *testing.T) {
+// a read of oversized packets after the node's cap is spent gets no ICMP answers, and nothing reaches the peer
+func TestPacketsPastTheirSessionAreWithheldByNodeCap(t *testing.T) {
 	const flood = 64
 	dev := &recordingDevice{writes: make(chan recordedWrite, flood)}
 	m := &Mesh{Name: "test0", Routes: NewRouteTable(), closed: make(chan struct{})}
@@ -862,10 +887,10 @@ func TestPacketsPastTheirSessionAreAnsweredPastEveryLimit(t *testing.T) {
 	fill(b, packets...)
 	m.classify(b)
 	answered := len(dev.writes)
-	if answered != flood {
-		t.Errorf("%d packets past their session were answered %d times past every limit, want each one", flood, answered)
+	if answered != 0 {
+		t.Errorf("%d packets past their session drew %d answers on a spent cap, want none", flood, answered)
 	}
-	stillLimited(t, m)
+	stillLimited(t, m, flood)
 	if got := m.TooBigAnswered(); got != uint64(answered) {
 		t.Errorf("the mesh counted %d answers, want the %d it wrote into the tun", got, answered)
 	}

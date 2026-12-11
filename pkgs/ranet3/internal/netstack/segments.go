@@ -187,14 +187,18 @@ type SegmentCounters struct {
 }
 
 func (m *Mesh) SegmentCounters() SegmentCounters {
+	return m.readSegmentCounters(m.segmentsAnswered.Load, m.segmentsDropped.Load)
+}
+
+func (m *Mesh) readSegmentCounters(loadAnswered, loadDropped func() uint64) SegmentCounters {
 	return SegmentCounters{
 		Forwarded: m.segmentsForwarded.Load(),
 		Delivered: m.segmentsDelivered.Load(),
-		Dropped:   m.segmentsDropped.Load(),
+		Answered:  loadAnswered(),
+		Dropped:   loadDropped(),
 		Steered:   m.segmentsSteered.Load(),
 		Unsteered: m.segmentsUnsteered.Load(),
 		Unrouted:  m.segmentsUnrouted.Load(),
-		Answered:  m.segmentsAnswered.Load(),
 		Egressed:  m.segmentsEgressed.Load(),
 		Refused:   m.segmentsRefused.Load(),
 		NotReady:  m.segmentsNotReady.Load(),
@@ -779,10 +783,10 @@ func (m *Mesh) answerCarried(inner []byte, kind answerKind, fault, mtu int, to e
 // it comes from sid, whatever router-id the node holds, since RFC 4443 section 2.2 (a) has an answer come from the address its packet was sent to
 // sid is that address where the segment arrived, and where its list names two SIDs of this node in a row sid is the second, an address of this node too
 // an answer into the tun comes from the segment's destination as End rewrote it instead, as answersIntoTun says
-// the builder draws through take, on no limit, as every packet too big does
+// the builder draws through take, under the segment source's bucket and the node's cap
 func (m *Mesh) answerSegmentTooBig(segment *forwardedSegment, mtu int, take takeAnswer) ([]byte, endAnswer) {
-	allow := m.allowAnswer(take, netip.Addr{})
 	src, dst := addressesOf(segment.raw, 6)
+	allow := m.allowAnswer(take, src)
 	if m.answersIntoTun(src, dst) {
 		return srv6.PacketTooBig(segment.raw, dst, mtu, allow), endAnswer{source: dst, tun: true}
 	}
@@ -837,7 +841,7 @@ func carriedPacket(raw []byte, srh int) (int, bool) {
 }
 
 // answerTooBig answers inner, a packet larger than mtu, the largest its next link carries
-// IPv6 with packet too big and IPv4 with DF with fragmentation needed, which no limit holds back
+// IPv6 with packet too big and IPv4 with DF with fragmentation needed, under the packet source's bucket and the node's cap
 // cut reports IPv4 without DF, which a router cuts into fragments rather than answers
 // the answer comes from source, a tun read's destination or what answerFrom says for a packet End answers, an IPv4 one with ttl
 // the builder draws through take
@@ -846,7 +850,8 @@ func (m *Mesh) answerTooBig(inner []byte, mtu int, source netip.Addr, ttl uint8,
 	if !unfragmentable(inner, version) {
 		return nil, true
 	}
-	allow := m.allowAnswer(take, netip.Addr{})
+	sender, _ := addressesOf(inner, version)
+	allow := m.allowAnswer(take, sender)
 	if version == 6 {
 		return srv6.PacketTooBig(inner, source, mtu, allow), false
 	}
@@ -963,7 +968,6 @@ func (m *Mesh) sendThrough(peer *Peer, raw []byte, nextHeader byte) bool {
 }
 
 // takeICMPToken reports whether this node may send one more ICMP error to sender, the source of the packet it answers
-// sender is the zero Addr for packet too big and fragmentation needed, which no limit holds back
 func (m *Mesh) takeICMPToken(sender netip.Addr) bool {
 	now := int64(time.Since(m.segmentsStarted))
 	verdict := m.icmpLimit.take(now, sender)

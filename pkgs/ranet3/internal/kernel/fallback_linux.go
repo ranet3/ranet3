@@ -380,6 +380,8 @@ var fallbackScope = func() nftables.Scope {
 type fallbackWatch struct {
 	conn    *nftables.Conn
 	monitor *nftables.Monitor
+	// reading is monitor's Reading
+	reading func() (uint64, bool)
 	rec     switchRecord
 	stop    chan struct{}
 	done    chan struct{}
@@ -389,18 +391,20 @@ type fallbackWatch struct {
 }
 
 // liveRecord is the open watch's record, nil where no watch is open or its
-// monitor has stopped, which no pass opens again while the switch is asked for
+// monitor is not reading, while no other writer's change would reach the
+// record, and moved where the monitor stopped since the last look, so that the
+// first pass after it reads again reads the switch whether or not the
+// monitor's wakes of the stop have reached the record
 func (p *netlinkPlatform) liveRecord() *switchRecord {
 	w := p.fallback
 	if w == nil {
 		return nil
 	}
-	select {
-	case <-w.monitor.Done():
+	state, reading := w.reading()
+	if !reading {
 		return nil
-	default:
-		return &w.rec
 	}
+	return w.rec.at(state)
 }
 
 // watchFallback is the socket the switch is written through, opening it with
@@ -418,7 +422,7 @@ func (p *netlinkPlatform) watchFallback() (*nftables.Conn, error) {
 		_ = conn.Close()
 		return nil, err
 	}
-	w := &fallbackWatch{conn: conn, monitor: monitor, stop: make(chan struct{}), done: make(chan struct{})}
+	w := &fallbackWatch{conn: conn, monitor: monitor, reading: monitor.Reading, stop: make(chan struct{}), done: make(chan struct{})}
 	go w.forward(monitor.Changed(), monitor.Missed(), p.monitor.wake)
 	p.fallback = w
 	return conn, nil

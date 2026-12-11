@@ -12,12 +12,14 @@ import (
 )
 
 // watchedKernel is the fake with a monitor watching its switch: rec is the
-// record the monitor reports to, stopped a monitor no longer reading, reads
+// record the monitor reports to, stopped a monitor no longer reading, state
+// the monitor's count of stops and returns, reads
 // counts the reads of the switch, and during runs inside each read
 type watchedKernel struct {
 	*fakeKernel
 	rec     *switchRecord
 	stopped bool
+	state   uint64
 	reads   int
 	during  func()
 }
@@ -34,7 +36,7 @@ func (k *watchedKernel) liveRecord() *switchRecord {
 	if k.stopped {
 		return nil
 	}
-	return k.rec
+	return k.rec.at(k.state)
 }
 
 // readingTriggers is every trigger of Run but the two a route change alone wakes a pass for
@@ -96,7 +98,8 @@ func (k *watchedKernel) pass(r *Reconciler, trigger string) (int, error) {
 // A pass woken by a route change alone reads the switch only where the
 // switch's monitor reported a change or a loss since the last read began, its
 // sets moved, the last read did not find it as written or the monitor
-// stopped, and every pass woken otherwise reads it
+// stopped or stopped since the last pass, and every pass woken otherwise reads
+// it
 func TestFallbackReadOnlyWhereSomethingItReadsMayHaveMoved(t *testing.T) {
 	for _, step := range []struct {
 		name    string
@@ -110,6 +113,8 @@ func TestFallbackReadOnlyWhereSomethingItReadsMayHaveMoved(t *testing.T) {
 		// the read finds the switch holding the old sets, so the pass writes it and reads it again
 		{"the switch's sets moved", func(_ *watchedKernel, n *hostNetwork) { n.set(recordMovedHost) }, "mesh", 2},
 		{"the switch's monitor stopped", func(k *watchedKernel, _ *hostNetwork) { k.stopped = true }, "mesh", 1},
+		// as a stop and a return whose wakes have not reached the record yet
+		{"the switch's monitor stopped and reads again", func(k *watchedKernel, _ *hostNetwork) { k.state += 2 }, "mesh", 1},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			reconciler, watched, network := watchedHarness(t)

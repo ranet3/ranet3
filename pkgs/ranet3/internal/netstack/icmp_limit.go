@@ -22,10 +22,8 @@ var icmpSeed = func() [2]uint64 {
 	return [2]uint64{binary.LittleEndian.Uint64(seed[:8]), binary.LittleEndian.Uint64(seed[8:])}
 }()
 
-// icmpLimit decides which of the ICMP errors this node would send go out, as the kernel's icmp_global_allow and inet_peer_xrlim_allow decide
-// every answer but packet too big and fragmentation needed draws one from the node's cap and one from the bucket of its offending packet's source
-// so one source's flood of expired or refused packets spends its own bucket
-// packet too big and fragmentation needed draw on neither, as icmpv4_mask_allow and the default icmpv6 ratemask leave them out of both
+// icmpLimit decides which ICMP errors this node sends, with a cap for every error and a bucket for each valid source
+// an answer without a valid source draws only from the cap
 // the sources lie in shards by a seeded mix of their address, each with its own lock, order and share of the table, and the cap takes no lock
 // a draw holds at most one shard's lock and takes no other
 // the zero value holds no source and a full cap
@@ -117,11 +115,14 @@ func (c *icmpCap) spend(now int64) bool {
 }
 
 // take decides whether an answer to a packet from source may go out at now, nanoseconds on a monotonic clock, spends its cost if so and counts it if not
-// source is the zero Addr for packet too big and fragmentation needed, which no limit holds back
+// an invalid source draws on the node's cap without creating a source bucket
 // the cap is read first and with no lock, so a draw it withholds waits for nothing and spends nothing of its source's bucket
 // such a draw counts on the shard its clock reading picks, so it computes no mix of its address
 func (l *icmpLimit) take(now int64, source netip.Addr) icmpVerdict {
 	if !source.IsValid() {
+		if !l.node.spend(now) {
+			return l.counter(now).withhold(icmpByNode)
+		}
 		return icmpAllowed
 	}
 	if _, _, ok := l.node.holds(now); !ok {

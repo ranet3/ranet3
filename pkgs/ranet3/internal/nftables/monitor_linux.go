@@ -71,9 +71,11 @@ func (s Scope) set(name string) bool { return slices.Contains(s.Sets, name) }
 // no other transaction's interleaves and ends the run with NFT_MSG_NEWGEN.
 // Changed wakes at that message, once the change is whole, so once for each
 // transaction whose change to the scope it reads. Missed wakes at each loss,
-// an overflow, a datagram it cannot parse or a read error. A read error
-// reopens the subscription, and Missed wakes again after rejoining so a
-// change during the gap is read back. A loss may take a transaction's end,
+// an overflow, a datagram it cannot parse or a read error. Reading is false
+// from each loss until the read that ends it has read the handles again, and
+// from a read error until the rejoin. A read error reopens the subscription,
+// and Missed wakes again after rejoining so a change during the gap is read
+// back. A loss may take a transaction's end,
 // so it wakes Changed as well for a change read before it. An overflow
 // congests the socket: the kernel reports it ahead of the datagrams still
 // queued and drops every datagram it sends until a read leaves the queue
@@ -100,6 +102,10 @@ type Monitor struct {
 	done    chan struct{}
 	stop    chan struct{}
 	closing atomic.Bool
+	// state counts each stop of reading and each return to it, odd from a loss
+	// or a read error until the monitor has read the handles again on a
+	// subscription that has lost nothing since, and only run writes it
+	state atomic.Uint64
 	// dump is run's own socket for reading the handles, opened where owner was
 	// so it is in owner's namespace, as only the owner's goroutine uses owner
 	dump    *Conn
@@ -178,6 +184,7 @@ func (m *Monitor) subscribe() error {
 // reconnect closes the subscription and rejoins with bounded exponential
 // delay, then wakes Missed, and reports false once Close stops it
 func (m *Monitor) reconnect() bool {
+	m.lapse()
 	m.unsubscribe()
 	delay := monitorRetryMin
 	for {
@@ -190,6 +197,7 @@ func (m *Monitor) reconnect() bool {
 		}
 		err := m.rejoin()
 		if err == nil {
+			m.resume()
 			notify(m.missed)
 			return true
 		}
@@ -264,6 +272,28 @@ func (m *Monitor) Changed() <-chan struct{} { return m.changed }
 
 func (m *Monitor) Missed() <-chan struct{} { return m.missed }
 
+// Reading is whether another writer's change to the scope reaches Changed now,
+// false from a loss or a read error until the monitor has read the handles
+// again on a subscription that lost nothing since, and from Close, with a count
+// that moves at each stop and each return, so that an owner finding it moved
+// knows the monitor read nothing for a while
+func (m *Monitor) Reading() (uint64, bool) {
+	state := m.state.Load()
+	return state, state%2 == 0 && !m.closing.Load()
+}
+
+func (m *Monitor) lapse() {
+	if state := m.state.Load(); state%2 == 0 {
+		m.state.Store(state + 1)
+	}
+}
+
+func (m *Monitor) resume() {
+	if state := m.state.Load(); state%2 == 1 {
+		m.state.Store(state + 1)
+	}
+}
+
 // Done is closed once the monitor has stopped reading at Close, after which
 // nothing wakes Changed or Missed
 func (m *Monitor) Done() <-chan struct{} { return m.done }
@@ -281,9 +311,12 @@ func (m *Monitor) run() {
 		}
 		pending = false
 	}
+	// a loss stops the reading before it wakes the owner, whose pass then
+	// finds it stopped
 	loss := func() {
 		end()
 		lost = true
+		m.lapse()
 		notify(m.missed)
 	}
 	for {
@@ -296,6 +329,7 @@ func (m *Monitor) run() {
 				// this read ended the congestion, so a dump now finds every chain a
 				// lost notification named
 				if err := m.refresh(); err == nil {
+					m.resume()
 					notify(m.missed)
 				} else {
 					slog.Warn("nf_tables chain handles unread after a loss, reconnecting", "table", Table, "chains", m.scope.Chains, "err", err)

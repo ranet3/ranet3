@@ -4,7 +4,7 @@
 title: "Segment routing"
 description: "Segment routing and steering, done in this process rather than in the kernel."
 created: 2026-09-21
-updated: 2026-12-04
+updated: 2026-12-07
 order: 60
 ---
 
@@ -145,8 +145,8 @@ answer. A SID's answer goes back only through the session the mesh routes its
 destination to, and only while that session is open and has room for it, so none
 reaches a source this node's own route reaches, this host or a network behind
 it, but the answers to a segment larger than its next session that
-[waypoints](#waypoints-and-packet-size) write into the tun. Each answer but
-Packet Too Big and fragmentation needed, which draw on none, draws on the
+[waypoints](#waypoints-and-packet-size) write into the tun. Each answer, Packet
+Too Big and fragmentation needed among them, draws on the
 [ICMP rate limits](path-mtu.md#packets-that-do-not-fit), and no answer goes to a
 packet no ICMP error may answer, as [waypoints](#waypoints-and-packet-size)
 describe. [Protocol deviations](design/protocol-deviations.md#icmp-answers) list
@@ -439,13 +439,15 @@ Time Exceeded, Parameter Problem and Destination Unreachable a refused segment
 gets count against the bucket of the outer source, the node that steered the
 packet, and against the node's cap. A Parameter Problem for options that cannot
 be read answers the packet the segment carries, and counts against the bucket of
-that packet's source and against the cap. Packet Too Big and fragmentation
-needed count against neither. A packet no ICMP error may answer, or one to a
-multicast group, counts against neither. `status` counts a segment answered or
-dropped this way among the dropped, each answer among the answered, and each
-fragment of a cut segment among the forwarded once its session takes it, or
-among the dropped where the session's budget refuses it or the session closes.
-The log reports a dropped segment at most once every 30 seconds.
+that packet's source and against the cap. A Packet Too Big or fragmentation
+needed counts against the bucket of the segment's outer source when it answers
+the segment, of the carried packet's source when it answers that packet, and
+against the cap. A packet no ICMP error may answer, or one to a multicast group,
+counts against neither. `status` counts a segment answered or dropped this way
+among the dropped, each answer among the answered, and each fragment of a cut
+segment among the forwarded once its session takes it, or among the dropped
+where the session's budget refuses it or the session closes. The log reports a
+dropped segment at most once every 30 seconds.
 
 No node fragments the outer packet of a steered packet. What does not fit the
 session it leaves by is answered, cut or dropped as above. The answer names what

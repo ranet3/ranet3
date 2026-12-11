@@ -66,6 +66,35 @@ func TestTraceIsRecordedAsItOpensAndCloses(t *testing.T) {
 	verbGolden(t, "events-trace.txt", []byte(out.String()))
 }
 
+func TestTraceCloseRecordsFirstCause(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		meshFirst bool
+		want      string
+	}{
+		{"reader first", false, "the reader left"},
+		{"mesh first", true, traceStopping},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, bus := traceClient(t)
+			trace, err := c.openTrace(t.Context(), control.TraceQuery{Rate: control.TraceRateMin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.meshFirst {
+				trace.feed.Close()
+				<-trace.feed.Done()
+			}
+			c.Mesh.Close()
+			trace.Close("the reader left")
+			ended := recorded(bus, "control.trace.ended")
+			if len(ended) != 1 || ended[0].Attrs["reason"] != tc.want {
+				t.Errorf("trace end = %v, want reason %q", ended, tc.want)
+			}
+		})
+	}
+}
+
 // a record's wire form carries each of its fields under its own name
 func TestTracePacketCarriesEveryField(t *testing.T) {
 	record := netstack.TraceRecord{

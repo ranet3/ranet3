@@ -8,6 +8,7 @@ package kernel
 import (
 	"context"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,9 +104,10 @@ func TestFallbackOverrunHasThePassesReadUntilTheDrainAndOneAfter(t *testing.T) {
 // watchedSwitch is a reconciler under fallback none on its own platform
 // whose switch a monitor watches, running past its first pass, where the
 // periodic pass takes an hour, with the mesh's routes it reads, a socket of
-// the test's own to write the table through and whether the switch reads
-// back as written through that socket
-func watchedSwitch(t *testing.T, device, uplink string) (*netlinkPlatform, *netstack.RouteTable, *nftables.Conn, func() bool) {
+// the test's own to write the table through, whether the switch reads back as
+// written through that socket, and a flag that has the monitor read again
+// with its count moved, as after a stop the record heard nothing of
+func watchedSwitch(t *testing.T, device, uplink string) (*netlinkPlatform, *netstack.RouteTable, *nftables.Conn, func() bool, *atomic.Bool) {
 	t.Helper()
 	plat := rootRulePlatform(t, device)
 	if err := netnstest.BringUp(device); err != nil {
@@ -117,6 +119,15 @@ func watchedSwitch(t *testing.T, device, uplink string) (*netlinkPlatform, *nets
 	plat.retable(tbl)
 	if _, err := plat.watchFallback(); err != nil {
 		t.Fatal(err)
+	}
+	returned := new(atomic.Bool)
+	reading := plat.fallback.reading
+	plat.fallback.reading = func() (uint64, bool) {
+		state, ok := reading()
+		if returned.Load() {
+			return state + 2, true
+		}
+		return state, ok
 	}
 	routes := netstack.NewRouteTable()
 	reconciler := newReconciler(tbl, rt, tbl.Assigned(nil), routes, plat)
@@ -150,14 +161,15 @@ func watchedSwitch(t *testing.T, device, uplink string) (*netlinkPlatform, *nets
 	waitFor(t, written)
 	// the pass the start's own address writes wake has run by then
 	time.Sleep(secondPassWindow)
-	return plat, routes, other, written
+	return plat, routes, other, written, returned
 }
 
-// With the switch's monitor stopped, as a read error other than an overflow
-// stops it, another writer's flush of the switch's chain wakes no pass, and the
-// next pass a route change alone wakes reads the switch and writes it back
-func TestNetlinkFallbackStoppedMonitorLeavesEveryPassReading(t *testing.T) {
-	plat, routes, other, written := watchedSwitch(t, "ranetrec0", "ranetrup0")
+// With the switch's monitor not reading, as from a read error until it
+// rejoins, another writer's flush of the switch's chain wakes no pass, and the
+// next pass a route change alone wakes reads the switch and writes it back.
+// Close stands in for the read error, as a closed monitor reads nothing either
+func TestNetlinkFallbackMonitorNotReadingLeavesEveryPassReading(t *testing.T) {
+	plat, routes, other, written, _ := watchedSwitch(t, "ranetrec0", "ranetrup0")
 	if err := plat.fallback.monitor.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -166,8 +178,33 @@ func TestNetlinkFallbackStoppedMonitorLeavesEveryPassReading(t *testing.T) {
 	}
 	time.Sleep(secondPassWindow)
 	if written() {
-		t.Fatal("a pass wrote the flushed chain back with the switch's monitor stopped, so something else woke it")
+		t.Fatal("a pass wrote the flushed chain back with the switch's monitor not reading, so something else woke it")
 	}
+	routes.Set(netip.Prefix{}, prefix("2001:db8:1::/48"), nil)
+	changed := time.Now()
+	waitFor(t, written)
+	if took := time.Since(changed); took > fallbackRestoreBudget {
+		t.Errorf("the flushed chain took %s to be written back after the route change, want at most %s", took, fallbackRestoreBudget)
+	}
+}
+
+// A monitor back from a stop has the next pass a route change alone wakes read
+// the switch, and write back a flush of its chain by another writer, where
+// none of the monitor's wakes of the stop reached the record. The closed
+// monitor wakes nothing, and the flag has it read again with its count moved
+func TestNetlinkFallbackMonitorBackFromAStopHasTheNextPassRead(t *testing.T) {
+	plat, routes, other, written, returned := watchedSwitch(t, "ranetret0", "ranetretup0")
+	if err := plat.fallback.monitor.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Batch([]nftables.Request{nftables.Chain{Table: nftables.Table, Name: fallbackChain.Name}.Flush(unix.NFPROTO_INET)}); err != nil {
+		t.Fatalf("flush the switch's chain as another writer: %v", err)
+	}
+	time.Sleep(secondPassWindow)
+	if written() {
+		t.Fatal("a pass wrote the flushed chain back with the switch's monitor closed, so something else woke it")
+	}
+	returned.Store(true)
 	routes.Set(netip.Prefix{}, prefix("2001:db8:1::/48"), nil)
 	changed := time.Now()
 	waitFor(t, written)
@@ -180,7 +217,7 @@ func TestNetlinkFallbackStoppedMonitorLeavesEveryPassReading(t *testing.T) {
 // and its deletion under that name each start a pass, which writes the chain
 // back with no route change, where the periodic pass takes an hour
 func TestNetlinkFallbackChainRenamedAwayAndDeletedIsWrittenBack(t *testing.T) {
-	_, _, other, written := watchedSwitch(t, "ranetren0", "ranetrenup0")
+	_, _, other, written, _ := watchedSwitch(t, "ranetren0", "ranetrenup0")
 	replies, err := other.Dump(nftables.Command(unix.NFT_MSG_GETCHAIN), netlink.PutAttrString(nftables.PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_CHAIN_TABLE, nftables.Table))
 	if err != nil {
 		t.Fatalf("dump the table's chains: %v", err)

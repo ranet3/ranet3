@@ -15,7 +15,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/pbt"
 )
 
-// icmpModel is the limit as the kernel describes it, inet_peer_xrlim_allow's credit per source and icmp_global_allow's over the node
+// icmpModel keeps the source credit and node cap as the kernel describes them, but charges every answer to the cap
 // a credit is earned in nanoseconds up to a burst and an answer spends one interval of it, a new source starting full
 // the sources lie in 64 shards as icmpShardOf puts them, each holding the limit's share, and a full shard forgets its own least recent source
 // found by walking that shard's draws in order and skipping each a source has made a later one since
@@ -48,16 +48,17 @@ func newICMPModel() *icmpModel {
 	return &icmpModel{node: modelCredit{credit: int64(time.Second)}, sources: map[netip.Addr]*modelSource{}}
 }
 
-// take is the model's verdict on an answer to a packet from source, the zero Addr for packet too big and fragmentation needed, which no limit holds back
+// take models a cap shared by every answer, with an invalid source drawing only on the cap
 func (m *icmpModel) take(now int64, source netip.Addr) icmpVerdict {
-	if !source.IsValid() {
-		return icmpAllowed
-	}
 	// 10000 a second with a burst of 10000 is a second of credit at 100 microseconds an answer
 	const nodeCost = int64(100 * time.Microsecond)
 	m.node.earn(now, int64(time.Second))
 	if m.node.credit < nodeCost {
 		return icmpByNode
+	}
+	if !source.IsValid() {
+		m.node.credit -= nodeCost
+		return icmpAllowed
 	}
 	interval := int64(100 * time.Millisecond)
 	if source.Is4() {
@@ -148,11 +149,9 @@ func runICMPSteps(steps []icmpStep, take func(now int64, source netip.Addr) bool
 
 // drawn runs of answers of drawn kinds from drawn sources, at drawn instants on a fake clock, get the model's verdicts, each naming the limit that withheld it
 // and each shard holds as many sources as the model's, every source of it that has drawn from a bucket up to the limit's share, in the order of their latest draws
-// and four statements hold that need no model
-// every answer of packet too big and fragmentation needed goes out
-// over any span of instants the other answers let out number at most the cap's burst and what the span earns it
+// every answer draws on the node's cap, including one with no valid source
+// over any span of instants the answers let out number at most the cap's burst and what the span earns it
 // with no spray step, which keeps the cap from withholding and every source in the table, one source's answers get the same verdicts with every other source's answers taken out of the run
-// and the other answers the same verdicts with packet too big and fragmentation needed taken out
 // a source that draws between two sprays, which keeps its place only by the draw moving it to the front, is tried before anything is drawn
 // and so are a source drawing last before its shard fills, and a cap spent at one instant, which the drawn runs reach only now and then
 func TestICMPLimitMatchesTheKernelsModel(t *testing.T) {
@@ -218,10 +217,7 @@ func checkICMPSteps(tb testing.TB, steps []icmpStep, sprayed bool) {
 	var l icmpLimit
 	model := newICMPModel()
 	answer := 0
-	// sized[k] is whether answer k is packet too big or fragmentation needed
-	var sized []bool
 	verdicts := runICMPSteps(steps, func(now int64, source netip.Addr) bool {
-		sized = append(sized, !source.IsValid())
 		got, want := l.take(now, source), model.take(now, source)
 		if got != want {
 			tb.Fatalf("answer %d to %s at %d was decided %d, the model says %d", answer, source, now, got, want)
@@ -251,16 +247,11 @@ func checkICMPSteps(tb testing.TB, steps []icmpStep, sprayed bool) {
 		tb.Fatalf("the table holds %d sources after the run, want the model's %d", got, want)
 	}
 
-	for k, out := range verdicts {
-		if sized[k] && !out {
-			tb.Fatalf("answer %d, packet too big or fragmentation needed, was withheld", k)
-		}
-	}
 	for i := range steps {
 		let := int64(0)
 		for j := i; j < len(steps); j++ {
 			for k := offsets[j]; k < offsets[j+1]; k++ {
-				if verdicts[k] && !sized[k] {
+				if verdicts[k] {
 					let++
 				}
 			}
@@ -294,5 +285,4 @@ func checkICMPSteps(tb testing.TB, steps []icmpStep, sprayed bool) {
 	for source, addr := range icmpPool {
 		rerun(func(step icmpStep) bool { return step.source == source }, "of "+addr.String()+"'s answers alone")
 	}
-	rerun(func(step icmpStep) bool { return !step.tooBig }, "with the too-big answers taken out")
 }

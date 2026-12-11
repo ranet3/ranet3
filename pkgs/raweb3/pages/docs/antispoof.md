@@ -4,7 +4,7 @@
 title: "The antispoof filter"
 description: "Dropping a mesh source that arrives from outside the mesh, carving an interface's own network out of the overlay, exempting what the operator names, and letting into the mesh only what this node owns."
 created: 2026-10-19
-updated: 2026-11-30
+updated: 2026-12-07
 order: 55
 ---
 
@@ -546,14 +546,15 @@ where [the translator](exit-nodes.md#the-nftables-chains) and
 
 | Chain       | Type     | Hook          | Priority          | Policy   | When                       |
 | ----------- | -------- | ------------- | ----------------- | -------- | -------------------------- |
-| `antispoof` | `filter` | `prerouting`  | -300 (`raw`)      | `accept` | where `overlay` is written |
+| `antispoof` | `filter` | `prerouting`  | -450              | `accept` | where `overlay` is written |
 | `entry`     | `filter` | `postrouting` | 110 (`srcnat`+10) | `accept` | every Linux node           |
 
 Prerouting comes before the routing decision, so a forged packet to one of this
-node's own addresses is dropped as well as one to forward. Priority `raw` comes
-after defragmentation and before conntrack, so a forged packet creates no
-conntrack entry. Each rule carries its spelling as its comment, which
-`nft list ruleset` shows: `accept via ranet3`, `drop ipv4 source @carved4`,
+node's own addresses is dropped as well as one to forward. Priority -450 comes
+before defragmentation and conntrack, so a fragment with a forged source is
+dropped before it waits for reassembly, and a forged packet creates no conntrack
+entry. Each rule carries its spelling as its comment, which `nft list ruleset`
+shows: `accept via ranet3`, `drop ipv4 source @carved4`,
 `accept via eth0 source 203.0.113.0/26`,
 `accept exempt via wl* source 203.0.113.64/26`,
 `drop ipv4 source 203.0.113.0/24`, `drop ipv6 entering the mesh`. Only the drops
@@ -1000,7 +1001,9 @@ anchor, its spelling past 63 bytes.
 | `antispoof filter withdrawn`                                                                                                                                                                                                                                                  | info  | its chains and sets are removed at shutdown, or by a start that ended in its build after making them                                                                                                      |
 | `antispoof filter is leaving its chains after the mesh failed`                                                                                                                                                                                                                | warn  | the stop a failed tun causes left its chains, with `where`                                                                                                                                                |
 | `antispoof filter is leaving the chains it found`                                                                                                                                                                                                                             | info  | a start that ended before its build completed left the chains its first pass's read found, with `where`. A read that failed logs only the start's refusal                                                 |
-| `stopped reading nf_tables notifications`                                                                                                                                                                                                                                     | warn  | a read of the filter's notification socket failed, with `table`, `chains` and `err`, after which another writer's change waits for the next sweep                                                         |
+| `nf_tables notification read failed, reconnecting`                                                                                                                                                                                                                            | warn  | a read of the filter's notification socket failed, with `table`, `chains` and `err`, and the monitor subscribes again, whose rejoin wakes a pass that reads what another writer changed meanwhile         |
+| `nf_tables notification subscription failed, retrying`                                                                                                                                                                                                                        | warn  | the monitor's subscription after a read error failed, with `table`, `chains` and `err`, and it tries again after twice the last wait, 5 seconds at most                                                   |
+| `nf_tables chain handles unread after a loss, reconnecting`                                                                                                                                                                                                                   | warn  | after lost notifications the monitor could not read the handles of the filter's chains, with `table`, `chains` and `err`, and subscribes again as after a read error                                      |
 | `this daemon took its reference on pf again, since pf no longer listed it, which pfctl -d or another program's pfctl -X ends: pf was off, and this daemon turned it back on, so the host's protection was off until now, and removing overlay turns the antispoof filter off` | warn  | on macOS, a pass took a new reference where pf no longer listed the daemon's and pf was off, which the new one turned back on, with `token`, `pid` and `pf_off`                                           |
 | `this daemon took its reference on pf again, since pf no longer listed it, which pfctl -d or another program's pfctl -X ends: pf was not off, as another holder kept it running, and removing overlay turns the antispoof filter off`                                         | warn  | on macOS, a pass took a new reference where pf no longer listed the daemon's and another holder kept pf running, with `token`, `pid` and `pf_off`                                                         |
 | `this daemon took its reference on pf again, since pf no longer listed it, which pfctl -d or another program's pfctl -X ends: whether pf was off could not be read, and removing overlay turns the antispoof filter off`                                                      | warn  | on macOS, a pass took a new reference where pf no longer listed the daemon's and `pfctl -s info` failed, with `token`, `pid` and `err`                                                                    |

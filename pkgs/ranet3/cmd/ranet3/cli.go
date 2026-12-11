@@ -42,11 +42,19 @@ func newRoot() *cobra.Command {
 		Long: `The daemon command runs the node. Most other commands ask a running
 node a question or tell it to act, through its control socket.`,
 		Version: version.String(),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().ArgsLenAtDash() >= 0 {
+				return noArguments(cmd, args)
+			}
+			return unknownCommand(cmd, args)
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 		// main prints the one error and the usage is on --help
 		// so neither is written twice
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	root.SuggestionsMinimumDistance = suggestionDistance
 	root.AddCommand(
 		daemonCommand(runDaemon),
 		r.statusCommand(),
@@ -258,7 +266,7 @@ func refuseUnknownCommands(cmd *cobra.Command) {
 // the word help is taken, since the group answers it with its help as the root's help command answers the group's name
 func unknownCommand(cmd *cobra.Command, args []string) error {
 	if len(args) > 0 && args[0] == "help" {
-		return nil
+		return noArguments(cmd, args[1:])
 	}
 	err := cobra.NoArgs(cmd, args)
 	if err == nil {

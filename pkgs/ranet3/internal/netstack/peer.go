@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/bits"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -239,6 +240,10 @@ type peerBatch struct {
 	raw     [][]byte
 	headers []byte
 	err     error
+	// routes and generation fence a mesh batch against a later route write
+	routes     *RouteTable
+	generation uint64
+	pairs      []routePair
 	// counted says this batch's packets have already reached p.dropped, so
 	// whoever discards it last leaves the counter alone. Only reserve failure
 	// counts early, because that is where the packet count is still known, and
@@ -269,6 +274,8 @@ type peerBatch struct {
 	// shed is how many sealed packets the delay control dropped from the head of the batch
 	shed int
 }
+
+type routePair struct{ src, dst netip.Addr }
 
 // peerBudget is the room a peer has from a reservation until the transmit that carried it returns
 type peerBudget struct {
@@ -421,6 +428,10 @@ func (p *Peer) reservePlace(count, size, bytes int, control bool) *peerBatch {
 func (b *peerBatch) append(raw []byte, nextHeader byte) {
 	b.raw = append(b.raw, raw)
 	b.headers = append(b.headers, nextHeader)
+	if b.routes != nil {
+		src, dst, _, _ := addrsOf(raw)
+		b.pairs = append(b.pairs, routePair{src, dst})
+	}
 }
 
 func (b *peerBatch) encrypt() {
@@ -488,11 +499,11 @@ func (b *peerBatch) fit(count int) {
 // recycle puts a batch no owner holds any more back in the pool of its slices' room, keeping the slices of a batch no larger than a read
 func (b *peerBatch) recycle() {
 	clear(b.raw)
-	raw, headers := b.raw[:0], b.headers[:0]
+	raw, headers, pairs := b.raw[:0], b.headers[:0], b.pairs[:0]
 	if cap(raw) > conn.IdealBatchSize {
-		raw, headers = nil, nil
+		raw, headers, pairs = nil, nil, nil
 	}
-	*b = peerBatch{raw: raw, headers: headers, done: b.done}
+	*b = peerBatch{raw: raw, headers: headers, pairs: pairs, done: b.done}
 	batchPool(cap(raw)).Put(b)
 }
 
@@ -685,10 +696,60 @@ func (p *Peer) senderLoop() {
 		var sendErr error
 		// report is a bare path report, which refused only the packets past the path and sent the rest
 		var report *transport.PathMTUError
+		var routes *RouteTable
+		for _, b := range ready {
+			if b.routes != nil {
+				routes = b.routes
+				break
+			}
+		}
+		if routes != nil {
+			// a generation check after validation admits the shares to the transport
+			for len(packets) != 0 {
+				routes.mu.RLock()
+				stale := false
+				generation := routes.generation.Load()
+				root := routes.root()
+				var last pairLookup
+				for _, b := range ready {
+					if b.routes == nil || b.generation == generation || b.err != nil || len(b.sealed) <= b.shed {
+						continue
+					}
+					for _, pair := range b.pairs[b.shed:] {
+						if pair.src != last.src || pair.dst != last.dst || root != last.root {
+							last.lookup(root, pair.src, pair.dst)
+						}
+						if last.verdict != RoutePeer || last.peer != p {
+							p.dropped.Add(uint64(len(b.sealed) - b.shed))
+							b.counted = true
+							b.err = errRouteChanged
+							stale = true
+							break
+						}
+					}
+				}
+				if stale {
+					packets = packets[:0]
+					data = false
+					for _, b := range ready {
+						if b.err == errRouteChanged {
+							continue
+						}
+						packets = append(packets, b.sealed[b.shed:]...)
+						data = data || (!b.control && len(b.sealed) > b.shed)
+					}
+				}
+				routes.mu.RUnlock()
+				if routes.generation.Load() == generation {
+					break
+				}
+			}
+		}
 		// the transport's successful prefix is counted only on a generic failure
 		remaining := 0
 		if len(packets) != 0 {
-			if sendErr = p.transmitBatchFn(packets); sendErr != nil {
+			sendErr = p.transmitBatchFn(packets)
+			if sendErr != nil {
 				report, _ = sendErr.(*transport.PathMTUError)
 				if partial, ok := errors.AsType[*transport.SendFailure](sendErr); ok {
 					remaining = partial.Sent
@@ -701,7 +762,8 @@ func (p *Peer) senderLoop() {
 		}
 		for _, b := range ready {
 			lost := len(b.raw) - b.shed
-			if remaining != 0 {
+			// the sent prefix covers only the batches handed to the transport, in their order, so a batch refused for a changed route takes none of it
+			if remaining != 0 && b.err != errRouteChanged {
 				went := min(remaining, len(b.sealed)-b.shed)
 				remaining -= went
 				lost -= went
@@ -739,7 +801,9 @@ func (p *Peer) senderLoop() {
 			b.releaseBudget()
 			if b.err != nil {
 				b.fail(b.err)
-				p.noteSendError(b.err, sealed)
+				if b.err != errRouteChanged {
+					p.noteSendError(b.err, sealed)
+				}
 			}
 			if b.err == nil && b.onResult != nil {
 				if report != nil && b.probe && lost != 0 {
