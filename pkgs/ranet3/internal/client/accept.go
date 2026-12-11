@@ -24,16 +24,16 @@ func (c *Client) acceptPeers(ctx context.Context) (int, error) {
 	cfg := c.config()
 	crypto := cfg.Crypto()
 	responder, err := ike.NewResponder(ike.ResponderConfig{
-		Hub:             c.hub,
-		Local:           cfg.LocalFamilies(),
-		LocalPrivateKey: c.privateKey,
-		Trust:           liveTrust{c},
-		Aliases:         func() ike.Aliases { return c.config().Auth.Aliases },
-		RekeyTiming:     crypto.Timing(),
-		Suites:          c.suites,
-		Events:          c.ikeEvent,
-		CookieAnswers:   &c.cookieAnswers,
-		InitialContact:  c.sessions.contact,
+		Hub:              c.hub,
+		Local:            cfg.LocalFamilies(),
+		LocalPrivateKeys: c.privateKeys,
+		Trust:            liveTrust{c},
+		Aliases:          func() ike.Aliases { return c.config().Auth.Aliases },
+		RekeyTiming:      crypto.Timing(),
+		Suites:           c.suites,
+		Events:           c.ikeEvent,
+		CookieAnswers:    &c.cookieAnswers,
+		InitialContact:   c.sessions.contact,
 	})
 	if err != nil {
 		return 0, err
@@ -56,7 +56,7 @@ func (c *Client) acceptPeers(ctx context.Context) (int, error) {
 				closed.Add(1)
 			}
 			// a dialer of this node's that stood down behind the session dials again at once under the lists in force
-			if errors.Is(err, ike.ErrPRFUnlisted) || errors.Is(err, ike.ErrPQUnmet) {
+			if errors.Is(err, ike.ErrPRFUnlisted) || errors.Is(err, ike.ErrPQUnmet) || errors.Is(err, ike.ErrAuthUnmet) {
 				c.wakeDialers(c.matchingDialers(identity.Path(accepted.Peer, accepted.Local), false))
 			}
 			// losing to a session the other end also prefers is ordinary on a full mesh
@@ -76,21 +76,21 @@ func (c *Client) acceptPeers(ctx context.Context) (int, error) {
 // any node in it may dial us, as in ranet's own reconcile, and the config's peers list says only who we dial
 type liveTrust struct{ c *Client }
 
-func (t liveTrust) Key(id identity.Identity) (trustdoc.DeviceVerifier, ike.Family, error) {
-	return indexTrust{t.c.index()}.Key(id)
+func (t liveTrust) Keys(id identity.Identity) ([]trustdoc.DeviceVerifier, ike.Family, error) {
+	return indexTrust{t.c.index()}.Keys(id)
 }
 
 // indexTrust is one version of the trust document
 type indexTrust struct{ x *trustdoc.Index }
 
-func (t indexTrust) Key(id identity.Identity) (trustdoc.DeviceVerifier, ike.Family, error) {
-	key, err := t.x.Key(id)
+func (t indexTrust) Keys(id identity.Identity) ([]trustdoc.DeviceVerifier, ike.Family, error) {
+	keys, err := t.x.Keys(id)
 	if err != nil || id == id.Node() {
-		return key, 0, err
+		return keys, 0, err
 	}
 	targets := t.x.Targets(id)
 	if len(targets) == 0 {
-		return trustdoc.DeviceVerifier{}, 0, fmt.Errorf("trust: endpoint %s has no target", id)
+		return nil, 0, fmt.Errorf("trust: endpoint %s has no target", id)
 	}
-	return key, config.Family(targets[0].Family), nil
+	return keys, config.Family(targets[0].Family), nil
 }

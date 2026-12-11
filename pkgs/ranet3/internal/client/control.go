@@ -17,6 +17,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/version"
 	"ranet3.com/pkgs/ranet3/srv6"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // This file is the runtime's side of the control socket's reads. Every method
@@ -56,7 +57,7 @@ func (c *Client) Status() control.Status {
 		Responder:    cfg.Link.Listen,
 		FullMesh:     cfg.Dial.All,
 		NoTransit:    !cfg.Transits(),
-		IKEPQ:        control.IKEPQ{Kex: cfg.Crypto().PQ()},
+		IKEPQ:        control.IKEPQ{Kex: cfg.Crypto().PQ(), Sig: cfg.Crypto().PQSig()},
 		ForwardsIPv4: forwardsV4,
 		ForwardsIPv6: forwardsV6,
 		Trust:        view.result.Status(cfg),
@@ -407,6 +408,7 @@ func (c *Client) Sessions() []control.Session {
 		started := session.session.StartedAt()
 		suite := session.session.Suite()
 		fragments, threshold := session.session.Fragments()
+		local, remote := session.session.Auth()
 		entry := control.Session{
 			Path:                 session.path,
 			Peer:                 session.peer.Node().String(),
@@ -418,6 +420,8 @@ func (c *Client) Sessions() []control.Session {
 			IKECipher:            suite.IKECipher,
 			IKEPRF:               suite.IKEPRF,
 			IKEKex:               suite.IKEKex,
+			IKEAuth:              sigName(local),
+			IKEPeerAuth:          sigName(remote),
 			IKEFragments:         fragments,
 			IKEFragmentThreshold: threshold,
 			ESPCipher:            suite.ESPCipher,
@@ -434,6 +438,15 @@ func (c *Client) Sessions() []control.Session {
 	}
 	slices.SortFunc(out, func(a, b control.Session) int { return strings.Compare(a.Path, b.Path) })
 	return out
+}
+
+// sigName is how cap.crypto.ike.sig spells algorithm, empty for a session no AUTH authenticated
+func sigName(algorithm trustdoc.DeviceAlgorithm) string {
+	info, err := algorithm.Info()
+	if err != nil {
+		return ""
+	}
+	return info.Name
 }
 
 func ikeRole(dialed bool) string {

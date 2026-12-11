@@ -267,11 +267,11 @@ func initiatorExchange(t *testing.T, x payloadExchange, events Recorder) ([]RawP
 	ctx := goldenContext(false)
 	s := &Session{mux: mux, current: ctx, requests: make(chan *localRequest, 1), events: events, local: x.initiator, remote: x.responder}
 	cfg := PeerConfig{
-		Local:           x.initiator,
-		LocalPrivateKey: testSigner(goldenInitiatorKey),
-		Remote:          x.responder,
-		RemotePublicKey: testVerifier(goldenResponderKey.Public().(ed25519.PublicKey)),
-		Aliases:         x.initiatorAliases,
+		Local:            x.initiator,
+		LocalPrivateKeys: testSigners(goldenInitiatorKey),
+		Remote:           x.responder,
+		RemotePublicKeys: testVerifiers(goldenResponderKey.Public().(ed25519.PublicKey)),
+		Aliases:          x.initiatorAliases,
 	}
 	sent := make(chan []RawPayload, 1)
 	peerLoop(t, peer, func() {
@@ -322,7 +322,7 @@ func initiatorExchange(t *testing.T, x payloadExchange, events Recorder) ([]RawP
 			answer(from, request, nil)
 		}
 	})
-	authErr := s.completeIKEAuth(cfg, goldenMessage1, goldenMessage2, goldenNi, goldenNr, intAuth{})
+	authErr := s.completeIKEAuth(cfg, cfg.LocalPrivateKeys[0], goldenMessage1, goldenMessage2, goldenNi, goldenNr, intAuth{})
 	return <-sent, authErr
 }
 
@@ -365,12 +365,12 @@ func answerExchange(t testing.TB, x payloadExchange, events Recorder, cleanup fu
 		initiatorFamily = familyOf(arrival)
 	}
 	r, err := NewResponder(ResponderConfig{
-		Hub:             hub,
-		Local:           local,
-		LocalPrivateKey: testSigner(goldenResponderKey),
-		Trust:           trustIn(&initiatorKey, map[identity.Identity]Family{x.initiator: initiatorFamily}),
-		Aliases:         func() Aliases { return x.responderAliases },
-		Events:          events,
+		Hub:              hub,
+		Local:            local,
+		LocalPrivateKeys: testSigners(goldenResponderKey),
+		Trust:            trustIn(&initiatorKey, map[identity.Identity]Family{x.initiator: initiatorFamily}),
+		Aliases:          func() Aliases { return x.responderAliases },
+		Events:           events,
 	})
 	if err != nil {
 		t.Fatal(err)

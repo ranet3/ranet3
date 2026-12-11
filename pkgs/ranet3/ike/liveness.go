@@ -1444,6 +1444,10 @@ func (s *Session) handleRequest(ctx *ikeContext, hdr *Header, cleartext, inner [
 				if err != nil {
 					return nil, err
 				}
+				// as the initiator does, this end names the algorithm of its own AUTH the refusal may come from
+				if notify == N_AUTHENTICATION_FAILED && s.peerKey.Key != nil {
+					return response, fmt.Errorf("ike: peer ended the IKE SA with notify type %d, answering this end's AUTH signed under %s", notify, algorithmName(s.authLocal))
+				}
 				return response, fmt.Errorf("ike: peer ended the IKE SA with notify type %d", notify)
 			}
 		}

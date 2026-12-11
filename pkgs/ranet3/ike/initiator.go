@@ -24,14 +24,16 @@ import (
 )
 
 // PeerConfig is one peer this node dials and everything an IKEv2 SA with it takes
-// raw Ed25519 pubkey auth (RFC 7427) under the DN or an ID Aliases gives, a 0.0.0.0/0::/0 tunnel-mode Child SA and forced UDP encapsulation are fixed
+// RFC 7427 auth under a device key, the DN or an ID Aliases gives, a 0.0.0.0/0::/0 tunnel-mode Child SA and forced UDP encapsulation are fixed
 // Suites picks which of the transforms the package doc lists it proposes and accepts
 type PeerConfig struct {
-	Local           identity.Identity
-	LocalPrivateKey trust.DeviceSigner
+	Local identity.Identity
+	// LocalPrivateKeys is every key this node signs under, of which the AUTH it sends uses the one Suites.signer picks
+	LocalPrivateKeys []trust.DeviceSigner
 
-	Remote          identity.Identity
-	RemotePublicKey trust.DeviceVerifier
+	Remote identity.Identity
+	// RemotePublicKeys is every key the peer's record enrolls, of which the one of the algorithm its AUTH names must verify it
+	RemotePublicKeys []trust.DeviceVerifier
 
 	// Aliases gives the ID this node sends as IDi and the one it asks for in IDr
 	// and the endpoint each ID the responder may send as IDr names, which has to be Remote
@@ -209,6 +211,9 @@ type Session struct {
 	endedBy error
 	// fragments tells whether both ends sent IKEV2_FRAGMENTATION_SUPPORTED in the IKE_SA_INIT that opened the session, which each IKE SA a rekey makes inherits
 	fragments bool
+	// authLocal is the algorithm this end's AUTH was signed under and peerKey the key of the peer's record that verified the peer's, both set before the session is handed over
+	authLocal trust.DeviceAlgorithm
+	peerKey   trust.DeviceVerifier
 	// pathMTU stands in for the mux's PathMTU, and nil reads the mux
 	pathMTU func() (int, error)
 	// waitingAuth is nil outside tests, which observe retained state after an intermediate answer
@@ -816,6 +821,12 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	if err := cfg.RekeyTiming.validate(); err != nil {
 		return nil, err
 	}
+	lists := current(cfg.Suites)
+	// a dial no AUTH this node may send can authenticate goes no further than its configuration
+	signer, err := lists.signer(cfg.LocalPrivateKeys, cfg.RemotePublicKeys)
+	if err != nil {
+		return nil, err
+	}
 	mux, err := cfg.Hub.NewMux(cfg.RemoteAddr, cfg.RemotePort)
 	if err != nil {
 		return nil, err
@@ -839,7 +850,6 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 		}
 	}()
 	spiI := reservation.value
-	lists := current(cfg.Suites)
 	group := lists.kexEntries()[0].group
 
 	var (
@@ -967,7 +977,7 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	}
 	if !supportsIdentity {
 		mux.Close()
-		return nil, fmt.Errorf("ike: responder did not advertise Ed25519 Identity hash support")
+		return nil, fmt.Errorf("ike: responder did not advertise Identity hash support")
 	}
 	saPl := resp.find(PayloadSA)
 	kePl := resp.find(PayloadKE)
@@ -1027,6 +1037,10 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	sess.ownIKESPI(reservation)
 	reservation = nil
 	sess.events, sess.local, sess.remote = cfg.Events, cfg.Local, cfg.Remote
+	if err := authFits(signer, sess.fragments); err != nil {
+		mux.Close()
+		return nil, err
+	}
 	// a cancel during IKE_INTERMEDIATE closes the mux under it, as one during IKE_SA_INIT does, since the responder holds a half-open SA alone
 	chain, err := sess.runIntermediate(ni, nr)
 	if err != nil {
@@ -1043,7 +1057,7 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	endWait := sync.OnceFunc(func() { time.AfterFunc(canceledAuthWait, func() { _ = mux.Close() }) })
 	stopWait := context.AfterFunc(ctx, endWait)
 	defer stopWait()
-	if err := sess.completeIKEAuth(cfg, req, respRaw, ni, nr, chain); err != nil {
+	if err := sess.completeIKEAuth(cfg, signer, req, respRaw, ni, nr, chain); err != nil {
 		mux.Close()
 		return nil, err
 	}
@@ -1141,8 +1155,8 @@ func transformsOf(proposals []Proposal) []Transform {
 	return transforms
 }
 
-func (s *Session) completeIKEAuth(cfg PeerConfig, realMessage1, realMessage2, ni, nr []byte, chain intAuth) error {
-	authenticated, err := s.doIKEAuth(cfg, realMessage1, realMessage2, ni, nr, chain)
+func (s *Session) completeIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, realMessage1, realMessage2, ni, nr []byte, chain intAuth) error {
+	authenticated, err := s.doIKEAuth(cfg, signer, realMessage1, realMessage2, ni, nr, chain)
 	if err == nil {
 		return nil
 	}
@@ -1321,7 +1335,7 @@ func (s *Session) answerAgain(ctx *ikeContext, hdr *Header, raw []byte, m *Messa
 }
 
 // doIKEAuth reports true once it accepts the responder's AUTH and IDr in an answer carrying none of the notifies that leave the IKE SA uncreated, and returns an *authRefusal for a decrypted answer it refuses before then, other than one failed at the responder
-func (s *Session) doIKEAuth(cfg PeerConfig, realMessage1, realMessage2, ni, nr []byte, chain intAuth) (bool, error) {
+func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, realMessage1, realMessage2, ni, nr []byte, chain intAuth) (bool, error) {
 	mySPI := newChildSPI(0)
 	spiBuf := make([]byte, 4)
 	binary.BigEndian.PutUint32(spiBuf, mySPI)
@@ -1372,7 +1386,7 @@ func (s *Session) doIKEAuth(cfg PeerConfig, realMessage1, realMessage2, ni, nr [
 
 	macedIDForI := prf(s.current.suite.PRFID, s.current.skpi, idiBody)
 	signedOctets := slices.Concat(realMessage1, nr, macedIDForI, chain.octets(s.current.authMID))
-	authBody, err := BuildAuth(cfg.LocalPrivateKey, signedOctets)
+	authBody, err := BuildAuth(signer, signedOctets)
 	if err != nil {
 		return false, err
 	}
@@ -1409,6 +1423,10 @@ func (s *Session) doIKEAuth(cfg PeerConfig, realMessage1, realMessage2, ni, nr [
 	// RFC 7296 section 2.21.2: "In an IKE_AUTH exchange, or in the INFORMATIONAL exchange immediately following it (in case an error happened when processing a response to IKE_AUTH), the UNSUPPORTED_CRITICAL_PAYLOAD, INVALID_SYNTAX, and AUTHENTICATION_FAILED notifications are the only ones to cause the IKE SA to be deleted or not created, without a Delete payload."
 	// an answer carrying one failed at the responder, which has nothing to be told
 	if failure, found := authFailure(respInner); found {
+		// the refusal may come from the algorithm this end signed under, so every AUTHENTICATION_FAILED names it, since the responder's own list is not on the wire and an ID or a key it refuses is answered alike
+		if failure == N_AUTHENTICATION_FAILED {
+			return false, fmt.Errorf("ike: IKE_AUTH rejected inside SK: notify type %d, answering this end's AUTH signed under %s", failure, algorithmName(signer.Algorithm))
+		}
 		return false, fmt.Errorf("ike: IKE_AUTH rejected inside SK: notify type %d", failure)
 	}
 	respMsg := &Message{Header: resp.Header, Payloads: respInner}
@@ -1427,7 +1445,11 @@ func (s *Session) doIKEAuth(cfg PeerConfig, realMessage1, realMessage2, ni, nr [
 	}
 	macedIDForR := prf(s.current.suite.PRFID, s.current.skpr, idrRecv.Body)
 	responderSigned := slices.Concat(realMessage2, ni, macedIDForR, chain.octets(s.current.authMID))
-	if err := VerifyAuth(cfg.RemotePublicKey, responderSigned, authRecv.Body); err != nil {
+	peerKey, err := s.lists().verifier(cfg.RemotePublicKeys, authRecv.Body)
+	if err != nil {
+		return false, refuse(N_AUTHENTICATION_FAILED, nil, err)
+	}
+	if err := VerifyAuth(peerKey, responderSigned, authRecv.Body); err != nil {
 		return false, refuse(N_AUTHENTICATION_FAILED, nil, err)
 	}
 	// AUTH above signed the bytes as received, and one endpoint reaches the wire in several encodings, a DN whose strings ranet and strongSwan type differently and each alias of it, which leaves the endpoint they name to check
@@ -1439,6 +1461,7 @@ func (s *Session) doIKEAuth(cfg PeerConfig, realMessage1, realMessage2, ni, nr [
 		return false, refuse(N_AUTHENTICATION_FAILED, nil, fmt.Errorf("ike: the responder's IDr names %s, and this node dialed %s", responder.endpoint, cfg.Remote))
 	}
 	s.emit("ike.id.resolved", responder.attrs(idiBody)...)
+	s.authLocal, s.peerKey = signer.Algorithm, peerKey
 	_, s.initialContact = findNotify(respInner, N_INITIAL_CONTACT)
 
 	// RFC 7296 section 2.21.2: "a responder may include all the payloads associated with authentication (IDr, CERT, and AUTH) while sending error notifications for the piggybacked exchanges (FAILED_CP_REQUIRED, NO_PROPOSAL_CHOSEN, and so on), and the initiator MUST NOT fail the authentication because of this."

@@ -697,10 +697,11 @@ func TestPeersMatchSessionsByNodeAndLocalEndpoint(t *testing.T) {
 	})
 	for _, held := range []struct{ remote, local string }{{"example/gateway:1", "example/local:0"}, {"example/other:3", "example/local:1"}} {
 		remote, local := identity.MustParse(held.remote), identity.MustParse(held.local)
-		key, err := c.index().Key(remote)
+		keys, err := c.index().Keys(remote)
 		if err != nil {
 			t.Fatal(err)
 		}
+		key := keys[0]
 		if _, adopted := c.sessions.adopt(identity.Path(remote, local), &ike.Session{}, local, remote, key, true, testDriver(t, identity.Path(remote, local)), nil, nil); !adopted {
 			t.Fatalf("the session with %s was not adopted", held.remote)
 		}

@@ -1136,8 +1136,8 @@ func dialPlayedWith(t *testing.T, lists Suites, events Recorder, configure func(
 		t.Fatal(err)
 	}
 	cfg := PeerConfig{
-		Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKey: testSigner(dialerKey),
-		Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKey: testVerifier(public),
+		Local: identity.MustParse("ranet-test/initiator:1"), LocalPrivateKeys: testSigners(dialerKey),
+		Remote: identity.MustParse("ranet-test/responder:2"), RemotePublicKeys: testVerifiers(public),
 		RemoteAddr: at.IP, RemotePort: at.Port, Hub: listenHub(t),
 		Suites: func() Suites { return lists },
 		Events: events,

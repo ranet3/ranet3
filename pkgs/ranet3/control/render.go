@@ -798,6 +798,7 @@ func RenderSessions(w io.Writer, sessions []Session) {
 			upDown(s.Active),
 			fmt.Sprintf("%08x/%08x", s.LocalSPI, s.RemoteSPI),
 			suite(s.IKECipher, s.IKEPRF, s.IKEKex),
+			suite(s.IKEAuth, s.IKEPeerAuth),
 			fragments(s.IKEFragments, s.IKEFragmentThreshold),
 			esp,
 			shortDuration(time.Duration(s.Age)),
@@ -805,7 +806,7 @@ func RenderSessions(w io.Writer, sessions []Session) {
 			strconv.FormatUint(s.InvalidSPIReports, 10),
 		})
 	}
-	table(w, []string{"Path", "Peer", "Remote", "End", "State", "SPI in/out", "IKE", "Fragments", "ESP", "Age", "Idle", "Invalid SPI"}, rows)
+	table(w, []string{"Path", "Peer", "Remote", "End", "State", "SPI in/out", "IKE", "Auth", "Fragments", "ESP", "Age", "Idle", "Invalid SPI"}, rows)
 }
 
 // fragments is the path's threshold, the largest IP datagram this end cuts a new IKE message to fit, as ike's Session.Fragments reports it, or no where its ends did not both say they support RFC 7383 fragmentation

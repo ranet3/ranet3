@@ -529,18 +529,25 @@ func TestDeleteRoundTrips(t *testing.T) {
 }
 
 // An AUTH payload this end builds verifies under the matching public key, for
-// any key and any signed octets: the method, the Ed25519 AlgorithmIdentifier
-// and the signature all read back as they were written.
+// each algorithm, any key and any signed octets: the method, the
+// AlgorithmIdentifier and the signature all read back as they were written.
 func TestAuthVerifiesWhatItSigned(t *testing.T) {
-	pbt.Check(t, func(ht *hegel.T) {
-		seed := hegel.Draw(ht, hegel.Binary(ed25519.SeedSize, ed25519.SeedSize))
-		private := ed25519.NewKeyFromSeed(seed)
-		signed := drawBytes(ht, 600)
-		body := testBuildAuth(private, signed)
-		if err := testVerifyAuth(private.Public().(ed25519.PublicKey), signed, body); err != nil {
-			ht.Fatalf("VerifyAuth refused %x over %x: %v", body, signed, err)
-		}
-	})
+	for _, algorithm := range deviceAlgorithms {
+		info, _ := algorithm.Info()
+		t.Run(info.Name, func(t *testing.T) {
+			pbt.Check(t, func(ht *hegel.T) {
+				signer := deviceKey(t, algorithm, hegel.Draw(ht, hegel.Binary(ed25519.SeedSize, ed25519.SeedSize)))
+				signed := drawBytes(ht, 600)
+				body, err := BuildAuth(signer, signed)
+				if err != nil {
+					ht.Fatal(err)
+				}
+				if err := VerifyAuth(signer.Public(), signed, body); err != nil {
+					ht.Fatalf("VerifyAuth refused %x over %x: %v", body, signed, err)
+				}
+			})
+		})
+	}
 }
 
 // skSuite is one AEAD suite an IKE SA can negotiate, as SASuite spells it.

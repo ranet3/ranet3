@@ -223,7 +223,15 @@ handshake reads an ID.
   asks for the endpoint's DN.
 - At load, an alias is refused if its encoded ID data exceeds 4096 octets. A
   `keyid` spelling has 2 hex digits per octet. This keeps the largest IKE_AUTH
-  request with both IDi and IDr within the receiver's fragment bound.
+  request with both IDi and IDr within the receiver's fragment bound under an
+  Ed25519 or ML-DSA-44 AUTH.
+- At startup and reload, an endpoint that a `local` entry covers and exactly 1
+  `remote` entry names is refused where the data of both IDs and the largest
+  AUTH payload this node signs under [`cap.crypto.ike.sig`](#capcryptoike) and
+  `auth.keys` pass 11383 octets, or 13651 where `link.endpoints` holds no `ip4`
+  entry. The AUTH payload is 80 octets under Ed25519 and 2442, 3331 and 4649
+  under ML-DSA-44, -65 and -87, so 2 aliases of 4096 octets fit an ML-DSA-65 or
+  ML-DSA-87 node only without an `ip4` endpoint.
 - At load, the file is refused for a key or value that does not parse, an empty
   one, a control character or a line or paragraph separator in a domain name or
   an email address, a character outside ASCII in a domain name, an email address
@@ -681,22 +689,25 @@ attempt's failure arrives after the replacement.
 
 The IKE SA's transforms, each list most preferred first.
 
-| Key      | Value           | Default                                          | Meaning             |
-| -------- | --------------- | ------------------------------------------------ | ------------------- |
-| `cipher` | list of names   | `["aes256gcm", "aes128gcm", "chacha20poly1305"]` | IKE SA ciphers      |
-| `prf`    | list of names   | `["sha384", "sha256"]`                           | IKE SA PRFs         |
-| `kex`    | list of entries | `["x25519+mlkem768", "x25519", "p384", "p256"]`  | Key exchanges       |
-| `pq`     | table           | `{"kex":"preferred"}`                            | Key exchange policy |
+| Key      | Value           | Default                                          | Meaning                      |
+| -------- | --------------- | ------------------------------------------------ | ---------------------------- |
+| `cipher` | list of names   | `["aes256gcm", "aes128gcm", "chacha20poly1305"]` | IKE SA ciphers               |
+| `prf`    | list of names   | `["sha384", "sha256"]`                           | IKE SA PRFs                  |
+| `kex`    | list of entries | `["x25519+mlkem768", "x25519", "p384", "p256"]`  | Key exchanges                |
+| `sig`    | list of names   | `["ed25519"]`                                    | AUTH algorithms              |
+| `pq`     | table           | `{"kex":"preferred","sig":"preferred"}`          | Key exchange and AUTH policy |
 
 - `aes256gcm` and `aes128gcm` are AES-GCM with a 16-octet tag and a 256 or
   128-bit key, and `chacha20poly1305` is ChaCha20-Poly1305. `sha384` and
   `sha256` are HMAC-SHA2-384 and HMAC-SHA2-256. `x25519`, `p384` and `p256` are
   Curve25519 and the NIST curves P-384 and P-256, and `mlkem768` and `mlkem1024`
-  are ML-KEM-768 and ML-KEM-1024 of FIPS 203.
+  are ML-KEM-768 and ML-KEM-1024 of FIPS 203. `ed25519` is Ed25519, and
+  `mldsa44`, `mldsa65` and `mldsa87` are ML-DSA-44, ML-DSA-65 and ML-DSA-87 of
+  FIPS 204.
 - A list left out holds the default above, which for `cipher` and `prf` is every
   name the list takes. An empty list, an entry written twice and a name not in
-  the default, other than `mlkem1024` joined in a `kex` entry, are refused, and
-  names are lowercase.
+  the default, other than `mlkem1024` joined in a `kex` entry and the ML-DSA
+  names of `sig`, are refused, and names are lowercase.
 - A `kex` entry is a classical key exchange, alone or joined with `+` by
   `mlkem768` or `mlkem1024`, as in `x25519+mlkem768`. At setup the classical key
   exchange runs in `IKE_SA_INIT`, and the ML-KEM method runs after it in an
@@ -763,6 +774,86 @@ pass 1500 bytes. A message larger than the path goes in the fragments of
 [RFC 7383](https://www.rfc-editor.org/rfc/rfc7383.html) to a peer that supports
 them, and needs the whole path with one that does not, as
 [limits](design/limits.md#ml-kem-and-the-path) describes.
+
+`sig` lists the algorithms of the AUTH payload, the Digital Signature method of
+[RFC 7427](https://www.rfc-editor.org/rfc/rfc7427.html) under the Identity hash
+of [RFC 8420](https://www.rfc-editor.org/rfc/rfc8420.html), and pure ML-DSA with
+an empty context as
+[draft-ietf-ipsecme-ikev2-pqc-auth-12](https://datatracker.ietf.org/doc/html/draft-ietf-ipsecme-ikev2-pqc-auth-12)
+gives it. A node sends and reads no `SUPPORTED_AUTH_METHODS` notification of
+[RFC 9593](https://www.rfc-editor.org/rfc/rfc9593.html) and no Certificate
+Request, as [protocol deviations](design/protocol-deviations.md#authentication)
+gives, so it signs with the key of the first `sig` algorithm that it holds in
+`auth.keys` and that the peer's record in the trust document also enrolls, and a
+dial with no such algorithm sends nothing. It verifies a peer's AUTH only under
+an algorithm `sig` lists, with the key of that algorithm in the peer's record,
+and answers any other AUTH with `AUTHENTICATION_FAILED` without trying another
+key. Startup and reload refuse a written `sig` that names no algorithm of a key
+in `auth.keys`.
+
+A record shows which keys a peer holds, not which algorithms its own `sig`
+takes. So a node that lists a set first signs under it toward every peer whose
+record enrolls that set, and a peer whose list leaves the set out answers with
+`AUTHENTICATION_FAILED`. The two ends then make no session, and no AUTH is sent
+again under another algorithm. Since such a refusal may come from the algorithm,
+every `AUTHENTICATION_FAILED` an end receives names the algorithm of its own
+AUTH, in its `dial.failed` event where it dialed and in its `ike.session.ended`
+event where it answered, though an ID or a key the peer refuses is answered the
+same way. The refusing end names the algorithm as the peer's in its
+`ike.handshake.failed` or `dial.failed` event. Lists and records must agree,
+which this rollout order keeps:
+
+1. Each node holds a key of the set in `auth.keys`, and the trust document
+   enrolls it.
+2. Every node lists the set after ed25519, as in `[ed25519, mldsa65]`, and still
+   signs under Ed25519 while it takes both.
+3. Then any node may list the set first, as in `[mldsa65, ed25519]`.
+4. A node turns `pq.sig` to `required` only once every peer it meets lists the
+   set first, since a peer listing ed25519 first signs under Ed25519 toward a
+   node whose record enrolls an Ed25519 key.
+
+To roll back, take the steps in reverse while each node still holds an Ed25519
+key its record enrolls: each node that requires the set turns `pq.sig` back to
+`preferred` with ed25519 listed after the set, every node then lists the set
+after ed25519, and only then does a node leave the set out of its list, before
+the trust document withdraws its key.
+
+A node that leaves `sig` out and holds no Ed25519 key loads, takes an Ed25519
+AUTH alone and signs none, so each of its dials fails as no common algorithm,
+its `dial.failed` naming the list, the algorithms of its keys and those of the
+peer's record.
+
+`pq.sig` is `preferred` or `required`, with `preferred` as the default. Under
+`required`, the load accepts only an explicitly written `sig` list of ML-DSA
+sets, such as:
+
+```yaml
+cap:
+  crypto:
+    ike:
+      sig: [mldsa87]
+      pq:
+        sig: required
+```
+
+Both AUTH payloads of every session are then of a listed set. A peer whose
+record enrolls Ed25519 alone is sent no `IKE_SA_INIT`, and its AUTH is answered
+with `AUTHENTICATION_FAILED`. An absent `sig` list, `ed25519` in it and any
+other value of `pq.sig` are refused at load. A reload that turns `required` on
+or narrows `sig` closes, before it returns, a session either AUTH of which it
+leaves out, since a rekey signs nothing. The status exposes `ike_pq.sig`, and
+`ranet3 sessions` names the algorithm of each end's AUTH.
+
+An ML-DSA AUTH payload is 2442, 3331 or 4649 octets for ML-DSA-44, -65 and -87,
+more than a datagram at the IPv4 floor of 576 bytes or the IPv6 floor of 1280
+carries, so it goes only to a peer that sent `IKEV2_FRAGMENTATION_SUPPORTED`,
+and a handshake with any other peer ends before the AUTH is sent. Under
+`preferred` with `ed25519` in `sig`, a session runs Ed25519 where either end
+lacks a key of a listed ML-DSA set or lists ed25519 first, and an attacker who
+can forge Ed25519 can then impersonate either end, as
+[the draft's section 9](https://datatracker.ietf.org/doc/html/draft-ietf-ipsecme-ikev2-pqc-auth-12#section-9)
+says. List only ML-DSA sets, under `required`, for peers known to hold their
+keys.
 
 ### `cap.crypto.esp`
 

@@ -96,11 +96,10 @@ func TestDaemonReloadStepOneRetainsSignedServingAndStore(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() { cancel(); hub.Close(); mesh.Close() })
-	c := &Client{Mesh: mesh, stateDir: dir, trustDir: dir, privateKey: testSigner(device), loader: initial.Record, events: bus,
+	c := &Client{Mesh: mesh, stateDir: dir, trustDir: dir, privateKeys: []trustdoc.DeviceSigner{testSigner(device)}, loader: initial.Record, events: bus,
 		speaker: speaker, hub: hub, sessions: newSessionSet(), dialers: make(map[string]*dialer),
 		ctx: ctx, cancel: cancel, started: time.Now(), stopped: true,
 		borderRefusal: func(*egress.Border) error { return nil }}
-	c.privateKeys = []trustdoc.DeviceSigner{c.privateKey}
 	c.sessions.trust, c.sessions.events = liveTrust{c}, bus
 	c.serving.Store(&servingState{cfg: cfg, held: initial.Prepared, index: initial.Index, result: frozenTrust(initial, initial.Prepared)})
 	replacement := *cfg
@@ -306,10 +305,9 @@ func TestDaemonStepOneKeepsOutstandingPersistenceInPublicStatus(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() { cancel(); hub.Close(); mesh.Close() })
 	device, _ := localAuthority(t, 0x44)
-	c := &Client{Mesh: mesh, privateKey: testSigner(device), stateDir: f.dir, trustDir: f.dir, loader: failed.Record, speaker: speaker, hub: hub,
+	c := &Client{Mesh: mesh, privateKeys: []trustdoc.DeviceSigner{testSigner(device)}, stateDir: f.dir, trustDir: f.dir, loader: failed.Record, speaker: speaker, hub: hub,
 		sessions: newSessionSet(), dialers: make(map[string]*dialer), events: bus, ctx: ctx, cancel: cancel,
 		started: time.Now(), stopped: true}
-	c.privateKeys = []trustdoc.DeviceSigner{c.privateKey}
 	c.serving.Store(&servingState{cfg: &current, held: first.Prepared, index: first.Index, result: frozenTrust(failed, first.Prepared)})
 	handler := control.Handler(c)
 	readStatus := func() control.Status {
@@ -382,10 +380,9 @@ func TestDaemonPublicationKeepsPublicTrustCoherentAndFencesAdoption(t *testing.T
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() { cancel(); hub.Close(); mesh.Close() })
-	c := &Client{Mesh: mesh, privateKey: testSigner(local), stateDir: dir, loader: first.Record, speaker: speaker, hub: hub,
+	c := &Client{Mesh: mesh, privateKeys: []trustdoc.DeviceSigner{testSigner(local)}, stateDir: dir, loader: first.Record, speaker: speaker, hub: hub,
 		sessions: newSessionSet(), dialers: make(map[string]*dialer), events: bus, ctx: ctx, cancel: cancel,
 		started: time.Now(), stopped: true, borderRefusal: func(*egress.Border) error { return nil }}
-	c.privateKeys = []trustdoc.DeviceSigner{c.privateKey}
 	setSignedServing(c, cfg, dir, first)
 	c.sessions.trust, c.sessions.events = liveTrust{c}, bus
 	c.sessions.active = func(*ike.Session) bool { return true }

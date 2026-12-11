@@ -52,7 +52,7 @@ var errNoEndpointInFamily = errors.New("no endpoint carrying an address in this 
 
 // refuseDial is why runPeer sends d no IKE_SA_INIT under the trust document x, and nil where it dials
 func refuseDial(x *trustdoc.Index, d dial) error {
-	if _, err := x.Key(d.peer.Node()); err != nil {
+	if _, err := x.Keys(d.peer.Node()); err != nil {
 		return errors.New("node not found")
 	}
 	targets := x.Targets(d.peer)
@@ -116,7 +116,7 @@ func (c *Client) runPeer(ctx context.Context, d dial, running *dialer) {
 		unrouted = c.unroutedDelay(err, unrouted)
 		wait := cmp.Or(unrouted, c.reconnectDelay())
 		switch {
-		case errors.Is(err, ike.ErrPRFUnlisted) || errors.Is(err, ike.ErrPQUnmet):
+		case errors.Is(err, ike.ErrPRFUnlisted) || errors.Is(err, ike.ErrPQUnmet) || errors.Is(err, ike.ErrAuthUnmet):
 			// the session deleted its IKE SA for a new handshake under the lists in force
 			// and the new handshake goes out at once
 			slog.Info(fmt.Sprintf("peer %s: %v, dialing again now", d.path, err))
@@ -323,7 +323,7 @@ func (c *Client) connectPeer(ctx context.Context, d dial, level slog.Level) (err
 		return err
 	}
 	c.noteDialed(ctx, remoteIP)
-	remotePub, err := x.Key(ep.ID)
+	remoteKeys, err := x.Keys(ep.ID)
 	if err != nil {
 		return err
 	}
@@ -338,25 +338,25 @@ func (c *Client) connectPeer(ctx context.Context, d dial, level slog.Level) (err
 	c.events.Emit("dial.attempt", sessionName, slog.String("remote", remote))
 
 	ikeCfg := ike.PeerConfig{
-		Local:           d.localID,
-		LocalPrivateKey: c.privateKey,
-		Remote:          ep.ID,
-		RemotePublicKey: remotePub,
-		RemoteAddr:      remoteIP,
-		RemotePort:      int(ep.Port),
-		Aliases:         cfg.Auth.Aliases,
-		Hub:             c.hub,
-		RekeyTiming:     crypto.Timing(),
-		Suites:          c.suites,
-		Events:          c.ikeEvent,
-		InitialContact:  c.sessions.contact,
+		Local:            d.localID,
+		LocalPrivateKeys: c.privateKeys,
+		Remote:           ep.ID,
+		RemotePublicKeys: remoteKeys,
+		RemoteAddr:       remoteIP,
+		RemotePort:       int(ep.Port),
+		Aliases:          cfg.Auth.Aliases,
+		Hub:              c.hub,
+		RekeyTiming:      crypto.Timing(),
+		Suites:           c.suites,
+		Events:           c.ikeEvent,
+		InitialContact:   c.sessions.contact,
 	}
 	sess, err := ike.InitiateContext(ctx, ikeCfg)
 	if err != nil {
 		return fmt.Errorf("handshake: %w", err)
 	}
 	established = true
-	return c.serveSession(ctx, sess, sess.Child(), d.localID, ep.ID, remotePub, true)
+	return c.serveSession(ctx, sess, sess.Child(), d.localID, ep.ID, sess.PeerKey(), true)
 }
 
 // endLevel is the level a session's or a dial's end err is said at, warn for a session that ended before it held its path and info for any other

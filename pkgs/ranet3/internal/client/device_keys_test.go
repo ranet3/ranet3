@@ -115,7 +115,7 @@ func TestMLDSAOnlyNodeMembership(t *testing.T) {
 	if _, err := checkTrustMembership(cfg, keys, index); err != nil {
 		t.Fatalf("ML-DSA-only membership refused: %v", err)
 	}
-	if _, err := index.Key(cfg.Node); err == nil {
-		t.Fatal("ML-DSA-only node received an Ed25519 verifier before IKE support")
+	if verifiers, err := index.Keys(cfg.Node); err != nil || len(verifiers) != 1 || !keys[0].Public().Equal(verifiers[0]) {
+		t.Fatalf("ML-DSA-only node's IKE keys: %d, %v", len(verifiers), err)
 	}
 }

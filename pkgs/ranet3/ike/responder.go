@@ -7,7 +7,6 @@ package ike
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -63,12 +62,12 @@ func familyOf(address netip.Addr) Family {
 	return IPv6
 }
 
-// Trust decides who may join the mesh and which key authenticates them
+// Trust decides who may join the mesh and which keys authenticate them
 type Trust interface {
-	// Key is the key that must verify the AUTH of a peer asserting id and the family of its endpoint, or why id may not join
+	// Keys is every key the record of a peer asserting id enrolls, of which the one of the algorithm its AUTH names must verify it, and the family of its endpoint, or why id may not join
 	// an id naming a node without an endpoint asks about the node alone, which has no family
 	// several handshakes call it at once, and one call reads one version of the trust
-	Key(id identity.Identity) (trust.DeviceVerifier, Family, error)
+	Keys(id identity.Identity) ([]trust.DeviceVerifier, Family, error)
 }
 
 // ResponderConfig carries what answering an unsolicited peer needs, against
@@ -79,10 +78,11 @@ type ResponderConfig struct {
 	Hub *transport.Hub
 
 	// Local is every endpoint we answer as, with its family
-	Local           map[identity.Identity]Family
-	LocalPrivateKey trust.DeviceSigner
+	Local map[identity.Identity]Family
+	// LocalPrivateKeys is every key this node signs under, of which each AUTH it answers with uses the one Suites.signer picks for the peer
+	LocalPrivateKeys []trust.DeviceSigner
 
-	// Trust gives the key that must verify an initiator's AUTH, asked after an IDi naming our own node is refused
+	// Trust gives the keys of an initiator's record, asked after an IDi naming our own node is refused
 	Trust Trust
 
 	// Aliases gives the auth.aliases in force, asked once for each handshake, which lets a reload reach the next one
@@ -177,17 +177,9 @@ func NewResponder(cfg ResponderConfig) (*Responder, error) {
 	if cfg.Hub == nil {
 		return nil, fmt.Errorf("ike: responder needs a hub")
 	}
-	// A node enrolled with ML-DSA keys alone may listen, but cannot yet
-	// authenticate an IKEv2 session. BuildAuth refuses its missing Ed25519
-	// signer with AUTHENTICATION_FAILED after verifying the peer.
-	if cfg.LocalPrivateKey.Key != nil || cfg.LocalPrivateKey.Algorithm != 0 {
-		if cfg.LocalPrivateKey.Algorithm != trust.Ed25519 {
-			return nil, fmt.Errorf("ike: responder needs an Ed25519 private key")
-		}
-		key, ok := cfg.LocalPrivateKey.Key.(ed25519.PrivateKey)
-		if !ok || len(key) != ed25519.PrivateKeySize {
-			return nil, fmt.Errorf("ike: responder needs an Ed25519 private key")
-		}
+	// a responder holding no key of an algorithm a peer's record enrolls answers that peer's AUTH with AUTHENTICATION_FAILED once it is verified
+	if err := validSigners(cfg.LocalPrivateKeys); err != nil {
+		return nil, err
 	}
 	if len(cfg.Local) == 0 {
 		return nil, fmt.Errorf("ike: responder needs at least one local identity")
@@ -335,7 +327,7 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 		// and on NO_PROPOSAL_CHOSEN: "This can be sent in any case where the offered proposals (including but not limited to SA payload values, USE_TRANSPORT_MODE notify, IPCOMP_SUPPORTED notify) are not acceptable for the responder."
 		// an initiator that advertises no hash this end signs under offers nothing it can accept
 		r.sendStatelessNotify(datagram, header, N_NO_PROPOSAL_CHOSEN, nil)
-		return nil, Accepted{}, fmt.Errorf("ike: initiator did not advertise Ed25519 Identity hash support")
+		return nil, Accepted{}, fmt.Errorf("ike: initiator did not advertise Identity hash support")
 	}
 
 	peerGroup, peerPublic, err := DecodeKE(kePayload.Body)
@@ -541,7 +533,13 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 			return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, fmt.Errorf("ike: IDi names our own node %s", peerID.Node()))
 		}
 	}
-	peerKey, peerFamily, err := r.cfg.Trust.Key(peerID)
+	peerKeys, peerFamily, err := r.cfg.Trust.Keys(peerID)
+	if err != nil {
+		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+	}
+	// one read of the lists judges the peer's AUTH and picks this end's
+	lists := s.lists()
+	peerKey, err := lists.verifier(peerKeys, authPayload.Body)
 	if err != nil {
 		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
 	}
@@ -569,11 +567,19 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 	if r.cfg.Events != nil {
 		r.cfg.Events(localID, peerID, "ike.id.resolved", peer.attrs(idrBody)...)
 	}
-	macedIDForR := prf(ctx.suite.PRFID, ctx.skpr, idrBody)
-	authBody, err := BuildAuth(r.cfg.LocalPrivateKey, slices.Concat(realMessage2, ni, macedIDForR, chain.octets(ctx.authMID)))
+	signer, err := lists.signer(r.cfg.LocalPrivateKeys, peerKeys)
+	if err == nil {
+		err = authFits(signer, s.fragments)
+	}
 	if err != nil {
 		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
 	}
+	macedIDForR := prf(ctx.suite.PRFID, ctx.skpr, idrBody)
+	authBody, err := BuildAuth(signer, slices.Concat(realMessage2, ni, macedIDForR, chain.octets(ctx.authMID)))
+	if err != nil {
+		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+	}
+	s.authLocal, s.peerKey = signer.Algorithm, peerKey
 
 	// RFC 7296 section 2.21.2: "If authentication has succeeded in the IKE_AUTH exchange, the IKE SA is established"
 	// and: "Specifically, a responder may include all the payloads associated with authentication (IDr, CERT, and AUTH) while sending error notifications for the piggybacked exchanges (FAILED_CP_REQUIRED, NO_PROPOSAL_CHOSEN, and so on), and the initiator MUST NOT fail the authentication because of this."

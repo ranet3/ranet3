@@ -239,8 +239,10 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 
 func (d Duration) String() string { return time.Duration(d).String() }
 
+// IKEPQ is cap.crypto.ike.pq in force, each of kex and sig preferred or required
 type IKEPQ struct {
 	Kex string `json:"kex"`
+	Sig string `json:"sig"`
 }
 
 // Status is the node as a whole: who it is, what it is attached to, and the
@@ -1005,6 +1007,9 @@ type Session struct {
 	IKECipher string `json:"ike_cipher,omitempty"`
 	IKEPRF    string `json:"ike_prf,omitempty"`
 	IKEKex    string `json:"ike_kex,omitempty"`
+	// IKEAuth and IKEPeerAuth are the algorithms this end's AUTH and the peer's were signed under, by their cap.crypto.ike.sig names
+	IKEAuth     string `json:"ike_auth,omitempty"`
+	IKEPeerAuth string `json:"ike_peer_auth,omitempty"`
 	// IKEFragments is whether both ends said they support RFC 7383 fragmentation, and IKEFragmentThreshold, where they did, the path's threshold, the largest IP datagram this end cuts a new IKE message to fit, as ike's Session.Fragments reports it
 	IKEFragments         bool `json:"ike_fragments"`
 	IKEFragmentThreshold int  `json:"ike_fragment_threshold,omitempty"`

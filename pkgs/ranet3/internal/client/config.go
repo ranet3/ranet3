@@ -102,7 +102,7 @@ type memberTarget struct {
 }
 
 type members interface {
-	Key(identity.Identity) (trustdoc.DeviceVerifier, error)
+	Keys(identity.Identity) ([]trustdoc.DeviceVerifier, error)
 	Verifier(identity.Identity, trustdoc.DeviceAlgorithm) (trustdoc.DeviceVerifier, error)
 	Keyless(identity.Identity) bool
 	Nodes() []identity.Identity
@@ -171,7 +171,7 @@ func warnKeyless(cfg *config.Config, x *trustdoc.Index) {
 func checkAliases(aliases ike.Aliases, x members) []error {
 	var problems []error
 	for entry, named := range aliases.Entries() {
-		if _, err := x.Key(named.Node()); err != nil {
+		if _, err := x.Keys(named.Node()); err != nil {
 			if x.Keyless(named) {
 				continue
 			}
@@ -206,10 +206,29 @@ func checkLocalMembership(cfg *config.Config, keys []trustdoc.DeviceSigner, x me
 		}
 		localFamilies[endpoint.Family] = struct{}{}
 	}
+	if err := checkAuthKeys(cfg, keys, localFamilies); err != nil {
+		return nil, err
+	}
 	if err := checkExtraCost(cfg, x); err != nil {
 		return nil, err
 	}
 	return localFamilies, nil
+}
+
+// checkAuthKeys refuses a written cap.crypto.ike.sig naming no algorithm of a key of auth.keys, under which this node signs no AUTH
+// and aliases under which an IKE_AUTH request this node sends passes the reassembly limit of its peer at the floor of the families of its endpoints
+// draft-ietf-ipsecme-ikev2-pqc-auth-12 section 8: "When such authentication is mandatory, an implementation MUST NOT fall back to authentication using a traditional algorithm if a suitable PQC signature algorithm cannot be negotiated."
+func checkAuthKeys(cfg *config.Config, keys []trustdoc.DeviceSigner, localFamilies map[string]struct{}) error {
+	crypto := cfg.Crypto()
+	lists, err := crypto.Suites()
+	if err != nil {
+		return err
+	}
+	if crypto.IKE.Sig != nil && !slices.ContainsFunc(keys, func(key trustdoc.DeviceSigner) bool { return slices.Contains(lists.Sig(), key.Algorithm) }) {
+		return fmt.Errorf("config: cap.crypto.ike.sig names %s, and auth.keys holds a key of none of them", strings.Join(crypto.IKE.Sig, ", "))
+	}
+	_, ipv4 := localFamilies["ip4"]
+	return cfg.Auth.Aliases.CheckAuthBudget(lists, keys, ipv4)
 }
 
 func checkExtraCost(cfg *config.Config, x members) error {
@@ -225,7 +244,7 @@ func checkExtraCost(cfg *config.Config, x members) error {
 		}
 	}
 	for _, node := range extra.Nodes() {
-		if _, err := x.Key(node); err != nil {
+		if _, err := x.Keys(node); err != nil {
 			if x.Keyless(node) {
 				continue
 			}
@@ -422,7 +441,7 @@ func dials(cfg *config.Config, x *trustdoc.Index) []dial {
 // peers with no usable endpoint for a local address family.
 func checkPeers(peers []identity.Identity, x members, localFamilies map[string]struct{}) (refuse, skip []error) {
 	for _, peer := range peers {
-		if _, err := x.Key(peer.Node()); err != nil {
+		if _, err := x.Keys(peer.Node()); err != nil {
 			if x.Keyless(peer) {
 				continue
 			}

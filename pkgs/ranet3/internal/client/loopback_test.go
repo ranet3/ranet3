@@ -182,6 +182,8 @@ func tryLoopbackMesh(t *testing.T, bravoMesh *netstack.Mesh, keyed bool) (_, _ *
 			return nil, nil, fmt.Errorf("%s: %w", node.name, err)
 		}
 		node.client = client
+		// a client the test never runs keeps each dialer a reload starts on it until it closes
+		t.Cleanup(func() { _ = client.Close() })
 		setSignedServing(client, node.cfg, filepath.Dir(node.configPath), loaded)
 	}
 	return nodes[0], nodes[1], nil
@@ -447,6 +449,51 @@ func waitFor(t testing.TB, limit time.Duration, what string, done func() bool) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// dialerEndsWithItsTest has build make a node in a test of its own that never
+// runs it and reloads it, which starts its dialers, then waits for each of them
+// to end once that test has, as one left running dials for the rest of the
+// process and writes into the log a later test reads
+func dialerEndsWithItsTest(t *testing.T, build func(*testing.T) *loopbackNode) {
+	t.Helper()
+	var running []*dialer
+	t.Run("reloaded", func(t *testing.T) {
+		node := build(t)
+		if err := node.client.ReloadFrom(node.configPath); err != nil {
+			t.Fatal(err)
+		}
+		node.client.dialersMu.Lock()
+		for _, d := range node.client.dialers {
+			running = append(running, d)
+		}
+		node.client.dialersMu.Unlock()
+		if len(running) == 0 {
+			t.Fatal("the reload started no dialer")
+		}
+	})
+	for _, d := range running {
+		select {
+		case <-d.done:
+		case <-time.After(convergeBudget):
+			t.Fatal("a dialer a reload started outlived the test that built its client")
+		}
+	}
+}
+
+// a dialer a reload starts on a client of a loopback mesh, or of a PQ trio, ends with the test that built the client
+func TestLoopbackMeshDialerEndsWithItsTest(t *testing.T) {
+	dialerEndsWithItsTest(t, func(t *testing.T) *loopbackNode {
+		alpha, _ := newLoopbackMesh(t)
+		return alpha
+	})
+}
+
+func TestPQTrioDialerEndsWithItsTest(t *testing.T) {
+	dialerEndsWithItsTest(t, func(t *testing.T) *loopbackNode {
+		_, first, _ := newPQTrio(t, [3]*ike.Crypto{})
+		return first
+	})
 }
 
 // SIGHUP announcing a new prefix has to reach the peer's forwarding table.
@@ -885,16 +932,16 @@ func dialOnce(t *testing.T, ctx context.Context, node *loopbackNode, decide func
 	if err != nil {
 		t.Fatal(err)
 	}
-	remotePub, err := x.Key(ep.ID)
+	remoteKeys, err := x.Keys(ep.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sess, err := ike.InitiateContext(ctx, ike.PeerConfig{Local: d.localID, LocalPrivateKey: node.client.privateKey, Remote: ep.ID, RemotePublicKey: remotePub,
+	sess, err := ike.InitiateContext(ctx, ike.PeerConfig{Local: d.localID, LocalPrivateKeys: node.client.privateKeys, Remote: ep.ID, RemotePublicKeys: remoteKeys,
 		RemoteAddr: remoteIP, RemotePort: int(ep.Port), Aliases: node.cfg.Auth.Aliases, Hub: node.client.hub, InitialContact: decide})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return sess, d.localID, ep.ID, remotePub
+	return sess, d.localID, ep.ID, sess.PeerKey()
 }
 
 // refusedChildDeleteBudget is shorter than the idle time after which a session starts a liveness check, so only a Delete ends the peer's session within it
