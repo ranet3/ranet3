@@ -890,6 +890,53 @@ func testProbeCutsTheRequestAgainOnceThePathMTUFalls(t *testing.T) {
 	}
 }
 
+// a probe sends nothing of a request in its final wait to a silent peer, its budget spent, and records it so, and the request ends at its deadline
+// an IKE_FOLLOWUP_KE request of ML-KEM-768 that a path MTU of 1500 carries whole steps to the IPv4 floor at its third send, which starts its backoff over, so it reaches its final wait under the floor
+// a fall of the path's MTU then leaves nothing to cut again, the path's threshold never going under the floor
+// RFC 7296 section 2.4: "To be a good network citizen, retransmission times MUST increase exponentially to avoid flooding the network and making an existing congestion situation worse."
+func TestProbeSendsNothingOfARequestWhoseBudgetIsSpent(t *testing.T) {
+	bubble.Run(testProbeSendsNothingOfARequestWhoseBudgetIsSpent)(t)
+}
+
+func testProbeSendsNothingOfARequestWhoseBudgetIsSpent(t *testing.T) {
+	s, peer, events := probedSession(t)
+	s.retransmitAfter, s.dpdEvery, s.fragments = requestTimeout, defaultDPDInterval, true
+	// as a session holds it, one request in flight, which Run puts back where its select took it
+	s.requests = make(chan *localRequest, 1)
+	mtu := 1500
+	s.pathMTU = func() (int, error) { return mtu, nil }
+	_, key := modelKEM(t, ML_KEM_768)
+	inner := []RawPayload{{Type: PayloadKE, Body: EncodeKE(ML_KEM_768, key)}, linkPayload([]byte("link1"))}
+	ended := runSession(t, s)
+	answered := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, err := s.request(IKE_FOLLOWUP_KE, inner)
+		answered <- err
+	}()
+	// the step to the floor at the third send starts the backoff over, whose fifth send leaves its final wait
+	stepped := checkSends(requestTimeout, stepDownSends+1)[stepDownSends]
+	final := stepped + checkSends(requestTimeout, maxRetransmits)[maxRetransmits-1]
+	end := stepped + requestBudget
+	time.Sleep(time.Until(start.Add(final + (end-final)/4)))
+	peerReads(t, peer, time.Millisecond)
+	mtu = 1280
+	s.Probe()
+	awaitProbes(t, events, 1)
+	if recorded := events.recorded(); !slices.ContainsFunc(recorded, func(r string) bool {
+		return strings.HasPrefix(r, "ike.probe ") && strings.Contains(r, "action=budget spent")
+	}) {
+		t.Errorf("the probe recorded %q, want ike.probe with action=budget spent", recorded)
+	}
+	if sent := peerReads(t, peer, time.Millisecond); len(sent) != 0 {
+		t.Errorf("the probe sent %d datagrams of a request whose budget is spent", len(sent))
+	}
+	if err := <-answered; err == nil || time.Since(start) != end {
+		t.Errorf("the request ended at %s with %v, want it failed at its deadline %s", time.Since(start), err, end)
+	}
+	<-ended
+}
+
 // an exchange that cuts its request again sends it once more than its attempts allow, after the first interval of its backoff
 // RFC 7383 section 2.5.2: "When starting a new probe, the node MUST reset its retransmission timers so that if it employs exponential back-off the timers will start over."
 func TestExchangeStartsItsBackoffOverWhenItCutsTheRequestAgain(t *testing.T) {
