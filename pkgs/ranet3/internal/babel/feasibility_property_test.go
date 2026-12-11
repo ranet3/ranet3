@@ -165,7 +165,7 @@ func TestFeasibilityDistanceFollowsGeneratedObservations(t *testing.T) {
 	origins := [][8]byte{{1}, {2}}
 	peers := []string{"a", "b"}
 	pbt.Check(t, func(ht *hegel.T) {
-		rt := newRouteTable(func(routeKey, routeSelection) {})
+		rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 		records := make(feasibilityReference)
 		at := time.Unix(0, 0)
 		for step := range hegel.Draw(ht, pbt.Spanning(1, 48)) {
@@ -232,7 +232,7 @@ func TestFeasibilityDistanceFollowsGeneratedObservations(t *testing.T) {
 			for _, metric := range []uint16{0, 1, MetricInfinity - 1, MetricInfinity} {
 				key := keys[0]
 				adv := advertisement{routerID: origins[0], seqno: stored, metric: 1}
-				rt := newRouteTable(func(routeKey, routeSelection) {})
+				rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 				records := feasibilityReference{}
 				records.observe(key, adv, peers[0], time.Unix(0, 0))
 				rt.observe(key, adv, peers[0], time.Unix(0, 0))
@@ -245,7 +245,7 @@ func TestFeasibilityDistanceFollowsGeneratedObservations(t *testing.T) {
 	}
 
 	at := time.Unix(0, 0)
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	records := feasibilityReference{}
 	adv := advertisement{routerID: origins[0], seqno: 0xffff, metric: 1}
 	for _, emission := range []struct {
@@ -270,7 +270,7 @@ func TestFeasibilityDistanceFollowsGeneratedObservations(t *testing.T) {
 
 // Filling a peer's real admission budget must not consume a different peer's share.
 func TestFeasibilityDistanceChargesDistinctKeysAtCapacity(t *testing.T) {
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	records := make(feasibilityReference)
 	at := time.Unix(0, 0)
 	for i := range maxSourcesPerNeighbor {

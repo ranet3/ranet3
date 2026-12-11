@@ -187,6 +187,8 @@ type Speaker struct {
 	// budgets are held that long by entries that serve nothing. Only ever
 	// moved earlier between sweeps. sweepRequestsLocked rebuilds it exactly.
 	nextRequestSweep time.Time
+	// routeChanges counts the moves of a prefix off or onto a next hop, see Stats.RouteChanges
+	routeChanges uint64
 	// passes counts what wakeForPacketLocked exists to keep down: one pass is
 	// a reselection of the whole route table. Kept because the decision is
 	// otherwise unobservable from outside (a test can watch the wake
@@ -217,6 +219,71 @@ func (h *PeerHandle) Close() {
 	if h != nil {
 		h.once.Do(func() { h.speaker.removePeer(h.state) })
 	}
+}
+
+// SetHelloInterval gives the neighbor a Hello interval of its own, which its Hellos and their IHUs name and its schedule runs on, or the speaker's again for 0
+// the other neighbors keep the speaker's, and a reload of cap.babel leaves this one's alone
+// a change sends the neighbor a Hello and an IHU at once, RFC 8966 sections 3.4.1 and 3.4.2, and a longer interval keeps the shorter one's schedule while the neighbor may still hold this node by it, see neighborState.holdPeriod
+// that Hello is sealed and sent on the caller's goroutine once the speaker's lock is released, so the caller must hold no lock the send path takes
+// a handle whose registration was closed or replaced changes nothing
+func (h *PeerHandle) SetHelloInterval(interval time.Duration) error {
+	if interval != 0 && !validInterval(interval, maxInterval) {
+		return fmt.Errorf("babel: a neighbor's hello interval must be a whole number of centiseconds between 10ms and %s, not %s", maxInterval, interval)
+	}
+	s := h.speaker
+	now := s.clock.now()
+	s.mu.Lock()
+	send := func() {}
+	if s.neighbors[h.state.peer.ID] == h.state {
+		send = s.setHelloIntervalLocked(h.state, interval, now)
+	}
+	s.mu.Unlock()
+	send()
+	return nil
+}
+
+// setHelloIntervalLocked gives n the interval of SetHelloInterval at now and returns the send of the Hello announcing it, which runs after s.mu is released
+// a shorter interval is in force at once. A longer one is named from that Hello on, and while the neighbor may still hold this node by the last interval a Hello its session took named, for 3.5 times that interval after it, the Hellos keep that interval's schedule
+func (s *Speaker) setHelloIntervalLocked(n *neighborState, interval time.Duration, now time.Time) func() {
+	if n.sendHello == interval {
+		return func() {}
+	}
+	n.sendHello = interval
+	if named := s.helloIntervalOf(n); !n.lastHello.IsZero() && named > n.lastNamed {
+		until := n.lastHello.Add(deadTimeout(n.lastNamed))
+		if n.holdPeriod == 0 {
+			n.holdPeriod, n.holdUntil = n.lastNamed, until
+		} else if until.After(n.holdUntil) {
+			n.holdUntil = until
+		}
+	}
+	if period := n.schedulePeriod(); period != 0 {
+		n.nextHello = s.phaseLocked(n, period, now)
+	}
+	send := s.emitLocked([]sendAction{s.helloAction(n, now)})
+	s.wakeForPacketLocked()
+	return send
+}
+
+// helloIntervalOf is the interval of the Hellos and IHUs this node sends n
+func (s *Speaker) helloIntervalOf(n *neighborState) time.Duration {
+	if n.sendHello != 0 {
+		return n.sendHello
+	}
+	return s.hello
+}
+
+// retryIntervalOf is the interval a quarter of which a send refused to n waits before it is tried again, see sendRetriesPerHello
+// for a neighbor with a schedule of its own it is the shortest of the interval its Hellos name, the one they go on and the one the last its session took named, so the retries fit inside the hold of whichever the neighbor may still hold this node by
+func (s *Speaker) retryIntervalOf(n *neighborState) time.Duration {
+	interval := s.helloIntervalOf(n)
+	if period := n.schedulePeriod(); period != 0 {
+		interval = min(interval, period)
+		if n.lastNamed != 0 {
+			interval = min(interval, n.lastNamed)
+		}
+	}
+	return interval
 }
 
 // New builds the speaker from the two capabilities that configure it and the
@@ -480,13 +547,17 @@ func (s *Speaker) Probe(peer *netstack.Peer, size int, nonce uint16, complete fu
 //
 // an assigned address or an unsourced local host route covers every source
 // a sourced host origination covers only its own source
+// each learned route it moves off its next hop counts as a route change, as giving the key back counts the one it selects again, see Stats.RouteChanges
 func (s *Speaker) adoptOwnLocked(key routeKey, now time.Time) {
-	s.routes.setAside(key, now)
+	if s.routes.setAside(key, now) {
+		s.routeChanges++
+	}
 	if key.dest.IsSingleIP() && s.ownsHostLocked(key.dest) {
 		for learned := range s.routes.entries {
 			if learned.dest == key.dest {
 				if selected := s.routes.entries[learned].selected; selected.neighbor != nil {
 					s.routes.releaseReservation(sourceKey{route: learned, routerID: selected.routerID})
+					s.routeChanges++
 				}
 				delete(s.routes.entries, learned)
 				s.mesh.Routes.Remove(learned.source, learned.dest)
@@ -720,16 +791,17 @@ func (s *Speaker) pendingWorkLocked() bool {
 }
 
 // noteSendRetryLocked schedules the retry for a pass that built something it
-// could not send. The rollback has put the work back, and nothing else will
+// could not send, interval being the shortest retryIntervalOf of a neighbor it
+// could not send to. The rollback has put the work back, and nothing else will
 // pick it up: a Hello is retried by `!n.sentHello` and a triggered update by
 // the neighbor's own `owed`, both on the next pass, whenever that is. The
 // retry interval's reason is given at sendRetriesPerHello.
-func (s *Speaker) noteSendRetryLocked(now time.Time) {
-	s.retryAt = earlier(s.retryAt, now.Add(s.sendRetryInterval()))
+func (s *Speaker) noteSendRetryLocked(now time.Time, interval time.Duration) {
+	s.retryAt = earlier(s.retryAt, now.Add(interval/sendRetriesPerHello))
 }
 
 // sendRetryInterval is how long a pass waits before trying again what it could
-// not send. hello is written under both s.mu and lostMu, so the sender
+// not send to a neighbor on the speaker's Hello interval. hello is written under both s.mu and lostMu, so the sender
 // goroutine may ask too, holding lostMu.
 func (s *Speaker) sendRetryInterval() time.Duration {
 	return s.hello / sendRetriesPerHello
@@ -744,6 +816,9 @@ func (s *Speaker) deadlineLocked() time.Time {
 	deadline = earlier(earlier(deadline, s.nextStarveRetry), s.retryAt)
 	deadline = earlier(deadline, s.nextRequestSweep)
 	for _, n := range s.neighbors {
+		if n.schedulePeriod() != 0 {
+			deadline = earlier(deadline, n.nextHello)
+		}
 		if n.alive {
 			deadline = earlier(deadline, n.helloExpiry())
 			if !n.nextHelloDue.IsZero() {
@@ -774,6 +849,31 @@ func (s *Speaker) deadlineLocked() time.Time {
 // sendPeriod is how long after a Hello or a periodic update the next one goes: the interval the last one named, less the sendAheadShare of it that is the margin
 func sendPeriod(interval time.Duration) time.Duration { return interval - interval/sendAheadShare }
 
+// tickAfter is the first time after now of the schedule that passes through next and steps by the sendPeriod of period
+// a schedule kept this way stays on its phase whenever its passes run, so neighbors put on one phase stay on it
+func tickAfter(next time.Time, period time.Duration, now time.Time) time.Time {
+	if next.After(now) {
+		return next
+	}
+	step := sendPeriod(period)
+	return next.Add((now.Sub(next)/step + 1) * step)
+}
+
+// phaseLocked is when n, put on a schedule of period at now, is next sent a scheduled Hello, which is when the other neighbors on that period are, so one pass serves them all, or a period from now where there are none
+// joining them sends early, as RFC 8966 section 3.4.1 allows, since each of them is due within a period from now
+func (s *Speaker) phaseLocked(n *neighborState, period time.Duration, now time.Time) time.Time {
+	next := now.Add(sendPeriod(period))
+	for _, other := range s.neighbors {
+		if other == n || other.schedulePeriod() != period {
+			continue
+		}
+		if at := tickAfter(other.nextHello, period, now); at.Before(next) {
+			next = at
+		}
+	}
+	return next
+}
+
 // Run owns the timers and waits for all of its work before returning.
 // Remote Hello, IHU and Update deadlines are independent of our send intervals.
 func (s *Speaker) Run(ctx context.Context) error {
@@ -781,7 +881,7 @@ func (s *Speaker) Run(ctx context.Context) error {
 	defer timer.Stop()
 	s.mu.Lock()
 	s.startRunLocked()
-	s.nextHello, s.nextUpdate = s.clock.now(), s.clock.now()
+	s.startTimersLocked()
 	s.mu.Unlock()
 	for {
 		if err := ctx.Err(); err != nil {
@@ -797,18 +897,7 @@ func (s *Speaker) Run(ctx context.Context) error {
 		s.passes++
 		s.applyLostLocked()
 		s.sweepExpiredLocked(now)
-		var actions []sendAction
-		// RFC 8966 section 3.1's jitter and spacing are left out, for the
-		// reason the protocol deviations page gives under Sending and link cost
-		helloDue := !now.Before(s.nextHello)
-		if helloDue {
-			s.nextHello = now.Add(sendPeriod(s.hello))
-		}
-		for _, n := range s.neighbors {
-			if helloDue || !n.sentHello {
-				actions = append(actions, s.helloAction(n, now))
-			}
-		}
+		actions := s.scheduledHellosLocked(now)
 		if !now.Before(s.nextUpdate) || s.updatePending {
 			actions = append(actions, s.updateActions(now)...)
 			s.updatePending = false
@@ -845,17 +934,55 @@ func (s *Speaker) Run(ctx context.Context) error {
 	}
 }
 
-// installRoute publishes one selection to the forwarding table. Called only
+// scheduledHellosLocked builds the Hellos a pass at now owes: one to each neighbor whose interval is due, and one to each not yet sent one
+// a neighbor with a schedule of its own, see neighborState.schedulePeriod, is due on its own timer, every other on the speaker's
+func (s *Speaker) scheduledHellosLocked(now time.Time) []sendAction {
+	// RFC 8966 section 3.1's jitter and spacing are left out, for the
+	// reason the protocol deviations page gives under Sending and link cost
+	helloDue := !now.Before(s.nextHello)
+	if helloDue {
+		s.nextHello = now.Add(sendPeriod(s.hello))
+	}
+	var actions []sendAction
+	for _, n := range s.neighbors {
+		due := helloDue
+		if period := n.schedulePeriod(); period != 0 {
+			if due = !now.Before(n.nextHello); due {
+				n.nextHello = tickAfter(n.nextHello, period, now)
+			}
+		}
+		if due || !n.sentHello {
+			actions = append(actions, s.helloAction(n, now))
+		}
+	}
+	return actions
+}
+
+// installRoute publishes one selection to the forwarding table, previous
+// being the next hop it replaces, nil for none. A selection that moves the
+// prefix to another next hop, to none or from none, is counted in
+// routeChanges and recorded as an event. One that keeps its next hop, as a
+// refresh of the forwarding entry does, rewrites the entry alone. Called only
 // with s.mu held, after route selection, so the log line and the forwarding
 // entry see the same immutable selection.
-func (s *Speaker) installRoute(key routeKey, sel routeSelection) {
+func (s *Speaker) installRoute(key routeKey, sel routeSelection, previous *neighborState) {
 	desc := describeRoute(key)
+	if sel.neighbor != nil && sel.neighbor == previous {
+		s.mesh.Routes.Set(key.source, key.dest, sel.neighbor.peer)
+		slog.Debug("babel route refreshed", "route", desc, "peer", sel.neighbor.peer.ID, "metric", sel.cost)
+		return
+	}
+	s.routeChanges++
 	peer := ""
 	if sel.neighbor != nil {
 		peer = sel.neighbor.peer.ID
 		s.mesh.Routes.Set(key.source, key.dest, sel.neighbor.peer)
 		slog.Debug("babel route installed", "route", desc, "peer", peer, "metric", sel.cost)
-		s.events.Emit("babel.route.selected", peer, slog.String("route", desc), slog.Int("metric", int(sel.cost)))
+		attrs := append(make([]slog.Attr, 0, 3), slog.String("route", desc), slog.Int("metric", int(sel.cost)))
+		if previous != nil {
+			attrs = append(attrs, slog.String("from", previous.peer.ID))
+		}
+		s.events.Emit("babel.route.selected", peer, attrs...)
 	} else {
 		// Held as unreachable rather than removed. The entry still exists,
 		// RFC 8966 section 3.5.4, and until it is flushed a packet for this
@@ -1084,6 +1211,16 @@ type Stats struct {
 	// nothing at all.
 	Prefixes   int
 	Originated int
+	// RouteChanges counts, since the speaker started, each time selection
+	// moved a prefix to another next hop, to none or from none, each recorded
+	// as one babel.route.selected or babel.route.retracted event, and each
+	// selected learned route this node moved off its next hop by taking a
+	// prefix as its own: the route to that key and, for a host address it is
+	// assigned or originates with no source, the route to it from each
+	// source. Those are counted without an event of their own. The one
+	// babel.own.changed event of the change names the keys it added, not the
+	// routes it displaced.
+	RouteChanges uint64
 }
 
 func (s *Speaker) Stats() Stats {
@@ -1091,8 +1228,9 @@ func (s *Speaker) Stats() Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stats := Stats{
-		Neighbors:  make([]NeighborStat, 0, len(s.neighbors)),
-		Originated: len(s.originate),
+		Neighbors:    make([]NeighborStat, 0, len(s.neighbors)),
+		Originated:   len(s.originate),
+		RouteChanges: s.routeChanges,
 	}
 	received := make(map[*neighborState]int, len(s.neighbors))
 	for _, entry := range s.routes.entries {

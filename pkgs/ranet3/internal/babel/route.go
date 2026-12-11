@@ -150,7 +150,9 @@ type routeTable struct {
 	// weighed counts the route costs selection has weighed, the work a packet
 	// does under the speaker's lock, see weigh
 	weighed int
-	install func(routeKey, routeSelection)
+	// install publishes a selection whose next hop changed, with the next hop
+	// it replaces, nil for none
+	install func(key routeKey, sel routeSelection, previous *neighborState)
 	// forget writes the forwarding entry of a key the table has no route
 	// for, unreachable while held is true and none otherwise
 	forget func(key routeKey, held bool)
@@ -184,7 +186,7 @@ type routeTable struct {
 	nextExpiryAt time.Time
 }
 
-func newRouteTable(install func(routeKey, routeSelection)) *routeTable {
+func newRouteTable(install func(key routeKey, sel routeSelection, previous *neighborState)) *routeTable {
 	return &routeTable{
 		entries:         make(map[routeKey]*keyEntry),
 		offers:          make(map[routeKey]map[*neighborState]*routeInfo),
@@ -334,12 +336,14 @@ func (rt *routeTable) dropOffersOf(n *neighborState) {
 	rt.dropOffers(func(neighbor *neighborState, _ *routeInfo) bool { return neighbor == n })
 }
 
-func (rt *routeTable) setAside(key routeKey, now time.Time) {
+// setAside keeps key's routes that have not expired as its offers, for this node to take the key as its own, and reports whether one of them was selected
+func (rt *routeTable) setAside(key routeKey, now time.Time) bool {
 	entry := rt.entries[key]
 	if entry == nil {
-		return
+		return false
 	}
-	if sel := entry.selected; sel.neighbor != nil {
+	sel := entry.selected
+	if sel.neighbor != nil {
 		rt.releaseReservation(sourceKey{route: key, routerID: sel.routerID})
 	}
 	delete(rt.entries, key)
@@ -348,6 +352,7 @@ func (rt *routeTable) setAside(key routeKey, now time.Time) {
 	}); len(entry.routes) != 0 {
 		rt.offers[key] = entry.routes
 	}
+	return sel.neighbor != nil
 }
 
 // restore makes the offers for key, which this node no longer owns, that have
@@ -493,7 +498,7 @@ func (rt *routeTable) selectRoute(key routeKey, entry *keyEntry, now time.Time) 
 			// RFC 8966 section 3.5.4 ends the hold when a finite route is selected
 			delete(rt.held, key)
 		}
-		rt.install(key, selected)
+		rt.install(key, selected, previous.neighbor)
 	}
 	if rt.significant(key, previous, selected, now) {
 		rt.dirty[key] = struct{}{}

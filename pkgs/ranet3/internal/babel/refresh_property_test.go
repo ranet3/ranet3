@@ -35,7 +35,7 @@ func TestRefreshRequestsFollowTheLatestFiniteUpdate(t *testing.T) {
 				makeNeighborReachable(n)
 				last[n] = &history{}
 			}
-			rt := newRouteTable(func(routeKey, routeSelection) {})
+			rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 			now := time.Now()
 			owned := false
 			hold := 7 * refreshInterval / 2

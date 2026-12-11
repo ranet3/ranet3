@@ -51,6 +51,27 @@ type neighborState struct {
 	// neighbors would repeat a seqno to a neighbor that draws an extra Hello
 	// between two intervals.
 	helloSeqno uint16
+	// sendHello is the interval of the Hellos and IHUs this node sends the
+	// neighbor where it has one of its own, see PeerHandle.SetHelloInterval,
+	// and zero where it takes the speaker's.
+	sendHello time.Duration
+	// holdPeriod is, after the interval grew, the shorter one the neighbor may
+	// still hold this node by, and zero otherwise. Its Hellos name the longer
+	// one but keep the shorter one's schedule until no later Hello on it would
+	// come before holdUntil, 3.5 times it after the last Hello that named it.
+	// So a neighbor that lost the Hello announcing the longer interval, or
+	// whose session refused it, still hears as many Hellos inside the hold it
+	// keeps as at a steady interval. See setHelloIntervalLocked.
+	holdPeriod time.Duration
+	holdUntil  time.Time
+	// nextHello is when the neighbor's next scheduled Hello goes where it has
+	// a schedule of its own, see schedulePeriod, since the speaker's own
+	// nextHello times every other.
+	nextHello time.Time
+	// lastHello is when the last Hello the neighbor's session took was built,
+	// and lastNamed the interval it named.
+	lastHello time.Time
+	lastNamed time.Duration
 	// owed holds the prefixes this neighbor still needs a triggered update
 	// for, RFC 8966 section 3.7.2. It is per neighbor rather than one set for
 	// the speaker, because a packet is dropped per neighbor, and a shared set
@@ -103,6 +124,14 @@ func (n *neighborState) destination() netip.Addr {
 }
 
 func deadTimeout(interval time.Duration) time.Duration { return interval * holdHalves / 2 }
+
+// schedulePeriod is the interval n's scheduled Hellos go on where it has a schedule of its own, and zero where the speaker's timer sends them
+func (n *neighborState) schedulePeriod() time.Duration {
+	if n.holdPeriod != 0 {
+		return n.holdPeriod
+	}
+	return n.sendHello
+}
 
 var neighborHoldNow = bootTime
 

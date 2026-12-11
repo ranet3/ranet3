@@ -24,7 +24,7 @@ func TestRouteTableExpiryAndRecovery(t *testing.T) {
 	key := routeKey{dest: netip.MustParsePrefix("10.0.0.0/24")}
 	var selected routeSelection
 	calls := 0
-	rt := newRouteTable(func(got routeKey, sel routeSelection) {
+	rt := newRouteTable(func(got routeKey, sel routeSelection, _ *neighborState) {
 		if got != key {
 			t.Fatalf("installed unexpected key %v", got)
 		}
@@ -63,7 +63,7 @@ func TestRouteTableExpiryAndRecovery(t *testing.T) {
 }
 
 func TestRouteTableNeighborExpiryDeletesEmptyEntry(t *testing.T) {
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	n := &neighborState{peer: &netstack.Peer{ID: "peer"}}
 	key := routeKey{dest: netip.MustParsePrefix("10.0.0.0/24")}
 	rt.update(n, key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: 1}, time.Minute, time.Now())
@@ -77,7 +77,7 @@ func TestInfiniteLinkCostNeverBecomesReachable(t *testing.T) {
 	if got := saturatingAdd(MetricInfinity, 1); got != MetricInfinity {
 		t.Fatalf("infinity + 1 = %d, want infinity", got)
 	}
-	rt := newRouteTable(func(routeKey, routeSelection) { t.Fatal("installed route without live Hello/IHU") })
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) { t.Fatal("installed route without live Hello/IHU") })
 	n := &neighborState{peer: &netstack.Peer{ID: "peer"}}
 	key := routeKey{dest: netip.MustParsePrefix("10.0.0.0/24")}
 	rt.update(n, key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: 1}, time.Minute, time.Now())
@@ -94,7 +94,7 @@ func TestSelectedMetricChangeIsAdvertisedRatherThanReinstalled(t *testing.T) {
 	makeNeighborReachable(n)
 	installs := 0
 	var got routeSelection
-	rt := newRouteTable(func(_ routeKey, sel routeSelection) { installs, got = installs+1, sel })
+	rt := newRouteTable(func(_ routeKey, sel routeSelection, _ *neighborState) { installs, got = installs+1, sel })
 	key := routeKey{dest: netip.MustParsePrefix("10.0.0.0/24")}
 	rt.update(n, key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: 10}, time.Minute, now)
 	if installs != 1 || got.neighbor != n {
@@ -135,7 +135,7 @@ func TestFeasibilityCondition(t *testing.T) {
 		{"another origin for the same prefix", &advertisement{origin, 1, 10}, advertisement{[8]byte{2}, 1, 1000}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			rt := newRouteTable(func(routeKey, routeSelection) {})
+			rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 			if test.advertised != nil {
 				rt.observe(key, *test.advertised, "peer", time.Now())
 			}
@@ -152,7 +152,7 @@ func TestUnfeasibleUpdateIsNeverSelected(t *testing.T) {
 	key := routeKey{dest: netip.MustParsePrefix("10.0.0.0/24")}
 	n := &neighborState{peer: &netstack.Peer{ID: "peer"}}
 	makeNeighborReachable(n)
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	rt.observe(key, advertisement{routerID: origin, seqno: 1, metric: 40}, "peer", now)
 
 	rt.update(n, key, advertisement{routerID: origin, seqno: 1, metric: 40}, time.Minute, now)
@@ -186,7 +186,7 @@ func TestSelectionRechecksFeasibility(t *testing.T) {
 	key := routeKey{dest: netip.MustParsePrefix("10.0.0.0/24")}
 	n := &neighborState{peer: &netstack.Peer{ID: "peer"}}
 	makeNeighborReachable(n)
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	rt.update(n, key, advertisement{routerID: origin, seqno: 1, metric: 39}, time.Minute, now)
 	if rt.entries[key].selected.neighbor != n {
 		t.Fatal("the only route was not selected")
@@ -209,7 +209,7 @@ func TestHysteresisIgnoresFlappingChallenger(t *testing.T) {
 	flappy := &neighborState{peer: &netstack.Peer{ID: "flappy"}}
 	makeNeighborReachable(steady)
 	makeNeighborReachable(flappy)
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	rt.tau = 4 * time.Second
 
 	rt.update(steady, key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: 60}, time.Hour, now)
@@ -239,7 +239,7 @@ func TestUnfeasibleOfferIsWeighedWithEveryFeasibleRoute(t *testing.T) {
 	for _, n := range []*neighborState{b, c, z} {
 		makeNeighborReachable(n)
 	}
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	rt.tau, rt.margin = marginTau, defaultMargin
 	feasibleOrigin, unfeasibleOrigin := [8]byte{1}, [8]byte{2}
 	rt.observe(key, advertisement{routerID: unfeasibleOrigin, seqno: 1, metric: 10}, "z", now)
@@ -286,7 +286,7 @@ func twoEqualRoutes(t *testing.T, margin uint16, now time.Time) (*routeTable, ro
 	a, b := &neighborState{peer: &netstack.Peer{ID: "a"}}, &neighborState{peer: &netstack.Peer{ID: "b"}}
 	makeNeighborReachable(a)
 	makeNeighborReachable(b)
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	rt.tau, rt.margin = marginTau, margin
 	for _, n := range []*neighborState{a, b} {
 		rt.update(n, key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: 68}, time.Hour, now)
@@ -448,7 +448,7 @@ func TestRetractionHoldsThePrefixForItsOwnInterval(t *testing.T) {
 	n := &neighborState{peer: &netstack.Peer{ID: "peer"}}
 	makeNeighborReachable(n)
 	key := routeKey{dest: netip.MustParsePrefix("10.0.0.0/24")}
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	const hold = time.Minute
 	rt.update(n, key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: 1}, hold, now)
 
@@ -483,7 +483,7 @@ func TestRepeatedRetractionsNeitherExtendNorCutTheHold(t *testing.T) {
 		rt.update(n, key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: MetricInfinity}, carried, at)
 	}
 
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	rt.update(n, key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: 1}, hold, now)
 	retract(rt, now, hold)
 	for elapsed := time.Second; elapsed < hold; elapsed += time.Second {
@@ -494,7 +494,7 @@ func TestRepeatedRetractionsNeitherExtendNorCutTheHold(t *testing.T) {
 		t.Error("a retraction every second held the prefix past its own interval, so a neighbor decides when it ends")
 	}
 
-	rt = newRouteTable(func(routeKey, routeSelection) {})
+	rt = newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	rt.update(n, key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: 1}, hold, now)
 	retract(rt, now, 10*time.Millisecond)
 	rt.sweepExpired(now.Add(time.Second))
@@ -512,7 +512,7 @@ func TestUnfeasibleCandidateDoesNotLengthenTheHold(t *testing.T) {
 	makeNeighborReachable(a)
 	makeNeighborReachable(b)
 	var released []bool
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	rt.forget = func(_ routeKey, held bool) { released = append(released, held) }
 	rt.updateExpiry = 10 * time.Minute
 	const hold = time.Minute
@@ -547,7 +547,7 @@ func TestCandidateKeptBeforeTheLossDoesNotLengthenTheHold(t *testing.T) {
 			makeNeighborReachable(a)
 			makeNeighborReachable(b)
 			var released []bool
-			rt := newRouteTable(func(routeKey, routeSelection) {})
+			rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 			rt.forget = func(_ routeKey, held bool) { released = append(released, held) }
 			rt.updateExpiry = 10 * time.Minute
 			const hold = time.Minute
@@ -587,7 +587,7 @@ func TestFlushBesideARetractedRouteStillHeldWritesNothing(t *testing.T) {
 	makeNeighborReachable(a)
 	makeNeighborReachable(c)
 	var released []bool
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	rt.forget = func(_ routeKey, held bool) { released = append(released, held) }
 	rt.updateExpiry = time.Second
 	origin := [8]byte{1}
@@ -618,7 +618,7 @@ func TestRouteGoneBesideASelectedOneWritesNoUnreachable(t *testing.T) {
 			makeNeighborReachable(a)
 			makeNeighborReachable(c)
 			var released []bool
-			rt := newRouteTable(func(routeKey, routeSelection) {})
+			rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 			rt.forget = func(_ routeKey, held bool) { released = append(released, held) }
 			rt.updateExpiry = 10 * time.Minute
 			origin := [8]byte{1}
@@ -649,7 +649,7 @@ func TestWildcardRetractionHoldsEveryPrefixItTakes(t *testing.T) {
 	now := time.Now()
 	n := &neighborState{peer: &netstack.Peer{ID: "peer"}}
 	makeNeighborReachable(n)
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	const hold = time.Minute
 	keys := []routeKey{
 		{dest: netip.MustParsePrefix("10.0.0.0/24")},
@@ -677,7 +677,7 @@ func TestWildcardRetractionHoldsEveryPrefixItTakes(t *testing.T) {
 // a route is retracted pins ms(R) at 65535, and the cheap path then stays
 // unselected while that decays over several time constants.
 func TestRetractionDoesNotPoisonSmoothedMetric(t *testing.T) {
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	rt.tau = time.Minute
 	good := &neighborState{peer: &netstack.Peer{ID: "good"}}
 	backup := &neighborState{peer: &netstack.Peer{ID: "backup"}}
@@ -716,7 +716,7 @@ func TestRetractionDoesNotPoisonSmoothedMetric(t *testing.T) {
 // and a source entry, and the per-wake selection sweep is linear in the count,
 // so the ceiling has to be ours rather than theirs.
 func TestRouteTableRefusesMorePrefixesThanItsLimit(t *testing.T) {
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	peer := &neighborState{peer: &netstack.Peer{ID: "flood"}}
 	makeNeighborReachable(peer)
 	now := time.Now()
@@ -796,11 +796,11 @@ func TestRefusalsAreSaidOncePerIntervalWithTheirCount(t *testing.T) {
 	n := &neighborState{peer: &netstack.Peer{ID: "peer"}}
 	makeNeighborReachable(n)
 	key := routeKey{dest: netip.MustParsePrefix("2001:db8::/64")}
-	full := newRouteTable(func(routeKey, routeSelection) {})
+	full := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	for i := range maxRouteKeys {
 		full.entries[routeKey{dest: netip.PrefixFrom(netip.AddrFrom4([4]byte{192, 0, byte(i >> 8), byte(i)}), 32)}] = &keyEntry{}
 	}
-	spent := newRouteTable(func(routeKey, routeSelection) {})
+	spent := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	spent.originsBy[originShare{route: key, peer: n.peer.ID}] = maxOriginsPerPrefixPerNeighbor
 	start := time.Now()
 	for _, test := range []struct {
@@ -832,7 +832,7 @@ func TestRefusalsAreSaidOncePerIntervalWithTheirCount(t *testing.T) {
 // Selection must reserve a neighbor's source share before another key can
 // select against the same available slot.
 func TestSelectedKeysReserveNeighborSourceShare(t *testing.T) {
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	n := &neighborState{peer: &netstack.Peer{ID: "peer"}}
 	makeNeighborReachable(n)
 	rt.sourcesByPeer[n.peer.ID] = maxSourcesPerNeighbor - 1
@@ -853,7 +853,7 @@ func TestSelectedKeysReserveNeighborSourceShare(t *testing.T) {
 // An existing distance cannot move to a neighbor with no free share, even
 // when the new advertisement is feasible under its sequence number.
 func TestSourceOwnerTransferRequiresNeighborShare(t *testing.T) {
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	old := &neighborState{peer: &netstack.Peer{ID: "old"}}
 	next := &neighborState{peer: &netstack.Peer{ID: "next"}}
 	makeNeighborReachable(old)
@@ -873,7 +873,7 @@ func TestSourceOwnerTransferRequiresNeighborShare(t *testing.T) {
 // A reservation spends capacity, but no feasibility distance exists until an
 // update is advertised. A worse route from the same neighbor must still work.
 func TestUnadvertisedSourceReservationKeepsWorseningRoute(t *testing.T) {
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	n := &neighborState{peer: &netstack.Peer{ID: "peer"}}
 	makeNeighborReachable(n)
 	key := routeKey{dest: netip.MustParsePrefix("192.0.2.0/24")}

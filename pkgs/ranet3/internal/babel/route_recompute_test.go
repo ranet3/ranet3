@@ -106,7 +106,7 @@ func TestHelloAfterTheSelectedRouteExpiredReselects(t *testing.T) {
 	a, b := &neighborState{peer: &netstack.Peer{ID: "a"}}, &neighborState{peer: &netstack.Peer{ID: "b"}}
 	makeNeighborReachable(a)
 	makeNeighborReachable(b)
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	now := time.Now()
 	rt.update(a, key, advertisement{routerID: recomputeOrigin(1), seqno: 1, metric: 100}, 10*time.Second, now)
 	rt.update(b, key, advertisement{routerID: recomputeOrigin(1), seqno: 1, metric: 200}, time.Hour, now)
@@ -142,7 +142,7 @@ func TestHelloAfterTheSelectedLinkLapsedReselects(t *testing.T) {
 	a, b := &neighborState{peer: &netstack.Peer{ID: "a"}}, &neighborState{peer: &netstack.Peer{ID: "b"}}
 	makeNeighborReachable(a)
 	makeNeighborReachable(b)
-	rt := newRouteTable(func(routeKey, routeSelection) {})
+	rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 	now := time.Now()
 	rt.update(a, key, advertisement{routerID: recomputeOrigin(1), seqno: 1, metric: 100}, time.Hour, now)
 	rt.update(b, key, advertisement{routerID: recomputeOrigin(1), seqno: 1, metric: 200}, time.Hour, now)

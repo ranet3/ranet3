@@ -127,7 +127,8 @@ func (s *Speaker) emitLocked(actions []sendAction) func() {
 	slices.SortStableFunc(merged, func(a, b sendAction) int {
 		return int(a.priority) - int(b.priority)
 	})
-	refused := false
+	// retry is the shortest retryIntervalOf of a refused action's neighbor
+	var retry time.Duration
 	for _, action := range merged {
 		reserved, lost, whole := s.reserveBatchesTo(action)
 		packets = append(packets, reserved...)
@@ -137,15 +138,18 @@ func (s *Speaker) emitLocked(actions []sendAction) func() {
 		if whole {
 			continue
 		}
-		refused = true
 		for _, restore := range action.whenRefused {
 			restore()
 		}
+		// after the rollback, which gives back what the neighbor was last sent
+		if interval := s.retryIntervalOf(action.neighbor); retry == 0 || interval < retry {
+			retry = interval
+		}
 	}
-	if refused {
+	if retry != 0 {
 		// The rollbacks have put the work back where the next pass will find
 		// it, and nothing else will wake for it. See noteSendRetryLocked.
-		s.noteSendRetryLocked(s.clock.now())
+		s.noteSendRetryLocked(s.clock.now(), retry)
 	}
 	if len(packets) == 0 {
 		return func() {}
@@ -367,7 +371,18 @@ func (s *Speaker) reserveBatchesTo(action sendAction) ([]reservedPacket, []tlvUn
 
 // The action builders below require s.mu. They never perform I/O.
 func (s *Speaker) helloAction(n *neighborState, now time.Time) sendAction {
-	centis := uint16(s.hello / (10 * time.Millisecond))
+	interval := s.helloIntervalOf(n)
+	centis := uint16(interval / centisecond)
+	// what this Hello changes below, given back if its reservation is refused
+	lastHello, lastNamed, holdPeriod, nextHello := n.lastHello, n.lastNamed, n.holdPeriod, n.nextHello
+	n.lastHello, n.lastNamed = now, interval
+	// the shorter schedule after the interval grew ends with the last Hello before the neighbor's hold by the shorter interval does, or with one naming an interval no longer than it, which the interval's own schedule then keeps to, as after a change or reload that shortened it
+	if n.holdPeriod != 0 && (interval <= n.holdPeriod || !n.nextHello.Before(n.holdUntil)) {
+		n.holdPeriod = 0
+		if n.sendHello != 0 {
+			n.nextHello = s.phaseLocked(n, n.sendHello, now)
+		}
+	}
 	n.sentHello = true
 	n.helloSeqno++
 	// The rxcost is the only thing that tells the far end about the direction
@@ -397,6 +412,7 @@ func (s *Speaker) helloAction(n *neighborState, now time.Time) sendAction {
 		// loss.
 		n.helloSeqno--
 		n.sentHello = false
+		n.lastHello, n.lastNamed, n.holdPeriod, n.nextHello = lastHello, lastNamed, holdPeriod, nextHello
 	}}}
 }
 
