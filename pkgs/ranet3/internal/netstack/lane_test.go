@@ -131,7 +131,7 @@ func TestLaneAnswerAndFillFinishBeforeMeshCloseDrainsOpenLane(t *testing.T) {
 		}, nil
 	}, func([][]byte) error { return nil }, nil)
 	t.Cleanup(blocked.Close)
-	ungated := (&recordingPeer{}).peer(t, "ungated")
+	other := (&recordingPeer{}).peer(t, "other")
 	m := &Mesh{
 		Routes:       NewRouteTable(),
 		closed:       make(chan struct{}),
@@ -148,7 +148,7 @@ func TestLaneAnswerAndFillFinishBeforeMeshCloseDrainsOpenLane(t *testing.T) {
 	m.SetAnswerSources(AnswerSources{Router4: transitOwn[4]})
 	m.SetAnswerTTL(64)
 	m.Routes.Set(netip.Prefix{}, hostPrefix(transitFar[4]), blocked)
-	m.Routes.Set(netip.Prefix{}, hostPrefix(transitSender[4]), ungated)
+	m.Routes.Set(netip.Prefix{}, hostPrefix(transitSender[4]), other)
 	lane := m.OpenLane()
 	t.Cleanup(func() {
 		select {
@@ -198,7 +198,7 @@ func TestLaneAnswerAndFillFinishBeforeMeshCloseDrainsOpenLane(t *testing.T) {
 	select {
 	case ok := <-answered:
 		if !ok {
-			t.Fatal("the answer to the ungated peer was not sent")
+			t.Fatal("the answer to the other peer was not sent")
 		}
 	case <-time.After(deliveryTimeout):
 		t.Fatal("the answer waited for the full job queue")
