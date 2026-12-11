@@ -1393,10 +1393,13 @@ func TestReloadTurningListenOffClosesAnsweredSessionsAndOnAnswersAgain(t *testin
 	if got := lastReload(t, hub.events)["applied"]; got != "link.listen" {
 		t.Errorf("the reload was recorded as applying %q, want link.listen", got)
 	}
-	// without the Delete, a would hold its session until its liveness check gave up, 10 seconds idle and 62 of retransmissions
+	// without the Delete, a would hold its session until its liveness check gave up, 10 seconds idle and 62 of retransmissions, or until hub's next dial ended it at INITIAL_CONTACT
 	waitFor(t, convergeBudget, "a to be told its session is gone", func() bool {
 		return len(sessionEvents(a, hub, "ike.session.ended")) > 0
 	})
+	if err := sessionEvents(a, hub, "ike.session.ended")[0].Attrs["err"]; !strings.Contains(err, "the peer deleted the IKE SA") {
+		t.Errorf("a's session ended with %q, want hub's Delete", err)
+	}
 	waitFor(t, convergeBudget, "hub's dialer for a to be woken", func() bool {
 		return len(sessionEvents(hub, a, "dial.woken")) > 0
 	})

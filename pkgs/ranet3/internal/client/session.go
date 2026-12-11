@@ -71,10 +71,20 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 	}()
 	route := pmtu.open()
 	receiveDone := make(chan struct{})
+	// without a Delete the peer sends into a dead SPI until its own liveness check gives up
+	// Run serves under the node's context, so the end of ctx reaches the session only through tellDropped, whose Delete goes before the mux closes
+	// and the session ends only once that close has
+	told := make(chan struct{})
+	var stopTell func() bool
 	release, adopted := c.sessions.adopt(sessionName, sess, local, remote, key, dialed, pmtu, receiveDone, func() func() {
 		// under the set's lock
 		// so a reload's sweep of the set either finds this session or stored the link.mtu and the steering table read here
 		pmtu.start(c.config().Link.SessionMTU(), c.sessions.steering, route)
+		// the end of ctx finds the session held, and closes it beside the one it replaces, whose close adopt waits for
+		stopTell = context.AfterFunc(ctx, func() {
+			defer close(told)
+			c.tellDropped(ctx, sessionName, sess)
+		})
 		return c.speaker.AddPeer(peer, remote).Close
 	})
 	if !adopted {
@@ -90,12 +100,15 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 	// recorded once the session holds its path
 	// so one that lost the path is recorded only as resolved
 	c.events.Emit("ike.session.established", sessionName, established...)
-	// without a Delete the peer sends into a dead SPI until its own liveness check gives up
-	defer c.tellDropped(ctx, sessionName, sess)
+	defer func() {
+		if !stopTell() {
+			<-told
+		}
+	}()
 
 	emit := c.inboundEmit(sessionName, sess.NoteTraffic, tunnel, peer)
 	results := make(chan sessionResult, 2)
-	go func() { results <- sessionResult{ikeControl, sess.Run(ctx)} }()
+	go func() { results <- sessionResult{ikeControl, sess.Run(c.ctx)} }()
 	go func() {
 		defer close(receiveDone)
 		results <- sessionResult{"ESP receive", receiveESP(sess.Mux(), c.workers, tunnel.decryptBatch, emit)}
