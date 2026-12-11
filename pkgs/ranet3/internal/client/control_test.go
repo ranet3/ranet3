@@ -712,7 +712,7 @@ func TestPeersMatchSessionsByNodeAndLocalEndpoint(t *testing.T) {
 		{Path: "example/other@0", Peer: "example/other", Generated: true},
 		{Path: "example/other@1", Peer: "example/other", Connected: true, Generated: true},
 	}
-	if got := c.Peers(); !slices.Equal(got, want) {
+	if got := c.Peers(); !reflect.DeepEqual(got, want) {
 		t.Errorf("peers %+v, want %+v", got, want)
 	}
 }

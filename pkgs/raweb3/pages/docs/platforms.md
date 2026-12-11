@@ -49,6 +49,12 @@ changing the route behavior of an unkeyed node.
 | Control socket caller                                  | `SO_PEERCRED`                                                                                                                                                                                                                                                            | `LOCAL_PEERCRED`, `LOCAL_PEERPID`                                                                                                                                                                                                                              |
 | Default state directory                                | `/var/lib/ranet3`                                                                                                                                                                                                                                                        | `/var/db/ranet3`                                                                                                                                                                                                                                               |
 
+With `link.discover`, Linux and macOS each run IPv4
+[LAN discovery](discovery.md) on broadcast-capable non-mesh links. Linux marks
+the separate UDP socket as underlay and specifies the interface and source on
+each send. macOS names the interface and source per send and releases the shared
+socket's cached route before each send. Neither platform runs IPv6 discovery.
+
 The forwarding settings decide whether a node with no antispoof filter warns
 about forwarding, and whether the kernel exit advertises its prefixes. The
 userspace exit reads no forwarding setting. Transit needs neither, since the
@@ -275,6 +281,9 @@ On FreeBSD and OpenBSD the daemon builds and does not start. The underlay
 refuses to open its bind at startup with
 `transport: open bind: no underlay transport on freebsd: unsupported operation`,
 naming its own platform where this one names `freebsd`.
+
+LAN discovery also runs on neither platform. `link.discover` leaves it inactive
+without an IPv4 network watch.
 
 iOS and Android build the underlay sockets, the sockets connected to 1 peer, the
 path MTU search, the forwarding read and the caller credentials of macOS and

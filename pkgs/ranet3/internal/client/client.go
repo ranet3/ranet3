@@ -167,6 +167,7 @@ type Client struct {
 	// reload verb re-reads the same file SIGHUP does. Empty until SetConfigPath,
 	// where the verb says so rather than guessing at a path.
 	configPath atomic.Pointer[string]
+	discovery  *discovery
 	// reloadMu runs one reload at a time, so the reconciler takes each cap.table in the order the node stores the files
 	reloadMu sync.Mutex
 	// stopBegun is set once the daemon's stop has begun, ahead of reloadMu, and up, reload, redial and Run's first dial each
@@ -333,6 +334,7 @@ func (c *Client) setInitialTrust(cfg *config.Config, dir string, result TrustRes
 	c.trustDir = dir
 	c.loader = result.Record
 	c.serving.Store(&servingState{cfg: cfg, held: held, index: result.Index, result: frozenTrust(result, held)})
+	c.discovery.signal()
 }
 
 // steeredMTU is the device MTU for sessions carrying packets of up to largest bytes
@@ -436,6 +438,7 @@ func newClientWith(cfg *config.Config, privateKey trustdoc.DeviceSigner, x *trus
 	c.sessions.steering = mesh.Steering()
 	c.dropReported.Store(-int64(espDropReportInterval))
 	c.serving.Store(&servingState{cfg: cfg, index: x})
+	c.discovery = newDiscovery(c)
 	mesh.SetAnswerSources(answerSources(cfg))
 	startDecision(mesh, cfg)
 	return c, nil
@@ -468,6 +471,7 @@ func (c *Client) Run(ctx context.Context) (err error) {
 	if ctx.Err() != nil {
 		c.cancel()
 	}
+	c.peers.Go(func() { c.discovery.run(c.ctx) })
 	if c.network != nil {
 		c.peers.Go(func() { c.followNetwork(c.ctx) })
 	}
@@ -583,6 +587,7 @@ func (c *Client) Close() error {
 	}
 	c.closeOnce.Do(func() {
 		c.cancel()
+		c.discovery.close()
 		hubErr := c.closeHubOnce()
 		var watchErr error
 		if c.network != nil {

@@ -1392,6 +1392,7 @@ func fullConfig() Config {
 			Port:      13000,
 			Endpoints: []Endpoint{{Serial: "0", Family: "ip4"}},
 			Listen:    true,
+			Discover:  true,
 			TUN:       "ranet0",
 			MTU:       8918,
 		},

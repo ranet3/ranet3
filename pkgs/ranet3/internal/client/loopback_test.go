@@ -31,6 +31,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
+	"ranet3.com/pkgs/ranet3/internal/lan"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
@@ -74,6 +75,7 @@ func pointAlphaAt(t *testing.T, alpha, bravo *loopbackNode, port int) {
 // freeUDPPort asks the kernel for a port and gives it straight back, the only way to name one in a config before the hub binds it
 // it binds as the hub does, udp4 and then udp6 on the wildcard
 // it asks again while udp6 refuses the port udp4 was handed
+// it asks again when udp4 is handed lan.DiscoveryPort, which config.Validate refuses as link.port
 // a socket on any of the host's own addresses keeps the hub off that port for as long as the socket lives
 func freeUDPPort(t *testing.T) uint16 {
 	t.Helper()
@@ -83,6 +85,13 @@ func freeUDPPort(t *testing.T) uint16 {
 			t.Fatal(err)
 		}
 		port := v4.LocalAddr().(*net.UDPAddr).Port
+		if port == lan.DiscoveryPort {
+			if err := v4.Close(); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("udp4 was handed port %d, which link.discover reserves", port)
+			continue
+		}
 		v6, err := net.ListenUDP("udp6", &net.UDPAddr{Port: port})
 		switch {
 		case err == nil:
@@ -99,7 +108,7 @@ func freeUDPPort(t *testing.T) uint16 {
 		}
 		t.Logf("udp6 refused port %d, which udp4 was handed: %v", port, err)
 	}
-	t.Fatalf("%d ports in a row that udp4 was handed were refused on udp6", portAttempts)
+	t.Fatalf("%d ports in a row that udp4 was handed were reserved for link.discover or refused on udp6", portAttempts)
 	return 0
 }
 

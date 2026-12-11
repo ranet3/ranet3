@@ -35,7 +35,7 @@ func TestRenderersKeepTheirColumns(t *testing.T) {
 		},
 		"peers": {
 			render: func(b *strings.Builder) { RenderPeers(b, nil) },
-			want:   []string{"Path", "Peer", "From", "State"},
+			want:   []string{"Path", "Peer", "From", "State", "LAN"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
