@@ -3,7 +3,10 @@
 
 package ike
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // A payload sent in the clear ahead of SK is followed by SK, so its Next
 // Payload names SK, RFC 7296 section 3.2. Written as zero, it ended the chain
@@ -38,6 +41,67 @@ func TestCleartextPayloadsAheadOfSKLeadToIt(t *testing.T) {
 			}
 			if len(inner) != len(test.inner) {
 				t.Fatalf("SK held %+v, want %+v", inner, test.inner)
+			}
+		})
+	}
+}
+
+var skKeyLengthSuites = []struct {
+	name   string
+	suite  SASuite
+	length int
+}{
+	{"aes-gcm-128", SASuite{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128}, 20},
+	{"aes-gcm-192", SASuite{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 192}, 28},
+	{"aes-gcm-256", SASuite{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 256}, 36},
+	{"chacha20-poly1305", SASuite{EncrID: ENCR_CHACHA20_POLY1305, EncrKeyBits: 256}, 36},
+}
+
+func TestEncryptMessageRejectsWrongKeyLength(t *testing.T) {
+	for _, test := range skKeyLengthSuites {
+		t.Run(test.name, func(t *testing.T) {
+			for _, key := range []struct {
+				name   string
+				length int
+			}{
+				{"short", test.length - 1},
+				{"long", test.length + 1},
+			} {
+				t.Run(key.name, func(t *testing.T) {
+					_, err := EncryptMessage(test.suite, make([]byte, key.length), Header{}, nil, nil)
+					if err == nil || !strings.Contains(err.Error(), "key length") {
+						t.Errorf("EncryptMessage with %s key returned %v", key.name, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestDecryptMessageRejectsWrongKeyLength(t *testing.T) {
+	for _, test := range skKeyLengthSuites {
+		t.Run(test.name, func(t *testing.T) {
+			raw, err := EncryptMessage(test.suite, make([]byte, test.length), Header{}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			message, err := DecodeMessage(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []struct {
+				name   string
+				length int
+			}{
+				{"short", test.length - 1},
+				{"long", test.length + 1},
+			} {
+				t.Run(key.name, func(t *testing.T) {
+					_, err := DecryptMessage(test.suite, make([]byte, key.length), raw, message)
+					if err == nil || !strings.Contains(err.Error(), "key length") {
+						t.Errorf("DecryptMessage with %s key returned %v", key.name, err)
+					}
+				})
 			}
 		})
 	}

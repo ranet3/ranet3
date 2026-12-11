@@ -351,3 +351,54 @@ func TestEndMeetsTheModelOfNextSegmentsNoRouterForwards(t *testing.T) {
 		}
 	})
 }
+
+func TestEndMeetsTheModelOfNextSegmentsAtBoundaries(t *testing.T) {
+	for _, route := range []struct {
+		name string
+		kind int
+	}{
+		{"host route", 1},
+		{"default route", 2},
+		{"no route", 0},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			for _, next := range addrModelAddresses {
+				if !next.Is6() {
+					continue
+				}
+				t.Run(next.String(), func(t *testing.T) {
+					n, headend := endNode(t, DefaultMTU+200, AnswerSources{Router4: transitOwn[4], Router6: transitOwn[6]})
+					switch route.kind {
+					case 1:
+						n.m.Routes.Set(netip.Prefix{}, hostPrefix(next), n.outPeer)
+					case 2:
+						n.m.Routes.Set(netip.Prefix{}, netip.MustParsePrefix("::/0"), n.outPeer)
+					}
+					segment := steered(t, udpPacket(endSender6, endReceiver, 200, false), endHeadend, transitSID, segAddr("3fff:b:0:206::1"))
+					copy(segment[48:64], next.AsSlice())
+					var tun, out, back [][]byte
+					endRecords(t, n, false, func() { tun, out, back = n.deliver(t, segment) })
+					answered := headend.packets(t)
+					counters, martian := n.m.SegmentCounters(), n.m.TransitCounters().Martian
+					switch {
+					case inBlocks(addrModelGroups, next) || inBlocks(addrModelRefusedDestination, next):
+						if len(out)+len(back)+len(answered)+len(tun) != 0 || counters != (SegmentCounters{Dropped: 1}) || martian != 1 {
+							t.Fatalf("a next segment %s sent %d packets on, %d back, %d to the headend and %d into the tun, counted %+v and %d martian", next, len(out), len(back), len(answered), len(tun), counters, martian)
+						}
+					case route.kind == 1:
+						if len(out) != 1 || counters != (SegmentCounters{Forwarded: 1}) || martian != 0 {
+							t.Fatalf("a routed next segment %s went on as %d packets, counted %+v and %d martian", next, len(out), counters, martian)
+						}
+						if _, dst, _, _ := addrsOf(out[0]); dst != next {
+							t.Fatalf("a next segment %s went on to %s", next, dst)
+						}
+					default:
+						if len(out) != 0 || martian != 0 {
+							t.Fatalf("a next segment %s no route counting as no default went on as %d packets and counted %d martian", next, len(out), martian)
+						}
+					}
+				})
+			}
+		})
+	}
+}

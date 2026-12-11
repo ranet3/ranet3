@@ -22,22 +22,8 @@ import (
 // one with a prefix length past 128 or a Prefix field cut short does not decode, so it sets no router-id and the next Update teaches nothing either
 func TestLinkLocalUpdateSetsTheRouterIDAndTeachesNothing(t *testing.T) {
 	dest := netip.MustParsePrefix("2001:db8:6::/48")
-	pbt.Check(t, func(ht *hegel.T) {
-		var plen int
-		switch hegel.Draw(ht, hegel.Integers(0, 2)) {
-		case 0:
-			plen = hegel.Draw(ht, hegel.SampledFrom([]int{0, 64, 65, 127, 128, 129, 255}))
-		case 1:
-			plen = hegel.Draw(ht, hegel.Integers(0, 128))
-		default:
-			plen = hegel.Draw(ht, pbt.Spanning(129, 255))
-		}
+	check := func(fatalf func(string, ...any), plen, short int, iid uint64) {
 		field := max(0, prefixByteLen(plen)-8)
-		short := 0
-		if plen <= 128 && field > 0 && hegel.Draw(ht, hegel.Booleans()) {
-			short = hegel.Draw(ht, hegel.Integers(1, field))
-		}
-		iid := hegel.Draw(ht, pbt.Spanning[uint64](0, math.MaxUint64))
 		kept := max(0, plen-64)
 		model := iid
 		if kept < 64 {
@@ -62,20 +48,42 @@ func TestLinkLocalUpdateSetsTheRouterIDAndTeachesNothing(t *testing.T) {
 		defer speaker.mu.Unlock()
 		for key := range speaker.routes.entries {
 			if key.dest != dest {
-				ht.Fatalf("an AE 3 Update of length %d taught %s", plen, key.dest)
+				fatalf("an AE 3 Update of length %d taught %s", plen, key.dest)
 			}
 		}
 		route := speaker.routes.route(neighbor, routeKey{dest: dest})
+		valid := want != [8]byte{} && want != [8]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
 		switch {
 		case !decodes && route != nil:
-			ht.Fatalf("after an AE 3 Update of length %d with %d octets of its Prefix field cut, %s was learned under %x", plen, short, dest, route.routerID)
+			fatalf("after an AE 3 Update of length %d with %d octets of its Prefix field cut, %s was learned under %x", plen, short, dest, route.routerID)
 		case !decodes:
-		case !ValidRouterID(want) && route != nil:
-			ht.Fatalf("after an AE 3 Update naming router-id %x at length %d, %s was learned under %x", want, plen, dest, route.routerID)
-		case ValidRouterID(want) && route == nil:
-			ht.Fatalf("after an AE 3 Update naming router-id %x at length %d, %s was not learned", want, plen, dest)
+		case !valid && route != nil:
+			fatalf("after an AE 3 Update naming router-id %x at length %d, %s was learned under %x", want, plen, dest, route.routerID)
+		case valid && route == nil:
+			fatalf("after an AE 3 Update naming router-id %x at length %d, %s was not learned", want, plen, dest)
 		case route != nil && route.routerID != want:
-			ht.Fatalf("after an AE 3 Update of length %d, %s was learned under %x, want %x", plen, dest, route.routerID, want)
+			fatalf("after an AE 3 Update of length %d, %s was learned under %x, want %x", plen, dest, route.routerID, want)
 		}
+	}
+	for _, iid := range []uint64{0, math.MaxUint64} {
+		check(t.Fatalf, 128, 0, iid)
+	}
+	pbt.Check(t, func(ht *hegel.T) {
+		var plen int
+		switch hegel.Draw(ht, hegel.Integers(0, 2)) {
+		case 0:
+			plen = hegel.Draw(ht, hegel.SampledFrom([]int{0, 64, 65, 127, 128, 129, 255}))
+		case 1:
+			plen = hegel.Draw(ht, hegel.Integers(0, 128))
+		default:
+			plen = hegel.Draw(ht, pbt.Spanning(129, 255))
+		}
+		field := max(0, prefixByteLen(plen)-8)
+		short := 0
+		if plen <= 128 && field > 0 && hegel.Draw(ht, hegel.Booleans()) {
+			short = hegel.Draw(ht, hegel.Integers(1, field))
+		}
+		iid := hegel.Draw(ht, pbt.Spanning[uint64](0, math.MaxUint64))
+		check(ht.Fatalf, plen, short, iid)
 	})
 }

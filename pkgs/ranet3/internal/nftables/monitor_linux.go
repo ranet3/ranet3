@@ -13,8 +13,10 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -26,8 +28,8 @@ import (
 // objects. Its monitor watches the chains and the sets, never a timeout
 // object, whose change the owner's next read finds, and Hold.Withdraw
 // removes all of them. AnyChain has the monitor take every chain made or
-// deleted in Table whatever its name, as one of Chains renamed out of them
-// carries its new name from the rename on.
+// deleted in Table whatever its name. Without it the monitor still takes one
+// of Chains renamed out of them, by its handle, as Monitor says.
 type Scope struct {
 	Chains   []string
 	Prefix   string
@@ -51,35 +53,60 @@ func (s Scope) set(name string) bool { return slices.Contains(s.Sets, name) }
 // so the owner that makes the table again first after a flush wakes no other,
 // and a reload wakes each owner once.
 //
+// A chain keeps its handle across a rename, and nf_tables notifies the rename
+// as a NEWCHAIN naming the new name alone, which no name of the scope matches,
+// nor the rules of the chain under that name after it. So the monitor follows
+// the handle of each chain of Table that carries one of the scope's names, as
+// a dump read each time its socket has joined the group finds them and each
+// NEWCHAIN and DELCHAIN after it changes them, whoever wrote it, and another
+// writer's rename of such a chain out of the scope's names wakes Changed. The
+// chain leaves the scope with that rename, and a handle the monitor does not
+// hold is another owner's chain or none, which wakes nothing. A chain made
+// again while the subscription was down, or whose notifications a loss took,
+// carries a handle the monitor never held, so the monitor reads the handles
+// again at each rejoin and at the read that ends each loss, before it wakes
+// Missed, and reconnects while it cannot read them.
+//
 // nf_tables sends a transaction's notifications as one run of datagrams that
 // no other transaction's interleaves and ends the run with NFT_MSG_NEWGEN.
 // Changed wakes at that message, once the change is whole, so once for each
 // transaction whose change to the scope it reads. Missed wakes at each loss,
-// an overflow, a datagram it cannot parse or a read error, and a read error
-// stops the monitor. A loss may take a transaction's end, so it wakes Changed
-// as well for a change read before it. An overflow congests the socket: the
-// kernel reports it ahead of the datagrams still queued and drops every
-// datagram it sends until a read leaves the queue empty. So the end of any
-// transaction in that backlog may be gone, and from a loss to the next
-// read that finds the queue already empty and returns EAGAIN, each change
-// read wakes Changed at once. A transaction read in that span can wake
-// Changed more than once. A transaction the kernel sends while the socket is
-// congested is lost in whole or in part, so in that span each datagram read
-// wakes Missed as well, and the EAGAIN read that ends it wakes Missed once
+// an overflow, a datagram it cannot parse or a read error. A read error
+// reopens the subscription, and Missed wakes again after rejoining so a
+// change during the gap is read back. A loss may take a transaction's end,
+// so it wakes Changed as well for a change read before it. An overflow
+// congests the socket: the kernel reports it ahead of the datagrams still
+// queued and drops every datagram it sends until a read leaves the queue
+// empty. So the end of any transaction in that backlog may be gone, and
+// from a loss to the next read that finds the queue already empty and returns
+// EAGAIN, each change read wakes Changed at once. A transaction read in that
+// span can wake Changed more than once. A transaction the kernel sends while
+// the socket is congested is lost in whole or in part, so in that span each
+// datagram read wakes Missed as well, and the EAGAIN read that ends it wakes Missed once
 // more: the kernel clears the congestion in the read that empties the queue,
 // so whatever it dropped was committed before that EAGAIN, and the owner's
 // pass it wakes reads what changed.
 type Monitor struct {
+	mu   sync.Mutex
 	file *os.File
 	// read returns one datagram, or unix.EAGAIN once each time it finds the
 	// queue empty
 	read    func([]byte) (int, error)
+	reopen  func() error
 	pid     uint32
 	scope   Scope
 	changed chan struct{}
 	missed  chan struct{}
 	done    chan struct{}
+	stop    chan struct{}
 	closing atomic.Bool
+	// dump is run's own socket for reading the handles, opened where owner was
+	// so it is in owner's namespace, as only the owner's goroutine uses owner
+	dump    *Conn
+	handles func(Scope) (chainHandles, error)
+	// held is the handles of the scope's chains, which only run reads or
+	// writes once it starts
+	held chainHandles
 }
 
 // OpenMonitor joins the nf_tables notification group. owner is the socket
@@ -94,28 +121,119 @@ func OpenMonitor(owner *Conn, scope Scope) (*Monitor, error) {
 	return m, nil
 }
 
-// openMonitor is OpenMonitor's monitor with its socket open and its read
-// installed, before its reads start
+// openMonitor is OpenMonitor's monitor with its socket open, the handles of
+// its scope's chains read through owner and its read installed, before its
+// reads start
 func openMonitor(owner *Conn, scope Scope) (*Monitor, error) {
-	file, err := netlink.Subscribe("nftables-monitor", unix.NETLINK_NETFILTER, 1<<(unix.NFNLGRP_NFTABLES-1), receiveBuffer)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := file.SyscallConn()
-	if err != nil {
-		_ = file.Close()
-		return nil, fmt.Errorf("nftables: read netfilter notification socket: %w", err)
-	}
 	m := &Monitor{
-		file:    file,
 		pid:     owner.link.Pid(),
 		scope:   scope,
 		changed: make(chan struct{}, 1),
 		missed:  make(chan struct{}, 1),
 		done:    make(chan struct{}),
+		stop:    make(chan struct{}),
 	}
-	m.read = m.drainingRead(raw)
+	m.reopen = m.subscribe
+	if err := m.subscribe(); err != nil {
+		return nil, err
+	}
+	// read once the socket has joined the group, so a chain made, renamed or
+	// deleted after the read reaches run as a notification
+	held, err := heldHandles(owner, scope)
+	if err != nil {
+		_ = m.file.Close()
+		return nil, err
+	}
+	m.held = held
+	if m.dump, err = Dial(); err != nil {
+		_ = m.file.Close()
+		return nil, err
+	}
+	m.handles = func(s Scope) (chainHandles, error) { return heldHandles(m.dump, s) }
 	return m, nil
+}
+
+func (m *Monitor) subscribe() error {
+	file, err := netlink.Subscribe("nftables-monitor", unix.NETLINK_NETFILTER, 1<<(unix.NFNLGRP_NFTABLES-1), receiveBuffer)
+	if err != nil {
+		return err
+	}
+	raw, err := file.SyscallConn()
+	if err != nil {
+		_ = file.Close()
+		return fmt.Errorf("nftables: read netfilter notification socket: %w", err)
+	}
+	m.mu.Lock()
+	if m.closing.Load() {
+		m.mu.Unlock()
+		_ = file.Close()
+		return os.ErrClosed
+	}
+	m.file = file
+	m.read = m.drainingRead(raw)
+	m.mu.Unlock()
+	return nil
+}
+
+// reconnect closes the subscription and rejoins with bounded exponential
+// delay, then wakes Missed, and reports false once Close stops it
+func (m *Monitor) reconnect() bool {
+	m.unsubscribe()
+	delay := monitorRetryMin
+	for {
+		timer := time.NewTimer(delay)
+		select {
+		case <-m.stop:
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+		err := m.rejoin()
+		if err == nil {
+			notify(m.missed)
+			return true
+		}
+		if errors.Is(err, os.ErrClosed) && m.closing.Load() {
+			return false
+		}
+		slog.Warn("nf_tables notification subscription failed, retrying", "table", Table, "chains", m.scope.Chains, "err", err)
+		delay = min(2*delay, monitorRetryMax)
+	}
+}
+
+// rejoin subscribes again, then reads the handles of the scope's chains, so a
+// chain made, renamed or deleted after the read reaches run as a notification
+func (m *Monitor) rejoin() error {
+	if err := m.reopen(); err != nil {
+		return err
+	}
+	if err := m.refresh(); err != nil {
+		m.unsubscribe()
+		return err
+	}
+	return nil
+}
+
+// refresh replaces the handles the monitor holds with those a dump finds. run
+// applies the notifications queued since before the dump after it, in order,
+// so each chain ends as the last of them leaves it, and one older than the
+// dump costs at most an extra wake of Changed.
+func (m *Monitor) refresh() error {
+	held, err := m.handles(m.scope)
+	if err != nil {
+		return err
+	}
+	m.held = held
+	return nil
+}
+
+func (m *Monitor) unsubscribe() {
+	m.mu.Lock()
+	if m.file != nil {
+		_ = m.file.Close()
+		m.file = nil
+	}
+	m.mu.Unlock()
 }
 
 // drainingRead reads one datagram from raw at each call. The first time it
@@ -146,12 +264,15 @@ func (m *Monitor) Changed() <-chan struct{} { return m.changed }
 
 func (m *Monitor) Missed() <-chan struct{} { return m.missed }
 
-// Done is closed once the monitor has stopped reading, at a read error other
-// than an overflow or at Close, after which nothing wakes Changed or Missed
+// Done is closed once the monitor has stopped reading at Close, after which
+// nothing wakes Changed or Missed
 func (m *Monitor) Done() <-chan struct{} { return m.done }
 
 func (m *Monitor) run() {
 	defer close(m.done)
+	if m.dump != nil {
+		defer func() { _ = m.dump.Close() }()
+	}
 	buf := make([]byte, notificationReadSize)
 	pending, lost := false, false
 	end := func() {
@@ -168,11 +289,20 @@ func (m *Monitor) run() {
 	for {
 		n, err := m.read(buf)
 		switch {
-		case errors.Is(err, os.ErrClosed):
+		case errors.Is(err, os.ErrClosed) && m.closing.Load():
 			return
 		case errors.Is(err, unix.EAGAIN):
 			if lost {
-				notify(m.missed)
+				// this read ended the congestion, so a dump now finds every chain a
+				// lost notification named
+				if err := m.refresh(); err == nil {
+					notify(m.missed)
+				} else {
+					slog.Warn("nf_tables chain handles unread after a loss, reconnecting", "table", Table, "chains", m.scope.Chains, "err", err)
+					if !m.reconnect() {
+						return
+					}
+				}
 			}
 			lost = false
 			continue
@@ -180,10 +310,13 @@ func (m *Monitor) run() {
 			loss()
 			continue
 		case err != nil:
-			// logged first, so Done closes as close to the loss as it can
-			slog.Warn("stopped reading nf_tables notifications", "table", Table, "chains", m.scope.Chains, "err", err)
+			slog.Warn("nf_tables notification read failed, reconnecting", "table", Table, "chains", m.scope.Chains, "err", err)
 			loss()
-			return
+			if !m.reconnect() {
+				return
+			}
+			lost = false
+			continue
 		}
 		if lost {
 			notify(m.missed)
@@ -194,10 +327,13 @@ func (m *Monitor) run() {
 			continue
 		}
 		for _, message := range messages {
+			// tracked for every message, the owner's own included, whose
+			// writes make the scope's chains
+			renamed := m.held.track(m.scope, message, m.pid)
 			switch {
 			case message.Kind == Command(unix.NFT_MSG_NEWGEN):
 				end()
-			case m.scope.ChangedByAnother(message, m.pid):
+			case renamed || m.scope.ChangedByAnother(message, m.pid):
 				pending = true
 				if lost {
 					end()
@@ -217,8 +353,16 @@ func notify(signal chan<- struct{}) {
 func (m *Monitor) Close() error {
 	// the poller fails a raw read on a closed file with an error os does not
 	// export, so the read knows a close by this
-	m.closing.Store(true)
-	err := m.file.Close()
+	if m.closing.CompareAndSwap(false, true) {
+		close(m.stop)
+	}
+	m.mu.Lock()
+	var err error
+	if m.file != nil {
+		err = m.file.Close()
+		m.file = nil
+	}
+	m.mu.Unlock()
 	<-m.done
 	return err
 }
@@ -270,4 +414,67 @@ func (s Scope) ChangedByAnother(message netlink.Message, pid uint32) bool {
 		}
 	}
 	return inTable && named && !unflagged
+}
+
+// chainHandles is the handle of each chain of Table that carries one of a
+// scope's names. nf_tables gives a chain its handle when it makes it, unique in
+// its table, and keeps it across a rename.
+type chainHandles map[uint64]bool
+
+// track follows message's change to the chains of Table, whoever wrote it: a
+// NEWCHAIN naming one of s's chains records its handle, and a NEWCHAIN naming
+// a chain outside them, as a rename does, or a DELCHAIN forgets it. It reports
+// whether message is another writer's NEWCHAIN or DELCHAIN of a chain whose
+// handle it held that no longer carries one of s's names, which
+// ChangedByAnother does not find by name.
+func (h chainHandles) track(s Scope, message netlink.Message, pid uint32) bool {
+	command := message.Kind & 0xff
+	if message.Kind>>8 != unix.NFNL_SUBSYS_NFTABLES || command != unix.NFT_MSG_NEWCHAIN && command != unix.NFT_MSG_DELCHAIN ||
+		len(message.Data) < SizeofNfgenmsg || message.Data[0] != unix.NFPROTO_INET {
+		return false
+	}
+	table, name, handle, ok := chainHandle(message)
+	if !ok || table != Table {
+		return false
+	}
+	held := h[handle]
+	if command == unix.NFT_MSG_NEWCHAIN && s.chain(name) {
+		h[handle] = true
+		return false
+	}
+	delete(h, handle)
+	return held && message.Pid != pid
+}
+
+// chainHandle is the table, the name and the handle a chain's notification or
+// dump carries, ok where it carries a handle, which the kernel puts in every
+// one (nf_tables_fill_chain_info)
+func chainHandle(message netlink.Message) (table, name string, handle uint64, ok bool) {
+	for kind, value := range message.Attributes(SizeofNfgenmsg) {
+		switch {
+		case kind == unix.NFTA_CHAIN_TABLE:
+			table = unix.ByteSliceToString(value)
+		case kind == unix.NFTA_CHAIN_NAME:
+			name = unix.ByteSliceToString(value)
+		case kind == unix.NFTA_CHAIN_HANDLE && len(value) == 8:
+			handle, ok = binary.BigEndian.Uint64(value), true
+		}
+	}
+	return table, name, handle, ok
+}
+
+// heldHandles is the handle of each chain of Table carrying one of s's names,
+// as a dump through conn finds them
+func heldHandles(conn *Conn, s Scope) (chainHandles, error) {
+	replies, err := conn.Dump(Command(unix.NFT_MSG_GETCHAIN), PutNfgenmsg(nil, unix.NFPROTO_INET))
+	if err != nil {
+		return nil, fmt.Errorf("nftables: dump chains: %w", err)
+	}
+	held := chainHandles{}
+	for _, reply := range replies {
+		if table, name, handle, ok := chainHandle(reply); ok && table == Table && s.chain(name) {
+			held[handle] = true
+		}
+	}
+	return held, nil
 }

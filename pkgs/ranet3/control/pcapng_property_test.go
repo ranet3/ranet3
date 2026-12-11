@@ -290,6 +290,32 @@ func TestTracePcapReadsBackUnderTheDraftsLayout(t *testing.T) {
 	})
 }
 
+// timestamps past UnixNano's range retain the packet's time in the block's two timestamp words
+func TestTracePcapWritesTimestampPastUnixNanoRange(t *testing.T) {
+	p := TracePacket{Time: time.Date(2300, 1, 2, 3, 4, 5, 123456789, time.UTC), Decision: "forward"}
+	var file bytes.Buffer
+	w, err := NewTracePcap(&file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Write(p); err != nil {
+		t.Fatal(err)
+	}
+	order, blocks, err := readPcapng(file.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 3 || blocks[2].kind != 6 {
+		t.Fatalf("the file has blocks %+v, want a packet after its section and interface", blocks)
+	}
+	body := blocks[2].body
+	got := uint64(order.Uint32(body[4:]))<<32 | uint64(order.Uint32(body[8:]))
+	want := uint64(p.Time.Unix())*1_000_000_000 + uint64(p.Time.Nanosecond())
+	if got != want {
+		t.Errorf("the packet timestamp is %d nanoseconds, want %d", got, want)
+	}
+}
+
 // the writer refuses a record a block cannot hold as it is, and writes nothing of it
 func TestTracePcapRefusesWhatABlockCannotHold(t *testing.T) {
 	ok := TracePacket{Time: time.Unix(1, 0), Decision: "forward", Source: netip.MustParseAddr("192.0.2.1"), Destination: netip.MustParseAddr("192.0.2.3"), Length: 20, Payload: make([]byte, 20)}
@@ -302,6 +328,7 @@ func TestTracePcapRefusesWhatABlockCannotHold(t *testing.T) {
 		{"a length past 32 bits", func(p *TracePacket) { p.Length = math.MaxUint32 + 1 }},
 		{"a time before the epoch", func(p *TracePacket) { p.Time = time.Unix(0, -1) }},
 		{"no time", func(p *TracePacket) { p.Time = time.Time{} }},
+		{"a time past 64-bit nanoseconds", func(p *TracePacket) { p.Time = time.Date(2600, 1, 1, 0, 0, 0, 0, time.UTC) }},
 		{"a comment past 65535 bytes", func(p *TracePacket) { p.From = strings.Repeat("a", math.MaxUint16) }},
 		{"a comment of invalid UTF-8", func(p *TracePacket) { p.From = "\xff" }},
 	} {

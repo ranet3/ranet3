@@ -37,7 +37,8 @@ func TestBothPathsEndInOneRelay(t *testing.T) {
 		leaf = netip.AddrPortFrom(leaf.Addr(), hegel.Draw(ht, pbt.Spanning[uint16](1, 65535)))
 		server = netip.AddrPortFrom(server.Addr(), hegel.Draw(ht, pbt.Spanning[uint16](1, 65535)))
 		message := udpMessage(leaf, server, bytes.Repeat([]byte{0x3c}, hegel.Draw(ht, pbt.Spanning(0, 4000))))
-		switch hegel.Draw(ht, hegel.Integers(0, 2)) {
+		corruption := hegel.Draw(ht, hegel.Integers(0, 2))
+		switch corruption {
 		case 1:
 			message[hegel.Draw(ht, hegel.Integers(0, len(message)-1))] ^= byte(hegel.Draw(ht, pbt.Spanning(1, 255)))
 		case 2:
@@ -54,6 +55,14 @@ func TestBothPathsEndInOneRelay(t *testing.T) {
 		if ends[0].String() != ends[1].String() {
 			ht.Fatalf("%s to %s, %d bytes: the lane's path ended %s, the stack's in fragments of %d %s", leaf, server, len(message), ends[0], size, ends[1])
 		}
+
+		if corruption == 0 {
+			for i, end := range ends {
+				if !slices.Contains(end.prepared, server) {
+					ht.Fatalf("%s to %s, %d bytes: path %d did not prepare the server", leaf, server, len(message), i)
+				}
+			}
+		}
 	})
 }
 
@@ -68,14 +77,18 @@ func (e relayEnd) String() string {
 	return fmt.Sprintf("readied %v refused %v dropped %v", e.prepared, e.refused, e.dropped)
 }
 
-// relayEndOf hands packets to a fresh exit's lane whose Prepare refuses every
-// socket from New on, so none is opened, and reports what became of them. On
-// darwin New's ICMP sockets are refused too, since each would read every ICMP
-// message the host receives and count another program's in the exit's drops.
+// relayEndOf hands packets to a fresh exit's lane whose Prepare lets UDP
+// listeners open but refuses every other socket, and reports what became of
+// them. On darwin New's ICMP sockets are refused too, since each would read
+// every ICMP message the host receives and count another program's in the
+// exit's drops.
 func relayEndOf(t *testing.T, packets [][]byte) relayEnd {
 	h := newRelayHarness(t, func(rt *Runtime, _ *egress.Egress) {
 		record := rt.Platform.Prepare
 		rt.Platform.Prepare = func(network string, to netip.AddrPort, raw syscall.RawConn) error {
+			if (network == "udp4" || network == "udp6") && !to.IsValid() {
+				return record(network, to, raw)
+			}
 			_ = record(network, to, raw)
 			return syscall.ENETUNREACH
 		}

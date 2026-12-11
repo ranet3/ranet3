@@ -45,6 +45,33 @@ func TestTableRemoveFunc(t *testing.T) {
 	}
 }
 
+func TestTableRemoveFuncCallsPredicateOnce(t *testing.T) {
+	var table Table[string]
+	table.Set(prefix("192.0.2.0/24"), prefix("10.1.0.0/16"), "specific")
+	table.Set(netip.Prefix{}, prefix("10.2.0.0/16"), "any")
+
+	calls := make(map[string]int)
+	table.RemoveFunc(func(value string) bool {
+		calls[value]++
+		return calls[value] == 1
+	})
+
+	if _, ok := table.Lookup(addr("192.0.2.1"), addr("10.1.0.1")); ok {
+		t.Error("source-specific route still resolves")
+	}
+	if _, ok := table.Lookup(addr("192.0.2.1"), addr("10.2.0.1")); ok {
+		t.Error("route without a source still resolves")
+	}
+	for route := range table.All() {
+		t.Errorf("route still present: %+v", route)
+	}
+	for _, value := range []string{"specific", "any"} {
+		if calls[value] != 1 {
+			t.Errorf("predicate called %d times for %q, want once", calls[value], value)
+		}
+	}
+}
+
 func TestTableIPv4AndIPv6(t *testing.T) {
 	var table Table[int]
 	table.Set(netip.Prefix{}, prefix("192.0.2.0/24"), 4)

@@ -6,6 +6,7 @@
 package nftables
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"runtime"
@@ -17,6 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"ranet3.com/pkgs/ranet3/internal/netlink"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 )
 
@@ -183,4 +185,101 @@ func monitorParked() bool {
 		}
 	}
 	return false
+}
+
+// A chain of the scope that another writer deletes and makes again under a new
+// handle while the monitor's subscription is down reads back as written after
+// the rejoin, so its owner writes nothing. Another writer's rename of that
+// chain out of the scope's names and its flush after wake Changed, by the
+// handle the read after the rejoin found. The monitor rejoins on its own
+// goroutine, so the test runs in a process of its own namespace.
+func TestMonitorWakesForAChainMadeAgainWhileUnsubscribedThenRenamedAway(t *testing.T) {
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		owner, another := dial(t), dial(t)
+		commit := func(conn *Conn, what string, requests ...Request) {
+			t.Helper()
+			if err := conn.Batch(requests); err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+		}
+		chain := Chain{Table: Table, Name: "forward", Hook: NoHook}
+		rule, err := chain.Rule(unix.NFPROTO_INET, "drop", CountedDrop())
+		if err != nil {
+			t.Fatal(err)
+		}
+		commit(owner, "write the chain", NewTable(unix.NFPROTO_INET, Table), chain.Create(unix.NFPROTO_INET), rule)
+		t.Cleanup(func() { _ = owner.Batch([]Request{DeleteTable(unix.NFPROTO_INET, Table)}) })
+		first := handleOf(t, owner, chain.Name)
+		monitor, err := openMonitor(owner, Scope{Chains: []string{chain.Name}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// no read has started, so the rejoin can still be held until the chain is made again
+		remade := make(chan struct{})
+		rejoin := monitor.reopen
+		monitor.reopen = func() error {
+			select {
+			case <-remade:
+				return rejoin()
+			case <-monitor.stop:
+				return os.ErrClosed
+			}
+		}
+		go monitor.run()
+		t.Cleanup(func() { _ = monitor.Close() })
+		woken := func(signal <-chan struct{}, what string) {
+			t.Helper()
+			select {
+			case <-signal:
+			case <-time.After(monitorWait):
+				t.Fatalf("%s within %s", what, monitorWait)
+			}
+		}
+		monitor.mu.Lock()
+		err = monitor.file.Close()
+		monitor.file = nil
+		monitor.mu.Unlock()
+		if err != nil {
+			t.Fatalf("close the monitor's socket: %v", err)
+		}
+		woken(monitor.Missed(), "the subscription's loss woke no Missed")
+		commit(another, "delete the chain as another writer", chain.Delete(unix.NFPROTO_INET))
+		commit(another, "make the chain again as another writer", chain.Create(unix.NFPROTO_INET), rule)
+		again := handleOf(t, owner, chain.Name)
+		if again == first {
+			t.Fatalf("the chain made again kept its handle %d", first)
+		}
+		close(remade)
+		woken(monitor.Missed(), "the rejoin woke no Missed")
+		woke(monitor.Changed())
+		const away = "elsewhere"
+		commit(another, "rename the chain made again out of the scope's names as another writer", renameRequest(again, away))
+		commit(another, "flush the renamed chain as another writer", Chain{Table: Table, Name: away}.Flush(unix.NFPROTO_INET))
+		woken(monitor.Changed(), "another writer's rename of the chain made again while the subscription was down and its flush woke no Changed")
+	})
+}
+
+// handleOf is the handle a dump through conn finds chain of Table under
+func handleOf(t *testing.T, conn *Conn, chain string) uint64 {
+	t.Helper()
+	replies, err := conn.Dump(Command(unix.NFT_MSG_GETCHAIN), PutNfgenmsg(nil, unix.NFPROTO_INET))
+	if err != nil {
+		t.Fatalf("dump the chains: %v", err)
+	}
+	for _, reply := range replies {
+		if table, name, handle, ok := chainHandle(reply); ok && table == Table && name == chain {
+			return handle
+		}
+	}
+	t.Fatalf("the table holds no chain %s", chain)
+	return 0
+}
+
+// renameRequest renames the chain of Table under handle to name, as nft's
+// rename sends it
+func renameRequest(handle uint64, name string) Request {
+	body := netlink.PutAttrString(PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_CHAIN_TABLE, Table)
+	body = netlink.PutAttr(body, unix.NFTA_CHAIN_HANDLE, binary.BigEndian.AppendUint64(nil, handle))
+	body = netlink.PutAttrString(body, unix.NFTA_CHAIN_NAME, name)
+	return Request{Kind: Command(unix.NFT_MSG_NEWCHAIN), Body: body}
 }

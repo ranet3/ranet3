@@ -6,6 +6,8 @@
 package trust
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"fmt"
 	"net/netip"
 	"reflect"
@@ -19,6 +21,7 @@ import (
 
 func TestIndexProperty(t *testing.T) {
 	key := indexKey(t)
+	expectedKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x37}, ed25519.SeedSize)).Public().(ed25519.PublicKey)
 	pbt.Check(t, func(ht *hegel.T) {
 		count := hegel.Draw(ht, pbt.Spanning(1, 4))
 		document := Document{Nodes: make([]Node, 0, count)}
@@ -50,9 +53,12 @@ func TestIndexProperty(t *testing.T) {
 		var wantUnderlay []netip.Addr
 		for _, node := range document.Nodes {
 			id := identity.MustParse(node.Name)
-			_, keyErr := index.Keys(id)
+			actualKeys, keyErr := index.Keys(id)
 			if (keyErr == nil) != (node.Key != nil) {
 				ht.Fatalf("node %s keyed %v: %v", id, node.Key != nil, keyErr)
+			}
+			if node.Key != nil && (len(actualKeys) != 1 || !actualKeys[0].Equal(DeviceVerifier{Algorithm: Ed25519, Key: expectedKey})) {
+				ht.Fatalf("node %s keys %v, want the one Ed25519 key %x", id, actualKeys, expectedKey)
 			}
 			var wantTargets []identity.Identity
 			for _, endpoint := range node.Endpoints {

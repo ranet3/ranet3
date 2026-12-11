@@ -11,12 +11,40 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
 )
 
-func TestMain(m *testing.M) { Main(m) }
+func TestMain(m *testing.M) {
+	if os.Getenv("RANET3_FENCE_UID") != "" && os.Getenv(startedLoopback) == "" {
+		if err := syscall.Setresuid(1000, 0, 0); err != nil {
+			fmt.Fprintln(os.Stderr, "netnstest: set mismatched ids:", err)
+			os.Exit(77)
+		}
+	}
+	Main(m)
+}
+
+func TestNeedsFenceForEffectivePrivilege(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		euid int
+		caps uint32
+		want bool
+	}{
+		{"effective root with a nonroot real uid", 0, 0, true},
+		{"effective network administration", 1000, 1 << unix.CAP_NET_ADMIN, true},
+		{"no effective network administration", 1000, 0, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := needsFence(test.euid, test.caps); got != test.want {
+				t.Fatalf("effective uid %d and capabilities %#x: fence %v, want %v", test.euid, test.caps, got, test.want)
+			}
+		})
+	}
+}
 
 // namespaceOf is the network namespace of the calling thread
 func namespaceOf(t *testing.T) string {

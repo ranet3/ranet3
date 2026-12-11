@@ -36,6 +36,7 @@ func TestFenceHelper(t *testing.T) {
 		t.Skip("a helper, which runs in a process a test of its file starts and skips anywhere else")
 	case "says where its run started":
 		fmt.Printf("fence helper: the run started in %s\n", runOrigin)
+		fmt.Printf("fence helper: real uid %d, effective uid %d\n", os.Getuid(), os.Geteuid())
 	case "waits":
 		time.Sleep(time.Minute)
 	case "starts a helper in the initial network namespace":
@@ -229,6 +230,24 @@ func TestMainAndRunIsolatedFailWhereTheTestsLeaveARule(t *testing.T) {
 		if code != 1 || !passed.MatchString(out) || !strings.Contains(out, want) {
 			t.Errorf("the helper that %s exited %d, want 1 with its test passed and %q:\n%s", role, code, want, out)
 		}
+	}
+}
+
+func TestMainFencesMismatchedIDs(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("changing real uid needs effective root")
+	}
+	helper := helperCommand(t, "TestFenceHelper", "says where its run started", "RANET3_FENCE_UID=1")
+	out, err := helper.CombinedOutput()
+	if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 77 {
+		t.Skip("this user namespace maps no nonroot uid")
+	}
+	if err != nil {
+		t.Fatal(err, string(out))
+	}
+	start := "fence helper: the run started in " + namespaceOf(t) + "\n"
+	if !strings.Contains(string(out), start) || !strings.Contains(string(out), "fence helper: real uid 1000, effective uid 0") || !strings.Contains(string(out), "netnstest: the tests run in ") {
+		t.Fatalf("mismatched ids did not fence the fresh process:\n%s", out)
 	}
 }
 

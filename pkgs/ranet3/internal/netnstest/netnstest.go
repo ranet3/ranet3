@@ -79,6 +79,9 @@ const (
 	nfgenmsgSize = 4
 	// nftablesWait bounds each wait for the kernel's answer to a dump of the nftables tables
 	nftablesWait = 5 * time.Second
+	// dadWait bounds waiting for the kernel's IPv6 address routes before a snapshot
+	dadWait = 10 * time.Second
+	dadPoll = 100 * time.Millisecond
 )
 
 var (
@@ -96,9 +99,10 @@ var (
 // Main runs the package's tests, a TestMain's m, and exits with their status. Under root it runs none itself: it
 // starts the binary again with its arguments in a process that clone made in a new network namespace, with the
 // loopback up where it is up here, exits with that process's status, or with 128 and the number of the signal that
-// ended it, and fails the run where no such process is made. That process, as one RunIsolated starts, fails the run
-// where its tests left in its namespace what checks/netlink reads after every run (leftIn), since the namespace goes
-// with it, and only a namespace a test took for its own may hold the down set a reconciler leaves when it stops. A process whose run started in another network namespace, as that one and every process it starts, and a
+// ended it, and fails the run where no such process is made. It compares all network state in the namespace the run
+// started in before and after the tests. The child checks its own namespace before it exits. Only a namespace a test
+// took for its own may hold the down set a reconciler leaves when it stops. A process whose run started in another
+// network namespace, as that child and every process it starts, and a
 // process without root run the tests in place. A process takes its run to have started elsewhere only where it traces
 // the marker of the run's first process back to that process (tracedOrigin), and runs as the first of a run where it
 // does not.
@@ -141,18 +145,74 @@ func run(m interface{ Run() int }) int {
 		}
 		fmt.Fprintf(os.Stderr, "netnstest: the tests run in %s, a new network namespace, and the run started in %s\n", here, origin)
 	}
-	if !fenced && os.Getuid() == 0 {
-		return runFenced(here)
+	var before networkState
+	if started {
+		before, err = networkSnapshot()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "netnstest: snapshot the tests' network namespace: %v\n", err)
+			return 1
+		}
+	}
+	if !fenced {
+		privileged, err := effectivePrivilege()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "netnstest: read effective capabilities: %v\n", err)
+			return 1
+		}
+		if privileged {
+			before, err := networkSnapshot()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "netnstest: snapshot the initial network namespace: %v\n", err)
+				return 1
+			}
+			code := runFenced(here)
+			after, err := networkSnapshot()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "netnstest: snapshot the initial network namespace after the tests: %v\n", err)
+				return 1
+			}
+			if changed := changedState(before, after); len(changed) != 0 {
+				fmt.Fprintf(os.Stderr, "netnstest: the tests changed %s in the initial network namespace: %s\n", strings.Join(changed, ", "), strings.Join(changedEntries(before, after), ", "))
+				return 1
+			}
+			return code
+		}
 	}
 	code := m.Run()
-	// the namespace goes with this process, so no check outside it reads what the tests left there
 	if started || isolated {
 		if err := leftIn(here, isolated || claimed); err != nil {
 			fmt.Fprintf(os.Stderr, "netnstest: %v\n", err)
 			return 1
 		}
+		if started && !claimed {
+			after, err := networkSnapshot()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "netnstest: snapshot the tests' network namespace after the tests: %v\n", err)
+				return 1
+			}
+			if changed := changedState(before, after); len(changed) != 0 {
+				fmt.Fprintf(os.Stderr, "netnstest: the tests changed %s in their network namespace: %s\n", strings.Join(changed, ", "), strings.Join(changedEntries(before, after), ", "))
+				return 1
+			}
+		}
 	}
 	return code
+}
+
+func effectivePrivilege() (bool, error) {
+	if os.Geteuid() == 0 {
+		return true, nil
+	}
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var data [2]unix.CapUserData
+	if err := unix.Capget(&header, &data[0]); err != nil {
+		return false, err
+	}
+	return needsFence(os.Geteuid(), data[unix.CAP_NET_ADMIN/32].Effective), nil
+}
+
+func needsFence(euid int, caps uint32) bool {
+	return euid == 0 || caps&(1<<(unix.CAP_NET_ADMIN%32)) != 0
 }
 
 // runFenced runs the binary again with its arguments in a process that clone makes in a new network namespace and
@@ -293,6 +353,172 @@ func initialNamespace() (string, error) {
 	return link, err
 }
 
+type networkState map[string][]string
+
+func waitForDAD() error {
+	deadline := time.Now().Add(dadWait)
+	timeout := fmt.Errorf("IPv6 duplicate address detection did not settle within %s", dadWait)
+	for {
+		if !time.Now().Before(deadline) {
+			return timeout
+		}
+		conn, err := netlink.Dial(unix.NETLINK_ROUTE, netlink.Options{Timeout: max(time.Until(deadline), time.Microsecond)})
+		if err != nil {
+			return fmt.Errorf("dump IPv6 addresses during DAD: %w", err)
+		}
+		body := make([]byte, unix.SizeofIfAddrmsg)
+		body[0] = unix.AF_INET6
+		messages, err := conn.Execute(unix.RTM_GETADDR, unix.NLM_F_DUMP, body)
+		_ = conn.Close()
+		if err != nil {
+			if !time.Now().Before(deadline) {
+				return timeout
+			}
+			return fmt.Errorf("dump IPv6 addresses during DAD: %w", err)
+		}
+		tentative := false
+		for _, message := range messages {
+			if message.Kind != unix.RTM_NEWADDR {
+				continue
+			}
+			if len(message.Data) < unix.SizeofIfAddrmsg {
+				return fmt.Errorf("short IPv6 address message during DAD")
+			}
+			if message.Data[2]&unix.IFA_F_TENTATIVE != 0 {
+				tentative = true
+				break
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return timeout
+		}
+		if !tentative {
+			return nil
+		}
+		time.Sleep(dadPoll)
+	}
+}
+
+func networkSnapshot() (networkState, error) {
+	if err := waitForDAD(); err != nil {
+		return nil, err
+	}
+	dumps := []struct {
+		name            string
+		request, family int
+		reply           uint16
+		header          int
+	}{
+		{"links", unix.RTM_GETLINK, unix.AF_UNSPEC, unix.RTM_NEWLINK, unix.SizeofIfInfomsg},
+		{"ipv4 addresses", unix.RTM_GETADDR, unix.AF_INET, unix.RTM_NEWADDR, unix.SizeofIfAddrmsg},
+		{"ipv6 addresses", unix.RTM_GETADDR, unix.AF_INET6, unix.RTM_NEWADDR, unix.SizeofIfAddrmsg},
+		{"ipv4 routes", unix.RTM_GETROUTE, unix.AF_INET, unix.RTM_NEWROUTE, unix.SizeofRtMsg},
+		{"ipv6 routes", unix.RTM_GETROUTE, unix.AF_INET6, unix.RTM_NEWROUTE, unix.SizeofRtMsg},
+		{"ipv4 rules", unix.RTM_GETRULE, unix.AF_INET, unix.RTM_NEWRULE, fibRuleHeader},
+		{"ipv6 rules", unix.RTM_GETRULE, unix.AF_INET6, unix.RTM_NEWRULE, fibRuleHeader},
+	}
+	state := make(networkState, len(dumps)+1)
+	for _, dump := range dumps {
+		rib, err := syscall.NetlinkRIB(dump.request, dump.family)
+		if err != nil {
+			return nil, fmt.Errorf("dump %s: %w", dump.name, err)
+		}
+		messages, err := syscall.ParseNetlinkMessage(rib)
+		if err != nil {
+			return nil, fmt.Errorf("parse %s: %w", dump.name, err)
+		}
+		var entries []string
+		for _, message := range messages {
+			if message.Header.Type != dump.reply {
+				continue
+			}
+			if len(message.Data) < dump.header {
+				return nil, fmt.Errorf("short %s message", dump.name)
+			}
+			entries = append(entries, snapshotEntry(dump.request, message.Data[:dump.header], message.Data[dump.header:]))
+		}
+		slices.Sort(entries)
+		state[dump.name] = entries
+	}
+	tables, err := nftablesTables()
+	if err != nil {
+		return nil, fmt.Errorf("dump nftables tables: %w", err)
+	}
+	slices.Sort(tables)
+	state["nftables tables"] = tables
+	return state, nil
+}
+
+func snapshotEntry(request int, header, attributes []byte) string {
+	const volatileAddressFlags = unix.IFA_F_TENTATIVE | unix.IFA_F_DADFAILED | unix.IFA_F_OPTIMISTIC | unix.IFA_F_DEPRECATED
+	if request == unix.RTM_GETADDR {
+		header[2] &^= byte(volatileAddressFlags)
+	}
+	if request == unix.RTM_GETLINK {
+		flags := binary.NativeEndian.Uint32(header[8:])
+		binary.NativeEndian.PutUint32(header[8:], flags&^(unix.IFF_RUNNING|unix.IFF_LOWER_UP|unix.IFF_DORMANT))
+	}
+	var attrs []string
+	for kind, value := range netlink.Attributes(attributes) {
+		switch request {
+		case unix.RTM_GETLINK:
+			switch kind {
+			case unix.IFLA_IFNAME, unix.IFLA_ADDRESS, unix.IFLA_BROADCAST, unix.IFLA_MTU, unix.IFLA_LINK, unix.IFLA_MASTER, unix.IFLA_LINKINFO, unix.IFLA_TXQLEN, unix.IFLA_GROUP, unix.IFLA_LINKMODE:
+			default:
+				continue
+			}
+		case unix.RTM_GETADDR:
+			if kind == unix.IFA_CACHEINFO {
+				continue
+			}
+			if kind == unix.IFA_FLAGS && len(value) == 4 {
+				flags := binary.NativeEndian.Uint32(value)
+				binary.NativeEndian.PutUint32(value, flags&^volatileAddressFlags)
+			}
+		case unix.RTM_GETROUTE:
+			if kind == unix.RTA_CACHEINFO || kind == unix.RTA_EXPIRES {
+				continue
+			}
+		}
+		attrs = append(attrs, fmt.Sprintf("%d:%x", kind, value))
+	}
+	slices.Sort(attrs)
+	return fmt.Sprintf("%x:%s", header, strings.Join(attrs, ","))
+}
+
+func changedState(before, after networkState) []string {
+	var changed []string
+	for name, entries := range before {
+		if !slices.Equal(entries, after[name]) {
+			changed = append(changed, name)
+		}
+	}
+	slices.Sort(changed)
+	return changed
+}
+
+func changedEntries(before, after networkState) []string {
+	var changes []string
+	for name, old := range before {
+		new := after[name]
+		for i, j := 0, 0; i < len(old) || j < len(new); {
+			switch {
+			case j == len(new) || i < len(old) && old[i] < new[j]:
+				changes = append(changes, fmt.Sprintf("%s removed %s", name, old[i]))
+				i++
+			case i == len(old) || new[j] < old[i]:
+				changes = append(changes, fmt.Sprintf("%s added %s", name, new[j]))
+				j++
+			default:
+				i++
+				j++
+			}
+		}
+	}
+	slices.Sort(changes)
+	return changes
+}
+
 // leftIn fails where the tests left in here, the network namespace of the calling thread, what checks/netlink reads in
 // the namespace its machine started in after every run: a rule of the reconciler's protocol in either family, a link
 // named gsocap0 or ranet3, or an nftables table whose name holds ranet3. A namespace a test owned, one it took for its
@@ -379,7 +605,7 @@ func nftablesTables() ([]string, error) {
 		}
 		for kind, value := range reply.Attributes(nfgenmsgSize) {
 			if kind == unix.NFTA_TABLE_NAME {
-				names = append(names, strings.TrimRight(string(value), "\x00"))
+				names = append(names, fmt.Sprintf("%d:%s", reply.Data[0], strings.TrimRight(string(value), "\x00")))
 			}
 		}
 	}
@@ -389,7 +615,11 @@ func nftablesTables() ([]string, error) {
 // unfenced refuses a network namespace under root in a process Main did not start outside the namespace its run
 // started in, where the goroutines a test starts would run
 func unfenced() error {
-	if os.Getuid() == 0 && !fenced {
+	privileged, err := effectivePrivilege()
+	if err != nil {
+		return fmt.Errorf("read effective capabilities: %w", err)
+	}
+	if privileged && !fenced {
 		return errors.New("refusing a network namespace under root in a process netnstest.Main did not start in one of its own, which the package's TestMain runs")
 	}
 	return nil

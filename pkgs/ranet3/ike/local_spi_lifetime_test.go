@@ -34,6 +34,16 @@ func assertLocalSPI(t *testing.T, s *Session, spi *localIKESPI, want bool) {
 	}
 }
 
+func heldIKESPIs() map[uint64]struct{} {
+	localIKESPIs.Lock()
+	defer localIKESPIs.Unlock()
+	held := make(map[uint64]struct{}, len(localIKESPIs.held))
+	for spi := range localIKESPIs.held {
+		held[spi] = struct{}{}
+	}
+	return held
+}
+
 func TestIKERekeysKeepOneLocalSPIPerEnd(t *testing.T) {
 	bubble.Run(testIKERekeysKeepOneLocalSPIPerEnd)(t)
 }
@@ -149,8 +159,14 @@ func TestRefusedPeerIKERekeyChainReleasesLocalSPI(t *testing.T) {
 		s.stateMu.Unlock()
 		return nil
 	}
+	before := heldIKESPIs()
 	if _, err := s.handleIKERekey(old, 0, request); err != nil {
 		t.Fatal(err)
+	}
+	for spi := range heldIKESPIs() {
+		if _, ok := before[spi]; !ok {
+			t.Errorf("refused IKE rekey chain left local SPI %d reserved", spi)
+		}
 	}
 	s.localSPIMu.Lock()
 	owned := len(s.localSPIs)

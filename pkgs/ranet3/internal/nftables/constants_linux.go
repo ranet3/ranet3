@@ -111,6 +111,9 @@ const (
 	// withdrawalBudget bounds all netlink work while the last holder holds the
 	// namespace lock, including repeated dumps and generation retries.
 	withdrawalBudget = 3 * time.Second
+	// retry a failed notification subscription with bounded exponential delay
+	monitorRetryMin = 100 * time.Millisecond
+	monitorRetryMax = 5 * time.Second
 	// receiveBuffer holds a whole transaction's acknowledgments while the
 	// sender is still sending. See Dial.
 	receiveBuffer = 1 << 20

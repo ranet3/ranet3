@@ -99,16 +99,23 @@ func BenchmarkLookupByDistinctLengths(b *testing.B) {
 	dst := netip.MustParsePrefix("fd00::/16")
 	source := netip.MustParseAddr("fd7f:ffff::1")
 	target := netip.MustParseAddr("fd00::1")
+	base := netip.MustParseAddr("2001:db8::")
 	for _, lengths := range []int{1, 16, 128} {
 		b.Run(fmt.Sprint(lengths), func(b *testing.B) {
 			var table Table[int]
 			for i := range lengths {
 				// One source at each of `lengths` distinct prefix lengths,
 				// none containing the source looked up.
-				bits := 17 + i
-				table.Set(netip.PrefixFrom(netip.AddrFrom16([16]byte{0xfd, 0, byte(i)}), bits).Masked(), dst, i+1)
+				src := netip.PrefixFrom(base, i+1).Masked()
+				if !src.IsValid() || src.Contains(source) {
+					b.Fatalf("source prefix %v is invalid or contains %v", src, source)
+				}
+				table.Set(src, dst, i+1)
 			}
 			table.Set(netip.Prefix{}, dst, 0)
+			if got := len(table.roots.Load().ipv6.srcs); got != lengths+1 {
+				b.Fatalf("the node holds %d sources, want %d", got, lengths+1)
+			}
 			if got, ok := table.Lookup(source, target); !ok || got != 0 {
 				b.Fatalf("the lookup answered %v, %v", got, ok)
 			}
