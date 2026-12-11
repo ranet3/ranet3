@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1729,36 +1730,63 @@ const (
 )
 const persistentTableFlag = 0x4
 
-// flaggedTable makes table inet ranet3 with flags through a socket of its own,
-// holding the switch's chains and sets of held where it is not nil, and closes
-// that socket at once or, where live, at the test's end
-func flaggedTable(t *testing.T, flags uint32, live bool, held *fallbackSets) {
+// flaggedTable is flaggedTableHolding of the switch's chains and sets of held
+// where it is not nil, and of nothing where it is
+func flaggedTable(t *testing.T, flags uint32, live bool, held *fallbackSets) (release func() error) {
+	t.Helper()
+	var batch []nftables.Request
+	if held != nil {
+		var err error
+		if batch, err = fallbackBatch(*held, nftables.Contents{}, nil, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return flaggedTableHolding(t, flags, live, batch)
+}
+
+// flaggedTableHolding makes table inet ranet3 with flags through a socket of
+// its own, holding what batch writes in the table, and closes that socket at
+// once or, where live, at the test's end or the call of the release it
+// answers, whichever comes first
+func flaggedTableHolding(t *testing.T, flags uint32, live bool, batch []nftables.Request) (release func() error) {
 	t.Helper()
 	setter, err := nftables.Dial()
 	if err != nil {
 		t.Fatal(err)
 	}
-	requests := []nftables.Request{{Kind: nftables.Command(unix.NFT_MSG_NEWTABLE), Flags: unix.NLM_F_CREATE,
-		Body: nftables.PutAttrBE32(netlink.PutAttrString(nftables.PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_TABLE_NAME, nftables.Table), unix.NFTA_TABLE_FLAGS, flags)}}
-	if held != nil {
-		batch, err := fallbackBatch(*held, nftables.Contents{}, nil, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		requests = append(requests, slices.DeleteFunc(batch, func(r nftables.Request) bool { return r.Kind == requests[0].Kind })...)
-	}
-	if err := setter.Batch(requests); err != nil {
+	if err := makeFlaggedTable(setter, flags, batch); err != nil {
 		_ = setter.Close()
-		if errors.Is(err, unix.EOPNOTSUPP) && flags&persistentTableFlag != 0 {
-			t.Skipf("kernel does not support persistent table flags %#x: %v", flags, err)
-		}
-		t.Fatalf("make the table with flags %#x: %v", flags, err)
+		refusedFlaggedTable(t, flags, err)
 	}
 	if live {
-		t.Cleanup(func() { _ = setter.Close() })
-	} else if err := setter.Close(); err != nil {
+		release = sync.OnceValue(setter.Close)
+		t.Cleanup(func() { _ = release() })
+		return release
+	}
+	if err := setter.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return nil
+}
+
+// makeFlaggedTable makes table inet ranet3 with flags through conn, holding
+// what batch writes in the table, and returns the kernel's answer
+func makeFlaggedTable(conn *nftables.Conn, flags uint32, batch []nftables.Request) error {
+	requests := []nftables.Request{{Kind: nftables.Command(unix.NFT_MSG_NEWTABLE), Flags: unix.NLM_F_CREATE,
+		Body: nftables.PutAttrBE32(netlink.PutAttrString(nftables.PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_TABLE_NAME, nftables.Table), unix.NFTA_TABLE_FLAGS, flags)}}
+	requests = append(requests, slices.DeleteFunc(batch, func(r nftables.Request) bool { return r.Kind == requests[0].Kind })...)
+	return conn.Batch(requests)
+}
+
+// refusedFlaggedTable ends t at err, the kernel's refusal of table inet ranet3
+// with flags, with a skip where it refused the persist flag among them, which
+// a kernel without persistent tables does with EOPNOTSUPP
+func refusedFlaggedTable(t *testing.T, flags uint32, err error) {
+	t.Helper()
+	if errors.Is(err, unix.EOPNOTSUPP) && flags&persistentTableFlag != 0 {
+		t.Skipf("kernel does not support persistent table flags %#x: %v", flags, err)
+	}
+	t.Fatalf("make the table with flags %#x: %v", flags, err)
 }
 
 // The switch over table inet ranet3 another socket flagged keeps the read's

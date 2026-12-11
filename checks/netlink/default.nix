@@ -214,6 +214,10 @@ testers.runNixOSTest {
             "TestNetlinkFallbackKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/an_orphaned_persistent_table_holding_the_switch",
             "TestNetlinkFallbackKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/a_persistent_table_a_live_socket_owns",
             "TestNetlinkFallbackTakenWriteKeepsAnOrphanedPersistentTableDormant",
+            "TestNetlinkSourcedFilterKeepsTheFlaggedTablesDiagnosisBesideTheWritesError/an_empty_orphaned_persistent_table",
+            "TestNetlinkSourcedFilterKeepsTheFlaggedTablesDiagnosisBesideTheWritesError/an_orphaned_persistent_table_holding_the_filter",
+            "TestNetlinkSourcedFilterKeepsTheFlaggedTablesDiagnosisBesideTheWritesError/a_persistent_table_a_live_socket_owns",
+            "TestNetlinkSourcedFilterReadsTheRefusalOfAnOrphanedPersistentTableWithinAPollOfTheClose",
         ],
         "egress-tests": [
             "TestBorderReadsTheTableTheCloseOfItsOwnersSocketLeftWithinAPoll/a_persistent_table_a_live_socket_owns",
@@ -236,6 +240,9 @@ testers.runNixOSTest {
             "TestValidUDPGROCoalescesIntoOneTUNPacket/ipv4",
             "TestValidUDPGROCoalescesIntoOneTUNPacket/ipv6",
             "TestTUNLaneOutlivesARefusedFrame",
+        ],
+        "client-tests": [
+            "TestLabNeighborStaysUpThroughAFloodItsHubRefuses",
         ],
     } if machine.succeed("uname -r").startswith("6.1.") else {}
     # the subtests that skip where the kernel refuses what they send, each with the refusal its skip prints, by binary

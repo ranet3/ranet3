@@ -76,7 +76,13 @@ func (c *Client) syncPeers() (stopped []*dialer) {
 // and a new handshake replaces that one
 // it refuses a change to what peers already authenticated or what the dataplane is attached to
 // so no reload applies by half
-func (c *Client) ReloadFrom(path string) (err error) {
+// the store writes it makes are logged as asked for by SIGHUP
+func (c *Client) ReloadFrom(path string) error {
+	return c.reloadFrom(path, TrustOrigin{Trigger: "sighup"})
+}
+
+// reloadFrom is ReloadFrom for the asker origin names
+func (c *Client) reloadFrom(path string, origin TrustOrigin) (err error) {
 	c.reloadMu.Lock()
 	defer c.reloadMu.Unlock()
 	if err := c.refuseWhileStopping("reload"); err != nil {
@@ -112,6 +118,7 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	var tun tunPlan
 	var validation membershipProblems
 	result, err := LoadTrust(cfg, c.trustDir, c.loader, oldView.held, &TrustChecks{
+		Origin: origin,
 		Base: func(next *config.Config) error {
 			if err := c.sameIdentityKeys(next.Auth.Keys); err != nil {
 				return err

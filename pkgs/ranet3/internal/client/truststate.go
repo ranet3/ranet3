@@ -5,6 +5,7 @@ package client
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/statefile"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
@@ -34,6 +36,8 @@ type TrustHeld struct {
 type TrustMarker struct {
 	Image  trustdoc.StoreImage
 	Synced bool
+	// Sum is the SHA-256 of the bytes this daemon last read or renamed at the path
+	Sum [sha256.Size]byte
 }
 
 // TrustRecord belongs to the loader, not the serving node. A failed reload
@@ -90,6 +94,12 @@ func readTrustBytes(path string, limit int) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
+	return readTrustFile(file, path, limit)
+}
+
+// readTrustFile reads an opened file of path, refusing one longer than limit
+// whatever its size reads, as a stream's does
+func readTrustFile(file *os.File, path string, limit int) ([]byte, error) {
 	stat, err := file.Stat()
 	if err != nil {
 		return nil, err
@@ -107,16 +117,16 @@ func readTrustBytes(path string, limit int) ([]byte, error) {
 	return body, nil
 }
 
-func readTrustStore(path string) (trustdoc.StoreImage, bool, error) {
+func readTrustStore(path string) (trustdoc.StoreImage, []byte, bool, error) {
 	raw, err := readTrustBytes(path, trustdoc.MaxStoreBytes)
 	if errors.Is(err, fs.ErrNotExist) {
-		return trustdoc.StoreImage{}, false, nil
+		return trustdoc.StoreImage{}, nil, false, nil
 	}
 	if err != nil {
-		return trustdoc.StoreImage{}, false, err
+		return trustdoc.StoreImage{}, nil, false, err
 	}
 	image, err := trustdoc.DecodeStore(raw)
-	return image, true, err
+	return image, raw, true, err
 }
 
 func authorityKeys(cfg *config.Config) ([]trustdoc.AuthorityKey, error) {
@@ -224,21 +234,27 @@ func markerImage(held *TrustHeld, list []trustdoc.CompromisedKey) trustdoc.Store
 	return image
 }
 
-func replaceTrustMarker(path string, record *TrustRecord, image trustdoc.StoreImage, replace func(string, []byte) error) error {
+func replaceTrustMarker(path string, record *TrustRecord, image trustdoc.StoreImage, replace func(string, []byte) error, write trustWrite) error {
+	var before *trustdoc.Verified
+	if record.Marker != nil {
+		before = record.Marker.Image.Verified
+	}
 	body, err := trustdoc.EncodeStore(image)
 	if err != nil {
+		logTrustWrite(path, write, before, image, nil, err)
 		return err
 	}
 	err = replace(path, body)
+	logTrustWrite(path, write, before, image, body, err)
 	var failure *statefile.ReplaceError
 	if errors.As(err, &failure) {
 		if failure.Renamed {
-			record.Marker = &TrustMarker{Image: image}
+			record.Marker = &TrustMarker{Image: image, Sum: sha256.Sum256(body)}
 		}
 		return err
 	}
 	if err == nil {
-		record.Marker = &TrustMarker{Image: image, Synced: true}
+		record.Marker = &TrustMarker{Image: image, Synced: true, Sum: sha256.Sum256(body)}
 	}
 	return err
 }
@@ -281,9 +297,20 @@ type TrustChecks struct {
 	Base    func(*config.Config) error
 	Members func(*trustdoc.Index) error
 
+	// Origin names the asker on the log line of each store write the load makes
+	Origin TrustOrigin
+
 	// key is the start's auth.keys, which New owns so that it signs with the
 	// value the membership checks compared. A load without one reads its own.
 	key *authKey
+}
+
+// TrustOrigin names the asker of a store write. Trigger is start, sighup,
+// socket or reset, and Caller is the control socket's caller of a socket
+// reload or the process of a reset.
+type TrustOrigin struct {
+	Trigger string
+	Caller  *control.Caller
 }
 
 // authKey is auth.keys as one trust load read it. The first membership check
@@ -320,7 +347,7 @@ func LoadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 // a membership check passed against the key, so it is not nil there.
 func loadStartTrust(cfg *config.Config, dir string, persistence trustPersistence) (TrustResult, []trustdoc.DeviceSigner, error) {
 	key := &authKey{}
-	result, err := loadTrust(cfg, dir, nil, nil, &TrustChecks{key: key}, persistence)
+	result, err := loadTrust(cfg, dir, nil, nil, &TrustChecks{key: key, Origin: TrustOrigin{Trigger: "start"}}, persistence)
 	return result, key.keys, err
 }
 
@@ -328,6 +355,10 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 	start := previous == nil
 	path := filepath.Join(dir, trustStoreName)
 	result := TrustResult{Start: start, Held: serving, Record: previous}
+	var origin TrustOrigin
+	if checks != nil {
+		origin = checks.Origin
+	}
 	if err := cfg.Validate(); err != nil {
 		if errors.Is(err, config.ErrAuthorityRevokedOverlap) {
 			result.Row, result.Failure = trustdoc.C1, err.Error()
@@ -347,20 +378,26 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 	}
 	if start {
 		previous = &TrustRecord{}
-		image, present, err := readTrustStore(path)
+		image, raw, present, err := readTrustStore(path)
+		if err == nil || present {
+			logTrustFound(path, image, raw, present)
+		}
 		if err != nil {
 			result.Row, result.Failure = trustdoc.D14, fmt.Sprintf("store %s unreadable: %v", path, err)
 			return result, nil
 		}
 		if present {
 			previous.List = image.Compromised
-			previous.Marker = &TrustMarker{Image: image}
+			previous.Marker = &TrustMarker{Image: image, Sum: sha256.Sum256(raw)}
 			if image.Verified != nil {
 				result.Held = &TrustHeld{Signed: image.Signed, Verified: *image.Verified, ReadAt: time.Now().UTC()}
 			}
 		}
 	} else if serving == nil {
 		return TrustResult{}, errors.New("trust: reload requires a serving snapshot")
+	}
+	if !start {
+		logTrustChanged(path, previous.Marker)
 	}
 	result.Record = previous
 	keys, err := authorityKeys(cfg)
@@ -497,7 +534,7 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 	}
 	previous.List = list
 	if previous.Marker == nil && len(list) != 0 || previous.Marker != nil && !equalCompromised(list, previous.Marker.Image.Compromised) {
-		if err := replaceTrustMarker(path, previous, markerImage(result.Held, list), persistence.replace); err != nil {
+		if err := replaceTrustMarker(path, previous, markerImage(result.Held, list), persistence.replace, trustWrite{origin: origin, kind: "list", row: result.Row}); err != nil {
 			result.markFailure(err, "compromised keys not persisted", !rowRefuses(result.Row, start, result.Held, result.Offered, floor, entryHeight))
 		}
 	} else if previous.Marker != nil && !previous.Marker.Synced {
@@ -523,7 +560,7 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 		}
 	}
 	if result.FailureStage == "" && rowTakesOffered(result.Row) {
-		if err := replaceTrustMarker(path, previous, markerImage(result.Offered, list), persistence.replace); err != nil {
+		if err := replaceTrustMarker(path, previous, markerImage(result.Offered, list), persistence.replace, trustWrite{origin: origin, kind: "snapshot", row: result.Row, input: cfg.Auth.Trust}); err != nil {
 			result.markFailure(err, "snapshot not persisted", true)
 		} else {
 			result.Prepared = result.Offered
@@ -540,6 +577,13 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 	result.keepConflict(dir, persistence)
 	result.Applies = result.Row != trustdoc.D15 && !rowRefuses(result.Row, start, result.Held, result.Offered, floor, entryHeight) ||
 		start && result.Row == trustdoc.D15 && result.CanFallback && result.Held != nil
+	served := result.Prepared
+	if served == nil {
+		served = result.Held
+	}
+	if served != nil && (result.Applies || !start) && !signerListed(served.Verified.Key.DER, cfg.Auth.Authority, list) {
+		warnUnlistedSigner(path, served, result.Row)
+	}
 	if result.Applies {
 		if result.Prepared != nil {
 			result.Index = offeredIndex

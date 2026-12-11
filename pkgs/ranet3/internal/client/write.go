@@ -326,7 +326,11 @@ func (c *Client) Reload(ctx context.Context) (_ control.Result, err error) {
 	if path == nil || *path == "" {
 		return control.Result{}, errors.New("control: this node was never told which file it was configured from, so there is nothing to re-read")
 	}
-	if err := c.ReloadFrom(*path); err != nil {
+	origin := TrustOrigin{Trigger: "socket"}
+	if caller, known := control.CallerOf(ctx); known {
+		origin.Caller = &caller
+	}
+	if err := c.reloadFrom(*path, origin); err != nil {
 		return control.Result{}, err
 	}
 	return control.Result{Acted: []string{*path},

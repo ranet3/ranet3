@@ -80,7 +80,7 @@ func (m *poolModel) dispatch(muxes []int, tags []uint32, sizes []int, blocks []*
 		if m.closed[mux] {
 			continue
 		}
-		// the mux takes the datagrams that fit beside what it holds in the order they came and refuses the rest, the batch charged itself too
+		// the mux takes each datagram that fits beside what it holds, in the order they came, and refuses the others, the batch charged itself too
 		batch := modelBatch{charge: batchBytes}
 		var last *byte
 		refused := 0
@@ -96,7 +96,7 @@ func (m *poolModel) dispatch(muxes []int, tags []uint32, sizes []int, blocks []*
 			case blocks[i] != last:
 				cost = readBufferSize
 			}
-			if refused != 0 || m.charge[mux]+batch.charge+cost > espHeldBytes {
+			if m.charge[mux]+batch.charge+cost > espHeldBytes {
 				refused++
 				continue
 			}
@@ -380,60 +380,86 @@ func TestReceiveBuffersAgainstAModel(t *testing.T) {
 
 // one mux's held receive storage against the bound, over reads it never releases, of drawn datagram sizes laid a drawn number to a block
 // a block of several datagrams is counted whole, and a datagram alone in its block goes into a copy counted at its size, the least power of two of 2 KiB or more that holds it
-// a read's blocks are taken in order while the batch, charged itself and them, fits under espHeldBytes beside what the mux holds, and a refused block counts the reader alone, as does a block whose one datagram was copied
+// each block of a read is taken where the batch, charged itself and the blocks taken before it, still fits it under espHeldBytes beside what the mux holds, and a refused block counts the reader alone, as does a block whose one datagram was copied
+// half the runs first fill the mux with reads of whole blocks to within one such read of the bound, and a read's last block holds one datagram behind blocks of several where drawn,
+// so blocks the bound refuses come before a copy it takes
 // so datagrams of a few bytes each in a block of its own hold no block and no more than espHeldBytes / 2 KiB copies, and those sharing blocks no more than espHeldBytes / readBufferSize blocks
 func TestHeldStorageAgainstTheBound(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		h, muxes := ecnHub(1)
 		type laid struct {
 			blocks []*rxBlock
-			// alone says the block of that index holds one datagram, and taken how many blocks from the first the mux took
-			alone []bool
-			taken int
+			// alone says the block of that index holds one datagram, and took that the mux took it
+			alone, took []bool
+		}
+		// shape is a read of count datagrams of size bytes, perBlock of them to a block
+		type shape struct{ count, size, perBlock int }
+		var shapes []shape
+		if hegel.Draw(ht, hegel.Booleans()) {
+			dense := shape{count: 64, size: 1400, perBlock: 2}
+			for range espHeldBytes / (batchBytes + dense.count/dense.perBlock*readBufferSize) {
+				shapes = append(shapes, dense)
+			}
 		}
 		// enough reads that blocks of two datagrams each pass the bound
-		reads := make([]laid, hegel.Draw(ht, pbt.Spanning(1, 16)))
-		held, total, taken, copies := 0, 0, 0, 0
-		for i := range reads {
+		for range hegel.Draw(ht, pbt.Spanning(1, 16)) {
 			count := hegel.Draw(ht, pbt.Spanning(1, 64))
 			size := hegel.Draw(ht, hegel.SampledFrom([]int{espHeaderLen + 1, 100, 1400}))
 			perBlock := min(hegel.Draw(ht, pbt.Spanning(1, count)), readBufferSize/size)
-			datagrams := make([][]byte, count)
-			for j := range datagrams {
-				datagrams[j] = append(espTo(0, uint32(total+j)), make([]byte, size-espHeaderLen)...)
+			if perBlock > 1 && hegel.Draw(ht, hegel.Booleans()) {
+				count = (count+perBlock-1)/perBlock*perBlock + 1
 			}
-			total += count
-			h.receiveLoop(socketShared, laidRead(datagrams, perBlock, &reads[i].blocks), func(error) {})
+			shapes = append(shapes, shape{count, size, perBlock})
+		}
+		reads := make([]laid, len(shapes))
+		held, total, taken, copies := 0, 0, 0, 0
+		for i, s := range shapes {
+			datagrams := make([][]byte, s.count)
+			for j := range datagrams {
+				datagrams[j] = append(espTo(0, uint32(total+j)), make([]byte, s.size-espHeaderLen)...)
+			}
+			total += s.count
+			h.receiveLoop(socketShared, laidRead(datagrams, s.perBlock, &reads[i].blocks), func(error) {})
 			charge, alone := batchBytes, 0
 			for k := range reads[i].blocks {
-				one := min((k+1)*perBlock, count)-k*perBlock == 1
-				reads[i].alone = append(reads[i].alone, one)
+				one := min((k+1)*s.perBlock, s.count)-k*s.perBlock == 1
 				cost := readBufferSize
 				if one {
 					cost = 2048
 				}
-				if reads[i].taken != k || held+charge+cost > espHeldBytes {
+				took := held+charge+cost <= espHeldBytes
+				reads[i].alone, reads[i].took = append(reads[i].alone, one), append(reads[i].took, took)
+				if !took {
 					continue
 				}
-				charge, reads[i].taken = charge+cost, k+1
+				charge += cost
 				if one {
 					alone++
 				}
 			}
-			if reads[i].taken != 0 {
+			if charge != batchBytes {
 				held, taken, copies = held+charge, taken+1, copies+alone
 			}
 			if got := len(muxes[0].espCh); got != taken {
 				ht.Fatalf("read %d of %d blocks left the mux %d batches, want %d", i, len(reads[i].blocks), got, taken)
 			}
 			// a refused block goes back to the pool once checked, so the reads after take it again
-			for _, block := range reads[i].blocks[reads[i].taken:] {
+			var blocks []*rxBlock
+			var alones []bool
+			for k, block := range reads[i].blocks {
+				if reads[i].took[k] {
+					blocks, alones = append(blocks, block), append(alones, reads[i].alone[k])
+					continue
+				}
 				if got := block.refs.Load(); got != 1 {
-					ht.Fatalf("a refused block of read %d counts %d references, want the reader's", i, got)
+					ht.Fatalf("refused block %d of read %d counts %d references, want the reader's", k, i, got)
 				}
 				block.release()
 			}
-			reads[i].blocks, reads[i].alone = reads[i].blocks[:reads[i].taken], reads[i].alone[:reads[i].taken]
+			reads[i].blocks, reads[i].alone = blocks, alones
+			if got := muxes[0].espHeld.Load(); got != int64(held) {
+				ht.Fatalf("read %d of %d blocks left the mux holding %d bytes, want %d", i, len(reads[i].took), got, held)
+			}
 		}
 		if got := muxes[0].espHeld.Load(); got != int64(held) || got > espHeldBytes {
 			ht.Fatalf("the mux holds %d bytes, want %d", got, held)

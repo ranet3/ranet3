@@ -249,6 +249,175 @@ func TestQuotedIPv4ErrorIsReadAsXNUHandsIt(t *testing.T) {
 	}
 }
 
+// A foreign socket's error belongs to no exit flow even when its quoted
+// checksum fails. The real loopback probe cannot identify which message the
+// unbound reader counted, so the ownership check hands its quote in directly.
+func TestForeignLoopbackErrorIsNotCountedAsQuotedChecksum(t *testing.T) {
+	loopback := netip.MustParseAddr("127.0.0.1")
+	reserved, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(loopback, 0)))
+	if err != nil {
+		t.Skipf("no loopback port to probe: %v", err)
+	}
+	defer reserved.Close()
+	closed := serverAt(reserved)
+	h := newRelayHarness(t, nil)
+	other, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(closed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := reserved.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Write([]byte("another program's datagram")); err != nil {
+		t.Logf("the foreign socket could not send: %v", err)
+	} else {
+		_ = other.SetReadDeadline(time.Now().Add(exitWait))
+		if _, err := other.Read(make([]byte, 64)); icmpErrno(err) {
+			t.Log("the foreign socket read the port unreachable's errno")
+		} else {
+			t.Logf("the foreign socket observed no port unreachable: %v", err)
+		}
+	}
+
+	quote := udpDatagram(other.LocalAddr().(*net.UDPAddr).AddrPort(), closed, []byte("another program's datagram"))
+	quote[10] ^= 0xff
+	message := unboundIPv4Error(quote)
+	beforeChecksum := h.count(false, reasonQuotedChecksum)
+	beforeOther := h.count(false, reasonNotOurs)
+	unbound := h.unboundICMP(t, false)
+	const handed = 64
+	for range handed {
+		h.x.icmp.take(unbound, message, loopback)
+	}
+	if got := h.count(false, reasonNotOurs) - beforeOther; got < handed {
+		t.Errorf("counted %d of %d foreign errors as not ours", got, handed)
+	}
+	if got := h.count(false, reasonQuotedChecksum) - beforeChecksum; got != 0 {
+		t.Errorf("counted %d foreign errors as quoted checksum, want none", got)
+	}
+	if pkt := h.x.link.poll(); pkt != nil {
+		t.Errorf("relayed a foreign error of %d bytes to a leaf", pkt.Size())
+		h.x.link.release(pkt)
+	}
+}
+
+// unboundIPv4Error is a host-order IPv4 quote behind the outer IP header as
+// the unbound ICMP socket reads it.
+func unboundIPv4Error(quote []byte) []byte {
+	return append([]byte{0x45, 19: 0}, quotedMessage(3, 3, 0, quote, len(quote))...)
+}
+
+// An invalid quoted checksum on an exit mapping's own datagram is counted
+// without relaying the error to the leaf.
+func TestOwnQuotedChecksumErrorIsCountedWithoutRelay(t *testing.T) {
+	loopback := netip.MustParseAddr("127.0.0.1")
+	server := loopbackServer(t, loopback)
+	h := newRelayHarness(t, nil)
+	leaf := netip.AddrPortFrom(leaf4, freeUDPPort(t, leaf4))
+	payload := []byte("request")
+	h.x.udp.take(udpDatagram(leaf, serverAt(server), payload), false)
+	outside := readDatagramFrom(t, server, payload)
+	quote := udpDatagram(outside, serverAt(server), payload)
+	router := netip.MustParseAddr("198.51.100.1")
+	if _, reason := readQuotedError(quotedMessage(3, 3, 0, quote, len(quote)), false, router, nil); reason != "" {
+		t.Fatalf("the undamaged quote read as %q, want a valid quote", reason)
+	}
+	quote[10] ^= 0xff
+	before := h.count(false, reasonQuotedChecksum)
+	h.x.icmp.take(h.unboundICMP(t, false), unboundIPv4Error(quote), router)
+	if got := h.count(false, reasonQuotedChecksum) - before; got != 1 {
+		t.Errorf("counted %d errors about the mapping as quoted checksum, want one", got)
+	}
+	if pkt := h.x.link.poll(); pkt != nil {
+		t.Errorf("relayed a bad quote of %d bytes to the leaf", pkt.Size())
+		h.x.link.release(pkt)
+	}
+	closed := netip.AddrPortFrom(loopback, freeUDPPort(t, loopback))
+	before = h.count(false, reasonQuotedChecksum)
+	h.x.udp.take(udpDatagram(leaf, closed, payload), false)
+	deadline := time.Now().Add(exitWait)
+	for h.count(false, reasonQuotedChecksum) == before && time.Now().Before(deadline) {
+		time.Sleep(layPoll)
+	}
+	if got := h.count(false, reasonQuotedChecksum) - before; got == 0 {
+		t.Error("did not count the port unreachable about the exit's loopback flow")
+	}
+}
+
+// A destination is registered before its first datagram is written. Its
+// tuple alone cannot make a bad-checksum error belong to the exit.
+func TestUnwrittenDestinationDoesNotOwnQuotedChecksum(t *testing.T) {
+	h := newRelayHarness(t, nil)
+	leaf := netip.MustParseAddrPort("192.0.2.1:31000")
+	outside := netip.MustParseAddrPort("192.0.2.17:44000")
+	server := netip.MustParseAddrPort("203.0.113.9:4040")
+	defer h.mapped(leaf, outside, &destination{to: server})()
+	quote := udpDatagram(outside, server, []byte("not written"))
+	quote[10] ^= 0xff
+	router := netip.MustParseAddr("198.51.100.1")
+	beforeOther, beforeChecksum := h.count(false, reasonNotOurs), h.count(false, reasonQuotedChecksum)
+	h.x.icmp.take(h.unboundICMP(t, false), unboundIPv4Error(quote), router)
+	if got := h.count(false, reasonNotOurs) - beforeOther; got < 1 {
+		t.Error("did not count the unwritten destination's error as not ours")
+	}
+	if got := h.count(false, reasonQuotedChecksum) - beforeChecksum; got != 0 {
+		t.Errorf("counted %d errors for an unwritten destination as quoted checksum, want none", got)
+	}
+	if pkt := h.x.link.poll(); pkt != nil {
+		t.Errorf("relayed an unwritten destination's error of %d bytes", pkt.Size())
+		h.x.link.release(pkt)
+	}
+}
+
+// Only a quote of the captured SYN belongs to a dial. A bad quoted checksum
+// may change a drop count, but cannot hand an error to that dial.
+func TestDamagedQuoteOfCapturedSYNIsCountedWithoutDialDelivery(t *testing.T) {
+	h := newRelayHarness(t, nil)
+	local := netip.MustParseAddrPort("192.0.2.17:44000")
+	server := netip.MustParseAddrPort("203.0.113.9:443")
+	router := netip.MustParseAddr("198.51.100.1")
+	const syn uint32 = 0x10203040
+	queue := &errorQueue{server: server, local: local, syn: syn, sent: true, caught: make(chan icmpError, 1)}
+	h.x.icmp.dials.mu.Lock()
+	h.x.icmp.dials.queues = map[netip.AddrPort][]*errorQueue{server: {queue}}
+	h.x.icmp.dials.mu.Unlock()
+	for _, c := range []struct {
+		name     string
+		sequence uint32
+		reason   string
+	}{
+		{"captured SYN", syn, reasonQuotedChecksum},
+		{"different SYN", syn + 1, reasonNotOurs},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			quote := tcpSegment(local, server, c.sequence, 0, tcpSYN, nil)
+			quote[10] ^= 0xff
+			beforeOther, beforeChecksum := h.count(false, reasonNotOurs), h.count(false, reasonQuotedChecksum)
+			h.x.icmp.take(h.unboundICMP(t, false), unboundIPv4Error(quote), router)
+			if c.reason == reasonQuotedChecksum {
+				if got := h.count(false, reasonQuotedChecksum) - beforeChecksum; got != 1 {
+					t.Errorf("counted %d matching SYN errors as quoted checksum, want one", got)
+				}
+			} else {
+				if got := h.count(false, reasonNotOurs) - beforeOther; got < 1 {
+					t.Error("did not count the different SYN error as not ours")
+				}
+				if got := h.count(false, reasonQuotedChecksum) - beforeChecksum; got != 0 {
+					t.Errorf("counted %d different SYN errors as quoted checksum, want none", got)
+				}
+			}
+			if len(queue.caught) != 0 {
+				t.Error("handed a bad-checksum error to the dial")
+			}
+			if pkt := h.x.link.poll(); pkt != nil {
+				t.Errorf("relayed a bad TCP quote of %d bytes to a leaf", pkt.Size())
+				h.x.link.release(pkt)
+			}
+		})
+	}
+}
+
 // An error quoting a transmitted SYN reaches its dial alone. A delayed error
 // about a previous use of the same tuple cannot fail its replacement dial.
 func TestDialErrorReachesItsDialAlone(t *testing.T) {

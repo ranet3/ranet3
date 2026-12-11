@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -557,6 +558,16 @@ func TestSourcedFilterSurvivesRestart(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	p := &netlinkPlatform{conn: conn, table: Table{Proto: 99}, rt: Runtime{Interface: "mesh0"}, index: lab.index["mesh0"]}
+	// the route monitor the filter's watch wakes outlives the watch, as Close keeps it
+	monitor, err := newRouteMonitor(uint32(p.table.ID), p.table.Proto, p.index, conn.socket.Pid(), &p.sourced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.monitor = monitor
+	t.Cleanup(func() {
+		_ = p.unwatchSourced()
+		_ = monitor.Close()
+	})
 	destination := schema.MustPrefix("2001:db8:ffff::/96")
 	r := newReconciler(Table{Proto: 99, Sourced: &Sourced{To: []schema.Prefix{destination}},
 		ownAnnounced: lab.sources}, Runtime{Interface: "mesh0"}, nil, netstack.NewRouteTable(), p)
@@ -675,4 +686,64 @@ func TestSourcedAndFallbackForwardChainsCoexistThroughRewrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	check()
+}
+
+// The sourced filter over table inet ranet3 another socket flagged keeps the
+// read's diagnosis beside the write's refusal, in the error its stand returns
+// and in the read its status shows, and deletes nothing of the table and
+// takes none of its flags over: one that outlived its owner under the persist
+// flag, empty or holding the filter, refuses the write with EOPNOTSUPP and
+// names the delete that clears it, and one a socket still open owns refuses
+// it with EPERM and says what that socket's close leaves of it
+func TestNetlinkSourcedFilterKeepsTheFlaggedTablesDiagnosisBesideTheWritesError(t *testing.T) {
+	const owner, persist = 0x2, persistentTableFlag
+	for _, c := range []struct {
+		name      string
+		flags     uint32
+		live      bool
+		held      bool
+		errno     error
+		state     string
+		diagnosis string
+	}{
+		{"an empty orphaned persistent table", owner | persist, false, false, unix.EOPNOTSUPP, "absent", orphanedFix},
+		{"an orphaned persistent table holding the filter", owner | persist, false, true, unix.EOPNOTSUPP, "unknown", orphanedFix},
+		{"a table a live socket owns", owner, true, false, unix.EPERM, "absent", liveOwner},
+		{"a persistent table a live socket owns", owner | persist, true, false, unix.EPERM, "absent", livePersistentOwner},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			const device = "ranetflag0"
+			plat := rootRulePlatform(t, device)
+			s := sourcedFilter{to: []netip.Prefix{prefix("2001:db8:1::/48")}, from: []netip.Prefix{prefix("2001:db8:2::/48")}, tun: device}
+			var held []nftables.Request
+			if c.held {
+				var err error
+				if held, err = s.batch(nftables.Contents{}, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			flaggedTableHolding(t, c.flags, c.live, held)
+
+			err := plat.standSourcedFilter(s.tun, s.to, s.from)
+			if !errors.Is(err, c.errno) || !strings.Contains(err.Error(), c.diagnosis) {
+				t.Errorf("the stand returned %v, want %v beside %q", err, c.errno, c.diagnosis)
+			}
+			if read := plat.readSourcedFilter(); read.State != c.state || !strings.Contains(read.Error, c.diagnosis) {
+				t.Errorf("the filter reads %+v, want %s with %q", read, c.state, c.diagnosis)
+			}
+			reader, err := nftables.Dial()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = reader.Close() })
+			// the owner flag goes with its socket where the persist flag keeps the table
+			want := c.flags
+			if !c.live {
+				want &^= owner
+			}
+			if tables, err := nftables.Tables(reader, nftables.Table); err != nil || len(tables) != 1 || tables[unix.NFPROTO_INET] != want {
+				t.Errorf("after the stand the table is held with %v (%v), want it kept with the flags %#x", tables, err, want)
+			}
+		})
+	}
 }

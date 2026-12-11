@@ -6,7 +6,9 @@
 package kernel
 
 import (
+	"cmp"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -243,11 +245,10 @@ func (p *netlinkPlatform) standSourcedFilter(tun string, to, from []netip.Prefix
 	if err := nftables.DeviceName(tun); err != nil {
 		return err
 	}
-	conn, err := nftables.Dial()
+	conn, err := p.watchSourced()
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
 	readOver := func(tables map[uint8]uint32) (nftables.Readback, string, error) {
 		current, err := sourcedContents.Read(conn, tables, unix.NFPROTO_INET, sourcedScope)
 		if err != nil {
@@ -281,7 +282,8 @@ func (p *netlinkPlatform) standSourcedFilter(tun string, to, from []netip.Prefix
 			})
 		}
 		if err != nil {
-			return fmt.Errorf("write sourced forward refusal: %w", err)
+			// the read's fault, which leads with any flag on the table, says whether a write can mend the table
+			return fmt.Errorf("write sourced forward refusal: %s, and the write failed: %w", fault, err)
 		}
 		if _, fault, _, err = read(); err != nil {
 			return err
@@ -305,7 +307,9 @@ func (p *netlinkPlatform) sourcedFilterObserved() SourcedFilter {
 // readSourcedFilter reads the filter's chains: held where they read back
 // as the last filter stood wrote them, absent where none of them is there, and
 // unknown where the read fails or they differ, a filter not stood since the
-// process started among them
+// process started among them. In a table that carries a flag, an absent
+// filter or one that differs names the flag, which says whether a write can
+// mend the table.
 func (p *netlinkPlatform) readSourcedFilter() SourcedFilter {
 	unknown := func(err error) SourcedFilter { return SourcedFilter{State: "unknown", Error: err.Error()} }
 	conn, err := nftables.Dial()
@@ -322,7 +326,7 @@ func (p *netlinkPlatform) readSourcedFilter() SourcedFilter {
 		return unknown(err)
 	}
 	if !read.Held {
-		return SourcedFilter{State: "absent"}
+		return SourcedFilter{State: "absent", Error: read.Fault}
 	}
 	out := SourcedFilter{State: "held", Lines: len(read.Rules)}
 	for _, rule := range read.Rules {
@@ -330,7 +334,7 @@ func (p *netlinkPlatform) readSourcedFilter() SourcedFilter {
 			out.Refused += rule.Packets
 		}
 	}
-	fault := "no filter stood since the start"
+	fault := cmp.Or(read.Fault, "no filter stood since the start")
 	if p.sourcedFilterStood.tun != "" {
 		if fault, err = p.sourcedFilterStood.fault(conn, read); err != nil {
 			fault = err.Error()
@@ -343,14 +347,73 @@ func (p *netlinkPlatform) readSourcedFilter() SourcedFilter {
 }
 
 func (p *netlinkPlatform) clearSourcedFilter() error {
+	// the watch stops ahead of the withdrawal, whose own notifications would
+	// wake a pass, whatever the close of its monitor and socket returns
+	unwatched := p.unwatchSourced()
 	conn, err := nftables.Dial()
 	if err != nil {
-		return err
+		return errors.Join(err, unwatched)
 	}
 	defer conn.Close()
 	if _, err := p.sourcedFilterHeld.Withdraw(conn, sourcedScope); err != nil {
-		return err
+		return errors.Join(err, unwatched)
 	}
 	p.sourcedFilterStood = sourcedFilter{}
-	return nil
+	return unwatched
+}
+
+// sourcedWatch is the socket the sourced filter is written through, whose own
+// writes its monitor does not take, and the monitor of every other writer's
+// change to the filter's chains, a rule in one or the table
+type sourcedWatch struct {
+	conn       *nftables.Conn
+	monitor    *nftables.Monitor
+	stop, done chan struct{}
+}
+
+// watchSourced is the socket the filter is written through, opening it with
+// its monitor where none is open
+func (p *netlinkPlatform) watchSourced() (*nftables.Conn, error) {
+	if p.sourcedWatch != nil {
+		return p.sourcedWatch.conn, nil
+	}
+	conn, err := nftables.Dial()
+	if err != nil {
+		return nil, err
+	}
+	monitor, err := nftables.OpenMonitor(conn, sourcedScope)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	w := &sourcedWatch{conn: conn, monitor: monitor, stop: make(chan struct{}), done: make(chan struct{})}
+	go w.forward(monitor.Changed(), monitor.Missed(), p.monitor.wake)
+	p.sourcedWatch = w
+	return conn, nil
+}
+
+// forward wakes the reconciler on each change the monitor reports and on each
+// it may have missed
+func (w *sourcedWatch) forward(changed, missed <-chan struct{}, wake func()) {
+	defer close(w.done)
+	for {
+		select {
+		case <-w.stop:
+			return
+		case <-changed:
+		case <-missed:
+		}
+		wake()
+	}
+}
+
+func (p *netlinkPlatform) unwatchSourced() error {
+	w := p.sourcedWatch
+	if w == nil {
+		return nil
+	}
+	p.sourcedWatch = nil
+	close(w.stop)
+	<-w.done
+	return errors.Join(w.monitor.Close(), w.conn.Close())
 }

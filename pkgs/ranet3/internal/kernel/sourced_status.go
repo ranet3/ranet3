@@ -34,9 +34,10 @@ type SourcedStatus struct {
 
 // SourcedFilter is the packet-time refusal as a read of its chains found it,
 // observed apart from the answers, which are routes and rules read. State is
-// held, absent or unknown, with Error naming the failed read or the line that
-// differs, Lines is its line count and Refused the packets its last line
-// dropped since its chains were written.
+// held, absent or unknown, with Error naming the failed read, the line that
+// differs or a flag on the table, which an absent filter names too, Lines is
+// its line count and Refused the packets its last line dropped since its
+// chains were written.
 type SourcedFilter struct {
 	State, Error string
 	Lines        int

@@ -64,7 +64,7 @@ func renderTrustNotes(w io.Writer, t *TrustStatus) {
 	if t.Family != "" {
 		fmt.Fprintf(w, "Trust: signer family %s\n", t.Family)
 	}
-	for _, qualifier := range [...]string{t.FloorStatus, t.StoredHeightStatus, t.FileMeshStatus} {
+	for _, qualifier := range [...]string{t.FloorStatus, t.StoredHeightStatus, t.FileMeshStatus, t.StoredSignerStatus} {
 		if qualifier != "" {
 			fmt.Fprintf(w, "Trust: %s\n", qualifier)
 		}

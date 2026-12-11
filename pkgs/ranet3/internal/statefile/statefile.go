@@ -61,6 +61,23 @@ func Take(path string) (*Lock, error) {
 	return &Lock{file: file}, nil
 }
 
+// TakeShared claims the record at path, in a directory that exists, beside
+// every other shared claim, waiting while a Take holds it
+func TakeShared(path string) (*Lock, error) {
+	if path == "" {
+		return nil, errNoPath
+	}
+	file, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, mode)
+	if err != nil {
+		return nil, fmt.Errorf("statefile: %w", err)
+	}
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_SH); err != nil {
+		file.Close()
+		return nil, fmt.Errorf("statefile: locking %s: %w", path+".lock", err)
+	}
+	return &Lock{file: file}, nil
+}
+
 // Flock opens the file at path, creating it at mode, and takes its exclusive
 // flock without waiting, which the file holds for as long as it is open. A
 // lock another process holds is reported, its error wrapping

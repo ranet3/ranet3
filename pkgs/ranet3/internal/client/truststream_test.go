@@ -83,7 +83,7 @@ func TestTrustTwoNodesOnOneSignedStreamTakeGapsAndRefuseOlderOffers(t *testing.T
 				if held.Verified.Digest != proofs[step.holds].Digest {
 					t.Fatalf("offer of height %d: holds height %d, want %d", step.height, held.Verified.Payload.Height, step.holds)
 				}
-				image, _, err := readTrustStore(storePath)
+				image, _, _, err := readTrustStore(storePath)
 				if err != nil || image.Verified == nil || image.Verified.Digest != proofs[step.holds].Digest || !bytes.Equal(image.Signed, stream[step.holds]) {
 					t.Fatalf("offer of height %d: store does not hold height %d, %v", step.height, step.holds, err)
 				}

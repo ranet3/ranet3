@@ -157,17 +157,38 @@ func (d *dialErrors) take(q quotedError) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.capture()
-	for _, queue := range d.queues[q.to] {
-		if !queue.sent || !q.quotesSYN(queue.local, queue.syn) {
-			continue
-		}
-		select {
-		case queue.caught <- q.icmpError:
-		default:
-		}
-		return true
+	queue := d.match(q)
+	if queue == nil {
+		return false
 	}
-	return false
+	select {
+	case queue.caught <- q.icmpError:
+	default:
+	}
+	return true
+}
+
+// owns reports whether the quote names a transmitted SYN of a live dial,
+// without handing an unchecked error to it. Capture records only SYNs the
+// host sent, independent of the quote that prompted the read.
+func (d *dialErrors) owns(q quotedError) bool {
+	if q.protocol != 6 || !q.synKnown {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.capture()
+	return d.match(q) != nil
+}
+
+// match finds the dial whose transmitted SYN q quotes. d.mu is held.
+func (d *dialErrors) match(q quotedError) *errorQueue {
+	for _, queue := range d.queues[q.to] {
+		if queue.sent && q.quotesSYN(queue.local, queue.syn) {
+			return queue
+		}
+	}
+	return nil
 }
 
 // watchErrors queues nothing, since XNU keeps no error queue: the exit's ICMP

@@ -123,6 +123,15 @@ func TestTrustDebugNamesMLDSAAlgorithms(t *testing.T) {
 	}
 }
 
+func TestTrustNotesNameUnlistedStoredSigner(t *testing.T) {
+	height := uint64(5)
+	var notes strings.Builder
+	renderTrustNotes(&notes, &TrustStatus{Path: trustPath, Height: &height, StoredSignerStatus: "signer not listed"})
+	if got, want := notes.String(), "Trust: signer not listed\n"; got != want {
+		t.Fatalf("notes %q, want %q", got, want)
+	}
+}
+
 func TestTrustSignaturePolicyViews(t *testing.T) {
 	height := uint64(3)
 	status := &TrustStatus{Path: trustPath, Height: &height, Floor: "pq", Family: "pq"}

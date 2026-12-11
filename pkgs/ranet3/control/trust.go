@@ -32,6 +32,7 @@ type TrustStatus struct {
 	FloorStatus        string `json:"floor_status,omitempty"`
 	StoredHeightStatus string `json:"stored_height_status,omitempty"`
 	FileMeshStatus     string `json:"file_mesh_status,omitempty"`
+	StoredSignerStatus string `json:"stored_signer_status,omitempty"`
 }
 
 type TrustCompromised struct {

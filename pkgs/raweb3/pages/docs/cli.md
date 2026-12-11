@@ -262,10 +262,16 @@ takes.
   lowercase SHA-256 payload digest. `--config` defaults to
   `/etc/ranet3/config.toml` and `--state-dir` to `/var/lib/ranet3` on Linux or
   `/var/db/ranet3` on macOS. It does not discover a daemon's overridden flags.
-  It targets only a stopped daemon's selected store and does not contact or stop
-  one. Its success has empty stdout and a path-bearing
-  `reset done: config <selected file>, store <state dir>/trust.store` diagnostic
-  on stderr. Refusals and persistence failures use the path-bearing grammar in
+  It targets only a stopped daemon's selected store, refuses while a daemon
+  holds its lock, as
+  [signed documents and running nodes](trust.md#signed-documents-and-running-nodes)
+  gives, and does not contact or stop one. Its success has empty stdout and on
+  stderr the `trust store written` line of
+  [store writes in the log](trust.md#store-writes-in-the-log), then a
+  path-bearing
+  `reset done: config <selected file>, store <state dir>/trust.store`
+  diagnostic. A persistence failure prints `trust store write failed` before its
+  diagnostic. Refusals and persistence failures use the path-bearing grammar in
   [trust order](trust.md#order-and-refusals).
 
 ## Acting on the node

@@ -50,7 +50,8 @@ const (
 	// the platform has no raw socket to send or whose send failed
 	reasonLeafErrorUnmapped = "leaf error unmapped"
 	reasonLeafErrorUnsent   = "leaf error unsent"
-	// a leaf's ICMP error whose quoted IPv4 header's checksum fails
+	// an ICMP error about a leaf's datagram or a macOS ICMP socket's error
+	// about an exit flow whose quoted IPv4 header checksum fails
 	reasonQuotedChecksum = "quoted checksum"
 )
 

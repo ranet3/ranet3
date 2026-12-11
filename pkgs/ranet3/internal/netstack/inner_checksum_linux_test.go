@@ -173,7 +173,7 @@ func TestValidUDPGROCoalescesIntoOneTUNPacket(t *testing.T) {
 	for _, version := range []int{4, 6} {
 		t.Run(fmt.Sprintf("ipv%d", version), func(t *testing.T) {
 			m := checksumMesh(t, version)
-			if !tunTakesUDPOffload(t) {
+			if !netnstest.TUNTakesUDPOffload(t) {
 				t.Skip("kernel does not support UDP segmentation offload on a tun")
 			}
 			sock := checksumUDPListener(t, version)
@@ -336,7 +336,7 @@ func checksumUDPGROWitness(t *testing.T, m *Mesh, sock *net.UDPConn, version int
 		}
 	}
 	want, packets := uint64(1), "one coalesced packet"
-	if !tunTakesUDPOffload(t) {
+	if !netnstest.TUNTakesUDPOffload(t) {
 		// with no UDP segmentation offload on the tun each datagram is a packet of its own
 		want, packets = 2, "a packet for each"
 	}

@@ -243,6 +243,12 @@ func (s *icmpSockets) take(socket *icmpSocket, b []byte, from netip.Addr) {
 	case unbound:
 		q, reason := readQuotedError(message, socket.ipv6, from, s.routeMTU)
 		switch {
+		case reason == reasonQuotedChecksum:
+			if s.x.udp.ownsQuoted(q) || s.dials.owns(q) {
+				s.x.counts.drop(reason)
+			} else {
+				s.x.counts.drop(reasonNotOurs)
+			}
 		case reason != "":
 			s.x.counts.drop(reason)
 		case s.x.udp.relayQuoted(q), s.dials.take(q):
@@ -258,6 +264,29 @@ func (s *icmpSockets) notOurs(unbound bool) {
 	if unbound {
 		s.x.counts.drop(reasonNotOurs)
 	}
+}
+
+// ownsQuoted reports whether the quoted UDP tuple names a destination the
+// exit has written a datagram to, without accepting the bad quote for relay.
+func (u *udpRelay) ownsQuoted(q quotedError) bool {
+	if q.protocol != 17 {
+		return false
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	m := u.ports[q.from]
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	dst := m.destinations[q.to]
+	if dst == nil {
+		return false
+	}
+	dst.mu.Lock()
+	defer dst.mu.Unlock()
+	return dst.ipLen != 0
 }
 
 // routeMTU is the MTU of the link the platform routes address by, zero where

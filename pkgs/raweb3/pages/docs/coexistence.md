@@ -945,12 +945,12 @@ empty, and at the read that finds it empty. One whose read fails subscribes
 again and wakes that writer's pass at the failure and once it has rejoined.
 nf_tables tells no writer of the close of a socket that owns the table. While
 another program's socket owns it, the monitors of the antispoof filter, the kill
-switch and the translator each read the table's flags once a second, until a
-read finds the table gone or its `owner` flag cleared, and then wake their
-writer's pass. Where that read and the pass succeed, the writer reads the table
-as the close left it within about a second or two of the close, where it would
-otherwise wait for its next retry or periodic pass, at most 30 seconds by
-default. That is an expectation, not a bound: a read of the flags can wait on
+switch, the sourced filter and the translator each read the table's flags once a
+second, until a read finds the table gone or its `owner` flag cleared, and then
+wake their writer's pass. Where that read and the pass succeed, the writer reads
+the table as the close left it within about a second or two of the close, where
+it would otherwise wait for its next retry or periodic pass, at most 30 seconds
+by default. That is an expectation, not a bound: a read of the flags can wait on
 the kernel, up to 10 seconds for each answer, and a read that fails is tried
 again a second later. No writer's write wakes another writer's pass, but for the
 chain writes above that wake the kill switch. Each writer makes the table where
@@ -1004,14 +1004,29 @@ the whole withdrawal and the writer's chains, rules, sets and objects stay as
 they were.
 
 A table another writer gave a flag other than dormant refuses every writer's
-rewrite, and each writer names the flag beside the refusal: the translator in
-the reason a family is not ready, beside the pass's error, the antispoof filter
-in its readiness and the pass's error, which ends a start at its first pass, and
-the kill switch in its `not holding` reason and the pass's error. The
-translator's stop names the flag in its reason and its error both, down or at a
-shutdown where the tun outlives the mesh or where whether it does cannot be
-read. Where the table outlived the socket that set its `persist` flag, the
-refusal is `operation not supported` and the reason names
+rewrite, but for a dormant one whose `persist` flag outlived its owner, and each
+writer names the flag beside the refusal: the translator in the reason a family
+is not ready, beside the pass's error, the antispoof filter in its readiness and
+the pass's error, which ends a start at its first pass, the kill switch in its
+`not holding` reason and the pass's error, and the sourced filter in the pass's
+error, which its `failing` status carries, and in its forward refusal's read,
+`absent` or `unknown`. A dormant table whose `persist` flag outlived its owner
+takes every writer's write, and each writer keeps writing there, with the
+table's flags left as they are. Each names the flag there in what it reports:
+the translator in the reason a family is not ready, beside the pass's error, the
+antispoof filter in its readiness, and in the pass's error only at a start's
+first pass, which that error ends, the kill switch in its `not holding` reason
+alone, since its pass returns no error, and the sourced filter in the pass's
+error, which its `failing` status carries, and in its forward refusal's read.
+Each writer leaves the table dormant, since its wake would change the `persist`
+flag, which nf_tables refuses, and a dormant table runs none of its chains. So
+while the flag stands the sourced filter's `failing` is no drop that holds in
+the filter's place: the table runs only what another program or an earlier write
+left in it, which the filter's read gives as `absent` or `unknown`, and nothing
+while it is dormant. The translator's stop names the flag in its reason and its
+error both, down or at a shutdown where the tun outlives the mesh or where
+whether it does cannot be read. Where the table outlived the socket that set its
+`persist` flag, the refusal is `operation not supported` and the reason names
 `nft delete table inet ranet3`, which alone clears the flag and deletes every
 writer's chains with the table. Where another program's open socket owns the
 table, the refusal is `operation not permitted`, and the reason says what the

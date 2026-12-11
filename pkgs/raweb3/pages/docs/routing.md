@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-07
+updated: 2026-12-09
 order: 45
 ---
 
@@ -753,7 +753,11 @@ main's winning route through the router, and the line
 `Sourced: forward refusal held, L lines, N packets refused` counts the packets
 the check dropped. JSON carries them as a `sourced.answers` entry of kind
 `refused` with `main_prefix`, and as `sourced.filter`. A filter read that fails
-or finds the check absent reports `failing` with unknown answers.
+or finds the check absent reports `failing` with unknown answers. Another
+writer's change that wakes the filter, as
+[the nftables table](coexistence.md#the-nftables-table) gives, starts a pass,
+which writes the filter again where it does not read back as written. Until that
+pass ends the status reads what the pass before the change read.
 
 Direct delivery trusts the router advertisements of the link a packet leaves by:
 an advertisement can install an on-link route, on that link or another, that the
@@ -1378,10 +1382,10 @@ pass.
   write itself, a rule of the reconciler's protocol going that it did not delete
   itself, and an address of the tun coming or going, another writer's among
   them, and another writer deleting the table `inet ranet3` or setting a flag on
-  it, or changing the kill switch's chains and sets in it, while the reconciler
-  writes them. On macOS they are a route of the utun, or of `lo0`, where the
-  holds and the kill switch's rejects are, coming, going or changing, another
-  writer's among them.
+  it, or changing the kill switch's chains and sets or the sourced filter's
+  chains in it, while the reconciler writes them. On macOS they are a route of
+  the utun, or of `lo0`, where the holds and the kill switch's rejects are,
+  coming, going or changing, another writer's among them.
 - A periodic pass runs every `cap.table.reconcile` (30 seconds by default) and
   corrects drift.
 - A failed pass is retried after 1 second, doubling up to the periodic interval.

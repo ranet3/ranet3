@@ -122,7 +122,7 @@ func TestTrustLoadFirstPinAndFreshStore(t *testing.T) {
 	if err != nil || result.Row != trustdoc.D2 || result.Held != nil || result.Prepared == nil || result.Prepared.Verified.Digest != f.firstProof.Digest {
 		t.Fatalf("first load: row %s prepared %+v error %v", result.Row, result.Prepared, err)
 	}
-	image, present, err := readTrustStore(filepath.Join(f.dir, trustStoreName))
+	image, _, present, err := readTrustStore(filepath.Join(f.dir, trustStoreName))
 	if err != nil || !present || image.Verified == nil || image.Verified.Digest != f.firstProof.Digest || len(image.Compromised) != 0 {
 		t.Fatalf("stored image: %+v, present %t, %v", image, present, err)
 	}
@@ -229,7 +229,7 @@ func TestTrustResetRefusesPeerBeforeWritingThenReplaces(t *testing.T) {
 	if err != nil || !strings.HasPrefix(message, "reset done: config ") {
 		t.Fatalf("valid replacement: %q, %v", message, err)
 	}
-	image, _, err := readTrustStore(path)
+	image, _, _, err := readTrustStore(path)
 	if err != nil || image.Verified == nil || image.Verified.Digest != f.newProof.Digest || len(image.Compromised) != 1 || !bytes.Equal(image.Compromised[0].Key.DER, f.oldKey.DER) {
 		t.Fatalf("replacement did not preserve L: %+v, %v", image, err)
 	}
@@ -391,7 +391,7 @@ func TestTrustRefusesANodeKeyOfAnAuthorityThatDidNotSign(t *testing.T) {
 				if err != nil || result.Row != trustdoc.D16 || result.Failure != want || result.Offered != nil || result.Prepared != nil || result.Applies {
 					t.Fatalf("snapshot giving a node a configured authority key: %+v, %v", result, err)
 				}
-				image, present, err := readTrustStore(filepath.Join(f.dir, trustStoreName))
+				image, _, present, err := readTrustStore(filepath.Join(f.dir, trustStoreName))
 				if err != nil {
 					t.Fatal(err)
 				}

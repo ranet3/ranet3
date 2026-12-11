@@ -76,6 +76,8 @@ func TestQuotedErrorIsReadWhateverItsIPv4LengthClaims(t *testing.T) {
 	binary.BigEndian.PutUint16(fragment[10:12], 0)
 	binary.BigEndian.PutUint16(fragment[10:12], fold(sum(0, fragment[:20])))
 	segment := tcpSegment(outside4, server, 1, 0, tcpSYN, nil)
+	damagedTCP := bytes.Clone(segment)
+	damagedTCP[8]--
 	segment6 := tcpSegment(outside6, server6, 1, 0, tcpSYN, nil)
 	echo := ipPacket(outside4.Addr(), server.Addr(), protoICMP, echoRequest(outside4.Addr(), server.Addr(), 7, 1, nil))
 	for _, c := range []struct {
@@ -92,7 +94,8 @@ func TestQuotedErrorIsReadWhateverItsIPv4LengthClaims(t *testing.T) {
 		{"ipv6 tcp", quotedMessage(1, 4, 0, segment6, 40+8), true, want{"", outside6, server6, 1, 4, 0, 0, protoTCP, 0}},
 		{"ipv4 unreachable with an extension", extended(quotedMessage(3, 3, 128/4<<16, datagram4, len(datagram4))), false, want{"", outside4, server, 3, 3, 0, 128 - 28, protoUDP, udp4}},
 		{"ipv4 length attribute short of 128 octets", append(quotedMessage(3, 3, 64/4<<16, datagram4, len(datagram4)), 0, 0, 0, 0), false, want{"", outside4, server, 3, 3, 0, 64 + 4, protoUDP, udp4}},
-		{"ipv4 damaged quoted header", quotedMessage(3, 3, 0, damaged, 20+8), false, want{reason: reasonQuotedChecksum}},
+		{"ipv4 damaged quoted header", quotedMessage(3, 3, 0, damaged, 20+8), false, want{reasonQuotedChecksum, outside4, server, 3, 3, 0, 0, protoUDP, udp4}},
+		{"ipv4 damaged tcp header", quotedMessage(3, 1, 0, damagedTCP, 20+8), false, want{reasonQuotedChecksum, outside4, server, 3, 1, 0, 0, protoTCP, 0}},
 		{"ipv4 fragment past the first", quotedMessage(3, 3, 0, fragment, 20+8), false, want{reason: reasonNotOurs}},
 		{"ipv4 quote short of the ports", quotedMessage(3, 3, 0, datagram4, 20+2), false, want{reason: reasonNotOurs}},
 		{"ipv4 redirect", quotedMessage(5, 1, 0, datagram4, 20+8), false, want{reason: reasonNotOurs}},
@@ -114,10 +117,10 @@ func TestQuotedErrorIsReadWhateverItsIPv4LengthClaims(t *testing.T) {
 			if reason != c.want.reason {
 				t.Fatalf("read as %q, want %q", reason, c.want.reason)
 			}
-			if reason != "" {
+			if reason == reasonNotOurs {
 				return
 			}
-			got := want{"", q.from, q.to, q.kind, q.code, q.info, len(q.prefix), int(q.protocol), 0}
+			got := want{reason, q.from, q.to, q.kind, q.code, q.info, len(q.prefix), int(q.protocol), 0}
 			if q.protocol == protoUDP {
 				got.length = q.length
 			}

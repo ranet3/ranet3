@@ -8,9 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
+	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/statefile"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
@@ -46,7 +50,20 @@ func resetTrust(configPath, dir, digest string, replace func(string, []byte) err
 	if len(cfg.Auth.Authority) == 0 {
 		return step("1", "config: auth.authority must contain at least one key")
 	}
-	image, present, err := readTrustStore(path)
+	// inputs that can block are read before the lock, which a starting daemon waits on
+	body, bodyErr := readTrustBytes(cfg.Auth.Trust, trustdoc.MaxSignedBytes)
+	key, keyErr := trustdoc.LoadPrivateKeys(cfg.Auth.Keys)
+	lock, err := statefile.Take(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return refuse("the store does not exist")
+	case errors.Is(err, unix.EWOULDBLOCK):
+		return refuse("a running daemon or another reset holds the store")
+	case err != nil:
+		return refuse("the store cannot be locked")
+	}
+	defer lock.Close()
+	image, _, present, err := readTrustStore(path)
 	if err != nil {
 		return refuse("the store is unreadable")
 	}
@@ -71,11 +88,10 @@ func resetTrust(configPath, dir, digest string, replace func(string, []byte) err
 	if err != nil {
 		return step("1", err.Error())
 	}
-	body, err := readTrustBytes(cfg.Auth.Trust, trustdoc.MaxSignedBytes)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(bodyErr, fs.ErrNotExist) {
 		return refuse("configured file absent")
 	}
-	if err != nil {
+	if bodyErr != nil {
 		return refuse("not verified")
 	}
 	authenticated, err := trustdoc.AuthenticateSignedFile(body, eligibleAuthorities(keys, candidate))
@@ -98,9 +114,8 @@ func resetTrust(configPath, dir, digest string, replace func(string, []byte) err
 	if err := checkTrustBase(cfg); err != nil {
 		return step("8a", err.Error())
 	}
-	key, err := trustdoc.LoadPrivateKeys(cfg.Auth.Keys)
-	if err != nil {
-		return step("8b", err.Error())
+	if keyErr != nil {
+		return step("8b", keyErr.Error())
 	}
 	index, err := trustdoc.NewIndex(verified.Payload.Document)
 	if err != nil {
@@ -114,7 +129,10 @@ func resetTrust(configPath, dir, digest string, replace func(string, []byte) err
 	if err != nil {
 		return "", err
 	}
-	if err := replace(path, encoded); err != nil {
+	err = replace(path, encoded)
+	origin := TrustOrigin{Trigger: "reset", Caller: &control.Caller{UID: uint32(os.Getuid()), PID: int32(os.Getpid())}}
+	logTrustWrite(path, trustWrite{origin: origin, kind: "snapshot", input: cfg.Auth.Trust}, image.Verified, replacement, encoded, err)
+	if err != nil {
 		var failure *statefile.ReplaceError
 		if !errors.As(err, &failure) {
 			return "", err

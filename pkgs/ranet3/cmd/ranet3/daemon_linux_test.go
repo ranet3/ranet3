@@ -965,6 +965,46 @@ func TestDaemonRestartsFromStoredTrustWithoutUsableOffer(t *testing.T) {
 	}
 }
 
+// trust reset refuses while a daemon runs on the state directory, leaving the store the daemon holds, and reaches its own
+// checks once the daemon stopped
+func TestTrustResetRefusesBesideARunningDaemon(t *testing.T) {
+	claimNamespace(t)
+	f := writeDaemon(t, leafCaps)
+	was := before(t)
+	var bus atomic.Pointer[events.Bus]
+	code := runAsync(f, watched(&bus))
+	stopped := false
+	t.Cleanup(func() {
+		if !stopped {
+			signalSelf(t, syscall.SIGTERM)
+			_ = exited(t, code)
+		}
+	})
+	waitTill(t, "start", func() bool { return recorded(&bus, "daemon.started") != 0 })
+	store := filepath.Join(f.opts.stateDir, "trust.store")
+	held, err := os.ReadFile(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("0", 64)
+	const refused = "a running daemon or another reset holds the store"
+	if _, err := client.ResetTrust(f.opts.configPath, f.opts.stateDir, digest); err == nil || !strings.Contains(err.Error(), refused) {
+		t.Fatalf("reset beside the running daemon: %v", err)
+	}
+	signalSelf(t, syscall.SIGTERM)
+	if got := exited(t, code); got != 0 {
+		t.Fatalf("daemon exited %d", got)
+	}
+	stopped = true
+	if _, err := client.ResetTrust(f.opts.configPath, f.opts.stateDir, digest); err == nil || strings.Contains(err.Error(), refused) {
+		t.Fatalf("reset after the daemon stopped: %v", err)
+	}
+	if after, err := os.ReadFile(store); err != nil || !bytes.Equal(after, held) {
+		t.Fatalf("refused resets changed the store: %v", err)
+	}
+	leftNothing(t, f, was)
+}
+
 // A running sourced node refuses an oversized reload before changing any
 // policy, then removes its own sourced rules when only that key leaves.
 func TestDaemonSourcedReloadRefusalAndKeyOnlyRemoval(t *testing.T) {
