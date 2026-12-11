@@ -36,6 +36,28 @@ type delivery struct {
 
 var deliveries = sync.Pool{New: func() any { return new(delivery) }}
 
+// socket names the socket the datagram of result i of the emit d is handed with came on, as transport.Received.Socket does, and a place past d's batches names none
+func (d *delivery) socket(i int) string {
+	if batch, ok := batchOf(d.batches, i); ok {
+		return batch.Socket()
+	}
+	return ""
+}
+
+// batchOf is the batch of batches that holds the datagram of result i of their emit, and reports whether one does
+// the batches hold the emit's datagrams in the order of its results, one result to a datagram, and a place past them is in none
+func batchOf[B interface{ Packets() [][]byte }](batches []B, i int) (B, bool) {
+	for _, batch := range batches {
+		n := len(batch.Packets())
+		if i < n {
+			return batch, true
+		}
+		i -= n
+	}
+	var none B
+	return none, false
+}
+
 func newDelivery() *delivery {
 	d := deliveries.Get().(*delivery)
 	d.refs.Store(1)

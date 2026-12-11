@@ -185,18 +185,23 @@ func TestReplayCommitCostDoesNotFollowJumpDistance(t *testing.T) {
 // rate.
 func TestProactiveRekeyLeavesTimeAndNotJustPackets(t *testing.T) {
 	margin := uint64(0xffffffff) - ProactiveRekeySequence
-	const perSecond = 1_000_000
-	if seconds := margin / perSecond; seconds < 60 {
+	if seconds := margin / highestSAPacketRate; seconds < rekeySeconds {
 		t.Errorf("the rekey margin is %d packets, %d seconds at %d packets per second, "+
 			"which is not enough for two round trips behind a pending exchange",
-			margin, seconds, perSecond)
+			margin, seconds, highestSAPacketRate)
 	}
-	// It still has to be a small fraction of the space, or the SA spends its
-	// life rekeying.
-	if margin > 0xffffffff/8 {
-		t.Errorf("the rekey margin is %d packets, over an eighth of the sequence space", margin)
+	// The packets before the mark have to last as long at the same rate, or an
+	// SA at that rate is due for its own rekey within the time its
+	// predecessor's was given, and spends its life rekeying.
+	if seconds := ProactiveRekeySequence / highestSAPacketRate; seconds < rekeySeconds {
+		t.Errorf("an SA asks for a rekey after %d packets, %d seconds at %d packets per second, "+
+			"less than the time a rekey is given", ProactiveRekeySequence, seconds, highestSAPacketRate)
 	}
 }
+
+// highestSAPacketRate is a conservative packet rate for one SA, in packets a second, above the rate one SA's decrypt and ordered commit reached when measured on one host
+// rekeySeconds is the time a rekey that failed and is retried has before the sequence space runs out, which the margin of 2^31 packets keeps up to 35 million packets a second
+const highestSAPacketRate, rekeySeconds = 20_000_000, 60
 
 // The circular index arithmetic adds a window to a position, so a window above
 // half the sequence space overflows the 32-bit counter it is computed in, and

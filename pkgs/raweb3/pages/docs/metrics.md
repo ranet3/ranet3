@@ -4,7 +4,7 @@
 title: "Metrics"
 description: "The Prometheus series a node exports."
 created: 2026-09-12
-updated: 2026-12-07
+updated: 2026-12-09
 order: 90
 ---
 
@@ -122,7 +122,7 @@ The `peer` label is the path of the peer's session, such as
 | `ranet3_sessions`                              | gauge     | none                 | Established IKE sessions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | always                                                                                                                                                                           |
 | `ranet3_ike_cookie_answers_total`              | counter   | none                 | COOKIE answers sent by the responder. A rising count means a half-open threshold was reached by many peers at once or a flood. The total survives a reload that restarts the responder                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | always                                                                                                                                                                           |
 | `ranet3_esp_inbound_packets_total`             | counter   | none                 | ESP packets that authenticated and passed validation, Babel and dummy packets included                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | always                                                                                                                                                                           |
-| `ranet3_esp_inbound_dropped_total`             | counter   | none                 | ESP packets that failed to decrypt or validate, that reached their session on an SPI it holds with no SA installed, or whose inner Not-ECT packet arrived in a datagram marked CE, which [RFC 6040 section 4.2](https://www.rfc-editor.org/rfc/rfc6040.html#section-4.2) drops                                                                                                                                                                                                                                                                                                                                                                                                                                        | always                                                                                                                                                                           |
+| `ranet3_esp_inbound_dropped_total`             | counter   | `cause`              | ESP packets a session took and dropped, by `cause` as [dropped by a session](#dropped-by-a-session) lists                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | always                                                                                                                                                                           |
 | `ranet3_esp_inbound_ce_total`                  | counter   | none                 | ESP packets whose inner ECT packet left CE because a hop on the underlay marked their datagram CE, see [ECN](design/protocol-deviations.md#ecn)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | always                                                                                                                                                                           |
 | `ranet3_esp_inbound_ecn_unused_total`          | counter   | none                 | ESP packets whose inner and outer ECN fields were a combination RFC 6040 section 4.2 lists as currently unused, the dropped ones among them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | always                                                                                                                                                                           |
 | `ranet3_receive_dropped_total`                 | counter   | `cause`              | Inbound datagrams received for a session and dropped before decryption, by `cause` as [dropped on receive](#dropped-on-receive) lists                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | always                                                                                                                                                                           |
@@ -318,7 +318,40 @@ address and port before it has one, the socket the datagrams came on as
 `socket`, `shared` or `pair` for one connected to a busy peer, the session's
 `held` storage and `share`, all sessions' `hub_held` storage, the `budget` R and
 the `ceiling` 2R, and the `datagrams` dropped, the 64 KiB `buffers` they lay in
-and the `charge` in bytes the check was asked to take.
+and the `charge` in bytes the check was asked to take. A warning of ESP
+datagrams ends with the last one dropped, its SPI in 8 hex digits as `spi` and
+its sequence number as `seq`, 0 for a datagram too short to hold one, and an
+`ike_queue` warning names neither.
+
+## Dropped by a session
+
+`ranet3_esp_inbound_dropped_total` counts each ESP packet a session took and
+dropped under the `cause` of the check that dropped it. Every cause is written
+from startup, at 0 on a node that dropped nothing for it, and their sum is the
+`dropped by their sessions` of the `ESP` line of `ranet3 status`, which names
+each cause above 0, and its `--json` carries the sum as `inbound_dropped` and
+each cause under `inbound_dropped_by_cause`.
+
+| `cause`          | Counts                                                                                                                                              |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no_sa`          | packets on an SPI their session holds with no SA installed for it                                                                                   |
+| `short`          | packets too short for the ESP header, IV and ICV of their SA                                                                                        |
+| `zero_sequence`  | packets with sequence number 0, which no sender sends                                                                                               |
+| `too_old`        | packets whose sequence number is the replay window's width or more behind the highest their SA took                                                 |
+| `replayed`       | packets whose sequence number their SA already took                                                                                                 |
+| `authentication` | packets that failed their SA's integrity check                                                                                                      |
+| `trailer`        | authenticated packets with padding, a pad length or a length no conforming sender produces                                                          |
+| `byte_limit`     | packets past their SA's byte lifetime                                                                                                               |
+| `payload`        | packets whose payload is not one packet of the IP version their Next Header names                                                                   |
+| `ecn`            | inner Not-ECT packets whose datagram arrived marked CE, which [RFC 6040 section 4.2](https://www.rfc-editor.org/rfc/rfc6040.html#section-4.2) drops |
+| `other`          | packets dropped by any other check                                                                                                                  |
+
+The daemon logs an `esp inbound packets dropped` warning at most every 10
+seconds for the whole node. It names the session as `peer`, the last packet
+dropped by the `cause` of its check, its SPI in 8 hex digits as `spi` and its
+sequence number as `seq`, the socket its datagram came on as `socket`, as
+[dropped on receive](#dropped-on-receive) names it, the drops of all sessions
+since startup as `dropped_total` and the check's error as `err`.
 
 ## Packets a peer did not send
 
@@ -408,8 +441,9 @@ again to its next. Both count for the node as a whole.
 left, by `result`: `acked`, or `lost` when no Ack came within the time a probe
 waits, and [debugging](development/debug.md) says which probes count in neither.
 Lost probes climbing on a node whose sessions have settled say a path loses its
-session's largest packets now and then, and
-[`ranet3 debug pmtu`](development/debug.md) names the session and shows its
+session's largest packets now and then, or drops packets of every size under
+load, since `lost` counts a probe lost with the small request behind it as well,
+and [`ranet3 debug pmtu`](development/debug.md) names the session and shows its
 search. [Path MTU](path-mtu.md) describes the search itself.
 
 `ranet3_icmp_withheld_total` counts the ICMP errors the

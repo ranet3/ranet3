@@ -129,6 +129,8 @@ type outboundBatch struct {
 	cut fragmentList
 	// answers is the answers the reader whose read the batch holds keeps from one of its reads to the next, for the checks of a read off the tun
 	answers *keptAnswers
+	// generation is the table's generation as classify began the read's lookups, zero for a batch classify did not fill, which only a table no write has reached holds
+	generation uint64
 	// free is the pool the batch goes back to once sealed, nil for a tun reader's, which goes back to outboundFree
 	free chan *outboundBatch
 	// from is the peer of the session whose packets a forward batch holds, nil for a tun reader's and for packets of no session
@@ -487,7 +489,8 @@ func (m *Mesh) classify(b *outboundBatch) {
 	// read once a read beside the segments, so the owned-source arm and the steer judge each packet by one table
 	steering := m.steerTable.Load()
 	// read once a read, so every change in force as the read begins reaches each of its packets
-	b.answers.keepFor(m.Routes.generation.Load())
+	b.generation = m.Routes.generation.Load()
+	b.answers.keepFor(b.generation)
 	var last pairLookup
 	var share readShare
 	for i := range b.n {
@@ -840,6 +843,9 @@ func (m *Mesh) dispatchOutbound(b *outboundBatch) {
 	if routes != nil {
 		routes.mu.RLock()
 		generation = routes.generation.Load()
+	}
+	// every write that can change a lookup's verdict moves the generation, so the peers a read was given at this one still hold
+	if routes != nil && b.generation != generation {
 		root := routes.root()
 		var last pairLookup
 		current := func(raw []byte, peer *Peer) bool {

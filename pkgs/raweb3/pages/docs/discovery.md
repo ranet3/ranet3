@@ -4,7 +4,7 @@
 title: "LAN discovery"
 description: "Signed IPv4 link discovery, what it shows, and its limits."
 created: 2026-11-30
-updated: 2026-12-06
+updated: 2026-12-09
 order: 42
 ---
 
@@ -53,13 +53,18 @@ Ed25519 device key, the one its record in the signed document enrolls. Discovery
 takes no other algorithm, since an ML-DSA signature does not fit the datagram.
 Verification binds the node, its tag, the reported source and port, the mesh ID,
 and the time. The recipient checks the packet's actual source, arrival
-interface, and TTL against its current link before accepting it. A known tag,
-valid source and valid time with an invalid signature is verified again on a
-repeat. Only a verified exact datagram is cached. A sender with a heard tag can
-therefore send forged-source invalid signatures to fill a link's verification
-bucket and delay discovery there. A copy of a real message can pass for up to
-120 seconds after its timestamp, subject to the recipient's cache and rate
-limits. The tag framing relies on the record's Ed25519 key format.
+interface, and TTL against its current link before accepting it. A datagram
+whose TTL is not 255 crossed a router, and is refused as `wrong ttl` before
+anything else. A link takes in at most 64 other datagrams a second, and 64 at
+once, before the recipient reads that link's current state for them, and counts
+the rest as `arrival rate exceeded` in `ranet3 debug discovery`. Any host on the
+link can fill that limit and delay discovery there. A known tag, valid source
+and valid time with an invalid signature is verified again on a repeat. Only a
+verified exact datagram is cached. A sender with a heard tag can therefore send
+forged-source invalid signatures to fill a link's verification bucket and delay
+discovery there. A copy of a real message can pass for up to 120 seconds after
+its timestamp, subject to the recipient's cache and rate limits. The tag framing
+relies on the record's Ed25519 key format.
 
 ## Visibility and shared keys
 

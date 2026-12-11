@@ -45,7 +45,7 @@ type pathRig struct {
 	mux    *transport.Mux
 	bus    *events.Bus
 	totals probeTotals
-	// probes counts the probes the search handed the speaker
+	// probes counts the attempts the search handed the speaker, the companion behind each not among them
 	probes atomic.Int32
 	// steering is the steering table the search starts with, nil for a node that steers nothing
 	steering *srv6.SteerTable
@@ -93,7 +93,9 @@ func probingRig(t *testing.T, hub *transport.Hub, to string, timeout time.Durati
 	t.Cleanup(func() { _ = mux.Close() })
 	r := &pathRig{mux: mux, bus: events.New()}
 	r.driver = newPathDriver(mux, func(_ *netstack.Peer, size int, nonce uint16, complete func(error)) error {
-		r.probes.Add(1)
+		if size != babel.SmallestProbe {
+			r.probes.Add(1)
+		}
 		err := probe(r, size, nonce)
 		if err == nil {
 			complete(nil)
@@ -121,7 +123,7 @@ func (r *pathRig) serve(t *testing.T, link, route int) {
 }
 
 // A queued probe cannot expire as a path loss before transport acceptance.
-// Late send failure returns its nonce and retries without lowering the budget.
+// Late send failure takes the attempt back and retries it under the next nonce without lowering the budget.
 func TestQueuedProbeFailureDoesNotAdvanceLossSearch(t *testing.T) {
 	hub := loopbackHub(t)
 	r := probingRig(t, hub, "127.0.0.1:4500", driverProbeTimeout, carrying(math.MaxInt))
@@ -130,7 +132,11 @@ func TestQueuedProbeFailureDoesNotAdvanceLossSearch(t *testing.T) {
 		complete func(error)
 	}
 	queued := make(chan queuedProbe, 2)
-	r.driver.probe = func(_ *netstack.Peer, _ int, nonce uint16, complete func(error)) error {
+	r.driver.probe = func(_ *netstack.Peer, size int, nonce uint16, complete func(error)) error {
+		// the companion behind an attempt is not the probe this queues
+		if size == babel.SmallestProbe {
+			return nil
+		}
 		queued <- queuedProbe{nonce: nonce, complete: complete}
 		return nil
 	}
@@ -157,8 +163,8 @@ func TestQueuedProbeFailureDoesNotAdvanceLossSearch(t *testing.T) {
 	case <-time.After(heldFor):
 		t.Fatal("late send failure did not retry the probe")
 	}
-	if second.nonce != first.nonce || r.totals.lost.Load() != 0 {
-		t.Errorf("retry took nonce %d after failed nonce %d and counted %d path losses",
+	if second.nonce != first.nonce+1 || r.totals.lost.Load() != 0 {
+		t.Errorf("retry took nonce %d after failed nonce %d and counted %d path losses, want the next nonce and none",
 			second.nonce, first.nonce, r.totals.lost.Load())
 	}
 	second.complete(nil)
@@ -168,6 +174,76 @@ func TestQueuedProbeFailureDoesNotAdvanceLossSearch(t *testing.T) {
 		defer r.driver.mu.Unlock()
 		return r.driver.search.tally.sent == 1 && r.driver.search.tally.acked == 1
 	})
+}
+
+// the companion of an attempt the transport failed may still leave, and its Ack names no retry of that attempt
+// each attempt the driver queues fails in the transport after the companion behind it was queued, and the path answers that companion once the retry is out
+// the path loses each retry with the companion behind it
+// the search counts none of the retries against the size, and the budget stands
+func TestCompanionOfAFailedAttemptCountsForNoRetry(t *testing.T) {
+	r := probingRig(t, loopbackHub(t), "127.0.0.1:4500", driverProbeTimeout, carrying(math.MaxInt))
+	type queuedProbe struct {
+		nonce    uint16
+		complete func(error)
+	}
+	queued := make(chan queuedProbe, 4*maxProbes)
+	companions := make(chan uint16, 4*maxProbes)
+	r.driver.probe = func(_ *netstack.Peer, size int, nonce uint16, complete func(error)) error {
+		if size == babel.SmallestProbe {
+			select {
+			case companions <- nonce:
+			default:
+			}
+			return nil
+		}
+		select {
+		case queued <- queuedProbe{nonce: nonce, complete: complete}:
+		default:
+		}
+		return nil
+	}
+	r.serve(t, 1402, math.MaxInt)
+	budget := r.driver.peer.MTU()
+	next := func(what string) queuedProbe {
+		t.Helper()
+		select {
+		case p := <-queued:
+			return p
+		case <-time.After(pathWait):
+			t.Fatalf("the driver never queued %s", what)
+			return queuedProbe{}
+		}
+	}
+	for range maxProbes {
+		failed := next("an attempt")
+		// the driver queues the companion behind an attempt while it holds the search, which then holds the attempt pending
+		r.driver.mu.Lock()
+		pending := r.driver.search.probe.pending
+		r.driver.mu.Unlock()
+		if !pending {
+			t.Fatalf("the search does not hold the attempt of nonce %d it queued pending", failed.nonce)
+		}
+		var behind []uint16
+		for len(companions) != 0 {
+			if nonce := <-companions; nonce == failed.nonce^companionBit {
+				behind = append(behind, nonce)
+			}
+		}
+		failed.complete(errors.New("transport refused the packet"))
+		retry := next("the retry of a failed attempt")
+		for _, nonce := range behind {
+			r.driver.ack(nonce)
+		}
+		retry.complete(nil)
+	}
+	waitFor(t, pathWait, "the waits of maxProbes retries to run out", func() bool {
+		r.driver.mu.Lock()
+		defer r.driver.mu.Unlock()
+		return r.driver.search.tally.lost >= maxProbes
+	})
+	if got, record := r.driver.peer.MTU(), searchRecord(r.bus); got != budget || len(record) != 0 {
+		t.Errorf("retries lost with their companions after failed attempts whose companions the path answered left the budget at %d after the moves %q, want it standing at %d with none", got, record, budget)
+	}
 }
 
 // a local size refusal still narrows a path when reading its route MTU fails
@@ -188,6 +264,191 @@ func TestProbeSizeRefusalNarrowsSearchWithoutRouteMTU(t *testing.T) {
 	r.waitSettled(t)
 	if lost := r.totals.lost.Load(); lost != 0 {
 		t.Errorf("a local size refusal counted %d timed-out probes", lost)
+	}
+}
+
+// a spell that loses every packet the session sends, the small ones as well, says nothing of the size of the probes it loses
+// a search asked to confirm its budget through such a spell keeps the budget and confirms it once the spell ends, recording no move
+func TestConfirmedBudgetStandsThroughALossThatTakesSmallPacketsToo(t *testing.T) {
+	const carries = netstack.DefaultMTU
+	var spell atomic.Bool
+	r := probingRig(t, loopbackHub(t), "127.0.0.1:4500", driverProbeTimeout, func(r *pathRig, size int, nonce uint16) error {
+		if spell.Load() {
+			return nil
+		}
+		return carrying(carries)(r, size, nonce)
+	})
+	r.driver.interval = heldFor
+	r.serve(t, carries, math.MaxInt)
+	r.waitSettled(t)
+	spell.Store(true)
+	r.driver.confirmNow()
+	waitFor(t, pathWait, "the spell to lose maxProbes attempts", func() bool {
+		r.driver.mu.Lock()
+		defer r.driver.mu.Unlock()
+		return r.driver.search.tally.lost >= maxProbes
+	})
+	spell.Store(false)
+	waitFor(t, pathWait, "the search to settle once the spell ended", func() bool {
+		r.driver.mu.Lock()
+		defer r.driver.mu.Unlock()
+		return r.driver.search.phase == confirmed && r.driver.search.probe.size == 0
+	})
+	if budget, record := r.driver.peer.MTU(), searchRecord(r.bus); budget != carries || len(record) != 0 {
+		t.Errorf("a spell that lost the small packets as well left the budget at %d after the moves %q, want it standing at %d with none", budget, record, carries)
+	}
+}
+
+// a path that narrows under a confirmed budget loses the probes of that size while it answers the small packets beside them
+// the search counts those losses, drops the budget to the floor and settles on what the path carries now
+func TestConfirmedBudgetFallsWhenOnlyItsSizeIsLost(t *testing.T) {
+	// narrowed is the largest packet the path carries once it narrows, and settled the budget its class allows
+	const narrowed, settled = 1300, 1298
+	var carries atomic.Int32
+	carries.Store(netstack.DefaultMTU)
+	r := probingRig(t, loopbackHub(t), "127.0.0.1:4500", driverProbeTimeout, func(r *pathRig, size int, nonce uint16) error {
+		return carrying(int(carries.Load()))(r, size, nonce)
+	})
+	r.serve(t, netstack.DefaultMTU, math.MaxInt)
+	r.waitSettled(t)
+	carries.Store(narrowed)
+	r.driver.confirmNow()
+	r.waitBudget(t, settled)
+	r.waitSettled(t)
+	if record, first := searchRecord(r.bus), fmt.Sprintf("%d to %d by %s", netstack.DefaultMTU, floor, movedByProbe); len(record) == 0 || record[0] != first {
+		t.Errorf("a path that narrowed to %d under the confirmed budget recorded the moves %q, want %q first", narrowed, record, first)
+	}
+}
+
+// loss that never lets the small packets through either keeps a confirmed budget where it stood
+// the search tries again maxProbes times and then waits its interval before the next try, so the loss never keeps it probing every probe timeout
+// the view shows the probe held while it waits
+func TestSearchWaitsOutLossThatTakesSmallPacketsToo(t *testing.T) {
+	const carries = netstack.DefaultMTU
+	// watched is how long the test watches the search through the loss, many probe timeouts
+	const watched = 6 * heldFor
+	var spell atomic.Bool
+	var sized atomic.Int32
+	r := probingRig(t, loopbackHub(t), "127.0.0.1:4500", driverProbeTimeout, func(r *pathRig, size int, nonce uint16) error {
+		if !spell.Load() {
+			return carrying(carries)(r, size, nonce)
+		}
+		// the search probes no size under the floor
+		if size >= floor {
+			sized.Add(1)
+		}
+		return nil
+	})
+	r.driver.interval = heldFor
+	r.serve(t, carries, math.MaxInt)
+	r.waitSettled(t)
+	spell.Store(true)
+	r.driver.confirmNow()
+	// the view shows the probe held, and how long it waits
+	waitFor(t, pathWait, "the view to show the probe held", func() bool {
+		probe := r.driver.view(time.Now).Probe
+		return probe != nil && probe.Held > 0 && time.Duration(probe.Held) <= heldFor
+	})
+	time.Sleep(watched)
+	// a search that never waited would try some watched/driverProbeTimeout times
+	if tried, most := sized.Load(), int32(maxProbes*(watched/heldFor+2)); tried > most {
+		t.Errorf("a search probed %d times in %s of loss that took the small packets as well, want at most %d", tried, watched, most)
+	}
+	if budget, record := r.driver.peer.MTU(), searchRecord(r.bus); budget != carries || len(record) != 0 {
+		t.Errorf("loss that took the small packets as well left the budget at %d after the moves %q, want it standing at %d with none", budget, record, carries)
+	}
+}
+
+// an answer to an attempt's companion counts for that attempt alone
+// the start's first attempt goes unanswered while the path answers its companion, which counts it against the size
+// the next maxProbes-1 attempts go unanswered with their companions, which counts none of them
+// the attempt after them is answered, and the search moves up from the start it confirmed without losing it
+func TestAnsweredCompanionCountsForItsOwnAttemptAlone(t *testing.T) {
+	now := time.Unix(0, 0)
+	route := func() int { return math.MaxInt }
+	s := newPathSearch(1500, math.MaxInt, defaultProbeTimeout, confirmInterval, now)
+	start, budget := s.probe.size, s.budget
+	s.acked(s.nonce^companionBit, now)
+	for range maxProbes {
+		now = s.probe.until
+		s.timer(now, false, route)
+	}
+	if s.lost != 0 || s.budget != budget || s.probe.size != start || s.probe.wait {
+		t.Fatalf("after one attempt lost beside its answered companion and %d lost with theirs the search lost class %d at %d probing %d waiting %v, want the start of %d out again at %d", maxProbes-1, s.lost, s.budget, s.probe.size, s.probe.wait, start, budget)
+	}
+	s.acked(s.nonce, now)
+	if s.lost != 0 || s.phase != searchingUp || s.lo != class(start) {
+		t.Errorf("the answered attempt left the search in phase %d with class %d lost and %d carried, want it searching up from the %d it carried", s.phase, s.lost, s.lo, start)
+	}
+}
+
+// a hold keeps the attempts counted against the size before it
+// the start's first attempt goes unanswered while the path answers its companion, which counts it against the size
+// the next maxProbes go unanswered with their companions, which hold the probe
+// once the hold ran out, maxProbes-1 attempts go unanswered while the path answers their companions
+// and the size is lost, with the budget at the floor
+func TestHeldProbeKeepsTheAttemptsCountedAgainstItsSize(t *testing.T) {
+	now := time.Unix(0, 0)
+	route := func() int { return math.MaxInt }
+	s := newPathSearch(1500, math.MaxInt, defaultProbeTimeout, confirmInterval, now)
+	start := s.probe.size
+	s.acked(s.nonce^companionBit, now)
+	now = s.probe.until
+	s.timer(now, false, route)
+	for range maxProbes {
+		now = s.probe.until
+		s.timer(now, false, route)
+	}
+	if !s.probe.held || s.lost != 0 {
+		t.Fatalf("after one attempt lost beside its answered companion and %d lost with theirs the search lost class %d with the probe held %v, want the probe of %d held", maxProbes, s.lost, s.probe.held, start)
+	}
+	now = s.probe.until
+	s.timer(now, false, route)
+	for range maxProbes - 1 {
+		s.acked(s.nonce^companionBit, now)
+		now = s.probe.until
+		s.timer(now, false, route)
+	}
+	if s.lost != class(start) || s.budget != floor {
+		t.Errorf("one attempt lost beside its answered companion before the hold and %d after it left class %d lost and the budget at %d, want class %d lost and the budget at %d", maxProbes-1, s.lost, s.budget, class(start), floor)
+	}
+}
+
+// an answer to an attempt's companion that comes once the next attempt is out counts for neither
+// each attempt of the start goes unanswered, and the companion behind it is answered only after its wait ran out
+// the search counts none of them against the size, holds the probe after maxProbes and keeps the budget
+func TestLateCompanionAnswerCountsForNoLaterAttempt(t *testing.T) {
+	now := time.Unix(0, 0)
+	route := func() int { return math.MaxInt }
+	s := newPathSearch(1500, math.MaxInt, defaultProbeTimeout, confirmInterval, now)
+	budget := s.budget
+	for range 2 * maxProbes {
+		expired := s.nonce
+		now = s.deadline()
+		s.timer(now, false, route)
+		s.acked(expired^companionBit, now)
+	}
+	if s.lost != 0 || s.budget != budget || s.probe.losses != 0 {
+		t.Errorf("attempts whose companions were answered after their waits ran out left the search with class %d lost at %d and %d attempts counted, want none lost at %d", s.lost, s.budget, s.probe.losses, budget)
+	}
+}
+
+// the Acks of maxProbes attempts and of the companion behind each reach the search though all of them arrive before it reads any
+func TestAckInboxHoldsTheAcksOfMaxProbesAttemptsAndTheirCompanions(t *testing.T) {
+	r := probingRig(t, loopbackHub(t), "127.0.0.1:4500", driverProbeTimeout, carrying(math.MaxInt))
+	var want []uint16
+	for nonce := range uint16(maxProbes) {
+		want = append(want, nonce+1, (nonce+1)^companionBit)
+	}
+	for _, nonce := range want {
+		r.driver.ack(nonce)
+	}
+	var got []uint16
+	for len(r.driver.acks) != 0 {
+		got = append(got, <-r.driver.acks)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the search's inbox held the Acks %v, want %v", got, want)
 	}
 }
 
@@ -936,7 +1197,7 @@ func TestReportUnderTheProbeOutSearchesOn(t *testing.T) {
 
 // a raise searches past a class the search lost before
 // a black hole that has since cleared may have lost it
-// the start of 1400 goes unanswered maxProbes times
+// the start of 1400 goes unanswered maxProbes times while the path answers the companion behind each
 // the search settles under it
 // the path then carries 1500 again
 // the raise after raiseInterval finds it
@@ -946,6 +1207,7 @@ func TestRaiseSearchesPastAClassLostBefore(t *testing.T) {
 	s := newPathSearch(1500, math.MaxInt, defaultProbeTimeout, confirmInterval, now)
 	lost := s.probe.size
 	for s.probe.size == lost {
+		s.acked(s.nonce^companionBit, now)
 		now = s.probe.until
 		s.timer(now, false, route)
 	}
@@ -968,7 +1230,7 @@ func TestRaiseSearchesPastAClassLostBefore(t *testing.T) {
 	}
 }
 
-// a search on a wide route that lost every size down to the floor stands under it
+// a search on a wide route that lost every size down to the floor, while the path answered every companion, stands under it
 // a reload's lower link.mtu then leaves it as it stands
 // no probe goes out under the floor
 // the raise stays where it was
@@ -978,6 +1240,7 @@ func TestLowerLinkMTULeavesASearchUnderTheFloorAsItStands(t *testing.T) {
 	s := newPathSearch(1500, math.MaxInt, defaultProbeTimeout, confirmInterval, now)
 	end := now.Add(raiseInterval)
 	for s.phase != underFloor && now.Before(end) {
+		s.acked(s.nonce^companionBit, now)
 		now = s.deadline()
 		s.timer(now, false, route)
 	}

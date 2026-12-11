@@ -91,6 +91,91 @@ func TestRetractedRouteRefusesSelectedPacketBeforeTransmit(t *testing.T) {
 	}
 }
 
+// a read dispatched while the table stands at the generation classify read keeps the peers classify gave its packets without a lookup of each
+// so an entry planted in the table without moving its generation, which no writer of the table does, reaches no packet of the read
+func TestDispatchKeepsClassifiedPeersWhileTheGenerationHolds(t *testing.T) {
+	m, _, _ := hookedLeaf(t)
+	m.outboundJobs = make(chan *outboundBatch, 1)
+	m.outboundFree = make(chan *outboundBatch, 1)
+	m.outboundWorkerWG.Add(1)
+	go m.outboundWorker()
+	var sent atomic.Int64
+	peer := NewPeer("selected", func(int) (BatchSealer, error) { return cloning, nil }, func(packets [][]byte) error {
+		sent.Add(int64(len(packets)))
+		return nil
+	}, nil)
+	t.Cleanup(func() {
+		m.Close()
+		peer.Close()
+	})
+	dst := transitFar[6]
+	m.Routes.Set(netip.Prefix{}, hostPrefix(dst), peer)
+	b := newOutboundBatch(1)
+	fill(b, udpPacket(transitOwn[6], dst, 100, false))
+	m.classify(b)
+	if len(b.peerOrder) != 1 || b.peerOrder[0] != peer {
+		t.Fatalf("the packet did not select the live route: %v", b.peerOrder)
+	}
+	m.Routes.mu.Lock()
+	m.Routes.table.Set(netip.Prefix{}, hostPrefix(dst), routeEntry{peer: Unreachable})
+	m.Routes.mu.Unlock()
+	m.dispatchOutbound(b)
+	m.Close()
+	waitForBudget(t, peer)
+	if got := sent.Load(); got != 1 {
+		t.Errorf("the transport sent %d packets, want the 1 classify routed", got)
+	}
+	if got := peer.Dropped(); got != 0 {
+		t.Errorf("the peer dropped %d packets, want none", got)
+	}
+}
+
+// a table write landing after classify looked up a read's packet and before the read ends moves the table past the generation the read carries
+// so dispatch checks that packet again and refuses it, which a generation read only once the read's lookups were made would hide
+func TestDispatchRefusesPacketRetractedDuringClassify(t *testing.T) {
+	m, dev, _ := hookedLeaf(t)
+	m.outboundJobs = make(chan *outboundBatch, 1)
+	m.outboundFree = make(chan *outboundBatch, 1)
+	m.outboundWorkerWG.Add(1)
+	go m.outboundWorker()
+	var sent atomic.Int64
+	peer := NewPeer("selected", func(int) (BatchSealer, error) { return cloning, nil }, func(packets [][]byte) error {
+		sent.Add(int64(len(packets)))
+		return nil
+	}, nil)
+	peer.SetMTU(tracedMTU)
+	t.Cleanup(func() {
+		m.Close()
+		peer.Close()
+	})
+	dst := transitFar[6]
+	m.Routes.Set(netip.Prefix{}, hostPrefix(dst), peer)
+	// the second packet is past the peer's MTU, and its answer to the host lands the write after the first packet's lookup
+	changed := false
+	dev.next = []func(){func() {
+		m.Routes.Set(netip.Prefix{}, hostPrefix(dst), Unreachable)
+		changed = true
+	}}
+	b := newOutboundBatch(2)
+	fill(b, udpPacket(transitOwn[6], dst, 100, false), udpPacket(transitOwn[6], dst, tracedMTU+100, false))
+	m.classify(b)
+	if !changed {
+		t.Fatal("the packet past the peer's MTU wrote nothing to the host")
+	}
+	if len(b.peerOrder) != 1 || b.peerOrder[0] != peer {
+		t.Fatalf("the first packet did not select the live route: %v", b.peerOrder)
+	}
+	m.dispatchOutbound(b)
+	m.Close()
+	waitForBudget(t, peer)
+	if got := sent.Load(); got != 0 {
+		t.Errorf("the transport sent %d packets the table no longer routes to the peer, want 0", got)
+	}
+	if got := peer.Dropped(); got != 1 {
+		t.Errorf("the peer dropped %d packets, want 1", got)
+	}
+}
+
 // a partial send counts the prefix it confirms over the batches handed to the transport alone, in their order
 // a batch refused for a changed route ahead of them or between them keeps its refusal and takes none of the prefix
 func TestPartialSendPassesOverRefusedStaleBatch(t *testing.T) {

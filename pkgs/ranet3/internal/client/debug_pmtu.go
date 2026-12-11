@@ -67,7 +67,10 @@ func (d *pathDriver) view(clock func() time.Time) control.PMTUSession {
 	}
 	view.Sent, view.Acked, view.Lost, view.Refusals = s.tally.sent, s.tally.acked, s.tally.lost, d.refusals
 	if s.probe.size != 0 {
-		view.Probe = &control.PMTUProbe{Size: s.probe.size, Attempts: s.probe.attempts, MaxAttempts: maxProbes}
+		view.Probe = &control.PMTUProbe{Size: s.probe.size, Attempts: s.probe.losses + 1, MaxAttempts: maxProbes}
+		if s.probe.held {
+			view.Probe.Held = control.Duration(s.probe.until.Sub(now))
+		}
 	}
 	if !s.last.at.IsZero() {
 		view.Last = &control.PMTUOutcome{Size: s.last.size, Acked: s.last.acked, Ago: control.Duration(now.Sub(s.last.at))}

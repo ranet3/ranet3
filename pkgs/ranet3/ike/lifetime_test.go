@@ -875,18 +875,24 @@ func TestTemporaryFailureStreakSpansOneIKESAAndChildSA(t *testing.T) {
 }
 
 // RFC 7296 section 2.8: "If an SA has expired or is about to expire and rekeying attempts using the mechanisms described here fail, an implementation MUST close the IKE SA and any associated Child SAs and then MAY start new ones."
-// a Child SA whose sequence space is spent has reached its limit on data, so the session deletes the IKE SA once no rekey can replace the SA, whatever its interval, and a rekey running then that replaces it keeps the session
+// a Child SA whose sequence space is spent, by its outbound SA running out or by its inbound SA taking the peer's last number, has reached its limit on data, so the session deletes the IKE SA once no rekey can replace the SA, whatever its interval, and a rekey running then that replaces it keeps the session
 // the rekey was refused with NO_PROPOSAL_CHOSEN a quiet period before, which no TEMPORARY_FAILURE span counts and after which nothing is due for an hour, or runs as the space runs out with the responder holding its answer for two quiet periods
 func TestSpentSequenceSpaceClosesTheIKESAUnlessARekeyReplacesIt(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		interval time.Duration
 		answer   string
+		// inbound reports the SA spent as its inbound SA does on taking the peer's last sequence number
+		inbound bool
 	}{
-		{"refused before with a lifetime", time.Hour, "refused before"},
-		{"refused before with no lifetime", 0, "refused before"},
-		{"running and refused", time.Hour, "refused"},
-		{"running and replacing it", 0, "succeeds"},
+		{"refused before with a lifetime", time.Hour, "refused before", false},
+		{"refused before with no lifetime", 0, "refused before", false},
+		{"running and refused", time.Hour, "refused", false},
+		{"running and replacing it", 0, "succeeds", false},
+		{"inbound refused before with a lifetime", time.Hour, "refused before", true},
+		{"inbound refused before with no lifetime", 0, "refused before", true},
+		{"inbound running and refused", time.Hour, "refused", true},
+		{"inbound running and replacing it", 0, "succeeds", true},
 	} {
 		t.Run(tc.name, bubble.Run(func(t *testing.T) {
 			pair := dialRefusing(t, func(cfg *PeerConfig) {
@@ -933,7 +939,11 @@ func TestSpentSequenceSpaceClosesTheIKESAUnlessARekeyReplacesIt(t *testing.T) {
 					}
 				}
 			}
-			pair.initiator.ChildSequenceSpent(child.LocalSPI, child.Serial)
+			spent := pair.initiator.ChildSequenceSpent
+			if tc.inbound {
+				spent = pair.initiator.ChildInboundSequenceSpent
+			}
+			spent(child.LocalSPI, child.Serial)
 			ends := "testorg/client:2>testorg/server:1 sa=child"
 			closed := "ike.sa.closed " + ends + " reason=sequence space"
 			if tc.answer != "refused before" {
@@ -1003,6 +1013,60 @@ func testSpentSequenceSpaceIsLoggedOncePerSA(t *testing.T) {
 		if !strings.HasPrefix(lines[i], "time=") || !strings.Contains(lines[i], want) {
 			t.Errorf("spent SA %d was logged as %q, want its time and %q", i, lines[i], want)
 		}
+	}
+}
+
+// an inbound SA that took the peer's last sequence number is logged once for its Child SA, with the time, its SPI, both endpoints and the number, and wakes the session with the SA marked spent
+func TestPeerLastSequenceNumberIsLoggedOncePerSA(t *testing.T) {
+	var logged bytes.Buffer
+	logtest.SetDefault(t, slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	child := ChildSA{LocalSPI: 0x10203040, RemoteSPI: 0x50607080, Serial: 3}
+	s := &Session{child: child, childSpent: make(chan struct{}, 1),
+		local: identity.MustParse("testorg/client:2"), remote: identity.MustParse("testorg/server:1")}
+	for range 3 {
+		s.ChildInboundSequenceSpent(child.LocalSPI, child.Serial)
+	}
+	select {
+	case <-s.childSpent:
+	default:
+		t.Error("the inbound SA that took the peer's last sequence number did not wake the session")
+	}
+	if !s.currentChildSpent() {
+		t.Error("the session reads its Child SA as not spent once its inbound SA took the peer's last sequence number")
+	}
+	var lines []string
+	for line := range strings.Lines(logged.String()) {
+		if strings.Contains(line, `msg="ike Child SA received its last sequence number"`) {
+			lines = append(lines, line)
+		}
+	}
+	want := fmt.Sprintf("spi_in=%08x local=testorg/client:2 remote=testorg/server:1 seq=4294967295", child.LocalSPI)
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "time=") || !strings.Contains(lines[0], want) {
+		t.Errorf("the inbound SA was logged as %q, want once with its time and %q", lines, want)
+	}
+}
+
+// reportWait is how long the inbound report is given to return, far beyond what it takes
+const reportWait = 5 * time.Second
+
+// a receive batch reports the peer's last sequence number with the inbound SA's replay lock held, and such a batch never waits on childMu, so the report returns while childMu is held
+func TestPeerLastSequenceNumberIsReportedWhileChildMuIsHeld(t *testing.T) {
+	var logged bytes.Buffer
+	logtest.SetDefault(t, slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	child := ChildSA{LocalSPI: 0x10203040, RemoteSPI: 0x50607080, Serial: 3}
+	s := &Session{child: child, childSpent: make(chan struct{}, 1),
+		local: identity.MustParse("testorg/client:2"), remote: identity.MustParse("testorg/server:1")}
+	s.childMu.Lock()
+	defer s.childMu.Unlock()
+	reported := make(chan struct{})
+	go func() {
+		s.ChildInboundSequenceSpent(child.LocalSPI, child.Serial)
+		close(reported)
+	}()
+	select {
+	case <-reported:
+	case <-time.After(reportWait):
+		t.Fatalf("the report of the peer's last sequence number did not return within %s while childMu was held", reportWait)
 	}
 }
 

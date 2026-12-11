@@ -322,6 +322,19 @@ func (s *Session) ChildSequenceSpent(spi uint32, serial uint64) {
 	}
 }
 
+// ChildInboundSequenceSpent tells the session that the inbound SA of the Child SA whose inbound SPI is spi and whose serial is serial took 2^32-1, the last sequence number its peer can send without ESN, and never blocks
+// it names the SA by its inbound SPI alone, since a receive batch holding the inbound SA's replay lock never waits on childMu
+func (s *Session) ChildInboundSequenceSpent(spi uint32, serial uint64) {
+	if !s.markSpent(spentChild{spi, serial}) {
+		return
+	}
+	slog.Warn("ike Child SA received its last sequence number", "spi_in", fmt.Sprintf("%08x", spi), "local", s.local.String(), "remote", s.remote.String(), "seq", uint64(0xffffffff))
+	select {
+	case s.childSpent <- struct{}{}:
+	default:
+	}
+}
+
 // ChildBytesSpent tells the session that the Child SA whose inbound SPI is spi and whose serial is serial refused a packet past its byte lifetime, in either direction, and never blocks
 func (s *Session) ChildBytesSpent(spi uint32, serial uint64) {
 	if !s.markSpent(spentChild{spi, serial}) {

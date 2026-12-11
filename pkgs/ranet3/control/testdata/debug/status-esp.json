@@ -1,6 +1,19 @@
 {
   "inbound_packets": 41822931,
-  "inbound_dropped": 3,
+  "inbound_dropped": 66,
+  "inbound_dropped_by_cause": {
+    "no_sa": 1,
+    "short": 2,
+    "zero_sequence": 3,
+    "too_old": 4,
+    "replayed": 5,
+    "authentication": 6,
+    "trailer": 7,
+    "byte_limit": 8,
+    "payload": 9,
+    "ecn": 10,
+    "other": 11
+  },
   "inbound_ce": 1207,
   "inbound_ecn_unused": 2,
   "receive_dropped": {

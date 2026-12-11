@@ -87,6 +87,33 @@
         "reason": "floor",
         "ago": "1m0s"
       }
+    },
+    {
+      "path": "example/echo:5@alpha",
+      "peer": "example/echo",
+      "endpoint": "198.51.100.9:4500",
+      "state": "confirmed",
+      "dont_fragment": true,
+      "budget": 1400,
+      "mss_ipv4": 1360,
+      "mss_ipv6": 1340,
+      "route": 1500,
+      "target": 1500,
+      "probe": {
+        "size": 1400,
+        "attempts": 1,
+        "max_attempts": 3,
+        "held": "23s"
+      },
+      "last": {
+        "size": 1400,
+        "acked": false,
+        "ago": "7s"
+      },
+      "sent": 9,
+      "acked": 6,
+      "lost": 3,
+      "refusals": 0
     }
   ]
 }

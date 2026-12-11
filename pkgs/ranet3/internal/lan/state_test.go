@@ -264,3 +264,31 @@ func TestEntriesAndDrop(t *testing.T) {
 		t.Fatal("removed record retained an entry")
 	}
 }
+
+// a link takes in ArrivalRate datagrams at once and ArrivalRate a second after, and a start gives it the whole burst again
+func TestLinkArrivalLimit(t *testing.T) {
+	var link Link
+	link.Start(lanNow, lanRandom())
+	taken := func(at time.Time, count int) int {
+		n := 0
+		for range count {
+			if link.Arrived(at) {
+				n++
+			}
+		}
+		return n
+	}
+	if got := taken(lanNow, 4*ArrivalRate); got != ArrivalRate {
+		t.Fatalf("a burst took in %d datagrams, want %d", got, ArrivalRate)
+	}
+	if got := taken(lanNow.Add(time.Second/2), 4*ArrivalRate); got != ArrivalRate/2 {
+		t.Fatalf("half a second later %d datagrams were taken in, want %d", got, ArrivalRate/2)
+	}
+	if got := taken(lanNow.Add(10*time.Second), 4*ArrivalRate); got != ArrivalRate {
+		t.Fatalf("a link idle for 10 seconds took in %d datagrams, want %d", got, ArrivalRate)
+	}
+	link.Start(lanNow.Add(10*time.Second), lanRandom())
+	if got := taken(lanNow.Add(10*time.Second), 4*ArrivalRate); got != ArrivalRate {
+		t.Fatalf("a restarted link took in %d datagrams, want %d", got, ArrivalRate)
+	}
+}

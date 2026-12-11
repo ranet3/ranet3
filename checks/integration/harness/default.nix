@@ -1270,9 +1270,11 @@ testers.runNixOSTest {
             return f"journalctl -u {unit} --after-cursor='{cursor}' --no-pager"
 
         def no_esp_dropped():
-            """the scrape reads 0 in two series since ranet3 last started: ranet3_esp_inbound_dropped_total, the ESP datagrams a session dropped, and ranet3_receive_refused_total{cause="unknown_esp"}, those of an SPI no session holds. It reads neither ranet3_receive_dropped_total, the datagrams received for a session and dropped by the check its cause label names, nor the hub's other causes of refusal."""
+            """the scrape reads 0 since ranet3 last started in every cause of ranet3_esp_inbound_dropped_total, the ESP datagrams a session dropped by the check its cause label names, and in ranet3_receive_refused_total{cause="unknown_esp"}, those of an SPI no session holds. It reads neither ranet3_receive_dropped_total, the datagrams received for a session and dropped by the check its cause label names, nor the hub's other causes of refusal."""
             metrics = client.succeed("curl -sf http://127.0.0.1:9669/metrics").splitlines()
-            for want in ["ranet3_esp_inbound_dropped_total 0", 'ranet3_receive_refused_total{cause="unknown_esp"} 0']:
+            dropped = [line.rpartition(" ")[0] for line in metrics if line.startswith("ranet3_esp_inbound_dropped_total{")]
+            assert dropped, "the scrape carries no cause of ranet3_esp_inbound_dropped_total:\n" + "\n".join(metrics)
+            for want in [series + " 0" for series in dropped] + ['ranet3_receive_refused_total{cause="unknown_esp"} 0']:
                 assert want in metrics, f"the scrape does not carry {want}:\n" + "\n".join(metrics)
 
         def named_by_fqdn():

@@ -92,9 +92,19 @@ func RenderStatus(w io.Writer, s Status) {
 }
 
 // espLine always names the packets in, those their sessions dropped and the datagrams the hub refused
-// and the datagrams dropped on receive with each check that dropped them, the packets marked CE and those of an unused ECN combination only while each is above 0
+// and each check above 0 that sessions dropped packets at, the datagrams dropped on receive with each check that dropped them, the packets marked CE and those of an unused ECN combination only while each is above 0
 func espLine(e ESPCounters) string {
-	line := fmt.Sprintf("%d in, %d dropped by their sessions, %d datagrams refused", e.InboundPackets, e.InboundDropped, e.ReceiveRefused)
+	line := fmt.Sprintf("%d in, %d dropped by their sessions", e.InboundPackets, e.InboundDropped)
+	var checks []string
+	for _, drop := range e.InboundDroppedByCause.Causes() {
+		if drop.Packets > 0 {
+			checks = append(checks, fmt.Sprintf("%d %s", drop.Packets, drop.Words))
+		}
+	}
+	if len(checks) > 0 {
+		line += " (" + strings.Join(checks, ", ") + ")"
+	}
+	line += fmt.Sprintf(", %d datagrams refused", e.ReceiveRefused)
 	var dropped uint64
 	var causes []string
 	for _, drop := range e.ReceiveDropped.Causes() {

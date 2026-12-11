@@ -114,6 +114,12 @@ const (
 	// retry a failed notification subscription with bounded exponential delay
 	monitorRetryMin = 100 * time.Millisecond
 	monitorRetryMax = 5 * time.Second
+	// ownedPoll is how often a monitor reads the table's flags while another
+	// socket may own it, whose close nf_tables notifies to no one. See Monitor.
+	ownedPoll = time.Second
+	// ownerFlag is nf_tables' NFT_TABLE_F_OWNER, which x/sys/unix does not
+	// define
+	ownerFlag = 0x2
 	// receiveBuffer holds a whole transaction's acknowledgments while the
 	// sender is still sending. See Dial.
 	receiveBuffer = 1 << 20

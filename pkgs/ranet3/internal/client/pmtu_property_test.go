@@ -24,7 +24,7 @@ const (
 	searchSteps = 60
 	// settleSteps bounds the events a search takes to settle once nothing more is drawn
 	settleSteps = 10000
-	// modelMaxProbes is RFC 8899's MAX_PROBES, and the model never drops that many attempts in a row of a size the path carries
+	// modelMaxProbes is RFC 8899's MAX_PROBES, and the model never drops that many attempts of a size the path carries while it carries their companions
 	modelMaxProbes = 3
 	// widest is the largest link.mtu a case draws and the most a route exceeds what its path carries by, past a jumbo path
 	widest = 9000
@@ -49,7 +49,8 @@ var searchMoveNames = []string{"timer", "ack", "report", "move", "reconfirm", "r
 
 // searchModel runs a search against a path of a known wire MTU and plays the driver's part
 // the path carries an attempt whose sealed datagram fits the wire MTU, and drops one that does not
-// it also drops one it carries at random, though never modelMaxProbes attempts of one probe in a row
+// it also drops one it carries at random, though never modelMaxProbes attempts of one probe whose companions it carried, by its own count
+// and it drops the companion behind an attempt at random, alone or with the attempt, as loss that takes small packets as well does
 type searchModel struct {
 	ht  *hegel.T
 	s   pathSearch
@@ -63,9 +64,11 @@ type searchModel struct {
 	// late is the nonces of Acks the path holds past their probe's timeout
 	// and of Acks it delivers a second time
 	late []uint16
-	// drops counts the attempts in a row the path dropped of the probe out
-	// an attempt whose Ack the path holds past the timeout counts among them
-	drops int
+	// counted is the attempts of the probe out the path dropped while it carried their companions, and uncounted those in a row it dropped with their companions
+	// the model keeps them apart from the search's own counts, as the search should keep them, and an attempt whose Ack the path holds past the timeout counts among the dropped
+	counted, uncounted int
+	// sent is the nonce of the last attempt the model was handed, which a refused attempt hands its retry
+	sent uint16
 	// settling stops the random drops and refusals, leaving the search to meet only what the path cannot carry
 	settling bool
 }
@@ -80,16 +83,43 @@ func (m *searchModel) flush() {
 		return
 	}
 	m.s.send = false
+	// a first attempt goes on a probe held after modelMaxProbes attempts in a row lost with their companions, or starts a new one
+	if m.s.probe.attempts == 1 && m.s.nonce != m.sent {
+		if m.uncounted < modelMaxProbes {
+			m.counted = 0
+		}
+		m.uncounted = 0
+	}
+	m.sent = m.s.nonce
 	if !m.settling && hegel.Draw(m.ht, hegel.WeightedBooleans(1.0/10)) {
 		m.s.unsent(m.now)
 		return
 	}
-	if m.s.probe.attempts == 1 {
-		m.drops = 0
-	}
+	// the transport takes an attempt the speaker took at once
+	m.s.probe.pending = true
+	m.s.sent(m.s.nonce, m.now)
+	// the companion goes behind an attempt the speaker took
+	// the path drops some attempts with their companions, as loss that takes small packets as well does, drops others alone, and drops the companion alone of some it carries
 	fits := m.s.probe.size <= m.carries()
-	if fits && (m.settling || m.drops == modelMaxProbes-1 || !hegel.Draw(m.ht, hegel.WeightedBooleans(1.0/3))) {
+	companion, carried := true, fits
+	if !m.settling {
+		switch hegel.Draw(m.ht, hegel.Integers(0, 5)) {
+		case 0, 1:
+			companion, carried = false, false
+		case 2:
+			carried = false
+		case 3:
+			companion = false
+		}
+		// a dropped attempt counts against its size only where the path carried its companion, so a size the path carries goes through before modelMaxProbes of those
+		carried = carried || fits && m.counted == modelMaxProbes-1
+	}
+	if companion {
+		m.pending = append(m.pending, m.s.nonce^companionBit)
+	}
+	if carried {
 		m.pending = append(m.pending, m.s.nonce)
+		m.counted, m.uncounted = 0, 0
 		return
 	}
 	// the path carries some of the attempts it seems to drop
@@ -97,7 +127,11 @@ func (m *searchModel) flush() {
 	if fits && hegel.Draw(m.ht, hegel.Booleans()) {
 		m.late = append(m.late, m.s.nonce)
 	}
-	m.drops++
+	if companion {
+		m.counted, m.uncounted = m.counted+1, 0
+	} else {
+		m.uncounted++
+	}
 }
 
 // deliver hands the search every Ack on its way, which arrives within a probe timeout of its attempt

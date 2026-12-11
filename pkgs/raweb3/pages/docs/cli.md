@@ -4,7 +4,7 @@
 title: "Command line"
 description: "Every RANet3 command and flag, the signals the daemon takes and the exit status of each command."
 created: 2026-10-16
-updated: 2026-12-06
+updated: 2026-12-09
 order: 75
 ---
 
@@ -121,7 +121,8 @@ fields under `kernel`.
   and not sent (`unsent`), as [transit counters](metrics.md#transit-counters)
   gives, each above 0. `--json` carries them under `transit`.
 - `status` names on its `ESP` line the ESP packets in, those their sessions
-  dropped and the datagrams refused, and, each above 0, the datagrams dropped on
+  dropped with the count of each [cause](metrics.md#dropped-by-a-session) above
+  0, and the datagrams refused, and, each above 0, the datagrams dropped on
   receive with the count of each [cause](metrics.md#dropped-on-receive) above 0,
   the packets marked CE and those of an unused ECN combination. `--json` carries
   them under `esp`, as [metrics](metrics.md#series) counts them.
@@ -165,11 +166,14 @@ fields under `kernel`.
   `cap.crypto` names. A Child SA the peer's creation or rekey keyed with key
   exchanges of its own has their kex entry after its cipher, such as
   `aes256gcm/x25519+mlkem768`, until this node's own rekey of it, which runs
-  none. Its Fragments column is `no` where the 2 ends did not both say they
-  support the IKE fragmentation of RFC 7383, and otherwise the path's threshold,
-  the largest IP datagram this node cuts a new IKE message to fit. Its Invalid
-  SPI column counts the `INVALID_SPI` notifies the session sent its peer about
-  ESP on an SPI this node does not hold, as
+  none. Its Auth column names the algorithm this node's AUTH was signed under,
+  then the peer's, `ike_auth` and `ike_peer_auth` of
+  [the session answer](control-socket.md#requests-and-answers), such as
+  `ed25519/mldsa65`. Its Fragments column is `no` where the 2 ends did not both
+  say they support the IKE fragmentation of RFC 7383, and otherwise the path's
+  threshold, the largest IP datagram this node cuts a new IKE message to fit.
+  Its Invalid SPI column counts the `INVALID_SPI` notifies the session sent its
+  peer about ESP on an SPI this node does not hold, as
   [protocol deviations](design/protocol-deviations.md#errors-outside-an-exchange)
   describes. Its End column is the `role` of
   [the session answer](control-socket.md#requests-and-answers).

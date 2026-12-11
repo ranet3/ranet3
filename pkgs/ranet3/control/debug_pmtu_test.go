@@ -38,6 +38,13 @@ func pmtuFixture() PMTUInfo {
 				Last:    &PMTUOutcome{Size: 1280, Ago: Duration(40 * time.Second)},
 				Changed: &PMTUChange{From: 1400, To: 1280, Reason: "floor", Ago: Duration(time.Minute)},
 			},
+			{
+				Path: "example/echo:5@alpha", Peer: "example/echo", Endpoint: "198.51.100.9:4500", State: PMTUConfirmed, DontFragment: true,
+				Budget: 1400, MSSv4: 1360, MSSv6: 1340, Route: 1500, Target: 1500,
+				Probe: &PMTUProbe{Size: 1400, Attempts: 1, MaxAttempts: 3, Held: Duration(23 * time.Second)},
+				Last:  &PMTUOutcome{Size: 1400, Ago: Duration(7 * time.Second)},
+				Sent:  9, Acked: 6, Lost: 3,
+			},
 		},
 	}
 }

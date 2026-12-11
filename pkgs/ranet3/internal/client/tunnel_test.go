@@ -9,8 +9,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -436,6 +438,9 @@ type handlerSession struct {
 	failed        []error
 	rekeyResults  []error
 	rekeySkips    int
+	// the inbound SA's report of the peer's last sequence number, kept apart from the outbound and byte reports in spent
+	inSpent   []uint32
+	inSerials []uint64
 }
 
 func (h *handlerSession) RekeyChildProactively() error {
@@ -464,6 +469,10 @@ func (h *handlerSession) ChildSequenceSpent(spi uint32, serial uint64) {
 
 func (h *handlerSession) ChildBytesSpent(spi uint32, serial uint64) {
 	h.spent, h.spentSerials = append(h.spent, spi), append(h.spentSerials, serial)
+}
+
+func (h *handlerSession) ChildInboundSequenceSpent(spi uint32, serial uint64) {
+	h.inSpent, h.inSerials = append(h.inSpent, spi), append(h.inSerials, serial)
 }
 
 func (h *handlerSession) ChildFailed(err error) { h.failed = append(h.failed, err) }
@@ -533,12 +542,7 @@ func TestHeldReplacementSilencesTheAskPastTheMark(t *testing.T) {
 			asks.Add(1)
 			return true
 		}
-		for range 3 {
-			if _, err := tun.reserve(1 << 30); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := tun.reserve(int(esp.ProactiveRekeySequence - 3<<30)); err != nil {
+		if _, err := tun.reserve(int(esp.ProactiveRekeySequence)); err != nil {
 			t.Fatal(err)
 		}
 		sendingOn(t, tun)
@@ -994,14 +998,8 @@ func TestFirstAskPastTheSequenceMarkWaitsItsJitter(t *testing.T) {
 	if err := tunnel.install(tunnelChild(1)); err != nil {
 		t.Fatal(err)
 	}
-	// three reservations of 2^30 and the rest up to the mark, each of which fits an int on a 32-bit build
-	for range 3 {
-		if _, err := tunnel.reserve(1 << 30); err != nil {
-			t.Fatal(err)
-		}
-	}
 	marked := time.Now()
-	if _, err := tunnel.reserve(int(esp.ProactiveRekeySequence - 3<<30)); err != nil {
+	if _, err := tunnel.reserve(int(esp.ProactiveRekeySequence)); err != nil {
 		t.Fatal(err)
 	}
 	var first time.Time
@@ -1031,18 +1029,299 @@ func TestFirstAskPastTheSequenceMarkWaitsItsJitter(t *testing.T) {
 	}
 }
 
-// highestSAPacketRate is above the packet rate esp measured one SA carrying at small packets, in packets a second
+// an IKE peer that rekeys on time or bytes alone runs this end's inbound sequence space out at a high packet rate, which RFC 4303 section 3.3.3 then has it refuse to send past
+// so the inbound SA asks for a rekey once it commits a packet past esp.ProactiveRekeySequence, after inboundRekeyWait and the jitter of an outbound SA's first ask past it, and a packet below the mark asks nothing
+// once a rekey the ask started completes, later packets past the mark ask no more, the floor between attempts aside
+func TestInboundSAPastTheSequenceMarkAsksForARekey(t *testing.T) {
+	bubble.Run(testInboundSAPastTheSequenceMarkAsksForARekey)(t)
+}
+
+func testInboundSAPastTheSequenceMarkAsksForARekey(t *testing.T) {
+	child := tunnelChild(1)
+	sess := &handlerSession{rekeyResults: []error{nil}}
+	tun, err := sessionTunnel(sess, child, esp.DefaultReplayWindow, func(error) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun.launchAsk = func(ask func()) { ask() }
+	var bounds []time.Duration
+	tun.askJitter = func(bound time.Duration) time.Duration {
+		bounds = append(bounds, bound)
+		return 0
+	}
+	receive := inboundBelowTheMark(t, tun, child)
+	receive()
+	if sess.asked != 0 || len(bounds) != 0 {
+		t.Fatalf("a packet below the sequence mark asked for %d rekeys and drew %d delays, want none", sess.asked, len(bounds))
+	}
+	receive()
+	if sess.asked != 0 || !slices.Equal(bounds, []time.Duration{proactiveRekeyJitter}) {
+		t.Fatalf("the first packet past the sequence mark asked for %d rekeys and drew delays below %v, want none and one delay below %s", sess.asked, bounds, proactiveRekeyJitter)
+	}
+	// the delay drawn is zero, so the first packet once inboundRekeyWait has passed asks
+	time.Sleep(inboundRekeyWait)
+	receive()
+	if sess.asked != 1 {
+		t.Fatalf("the inbound SA past the sequence mark asked for %d rekeys, want one", sess.asked)
+	}
+	tun.askedAt.Store(-int64(rekeyAskInterval))
+	receive()
+	receive()
+	if sess.asked != 1 {
+		t.Fatalf("the inbound SA past the sequence mark asked for %d rekeys once one completed, want one", sess.asked)
+	}
+}
+
+// an ask past the inbound sequence mark that the session refuses is made again by a later packet past it once the floor between attempts has passed, and not before
+func TestInboundSAPastTheSequenceMarkAsksAgainAfterARefusal(t *testing.T) {
+	bubble.Run(testInboundSAPastTheSequenceMarkAsksAgainAfterARefusal)(t)
+}
+
+func testInboundSAPastTheSequenceMarkAsksAgainAfterARefusal(t *testing.T) {
+	child := tunnelChild(1)
+	sess := &handlerSession{rekeyResults: []error{errSessionRekeyRefused, nil}}
+	var refused []error
+	tun, err := sessionTunnel(sess, child, esp.DefaultReplayWindow, func(err error) { refused = append(refused, err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun.launchAsk = func(ask func()) { ask() }
+	tun.askJitter = func(time.Duration) time.Duration { return 0 }
+	receive := inboundBelowTheMark(t, tun, child)
+	receive()
+	receive()
+	time.Sleep(inboundRekeyWait)
+	receive()
+	receive()
+	if sess.asked != 1 || !slices.Equal(refused, []error{errSessionRekeyRefused}) {
+		t.Fatalf("past the inbound sequence mark %d rekeys were asked for and %v refused, want one refused", sess.asked, refused)
+	}
+	tun.askedAt.Store(-int64(rekeyAskInterval))
+	receive()
+	if sess.asked != 2 {
+		t.Fatalf("the next packet past the inbound sequence mark asked for %d rekeys in all, want a second attempt", sess.asked)
+	}
+	tun.askedAt.Store(-int64(rekeyAskInterval))
+	receive()
+	if sess.asked != 2 {
+		t.Fatalf("the inbound SA asked for %d rekeys once one completed, want two attempts", sess.asked)
+	}
+}
+
+// a peer that counts packets, as RANet3 does, asks within proactiveRekeyJitter of sending past the sequence mark, and an inbound SA's first ask past it waits inboundRekeyWait and then its own draw below proactiveRekeyJitter
+// so whatever the two ends draw, the sender asks first
+func TestInboundAskPastTheSequenceMarkComesAfterTheSenders(t *testing.T) {
+	for _, draws := range [][2]time.Duration{{proactiveRekeyJitter - time.Nanosecond, 0}, {0, proactiveRekeyJitter - time.Nanosecond}} {
+		sent, received := draws[0], draws[1]
+		t.Run("sender "+sent.String()+" receiver "+received.String(), bubble.Run(func(t *testing.T) {
+			// the sender's outbound SA, which only times its ask here, and the receiver's inbound SA cross the mark at the same instant
+			sender := &tunnel{started: time.Now()}
+			sender.askedAt.Store(-int64(rekeyAskInterval))
+			sender.askJitter = func(time.Duration) time.Duration { return sent }
+			sender.launchAsk = func(ask func()) { ask() }
+			var senderAsked time.Time
+			sender.rekey = func() bool {
+				senderAsked = time.Now()
+				return true
+			}
+			child := tunnelChild(1)
+			if err := sender.install(child); err != nil {
+				t.Fatal(err)
+			}
+			sess := &handlerSession{rekeyResults: []error{nil}}
+			receiver, err := sessionTunnel(sess, child, esp.DefaultReplayWindow, func(error) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			receiver.launchAsk = func(ask func()) { ask() }
+			receiver.askJitter = func(time.Duration) time.Duration { return received }
+			receive := inboundBelowTheMark(t, receiver, child)
+			receive()
+			crossed := time.Now()
+			if _, err := sender.reserve(int(esp.ProactiveRekeySequence)); err != nil {
+				t.Fatal(err)
+			}
+			receive()
+			time.Sleep(sent)
+			if _, err := sender.reserve(1); err != nil {
+				t.Fatal(err)
+			}
+			due := inboundRekeyWait + received
+			if !senderAsked.Equal(crossed.Add(sent)) || !senderAsked.Before(crossed.Add(due)) {
+				t.Fatalf("the sender asked %s after crossing the sequence mark, want at its draw of %s, before the receiver's earliest ask at %s", senderAsked.Sub(crossed), sent, due)
+			}
+			time.Sleep(due - time.Nanosecond - sent)
+			receive()
+			if sess.asked != 0 {
+				t.Fatalf("the receiver asked for %d rekeys %s after its first packet past the sequence mark, want none before %s", sess.asked, due-time.Nanosecond, due)
+			}
+			time.Sleep(time.Nanosecond)
+			receive()
+			if sess.asked != 1 {
+				t.Fatalf("the receiver asked for %d rekeys %s after its first packet past the sequence mark, want one", sess.asked, due)
+			}
+		}))
+	}
+}
+
+// RFC 7296 section 2.8: "If an SA has expired or is about to expire and rekeying attempts using the mechanisms described here fail, an implementation MUST close the IKE SA and any associated Child SAs and then MAY start new ones."
+// an inbound SA that commits the peer's last sequence number tells the session which Child SA it was, through the entry of its own and not the outbound or byte one, whose log lines speak of this end's sending, and the number before it and a replay of it tell the session nothing
+func TestInboundSATakingTheLastSequenceNumberReportsItsChildSA(t *testing.T) {
+	child := tunnelChild(1)
+	child.Serial = 5
+	sess := &handlerSession{}
+	tun, err := sessionTunnel(sess, child, esp.DefaultReplayWindow, func(error) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun.launchAsk = func(ask func()) { ask() }
+	peer := remoteSA(t, child)
+	// two reservations, each of which fits an int on a 32-bit build, leave the peer's next packet at 2^32-2
+	for _, n := range []int{math.MaxInt32, math.MaxInt32 - 1} {
+		if _, err := peer.ReserveSequenceRange(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := tun.sas.Load().inbound[child.LocalSPI]
+	seal := func() []byte {
+		t.Helper()
+		packet, err := peer.Seal(nil, esp.NextHeaderIPv4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return packet
+	}
+	open := func(packet []byte) error {
+		_, _, err := in.Open(packet)
+		return err
+	}
+	if err := open(seal()); err != nil || len(sess.inSpent) != 0 || len(sess.spent) != 0 {
+		t.Fatalf("the peer's packet before its last opened with %v and reported %08x spent through the inbound entry and %08x through the others, want it open and none spent", err, sess.inSpent, sess.spent)
+	}
+	last := seal()
+	if err := open(last); err != nil || !slices.Equal(sess.inSpent, []uint32{child.LocalSPI}) || !slices.Equal(sess.inSerials, []uint64{child.Serial}) || len(sess.spent) != 0 {
+		t.Fatalf("the peer's last packet opened with %v and reported %08x spent with serials %v through the inbound entry and %08x through the outbound and byte ones, want it open and %08x with %d through the inbound entry alone", err, sess.inSpent, sess.inSerials, sess.spent, child.LocalSPI, child.Serial)
+	}
+	if err := open(last); !errors.Is(err, esp.ErrReplayed) || len(sess.inSpent) != 1 || len(sess.spent) != 0 {
+		t.Fatalf("a replay of the peer's last packet opened with %v and left %08x reported spent through the inbound entry and %08x through the others, want ErrReplayed and the one inbound report", err, sess.inSpent, sess.spent)
+	}
+}
+
+// RFC 7296 section 2.8: "If an SA has expired or is about to expire and rekeying attempts using the mechanisms described here fail, an implementation MUST close the IKE SA and any associated Child SAs and then MAY start new ones."
+// a running session's inbound SA passes the sequence mark, the rekey it asks for fails and the IKE SA stays, as section 1.3.1 asks, and the peer's last sequence number then closes the IKE SA
+func TestInboundSequenceExhaustionClosesTheIKESAAfterFailedRekey(t *testing.T) {
+	p := dialRestoredSpent(t, 0)
+	close(p.refuse)
+	child := p.answerer.Child()
+	refused := errors.New("the answering end's dataplane refuses the Child SA")
+	refusedInstall := make(chan struct{})
+	var refuseOnce sync.Once
+	p.answerer.SetChildHandler(func(esp.ChildSA) error {
+		refuseOnce.Do(func() { close(refusedInstall) })
+		return refused
+	})
+	asks := make(chan bool, 1)
+	rekey := p.tun.rekey
+	p.tun.rekey = func() bool {
+		completed := rekey()
+		select {
+		case asks <- completed:
+		default:
+		}
+		return completed
+	}
+	p.tun.askJitter = func(time.Duration) time.Duration { return 0 }
+	peer := remoteSA(t, child)
+	in := p.tun.sas.Load().inbound[child.LocalSPI]
+	open := func() error {
+		t.Helper()
+		packet, err := peer.Seal(nil, esp.NextHeaderIPv4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = in.Open(packet)
+		return err
+	}
+	// the peer's next packet is the first past the mark
+	if _, err := peer.ReserveSequenceRange(int(esp.ProactiveRekeySequence - 1)); err != nil {
+		t.Fatal(err)
+	}
+	// the first packet past the mark starts the inbound SA's wait, and the first once inboundRekeyWait has passed asks
+	if err := open(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(inboundRekeyWait)
+	if err := open(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case completed := <-asks:
+		if completed {
+			t.Fatal("the rekey asked for past the inbound sequence mark completed, want it refused")
+		}
+	case <-time.After(restoredSpentWait):
+		t.Fatal("the inbound SA past the sequence mark asked for no rekey")
+	}
+	select {
+	case <-refusedInstall:
+	default:
+		t.Fatal("the rekey asked for past the inbound sequence mark ended before its Child SA reached the dataplane")
+	}
+	select {
+	case err := <-p.ended:
+		t.Fatalf("the session ended with %v after a failed rekey and before the peer's last sequence number", err)
+	default:
+	}
+	// the peer's next packet carries its last sequence number
+	if _, err := peer.ReserveSequenceRange(int(0xfffffffd - esp.ProactiveRekeySequence)); err != nil {
+		t.Fatal(err)
+	}
+	if err := open(); err != nil {
+		t.Fatalf("the peer's last packet: %v", err)
+	}
+	select {
+	case err := <-p.ended:
+		if err == nil || !strings.Contains(err.Error(), "ran out of sequence numbers before a rekey replaced it") {
+			t.Errorf("the session ended with %v, want its spent Child SA closing the IKE SA", err)
+		}
+	case <-time.After(restoredSpentWait):
+		t.Fatal("the session went on with the peer's last sequence number taken and its rekey failed")
+	}
+}
+
+// inboundBelowTheMark moves the peer's outbound SA of child, the other end of tun's inbound SA, to one packet below esp.ProactiveRekeySequence
+// and returns a receive of the peer's next packet through that inbound SA, which fails the test unless the packet opens
+func inboundBelowTheMark(t *testing.T, tun *tunnel, child esp.ChildSA) func() {
+	t.Helper()
+	peer := remoteSA(t, child)
+	if _, err := peer.ReserveSequenceRange(int(esp.ProactiveRekeySequence - 2)); err != nil {
+		t.Fatal(err)
+	}
+	in := tun.sas.Load().inbound[child.LocalSPI]
+	return func() {
+		t.Helper()
+		packet, err := peer.Seal(nil, esp.NextHeaderIPv4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := in.Open(packet); err != nil {
+			t.Fatalf("the peer's packet at sequence %d: %v", binary.BigEndian.Uint32(packet[4:8]), err)
+		}
+	}
+}
+
+// highestSAPacketRate is a conservative packet rate for one SA, in packets a second, above the rate one SA's decrypt and ordered commit reached when measured on one host, and the sequence margin of 2^31 packets lasts a minute up to 35 million packets a second
 // meshRoundTrip is a round trip between two nodes on opposite sides of the earth
 const (
 	highestSAPacketRate = 20_000_000
 	meshRoundTrip       = 300 * time.Millisecond
 )
 
-// the first ask's delay leaves the rest of the sequence margin to the exchange and its retries, and still parts two ends that reached the mark in the same round trip
+// the latest first ask, an inbound SA's after inboundRekeyWait and its own draw, leaves the rest of the sequence margin to the exchange and its retries, and the draw still parts two ends that reached the mark in the same round trip
 func TestProactiveRekeyJitterStaysFarInsideTheSequenceMargin(t *testing.T) {
 	lasts := time.Duration(0xffffffff-esp.ProactiveRekeySequence) * time.Second / highestSAPacketRate
-	if 10*proactiveRekeyJitter > lasts {
-		t.Errorf("the first ask waits up to %s, more than a tenth of the %s the sequence margin lasts at %d packets a second", proactiveRekeyJitter, lasts, highestSAPacketRate)
+	if latest := inboundRekeyWait + proactiveRekeyJitter; 10*latest > lasts {
+		t.Errorf("an inbound SA's first ask waits up to %s, more than a tenth of the %s the sequence margin lasts at %d packets a second", latest, lasts, highestSAPacketRate)
 	}
 	if proactiveRekeyJitter < 3*meshRoundTrip {
 		t.Errorf("the first ask waits up to %s, under three round trips of %s", proactiveRekeyJitter, meshRoundTrip)

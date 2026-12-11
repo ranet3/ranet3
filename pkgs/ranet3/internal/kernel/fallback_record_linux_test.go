@@ -7,13 +7,18 @@ package kernel
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"net/netip"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"ranet3.com/pkgs/ranet3/internal/logtest"
 	"ranet3.com/pkgs/ranet3/internal/netlink"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
@@ -255,5 +260,136 @@ func TestNetlinkFallbackChainRenamedAwayAndDeletedIsWrittenBack(t *testing.T) {
 	waitFor(t, written)
 	if took := time.Since(deleted); took > fallbackRestoreBudget {
 		t.Errorf("the chain renamed away and deleted took %s to be written back, want at most %s", took, fallbackRestoreBudget)
+	}
+}
+
+// The close of the socket that owns table inet ranet3, which nf_tables
+// notifies to no one, has the switch written again within releasedBudget, a
+// few of its monitor's polls, where the reconciler's retry backed off to the
+// periodic pass. refusals is how many passes in a row the owned table refuses
+// before the retry, doubling at each, reaches the periodic pass, and heldQuiet
+// how long a test watches the switch while the socket stays open, past two of
+// the polls. The test requires the retry the reconciler logs after the last
+// refused pass to be at least heldQuiet and releasedBudget together, and no
+// pass to end in heldQuiet.
+const (
+	releasedBudget = 5 * time.Second
+	refusals       = 6
+	heldQuiet      = 2500 * time.Millisecond
+)
+
+// Another program that replaces the switch's table with one its socket owns
+// has the pass the switch's monitor wakes, and each a route change wakes after
+// it, refused, and no pass writes the switch while the socket stays open. The
+// close of that socket, which nf_tables notifies to no one, deletes the table,
+// and the pass after writes the switch again within releasedBudget, where the
+// retry has backed off to the periodic pass.
+func TestNetlinkFallbackIsWrittenAgainWithinAPollOfTheCloseThatReleasesAnOwnedTable(t *testing.T) {
+	const device, uplink = "ranetown0", "ranetownup0"
+	plat := rootRulePlatform(t, device)
+	if err := netnstest.BringUp(device); err != nil {
+		t.Fatal(err)
+	}
+	tbl, rt := fallbackNoneOverUplink(t, device, uplink)
+	tbl.Reconcile = schema.Duration(DefaultReconcileInterval)
+	if releasedBudget >= DefaultReconcileInterval {
+		t.Fatalf("the budget %s is not within the periodic pass %s", releasedBudget, DefaultReconcileInterval)
+	}
+	// as newPlatform would for the mode, on the test's thread, whose namespace the rules go in, where Run's is another
+	plat.retable(tbl)
+	if _, err := plat.watchFallback(); err != nil {
+		t.Fatal(err)
+	}
+	routes := netstack.NewRouteTable()
+	reconciler := newReconciler(tbl, rt, tbl.Assigned(nil), routes, plat)
+	exit, _ := reconciler.exitPass(reconciler.addresses, nil, reconciler.readNetwork())
+	sets, asked := reconciler.fallbackFor(exit, nil)
+	if !asked {
+		t.Fatal("the mode does not ask for the table")
+	}
+	// read through a socket of the test's own, since the loop owns the platform's
+	other, err := nftables.Dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	written := func() bool {
+		read, _, err := fallbackFault(other, sets)
+		if err != nil {
+			t.Fatalf("read the table back: %v", err)
+		}
+		return read.fault == ""
+	}
+	delays := &retryDelays{}
+	logtest.SetDefault(t, slog.New(delays))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- reconciler.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	<-reconciler.FirstPass()
+	waitFor(t, written)
+	// the pass the start's own address writes wake has run by then
+	time.Sleep(secondPassWindow)
+	setter, err := nftables.Dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceValue(setter.Close)
+	t.Cleanup(func() { _ = release() })
+	at := reconciler.Stats().At
+	owned := nftables.Request{Kind: nftables.Command(unix.NFT_MSG_NEWTABLE), Flags: unix.NLM_F_CREATE,
+		Body: nftables.PutAttrBE32(netlink.PutAttrString(nftables.PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_TABLE_NAME, nftables.Table), unix.NFTA_TABLE_FLAGS, 0x2)}
+	if err := setter.Batch([]nftables.Request{nftables.DeleteTable(unix.NFPROTO_INET, nftables.Table), owned}); err != nil {
+		t.Fatalf("replace the table with one a live socket owns: %v", err)
+	}
+	// the replacement wakes a pass through the switch's monitor, and each route change after another, each of which the owned table refuses
+	for i := range refusals {
+		if i > 0 {
+			routes.Set(netip.Prefix{}, prefix(fmt.Sprintf("2001:db8:%x::/48", i)), nil)
+		}
+		at = refusedAfter(t, reconciler, at)
+	}
+	time.Sleep(heldQuiet)
+	if written() {
+		t.Fatal("the switch reads written while the socket that owns its table stays open")
+	}
+	// a retry in the window would have run a refused pass by now
+	if last := reconciler.Stats().At; !last.Equal(at) {
+		t.Fatalf("a pass ended at %s while the socket that owns the table stayed open, after the last refused one at %s", last, at)
+	}
+	if seen := delays.seen(); len(seen) == 0 || seen[len(seen)-1] < heldQuiet+releasedBudget {
+		t.Fatalf("the refused passes logged the retries %v, want the last at least %s", seen, heldQuiet+releasedBudget)
+	}
+	closed := time.Now()
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	for !written() {
+		if time.Since(closed) > releasedBudget {
+			t.Fatalf("%s after the close of the socket that owned the table the switch reads unwritten, where the periodic pass takes %s", releasedBudget, DefaultReconcileInterval)
+		}
+		time.Sleep(waitPoll)
+	}
+	t.Logf("the switch read written %s after the close", time.Since(closed))
+}
+
+// refusedAfter waits for a pass of r to end after at, failing t where none
+// does within waitBudget or where its error does not carry the owned table's
+// refusal, and answers when it ended
+func refusedAfter(t *testing.T, r *Reconciler, at time.Time) time.Time {
+	t.Helper()
+	for deadline := time.Now().Add(waitBudget); ; time.Sleep(waitPoll) {
+		if stats := r.Stats(); stats.At.After(at) {
+			if !strings.Contains(stats.Err, unix.EPERM.Error()) {
+				t.Fatalf("the pass after the one at %s returned %q, want the owned table's refusal %v", at, stats.Err, unix.EPERM)
+			}
+			return stats.At
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no pass ended within %s of the one at %s", waitBudget, at)
+		}
 	}
 }

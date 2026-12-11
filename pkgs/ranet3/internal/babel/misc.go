@@ -126,6 +126,9 @@ const (
 	largestProbe  = math.MaxUint16
 )
 
+// SmallestProbe is the smallest probe Probe sends, an Ack Request with no padding past one empty PadN
+const SmallestProbe = smallestProbe
+
 // probeTLVs is an Ack Request carrying nonce, padded with PadN alone to make the inner IPv6 packet it travels in size octets long
 // size runs from smallestProbe to largestProbe
 func probeTLVs(nonce uint16, size int) []RawTLV {

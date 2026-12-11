@@ -885,7 +885,9 @@ type Counts struct {
 // ESPCounters is the dataplane, counted since startup.
 type ESPCounters struct {
 	InboundPackets uint64 `json:"inbound_packets"`
-	InboundDropped uint64 `json:"inbound_dropped"`
+	// InboundDropped is the ESP packets a session took and dropped, and InboundDroppedByCause the same packets by the check that dropped them
+	InboundDropped        uint64            `json:"inbound_dropped"`
+	InboundDroppedByCause InboundDropCauses `json:"inbound_dropped_by_cause"`
 	// InboundCE is the packets the decapsulation set to CE from an ECT inner field, a congested hop on the underlay having marked their datagrams
 	InboundCE uint64 `json:"inbound_ce"`
 	// InboundECNUnused is the packets whose inner and outer ECN fields were a combination RFC 6040 section 4.2 lists as currently unused, the dropped ones among them
@@ -924,6 +926,57 @@ func (d ReceiveDropped) Causes() []ReceiveDrop {
 		{"queue_full", "queue full", d.QueueFull},
 		{"closed", "closed", d.Closed},
 		{"ike_queue", "IKE queue", d.IKEQueue},
+	}
+}
+
+// InboundDropCauses counts the ESP packets a session took and dropped, by the check that dropped them, in the order ranet3_esp_inbound_dropped_total writes its causes
+// NoSA is those on an SPI their session holds with no SA installed for it, Short those too short for the ESP header, IV and ICV of their SA, ZeroSequence those with sequence number 0,
+// TooOld those the replay window's width or more behind the highest their SA took, Replayed those whose sequence number their SA already took, Authentication those that failed their SA's integrity check,
+// Trailer authenticated ones with padding, a pad length or a length no conforming sender produces, ByteLimit those past their SA's byte lifetime,
+// Payload those whose payload is not one packet of the IP version their Next Header names, ECN inner Not-ECT packets whose datagram arrived marked CE, and Other those any other check dropped
+type InboundDropCauses struct {
+	NoSA           uint64 `json:"no_sa"`
+	Short          uint64 `json:"short"`
+	ZeroSequence   uint64 `json:"zero_sequence"`
+	TooOld         uint64 `json:"too_old"`
+	Replayed       uint64 `json:"replayed"`
+	Authentication uint64 `json:"authentication"`
+	Trailer        uint64 `json:"trailer"`
+	ByteLimit      uint64 `json:"byte_limit"`
+	Payload        uint64 `json:"payload"`
+	ECN            uint64 `json:"ecn"`
+	Other          uint64 `json:"other"`
+}
+
+// Total is the packets d counts under every cause
+func (d InboundDropCauses) Total() uint64 {
+	var total uint64
+	for _, drop := range d.Causes() {
+		total += drop.Packets
+	}
+	return total
+}
+
+// InboundDrop is one check a session drops an ESP packet at, as the metrics label it and as status words it, and its count
+type InboundDrop struct {
+	Label, Words string
+	Packets      uint64
+}
+
+// Causes are d's counts in the order of its fields
+func (d InboundDropCauses) Causes() []InboundDrop {
+	return []InboundDrop{
+		{"no_sa", "no SA", d.NoSA},
+		{"short", "short", d.Short},
+		{"zero_sequence", "zero sequence", d.ZeroSequence},
+		{"too_old", "too old", d.TooOld},
+		{"replayed", "replayed", d.Replayed},
+		{"authentication", "authentication", d.Authentication},
+		{"trailer", "trailer", d.Trailer},
+		{"byte_limit", "byte limit", d.ByteLimit},
+		{"payload", "payload", d.Payload},
+		{"ecn", "ECN", d.ECN},
+		{"other", "other", d.Other},
 	}
 }
 
