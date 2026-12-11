@@ -4,9 +4,7 @@
 name: Label
 
 on:
-  # runs master's copy of this file with a token that can write, so it must never check out
-  # or run anything of the pull request
-  pull_request_target: # zizmor: ignore[dangerous-triggers]
+  pull_request:
     types: [opened, synchronize, reopened, edited]
 
 permissions: {}
@@ -17,8 +15,10 @@ concurrency:
 
 jobs:
   Label:
-    # an edit matters only when it moves the pull request to another base
-    if: github.event.action != 'edited' || github.event.changes.base
+    # the token of a fork's pull request cannot write labels, and an edit matters only when it moves one to another base
+    if: >-
+      !github.event.pull_request.head.repo.fork &&
+      (github.event.action != 'edited' || github.event.changes.base)
     runs-on: ubuntu-latest
     permissions:
       contents: read
