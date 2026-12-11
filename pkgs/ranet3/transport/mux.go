@@ -52,7 +52,6 @@
 package transport
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -592,6 +591,8 @@ func (h *Hub) readFailed(err error) {
 
 // receiveLoop demultiplexes what fn reads from socket until it fails, and then hands failed the error
 func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error)) {
+	// the receive batch is espSendBatch by design, and order below is sized and keyed by espSendBatch on that ground:
+	// a read hands out at most batch datagrams, so it makes at most batch chains, each ending below batch, and last*espSendBatch+chain is distinct for each and decodes exactly
 	batch := espSendBatch
 	bufs, sizes, eps, records := make([][]byte, batch), make([]int, batch), make([]Endpoint, batch), make([]receiveRecord, batch)
 	// demultiplexing records where each datagram goes and copies nothing
@@ -607,18 +608,28 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 	copies := make([]int, batch)
 	// chains holds each mux's chain of one read, and chainOf a mux's index in chains
 	chains, chainOf := make([]espChain, 0, batch), make(map[*Mux]int)
-	// pending is the charge of the read's chains holding a datagram, which the hub holds once they dispatch
-	pending := 0
+	// order holds each chain of a read of more than one as the index of its last datagram and its index in chains, last*espSendBatch+chain,
+	// so sorting it sorts the chains by where they ended, those ending alike at 0 (refused whole, or ending at the read's first datagram) in the order they were made, and moves an int a chain rather than the chain
+	var order [espSendBatch]int
+	// pending is the charge of the read's chains holding a datagram, which the hub holds once they dispatch,
+	// and admitted the index in chains of the chain that took the read's last datagram taken, -1 before any
+	pending, admitted := 0, -1
 	ikeDatagrams := make([]pendingIKE, 0, batch)
 	unclaimed := make([]int, 0, batch)
 	var refused refusals
+	// lastSPI is the SPI of the read's last ESP datagram that named a mux, lastMux that mux and lastChain its chain's index in chains, lastMux nil between reads
+	// the read's datagrams of one SPI come one after another as GRO coalesced them, and its tables and chains stay put through the read,
+	// so a datagram of the SPI before finds its mux and chain without a look in either map
+	var lastSPI uint32
+	var lastMux *Mux
+	lastChain := 0
 	for {
 		n, err := fn(&h.pool, bufs, sizes, eps, records, &refused)
 		if err != nil {
 			failed(err)
 			return
 		}
-		unclaimed, pending = unclaimed[:0], 0
+		unclaimed, pending, admitted = unclaimed[:0], 0, -1
 		// a batch's first unknown ESP SPI alone reads the clock and the last look, since the hub looks at most once an interval
 		looked := false
 		// one load for the whole batch, under no lock
@@ -656,15 +667,21 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 				}
 			} else {
 				spi := uint32(raw[0])<<24 | uint32(raw[1])<<16 | uint32(raw[2])<<8 | uint32(raw[3])
-				if m := tables.esp[spi]; m != nil {
-					// A chain names datagrams of this read alone, and only the
-					// batch made of it below holds their blocks past the read.
-					k, ok := chainOf[m]
-					if !ok {
-						k = len(chains)
-						chainOf[m] = k
-						chains = append(chains, espChain{mux: m, charge: batchBytes, at: m.standing(), others: -1})
+				m, k := lastMux, lastChain
+				if m == nil || spi != lastSPI {
+					if m = tables.esp[spi]; m != nil {
+						// A chain names datagrams of this read alone, and only the
+						// batch made of it below holds their blocks past the read.
+						var ok bool
+						if k, ok = chainOf[m]; !ok {
+							k = len(chains)
+							chainOf[m] = k
+							chains = append(chains, espChain{mux: m, charge: batchBytes, at: m.standing(), others: -1})
+						}
+						lastSPI, lastMux, lastChain = spi, m, k
 					}
+				}
+				if m != nil {
 					c := &chains[k]
 					c.bytes += len(raw)
 					// a block's datagrams are consecutive in a read, so one whose neighbors lie in other blocks is the only one of its block the read hands out
@@ -679,8 +696,9 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 						cost = len(block.data)
 					}
 					// the hub holds the read's other chains as well once they dispatch, which those whose last datagram came first do before this one, so the room counts what they hold so far
-					// a read for one mux works its room out once, at its first datagram
-					if c.refused == 0 {
+					// only another chain taking a datagram moves what they hold, so a chain that took the datagram taken last finds its room as it left it,
+					// and a read for one mux works its room out once, at its first datagram
+					if c.refused == 0 && k != admitted {
 						others := pending
 						if c.count != 0 {
 							others -= c.charge
@@ -710,7 +728,7 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 					if c.count == 0 {
 						pending += c.charge
 					}
-					pending += cost
+					pending, admitted = pending+cost, k
 					prev[i], c.last = c.last, i
 					c.count++
 					c.charge += cost
@@ -771,9 +789,17 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 		h.addRefusals(&refused)
 		// a chain dispatches after each chain whose last datagram came before its own, so the hub holds no more of the read than its room counted beside them
 		if len(chains) > 1 {
-			slices.SortFunc(chains, func(a, b espChain) int { return cmp.Compare(a.last, b.last) })
+			for k := range chains {
+				order[k] = chains[k].last*espSendBatch + k
+			}
+			slices.Sort(order[:len(chains)])
 		}
-		for _, c := range chains {
+		for j := range chains {
+			k := j
+			if len(chains) > 1 {
+				k = order[j] % espSendBatch
+			}
+			c := &chains[k]
 			m := c.mux
 			if p := m.pair.Load(); p != nil {
 				h.carry(p, c.bytes)
@@ -800,6 +826,7 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 		clear(chains)
 		chains = chains[:0]
 		clear(chainOf)
+		lastMux = nil
 		clear(ikeDatagrams)
 		ikeDatagrams = ikeDatagrams[:0]
 	}
@@ -819,7 +846,7 @@ func (c *espChain) buffers(prev, copies []int, records []receiveRecord) int {
 
 // received is c's datagrams as a batch holding each copy copies names and a reference to each block the others lie in
 // each packet ends at its datagram, since past it lie datagrams other workers decrypt for other batches
-func (h *Hub) received(c espChain, bufs [][]byte, sizes []int, records []receiveRecord, prev, copies []int) *Received {
+func (h *Hub) received(c *espChain, bufs [][]byte, sizes []int, records []receiveRecord, prev, copies []int) *Received {
 	r := h.pool.batch()
 	r.packets, r.blocks, r.charge = r.packetSlots[:c.count], r.blockSlots[:0], c.charge
 	if c.marked {

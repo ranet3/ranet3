@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -550,6 +551,71 @@ func TestInterleavedChainsDispatchInTheOrderTheyEnded(t *testing.T) {
 	})
 	if got, borrowing, d := queuedPackets(under), queuedPackets(muxes[4]), hub.Dropped(); got != 4 || borrowing != 2 || d != (Dropped{}) {
 		t.Fatalf("the session under its share queued %d of 4 datagrams and the borrowing one %d of 2, the hub dropped %+v, want all and nothing", got, borrowing, d)
+	}
+}
+
+// two borrowing sessions alternating in one read on a hub with room for two batches and two buffers under its budget: the first takes a buffer, the second the buffer left,
+// and the first's next buffer counts what the second took since, so it is dropped at the share where the room the first worked out at its first datagram would have taken it
+// and left the whole chain to be refused at dispatch
+func TestChainCountsWhatAnotherTookSinceItsLastDatagram(t *testing.T) {
+	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+2*readBufferSize))
+	send(loops[0], []groMessage{
+		{spi: boundSPI + 3, segments: 2, size: espDatagram},
+		{spi: boundSPI + 4, segments: 2, size: espDatagram},
+		{spi: boundSPI + 3, segments: 2, size: espDatagram},
+	})
+	if first, second, d := queuedPackets(muxes[3]), queuedPackets(muxes[4]), hub.Dropped(); first != 2 || second != 2 || d != (Dropped{SessionShare: 2}) {
+		t.Fatalf("the first session queued %d of 4 datagrams and the second %d of 2, the hub dropped %+v, want 2, 2 and 2 at the share", first, second, d)
+	}
+}
+
+// two borrowing sessions taking turns twice in one read, A B A B, on a hub with room for two batches and three buffers under its budget: the first takes two buffers and the second one,
+// and the second's next buffer counts the first's second, taken after the second's own first, so it is dropped at the share
+// rather than let in against the room the second worked out before and leaving its whole chain to be refused at dispatch
+func TestChainCountsWhatAnotherTookAfterItsOwnLastDatagram(t *testing.T) {
+	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+3*readBufferSize))
+	send(loops[0], []groMessage{
+		{spi: boundSPI + 3, segments: 2, size: espDatagram},
+		{spi: boundSPI + 4, segments: 2, size: espDatagram},
+		{spi: boundSPI + 3, segments: 2, size: espDatagram},
+		{spi: boundSPI + 4, segments: 2, size: espDatagram},
+	})
+	if first, second, d := queuedPackets(muxes[3]), queuedPackets(muxes[4]), hub.Dropped(); first != 4 || second != 2 || d != (Dropped{SessionShare: 2}) {
+		t.Fatalf("the first session queued %d of 4 datagrams and the second %d of 4, the hub dropped %+v, want 4, 2 and 2 at the share", first, second, d)
+	}
+}
+
+// a read whose datagrams for one mux name its two SPIs in turn, with another mux's and an SPI no mux holds between them, gives the mux one batch of all of its datagrams in the order they came,
+// the other mux its own, and refuses the stranger's, however the read's SPIs follow one another
+func TestSPIsOfOneMuxInTurnMakeOneChainInOrder(t *testing.T) {
+	hub, loops, muxes := groHub(t, 4*espHeldBytes, 2, 1)
+	const second, stranger = boundSPI + 0x100, boundSPI + 0x200
+	if err := muxes[0].RegisterESP(second); err != nil {
+		t.Fatal(err)
+	}
+	refused := hub.Refused()
+	send(loops[0], []groMessage{
+		{spi: boundSPI, segments: 2, size: espDatagram},
+		{spi: second, segments: 2, size: espDatagram},
+		{spi: boundSPI + 1, segments: 2, size: espDatagram},
+		{spi: stranger, segments: 2, size: espDatagram},
+		{spi: boundSPI, segments: 2, size: espDatagram},
+		{spi: boundSPI, segments: 2, size: espDatagram},
+	})
+	if n := len(muxes[0].espCh); n != 1 {
+		t.Fatalf("the mux of two SPIs queued %d batches, want 1", n)
+	}
+	b := <-muxes[0].espCh
+	defer b.Release()
+	var got []uint32
+	for _, p := range b.Packets() {
+		got = append(got, binary.BigEndian.Uint32(p))
+	}
+	if want := []uint32{boundSPI, boundSPI, second, second, boundSPI, boundSPI, boundSPI, boundSPI}; !slices.Equal(got, want) {
+		t.Fatalf("the batch holds datagrams of SPIs %x, want %x", got, want)
+	}
+	if other, strangers := queuedPackets(muxes[1]), hub.Refused()-refused; other != 2 || strangers != 2 {
+		t.Fatalf("the other mux queued %d of 2 datagrams and the hub refused %d of the stranger's 2", other, strangers)
 	}
 }
 
