@@ -1459,10 +1459,16 @@ replaced or of a redundant one, which still goes, since
 [RFC 7296 section 2.8](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.8)
 makes it the last request on that SA. The session's Delete follows that
 exchange's answer or end, or the rekey's Delete where one goes. A node closing a
-session, as at shutdown, waits 2 seconds for its Delete to be answered. Where
-the Delete still waits behind an exchange then, and that exchange has a send
-left and has gone out fewer than 5 times, the node waits on until that
-exchange's next scheduled send and 1 second more, at most 17 seconds past the 2.
+session, as at shutdown, waits 2 seconds for its Delete to be answered, or,
+where its Delete is unanswered with its second send still to come, until that
+send and 1 second more, about 3 seconds. Where the Delete still waits behind an
+exchange then, and that exchange has a send left and has gone out fewer than 5
+times, the node waits on until that exchange's next scheduled send and 1 second
+more, at most 17 seconds past the 2. Where it waits behind the rekey's Delete of
+the IKE SA it replaced or of a redundant one, the node waits until that Delete
+ends, 6 seconds after its first send, and 1 second more, whether or not its
+second send went, since a peer that took it answers none of its resends and only
+its end lets the session's Delete go.
 [RFC 7296 section 2.4](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)
 has an endpoint send a Delete "unless the other endpoint is no longer
 responding", and an exchange still on its schedule shows nothing of the peer
