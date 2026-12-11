@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -193,45 +194,58 @@ func TestUnansweredInvalidSPIReportEndsTheSession(t *testing.T) {
 	})(t)
 }
 
-// repeated probes of a silent INVALID_SPI report spend its send budget but not its last wait
-func TestProbedInvalidSPIReportEndsAtItsOriginalDeadline(t *testing.T) {
+// repeated probes of a silent INVALID_SPI report send nothing of it, which keeps its schedule and ends after its 5 sends at the end of its last wait
+func TestProbedInvalidSPIReportKeepsItsSchedule(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		s, peer, events := reportingSession(t)
 		s.retransmitAfter = requestTimeout
 		done := runSession(t, s)
 		strayESP(t, s, peer, strayedSPI)
 		first, _ := readReport(t, s, peer, strayedSPI)
-		deadline := time.Now().Add(requestTimeout)
-		sends := 1
+		sentAt := time.Now()
 		for probe := 1; probe <= 21; probe++ {
-			if !time.Now().Before(deadline) {
-				t.Fatal("the probes reached the retransmission deadline")
-			}
 			s.Probe()
 			awaitProbes(t, events, probe)
-			for _, again := range peerReads(t, peer, time.Millisecond) {
-				sends++
-				if !bytes.Equal(again, first) {
-					t.Fatal("the probed report differed from its first send")
+		}
+		if got := peerReads(t, peer, time.Millisecond); len(got) != 0 {
+			t.Fatalf("21 probes sent %d datagrams of the report", len(got))
+		}
+		sends := 1
+		var ended time.Duration
+		reads := make(chan []byte, 2*maxRetransmitsWhileBusy)
+		var reader sync.WaitGroup
+		defer reader.Wait()
+		reader.Go(func() {
+			defer close(reads)
+			buf := make([]byte, 65536)
+			for {
+				if err := peer.SetReadDeadline(time.Now().Add(2 * time.Minute)); err != nil {
+					return
 				}
+				n, _, err := peer.ReadFromUDP(buf)
+				if err != nil {
+					return
+				}
+				reads <- slices.Clone(buf[min(n, NonESPMarkerLen):n])
 			}
-			if sends > maxRetransmits {
-				t.Fatalf("%d sends before the first deadline, want at most %d", sends, maxRetransmits)
-			}
-		}
-		if sends != maxRetransmits {
-			t.Errorf("%d sends after 21 probes, want %d", sends, maxRetransmits)
-		}
+		})
 		select {
 		case err := <-done:
+			ended = time.Since(sentAt)
 			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("unresponsive after %d attempts", maxRetransmits)) {
 				t.Errorf("the session ended with %v, want the report's attempts spent", err)
 			}
-		case <-time.After(time.Until(deadline.Add(quietPeriod))):
-			t.Fatal("the spent report stayed pending after its original deadline")
+		case <-time.After(2 * time.Minute):
+			t.Fatal("the report outlasted two minutes")
 		}
-		if got := peerReads(t, peer, time.Millisecond); len(got) != 0 {
-			t.Errorf("the session sent %d datagrams after its report failed", len(got))
+		for again := range reads {
+			sends++
+			if !bytes.Equal(again, first) {
+				t.Error("the report's later send differed from its first")
+			}
+		}
+		if sends != maxRetransmits || ended != requestTimeout*(1<<maxRetransmits-1) {
+			t.Errorf("the report went %d times and ended %s after its first send, want %d sends and %s", sends, ended, maxRetransmits, requestTimeout*(1<<maxRetransmits-1))
 		}
 	})(t)
 }

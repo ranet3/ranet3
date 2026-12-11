@@ -76,8 +76,10 @@ in
         # shutdown closes every session with a grace period and withdraws the
         # routes it installed. launchd sends SIGTERM and then SIGKILL after
         # this, so a machine that takes longer ends its sessions without
-        # telling the peers, which time them out.
-        ExitTimeOut = 20;
+        # telling the peers, which time them out. A session whose Delete waits
+        # behind a lost request takes up to 2 + 17 seconds to close, egress's
+        # stop up to 2 more, and the rest is the loops' and the routes'.
+        ExitTimeOut = 30;
       };
     };
 

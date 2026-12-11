@@ -18,10 +18,12 @@ func (r *reader) probeCommand() *cobra.Command {
 		Short: "Probe sessions now",
 		Long: `Each matching session is asked to prove its path at once, as every session
 is after a move of the host's default or one of its addresses. A change of
-links alone probes no session. A session with a request outstanding resends that
-request instead of a liveness check. One with none sends none while its IKE SA
-is past its lifetime or closing, or while a rekey holds its requests, as the
-debugging page's entry for this command lists.
+links alone probes no session. A session with a request outstanding sends
+nothing and records an ike.probe event naming that request, so the request
+keeps its schedule, unless the path's MTU fell or the request is due its step
+to its family's floor, and it goes cut again. One with none sends no liveness
+check while its IKE SA is past its lifetime or closing, or while a rekey holds
+its requests, as the debugging page's entry for this command lists.
 Name a peer to probe its sessions, or pass --all to probe every session this
 node holds.`,
 		Args:              peerOrAll(&all),

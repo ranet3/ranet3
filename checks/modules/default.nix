@@ -287,6 +287,31 @@ let
       )
     )
   );
+  # the lines of a Go file of the daemon that pattern matches whole, each the list of its groups
+  goLines =
+    file: pattern:
+    lib.filter (match: match != null) (
+      map (line: builtins.match "[[:space:]]*${pattern}" line) (
+        lib.splitString "\n" (builtins.readFile (../../pkgs/ranet3 + "/${file}"))
+      )
+    );
+  # the seconds of the first Go constant pattern matches, its group the count of time.Second it is, empty for one, and
+  # the evaluation fails where no line matches
+  goSeconds =
+    file: pattern:
+    let
+      count = builtins.head (builtins.head (goLines file pattern));
+    in
+    if count == "" then 1 else lib.toInt count;
+  clientConstants = "internal/client/constants.go";
+  # the longest a shutdown waits on its sessions and egress, in seconds: the Delete's grace, the wait past it for a lost
+  # request's next send, 16 s at most, and the margin for its answer, then egress's wait for the handshakes under way,
+  # which leaves the rest of the stop timeout to the loops and the routes
+  stopWorst =
+    goSeconds clientConstants "deleteGrace = ([0-9]*)[ *]*time\\.Second"
+    + goSeconds clientConstants "deleteWaitCap = ([0-9]*)[ *]*time\\.Second \\+ deleteAnswerMargin"
+    + goSeconds clientConstants "deleteAnswerMargin = ([0-9]*)[ *]*time\\.Second"
+    + goSeconds "internal/egress/userspace/constants.go" "pendingHandshakeWait = ([0-9]*)[ *]*time\\.Second";
   firewall =
     discover:
     (host false {
@@ -335,6 +360,11 @@ runCommand "ranet3-modules"
     );
     networkdOff = foreign (host false { });
     networkdConf = withNetworkd.environment.etc."systemd/networkd.conf".text;
+    nixosStop = builtins.head (
+      builtins.match "([0-9]+)s" withNetworkd.systemd.services.ranet3.serviceConfig.TimeoutStopSec
+    );
+    darwinStop = darwinDefault.launchd.daemons.ranet3.serviceConfig.ExitTimeOut;
+    inherit stopWorst;
     firewallOff = builtins.toJSON (firewall false);
     firewallOn = builtins.toJSON (firewall true);
     inherit discoveryPort;
@@ -356,6 +386,15 @@ runCommand "ranet3-modules"
         failed=1
       fi
     }
+    # covers <case> <stop timeout> <worst>: a stop timeout longer than a shutdown's longest wait on its sessions and egress
+    covers() {
+      if [ "$2" -le "$3" ]; then
+        echo "$1 is $2 s, want more than the $3 s a shutdown can wait on its sessions and egress" >&2
+        failed=1
+      fi
+    }
+    covers "the NixOS unit's TimeoutStopSec" "$nixosStop" "$stopWorst"
+    covers "the darwin job's ExitTimeOut" "$darwinStop" "$stopWorst"
     holds "the darwin job's script" "$darwinScript" " daemon --config /etc/ranet3/config.toml "
     holds "the darwin job's script for a YAML file" "$darwinYamlScript" " daemon --config /etc/ranet3/config.yaml "
     holds "the darwin job's serviceConfig rendered as a plist" "$darwinPlist" "<string>org.nixos.ranet3</string>"

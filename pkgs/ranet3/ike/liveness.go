@@ -59,9 +59,11 @@ type pendingRequest struct {
 	// sent counts transmissions. attempts drives the backoff and stops
 	// growing at maxRetransmits, so it cannot also bound the exchange.
 	sent int
-	// lastSent is when the request last went out, a probe's resend among the sends
+	// lastSent is when the request last went out, a probe's send of it cut again among the sends
 	lastSent time.Time
 	deadline time.Time
+	// reasked marks the send a spent liveness check took for a peer heard after its last send
+	reasked bool
 }
 
 type rekeySchedule struct {
@@ -463,8 +465,11 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 	if preRunDelete {
 		return errTerminalDeleteClaimed
 	}
-	defer s.serving.Store(false)
+	defer s.endNextSends()
 	lastAuthenticated := time.Now()
+	// heard is the latest proof of the peer a spent liveness check reads: authenticated IKE on the current IKE SA at its receipt, and ESP when the session noted it, which can come before a send Run takes it in after
+	// RFC 7296 section 2.8: "An IKE SA so created inherits all of the original IKE SA's Child SAs", so the ESP of the session's Child SAs is proof of its current IKE SA
+	var heard time.Time
 	if s.timing.RekeyRetryInitial == 0 && s.timing.RekeyRetryMax == 0 {
 		s.timing.RekeyRetryInitial = DefaultRetryFirst
 		s.timing.RekeyRetryMax = DefaultRetryMax
@@ -643,6 +648,9 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 	foldTraffic := func() {
 		if proof := s.trafficSeen.Swap(nil); proof != nil {
 			lastAuthenticated = time.Now()
+			if noted := s.started.Add(proof.mono); noted.After(heard) {
+				heard = noted
+			}
 			s.noteActiveAt(proof.mono, proof.boot)
 		}
 	}
@@ -658,7 +666,6 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		foldTraffic()
 		return time.Since(lastAuthenticated) < s.dpdEvery && !s.ikeExpired(request.context)
 	}
-	closeSignal := s.closingSignal()
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for {
@@ -779,18 +786,14 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 				return fmt.Errorf("%w, and its Delete could not be sent: %v", s.endedBy, err)
 			}
 			deleted = true
-			pending, ender, closeSignal = started, started, nil
+			pending, ender = started, started
 		}
 		if pending == nil {
 			select {
 			case req := <-s.requests:
 				var err error
 				deletes := deletesIKE(req.inner)
-				// the close's own send is for the request outstanding as the close began, so a request taken once it began drops the signal
 				closingSeen := s.closing.Load()
-				if closingSeen {
-					closeSignal = nil
-				}
 				switch {
 				case deletes && s.oldDeleteBlocked.Load() && (req.context == nil || req.context == s.currentContext()):
 					err = errOldDeleteBlocked
@@ -847,21 +850,24 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 
 		// ESP does not wake the select, so no wait outlasts one interval and the readers take its edge in within one
 		timer.Reset(min(max(time.Until(deadline), 0), s.dpdEvery))
+		// an ask is answered here, between passes, where the deadline is that of the send Run makes next
+		s.answerNextSends(pending)
 		// a nil channel takes no local request while an exchange is outstanding, the window of one above
 		var requests <-chan *localRequest
 		if pending == nil {
 			requests = s.requests
 		}
-		// the window of one keeps the IKE SA's Delete behind the request outstanding as the close begins, so that request's next send goes at once and its answer frees the window within a round trip of the close
-		// a request whose sends are spent keeps its last wait
-		var closeNow <-chan struct{}
-		if pending != nil && !pendingRetransmitsExhausted(pending, peerAlive(pending)) {
-			closeNow = closeSignal
-		}
+		// the window of one keeps the IKE SA's Delete behind the request outstanding as the close begins, and that request keeps its schedule
+		// RFC 7296 section 2.4: "To be a good network citizen, retransmission times MUST increase exponentially to avoid flooding the network and making an existing congestion situation worse."
+		// so the Delete goes once the request is answered or ends, which past internal/client's grace for it leaves the peer the IKE SA until its own liveness check
 		select {
 		case datagram := <-s.mux.IKE():
 			if s.dispatch(datagram.Raw, datagram.Endpoint, &pending) {
 				lastAuthenticated = time.Now()
+				// a check runs on the current IKE SA, and a message on a replaced one proves nothing of it
+				if s.onCurrentContext(datagram.Raw) {
+					heard = lastAuthenticated
+				}
 				// an authenticated exchange proves the peer alive as ESP does, and on a link that carries nothing else it is the only proof
 				s.noteActive()
 			}
@@ -894,12 +900,11 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			continue
 		case <-s.childSpent:
 			continue
-		case <-closeNow:
-			closeSignal = nil
-			s.sendPending(pending)
-			continue
 		case err := <-s.childFailed:
 			fail(childSchedule, err)
+			continue
+		// answered at the top of the loop
+		case <-s.asked:
 			continue
 		case <-s.probes:
 			// a quiet session's rekey or the peer's chain it waits on proves the path, and a liveness check beside them is a request the peer may destroy the IKE SA for
@@ -960,6 +965,15 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		if pending != nil && !time.Now().Before(pending.deadline) {
 			// RFC 7296 section 2.1: "the initiator MUST retransmit a request until it either receives a corresponding response or deems the IKE SA to have failed."
 			if pendingRetransmitsExhausted(pending, peerAlive(pending)) {
+				// peerAlive took in the ESP noted since the last pass, so heard is current here
+				if !livenessHeld() && pending.reasks(s.currentContext(), heard) {
+					pending.reasked = true
+					s.sendPending(pending)
+					// RFC 7296 section 2.3: "An IKE endpoint MUST keep a copy of (or be able to regenerate exactly) the number of previous responses equal to its declared window size in case its response was lost and the initiator requests its retransmission by retransmitting the request."
+					// a peer that took an earlier send answers this one from the answer it kept, and one that took none answers it as a first send, so it waits a first send's wait and an answer later than that or lost ends the check
+					pending.deadline = time.Now().Add(s.retransmitAfter)
+					continue
+				}
 				// section 2.1 goes on: "In the latter case, the initiator discards all state associated with the IKE SA and any Child SAs that were negotiated using that IKE SA."
 				// section 2.8: "An IKE SA so created inherits all of the original IKE SA's Child SAs", so a retained IKE SA holds none and is deemed failed alone
 				if deletesIKE(pending.inner) && s.keepReplaced(pending.context) {
@@ -1009,6 +1023,81 @@ func (s *Session) startLiveness(inner ...RawPayload) (*pendingRequest, error) {
 	return pending, nil
 }
 
+// NextScheduledSend reports when the request outstanding on the session goes out again, while it has a send left and has gone out fewer than maxRetransmits times
+// and when a Delete of an IKE SA other than the current one ends, its sends left or not, since only its end frees the window behind it
+// a close whose Delete waits behind that request waits for that send, since until its fifth send goes unanswered the peer has not shown it no longer responds
+// RFC 7296 section 2.4: "In this case, an IKE endpoint SHOULD send a Delete payload indicating that it has closed the IKE SA unless the other endpoint is no longer responding."
+// Run answers it between passes, where no send is under way, so the send it reports is the one Run makes next and never one already made
+// it reports none where Run is not running or has not answered by until
+func (s *Session) NextScheduledSend(until time.Time) (time.Time, bool) {
+	reply := make(chan nextSend, 1)
+	s.nextSendMu.Lock()
+	if !s.serving.Load() {
+		s.nextSendMu.Unlock()
+		return time.Time{}, false
+	}
+	s.nextSendAsks = append(s.nextSendAsks, reply)
+	s.nextSendMu.Unlock()
+	select {
+	case s.asked <- struct{}{}:
+	default:
+	}
+	timer := time.NewTimer(time.Until(until))
+	defer timer.Stop()
+	select {
+	case next := <-reply:
+		return next.at, next.ok
+	case <-timer.C:
+		return time.Time{}, false
+	}
+}
+
+// nextSend is NextScheduledSend's answer
+type nextSend struct {
+	at time.Time
+	ok bool
+}
+
+// answerNextSends answers the asks of NextScheduledSend with pending's next scheduled send, none where no request is outstanding, it has gone out maxRetransmits times or it has no send left
+// a Delete of an IKE SA a rekey replaced, or of a redundant one, is answered with its end, the deadline after its last send, before that send and after it
+// a peer that took it deleted that SA and answers no resend, so its unanswered sends show nothing of the peer, and its end frees the window for the session's own Delete
+func (s *Session) answerNextSends(pending *pendingRequest) {
+	var next nextSend
+	switch {
+	case pending == nil:
+	case deletesIKE(pending.inner) && pending.context != s.currentContext():
+		next = nextSend{deleteEnd(pending, s.retransmitAfter), true}
+	case pending.sent < maxRetransmits && !pendingRetransmitsExhausted(pending, true):
+		next = nextSend{pending.deadline, true}
+	}
+	s.nextSendMu.Lock()
+	defer s.nextSendMu.Unlock()
+	for _, reply := range s.nextSendAsks {
+		reply <- next
+	}
+	s.nextSendAsks = nil
+}
+
+// deleteEnd is the end of pending, a Delete of an IKE SA, which no cut changes: its deadline, and past it the waits after the sends of teardownRetransmits it has left
+func deleteEnd(pending *pendingRequest, first time.Duration) time.Time {
+	end := pending.deadline
+	for attempt := pending.attempts + 1; attempt <= teardownRetransmits; attempt++ {
+		end = end.Add(retransmitDelay(first, attempt))
+	}
+	return end
+}
+
+// endNextSends ends Run's answers, so every ask waiting and every later one is answered none
+func (s *Session) endNextSends() {
+	s.nextSendMu.Lock()
+	defer s.nextSendMu.Unlock()
+	s.serving.Store(false)
+	for _, reply := range s.nextSendAsks {
+		reply <- nextSend{}
+	}
+	s.nextSendAsks = nil
+}
+
 // Probe asks Run to prove the path to the peer now, and never blocks
 // probes Run has not acted on yet count as one
 func (s *Session) Probe() {
@@ -1018,9 +1107,13 @@ func (s *Session) Probe() {
 	}
 }
 
-// probe starts a liveness check, or sends the outstanding request again within its budget
-// a new cut restarts the backoff, while a resend of the same cut keeps its deadline
+// probe starts a liveness check where no request is outstanding
+// RFC 7296 section 2.4: "An endpoint should suspect that the other endpoint has failed based on routing information and initiate a request to see whether the other endpoint is alive."
+// a request outstanding keeps its schedule, and a probe sends it only cut again, for a path MTU that fell or a step to its family's floor, which starts its backoff over
+// RFC 7296 section 2.4: "To be a good network citizen, retransmission times MUST increase exponentially to avoid flooding the network and making an existing congestion situation worse."
+// RFC 7383 section 2.5.2: "When starting a new probe, the node MUST reset its retransmission timers so that if it employs exponential back-off the timers will start over."
 // no probe counts toward stepDownSends, and one after the backoff's stepDownSends sends under the request's cut steps it down to its family's floor
+// every send of a request, a cut's included, counts toward maxRetransmitsWhileBusy, which bounds them all
 func (s *Session) probe(pending *pendingRequest, peerAlive bool) (*pendingRequest, error) {
 	if pending == nil {
 		started, err := s.startLiveness()
@@ -1034,11 +1127,17 @@ func (s *Session) probe(pending *pendingRequest, peerAlive bool) (*pendingReques
 		s.emit("ike.probe", slog.String("action", "budget spent"), slog.Uint64("message_id", uint64(pending.msgID)))
 		return pending, nil
 	}
+	// a request the path's threshold leaves as it stands, or that cannot be cut again, is reported and not sent
+	threshold, size := s.cutFor(&pending.transmission, 0)
+	if size == 0 || s.cut(&pending.transmission, threshold, size) != nil {
+		s.emit("ike.probe", slog.String("action", "outstanding"), slog.Uint64("message_id", uint64(pending.msgID)))
+		return pending, nil
+	}
 	pending.lastSent = time.Now()
-	again, err := s.resend(&pending.transmission, 0, s.mux.SendIKE)
-	s.counted(pending, again, again)
+	err := sendEach(s.mux.SendIKE, pending.datagrams)
+	s.counted(pending, true, true)
 	s.noteSend(err)
-	s.emit("ike.probe", slog.String("action", "retransmission"), slog.Uint64("message_id", uint64(pending.msgID)))
+	s.emit("ike.probe", slog.String("action", "cut again"), slog.Uint64("message_id", uint64(pending.msgID)))
 	return pending, nil
 }
 
@@ -1177,6 +1276,19 @@ func pendingRetransmitsExhausted(pending *pendingRequest, peerAlive bool) bool {
 	// a peer that keeps authenticated traffic flowing gets more room, bounded since this exchange holds the one outstanding request and a peer answering ESP alone would hold it forever
 	// RFC 7296 section 2.1: "IKE is a reliable protocol: the initiator MUST retransmit a request until it either receives a corresponding response or deems the IKE SA to have failed."
 	return pending.sent >= maxRetransmitsWhileBusy
+}
+
+// onCurrentContext reports whether raw, an IKE message dispatch took, came on the session's current IKE SA
+func (s *Session) onCurrentContext(raw []byte) bool {
+	hdr, err := decodeHeader(raw)
+	return err == nil && s.contextForHeader(hdr) == s.currentContext()
+}
+
+// reasks reports whether a liveness check whose sends are spent sends once more, having heard the peer after its last send
+// RFC 7296 section 2.4: "Receipt of a fresh cryptographically protected message on an IKE SA or any of its Child SAs ensures liveness of the IKE SA and all of its Child SAs."
+// a peer heard after the last send has had nothing to answer since, and the one send more stays within the sends that bound every request, on the current IKE SA alone
+func (p *pendingRequest) reasks(current *ikeContext, heard time.Time) bool {
+	return p.dpd && !p.reasked && p.sent < maxRetransmitsWhileBusy && p.context == current && heard.After(p.lastSent)
 }
 
 func retransmitDelay(first time.Duration, attempt int) time.Duration {

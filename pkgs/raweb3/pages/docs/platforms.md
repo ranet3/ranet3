@@ -4,7 +4,7 @@
 title: "Platforms"
 description: "What differs between Linux, macOS and other platforms: the tun, the route reconciler, the underlay socket, the sockets connected to 1 peer, moving hosts and path MTU."
 created: 2026-09-21
-updated: 2026-12-04
+updated: 2026-12-10
 order: 100
 ---
 
@@ -339,9 +339,9 @@ address itself first, so answers leave from it as soon as it routes again.
 
 A session that cannot send at all, because the host has no route to the peer,
 holds while its liveness check retransmits on the usual schedule, and ends once
-the check has gone unanswered through its whole budget of 62 seconds. Its dialer
-then dials again. The first send that fails is logged as a warning, and the
-failures after it at debug until a send goes out again.
+the check's sends, as [limits](design/limits.md#ike) gives them, have gone
+unanswered. Its dialer then dials again. The first send that fails is logged as
+a warning, and the failures after it at debug until a send goes out again.
 
 A node also watches the host's network, so it does not wait for a liveness
 deadline to find a moved path. On Linux it follows the link, address and route

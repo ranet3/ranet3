@@ -3694,12 +3694,14 @@ func pastLifetime(s *Session) {
 // deleteGrace is how long internal/client's closeSession waits for a session's Delete to be answered before it closes the mux
 const deleteGrace = 2 * time.Second
 
-// a close sends the session's Delete within deleteGrace of its start, before the retransmission of a request whose last send was lost would have freed the window
+// a close sends nothing of a request outstanding as it begins, whose last send was lost, so the session's Delete goes once the request's next scheduled send is answered
+// RFC 7296 section 2.4: "To be a good network citizen, retransmission times MUST increase exponentially to avoid flooding the network and making an existing congestion situation worse."
+// so a close whose request's next send is past deleteGrace, which internal/client's closeSession waits, closes the session with no Delete sent
 // the request is a liveness check, one already retransmitted, an INVALID_SPI report, a Child SA rekey's CREATE_CHILD_SA, or an IKE SA rekey's CREATE_CHILD_SA or IKE_FOLLOWUP_KE, the rekeys holding requestMu across their exchanges
 // RFC 7296 section 2.3: "An IKE endpoint MUST wait for a response to each of its messages before sending a subsequent message unless it has received a SET_WINDOW_SIZE Notify message from its peer informing it that the peer is prepared to maintain state for multiple outstanding messages in order to allow greater throughput."
-// so the request goes again as the close begins, and a rekey's next request is refused unless it is an IKE SA rekey's Delete of the IKE SA it replaced, which goes before the session's Delete
+// so the request keeps its schedule as the close begins, and a rekey's next request is refused unless it is an IKE SA rekey's Delete of the IKE SA it replaced, which goes before the session's Delete
 // the close begins at the lost send, as DeleteIKE begins it, and DeleteIKE runs once the request's caller has given requestMu up, since a bubble's clock stands still while a goroutine waits for a mutex
-func TestCloseSendsItsDeleteBeforeALostRequestIsRetransmitted(t *testing.T) {
+func TestCloseSendsItsDeleteOnceTheLostRequestIsAnswered(t *testing.T) {
 	hybrid := Suites{kex: []kexEntry{entry768}}
 	probe := func(initiator, _ *Session) error {
 		initiator.Probe()
@@ -3736,6 +3738,8 @@ func TestCloseSendsItsDeleteBeforeALostRequestIsRetransmitted(t *testing.T) {
 				lost    int
 				lostKey [2]uint64
 				closeAt time.Time
+				// resent is the first send of the lost request after the close
+				resent time.Time
 				// the first send of each INFORMATIONAL request after the request's first send, by IKE SA and Message ID
 				after = map[[2]uint64]time.Time{}
 			)
@@ -3758,6 +3762,9 @@ func TestCloseSendsItsDeleteBeforeALostRequestIsRetransmitted(t *testing.T) {
 						s.startClosing()
 					}
 					return false
+				}
+				if lost == outstanding.lost && key == lostKey && resent.IsZero() {
+					resent = time.Now()
 				}
 				if _, seen := after[key]; !seen && lost > 0 && header.ExchangeType == INFORMATIONAL && key != lostKey {
 					after[key] = time.Now()
@@ -3790,8 +3797,13 @@ func TestCloseSendsItsDeleteBeforeALostRequestIsRetransmitted(t *testing.T) {
 					own = append(own, at.Sub(closeAt))
 				}
 			}
-			if len(own) != 1 || own[0] >= deleteGrace {
-				t.Errorf("the initiator sent INFORMATIONAL requests on its current IKE SA %v after the close, want its Delete alone within %v of it", own, deleteGrace)
+			// the close came at the lost send, so the request's next send is its schedule's
+			wait := retransmitDelay(initiator.retransmitAfter, outstanding.lost)
+			if got := resent.Sub(closeAt); resent.IsZero() || got != wait {
+				t.Errorf("the lost request went again %s after the close, want its schedule's %s", got, wait)
+			}
+			if len(own) != 1 || own[0] < wait {
+				t.Errorf("the initiator sent INFORMATIONAL requests on its current IKE SA %v after the close, want its Delete alone once the request's next send of %s was answered", own, wait)
 			}
 			if len(after) != outstanding.informational {
 				t.Errorf("the initiator sent %d INFORMATIONAL requests after the request's first send, want %d", len(after), outstanding.informational)
@@ -3800,16 +3812,15 @@ func TestCloseSendsItsDeleteBeforeALostRequestIsRetransmitted(t *testing.T) {
 	}
 }
 
-// the close's send of the request outstanding as it begins is one of the request's counted sends, so the backoff goes on from it and the request keeps its budget of maxRetransmits sends
-// and a request whose sends are spent as the close begins takes no send past them
-func TestCloseSendIsOneOfTheRequestsCountedSends(t *testing.T) {
+// a close sends nothing of the request outstanding as it begins, whose sends keep their schedule, in its first wait or after its last send alike
+func TestCloseLeavesTheOutstandingRequestItsSchedule(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		closeAt time.Duration
 		// sends is when each send of the liveness check goes, from its first
 		sends []time.Duration
 	}{
-		{"the close in the first wait", time.Second, []time.Duration{0, time.Second, 5 * time.Second, 13 * time.Second, 29 * time.Second}},
+		{"the close in the first wait", time.Second, []time.Duration{0, 2 * time.Second, 6 * time.Second, 14 * time.Second, 30 * time.Second}},
 		{"the close after the last send", 31 * time.Second, []time.Duration{0, 2 * time.Second, 6 * time.Second, 14 * time.Second, 30 * time.Second}},
 	} {
 		t.Run(test.name, bubble.Run(func(t *testing.T) {
@@ -3867,17 +3878,17 @@ func TestRequestTakenOnceTheCloseBeganWaitsItsFirstInterval(t *testing.T) {
 	})(t)
 }
 
-// a close that begins within the first send of a request the session took finds that request outstanding as it began, so the request takes its next send at once
+// a close that begins within the first send of a request the session took finds that request outstanding as it began, and sends nothing of it
 // the session records the end of a send outage within the send that ends it, on Run's goroutine, and the close begins there
-func TestCloseBegunInATakenRequestsFirstSendSendsItAgainAtOnce(t *testing.T) {
+func TestCloseBegunInATakenRequestsFirstSendSendsNothing(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		s, peer, _ := reportingSession(t)
 		s.sendFailures = 1
 		s.events = onEvent("ike.send.recovered", s.startClosing)
 		runSession(t, s)
 		go func() { _, _ = s.request(INFORMATIONAL, nil) }()
-		if got := peerReads(t, peer, quietPeriod); len(got) != 2 {
-			t.Errorf("the request went %d times within %v of its first send, want its first send and the close's", len(got), quietPeriod)
+		if got := peerReads(t, peer, quietPeriod); len(got) != 1 {
+			t.Errorf("the request went %d times within %v of its first send, want its first send alone", len(got), quietPeriod)
 		}
 	})(t)
 }
@@ -4227,57 +4238,51 @@ func testProbeStartsALivenessCheckAtOnce(t *testing.T) {
 	}
 }
 
-// the retransmission is due an hour later, and RFC 7296 section 2.1 has it sent bit for bit
-func TestProbeRetransmitsTheOutstandingRequestAtOnce(t *testing.T) {
-	bubble.Run(testProbeRetransmitsTheOutstandingRequestAtOnce)(t)
+// a probe with a request outstanding sends nothing of it, whose next send is an hour out, and reports the request outstanding
+// RFC 7296 section 2.4: "To be a good network citizen, retransmission times MUST increase exponentially to avoid flooding the network and making an existing congestion situation worse."
+func TestProbeReportsTheOutstandingRequestAndSendsNothing(t *testing.T) {
+	bubble.Run(testProbeReportsTheOutstandingRequestAndSendsNothing)(t)
 }
 
-func testProbeRetransmitsTheOutstandingRequestAtOnce(t *testing.T) {
+func testProbeReportsTheOutstandingRequestAndSendsNothing(t *testing.T) {
 	s, peer, events := probedSession(t)
 	runSession(t, s)
 	s.Probe()
-	first := readRequest(t, s, peer)
+	readRequest(t, s, peer)
 	awaitProbes(t, events, 1)
 	s.Probe()
-	if again := readRequest(t, s, peer); !bytes.Equal(again, first) {
-		t.Error("the probe sent something other than the outstanding request")
-	}
 	awaitProbes(t, events, 2)
-	if got := events.recorded(); !slices.Contains(got, "ike.probe > action=retransmission message_id=0") {
-		t.Errorf("the session recorded %q, want the retransmission it sent", got)
+	if got := peerReads(t, peer, quietPeriod); len(got) != 0 {
+		t.Errorf("the probe sent %d datagrams of the outstanding request", len(got))
+	}
+	if got := events.recorded(); !slices.Contains(got, "ike.probe > action=outstanding message_id=0") {
+		t.Errorf("the session recorded %q, want the request outstanding reported", got)
 	}
 }
 
-// a probe of an unchanged cut spends one send without moving its deadline, and a spent cut takes no more
-func TestProbeResendsWithinBudgetWithoutMovingDeadline(t *testing.T) {
-	bubble.Run(testProbeResendsWithinBudgetWithoutMovingDeadline)(t)
+// probes of an unchanged cut leave the request as it was: no send, the same count and the same deadline
+func TestProbeLeavesTheOutstandingRequestAsItWas(t *testing.T) {
+	bubble.Run(testProbeLeavesTheOutstandingRequestAsItWas)(t)
 }
 
-func testProbeResendsWithinBudgetWithoutMovingDeadline(t *testing.T) {
+func testProbeLeavesTheOutstandingRequestAsItWas(t *testing.T) {
 	s, peer, _ := probedSession(t)
 	pending, err := s.startLiveness()
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := readRequest(t, s, peer)
+	readRequest(t, s, peer)
 	deadline := pending.deadline
 	for range maxRetransmits - 1 {
 		if probed, err := s.probe(pending, false); err != nil || probed != pending {
 			t.Fatalf("a probe with a request outstanding answered %v, another request %v", err, probed != pending)
 		}
-		if again := readRequest(t, s, peer); !bytes.Equal(again, first) {
-			t.Fatal("a probe sent something other than the outstanding request")
-		}
-	}
-	if _, err := s.probe(pending, false); err != nil {
-		t.Fatal(err)
 	}
 	if got := peerReads(t, peer, time.Millisecond); len(got) != 0 {
-		t.Errorf("the spent cut sent %d more datagrams", len(got))
+		t.Errorf("the probes sent %d datagrams", len(got))
 	}
-	if pending.sent != maxRetransmits || pending.attempts != maxRetransmits || !pending.deadline.Equal(deadline) {
-		t.Errorf("probes left %d sends and %d attempts due at %s, want %d due at %s",
-			pending.sent, pending.attempts, pending.deadline, maxRetransmits, deadline)
+	if pending.sent != 1 || pending.attempts != 1 || !pending.deadline.Equal(deadline) {
+		t.Errorf("probes left %d sends and %d attempts due at %s, want 1 due at %s", pending.sent, pending.attempts, pending.deadline, deadline)
 	}
 }
 
@@ -4337,20 +4342,23 @@ func testProbeThatCannotBuildACheckEndsTheSession(t *testing.T) {
 	}
 }
 
-// probes spend an unanswered exchange's sends without extending its deadline
-func TestProbesSpendAnUnansweredExchangeBudget(t *testing.T) {
-	bubble.Run(testProbesSpendAnUnansweredExchangeBudget)(t)
+// probes leave an unanswered exchange its schedule, so it ends after its 5 sends at the end of its last wait
+func TestProbesLeaveAnUnansweredExchangeItsSchedule(t *testing.T) {
+	bubble.Run(testProbesLeaveAnUnansweredExchangeItsSchedule)(t)
 }
 
-func testProbesSpendAnUnansweredExchangeBudget(t *testing.T) {
+func testProbesLeaveAnUnansweredExchangeItsSchedule(t *testing.T) {
 	const first, every = 20 * time.Millisecond, 5 * time.Millisecond
 	events := &recorder{}
 	s := seamed(&Session{mux: unsendableMux(t), current: testContext(), requests: make(chan *localRequest), probes: make(chan struct{}, 1),
 		dpdEvery: time.Hour, retransmitAfter: first, events: events.record})
 	done := runSession(t, s)
 	stop := make(chan struct{})
+	var prober sync.WaitGroup
+	defer prober.Wait()
 	defer close(stop)
-	go func() {
+	start := time.Now()
+	prober.Go(func() {
 		tick := time.NewTicker(every)
 		defer tick.Stop()
 		for {
@@ -4361,11 +4369,14 @@ func testProbesSpendAnUnansweredExchangeBudget(t *testing.T) {
 			case <-tick.C:
 			}
 		}
-	}()
+	})
 	select {
 	case err := <-done:
 		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("unresponsive after %d attempts", maxRetransmits)) {
 			t.Errorf("the exchange ended with %v, want its send budget spent", err)
+		}
+		if took, want := time.Since(start), first*(1<<maxRetransmits-1); took != want {
+			t.Errorf("the exchange ended %s after its first send, want %s", took, want)
 		}
 	case <-time.After(answerBudget):
 		t.Fatal("probes kept an exchange the peer never answers alive")
@@ -4373,8 +4384,8 @@ func testProbesSpendAnUnansweredExchangeBudget(t *testing.T) {
 	if s.sendFailures != maxRetransmits {
 		t.Errorf("the exchange spent %d sends, want %d", s.sendFailures, maxRetransmits)
 	}
-	if !slices.Contains(events.recorded(), "ike.probe > action=retransmission message_id=0") {
-		t.Error("no probe spent a send of the outstanding exchange")
+	if slices.Contains(events.recorded(), "ike.probe > action=retransmission message_id=0") {
+		t.Error("a probe sent the outstanding exchange again")
 	}
 }
 

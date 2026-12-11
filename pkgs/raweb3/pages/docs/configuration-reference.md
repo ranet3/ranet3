@@ -610,7 +610,12 @@ reads the lists of `cap.crypto.ike` and `cap.crypto.esp` at each exchange.
 | -------- | ------- | ------- | ---------------------------------- |
 | `replay` | integer | `4096`  | ESP anti-replay window, in packets |
 
-- `replay` is at most 1048576. `0` turns replay checking off.
+- `replay` is at most 1048576. `0` turns replay checking off, and with it ESP no
+  longer proves the peer alive, since a copy of a packet would pass as fresh.
+  Only IKE does: a session sends a liveness check 10 seconds after the last
+  authenticated IKE however much ESP arrives, a request takes no longer schedule
+  from ESP, and a check takes no sixth send for ESP heard after its fifth, as
+  [IKE limits](design/limits.md#ike) gives.
 
 ### FIPS-only mode
 

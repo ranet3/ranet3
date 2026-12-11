@@ -86,7 +86,8 @@ func newECNSession(t *testing.T, c *Client, path string, child esp.ChildSA) *ecn
 	peer := netstack.NewPeer(path, func(int) (netstack.BatchSealer, error) { return nil, errors.New("this peer sends nothing") },
 		func([][]byte) error { return nil }, nil)
 	t.Cleanup(peer.Close)
-	session := &ecnSession{emit: c.inboundEmit(path, func() {}, peer), tunnel: &tunnel{replayWindow: 4096}, remote: remoteSA(t, child)}
+	session := &ecnSession{tunnel: &tunnel{replayWindow: 4096}, remote: remoteSA(t, child)}
+	session.emit = c.inboundEmit(path, func() {}, session.tunnel, peer)
 	if err := session.tunnel.install(child); err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +96,12 @@ func newECNSession(t *testing.T, c *Client, path string, child esp.ChildSA) *ecn
 
 // receive seals each of inner as the peer does, decrypts them as the session does and hands them to its emit beside outer, and returns each inner packet as the emit left it
 func (s *ecnSession) receive(t *testing.T, inner [][]byte, outer []inboundECN) [][]byte {
+	t.Helper()
+	return s.deliver(s.seal(t, inner), outer)
+}
+
+// seal seals each of inner as the peer does
+func (s *ecnSession) seal(t *testing.T, inner [][]byte) [][]byte {
 	t.Helper()
 	datagrams := make([][]byte, len(inner))
 	for i, p := range inner {
@@ -107,6 +114,11 @@ func (s *ecnSession) receive(t *testing.T, inner [][]byte, outer []inboundECN) [
 			t.Fatal(err)
 		}
 	}
+	return datagrams
+}
+
+// deliver decrypts datagrams as the session does and hands them to its emit beside outer, and returns each inner packet as the emit left it, nil for one it dropped
+func (s *ecnSession) deliver(datagrams [][]byte, outer []inboundECN) [][]byte {
 	results := s.tunnel.decryptBatch(datagrams, nil)
 	s.emit(results, outer, nil)
 	left := make([][]byte, len(results))

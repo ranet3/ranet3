@@ -1026,21 +1026,22 @@ message larger than the path goes in the fragments of
 threshold: the path MTU the host holds for the peer, or 1280 bytes for IPv6 and
 576 for IPv4 where the host knows none or a smaller one. `IKE_SA_INIT` always
 goes whole. A request that goes unanswered twice under a threshold above its
-family's floor steps to the floor at its next send, the schedule's or a probe's,
-as a move of the host's default or one of its addresses
-([moving hosts](../platforms.md#moving-hosts)) or `ranet3 debug probe` asks for
-one, and stays there until its exchange ends. A request too large to go whole at
-the floor is cut for it at the step, and its waits start over. A request that
-fits the floor whole, such as a liveness check, only moves its threshold and
-keeps its 5 sends over 62 seconds. The session's next exchange starts at the
-path's threshold again. A narrower hop that sends no ICMP message, or one beyond
-the interface on macOS, which reads only the interface's MTU, then delays each
-exchange whose request it drops by 6 seconds instead of failing it. An answer
-never steps down by itself. It is cut for the path's threshold at each send, and
-within the largest datagram of the peer's request in fragments, or of the repeat
-that draws it again, where that is smaller, never under the floor. A responder
-behind such a hop thereby follows the initiator's step, and the first answer to
-a request in fragments already fits the datagrams that request came in.
+family's floor steps to the floor at its next send, the schedule's, or a probe's
+where the step cuts it again, as a move of the host's default or one of its
+addresses ([moving hosts](../platforms.md#moving-hosts)) or `ranet3 debug probe`
+asks for one, and stays there until its exchange ends. A request too large to go
+whole at the floor is cut for it at the step, and its waits start over. A
+request that fits the floor whole, such as a liveness check, only moves its
+threshold and keeps the sends and waits the [IKE limits](#ike) give it. The
+session's next exchange starts at the path's threshold again. A narrower hop
+that sends no ICMP message, or one beyond the interface on macOS, which reads
+only the interface's MTU, then delays each exchange whose request it drops by 6
+seconds instead of failing it. An answer never steps down by itself. It is cut
+for the path's threshold at each send, and within the largest datagram of the
+peer's request in fragments, or of the repeat that draws it again, where that is
+smaller, never under the floor. A responder behind such a hop thereby follows
+the initiator's step, and the first answer to a request in fragments already
+fits the datagrams that request came in.
 
 ## One-sided kex reload
 
@@ -1104,40 +1105,41 @@ can configure are in
 
 ### IKE
 
-| Limit                                                  | Value                                                                                                                                                     | Past it                                                                                                                       |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Half-open SAs before a cookie                          | 32 in all, or 2 from 1 address, including concurrent requests                                                                                             | An `IKE_SA_INIT` without a valid cookie is answered with one (RFC 7296 section 2.6)                                           |
-| Half-open SAs                                          | 256 in all, 16 from 1 address                                                                                                                             | A further `IKE_SA_INIT` is dropped unanswered, and its sender retransmits                                                     |
-| Error answers sent in the clear                        | 256 at once, then 32 a second, for the whole node                                                                                                         | A further one is not sent, and at most 1 log line every minute counts those held back                                         |
-| Responder handshake                                    | 30 seconds until it answers an authenticated `IKE_AUTH`                                                                                                   | The handshake is abandoned                                                                                                    |
-| `IKE_INTERMEDIATE` exchanges in a handshake            | 1 where the chosen kex entry joins an additional key exchange, 0 otherwise                                                                                | A further one, or an `IKE_AUTH` ahead of it, is answered `INVALID_SYNTAX` and the handshake ends                              |
-| Wait for a peer's `IKE_FOLLOWUP_KE`                    | 62 seconds from this end's answer to the rekey's `CREATE_CHILD_SA`                                                                                        | The peer's rekey is dropped, and its `IKE_FOLLOWUP_KE` is answered `STATE_NOT_FOUND`                                          |
-| Rekeys in a row answered `STATE_NOT_FOUND`             | 3                                                                                                                                                         | The IKE SA is deleted, and the session ends, where no SA of the peer's chained rekey is held                                  |
-| Canceled dial's wait for its `IKE_AUTH` answer         | 2 seconds                                                                                                                                                 | The dial ends, and a peer whose answer is late keeps its session until liveness fails                                         |
-| Sends of a request not cut again                       | 5, waiting 2, 4, 8, 16 and 32 seconds after each                                                                                                          | The exchange fails after 62 seconds, and its IKE SA is deemed failed                                                          |
-| Sends while the peer's other traffic continues         | 20, about 9 minutes in all                                                                                                                                | The exchange fails, and its IKE SA is deemed failed though the peer's ESP still arrives                                       |
-| Silence before a liveness check                        | No exchange, and the check not [held back](../development/debug.md#commands): 10 seconds after authenticated IKE, 10 to 20 after ESP                      | The session sends a check, declaring a silent peer dead after 72 to 82 seconds of silence                                     |
-| Live session                                           | 20 seconds since the peer's last authenticated IKE, 20 to 30 seconds since its last ESP                                                                   | The session no longer counts as live                                                                                          |
-| Reconnect delay                                        | 10 seconds                                                                                                                                                | A dialer whose session ended waits this long before it dials again                                                            |
-| Dial failures logged before a wait                     | 1 every 10 minutes, or 1 a minute while the reason changes                                                                                                | A further one is logged at debug as `peer dial failed again`. After a session that holds the path, the next failure is logged |
-| Wait after a dial the host has no route for            | 10 seconds, doubling after each such dial in a row up to 1 minute                                                                                         | A dialer waits this long before it dials again, unless [woken](../platforms.md#moving-hosts)                                  |
-| Sends of the Delete that ends an IKE SA                | 2, waiting 2 and 4 seconds after each                                                                                                                     | The IKE SA is deemed failed after 6 seconds                                                                                   |
-| SA lifetime                                            | `cap.crypto.rekey.child` and `cap.crypto.rekey.ike`                                                                                                       | A Child SA goes unused and an IKE SA starts only its Delete, and with no rekey the IKE SA is deleted                          |
-| `TEMPORARY_FAILURE` answers on 1 IKE SA                | 5 minutes with no rekey of either SA completed by either end                                                                                              | The IKE SA is deleted, and the session ends                                                                                   |
-| Peer rekeys                                            | 1 per second for each kind of SA                                                                                                                          | A faster rekey is answered `TEMPORARY_FAILURE`                                                                                |
-| Replaced Child SA awaiting the peer's Delete           | up to 30 seconds, then this end deletes it                                                                                                                | Every Child SA rekey in either direction, and a peer's IKE SA rekey, is refused meanwhile                                     |
-| Replaced IKE SA awaiting the peer's Delete             | up to 2 minutes after this end replaced it, and no longer than its lifetime, or as long as it keeps an answer for the peer's resends                      | It is dropped, and a later rekey of the current IKE SA, the peer's or this end's, drops it sooner                             |
-| Answer kept for the peer's resends of its IKE SA rekey | 1 a session, up to the later of 542 seconds after it went out and 2 minutes after this end replaced the IKE SA, and no longer than that IKE SA's lifetime | A resend draws nothing                                                                                                        |
-| Peer's IKE SA of a crossing rekey                      | as long as this end's own rekey of the same IKE SA runs, then up to 2 minutes, and no longer than its lifetime                                            | Dropped. A peer's IKE SA rekey draws `TEMPORARY_FAILURE` while held. [Crossing rekeys](protocol-deviations.md#rekeying)       |
-| Replaced IKE SA past this end's lost Delete            | the earlier of its lifetime and 2 minutes after the rekey, answering requests, or as long as it keeps an answer for the peer's resends                    | It is dropped, and a later rekey of the current IKE SA, the peer's or this end's, drops it sooner                             |
-| Messages in reassembly                                 | 1 for each direction of an IKE SA, beside the repeats below                                                                                               | A fragment of another message drops the fragments held                                                                        |
-| Fragments of 1 message in reassembly                   | 16 KiB of charged datagrams, descriptor capacity and map storage                                                                                          | The IKE SA ends, and a dial fails                                                                                             |
-| Alias data with the largest AUTH of `IKE_AUTH`         | 11383 octets with an `ip4` endpoint, 13651 without, which a request reassembles within at the floor                                                       | The start or reload is refused                                                                                                |
-| Wait for the rest of a message's fragments             | 62 seconds from the first fragment of its cut                                                                                                             | The fragments held are dropped                                                                                                |
-| Answers to the peer's repeats of 1 request             | 20 from the origin, the session's stored peer endpoint defined below, and 20 from all other addresses together                                            | A further repeat from there draws nothing                                                                                     |
-| Other addresses repeating 1 request                    | 4, each with a credit of the bytes it sent repeating it                                                                                                   | A newcomer takes the place of the one heard from least recently                                                               |
-| Received IKE datagram                                  | 65,532 octets, after the non-ESP marker                                                                                                                   | The receive buffer cannot retain more                                                                                         |
-| Decoded payload descriptors of 1 datagram              | 524,032 octets on 64-bit builds                                                                                                                           | The datagram cannot carry another payload header                                                                              |
+| Limit                                                             | Value                                                                                                                                                     | Past it                                                                                                                       |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Half-open SAs before a cookie                                     | 32 in all, or 2 from 1 address, including concurrent requests                                                                                             | An `IKE_SA_INIT` without a valid cookie is answered with one (RFC 7296 section 2.6)                                           |
+| Half-open SAs                                                     | 256 in all, 16 from 1 address                                                                                                                             | A further `IKE_SA_INIT` is dropped unanswered, and its sender retransmits                                                     |
+| Error answers sent in the clear                                   | 256 at once, then 32 a second, for the whole node                                                                                                         | A further one is not sent, and at most 1 log line every minute counts those held back                                         |
+| Responder handshake                                               | 30 seconds until it answers an authenticated `IKE_AUTH`                                                                                                   | The handshake is abandoned                                                                                                    |
+| `IKE_INTERMEDIATE` exchanges in a handshake                       | 1 where the chosen kex entry joins an additional key exchange, 0 otherwise                                                                                | A further one, or an `IKE_AUTH` ahead of it, is answered `INVALID_SYNTAX` and the handshake ends                              |
+| Wait for a peer's `IKE_FOLLOWUP_KE`                               | 62 seconds from this end's answer to the rekey's `CREATE_CHILD_SA`                                                                                        | The peer's rekey is dropped, and its `IKE_FOLLOWUP_KE` is answered `STATE_NOT_FOUND`                                          |
+| Rekeys in a row answered `STATE_NOT_FOUND`                        | 3                                                                                                                                                         | The IKE SA is deleted, and the session ends, where no SA of the peer's chained rekey is held                                  |
+| Canceled dial's wait for its `IKE_AUTH` answer                    | 2 seconds                                                                                                                                                 | The dial ends, and a peer whose answer is late keeps its session until liveness fails                                         |
+| Sends of a request not cut again                                  | 5, waiting 2, 4, 8, 16 and 32 seconds after each                                                                                                          | The exchange fails after 62 seconds, and its IKE SA is deemed failed, unless one of the next 2 rows applies                   |
+| Sends while the peer's other traffic continues                    | 20, about 9 minutes in all                                                                                                                                | The exchange fails, and its IKE SA is deemed failed though the peer's ESP still arrives                                       |
+| Check or `INVALID_SPI` notify hearing the peer after its 5th send | 6, the sixth at the fifth's deadline, waiting 2 seconds after it                                                                                          | It fails after 64 seconds, 2 to 34 after the proof that earned the sixth send, and its IKE SA is deemed failed                |
+| Silence before a liveness check                                   | No exchange, and the check not [held back](../development/debug.md#commands): 10 seconds after authenticated IKE, 10 to 20 after ESP                      | The session sends a check, declaring a silent peer dead after 72 to 82 seconds of silence                                     |
+| Live session                                                      | 20 seconds since the peer's last authenticated IKE, 20 to 30 seconds since its last ESP                                                                   | The session no longer counts as live                                                                                          |
+| Reconnect delay                                                   | 10 seconds                                                                                                                                                | A dialer whose session ended waits this long before it dials again                                                            |
+| Dial failures logged before a wait                                | 1 every 10 minutes, or 1 a minute while the reason changes                                                                                                | A further one is logged at debug as `peer dial failed again`. After a session that holds the path, the next failure is logged |
+| Wait after a dial the host has no route for                       | 10 seconds, doubling after each such dial in a row up to 1 minute                                                                                         | A dialer waits this long before it dials again, unless [woken](../platforms.md#moving-hosts)                                  |
+| Sends of the Delete that ends an IKE SA                           | 2, waiting 2 and 4 seconds after each                                                                                                                     | The IKE SA is deemed failed after 6 seconds                                                                                   |
+| SA lifetime                                                       | `cap.crypto.rekey.child` and `cap.crypto.rekey.ike`                                                                                                       | A Child SA goes unused and an IKE SA starts only its Delete, and with no rekey the IKE SA is deleted                          |
+| `TEMPORARY_FAILURE` answers on 1 IKE SA                           | 5 minutes with no rekey of either SA completed by either end                                                                                              | The IKE SA is deleted, and the session ends                                                                                   |
+| Peer rekeys                                                       | 1 per second for each kind of SA                                                                                                                          | A faster rekey is answered `TEMPORARY_FAILURE`                                                                                |
+| Replaced Child SA awaiting the peer's Delete                      | up to 30 seconds, then this end deletes it                                                                                                                | Every Child SA rekey in either direction, and a peer's IKE SA rekey, is refused meanwhile                                     |
+| Replaced IKE SA awaiting the peer's Delete                        | up to 2 minutes after this end replaced it, and no longer than its lifetime, or as long as it keeps an answer for the peer's resends                      | It is dropped, and a later rekey of the current IKE SA, the peer's or this end's, drops it sooner                             |
+| Answer kept for the peer's resends of its IKE SA rekey            | 1 a session, up to the later of 542 seconds after it went out and 2 minutes after this end replaced the IKE SA, and no longer than that IKE SA's lifetime | A resend draws nothing                                                                                                        |
+| Peer's IKE SA of a crossing rekey                                 | as long as this end's own rekey of the same IKE SA runs, then up to 2 minutes, and no longer than its lifetime                                            | Dropped. A peer's IKE SA rekey draws `TEMPORARY_FAILURE` while held. [Crossing rekeys](protocol-deviations.md#rekeying)       |
+| Replaced IKE SA past this end's lost Delete                       | the earlier of its lifetime and 2 minutes after the rekey, answering requests, or as long as it keeps an answer for the peer's resends                    | It is dropped, and a later rekey of the current IKE SA, the peer's or this end's, drops it sooner                             |
+| Messages in reassembly                                            | 1 for each direction of an IKE SA, beside the repeats below                                                                                               | A fragment of another message drops the fragments held                                                                        |
+| Fragments of 1 message in reassembly                              | 16 KiB of charged datagrams, descriptor capacity and map storage                                                                                          | The IKE SA ends, and a dial fails                                                                                             |
+| Alias data with the largest AUTH of `IKE_AUTH`                    | 11383 octets with an `ip4` endpoint, 13651 without, which a request reassembles within at the floor                                                       | The start or reload is refused                                                                                                |
+| Wait for the rest of a message's fragments                        | 62 seconds from the first fragment of its cut                                                                                                             | The fragments held are dropped                                                                                                |
+| Answers to the peer's repeats of 1 request                        | 20 from the origin, the session's stored peer endpoint defined below, and 20 from all other addresses together                                            | A further repeat from there draws nothing                                                                                     |
+| Other addresses repeating 1 request                               | 4, each with a credit of the bytes it sent repeating it                                                                                                   | A newcomer takes the place of the one heard from least recently                                                               |
+| Received IKE datagram                                             | 65,532 octets, after the non-ESP marker                                                                                                                   | The receive buffer cannot retain more                                                                                         |
+| Decoded payload descriptors of 1 datagram                         | 524,032 octets on 64-bit builds                                                                                                                           | The datagram cannot carry another payload header                                                                              |
 
 The second row holds even for a request with a valid cookie. More than 16 nodes
 behind 1 NAT that restart at once therefore wait for their retransmissions.
@@ -1264,24 +1266,24 @@ at most 20 times in each exchange, the bound on the sends of 1 request that
 RANet3 counts, and where it is not held to it a repeat from there draws the
 answer on the request whole as it came or on its fragment 1. Every counted
 repeat of a peer that resends as RANet3 does is answered, the 7 sends of a
-request that the step cuts for its family's floor among them. A probe's resend
-of an unchanged cut spends a send without moving its retransmission deadline. An
-exhausted probe sends nothing, so no request can exceed 20 sends. From any other
-address and port, only the request whole as it came, or the whole set of its
-fragments from there reassembled to the request's content, draws the answer,
-which goes there. It draws it only within the bytes that address sent repeating
-the request in the exchange, each datagram counted with its IP header, UDP
-header and Non-ESP Marker. Each answer there spends its datagrams as that send
-cuts them. An answer the credit does not cover draws nothing, a later repeat
-adds to the credit, and the answer spends that address's credit alone and
-nothing of the origin's 20. The other addresses together draw at most 20 answers
-in each exchange, since a credit bounds the bytes of the answers and not their
-number. The exchange keeps such a credit, with that address's repeat in
-fragments, for at most 4 addresses besides the origin, whose credit never takes
-one of their places. A newcomer past them takes the place of the one whose last
-datagram came least recently, and the exchange forgets them all at the next one.
-A repeat of an exchange's request draws nothing once the next exchange's request
-is answered, the `IKE_SA_INIT` request's once the first `IKE_INTERMEDIATE` is.
+request that the step cuts for its family's floor among them. A probe sends no
+unchanged cut, and a cut again only within the 20 sends, so no request can
+exceed 20 sends. From any other address and port, only the request whole as it
+came, or the whole set of its fragments from there reassembled to the request's
+content, draws the answer, which goes there. It draws it only within the bytes
+that address sent repeating the request in the exchange, each datagram counted
+with its IP header, UDP header and Non-ESP Marker. Each answer there spends its
+datagrams as that send cuts them. An answer the credit does not cover draws
+nothing, a later repeat adds to the credit, and the answer spends that address's
+credit alone and nothing of the origin's 20. The other addresses together draw
+at most 20 answers in each exchange, since a credit bounds the bytes of the
+answers and not their number. The exchange keeps such a credit, with that
+address's repeat in fragments, for at most 4 addresses besides the origin, whose
+credit never takes one of their places. A newcomer past them takes the place of
+the one whose last datagram came least recently, and the exchange forgets them
+all at the next one. A repeat of an exchange's request draws nothing once the
+next exchange's request is answered, the `IKE_SA_INIT` request's once the first
+`IKE_INTERMEDIATE` is.
 [RFC 7296 section 2.1](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.1)
 keeps an answer until a request numbered its own plus the window or larger
 comes, and
@@ -1372,34 +1374,43 @@ row for it gives how long a resend still draws it, and the first answer that
 arrives settles that rekey as an answer in time would. Otherwise a RANet3 end
 ends its session when that request fails, after the scheduled sends the next
 paragraph gives a request: 62 seconds after its first send, or 68 where the step
-to its family's floor cuts it again, with no forced probe or path MTU fall
-during it and no authenticated traffic keeping the peer alive at the deadline
-after the fifth send of its last cut. A fall of the path MTU or such traffic can
-carry it later, up to 20 sends. So a party on the path that drops what the moved
-end sends on the old IKE SA until that end drops it, or until the other end's
-request fails where that comes first, ends the session at that failure.
+to its family's floor cuts it again, with no path MTU fall during it and no
+authenticated traffic keeping the peer alive at the deadline after the fifth
+send of its last cut. A fall of the path MTU or such traffic can carry it later,
+up to 20 sends. So a party on the path that drops what the moved end sends on
+the old IKE SA until that end drops it, or until the other end's request fails
+where that comes first, ends the session at that failure.
 
-The 5 scheduled sends of a request are those of 1 cut without a forced probe. A
-request that steps to its family's floor from a threshold above it, and is too
-large to go whole there, is cut for the floor at the step as
+The 5 scheduled sends of a request are those of 1 cut. A request that steps to
+its family's floor from a threshold above it, and is too large to go whole
+there, is cut for the floor at the step as
 [paths under 1280 bytes](#paths-under-1280-bytes) describes. It is sent 7 times,
-at 0, 2, 6, 8, 12, 20 and 36 seconds, and fails after 68 seconds without a
-forced probe. A request whose threshold is already the floor takes no step. That
-covers an IPv6 path of 1280 bytes, an IPv4 path of 576 and a path whose MTU the
-host cannot read. Such a request, where it is too large to go whole, is cut for
-the floor at its first send, and keeps its 5 sends over 62 seconds without
-forced probes. Each cut again for a path MTU that fell starts its waits over, up
-to 20 sends, which bound all sends of every request, including forced probes. A
-probe that resends an unchanged cut spends a send without moving its deadline,
-so 5 sends before the first deadline can fail the request then. After the fifth
-send of a cut, an unanswered request can continue toward the 20-send limit only
-if authenticated traffic keeps the peer alive at the retransmission deadline. A
-fresh authenticated IKE message counts at receipt where the session follows it,
-as [endpoint updates](protocol-deviations.md#endpoint-updates) gives, and ESP
+at 0, 2, 6, 8, 12, 20 and 36 seconds, and fails after 68 seconds. A request
+whose threshold is already the floor takes no step. That covers an IPv6 path of
+1280 bytes, an IPv4 path of 576 and a path whose MTU the host cannot read. Such
+a request, where it is too large to go whole, is cut for the floor at its first
+send, and keeps its 5 sends over 62 seconds. Each cut again for a path MTU that
+fell starts its waits over, up to 20 sends, which bound all sends of every
+request, a probe's included. A probe, from a move of the host's default or one
+of its addresses or from `ranet3 debug probe`, and the start of a close send
+nothing of a request's unchanged cut. Its sends keep the schedule, each wait
+twice the one before, as
+[RFC 7296 section 2.4](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)
+has retransmission times "increase exponentially", and a probe sends a request
+at once only where it goes cut again. After the fifth send of a cut, an
+unanswered request that can take the longer schedule continues toward the
+20-send limit only if authenticated traffic keeps the peer alive at the
+retransmission deadline. A fresh authenticated IKE message counts at receipt
+where the session follows it, as
+[endpoint updates](protocol-deviations.md#endpoint-updates) gives, and ESP
 counts when the session takes it in on its next pass, at most one liveness
 interval later while a request is outstanding and sooner if another event wakes
-the loop. At the deadline, the latest such receipt or intake must be less than
-the liveness interval of 10 seconds old. For ESP alone, a packet less than 10
+the loop. ESP counts only while the Child SA's replay window is on, since with
+`cap.crypto.replay` at 0 a copy of a packet would pass as fresh, as
+[RFC 7296 section 2.4](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)
+asks of proof. Only IKE then proves the peer, for the table's ESP figures as
+well. At the deadline, the latest such receipt or intake must be less than the
+liveness interval of 10 seconds old. For ESP alone, a packet less than 10
 seconds old therefore always qualifies, one at least 20 seconds old never does,
 and between those ages it qualifies only if its intake is less than 10 seconds
 old at the deadline. A steady flow with gaps shorter than one interval cannot
@@ -1408,11 +1419,24 @@ the 20-send limit and the IKE SA's lifetime still end it. The exchange holds the
 only outstanding request this end allows. Rekeys, Deletes and liveness checks
 wait until it ends. A liveness check, an `INVALID_SPI` notify and a Delete of an
 IKE SA never take the longer schedule, and neither does an exchange still
-outstanding when its IKE SA reaches its lifetime. A request on the session's
-current IKE SA waits behind the Delete of a replaced or redundant IKE SA for no
-more than the sends the table gives that Delete. Behind a liveness check left on
-an IKE SA the peer rekeyed, it waits for that check's 5 sends, up to 62 seconds,
-unless the peer's Delete of that IKE SA ends the check first.
+outstanding when its IKE SA reaches its lifetime. A liveness check or an
+`INVALID_SPI` notify on the session's current IKE SA sends once more at its
+deadline where the peer proved alive on that IKE SA after its fifth send, by a
+fresh authenticated IKE message on it at its receipt or by ESP of its Child SAs
+at the time the session noted the packet, not when the loop took it in, under a
+replay window. A message on a replaced IKE SA the session still holds does not
+count. The check then waits 2 seconds, as a first send does, for the answer a
+peer that took an earlier send keeps. So it fails 64 seconds after its first
+send where no answer comes within those 2 seconds, a late or lost one included.
+That is 2 to 34 seconds after the proof that earned the send, and proof that
+arrives in that last wait earns no further send, so the session can end at any
+moment after it. It takes that send once, and not while the session holds its
+liveness checks back as [`debug probe`](../development/debug.md#commands) lists.
+A request on the session's current IKE SA waits behind the Delete of a replaced
+or redundant IKE SA for no more than the sends the table gives that Delete.
+Behind a liveness check left on an IKE SA the peer rekeyed, it waits for that
+check's 5 sends, up to 62 seconds, unless the peer's Delete of that IKE SA ends
+the check first.
 
 Every Delete of an IKE SA has the sends of the table's row for it, since a peer
 that took it has deleted the SA and ignores a resend, as
@@ -1426,19 +1450,50 @@ of an IKE SA whose PRF a reload left out, as
 [reloading](../reloading.md#capcrypto) describes, and of a node closing a
 session. A session whose dataplane refuses its first Child SA has not started to
 run, and sends its Delete once without waiting for an answer. The session's own
-Delete waits for an exchange already out. Once the IKE SA starts to close, that
-exchange takes its next send at once where it has one left, and the session
-takes no request but a Delete of an IKE SA and starts no liveness check, as
+Delete waits for an exchange already out, which keeps its schedule. Once the IKE
+SA starts to close, that exchange takes no send early, and the session takes no
+request but a Delete of an IKE SA and starts no liveness check, as
 [`debug probe`](../development/debug.md#commands) lists. A rekey under way then
 stops at its next request, unless that request is its Delete of the IKE SA it
 replaced or of a redundant one, which still goes, since
 [RFC 7296 section 2.8](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.8)
-makes it the last request on that SA. The session's Delete follows the answer to
-that send, or to the rekey's Delete where one goes. A node closing a session, as
-at shutdown, waits 2 seconds for its Delete to be answered. Once a Delete of the
-session's IKE SA has gone out, whoever sent it, the session starts no other
-request or liveness check on that IKE SA, and sends no Delete of its own when it
-then ends.
+makes it the last request on that SA. The session's Delete follows that
+exchange's answer or end, or the rekey's Delete where one goes. A node closing a
+session, as at shutdown, waits 2 seconds for its Delete to be answered, or,
+where its Delete is unanswered with its second send still to come, until that
+send and 1 second more, about 3 seconds. Where the Delete still waits behind an
+exchange then, and that exchange has a send left and has gone out fewer than 5
+times, the node waits on until that exchange's next scheduled send and 1 second
+more, at most 17 seconds past the 2. Where it waits behind the rekey's Delete of
+the IKE SA it replaced or of a redundant one, the node waits until that Delete
+ends, 6 seconds after its first send, and 1 second more, whether or not its
+second send went, since a peer that took it answers none of its resends and only
+its end lets the session's Delete go.
+[RFC 7296 section 2.4](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)
+has an endpoint send a Delete "unless the other endpoint is no longer
+responding", and an exchange still on its schedule shows nothing of the peer
+yet. Its answer frees the window, and the Delete goes and is answered within
+that second. An exchange that has gone out 5 times unanswered, in its last wait
+or past its fifth send while the peer's traffic keeps it going, shows the peer
+no longer responding, and the node closes the session without its Delete. That
+holds for every close: a shutdown, whose sessions close in parallel, so that
+closing them takes 19 seconds at most and only then, inside the stop timeout
+[the service units](../service.md#the-nixos-unit) give, a replacement, a peer
+removed from the configuration, closed by the operator or revoked, and a
+handshake that finishes as the node stops. A RANet3 peer resolves a replacement
+by the rule both ends share and ends the old session itself, and after a restart
+this node's first IKE SA to it carries `INITIAL_CONTACT`, which ends the old one
+once the peer takes the new session. Otherwise a RANet3 peer with the default
+timers keeps an IKE SA closed without a Delete until its own liveness check
+fails, 72 to 82 seconds after it last heard this node, as the table gives. An
+independent peer keeps it as its configuration says, up to the SA's lifetime
+where it runs no liveness check, as after this node crashed. This node sends no
+`INVALID_IKE_SPI`. It reports `INVALID_SPI` for ESP on a closed SA's SPI only
+over another session to the same address of the peer that has no request of its
+own outstanding, from 10 seconds after the close and at most once every 10
+seconds for the whole node. Once a Delete of the session's IKE SA has gone out,
+whoever sent it, the session starts no other request or liveness check on that
+IKE SA, and sends no Delete of its own when it then ends.
 
 An `INVALID_SYNTAX`, sent or received, ends the IKE SA it came on at once and
 without a Delete. On the session's current IKE SA the session ends, and the node

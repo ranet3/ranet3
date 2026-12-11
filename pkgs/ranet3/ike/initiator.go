@@ -190,6 +190,11 @@ type Session struct {
 	requests      chan *localRequest
 	// probes holds at most the one probe Run has not acted on
 	probes chan struct{}
+	// nextSendAsks are the replies NextScheduledSend waits on and Run has yet to give, under nextSendMu, under which Run's end also sets serving false
+	nextSendMu   sync.Mutex
+	nextSendAsks []chan nextSend
+	// asked wakes Run for an ask, and holds at most one wake Run has not acted on
+	asked chan struct{}
 	// childRekeyEnded holds at most the one end of a Child SA rekey Run has not looked at, since Run settles every one on the Child SA schedule and one running at the Child SA's lifetime decides whether the IKE SA closes
 	childRekeyEnded chan struct{}
 	// childSpent holds at most the one report of a spent Child SA Run has not looked at, and spentSAs names each spent SA under an SPI the session still holds
@@ -641,6 +646,7 @@ func newSession(mux *transport.Mux, hub *transport.Hub, current *ikeContext, tim
 		current:           current,
 		requests:          make(chan *localRequest, 1),
 		probes:            make(chan struct{}, 1),
+		asked:             make(chan struct{}, 1),
 		childRekeyEnded:   make(chan struct{}, 1),
 		childSpent:        make(chan struct{}, 1),
 		childFailed:       make(chan error, 1),

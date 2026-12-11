@@ -2037,9 +2037,9 @@ func testFollowupIsResentUntilAnsweredAndALateStateNotFoundIsNotCounted(t *testi
 	awaitRecorded(t, events, "ike.sa.closed > sa=ike reason=state not found")
 }
 
-// an answer is late where its request went out at or past the request's lateFrom, a probe's resend among the sends, and not where every send came before it
+// an answer is late where its request went out at or past the request's lateFrom, and not where every send came before it
 func TestAnswerAfterASendPastLateFromIsLate(t *testing.T) {
-	for name, probed := range map[string]bool{"every send before lateFrom": false, "a probe's resend past lateFrom": true} {
+	for name, resent := range map[string]bool{"every send before lateFrom": false, "a send of the backoff past lateFrom": true} {
 		t.Run(name, bubble.Run(func(t *testing.T) {
 			s, _, _ := probedSession(t)
 			ctx := s.current
@@ -2048,12 +2048,10 @@ func TestAnswerAfterASendPastLateFromIsLate(t *testing.T) {
 				t.Fatal(err)
 			}
 			pending.lateFrom = pending.lastSent.Add(time.Nanosecond)
-			if probed {
-				// the probe's resend goes out at lateFrom, which the clock reaches only by moving
+			if resent {
+				// the backoff's send goes out at lateFrom, which the clock reaches only by moving
 				time.Sleep(time.Nanosecond)
-				if _, err := s.probe(pending, false); err != nil {
-					t.Fatal(err)
-				}
+				s.sendPending(pending)
 			}
 			result := pending.result
 			answer, err := EncryptMessage(ctx.suite, ctx.sker, Header{SPIInitiator: ctx.spiI, SPIResponder: ctx.spiR, ExchangeType: IKE_FOLLOWUP_KE, Flags: FlagResponse, MessageID: pending.msgID}, nil, notifyAnswer(N_STATE_NOT_FOUND))
@@ -2063,8 +2061,8 @@ func TestAnswerAfterASendPastLateFromIsLate(t *testing.T) {
 			if !s.dispatch(answer, s.mux.Endpoint(), &pending) || pending != nil {
 				t.Fatal("the answer was not taken")
 			}
-			if got := <-result; got.late != probed {
-				t.Errorf("the answer is late %v, want %v", got.late, probed)
+			if got := <-result; got.late != resent {
+				t.Errorf("the answer is late %v, want %v", got.late, resent)
 			}
 		}))
 	}

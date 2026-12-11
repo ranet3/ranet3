@@ -93,7 +93,7 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 	// without a Delete the peer sends into a dead SPI until its own liveness check gives up
 	defer c.tellDropped(ctx, sessionName, sess)
 
-	emit := c.inboundEmit(sessionName, sess.NoteTraffic, peer)
+	emit := c.inboundEmit(sessionName, sess.NoteTraffic, tunnel, peer)
 	results := make(chan sessionResult, 2)
 	go func() { results <- sessionResult{ikeControl, sess.Run(ctx)} }()
 	go func() {
@@ -125,7 +125,14 @@ func (e *servedEnd) Unwrap() error { return e.err }
 
 // inboundEmit is the emit of the session at path, which receiveESP calls on one goroutine with each batch of results in receive order
 // beside the outer ECN field of each, nil when every one arrived Not-ECT, and the hold on the storage they lie in, the delivery of the batches their datagrams were received in
-func (c *Client) inboundEmit(path string, noteTraffic func(), peer *netstack.Peer) func([]inboundDecrypted, []inboundECN, netstack.Hold) {
+// noteTraffic proves the peer alive to the session for each packet that passes its checks, only where tunnel's replay window, fixed when its SA was set up, is on
+// RFC 7296 section 2.4: "Receipt of a fresh cryptographically protected message on an IKE SA or any of its Child SAs ensures liveness of the IKE SA and all of its Child SAs."
+// a packet is fresh only where the window refuses a copy of it, so with cap.crypto.replay at 0 no ESP proves the peer, and only IKE, whose Message IDs refuse a copy, does
+// a copy the window refuses fails its Frame and is dropped before it proves anything
+func (c *Client) inboundEmit(path string, noteTraffic func(), tunnel *tunnel, peer *netstack.Peer) func([]inboundDecrypted, []inboundECN, netstack.Hold) {
+	if tunnel.replayWindow == 0 {
+		noteTraffic = func() {}
+	}
 	var frames [][]byte
 	var ecn sessionECN
 	return func(results []inboundDecrypted, outer []inboundECN, hold netstack.Hold) {
@@ -418,22 +425,42 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 // closeSession tells the peer the SA is gone and then drops it, whether or not
 // the Delete was answered.
 func closeSession(sess *ike.Session) {
+	waitDelete(sess.DeleteIKE, sess.Mux().Done(), sess.NextScheduledSend)
+	_ = sess.Mux().Close()
+	// as at the end of serveSession, no key under the mux's SPIs is reachable once it closed
+	sess.Mux().ReleaseESP()
+}
+
+// waitDelete runs del, a session's DeleteIKE, and waits deleteGrace for it to return, closed ending a del that failed
+// RFC 7296 section 2.4: "In this case, an IKE endpoint SHOULD send a Delete payload indicating that it has closed the IKE SA unless the other endpoint is no longer responding."
+// a Delete waits behind the request outstanding, and one that next reports, with a send left and fewer than 5 sends, shows nothing of the peer yet
+// so the wait goes on past the grace to that send and deleteAnswerMargin more, for its answer and the Delete's, at most deleteWaitCap
+// one past its fifth send has gone unanswered 5 times, the peer no longer responding, and the close goes on without its Delete
+func waitDelete(del func() error, closed <-chan struct{}, next func(until time.Time) (time.Time, bool)) {
 	done := make(chan struct{})
 	timer := time.NewTimer(deleteGrace)
 	defer timer.Stop()
 	go func() {
 		defer close(done)
-		if err := sess.DeleteIKE(); err != nil {
-			<-sess.Mux().Done()
+		if err := del(); err != nil {
+			<-closed
 		}
 	}()
 	select {
 	case <-done:
+		return
 	case <-timer.C:
 	}
-	_ = sess.Mux().Close()
-	// as at the end of serveSession, no key under the mux's SPIs is reachable once it closed
-	sess.Mux().ReleaseESP()
+	capped := time.Now().Add(deleteWaitCap)
+	at, ok := next(capped)
+	if !ok {
+		return
+	}
+	timer.Reset(min(max(time.Until(at), 0)+deleteAnswerMargin, time.Until(capped)))
+	select {
+	case <-done:
+	case <-timer.C:
+	}
 }
 
 // liveSessionView is one entry of the set, copied out so that a caller reads
@@ -703,8 +730,8 @@ func (s *sessionSet) startProbe(live liveSessionView) {
 
 // closeAll tells every live peer the session is ending and drops it, and shuts
 // the set so nothing can be adopted behind the sweep. Each is closed in
-// parallel, so one unreachable peer costs deleteGrace rather than deleteGrace
-// per peer.
+// parallel, so one unreachable peer costs at most deleteGrace and
+// deleteWaitCap rather than that per peer.
 // it reports the paths it closed, sorted
 func (s *sessionSet) closeAll() []string {
 	s.mu.Lock()

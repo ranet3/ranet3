@@ -842,8 +842,8 @@ func testFragmentedFollowupNamesItsExchange(t *testing.T) {
 	}
 }
 
-// a probe after the path MTU fell sends the request cut again and restarts its backoff
-// a probe under the same cut still spends a send but leaves the deadline unchanged
+// a probe after the path MTU fell sends the request cut again and restarts its backoff, once
+// a probe under the same cut sends nothing and leaves the request as it was, and the sends stay within maxRetransmitsWhileBusy
 // RFC 7383 section 2.5.2: "While doing probes, it MUST start from larger values and refragment the original message, using the next smaller value of the threshold if it did not receive a response in a reasonable time after several retransmissions."
 // RFC 7383 section 2.5.2: "When starting a new probe, the node MUST reset its retransmission timers so that if it employs exponential back-off the timers will start over."
 func TestProbeCutsTheRequestAgainOnceThePathMTUFalls(t *testing.T) {
@@ -864,28 +864,77 @@ func testProbeCutsTheRequestAgainOnceThePathMTUFalls(t *testing.T) {
 	}
 	mtu = 1280
 	room := 1280 - 20 - 8 - NonESPMarkerLen
-	var first [][]byte
-	for probe := range 2 {
-		at := time.Now()
-		if _, err := s.probe(pending, false); err != nil {
-			t.Fatal(err)
-		}
-		sent := peerReads(t, peer, answerBudget)
-		wantFits(t, sent, room)
-		_, inner, _, total := assembled(t, s.current.suite, s.current.localEncryptionKey(), sent)
-		if total < 2 || len(inner) != 1 || !bytes.Equal(inner[0].Body, bulkyStatus(2000).Body) {
-			t.Fatalf("probe %d sent payload types %v in %d fragments, want the request cut again", probe+1, payloadTypes(inner), total)
-		}
-		if pending.attempts != probe+1 || pending.sent != probe+3 || pending.deadline.After(at.Add(requestTimeout+time.Second)) {
-			t.Errorf("after probe %d the request counts %d attempts of %d sends and waits until %s after it, want %d attempts and %d sends",
-				probe+1, pending.attempts, pending.sent, pending.deadline.Sub(at), probe+1, probe+3)
-		}
-		if probe == 0 {
-			first = sent
-		} else if !slices.EqualFunc(sent, first, bytes.Equal) {
-			t.Error("a probe under the same path MTU sent datagrams other than the last send's")
-		}
+	at := time.Now()
+	if _, err := s.probe(pending, false); err != nil {
+		t.Fatal(err)
 	}
+	sent := peerReads(t, peer, answerBudget)
+	wantFits(t, sent, room)
+	_, inner, _, total := assembled(t, s.current.suite, s.current.localEncryptionKey(), sent)
+	if total < 2 || len(inner) != 1 || !bytes.Equal(inner[0].Body, bulkyStatus(2000).Body) {
+		t.Fatalf("the probe sent payload types %v in %d fragments, want the request cut again", payloadTypes(inner), total)
+	}
+	if pending.attempts != 1 || pending.sent != 3 || pending.deadline.After(at.Add(requestTimeout+time.Second)) {
+		t.Errorf("after the probe the request counts %d attempts of %d sends and waits until %s after it, want its backoff started over at 1 attempt of 3 sends",
+			pending.attempts, pending.sent, pending.deadline.Sub(at))
+	}
+	deadline := pending.deadline
+	if _, err := s.probe(pending, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := peerReads(t, peer, time.Millisecond); len(got) != 0 {
+		t.Errorf("a probe under the same path MTU sent %d datagrams", len(got))
+	}
+	if pending.attempts != 1 || pending.sent != 3 || !pending.deadline.Equal(deadline) || pending.sent > maxRetransmitsWhileBusy {
+		t.Errorf("a probe under the same path MTU left %d attempts of %d sends due %s after the cut, want the request as the cut left it", pending.attempts, pending.sent, pending.deadline.Sub(at))
+	}
+}
+
+// a probe sends nothing of a request in its final wait to a silent peer, its budget spent, and records it so, and the request ends at its deadline
+// an IKE_FOLLOWUP_KE request of ML-KEM-768 that a path MTU of 1500 carries whole steps to the IPv4 floor at its third send, which starts its backoff over, so it reaches its final wait under the floor
+// a fall of the path's MTU then leaves nothing to cut again, the path's threshold never going under the floor
+// RFC 7296 section 2.4: "To be a good network citizen, retransmission times MUST increase exponentially to avoid flooding the network and making an existing congestion situation worse."
+func TestProbeSendsNothingOfARequestWhoseBudgetIsSpent(t *testing.T) {
+	bubble.Run(testProbeSendsNothingOfARequestWhoseBudgetIsSpent)(t)
+}
+
+func testProbeSendsNothingOfARequestWhoseBudgetIsSpent(t *testing.T) {
+	s, peer, events := probedSession(t)
+	s.retransmitAfter, s.dpdEvery, s.fragments = requestTimeout, defaultDPDInterval, true
+	// as a session holds it, one request in flight, which Run puts back where its select took it
+	s.requests = make(chan *localRequest, 1)
+	mtu := 1500
+	s.pathMTU = func() (int, error) { return mtu, nil }
+	_, key := modelKEM(t, ML_KEM_768)
+	inner := []RawPayload{{Type: PayloadKE, Body: EncodeKE(ML_KEM_768, key)}, linkPayload([]byte("link1"))}
+	ended := runSession(t, s)
+	answered := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, err := s.request(IKE_FOLLOWUP_KE, inner)
+		answered <- err
+	}()
+	// the step to the floor at the third send starts the backoff over, whose fifth send leaves its final wait
+	stepped := checkSends(requestTimeout, stepDownSends+1)[stepDownSends]
+	final := stepped + checkSends(requestTimeout, maxRetransmits)[maxRetransmits-1]
+	end := stepped + requestBudget
+	time.Sleep(time.Until(start.Add(final + (end-final)/4)))
+	peerReads(t, peer, time.Millisecond)
+	mtu = 1280
+	s.Probe()
+	awaitProbes(t, events, 1)
+	if recorded := events.recorded(); !slices.ContainsFunc(recorded, func(r string) bool {
+		return strings.HasPrefix(r, "ike.probe ") && strings.Contains(r, "action=budget spent")
+	}) {
+		t.Errorf("the probe recorded %q, want ike.probe with action=budget spent", recorded)
+	}
+	if sent := peerReads(t, peer, time.Millisecond); len(sent) != 0 {
+		t.Errorf("the probe sent %d datagrams of a request whose budget is spent", len(sent))
+	}
+	if err := <-answered; err == nil || time.Since(start) != end {
+		t.Errorf("the request ended at %s with %v, want it failed at its deadline %s", time.Since(start), err, end)
+	}
+	<-ended
 }
 
 // an exchange that cuts its request again sends it once more than its attempts allow, after the first interval of its backoff
@@ -1291,7 +1340,7 @@ func testRunStepsARequestDownToTheFloorAndSendsItThereUntilItsBudgetEnds(t *test
 	}
 }
 
-// two probes right after the first send of an IKE_FOLLOWUP_KE request of ML-KEM-768, which a path MTU of 1500 carries whole and the IPv4 floor does not, send it whole again and leave its cut as it was, as a network change or an operator asks for them
+// two probes right after the first send of an IKE_FOLLOWUP_KE request of ML-KEM-768, which a path MTU of 1500 carries whole and the IPv4 floor does not, send nothing and leave its cut as it was, as a network change or an operator asks for them
 // the backoff's own sends then step it to the floor after stepDownSends of them, as they would without the probes
 // the send after them steps it, the backoff's or a probe's, and starts its backoff over
 // RFC 7383 section 2.5.2: "While doing probes, it MUST start from larger values and refragment the original message, using the next smaller value of the threshold if it did not receive a response in a reasonable time after several retransmissions."
@@ -1313,8 +1362,8 @@ func TestProbesCountNoSendTowardTheStepToTheFloor(t *testing.T) {
 				if _, err := s.probe(pending, true); err != nil {
 					t.Fatal(err)
 				}
-				if pending.total != 0 || pending.threshold != 1500 || !slices.EqualFunc(pending.datagrams, first, bytes.Equal) {
-					t.Fatalf("probe %d sent the request in %d fragments under %d, want it whole under 1500 as its first send went", probe+1, pending.total, pending.threshold)
+				if pending.total != 0 || pending.threshold != 1500 || !slices.EqualFunc(pending.datagrams, first, bytes.Equal) || pending.sent != 1 {
+					t.Fatalf("probe %d left the request in %d fragments under %d after %d sends, want it whole under 1500 after its first send alone", probe+1, pending.total, pending.threshold, pending.sent)
 				}
 			}
 			for send := 2; send <= stepDownSends; send++ {
