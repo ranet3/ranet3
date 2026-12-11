@@ -93,7 +93,7 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 	// without a Delete the peer sends into a dead SPI until its own liveness check gives up
 	defer c.tellDropped(ctx, sessionName, sess)
 
-	emit := c.inboundEmit(sessionName, sess.NoteTraffic, tunnel.replayWindow, peer)
+	emit := c.inboundEmit(sessionName, sess.NoteTraffic, tunnel, peer)
 	results := make(chan sessionResult, 2)
 	go func() { results <- sessionResult{ikeControl, sess.Run(ctx)} }()
 	go func() {
@@ -125,11 +125,12 @@ func (e *servedEnd) Unwrap() error { return e.err }
 
 // inboundEmit is the emit of the session at path, which receiveESP calls on one goroutine with each batch of results in receive order
 // beside the outer ECN field of each, nil when every one arrived Not-ECT, and the hold on the storage they lie in, the delivery of the batches their datagrams were received in
-// noteTraffic proves the peer alive to the session for each packet that passes its checks, only where the Child SA's replay window, replayWindow, is on
+// noteTraffic proves the peer alive to the session for each packet that passes its checks, only where tunnel's replay window, fixed when its SA was set up, is on
 // RFC 7296 section 2.4: "Receipt of a fresh cryptographically protected message on an IKE SA or any of its Child SAs ensures liveness of the IKE SA and all of its Child SAs."
 // a packet is fresh only where the window refuses a copy of it, so with cap.crypto.replay at 0 no ESP proves the peer, and only IKE, whose Message IDs refuse a copy, does
-func (c *Client) inboundEmit(path string, noteTraffic func(), replayWindow uint32, peer *netstack.Peer) func([]inboundDecrypted, []inboundECN, netstack.Hold) {
-	if replayWindow == 0 {
+// a copy the window refuses fails its Frame and is dropped before it proves anything
+func (c *Client) inboundEmit(path string, noteTraffic func(), tunnel *tunnel, peer *netstack.Peer) func([]inboundDecrypted, []inboundECN, netstack.Hold) {
+	if tunnel.replayWindow == 0 {
 		noteTraffic = func() {}
 	}
 	var frames [][]byte
