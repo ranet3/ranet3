@@ -6,14 +6,12 @@
   lib,
   buildGoApplication,
   go,
-}:
-
-let
   # the commit this build came from, which tells two nodes apart between
   # releases: version.txt moves once per release and a fleet converts one node
   # at a time in between.
-  revision = inputs.self.shortRev or inputs.self.dirtyShortRev or null;
-in
+  revision ? inputs.self.shortRev or inputs.self.dirtyShortRev or null,
+}:
+
 buildGoApplication (
   lib.fix (finalAttrs: {
     meta.mainProgram = finalAttrs.pname;
