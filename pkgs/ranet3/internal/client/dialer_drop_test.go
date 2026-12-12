@@ -147,6 +147,34 @@ func TestReloadClosesDialedAndAnsweredSessionsSideBySide(t *testing.T) {
 	}
 }
 
+func TestReloadTurningListenOffDeletesAnsweredSession(t *testing.T) {
+	dialer, responder := newLoopbackMesh(t)
+	outbound := *dialer.cfg
+	outbound.Link.Listen = false
+	setServingConfig(dialer.client, &outbound)
+	responder.client.sessions.close = func(sess *ike.Session) {
+		// Give a receive loop ending with the responder time to close the mux before the Delete.
+		select {
+		case <-sess.Mux().Done():
+			t.Error("the answered session closed before its Delete")
+		case <-time.After(sweepHeld):
+		}
+		closeSession(sess)
+	}
+	run(t, dialer, responder)
+	waitFor(t, convergeBudget, "both ends to hold the answered session", func() bool {
+		held := responder.client.Sessions()
+		return len(held) == 1 && held[0].Role == "responder" && len(dialer.client.sessions.paths()) == 1
+	})
+	next := *responder.cfg
+	next.Link.Listen = false
+	writeConfig(t, responder.configPath, &next)
+	if err := responder.client.ReloadFrom(responder.configPath); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, convergeBudget, "the dialer to hear the responder's Delete", recordedWith(dialer, "ike.session.ended", "the peer deleted the IKE SA"))
+}
+
 // a reload that stops a dialer returns only once the close of its session has returned, so nothing of that close outlives the dialer
 // the close here ends the session's mux first and then holds, as closeSession releases the ESP SPIs after the mux
 func TestReloadDroppingADialerWaitsForItsSessionsClose(t *testing.T) {
