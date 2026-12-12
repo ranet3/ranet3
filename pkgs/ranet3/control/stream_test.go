@@ -727,7 +727,7 @@ func TestStreamEndBatchDoesNotEndWithoutItsNote(t *testing.T) {
 		peer.Close()
 		server.Close()
 	})
-	client := &Client{streams: &http.Client{Transport: &http.Transport{
+	client := &Client{direct: &http.Client{Transport: &http.Transport{
 		DialContext: func(context.Context, string, string) (net.Conn, error) { return peer, nil },
 	}}}
 	ctx, cancel := context.WithTimeout(context.Background(), testWait)

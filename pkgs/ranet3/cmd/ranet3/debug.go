@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -47,10 +48,8 @@ change in any revision.`,
 	return cmd
 }
 
-// socketCommand sends one request as written, for a path no command covers yet
-// or a daemon of another revision
 func (r *reader) socketCommand() *cobra.Command {
-	timeout := control.ReadTimeout
+	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "socket [METHOD] PATH [BODY|-]",
 		Short: "Send a raw control socket request",
@@ -66,6 +65,12 @@ is not 2xx.`,
 			method, path, body, err := rawRequest(args, cmd.InOrStdin())
 			if err != nil {
 				return err
+			}
+			if !cmd.Flags().Changed("timeout") {
+				timeout = control.ReadTimeout
+				if method == http.MethodPost {
+					timeout = control.VerbTimeout
+				}
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
@@ -90,7 +95,7 @@ is not 2xx.`,
 			return nil
 		},
 	}
-	cmd.Flags().Var((*durationValue)(&timeout), "timeout", "Request timeout")
+	cmd.Flags().Var((*durationValue)(&timeout), "timeout", "Request timeout (default "+control.Spelled(control.VerbTimeout)+" for POST and "+control.Spelled(control.ReadTimeout)+" otherwise)")
 	cmd.RegisterFlagCompletionFunc("timeout", cobra.NoFileCompletions)
 	return cmd
 }

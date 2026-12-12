@@ -361,3 +361,27 @@ func TestDebugUpDownPrintsReadableStateAndSucceeds(t *testing.T) {
 		}
 	}
 }
+
+// a raw request that names no timeout takes the verb's where it posts and the read's where it does not, and one that names its own keeps it
+func TestRawRequestTakesTheTimeoutOfItsMethod(t *testing.T) {
+	for _, test := range []struct {
+		args []string
+		want time.Duration
+	}{
+		{[]string{control.PathStatus}, control.ReadTimeout},
+		{[]string{"POST", control.PathDown}, control.VerbTimeout},
+		{[]string{control.PathReload, "{}"}, control.VerbTimeout},
+		{[]string{"POST", control.PathDown, "--timeout", waitLong.String()}, waitLong},
+	} {
+		cmd := (&reader{socket: socketPath(t)}).socketCommand()
+		cmd.SetArgs(test.args)
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "no socket") {
+			t.Fatalf("%q with no daemon gave %v", test.args, err)
+		}
+		if got := cmd.Flags().Lookup("timeout").Value.String(); got != test.want.String() {
+			t.Errorf("%q ran under a timeout of %s, want %s", test.args, got, test.want)
+		}
+	}
+}

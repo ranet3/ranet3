@@ -21,10 +21,12 @@ import (
 // points, the file and SIGHUP. What each acts on is operational state the file
 // already decides. The control package doc says who may ask for them.
 
-// writeCommands is every verb, which the root adds after the reads so the
-// usage lists what a node answers before what it does.
+func verbHelp(text string) string {
+	return text + "\n\nThe command waits up to " + control.Spelled(control.VerbTimeout) + " for the daemon's answer."
+}
+
 func (r *reader) writeCommands() []*cobra.Command {
-	return []*cobra.Command{
+	commands := []*cobra.Command{
 		r.subsystemCommand("disable", "Disable a subsystem", `The subsystem stays stopped until it is enabled again or the node
 restarts, and a reload does not start it. A node refuses the command for
 a subsystem it does not run.`, false),
@@ -48,6 +50,10 @@ and every dialer at once. The addresses, rules and routes and the kill
 switch come back on the reconciler's next pass, which up does not wait
 for. A subsystem somebody disabled stays disabled.`, true),
 	}
+	for _, cmd := range commands {
+		cmd.Long = verbHelp(cmd.Long)
+	}
+	return commands
 }
 
 // meshCommand builds down and up, which differ only in the place on the mesh they ask for
@@ -125,7 +131,6 @@ captive portal that left every address and route in place.`,
 	return cmd
 }
 
-// rekeyCommand replaces a Child SA without waiting for its own schedule.
 func (r *reader) rekeyCommand() *cobra.Command {
 	var all bool
 	cmd := &cobra.Command{
@@ -133,8 +138,8 @@ func (r *reader) rekeyCommand() *cobra.Command {
 		Short: "Rekey sessions now",
 		Long: `Each session replaces its child SA without waiting for its own schedule.
 Name a peer to rekey its sessions, or pass --all to rekey every session
-this node holds. The answer comes once every rekey has ended, or after ` + control.Spelled(control.RekeyWait) + `,
-and lists each session that did not rekey with the reason. The command
+this node holds. The daemon waits up to ` + control.Spelled(control.RekeyWait) + ` for the rekeys together.
+It lists each session that did not rekey with the reason. The command
 exits 1 when any session did not rekey.`,
 		Args:              peerOrAll(&all),
 		ValidArgsFunction: r.completePeers,

@@ -12,7 +12,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -21,9 +23,8 @@ import (
 type Client struct {
 	path string
 	http *http.Client
-	// streams carries an answer of no fixed length, which its caller's context bounds
-	// it hands a redirect back as it came, since a raw call answers with what the daemon said to the path asked
-	streams *http.Client
+	// A redirect could repeat a verb. The request context bounds each verb and raw exchange.
+	direct *http.Client
 }
 
 // Dial prepares a client. Nothing is opened until a read, so a command that
@@ -36,24 +37,59 @@ func Dial(path string) *Client {
 		},
 	}
 	return &Client{
-		path:    path,
-		http:    &http.Client{Timeout: ReadTimeout, Transport: transport},
-		streams: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		path:   path,
+		http:   &http.Client{Timeout: ReadTimeout, Transport: transport},
+		direct: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 }
 
 // Raw sends one request as written and returns the answer unread
 // the caller's context bounds the whole exchange, the body included
 func (c *Client) Raw(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
+	return c.exchange(ctx, method, path, "", body)
+}
+
+func (c *Client) exchange(ctx context.Context, method, path, contentType string, body io.Reader) (*http.Response, error) {
+	var written atomic.Bool
+	if method == http.MethodPost {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) },
+		})
+	}
 	request, err := http.NewRequestWithContext(ctx, method, "http://control"+path, body)
 	if err != nil {
 		return nil, fmt.Errorf("control: %w", err)
 	}
-	response, err := c.streams.Do(request)
+	if contentType != "" {
+		request.Header.Set("Content-Type", contentType)
+	}
+	response, err := c.direct.Do(request)
 	if err != nil {
-		return nil, c.explain(err)
+		// WroteRequest can run before the transport flushes its buffer to the socket.
+		op, ok := errors.AsType[*net.OpError](err)
+		if !written.Load() || ok && (op.Op == "write" || op.Op == "dial") {
+			return nil, c.explain(err)
+		}
+		return nil, lostVerbAnswer(c.explain(err))
+	}
+	if method == http.MethodPost {
+		response.Body = verbAnswer{response.Body}
 	}
 	return response, nil
+}
+
+type verbAnswer struct{ io.ReadCloser }
+
+func (a verbAnswer) Read(p []byte) (int, error) {
+	n, err := a.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		err = lostVerbAnswer(err)
+	}
+	return n, err
+}
+
+func lostVerbAnswer(err error) error {
+	return fmt.Errorf("%w (the daemon may have carried out the request, so check ranet3 debug events --kind control.verb before repeating it, which shows nothing yet for a request still running)", err)
 }
 
 func (c *Client) Path() string { return c.path }
@@ -153,23 +189,20 @@ func readWithin[T any](ctx context.Context, c *Client, path string) (T, error) {
 	return decode[T](path, response)
 }
 
-// call posts one write and decodes its answer. The body is JSON rather than a
-// form, so the daemon parses one shape whether the caller is this client or
-// anything else that can open the socket.
 func (c *Client) call(path string, request Request) (Result, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return Result{}, err
 	}
-	response, err := c.http.Post("http://control"+path, "application/json", bytes.NewReader(body))
+	ctx, cancel := context.WithTimeout(context.Background(), VerbTimeout)
+	defer cancel()
+	response, err := c.exchange(ctx, http.MethodPost, path, "application/json", bytes.NewReader(body))
 	if err != nil {
-		return Result{}, c.explain(err)
+		return Result{}, err
 	}
 	return decode[Result](path, response)
 }
 
-// decode reads one answer, bounded and with its status checked, which is the
-// same treatment a read and a write both need.
 func decode[T any](path string, response *http.Response) (T, error) {
 	var out T
 	defer response.Body.Close()
@@ -181,6 +214,9 @@ func decode[T any](path string, response *http.Response) (T, error) {
 		return out, fmt.Errorf("control: %s: %s: %s", path, response.Status, trimLine(body))
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
+		if response.Request.Method == http.MethodPost {
+			err = lostVerbAnswer(err)
+		}
 		return out, fmt.Errorf("control: decoding %s: %w", path, err)
 	}
 	return out, nil
