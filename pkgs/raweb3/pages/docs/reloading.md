@@ -411,13 +411,13 @@ applied all the same, logged, and recorded as a `daemon.memory` with `limit`,
 ## A node that is down
 
 A node `ranet3 down` took off the mesh applies a reload and stays down. Its
-dialers, its responder and its speaker start at `ranet3 up` as the new file
-describes them, the dialer of a peer the reload added included, and the
-reconciler takes a changed `cap.table` as a stopped one does and installs it at
-`ranet3 up`. The `ranet3 down` command withdraws the kill switch with the rest,
-as a clean stop does, so a node taken off the mesh sends its traffic by its own
-default until `ranet3 up`, but on Linux with `cap.table` its traffic to
-`overlay` meets the down set of
+dialers, its responder, its speaker and its LAN discovery start at `ranet3 up`
+as the new file describes them, the dialer of a peer the reload added included,
+and the reconciler takes a changed `cap.table` as a stopped one does and
+installs it at `ranet3 up`. The `ranet3 down` command withdraws the kill switch
+with the rest, as a clean stop does, so a node taken off the mesh sends its
+traffic by its own default until `ranet3 up`, but on Linux with `cap.table` its
+traffic to `overlay` meets the down set of
 [the overlay while a node is down](routing.md#the-overlay-while-a-node-is-down)
 unless `ranet3 disable reconciler` stopped the reconciler first.
 

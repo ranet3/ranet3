@@ -4,7 +4,7 @@
 title: "Control socket"
 description: "Asking a running node questions, and the verbs that act on one."
 created: 2026-09-21
-updated: 2026-12-13
+updated: 2026-12-14
 order: 80
 ---
 
@@ -523,8 +523,10 @@ The `ranet3 down` command takes a node off the mesh and leaves its daemon
 running. Every dialer stops and no new one starts, the responder stops answering
 IKE where `link.listen` is on, every session is closed with an IKE Delete, which
 `down` waits for as a shutdown does, as [IKE limits](design/limits.md#ike)
-gives, and the Babel speaker stops. Where `cap.table` is set, the reconciler
-withdraws the routes, rules and tun addresses it installed and
+gives, and the Babel speaker stops. [LAN discovery](discovery.md) closes its
+socket and drops its entries, and once `down` has returned it sends no query and
+no answer. Where `cap.table` is set, the reconciler withdraws the routes, rules
+and tun addresses it installed and
 [the kill switch's](routing.md#the-kill-switch-on-linux) chains, or on macOS
 [its rejects](routing.md#the-kill-switch-on-macos), and on Linux leaves the down
 set it adds first in their place, unless `disable reconciler` stopped it, as
@@ -541,32 +543,35 @@ timed out.
 `down` writes the flag `down` in the daemon's state directory before it acts,
 holding the moment the node went down, and a daemon that starts with the flag
 there comes up down: its tun, control socket and metrics open, and nothing else
-of the mesh starts. A node taken off the mesh to be worked on stays off through
-the restarts and reboots the work brings, which makes `down` the only verb whose
-state outlives the process. `--state-dir` names the directory. It defaults to
-`/var/lib/ranet3` on Linux and `/var/db/ranet3` on macOS, and the daemon makes
-it at mode 0700 when it is missing. The flag is written beside its final name,
-synced and renamed into place, and the directory is synced after it, so a crash
-leaves the flag as it was or as asked.
+of the mesh starts, LAN discovery included. A node taken off the mesh to be
+worked on stays off through the restarts and reboots the work brings, which
+makes `down` the only verb whose state outlives the process. `--state-dir` names
+the directory. It defaults to `/var/lib/ranet3` on Linux and `/var/db/ranet3` on
+macOS, and the daemon makes it at mode 0700 when it is missing. The flag is
+written beside its final name, synced and renamed into place, and the directory
+is synced after it, so a crash leaves the flag as it was or as asked.
 
-The `ranet3 up` command removes the flag before it acts. With sourced rules on
-Linux and the reconciler enabled, it waits for the keyed reconciler pass and
-refuses a failed pass before the speaker, responder or dialers start. Otherwise,
-including when the reconciler is disabled, it starts the mesh and answers
-without waiting for a reconciler pass. If enabled, the reconciler restores the
-addresses, rules and routes, and
-[the kill switch's](routing.md#the-kill-switch-on-linux) chains, or on macOS
-[its rejects](routing.md#the-kill-switch-on-macos), where `fallback = "none"`
-asks for it, on its next successful pass. `up` wakes the reconciler. On an exit
-node the advertisement, and on Linux the translator's own rules in place of the
-stopped ones, come back on the exit's next pass, which `up` wakes too. Unlike a
-start, which waits for the reconciler's first pass before it dials, `up` without
-keyed admission can dial while the switch is still absent. A subsystem somebody
-disabled stays disabled. A `down` on a node that is down and an `up` on one that
-is up succeed and say so. While the node is down, `redial`, `rekey`, `enable`
-and `debug probe` are refused with an error saying it is down. A reload applies
-the file and the trust document and leaves the node down, and a peer the reload
-adds is dialed after `up`.
+The `ranet3 up` command hands the reconciler and the exit back first, then
+removes the flag, and then starts the mesh, so a crash before the flag goes
+leaves the node down. With sourced rules on Linux and the reconciler enabled, it
+waits for the keyed reconciler pass before it removes the flag. A failed pass
+refuses `up` with the flag in place, before the speaker, the responder, the
+dialers or LAN discovery start. Otherwise, including when the reconciler is
+disabled, it removes the flag, starts the mesh and answers without waiting for a
+reconciler pass. If enabled, the reconciler restores the addresses, rules and
+routes, and [the kill switch's](routing.md#the-kill-switch-on-linux) chains, or
+on macOS [its rejects](routing.md#the-kill-switch-on-macos), where
+`fallback = "none"` asks for it, on its next successful pass. `up` wakes the
+reconciler. On an exit node the advertisement, and on Linux the translator's own
+rules in place of the stopped ones, come back on the exit's next pass, which
+`up` wakes too. Unlike a start, which waits for the reconciler's first pass
+before it dials, `up` without keyed admission can dial while the switch is still
+absent. A subsystem somebody disabled stays disabled. A `down` on a node that is
+down and an `up` on one that is up succeed and say so. While the node is down,
+`redial`, `rekey`, `enable` and `debug probe` are refused with an error saying
+it is down. A reload applies the file and the trust document and leaves the node
+down. A peer the reload adds is dialed after `up`, and a `link.discover` it
+turns on starts LAN discovery then.
 
 ```console
 $ ranet3 down
