@@ -97,8 +97,8 @@ type Client struct {
 	peers   sync.WaitGroup
 	// responder is the running acceptPeers, nil while link.listen is off, guarded by dialersMu so it is started and stopped against stopped as dialers are
 	responder *responderRun
-	// speakerRun is the running speaker, nil while it is stopped, guarded by dialersMu as responder is
-	speakerRun *speakerRun
+	// speakerRun and discoveryRun are the running speaker and LAN discovery, each nil while it is stopped, guarded by dialersMu as responder is
+	speakerRun, discoveryRun *meshRun
 	// stateDir is where the down flag lives, set before the socket or Run can read it
 	// a client nobody gave one refuses down and up
 	stateDir string
@@ -487,7 +487,6 @@ func (c *Client) Run(ctx context.Context) (err error) {
 	if ctx.Err() != nil {
 		c.cancel()
 	}
-	c.peers.Go(func() { c.discovery.run(c.ctx) })
 	if c.network != nil {
 		c.peers.Go(func() { c.followNetwork(c.ctx) })
 	}
@@ -547,7 +546,7 @@ func (c *Client) leave() []string {
 	return closed
 }
 
-// syncMesh brings the dialers, the responder and the speaker to what the node's place on the mesh asks for
+// syncMesh brings the dialers, the responder, the speaker and LAN discovery to what the node's place on the mesh asks for
 // that is everything the file names while the node is on it and nothing once it is off
 // it waits for each loop it stops to end
 func (c *Client) syncMesh() {
@@ -556,39 +555,45 @@ func (c *Client) syncMesh() {
 	}
 	c.syncResponder()
 	c.syncSpeaker()
+	c.syncRun(&c.discoveryRun, c.discovery.run)
 }
 
-// onMeshLocked reports whether this node dials, answers and speaks Babel
+// onMeshLocked reports whether this node dials, answers, speaks Babel and discovers its links
 // it does until the shutdown starts or somebody takes it down, and c.dialersMu is held
 func (c *Client) onMeshLocked() bool {
 	return !c.stopped && c.downSince.Load() == nil && c.ctx.Err() == nil
 }
 
-// speakerRun is one run of the speaker, with the cancel that ends it and done closed once it has
-type speakerRun struct {
+// meshRun is one run of a loop that only a node on the mesh runs, with the cancel that ends it and done closed once it has
+type meshRun struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 }
 
-// syncSpeaker runs the speaker while the node is on the mesh and stops it once it is not, waiting for it to return
-// nothing starts it again behind the flag that stopped it, so two runs of the one speaker never overlap
 func (c *Client) syncSpeaker() {
+	c.syncRun(&c.speakerRun, func(ctx context.Context) { _ = c.speaker.Run(ctx) })
+}
+
+// syncRun runs loop while the node is on the mesh and stops it once it is not, waiting for it to return
+// nothing starts it again behind the flag that stopped it, so two runs of the one loop never overlap
+// held is the loop's run, which c.dialersMu guards
+func (c *Client) syncRun(held **meshRun, loop func(context.Context)) {
 	c.dialersMu.Lock()
-	run, want := c.speakerRun, c.onMeshLocked()
+	run, want := *held, c.onMeshLocked()
 	if want && run == nil {
 		ctx, cancel := context.WithCancel(c.ctx)
-		started := &speakerRun{cancel: cancel, done: make(chan struct{})}
-		c.speakerRun = started
+		started := &meshRun{cancel: cancel, done: make(chan struct{})}
+		*held = started
 		c.peers.Go(func() {
 			defer close(started.done)
-			_ = c.speaker.Run(ctx)
+			loop(ctx)
 		})
 	}
 	if want || run == nil {
 		c.dialersMu.Unlock()
 		return
 	}
-	c.speakerRun = nil
+	*held = nil
 	c.dialersMu.Unlock()
 	run.cancel()
 	<-run.done

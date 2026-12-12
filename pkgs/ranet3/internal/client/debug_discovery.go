@@ -16,7 +16,7 @@ func (c *Client) DebugDiscovery() control.DiscoveryInfo {
 	d := c.discovery
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	info := control.DiscoveryInfo{Enabled: d.wire != nil, Reason: d.reason}
+	info := control.DiscoveryInfo{Enabled: d.wire != nil, Reason: d.closedReason()}
 	now := time.Now()
 	for _, link := range d.links {
 		row := control.DiscoveryLink{Name: link.name, Sparse: link.link.Sparse(), Next: link.link.Next(), Sent: link.sent, Answered: link.answered, Refused: make(map[string]uint64)}

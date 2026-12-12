@@ -226,10 +226,10 @@ func (r *upDownRig) check(model upDownModel) string {
 		return strings.Join(problems, ", ")
 	}
 	c.dialersMu.Lock()
-	dialers, responder, speaking := len(c.dialers), c.responder != nil, c.speakerRun != nil
+	dialers, responder, speaking, discovering := len(c.dialers), c.responder != nil, c.speakerRun != nil, c.discoveryRun != nil
 	c.dialersMu.Unlock()
-	if dialers != model.peers || !responder || !speaking {
-		problems = append(problems, fmt.Sprintf("up runs %d dialers, responder %v and speaker %v, want %d, true and true", dialers, responder, speaking, model.peers))
+	if dialers != model.peers || !responder || !speaking || !discovering {
+		problems = append(problems, fmt.Sprintf("up runs %d dialers, responder %v, speaker %v and discovery %v, want %d and the three true", dialers, responder, speaking, discovering, model.peers))
 	}
 	if sessions, neighbors := len(c.sessions.paths()), len(c.speaker.Stats().Neighbors); sessions != model.sessions || neighbors != model.sessions {
 		problems = append(problems, fmt.Sprintf("up holds %d sessions and %d neighbors, want %d of each", sessions, neighbors, model.sessions))
@@ -243,8 +243,8 @@ func (r *upDownRig) check(model upDownModel) string {
 // every run of down, up, reload, restart, disable, enable, a session landing and a crash between a flag and the act it records agrees with the model
 // the flag is there exactly when the last request was down, and holds the moment it went down
 // a restart comes up as the flag says, with the same moment, and a reload never moves the node between the two
-// while down nothing dials, answers or speaks Babel, no session or neighbor is held and neither switch holds anything in the host
-// while up every peer the file names is dialed, the responder and the speaker run, and only a disable keeps the reconciler stopped
+// while down nothing dials, answers, speaks Babel or runs discovery, no session or neighbor is held and neither switch holds anything in the host
+// while up every peer the file names is dialed, the responder, the speaker and discovery run, and only a disable keeps the reconciler stopped
 // a down or an up asked twice says so, and an enable while down is refused
 func TestDownAndUpAgreeWithTheirModel(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {

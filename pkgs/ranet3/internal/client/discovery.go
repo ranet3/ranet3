@@ -49,9 +49,13 @@ type discoveryLink struct {
 	sparse         bool
 }
 
+// discoveryRuns is whether this platform runs discovery
+const discoveryRuns = runtime.GOOS == "linux" || runtime.GOOS == "darwin"
+
 type discovery struct {
-	mu          sync.Mutex
-	client      *Client
+	mu     sync.Mutex
+	client *Client
+	// view is the serving view the run last read, nil while none runs
 	view        *servingState
 	wire        *lan.Wire
 	links       map[string]*discoveryLink
@@ -70,7 +74,7 @@ type discovery struct {
 }
 
 func newDiscovery(c *Client) *discovery {
-	return &discovery{client: c, wake: make(chan struct{}, 1), links: make(map[string]*discoveryLink), reason: "off", lastReason: "off", random: rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())), interfaceOf: net.InterfaceByName, open: listenDiscovery, ready: discoveryPlatformReady}
+	return &discovery{client: c, wake: make(chan struct{}, 1), links: make(map[string]*discoveryLink), reason: discoveryOff, lastReason: discoveryOff, random: rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())), interfaceOf: net.InterfaceByName, open: listenDiscovery, ready: discoveryPlatformReady}
 }
 
 func (d *discovery) signal() {
@@ -80,11 +84,9 @@ func (d *discovery) signal() {
 	}
 }
 
+// run discovers until ctx ends, which Client.syncMesh has it do while the node is on the mesh, and drops its socket, links and entries with it
 func (d *discovery) run(ctx context.Context) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		return
-	}
-	if ctx.Err() != nil {
+	if !discoveryRuns || ctx.Err() != nil {
 		return
 	}
 	defer d.close()
@@ -114,10 +116,30 @@ func (d *discovery) run(ctx context.Context) {
 	}
 }
 
+// close ends what the run holds
+// a down changes the state of a discovery the file turns on, and the end of the daemon changes nothing
 func (d *discovery) close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.clear(time.Now())
+	now := time.Now()
+	if d.view != nil && d.view.cfg.Link.Discover && d.client.downSince.Load() != nil {
+		d.disable(now, discoveryOffMesh)
+	}
+	d.clear(now)
+	d.view = nil
+}
+
+// closedReason is why discovery is closed, empty while it is open
+// with no run the file says why, and a discovery it turns on has none only while the node is off the mesh
+// d.mu is held
+func (d *discovery) closedReason() string {
+	switch {
+	case d.view != nil || !discoveryRuns:
+		return d.reason
+	case d.client.config().Link.Discover:
+		return discoveryOffMesh
+	}
+	return discoveryOff
 }
 
 func (d *discovery) clear(now time.Time) {
@@ -144,7 +166,7 @@ func (d *discovery) announce(enabled bool, reason string) {
 		d.client.events.Emit("discovery.changed", "", slog.Bool("enabled", true))
 		return
 	}
-	if reason != "off" {
+	if reason != discoveryOff && reason != discoveryOffMesh {
 		slog.Warn("discovery is off", "reason", reason)
 	}
 	d.client.events.Emit("discovery.changed", "", slog.Bool("enabled", false), slog.String("reason", reason))
@@ -172,7 +194,7 @@ func (d *discovery) sync(now time.Time) {
 	if changed {
 		d.retryAt = time.Time{}
 		if !view.cfg.Link.Discover {
-			d.disable(now, "off")
+			d.disable(now, discoveryOff)
 			return
 		}
 		if view.held == nil || view.index == nil {

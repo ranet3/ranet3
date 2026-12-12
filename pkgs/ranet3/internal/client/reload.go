@@ -248,7 +248,10 @@ func (c *Client) reloadFrom(path string, origin TrustOrigin) (err error) {
 		}
 		c.discovery.mu.Lock()
 		c.serving.Store(&servingState{cfg: cfg, held: held, index: x, result: frozenTrust(result, held)})
-		c.discovery.sync(time.Now())
+		// discovery without a view does not run, as on a node that is down, and a sync there would open its socket
+		if c.discovery.view != nil {
+			c.discovery.sync(time.Now())
+		}
 		c.discovery.mu.Unlock()
 		if !cfg.Link.Listen {
 			c.stopAnswering()

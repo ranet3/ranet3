@@ -17,6 +17,12 @@ const discoveryEventInterval = 10 * time.Second
 // discoveryBindRetryInterval schedules the next attempt after a failed bind.
 const discoveryBindRetryInterval = 10 * time.Second
 
+// the closed reasons of discovery that somebody asked for, which no log line warns of
+const (
+	discoveryOff     = "off"
+	discoveryOffMesh = "this node is off the mesh"
+)
+
 const (
 	// defaultReconnectDelay is how long a dialer waits between attempts unless a test shortens it
 	defaultReconnectDelay = 10 * time.Second

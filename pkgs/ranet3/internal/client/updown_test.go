@@ -549,13 +549,13 @@ func restartNode(t *testing.T, node *loopbackNode) *Client {
 // offTheMesh says what of the mesh c still runs, empty where it runs nothing
 func offTheMesh(c *Client) string {
 	c.dialersMu.Lock()
-	dialers, responder, speaking := len(c.dialers), c.responder != nil, c.speakerRun != nil
+	dialers, responder, speaking, discovering := len(c.dialers), c.responder != nil, c.speakerRun != nil, c.discoveryRun != nil
 	c.dialersMu.Unlock()
 	sessions, neighbors := len(c.sessions.paths()), len(c.speaker.Stats().Neighbors)
-	if dialers == 0 && !responder && !speaking && sessions == 0 && neighbors == 0 {
+	if dialers == 0 && !responder && !speaking && !discovering && sessions == 0 && neighbors == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%d dialers, responder %v, speaker %v, %d sessions and %d neighbors", dialers, responder, speaking, sessions, neighbors)
+	return fmt.Sprintf("%d dialers, responder %v, speaker %v, discovery %v, %d sessions and %d neighbors", dialers, responder, speaking, discovering, sessions, neighbors)
 }
 
 // down tells the peer its session is gone, once, and leaves nothing of the mesh running or answering

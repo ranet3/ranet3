@@ -944,10 +944,13 @@ func TestDiscoveryReadErrorClosesCurrentSocket(t *testing.T) {
 }
 
 func TestDiscoveryInitialReason(t *testing.T) {
-	c := &Client{events: events.New()}
-	c.discovery = newDiscovery(c)
-	if view := c.DebugDiscovery(); view.Enabled || view.Reason != "off" {
-		t.Fatalf("initial debug discovery omitted its closed reason: %+v", view)
+	for discover, want := range map[bool]string{false: "off", true: offMeshReason} {
+		c := &Client{events: events.New()}
+		c.discovery = newDiscovery(c)
+		c.serving.Store(discoveryView(nil, discover))
+		if view := c.DebugDiscovery(); view.Enabled || view.Reason != want {
+			t.Errorf("before its run discovery with link.discover %t reads %+v, want it off for %q", discover, view, want)
+		}
 	}
 }
 
