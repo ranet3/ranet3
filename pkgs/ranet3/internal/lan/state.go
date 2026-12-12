@@ -17,13 +17,7 @@ type Link struct {
 	next        time.Time
 	burst       int
 	silence     int
-	isolation   bool
-	quiet       bool
-	sparseStep  int
-	failures    int
-	session     bool
 	peers       map[identity.Identity]Peer
-	backoffs    map[identity.Identity]backoff
 	answers     map[netip.Addr][answerLimit]time.Time
 	lastCleanup time.Time
 	arrivals    bucket
@@ -35,15 +29,9 @@ type Peer struct {
 	Last    time.Time
 }
 
-type backoff struct {
-	failures int
-	until    time.Time
-	last     time.Time
-}
-
 // Start resets the link on a start or a path-changing network change.
 func (l *Link) Start(now time.Time, random *rand.Rand) {
-	*l = Link{burst: burstCount, peers: make(map[identity.Identity]Peer), backoffs: make(map[identity.Identity]backoff), answers: make(map[netip.Addr][answerLimit]time.Time)}
+	*l = Link{burst: burstCount, peers: make(map[identity.Identity]Peer), answers: make(map[netip.Addr][answerLimit]time.Time)}
 	l.next = now.Add(burstMin + time.Duration(random.Int64N(int64(burstMax-burstMin)+1)))
 }
 
@@ -57,19 +45,16 @@ func (l *Link) Arrived(now time.Time) bool {
 }
 
 func (l *Link) Next() time.Time { return l.next }
-func (l *Link) Sparse() bool    { return l.isolation || l.quiet }
 
-func (l *Link) drawOrdinary(now time.Time, random *rand.Rand) {
-	l.next = now.Add(ordinaryMin + time.Duration(random.Int64N(int64(ordinaryMax-ordinaryMin)+1)))
-}
+// Sparse reports whether the link heard nothing through silentIntervals ordinary intervals in a row
+func (l *Link) Sparse() bool { return l.silence >= silentIntervals }
 
-func (l *Link) drawSparse(now time.Time, random *rand.Rand) {
-	base := min(sparseInitial<<min(l.sparseStep, 2), SparseCap)
-	if !l.isolation {
-		base = min(base, QuietLinkCap)
+func (l *Link) draw(now time.Time, random *rand.Rand) {
+	low, high := ordinaryMin, ordinaryMax
+	if l.Sparse() {
+		low, high = sparseMin, sparseMax
 	}
-	l.sparseStep++
-	l.next = now.Add(base*sparseJitterMin/sparseJitterScale + time.Duration(random.Int64N(int64(base*(sparseJitterMax-sparseJitterMin)/sparseJitterScale)+1)))
+	l.next = now.Add(low + time.Duration(random.Int64N(int64(high-low)+1)))
 }
 
 // Send reports a due query and draws the next interval. The caller supplies
@@ -87,38 +72,23 @@ func (l *Link) Send(now time.Time, random *rand.Rand) bool {
 		case 1:
 			l.next = now.Add(burstSecondGap)
 		default:
-			if l.Sparse() {
-				l.drawSparse(now, random)
-			} else {
-				l.drawOrdinary(now, random)
-			}
+			l.draw(now, random)
 		}
 		return true
 	}
 	if !l.Sparse() {
 		l.silence++
-		if l.silence >= silentIntervals {
-			l.quiet = true
-		}
 	}
-	if l.Sparse() {
-		l.drawSparse(now, random)
-	} else {
-		l.drawOrdinary(now, random)
-	}
+	l.draw(now, random)
 	return true
 }
 
-// Heard records a verified message. An isolated link remains sparse until a
-// session succeeds or the path changes.
+// Heard records a verified message, which puts a sparse link back on its ordinary schedule.
 func (l *Link) Heard(now time.Time, id identity.Identity, m Message, random *rand.Rand) {
+	sparse := l.Sparse()
 	l.silence = 0
-	if l.quiet {
-		l.quiet = false
-		if !l.isolation {
-			l.sparseStep = 0
-			l.drawOrdinary(now, random)
-		}
+	if sparse {
+		l.draw(now, random)
 	}
 	if l.peers == nil {
 		l.peers = make(map[identity.Identity]Peer)
@@ -134,11 +104,6 @@ func (l *Link) Expire(now time.Time) {
 	for id, entry := range l.peers {
 		if now.Sub(entry.Last) > EntryLife {
 			delete(l.peers, id)
-		}
-	}
-	for id, b := range l.backoffs {
-		if now.Sub(b.last) >= BackoffLife {
-			delete(l.backoffs, id)
 		}
 	}
 	for addr, times := range l.answers {
@@ -178,58 +143,6 @@ func (l *Link) Entries(now time.Time) map[identity.Identity]Peer {
 // Drop removes an entry whose record no longer admits discovery.
 func (l *Link) Drop(id identity.Identity) {
 	delete(l.peers, id)
-}
-
-func (l *Link) DialEnded(id identity.Identity) { delete(l.peers, id) }
-
-func (l *Link) CanDial(now time.Time, id identity.Identity) bool {
-	b, ok := l.backoffs[id]
-	if !ok {
-		return true
-	}
-	if now.Sub(b.last) >= BackoffLife {
-		delete(l.backoffs, id)
-		return true
-	}
-	return !now.Before(b.until)
-}
-
-// FailedDial starts the hold-off at the end of a failed dial, not its start.
-func (l *Link) FailedDial(now time.Time, id identity.Identity, random *rand.Rand) time.Time {
-	if l.backoffs == nil {
-		l.backoffs = make(map[identity.Identity]backoff)
-	}
-	l.CanDial(now, id)
-	b := l.backoffs[id]
-	b.failures++
-	pause := holdoffInitial << min(b.failures-1, 5)
-	b.until = now.Add(min(pause, HoldoffCap))
-	b.last = now
-	l.backoffs[id] = b
-	delete(l.peers, id)
-	l.failures++
-	if !l.session && l.failures >= isolationFailures && !l.isolation {
-		l.isolation = true
-		l.sparseStep = 0
-		if l.burst == 0 {
-			l.drawSparse(now, random)
-		}
-	}
-	return b.until
-}
-
-func (l *Link) Session(now time.Time, id identity.Identity, random *rand.Rand) {
-	delete(l.backoffs, id)
-	l.session = true
-	l.failures = 0
-	l.silence = 0
-	if l.Sparse() {
-		l.isolation, l.quiet = false, false
-		l.sparseStep = 0
-		if l.burst == 0 {
-			l.drawOrdinary(now, random)
-		}
-	}
 }
 
 // AnswerAllowed limits answers per link and querier even when the link is sparse.

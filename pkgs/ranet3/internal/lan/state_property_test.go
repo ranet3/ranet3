@@ -20,13 +20,10 @@ import (
 // scheduleReference tracks only the contract's phases and interval ranges.
 // It does not reuse Link state, draw helpers or random values.
 type scheduleReference struct {
-	burst, silence, failures, sparseStep int
-	isolation, quiet, session            bool
-	backoffFailures                      int
-	lastFailure, until                   time.Time
+	burst, silence int
 }
 
-func (m *scheduleReference) sparse() bool { return m.isolation || m.quiet }
+func (m *scheduleReference) sparse() bool { return m.silence >= 6 }
 
 func (m *scheduleReference) expect(ht *hegel.T, link *Link, from time.Time, low, high time.Duration) {
 	gap := link.Next().Sub(from)
@@ -35,95 +32,51 @@ func (m *scheduleReference) expect(ht *hegel.T, link *Link, from time.Time, low,
 	}
 }
 
-func (m *scheduleReference) sparseRange() (time.Duration, time.Duration) {
-	base := 600 * time.Second
-	if m.sparseStep > 0 {
-		base = 1200 * time.Second
+// expectDrawn is expect for the interval the link's phase draws
+func (m *scheduleReference) expectDrawn(ht *hegel.T, link *Link, from time.Time) {
+	if m.sparse() {
+		m.expect(ht, link, from, 480*time.Second, 720*time.Second)
+	} else {
+		m.expect(ht, link, from, 240*time.Second, 360*time.Second)
 	}
-	if m.sparseStep > 1 {
-		base = 1800 * time.Second
-	}
-	if !m.isolation {
-		base = 600 * time.Second
-	}
-	m.sparseStep++
-	return base * 8 / 10, base * 12 / 10
 }
 
+// the first steps take every phase into every other: a burst into the ordinary schedule, its silence into the sparse one, a message out of that, and a restart out of an ordinary and of a sparse link
+// the steps after them draw a message, a restart or neither
 func TestLinkScheduleProperty(t *testing.T) {
+	const (
+		heardSparse, restartOrdinary, restartSparse = 11, 15, 27
+		drawn                                       = 28
+	)
 	pbt.Check(t, func(ht *hegel.T) {
 		random := rand.New(rand.NewPCG(1, 2))
 		var link Link
-		model := scheduleReference{burst: burstCount}
+		model := scheduleReference{burst: 3}
 		link.Start(lanNow, random)
 		last := lanNow
 		model.expect(ht, &link, last, 20*time.Millisecond, 120*time.Millisecond)
 		for i := range 80 {
+			event := -1
+			if i >= drawn {
+				event = hegel.Draw(ht, pbt.Spanning(0, 19))
+			}
+			if (i == heardSparse || i == restartSparse) && !model.sparse() || i == restartOrdinary && (model.sparse() || model.burst != 0) {
+				ht.Fatalf("step %d finds the link in another phase than it is there for", i)
+			}
 			switch {
-			case i == 0 || i == 1 || i == 2 || i == 12 || i == 13 || i == 14 ||
-				(i > 21 && hegel.Draw(ht, pbt.Spanning(0, 9)) == 0):
-				if !model.lastFailure.IsZero() && last.Sub(model.lastFailure) >= 3600*time.Second {
-					model.backoffFailures = 0
-				}
-				model.backoffFailures++
-				pause := 62 * time.Second
-				for n := 1; n < model.backoffFailures; n++ {
-					pause = min(pause*2, 1200*time.Second)
-				}
-				model.lastFailure, model.until = last, last.Add(pause)
-				model.failures++
-				entering := !model.session && model.failures >= 3 && !model.isolation
-				if entering {
-					model.isolation, model.sparseStep = true, 0
-				}
-				before := link.Next()
-				if until := link.FailedDial(last, lanPeer, random); until != model.until {
-					ht.Fatalf("holdoff %v, want %v", until.Sub(last), pause)
-				}
-				if entering {
-					if model.burst != 0 {
-						if link.Next() != before {
-							ht.Fatal("isolation displaced pending burst")
-						}
-					} else {
-						low, high := model.sparseRange()
-						model.expect(ht, &link, last, low, high)
-					}
-				}
-			case i == 7 || i == 21 || (i > 21 && hegel.Draw(ht, pbt.Spanning(0, 9)) == 1):
-				model = scheduleReference{burst: burstCount}
+			case i == restartOrdinary || i == restartSparse || event == 0:
+				model = scheduleReference{burst: 3}
 				link.Start(last, random)
 				model.expect(ht, &link, last, 20*time.Millisecond, 120*time.Millisecond)
-			case i == 11 || (i > 21 && hegel.Draw(ht, pbt.Spanning(0, 9)) == 2):
-				model.session, model.failures, model.silence = true, 0, 0
-				model.backoffFailures, model.lastFailure, model.until = 0, time.Time{}, time.Time{}
-				if model.sparse() {
-					model.isolation, model.quiet, model.sparseStep = false, false, 0
-					before := link.Next()
-					link.Session(last, lanPeer, random)
-					if model.burst != 0 {
-						if link.Next() != before {
-							ht.Fatal("session displaced pending burst")
-						}
-					} else {
-						model.expect(ht, &link, last, 240*time.Second, 360*time.Second)
-					}
-				} else {
-					link.Session(last, lanPeer, random)
-				}
-			case i == 20 || (i > 21 && hegel.Draw(ht, pbt.Spanning(0, 9)) == 3):
+			case i == heardSparse || event == 1:
+				wasSparse, before := model.sparse(), link.Next()
 				model.silence = 0
-				wasQuiet := model.quiet
-				model.quiet = false
 				link.Heard(last, lanPeer, Message{Source: lanSource, Port: 500}, random)
-				if wasQuiet && !model.isolation {
-					model.sparseStep = 0
-					model.expect(ht, &link, last, 240*time.Second, 360*time.Second)
+				if wasSparse {
+					model.expectDrawn(ht, &link, last)
+				} else if link.Next() != before {
+					ht.Fatalf("a message moved the next query of a link that was not sparse at step %d", i)
 				}
-			}
-			if got := link.CanDial(last, lanPeer); got !=
-				(model.until.IsZero() || !last.Before(model.until) || last.Sub(model.lastFailure) >= 3600*time.Second) {
-				ht.Fatalf("holdoff eligibility differs at step %d", i)
 			}
 			at := link.Next()
 			if link.Send(at.Add(-time.Nanosecond), random) {
@@ -133,43 +86,26 @@ func TestLinkScheduleProperty(t *testing.T) {
 			if !link.Send(at, random) {
 				ht.Fatalf("missing query at step %d", i)
 			}
-			var low, high time.Duration
-			if model.burst > 0 {
+			switch {
+			case model.burst > 1:
 				model.burst--
-				switch model.burst {
-				case 2:
-					low, high = time.Second, time.Second
-				case 1:
-					low, high = 2*time.Second, 2*time.Second
-				default:
-					if model.sparse() {
-						low, high = model.sparseRange()
-					} else {
-						low, high = 240*time.Second, 360*time.Second
-					}
-				}
-			} else {
+				gap := time.Duration(3-model.burst) * time.Second
+				model.expect(ht, &link, at, gap, gap)
+			case model.burst == 1:
+				model.burst = 0
+				model.expectDrawn(ht, &link, at)
+			default:
 				if !model.sparse() {
 					model.silence++
-					if model.silence >= 6 {
-						model.quiet = true
-					}
 				}
-				if model.sparse() {
-					low, high = model.sparseRange()
-				} else {
-					low, high = 240*time.Second, 360*time.Second
-				}
-			}
-			model.expect(ht, &link, at, low, high)
-			if gap := link.Next().Sub(at); gap > 2160*time.Second {
-				ht.Fatalf("query gap %v exceeds cap", gap)
+				model.expectDrawn(ht, &link, at)
 			}
 			last = at
 		}
 	})
 }
 
+// two nodes whose links went sparse while neither heard the other hold a live entry of each other after the first query and its answer, which come within one sparse interval
 func TestTwoNodeRecoveryBound(t *testing.T) {
 	ownWire, peerWire := lanWires(t)
 	wires := [2]*Wire{ownWire, peerWire}
@@ -177,73 +113,59 @@ func TestTwoNodeRecoveryBound(t *testing.T) {
 	random := [2]*rand.Rand{rand.New(rand.NewPCG(1, 2)), rand.New(rand.NewPCG(3, 4))}
 	ids := [2]identity.Identity{lanSelf, lanPeer}
 	sources := [2]netip.Addr{lanOwn, lanSource}
-	start := lanNow
+	var recovered time.Time
 	for i := range links {
-		links[i].Start(start, random[i])
-		for range 3 {
-			if !links[i].Send(links[i].Next(), random[i]) {
-				t.Fatal("startup burst stopped")
+		links[i].Start(lanNow, random[i])
+		at := lanNow
+		for !links[i].Sparse() {
+			at = links[i].Next()
+			if !links[i].Send(at, random[i]) {
+				t.Fatal("a silent link stopped its queries")
 			}
 		}
+		if at.After(recovered) {
+			recovered = at
+		}
 	}
-	recovered := start.Add(5 * time.Second)
-	dialDuration := 62 * time.Second
-	dialEnd := recovered.Add(dialDuration)
+	sender := 0
+	if links[1].Next().Before(links[0].Next()) {
+		sender = 1
+	}
+	receiver := 1 - sender
+	now := links[sender].Next()
+	if late := now.Sub(recovered); late > 720*time.Second {
+		t.Fatalf("the first sparse query comes %v after both links went sparse", late)
+	}
+	if !links[sender].Send(now, random[sender]) {
+		t.Fatal("sparse query stopped")
+	}
+	query, err := wires[sender].Send(Query, 500, sources[sender], netip.Addr{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := lanArrival()
+	at.Source, at.Own = sources[sender], []netip.Addr{sources[receiver]}
+	v := wires[receiver].Receive(now, at, query[:])
+	if v.Reason != Accepted || v.Node != ids[sender] {
+		t.Fatalf("query missed receiver: %+v", v)
+	}
+	links[receiver].Heard(now, v.Node, v.Message, random[receiver])
+	if !links[receiver].AnswerAllowed(now, sources[sender]) {
+		t.Fatal("sparse receiver did not answer")
+	}
+	answer, err := wires[receiver].Send(Answer, 500, sources[receiver], sources[sender], now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at.Source, at.Own = sources[receiver], []netip.Addr{sources[sender]}
+	if v = wires[sender].Receive(now, at, answer[:]); v.Reason != Accepted || v.Node != ids[receiver] {
+		t.Fatalf("answer missed sender: %+v", v)
+	}
+	links[sender].Heard(now, v.Node, v.Message, random[sender])
 	for i := range links {
-		for range 6 {
-			links[i].FailedDial(dialEnd, ids[1-i], random[i])
-		}
-		if !links[i].Sparse() || links[i].CanDial(dialEnd, ids[1-i]) {
-			t.Fatal("isolated peer not held off")
+		entry, ok := links[i].Peer(now, ids[1-i])
+		if !ok || entry.Address != sources[1-i] || entry.Port != 500 || links[i].Sparse() {
+			t.Fatalf("node %d holds %+v %t of its peer, sparse %t", i, entry, ok, links[i].Sparse())
 		}
 	}
-	deadline := recovered.Add(dialDuration + 3360*time.Second)
-	for range 20 {
-		sender := 0
-		if links[1].Next().Before(links[0].Next()) {
-			sender = 1
-		}
-		receiver := 1 - sender
-		now := links[sender].Next()
-		if now.After(deadline) {
-			t.Fatalf("peers missed recovery deadline by %v", now.Sub(deadline))
-		}
-		if !links[sender].Send(now, random[sender]) {
-			t.Fatal("sparse query stopped")
-		}
-		query, err := wires[sender].Send(Query, 500, sources[sender], netip.Addr{}, now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		at := lanArrival()
-		at.Source, at.Own = sources[sender], []netip.Addr{sources[receiver]}
-		if v := wires[receiver].Receive(now, at, query[:]); v.Reason != Accepted || v.Node != ids[sender] {
-			t.Fatalf("query missed receiver: %+v", v)
-		} else {
-			links[receiver].Heard(now, v.Node, v.Message, random[receiver])
-		}
-		if !links[receiver].AnswerAllowed(now, sources[sender]) {
-			t.Fatal("sparse receiver did not answer")
-		}
-		answer, err := wires[receiver].Send(Answer, 500, sources[receiver], sources[sender], now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		at.Source, at.Own = sources[receiver], []netip.Addr{sources[sender]}
-		if v := wires[sender].Receive(now, at, answer[:]); v.Reason != Accepted || v.Node != ids[receiver] {
-			t.Fatalf("answer missed sender: %+v", v)
-		} else {
-			links[sender].Heard(now, v.Node, v.Message, random[sender])
-		}
-		if links[sender].CanDial(now, ids[receiver]) && links[receiver].CanDial(now, ids[sender]) {
-			sendingPeer, sendingOK := links[sender].Peer(now, ids[receiver])
-			receivingPeer, receivingOK := links[receiver].Peer(now, ids[sender])
-			if sendingOK && receivingOK && sendingPeer.Address == sources[receiver] &&
-				receivingPeer.Address == sources[sender] && sendingPeer.Port == 500 && receivingPeer.Port == 500 {
-				return
-			}
-			t.Fatalf("eligible nodes lack dialable live peers: sender %+v %t, receiver %+v %t", sendingPeer, sendingOK, receivingPeer, receivingOK)
-		}
-	}
-	t.Fatal("no eligible two-node dial within recovery bound")
 }

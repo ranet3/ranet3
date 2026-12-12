@@ -328,7 +328,7 @@ func TestDiscoveryAnswersExpiryAndTrustChange(t *testing.T) {
 		}
 	}
 	t.Run("socket receive", testDiscoveryReceiveDatagrams)
-	t.Run("sparse expiry wake", testDiscoverySparseEntryWakesBeforeNextQuery)
+	t.Run("expiry wake", testDiscoveryEntryWakesBeforeNextQuery)
 }
 
 func TestDiscoveryOwnEchoOnly(t *testing.T) {
@@ -354,20 +354,18 @@ func TestDiscoveryOwnEchoOnly(t *testing.T) {
 	}
 }
 
-// A sparse schedule must wake on the entry's expiry rather than its next query.
-func testDiscoverySparseEntryWakesBeforeNextQuery(t *testing.T) {
+// a link wakes on its entry's expiry rather than its next query, and the entry's message took it off the sparse schedule its silence had put it on
+func testDiscoveryEntryWakesBeforeNextQuery(t *testing.T) {
 	c, d, _, peer := discoveryFixture(t)
 	link := d.links["link-a"]
+	// the 3 queries of the burst and 6 ordinary ones that hear nothing
 	var due time.Time
-	for range 3 {
+	for range 9 {
 		due = link.link.Next()
 		d.advance(due)
 	}
-	for range 3 {
-		link.link.FailedDial(due, discoverySelf, d.random)
-	}
-	if !link.link.Sparse() || !link.link.Next().After(due.Add(lan.EntryLife)) {
-		t.Fatal("the test did not make a sparse link with its next query past entry life")
+	if !link.link.Sparse() {
+		t.Fatal("a silent link is not sparse")
 	}
 	now := due.Add(time.Second)
 	query, err := peer.Send(lan.Query, 13000, discoveryRemote, netip.Addr{}, now)
@@ -375,12 +373,15 @@ func testDiscoverySparseEntryWakesBeforeNextQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.arrived(now, &ipv4.ControlMessage{IfIndex: 5, TTL: 255}, discoveryRemote, 17000, query[:])
-	if link.active[discoveryPeer].Last != now {
-		t.Fatal("the sparse link did not learn the peer")
+	if link.active[discoveryPeer].Last != now || link.link.Sparse() {
+		t.Fatal("the sparse link did not learn the peer or stayed sparse")
+	}
+	if got := discoveryEvents(c.events, "discovery.sparse"); len(got) != 2 || got[0].Attrs["sparse"] != "true" || got[1].Attrs["sparse"] != "false" {
+		t.Fatalf("the link recorded %+v, want it sparse and then not", got)
 	}
 	expires := now.Add(lan.EntryLife).Add(time.Nanosecond)
-	if next := d.advance(now); !next.Equal(expires) {
-		t.Fatalf("next wake %s, want entry expiry %s before the next sparse query %s", next, expires, link.link.Next())
+	if next := d.advance(now); !next.Equal(expires) || !link.link.Next().After(expires) {
+		t.Fatalf("next wake %s, want entry expiry %s before the next query %s", next, expires, link.link.Next())
 	}
 	d.advance(expires)
 	if _, ok := link.active[discoveryPeer]; ok || len(discoveryEvents(c.events, "discovery.expired")) != 1 {
