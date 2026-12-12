@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -370,6 +371,15 @@ func TestBorderRoundTripPutsBackWhatAnotherWriterChanged(t *testing.T) {
 // borderCrashNamespace names, in the crash helper's environment, the network
 // namespace it writes the filter in
 const borderCrashNamespace = "RANET3_BORDER_CRASH_NAMESPACE"
+
+const (
+	// borderCrashHandshake bounds the wait for the crash helper to print
+	// written
+	borderCrashHandshake = 30 * time.Second
+	// borderCrashTimeout is the crash helper's -test.timeout, which ends one
+	// its parent never killed
+	borderCrashTimeout = 2 * time.Minute
+)
 
 // A read given the rules the last pass read back ready judges the same dump
 // against them too: chains written for those rules read back otherwise
@@ -899,12 +909,12 @@ func TestBorderTakenWriteKeepsAnOrphanedPersistentTableDormant(t *testing.T) {
 	}
 }
 
-// the crash helper of TestBorderRoundTripOutlivesAKilledOwner, which writes the
-// filter in the namespace its environment names and waits to be killed
+// the crash helper of killBorderOwner, which writes the filter in the
+// namespace its environment names and waits to be killed
 func TestBorderCrashHelper(t *testing.T) {
 	path := os.Getenv(borderCrashNamespace)
 	if path == "" {
-		t.Skip("TestBorderRoundTripOutlivesAKilledOwner runs the crash helper in a process of its own")
+		t.Skip("killBorderOwner runs the crash helper in a process of its own")
 	}
 	runtime.LockOSThread()
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC, 0)
@@ -926,19 +936,21 @@ func TestBorderCrashHelper(t *testing.T) {
 	_, _ = io.Copy(io.Discard, os.Stdin)
 }
 
-// A table whose owner is killed stays, with every rule and element as the owner
-// wrote it, and the next start adopts it without a write
-func TestBorderRoundTripOutlivesAKilledOwner(t *testing.T) {
-	if runtime.GOOS != "linux" || os.Getuid() != 0 {
-		t.Skip("the real nftables path needs root on linux")
-	}
-	netnstest.EnterEmpty(t)
+// killBorderOwner runs TestBorderCrashHelper in a process of its own, in the
+// namespace of the calling thread, until it wrote the filter, and kills it
+// with SIGKILL. A helper that prints no written within borderCrashHandshake
+// fails t, and the helper dies with the calling thread, which EnterEmpty
+// locked.
+func killBorderOwner(t *testing.T) {
+	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	helper := exec.Command(executable, "-test.run=^TestBorderCrashHelper$", "-test.v")
+	helper := exec.Command(executable, "-test.run=^TestBorderCrashHelper$", "-test.v", "-test.timeout="+borderCrashTimeout.String())
 	helper.Env = append(os.Environ(), fmt.Sprintf("%s=/proc/%d/task/%d/ns/net", borderCrashNamespace, os.Getpid(), unix.Gettid()))
+	helper.Stderr = os.Stderr
+	helper.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: unix.SIGKILL}
 	stdin, err := helper.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -951,16 +963,38 @@ func TestBorderRoundTripOutlivesAKilledOwner(t *testing.T) {
 		t.Fatalf("start the crash helper: %v", err)
 	}
 	t.Cleanup(func() { _ = stdin.Close() })
+	kill := func() {
+		_ = helper.Process.Signal(unix.SIGKILL)
+		_ = helper.Wait()
+	}
+	pipe, ok := stdout.(interface{ SetReadDeadline(time.Time) error })
+	if !ok {
+		kill()
+		t.Fatalf("the crash helper's output %T takes no deadline", stdout)
+	}
+	if err := pipe.SetReadDeadline(time.Now().Add(borderCrashHandshake)); err != nil {
+		kill()
+		t.Fatal(err)
+	}
+	lines := bufio.NewScanner(stdout)
 	var written []string
-	for lines := bufio.NewScanner(stdout); !slices.Contains(written, "written") && lines.Scan(); {
+	for !slices.Contains(written, "written") && lines.Scan() {
 		written = append(written, lines.Text())
 	}
-	_ = helper.Process.Signal(unix.SIGKILL)
-	_ = helper.Wait()
+	kill()
 	if !slices.Contains(written, "written") {
-		t.Fatalf("the crash helper did not write the table:\n%s", strings.Join(written, "\n"))
+		t.Fatalf("the crash helper did not write the table within %s (%v):\n%s", borderCrashHandshake, lines.Err(), strings.Join(written, "\n"))
 	}
+}
 
+// A table whose owner is killed stays, with every rule and element as the owner
+// wrote it, and the next start adopts it without a write
+func TestBorderRoundTripOutlivesAKilledOwner(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	netnstest.EnterEmpty(t)
+	killBorderOwner(t)
 	conn, err := nftables.Dial()
 	if err != nil {
 		t.Fatal(err)
@@ -986,5 +1020,63 @@ func TestBorderRoundTripOutlivesAKilledOwner(t *testing.T) {
 	t.Cleanup(func() { _ = f.finish() })
 	if passes := bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "antispoof.pass" }, 0); len(passes) != 0 {
 		t.Errorf("the start over the table a killed owner left wrote it: %v", passes)
+	}
+}
+
+// A table a killed owner left, which another writer then set dormant, carries
+// no flag after the next start of the antispoof filter, which reads back as
+// written. Where another writer also holds mesh_entry, a chain of
+// borderRetired, by a jump of its own, the table carries no flag after the
+// start either, the start is refused with that chain named, and the filter
+// reads back with that chain as its fault.
+func TestBorderNextStartWakesTheDormantTableAKilledOwnerLeft(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	for _, c := range []struct {
+		name string
+		held bool
+	}{{"the filter's chains alone", false}, {"an earlier chain another writer holds", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			netnstest.EnterEmpty(t)
+			killBorderOwner(t)
+			script := fmt.Sprintf("add table inet %s { flags dormant; }", nftables.Table)
+			var want string
+			if c.held {
+				script = fmt.Sprintf("add chain inet %[1]s %[2]s; add chain inet %[1]s other; add rule inet %[1]s other jump %[2]s; ", nftables.Table, retiredEntry[0]) + script
+				want = fmt.Sprintf("its chain %s is not one the filter writes, and chain other holds a rule going to it, so it stays until that rule goes", retiredEntry[0])
+			}
+			nftRun(t)(script)
+			conn, err := nftables.Dial()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			if tables, err := nftables.Tables(conn, nftables.Table); err != nil || !nftables.Dormant(tables, unix.NFPROTO_INET) {
+				t.Fatalf("another writer left the table with %v (%v), want it dormant", tables, err)
+			}
+			rt := entryRuntime(events.New())
+			desired, sets, _ := newBorderFilter(overlay(t), rt, &fakeBorder{}).desired()
+			be, err := newBorderBackend(nil, egress.BorderRuntime{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f, err := startBorderFilter(overlay(t), rt, be)
+			if err == nil {
+				t.Cleanup(func() { _ = f.finish() })
+			}
+			switch {
+			case !c.held && err != nil:
+				t.Fatalf("start an antispoof filter over the dormant table a killed owner left: %v", err)
+			case c.held && (err == nil || !strings.Contains(err.Error(), want)):
+				t.Errorf("the start over the held chain returned %v, want its refusal naming %q", err, want)
+			}
+			if tables, err := nftables.Tables(conn, nftables.Table); err != nil || nftables.Dormant(tables, unix.NFPROTO_INET) {
+				t.Errorf("after the next start the table is held with %v (%v), want it awake", tables, err)
+			}
+			if read, err := readBorder(conn, desired, sets); err != nil || read.fault != want {
+				t.Errorf("after the next start the filter reads back with %q (%v), want %q", read.fault, err, want)
+			}
+		})
 	}
 }
