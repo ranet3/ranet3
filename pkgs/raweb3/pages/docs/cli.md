@@ -4,7 +4,7 @@
 title: "Command line"
 description: "Every RANet3 command and flag, the signals the daemon takes and the exit status of each command."
 created: 2026-10-16
-updated: 2026-12-09
+updated: 2026-12-12
 order: 75
 ---
 
@@ -305,7 +305,7 @@ it. [Debugging](development/debug.md) describes each command and the events.
 
 | Command                                | Help                                                                   | Flags                                                                                                                 |
 | -------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `debug socket [METHOD] PATH [BODY\|-]` | Send a raw control socket request                                      | `--timeout` (10 seconds)                                                                                              |
+| `debug socket [METHOD] PATH [BODY\|-]` | Send a raw control socket request                                      | `--timeout` (36 seconds for POST, 10 seconds otherwise)                                                               |
 | `debug buildinfo`                      | Print Go build information                                             | none                                                                                                                  |
 | `debug events`                         | Show node events                                                       | `-f`, `--follow`, `--for` (30 seconds), `--kind`, `--since`, `--peer`                                                 |
 | `debug wait <kind>`                    | Wait for a node event                                                  | `--attr key=value`, `--past` (0), `--timeout` (10 seconds), `--peer`                                                  |

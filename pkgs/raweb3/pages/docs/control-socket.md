@@ -394,15 +394,24 @@ count, not verified current rules.
 | Kinds in 1 events query                                                                                                                 | 16                                                                                        |
 | Attributes in 1 events query                                                                                                            | 16                                                                                        |
 | Socket path                                                                                                                             | 83 bytes, the 103 a unix socket holds less the 20 the directory it is first bound in adds |
-| 1 exchange of `ranet3` with the daemon, a stream excepted                                                                               | 10 seconds                                                                                |
+| 1 read by `ranet3`, a stream excepted                                                                                                   | 10 seconds                                                                                |
+| 1 verb sent by `ranet3`, from the start of the request through the answer                                                               | 36 seconds                                                                                |
 | Wait of `rekey` for the rekeys it asked for                                                                                             | 5 seconds                                                                                 |
 | Answer `ranet3` reads                                                                                                                   | 64 MiB                                                                                    |
 | 1 stream line `ranet3` reads                                                                                                            | 1 MiB                                                                                     |
 
-A verb that outlives this deadline closes its connection, freeing a connection
-place for reads such as `status`. A verb already running may finish after its
-caller has gone. At most 32 verb runs can remain active, so new verbs receive
-503 until one finishes.
+The client allows 5 seconds for the request headers, 30 seconds for the daemon
+to answer and 1 second for the answer to arrive. The daemon closes the
+connection if a verb outlasts its 30 seconds, freeing a place for reads such as
+`status`. At most 32 verbs can run at once, those whose caller has gone
+included. While all 32 run, the daemon refuses a new verb with 503 where one of
+the 32 connections is free, and otherwise closes the caller's connection as it
+accepts it.
+
+A verb can finish after its caller has gone. If the client loses the answer
+after sending the request, it warns that the daemon may have carried it out and
+does not retry. Check `ranet3 debug events --kind control.verb` before repeating
+the command. A verb still running has no result there yet.
 
 While the start waits for the key or the trust document, as
 [restarts and the network](service.md#restarts-and-the-network) describes, the

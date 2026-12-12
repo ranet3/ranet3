@@ -91,7 +91,7 @@ These commands take flags of their own:
 
 | Command        | Flag             | Default              | What it sets                                                                            |
 | -------------- | ---------------- | -------------------- | --------------------------------------------------------------------------------------- |
-| `debug socket` | `--timeout`      | 10 seconds           | how long the exchange with the daemon may take, a stream included                       |
+| `debug socket` | `--timeout`      | by method            | how long the exchange with the daemon may take, a stream included                       |
 | `debug probe`  | `--all`          | off                  | probe every session instead of one peer's                                               |
 | `debug events` | `-f`, `--follow` | off                  | print later events as they come                                                         |
 | `debug events` | `--for`          | 30 seconds           | how long `-f` follows                                                                   |
@@ -123,8 +123,9 @@ The duration flags take the
   the path. `-` reads the body from standard input to its end before the command
   dials, and a body past the verb body's limit in
   [the control socket's limits](../control-socket.md#limits) is refused there.
-  `--timeout`, 10 seconds by default, bounds the exchange with the daemon that
-  follows, a stream included, and not the wait for standard input. It reaches a
+  The default is the verb timeout for POST and the read timeout otherwise.
+  `--timeout` overrides it for the exchange with the daemon, a stream included.
+  The wait for standard input takes none of that time. The command reaches a
   path no command covers yet, or a daemon of another revision. Its completion
   offers GET, HEAD and POST, then every control and debug path.
 - `debug runtime` is the daemon's process: its version and revision, the Go
