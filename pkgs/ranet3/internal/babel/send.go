@@ -374,8 +374,8 @@ func (s *Speaker) helloAction(n *neighborState, now time.Time) sendAction {
 	interval := s.helloIntervalOf(n)
 	centis := uint16(interval / centisecond)
 	// what this Hello changes below, given back if its reservation is refused
-	lastHello, lastNamed, holdPeriod, nextHello := n.lastHello, n.lastNamed, n.holdPeriod, n.nextHello
-	n.lastHello, n.lastNamed = now, interval
+	lastNamed, holdPeriod, nextHello := n.lastNamed, n.holdPeriod, n.nextHello
+	n.lastNamed = interval
 	// the shorter schedule after the interval grew ends with the last Hello before the neighbor's hold by the shorter interval does, or with one naming an interval no longer than it, which the interval's own schedule then keeps to, as after a change or reload that shortened it
 	if n.holdPeriod != 0 && (interval <= n.holdPeriod || !n.nextHello.Before(n.holdUntil)) {
 		n.holdPeriod = 0
@@ -412,7 +412,11 @@ func (s *Speaker) helloAction(n *neighborState, now time.Time) sendAction {
 		// loss.
 		n.helloSeqno--
 		n.sentHello = false
-		n.lastHello, n.lastNamed, n.holdPeriod, n.nextHello = lastHello, lastNamed, holdPeriod, nextHello
+		n.lastNamed = lastNamed
+		// a hold that has run out stays ended, so a session that goes on refusing is tried again on the interval its Hellos name
+		if now.Before(n.holdUntil) {
+			n.holdPeriod, n.nextHello = holdPeriod, nextHello
+		}
 	}}}
 }
 

@@ -89,6 +89,14 @@ func setAt(s *Speaker, id string, interval time.Duration, now time.Time) {
 	send()
 }
 
+// reloadAt gives s cfg at now, as SetConfig does at its clock's reading, and sends what that built
+func reloadAt(s *Speaker, cfg Config, now time.Time) {
+	s.mu.Lock()
+	send := s.setConfigLocked(cfg, now, neighborHoldNow())
+	s.mu.Unlock()
+	send()
+}
+
 // drivenPasses bounds the passes atDeadlines runs, against a deadline that stops moving
 const drivenPasses = 256
 

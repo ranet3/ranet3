@@ -39,6 +39,7 @@ type drawnNeighbor struct {
 }
 
 // a neighbor never given an interval of its own is sent Hellos as a speaker where no neighbor has one sends them: at each pass where the speaker's interval is due and at the first pass after it joined, each naming the speaker's interval in the Hello and its IHU
+// a reload that changes the speaker's interval sends each neighbor a Hello at once, and one that raises it may send a neighbor without one of its own more Hellos than that, on the shorter interval, for the 3.5 of it after the reload that a far end may hold this node by it
 // a neighbor given one is sent each Hello and IHU no later than the interval the one before named, naming the interval it was given or the speaker's once given 0
 // Run starts its timers and then takes the lock again for its first pass, so an interval can change, and its Hello go, at Run's start, and the first pass comes as late after it as the scheduler makes it. The model starts the timers as Run does and draws that lateness. A Hello may follow the one before by the interval that one named plus how late the pass that sent it came, and a far end holds each Hello for its 3.5 intervals however late the next pass comes, so one sent before the first pass is followed inside them by as many as a steady interval sends there from that pass on. Every later pass is drawn at its deadline or before. A real later pass can come late too, and its lateness would enter that gap the same way, less the 1/16 of the interval by which sendPeriod has the Hello due early
 func TestNeighborWithoutOwnIntervalIsSentHellosAsWithNone(t *testing.T) {
@@ -123,6 +124,8 @@ func checkHelloSchedule(ht tester, draw func(lo, hi int64) int64) {
 	// the model of the speaker's own timer: when its interval is next due, and which neighbors were sent a Hello yet
 	var modelNext time.Time
 	modelSent := map[*drawnNeighbor]bool{}
+	// until when a far end may still hold this node by a Hello each neighbor was sent naming a shorter interval than a reload then gave the speaker, one that may have left as late as the reload
+	modelShorter := map[*drawnNeighbor]time.Time{}
 
 	join := func() {
 		n := &drawnNeighbor{peer: newHeldPeer(ht, string(rune('a'+len(neighbors))), nil), own: draw(0, 1) == 1}
@@ -172,10 +175,18 @@ func checkHelloSchedule(ht tester, draw func(lo, hi int64) int64) {
 		}
 		passAt(speaker, now)
 		// the first pass's own Hellos go at that pass, not before it, and its lateness enters their gap alone
+		first := !passed
 		passed = true
 		got := collect(now, late)
 		for _, n := range neighbors {
 			if n.own || n.gone {
+				continue
+			}
+			// the gaps and the counts below hold the Hellos on the shorter interval, which a late first pass ends
+			if shorter := modelShorter[n]; now.Before(shorter) || first && !shorter.IsZero() {
+				if got[n] > 1 {
+					ht.Fatalf("neighbor %s was sent %d Hellos by the pass at %s, want at most one", n.peer.ID, got[n], now.Sub(start))
+				}
 				continue
 			}
 			want := 0
@@ -190,7 +201,7 @@ func checkHelloSchedule(ht tester, draw func(lo, hi int64) int64) {
 	}
 	join()
 	for range draw(1, drawnSteps) {
-		switch draw(0, 4) {
+		switch draw(0, 5) {
 		case 0:
 			if len(neighbors) < drawnNeighbors {
 				join()
@@ -214,6 +225,31 @@ func checkHelloSchedule(ht tester, draw func(lo, hi int64) int64) {
 			speaker.mu.Unlock()
 			send()
 			collect(now, 0)
+		case 3:
+			hello := time.Duration(draw(10, 1000)) * centisecond
+			if hello == speakerHello {
+				continue
+			}
+			for _, n := range neighbors {
+				if last := len(n.sent) - 1; last >= 0 && hello > n.named[last] {
+					modelShorter[n] = now.Add(deadTimeout(n.named[last]))
+				}
+			}
+			speakerHello, modelNext = hello, now.Add(sendPeriod(hello))
+			reloadAt(speaker, Config{Hello: dur(hello)}, now)
+			speaker.mu.Lock()
+			speaker.nextUpdate = time.Time{}
+			speaker.mu.Unlock()
+			got := collect(now, 0)
+			for _, n := range neighbors {
+				if n.gone {
+					continue
+				}
+				modelSent[n] = true
+				if got[n] != 1 {
+					ht.Fatalf("neighbor %s was sent %d Hellos by the reload at %s, want one", n.peer.ID, got[n], now.Sub(start))
+				}
+			}
 		default:
 			pass()
 		}

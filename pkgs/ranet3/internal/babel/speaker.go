@@ -231,8 +231,9 @@ func (h *PeerHandle) SetHelloInterval(interval time.Duration) error {
 		return fmt.Errorf("babel: a neighbor's hello interval must be a whole number of centiseconds between 10ms and %s, not %s", maxInterval, interval)
 	}
 	s := h.speaker
-	now := s.clock.now()
 	s.mu.Lock()
+	// read under the lock, so after any pass the change waited for, see announceLocked
+	now := s.clock.now()
 	send := func() {}
 	if s.neighbors[h.state.peer.ID] == h.state {
 		send = s.setHelloIntervalLocked(h.state, interval, now)
@@ -243,26 +244,30 @@ func (h *PeerHandle) SetHelloInterval(interval time.Duration) error {
 }
 
 // setHelloIntervalLocked gives n the interval of SetHelloInterval at now and returns the send of the Hello announcing it, which runs after s.mu is released
-// a shorter interval is in force at once. A longer one is named from that Hello on, and while the neighbor may still hold this node by the last interval a Hello its session took named, for 3.5 times that interval after it, the Hellos keep that interval's schedule
 func (s *Speaker) setHelloIntervalLocked(n *neighborState, interval time.Duration, now time.Time) func() {
 	if n.sendHello == interval {
 		return func() {}
 	}
 	n.sendHello = interval
-	if named := s.helloIntervalOf(n); !n.lastHello.IsZero() && named > n.lastNamed {
-		until := n.lastHello.Add(deadTimeout(n.lastNamed))
+	send := s.emitLocked([]sendAction{s.announceLocked(n, now)})
+	s.wakeForPacketLocked()
+	return send
+}
+
+// announceLocked builds the Hello that announces to n at now the interval its Hellos name from then on, whether its own or the speaker's changed
+// a shorter interval is in force at once. A longer one is named from that Hello on, and while the neighbor may still hold this node by the last interval a Hello its session took named, for 3.5 times that interval after the change, the Hellos keep that interval's schedule
+// that Hello may leave long after the pass that built it began, and the neighbor's hold starts when it does, so the hold is counted from the change. One that left before it is held no longer than that, and one still waiting leaves ahead of every Hello built from the change on, since a peer sends in the order places were taken
+func (s *Speaker) announceLocked(n *neighborState, now time.Time) sendAction {
+	if n.lastNamed != 0 && s.helloIntervalOf(n) > n.lastNamed {
 		if n.holdPeriod == 0 {
-			n.holdPeriod, n.holdUntil = n.lastNamed, until
-		} else if until.After(n.holdUntil) {
-			n.holdUntil = until
+			n.holdPeriod = n.lastNamed
 		}
+		n.holdUntil = now.Add(deadTimeout(n.lastNamed))
 	}
 	if period := n.schedulePeriod(); period != 0 {
 		n.nextHello = s.phaseLocked(n, period, now)
 	}
-	send := s.emitLocked([]sendAction{s.helloAction(n, now)})
-	s.wakeForPacketLocked()
-	return send
+	return s.helloAction(n, now)
 }
 
 // helloIntervalOf is the interval of the Hellos and IHUs this node sends n
@@ -274,14 +279,11 @@ func (s *Speaker) helloIntervalOf(n *neighborState) time.Duration {
 }
 
 // retryIntervalOf is the interval a quarter of which a send refused to n waits before it is tried again, see sendRetriesPerHello
-// for a neighbor with a schedule of its own it is the shortest of the interval its Hellos name, the one they go on and the one the last its session took named, so the retries fit inside the hold of whichever the neighbor may still hold this node by
+// while n's Hellos keep the schedule of a shorter interval than the one they name it is that one, so the retries fit inside the hold the neighbor may still keep this node by
 func (s *Speaker) retryIntervalOf(n *neighborState) time.Duration {
 	interval := s.helloIntervalOf(n)
-	if period := n.schedulePeriod(); period != 0 {
-		interval = min(interval, period)
-		if n.lastNamed != 0 {
-			interval = min(interval, n.lastNamed)
-		}
+	if n.holdPeriod != 0 {
+		interval = min(interval, n.holdPeriod)
 	}
 	return interval
 }
@@ -347,18 +349,25 @@ func (s *Speaker) applyEffective(effective Effective) {
 // SetConfig applies a reloaded cap.babel, which config.Load has validated
 // a config the speaker already runs changes nothing and sends nothing
 // otherwise every neighbor is sent a Hello with its IHU and the whole table at once
-// so a longer Hello or IHU interval is announced before it is in force, RFC 8966 sections 3.4.1 and 3.4.2
+// so a longer Hello or IHU interval is announced before it is in force, RFC 8966 sections 3.4.1 and 3.4.2, and a neighbor that may still hold this node by the shorter one is sent Hellos on it until that hold ends, see announceLocked
 // and a longer update interval reaches a neighbor before the route expiry it last derived runs out, Appendix B
 // the sequence number and every neighbor's Hello history are kept, and selection reruns on the new cost and margin, sections 3.4.3 and 3.6
 func (s *Speaker) SetConfig(cfg Config) {
-	effective := cfg.Effective()
-	now, clock := s.clock.read()
 	s.mu.Lock()
+	// read under the lock, so after any pass the change waited for, see announceLocked
+	now, clock := s.clock.read()
+	send := s.setConfigLocked(cfg, now, clock)
+	s.mu.Unlock()
+	send()
+}
+
+// setConfigLocked is SetConfig at now, taken from the hold-clock reading clock, and returns the send of what the change announces, which runs after s.mu is released
+func (s *Speaker) setConfigLocked(cfg Config, now time.Time, clock time.Duration) func() {
+	effective := cfg.Effective()
 	if effective == (Effective{Hello: s.hello, Update: s.update, Cost: s.cost, Margin: s.routes.margin}) && cfg.Cost.Extra.Equal(s.extra) {
-		s.mu.Unlock()
-		return
+		return func() {}
 	}
-	restore := s.routes.at(clock)
+	defer s.routes.at(clock)()
 	s.applyEffective(effective)
 	s.extra = cfg.Cost.Extra
 	// A pace set under the old intervals ends no later than the new pace from
@@ -373,7 +382,7 @@ func (s *Speaker) SetConfig(cfg Config) {
 	s.sweepExpiredLocked(now)
 	actions := make([]sendAction, 0, 2*len(s.neighbors))
 	for _, n := range s.neighbors {
-		actions = append(actions, s.helloAction(n, now))
+		actions = append(actions, s.announceLocked(n, now))
 	}
 	actions = append(actions, s.updateActions(now)...)
 	s.updatePending = false
@@ -386,9 +395,7 @@ func (s *Speaker) SetConfig(cfg Config) {
 		slog.Int("rtt_weight", int(s.cost.RTT.Weight)),
 		slog.Duration("rtt_min", s.cost.RTT.Min.Duration()), slog.Duration("rtt_max", s.cost.RTT.Max.Duration()),
 		slog.Int("margin", int(s.routes.margin)))
-	restore()
-	s.mu.Unlock()
-	send()
+	return send
 }
 
 // AddPeer registers the session peer as a neighbor, remote being the identity its IKE_AUTH proved, which selects its cap.babel cost.extra

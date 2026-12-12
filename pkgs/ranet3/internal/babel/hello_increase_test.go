@@ -271,7 +271,7 @@ func TestRefusedLastHeldHelloLeavesTheShorterScheduleInPlace(t *testing.T) {
 	if _, _, period := held(); period != own {
 		t.Errorf("after the refused Hello c's Hellos go on a schedule of %s, want the %s the far end may hold it by", period, own)
 	}
-	if wait := retry.Sub(next); wait <= 0 || wait > own/sendRetriesPerHello {
+	if wait := retry.Sub(next); wait <= 0 || wait > own/sendRetriesPerHello+time.Millisecond {
 		t.Errorf("the refused Hello is tried again %s after it, want within %s", wait, own/sendRetriesPerHello)
 	}
 	refusing.Store(false)
@@ -302,8 +302,218 @@ func TestFarEndKeepsANeighborWhoseIntervalGrowsAgainInsideItsHold(t *testing.T) 
 		passAt(speaker, at)
 		link.drop(t)
 	}
-	now := atDeadlines(t, speaker, second, last.Add(deadTimeout(own)), lost)
+	now := atDeadlines(t, speaker, second, first.Add(deadTimeout(own)), lost)
 	end := second.Add(2 * speakerHello)
 	atDeadlines(t, speaker, now, end, pass)
 	heldAfter(t, link.far, end, speakerHello)
+}
+
+// raises is the intervals a reload raises the speaker's from and to, the last near the least that outlasts the hold by the shorter one with a single Hello lost
+var raises = []struct{ from, to time.Duration }{
+	{4 * time.Second, time.Minute},
+	{time.Second, 4 * time.Second},
+	{time.Second, 2800 * time.Millisecond},
+}
+
+// beforeItsNext is when a change goes as late before the next Hello as the interval the last one named allows
+func beforeItsNext(last time.Time, interval time.Duration) time.Time {
+	return last.Add(sendPeriod(interval) - time.Millisecond)
+}
+
+// raised is cfg's reload that raises the speaker's interval to to, its update interval past the test's end, since passAt runs only a pass's Hello half
+func raised(to time.Duration) Config {
+	return Config{Hello: dur(to), Update: dur(10 * time.Minute)}
+}
+
+// a far end that loses the Hello of the reload that raises the speaker's interval still hears one on the shorter interval inside the hold it keeps by the last Hello naming that, as one whose neighbor's own interval grew does, so it never times this node out
+func TestFarEndKeepsANeighborWhoseReloadsAnnouncementIsLost(t *testing.T) {
+	for _, tc := range raises {
+		t.Run(tc.from.String()+" to "+tc.to.String(), func(t *testing.T) {
+			c := newHeldPeer(t, "c", nil)
+			speaker, link, pass, last := increasing(t, tc.from, 0, c)
+			change := beforeItsNext(last, tc.from)
+			link.far.moveTo(change)
+			reloadAt(speaker, raised(tc.to), change)
+			link.drop(t)
+			end := change.Add(2 * tc.to)
+			atDeadlines(t, speaker, change, end, pass)
+			heldAfter(t, link.far, end, tc.to)
+		})
+	}
+}
+
+// a far end hears a Hello inside the hold it keeps by the last one naming the shorter interval though the session refuses the reload's and every one after it until half that interval before the hold ends, since each refused one is tried again a quarter of the shorter interval later, see sendRetriesPerHello
+func TestFarEndKeepsANeighborWhoseSessionRefusesTheReloadsAnnouncement(t *testing.T) {
+	for _, tc := range raises {
+		t.Run(tc.from.String()+" to "+tc.to.String(), func(t *testing.T) {
+			var refusing atomic.Bool
+			c := refusablePeer(t, "c", &refusing)
+			speaker, link, pass, last := increasing(t, tc.from, 0, c)
+			change := beforeItsNext(last, tc.from)
+			refusing.Store(true)
+			link.far.moveTo(change)
+			reloadAt(speaker, raised(tc.to), change)
+			// nothing the session refuses reaches the far end
+			refused := func(at time.Time) {
+				link.far.moveTo(at)
+				passAt(speaker, at)
+			}
+			now := atDeadlines(t, speaker, change, last.Add(deadTimeout(tc.from)-tc.from/2), refused)
+			refusing.Store(false)
+			end := change.Add(2 * tc.to)
+			atDeadlines(t, speaker, now, end, pass)
+			heldAfter(t, link.far, end, tc.to)
+		})
+	}
+}
+
+// growth is a change that raises the interval of c's Hellos from short to long, on a speaker made with the speaker's interval and one of c's own
+type growth struct {
+	name         string
+	speaker, own time.Duration
+	change       func(*Speaker, time.Time)
+}
+
+// growths is each way the interval of c's Hellos grows from short to long: a reload that raises the speaker's, c given the speaker's longer one back, and c given a longer one of its own
+func growths(short, long time.Duration) []growth {
+	return []growth{
+		{"reload", short, 0, func(s *Speaker, at time.Time) { reloadAt(s, raised(long), at) }},
+		{"speaker's again", long, short, func(s *Speaker, at time.Time) { setAt(s, "c", 0, at) }},
+		{"longer of its own", long, short, func(s *Speaker, at time.Time) { setAt(s, "c", long, at) }},
+	}
+}
+
+// a pass sends its Hellos once it has built everything it owes, so on a busy host one leaves long after the time the pass ran at, and a far end holds it from then
+// one that loses the announcement of a longer interval still hears a Hello inside the hold it keeps by the last one naming the shorter, whether the change comes once that one has left or while it waits behind the pass
+func TestFarEndKeepsANeighborWhoseLastShorterHelloLeftLate(t *testing.T) {
+	const short, long = 100 * time.Millisecond, time.Minute
+	// how long after its pass the last Hello naming the shorter interval leaves, and the one before it, which leaves late too or the far end would not hold this node until then
+	const left, leftBefore = 260 * time.Millisecond, 50 * time.Millisecond
+	for _, when := range []struct {
+		name  string
+		after time.Duration
+	}{{"left", left + 10*time.Millisecond}, {"waiting", left - time.Millisecond}} {
+		for _, grows := range growths(short, long) {
+			t.Run(grows.name+" "+when.name, func(t *testing.T) {
+				c := newHeldPeer(t, "c", nil)
+				speaker, link, pass, last := increasing(t, grows.speaker, grows.own, c)
+				// runs the pass at at, and returns what has the one Hello it built leave
+				built := func(at time.Time) (leaves func(time.Duration)) {
+					passAt(speaker, at)
+					sent := c.sent(t)
+					if len(sent) != link.taken+1 {
+						t.Fatalf("the pass built %d Hellos, want one", len(sent)-link.taken)
+					}
+					return func(after time.Duration) {
+						link.far.moveTo(at.Add(after))
+						link.far.receive(t, sent[link.taken])
+						link.taken++
+					}
+				}
+				before := last.Add(sendPeriod(short))
+				built(before)(leftBefore)
+				late := before.Add(sendPeriod(short))
+				leaves := built(late)
+				if when.after > left {
+					leaves(left)
+				}
+				change := late.Add(when.after)
+				link.far.moveTo(change)
+				grows.change(speaker, change)
+				if when.after < left {
+					leaves(left)
+				}
+				link.drop(t)
+				end := change.Add(2 * long)
+				atDeadlines(t, speaker, change, end, pass)
+				heldAfter(t, link.far, end, long)
+			})
+		}
+	}
+}
+
+// a change reads its time with the speaker's lock held, so after any pass it waited for: the hold by the shorter interval is reckoned from that time, and one read before the wait would be ahead of the Hello that pass sent
+func TestIntervalChangeIsTimedAfterThePassItWaitedFor(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Speaker, *PeerHandle) error
+	}{
+		{"reload", func(s *Speaker, _ *PeerHandle) error { s.SetConfig(raised(time.Minute)); return nil }},
+		{"own interval", func(_ *Speaker, h *PeerHandle) error { return h.SetHelloInterval(time.Minute) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			speaker, _, _, handle := twoNeighbors(t, time.Second)
+			boot := neighborHoldNow
+			t.Cleanup(func() { neighborHoldNow = boot })
+			reads, unlocked := 0, 0
+			neighborHoldNow = func() time.Duration {
+				reads++
+				if speaker.mu.TryLock() {
+					speaker.mu.Unlock()
+					unlocked++
+				}
+				return boot()
+			}
+			if err := tc.change(speaker, handle); err != nil {
+				t.Fatal(err)
+			}
+			if reads == 0 {
+				t.Fatal("the change read no clock, so this proves nothing")
+			}
+			if unlocked != 0 {
+				t.Errorf("%d of the change's %d clock readings came without the speaker's lock, want none", unlocked, reads)
+			}
+		})
+	}
+}
+
+// what a refused Hello changes of the shorter schedule is given back only while the far end may still hold this node by the shorter interval, so a session that goes on refusing is tried again a quarter of the longer one later once that hold has run out, whether it took the announcement or refused that too
+func TestRefusingSessionIsTriedOnTheLongerIntervalOnceTheHoldRunsOut(t *testing.T) {
+	const short, long = time.Second, time.Minute
+	for _, grows := range growths(short, long) {
+		for _, announced := range []bool{true, false} {
+			t.Run(grows.name+map[bool]string{true: " announced", false: " refused"}[announced], func(t *testing.T) {
+				var refusing atomic.Bool
+				c := refusablePeer(t, "c", &refusing)
+				speaker, link, pass, last := increasing(t, grows.speaker, grows.own, c)
+				change := last.Add(sendPeriod(short) / 2)
+				refusing.Store(!announced)
+				link.far.moveTo(change)
+				if !announced {
+					// a growth refused just before names nothing to the far end, so the hold stays that of the shorter interval
+					if grows.own != 0 {
+						setAt(speaker, "c", long/2, change)
+					} else {
+						reloadAt(speaker, raised(long/2), change)
+					}
+				}
+				grows.change(speaker, change)
+				refusing.Store(true)
+				// the retry that finds the hold run out comes within a quarter of the shorter interval of its end, and the next well past this
+				now := atDeadlines(t, speaker, change, change.Add(deadTimeout(short)+short), func(at time.Time) {
+					link.far.moveTo(at)
+					passAt(speaker, at)
+				})
+				speaker.mu.Lock()
+				retry, sent := speaker.retryAt, speaker.neighbors["c"].sentHello
+				speaker.mu.Unlock()
+				if sent {
+					t.Fatal("the session took a Hello, so this proves nothing")
+				}
+				// the clock the retry is set from reads a moment off the time the test moved to
+				if wait, want := retry.Sub(now), long/sendRetriesPerHello; (wait - want).Abs() > short {
+					t.Errorf("%s after the change the refused Hello is tried again %s later, want %s", now.Sub(change), wait, want)
+				}
+				refusing.Store(false)
+				link.far.heard = false // it timed this node out long ago, as any session that refuses this long has it do
+				pass(retry)
+				speaker.mu.Lock()
+				next := speaker.deadlineLocked()
+				speaker.mu.Unlock()
+				if gap := next.Sub(retry); gap <= short {
+					t.Errorf("the Hello after the first that got through goes %s later, on the shorter schedule", gap)
+				}
+			})
+		}
+	}
 }

@@ -58,19 +58,19 @@ type neighborState struct {
 	// holdPeriod is, after the interval grew, the shorter one the neighbor may
 	// still hold this node by, and zero otherwise. Its Hellos name the longer
 	// one but keep the shorter one's schedule until no later Hello on it would
-	// come before holdUntil, 3.5 times it after the last Hello that named it.
-	// So a neighbor that lost the Hello announcing the longer interval, or
-	// whose session refused it, still hears as many Hellos inside the hold it
-	// keeps as at a steady interval. See setHelloIntervalLocked.
+	// come before holdUntil, which is 3.5 times the interval named before the
+	// change, counted from the change. So a neighbor that lost the Hello
+	// announcing the longer interval, or whose session refused it, still hears
+	// as many Hellos inside the hold it keeps as at a steady interval. See
+	// announceLocked.
 	holdPeriod time.Duration
 	holdUntil  time.Time
 	// nextHello is when the neighbor's next scheduled Hello goes where it has
 	// a schedule of its own, see schedulePeriod, since the speaker's own
 	// nextHello times every other.
 	nextHello time.Time
-	// lastHello is when the last Hello the neighbor's session took was built,
-	// and lastNamed the interval it named.
-	lastHello time.Time
+	// lastNamed is the interval the last Hello the neighbor's session took
+	// named, zero before the first.
 	lastNamed time.Duration
 	// owed holds the prefixes this neighbor still needs a triggered update
 	// for, RFC 8966 section 3.7.2. It is per neighbor rather than one set for
