@@ -306,7 +306,8 @@ let
   clientConstants = "internal/client/constants.go";
   # the longest a shutdown waits on its sessions and egress, in seconds: the Delete's grace, the wait past it for a lost
   # request's next send, 4 s at most, and the margin for its answer, then egress's wait for the handshakes under way,
-  # which leaves the rest of the stop timeout to a verb under way, a canceled dial, the loops and the routes
+  # counted behind the closes though it begins beside them, which leaves the rest of the stop timeout to a verb under way,
+  # a canceled dial, the loops and the routes
   stopWorst =
     goSeconds clientConstants "deleteGrace = ([0-9]*)[ *]*time\\.Second"
     + goSeconds clientConstants "deleteWaitCap = ([0-9]*)[ *]*time\\.Second \\+ deleteAnswerMargin"

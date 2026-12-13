@@ -10,6 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -61,6 +64,43 @@ func TestCloseWaitsForTheNextSendOfARequestWithSendsLeft(t *testing.T) {
 			}
 			next := func(time.Time) (time.Time, bool) { return start.Add(test.next), test.next != 0 }
 			waitDelete(del, nil, next)
+			if took := time.Since(start); took != test.took {
+				t.Errorf("the close waited %s, want %s", took, test.took)
+			}
+		}))
+	}
+}
+
+// a send Run makes late, its ask answered some time past the moment the send was due, leaves its answer deleteAnswerMargin from then on, and the cap ends the wait where that comes first
+func TestCloseLeavesTheAnswerOfALateSendItsMargin(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// late is how long past the grace's end, when the send was due, the ask is answered, and answered when the Delete returns, zero for never
+		late, answered, took time.Duration
+	}{
+		{"answered inside the margin", 1100 * time.Millisecond, 4 * time.Second, 4 * time.Second},
+		{"unanswered", 1100 * time.Millisecond, 0, deleteGrace + 1100*time.Millisecond + deleteAnswerMargin},
+		{"the cap inside the margin", deleteWaitCap - deleteAnswerMargin/2, 0, deleteGrace + deleteWaitCap},
+	} {
+		t.Run(test.name, bubble.Run(func(t *testing.T) {
+			start := time.Now()
+			var dels sync.WaitGroup
+			defer dels.Wait()
+			release := make(chan struct{})
+			defer close(release)
+			dels.Add(1)
+			waitDelete(func() error {
+				defer dels.Done()
+				if test.answered == 0 {
+					<-release
+					return nil
+				}
+				time.Sleep(test.answered)
+				return nil
+			}, nil, func(time.Time) (time.Time, bool) {
+				time.Sleep(test.late)
+				return start.Add(deleteGrace), true
+			})
 			if took := time.Since(start); took != test.took {
 				t.Errorf("the close waited %s, want %s", took, test.took)
 			}
@@ -123,8 +163,6 @@ const (
 	replacedDeleteEnd = 6 * time.Second
 	// canceledAuth is how long a dial canceled in its IKE_AUTH waits for the answer, ike's canceledAuthWait
 	canceledAuth = 2 * time.Second
-	// exitJoin is how long the userspace exit waits for its handshakes, egress/userspace's pendingHandshakeWait
-	exitJoin = 2 * time.Second
 	// earlierStop is the time the service units gave a stop before they gave 30 seconds, which a way back to such a unit leaves
 	earlierStop = 15 * time.Second
 )
@@ -304,54 +342,149 @@ func (u undecidedTrust) Keys(id identity.Identity) ([]trustdoc.DeviceVerifier, i
 	return u.quietTrust.Keys(id)
 }
 
-// the worst ordinary stop finds a redial closing a session, waits for it, closes the rest and waits for a dial canceled in its IKE_AUTH
-// each session has a liveness check its quiet peer leaves unanswered, the redialed one's next send the latest the cap holds, and the other's check starts up to 14 seconds after it, so its next send falls at any point of the stop
-// with the wait of the userspace exit counted behind all of it, though that one runs beside the closes, the sum stays inside the 15 seconds the service units gave before they gave 30
-func TestRedialAndTheStopBehindItEndInsideTheEarlierStopTime(t *testing.T) {
-	const most = deleteGrace + deleteGrace + deleteWaitCap + canceledAuth
-	if most+exitJoin >= earlierStop {
-		t.Fatalf("a redial and the stop behind it take up to %s, not under the %s of the earlier service units", most+exitJoin, earlierStop)
+// stopParked reports whether a BeginStop waits for the lock a verb holds
+func stopParked() bool {
+	stacks := make([]byte, stackDumpSize)
+	n := runtime.Stack(stacks, true)
+	for goroutine := range strings.SplitSeq(string(stacks[:n]), "\n\n") {
+		if strings.Contains(goroutine, "sync.(*Mutex).Lock") && strings.Contains(goroutine, "(*Client).BeginStop") {
+			return true
+		}
 	}
-	var longest time.Duration
-	for apart := time.Duration(0); apart <= fourthSend; apart += time.Second {
-		t.Run(fmt.Sprint(apart), bubble.Run(func(t *testing.T) {
-			c, first := closingClient(t), quietSession(t)
-			setServingConfig(c, &config.Config{})
-			if _, adopted := c.sessions.adoptPreferred(t, "example/first:0@0", first, true, nil); !adopted {
-				t.Fatal("the first session was not adopted")
+	return false
+}
+
+// a stop waits for the verb it finds under way, closes the sessions left and waits for a dial canceled in its IKE_AUTH, all inside the 15 seconds the service units gave before they gave 30
+// behind a verb it closes them at the grace alone, and with nobody before it, it waits for a next send the cap holds
+// each session has a liveness check its quiet peer leaves unanswered, the first's next send the latest the cap holds as the verb begins, and the second's check starts up to 14 seconds after the first's, so its next send falls at any point of the stop
+// the userspace exit's wait for its handshakes begins at the signal, beside all of it
+func TestStopAndTheVerbBeforeItEndInsideTheEarlierStopTime(t *testing.T) {
+	const ordinary = deleteGrace + deleteWaitCap + canceledAuth
+	for _, test := range []struct {
+		name string
+		// verb does what the verb does while it holds reloadMu, nil where the stop finds none
+		verb func(c *Client)
+		// dials is whether the verb cancels a dial in its IKE_AUTH, and leaves whether it closes every session and dial itself
+		dials, leaves bool
+		most          time.Duration
+	}{
+		{"nobody", nil, false, false, ordinary},
+		{"a redial", func(c *Client) { c.sessions.closeMatching("example/first", false) }, false, false, deleteGrace + deleteGrace + canceledAuth},
+		{"a down", func(c *Client) {
+			since := time.Now()
+			c.downSince.Store(&since)
+			c.leave()
+		}, true, true, ordinary},
+		{"a reload", func(c *Client) {
+			// the changed filter reads back as its bound runs out
+			time.Sleep(borderReloadTimeout)
+			c.sessions.publishAndRevoke(func() {
+				c.sessions.trust = trustFunc(func(identity.Identity) (ed25519.PublicKey, error) { return nil, errors.New("no such node") })
+			})
+			for _, stopped := range c.syncPeers() {
+				<-stopped.done
 			}
-			first.Probe()
-			redialed := make(chan time.Duration, 1)
-			start := time.Now().Add(fourthSend - (deleteGrace + deleteWaitCap - deleteAnswerMargin))
-			go func() {
-				time.Sleep(time.Until(start))
-				if _, err := c.Redial(context.Background(), "example/first", false); err != nil {
-					t.Error(err)
-				}
-				redialed <- time.Since(start)
-			}()
-			time.Sleep(apart)
-			second := quietSession(t)
-			if _, adopted := c.sessions.adoptPreferred(t, "example/second:0@0", second, true, nil); !adopted {
-				t.Fatal("the second session was not adopted")
+		}, true, false, borderReloadTimeout + deleteGrace + canceledAuth + deleteGrace + canceledAuth},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.most >= earlierStop {
+				t.Fatalf("a stop behind %s takes up to %s, not under the %s of the earlier service units", test.name, test.most, earlierStop)
 			}
-			second.Probe()
-			took := <-redialed
-			cancelInAuth(t, c)
-			stop := time.Now()
-			c.BeginStop()
-			c.stopDialers()
-			if closed := c.leave(); len(closed) != 1 {
-				t.Errorf("the stop closed %v, want the second session alone", closed)
+			var longest time.Duration
+			for apart := time.Duration(0); apart <= fourthSend; apart += time.Second {
+				t.Run(fmt.Sprint(apart), bubble.Run(func(t *testing.T) {
+					took := stopBehind(t, test.verb, test.dials, test.leaves, apart)
+					if took > test.most {
+						t.Errorf("the stop and what it found took %s, want %s at most", took, test.most)
+					}
+					longest = max(longest, took)
+				}))
 			}
-			took += time.Since(stop)
-			if took > most {
-				t.Errorf("the redial and the stop behind it took %s, want %s at most", took, most)
+			if !t.Failed() && longest != test.most {
+				t.Errorf("the longest took %s, want one that reaches the bound of %s", longest, test.most)
 			}
-			longest = max(longest, took)
-		}))
+		})
 	}
-	if !t.Failed() && longest != most {
-		t.Errorf("the longest redial and stop behind it took %s, want one that reaches the %s they are bound by", longest, most)
+}
+
+// stopBehind is how long a stop takes together with verb, which holds reloadMu as the stop begins
+func stopBehind(t *testing.T, verb func(*Client), dials, leaves bool, apart time.Duration) time.Duration {
+	t.Helper()
+	c, first := closingClient(t), quietSession(t)
+	setServingConfig(c, &config.Config{})
+	if verb != nil {
+		if _, adopted := c.sessions.adoptPreferred(t, "example/first:0@0", first, true, nil); !adopted {
+			t.Fatal("the first session was not adopted")
+		}
+	}
+	if dials {
+		cancelInAuth(t, c)
+	}
+	first.Probe()
+	ran := make(chan time.Duration, 1)
+	start := time.Now().Add(fourthSend - (deleteGrace + deleteWaitCap - deleteAnswerMargin))
+	go func() {
+		time.Sleep(time.Until(start))
+		if verb != nil {
+			c.reloadMu.Lock()
+			verb(c)
+		}
+		ran <- time.Since(start)
+	}()
+	time.Sleep(apart)
+	second := quietSession(t)
+	second.Probe()
+	took := <-ran
+	if !leaves {
+		cancelInAuth(t, c)
+		if _, adopted := c.sessions.adoptPreferred(t, "example/second:0@0", second, true, nil); !adopted {
+			t.Fatal("the second session was not adopted")
+		}
+	}
+	stop := time.Now()
+	begun := make(chan struct{})
+	go func() {
+		defer close(begun)
+		c.BeginStop()
+	}()
+	if verb != nil {
+		// the bubble's clock stands while BeginStop waits for the lock
+		for !stopParked() {
+			runtime.Gosched()
+		}
+		c.reloadMu.Unlock()
+	}
+	<-begun
+	c.stopDialers()
+	if closed, want := c.leave(), !leaves; (len(closed) == 1) != want {
+		t.Errorf("the stop closed %v, want the second session %v", closed, want)
+	}
+	return took + time.Since(stop)
+}
+
+// a down that the stop finds under way closes its sessions with the wait of a node leaving the mesh, though the stop began before it got there
+// only the closes after it, the stop's own, end at the grace
+func TestStopBegunInsideADownLeavesItItsWait(t *testing.T) {
+	c := closingClient(t)
+	var ended []string
+	c.sessions.close = func(*ike.Session) { ended = append(ended, "at the grace") }
+	c.sessions.leave = func(*ike.Session) { ended = append(ended, "leaving") }
+	closing := func() {
+		c.sessions.live["example/quiet:0@0"] = &liveSession{session: &ike.Session{}}
+		c.sessions.closeAll()
+	}
+	c.reloadMu.Lock()
+	begun := make(chan struct{})
+	go func() {
+		defer close(begun)
+		c.BeginStop()
+	}()
+	waitFor(t, convergeBudget, "the stop to wait for the down", stopParked)
+	closing()
+	c.reloadMu.Unlock()
+	<-begun
+	closing()
+	if want := []string{"leaving", "at the grace"}; !slices.Equal(ended, want) {
+		t.Errorf("the down's close and the stop's ended %q, want %q", ended, want)
 	}
 }

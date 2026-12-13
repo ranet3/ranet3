@@ -518,10 +518,15 @@ func (c *Client) MarkStopping() { c.stopBegun.Store(true) }
 
 // BeginStop refuses up, reload and redial from here on, then returns once one
 // that held reloadMu as the stop began has returned
+// a stop that waited for one closes its sessions at the grace alone, so the two together stay inside the time a service manager gives a stop
 func (c *Client) BeginStop() {
 	c.stopBegun.Store(true)
 	// a verb that takes the lock after this one reads the flag set above
-	c.reloadMu.Lock()
+	if !c.reloadMu.TryLock() {
+		c.reloadMu.Lock()
+		// the verb has returned, so a down that was it closed its own sessions with the longer wait
+		c.sessions.hurry()
+	}
 	defer c.reloadMu.Unlock()
 }
 

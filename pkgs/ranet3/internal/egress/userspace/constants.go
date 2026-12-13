@@ -67,7 +67,7 @@ const (
 	// delay, while one whose leaf never answers would hold the stop until
 	// gVisor ends it, about 127 s on. Two seconds keeps a down, an up behind
 	// it and the stop at Run's end inside the service units' stop timeouts,
-	// TimeoutStopSec 30 s on systemd and ExitTimeOut 30 s on launchd, after
+	// TimeoutStopSec 30 s on systemd and ExitTimeOut 30 s on launchd, beside
 	// the up to 7 s the sessions take to close.
 	pendingHandshakeWait = 2 * time.Second
 

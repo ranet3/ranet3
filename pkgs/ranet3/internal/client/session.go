@@ -225,6 +225,8 @@ type sessionSet struct {
 	// still in flight completes after closeAll has swept, and without this it
 	// would install a session nobody is left to tell the peer about.
 	shut bool
+	// hurried has closeAll end each session as close does, for a stop that already waited for a verb
+	hurried bool
 
 	// close is closeSession, active is (*ike.Session).Active and rekey is
 	// (*ike.Session).RekeyChild in production. A test drives the
@@ -232,7 +234,7 @@ type sessionSet struct {
 	// replacing them.
 	// rekey is the form that fails where the session starts no exchange, so the verb can say so
 	close func(*ike.Session)
-	// leave is leaveSession in production, which closeAll alone calls, replaced the same way
+	// leave is leaveSession in production, which closeAll alone calls and not once hurried, replaced the same way
 	leave  func(*ike.Session)
 	active func(*ike.Session) bool
 	rekey  func(*ike.Session) error
@@ -431,7 +433,7 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 // a Delete that still waits behind an earlier request then never goes, and the peer keeps the IKE SA until its own dead peer detection
 func closeSession(sess *ike.Session) { endSession(sess, nil) }
 
-// leaveSession is closeSession for a node that leaves the mesh, which waits past the grace as waitDelete gives
+// leaveSession is closeSession for a node that leaves the mesh and waited for no verb before, which waits past the grace as waitDelete gives
 // no new session ends this one at the peer, which without the Delete keeps it until its own dead peer detection
 func leaveSession(sess *ike.Session) { endSession(sess, sess.NextScheduledSend) }
 
@@ -468,11 +470,11 @@ func waitDelete(del func() error, closed <-chan struct{}, next func(until time.T
 	}
 	capped := time.Now().Add(deleteWaitCap)
 	at, ok := next(capped)
-	answered := at.Add(deleteAnswerMargin)
-	if !ok || answered.After(capped) {
+	if !ok || at.Add(deleteAnswerMargin).After(capped) {
 		return
 	}
-	timer.Reset(time.Until(answered))
+	// a send Run makes late leaves its answer the margin as well
+	timer.Reset(min(max(time.Until(at), 0)+deleteAnswerMargin, time.Until(capped)))
 	select {
 	case <-done:
 	case <-timer.C:
@@ -752,6 +754,10 @@ func (s *sessionSet) startProbe(live liveSessionView) {
 func (s *sessionSet) closeAll() []string {
 	s.mu.Lock()
 	s.shut = true
+	end := s.leave
+	if s.hurried {
+		end = s.close
+	}
 	paths := make([]string, 0, len(s.live))
 	sessions := make([]*ike.Session, 0, len(s.live))
 	for path, live := range s.live {
@@ -761,7 +767,7 @@ func (s *sessionSet) closeAll() []string {
 	s.mu.Unlock()
 	var closing sync.WaitGroup
 	for _, sess := range sessions {
-		closing.Go(func() { s.leave(sess) })
+		closing.Go(func() { end(sess) })
 	}
 	closing.Wait()
 	// Dropped here rather than left for each serveSession to unwind, so a
@@ -772,6 +778,13 @@ func (s *sessionSet) closeAll() []string {
 	s.mu.Unlock()
 	slices.Sort(paths)
 	return paths
+}
+
+// hurry has closeAll wait the grace alone from here on
+func (s *sessionSet) hurry() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hurried = true
 }
 
 // open lets sessions into the set again after closeAll shut it, which up does before it starts anything that adopts one
