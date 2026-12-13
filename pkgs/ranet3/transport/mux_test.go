@@ -1370,6 +1370,35 @@ func TestMuxNamesNoSizeRefusedPastAReport(t *testing.T) {
 	}
 }
 
+// the count a batch answers is of its leading datagrams, so once a send answered a path report no count of a later send reaches the caller, the outermost count found first
+func TestMuxCountsNoDatagramPastAReport(t *testing.T) {
+	to := &fixedEndpoint{addr: netip.MustParseAddrPort("198.51.100.5:4500")}
+	report, unreachable := &PathMTUError{Endpoint: to, MTU: 1400}, errors.New("network is unreachable")
+	partial := &SendFailure{Sent: 1, Err: unreachable}
+	for _, test := range []struct {
+		name    string
+		answers []error
+		sent    int
+	}{
+		{"a partial send past a report", []error{report, partial}, 0},
+		{"a partial send past a report behind a send that went", []error{nil, report, partial}, espSendBatch},
+		{"a partial send behind a send that went", []error{nil, partial}, espSendBatch + 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mux, _ := AnsweringMux(t, to, test.answers...)
+			batch := make([][]byte, 2*espSendBatch+1)
+			for i := range batch {
+				batch[i] = []byte{byte(i)}
+			}
+			err := mux.SendESPBatch(batch)
+			counted, ok := errors.AsType[*SendFailure](err)
+			if !ok || counted.Sent != test.sent || !errors.Is(err, unreachable) {
+				t.Errorf("the batch answered %v counting %+v, want the failure with %d sent", err, counted, test.sent)
+			}
+		})
+	}
+}
+
 // A node with responder enabled keeps a queue for IKE messages from peers that
 // have not dialed it, and anyone who can reach the port fills it. Overflowing
 // it is not this node falling behind on receive, which is the one thing the

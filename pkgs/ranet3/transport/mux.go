@@ -1361,7 +1361,7 @@ func (m *Mux) SendIKETo(b []byte, endpoint Endpoint) error {
 // after one still go. The batch then answers the bare report of the narrowest
 // path, which holds for every send of it, and any other error stops the batch
 // and is answered wrapped, after the report where one came first.
-// SendFailure reports how many leading datagrams reached the transport before Err
+// SendFailure reports how many leading datagrams reached the transport before Err, zero included
 // later datagrams were not confirmed sent, unlike a bare PathMTUError
 // an error that is EMSGSIZE refused the first datagram behind those, and the batch's first where no SendFailure wraps it
 type SendFailure struct {
@@ -1419,7 +1419,8 @@ func (m *Mux) SendESPBatch(bufs [][]byte) error {
 		default:
 			err = fmt.Errorf("transport: send ESP batch: %w", err)
 		}
-		if sent != 0 {
+		// past a report the count is told even where it is zero, since err may hold one of a later send, which a reader would take for the batch's
+		if sent != 0 || report != nil {
 			return &SendFailure{Sent: sent, Err: err}
 		}
 		return err
