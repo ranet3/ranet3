@@ -315,15 +315,17 @@ func TestGraceAloneSendsTheDeleteOnlyWithNoRequestOutstanding(t *testing.T) {
 				}
 			}
 			closeSession(sess)
-			deletes := len(relay.taken()) - test.sends
-			if told := deletes > 0; told != test.told {
-				t.Errorf("the relay took %d requests past the %d of the check by the close's end, want a Delete %v", deletes, test.sends, test.told)
-			}
-			if ended := far.Mux().IsClosed(); ended && !test.told {
-				t.Error("the peer ended a session it was sent no Delete of")
-			}
 			if test.told {
+				// a session whose Run has not begun sends its Delete and waits for no answer, so the close may end before the relay read it
+				waitFor(t, convergeBudget, "the relay to take the Delete", func() bool { return len(relay.taken()) > test.sends })
 				waitFor(t, convergeBudget, "the peer to end the session at the Delete", far.Mux().IsClosed)
+				return
+			}
+			if deletes := len(relay.taken()) - test.sends; deletes != 0 {
+				t.Errorf("the relay took %d requests past the %d of the check by the close's end, want no Delete", deletes, test.sends)
+			}
+			if far.Mux().IsClosed() {
+				t.Error("the peer ended a session it was sent no Delete of")
 			}
 		})
 	}
