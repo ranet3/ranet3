@@ -169,7 +169,7 @@ const (
 
 // quietSession is a running session whose peer went quiet once its handshake was done, so no request it sends is answered
 // a bubble that makes it runs its requests' schedule on the bubble's clock
-func quietSession(t *testing.T) *ike.Session {
+func quietSession(t testing.TB) *ike.Session {
 	t.Helper()
 	network := transport.NewMemoryNetwork()
 	hub, err := network.NewHub()

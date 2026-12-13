@@ -35,7 +35,7 @@ func tunnelChild(id uint32) esp.ChildSA {
 	return esp.ChildSA{EncrID: esp.ENCRAESGCM16, EncrKeyBits: 128, LocalSPI: 1000 + id, RemoteSPI: 2000 + id, InboundKey: in, OutboundKey: out}
 }
 
-func remoteSA(t *testing.T, child esp.ChildSA) *esp.OutboundSA {
+func remoteSA(t testing.TB, child esp.ChildSA) *esp.OutboundSA {
 	t.Helper()
 	child.RemoteSPI, child.OutboundKey = child.LocalSPI, child.InboundKey
 	sa, err := esp.NewOutbound(child)

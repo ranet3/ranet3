@@ -101,7 +101,7 @@ func (s *ecnSession) receive(t *testing.T, inner [][]byte, outer []inboundECN) [
 }
 
 // seal seals each of inner as the peer does
-func (s *ecnSession) seal(t *testing.T, inner [][]byte) [][]byte {
+func (s *ecnSession) seal(t testing.TB, inner [][]byte) [][]byte {
 	t.Helper()
 	datagrams := make([][]byte, len(inner))
 	for i, p := range inner {

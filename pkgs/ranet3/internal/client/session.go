@@ -125,7 +125,7 @@ func (e *servedEnd) Unwrap() error { return e.err }
 
 // inboundEmit is the emit of the session at path, which receiveESP calls on one goroutine with each batch of results in receive order
 // beside the outer ECN field of each, nil when every one arrived Not-ECT, and the hold on the storage they lie in, the delivery of the batches their datagrams were received in
-// noteTraffic proves the peer alive to the session for each packet that passes its checks, only where tunnel's replay window, fixed when its SA was set up, is on
+// noteTraffic proves the peer alive to the session at the first packet of a batch that passes Frame and once more after the loop where another passed, only where tunnel's replay window, fixed when its SA was set up, is on
 // RFC 7296 section 2.4: "Receipt of a fresh cryptographically protected message on an IKE SA or any of its Child SAs ensures liveness of the IKE SA and all of its Child SAs."
 // a packet is fresh only where the window refuses a copy of it, so with cap.crypto.replay at 0 no ESP proves the peer, and only IKE, whose Message IDs refuse a copy, does
 // a copy the window refuses fails its Frame and is dropped before it proves anything
@@ -140,6 +140,7 @@ func (c *Client) inboundEmit(path string, noteTraffic func(), tunnel *tunnel, pe
 		frames = frames[:0]
 		mtu := peer.MTU()
 		drops := inboundDrops{hold: hold}
+		passed := 0
 		for i, result := range results {
 			// each datagram's view is this session's alone, so each packet the loop keeps goes on as a slice of the datagram it was decrypted in, under hold, and the loop copies nothing itself
 			frame, nextHeader, err := result.Frame(netstack.TUNHeadroom)
@@ -147,7 +148,10 @@ func (c *Client) inboundEmit(path string, noteTraffic func(), tunnel *tunnel, pe
 				drops.note(i, &result, err)
 				continue
 			}
-			noteTraffic()
+			// before the payload work, where speaker.Receive can wait for the speaker's lock, so a liveness deadline that falls in the wait finds this proof
+			if passed++; passed == 1 {
+				noteTraffic()
+			}
 			inner, deliver, err := validateESPTunnelPayload(frame[netstack.TUNHeadroom:], nextHeader)
 			if err != nil {
 				drops.note(i, &result, err)
@@ -163,6 +167,11 @@ func (c *Client) inboundEmit(path string, noteTraffic func(), tunnel *tunnel, pe
 				end := netstack.TUNHeadroom + len(inner)
 				frames = append(frames, frame[:end:end])
 			}
+		}
+		// once more where another passed, so the newest proof is no earlier than the last packet that passed
+		// Run reads the newest proof alone, so during the loop the first stands for the ones behind it, and from here this one stands for them all
+		if passed > 1 {
+			noteTraffic()
 		}
 		if drops.count > 0 {
 			c.noteInboundDropped(path, &drops)
