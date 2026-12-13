@@ -4,6 +4,7 @@
 package transport
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -379,6 +380,14 @@ func arrivedFrom(peer, local string, index int) *udpEndpoint {
 
 func dialed(peer string) *udpEndpoint {
 	return &udpEndpoint{addr: net.UDPAddrFromAddrPort(netip.MustParseAddrPort(peer))}
+}
+
+// apart moves each of packets to memory of its own, where each batch of one datagram is sealed
+func apart(packets [][]byte) [][]byte {
+	for i := range packets {
+		packets[i] = bytes.Clone(packets[i])
+	}
+	return packets
 }
 
 func numbers(sent []sentDatagram) []uint32 {
