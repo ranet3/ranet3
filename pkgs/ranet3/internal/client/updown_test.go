@@ -203,6 +203,7 @@ func holdSessions(c *Client) *heldSessions {
 			release()
 		}
 	}
+	c.sessions.leave = c.sessions.close
 	return h
 }
 
@@ -567,13 +568,15 @@ func TestDownTellsThePeerOnceAndUpPutsTheNodeBack(t *testing.T) {
 	}
 	var mu sync.Mutex
 	told := map[*ike.Session]int{}
-	closeSession := alpha.client.sessions.close
-	alpha.client.sessions.close = func(sess *ike.Session) {
-		mu.Lock()
-		told[sess]++
-		mu.Unlock()
-		closeSession(sess)
+	telling := func(end func(*ike.Session)) func(*ike.Session) {
+		return func(sess *ike.Session) {
+			mu.Lock()
+			told[sess]++
+			mu.Unlock()
+			end(sess)
+		}
 	}
+	alpha.client.sessions.close, alpha.client.sessions.leave = telling(alpha.client.sessions.close), telling(alpha.client.sessions.leave)
 	// no resolution leaves alpha between two sessions when down comes, since only bravo dials
 	quiet := *alpha.cfg
 	quiet.Dial.To = nil
@@ -631,9 +634,9 @@ func TestDownSaysNothingAboutReconnecting(t *testing.T) {
 		t.Fatal(err)
 	}
 	// held open as TestShutdownSaysNothingAboutReconnecting holds it, so the dialer reaches its own check while the sweep still runs
-	closeSession := alpha.client.sessions.close
-	alpha.client.sessions.close = func(sess *ike.Session) {
-		closeSession(sess)
+	leaveSession := alpha.client.sessions.leave
+	alpha.client.sessions.leave = func(sess *ike.Session) {
+		leaveSession(sess)
 		time.Sleep(200 * time.Millisecond)
 	}
 	run(t, alpha, bravo)

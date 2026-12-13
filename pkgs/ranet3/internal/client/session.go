@@ -231,7 +231,9 @@ type sessionSet struct {
 	// resolution rule and the rekey verb without standing up two real SAs by
 	// replacing them.
 	// rekey is the form that fails where the session starts no exchange, so the verb can say so
-	close  func(*ike.Session)
+	close func(*ike.Session)
+	// leave is leaveSession in production, which closeAll alone calls, replaced the same way
+	leave  func(*ike.Session)
 	active func(*ike.Session) bool
 	rekey  func(*ike.Session) error
 	// rekeyWait is how long the rekey verb waits for the rekeys it asked for, control.RekeyWait unless a test shortens it
@@ -283,6 +285,7 @@ func newSessionSet() *sessionSet {
 	set := &sessionSet{
 		live:      make(map[string]*liveSession),
 		close:     closeSession,
+		leave:     leaveSession,
 		active:    (*ike.Session).Active,
 		rekey:     (*ike.Session).RekeyChild,
 		rekeyWait: control.RekeyWait,
@@ -424,14 +427,23 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 
 // closeSession tells the peer the SA is gone and then drops it, whether or not
 // the Delete was answered.
-func closeSession(sess *ike.Session) {
-	waitDelete(sess.DeleteIKE, sess.Mux().Done(), sess.NextScheduledSend)
+// it waits deleteGrace and no more, since a new session's receive, a reload, a redial or a stop waits behind it
+// a Delete that still waits behind an earlier request then never goes, and the peer keeps the IKE SA until its own dead peer detection
+func closeSession(sess *ike.Session) { endSession(sess, nil) }
+
+// leaveSession is closeSession for a node that leaves the mesh, which waits past the grace as waitDelete gives
+// no new session ends this one at the peer, which without the Delete keeps it until its own dead peer detection
+func leaveSession(sess *ike.Session) { endSession(sess, sess.NextScheduledSend) }
+
+func endSession(sess *ike.Session, next func(until time.Time) (time.Time, bool)) {
+	waitDelete(sess.DeleteIKE, sess.Mux().Done(), next)
 	_ = sess.Mux().Close()
 	// as at the end of serveSession, no key under the mux's SPIs is reachable once it closed
 	sess.Mux().ReleaseESP()
 }
 
 // waitDelete runs del, a session's DeleteIKE, and waits deleteGrace for it to return, closed ending a del that failed
+// a nil next ends the wait there
 // RFC 7296 section 2.4: "In this case, an IKE endpoint SHOULD send a Delete payload indicating that it has closed the IKE SA unless the other endpoint is no longer responding."
 // a Delete waits behind the request outstanding, and one that next reports, with a send left and fewer than 5 sends, shows nothing of the peer yet
 // so the wait goes on past the grace to that send and deleteAnswerMargin more, for its answer and the Delete's, at most deleteWaitCap
@@ -450,6 +462,9 @@ func waitDelete(del func() error, closed <-chan struct{}, next func(until time.T
 	case <-done:
 		return
 	case <-timer.C:
+	}
+	if next == nil {
+		return
 	}
 	capped := time.Now().Add(deleteWaitCap)
 	at, ok := next(capped)
@@ -745,7 +760,7 @@ func (s *sessionSet) closeAll() []string {
 	s.mu.Unlock()
 	var closing sync.WaitGroup
 	for _, sess := range sessions {
-		closing.Go(func() { s.close(sess) })
+		closing.Go(func() { s.leave(sess) })
 	}
 	closing.Wait()
 	// Dropped here rather than left for each serveSession to unwind, so a

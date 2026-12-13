@@ -1025,7 +1025,7 @@ func (s *Session) startLiveness(inner ...RawPayload) (*pendingRequest, error) {
 
 // NextScheduledSend reports when the request outstanding on the session goes out again, while it has a send left and has gone out fewer than maxRetransmits times
 // and when a Delete of an IKE SA other than the current one ends, its sends left or not, since only its end frees the window behind it
-// a close whose Delete waits behind that request waits for that send, since until its fifth send goes unanswered the peer has not shown it no longer responds
+// a node leaving the mesh, its Delete waiting behind that request, waits for that send, since until its fifth send goes unanswered the peer has not shown it no longer responds
 // RFC 7296 section 2.4: "In this case, an IKE endpoint SHOULD send a Delete payload indicating that it has closed the IKE SA unless the other endpoint is no longer responding."
 // Run answers it between passes, where no send is under way, so the send it reports is the one Run makes next and never one already made
 // it reports none where Run is not running or has not answered by until

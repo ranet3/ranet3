@@ -27,6 +27,8 @@ type lossRelay struct {
 	lost  int
 	late  time.Duration
 	deaf  bool
+	// mute drops every INFORMATIONAL message bravo sends once armed, as from a peer that went quiet, while its handshakes and its ESP pass
+	mute bool
 	// requests is the Message ID of each request recorded, in the order the relay took them
 	requests []uint32
 	// seen gets a value at each request recorded
@@ -95,7 +97,8 @@ func (r *lossRelay) fromBravo() {
 			check = id == r.requests[0]
 			later = !check && slices.Contains(r.requests[1:], id)
 		}
-		drop := check && r.lost > 0 || later && r.deaf
+		informational := ikeExchange(buf[:n], ike.INFORMATIONAL, true) || ikeExchange(buf[:n], ike.INFORMATIONAL, false)
+		drop := check && r.lost > 0 || later && r.deaf || r.armed && r.mute && informational
 		if check && r.lost > 0 {
 			r.lost--
 		}
@@ -134,7 +137,7 @@ func count(requests []uint32, id uint32) int {
 	return n
 }
 
-// a close begun after the second send of a liveness check whose answers to its first two sends were lost waits past its grace for the check's third send
+// the close of a node leaving the mesh, begun after the second send of a liveness check whose answers to its first two sends were lost waits past its grace for the check's third send
 // whose answer frees the window, and the Delete goes, inside the close
 // RFC 7296 section 2.4: "In this case, an IKE endpoint SHOULD send a Delete payload indicating that it has closed the IKE SA unless the other endpoint is no longer responding."
 // the relay reads each request some time after alpha sent it, so the test asserts the order the relay took them in and the state as the close begins
@@ -167,7 +170,7 @@ func TestCloseSendsItsDeleteAfterTheLostRequestsNextSend(t *testing.T) {
 	if sent := len(relay.taken()); !outstanding || sent != 2 {
 		t.Fatalf("as the close begins the session reports a next send %v after the relay took %d sends of the check, want the check outstanding after its second send", outstanding, sent)
 	}
-	closeSession(sess)
+	leaveSession(sess)
 	took := relay.taken()
 	// as the relay took them, the check went three times, the third answered, and the Delete after it, all before the close returned
 	if sent := count(took, took[0]); sent != 3 {
@@ -181,7 +184,7 @@ func TestCloseSendsItsDeleteAfterTheLostRequestsNextSend(t *testing.T) {
 	}
 }
 
-// a close whose Delete no answer reaches, its second send still to come at the grace's end, waits for that send and deleteAnswerMargin more, and the Delete goes twice
+// the close of a node leaving the mesh whose Delete no answer reaches, its second send still to come at the grace's end, waits for that send and deleteAnswerMargin more, and the Delete goes twice
 // here the Delete waits behind a check whose answer the relay holds, so it goes only after the close began and its second send falls due past the grace's end
 // a close begun with nothing outstanding sends its Delete as its grace starts, so its second send falls due as the grace ends, and the close waits for it only where Run answers the ask first
 // the test asserts the state as the close begins and the order the relay took the requests in
@@ -211,9 +214,117 @@ func TestCloseWaitsForItsOwnDeletesSecondSend(t *testing.T) {
 	if _, outstanding := sess.NextScheduledSend(time.Now().Add(convergeBudget)); !outstanding {
 		t.Fatal("as the close begins the session reports no next send of the check, want the check outstanding while the relay holds its answer")
 	}
-	closeSession(sess)
+	leaveSession(sess)
 	took := relay.taken()
 	if sent := len(took) - count(took, took[0]); sent != 2 {
 		t.Errorf("before the close returned the relay took %d sends of the Delete, want 2, the close returning only after the second", sent)
+	}
+}
+
+// a session that replaces one whose peer went quiet receives before the old one's liveness check goes out again, 8 seconds after its third send
+// its search of the path MTU takes an Ack only from its own receive, which starts once the old session is closed
+func TestReplacementReceivesBeforeTheOldSessionsNextSend(t *testing.T) {
+	const sends = 3
+	alpha, bravo := newLoopbackMesh(t)
+	// bravo answers and never dials, so the session this test dials is the one that replaces alpha's
+	quiet := *bravo.cfg
+	quiet.Dial.To = nil
+	setServingConfig(bravo.client, &quiet)
+	relay := newLossRelay(t, alpha, bravo, 0)
+	ctx, _ := run(t, alpha, bravo)
+	waitFor(t, convergeBudget, "both ends established", func() bool {
+		return len(alpha.client.sessions.paths()) == 1 && len(bravo.client.sessions.paths()) == 1
+	})
+	set := alpha.client.sessions
+	old := set.snapshot()[0].session
+	relay.mu.Lock()
+	relay.armed, relay.mute = true, true
+	relay.mu.Unlock()
+	old.Probe()
+	for range sends {
+		select {
+		case <-relay.seen:
+		case <-time.After(convergeBudget):
+			t.Fatal("the liveness check sent no request")
+		}
+	}
+
+	sess, local, remote, key := dialOnce(t, ctx, alpha, set.contact)
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = alpha.client.serveSession(ctx, sess, sess.Child(), local, remote, key, true)
+	}()
+	t.Cleanup(func() {
+		_ = sess.Mux().Close()
+		<-served
+	})
+	waitFor(t, convergeBudget, "the new session to take the Ack of a probe", func() bool {
+		live := set.snapshot()
+		if len(live) != 1 || live[0].session != sess {
+			return false
+		}
+		live[0].pmtu.mu.Lock()
+		defer live[0].pmtu.mu.Unlock()
+		return live[0].pmtu.search.tally.acked > 0
+	})
+	took := relay.taken()
+	if sent := count(took, took[0]); sent != sends {
+		t.Errorf("the new session received only after %d sends of the old session's check, want it within the grace, before a send past the %d", sent, sends)
+	}
+	if !old.Mux().IsClosed() {
+		t.Error("the new session received with the old one's mux open")
+	}
+}
+
+// a close that somebody waits behind sends its Delete at once where no request is outstanding, and the peer ends the session at it
+// behind a request past its second send, whose third comes 4 seconds after that, it ends at the grace with no Delete sent
+// the peer then keeps its session until its own liveness check fails, the price of a close that holds nothing back
+func TestGraceAloneSendsTheDeleteOnlyWithNoRequestOutstanding(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// sends is how often the liveness check went out unanswered before the close
+		sends int
+		told  bool
+	}{
+		{"nothing outstanding", 0, true},
+		{"a request past its second send", 2, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			alpha, bravo := newLoopbackMesh(t)
+			quiet := *bravo.cfg
+			quiet.Dial.To = nil
+			setServingConfig(bravo.client, &quiet)
+			relay := newLossRelay(t, alpha, bravo, test.sends)
+			run(t, alpha, bravo)
+			waitFor(t, convergeBudget, "both ends established", func() bool {
+				return len(alpha.client.sessions.paths()) == 1 && len(bravo.client.sessions.paths()) == 1
+			})
+			sess, far := alpha.client.sessions.snapshot()[0].session, bravo.client.sessions.snapshot()[0].session
+			relay.mu.Lock()
+			relay.armed = true
+			relay.mu.Unlock()
+			if test.sends > 0 {
+				sess.Probe()
+			}
+			for range test.sends {
+				select {
+				case <-relay.seen:
+				case <-time.After(convergeBudget):
+					t.Fatal("the liveness check sent no request")
+				}
+			}
+			closeSession(sess)
+			deletes := len(relay.taken()) - test.sends
+			if told := deletes > 0; told != test.told {
+				t.Errorf("the relay took %d requests past the %d of the check by the close's end, want a Delete %v", deletes, test.sends, test.told)
+			}
+			if ended := far.Mux().IsClosed(); ended && !test.told {
+				t.Error("the peer ended a session it was sent no Delete of")
+			}
+			if test.told {
+				waitFor(t, convergeBudget, "the peer to end the session at the Delete", far.Mux().IsClosed)
+			}
+		})
 	}
 }

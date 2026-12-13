@@ -615,9 +615,9 @@ func TestShutdownSaysNothingAboutReconnecting(t *testing.T) {
 	// still alive. Held open here so the window is the same size every time
 	// rather than whatever the scheduler gives, and set before either node
 	// runs because adoptFor reads this outside the set's own lock.
-	closeSession := alpha.client.sessions.close
-	alpha.client.sessions.close = func(sess *ike.Session) {
-		closeSession(sess)
+	leaveSession := alpha.client.sessions.leave
+	alpha.client.sessions.leave = func(sess *ike.Session) {
+		leaveSession(sess)
 		time.Sleep(200 * time.Millisecond)
 	}
 	run(t, bravo)
@@ -648,7 +648,7 @@ func TestShutdownSaysNothingAboutReconnecting(t *testing.T) {
 
 // Shutdown tells every peer the SA is gone rather than leaving it sending ESP
 // into an SPI we no longer accept until its own dead peer detection expires,
-// which is over a minute. closeAll and the Delete inside closeSession are both
+// which is over a minute. closeAll and the Delete inside leaveSession are both
 // unreachable from anything else in this package.
 //
 // closeAll is driven directly rather than through the whole client stop,

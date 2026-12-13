@@ -161,12 +161,14 @@ func TestLosingSessionIsNeverRecordedEstablished(t *testing.T) {
 	setServingConfig(alpha.client, &quiet)
 	held := &ike.Session{}
 	alpha.client.sessions.ended = func(sess *ike.Session) bool { return sess != held && sess.Mux().IsClosed() }
-	closeSession := alpha.client.sessions.close
-	alpha.client.sessions.close = func(sess *ike.Session) {
-		if sess != held {
-			closeSession(sess)
+	sparing := func(end func(*ike.Session)) func(*ike.Session) {
+		return func(sess *ike.Session) {
+			if sess != held {
+				end(sess)
+			}
 		}
 	}
+	alpha.client.sessions.close, alpha.client.sessions.leave = sparing(alpha.client.sessions.close), sparing(alpha.client.sessions.leave)
 	path := fmt.Sprintf("example/%s:0@0", bravo.name)
 	if _, adopted := alpha.client.sessions.adoptPreferred(t, path, held, true, nil); !adopted {
 		t.Fatal("the held session was not adopted")

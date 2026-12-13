@@ -71,6 +71,7 @@ func TestSweptSessionIsNotToldAgain(t *testing.T) {
 		defer mu.Unlock()
 		told = append(told, sess)
 	}
+	c.sessions.leave = c.sessions.close
 	toldCount := func() int {
 		mu.Lock()
 		defer mu.Unlock()

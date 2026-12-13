@@ -77,8 +77,10 @@ in
         # routes it installed. launchd sends SIGTERM and then SIGKILL after
         # this, so a machine that takes longer ends its sessions without
         # telling the peers, which time them out. A session whose Delete waits
-        # behind a lost request takes up to 2 + 17 seconds to close, egress's
-        # stop up to 2 more, and the rest is the loops' and the routes'.
+        # behind a lost request takes a stop or a down, and no other close, up
+        # to 2 + 17 seconds. A redial the stop finds under way takes 2 before
+        # that, egress's stop up to 2 more, and the rest is the loops' and the
+        # routes'.
         ExitTimeOut = 30;
       };
     };
