@@ -1211,10 +1211,11 @@ by an FQDN reads, for instance, `type=fqdn id=gw.example.net sent=fqdn`, as
 An `ike.session.revoked` is recorded under the session's path before the session
 closes, so it comes before that session's `ike.session.ended`. Its `reason` is
 `handshake` where a handshake finished under a trust that no longer admits its
-peer, or `reload` where a reload's sweep closed a live session. It carries the
-`peer`, the endpoint the peer authenticated as, such as `example/gateway:1`, the
-`endpoint` address the session sends to, such as `198.51.100.7:13000`, and the
-trust's refusal as `err`, such as
+peer, or `reload` where a reload's sweep closed a live session or ended one
+whose close was under way, so one reload can record more than one on one path.
+It carries the `peer`, the endpoint the peer authenticated as, such as
+`example/gateway:1`, the `endpoint` address the session sends to, such as
+`198.51.100.7:13000`, and the trust's refusal as `err`, such as
 `the trust document holds another key for example/gateway` when the
 organization's key changed.
 

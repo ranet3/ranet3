@@ -163,7 +163,8 @@ Members of `group` run every subcommand, as
 
 A shutdown withdraws the routes and waits for a command under way that changes
 the node, such as a `redial`, a reload or a `down`. It then closes every session
-at once. Each waits 2 seconds for its Delete to be answered, and up to 5 seconds
+at once, and waits beside them for a close already under way, 2 seconds at most.
+Each session waits 2 seconds for its Delete to be answered, and up to 5 seconds
 more where that can still bring the answer, as
 [IKE limits](design/limits.md#ike) gives. A shutdown that had to wait for a
 command takes the 2 seconds alone. A dial canceled while its `IKE_AUTH` request

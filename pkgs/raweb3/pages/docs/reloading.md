@@ -109,7 +109,10 @@ selected trust document no longer names, or whose node entry now holds another
 key than the one that verified the session. A keyless node is not an eligible
 peer. These sessions close in parallel, and the reload waits for their Deletes
 as long as [IKE limits](design/limits.md#ike) gives every close but a shutdown's
-and `down`'s.
+and `down`'s. A session whose close was under way as the reload began, such as
+one a newer session replaced, is judged as well. One the reload refuses ends at
+once, whatever is left of that wait. The reload returns once each session it
+refused has handed on the last packet it received.
 
 The log line `peer <path>: <reason>, closing the session` and an
 `ike.session.revoked` event say which and why. A refused or unverified offered
