@@ -95,6 +95,51 @@ func TestHelloReadsItsNeighborsRoutes(t *testing.T) {
 	}
 }
 
+// TestSelectionJudgesFewOfTheRoutesItWeighs is the regression check for how
+// many routes a selection asks the feasibility of, map reads under the
+// speaker's lock for each. Only a route that takes the lead or is selected
+// needs it, a few of them in the order a map gives them. An unfeasible route
+// ahead of the first feasible one in that order is judged as well, so where one
+// alone is feasible about half of them are.
+func TestSelectionJudgesFewOfTheRoutesItWeighs(t *testing.T) {
+	const neighbors, prefixes = 150, 190
+	// one reading for every pass, so a test held up for a minute still finds its neighbors reachable
+	hold := neighborHoldNow()
+	states := make([]*neighborState, neighbors)
+	for j := range states {
+		states[j] = &neighborState{peer: &netstack.Peer{ID: fmt.Sprintf("peer%03d", j)}}
+		makeNeighborReachable(states[j])
+	}
+	for _, test := range []struct {
+		unfeasible int
+		share      float64
+	}{{0, 0.125}, {neighbors / 2, 0.125}, {neighbors - 1, 0.75}} {
+		rt := newRouteTable(func(routeKey, routeSelection) {})
+		rt.at(hold)
+		now := time.Now()
+		for i := range prefixes {
+			key := routeKey{dest: recomputePrefix(i)}
+			entry := &keyEntry{routes: make(map[*neighborState]*routeInfo)}
+			for j, n := range states {
+				entry.routes[n] = &routeInfo{routerID: recomputeOrigin(i), seqno: 1, rxMetric: uint16(100 + j), expiresAt: now.Add(time.Hour)}
+			}
+			rt.entries[key] = entry
+			// the costliest routes are at or past the distance told
+			rt.observe(key, advertisement{routerID: recomputeOrigin(i), seqno: 1, metric: uint16(100 + neighbors - test.unfeasible)}, states[0].peer.ID, now)
+			// the second pass has a selected route to judge
+			for range 2 {
+				rt.selectRoute(key, entry, now)
+			}
+			if entry.selected.neighbor != states[0] {
+				t.Fatalf("%s selects %s, want peer000, the cheapest", describeRoute(key), selectedID(entry))
+			}
+		}
+		if limit := int(test.share * float64(rt.weighed)); rt.judged > limit {
+			t.Errorf("with %d of %d routes a key unfeasible, selection judged %d of the %d routes it weighed, want at most %d", test.unfeasible, neighbors, rt.judged, rt.weighed, limit)
+		}
+	}
+}
+
 // TestHelloAfterTheSelectedRouteExpiredReselects covers a run-loop pass that
 // comes late, behind the speaker's lock: the selected route's hold has run out
 // and no pass has retracted it yet when a Hello from another neighbor arrives.

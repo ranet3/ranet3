@@ -44,6 +44,7 @@ func (e *sourceEntry) better(seqno, metric uint16) bool {
 // feasible applies the feasibility condition of RFC 8966 section 3.5.1.
 // Retractions are always feasible: they cannot close a loop.
 func (rt *routeTable) feasible(key routeKey, adv advertisement, from string) bool {
+	rt.judged++
 	if adv.metric == MetricInfinity {
 		return true
 	}
@@ -53,7 +54,7 @@ func (rt *routeTable) feasible(key routeKey, adv advertisement, from string) boo
 		why, _ := rt.originRefusal(key, from)
 		return why == ""
 	}
-	// selection asks this of every neighbor's route for a key, and the shares are two map reads, so only a route the distance admits has them read
+	// the shares are two map reads, so only a route the distance admits has them read
 	if !entry.reserved && !entry.better(adv.seqno, adv.metric) {
 		return false
 	}

@@ -150,6 +150,8 @@ type routeTable struct {
 	// weighed counts the route costs selection has weighed, the work a packet
 	// does under the speaker's lock, see weigh
 	weighed int
+	// judged counts the routes feasible has judged, map reads under the same lock
+	judged  int
 	install func(routeKey, routeSelection)
 	// forget writes the forwarding entry of a key the table has no route
 	// for, unreachable while held is true and none otherwise
@@ -458,6 +460,12 @@ func (rt *routeTable) selectRoute(key routeKey, entry *keyEntry, now time.Time) 
 		}
 		floor = min(floor, cost)
 		route.smooth(cost, now, rt.tau)
+		// until a feasible route is found every route of finite cost leads and is judged, so unfeasible is whole where it is read
+		// after that a route that neither takes the lead nor is selected changes nothing, feasible or not
+		leads := goesBefore(n, cost, best, bestCost)
+		if !leads && n != entry.selected.neighbor {
+			continue
+		}
 		if !rt.feasible(key, route.advertised(), n.peer.ID) {
 			// a stored route can turn unfeasible after receipt
 			unfeasible = append(unfeasible, n)
@@ -466,7 +474,7 @@ func (rt *routeTable) selectRoute(key routeKey, entry *keyEntry, now time.Time) 
 		if n == entry.selected.neighbor {
 			incumbent, incumbentRoute, incumbentCost = n, route, cost
 		}
-		if goesBefore(n, cost, best, bestCost) {
+		if leads {
 			best, bestCost, bestSmoothed = n, cost, route.smoothed
 		}
 	}
