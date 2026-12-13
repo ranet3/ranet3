@@ -53,11 +53,12 @@ func (rt *routeTable) feasible(key routeKey, adv advertisement, from string) boo
 		why, _ := rt.originRefusal(key, from)
 		return why == ""
 	}
-	if entry.owner != from && (rt.sourcesByPeer[from] >= maxSourcesPerNeighbor ||
-		rt.originsBy[originShare{route: key, peer: from}] >= maxOriginsPerPrefixPerNeighbor) {
+	// selection asks this of every neighbor's route for a key, and the shares are two map reads, so only a route the distance admits has them read
+	if !entry.reserved && !entry.better(adv.seqno, adv.metric) {
 		return false
 	}
-	return entry.reserved || entry.better(adv.seqno, adv.metric)
+	return entry.owner == from || rt.sourcesByPeer[from] < maxSourcesPerNeighbor &&
+		rt.originsBy[originShare{route: key, peer: from}] < maxOriginsPerPrefixPerNeighbor
 }
 
 // originRefusal names the bound a new origin for key from the neighbor from would pass, with its limit, and is empty where none would

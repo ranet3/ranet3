@@ -268,6 +268,42 @@ func TestFeasibilityDistanceFollowsGeneratedObservations(t *testing.T) {
 	compareDistances(t, rt, records, sourceKey{}, "")
 }
 
+// A route for a recorded source needs a better distance, unless the source is only reserved, and where another neighbor owns the source also room in both shares of its own.
+// Each refuses alone, so the order they are asked in changes no answer.
+func TestFeasibilityNeedsTheDistanceAndTheSharesOfAnotherOwnersSource(t *testing.T) {
+	const from = "a"
+	key, origin := feasibilityKeys()[0], [8]byte{1}
+	pbt.Check(t, func(ht *hegel.T) {
+		draw := func() uint16 { return hegel.Draw(ht, pbt.Spanning[uint16](0, 0xffff)) }
+		stored := sourceEntry{seqno: draw(), metric: draw()}
+		seqnos := []uint16{draw(), stored.seqno, stored.seqno + 1, stored.seqno - 1, stored.seqno + 1<<15}
+		metrics := []uint16{draw(), stored.metric, stored.metric - 1, stored.metric + 1, MetricInfinity}
+		rt := newRouteTable(func(routeKey, routeSelection) {})
+		rt.sources[sourceKey{route: key, routerID: origin}] = &stored
+		for _, stored.owner = range []string{from, "b"} {
+			for _, stored.reserved = range []bool{false, true} {
+				for _, sources := range []int{0, maxSourcesPerNeighbor - 1, maxSourcesPerNeighbor} {
+					for _, origins := range []int{0, maxOriginsPerPrefixPerNeighbor - 1, maxOriginsPerPrefixPerNeighbor} {
+						rt.sourcesByPeer[from], rt.originsBy[originShare{route: key, peer: from}] = sources, origins
+						room := stored.owner == from || sources < maxSourcesPerNeighbor && origins < maxOriginsPerPrefixPerNeighbor
+						for _, seqno := range seqnos {
+							ahead := seqno - stored.seqno
+							for _, metric := range metrics {
+								better := ahead > 0 && ahead < 1<<15 || ahead == 0 && metric < stored.metric
+								want := metric == MetricInfinity || room && (stored.reserved || better)
+								if got := rt.feasible(key, advertisement{routerID: origin, seqno: seqno, metric: metric}, from); got != want {
+									ht.Fatalf("a route of seqno %d and metric %d through %s, with %d sources and %d origins charged, against %+v is feasible %v, want %v",
+										seqno, metric, from, sources, origins, stored, got, want)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	})
+}
+
 // Filling a peer's real admission budget must not consume a different peer's share.
 func TestFeasibilityDistanceChargesDistinctKeysAtCapacity(t *testing.T) {
 	rt := newRouteTable(func(routeKey, routeSelection) {})
