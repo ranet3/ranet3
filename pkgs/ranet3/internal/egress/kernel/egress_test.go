@@ -2298,6 +2298,12 @@ func TestAnotherWritersChangeStopsTheMeshUntilThePassRestoresIt(t *testing.T) {
 		}
 	}
 	ready(1)
+	// the first pass announces after its readiness, and logs that last
+	for deadline := time.Now().Add(PassWait); !slices.Contains(be.entries(), "retract"); time.Sleep(passPoll) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the translator went %q, want the first pass's announcement", be.entries())
+		}
+	}
 	be.mu.Lock()
 	be.held = nil
 	be.mu.Unlock()
