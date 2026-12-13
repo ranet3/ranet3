@@ -78,9 +78,9 @@ in
         # this, so a machine that takes longer ends its sessions without
         # telling the peers, which time them out. A session whose Delete waits
         # behind a lost request takes a stop or a down, and no other close, up
-        # to 2 + 17 seconds. A redial the stop finds under way takes 2 before
-        # that, egress's stop up to 2 more, and the rest is the loops' and the
-        # routes'.
+        # to 2 + 5 seconds. A redial the stop finds under way takes 2 before
+        # that, a dial it cancels and egress's stop up to 2 more each, and the
+        # rest is the loops' and the routes'.
         ExitTimeOut = 30;
       };
     };

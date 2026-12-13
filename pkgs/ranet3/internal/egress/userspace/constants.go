@@ -68,7 +68,7 @@ const (
 	// gVisor ends it, about 127 s on. Two seconds keeps a down, an up behind
 	// it and the stop at Run's end inside the service units' stop timeouts,
 	// TimeoutStopSec 30 s on systemd and ExitTimeOut 30 s on launchd, after
-	// the up to 19 s the sessions take to close.
+	// the up to 7 s the sessions take to close.
 	pendingHandshakeWait = 2 * time.Second
 
 	// mappingTimeout keeps a UDP mapping past its last datagram out, RFC

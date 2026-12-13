@@ -33,8 +33,9 @@ const (
 	deleteGrace = 2 * time.Second
 	// deleteAnswerMargin is how long past the next send of the request a Delete waits behind a node leaving the mesh waits for that request's answer and the Delete's, about twice the largest round trip seen
 	deleteAnswerMargin = time.Second
-	// deleteWaitCap bounds that wait past deleteGrace, the longest wait before a request's fifth send, 16 seconds, and deleteAnswerMargin
-	deleteWaitCap = 16*time.Second + deleteAnswerMargin
+	// deleteWaitCap bounds that wait past deleteGrace, the wait between a request's second send and its third, 4 seconds, and deleteAnswerMargin
+	// with deleteGrace it also reaches the end of a replaced IKE SA's Delete, 6 seconds after its first send, for a close that begins after that send
+	deleteWaitCap = 4*time.Second + deleteAnswerMargin
 	// borderReloadTimeout bounds a reload waiting for the filter's pass and host readback
 	borderReloadTimeout = 5 * time.Second
 	// proactiveRekeyJitter bounds the random delay of the first ask for a rekey past esp.ProactiveRekeySequence

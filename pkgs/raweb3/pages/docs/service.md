@@ -161,16 +161,19 @@ Members of `group` run every subcommand, as
 | `stopIfChanged`                                | `false`                                                                                                                      |
 | `StandardOutput`, `StandardError`              | `append:<logFile>`, when `logFile` is set                                                                                    |
 
-A shutdown closes every session at once. Each waits 2 seconds for its Delete to
-be answered, or, where its Delete is unanswered with its second send still to
-come, until that send and 1 second more, about 3 seconds. It waits up to 17
-seconds past the 2 where the Delete waits behind a request whose datagram was
-lost, as [IKE limits](design/limits.md#ike) gives. The loops then stop, the
-routes go, and egress waits up to 2 seconds for the handshakes under way. Those
-waits come to 21 seconds at most, inside the 30 seconds `TimeoutStopSec` and
-`ExitTimeOut` give, and the module check fails where either gives 21 seconds or
-less. A `redial` the shutdown finds under way ends first and adds 2 seconds at
-most, since only a shutdown and `down` wait past the 2 seconds.
+A shutdown first waits for a `redial`, a reload or a `down` under way, and
+withdraws the routes. It then closes every session at once. Each waits 2 seconds
+for its Delete to be answered, and up to 5 seconds more where that can still
+bring the answer, as [IKE limits](design/limits.md#ike) gives. A dial canceled
+while its `IKE_AUTH` request is unanswered then takes up to 2 seconds, the loops
+stop, and egress waits up to 2 seconds for the handshakes under way.
+[The antispoof filter](antispoof.md#where-it-runs) goes last. Those waits come
+to 11 seconds at most, inside the 30 seconds `TimeoutStopSec` and `ExitTimeOut`
+give, and the module check fails where either gives 9 seconds or less, the
+longest the sessions and egress take of them. A `redial` under way adds 2
+seconds at most. A reload adds 2 for the sessions it closes, 2 for a dial it
+cancels and, where it changes the antispoof filter, up to 5 for the filter to
+read back.
 
 The unit sets no `User`, so the daemon runs as root with only those
 capabilities. A `configFile` set by hand gets no `CAP_NET_BIND_SERVICE`, so its

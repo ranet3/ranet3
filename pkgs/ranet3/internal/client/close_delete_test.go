@@ -221,10 +221,10 @@ func TestCloseWaitsForItsOwnDeletesSecondSend(t *testing.T) {
 	}
 }
 
-// a session that replaces one whose peer went quiet receives before the old one's liveness check goes out again, 8 seconds after its third send
+// a session that replaces one whose peer went quiet receives before the old one's liveness check goes out again, 4 seconds after its second send, which the close of a node leaving the mesh waits for
 // its search of the path MTU takes an Ack only from its own receive, which starts once the old session is closed
 func TestReplacementReceivesBeforeTheOldSessionsNextSend(t *testing.T) {
-	const sends = 3
+	const sends = 2
 	alpha, bravo := newLoopbackMesh(t)
 	// bravo answers and never dials, so the session this test dials is the one that replaces alpha's
 	quiet := *bravo.cfg

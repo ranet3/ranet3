@@ -1465,11 +1465,14 @@ leaves the mesh. Where their Delete is unanswered with its second send still to
 come, they wait until that send and 1 second more, about 3 seconds. Where it
 still waits behind an exchange then, and that exchange has a send left and has
 gone out fewer than 5 times, the node waits on until that exchange's next
-scheduled send and 1 second more, at most 17 seconds past the 2. Where it waits
-behind the rekey's Delete of the IKE SA it replaced or of a redundant one, the
-node waits until that Delete ends, 6 seconds after its first send, and 1 second
-more, whether or not its second send went, since a peer that took it answers
-none of its resends and only its end lets the session's Delete go.
+scheduled send and 1 second more. Where it waits behind the rekey's Delete of
+the IKE SA it replaced or of a redundant one, the node waits until that Delete
+ends, 6 seconds after its first send, and 1 second more, whether or not its
+second send went, since a peer that took it answers none of its resends and only
+its end lets the session's Delete go. Each of these waits is taken only where it
+ends within 5 seconds past the 2, which reaches the third send of an exchange
+whose first 2 were lost. Where the next send comes later, the node closes the
+session at the 2 seconds without its Delete.
 [RFC 7296 section 2.4](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)
 has an endpoint send a Delete "unless the other endpoint is no longer
 responding", and an exchange still on its schedule shows nothing of the peer
@@ -1478,7 +1481,7 @@ that second. An exchange that has gone out 5 times unanswered, in its last wait
 or past its fifth send while the peer's traffic keeps it going, shows the peer
 no longer responding, and the node closes the session without its Delete. The
 sessions of a shutdown and of `down` close in parallel, so that closing them
-takes 19 seconds at most and only then, inside the stop timeout
+takes 7 seconds at most, inside the stop timeout
 [the service units](../service.md#the-nixos-unit) give. Every other close has a
 new session, a reload, a `redial` or a stop waiting behind it and waits no
 longer than the 2 seconds: a replacement, a peer removed from the configuration,

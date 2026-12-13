@@ -446,8 +446,8 @@ func endSession(sess *ike.Session, next func(until time.Time) (time.Time, bool))
 // a nil next ends the wait there
 // RFC 7296 section 2.4: "In this case, an IKE endpoint SHOULD send a Delete payload indicating that it has closed the IKE SA unless the other endpoint is no longer responding."
 // a Delete waits behind the request outstanding, and one that next reports, with a send left and fewer than 5 sends, shows nothing of the peer yet
-// so the wait goes on past the grace to that send and deleteAnswerMargin more, for its answer and the Delete's, at most deleteWaitCap
-// one past its fifth send has gone unanswered 5 times, the peer no longer responding, and the close goes on without its Delete
+// so the wait goes on past the grace to that send and deleteAnswerMargin more, for its answer and the Delete's, where both fit in deleteWaitCap
+// a send that comes later could bring nothing inside the cap, and one past its fifth send has gone unanswered 5 times, so the close then ends at the grace without its Delete
 func waitDelete(del func() error, closed <-chan struct{}, next func(until time.Time) (time.Time, bool)) {
 	done := make(chan struct{})
 	timer := time.NewTimer(deleteGrace)
@@ -468,10 +468,11 @@ func waitDelete(del func() error, closed <-chan struct{}, next func(until time.T
 	}
 	capped := time.Now().Add(deleteWaitCap)
 	at, ok := next(capped)
-	if !ok {
+	answered := at.Add(deleteAnswerMargin)
+	if !ok || answered.After(capped) {
 		return
 	}
-	timer.Reset(min(max(time.Until(at), 0)+deleteAnswerMargin, time.Until(capped)))
+	timer.Reset(time.Until(answered))
 	select {
 	case <-done:
 	case <-timer.C:
