@@ -1385,12 +1385,17 @@ func TestMuxCountsNoDatagramPastAReport(t *testing.T) {
 		{"a partial send behind a send that went", []error{nil, partial}, espSendBatch + 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			mux, _ := AnsweringMux(t, to, test.answers...)
+			hub := &Hub{bind: &answeringBind{answers: test.answers}, muxes: make(map[*Mux]struct{}), done: make(chan struct{}), started: time.Now()}
+			hub.tables.Store(&spiTables{ike: map[uint64]*Mux{}, esp: map[uint32]*Mux{}})
+			mux, err := hub.newMux(to, true)
+			if err != nil {
+				t.Fatal(err)
+			}
 			batch := make([][]byte, 2*espSendBatch+1)
 			for i := range batch {
 				batch[i] = []byte{byte(i)}
 			}
-			err := mux.SendESPBatch(batch)
+			err = mux.SendESPBatch(batch)
 			counted, ok := errors.AsType[*SendFailure](err)
 			if !ok || counted.Sent != test.sent || !errors.Is(err, unreachable) {
 				t.Errorf("the batch answered %v counting %+v, want the failure with %d sent", err, counted, test.sent)

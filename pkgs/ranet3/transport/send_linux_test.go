@@ -182,13 +182,17 @@ func (k *fakeKernel) write(messages []ipv4.Message) (int, error) {
 	return len(messages), nil
 }
 
+// carriedBytes are the bytes linux cuts a message's segments from, those of each of its buffers in turn
+func carriedBytes(m *ipv4.Message) []byte { return bytes.Join(m.Buffers, nil) }
+
 // deliver records the datagrams of a message route lets through
 func (k *fakeKernel) deliver(m *ipv4.Message) unix.Errno {
 	to := m.Addr.(*net.UDPAddr).AddrPort()
 	to = netip.AddrPortFrom(to.Addr().Unmap(), to.Port())
 	source, index, pinned, segment := parseSendControl(m.OOB)
-	tried := triedMessage{to: to, pinned: pinned, segment: segment, size: len(m.Buffers[0])}
-	errno := k.route(to.Addr(), source, index, pinned, segment, len(m.Buffers[0]))
+	payload := carriedBytes(m)
+	tried := triedMessage{to: to, pinned: pinned, segment: segment, size: len(payload)}
+	errno := k.route(to.Addr(), source, index, pinned, segment, len(payload))
 	if k.once != 0 {
 		errno, k.once = k.once, 0
 	}
@@ -201,7 +205,6 @@ func (k *fakeKernel) deliver(m *ipv4.Message) unix.Errno {
 	if !pinned {
 		from, _ = k.choose(to.Addr().Is4())
 	}
-	payload := m.Buffers[0]
 	fragmented := segment == 0 && headerFor(to.Addr())+len(payload) > k.mtu(to.Addr())
 	if segment == 0 {
 		segment = max(len(payload), 1)
@@ -429,9 +432,8 @@ func TestSendFromAGoneSourceFallsBackAndStaysOff(t *testing.T) {
 			bind := kernelBind(kernel, events)
 			ep := arrivedFrom(test.peer, test.arrival, test.index)
 
-			// datagrams that cannot share a message, so nothing is segmented
-			first := [][]byte{{0, 0, 0, 0}, {0, 0, 0, 1}, {0, 0, 0, 2}}
-			if err := bind.Send(first, ep); err != nil {
+			// each datagram is longer than the one before, so each goes in a message of its own
+			if err := bind.Send(sized(4, 5, 6), ep); err != nil {
 				t.Fatalf("a send with somewhere else to go from failed: %v", err)
 			}
 			sent := kernel.datagrams()
@@ -470,8 +472,8 @@ func TestFallbackSendsOnlyWhatThePinnedSendLeft(t *testing.T) {
 	kernel.releasing, kernel.releaseAfter = netip.MustParseAddr("192.0.2.20"), 1
 	events := &eventLog{}
 	ep := arrivedFrom("198.51.100.7:4500", "192.0.2.20", 3)
-	// datagrams that cannot share a message, each a message of its own
-	if err := kernelBind(kernel, events).Send([][]byte{{0, 0, 0, 0}, {0, 0, 0, 1}, {0, 0, 0, 2}}, ep); err != nil {
+	// each datagram is longer than the one before, so each goes in a message of its own
+	if err := kernelBind(kernel, events).Send(sized(4, 5, 6), ep); err != nil {
 		t.Fatalf("a send with somewhere else to go from failed: %v", err)
 	}
 	sent := kernel.datagrams()
@@ -533,17 +535,24 @@ func TestSendKeepsItsSourceWhereFallingBackDoesNotHelp(t *testing.T) {
 
 // a route that refuses segments and passes single datagrams, as one through an IPsec policy does, stops segmentation to its endpoint alone
 // a pinned endpoint keeps its source, although EINVAL is also how linux refuses a source that is gone
+// datagrams apart in memory share a message and its refusal as adjacent ones do
 func TestSegmentationStopsOnlyForTheEndpointThatRefusedIt(t *testing.T) {
 	for _, test := range []struct {
 		errno    unix.Errno
 		refusing *udpEndpoint
+		separate bool
 	}{
-		{unix.EINVAL, dialed("198.51.100.1:4500")},
-		{unix.EIO, dialed("198.51.100.1:4500")},
-		{unix.EINVAL, arrivedFrom("198.51.100.1:4500", "192.0.2.10", 2)},
+		{unix.EINVAL, dialed("198.51.100.1:4500"), false},
+		{unix.EIO, dialed("198.51.100.1:4500"), false},
+		{unix.EIO, dialed("198.51.100.1:4500"), true},
+		{unix.EINVAL, arrivedFrom("198.51.100.1:4500", "192.0.2.10", 2), false},
+		{unix.EINVAL, arrivedFrom("198.51.100.1:4500", "192.0.2.10", 2), true},
 	} {
-		refusing := test.refusing
-		t.Run(fmt.Sprintf("%s pinned %v", unix.ErrnoName(test.errno), refusing.control != nil), func(t *testing.T) {
+		refusing, packets := test.refusing, numbered(8, 1400)
+		if test.separate {
+			packets = apart(packets)
+		}
+		t.Run(fmt.Sprintf("%s pinned %v apart %v", unix.ErrnoName(test.errno), refusing.control != nil, test.separate), func(t *testing.T) {
 			kernel := newFakeKernel()
 			kernel.hold("192.0.2.10", 2)
 			kernel.unsegmentable[netip.MustParseAddr("198.51.100.1")] = test.errno
@@ -551,7 +560,7 @@ func TestSegmentationStopsOnlyForTheEndpointThatRefusedIt(t *testing.T) {
 			bind := kernelBind(kernel, events)
 			other := dialed("198.51.100.2:4500")
 
-			if err := bind.Send(numbered(8, 1400), refusing); err != nil {
+			if err := bind.Send(packets, refusing); err != nil {
 				t.Fatalf("a batch the route carries one datagram at a time failed: %v", err)
 			}
 			sent := kernel.datagrams()
@@ -570,7 +579,7 @@ func TestSegmentationStopsOnlyForTheEndpointThatRefusedIt(t *testing.T) {
 				t.Fatal("refused segments cost the endpoint its source")
 			}
 			tried := len(kernel.messages())
-			if err := bind.Send(numbered(8, 1400), refusing); err != nil {
+			if err := bind.Send(packets, refusing); err != nil {
 				t.Fatal(err)
 			}
 			for _, message := range kernel.messages()[tried:] {
@@ -580,7 +589,7 @@ func TestSegmentationStopsOnlyForTheEndpointThatRefusedIt(t *testing.T) {
 			}
 
 			tried = len(kernel.messages())
-			if err := bind.Send(numbered(8, 1400), other); err != nil {
+			if err := bind.Send(packets, other); err != nil {
 				t.Fatal(err)
 			}
 			if later := kernel.messages()[tried:]; len(later) != 1 || later[0].segment != 1400 || later[0].errno != 0 {
@@ -604,22 +613,29 @@ func TestSegmentationStopsOnlyForTheEndpointThatRefusedIt(t *testing.T) {
 // 1240 bytes fit an IPv4 path of 1280 and not an IPv6 one
 // 1252 bytes fill an IPv4 path of 1280 and 1253 go past it
 // 1232 bytes fill an IPv6 one and 1233 go past it
-// a run of datagrams that fill the path goes in one message after the report, as a shorter run does
+// a run of datagrams that fill the path goes in one message after the report, as a shorter run does, next to each other in memory or apart
 func TestRefusedDatagramReportsItsPathAndTheRestStillGo(t *testing.T) {
 	const pathMTU = 1280
 	sizes := []int{64, 1400, 1400, 1400, 600, 600, 1240, 1240, 64, 1400, 64, 1252, 1252, 1253, 64, 1232, 1232, 1233, 64}
 	for _, test := range []struct {
 		gsoErrno unix.Errno
 		ep       *udpEndpoint
+		separate bool
 	}{
-		{unix.EMSGSIZE, dialed("198.51.100.1:4500")},
-		{unix.EINVAL, dialed("198.51.100.1:4500")},
-		{unix.EMSGSIZE, arrivedFrom("198.51.100.1:4500", "192.0.2.10", 2)},
-		{unix.EMSGSIZE, dialed("[2001:db8:7::1]:4500")},
-		{unix.EINVAL, arrivedFrom("[2001:db8:7::1]:4500", "2001:db8::10", 2)},
+		{unix.EMSGSIZE, dialed("198.51.100.1:4500"), false},
+		{unix.EMSGSIZE, dialed("198.51.100.1:4500"), true},
+		{unix.EINVAL, dialed("198.51.100.1:4500"), false},
+		{unix.EINVAL, dialed("198.51.100.1:4500"), true},
+		{unix.EMSGSIZE, arrivedFrom("198.51.100.1:4500", "192.0.2.10", 2), false},
+		{unix.EMSGSIZE, dialed("[2001:db8:7::1]:4500"), false},
+		{unix.EINVAL, arrivedFrom("[2001:db8:7::1]:4500", "2001:db8::10", 2), false},
+		{unix.EINVAL, arrivedFrom("[2001:db8:7::1]:4500", "2001:db8::10", 2), true},
 	} {
-		ep := test.ep
-		t.Run(fmt.Sprintf("%s to %s pinned %v", unix.ErrnoName(test.gsoErrno), ep, ep.control != nil), func(t *testing.T) {
+		ep, packets := test.ep, sized(sizes...)
+		if test.separate {
+			packets = apart(packets)
+		}
+		t.Run(fmt.Sprintf("%s to %s pinned %v apart %v", unix.ErrnoName(test.gsoErrno), ep, ep.control != nil, test.separate), func(t *testing.T) {
 			kernel := newFakeKernel()
 			kernel.hold("192.0.2.10", 2)
 			kernel.hold("2001:db8::10", 2)
@@ -628,7 +644,7 @@ func TestRefusedDatagramReportsItsPathAndTheRestStillGo(t *testing.T) {
 			events := &eventLog{}
 			header := headerFor(ep.AddrPort().Addr())
 
-			err := kernelBind(kernel, events).Send(sized(sizes...), ep)
+			err := kernelBind(kernel, events).Send(packets, ep)
 			report, ok := err.(*PathMTUError)
 			if !ok || *report != (PathMTUError{Endpoint: ep, MTU: pathMTU}) {
 				t.Fatalf("the send answered %v, want the report of a %d byte path to %s alone", err, pathMTU, ep)
@@ -761,23 +777,33 @@ func TestMuxPairPrefixKeepsSharedPathReportBare(t *testing.T) {
 	}
 }
 
+// a batch whose second message fails counts the datagrams of its first, each of them in memory of its own or not
 func TestMuxPreservesThePrefixOfAPartialNativeBatch(t *testing.T) {
-	kernel := newFakeKernel()
-	kernel.hold("192.0.2.10", 2)
-	hub := kernelHub(kernel, &eventLog{})
-	cause := errors.New("later message failed")
-	hub.bind.(*udpBind).v4.pc = partialKernelConn{kernelConn{kernel}, cause}
-	mux, err := hub.NewMux(net.ParseIP("198.51.100.5"), 4500)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = mux.SendESPBatch(sized(4, 5, 6))
-	part, ok := errors.AsType[*SendFailure](err)
-	if !ok || part.Sent != 1 || !errors.Is(err, cause) {
-		t.Fatalf("the partial write answered %v, want one confirmed datagram and the later failure", err)
-	}
-	if got := numbers(kernel.datagrams()); !slices.Equal(got, []uint32{0}) {
-		t.Fatalf("the transport carried %v, want only the first datagram", got)
+	for _, test := range []struct {
+		packets [][]byte
+		sent    int
+	}{
+		{sized(4, 5, 6), 1},
+		{sized(5, 5, 5, 6), 3},
+		{apart(sized(5, 5, 5, 6)), 3},
+	} {
+		kernel := newFakeKernel()
+		kernel.hold("192.0.2.10", 2)
+		hub := kernelHub(kernel, &eventLog{})
+		cause := errors.New("later message failed")
+		hub.bind.(*udpBind).v4.pc = partialKernelConn{kernelConn{kernel}, cause}
+		mux, err := hub.NewMux(net.ParseIP("198.51.100.5"), 4500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = mux.SendESPBatch(test.packets)
+		part, ok := errors.AsType[*SendFailure](err)
+		if !ok || part.Sent != test.sent || !errors.Is(err, cause) {
+			t.Fatalf("the partial write answered %v, want %d confirmed datagrams and the later failure", err, test.sent)
+		}
+		if got := numbers(kernel.datagrams()); !slices.Equal(got, sequence(test.sent)) {
+			t.Fatalf("the transport carried %v, want only the first %d datagrams", got, test.sent)
+		}
 	}
 }
 

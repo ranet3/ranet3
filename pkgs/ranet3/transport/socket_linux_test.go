@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -75,45 +76,38 @@ func TestUDPReceivePreservesGROOverflowAndFullBatchReads(t *testing.T) {
 	}
 }
 
+// datagrams next to each other in memory and apart leave once each and in order where the device takes the first segmented message and refuses the next
 func TestUDPSendPartialGSOFallbackDoesNotDuplicatePackets(t *testing.T) {
 	const count, size = 128, 20
-	storage := make([]byte, count*size)
-	packets := make([][]byte, count)
-	for i := range packets {
-		packets[i] = storage[i*size : (i+1)*size]
-		packets[i][0] = byte(i)
-	}
-	var got []byte
-	calls := 0
-	socket := &udpSocket{pc: scriptedUDP{write: func(messages []ipv4.Message) (int, error) {
-		calls++
-		if calls == 1 {
-			// One GSO message succeeds, then the device rejects the next.
-			for offset := 0; offset < len(messages[0].Buffers[0]); offset += size {
-				got = append(got, messages[0].Buffers[0][offset])
+	for _, packets := range [][][]byte{numbered(count, size), apart(numbered(count, size))} {
+		var got []uint32
+		calls := 0
+		socket := &udpSocket{pc: scriptedUDP{write: func(messages []ipv4.Message) (int, error) {
+			calls++
+			if calls == 1 {
+				for datagram := range slices.Chunk(carriedBytes(&messages[0]), size) {
+					got = append(got, binary.BigEndian.Uint32(datagram))
+				}
+				return 1, unix.EIO
 			}
-			return 1, unix.EIO
-		}
-		for _, m := range messages {
-			if len(m.OOB) != 0 || len(m.Buffers[0]) != size {
-				t.Fatal("GSO fallback did not restore individual datagrams")
+			for i := range messages {
+				datagram := carriedBytes(&messages[i])
+				if len(messages[i].OOB) != 0 || len(datagram) != size {
+					t.Fatal("GSO fallback did not restore individual datagrams")
+				}
+				got = append(got, binary.BigEndian.Uint32(datagram))
 			}
-			got = append(got, m.Buffers[0][0])
+			return len(messages), nil
+		}}}
+		socket.send.New = func() any { return newUDPSendBatch() }
+		b := &udpBind{v4: socket, started: time.Now()}
+		ep := &udpEndpoint{addr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4500}}
+		if err := b.Send(packets, ep); err != nil {
+			t.Fatal(err)
 		}
-		return len(messages), nil
-	}}}
-	socket.send.New = func() any { return newUDPSendBatch() }
-	b := &udpBind{v4: socket, started: time.Now()}
-	ep := &udpEndpoint{addr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4500}}
-	if err := b.Send(packets, ep); err != nil {
-		t.Fatal(err)
-	}
-	want := make([]byte, count)
-	for i := range want {
-		want[i] = byte(i)
-	}
-	if !bytes.Equal(got, want) || ep.unsegmentedUntil.Load() == 0 {
-		t.Fatalf("partial fallback changed datagram order/count: %v", got)
+		if !slices.Equal(got, sequence(count)) || ep.unsegmentedUntil.Load() == 0 {
+			t.Fatalf("partial fallback changed datagram order/count: %v", got)
+		}
 	}
 }
 

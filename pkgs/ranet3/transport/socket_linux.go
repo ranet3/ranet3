@@ -587,12 +587,13 @@ func parseReceived(control []byte) (int, packet.ECN, error) {
 type udpSendBatch struct {
 	messages [espSendBatch]ipv4.Message
 	ends     [espSendBatch]int
+	// buffers holds the buffers of every message, at most one for each datagram
+	buffers [espSendBatch][]byte
 }
 
 func newUDPSendBatch() *udpSendBatch {
 	b := new(udpSendBatch)
 	for i := range b.messages {
-		b.messages[i].Buffers = make([][]byte, 1)
 		b.messages[i].OOB = make([]byte, 0, controlMessageSize)
 	}
 	return b
@@ -608,38 +609,45 @@ func appendUDPSegment(control []byte, size int) []byte {
 	return control
 }
 
-// prepare coalesces adjacent ciphertext from SealBatchInto without copying it.
-// Nonadjacent packets stay separate: using spare capacity for packing could
-// overwrite another packet that has not been sent yet.
+// prepare puts each run of datagrams of one size in one segmented message, and a shorter one behind it that adjoins it
+// a datagram adjoins the one before it where it starts at that one's end, as ciphertext of one SealBatchInto does, and extends its buffer, and any other takes a buffer of its own
+// linux cuts the segments from the bytes of all a message's buffers, so nothing is copied here
+// a shorter datagram that adjoins nothing starts the next message
+// size alone keeps no packet apart, so whoever sends one that must not share a message sends it by itself, as a peer's sender does its control packets
 // a nil to sends to the peer a connected socket holds
 func (b *udpSendBatch) prepare(packets [][]byte, to net.Addr, control []byte, segment bool) int {
-	n := 0
+	n, used := 0, 0
 	for first := 0; first < len(packets); {
-		payload := packets[first]
-		size := len(payload)
-		end := first + 1
-		if segment && size > 0 {
-			for end < len(packets) && end-first < gsoMaxSegments && len(packets[end]) > 0 && len(packets[end]) <= size &&
-				len(payload)+len(packets[end]) <= min(cap(payload), 65507) {
-				if &payload[len(payload):cap(payload)][0] != &packets[end][0] {
-					break
-				}
-				payload = payload[:len(payload)+len(packets[end])]
-				end++
-				if len(packets[end-1]) < size {
-					break
-				}
+		size := len(packets[first])
+		total, end, held := size, first+1, used+1
+		b.buffers[used] = packets[first]
+		for segment && end < len(packets) && end-first < gsoMaxSegments && len(packets[end-1]) == size {
+			next := packets[end]
+			if len(next) == 0 || len(next) > size || total+len(next) > 65507 {
+				break
 			}
+			last := b.buffers[held-1]
+			room := last[len(last):cap(last)]
+			if len(room) >= len(next) && &room[0] == &next[0] {
+				b.buffers[held-1] = last[:len(last)+len(next)]
+			} else if len(next) == size {
+				b.buffers[held] = next
+				held++
+			} else {
+				break
+			}
+			total += len(next)
+			end++
 		}
 		m := &b.messages[n]
-		m.Buffers[0], m.Addr = payload, to
+		m.Buffers, m.Addr = b.buffers[used:held], to
 		m.OOB = append(m.OOB[:0], control...)
 		if end-first > 1 {
 			m.OOB = appendUDPSegment(m.OOB, size)
 		}
 		b.ends[n] = end
 		n++
-		first = end
+		first, used = end, held
 	}
 	return n
 }
@@ -779,7 +787,8 @@ func (s *udpSocket) write(batch *udpSendBatch, packets [][]byte, to net.Addr, co
 		// sendmmsg answers -1 when the first message is refused and a short count with no error when a later one is
 		written, err = s.pc.WriteBatch(batch.messages[:n], 0)
 		for i := range n {
-			batch.messages[i].Buffers[0], batch.messages[i].Addr = nil, nil
+			clear(batch.messages[i].Buffers)
+			batch.messages[i].Addr = nil
 		}
 		written = max(written, 0)
 		start := 0

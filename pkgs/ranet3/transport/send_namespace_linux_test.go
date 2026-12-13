@@ -60,6 +60,7 @@ const sentinel = math.MaxUint32
 // segmentation stays on, since a refusal for size says nothing of segments
 // a kernel from 6.14 on refuses the segments with EMSGSIZE, and the send resends none of them one to a message
 // an older one answers EINVAL, and the resend's first single datagram meets the EMSGSIZE
+// a message made of separate buffers is refused between two linux takes as one of a single buffer is, and the datagrams around it go once and in order
 // a rule picks each locked route by the send's mark, its pinned source or its pinned interface, while the main table's route carries 1500
 // so the report carries the locked path MTU only where its read names each of them as the send does
 // the peer listens at the far end of a veth pair, in a network namespace of its own
@@ -84,35 +85,47 @@ func TestKernelRefusesWhatALockedPathCannotCarry(t *testing.T) {
 			{"its pinned interface", plain, plainLogs[i], pinnedEndpoint(to, nearAddresses[i].Addr().AsSlice(), link.Index, ipv6)},
 		} {
 			pinned := way.ep.control != nil
-			for _, segmented := range []bool{true, false} {
+			for _, lie := range []string{"adjacent", "apart", "alone"} {
 				// eight datagrams past the path in one message with the first of four within it, the rest of those and a short one in the next
 				sizes := []int{1400, 1400, 1400, 1400, 1400, 1400, 1400, 1400, 600, 600, 600, 600, 64}
-				if !segmented {
+				packets := sized(sizes...)
+				switch lie {
+				case "apart":
+					// each in memory of its own, the eight past the path in one message of eight buffers between a message linux takes and another
+					sizes = []int{600, 600, 1400, 1400, 1400, 1400, 1400, 1400, 1400, 1400, 600, 600, 600, 600}
+					packets = apart(sized(sizes...))
+				case "alone":
 					sizes = []int{1400}
+					packets = sized(sizes...)
 				}
 				way.log.handed = nil
-				err := way.bind.Send(sized(sizes...), way.ep)
+				err := way.bind.Send(packets, way.ep)
 				report, ok := err.(*PathMTUError)
 				if !ok || *report != (PathMTUError{Endpoint: way.ep, MTU: lockedPathMTU}) {
 					t.Errorf("a send routed by %s to %s answered %v, want the report of its %d byte path alone", way.name, way.ep, err, lockedPathMTU)
 				}
 				var want []triedMessage
-				if segmented {
+				if lie == "alone" {
+					want = append(want, triedMessage{pinned: pinned, size: 1400, errno: unix.EMSGSIZE})
+				} else {
 					refusal := unix.EMSGSIZE
-					if len(way.log.handed) > 0 && way.log.handed[0].errno == unix.EINVAL {
+					if slices.ContainsFunc(way.log.handed, func(m triedMessage) bool { return m.errno == unix.EINVAL }) {
 						refusal = unix.EINVAL
 					}
-					want = append(want, triedMessage{pinned: pinned, segment: 1400, size: 8*1400 + 600, errno: refusal})
+					past, rest := 8*1400+600, 4*600+64
+					if lie == "apart" {
+						past, rest = 8*1400, 4*600
+						want = append(want, triedMessage{pinned: pinned, segment: 600, size: 2 * 600})
+					}
+					want = append(want, triedMessage{pinned: pinned, segment: 1400, size: past, errno: refusal})
 					if refusal == unix.EINVAL {
 						want = append(want, triedMessage{pinned: pinned, size: 1400, errno: unix.EMSGSIZE})
 					}
-					want = append(want, triedMessage{pinned: pinned, segment: 600, size: 4*600 + 64})
-					t.Logf("linux refused the segments routed by %s to %s with %s", way.name, way.ep, unix.ErrnoName(refusal))
-				} else {
-					want = append(want, triedMessage{pinned: pinned, size: 1400, errno: unix.EMSGSIZE})
+					want = append(want, triedMessage{pinned: pinned, segment: 600, size: rest})
+					t.Logf("linux refused the segments of datagrams %s routed by %s to %s with %s", lie, way.name, way.ep, unix.ErrnoName(refusal))
 				}
 				if !slices.Equal(way.log.handed, want) {
-					t.Errorf("a send routed by %s to %s handed linux %+v, want %+v", way.name, way.ep, way.log.handed, want)
+					t.Errorf("a send of datagrams %s routed by %s to %s handed linux %+v, want %+v", lie, way.name, way.ep, way.log.handed, want)
 				}
 
 				if err := way.bind.Send([][]byte{binary.BigEndian.AppendUint32(nil, sentinel)}, way.ep); err != nil {
@@ -543,7 +556,7 @@ func (c *handedConn) WriteBatch(messages []ipv4.Message, flags int) (int, error)
 
 func handedMessage(m *ipv4.Message, errno unix.Errno) triedMessage {
 	_, _, pinned, segment := parseSendControl(m.OOB)
-	return triedMessage{pinned: pinned, segment: segment, size: len(m.Buffers[0]), errno: errno}
+	return triedMessage{pinned: pinned, segment: segment, size: len(carriedBytes(m)), errno: errno}
 }
 
 // listenHanded opens a bind whose sockets prepare readies and hand their messages over through a log of each, in the order of farAddresses

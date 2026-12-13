@@ -12,15 +12,12 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"ranet3.com/pkgs/ranet3/internal/codel"
 	"ranet3.com/pkgs/ranet3/transport"
 	"ranet3.com/pkgs/wireguard/conn"
 )
-
-var errBehindRefused = errors.New("netstack: not sent behind a packet refused for its size")
 
 // Peer separates parallel packet encryption from ordered, batched transport.
 type Peer struct {
@@ -666,12 +663,14 @@ func (p *Peer) senderLoop() {
 				return
 			}
 		}
-		// small packets such as TCP ACKs arrive one TUN read each, so the sender takes every batch already sealed behind the head before it transmits
+		// small packets such as TCP ACKs arrive one TUN read each, so the sender takes every data batch already sealed behind the head before it transmits
+		// a control packet goes in a transmit of its own, since datagrams of one transmit may share a message and a peer past the storage it holds for the session refuses a message whole
+		// a path MTU probe lost with data of its size while its companion went would read as a path that carries less
 		now := time.Since(p.started)
 		data := false
 		// taken counts the packet bytes in the batches taken since the last transmit
 		taken := 0
-		for b := head; b != nil; {
+		for b := head; ; b = head {
 			head = b.next
 			// a batch reserved after now was read, as one the merge takes from the queue may be, is measured against a clock read after its reservation
 			// its token came after its reservation, so that clock reads no earlier and its sojourn is never negative
@@ -686,14 +685,14 @@ func (p *Peer) senderLoop() {
 			p.shedHead(b, now, int(p.queuedBytes.Load())-taken)
 			packets = append(packets, b.sealed[b.shed:]...)
 			data = data || (!b.control && len(b.sealed) > b.shed)
-			b = nil
-			if len(packets) < transmitBatchSize {
-				if head == nil {
-					head = p.takeQueue()
-				}
-				if head != nil && head.sealedNow() {
-					b = head
-				}
+			if b.control || len(packets) >= transmitBatchSize {
+				break
+			}
+			if head == nil {
+				head = p.takeQueue()
+			}
+			if head == nil || head.control || !head.sealedNow() {
+				break
 			}
 		}
 		var sendErr error
@@ -763,8 +762,6 @@ func (p *Peer) senderLoop() {
 		if data && !p.sent.Load() {
 			p.sent.Store(true)
 		}
-		// an EMSGSIZE is of the first packet the transport did not send, and says nothing of the size of one behind it
-		sized, refused := errors.Is(sendErr, syscall.EMSGSIZE), false
 		for _, b := range ready {
 			lost := len(b.raw) - b.shed
 			// the sent prefix covers only the batches handed to the transport, in their order, so a batch refused for a changed route takes none of it
@@ -805,14 +802,7 @@ func (p *Peer) senderLoop() {
 			b.releaseStorage()
 			b.releaseBudget()
 			if b.err != nil {
-				told := b.err
-				if sized && sealed && b.err != errRouteChanged {
-					if refused {
-						told = errBehindRefused
-					}
-					refused = true
-				}
-				b.fail(told)
+				b.fail(b.err)
 				if b.err != errRouteChanged {
 					p.noteSendError(b.err, sealed)
 				}

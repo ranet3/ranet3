@@ -29,7 +29,7 @@ const (
 	// without it a mux would hold espChanSize batches of whole buffers
 	// a mux holds more than its share of its hub's receive budget only while the hub holds at most that budget
 	// the queue fills before anything is authenticated, from an SPI anyone who saw one packet can aim at it
-	// the bound is sized for 2 milliseconds of a 20 Gbit/s flow from read to tun write, with GRO reads filling 43 percent of a buffer
+	// the bound holds at least 2 milliseconds of a 20 Gbit/s flow from read to tun write where reads fill 43 percent of a buffer, and more where they fill more
 	espHeldBytes = 16 << 20
 	// receiveHeldBytes is the receive storage a hub's muxes share evenly where its caller names no budget of the host's, counted as espHeldBytes counts one mux's
 	receiveHeldBytes = 128 << 20

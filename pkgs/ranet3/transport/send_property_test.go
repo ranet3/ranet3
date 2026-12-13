@@ -56,8 +56,28 @@ var roamingSegmentRefusals = []unix.Errno{0, unix.EIO, unix.EINVAL}
 var roamingWaits = []time.Duration{time.Minute, unsegmentedFor - time.Minute, unsegmentedFor}
 
 // roamingRun is datagrams start to end of a batch, adjacent and of one size
-// a send may carry them in one segmented message
 type roamingRun struct{ start, end, size int }
+
+// shareMessage reports whether one message carries datagrams of sizes, all of one size but for a shorter last one that adjoins the one before it
+func shareMessage(sizes []int, adjoins []bool) bool {
+	total := 0
+	for i, size := range sizes {
+		total += size
+		if len(sizes) > 1 && size == 0 || size > sizes[0] || size < sizes[0] && (i != len(sizes)-1 || !adjoins[i]) {
+			return false
+		}
+	}
+	return len(sizes) <= gsoMaxSegments && total <= 65507
+}
+
+// messageEnd is where the message that starts with datagram start of sizes ends, which takes every datagram that may share it
+func messageEnd(sizes []int, adjoins []bool, start int) int {
+	end := start + 1
+	for end < len(sizes) && shareMessage(sizes[start:end+1], adjoins[start:end+1]) {
+		end++
+	}
+	return end
+}
 
 // roamingMachine drives a dialed and an accepted mux on the fake kernel beside a model of each
 type roamingMachine struct {
@@ -175,7 +195,7 @@ func (m *roamingMachine) RuleAdopt(tc hegel.TestCase) {
 	}
 }
 
-// RuleSend sends one IKE message, or a batch of runs that do not adjoin one another, through either mux
+// RuleSend sends one IKE message, or a batch of runs that do not adjoin one another and share a message where they are of one size, through either mux
 // a run's size is one of roamingSizes, or the largest the path to the mux carries, a byte under it or a byte over it
 // a batch through the pinned accepted mux loses the pin's address once a drawn number of messages went to the kernel, if it has that many
 func (m *roamingMachine) RuleSend(tc hegel.TestCase) {
@@ -232,22 +252,26 @@ func (m *roamingMachine) RuleSend(tc hegel.TestCase) {
 		err = mux.SendESPBatch(packets)
 	}
 
-	// the runs within the path, counted among the datagrams that fit, which are all that leave
-	var carried []roamingRun
+	// the datagrams that fit the path, which are all that leave, by number and size
+	// stretches holds where each stretch of them ends that no datagram past the path parts, since no message reaches over one
 	var carriedNumbers []uint32
+	var carriedSizes, stretches []int
 	oversize := false
 	for _, run := range runs {
 		if run.size+m.family.header > mtu {
 			oversize = true
+			stretches = append(stretches, len(carriedSizes))
 			continue
 		}
-		start := len(carriedNumbers)
 		for i := run.start; i < run.end; i++ {
 			carriedNumbers = append(carriedNumbers, first+uint32(i))
+			carriedSizes = append(carriedSizes, run.size)
 		}
-		carried = append(carried, roamingRun{start, len(carriedNumbers), run.size})
 	}
+	stretches = append(stretches, len(carriedSizes))
 	fit := len(carriedNumbers)
+	// each run is of one size, so no datagram is shorter than one it adjoins
+	adjoins := make([]bool, fit)
 
 	// the first kept datagrams that fit leave as the endpoint is
 	// and the rest from the kernel's choice once linux refuses the pin
@@ -277,24 +301,23 @@ func (m *roamingMachine) RuleSend(tc hegel.TestCase) {
 	var stops, unpinned []string
 	var segmented []bool
 	stopped := *until != 0 && m.clock < *until
-	// walk follows the datagrams that fit from to upto of each run within the path
-	// a run a refused pin cut short went one datagram to a message and stopped nothing
+	// walk follows the messages of the datagrams that fit from to upto
+	// a message a refused pin cut short went one datagram to a message and stopped nothing
 	// and its rest goes on from where it was cut
-	// a refusal for size stops nothing, so a run past the path leaves no trace here
+	// a refusal for size stops nothing, so a datagram past the path leaves no trace here
 	walk := func(from, upto int) {
-		for _, run := range carried {
-			start, end := max(run.start, from), min(run.end, upto)
-			if start >= end {
-				continue
-			}
-			together := !stopped && end == run.end && end-start > 1
-			if together && segmentRefusal != 0 {
-				stopped, together = true, false
-				*until = m.clock + unsegmentedFor
-				stops = append(stops, fmt.Sprintf("transport.endpoint.unsegmented endpoint=%s errno=%s", to, unix.ErrnoName(segmentRefusal)))
-			}
-			for range end - start {
-				segmented = append(segmented, together)
+		for _, stretch := range stretches {
+			for from < min(stretch, upto) {
+				end := messageEnd(carriedSizes[:stretch], adjoins, from)
+				together := !stopped && end <= upto && end-from > 1
+				if together && segmentRefusal != 0 {
+					stopped, together = true, false
+					*until = m.clock + unsegmentedFor
+					stops = append(stops, fmt.Sprintf("transport.endpoint.unsegmented endpoint=%s errno=%s", to, unix.ErrnoName(segmentRefusal)))
+				}
+				for ; from < min(end, upto); from++ {
+					segmented = append(segmented, together)
+				}
 			}
 		}
 	}

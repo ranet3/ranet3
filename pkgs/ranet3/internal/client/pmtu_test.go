@@ -267,9 +267,9 @@ func TestProbeSizeRefusalNarrowsSearchWithoutRouteMTU(t *testing.T) {
 	}
 }
 
-// probeBeside hands each probe to a peer whose sender transmits it in one batch with a packet of beside bytes, ahead of it or behind it, for the first attempt alone
+// probeBehind hands each probe to a peer's sender, the first attempt behind a packet of ahead bytes, both sealed before the sender takes either, so that one that merged control packets would take them in one transmit
 // the host refuses a packet longer than carries with EMSGSIZE and reads no path MTU, and the path answers a probe that went
-func probeBeside(t *testing.T, r *pathRig, carries, beside int, ahead bool) {
+func probeBehind(t *testing.T, r *pathRig, carries, ahead int) {
 	t.Helper()
 	peer := netstack.NewPeer("example/peer:0@0", func(int) (netstack.BatchSealer, error) {
 		return func(raw [][]byte, _ []byte, out [][]byte) ([][]byte, error) { return append(out[:0], raw...), nil }, nil
@@ -292,30 +292,28 @@ func probeBeside(t *testing.T, r *pathRig, carries, beside int, ahead bool) {
 		if size == babel.SmallestProbe {
 			return nil
 		}
-		sizes, probe := []int{size}, 0
-		switch {
-		case first && ahead:
-			sizes, probe = []int{beside, size}, 1
-		case first:
-			sizes = []int{size, beside}
+		var places []*netstack.Place
+		sizes := []int{size}
+		if first {
+			sizes = []int{ahead, size}
 		}
 		first = false
-		places := make([]*netstack.Place, len(sizes))
-		for i, size := range sizes {
+		for _, size := range sizes {
 			place, err := peer.ReserveRawOrDrop(make([]byte, size), 41)
 			if err != nil {
 				return err
 			}
-			places[i] = place
+			places = append(places, place)
 		}
-		places[probe].MarkProbe()
-		places[probe].OnResult(func(err error) {
+		probe := places[len(places)-1]
+		probe.MarkProbe()
+		probe.OnResult(func(err error) {
 			complete(err)
 			if err == nil {
 				r.driver.ack(nonce)
 			}
 		})
-		// the first is sealed last, so the sender takes them all in one transmit
+		// the first is sealed last
 		for _, place := range slices.Backward(places) {
 			if err := place.Send(); err != nil {
 				return err
@@ -325,13 +323,13 @@ func probeBeside(t *testing.T, r *pathRig, carries, beside int, ahead bool) {
 	}
 }
 
-// a data packet refused for its size ahead of a probe says nothing of the probe, which was never tried and goes again
+// a packet refused for its size ahead of a probe says nothing of the probe, which goes in a transmit of its own and is answered
 // so the search settles on the budget it was confirming and records no move, at the floor, where a lost size has the family fragment, and above it
-func TestDataRefusedAheadOfAProbeMovesNoBudget(t *testing.T) {
+func TestRefusalAheadOfAProbeMovesNoBudget(t *testing.T) {
 	for _, budget := range []int{floor, netstack.DefaultMTU} {
 		t.Run(fmt.Sprint(budget), func(t *testing.T) {
 			r := probingRig(t, loopbackHub(t), "127.0.0.1:4500", driverProbeTimeout, carrying(math.MaxInt))
-			probeBeside(t, r, budget, budget+100, true)
+			probeBehind(t, r, budget, budget+100)
 			r.serve(t, budget, math.MaxInt)
 			waitFor(t, pathWait, "the search to leave its start", func() bool {
 				r.driver.mu.Lock()
@@ -340,22 +338,9 @@ func TestDataRefusedAheadOfAProbeMovesNoBudget(t *testing.T) {
 			})
 			r.waitSettled(t)
 			if got, record := r.driver.peer.MTU(), searchRecord(r.bus); got != budget || len(record) != 0 {
-				t.Errorf("data refused ahead of the probe of %d left the budget at %d after the moves %q, want it standing with none", budget, got, record)
+				t.Errorf("a packet refused ahead of the probe of %d left the budget at %d after the moves %q, want it standing with none", budget, got, record)
 			}
 		})
-	}
-}
-
-// a probe the host refused itself still narrows the search, the packet behind it in the same transmit untried
-func TestProbeRefusedAheadOfDataNarrowsTheSearch(t *testing.T) {
-	const carries = 1298
-	r := probingRig(t, loopbackHub(t), "127.0.0.1:4500", driverProbeTimeout, carrying(math.MaxInt))
-	probeBeside(t, r, carries, floor, false)
-	r.serve(t, netstack.DefaultMTU, math.MaxInt)
-	r.waitBudget(t, carries)
-	r.waitSettled(t)
-	if record, first := searchRecord(r.bus), fmt.Sprintf("%d to %d by %s", netstack.DefaultMTU, floor, movedByProbe); len(record) == 0 || record[0] != first {
-		t.Errorf("a refused probe recorded the moves %q, want %q first", record, first)
 	}
 }
 

@@ -1381,11 +1381,10 @@ func (m *Mux) SendIKETo(b []byte, endpoint Endpoint) error {
 	return m.hub.bind.Send([][]byte{out}, endpoint)
 }
 
-// SendESPBatch writes directly to the shared UDP bind. Production batches are
-// already adjacent slices of one encryption allocation, which lets Bind use
-// UDP GSO without another packing copy. Bind may append into spare capacity
-// while coalescing, so callers transfer exclusive ownership of that capacity
-// for the duration of the send, just as for the packet contents themselves.
+// SendESPBatch writes to the socket connected to the peer where the pair has
+// one, and to the shared UDP bind what that socket did not send or all of it.
+// Both read each packet from where it lies and pack none of them, so callers
+// leave the packets unchanged for the duration of the send.
 //
 // A bare PathMTUError refused only the datagrams past the path, so the sends
 // after one still go. The batch then answers the bare report of the narrowest

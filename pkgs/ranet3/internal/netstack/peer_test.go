@@ -41,7 +41,7 @@ func endpointTo(t *testing.T, address string) transport.Endpoint {
 
 // a bare path report refused only the packets past the path, so only the batches holding one fail and only those packets count as lost
 // a control packet that went runs no failure, so babel undoes nothing that reached the wire
-// the batches meet in one transmit, held behind an earlier one, so each is judged by its own packets
+// two data batches meet in one transmit, held behind an earlier one, so each is judged by its own packets, and each control packet goes in one of its own
 // a report wrapped with a later failure, or any other error, fails every batch of the transmit as before
 func TestPathReportFailsOnlyWhatItRefused(t *testing.T) {
 	report := &transport.PathMTUError{Endpoint: endpointTo(t, "198.51.100.1:4500"), MTU: 1280}
@@ -57,7 +57,7 @@ func TestPathReportFailsOnlyWhatItRefused(t *testing.T) {
 		{"bare report", report, [2]bool{true, false}, 1 + 2},
 		{"report then another failure", fmt.Errorf("transport: send ESP batch: %w, then %w", report, errors.New("no route")), [2]bool{true, true}, 1 + 1 + 4},
 		{"failure that reports no path", errors.New("no route"), [2]bool{true, true}, 1 + 1 + 4},
-		{"partial native write", &transport.SendFailure{Sent: 1, Err: errors.New("later message failed")}, [2]bool{false, true}, 1 + 4},
+		{"partial native write", &transport.SendFailure{Sent: 1, Err: errors.New("later message failed")}, [2]bool{false, false}, 3},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -69,6 +69,9 @@ func TestPathReportFailsOnlyWhatItRefused(t *testing.T) {
 					return nil
 				}
 				carried.Add(int32(len(sealed)))
+				if partial, ok := test.err.(*transport.SendFailure); ok && partial.Sent == len(sealed) {
+					return nil
+				}
 				return test.err
 			}, nil)
 			t.Cleanup(peer.Close)
@@ -92,17 +95,19 @@ func TestPathReportFailsOnlyWhatItRefused(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			data := peer.reserveBatchNow(4, fits+past+past+64)
-			for _, size := range []int{fits, past, past, 64} {
-				data.append(make([]byte, size), 0)
-			}
-			if err := data.finish(); err != nil {
-				t.Fatal(err)
+			for _, sizes := range [][]int{{fits, past}, {past, 64}} {
+				data := peer.reserveBatchNow(len(sizes), sizes[0]+sizes[1])
+				for _, size := range sizes {
+					data.append(make([]byte, size), 0)
+				}
+				if err := data.finish(); err != nil {
+					t.Fatal(err)
+				}
 			}
 			close(release)
 			waitForBudget(t, peer)
-			if got := calls.Load(); got != 2 || carried.Load() != 6 {
-				t.Fatalf("the sender made %d transmits carrying %d packets after the first, want one carrying the 6 queued behind it", got, carried.Load())
+			if got := calls.Load() - 1; got != 3 || carried.Load() != 6 {
+				t.Fatalf("the sender made %d transmits carrying %d packets after the first, want one for each control packet and one for the data, 6 packets in all", got, carried.Load())
 			}
 			for i, want := range test.failed {
 				select {
@@ -123,74 +128,79 @@ func TestPathReportFailsOnlyWhatItRefused(t *testing.T) {
 	}
 }
 
-func TestPathReportAfterPrefixFailsOnlyOversizedPacket(t *testing.T) {
-	report := &transport.PathMTUError{Endpoint: endpointTo(t, "198.51.100.1:4500"), MTU: 1280}
+// a control packet goes in a transmit of its own and in its place, between the data sealed ahead of it and behind it, though a Hello and a path MTU probe have the size of the data
+// so no message holds a probe with data or with the companion behind it, and each control packet is told the outcome of its own send alone
+// a probe behind data refused for its size, with no path MTU read, is therefore not told that refusal
+func TestControlPacketGoesInATransmitOfItsOwn(t *testing.T) {
+	const full, companion = 1400, 62
+	unread := fmt.Errorf("transport: read the path MTU after %w: %w", syscall.EMSGSIZE, errors.New("no route"))
+	lost := errors.New("no route")
 	entered, release := make(chan struct{}), make(chan struct{})
-	carried := make(chan []int, 1)
-	var calls atomic.Int32
+	var carried [][]int
 	peer := NewPeer("peer", func(int) (BatchSealer, error) { return passThrough, nil }, func(sealed [][]byte) error {
-		if calls.Add(1) == 1 {
-			close(entered)
-			<-release
-			return nil
-		}
 		sizes := make([]int, len(sealed))
 		for i, packet := range sealed {
 			sizes[i] = len(packet)
 		}
-		carried <- sizes
-		return report
+		carried = append(carried, sizes)
+		switch len(carried) {
+		case 1:
+			close(entered)
+			<-release
+		case 2:
+			return unread
+		case 4:
+			return lost
+		}
+		return nil
 	}, nil)
 	t.Cleanup(peer.Close)
-	if err := sendOrDrop(peer, []byte{1}, 41); err != nil {
-		t.Fatal(err)
+	data := func(count int) {
+		t.Helper()
+		batch := peer.reserveBatchNow(count, count*full)
+		for range count {
+			batch.append(make([]byte, full), 4)
+		}
+		if err := batch.finish(); err != nil {
+			t.Fatal(err)
+		}
 	}
+	data(1)
 	select {
 	case <-entered:
 	case <-time.After(deliveryTimeout):
 		t.Fatalf("waited %s for the first transmit", deliveryTimeout)
 	}
-	var failures [3]chan error
-	for i, size := range []int{1252, 1253, 1252} {
-		failures[i] = make(chan error, 1)
+	told := make([]error, 4)
+	control := func(i, size int) {
+		t.Helper()
 		place, err := peer.ReserveRawOrDrop(make([]byte, size), 41)
 		if err != nil {
 			t.Fatal(err)
 		}
-		failure := failures[i]
-		place.OnFailure(func(err error) { failure <- err })
+		place.OnResult(func(err error) { told[i] = err })
 		if err := place.Send(); err != nil {
 			t.Fatal(err)
 		}
 	}
+	data(2)
+	data(1)
+	control(0, full)
+	control(1, full)
+	control(2, companion)
+	data(1)
+	control(3, full)
+	data(1)
+	data(2)
 	close(release)
 	waitForBudget(t, peer)
 	peer.Close()
-	if got := calls.Load(); got != 2 {
-		t.Errorf("the sender made %d transmits, want the first and one batch behind it", got)
+	want := [][]int{{full}, {full, full, full}, {full}, {full}, {companion}, {full}, {full}, {full, full, full}}
+	if !slices.EqualFunc(carried, want, slices.Equal) {
+		t.Errorf("the sender's transmits carried %v, want %v", carried, want)
 	}
-	select {
-	case got := <-carried:
-		if !slices.Equal(got, []int{1252, 1253, 1252}) {
-			t.Errorf("the sender carried packets of sizes %v, want the fitting prefix, oversized packet and fitting suffix", got)
-		}
-	default:
-		t.Error("the sender never carried the three queued packets")
-	}
-	for i, failure := range failures {
-		select {
-		case err := <-failure:
-			if i != 1 || err != report {
-				t.Errorf("packet %d failed with %v, want only the oversized packet to fail with the path report", i, err)
-			}
-		default:
-			if i == 1 {
-				t.Error("the oversized packet had no failure callback")
-			}
-		}
-	}
-	if got := peer.SendFailed(); got != 1 {
-		t.Errorf("the peer counted %d packets lost in the transport, want only the oversized packet", got)
+	if want := []error{nil, lost, nil, nil}; !slices.Equal(told, want) {
+		t.Errorf("the control packets were told %v, want each its own send's outcome, %v", told, want)
 	}
 }
 
@@ -282,76 +292,6 @@ func TestPathRefusedProbeReportsTransportRefusal(t *testing.T) {
 		}
 	case <-time.After(deliveryTimeout):
 		t.Fatal("path-refused probe had no transport completion")
-	}
-}
-
-// a refusal for size with no path MTU read is of the first packet the transport did not send, so that packet's batch alone is told EMSGSIZE
-// a probe behind it was never tried, and is told a failure that is no size
-func TestSizeRefusalIsToldToTheRefusedPacketAlone(t *testing.T) {
-	unread := fmt.Errorf("transport: read the path MTU after %w: %w", syscall.EMSGSIZE, errors.New("no route"))
-	report := &transport.PathMTUError{Endpoint: endpointTo(t, "198.51.100.1:4500"), MTU: 1400}
-	const sent, refused, untried = "sent", "refused for its size", "failed for no size"
-	for _, test := range []struct {
-		name string
-		err  error
-		// probe is the place of the probe among the packets of the transmit, and told how each packet's send ended
-		probe int
-		told  []string
-	}{
-		{"data refused ahead of the probe", unread, 1, []string{refused, untried}},
-		{"data refused behind data that went, ahead of the probe", &transport.SendFailure{Sent: 1, Err: unread}, 2, []string{sent, refused, untried}},
-		{"data refused after a report, ahead of the probe", fmt.Errorf("%w, then %w", report, syscall.EMSGSIZE), 1, []string{refused, untried}},
-		{"the probe refused ahead of data", unread, 0, []string{refused, untried}},
-		{"the probe refused behind data that went", &transport.SendFailure{Sent: 1, Err: unread}, 1, []string{sent, refused}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			transmits := make(chan int, len(test.told))
-			peer := NewPeer("peer", func(int) (BatchSealer, error) { return passThrough, nil }, func(sealed [][]byte) error {
-				transmits <- len(sealed)
-				return test.err
-			}, nil)
-			t.Cleanup(peer.Close)
-			places, results := make([]*Place, len(test.told)), make([]chan error, len(test.told))
-			for i := range places {
-				place, err := peer.ReserveRawOrDrop(make([]byte, 1280), 41)
-				if err != nil {
-					t.Fatal(err)
-				}
-				result := make(chan error, 1)
-				place.OnResult(func(err error) { result <- err })
-				if i == test.probe {
-					place.MarkProbe()
-				}
-				places[i], results[i] = place, result
-			}
-			// the first is sealed last, so the sender finds every packet sealed and hands them over in one transmit
-			for _, place := range slices.Backward(places) {
-				if err := place.Send(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for i, want := range test.told {
-				var err error
-				select {
-				case err = <-results[i]:
-				case <-time.After(deliveryTimeout):
-					t.Fatalf("packet %d had no transport completion", i)
-				}
-				got := untried
-				switch {
-				case err == nil:
-					got = sent
-				case errors.Is(err, syscall.EMSGSIZE):
-					got = refused
-				}
-				if got != want {
-					t.Errorf("packet %d was told %v, %s, want it %s", i, err, got, want)
-				}
-			}
-			if carried := <-transmits; carried != len(test.told) {
-				t.Errorf("the first transmit carried %d packets, want all %d", carried, len(test.told))
-			}
-		})
 	}
 }
 
