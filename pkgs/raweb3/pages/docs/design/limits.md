@@ -874,9 +874,11 @@ IPv4 announcements use the control link's IPv6 link-local next hop, AE 4 of
 routes with an IPv6 next hop. AE 4 updates are accepted on receive, and so are
 ordinary IPv4 updates that follow an IPv4 Next Hop TLV in their packet.
 
-The Babel control state and forwarding publication share 1 mutex. Selection runs
-over feasible routes only, against the source table. A speaker that
-re-advertises what it learns cannot rely on the structural loop freedom of
+The Babel control state and forwarding publication share 1 mutex. Selection
+takes feasible routes only, against the source table. Of the routes of finite
+cost, it checks the selected one and each that would take the lead from those
+before it, since no other changes the result. A speaker that re-advertises what
+it learns cannot rely on the structural loop freedom of
 [RFC 8966 Appendix E](https://www.rfc-editor.org/rfc/rfc8966.html#appendix-E).
 Every finite advertisement leaves through 1 function, which records the
 feasibility distance before the packet is built. A Hello or IHU reruns selection
