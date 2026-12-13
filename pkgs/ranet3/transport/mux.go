@@ -63,6 +63,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"ranet3.com/pkgs/ranet3/internal/packet"
@@ -1362,6 +1363,7 @@ func (m *Mux) SendIKETo(b []byte, endpoint Endpoint) error {
 // and is answered wrapped, after the report where one came first.
 // SendFailure reports how many leading datagrams reached the transport before Err
 // later datagrams were not confirmed sent, unlike a bare PathMTUError
+// an error that is EMSGSIZE refused the first datagram behind those, and the batch's first where no SendFailure wraps it
 type SendFailure struct {
 	Sent int
 	Err  error
@@ -1404,6 +1406,10 @@ func (m *Mux) SendESPBatch(bufs [][]byte) error {
 			if partial, ok := errors.AsType[*SendFailure](err); ok {
 				sent += partial.Sent
 			}
+		}
+		if report != nil && errors.Is(err, syscall.EMSGSIZE) {
+			// the sends from the report on may have carried the datagram behind the sent ones, so this refusal names no size of it
+			err = errors.New(err.Error())
 		}
 		switch {
 		case m.IsClosed():

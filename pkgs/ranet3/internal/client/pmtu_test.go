@@ -267,6 +267,98 @@ func TestProbeSizeRefusalNarrowsSearchWithoutRouteMTU(t *testing.T) {
 	}
 }
 
+// probeBeside hands each probe to a peer whose sender transmits it in one batch with a packet of beside bytes, ahead of it or behind it, for the first attempt alone
+// the host refuses a packet longer than carries with EMSGSIZE and reads no path MTU, and the path answers a probe that went
+func probeBeside(t *testing.T, r *pathRig, carries, beside int, ahead bool) {
+	t.Helper()
+	peer := netstack.NewPeer("example/peer:0@0", func(int) (netstack.BatchSealer, error) {
+		return func(raw [][]byte, _ []byte, out [][]byte) ([][]byte, error) { return append(out[:0], raw...), nil }, nil
+	}, func(packets [][]byte) error {
+		for i, packet := range packets {
+			if len(packet) > carries {
+				err := fmt.Errorf("read path MTU after %w: %w", syscall.EMSGSIZE, errors.New("no route"))
+				if i > 0 {
+					return &transport.SendFailure{Sent: i, Err: err}
+				}
+				return err
+			}
+		}
+		return nil
+	}, nil)
+	t.Cleanup(peer.Close)
+	r.driver.peer = peer
+	first := true
+	r.driver.probe = func(_ *netstack.Peer, size int, nonce uint16, complete func(error)) error {
+		if size == babel.SmallestProbe {
+			return nil
+		}
+		sizes, probe := []int{size}, 0
+		switch {
+		case first && ahead:
+			sizes, probe = []int{beside, size}, 1
+		case first:
+			sizes = []int{size, beside}
+		}
+		first = false
+		places := make([]*netstack.Place, len(sizes))
+		for i, size := range sizes {
+			place, err := peer.ReserveRawOrDrop(make([]byte, size), 41)
+			if err != nil {
+				return err
+			}
+			places[i] = place
+		}
+		places[probe].MarkProbe()
+		places[probe].OnResult(func(err error) {
+			complete(err)
+			if err == nil {
+				r.driver.ack(nonce)
+			}
+		})
+		// the first is sealed last, so the sender takes them all in one transmit
+		for _, place := range slices.Backward(places) {
+			if err := place.Send(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+// a data packet refused for its size ahead of a probe says nothing of the probe, which was never tried and goes again
+// so the search settles on the budget it was confirming and records no move, at the floor, where a lost size has the family fragment, and above it
+func TestDataRefusedAheadOfAProbeMovesNoBudget(t *testing.T) {
+	for _, budget := range []int{floor, netstack.DefaultMTU} {
+		t.Run(fmt.Sprint(budget), func(t *testing.T) {
+			r := probingRig(t, loopbackHub(t), "127.0.0.1:4500", driverProbeTimeout, carrying(math.MaxInt))
+			probeBeside(t, r, budget, budget+100, true)
+			r.serve(t, budget, math.MaxInt)
+			waitFor(t, pathWait, "the search to leave its start", func() bool {
+				r.driver.mu.Lock()
+				defer r.driver.mu.Unlock()
+				return r.driver.search.phase != confirming
+			})
+			r.waitSettled(t)
+			if got, record := r.driver.peer.MTU(), searchRecord(r.bus); got != budget || len(record) != 0 {
+				t.Errorf("data refused ahead of the probe of %d left the budget at %d after the moves %q, want it standing with none", budget, got, record)
+			}
+		})
+	}
+}
+
+// a probe the host refused itself still narrows the search, the packet behind it in the same transmit untried
+func TestProbeRefusedAheadOfDataNarrowsTheSearch(t *testing.T) {
+	const carries = 1298
+	r := probingRig(t, loopbackHub(t), "127.0.0.1:4500", driverProbeTimeout, carrying(math.MaxInt))
+	probeBeside(t, r, carries, floor, false)
+	r.serve(t, netstack.DefaultMTU, math.MaxInt)
+	r.waitBudget(t, carries)
+	r.waitSettled(t)
+	if record, first := searchRecord(r.bus), fmt.Sprintf("%d to %d by %s", netstack.DefaultMTU, floor, movedByProbe); len(record) == 0 || record[0] != first {
+		t.Errorf("a refused probe recorded the moves %q, want %q first", record, first)
+	}
+}
+
 // a spell that loses every packet the session sends, the small ones as well, says nothing of the size of the probes it loses
 // a search asked to confirm its budget through such a spell keeps the budget and confirms it once the spell ends, recording no move
 func TestConfirmedBudgetStandsThroughALossThatTakesSmallPacketsToo(t *testing.T) {

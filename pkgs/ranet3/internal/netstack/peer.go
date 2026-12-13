@@ -12,12 +12,15 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"ranet3.com/pkgs/ranet3/internal/codel"
 	"ranet3.com/pkgs/ranet3/transport"
 	"ranet3.com/pkgs/wireguard/conn"
 )
+
+var errBehindRefused = errors.New("netstack: not sent behind a packet refused for its size")
 
 // Peer separates parallel packet encryption from ordered, batched transport.
 type Peer struct {
@@ -760,6 +763,8 @@ func (p *Peer) senderLoop() {
 		if data && !p.sent.Load() {
 			p.sent.Store(true)
 		}
+		// an EMSGSIZE is of the first packet the transport did not send, and says nothing of the size of one behind it
+		sized, refused := errors.Is(sendErr, syscall.EMSGSIZE), false
 		for _, b := range ready {
 			lost := len(b.raw) - b.shed
 			// the sent prefix covers only the batches handed to the transport, in their order, so a batch refused for a changed route takes none of it
@@ -800,7 +805,14 @@ func (p *Peer) senderLoop() {
 			b.releaseStorage()
 			b.releaseBudget()
 			if b.err != nil {
-				b.fail(b.err)
+				told := b.err
+				if sized && sealed && b.err != errRouteChanged {
+					if refused {
+						told = errBehindRefused
+					}
+					refused = true
+				}
+				b.fail(told)
 				if b.err != errRouteChanged {
 					p.noteSendError(b.err, sealed)
 				}

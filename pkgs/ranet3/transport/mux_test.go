@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1320,6 +1321,50 @@ func TestMuxCarriesOnPastAPathReport(t *testing.T) {
 						t.Errorf("the batch answered %v, which does not wrap %v", err, cause)
 					}
 				}
+			}
+		})
+	}
+}
+
+// an answer that is EMSGSIZE is of the first datagram the batch did not send
+// once a send answered a path report, the sends from it on may have carried that datagram, so a size refusal of a later send is answered as no size, with the report
+func TestMuxNamesNoSizeRefusedPastAReport(t *testing.T) {
+	to := &fixedEndpoint{addr: netip.MustParseAddrPort("198.51.100.5:4500")}
+	report := &PathMTUError{Endpoint: to, MTU: 1400}
+	unread := fmt.Errorf("read the path MTU after %w: %w", syscall.EMSGSIZE, errors.New("no route"))
+	for _, test := range []struct {
+		name    string
+		answers []error
+		// sent is how many leading datagrams the answer confirms, and sized whether it is EMSGSIZE
+		sent  int
+		sized bool
+	}{
+		{"refused in the first send", []error{&SendFailure{Sent: 3, Err: unread}}, 3, true},
+		{"refused in the second send", []error{nil, &SendFailure{Sent: 3, Err: unread}}, espSendBatch + 3, true},
+		{"refused past a report", []error{report, &SendFailure{Sent: 3, Err: unread}}, 0, false},
+		{"refused past a report behind a send that went", []error{nil, report, unread}, espSendBatch, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			hub := &Hub{bind: &answeringBind{answers: test.answers}, muxes: make(map[*Mux]struct{}), done: make(chan struct{}), started: time.Now()}
+			hub.tables.Store(&spiTables{ike: map[uint64]*Mux{}, esp: map[uint32]*Mux{}})
+			mux, err := hub.newMux(to, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			batch := make([][]byte, 2*espSendBatch+1)
+			for i := range batch {
+				batch[i] = []byte{byte(i)}
+			}
+			err = mux.SendESPBatch(batch)
+			sent := 0
+			if partial, ok := errors.AsType[*SendFailure](err); ok {
+				sent = partial.Sent
+			}
+			if err == nil || sent != test.sent || errors.Is(err, syscall.EMSGSIZE) != test.sized {
+				t.Errorf("the batch answered %v with %d sent, EMSGSIZE %v, want %d sent and EMSGSIZE %v", err, sent, errors.Is(err, syscall.EMSGSIZE), test.sent, test.sized)
+			}
+			if !test.sized && !errors.Is(err, report) {
+				t.Errorf("the batch answered %v, which does not wrap the report %v", err, report)
 			}
 		})
 	}
