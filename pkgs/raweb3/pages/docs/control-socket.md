@@ -4,7 +4,7 @@
 title: "Control socket"
 description: "Asking a running node questions, and the verbs that act on one."
 created: 2026-09-21
-updated: 2026-12-09
+updated: 2026-12-13
 order: 80
 ---
 
@@ -481,6 +481,12 @@ Each verb acts as follows:
 - `redial` is for a peer that dials this node and cannot be dialed back. Such a
   peer does not retry on its own. `redial` drops what this node holds for that
   peer and sets its dialers going at once, instead of after the reconnect delay.
+  It waits 2 seconds at most for each session's Delete to be answered. Where an
+  earlier request to the peer is still unanswered then, the session closes
+  without its Delete, as [IKE limits](design/limits.md#ike) gives. A peer that
+  only dials in then keeps its session, and does not dial again, until its own
+  liveness check fails, 72 to 82 seconds after it last heard this node for a
+  RANet3 peer with the default timers.
 - `redial --all` does the same for every session and every dialer. It is for a
   network change the node's watch cannot see, such as a captive portal that
   changes no address or route.
@@ -515,9 +521,10 @@ as [down and up](exit-nodes.md#reloads-down-and-up) gives.
 
 The `ranet3 down` command takes a node off the mesh and leaves its daemon
 running. Every dialer stops and no new one starts, the responder stops answering
-IKE where `link.listen` is on, every session is closed with an IKE Delete, and
-the Babel speaker stops. Where `cap.table` is set, the reconciler withdraws the
-routes, rules and tun addresses it installed and
+IKE where `link.listen` is on, every session is closed with an IKE Delete, which
+`down` waits for as a shutdown does, as [IKE limits](design/limits.md#ike)
+gives, and the Babel speaker stops. Where `cap.table` is set, the reconciler
+withdraws the routes, rules and tun addresses it installed and
 [the kill switch's](routing.md#the-kill-switch-on-linux) chains, or on macOS
 [its rejects](routing.md#the-kill-switch-on-macos), and on Linux leaves the down
 set it adds first in their place, unless `disable reconciler` stopped it, as

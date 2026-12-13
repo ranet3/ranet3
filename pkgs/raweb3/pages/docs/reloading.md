@@ -4,7 +4,7 @@
 title: "Reloading"
 description: "What a reload applies, how it can drop sessions, and what needs a restart."
 created: 2026-09-12
-updated: 2026-12-04
+updated: 2026-12-13
 order: 70
 ---
 
@@ -107,7 +107,9 @@ reasons and retry conditions.
 A reload closes with a Delete every session whose authenticated peer the
 selected trust document no longer names, or whose node entry now holds another
 key than the one that verified the session. A keyless node is not an eligible
-peer.
+peer. These sessions close in parallel, and the reload waits for their Deletes
+as long as [IKE limits](design/limits.md#ike) gives every close but a shutdown's
+and `down`'s.
 
 The log line `peer <path>: <reason>, closing the session` and an
 `ike.session.revoked` event say which and why. A refused or unverified offered
@@ -264,10 +266,10 @@ search.
 ## `link.listen`
 
 Turning `link.listen` on starts the responder. Turning it off stops it
-answering, closes every session this node answered with a Delete, as a shutdown
-does, and wakes every dialer, so a peer this node also dials comes back at once
-rather than after the reconnect delay. Turning `link.listen` off does not itself
-close the sessions this node dialed. A changed border whose
+answering, closes every session this node answered with a Delete, and wakes
+every dialer, so a peer this node also dials comes back at once rather than
+after the reconnect delay. Turning `link.listen` off does not itself close the
+sessions this node dialed. A changed border whose
 [readback fails or times out](#prepublication-failures) closes the client and
 drops all sessions. The daemon drops the handshakes it had queued for the
 responder and queues none while it is off, so a responder started again later

@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-10
+updated: 2026-12-13
 order: 10
 ---
 
@@ -1459,41 +1459,45 @@ replaced or of a redundant one, which still goes, since
 [RFC 7296 section 2.8](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.8)
 makes it the last request on that SA. The session's Delete follows that
 exchange's answer or end, or the rekey's Delete where one goes. A node closing a
-session, as at shutdown, waits 2 seconds for its Delete to be answered, or,
-where its Delete is unanswered with its second send still to come, until that
-send and 1 second more, about 3 seconds. Where the Delete still waits behind an
-exchange then, and that exchange has a send left and has gone out fewer than 5
-times, the node waits on until that exchange's next scheduled send and 1 second
-more, at most 17 seconds past the 2. Where it waits behind the rekey's Delete of
-the IKE SA it replaced or of a redundant one, the node waits until that Delete
-ends, 6 seconds after its first send, and 1 second more, whether or not its
-second send went, since a peer that took it answers none of its resends and only
-its end lets the session's Delete go.
+session waits up to 2 seconds for its Delete to be answered, and then closes the
+session either way. Only a shutdown and `down` wait longer, since the node
+leaves the mesh. Where their Delete is unanswered with its second send still to
+come, they wait until that send and 1 second more, about 3 seconds. Where it
+still waits behind an exchange then, and that exchange has a send left and has
+gone out fewer than 5 times, the node waits on until that exchange's next
+scheduled send and 1 second more, at most 17 seconds past the 2. Where it waits
+behind the rekey's Delete of the IKE SA it replaced or of a redundant one, the
+node waits until that Delete ends, 6 seconds after its first send, and 1 second
+more, whether or not its second send went, since a peer that took it answers
+none of its resends and only its end lets the session's Delete go.
 [RFC 7296 section 2.4](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)
 has an endpoint send a Delete "unless the other endpoint is no longer
 responding", and an exchange still on its schedule shows nothing of the peer
 yet. Its answer frees the window, and the Delete goes and is answered within
 that second. An exchange that has gone out 5 times unanswered, in its last wait
 or past its fifth send while the peer's traffic keeps it going, shows the peer
-no longer responding, and the node closes the session without its Delete. That
-holds for every close: a shutdown, whose sessions close in parallel, so that
-closing them takes 19 seconds at most and only then, inside the stop timeout
-[the service units](../service.md#the-nixos-unit) give, a replacement, a peer
-removed from the configuration, closed by the operator or revoked, and a
-handshake that finishes as the node stops. A RANet3 peer resolves a replacement
-by the rule both ends share and ends the old session itself, and after a restart
-this node's first IKE SA to it carries `INITIAL_CONTACT`, which ends the old one
-once the peer takes the new session. Otherwise a RANet3 peer with the default
-timers keeps an IKE SA closed without a Delete until its own liveness check
-fails, 72 to 82 seconds after it last heard this node, as the table gives. An
-independent peer keeps it as its configuration says, up to the SA's lifetime
-where it runs no liveness check, as after this node crashed. This node sends no
-`INVALID_IKE_SPI`. It reports `INVALID_SPI` for ESP on a closed SA's SPI only
-over another session to the same address of the peer that has no request of its
-own outstanding, from 10 seconds after the close and at most once every 10
-seconds for the whole node. Once a Delete of the session's IKE SA has gone out,
-whoever sent it, the session starts no other request or liveness check on that
-IKE SA, and sends no Delete of its own when it then ends.
+no longer responding, and the node closes the session without its Delete. The
+sessions of a shutdown and of `down` close in parallel, so that closing them
+takes 19 seconds at most and only then, inside the stop timeout
+[the service units](../service.md#the-nixos-unit) give. Every other close has a
+new session, a reload, a `redial` or a stop waiting behind it and waits no
+longer than the 2 seconds: a replacement, a peer removed from the configuration,
+closed by the operator or revoked, and a handshake that finishes as the node
+stops. Where its Delete still waits behind an exchange then, the session closes
+without it. A RANet3 peer resolves a replacement by the rule both ends share and
+ends the old session itself, and after a restart this node's first IKE SA to it
+carries `INITIAL_CONTACT`, which ends the old one once the peer takes the new
+session. Otherwise a RANet3 peer with the default timers keeps an IKE SA closed
+without a Delete until its own liveness check fails, 72 to 82 seconds after it
+last heard this node, as the table gives. An independent peer keeps it as its
+configuration says, up to the SA's lifetime where it runs no liveness check, as
+after this node crashed. This node sends no `INVALID_IKE_SPI`. It reports
+`INVALID_SPI` for ESP on a closed SA's SPI only over another session to the same
+address of the peer that has no request of its own outstanding, from 10 seconds
+after the close and at most once every 10 seconds for the whole node. Once a
+Delete of the session's IKE SA has gone out, whoever sent it, the session starts
+no other request or liveness check on that IKE SA, and sends no Delete of its
+own when it then ends.
 
 An `INVALID_SYNTAX`, sent or received, ends the IKE SA it came on at once and
 without a Delete. On the session's current IKE SA the session ends, and the node

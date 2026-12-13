@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-12-03
+updated: 2026-12-13
 order: 40
 ---
 
@@ -169,7 +169,8 @@ lost, as [IKE limits](design/limits.md#ike) gives. The loops then stop, the
 routes go, and egress waits up to 2 seconds for the handshakes under way. Those
 waits come to 21 seconds at most, inside the 30 seconds `TimeoutStopSec` and
 `ExitTimeOut` give, and the module check fails where either gives 21 seconds or
-less.
+less. A `redial` the shutdown finds under way ends first and adds 2 seconds at
+most, since only a shutdown and `down` wait past the 2 seconds.
 
 The unit sets no `User`, so the daemon runs as root with only those
 capabilities. A `configFile` set by hand gets no `CAP_NET_BIND_SERVICE`, so its
