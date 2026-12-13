@@ -34,6 +34,18 @@ func (s *sessionSet) adoptAt(tb testing.TB, path string, sess *ike.Session, loca
 	return s.adopt(path, sess, local, remote, testVerifier(key), dialed, testDriver(tb, path), nil, nil)
 }
 
+// lose drops sess from path with no close, as where it ended by itself, and reports whether it held path
+func (s *sessionSet) lose(path string, sess *ike.Session) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	live := s.live[path]
+	if live == nil || live.session != sess {
+		return false
+	}
+	delete(s.live, path)
+	return true
+}
+
 // testDriver supplies a sink peer at path through a driver that is never opened or served
 func testDriver(tb testing.TB, path string) *pathDriver {
 	d := newPathDriver(nil, nil, nil, &probeTotals{}, defaultProbeTimeout, confirmInterval)

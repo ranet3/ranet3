@@ -328,7 +328,7 @@ func TestStatusWarnsWhileASessionsBabelNeighborIsDown(t *testing.T) {
 		check("down again", 2, 2, true)
 		hello(3)
 		check("recovered before removal", 2, 2, false)
-		if !c.sessions.take(path, sess) {
+		if !c.sessions.lose(path, sess) {
 			t.Fatal("the recovered neighbor no longer had its session")
 		}
 		check("session removed before detach", 1, -1, false)

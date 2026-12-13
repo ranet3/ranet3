@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 	"testing"
 
 	"hegel.dev/go/hegel"
@@ -251,5 +252,115 @@ func TestAdoptAdmitsExactlyTheHandshakesTheTrustHoldsUnderTheirKey(t *testing.T)
 			}
 		}
 		expectSessions(ht, set, closed, kept, refused)
+	})
+}
+
+// replacedSessions is how many sessions at one path a case has replaced at most, each with its close still in its grace
+const replacedSessions = 2
+
+// a reload's sweep returns with exactly the sessions ended that the trust it stored refuses, those whose close was still in its grace as it began as well as the live ones
+// one it admits goes on, live on its path or in its grace, and the set forgets each one once its close has returned
+func TestRevokeEndsExactlyTheRefusedOfTheLiveAndTheReplacedSessions(t *testing.T) {
+	pbt.Check(t, func(ht *hegel.T) {
+		tb := &caseTB{TB: ht}
+		defer tb.end()
+		before, after := drawReload(ht)
+		set, _ := revokingSet()
+		var mu sync.Mutex
+		// ending holds a channel for each session whose close takes its grace, closed as the session ends
+		ended, ending := make(map[*ike.Session]bool), make(map[*ike.Session]chan struct{})
+		end := func(sess *ike.Session) {
+			mu.Lock()
+			defer mu.Unlock()
+			if grace := ending[sess]; grace != nil && !ended[sess] {
+				close(grace)
+			}
+			ended[sess] = true
+		}
+		set.ended = func(sess *ike.Session) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return ended[sess]
+		}
+		entered := make(chan struct{})
+		set.close = func(sess *ike.Session) {
+			mu.Lock()
+			grace := ending[sess]
+			mu.Unlock()
+			if grace != nil {
+				entered <- struct{}{}
+				<-grace
+			}
+			end(sess)
+		}
+		set.cut = end
+		var adopting sync.WaitGroup
+		defer adopting.Wait()
+		defer func() {
+			for sess := range ending {
+				end(sess)
+			}
+		}()
+		kept := make(map[string]*ike.Session)
+		refused := make(map[*ike.Session]bool)
+		for _, first := range drawSessions(ht, before) {
+			if first.node == noPeer {
+				continue
+			}
+			at := []drawnSession{first}
+			for range hegel.Draw(ht, pbt.Spanning(0, replacedSessions)) {
+				next := first
+				next.key, next.session = hegel.Draw(ht, pbt.Spanning(0, len(trustKeys)-1)), &ike.Session{}
+				at = append(at, next)
+			}
+			for i, s := range at {
+				if i < len(at)-1 {
+					mu.Lock()
+					ending[s.session] = make(chan struct{})
+					mu.Unlock()
+				}
+				refused[s.session] = s.refusal(after) != ""
+				set.mu.Lock()
+				set.trust = admittingUnder(trustKeys[s.key], s.peer)
+				set.mu.Unlock()
+				adopt := func() { set.adoptAt(tb, s.path, s.session, s.local, s.peer, trustKeys[s.key], s.dialed) }
+				if i == 0 {
+					adopt()
+					continue
+				}
+				adopting.Go(adopt)
+				<-entered
+			}
+			if last := at[len(at)-1]; !refused[last.session] {
+				kept[last.path] = last.session
+			}
+		}
+
+		set.publishAndRevoke(func() { set.trust = indexTrust{indexOf(ht, after)} })
+		held, revocations := make(map[string]*ike.Session), 0
+		for path, live := range set.live {
+			held[path] = live.session
+		}
+		if !maps.Equal(held, kept) {
+			ht.Fatalf("the sweep left %v live, want %v", held, kept)
+		}
+		for sess, want := range refused {
+			if set.ended(sess) != want {
+				ht.Fatalf("the sweep returned with a session ended %t that the trust refuses %t", set.ended(sess), want)
+			}
+			if want {
+				revocations++
+			}
+		}
+		if got := recorded(set.events, "ike.session.revoked"); len(got) != revocations {
+			ht.Fatalf("the set recorded %v, want one revocation for each of %d refused sessions", got, revocations)
+		}
+		for sess := range ending {
+			end(sess)
+		}
+		adopting.Wait()
+		if len(set.closing) != 0 {
+			ht.Fatalf("the set still holds %d sessions whose close has returned", len(set.closing))
+		}
 	})
 }

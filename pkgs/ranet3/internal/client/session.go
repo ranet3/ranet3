@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -218,12 +219,7 @@ type sessionResult struct {
 // only a session the set still holds is told, so one the sweep or a replacement closed is told once
 // it reports whether that ended the session, which had not ended by itself
 func (c *Client) tellDropped(ctx context.Context, path string, sess *ike.Session) bool {
-	if !dialerWasDropped(ctx, c.ctx) || !c.sessions.take(path, sess) {
-		return false
-	}
-	ends := !c.sessions.ended(sess)
-	c.sessions.close(sess)
-	return ends
+	return dialerWasDropped(ctx, c.ctx) && c.sessions.closeHeld(path, sess)
 }
 
 // sessionSet keeps at most one live SA per peer. In a full mesh every node
@@ -248,6 +244,9 @@ func (c *Client) tellDropped(ctx context.Context, path string, sess *ike.Session
 type sessionSet struct {
 	mu   sync.Mutex
 	live map[string]*liveSession
+	// closing holds each session that left live with its path, until its close has returned and serveSession has ended it
+	// its receive goes on until its mux closes, so a reload's sweep judges it as it does a live one, and closeAll waits for its close
+	closing map[*liveSession]string
 	// shut refuses any further session once the node is going. A handshake
 	// still in flight completes after closeAll has swept, and without this it
 	// would install a session nobody is left to tell the peer about.
@@ -274,6 +273,8 @@ type sessionSet struct {
 	// ended is whether a handshake's mux has closed and drop is (*ike.Session).EndAtInitialContact in production, replaced the same way
 	ended func(*ike.Session) bool
 	drop  func(*ike.Session)
+	// cut closes a session's mux in production, which ends a close under way without the rest of its grace, replaced the same way
+	cut func(*ike.Session)
 	// contact is initialContact in production, the decision both ike configs ask, replaced the same way
 	contact func(*ike.Session, identity.Identity) bool
 
@@ -305,6 +306,10 @@ type liveSession struct {
 	receiveDone <-chan struct{}
 	// adopted is when adopt took the session
 	adopted time.Time
+	// closed closes once the close of a session that left live has returned, and is nil before it leaves
+	closed chan struct{}
+	// unwound is whether serveSession has ended the session, under the set's mu
+	unwound bool
 }
 
 // keptAgainst reports whether adopt keeps l against a session for its path that preferred tells whether both ends prefer
@@ -313,6 +318,7 @@ func (l *liveSession) keptAgainst(preferred bool) bool { return l.preferred && !
 func newSessionSet() *sessionSet {
 	set := &sessionSet{
 		live:      make(map[string]*liveSession),
+		closing:   make(map[*liveSession]string),
 		close:     closeSession,
 		leave:     leaveSession,
 		active:    (*ike.Session).Active,
@@ -325,6 +331,7 @@ func newSessionSet() *sessionSet {
 			return mux == nil || mux.IsClosed()
 		},
 		drop:       (*ike.Session).EndAtInitialContact,
+		cut:        func(sess *ike.Session) { _ = sess.Mux().Close() },
 		handshakes: make(map[*ike.Session]identity.Identity),
 	}
 	set.contact = set.initialContact
@@ -430,28 +437,65 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 	if attach != nil {
 		detach = attach()
 	}
-	s.live[path] = &liveSession{session: sess, preferred: preferred, dialed: dialed, peer: remote, local: local, key: key, pmtu: pmtu, receiveDone: receiveDone, adopted: time.Now()}
+	replaces := previous != nil && previous.session != sess
+	if replaces {
+		s.retire(path, previous)
+	}
+	adopted := &liveSession{session: sess, preferred: preferred, dialed: dialed, peer: remote, local: local, key: key, pmtu: pmtu, receiveDone: receiveDone, adopted: time.Now()}
+	s.live[path] = adopted
 	s.mu.Unlock()
 	switch {
-	case previous == nil || previous.session == sess:
+	case !replaces:
 	case contacted:
 		slog.Info(fmt.Sprintf("peer %s: the peer's INITIAL_CONTACT on a newer session ends the one it no longer holds", path))
-		s.drop(previous.session)
+		s.finish(previous, s.drop)
 	default:
 		slog.Info(fmt.Sprintf("peer %s: replacing the previous session", path))
 		s.events.Emit("ike.session.resolved", path, slog.String("kept", "the new session"))
-		s.close(previous.session)
+		s.finish(previous, s.close)
 	}
 	return func() {
 		s.mu.Lock()
 		if current := s.live[path]; current != nil && current.session == sess {
 			delete(s.live, path)
 		}
+		adopted.unwound = true
+		s.forget(adopted)
 		s.mu.Unlock()
 		if detach != nil {
 			detach()
 		}
 	}, true
+}
+
+// retire moves live, which holds path, from live to closing, under mu, and its caller lets go of mu and then has finish end it
+func (s *sessionSet) retire(path string, live *liveSession) {
+	delete(s.live, path)
+	live.closed = make(chan struct{})
+	s.closing[live] = path
+}
+
+// finish ends a session retire moved, by end
+func (s *sessionSet) finish(live *liveSession, end func(*ike.Session)) {
+	end(live.session)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	close(live.closed)
+	s.forget(live)
+}
+
+// forget drops live from closing, under mu, once its close has returned and serveSession has ended it, which one with no receive does not wait for
+func (s *sessionSet) forget(live *liveSession) {
+	if _, closing := s.closing[live]; !closing {
+		return
+	}
+	select {
+	case <-live.closed:
+		if live.unwound || live.receiveDone == nil {
+			delete(s.closing, live)
+		}
+	default:
+	}
 }
 
 // closeSession tells the peer the SA is gone and then drops it, whether or not
@@ -624,7 +668,8 @@ func (s *sessionSet) refuses(sess *ike.Session, remote identity.Identity, key tr
 	return sess.AuthUnmet()
 }
 
-// revoke closes every live session refuses turns away, one naming no peer, whose peer's node the trust in force no longer admits under the key that verified it, or holding an SA pq required refuses
+// revoke closes every session refuses turns away, one naming no peer, whose peer's node the trust in force no longer admits under the key that verified it, or holding an SA pq required refuses
+// a live one closes as closeSession gives, and one whose close is under way already ends at once
 // a reload is the only moment this node learns a node left the mesh or took another key or that pq required is on, and the handshake check alone refuses only the next session
 func (s *sessionSet) revoke() { s.publishAndRevoke(nil) }
 
@@ -640,24 +685,36 @@ func (s *sessionSet) publishAndRevoke(publish func()) {
 	if publish != nil {
 		publish()
 	}
-	var gone []refused
+	var leaving, gone []refused
+	for live, path := range s.closing {
+		if err := s.refuses(live.session, live.peer, live.key); err != nil {
+			leaving = append(leaving, refused{path, live, err})
+		}
+	}
 	for path, live := range s.live {
 		if err := s.refuses(live.session, live.peer, live.key); err != nil {
 			gone = append(gone, refused{path, live, err})
-			delete(s.live, path)
+			s.retire(path, live)
 		}
 	}
 	s.mu.Unlock()
+	for _, session := range leaving {
+		if !s.ended(session.live.session) {
+			s.revoked(session.path, "reload", session.live.session, session.live.peer, session.err)
+			s.cut(session.live.session)
+		}
+	}
 	var closing sync.WaitGroup
 	for _, session := range gone {
 		s.revoked(session.path, "reload", session.live.session, session.live.peer, session.err)
-		closing.Go(func() { s.close(session.live.session) })
+		closing.Go(func() { s.finish(session.live, s.close) })
 	}
 	closing.Wait()
 	// Closing the mux prevents new reads, but a receive already in its emit
 	// can still hand packets to the mesh. Do not acknowledge revoked trust
 	// until that in-flight handoff has finished.
-	for _, session := range gone {
+	for _, session := range slices.Concat(leaving, gone) {
+		<-session.live.closed
 		if session.live.receiveDone != nil {
 			<-session.live.receiveDone
 		}
@@ -681,19 +738,19 @@ func (s *sessionSet) revoked(path, reason string, sess *ike.Session, peer identi
 func (s *sessionSet) closeMatching(peer string, all bool) []string {
 	s.mu.Lock()
 	var paths []string
-	var sessions []*ike.Session
+	var sessions []*liveSession
 	for path, live := range s.live {
 		if !all && !identity.Names(path, peer) {
 			continue
 		}
 		paths = append(paths, path)
-		sessions = append(sessions, live.session)
-		delete(s.live, path)
+		sessions = append(sessions, live)
+		s.retire(path, live)
 	}
 	s.mu.Unlock()
 	var closing sync.WaitGroup
-	for _, sess := range sessions {
-		closing.Go(func() { s.close(sess) })
+	for _, live := range sessions {
+		closing.Go(func() { s.finish(live, s.close) })
 	}
 	closing.Wait()
 	slices.Sort(paths)
@@ -777,6 +834,7 @@ func (s *sessionSet) startProbe(live liveSessionView) {
 // the set so nothing can be adopted behind the sweep. Each is closed in
 // parallel, so one unreachable peer costs at most deleteGrace and
 // deleteWaitCap rather than that per peer.
+// it waits beside them for the closes that began before it, each deleteGrace at most
 // it reports the paths it closed, sorted
 func (s *sessionSet) closeAll() []string {
 	s.mu.Lock()
@@ -791,12 +849,16 @@ func (s *sessionSet) closeAll() []string {
 		paths = append(paths, path)
 		sessions = append(sessions, live.session)
 	}
+	leaving := slices.Collect(maps.Keys(s.closing))
 	s.mu.Unlock()
 	var closing sync.WaitGroup
 	for _, sess := range sessions {
 		closing.Go(func() { end(sess) })
 	}
 	closing.Wait()
+	for _, live := range leaving {
+		<-live.closed
+	}
 	// Dropped here rather than left for each serveSession to unwind, so a
 	// scrape taken during shutdown does not report sessions that have already
 	// been told to go.
@@ -821,14 +883,18 @@ func (s *sessionSet) open() {
 	s.shut = false
 }
 
-// take drops path from the set where sess still holds it, and reports whether it did
+// closeHeld closes sess where it still holds path, and reports whether that ended it
 // a session the set no longer holds for path, swept by closeAll or replaced, is left alone
-func (s *sessionSet) take(path string, sess *ike.Session) bool {
+func (s *sessionSet) closeHeld(path string, sess *ike.Session) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if live := s.live[path]; live != nil && live.session == sess {
-		delete(s.live, path)
-		return true
+	live := s.live[path]
+	if live == nil || live.session != sess {
+		s.mu.Unlock()
+		return false
 	}
-	return false
+	s.retire(path, live)
+	s.mu.Unlock()
+	ends := !s.ended(sess)
+	s.finish(live, s.close)
+	return ends
 }

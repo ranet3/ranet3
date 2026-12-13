@@ -140,7 +140,7 @@ func TestNodeThatLostItsSessionGetsThePathBackInOneHandshake(t *testing.T) {
 				return aok && bok && a == b && a == dials
 			})
 			lost, stale := loser.client.sessions.snapshot()[0], keeper.client.sessions.snapshot()[0]
-			if !loser.client.sessions.take(lost.path, lost.session) {
+			if !loser.client.sessions.lose(lost.path, lost.session) {
 				t.Fatal("the losing end's session left its set before the test took it")
 			}
 			lost.session.Mux().Close()
