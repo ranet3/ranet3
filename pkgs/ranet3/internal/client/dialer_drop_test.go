@@ -5,12 +5,14 @@ package client
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"ranet3.com/pkgs/ranet3/ike"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 // droppingMesh runs alpha dialing bravo, which answers and never dials, until each end holds the one session
@@ -112,6 +114,39 @@ func TestDroppedDialerClosesASessionStillReplacingAnother(t *testing.T) {
 	}
 }
 
+// a reload that stops a dialer and turns link.listen off closes the dialer's session beside the answered one, so it waits for the two no longer than for one
+func TestReloadClosesDialedAndAnsweredSessionsSideBySide(t *testing.T) {
+	a, hub, d := &listenNode{name: "a", listen: true}, &listenNode{name: "h", listen: true}, &listenNode{name: "d", listen: true}
+	a.dials, hub.dials = []*listenNode{hub}, []*listenNode{d}
+	listenMesh(t, a, hub, d)
+	a.client.dialRetry, hub.client.dialRetry = longDialRetry, longDialRetry
+	both := make(chan struct{})
+	var closing atomic.Int32
+	closeAt := hub.client.sessions.close
+	hub.client.sessions.close = func(sess *ike.Session) {
+		if closing.Add(1) == 2 {
+			close(both)
+		}
+		select {
+		case <-both:
+		case <-time.After(convergeBudget):
+			t.Error("the close of one session ended before the other's began")
+		}
+		closeAt(sess)
+	}
+	runListen(t, a, hub, d)
+	waitFor(t, convergeBudget, "hub's session with each peer", func() bool { return held(hub, a) != nil && held(hub, d) != nil })
+
+	// a node that does not listen has to dial, and the dialer for a stands down behind the session a opened
+	hub.dials = []*listenNode{a}
+	if err := hub.client.ReloadFrom(writeListenPath(t, hub, false)); err != nil {
+		t.Fatalf("dialing a in place of d with link.listen off was refused: %v", err)
+	}
+	if got := closing.Load(); got != 2 {
+		t.Errorf("the reload closed %d sessions, want the dialed one and the answered one", got)
+	}
+}
+
 // a reload that stops a dialer returns only once the close of its session has returned, so nothing of that close outlives the dialer
 // the close here ends the session's mux first and then holds, as closeSession releases the ESP SPIs after the mux
 func TestReloadDroppingADialerWaitsForItsSessionsClose(t *testing.T) {
@@ -144,5 +179,141 @@ func TestReloadDroppingADialerWaitsForItsSessionsClose(t *testing.T) {
 		}
 	case <-time.After(convergeBudget):
 		t.Fatal("the reload did not return once the close had")
+	}
+}
+
+// leaveOut writes the signed trust document node reads next, the one it holds without peers
+func leaveOut(t *testing.T, node *listenNode, peers ...*listenNode) {
+	t.Helper()
+	held := node.client.serving.Load().held
+	document := held.Verified.Payload.Document
+	document.Nodes = slices.DeleteFunc(slices.Clone(document.Nodes), func(listed trustdoc.Node) bool {
+		return slices.ContainsFunc(peers, func(peer *listenNode) bool { return listed.Name == peer.org+"/"+peer.name })
+	})
+	signedSuccessor(t, node.trustPath, held, document)
+}
+
+// a reload that turns link.listen off and refuses one of two answered peers records each session's end as what ended it
+// the one the sweep closed is none of those the responder's end closed, which responder.changed counts
+func TestReloadRecordsWhatEndedEachAnsweredSession(t *testing.T) {
+	kept, refused := &listenNode{name: "k", listen: true}, &listenNode{name: "r", listen: true}
+	// absent never runs, and a node that does not listen has to dial
+	hub, absent := &listenNode{name: "h", listen: true}, &listenNode{name: "x", listen: true}
+	kept.dials, refused.dials, hub.dials = []*listenNode{hub}, []*listenNode{hub}, []*listenNode{absent}
+	listenMesh(t, kept, refused, hub, absent)
+	kept.client.dialRetry, refused.client.dialRetry = longDialRetry, longDialRetry
+	runListen(t, kept, refused, hub)
+	waitFor(t, convergeBudget, "hub's answered session with each peer", func() bool {
+		return len(sessionEvents(hub, kept, "ike.session.established")) == 1 && len(sessionEvents(hub, refused, "ike.session.established")) == 1
+	})
+
+	leaveOut(t, hub, refused)
+	if err := hub.client.ReloadFrom(writeListenPath(t, hub, false)); err != nil {
+		t.Fatal(err)
+	}
+	if got := recorded(hub.events, "responder.changed"); len(got) != 1 || got[0].Attrs["closed"] != "1" {
+		t.Errorf("the reload recorded %v, want one session closed with the responder", got)
+	}
+	for _, test := range []struct {
+		peer      *listenNode
+		responder bool
+	}{{kept, true}, {refused, false}} {
+		ended := sessionEvents(hub, test.peer, "ike.session.ended")
+		if len(ended) != 1 || (ended[0].Attrs["err"] == context.Canceled.Error()) != test.responder {
+			t.Errorf("the session with %s ended as %v, want the responder's end %t", test.peer.name, ended, test.responder)
+		}
+	}
+}
+
+// a reload that turns link.listen off lets no session in from the moment it stores the file, though it then waits for a close, that of a dialer it stops or of a peer it refuses
+// one that leaves link.listen on answers meanwhile, under the trust document it stored, so a peer that document leaves out stays out
+func TestReloadWaitingForACloseAnswersAsItsNewConfigurationSays(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// refuses is whether the new trust document leaves out the peer whose close the reload waits for, which the reload stops dialing otherwise
+		refuses, listen bool
+	}{
+		{"link.listen off with a dialer stopped", false, false},
+		{"link.listen off with a peer refused", true, false},
+		{"link.listen on with a peer refused", true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			closing, hub := &listenNode{name: "c", listen: true}, &listenNode{name: "h", listen: true}
+			// trusted and left dial hub only once the reload waits, left being a peer the new document leaves out, and absent never runs
+			trusted, left, absent := &listenNode{name: "t", listen: true}, &listenNode{name: "l", listen: true}, &listenNode{name: "x", listen: true}
+			hub.dials, trusted.dials, left.dials = []*listenNode{closing}, []*listenNode{hub}, []*listenNode{hub}
+			listenMesh(t, closing, hub, trusted, left, absent)
+			var waited atomic.Pointer[ike.Session]
+			entered, release := make(chan struct{}), make(chan struct{})
+			closeAt := hub.client.sessions.close
+			hub.client.sessions.close = func(sess *ike.Session) {
+				if sess == waited.Load() {
+					close(entered)
+					<-release
+				}
+				closeAt(sess)
+			}
+			runListen(t, closing, hub)
+			letGo := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(letGo)
+			waitFor(t, convergeBudget, "hub's session with the peer it dials", func() bool { return held(hub, closing) != nil })
+			waited.Store(held(hub, closing))
+
+			if test.refuses {
+				leaveOut(t, hub, left, closing)
+			} else {
+				leaveOut(t, hub, left)
+				hub.dials = []*listenNode{absent}
+			}
+			path := writeListenPath(t, hub, test.listen)
+			hub.client.dialersMu.Lock()
+			responder := hub.client.responder
+			hub.client.dialersMu.Unlock()
+			reloaded := make(chan error, 1)
+			go func() { reloaded <- hub.client.ReloadFrom(path) }()
+			select {
+			case <-entered:
+			case err := <-reloaded:
+				t.Fatalf("the reload returned %v without closing the session, so this proves nothing", err)
+			case <-time.After(convergeBudget):
+				t.Fatal("the reload closed no session")
+			}
+			runListen(t, trusted, left)
+			entry := func(peer *listenNode) bool { return len(sessionEvents(hub, peer, "ike.session.established")) > 0 }
+			if test.listen {
+				waitFor(t, convergeBudget, "hub to answer the trusted peer while the reload waits", func() bool { return entry(trusted) })
+				waitFor(t, convergeBudget, "hub to refuse the peer left out while the reload waits", func() bool { return len(sessionEvents(left, hub, "dial.failed")) > 0 })
+			} else {
+				// a responder that has ended answers no handshake, and one that has not answers the trusted peer's
+				waitFor(t, convergeBudget, "the responder to end or to let the trusted peer in while the reload waits", func() bool {
+					select {
+					case <-responder.done:
+						return true
+					default:
+						return entry(trusted)
+					}
+				})
+			}
+			select {
+			case err := <-reloaded:
+				t.Fatalf("the reload returned %v with the close still running", err)
+			default:
+			}
+			letGo()
+			select {
+			case err := <-reloaded:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(convergeBudget):
+				t.Fatal("the reload did not return once the close had")
+			}
+			if entry(trusted) != test.listen {
+				t.Errorf("hub let the trusted peer in %t, want %t as link.listen says", entry(trusted), test.listen)
+			}
+			if entry(left) {
+				t.Error("hub let in a peer the document it stored leaves out")
+			}
+		})
 	}
 }

@@ -250,6 +250,9 @@ func (c *Client) reloadFrom(path string, origin TrustOrigin) (err error) {
 		c.serving.Store(&servingState{cfg: cfg, held: held, index: x, result: frozenTrust(result, held)})
 		c.discovery.sync(time.Now())
 		c.discovery.mu.Unlock()
+		if !cfg.Link.Listen {
+			c.stopAnswering()
+		}
 		if tun.tables {
 			c.Mesh.SetSegments(tun.segments)
 			if wake := c.reconcilerNow().SegmentsChanged; wake != nil {
@@ -428,6 +431,17 @@ type responderRun struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	closed int
+}
+
+// stopAnswering ends the running responder without the wait for it, which syncResponder does
+// a reload calls it as it stores link.listen off, before it waits for any close, so no handshake that ends after that lets a session in
+// and the sessions it answered that the sweep keeps close beside the ones the sweep refuses
+func (c *Client) stopAnswering() {
+	c.dialersMu.Lock()
+	defer c.dialersMu.Unlock()
+	if c.responder != nil {
+		c.responder.cancel()
+	}
 }
 
 // syncResponder starts the responder where link.listen is on and none runs, and stops the running one where it is off

@@ -75,6 +75,8 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 	// Run serves under the node's context, so the end of ctx reaches the session only through tellDropped, whose Delete goes before the mux closes
 	// and the session ends only once that close has
 	told := make(chan struct{})
+	// dropped is whether tellDropped ended the session, set before told closes
+	var dropped bool
 	var stopTell func() bool
 	release, adopted := c.sessions.adopt(sessionName, sess, local, remote, key, dialed, pmtu, receiveDone, func() func() {
 		// under the set's lock
@@ -83,7 +85,7 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 		// the end of ctx finds the session held, and closes it beside the one it replaces, whose close adopt waits for
 		stopTell = context.AfterFunc(ctx, func() {
 			defer close(told)
-			c.tellDropped(ctx, sessionName, sess)
+			dropped = c.tellDropped(ctx, sessionName, sess)
 		})
 		return c.speaker.AddPeer(peer, remote).Close
 	})
@@ -100,11 +102,6 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 	// recorded once the session holds its path
 	// so one that lost the path is recorded only as resolved
 	c.events.Emit("ike.session.established", sessionName, established...)
-	defer func() {
-		if !stopTell() {
-			<-told
-		}
-	}()
 
 	emit := c.inboundEmit(sessionName, sess.NoteTraffic, tunnel, peer)
 	results := make(chan sessionResult, 2)
@@ -117,8 +114,12 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 	_ = sess.Mux().Close()
 	first = endOf(first, <-results)
 	ended := fmt.Errorf("%s session ended: %w", first.component, first.err)
-	if ctx.Err() != nil {
-		ended = ctx.Err()
+	// one that a reload's sweep or its peer ended before ctx did keeps that end
+	if !stopTell() {
+		<-told
+		if dropped || c.ctx.Err() != nil {
+			ended = ctx.Err()
+		}
 	}
 	// with what its established event carried
 	// so a reader pairs the two across a replacement
@@ -215,10 +216,14 @@ type sessionResult struct {
 
 // tellDropped tells the peer a session whose dialer was dropped while the node runs is gone
 // only a session the set still holds is told, so one the sweep or a replacement closed is told once
-func (c *Client) tellDropped(ctx context.Context, path string, sess *ike.Session) {
-	if dialerWasDropped(ctx, c.ctx) && c.sessions.take(path, sess) {
-		c.sessions.close(sess)
+// it reports whether that ended the session, which had not ended by itself
+func (c *Client) tellDropped(ctx context.Context, path string, sess *ike.Session) bool {
+	if !dialerWasDropped(ctx, c.ctx) || !c.sessions.take(path, sess) {
+		return false
 	}
+	ends := !c.sessions.ended(sess)
+	c.sessions.close(sess)
+	return ends
 }
 
 // sessionSet keeps at most one live SA per peer. In a full mesh every node
