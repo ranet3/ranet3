@@ -101,6 +101,11 @@ the reload keeps it, IPv6 link-local ones aside. Each pass names that address
 until it is off the tun, an accepted reload lists it in `cap.table.addresses`,
 or the daemon restarts.
 
+A pair stays admitted where both the delete of its peer rule and the write of
+its guard fail, and the answer names both failures. The sourced state's error
+names them only where the old table `could not be restored`, and keeps the error
+of an earlier such reload until a pass succeeds.
+
 The [sourced mirror budget](design/limits.md#kernel-routes) is reserved from
 configuration alone. An over-budget load or reload fails with
 `cap.table.sourced mirror expansion` before kernel changes. A refused reload

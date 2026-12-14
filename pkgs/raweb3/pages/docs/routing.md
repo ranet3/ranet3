@@ -654,15 +654,17 @@ A learned default from a source prefix, `::/0 from S`, answers a lookup only
 from a source inside S. A send whose socket binds no address is looked up before
 it has a source,
 [from the unspecified address](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/net/ipv6/ip6_output.c#L1156-L1188),
-so that default alone never answers it. In mode 2, `cap.exit` without `via`, the
-reconciler writes one more route on Linux, `::/0 from ::/128` out of the tun,
-with an address of the tun's inside S as the
+so that default alone answers it only where S
+[holds that address](#a-source-holding-the-unspecified-address). In mode 2,
+`cap.exit` without `via`, the reconciler writes one more route on Linux,
+`::/0 from ::/128` out of the tun, with an address of the tun's inside S as the
 [preferred source](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/include/net/ip6_route.h#L145-L169)
 the send then takes:
 
-- It stands beside a learned `::/0` from a source prefix holding an address
-  `cap.table` assigns and the tun holds, and goes with the last of them. A split
-  default from S, such as `::/1` and `8000::/1`, gets none.
+- It stands beside a learned `::/0` the reconciler installs from a source prefix
+  holding an address `cap.table` assigns and the tun holds, and goes with the
+  last of them. A split default from S, such as `::/1` and `8000::/1`, gets
+  none.
 - The address is the first such one in the order `cap.table` keeps them, the
   file's sorted and then the announced prefixes. An address a pass assigns waits
   for the pass its notification [wakes](#when-a-pass-runs), since Linux
@@ -683,7 +685,8 @@ The mesh decides a packet it reads off the tun by the packet's own source, as
 whatever route of the kernel's brought it there.
 
 macOS's table keys no route by its source. There mode 2 installs a default from
-a source prefix holding an address `cap.table` assigns with no source, as
+a source prefix holding an address `cap.table` assigns, while the utun holds
+that address, with no source, as
 [the zero-free cover](#the-zero-free-cover-on-macos) gives, so a packet this
 host forwards from outside that prefix enters the utun by it too, and the mesh
 decides it by its source. A send whose socket binds no address can take any
@@ -704,9 +707,13 @@ than a link-local one and the prefix holds each of those, whoever assigned them.
 On macOS it asks the same at every destination. Otherwise it leaves the route
 out and logs
 `kernel is not installing a route whose source holds the unspecified address but not every IPv6 address of the tun`,
-once while it stays out. At `::/0` a route from `::/128` is always left out. The
-mesh's own table holds the route throughout, and the next pass after the address
-outside the prefix is gone installs it.
+once while it stays out. At `::/0` a learned route from `::/128` is always left
+out. The mesh's own table holds the route throughout, and the next pass after
+the address outside the prefix is gone installs it.
+
+Where [the route from `::/128`](#a-send-with-no-source-in-mode-2) stands beside
+such a `::/0`, as it can in mode 2 on Linux, it has the longer source and
+answers that first lookup in the other's place.
 
 While a `::/0` is left out, a lookup from inside its prefix, such as a send
 bound to the tun's address there or a packet forwarded from there, walks the
@@ -1874,10 +1881,10 @@ connect row D6 gives. A route that counts as a default goes in only once a
 session has been live, and never on an exit or in mode 3, but for mode 3's
 steered defaults, as [what it installs](#what-it-installs) says. Under
 `cap.exit` a family the tun holds an overlay address of takes the second column,
-where [mode 2](#a-send-with-no-source-in-mode-2) reads a source-specific default
-whose source prefix holds an address `cap.table` assigns as one with no source,
-and a family it holds none of is left out of the mode and takes the first. A
-family the utun holds no address of at all goes in in neither, as
+where a default
+[mode 2 installs with no source](#a-send-with-no-source-in-mode-2) is read as
+having none, and a family it holds none of is left out of the mode and takes the
+first. A family the utun holds no address of at all goes in in neither, as
 [the zero-free cover](#the-zero-free-cover-on-macos) gives, but for a hold with
 no source at a prefix of `overlay`, which goes on `lo0` all the same. The first
 row that matches gives how an entry of the mesh's table goes in:
@@ -2109,16 +2116,16 @@ names with the route it matched, or `no route`. Each row's `Source` and
 Exit mode on macOS is routes in the one table. Under
 [`cap.exit`](configuration-reference.md#capexit) without `via`, in each family
 the tun holds an overlay address of, it covers the routes Babel selects with no
-source and the defaults from a source prefix holding an address `cap.table`
-assigns, which go in with none. One that holds its family's zero address goes
-into the kernel as the members of the zero-free cover it contains, and every
-other one that counts as a default goes in unscoped, but for one outside the
-overlay inside an unscoped route of the host's longer than `/0` out of another
-interface, which goes in scoped to the utun. In [mode 3](#mode-3-on-linux) the
-reconciler declines every route that counts as a default and installs its
-steered defaults alone, as below. A family the tun holds no overlay address of
-keeps mode off's form, and any other source-specific route stays scoped to the
-utun in either mode, as
+source and the defaults from a source prefix that
+[mode 2 installs with none](#a-send-with-no-source-in-mode-2). One that holds
+its family's zero address goes into the kernel as the members of the zero-free
+cover it contains, and every other one that counts as a default goes in
+unscoped, but for one outside the overlay inside an unscoped route of the host's
+longer than `/0` out of another interface, which goes in scoped to the utun. In
+[mode 3](#mode-3-on-linux) the reconciler declines every route that counts as a
+default and installs its steered defaults alone, as below. A family the tun
+holds no overlay address of keeps mode off's form, and any other source-specific
+route stays scoped to the utun in either mode, as
 [where a lookup ends on macOS](#where-a-lookup-ends-on-macos) gives. The members
 of each family together hold every address but the hole, which is `0.0.0.0/8`,
 and `::/8` less NAT64's two prefixes, the well-known `64:ff9b::/96`
@@ -2239,9 +2246,9 @@ written leaves by its uplink.
 
 Until exit selection exists, a Mac under `cap.exit` without `via` takes
 whichever `/0` Babel selects, once a session has been live. Babel, its updates
-and `ranet3 exit list` keep the `/0`. A default from a source prefix holding no
-address `cap.table` assigns is not covered. It is a route like any other, and a
-hold of a default is not installed at all.
+and `ranet3 exit list` keep the `/0`. A default that
+[keeps its source](#a-send-with-no-source-in-mode-2) is not covered. It is a
+route like any other, and a hold of a default is not installed at all.
 
 ### The kill switch on macOS
 
@@ -2427,8 +2434,8 @@ On Linux these routes meet such a send:
 On macOS a route with no source does, and one with a source does not.
 
 In either state a note names each family the mode covers, and `cap.table`
-assigns the tun an overlay address of, that holds no such route. It is the first
-that holds of:
+assigns the tun an overlay address of, that holds no such route, where one of
+these holds. It is the first that holds of:
 
 - `the mesh's ipv6 default takes only the sources it names`: a default of the
   family is installed with a source

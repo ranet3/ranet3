@@ -113,10 +113,13 @@ A packet larger than its session's budget is never sent as it is.
   the steering header the packet would take. The sending host matches the answer
   by the packet it quotes and records the smaller path MTU for that destination.
   On a Linux host in mode 2 a UDP socket bound to no address
-  [does not read that record](design/limits.md#source-specific-routing) where
-  the mesh's IPv6 default is from a source prefix. Its larger datagrams are
-  dropped until `link.mtu` is at what the path carries, and only a socket that
-  is connected or sets `IPV6_RECVERR` is told, by `EMSGSIZE`.
+  [does not read that record](design/limits.md#source-specific-routing) where it
+  sends by
+  [the route from `::/128`](routing.md#a-send-with-no-source-in-mode-2), which
+  stands beside a default of the mesh's from a source prefix holding an address
+  of `cap.table`. Its larger datagrams are dropped until `link.mtu` is at what
+  the path carries, and only a socket that is connected or sets `IPV6_RECVERR`
+  is told, by `EMSGSIZE`.
 - **IPv4 without DF**: the packet is cut into fragments that fit, as a router
   does (RFC 791). Its destination reassembles it. Where a packet's data, from
   its fragment offset, runs past 65535 octets, it cannot be cut, and is dropped
