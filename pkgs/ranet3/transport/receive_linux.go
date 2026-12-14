@@ -10,9 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"strconv"
-	"sync/atomic"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"golang.org/x/net/ipv4"
@@ -77,15 +75,14 @@ func (z *scopeZone) name(scope uint32) string {
 }
 
 type udpReader struct {
-	conn           syscall.RawConn
-	messages       []ipv4.Message
-	headers        []udpMmsg
-	iovecs         []unix.Iovec
-	sources        []udpSource
-	receive        func(uintptr) bool
-	n              int
-	err            syscall.Errno
-	transientReads atomic.Uint64
+	conn     syscall.RawConn
+	messages []ipv4.Message
+	headers  []udpMmsg
+	iovecs   []unix.Iovec
+	sources  []udpSource
+	receive  func(uintptr) bool
+	n        int
+	err      syscall.Errno
 }
 
 // The vectors and the address and control storage stay fixed for this
@@ -119,25 +116,25 @@ func (r *udpReader) read() (int, error) {
 		h.Namelen = uint32(len(r.sources[i]))
 		h.SetControllen(len(r.messages[i].OOB))
 	}
-	for {
-		if err := r.conn.Read(r.receive); err != nil {
-			return 0, err
-		}
-		if r.err == unix.ENOMEM || r.err == unix.ENOBUFS {
-			r.transientReads.Add(1)
-			time.Sleep(transientReadBackoff)
-			continue
-		}
-		if r.err != 0 {
-			return 0, os.NewSyscallError("recvmmsg", r.err)
-		}
-		break
+	if err := pastTransient(r.wait); err != nil {
+		return 0, err
 	}
 	for i := range r.n {
 		h, m := &r.headers[i], &r.messages[i]
 		m.N, m.NN, m.Flags = int(h.length), int(h.header.Controllen), int(h.header.Flags)
 	}
 	return r.n, nil
+}
+
+// wait is one recvmmsg, once the socket has a datagram or an error for it
+func (r *udpReader) wait() error {
+	if err := r.conn.Read(r.receive); err != nil {
+		return err
+	}
+	if r.err != 0 {
+		return os.NewSyscallError("recvmmsg", r.err)
+	}
+	return nil
 }
 
 func (r *udpReader) recv(fd uintptr) bool {

@@ -470,7 +470,7 @@ func (c *Client) syncResponder() int {
 			defer cancel()
 			closed, err := c.acceptPeers(ctx)
 			started.closed = closed
-			if err != nil && ctx.Err() == nil {
+			if err != nil && ctx.Err() == nil && !c.transportLost() {
 				slog.Warn("responder: " + err.Error())
 			}
 		})
