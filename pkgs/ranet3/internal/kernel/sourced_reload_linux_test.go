@@ -614,12 +614,7 @@ func TestSourcedUnverifiedRestorationAdmitsNoPair(t *testing.T) {
 				t.Errorf("an unverified restoration reports failing with %d pairs admitted: %+v", len(admitted), admitted)
 			}
 			tc.clear(platform)
-			before := r.Stats().At
-			select {
-			case r.network <- struct{}{}:
-			default:
-			}
-			waitSyntheticSourcedPass(t, r, before)
+			passClean(t, r)
 			current, _ := r.SourcedStatus()
 			if admitted := len(admittedSourcedPairs(conn)); current.State == "failing" || admitted != committed {
 				t.Errorf("the pass after the fault cleared reads %+v with %d pairs admitted, want %d", current, admitted, committed)
@@ -648,7 +643,8 @@ func refusedUnread(t *testing.T, r *Reconciler, conn *sourcedMirrorConn, overlay
 	platform.ordinary.mu.Unlock()
 }
 
-// passOnce runs one pass of r
+// passOnce returns once the next pass of r has ended. That pass may have begun before the call, so a row that changes
+// something first judges two, the second of which begins after the first has ended.
 func passOnce(t *testing.T, r *Reconciler) {
 	t.Helper()
 	before := r.Stats().At
@@ -657,6 +653,27 @@ func passOnce(t *testing.T, r *Reconciler) {
 	default:
 	}
 	waitSyntheticSourcedPass(t, r, before)
+}
+
+// passClean returns once a pass of r has ended without an error after the call and within waitBudget, for a row that has
+// lifted a fault. A pass that met the fault carries its error and does not end the wait. Where the pass under way at the call
+// recovers, the one queued behind it can end inside the same poll, and the row then reads what the two left.
+func passClean(t *testing.T, r *Reconciler) {
+	t.Helper()
+	before := r.Stats().At
+	select {
+	case r.network <- struct{}{}:
+	default:
+	}
+	for deadline := time.Now().Add(waitBudget); ; time.Sleep(waitPoll) {
+		stats := r.Stats()
+		if stats.Err == "" && stats.At.After(before) && stats.At.Before(deadline) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no pass ended without an error within %s, the last reads %q", waitBudget, stats.Err)
+		}
+	}
 }
 
 // A keyed restoration that could not be read back ends at the next pass that succeeds, whatever the mesh, the kernel, another
@@ -706,14 +723,16 @@ func TestSourcedUnverifiedRestorationEndsAtAPassingPass(t *testing.T) {
 			ordinary.byHand(netip.MustParsePrefix("2001:db8:ee::1/128"), true)
 			refusedUnread(t, r, conn, overlay, func(p *sourcedTransactionPlatform) { p.failRestoreRead = true })
 			test.moves(t, r)
-			passOnce(t, r)
-			if status, _ := r.SourcedStatus(); status.State == "failing" || r.Stats().Err != "" {
-				t.Errorf("a pass after the fault went reads %q, the state %q: %s", r.Stats().Err, status.State, status.Error)
+			passClean(t, r)
+			if status, _ := r.SourcedStatus(); status.State == "failing" {
+				t.Errorf("the pass after the fault went leaves the state %q: %s", status.State, status.Error)
 			}
 			ordinary.byHand(netip.MustParsePrefix("2001:db8:ef::1/128"), true)
-			passOnce(t, r)
-			if err := r.Stats().Err; err != "" {
-				t.Errorf("with an address another writer adds once the state has ended a pass reads %q", err)
+			for range 2 {
+				passOnce(t, r)
+				if err := r.Stats().Err; err != "" {
+					t.Errorf("with an address another writer adds once the state has ended a pass reads %q", err)
+				}
 			}
 			if err := r.SetTable(accepted, overlay, nil); err != nil {
 				t.Errorf("a reload of the table in force is refused: %v", err)
@@ -743,19 +762,21 @@ func TestSourcedUnverifiedRestorationNamesTheAddressLeft(t *testing.T) {
 	committed := len(admittedSourcedPairs(conn))
 	left := netip.MustParsePrefix("2001:db8:dd::1/128")
 	refusedUnread(t, r, conn, overlay, func(p *sourcedTransactionPlatform) { p.unexpectedAddress = left })
-	r.src.(*netstack.RouteTable).Set(netip.Prefix{}, netip.MustParsePrefix("2001:db8:5::/48"), &netstack.Peer{ID: "synthetic"})
 	_, before := pairsAdded(conn, 0)
-	passOnce(t, r)
-	if status, _ := r.SourcedStatus(); status.State != "failing" || !strings.Contains(r.Stats().Err, left.String()) {
-		t.Errorf("with %s left on the tun the state reads %q and the pass %q", left, status.State, r.Stats().Err)
+	r.src.(*netstack.RouteTable).Set(netip.Prefix{}, netip.MustParsePrefix("2001:db8:5::/48"), &netstack.Peer{ID: "synthetic"})
+	for range 2 {
+		passOnce(t, r)
+		if status, _ := r.SourcedStatus(); status.State != "failing" || !strings.Contains(r.Stats().Err, left.String()) {
+			t.Errorf("with %s left on the tun the state reads %q and the pass %q", left, status.State, r.Stats().Err)
+		}
 	}
 	if pairs, _ := pairsAdded(conn, before); pairs != 0 {
-		t.Errorf("the pass that names %s added %d pairs ahead of its check", left, pairs)
+		t.Errorf("the passes that name %s added %d pairs ahead of their check", left, pairs)
 	}
 	ordinary.byHand(left, false)
-	passOnce(t, r)
-	if status, _ := r.SourcedStatus(); status.State == "failing" || r.Stats().Err != "" {
-		t.Errorf("with %s off the tun the state reads %q and the pass %q", left, status.State, r.Stats().Err)
+	passClean(t, r)
+	if status, _ := r.SourcedStatus(); status.State == "failing" {
+		t.Errorf("with %s off the tun the state reads %q: %s", left, status.State, status.Error)
 	}
 	if admitted := len(admittedSourcedPairs(conn)); committed == 0 || admitted != committed {
 		t.Errorf("with %s off the tun %d pairs are admitted, want %d", left, admitted, committed)
@@ -860,9 +881,9 @@ func TestSourcedRestorationThatFailedLosesTheRefusedTablesRules(t *testing.T) {
 		t.Fatal("the refused table left no rule, so the row shows nothing")
 	}
 	fails(false)
-	passOnce(t, r)
-	if status, _ := r.SourcedStatus(); status.State == "failing" || r.Stats().Err != "" || toRefused() != 0 {
-		t.Errorf("the pass after reads %q, the state %q, with %d rules to %s", r.Stats().Err, status.State, toRefused(), refused)
+	passClean(t, r)
+	if status, _ := r.SourcedStatus(); status.State == "failing" || toRefused() != 0 {
+		t.Errorf("the pass after leaves the state %q with %d rules to %s", status.State, toRefused(), refused)
 	}
 }
 

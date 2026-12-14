@@ -332,13 +332,13 @@ func TestSourcedNoOpKeySwitchRetiresOldDestination(t *testing.T) {
 	}
 	old := sourcedEntry(prefix("fd5e:db8:10:4::/96"))
 	conn.stand(old)
-	before := r.Stats().At
-	select {
-	case r.network <- struct{}{}:
-	default:
-	}
-	waitSyntheticSourcedPass(t, r, before)
-	if !slices.Equal(conn.routes(), append(slices.Clone(mirror), old)) || r.Stats().Err == "" {
-		t.Fatalf("pass after a no-op switch deleted a route at the old destination: table %v error %q", conn.routes(), r.Stats().Err)
+	// a pass begun beside the first one and the two switches' may have read the table ahead of the route, so it is not judged
+	fresh := r.plat.(*sourcedTransactionPlatform).passes.Load() == 3
+	for range 2 {
+		passOnce(t, r)
+		if fresh && (!slices.Equal(conn.routes(), append(slices.Clone(mirror), old)) || r.Stats().Err == "") {
+			t.Fatalf("pass after a no-op switch deleted a route at the old destination: table %v error %q", conn.routes(), r.Stats().Err)
+		}
+		fresh = true
 	}
 }

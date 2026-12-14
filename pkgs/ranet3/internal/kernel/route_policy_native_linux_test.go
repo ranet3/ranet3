@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -120,7 +121,9 @@ func TestNativeAcceptedTableDoesNotFollowWorkingAdoption(t *testing.T) {
 
 type nativeSourcedFault struct {
 	*netlinkPlatform
-	failStanding, failAfterStanding, failRemoval, failOrdinary bool
+	failStanding, failAfterStanding, failOrdinary bool
+	// failRemoval is lifted while the loop runs
+	failRemoval atomic.Bool
 
 	triggers chan string
 	// hold carries a release to the next pass of a keyed reload, which reports
@@ -163,7 +166,7 @@ func (p *nativeSourcedFault) AddRule(rule Rule) error {
 func (*nativeSourcedFault) Notify() <-chan struct{} { return nil }
 func (*nativeSourcedFault) Close() error            { return nil }
 func (p *nativeSourcedFault) removeSourcedKey(r *Reconciler) error {
-	if p.failRemoval {
+	if p.failRemoval.Load() {
 		return syscall.EIO
 	}
 	return p.netlinkPlatform.removeSourcedKey(r)
@@ -283,7 +286,8 @@ func TestNativeFirstKeyFailedRemovalRetainsCleanupOwner(t *testing.T) {
 	netnstest.RunIsolated(t, func(t *testing.T) {
 		r, p := nativePolicy(t, false)
 		config, _, _ := sourcedMirrorHarness(t)
-		fault := &nativeSourcedFault{netlinkPlatform: p, failAfterStanding: true, failRemoval: true}
+		fault := &nativeSourcedFault{netlinkPlatform: p, failAfterStanding: true}
+		fault.failRemoval.Store(true)
 		r.use(fault)
 		r.table = r.table.Normalized()
 		t.Cleanup(func() {
@@ -299,15 +303,15 @@ func TestNativeFirstKeyFailedRemovalRetainsCleanupOwner(t *testing.T) {
 		if r.Table().Sourced != nil {
 			t.Fatal("failed first key did not restore the accepted keyless table")
 		}
-		fault.failRemoval = false
-		before := r.Stats().At
-		r.network <- struct{}{}
-		waitSyntheticSourcedPass(t, r, before)
-		rules, err := p.SourcedRules()
+		fault.failRemoval.Store(false)
+		passClean(t, r)
+		// a pass still queued reads the platform's own socket
+		reader, err := dialNetlink()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if slices.ContainsFunc(rules, func(rule DumpedRule) bool { return sourcedPriority(rule.Priority) && rule.Protocol == p.table.Proto }) {
+		t.Cleanup(func() { _ = reader.Close() })
+		if slices.ContainsFunc(kernelSourcedRules(t, reader), func(rule DumpedRule) bool { return sourcedPriority(rule.Priority) && rule.Protocol == p.table.Proto }) {
 			t.Fatal("recoverable first-key residue has no cleanup owner")
 		}
 	})
