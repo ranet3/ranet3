@@ -583,7 +583,7 @@ func TestLeftOutDefaultSendsItsSourcesWhereTheFallbackDoes(t *testing.T) {
 				if out := h.forwarded(t, insideS, beyond); out != step.want {
 					t.Errorf("%s: a LAN host inside the source came out of %s, want %s", step.name, out, step.want)
 				}
-				if out, from, _ := h.datagram(t, netip.Addr{}, beyond); step.want == outTun && (out != outTun || from != unsourcedTun6.Addr()) || out == outTun && step.want != outTun || fallback == FallbackNone && out == outUplink {
+				if out, from, _ := h.datagram(t, netip.Addr{}, beyond); out != step.want || step.want == outTun && from != unsourcedTun6.Addr() {
 					t.Errorf("%s: an unbound datagram came out of %s from %s", step.name, out, from)
 				}
 			}
@@ -821,7 +821,11 @@ func TestUnsourcedDefaultWaitsForTentativeAddress(t *testing.T) {
 	if bindable(t, unsourcedTun6.Addr()) {
 		t.Fatal("the address was valid after the first pass, so no pass met it tentative")
 	}
-	if err := pass(t, h.reconciler, "the pass that meets it tentative", true); !errors.Is(err, unix.EINVAL) || !strings.Contains(err.Error(), "from ::/128") {
+	err := h.reconciler.reconcile()
+	if err == nil && bindable(t, unsourcedTun6.Addr()) {
+		t.Skip("the address was valid before the pass after, so no pass met it tentative")
+	}
+	if !errors.Is(err, unix.EINVAL) || !strings.Contains(err.Error(), "from ::/128") {
 		t.Errorf("the pass returned %v, want the route from ::/128 refused", err)
 	}
 	if route, ok := h.unsourced(t); ok {
@@ -853,19 +857,34 @@ func TestSourcedEnableStandsWhileAddressIsTentative(t *testing.T) {
 			told <- fmt.Errorf("the disable: %w", err)
 			return
 		}
-		for end := time.Now().Add(waitBudget); !h.reconciler.Stats().Stopped && time.Now().Before(end); time.Sleep(waitPoll) {
+		stopped := false
+		for end := time.Now().Add(waitBudget); !stopped && time.Now().Before(end); time.Sleep(waitPoll) {
+			stats := h.reconciler.Stats()
+			stopped = stats.Stopped && stats.Err == ""
+		}
+		if !stopped {
+			told <- fmt.Errorf("the disable did not withdraw cleanly: %q", h.reconciler.Stats().Err)
+			return
 		}
 		if err := h.reconciler.SetEnabled(true); err != nil {
 			told <- fmt.Errorf("the enable: %w", err)
 			return
 		}
+		// at the enable's answer the address it assigned anew is tentative and the switch counts no route from ::/128
+		if exit := h.reconciler.Stats().Exit; !h.tentative(t, unsourcedTun6) || exit == nil || exit.Fallback == nil || exit.Fallback.Fault != noteSources {
+			told <- fmt.Errorf("at the enable's answer the address is tentative %v and the switch reads %+v", h.tentative(t, unsourcedTun6), exit)
+			return
+		}
+		want := []Route{unsourcedDefault(unsourcedTun6.Addr())}
+		var written []Route
 		for end := time.Now().Add(waitBudget); time.Now().Before(end); time.Sleep(waitPoll) {
-			if exit := h.reconciler.Stats().Exit; exit != nil && exit.Fallback != nil && exit.Fallback.State == FallbackPassing && exit.Fallback.Fault == "" {
+			written = h.dumpedUnsourced(t)
+			if exit := h.reconciler.Stats().Exit; slices.Equal(written, want) && exit != nil && exit.Fallback != nil && exit.Fallback.State == FallbackPassing && exit.Fallback.Fault == "" {
 				told <- nil
 				return
 			}
 		}
-		told <- fmt.Errorf("the switch never read passing for both families: %+v", h.reconciler.Stats().Exit)
+		told <- fmt.Errorf("the kernel holds %v from ::/128, want %v, and the switch reads %+v, want passing for both families", written, want, h.reconciler.Stats().Exit)
 	}()
 	// on this goroutine, whose thread is in the test's namespace
 	if err := h.reconciler.Run(ctx); err != nil {
@@ -874,6 +893,50 @@ func TestSourcedEnableStandsWhileAddressIsTentative(t *testing.T) {
 	if err := <-told; err != nil {
 		t.Error(err)
 	}
+}
+
+// tentative reports whether the tun holds address still tentative, as a dump through the test's own socket reads it
+func (h *unsourcedHost) tentative(t *testing.T, address netip.Prefix) bool {
+	t.Helper()
+	body := make([]byte, unix.SizeofIfAddrmsg)
+	body[0] = unix.AF_INET6
+	replies, err := h.conn.execute(unix.RTM_GETADDR, unix.NLM_F_DUMP, body)
+	if err != nil {
+		t.Errorf("dump the addresses: %v", err)
+		return false
+	}
+	for _, reply := range replies {
+		if reply.Kind != unix.RTM_NEWADDR || len(reply.Data) < unix.SizeofIfAddrmsg || binary.NativeEndian.Uint32(reply.Data[4:]) != h.index[unsourcedMesh] {
+			continue
+		}
+		flags, held := uint32(reply.Data[2]), netip.Addr{}
+		for attr, value := range reply.Attributes(unix.SizeofIfAddrmsg) {
+			switch attr {
+			case unix.IFA_ADDRESS, unix.IFA_LOCAL:
+				held, _ = addressFromBytes(value)
+			case unix.IFA_FLAGS:
+				if len(value) == 4 {
+					flags = binary.NativeEndian.Uint32(value)
+				}
+			}
+		}
+		if held == address.Addr() {
+			return flags&unix.IFA_F_TENTATIVE != 0
+		}
+	}
+	return false
+}
+
+// dumpedUnsourced is each route from ::/128 at ::/0 the kernel holds for the reconciler, as a dump through the test's own
+// socket reads them, which a row can ask for while the loop runs
+func (h *unsourcedHost) dumpedUnsourced(t *testing.T) []Route {
+	t.Helper()
+	reader := &netlinkPlatform{conn: h.conn, index: h.index[unsourcedMesh], table: h.reconciler.Table()}
+	held, err := reader.Routes()
+	if err != nil {
+		t.Errorf("dump the routes: %v", err)
+	}
+	return slices.DeleteFunc(held, func(route Route) bool { return !isUnsourcedDefault(route) })
 }
 
 // settleTentative waits until the tun's address is valid and runs the pass after

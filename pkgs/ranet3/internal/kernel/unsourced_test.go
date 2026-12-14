@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -614,8 +615,8 @@ func TestFailedRouteListingKeepsTheWordAndMarksIt(t *testing.T) {
 			if strings.Contains(said.String(), "kill switch") || !slices.Equal(switchEvents(reconciler), recorded) {
 				t.Errorf("the failed listing recorded %v and logged:\n%s", switchEvents(reconciler), said)
 			}
-			if after := kernel.heldRules(); len(after) != len(rules) {
-				t.Errorf("the failed listing left %d rules of %d", len(after), len(rules))
+			if after := kernel.heldRules(); !maps.Equal(after, rules) {
+				t.Errorf("the failed listing left the rules %v, were %v", after, rules)
 			}
 			kernel.failLists(nil)
 			pass(t, reconciler, "the listing back", false)
