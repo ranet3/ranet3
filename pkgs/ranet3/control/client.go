@@ -70,26 +70,33 @@ func (c *Client) exchange(ctx context.Context, method, path, contentType string,
 		if !written.Load() || ok && (op.Op == "write" || op.Op == "dial") {
 			return nil, c.explain(err)
 		}
-		return nil, lostVerbAnswer(c.explain(err))
+		return nil, c.lostVerbAnswer(c.explain(err))
 	}
 	if method == http.MethodPost {
-		response.Body = verbAnswer{response.Body}
+		response.Body = verbAnswer{response.Body, c}
 	}
 	return response, nil
 }
 
-type verbAnswer struct{ io.ReadCloser }
+type verbAnswer struct {
+	io.ReadCloser
+	client *Client
+}
 
 func (a verbAnswer) Read(p []byte) (int, error) {
 	n, err := a.ReadCloser.Read(p)
 	if err != nil && err != io.EOF {
-		err = lostVerbAnswer(err)
+		err = a.client.lostVerbAnswer(err)
 	}
 	return n, err
 }
 
-func lostVerbAnswer(err error) error {
-	return fmt.Errorf("%w (the daemon may have carried out the request, so check ranet3 debug events --kind control.verb before repeating it, which shows nothing yet for a request still running)", err)
+func (c *Client) lostVerbAnswer(err error) error {
+	check := "ranet3 debug events --kind control.verb"
+	if c.path != DefaultSocket {
+		check += " --control " + c.path
+	}
+	return fmt.Errorf("%w (the daemon may have carried out the request, so check %s before repeating it, which shows nothing yet for a request still running)", err, check)
 }
 
 func (c *Client) Path() string { return c.path }
@@ -214,8 +221,8 @@ func decode[T any](path string, response *http.Response) (T, error) {
 		return out, fmt.Errorf("control: %s: %s: %s", path, response.Status, trimLine(body))
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
-		if response.Request.Method == http.MethodPost {
-			err = lostVerbAnswer(err)
+		if answer, verb := response.Body.(verbAnswer); verb {
+			err = answer.client.lostVerbAnswer(err)
 		}
 		return out, fmt.Errorf("control: decoding %s: %w", path, err)
 	}

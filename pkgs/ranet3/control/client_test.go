@@ -85,16 +85,28 @@ func TestClientBoundsUnansweredVerb(t *testing.T) {
 	})
 }
 
+// the command a lost answer recommends asks the socket the verb went to, which it names where that is not the one ranet3 asks by itself
 func TestClientReportsLostVerbAnswer(t *testing.T) {
+	const other = "/run/other/control.sock"
 	for name, answer := range map[string]string{
 		"before headers": "",
 		"empty answer":   answerOK,
 		"during body":    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{",
 	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := answeringClient(t, 0, answer).Redial("", true)
-			wantLostVerb(t, err)
-		})
+		for path, check := range map[string]string{
+			DefaultSocket: "ranet3 debug events --kind control.verb before",
+			other:         "ranet3 debug events --kind control.verb --control " + other + " before",
+		} {
+			t.Run(name+" at "+path, func(t *testing.T) {
+				client := answeringClient(t, 0, answer)
+				client.path = path
+				_, err := client.Redial("", true)
+				wantLostVerb(t, err)
+				if err != nil && !strings.Contains(err.Error(), check) {
+					t.Errorf("the lost answer gave %v, want it to recommend %q", err, check)
+				}
+			})
+		}
 	}
 }
 
