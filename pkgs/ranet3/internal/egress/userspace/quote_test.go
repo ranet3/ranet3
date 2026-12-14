@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -239,13 +238,11 @@ func TestQuotedErrorIsRelayedBeforeMappingRetires(t *testing.T) {
 	dst.mu.Lock()
 	relayed := make(chan bool, 1)
 	go func() { relayed <- h.x.udp.relayQuoted(q) }()
-	for range 10000 {
-		if !m.mu.TryLock() {
-			break
-		}
-		m.mu.Unlock()
-		runtime.Gosched()
-	}
+	// the sweep starts once the relay is past its lookups and blocked on dst
+	// the stack dump shows that without reading the locks under test
+	waitFor(t, "relay waiting on its destination", func() bool {
+		return len(lockWaiters("(*udpRelay).relayQuoted(", "sync.Mutex.Lock")) == 1
+	})
 	retired := make(chan struct{})
 	go func() {
 		h.x.udp.expire(h.now().Add(2 * mappingSweep))
