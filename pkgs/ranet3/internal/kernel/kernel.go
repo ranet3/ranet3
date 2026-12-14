@@ -2446,7 +2446,6 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 	// Installed is counted rather than re-listed: the kernel held len(actual)
 	// when the pass started and every add and delete above was confirmed, so
 	// the sum is exact and costs no second dump.
-	r.capturing = slices.ContainsFunc(heldRoutes(), r.captures)
 	r.installed = held
 	r.capturing = false
 	var members []netip.Prefix
