@@ -13,7 +13,7 @@
       "family": "ipv4",
       "prefix": "192.0.2.0/24",
       "address": "192.0.2.2",
-      "answer": "table 51820 dev wg0"
+      "answer": "local 192.0.2.0/24 dev lo table local"
     },
     {
       "family": "ipv6",

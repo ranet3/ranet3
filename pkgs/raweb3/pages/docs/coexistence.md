@@ -4,7 +4,7 @@
 title: "Sharing a host"
 description: "Sharing a host with other routing daemons, firewalls and VPNs."
 created: 2026-09-12
-updated: 2026-12-14
+updated: 2026-12-15
 order: 110
 ---
 
@@ -197,19 +197,33 @@ that takes it. After each pass that applies without error, among the passes
 [when a pass runs](routing.md#when-a-pass-runs) lists, it asks the kernel where
 3 kinds of lookup end, on the socket it writes with:
 
-- An unmarked lookup of one address of each overlay prefix it holds: the first
-  address after the prefix's network address outside every prefix `cap.table`
-  assigns and every [carve-out](antispoof.md#carve-outs), or where those leave
-  none, the first that lies in no carve-out and that no assigned address equals,
-  or the one address of a full length prefix, and none where carve-outs and the
-  addresses `cap.table` assigns take every address of the prefix. The prefix is
-  taken when the answer is anything but a route out of the tun, from any table,
+- An unmarked lookup of one address of each overlay prefix it holds. It passes
+  over each single address that the tun or another link holds, `lo` among them
+  and on Linux a link that is down as well, and asks the first address after the
+  prefix's network address outside every prefix `cap.table` assigns and every
+  [carve-out](antispoof.md#carve-outs). Where those leave none, it asks the
+  first that lies in no carve-out and that no link holds and `cap.table` does
+  not assign, the network address last, or the one address of a full length
+  prefix. It asks none where carve-outs and these addresses take every address
+  of the prefix. On Linux an answer over the asked address alone by a route of
+  type `local`, from any table, or of type `broadcast`, from the local table
+  only, says nothing about the rest of the prefix. An address set since the
+  network was last read gives one. The same pass then takes the asked address as
+  held and asks the next one in that order, until it meets any other answer.
+  Where no address is left it reports nothing of the prefix. The prefix is taken
+  when the answer is anything but a route out of the tun, from any table, other
+  than a `local` route of more than one address
+  ([a local route over an overlay prefix](#a-local-route-over-an-overlay-prefix)),
   or the refusal of an unreachable route, the hold's among them.
 - An unmarked lookup inside each carve-out of an overlay prefix it holds. The
   addresses it may ask are those after the carve-out's network address, or the
-  one address of a /32 or /128 carve-out. It asks at the first of them that no
-  link of the host holds. Where the host's links hold every one of them, it asks
-  at the first of them, a held address, even where the network address itself is
+  one address of a /32 or /128 carve-out. It asks at the first of them that
+  neither the tun nor another link of the host holds. On Linux that counts the
+  addresses of a link that is down, and the pass goes on past an answer over the
+  asked address alone as above, which the local table's broadcast route of the
+  link's own network gives too. Where none is left, it asks at the first of them
+  that an up link the carve-out is carved for holds, and where there is none at
+  the first of them, a held address, even where the network address itself is
   unheld, as in a /31 or /127 whose second address alone is assigned. Besides
   the answers above, the host's own route there leaves by a live hop on a link
   the carve-out is carved for, as the link's connected route in main, at the
@@ -242,25 +256,32 @@ that takes it. After each pass that applies without error, among the passes
 The reconciler reports a lookup when it becomes taken, when a taken one's answer
 changes and when it stops being taken, in the log, `status --long`, JSON
 `kernel.taken`, 2 gauges and the `kernel.taken` event, as
-[watching it](routing.md#watching-it) lists. A taken lookup also fails the pass
-that asked it. The lookups come after the pass's address, route and rule writes,
-which stand, and the pass's error names the first taken lookup it asked and the
-kernel's answer, as
-`kernel: lookup of <address> is taken by table 51820 dev wg0`. The pass logs
-`kernel reconcile failed, retrying`, the `Kernel` row of `ranet3 status` reads
-`not ready` and `ranet3_kernel_pass_failed` reads 1. With a sourced key the pass
-also reports the sourced failure and disarms positive admission, as every failed
-pass does. A failed pass is retried after 1 second, doubling up to
-`cap.table.reconcile` (30 seconds by default), so a lookup that stays taken
-fails a pass and logs the warning at least once each `cap.table.reconcile`.
-`ranet3_kernel_pass_failed` reads 0 again after the first pass that finds none
-taken and fails at nothing else. A batch of lookups that fails fails the pass
-too, with `kernel: lookups:` and the batch's error, and keeps the last answers.
-The check has these limits:
+[watching it](routing.md#watching-it) lists. On Linux an overlay lookup's answer
+names the route the kernel matched by its type where that is not unicast, its
+prefix, its device and its table, as `0.0.0.0/0 dev wg0 table 51820`, and an
+underlay lookup's names the table and the device.
 
-- It asks 1 address of each prefix, so a rule that takes only part of a prefix
-  is reported only where that part holds the address, and another program's
-  unreachable route at that address reads as the hold.
+A taken lookup also fails the pass that asked it. The lookups come after the
+pass's address, route and rule writes, which stand, and the pass's error names
+the first taken lookup it asked and the kernel's answer, as
+`kernel: lookup of <address> is taken by 0.0.0.0/0 dev wg0 table 51820`. The
+pass logs `kernel reconcile failed, retrying`, the `Kernel` row of
+`ranet3 status` reads `not ready` and `ranet3_kernel_pass_failed` reads 1. With
+a sourced key the pass also reports the sourced failure and disarms positive
+admission, as every failed pass does. A failed pass is retried after 1 second,
+doubling up to `cap.table.reconcile` (30 seconds by default), so a lookup that
+stays taken fails a pass at least once each `cap.table.reconcile`. A pass that
+fails at the same taken lookups with the same answers as the pass before, and at
+nothing else, does not log the warning again. `ranet3_kernel_pass_failed` reads
+0 again after the first pass that finds none taken and fails at nothing else. A
+batch of lookups that fails fails the pass too, with `kernel: lookups:` and the
+batch's error, and keeps the last answers. The check has these limits:
+
+- It judges each prefix by the answer for 1 address, so a rule or a local route
+  that takes only part of a prefix is reported only where that part holds the
+  address, and another program's unreachable route at that address reads as the
+  hold. On Linux a `local` route of one address is never reported, since the
+  pass asks past it.
 - It asks the addresses live sessions send to, so a rule that takes the underlay
   toward a peer no session reaches is not reported.
 - The reconciler sends an overlay lookup its destination, and an underlay lookup
@@ -274,8 +295,12 @@ The check has these limits:
 - It asks what the sends carried when the pass ran, so a send that moves between
   a pin, a connected socket and neither is asked anew at the next pass, and the
   lookup it left is reported as no longer asked where it was taken.
-- A route is judged by the first next hop the kernel's answer names, so another
-  hop of a multipath route is not read. Which hop comes first is the kernel's
+- A route is judged by its live hops, those the kernel marks neither dead nor
+  without carrier, though a flow leaves by one of them. An overlay lookup is
+  taken where a live hop leaves outside the tun, and an underlay lookup where a
+  live hop leaves through the tun from any table but local. The answer names
+  that hop, or else the first live one. Where no hop is live the first hop the
+  answer names decides, and which hop comes first is the kernel's
   ([fib_add_multipath](https://github.com/torvalds/linux/blob/940de590b839f71d6dc846160534bf202401b8b7/net/ipv4/fib_semantics.c#L1709),
   [rt6_fill_node](https://github.com/torvalds/linux/blob/940de590b839f71d6dc846160534bf202401b8b7/net/ipv6/route.c#L5902)).
 - Another program's rule wakes no pass, so a rule added between passes is
@@ -288,6 +313,53 @@ The check has these limits:
   that route as `route -n get` does. The underlay's lookups are not asked, since
   its datagrams name the interface the selection answers, which never holds the
   utun.
+
+#### A local route over an overlay prefix
+
+On Linux an overlay lookup that ends at a route of type `local` over more than
+one address, as `local 192.0.2.0/24 dev lo table local`, is taken from any table
+and whatever device the route names, the tun among them. The kernel delivers
+each address such a route answers on the host itself
+([ip-route](https://man7.org/linux/man-pages/man8/ip-route.8.html)), so a packet
+the host sends or forwards there reaches no node of the mesh. A `local` route of
+one address takes that address alone, whatever device it names, and the pass
+asks the next one.
+
+Which addresses the route answers follows from its table and the rule order:
+
+- In the local table, which the kernel's rule at priority 0 looks up ahead of
+  every other ([ip-rule](https://man7.org/linux/man-pages/man8/ip-rule.8.html)),
+  it answers each address of its prefix ahead of 5110 and the hold, but those a
+  longer route of the local table holds, of whatever type. Where the local
+  table's rule has been moved past 5110, the mesh's table at 5110 comes first.
+- In another table, it answers where a rule ahead of 5110 looks that table up,
+  as [another program's rules](#another-programs-rules) do.
+
+What brings one differs by family:
+
+- For IPv4, an address set on `lo` with a length shorter than /32, such as
+  `192.0.2.1/24`, brings a `local` route of its network to the local table
+  ([fib_add_ifaddr](https://github.com/torvalds/linux/blob/940de590b839f71d6dc846160534bf202401b8b7/net/ipv4/fib_frontend.c)),
+  and so does `ip route add local 192.0.2.0/24 dev lo`.
+- For IPv6, an address brings a `local` route of itself alone, whatever its
+  length
+  ([addrconf_f6i_alloc](https://github.com/torvalds/linux/blob/940de590b839f71d6dc846160534bf202401b8b7/net/ipv6/route.c)),
+  so only a route added as `ip -6 route add local 3fff::/20 dev lo` takes more.
+
+RANet3 leaves the route alone and reports the prefix taken for as long as the
+address it asks lies inside the route. A change of the host's addresses can move
+that address out of a route over part of the prefix, and the report then clears
+while the route still stands. With `local 192.0.2.0/25 dev lo` inside
+`192.0.2.0/24` and no address held, a pass asks `192.0.2.1` and reports the
+prefix taken. Once `cap.table` assigns `192.0.2.1/25`, it asks `192.0.2.128` and
+reports nothing. One of these ends the route's effect:
+
+- Remove the route, or the address that brought it.
+- Narrow it to the addresses the host is to answer for, each set as a /32 or
+  /128, such as `192.0.2.1/32`. The rest of the prefix then goes to the mesh or
+  to its hold.
+- Take the prefix out of `overlay` on this node. The node then neither routes it
+  by 5110 nor holds it.
 
 ### A BGP speaker on the same host
 

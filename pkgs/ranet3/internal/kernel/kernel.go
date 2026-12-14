@@ -786,12 +786,14 @@ type Reconciler struct {
 	sourcer  sourcer
 	// look is the platform's lookups, nil where it answers none, also set by
 	// use. lookups holds what the last pass whose batch answered found,
-	// lookFailed whether the last batch failed, and installed what the kernel
-	// held for this reconciler once the last route pass had applied. All four
-	// belong to the reconcile goroutine
+	// lookFailed whether the last batch failed, taken the lookups the last pass
+	// recorded failed at where it failed at nothing else, and installed what the
+	// kernel held for this reconciler once the last route pass had applied. All
+	// five belong to the reconcile goroutine
 	look       looker
 	lookups    []Lookup
 	lookFailed bool
+	taken      takenError
 	installed  map[Route]bool
 
 	// unanswered is each route add or replace the kernel answered with an error
@@ -1595,9 +1597,13 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			}
 		default:
 			reconciled = true
+			last := r.taken
 			if err := r.reconcile(); err != nil {
 				firstErr = err
-				slog.Warn("kernel reconcile failed, retrying", "err", err, "retry_in", retry.Failed(r.table.Reconcile.Duration()))
+				retryIn := retry.Failed(r.table.Reconcile.Duration())
+				if r.taken == nil || !slices.Equal(r.taken, last) {
+					slog.Warn("kernel reconcile failed, retrying", "err", err, "retry_in", retryIn)
+				}
 			} else {
 				// a capability whose switch did not stand is retried as a
 				// failed pass is (adopt)
@@ -1771,8 +1777,11 @@ func (r *Reconciler) reconcile() (err error) {
 	fallbackAttempted := false
 	defer func() {
 		if err != nil && r.table.Sourced != nil {
+			// err stays a takenError where nothing else fails
 			if disarm, ok := r.plat.(interface{ disarmSourcedPeers(*Reconciler) error }); ok {
-				err = errors.Join(err, disarm.disarmSourcedPeers(r))
+				if disarmErr := disarm.disarmSourcedPeers(r); disarmErr != nil {
+					err = errors.Join(err, disarmErr)
+				}
 			}
 			if !fallbackAttempted && r.table.Mode() != nil {
 				snapshot := r.src.Snapshot()
@@ -2079,6 +2088,8 @@ func (r *Reconciler) recordPass(err error, took time.Duration) {
 	if r.activeReload == nil {
 		r.sourcedFailure(err)
 	}
+	// every pass recorded, a reload's restoration and a stop's among them, is the one Run's next warning compares with
+	r.taken, _ = err.(takenError)
 	stats := r.routePass
 	stats.At, stats.Lookups, stats.Exit = time.Now(), r.lookups, r.exitStatus
 	if err != nil {

@@ -17,15 +17,19 @@ import (
 )
 
 // disarmedKernel is a sourced platform whose lookups looker answers, counting
-// each disarm
+// each disarm and failing it with failDisarm
 type disarmedKernel struct {
 	*keyedKernel
 	looker
-	disarmed atomic.Int64
+	disarmed   atomic.Int64
+	failDisarm atomic.Pointer[error]
 }
 
 func (k *disarmedKernel) disarmSourcedPeers(*Reconciler) error {
 	k.disarmed.Add(1)
+	if err := k.failDisarm.Load(); err != nil {
+		return *err
+	}
 	return nil
 }
 

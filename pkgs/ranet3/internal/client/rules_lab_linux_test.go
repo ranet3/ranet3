@@ -277,8 +277,8 @@ func rulesArms(learned *netstack.Peer) []rulesArm {
 		table:   slices.Concat(peerRoutes, []string{"unicast 203.0.113.192/26", "unicast 2001:db8:e::/48"}),
 		wgQuick: true,
 		taken: []control.KernelTaken{
-			{Family: "ipv4", Prefix: "192.0.2.0/24", Address: "192.0.2.2", Answer: "table 51820 dev " + rulesOther},
-			{Family: "ipv6", Prefix: "3fff::/20", Address: "3fff::2", Answer: "table 51820 dev " + rulesOther},
+			{Family: "ipv4", Prefix: "192.0.2.0/24", Address: "192.0.2.2", Answer: "0.0.0.0/0 dev " + rulesOther + " table 51820"},
+			{Family: "ipv6", Prefix: "3fff::/20", Address: "3fff::2", Answer: "::/0 dev " + rulesOther + " table 51820"},
 		},
 		probes: slices.Concat(
 			rulesRow("192.0.2.5", other, other, other, other, other), rulesRow("3fff::5", other, other, other, other, other),
@@ -406,7 +406,7 @@ func TestTUNDerivedRulesSendEachSocketWhereModeOffSays(t *testing.T) {
 			t.Logf("lookups %+v, status %s", routes.Stats().Lookups, line.String())
 			if arm.wgQuick {
 				for _, want := range []string{
-					"overlay 192.0.2.0/24 taken by table 51820 dev " + rulesOther, "overlay 3fff::/20 taken by table 51820 dev " + rulesOther,
+					"overlay 192.0.2.0/24 taken by 0.0.0.0/0 dev " + rulesOther + " table 51820", "overlay 3fff::/20 taken by ::/0 dev " + rulesOther + " table 51820",
 				} {
 					if !strings.Contains(line.String(), want) {
 						t.Errorf("the status does not say %q:\n%s", want, line.String())

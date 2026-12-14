@@ -687,7 +687,7 @@ func TestNodeGoingDownHoldsTheOverlayCrashHelper(t *testing.T) {
 			return false
 		}
 		for _, lookup := range stats.Lookups {
-			if !lookup.Taken || lookup.Answer != "table 300 dev "+holdAlt {
+			if !lookup.Taken || lookup.Answer != fmt.Sprintf("%s dev %s table %d", lookup.Prefix, holdAlt, holdTable) {
 				return false
 			}
 		}
