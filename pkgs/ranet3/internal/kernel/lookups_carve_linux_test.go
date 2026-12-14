@@ -15,6 +15,90 @@ import (
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
+// inside a link's own network the kernel answers an address another link or the
+// tun holds ahead of every rule, on a link that is down too, so a pass asks
+// past it and reads the link's connected route, or another program's table
+// where a rule takes the network. Where the link holds every host address of
+// its network the broadcast address alone is left, which local answers too,
+// and the pass asks the link's own address, past one a link that is down or
+// another link holds
+func TestNetlinkCarveOutLookupPassesOverEachHeldAddress(t *testing.T) {
+	const device, lan, idle, other = "ranetcarve0", "ranetlan0", "ranetidle0", "ranetother0"
+	overlay4, overlay6 := prefix("198.51.100.0/24"), prefix("3fff::/20")
+	reconciler, plat, conn := heldRig(t, device, overlay4, overlay6)
+	indexes := map[string]uint32{device: plat.index}
+	for _, name := range []string{lan, idle, other} {
+		if err := createLink(conn, name, "dummy"); err != nil {
+			t.Fatalf("create the dummy %s: %v", name, err)
+		}
+		link, err := conn.link(0, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name != idle {
+			setLinkFlags(t, conn, link.index, unix.IFF_UP)
+		}
+		indexes[name] = link.index
+	}
+	if err := foreignTable(conn, 300, indexes[other]).AddRoute(Route{Destination: overlay4}); err != nil {
+		t.Fatalf("install table 300's route: %v", err)
+	}
+	ahead := otherRule{rule: Rule{Family: FamilyIPv4, To: schema.PrefixFrom(overlay4), Priority: 1000, Table: 300}, action: unix.FR_ACT_TO_TBL, pref: true}
+
+	for _, test := range []struct {
+		name string
+		// own is the link's addresses, and held the one address of another link, on
+		own     []netip.Prefix
+		held    netip.Prefix
+		on      string
+		rule    bool
+		carve   netip.Prefix
+		asked   netip.Addr
+		batches int
+		taken   bool
+	}{
+		{name: "an address on a link that is down", own: []netip.Prefix{prefix("198.51.100.5/25")}, held: prefix("198.51.100.1/32"), on: idle,
+			carve: prefix("198.51.100.0/25"), asked: addr("198.51.100.2"), batches: 1},
+		{name: "an IPv6 address on a link that is down", own: []netip.Prefix{prefix("3fff:0:1::5/64")}, held: prefix("3fff:0:1::1/128"), on: idle,
+			carve: prefix("3fff:0:1::/64"), asked: addr("3fff:0:1::2"), batches: 1},
+		{name: "an address on the tun", own: []netip.Prefix{prefix("198.51.100.5/25")}, held: prefix("198.51.100.1/32"), on: device,
+			carve: prefix("198.51.100.0/25"), asked: addr("198.51.100.2"), batches: 1},
+		{name: "an address on the tun under a rule that takes the network", own: []netip.Prefix{prefix("198.51.100.5/25")}, held: prefix("198.51.100.1/32"), on: device, rule: true,
+			carve: prefix("198.51.100.0/25"), asked: addr("198.51.100.2"), batches: 1, taken: true},
+		{name: "every host address on the link", own: []netip.Prefix{prefix("198.51.100.1/30"), prefix("198.51.100.2/30")},
+			carve: prefix("198.51.100.0/30"), asked: addr("198.51.100.1"), batches: 2},
+		{name: "the first host address on a link that is down and the second on the link", own: []netip.Prefix{prefix("198.51.100.2/30")}, held: prefix("198.51.100.1/32"), on: idle,
+			carve: prefix("198.51.100.0/30"), asked: addr("198.51.100.2"), batches: 2},
+		{name: "the first host address on another link that is up and the second on the link", own: []netip.Prefix{prefix("198.51.100.2/30")}, held: prefix("198.51.100.1/32"), on: other,
+			carve: prefix("198.51.100.0/30"), asked: addr("198.51.100.2"), batches: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, own := range test.own {
+				assignHeld(t, conn, indexes[lan], own)
+			}
+			if test.held.IsValid() {
+				assignHeld(t, conn, indexes[test.on], test.held)
+			}
+			if test.rule {
+				writeOtherRule(t, conn, unix.RTM_NEWRULE, ahead)
+				t.Cleanup(func() { writeOtherRule(t, conn, unix.RTM_DELRULE, ahead) })
+			}
+			batches, err := batchesOf(reconciler)
+			lookups := reconciler.Stats().Lookups
+			t.Logf("the pass returned %v and published %+v", err, lookups)
+			if (err != nil) != test.taken || batches != test.batches {
+				t.Errorf("the pass returned %v after %d batches, want an error %v after %d", err, batches, test.taken, test.batches)
+			}
+			if lookup := overlayLookupOf(t, lookups, test.carve); lookup.Address != test.asked || lookup.Taken != test.taken {
+				t.Errorf("the pass asked %s of %s, answered %q and taken %v, want %s and %v", lookup.Address, test.carve, lookup.Answer, lookup.Taken, test.asked, test.taken)
+			}
+		})
+	}
+	if err := reconciler.withdraw(nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // two links of the host's own carve the halves of an overlay prefix, and the
 // kernel answers inside each by the link's route in main until another
 // program's rule ahead of the mesh's takes the whole prefix to its table

@@ -1986,7 +1986,7 @@ func (r *Reconciler) reconcile() (err error) {
 	}
 	// a pass missing a rule or a hold would find its own fault, which err reports
 	if err == nil {
-		err = r.lookUp(network)
+		err = r.lookUp(network, listed)
 	}
 	if err == nil {
 		err = r.observeSourced(sourcedDesired)
@@ -2971,7 +2971,7 @@ func compareSourceSpecificity(a, b netip.Prefix) int {
 }
 
 // listTun is the tun's addresses where the address step read none and a route
-// asks for them. A listing that fails fails no pass.
+// or the lookups ask for them. A listing that fails fails no pass.
 func (r *Reconciler) listTun() (tun []netip.Prefix, listed bool) {
 	tun, err := r.plat.Addrs()
 	if err != nil {

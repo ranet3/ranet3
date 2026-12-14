@@ -83,7 +83,7 @@ func (h hostReader) read() (NetworkState, error) {
 	if err != nil {
 		return NetworkState{}, fmt.Errorf("kernel: dump links: %w", err)
 	}
-	up := upLinks(links, h.mesh)
+	up, down := linkStates(links, h.mesh)
 	var state NetworkState
 	for _, family := range []struct {
 		af  uint8
@@ -105,23 +105,29 @@ func (h hostReader) read() (NetworkState, error) {
 		family.out.Links = upAddresses(addresses, family.af, up)
 		family.out.Addresses = linkAddresses(family.out.Links)
 		family.out.Default = upDefault(routes, family.af, up, h.mesh)
+		family.out.Down = linkAddresses(upAddresses(addresses, family.af, down))
 	}
 	return state, nil
 }
 
-// upLinks names every link of a link dump that is up, the mesh's device left out
-func upLinks(replies []netlink.Message, mesh uint32) map[uint32]string {
-	up := make(map[uint32]string)
+// linkStates names every link of a link dump but the mesh's device, those that are up in up and the rest in down
+func linkStates(replies []netlink.Message, mesh uint32) (up, down map[uint32]string) {
+	up, down = make(map[uint32]string), make(map[uint32]string)
 	for _, reply := range replies {
 		if reply.Kind != unix.RTM_NEWLINK || len(reply.Data) < unix.SizeofIfInfomsg {
 			continue
 		}
 		link := decodeLink(reply)
-		if binary.NativeEndian.Uint32(reply.Data[8:])&unix.IFF_UP != 0 && outsideMesh(link.index, mesh) {
+		if !outsideMesh(link.index, mesh) {
+			continue
+		}
+		if binary.NativeEndian.Uint32(reply.Data[8:])&unix.IFF_UP != 0 {
 			up[link.index] = link.name
+		} else {
+			down[link.index] = link.name
 		}
 	}
-	return up
+	return up, down
 }
 
 // upAddresses is each link in up with every global unicast address of one family an address dump holds on it, under the length ifa_prefixlen gives,

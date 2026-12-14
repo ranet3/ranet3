@@ -62,8 +62,7 @@ func TestHoldCarvedWholeStillFindsAnotherProgramsRule(t *testing.T) {
 // a route inside a carve-out is the host's own only where it is the link's
 // connected route in main or the local route of a held address, out of a live
 // hop on the carve-out's link, so the pass finds another table, another link,
-// another prefix, a gateway, a dead hop, a local route at an address no link
-// holds or a route that delivers nothing taken
+// another prefix, a gateway, a dead hop or a route that delivers nothing taken
 func TestCarveOutAnsweredByAnotherRouteIsTaken(t *testing.T) {
 	lan := prefix("198.51.100.1/25")
 	connected := lan.Masked()
@@ -77,7 +76,6 @@ func TestCarveOutAnsweredByAnotherRouteIsTaken(t *testing.T) {
 		taken  bool
 	}{
 		{"main's connected route out of the link", unicastAnswer(main, connected, "lan0"), false},
-		{"another writer's local route at the probe no link holds", BatchAnswer{Route: MatchedRoute{Prefix: prefix("198.51.100.2/32"), Table: uint32(schema.TableLocal), Type: "local", NextHops: []NextHop{{Device: "lan0"}}}}, true},
 		{"another table out of another link", unicastAnswer(300, connected, "other0"), true},
 		{"another table out of the link", unicastAnswer(300, connected, "lan0"), true},
 		{"main out of another link", unicastAnswer(main, connected, "other0"), true},
@@ -102,6 +100,85 @@ func TestCarveOutAnsweredByAnotherRouteIsTaken(t *testing.T) {
 			err := reconciler.reconcile()
 			lookups := reconciler.Stats().Lookups
 			if (err != nil) != test.taken || len(lookups) != 2 || lookups[0].Taken || lookups[1].Prefix != lan.Masked() || lookups[1].Taken != test.taken {
+				t.Errorf("the pass returned %v and published %+v, want the hold not taken and the carve-out taken %v", err, lookups, test.taken)
+			}
+		})
+	}
+}
+
+// inside a carve-out a pass passes over each address a link that is down or the
+// tun holds, as it does outside one, and asks on past each local route of one
+// address that no reading lists and past the broadcast address, so it reads
+// the link's own route or another program's at the first address past them.
+// Where none is left it asks the link's own address
+func TestPassAsksInsideACarveOutPastEachHeldAddress(t *testing.T) {
+	const down, tun, missed = "idle0", "ranet0", "idle1"
+	lan := prefix("198.51.100.1/29")
+	main, other := unicastAnswer(uint32(schema.TableMain), lan.Masked(), "lan0"), unicastAnswer(300, lan.Masked(), "other0")
+	for _, test := range []struct {
+		name string
+		// on is the link of each address past the LAN's own
+		on    map[string]string
+		rest  BatchAnswer
+		asked []string
+		taken bool
+	}{
+		{"a link that is down", map[string]string{"198.51.100.2": down}, main, []string{"198.51.100.3"}, false},
+		{"a link that is down under another program's route", map[string]string{"198.51.100.2": down}, other, []string{"198.51.100.3"}, true},
+		{"the tun", map[string]string{"198.51.100.2": tun}, main, []string{"198.51.100.3"}, false},
+		{"the tun under another program's route", map[string]string{"198.51.100.2": tun}, other, []string{"198.51.100.3"}, true},
+		{"another writer's local routes no link lists", map[string]string{"198.51.100.2": "lan0", "198.51.100.3": missed}, main, []string{"198.51.100.2", "198.51.100.3", "198.51.100.4"}, false},
+		{"another writer's local route under another program's", map[string]string{"198.51.100.2": "lan0"}, other, []string{"198.51.100.2", "198.51.100.3"}, true},
+		{"no address left", map[string]string{"198.51.100.2": down, "198.51.100.3": tun, "198.51.100.4": down, "198.51.100.5": down, "198.51.100.6": missed}, main, []string{"198.51.100.6", "198.51.100.7", "198.51.100.1"}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var idle []netip.Addr
+			for address, link := range test.on {
+				if link == down {
+					idle = append(idle, addr(address))
+				}
+			}
+			reconciler, _, look := lookingHarness(t, Table{}, Runtime{
+				Overlay: prefixes(prefix("198.51.100.0/24")),
+				Network: func() NetworkState {
+					return NetworkState{IPv4: NetworkFamily{Links: []Link{{Name: "lan0", Prefixes: []netip.Prefix{lan}}}, Down: idle}}
+				},
+			})
+			for address, link := range test.on {
+				if link == tun {
+					look.byHand(netip.PrefixFrom(addr(address), 32), true)
+				}
+			}
+			look.answer = func(read RouteRead) BatchAnswer {
+				link, held := test.on[read.Destination.String()]
+				switch {
+				case read.Destination == lan.Addr():
+					return deliveredBy(netip.PrefixFrom(read.Destination, 32), "lan0")
+				case held:
+					return deliveredBy(netip.PrefixFrom(read.Destination, 32), link)
+				case read.Destination == lastAddress(lan):
+					answer := deliveredBy(netip.PrefixFrom(read.Destination, 32), "lan0")
+					answer.Route.Type = "broadcast"
+					return answer
+				case lan.Masked().Contains(read.Destination):
+					return test.rest
+				}
+				return refused(syscall.EHOSTUNREACH)
+			}
+			err := reconciler.reconcile()
+			var asked []string
+			for _, batch := range look.asked {
+				for _, read := range batch {
+					if lan.Masked().Contains(read.Destination) {
+						asked = append(asked, read.Destination.String())
+					}
+				}
+			}
+			if !slices.Equal(asked, test.asked) {
+				t.Errorf("the pass asked %q inside the carve-out, want %q", asked, test.asked)
+			}
+			lookups := reconciler.Stats().Lookups
+			if (err != nil) != test.taken || len(lookups) != 2 || lookups[0].Taken || lookups[1].Prefix != lan.Masked() || lookups[1].Address.String() != test.asked[len(test.asked)-1] || lookups[1].Taken != test.taken {
 				t.Errorf("the pass returned %v and published %+v, want the hold not taken and the carve-out taken %v", err, lookups, test.taken)
 			}
 		})

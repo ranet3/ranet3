@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"syscall"
 
+	"ranet3.com/pkgs/ranet3/internal/egress"
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
@@ -79,45 +80,63 @@ type fibLooker interface {
 	judge(prefix netip.Prefix, answer BatchAnswer) (string, bool)
 }
 
-func (r *Reconciler) lookUp(network passNetwork) error {
+func (r *Reconciler) lookUp(network passNetwork, listed bool) error {
 	if r.look == nil {
 		return nil
 	}
 	routed := r.fib != nil
 	var asked []Lookup
 	var reads []RouteRead
+	// left holds, by the index of its lookup, the addresses an overlay lookup
+	// may ask past its first
+	var left [][]egress.Range
 	// carved holds, by the index of its lookup, the links a lookup inside a
 	// carve-out may end on as the host's own route
 	carved := map[int][]string{}
-	// probes pass over the configured addresses and each address the tun
-	// holds, another writer's among them, which local answers, and no more of
-	// a held address's prefix
-	assigned := slices.Clone(r.addresses)
-	for _, held := range r.tun {
-		assigned = append(assigned, netip.PrefixFrom(held.Addr(), held.Addr().BitLen()))
+	ask := func(prefix netip.Prefix, free []egress.Range) {
+		address, rest := nextAddress(free)
+		asked = append(asked, Lookup{Family: familyOf(address), Prefix: prefix, Address: address})
+		reads = append(reads, RouteRead{Destination: address})
+		left = append(left, rest)
 	}
+	// probes pass over the configured addresses and each address the tun or
+	// another link holds, another writer's among them, which local answers, and
+	// no more of a held address's prefix, since a local route of more than the
+	// address takes the rest from the mesh
+	tun := r.tun
+	if !listed {
+		if addresses, ok := r.listTun(); ok {
+			tun = addresses
+		}
+	}
+	addresses := slices.Concat(network.network.IPv4.Down, network.network.IPv6.Down)
+	for _, link := range slices.Concat(network.network.IPv4.Links, network.network.IPv6.Links) {
+		addresses = append(addresses, prefixAddresses(link.Prefixes)...)
+	}
+	held := addressRanges(append(addresses, prefixAddresses(tun)...))
+	wide, single := pastAssigned(r.addresses, held, network.carved)
 	for _, hold := range r.overlayHolds(nil, nil) {
 		if !r.installed[hold] {
 			continue
 		}
-		if address, ok := lookupAddress(hold.Destination, assigned, network.carved); ok {
-			asked = append(asked, Lookup{Family: familyOf(address), Prefix: hold.Destination, Address: address})
-			reads = append(reads, RouteRead{Destination: address})
+		if free := lookupRanges(hold.Destination, wide, single); len(free) > 0 {
+			ask(hold.Destination, free)
 		}
 		for _, carveOut := range network.carveOuts {
 			if !encloses(hold.Destination, carveOut.Prefix) {
 				continue
 			}
-			if at := slices.IndexFunc(asked, func(lookup Lookup) bool { return lookup.Prefix == carveOut.Prefix }); at >= 0 {
-				if !slices.Contains(carved[at], carveOut.Link) {
-					carved[at] = append(carved[at], carveOut.Link)
-				}
+			if slices.ContainsFunc(asked, func(lookup Lookup) bool { return lookup.Prefix == carveOut.Prefix }) {
 				continue
 			}
-			address := carvedAddress(carveOut.Prefix, network.network)
-			carved[len(asked)] = []string{carveOut.Link}
-			asked = append(asked, Lookup{Family: familyOf(address), Prefix: carveOut.Prefix, Address: address})
-			reads = append(reads, RouteRead{Destination: address})
+			var links []string
+			for _, other := range network.carveOuts {
+				if other.Prefix == carveOut.Prefix && !slices.Contains(links, other.Link) {
+					links = append(links, other.Link)
+				}
+			}
+			carved[len(asked)] = links
+			ask(carveOut.Prefix, carvedRanges(carveOut.Prefix, held, carvedLast(carveOut.Prefix, links, network.network)))
 		}
 	}
 	if r.rt.Sends != nil && !routed {
@@ -127,7 +146,7 @@ func (r *Reconciler) lookUp(network passNetwork) error {
 		}
 	}
 	if len(reads) > 0 {
-		answers, err := r.look.lookups(reads)
+		answers, err := r.askPastHeld(asked, reads, left)
 		if err != nil {
 			if !r.lookFailed {
 				slog.Warn("kernel could not ask where its overlay and underlay lookups end", "err", err)
@@ -139,19 +158,27 @@ func (r *Reconciler) lookUp(network passNetwork) error {
 			slog.Info("kernel can ask where its overlay and underlay lookups end again")
 		}
 		r.lookFailed = false
-		for i := range asked {
+		judged := make([]Lookup, 0, len(asked))
+		for i, lookup := range asked {
+			links, inside := carved[i]
+			if !lookup.Underlay() && !inside && localAlone(answers[i]) {
+				// the host holds every address of the prefix
+				continue
+			}
 			if routed {
-				asked[i].Answer, asked[i].Taken = r.fib.judge(asked[i].Prefix, answers[i])
+				lookup.Answer, lookup.Taken = r.fib.judge(lookup.Prefix, answers[i])
 			} else {
-				asked[i].Answer, asked[i].Taken = judgeLookup(asked[i].Underlay(), answers[i], r.rt.Interface)
+				lookup.Answer, lookup.Taken = judgeLookup(lookup.Underlay(), answers[i], r.rt.Interface)
 			}
-			if links, ok := carved[i]; ok && asked[i].Taken {
-				asked[i].Taken = !carvedAnswer(answers[i], asked[i].Prefix, links, linksHolding(asked[i].Address, network.network), routed)
+			if inside && lookup.Taken {
+				lookup.Taken = !carvedAnswer(answers[i], lookup.Prefix, links, linksHolding(lookup.Address, network.network), routed)
 			}
-			if asked[i].index != 0 {
-				asked[i].Interface = cmp.Or(answers[i].OIF, strconv.Itoa(asked[i].index))
+			if lookup.index != 0 {
+				lookup.Interface = cmp.Or(answers[i].OIF, strconv.Itoa(lookup.index))
 			}
+			judged = append(judged, lookup)
 		}
+		asked = judged
 	}
 	r.report(asked)
 	for _, lookup := range asked {
@@ -160,6 +187,51 @@ func (r *Reconciler) lookUp(network passNetwork) error {
 		}
 	}
 	return nil
+}
+
+// askPastHeld answers each of reads, and while an overlay lookup ends at an
+// address the host holds, which its readings of the links and the tun may have
+// missed, asks that lookup again at the next address left to it. asked keeps
+// the address each answer is of
+func (r *Reconciler) askPastHeld(asked []Lookup, reads []RouteRead, left [][]egress.Range) ([]BatchAnswer, error) {
+	answers, err := r.look.lookups(reads)
+	if err != nil {
+		return nil, err
+	}
+	// the underlay's lookups follow the overlay's, which alone have addresses left
+	again := make([]int, len(left))
+	for i := range again {
+		again[i] = i
+	}
+	for {
+		again = slices.DeleteFunc(again, func(i int) bool { return len(left[i]) == 0 || !localAlone(answers[i]) })
+		if len(again) == 0 {
+			return answers, nil
+		}
+		reads = make([]RouteRead, len(again))
+		for at, i := range again {
+			asked[i].Address, left[i] = nextAddress(left[i])
+			reads[at].Destination = asked[i].Address
+		}
+		next, err := r.look.lookups(reads)
+		if err != nil {
+			return nil, err
+		}
+		for at, i := range again {
+			answers[i] = next[at]
+		}
+	}
+}
+
+// localAlone says a lookup ended at a route of the one address it asked that
+// says nothing of the rest of its prefix: a local route, which the host
+// delivers itself from any table, or the local table's broadcast route of a
+// link's own network. A broadcast route of another table sends the packet off
+// the host as any other route does
+func localAlone(answer BatchAnswer) bool {
+	route := answer.Route
+	return answer.Err == nil && route.Prefix.IsSingleIP() &&
+		(route.Type == "local" || route.Type == "broadcast" && route.Table == uint32(schema.TableLocal))
 }
 
 func (r *Reconciler) report(asked []Lookup) {
@@ -207,8 +279,10 @@ func (r *Reconciler) reportLookup(level slog.Level, message string, lookup Looku
 }
 
 // judgeLookup puts the kernel's answer as text and says whether it is taken.
-// EHOSTUNREACH is the hold's refusal, and an answer leaving through the tun is
-// the mesh's whatever table gave it, but for local's, which delivers here
+// EHOSTUNREACH is the hold's refusal. An overlay answer leaving through the tun
+// is the mesh's whatever table gave it, but for a local route of more than one
+// address, which delivers the rest of the prefix here. An underlay answer is
+// taken where it leaves through the tun from any table but local
 func judgeLookup(underlay bool, answer BatchAnswer, tun string) (string, bool) {
 	if answer.Err != nil {
 		return refusal(answer.Err), !underlay && !errors.Is(answer.Err, syscall.EHOSTUNREACH)
@@ -240,7 +314,7 @@ func judgeLookup(underlay bool, answer BatchAnswer, tun string) (string, bool) {
 	if underlay {
 		return text, onTun && route.Table != uint32(schema.TableLocal)
 	}
-	return text, !onTun
+	return text, !onTun || route.Type == "local" && !route.Prefix.IsSingleIP()
 }
 
 // refusal is a lookup's error as text, its errno's where it carries one
@@ -312,20 +386,32 @@ func carvedAnswer(answer BatchAnswer, carve netip.Prefix, links, holders []strin
 	return false
 }
 
-// carvedAddress asks inside a carve-out at the first address past its network
-// address that no link of the host holds, since local answers a held address
-// ahead of every rule, and at that first address where the links hold every one
-func carvedAddress(prefix netip.Prefix, network NetworkState) netip.Addr {
-	first := prefix.Addr()
-	if !prefix.IsSingleIP() {
-		first = first.Next()
-	}
-	for address := first; address.IsValid() && prefix.Contains(address); address = address.Next() {
-		if linksHolding(address, network) == nil {
-			return address
+// carvedRanges gives a lookup inside the carve-out prefix the addresses it may
+// ask, in order: each past the network address that held leaves out, since
+// local answers a held address ahead of every rule, and then last, which is
+// asked where the host holds every one
+func carvedRanges(prefix netip.Prefix, held []egress.Range, last netip.Addr) []egress.Range {
+	return append(subtract([]egress.Range{hostRange(prefix)}, held), egress.Range{First: last, Last: last})
+}
+
+// carvedLast is the address a lookup inside the carve-out prefix asks where the
+// host holds every one: the first an up link of links holds, whose own local
+// route answers it, or else the first past the network address
+func carvedLast(prefix netip.Prefix, links []string, network NetworkState) netip.Addr {
+	hosts := hostRange(prefix)
+	last := hosts.First
+	found := false
+	for _, link := range slices.Concat(network.IPv4.Links, network.IPv6.Links) {
+		if !slices.Contains(links, link.Name) {
+			continue
+		}
+		for _, address := range prefixAddresses(link.Prefixes) {
+			if hosts.First.Compare(address) <= 0 && address.Compare(hosts.Last) <= 0 && (!found || address.Less(last)) {
+				last, found = address, true
+			}
 		}
 	}
-	return first
+	return last
 }
 
 // linksHolding is each link of the host that holds address itself
@@ -339,37 +425,67 @@ func linksHolding(address netip.Addr, network NetworkState) []string {
 	return out
 }
 
-// lookupAddress asks outside every assigned prefix and every carve-out where
-// prefix has room, since local answers an assigned address ahead of every rule
-// and main the rest of an assigned prefix, with forwarding on IPv6 local holds
-// the subnet-router anycast address of each assigned prefix too, and a
-// carve-out, which a pass asks apart, is a link of the host's own that its
-// route answers outside the mesh. A prefix whose every address is carved or
-// assigned itself asks none
-func lookupAddress(prefix netip.Prefix, assigned, carved []netip.Prefix) (netip.Addr, bool) {
-	first := prefix.Addr()
-	if !prefix.IsSingleIP() {
-		first = first.Next()
+func prefixAddresses(prefixes []netip.Prefix) []netip.Addr {
+	out := make([]netip.Addr, len(prefixes))
+	for i, prefix := range prefixes {
+		out[i] = prefix.Addr()
 	}
-	outside := slices.Concat(assigned, carved)
-	for address := first; address.IsValid() && prefix.Contains(address); {
-		at := slices.IndexFunc(outside, func(held netip.Prefix) bool { return held.Contains(address) })
-		if at < 0 {
-			return address, true
-		}
-		address = lastAddress(outside[at]).Next()
+	return out
+}
+
+// addressRanges is addresses in Union form
+func addressRanges(addresses []netip.Addr) []egress.Range {
+	ranges := make([]egress.Range, len(addresses))
+	for i, address := range addresses {
+		ranges[i] = egress.Range{First: address, Last: address}
 	}
-	for address := first; address.IsValid() && prefix.Contains(address); {
-		if at := slices.IndexFunc(carved, func(carveOut netip.Prefix) bool { return carveOut.Contains(address) }); at >= 0 {
-			address = lastAddress(carved[at]).Next()
-			continue
-		}
-		if !slices.ContainsFunc(assigned, func(held netip.Prefix) bool { return held.Addr() == address }) {
-			return address, true
-		}
-		address = address.Next()
+	return egress.Union(ranges)
+}
+
+// pastAssigned gives the ranges lookupRanges leaves out, in Union form so that
+// a pass sorts them once: single holds each carve-out, each address held and
+// each address cap.table assigns, without the rest of its prefix, and wide the
+// whole of each prefix cap.table assigns too
+func pastAssigned(assigned []netip.Prefix, held []egress.Range, carved []netip.Prefix) (wide, single []egress.Range) {
+	single = egress.Union(slices.Concat(held, addressRanges(prefixAddresses(assigned)), Ranges(carved)))
+	return egress.Union(slices.Concat(single, Ranges(assigned))), single
+}
+
+// lookupRanges gives a lookup inside the overlay prefix the addresses it may
+// ask, in order. Those outside every assigned prefix and every carve-out are
+// first, since local answers an assigned address ahead of every rule and main
+// the rest of an assigned prefix, with forwarding on IPv6 local holds the
+// subnet-router anycast address of each assigned prefix too, and a carve-out,
+// which a pass asks apart, is a link of the host's own that its route answers
+// outside the mesh. Those wide alone leaves out follow, and the network address
+// is last, since a local route may still hold it. A prefix whose every address
+// single leaves out has none
+func lookupRanges(prefix netip.Prefix, wide, single []egress.Range) []egress.Range {
+	hosts := []egress.Range{hostRange(prefix)}
+	outside := subtract(hosts, wide)
+	ranges := slices.Concat(outside, subtract(subtract(hosts, single), outside))
+	if prefix.IsSingleIP() {
+		return ranges
 	}
-	return netip.Addr{}, false
+	return append(ranges, subtract([]egress.Range{{First: prefix.Addr(), Last: prefix.Addr()}}, single)...)
+}
+
+// nextAddress takes the first address off ranges, which it writes to
+func nextAddress(ranges []egress.Range) (netip.Addr, []egress.Range) {
+	address := ranges[0].First
+	if address == ranges[0].Last {
+		return address, ranges[1:]
+	}
+	ranges[0].First = address.Next()
+	return address, ranges
+}
+
+// hostRange is prefix past its network address, or prefix where it is one address
+func hostRange(prefix netip.Prefix) egress.Range {
+	if prefix.IsSingleIP() {
+		return egress.Range{First: prefix.Addr(), Last: prefix.Addr()}
+	}
+	return egress.Range{First: prefix.Addr().Next(), Last: lastAddress(prefix)}
 }
 
 func lastAddress(p netip.Prefix) netip.Addr {
