@@ -47,10 +47,12 @@ func WatchNetwork(_ Host, mesh string, _ Watcher) (*NetworkWatch, error) {
 // watchGroups are the rtnetlink groups whose notifications can move what hostReader reads
 const watchGroups = unix.RTMGRP_LINK | unix.RTMGRP_IPV4_IFADDR | unix.RTMGRP_IPV6_IFADDR | unix.RTMGRP_IPV4_ROUTE | unix.RTMGRP_IPV6_ROUTE
 
-// hostWakes takes a notification that can change what hostReader reads
+// hostWakes takes a notification that can change what hostReader reads of the links, their addresses and main's default
 // a route outside main, which holds the reconciler's own table whenever that is another one, and anything on the mesh's device never wakes it
-// nor does a route that is no default, since the read looks at no other and main may hold a full table
+// nor does a route of main that is no default, since the read takes no other route of main and main may hold a full table
 // a main default with a hop that does not read wakes it, since that hop may name any device
+// the local routes each read takes for the IPv6 addresses of links that are down wake nothing either, so a change of one
+// alone shows at the next read, which another notification or the sweep starts
 func hostWakes(mesh uint32) func(netlink.Message) bool {
 	return func(message netlink.Message) bool {
 		switch message.Kind {
@@ -83,7 +85,7 @@ func (h hostReader) read() (NetworkState, error) {
 	if err != nil {
 		return NetworkState{}, fmt.Errorf("kernel: dump links: %w", err)
 	}
-	up := upLinks(links, h.mesh)
+	up, down := linkStates(links, h.mesh)
 	var state NetworkState
 	for _, family := range []struct {
 		af  uint8
@@ -105,23 +107,57 @@ func (h hostReader) read() (NetworkState, error) {
 		family.out.Links = upAddresses(addresses, family.af, up)
 		family.out.Addresses = linkAddresses(family.out.Links)
 		family.out.Default = upDefault(routes, family.af, up, h.mesh)
+		family.out.Down = linkAddresses(upAddresses(addresses, family.af, down))
+		if family.af == unix.AF_INET6 && len(family.out.Down) > 0 {
+			body = make([]byte, unix.SizeofRtMsg)
+			body[0] = family.af
+			local, err := h.conn.execute(unix.RTM_GETROUTE, unix.NLM_F_DUMP, netlink.PutAttrU32(body, unix.RTA_TABLE, unix.RT_TABLE_LOCAL))
+			if err != nil && !errors.Is(err, unix.ENOENT) {
+				return NetworkState{}, fmt.Errorf("kernel: dump the local table: %w", err)
+			}
+			held := localHosts(local)
+			family.out.Down = slices.DeleteFunc(family.out.Down, func(address netip.Addr) bool { return !held[address] })
+		}
 	}
 	return state, nil
 }
 
-// upLinks names every link of a link dump that is up, the mesh's device left out
-func upLinks(replies []netlink.Message, mesh uint32) map[uint32]string {
-	up := make(map[uint32]string)
+// localHosts is each address an IPv6 dump of the local table holds a local route of alone
+// keep_addr_on_down keeps an address past its link going down without that route (addrconf_ifdown), and nodad keeps it ready
+func localHosts(replies []netlink.Message) map[netip.Addr]bool {
+	held := make(map[netip.Addr]bool)
+	for _, reply := range replies {
+		if reply.Kind != unix.RTM_NEWROUTE || len(reply.Data) < unix.SizeofRtMsg || reply.Data[0] != unix.AF_INET6 || reply.Data[1] != 128 ||
+			reply.Data[7] != unix.RTN_LOCAL || notificationTable(reply) != unix.RT_TABLE_LOCAL {
+			continue
+		}
+		for attr, value := range reply.Attributes(unix.SizeofRtMsg) {
+			if address, ok := addressFromBytes(value); attr == unix.RTA_DST && ok {
+				held[address] = true
+			}
+		}
+	}
+	return held
+}
+
+// linkStates names every link of a link dump but the mesh's device, those that are up in up and the rest in down
+func linkStates(replies []netlink.Message, mesh uint32) (up, down map[uint32]string) {
+	up, down = make(map[uint32]string), make(map[uint32]string)
 	for _, reply := range replies {
 		if reply.Kind != unix.RTM_NEWLINK || len(reply.Data) < unix.SizeofIfInfomsg {
 			continue
 		}
 		link := decodeLink(reply)
-		if binary.NativeEndian.Uint32(reply.Data[8:])&unix.IFF_UP != 0 && outsideMesh(link.index, mesh) {
+		if !outsideMesh(link.index, mesh) {
+			continue
+		}
+		if binary.NativeEndian.Uint32(reply.Data[8:])&unix.IFF_UP != 0 {
 			up[link.index] = link.name
+		} else {
+			down[link.index] = link.name
 		}
 	}
-	return up
+	return up, down
 }
 
 // upAddresses is each link in up with every global unicast address of one family an address dump holds on it, under the length ifa_prefixlen gives,
