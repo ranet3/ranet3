@@ -88,7 +88,8 @@ func TestSessionBeingReplacedIsJudgedAndWaitedFor(t *testing.T) {
 }
 
 // a sweep that refuses a session that left the live ones before it, whichever way, returns only once its close has returned and its receive has handed off its last delivery
-// it does so where it begins once the close has returned as well, and the set holds the session no longer than serveSession runs it
+// it does so where it begins once the close has returned as well, and in whichever order the two end, as either alone would hide that nothing waits for the other
+// and the set holds the session no longer than serveSession runs it
 func TestSweepWaitsForASessionThatLeftBeforeIt(t *testing.T) {
 	const path = "example/adopted:0@0"
 	for _, test := range []struct {
@@ -103,7 +104,7 @@ func TestSweepWaitsForASessionThatLeftBeforeIt(t *testing.T) {
 		{"a redial", func(set *sessionSet, _ *ike.Session) { set.closeMatching("", true) }},
 		{"a dropped dialer", func(set *sessionSet, sess *ike.Session) { set.closeHeld(path, sess) }},
 	} {
-		waits := func(t *testing.T, afterClose bool) {
+		waits := func(t *testing.T, afterClose, receiveFirst bool) {
 			set, _ := revokingSet()
 			set.trust = adoptedTrust{refuseAll}
 			left := &ike.Session{}
@@ -143,14 +144,19 @@ func TestSweepWaitsForASessionThatLeftBeforeIt(t *testing.T) {
 				defer close(answered)
 				set.publishAndRevoke(func() { set.trust = refuseAll })
 			})
-			for _, still := range []struct {
+			ends := []struct {
 				name string
 				end  func()
-			}{{"close", closed}, {"receive", received}} {
+			}{{"close", closed}, {"receive", received}}
+			if receiveFirst {
+				slices.Reverse(ends)
+			}
+			for _, still := range ends {
+				settle(t)
 				select {
 				case <-answered:
 					t.Fatalf("the sweep returned with the session's %s still to end", still.name)
-				case <-time.After(sweepHeld):
+				default:
 				}
 				still.end()
 			}
@@ -168,8 +174,9 @@ func TestSweepWaitsForASessionThatLeftBeforeIt(t *testing.T) {
 				}
 			}
 		}
-		t.Run(test.name, func(t *testing.T) { waits(t, false) })
-		t.Run(test.name+" before the sweep", func(t *testing.T) { waits(t, true) })
+		t.Run(test.name, func(t *testing.T) { waits(t, false, false) })
+		t.Run(test.name+" whose receive ends first", func(t *testing.T) { waits(t, false, true) })
+		t.Run(test.name+" before the sweep", func(t *testing.T) { waits(t, true, false) })
 	}
 }
 

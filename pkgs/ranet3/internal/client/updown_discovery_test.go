@@ -12,7 +12,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -28,9 +27,6 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/lan"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
-
-// discoveryQuiet outlasts the second between the first two queries of a link's burst, so a discovery left running sends within it
-const discoveryQuiet = 1500 * time.Millisecond
 
 // offMeshReason is the reason the views give for a discovery the file turns on while the node is off the mesh
 const offMeshReason = "this node is off the mesh"
@@ -236,6 +232,18 @@ func (n *discoveringNode) closed(t *testing.T, want string) {
 	}
 }
 
+// ended is closed for a node whose discovery does not run either, so no timer and no datagram can have it send later
+func (n *discoveringNode) ended(t *testing.T, want string) {
+	t.Helper()
+	settle(t)
+	for _, goroutine := range goroutines() {
+		if strings.Contains(goroutine, "(*discovery).run(") || strings.Contains(goroutine, "(*discovery).receive(") {
+			t.Errorf("discovery still runs:\n%s", goroutine)
+		}
+	}
+	n.closed(t, want)
+}
+
 // a node whose flag is there starts with no discovery: it opens no socket and sends nothing, and the view says why
 func TestStartFromTheDownFlagRunsNoDiscovery(t *testing.T) {
 	n := newDiscoveringNode(t, true)
@@ -247,11 +255,10 @@ func TestStartFromTheDownFlagRunsNoDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(t, n.loopbackNode)
-	time.Sleep(queuedWait)
+	n.ended(t, offMeshReason)
 	if got := n.traffic(); got != (discoveryTraffic{}) {
 		t.Errorf("the node started down with the discovery traffic %+v, want none", got)
 	}
-	n.closed(t, offMeshReason)
 }
 
 // once down has returned no query and no answer leaves, the peer discovery had learned is gone, and the event and the view say why
@@ -265,10 +272,10 @@ func TestDownStopsDiscovery(t *testing.T) {
 	written := capturedLog(t)
 	n.down(t)
 	returned := n.traffic()
-	n.closed(t, offMeshReason)
+	n.ended(t, offMeshReason)
 	// the socket it went to is closed, so the send itself can fail
 	_ = ask(13001)
-	time.Sleep(discoveryQuiet)
+	settle(t)
 	if got := n.traffic(); got != returned {
 		t.Errorf("discovery went from %+v to %+v after down had returned", returned, got)
 	}
@@ -301,7 +308,7 @@ func TestDownWaitsOutADiscoverySend(t *testing.T) {
 		_, err := n.client.Down(context.Background())
 		answered <- err
 	}()
-	waitFor(t, convergeBudget, "down to wait for discovery or to return", func() bool { return len(answered) > 0 || downWaitsForDiscovery(n.client) })
+	settle(t)
 	select {
 	case err := <-answered:
 		t.Fatalf("down returned %v with a query on its way out", err)
@@ -317,21 +324,6 @@ func TestDownWaitsOutADiscoverySend(t *testing.T) {
 		t.Fatal("down did not return once the query had left")
 	}
 	n.closed(t, offMeshReason)
-}
-
-// downWaitsForDiscovery reports whether a Down of c has canceled discovery's run and waits for it to return
-func downWaitsForDiscovery(c *Client) bool {
-	c.dialersMu.Lock()
-	canceled := c.discoveryRun == nil
-	c.dialersMu.Unlock()
-	stacks := make([]byte, stackDumpSize)
-	n := runtime.Stack(stacks, true)
-	for goroutine := range strings.SplitSeq(string(stacks[:n]), "\n\n") {
-		if canceled && strings.Contains(goroutine, " [chan receive") && strings.Contains(goroutine, "(*Client).syncRun") && strings.Contains(goroutine, "(*Client).Down") {
-			return true
-		}
-	}
-	return false
 }
 
 // withThird is the trust document c holds with a third node of the same organization in it
@@ -406,11 +398,10 @@ func TestNothingStartsDiscoveryWhileDown(t *testing.T) {
 			n.mu.Unlock()
 			before := n.traffic()
 			tc.move(t, n)
-			time.Sleep(queuedWait)
+			n.ended(t, offMeshReason)
 			if got := n.traffic(); got != before {
 				t.Errorf("%s took discovery on a node that is down from %+v to %+v", tc.name, before, got)
 			}
-			n.closed(t, offMeshReason)
 		})
 	}
 }
@@ -442,7 +433,7 @@ func TestRefusedUpStartsNoDiscovery(t *testing.T) {
 				}
 				admissions++
 				n.network.changes <- kernel.NetworkChange{At: time.Now()}
-				time.Sleep(queuedWait)
+				settle(t)
 				during = c.DebugDiscovery()
 				return tc.admit(flagOf(c))
 			}})
@@ -459,7 +450,7 @@ func TestRefusedUpStartsNoDiscovery(t *testing.T) {
 			if during.Enabled || during.Reason != offMeshReason {
 				t.Errorf("the admission found discovery at %+v, want it off for %q", during, offMeshReason)
 			}
-			n.closed(t, offMeshReason)
+			n.ended(t, offMeshReason)
 		})
 	}
 }
@@ -537,7 +528,7 @@ func TestDaemonEndClosesDiscoveryWithNoChange(t *testing.T) {
 		t.Errorf("the end of the daemon left the socket %v, the wire %v and %d links", d.socket, d.wire, len(d.links))
 	}
 	_ = ask(13001)
-	time.Sleep(queuedWait)
+	settle(t)
 	if got := n.traffic(); got != ended {
 		t.Errorf("discovery went from %+v to %+v after the daemon had ended", ended, got)
 	}
@@ -560,7 +551,7 @@ func TestDownAndUpLeaveDiscoveryTheFileTurnsOff(t *testing.T) {
 	if _, err := c.Up(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(queuedWait)
+	settle(t)
 	n.closed(t, "off")
 	if got := n.traffic(); got != (discoveryTraffic{}) {
 		t.Errorf("a discovery the file turns off has the traffic %+v", got)

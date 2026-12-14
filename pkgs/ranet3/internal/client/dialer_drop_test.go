@@ -152,16 +152,15 @@ func TestReloadTurningListenOffDeletesAnsweredSession(t *testing.T) {
 	outbound := *dialer.cfg
 	outbound.Link.Listen = false
 	setServingConfig(dialer.client, &outbound)
+	closing, release := make(chan *ike.Session, 1), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
 	responder.client.sessions.close = func(sess *ike.Session) {
-		// Give a receive loop ending with the responder time to close the mux before the Delete.
-		select {
-		case <-sess.Mux().Done():
-			t.Error("the answered session closed before its Delete")
-		case <-time.After(sweepHeld):
-		}
+		closing <- sess
+		<-release
 		closeSession(sess)
 	}
 	run(t, dialer, responder)
+	t.Cleanup(letGo)
 	waitFor(t, convergeBudget, "both ends to hold the answered session", func() bool {
 		held := responder.client.Sessions()
 		return len(held) == 1 && held[0].Role == "responder" && len(dialer.client.sessions.paths()) == 1
@@ -169,8 +168,27 @@ func TestReloadTurningListenOffDeletesAnsweredSession(t *testing.T) {
 	next := *responder.cfg
 	next.Link.Listen = false
 	writeConfig(t, responder.configPath, &next)
-	if err := responder.client.ReloadFrom(responder.configPath); err != nil {
-		t.Fatal(err)
+	reloaded := make(chan error, 1)
+	go func() { reloaded <- responder.client.ReloadFrom(responder.configPath) }()
+	var sess *ike.Session
+	select {
+	case sess = <-closing:
+	case <-time.After(convergeBudget):
+		t.Fatal("the reload closed no session")
+	}
+	// a receive loop that ended with the responder has closed the mux by then
+	settle(t)
+	if sess.Mux().IsClosed() {
+		t.Error("the answered session closed before its Delete")
+	}
+	letGo()
+	select {
+	case err := <-reloaded:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(convergeBudget):
+		t.Fatal("the reload did not return once the close had")
 	}
 	waitFor(t, convergeBudget, "the dialer to hear the responder's Delete", recordedWith(dialer, "ike.session.ended", "the peer deleted the IKE SA"))
 }
@@ -194,10 +212,11 @@ func TestReloadDroppingADialerWaitsForItsSessionsClose(t *testing.T) {
 	case <-time.After(convergeBudget):
 		t.Fatal("the reload closed no session of the dialer it stopped")
 	}
+	settle(t)
 	select {
 	case err := <-reloaded:
 		t.Fatalf("the reload returned while the close of its stopped dialer's session was still running: %v", err)
-	case <-time.After(sweepHeld):
+	default:
 	}
 	free.Do(func() { close(release) })
 	select {
@@ -207,6 +226,24 @@ func TestReloadDroppingADialerWaitsForItsSessionsClose(t *testing.T) {
 		}
 	case <-time.After(convergeBudget):
 		t.Fatal("the reload did not return once the close had")
+	}
+}
+
+// the drop of a dialer ends a session whose mux is open, and one that ended by itself just before keeps its own end
+func TestDropReportsOnlyTheEndItGave(t *testing.T) {
+	const path = "example/dropped:0@0"
+	for _, ended := range []bool{false, true} {
+		c, sess := closingClient(t), &ike.Session{}
+		c.sessions.close = func(*ike.Session) {}
+		c.sessions.ended = func(*ike.Session) bool { return ended }
+		if _, adopted := c.sessions.adoptPreferred(t, path, sess, true, nil); !adopted {
+			t.Fatal("the session was not adopted")
+		}
+		dialer, drop := context.WithCancel(c.ctx)
+		drop()
+		if got := c.tellDropped(dialer, path, sess); got == ended {
+			t.Errorf("the drop of a session that had ended %t reported its end as its own %t", ended, got)
+		}
 	}
 }
 
