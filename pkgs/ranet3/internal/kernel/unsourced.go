@@ -78,8 +78,12 @@ func (r *Reconciler) holdsTun(source netip.Prefix) bool {
 }
 
 // ownsAddressIn reports whether cap.table assigns an address inside source
+// that the tun's last listing holds, so a failed assignment leaves no send
+// with no source to an address the source does not serve
 func (r *Reconciler) ownsAddressIn(source netip.Prefix) bool {
-	return slices.ContainsFunc(r.addresses, func(address netip.Prefix) bool { return source.Contains(address.Addr()) })
+	return slices.ContainsFunc(r.addresses, func(address netip.Prefix) bool {
+		return source.Contains(address.Addr()) && slices.ContainsFunc(r.tun, func(held netip.Prefix) bool { return held.Addr() == address.Addr() })
+	})
 }
 
 // strays reports whether the tun holds an IPv6 address, link-local ones aside,

@@ -892,6 +892,24 @@ func TestPlatformHoldingNoSourceNamesAddressTheDefaultDoesNotTake(t *testing.T) 
 	}
 }
 
+// On that platform a default keeps its source while the address inside it fails to go on the tun, beside another address
+// of the tun's, and drops it once the address is there
+func TestPlatformHoldingNoSourceKeepsSourceUntilItsAddressIsHeld(t *testing.T) {
+	reconciler, table, fake := plainHarness(t, switchedTable(), ownedAddresses...)
+	fake.byHand(prefix("2001:db8:cc::1/128"), true)
+	fake.failAssign[ownedAddresses[1]] = errors.New("the link refuses the address")
+	table.Set(sourceS, ipv6Zero, learned)
+	pass(t, reconciler, "the failed assignment", true)
+	if got, want := countedHeld(fake, exitPassOverlay), []Route{learnedRoute(sourceS, ipv6Zero)}; !slices.Equal(got, want) {
+		t.Errorf("with the address refused the kernel holds %v of the routes that count, want %v", got, want)
+	}
+	delete(fake.failAssign, ownedAddresses[1])
+	pass(t, reconciler, "the assignment", false)
+	if got, want := countedHeld(fake, exitPassOverlay), []Route{learnedRoute(netip.Prefix{}, ipv6Zero)}; !slices.Equal(got, want) {
+		t.Errorf("with the address held the kernel holds %v of the routes that count, want %v", got, want)
+	}
+}
+
 // On that platform a source holding the unspecified address is judged at every destination, and a default from one that
 // holds another writer's address alone keeps its source, so the switch holds
 func TestPlatformHoldingNoSourceJudgesEveryDestination(t *testing.T) {
