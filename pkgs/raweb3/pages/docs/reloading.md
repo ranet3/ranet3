@@ -4,7 +4,7 @@
 title: "Reloading"
 description: "What a reload applies, how it can drop sessions, and what needs a restart."
 created: 2026-09-12
-updated: 2026-12-13
+updated: 2026-12-14
 order: 70
 ---
 
@@ -88,6 +88,15 @@ withdraws the policy after read-back. When both old and new keys exist, a
 different normalized sourced ID refuses the reload with
 `config: cap.table.sourced id changed, restart to apply`. An omitted ID and an
 equal explicit derived ID compare equal.
+
+A reload whose pass fails while the old or the new table has the key puts the
+old table back and compares what the kernel then holds with what it held before.
+Where the two differ the answer says the state `could not be restored`, the
+sourced state reads `failing` and no peer pair is admitted. The next pass that
+succeeds ends that, whatever the mesh or another program changed meanwhile. Only
+an address on the tun that was not there before the reload keeps it, IPv6
+link-local ones aside. Each pass names that address until it is off the tun, an
+accepted reload lists it in `cap.table.addresses`, or the daemon restarts.
 
 The [sourced mirror budget](design/limits.md#kernel-routes) is reserved from
 configuration alone. An over-budget load or reload fails with
