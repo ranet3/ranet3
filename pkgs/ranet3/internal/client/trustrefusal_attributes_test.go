@@ -267,8 +267,10 @@ func TestTrustDuplicateHostRefusalKeepsHeldAcrossOrganizations(t *testing.T) {
 	}{
 		{"ipv4", "192.0.2.4", "192.0.2.3"},
 		{"ipv6", "2001:db8::4", "2001:db8::3"},
+		{"ipv4", "192.0.2.64/27", "192.0.2.32/27"},
+		{"ipv6", "2001:db8:0:4::/64", "2001:db8:0:3::/64"},
 	} {
-		t.Run(tc.family, func(t *testing.T) {
+		t.Run(tc.taken, func(t *testing.T) {
 			f := localTrustFixtureOf(t)
 			before := f.writeStore(t, f.oldKey, f.first, f.firstProof, nil)
 			first, err := LoadTrust(f.cfg, f.dir, nil, nil, nil)
@@ -334,12 +336,16 @@ func TestTrustDuplicateHostRefusalKeepsHeldAcrossOrganizations(t *testing.T) {
 // duplicateHostOffer signs an offer allocating held to org-d/node-4 and then
 // re-signs it with taken in its place, which org-c/node-3 already holds
 func duplicateHostOffer(t *testing.T, f localTrustFixture, held, taken string) (valid, signed []byte) {
+	return hostOffer(t, f, held, taken, []trustdoc.HostAddress{{Address: held}})
+}
+
+func hostOffer(t *testing.T, f localTrustFixture, held, taken string, last []trustdoc.HostAddress) (valid, signed []byte) {
 	t.Helper()
 	offered := f.newProof.Payload
 	offered.Document.Nodes = slices.Clone(offered.Document.Nodes)
 	offered.Document.Nodes = append(offered.Document.Nodes,
 		trustdoc.Node{Name: "org-c/node-3", Endpoints: []trustdoc.Endpoint{}, Addresses: []trustdoc.HostAddress{{Address: taken}}},
-		trustdoc.Node{Name: "org-d/node-4", Endpoints: []trustdoc.Endpoint{}, Addresses: []trustdoc.HostAddress{{Address: held}}})
+		trustdoc.Node{Name: "org-d/node-4", Endpoints: []trustdoc.Endpoint{}, Addresses: last})
 	offered.Document.Overlay = []string{"192.0.2.0/24", "2001:db8::/48"}
 	valid, err := trustdoc.SignPayload(offered, f.newPrivate)
 	if err != nil {
@@ -380,5 +386,30 @@ func TestTrustDuplicateHostRefusedAtFirstStartNamesBothNodes(t *testing.T) {
 				t.Fatalf("a refused first start wrote the store: %v", err)
 			}
 		})
+	}
+}
+
+// an entry one node lists twice has one owner, so the refusal does not name a pair of nodes
+func TestTrustEntryTwiceOnOneNodeIsNoDuplicateOwner(t *testing.T) {
+	f := localTrustFixtureOf(t)
+	f.writeStore(t, f.oldKey, f.first, f.firstProof, nil)
+	first, err := LoadTrust(f.cfg, f.dir, nil, nil, nil)
+	if err != nil || first.Row != trustdoc.D3 {
+		t.Fatalf("held snapshot: %+v, %v", first, err)
+	}
+	f.cfg.Auth.Authority = append(f.cfg.Auth.Authority, base64.StdEncoding.EncodeToString(f.newKey.DER))
+	valid, _ := hostOffer(t, f, "192.0.2.4", "192.0.2.5", []trustdoc.HostAddress{{Address: "192.0.2.4"}, {Address: "192.0.2.6"}})
+	signed := signHostMutation(t, valid, f.newPrivate, "192.0.2.6", "192.0.2.4")
+	const refusal = `trust: signed payload: trust: node "org-d/node-4" lists address 192.0.2.4 twice`
+	if _, err := trustdoc.VerifySignedFile(signed, []trustdoc.AuthorityKey{f.newKey}); err == nil || err.Error() != refusal {
+		t.Fatalf("entry listed twice: %v, want %s", err, refusal)
+	}
+	if err := os.WriteFile(f.cfg.Auth.Trust, signed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := LoadTrust(f.cfg, f.dir, first.Record, first.Held, nil)
+	if err != nil || result.Row != trustdoc.D13 || result.Refused == nil || result.Refused.Reason != "not verified" ||
+		result.Refused.Family != "" || result.Refused.Owner != "" || result.Refused.Other != "" {
+		t.Fatalf("entry listed twice: row %s, refusal %+v, %v", result.Row, result.Refused, err)
 	}
 }

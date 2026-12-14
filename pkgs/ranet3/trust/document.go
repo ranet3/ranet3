@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"ranet3.com/pkgs/ranet3/identity"
@@ -26,18 +27,54 @@ type Node struct {
 	Name      string        `json:"name"`
 }
 
+// HostAddress is an overlay address or a masked range of them. Several nodes
+// may list the same one only where each marks it shared.
 type HostAddress struct {
 	Address string `json:"address" cbor:"1,keyasint"`
+	Shared  bool   `json:"shared,omitzero" cbor:"2,keyasint,omitempty"`
 }
 
-// DuplicateHostError identifies two nodes allocated the same host address.
+var errHostAddresses = fmt.Errorf("trust: document lists more than %d overlay addresses and ranges", MaxHostAddresses)
+
+// DuplicateHostError identifies two nodes allocated the same address or range,
+// an address as the prefix of its full length.
 type DuplicateHostError struct {
-	Address      netip.Addr
+	Entry        netip.Prefix
 	Owner, Other string
 }
 
 func (e *DuplicateHostError) Error() string {
-	return fmt.Sprintf("trust: overlay address %s is allocated to both %q and %q", e.Address, e.Owner, e.Other)
+	return fmt.Sprintf("trust: overlay %s is allocated to both %q and %q", hostText(e.Entry), e.Owner, e.Other)
+}
+
+func hostText(entry netip.Prefix) string {
+	if entry.IsSingleIP() {
+		return "address " + entry.Addr().String()
+	}
+	return "range " + entry.String()
+}
+
+func (h HostAddress) prefix() (netip.Prefix, error) {
+	if !strings.Contains(h.Address, "/") {
+		address, err := netip.ParseAddr(h.Address)
+		if err != nil || address.String() != h.Address || address.Zone() != "" || address.Is4In6() {
+			return netip.Prefix{}, fmt.Errorf("has address %q, which is not a canonical address", h.Address)
+		}
+		return netip.PrefixFrom(address, address.BitLen()), nil
+	}
+	entry, ok := canonicalPrefix(h.Address)
+	if !ok {
+		return netip.Prefix{}, fmt.Errorf("has range %q, which is not a canonical masked prefix", h.Address)
+	}
+	if entry.IsSingleIP() {
+		return netip.Prefix{}, fmt.Errorf("has range %q of one address, write %q", h.Address, entry.Addr())
+	}
+	return entry, nil
+}
+
+func canonicalPrefix(text string) (netip.Prefix, bool) {
+	prefix, err := netip.ParsePrefix(text)
+	return prefix, err == nil && prefix.String() == text && prefix.Masked() == prefix && !prefix.Addr().Is4In6()
 }
 
 type Endpoint struct {
@@ -48,26 +85,30 @@ type Endpoint struct {
 }
 
 func (d Document) Validate() error {
-	return d.validate(overlaySet.holds)
+	return d.validate(prefixTable[bool].longest)
 }
 
-type overlayLookup func(overlaySet, netip.Addr) (bool, int)
+type overlayLookup func(prefixTable[bool], netip.Prefix) (netip.Prefix, int, bool)
 
 func (d Document) validate(lookup overlayLookup) error {
 	if d.Nodes == nil || len(d.Nodes) > MaxEntries {
 		return fmt.Errorf("trust: nodes must be present and have at most %d entries", MaxEntries)
 	}
+	addresses := 0
+	for _, node := range d.Nodes {
+		addresses += len(node.Addresses)
+	}
+	if addresses > MaxHostAddresses {
+		return errHostAddresses
+	}
 	overlay, err := d.overlay()
 	if err != nil {
 		return err
 	}
-	var hostOwners map[netip.Addr]string
-	if overlay.prefixes != nil {
-		hostOwners = make(map[netip.Addr]string)
-	}
+	allocations := make(map[netip.Prefix]allocation, addresses)
 	names := make(map[string]bool, len(d.Nodes))
 	keyOwners := make(map[string]string)
-	for _, node := range d.Nodes {
+	for number, node := range d.Nodes {
 		if err := printable(node.Name); err != nil {
 			return fmt.Errorf("trust: node name: %w", err)
 		}
@@ -83,7 +124,7 @@ func (d Document) validate(lookup overlayLookup) error {
 			return fmt.Errorf("trust: duplicate node name %q under ASCII case folding", node.Name)
 		}
 		names[folded] = true
-		if err := node.validateAddresses(overlay, lookup, hostOwners); err != nil {
+		if err := d.validateAddresses(number, overlay, lookup, allocations); err != nil {
 			return err
 		}
 		if len(node.Keys) > int(MLDSA87) {
@@ -144,13 +185,29 @@ func (d Document) validate(lookup overlayLookup) error {
 	return nil
 }
 
-// overlaySet holds the signed prefixes by family and length, so telling
-// whether any of them, overlapping ones included, holds an address costs one
-// probe for each length the address's family uses, whatever their number
-type overlaySet struct {
-	prefixes []netip.Prefix
-	held     map[netip.Prefix]bool
-	lengths  [2][]int
+// prefixTable holds prefixes by family and length, so finding the longest one
+// that contains an address or a range costs one probe for each length its
+// family uses, whatever their number
+type prefixTable[V any] struct {
+	held map[netip.Prefix]V
+	// lengths are those in use by family, the longest first
+	lengths [2][]int
+}
+
+func newPrefixTable[V any](held map[netip.Prefix]V) prefixTable[V] {
+	table := prefixTable[V]{held: held}
+	var used [2][129]bool
+	for prefix := range held {
+		used[familyIndex(prefix.Addr())][prefix.Bits()] = true
+	}
+	for family := range used {
+		for bits, present := range slices.Backward(used[family][:]) {
+			if present {
+				table.lengths[family] = append(table.lengths[family], bits)
+			}
+		}
+	}
+	return table
 }
 
 func familyIndex(address netip.Addr) int {
@@ -160,78 +217,82 @@ func familyIndex(address netip.Addr) int {
 	return 0
 }
 
-// holds reports whether a signed prefix contains address, and how many
-// prefixes it probed to tell
-func (s overlaySet) holds(address netip.Addr) (bool, int) {
-	lengths := s.lengths[familyIndex(address)]
-	for i, bits := range lengths {
+// longest returns the longest prefix that contains all of within, and how many
+// it probed to tell
+func (t prefixTable[V]) longest(within netip.Prefix) (netip.Prefix, int, bool) {
+	probes := 0
+	for _, bits := range t.lengths[familyIndex(within.Addr())] {
+		if bits > within.Bits() {
+			continue
+		}
+		probes++
 		// a length of a family never exceeds the width of its addresses
-		if prefix, _ := address.Prefix(bits); s.held[prefix] {
-			return true, i + 1
+		prefix, _ := within.Addr().Prefix(bits)
+		if _, ok := t.held[prefix]; ok {
+			return prefix, probes, true
 		}
 	}
-	return false, len(lengths)
+	return netip.Prefix{}, probes, false
 }
 
-func (d Document) overlay() (overlaySet, error) {
+func (d Document) overlay() (prefixTable[bool], error) {
 	if d.Overlay == nil {
-		return overlaySet{}, nil
+		return prefixTable[bool]{}, nil
 	}
 	if len(d.Overlay) == 0 || len(d.Overlay) > MaxEntries {
-		return overlaySet{}, fmt.Errorf("trust: overlay must be omitted or have between 1 and %d prefixes", MaxEntries)
+		return prefixTable[bool]{}, fmt.Errorf("trust: overlay must be omitted or have between 1 and %d prefixes", MaxEntries)
 	}
-	set := overlaySet{prefixes: make([]netip.Prefix, 0, len(d.Overlay)), held: make(map[netip.Prefix]bool, len(d.Overlay))}
-	var used [2][129]bool
+	held := make(map[netip.Prefix]bool, len(d.Overlay))
 	for _, text := range d.Overlay {
-		prefix, err := netip.ParsePrefix(text)
-		if err != nil || prefix.String() != text || prefix.Masked() != prefix || prefix.Addr().Is4In6() {
-			return overlaySet{}, fmt.Errorf("trust: overlay prefix %q is not a canonical prefix", text)
+		prefix, ok := canonicalPrefix(text)
+		if !ok {
+			return prefixTable[bool]{}, fmt.Errorf("trust: overlay prefix %q is not a canonical prefix", text)
 		}
-		if set.held[prefix] {
-			return overlaySet{}, fmt.Errorf("trust: overlay prefix %q is written twice", text)
+		if held[prefix] {
+			return prefixTable[bool]{}, fmt.Errorf("trust: overlay prefix %q is written twice", text)
 		}
-		set.held[prefix] = true
-		set.prefixes = append(set.prefixes, prefix)
-		used[familyIndex(prefix.Addr())][prefix.Bits()] = true
+		held[prefix] = true
 	}
-	for family := range used {
-		for bits, present := range used[family] {
-			if present {
-				set.lengths[family] = append(set.lengths[family], bits)
-			}
-		}
-	}
-	return set, nil
+	return newPrefixTable(held), nil
 }
 
-func (n Node) validateAddresses(overlay overlaySet, lookup overlayLookup, owners map[netip.Addr]string) error {
-	if n.Addresses == nil {
+// allocation names by their place in the document the first and the latest
+// node to list an entry
+type allocation struct {
+	first, latest int
+	shared        bool
+}
+
+func (d Document) validateAddresses(number int, overlay prefixTable[bool], lookup overlayLookup, allocations map[netip.Prefix]allocation) error {
+	node := d.Nodes[number]
+	if node.Addresses == nil {
 		return nil
 	}
-	if len(n.Addresses) == 0 {
-		return fmt.Errorf("trust: node %q must omit addresses or list at least one", n.Name)
+	if len(node.Addresses) == 0 {
+		return fmt.Errorf("trust: node %q must omit addresses or list at least one", node.Name)
 	}
-	if overlay.prefixes == nil {
-		return fmt.Errorf("trust: node %q has addresses in a document that signs no overlay", n.Name)
+	if overlay.held == nil {
+		return fmt.Errorf("trust: node %q has addresses in a document that signs no overlay", node.Name)
 	}
-	var families [2]bool
-	for _, entry := range n.Addresses {
-		address, err := netip.ParseAddr(entry.Address)
-		if err != nil || address.String() != entry.Address || address.Zone() != "" || address.Is4In6() {
-			return fmt.Errorf("trust: node %q has address %q, which is not a canonical address", n.Name, entry.Address)
+	for _, host := range node.Addresses {
+		entry, err := host.prefix()
+		if err != nil {
+			return fmt.Errorf("trust: node %q %w", node.Name, err)
 		}
-		family := familyIndex(address)
-		if families[family] {
-			return fmt.Errorf("trust: node %q has two addresses of one family", n.Name)
+		if _, _, ok := lookup(overlay, entry); !ok {
+			return fmt.Errorf("trust: node %q has %s, which no signed overlay prefix contains", node.Name, hostText(entry))
 		}
-		families[family] = true
-		if held, _ := lookup(overlay, address); !held {
-			return fmt.Errorf("trust: node %q has address %s outside the signed overlay", n.Name, address)
+		listed, again := allocations[entry]
+		switch {
+		case !again:
+			listed = allocation{first: number, shared: host.Shared}
+		case listed.latest == number:
+			return fmt.Errorf("trust: node %q lists %s twice", node.Name, hostText(entry))
+		case !listed.shared || !host.Shared:
+			return &DuplicateHostError{Entry: entry, Owner: d.Nodes[listed.first].Name, Other: node.Name}
 		}
-		if owner, held := owners[address]; held {
-			return &DuplicateHostError{Address: address, Owner: owner, Other: n.Name}
-		}
-		owners[address] = n.Name
+		listed.latest = number
+		allocations[entry] = listed
 	}
 	return nil
 }

@@ -18,7 +18,12 @@ import (
 
 func indexKey(t *testing.T) string {
 	t.Helper()
-	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x37}, ed25519.SeedSize))
+	return seededNodeKey(t, 0x37)
+}
+
+func seededNodeKey(t *testing.T, seed byte) string {
+	t.Helper()
+	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, ed25519.SeedSize))
 	der, err := x509.MarshalPKIXPublicKey(private.Public())
 	if err != nil {
 		t.Fatal(err)
@@ -215,7 +220,7 @@ func TestIndexAttestationIsImmutableAcrossSuccessorBuild(t *testing.T) {
 	}()
 	for range 1000 {
 		owner, ok := first.Owner(address)
-		if !ok || owner != id || !first.Attests(id, address) || !slices.Equal(first.Addresses(id), []netip.Addr{address}) {
+		if !ok || owner != id || !first.Attests(id, address) || !slices.Equal(first.Addresses(id), []netip.Prefix{netip.PrefixFrom(address, address.BitLen())}) {
 			t.Fatal("building a successor changed the held attestation")
 		}
 	}

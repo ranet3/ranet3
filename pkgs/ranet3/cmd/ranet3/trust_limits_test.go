@@ -20,9 +20,10 @@ func TestTrustSigningEntryLimits(t *testing.T) {
 	if _, _, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--out", parent, input); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"nodes", "endpoints"} {
+	for field, limit := range map[string]int{"nodes": trust.MaxEntries, "endpoints": trust.MaxEntries, "addresses": trust.MaxHostAddresses} {
 		var body strings.Builder
-		if field == "nodes" {
+		switch field {
+		case "nodes":
 			body.WriteString(`{"nodes":[`)
 			for i := range trust.MaxEntries + 1 {
 				if i > 0 {
@@ -31,7 +32,16 @@ func TestTrustSigningEntryLimits(t *testing.T) {
 				fmt.Fprintf(&body, `{"endpoints":[],"name":"example/n%d"}`, i)
 			}
 			body.WriteString(`]}`)
-		} else {
+		case "addresses":
+			body.WriteString(`{"nodes":[{"addresses":[`)
+			for i := range trust.MaxHostAddresses + 1 {
+				if i > 0 {
+					body.WriteByte(',')
+				}
+				fmt.Fprintf(&body, `{"address":"2001:db8::%x:%x"}`, i>>16+1, i&0xffff+1)
+			}
+			body.WriteString(`],"endpoints":[],"name":"example/gateway"}],"overlay":["2001:db8::/48"]}`)
+		case "endpoints":
 			body.WriteString(`{"nodes":[{"endpoints":[`)
 			for i := range trust.MaxEntries + 1 {
 				if i > 0 {
@@ -51,8 +61,8 @@ func TestTrustSigningEntryLimits(t *testing.T) {
 				args = append(args, "--previous", parent)
 			}
 			out, stderr, err := runTrustAtPublisher(paths, append(args, input)...)
-			if err == nil || out != "" || !strings.Contains(stderr, "131072") {
-				t.Fatalf("%s accepted %d %s: stdout %q, stderr %q, error %v", verb, trust.MaxEntries+1, field, out, stderr, err)
+			if err == nil || out != "" || !strings.Contains(stderr, fmt.Sprint(limit)) {
+				t.Fatalf("%s accepted %d %s: stdout %q, stderr %q, error %v", verb, limit+1, field, out, stderr, err)
 			}
 			if _, err := os.Lstat(output); !os.IsNotExist(err) {
 				t.Fatalf("%s published over-limit %s: %v", verb, field, err)

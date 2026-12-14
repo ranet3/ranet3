@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"hegel.dev/go/hegel"
@@ -21,6 +22,12 @@ func TestDocumentCBORProperty(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		count := hegel.Draw(ht, pbt.Spanning(0, 4))
 		document := Document{Nodes: make([]Node, 0, count)}
+		overlay := pbt.Subset(ht, modelPrefixes, 0, len(modelPrefixes))
+		for _, prefix := range overlay {
+			document.Overlay = append(document.Overlay, prefix.text)
+		}
+		entries := slices.DeleteFunc(modelCanonical(), func(l modelLiteral) bool { return !modelInside(overlay, l) })
+		marks := map[string]bool{}
 		for n := range count {
 			endpointCount := hegel.Draw(ht, pbt.Spanning(0, 4))
 			node := Node{Name: fmt.Sprintf("example/node%d", n), Endpoints: make([]Endpoint, 0, endpointCount)}
@@ -36,6 +43,17 @@ func TestDocumentCBORProperty(t *testing.T) {
 					endpoint.Address = new("192.0.2.1")
 				}
 				node.Endpoints = append(node.Endpoints, endpoint)
+			}
+			for _, entry := range pbt.Subset(ht, entries, 0, 4) {
+				shared, listed := marks[entry.text]
+				if listed && !shared {
+					continue
+				}
+				if !listed {
+					shared = hegel.Draw(ht, pbt.Spanning(0, 1)) == 1
+					marks[entry.text] = shared
+				}
+				node.Addresses = append(node.Addresses, HostAddress{Address: entry.text, Shared: shared})
 			}
 			document.Nodes = append(document.Nodes, node)
 		}

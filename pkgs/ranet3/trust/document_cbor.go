@@ -15,6 +15,29 @@ type cborDocument struct {
 	Overlay []string   `cbor:"2,keyasint,omitempty"`
 }
 
+// UnmarshalCBOR refuses too many addresses before it decodes one, since the
+// decoder bounds the list of each node and not their sum. Counting into empty
+// structs takes no memory for an entry.
+func (d *cborDocument) UnmarshalCBOR(data []byte) error {
+	var counted struct {
+		Nodes []struct {
+			Addresses []struct{} `cbor:"4,keyasint"`
+		} `cbor:"1,keyasint"`
+	}
+	if err := countCBOR.Unmarshal(data, &counted); err != nil {
+		return err
+	}
+	addresses := 0
+	for _, node := range counted.Nodes {
+		addresses += len(node.Addresses)
+	}
+	if addresses > MaxHostAddresses {
+		return errHostAddresses
+	}
+	type members cborDocument
+	return decodeCBOR.Unmarshal(data, (*members)(d))
+}
+
 type cborNode struct {
 	Name      string        `cbor:"1,keyasint"`
 	Key       []byte        `cbor:"2,keyasint,omitempty"`

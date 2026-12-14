@@ -30,7 +30,18 @@ func ReadJSON(body []byte) (Document, error) {
 		}
 	}
 	var document Document
-	if err := jsonv2.Unmarshal(body, &document, jsonv2.RejectUnknownMembers(true)); err != nil {
+	addresses := 0
+	// the decoder has no bound of its own, so each address is counted before it is decoded
+	counted := jsonv2.UnmarshalFromFunc(func(*jsontext.Decoder, *HostAddress) error {
+		if addresses++; addresses > MaxHostAddresses {
+			return errHostAddresses
+		}
+		return errors.ErrUnsupported
+	})
+	if err := jsonv2.Unmarshal(body, &document, jsonv2.RejectUnknownMembers(true), jsonv2.WithUnmarshalers(counted)); err != nil {
+		if errors.Is(err, errHostAddresses) {
+			return Document{}, errHostAddresses
+		}
 		return Document{}, fmt.Errorf("trust: parse JSON: %w", err)
 	}
 	if err := document.Validate(); err != nil {

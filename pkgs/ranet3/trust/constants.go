@@ -9,6 +9,7 @@ const (
 	MaxConflictBytes     = 2*MaxStoreBytes + 16
 	MaxJSONBytes         = 256 << 20
 	MaxEntries           = 131072
+	MaxHostAddresses     = 2 * MaxEntries
 	MaxHeight            = 1<<53 - 1
 	maxAuthorityPEMBytes = 64 << 10 // Whole signing-key file cap before parsing, above unpadded PKCS8 PEMs for every key type.
 	algorithmEd25519     = -19

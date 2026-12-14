@@ -37,7 +37,7 @@ func FuzzSignedFile(f *testing.F) {
 	f.Add([]byte{0xd2, 0x84})
 	f.Add(file)
 	hostPayload := payload
-	hostPayload.Document = Document{Nodes: []Node{{Name: "unit/n", Endpoints: []Endpoint{}, Addresses: []HostAddress{{Address: "192.0.2.1"}}}}, Overlay: []string{"192.0.2.0/24"}}
+	hostPayload.Document = Document{Nodes: []Node{{Name: "unit/n", Endpoints: []Endpoint{}, Addresses: []HostAddress{{Address: "192.0.2.1"}, {Address: "192.0.2.0/25"}, {Address: "192.0.2.2", Shared: true}}}}, Overlay: []string{"192.0.2.0/24"}}
 	hostFile, err := SignPayload(hostPayload, private)
 	if err != nil {
 		f.Fatal(err)

@@ -71,8 +71,6 @@ func TestDocumentHostRefusals(t *testing.T) {
 		"leading zero":         strings.Replace(good, `"192.0.2.1"`, `"192.0.2.01"`, 1),
 		"uppercase":            strings.Replace(good, `"2001:db8::1"`, `"2001:DB8::1"`, 1),
 		"uncompressed":         strings.Replace(good, `"2001:db8::1"`, `"2001:db8:0:0:0:0:0:1"`, 1),
-		"repeated family":      strings.Replace(good, `"2001:db8::1"`, `"192.0.2.2"`, 1),
-		"three addresses":      strings.Replace(good, `{"address":"2001:db8::1"}`, `{"address":"2001:db8::1"},{"address":"192.0.2.2"}`, 1),
 		"empty addresses":      strings.Replace(good, `[{"address":"192.0.2.1"},{"address":"2001:db8::1"}]`, `[]`, 1),
 		"another member":       strings.Replace(good, `{"address":"192.0.2.1"}`, `{"address":"192.0.2.1","family":"ip4"}`, 1),
 		"missing address":      strings.Replace(good, `{"address":"192.0.2.1"}`, `{}`, 1),
@@ -101,7 +99,7 @@ func TestDocumentDuplicateHostAcrossOrganizations(t *testing.T) {
 			{Name: owners[1], Endpoints: []Endpoint{}, Addresses: []HostAddress{{Address: "2001:db8::1"}}},
 		}}
 		var duplicate *DuplicateHostError
-		if err := document.Validate(); !errors.As(err, &duplicate) || duplicate.Address != netip.MustParseAddr("2001:db8::1") || duplicate.Owner != owners[0] || duplicate.Other != owners[1] {
+		if err := document.Validate(); !errors.As(err, &duplicate) || duplicate.Entry != netip.MustParsePrefix("2001:db8::1/128") || duplicate.Owner != owners[0] || duplicate.Other != owners[1] {
 			t.Fatalf("duplicate owner validation: %v", err)
 		}
 		if _, err := RenderJSON(document); err == nil {
@@ -128,7 +126,7 @@ func TestIndexHostOwnerAcrossOrganizations(t *testing.T) {
 		id := identity.MustParse(node.Name)
 		for _, host := range node.Addresses {
 			address := netip.MustParseAddr(host.Address)
-			if owner, ok := first.Owner(address); !ok || owner != id || !slices.Contains(first.Addresses(id), address) {
+			if owner, ok := first.Owner(address); !ok || owner != id || !slices.Contains(first.Addresses(id), netip.PrefixFrom(address, address.BitLen())) {
 				t.Fatalf("missing owner for %s", address)
 			}
 		}
@@ -149,11 +147,6 @@ func TestIndexHostOwnerAcrossOrganizations(t *testing.T) {
 	if owner, _ := next.Owner(address); owner != identity.MustParse("org-d/node-4") {
 		t.Fatal("successor did not move the owner")
 	}
-	hosts := first.Hosts()
-	hosts[address] = identity.MustParse("org-b/node-2")
-	if owner, _ := first.Owner(address); owner != identity.MustParse("org-c/node-3") {
-		t.Fatal("a returned host map changed the index")
-	}
 }
 
 func TestDocumentHostRefusedByOneCheck(t *testing.T) {
@@ -165,8 +158,8 @@ func TestDocumentHostRefusedByOneCheck(t *testing.T) {
 		{"mapped host under ::/0", "not a canonical address", []string{"::/0"}, "::ffff:192.0.2.10"},
 		{"mapped overlay beside its ipv4 prefix", "not a canonical prefix", []string{"192.0.2.0/24", "::ffff:192.0.2.0/120"}, "192.0.2.1"},
 		{"zoned host inside its prefix", "not a canonical address", []string{"2001:db8::/48"}, "2001:db8::1%eth0"},
-		{"ipv4 host written as prefix", "not a canonical address", []string{"192.0.2.0/24"}, "192.0.2.1/32"},
-		{"ipv6 host written as prefix", "not a canonical address", []string{"2001:db8::/48"}, "2001:db8::1/128"},
+		{"ipv4 host written as prefix", `write "192.0.2.1"`, []string{"192.0.2.0/24"}, "192.0.2.1/32"},
+		{"ipv6 host written as prefix", `write "2001:db8::1"`, []string{"2001:db8::/48"}, "2001:db8::1/128"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			document := Document{Overlay: tc.overlay, Nodes: []Node{{Name: "example/gateway", Endpoints: []Endpoint{}, Addresses: []HostAddress{{Address: tc.address}}}}}
@@ -236,7 +229,14 @@ func TestIndexOwnerMatchesExactAddressOnly(t *testing.T) {
 
 // Only the last prefix contains the allocated addresses.
 func TestOverlayLookupWorkIgnoresPrefixCount(t *testing.T) {
-	const prefixes, hosts = 8192, 8192
+	const hosts = 8192
+	for _, nodes := range []int{hosts, 1} {
+		t.Run(fmt.Sprintf("%d nodes", nodes), func(t *testing.T) { testOverlayLookupWork(t, nodes, hosts/nodes) })
+	}
+}
+
+func testOverlayLookupWork(t *testing.T, nodes, perNode int) {
+	const prefixes = 8192
 	var overlay []string
 	for bits := 20; bits <= 128; bits++ {
 		overlay = append(overlay, netip.PrefixFrom(netip.MustParseAddr("3fff::"), bits).String())
@@ -244,37 +244,43 @@ func TestOverlayLookupWorkIgnoresPrefixCount(t *testing.T) {
 	for i := range prefixes {
 		overlay = append(overlay, netip.PrefixFrom(netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 6: byte(i >> 8), 7: byte(i)}), 64).String())
 	}
-	document := Document{Overlay: overlay, Nodes: make([]Node, hosts)}
+	document := Document{Overlay: overlay, Nodes: make([]Node, nodes)}
 	lastPrefix := prefixes - 1
 	last := [16]byte{0x20, 0x01, 0x0d, 0xb8, 6: byte(lastPrefix >> 8), 7: byte(lastPrefix)}
 	for i := range document.Nodes {
-		address := last
-		address[14], address[15] = byte((i+1)>>8), byte(i+1)
-		document.Nodes[i] = Node{Name: fmt.Sprintf("example/n%d", i), Endpoints: []Endpoint{}, Addresses: []HostAddress{{Address: netip.AddrFrom16(address).String()}}}
+		node := &document.Nodes[i]
+		node.Name, node.Endpoints = fmt.Sprintf("example/n%d", i), []Endpoint{}
+		for j := range perNode {
+			address, host := last, i*perNode+j+1
+			address[14], address[15] = byte(host>>8), byte(host)
+			node.Addresses = append(node.Addresses, HostAddress{Address: netip.AddrFrom16(address).String()})
+		}
 	}
-	lookups := make(map[netip.Addr]int, hosts)
-	lookup := func(set overlaySet, address netip.Addr) (bool, int) {
-		lookups[address]++
-		held, probes := set.holds(address)
-		if limit := address.BitLen() + 1; probes < 1 || probes > limit {
+	lookups := make(map[netip.Prefix]int, nodes*perNode)
+	lookup := func(signed prefixTable[bool], entry netip.Prefix) (netip.Prefix, int, bool) {
+		lookups[entry]++
+		prefix, probes, ok := signed.longest(entry)
+		if limit := entry.Addr().BitLen() + 1; probes < 1 || probes > limit {
 			t.Fatalf("%d probes among %d prefixes, want 1 to %d", probes, len(overlay), limit)
 		}
-		return held, probes
+		return prefix, probes, ok
 	}
 	if err := document.validate(lookup); err != nil {
 		t.Fatal(err)
 	}
-	for i, node := range document.Nodes {
-		address := netip.MustParseAddr(node.Addresses[0].Address)
-		if got := lookups[address]; got != 1 {
-			t.Fatalf("address %d had %d overlay lookups, want 1", i, got)
+	if len(lookups) != nodes*perNode {
+		t.Fatalf("looked up %d addresses, want %d", len(lookups), nodes*perNode)
+	}
+	for address, got := range lookups {
+		if got != 1 {
+			t.Fatalf("%s had %d overlay lookups, want 1", address, got)
 		}
 	}
 
-	outside := netip.MustParseAddr("2001:db8:1::1")
+	outside := netip.MustParsePrefix("2001:db8:1::1/128")
 	document.Nodes = document.Nodes[:1]
-	document.Nodes[0].Addresses[0].Address = outside.String()
-	if err := document.validate(lookup); err == nil || !strings.Contains(err.Error(), "outside the signed overlay") {
+	document.Nodes[0].Addresses[0].Address = outside.Addr().String()
+	if err := document.validate(lookup); err == nil || !strings.Contains(err.Error(), "no signed overlay prefix contains") {
 		t.Fatalf("address outside the overlay: %v", err)
 	}
 	if got := lookups[outside]; got != 1 {

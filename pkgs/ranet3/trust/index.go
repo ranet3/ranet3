@@ -5,7 +5,6 @@ package trust
 
 import (
 	"fmt"
-	"maps"
 	"net/netip"
 	"slices"
 
@@ -19,14 +18,25 @@ type Index struct {
 	order    []identity.Identity
 	underlay []netip.Addr
 	overlay  []netip.Prefix
-	hosts    map[netip.Addr]identity.Identity
+	hosts    prefixTable[holding]
+	sharers  map[sharer]struct{}
 }
 
+// holding names who holds an entry, the place of its node in order, or for a
+// shared entry the number its nodes have in sharers.
+type holding struct {
+	number int32
+	shared bool
+}
+
+type sharer struct{ entry, node int32 }
+
 type indexedNode struct {
+	number    int32
 	key       DeviceVerifier
 	keys      map[DeviceAlgorithm]DeviceVerifier
 	targets   []Target
-	addresses []netip.Addr
+	addresses []netip.Prefix
 }
 
 // Target names one peer endpoint and carries its address for dialing.
@@ -43,20 +53,32 @@ func NewIndex(document Document) (*Index, error) {
 	for _, text := range document.Overlay {
 		overlay = append(overlay, netip.MustParsePrefix(text))
 	}
-	index := &Index{nodes: make(map[identity.Identity]indexedNode, len(document.Nodes)), order: make([]identity.Identity, 0, len(document.Nodes)), overlay: overlay}
-	for _, node := range document.Nodes {
+	index := &Index{nodes: make(map[identity.Identity]indexedNode, len(document.Nodes)), order: make([]identity.Identity, 0, len(document.Nodes)), overlay: overlay, sharers: make(map[sharer]struct{})}
+	hosts := make(map[netip.Prefix]holding)
+	var sharedEntries int32
+	for number, node := range document.Nodes {
 		id, err := identity.Parse(node.Name)
 		if err != nil {
 			return nil, fmt.Errorf("trust: index node: %w", err)
 		}
-		entry := indexedNode{}
+		entry := indexedNode{number: int32(number)}
 		for _, host := range node.Addresses {
-			address := netip.MustParseAddr(host.Address)
-			entry.addresses = append(entry.addresses, address)
-			if index.hosts == nil {
-				index.hosts = make(map[netip.Addr]identity.Identity)
+			prefix, err := host.prefix()
+			if err != nil {
+				return nil, fmt.Errorf("trust: index node %s: %w", id, err)
 			}
-			index.hosts[address] = id
+			entry.addresses = append(entry.addresses, prefix)
+			if !host.Shared {
+				hosts[prefix] = holding{number: entry.number}
+				continue
+			}
+			held, again := hosts[prefix]
+			if !again {
+				held = holding{number: sharedEntries, shared: true}
+				hosts[prefix] = held
+				sharedEntries++
+			}
+			index.sharers[sharer{entry: held.number, node: entry.number}] = struct{}{}
 		}
 		if node.Key != nil {
 			key, err := ParseNodeKey(*node.Key)
@@ -91,6 +113,7 @@ func NewIndex(document Document) (*Index, error) {
 		index.nodes[id] = entry
 		index.order = append(index.order, id)
 	}
+	index.hosts = newPrefixTable(hosts)
 	return index, nil
 }
 
@@ -161,31 +184,48 @@ func (x *Index) Nodes() []identity.Identity { return x.order }
 // Overlay returns the signed prefixes, nil if none were signed.
 func (x *Index) Overlay() []netip.Prefix { return x.overlay }
 
-// Addresses returns a node's allocated addresses in document order.
-func (x *Index) Addresses(id identity.Identity) []netip.Addr { return x.nodes[id.Node()].addresses }
+// Addresses returns a node's allocated addresses and ranges in document order,
+// an address as the prefix of its full length.
+func (x *Index) Addresses(id identity.Identity) []netip.Prefix { return x.nodes[id.Node()].addresses }
 
-// Owner returns the sole node allocated an address, when there is one.
-func (x *Index) Owner(address netip.Addr) (identity.Identity, bool) {
-	owner, ok := x.hosts[address]
-	return owner, ok
+// holder returns the longest entry that contains address, which alone decides
+// who holds it.
+func (x *Index) holder(address netip.Addr) (holding, bool) {
+	// a prefix drops the zone, and a mapped address is none of the IPv6 overlay's
+	if address.Zone() != "" || address.Is4In6() {
+		return holding{}, false
+	}
+	entry, _, ok := x.hosts.longest(netip.PrefixFrom(address, address.BitLen()))
+	return x.hosts.held[entry], ok
 }
 
-// Attests reports an allocation to an admitted keyed identity.
+// Owner returns the one node that holds an address, and none where the entry
+// that decides it is marked shared, however many nodes list that entry.
+func (x *Index) Owner(address netip.Addr) (identity.Identity, bool) {
+	held, ok := x.holder(address)
+	if !ok || held.shared {
+		return identity.Identity{}, false
+	}
+	return x.order[held.number], true
+}
+
+// Attests reports whether the node of an admitted keyed identity holds address,
+// alone or as one of those that share it.
 func (x *Index) Attests(id identity.Identity, address netip.Addr) bool {
-	owner, ok := x.Owner(address)
-	if !ok || owner != id.Node() {
+	held, ok := x.holder(address)
+	node, named := x.nodes[id.Node()]
+	if !ok || !named {
+		return false
+	}
+	if held.shared {
+		if _, shares := x.sharers[sharer{entry: held.number, node: node.number}]; !shares {
+			return false
+		}
+	} else if held.number != node.number {
 		return false
 	}
 	_, err := x.Keys(id)
 	return err == nil
-}
-
-// Hosts returns a copy of the signed address ownership table.
-func (x *Index) Hosts() map[netip.Addr]identity.Identity {
-	if x.hosts == nil {
-		return nil
-	}
-	return maps.Clone(x.hosts)
 }
 
 // Underlay returns only the literal addresses of endpoints that may be dialed.

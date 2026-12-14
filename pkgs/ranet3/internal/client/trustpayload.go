@@ -95,7 +95,7 @@ func (r *TrustResult) finishTrust(distributionPath, storePath string, absent boo
 			refused("configured file absent")
 		case r.duplicate != nil:
 			attrs["family"] = "ipv6"
-			if r.duplicate.Address.Is4() {
+			if r.duplicate.Entry.Addr().Is4() {
 				attrs["family"] = "ipv4"
 			}
 			attrs["owner"], attrs["other"] = r.duplicate.Owner, r.duplicate.Other

@@ -6,8 +6,11 @@
 package trust
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
+	"strings"
 	"testing"
 
 	"hegel.dev/go/hegel"
@@ -55,7 +58,49 @@ var (
 		{text: "2001:db8::1%eth0", bytes: modelV6([16]byte{0x20, 0x01, 0x0d, 0xb8, 15: 1})},
 		{text: "::ffff:192.0.2.1", bytes: modelV6([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 0, 2, 1})},
 	}
+
+	// 192.0.2.0/23 crosses the end of every IPv4 prefix above, and 2001:db8::/31 of every IPv6 one but ::/0
+	modelRanges = []modelLiteral{
+		{text: "192.0.2.0/24", canonical: true, bytes: modelV4(192, 0, 2, 0), bits: 24},
+		{text: "192.0.2.128/25", canonical: true, bytes: modelV4(192, 0, 2, 128), bits: 25},
+		{text: "192.0.2.128/30", canonical: true, bytes: modelV4(192, 0, 2, 128), bits: 30},
+		{text: "192.0.2.0/23", canonical: true, bytes: modelV4(192, 0, 2, 0), bits: 23},
+		{text: "2001:db8::/48", canonical: true, bytes: modelV6([16]byte{0x20, 0x01, 0x0d, 0xb8}), bits: 48},
+		{text: "2001:db8::/126", canonical: true, bytes: modelV6([16]byte{0x20, 0x01, 0x0d, 0xb8}), bits: 126},
+		{text: "2001:db8::/31", canonical: true, bytes: modelV6([16]byte{0x20, 0x01, 0x0d, 0xb8}), bits: 31},
+		{text: "192.0.2.1/24", bytes: modelV4(192, 0, 2, 1), bits: 24},
+		{text: "2001:DB8::/48", bytes: modelV6([16]byte{0x20, 0x01, 0x0d, 0xb8}), bits: 48},
+		{text: "2001:db8::1/128", bytes: modelV6([16]byte{0x20, 0x01, 0x0d, 0xb8, 15: 1}), bits: 128},
+	}
 )
+
+// width is the length of a literal's prefix, an address's being that of its family
+func (l modelLiteral) width() int {
+	if strings.Contains(l.text, "/") {
+		return l.bits
+	}
+	return 8 * len(l.bytes)
+}
+
+// modelEntry is one entry of a document under the model, which knows the nodes that list it by name
+type modelEntry struct {
+	modelLiteral
+	nodes  []string
+	shared bool
+}
+
+// modelHolder tries every entry and returns the longest that holds address, nil for none
+func modelHolder(entries []*modelEntry, address []byte) *modelEntry {
+	var longest *modelEntry
+	for _, entry := range entries {
+		prefix := entry.modelLiteral
+		prefix.bits = prefix.width()
+		if modelHolds(prefix, address) && (longest == nil || prefix.bits > longest.width()) {
+			longest = entry
+		}
+	}
+	return longest
+}
 
 // modelHolds compares the leading bits of a prefix and an address of one width
 func modelHolds(prefix modelLiteral, address []byte) bool {
@@ -71,42 +116,65 @@ func modelHolds(prefix modelLiteral, address []byte) bool {
 	return true
 }
 
+// modelInside reports whether one prefix of overlay holds all of entry
+func modelInside(overlay []modelLiteral, entry modelLiteral) bool {
+	return slices.ContainsFunc(overlay, func(prefix modelLiteral) bool {
+		return prefix.bits <= entry.width() && modelHolds(prefix, entry.bytes)
+	})
+}
+
+// modelCanonical is every address and range of the model a document takes as written
+func modelCanonical() []modelLiteral {
+	return slices.DeleteFunc(slices.Concat(modelHosts, modelRanges), func(l modelLiteral) bool { return !l.canonical })
+}
+
 func TestSignedHostOwnershipProperty(t *testing.T) {
+	literals, canonical := slices.Concat(modelHosts, modelRanges), modelCanonical()
 	pbt.Check(t, func(ht *hegel.T) {
 		document := Document{Nodes: []Node{}}
 		overlay := pbt.Subset(ht, modelPrefixes, 0, len(modelPrefixes))
-		if hegel.Draw(ht, pbt.Spanning(0, 3)) == 3 {
-			overlay = append(overlay, modelMappedPrefix)
+		drawn := literals
+		// half the documents hold nothing but canonical entries under the whole overlay, so many of them are valid
+		if hegel.Draw(ht, pbt.Spanning(0, 1)) == 1 {
+			overlay, drawn = modelPrefixes, canonical
+		} else if hegel.Draw(ht, pbt.Spanning(0, 3)) == 3 {
+			overlay = append(slices.Clone(overlay), modelMappedPrefix)
 		}
 		valid := true
 		for _, prefix := range overlay {
 			document.Overlay = append(document.Overlay, prefix.text)
 			valid = valid && prefix.canonical
 		}
-		owners := map[string]string{}
+		var entries []*modelEntry
 		for i := range hegel.Draw(ht, pbt.Spanning(1, 4)) {
 			name := fmt.Sprintf("org%d/node%d", i, i)
 			node := Node{Name: name, Endpoints: []Endpoint{}}
-			widths := map[int]bool{}
-			for range hegel.Draw(ht, pbt.Spanning(0, 3)) {
-				host := modelHosts[hegel.Draw(ht, pbt.Spanning(0, len(modelHosts)-1))]
-				node.Addresses = append(node.Addresses, HostAddress{Address: host.text})
-				inside := false
-				for _, prefix := range overlay {
-					inside = inside || modelHolds(prefix, host.bytes)
+			for range hegel.Draw(ht, pbt.Spanning(0, 5)) {
+				host := drawn[hegel.Draw(ht, hegel.Integers(0, len(drawn)-1))]
+				shared := hegel.Draw(ht, pbt.Spanning(0, 1)) == 1
+				node.Addresses = append(node.Addresses, HostAddress{Address: host.text, Shared: shared})
+				valid = valid && host.canonical && modelInside(overlay, host)
+				at := slices.IndexFunc(entries, func(entry *modelEntry) bool { return entry.text == host.text })
+				if at < 0 {
+					entries = append(entries, &modelEntry{host, []string{name}, shared})
+					continue
 				}
-				if !host.canonical || !inside || widths[len(host.bytes)] || owners[host.text] != "" {
-					valid = false
-				}
-				widths[len(host.bytes)] = true
-				owners[host.text] = name
+				valid = valid && shared && entries[at].shared && !slices.Contains(entries[at].nodes, name)
+				entries[at].nodes = append(entries[at].nodes, name)
 			}
 			document.Nodes = append(document.Nodes, node)
 		}
-		if err := document.Validate(); (err == nil) != valid {
+		err := document.Validate()
+		if (err == nil) != valid {
 			ht.Fatalf("validation %v, model valid %v", err, valid)
 		}
 		if !valid {
+			var duplicate *DuplicateHostError
+			if errors.As(err, &duplicate) && !slices.ContainsFunc(entries, func(entry *modelEntry) bool {
+				return duplicate.Owner != duplicate.Other && slices.Contains(entry.nodes, duplicate.Owner) && slices.Contains(entry.nodes, duplicate.Other)
+			}) {
+				ht.Fatalf("no entry is listed by the two nodes of %v", err)
+			}
 			return
 		}
 		index, err := NewIndex(document)
@@ -121,9 +189,11 @@ func TestSignedHostOwnershipProperty(t *testing.T) {
 			if err != nil {
 				continue
 			}
-			want := owners[host.text]
-			if !host.canonical {
-				want = owners[host.same]
+			want := ""
+			if host.canonical || host.same != "" {
+				if entry := modelHolder(entries, host.bytes); entry != nil && !entry.shared {
+					want = entry.nodes[0]
+				}
 			}
 			owner, has := index.Owner(query)
 			if has != (want != "") || has && owner != identity.MustParse(want) {
@@ -151,11 +221,13 @@ func TestSignedHostAttestationProperty(t *testing.T) {
 		{key: &ed25519, keys: []string{mldsa87}},
 	}
 	const nodes, serials = 4, 2
-	address := func(node, family int) netip.Addr {
-		if family == 0 {
-			return netip.AddrFrom4([4]byte{192, 0, 2, byte(node + 1)})
+	// each node may hold two addresses of each family
+	const slots = 4
+	address := func(node, slot int) netip.Addr {
+		if slot%2 == 0 {
+			return netip.AddrFrom4([4]byte{192, 0, 2, byte(slots*node + slot)})
 		}
-		return netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 15: byte(node + 1)})
+		return netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 15: byte(slots*node + slot)})
 	}
 	pbt.Check(t, func(ht *hegel.T) {
 		document := Document{Nodes: []Node{}, Overlay: []string{"192.0.2.0/24", "2001:db8::/48"}}
@@ -179,13 +251,13 @@ func TestSignedHostAttestationProperty(t *testing.T) {
 				}
 				node.Endpoints = append(node.Endpoints, endpoint)
 			}
-			for family := range 2 {
+			for slot := range slots {
 				if hegel.Draw(ht, pbt.Spanning(0, 1)) == 0 {
 					continue
 				}
-				node.Addresses = append(node.Addresses, HostAddress{Address: address(i, family).String()})
+				node.Addresses = append(node.Addresses, HostAddress{Address: address(i, slot).String()})
 				for _, id := range admitted {
-					want[pair{id, address(i, family)}] = enrolled.key != nil || len(enrolled.keys) != 0
+					want[pair{id, address(i, slot)}] = enrolled.key != nil || len(enrolled.keys) != 0
 				}
 			}
 			document.Nodes = append(document.Nodes, node)
@@ -199,12 +271,84 @@ func TestSignedHostAttestationProperty(t *testing.T) {
 			node := identity.MustParse(fmt.Sprintf("example/n%d", i))
 			for _, id := range []identity.Identity{node, node.At("0"), node.At("1")} {
 				for owner := range nodes {
-					for family := range 2 {
-						asked := address(owner, family)
+					for slot := range slots {
+						asked := address(owner, slot)
 						if got := index.Attests(id, asked); got != want[pair{id, asked}] {
 							ht.Fatalf("%s attested to %s: %v, want %v in %+v", asked, id, got, want[pair{id, asked}], document.Nodes)
 						}
 					}
+				}
+			}
+		}
+	})
+}
+
+// a document of nested and shared entries answers for every address as the longest entry the model finds by trying each one, at the edges of each entry and just outside them too
+func TestSignedHostHolderProperty(t *testing.T) {
+	key := indexKey(t)
+	overlay := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/48")}
+	address := func(ht *hegel.T, family int) netip.Addr {
+		// four values of the byte the lengths below cut make most entries nest, and the last byte is free
+		if family == 0 {
+			return netip.AddrFrom4([4]byte{192, 0, 2, hegel.Draw(ht, pbt.Spanning[byte](0, 255))})
+		}
+		return netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 6: hegel.Draw(ht, pbt.Spanning[byte](0, 3)) << 6, 15: hegel.Draw(ht, pbt.Spanning[byte](0, 255))})
+	}
+	pbt.Check(t, func(ht *hegel.T) {
+		document := Document{Nodes: []Node{}, Overlay: []string{overlay[0].String(), overlay[1].String()}}
+		var entries []*modelEntry
+		keyed := map[string]bool{}
+		for i := range hegel.Draw(ht, pbt.Spanning(1, 4)) {
+			node := Node{Name: fmt.Sprintf("example/n%d", i), Endpoints: []Endpoint{}}
+			if keyed[node.Name] = hegel.Draw(ht, pbt.Spanning(0, 3)) != 0; keyed[node.Name] {
+				node.Key = &key
+			}
+			for range hegel.Draw(ht, pbt.Spanning(0, 8)) {
+				family := hegel.Draw(ht, pbt.Spanning(0, 1))
+				within := overlay[family]
+				bits := hegel.Draw(ht, pbt.Spanning(within.Bits(), within.Addr().BitLen()))
+				prefix := netip.PrefixFrom(address(ht, family), bits).Masked()
+				shared := hegel.Draw(ht, pbt.Spanning(0, 1)) == 1
+				text := prefix.String()
+				if prefix.IsSingleIP() {
+					text = prefix.Addr().String()
+				}
+				at := slices.IndexFunc(entries, func(entry *modelEntry) bool { return entry.text == text })
+				if at < 0 {
+					entries = append(entries, &modelEntry{modelLiteral{text: text, bytes: prefix.Addr().AsSlice(), bits: bits}, []string{node.Name}, shared})
+				} else if shared = entries[at].shared; !shared || slices.Contains(entries[at].nodes, node.Name) {
+					continue
+				} else {
+					entries[at].nodes = append(entries[at].nodes, node.Name)
+				}
+				node.Addresses = append(node.Addresses, HostAddress{Address: text, Shared: shared})
+			}
+			document.Nodes = append(document.Nodes, node)
+		}
+		index, err := NewIndex(document)
+		if err != nil {
+			ht.Fatal(err)
+		}
+		asked := []netip.Addr{address(ht, 0), address(ht, 1)}
+		for _, entry := range append(slices.Clone(entries), &modelEntry{modelLiteral: modelPrefixes[0]}, &modelEntry{modelLiteral: modelPrefixes[2]}) {
+			first, last := slices.Clone(entry.bytes), slices.Clone(entry.bytes)
+			for bit := entry.width(); bit < 8*len(last); bit++ {
+				last[bit/8] |= 0x80 >> (bit % 8)
+			}
+			low, _ := netip.AddrFromSlice(first)
+			high, _ := netip.AddrFromSlice(last)
+			asked = append(asked, low.Prev(), low, high, high.Next())
+		}
+		for _, query := range asked {
+			holder := modelHolder(entries, query.AsSlice())
+			owner, has := index.Owner(query)
+			if sole := holder != nil && !holder.shared; has != sole || has && owner != identity.MustParse(holder.nodes[0]) {
+				ht.Fatalf("owner of %s is %s (%v), model %+v", query, owner, has, holder)
+			}
+			for _, node := range document.Nodes {
+				want := holder != nil && keyed[node.Name] && slices.Contains(holder.nodes, node.Name)
+				if got := index.Attests(identity.MustParse(node.Name), query); got != want {
+					ht.Fatalf("%s attested to %s: %v, model %+v", query, node.Name, got, holder)
 				}
 			}
 		}

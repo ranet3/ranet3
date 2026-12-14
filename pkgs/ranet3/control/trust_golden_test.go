@@ -78,3 +78,27 @@ func TestTrustDuplicateRefusalRendersAsTheGoldenFiles(t *testing.T) {
 	RenderTrustDebug(&out, info)
 	golden(t, "trust-duplicate.txt", []byte(out.String()))
 }
+
+func TestTrustRangesAndSharedEntriesRenderAsTheGoldenFile(t *testing.T) {
+	height := uint64(3)
+	nodes, organizations, shared := 2, 1, 0
+	goldenJSON(t, "trust-ranges.json", TrustDebug{
+		Path:          trustPath,
+		Height:        &height,
+		Previous:      "0a0b",
+		Digest:        "0c0d",
+		Algorithm:     "Ed25519",
+		Key:           "SHA256:AAAA",
+		ReadAt:        "2026-12-04T12:00:00Z",
+		Nodes:         &nodes,
+		Organizations: &organizations,
+		Shared:        &shared,
+		Document: &trustdoc.Document{
+			Nodes: []trustdoc.Node{
+				{Addresses: []trustdoc.HostAddress{{Address: "192.0.2.0/25"}, {Address: "2001:db8::53", Shared: true}}, Endpoints: []trustdoc.Endpoint{}, Name: "example/gateway"},
+				{Addresses: []trustdoc.HostAddress{{Address: "2001:db8::53", Shared: true}, {Address: "192.0.2.10"}}, Endpoints: []trustdoc.Endpoint{}, Name: "example/my-laptop"},
+			},
+			Overlay: []string{"192.0.2.0/24", "2001:db8::/48"},
+		},
+	})
+}
