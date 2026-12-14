@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/netip"
 	"runtime"
@@ -2394,50 +2395,164 @@ func TestHelloIsNotCoalescedIntoTheDump(t *testing.T) {
 	}
 }
 
+// retractionPacket is a packet of defaultPacketSize from a neighbor whose router id is router, filled with wildcard retractions, each after a finite update for prefix where alternating, and how many retractions it holds
+func retractionPacket(router byte, prefix netip.Prefix, alternating bool) (packet []byte, retractions int) {
+	tlvs := []RawTLV{EncodeRouterID([8]byte{router})}
+	group := []RawTLV{wildcardRetraction()}
+	if alternating {
+		group = []RawTLV{EncodeUpdate(Update{AE: AEIPv6, Plen: prefix.Bits(), Prefix: prefix.Addr().AsSlice(),
+			Interval: 6000, Seqno: 1, Metric: 64}), wildcardRetraction()}
+	}
+	for {
+		next := EncodePacket(append(slices.Clip(tlvs), group...))
+		if len(next) > defaultPacketSize {
+			return packet, retractions
+		}
+		packet, tlvs, retractions = next, append(tlvs, group...), retractions+1
+	}
+}
+
 // A wildcard retraction is a walk of the whole route table, and its TLV is
-// twelve bytes: a hundred and twelve fit in one packet. After the first, every
-// route through that neighbor is already at infinity and the walk finds
-// nothing to do, so the repeats are the same work over again, under the lock
-// that carries every other neighbor's receive path, the hello emitter and
-// route selection. Measured at 403 ms per packet at maxRouteKeys routes.
-func TestRepeatedWildcardRetractionsCostNothing(t *testing.T) {
-	speaker, neighbor, _ := captureSpeaker(t, Config{})
-	makeNeighborReachable(neighbor)
-	now := time.Now()
-	const routes = 2000
+// twelve bytes. After the first in a packet, every route through that neighbor
+// is at infinity but those it sent a finite update for since, so the rest of
+// the packet reads those alone, under the lock that carries every other
+// neighbor's receive path, the Hellos and route selection.
+func TestOnePacketOfWildcardRetractionsWalksTheTableOnce(t *testing.T) {
+	const neighbors, prefixes = 8, 2000
+	for _, alternating := range []bool{false, true} {
+		t.Run(fmt.Sprintf("alternating=%v", alternating), func(t *testing.T) {
+			speaker := fillRouteTable(t, neighbors, prefixes)
+			neighbor := speaker.neighbors["peer0"]
+			neighbor.addr = netip.MustParseAddr("fe80::2")
+			speaker.mu.Lock()
+			defer speaker.mu.Unlock()
+			var prefix netip.Prefix
+			for key := range speaker.routes.entries {
+				prefix = key.dest
+				break
+			}
+			packet, retractions := retractionPacket(1, prefix, alternating)
+			if retractions < 20 {
+				t.Fatalf("the packet holds %d wildcard retractions, so this proves nothing", retractions)
+			}
+			swept, weighed := speaker.routes.swept, speaker.routes.weighed
+			speaker.handlePacketLocked(neighbor, neighbor.addr, packet, time.Now(), nowMicros())
+			// the walk selects each key once, and each update and the retraction behind it select its one key
+			selections := prefixes
+			want := prefixes
+			if alternating {
+				selections += 2 * retractions
+				want += retractions
+			}
+			if got := speaker.routes.swept - swept; got > want {
+				t.Errorf("%d wildcard retractions read %d keys of a table of %d, want at most %d", retractions, got, prefixes, want)
+			}
+			// wouldWin weighs the routes of an unfeasible update's key once more
+			if got, most := speaker.routes.weighed-weighed, 2*neighbors*selections; got > most {
+				t.Errorf("%d wildcard retractions weighed %d route costs over a table of %d, want at most %d", retractions, got, neighbors*prefixes, most)
+			}
+			for key, entry := range speaker.routes.entries {
+				if route := entry.routes[neighbor]; route != nil && route.rxMetric != MetricInfinity {
+					t.Fatalf("the neighbor's route for %s is left at %d after its last wildcard retraction", describeRoute(key), route.rxMetric)
+				}
+			}
+		})
+	}
+	// an Update takes 12 octets at least
+	if most := (defaultPacketSize - headerLen) / 12; most > maxKeysSinceRetraction {
+		t.Errorf("a packet holds up to %d finite updates, past the %d a wildcard retraction keeps the keys of", most, maxKeysSinceRetraction)
+	}
+}
+
+// A packet past defaultPacketSize, which the neighbor's stack cuts into
+// fragments and reassembly puts back whole up to 65,535 octets with its IPv6
+// header, holds more finite updates between two wildcard retractions than
+// maxKeysSinceRetraction. The first retraction reads the whole table, a later
+// one behind no more updates than that reads the keys they named, and one
+// behind more reads the whole table again, once for each such run.
+func TestReassembledPacketReadsTheTableOnceForEachRunPastTheBound(t *testing.T) {
+	const neighbors, prefixes = 8, 2000
+	for _, run := range []int{maxKeysSinceRetraction, maxKeysSinceRetraction + 1} {
+		t.Run(fmt.Sprintf("updates=%d", run), func(t *testing.T) {
+			speaker := fillRouteTable(t, neighbors, prefixes)
+			sender := newHeldPeer(t, "sender", nil)
+			speaker.AddPeer(sender.Peer, identity.Identity{})
+			speaker.mu.Lock()
+			n := speaker.neighbors[sender.ID]
+			n.addr = netip.MustParseAddr("fe80::2")
+			makeNeighborReachable(n)
+			var prefix netip.Prefix
+			for key := range speaker.routes.entries {
+				prefix = key.dest
+				break
+			}
+			table, swept := len(speaker.routes.entries)+len(speaker.routes.offers), speaker.routes.swept
+			speaker.mu.Unlock()
+
+			update := EncodeUpdate(Update{AE: AEIPv6, Plen: prefix.Bits(), Prefix: prefix.Addr().AsSlice(), Interval: 6000, Seqno: 1, Metric: 64})
+			group := append(slices.Repeat([]RawTLV{update}, run), wildcardRetraction())
+			tlvs := []RawTLV{EncodeRouterID([8]byte{1})}
+			var payload []byte
+			runs := 0
+			for {
+				next := EncodePacket(append(slices.Clip(tlvs), group...))
+				if ipv6HeaderLen+udpHeaderLen+len(next) > math.MaxUint16 {
+					break
+				}
+				payload, tlvs, runs = next, append(tlvs, group...), runs+1
+			}
+			packet := buildPacket(n.addr, multicastGroup, payload)
+			var cuts []int
+			for at := defaultPacketSize &^ 7; at < len(packet)-ipv6HeaderLen; at += defaultPacketSize &^ 7 {
+				cuts = append(cuts, at)
+			}
+			for _, f := range fragment(packet, 9, cuts...) {
+				if !speaker.Receive(sender.Peer, f) {
+					t.Fatal("the speaker handed a fragment back")
+				}
+			}
+			speaker.mu.Lock()
+			read, whole := speaker.routes.swept-swept, n.reassembly.stats.Read
+			speaker.mu.Unlock()
+			if whole != 1 || runs < 10 {
+				t.Fatalf("reassembly read %d packets holding %d runs, want 1 holding many, so this proves nothing", whole, runs)
+			}
+			want := table + (runs-1)*run
+			if run > maxKeysSinceRetraction {
+				want = runs * table
+			}
+			if read != want {
+				t.Errorf("a reassembled packet of %d octets, %d runs of %d finite updates each behind a wildcard retraction, read %d keys of a table of %d, want %d", len(packet), runs, run, read, table, want)
+			}
+		})
+	}
+}
+
+// A neighbor past maxKeysSinceRetraction has the whole table read by its next
+// wildcard retraction. The routes it retracted before are read and no more, and
+// selection runs for the one prefix it updated since.
+func TestWildcardRetractionReselectsNoPrefixRetractedAlready(t *testing.T) {
+	const neighbors, prefixes = 8, 2000
+	speaker := fillRouteTable(t, neighbors, prefixes)
+	neighbor := speaker.neighbors["peer0"]
 	speaker.mu.Lock()
-	for i := range routes {
-		key := routeKey{dest: netip.MustParsePrefix(fmt.Sprintf("fd00:%x:%x::/64", i>>16, i&0xffff))}
-		speaker.routes.update(neighbor, key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: 64},
-			time.Minute, now)
+	defer speaker.mu.Unlock()
+	now := time.Now()
+	speaker.routes.retractNeighbor(neighbor, now)
+	var key routeKey
+	for key = range speaker.routes.entries {
+		break
 	}
-	if got := len(speaker.routes.entries); got != routes {
-		t.Fatalf("the table holds %d routes, so this proves nothing", got)
+	for range maxKeysSinceRetraction + 1 {
+		speaker.routes.update(neighbor, key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: 64}, time.Minute, now)
 	}
-
-	// A packet of them. Each reselection reads every route of every entry, so
-	// the first is linear in the table and the rest have to be constant.
-	// Built by hand: EncodeUpdate has no AE 0 case, because this node never
-	// sends one. AE, flags, plen, omitted, interval, seqno, metric.
-	wildcard := EncodePacket([]RawTLV{{Type: TLVUpdate, Body: []byte{
-		AEWildcard, 0, 0, 0, 0x00, 0x64, 0, 0, 0xff, 0xff,
-	}}})
-	first := time.Now()
-	speaker.handlePacketLocked(neighbor, neighbor.addr, wildcard, now, nowMicros())
-	one := time.Since(first)
-
-	rest := time.Now()
-	for range 111 {
-		speaker.handlePacketLocked(neighbor, neighbor.addr, wildcard, now, nowMicros())
+	swept, weighed := speaker.routes.swept, speaker.routes.weighed
+	speaker.routes.retractNeighbor(neighbor, now)
+	if got := speaker.routes.swept - swept; got != prefixes {
+		t.Fatalf("the second wildcard retraction read %d keys, want the table's %d, so this proves nothing", got, prefixes)
 	}
-	many := time.Since(rest)
-	speaker.mu.Unlock()
-
-	if one == 0 {
-		t.Fatal("the first retraction took no measurable time, so the comparison below proves nothing")
-	}
-	if many > one {
-		t.Errorf("111 repeated wildcard retractions took %s against %s for the first, so each one walks the table again", many, one)
+	if got := speaker.routes.weighed - weighed; got > 2*neighbors {
+		t.Errorf("the second wildcard retraction weighed %d route costs, want at most %d, those of the one prefix updated since the first", got, 2*neighbors)
 	}
 }
 

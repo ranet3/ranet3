@@ -214,6 +214,11 @@ const (
 // carries. It exists so the number is ours rather than a peer's.
 const maxRouteKeys = 16384
 
+// maxKeysSinceRetraction is how many finite updates a neighbor may send after a wildcard retraction and have its next one read their keys alone, see routeTable.retracted
+// a packet of defaultPacketSize holds fewer, so it has the table walked once at most whatever it alternates
+// a neighbor that sends more has its next one walk the table again, a walk spread over that many updates
+const maxKeysSinceRetraction = 128
+
 // rttTimestampHorizon is the largest gap between two timestamps of one clock, this node's or the neighbor's, that an RTT sample is taken from
 const rttTimestampHorizon = 3 * time.Minute
 

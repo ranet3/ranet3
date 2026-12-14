@@ -112,11 +112,12 @@ type routeTable struct {
 	// overfills the table.
 	offers  map[routeKey]map[*neighborState]*routeInfo
 	sources map[sourceKey]*sourceEntry
-	// retracted is the neighbors whose routes are all at infinity already and
-	// who hold no offer, so a repeated wildcard retraction costs a map lookup
-	// rather than a walk of the whole table. Bounded by the neighbor count, and
-	// cleared wherever one advertises a finite metric again.
-	retracted map[*neighborState]bool
+	// retracted is, for each neighbor a wildcard retraction has swept, the keys
+	// it has sent a finite metric for since, at most maxKeysSinceRetraction.
+	// Its other routes are all at infinity and it holds no other offer, so its
+	// next wildcard retraction reads these keys alone. A neighbor past the
+	// bound has no entry, and its next one walks the whole table.
+	retracted map[*neighborState][]routeKey
 	// originsPerKey is how many distinct origins each prefix has spent of
 	// maxOriginsPerPrefix, so one prefix cannot fill the whole source table.
 	originsPerKey map[routeKey]int
@@ -152,6 +153,8 @@ type routeTable struct {
 	weighed int
 	// judged counts the routes feasible has judged, map reads under the same lock
 	judged int
+	// swept counts the keys wildcard retractions have read, see retractNeighbor
+	swept int
 	// install publishes a selection whose next hop changed, with the next hop
 	// it replaces, nil for none
 	install func(key routeKey, sel routeSelection, previous *neighborState)
@@ -197,7 +200,7 @@ func newRouteTable(install func(key routeKey, sel routeSelection, previous *neig
 		entries:         make(map[routeKey]*keyEntry),
 		offers:          make(map[routeKey]map[*neighborState]*routeInfo),
 		sources:         make(map[sourceKey]*sourceEntry),
-		retracted:       make(map[*neighborState]bool),
+		retracted:       make(map[*neighborState][]routeKey),
 		originsPerKey:   make(map[routeKey]int),
 		originsBy:       make(map[originShare]int),
 		sourcesByPeer:   make(map[string]int),
@@ -215,7 +218,7 @@ func newRouteTable(install func(key routeKey, sel routeSelection, previous *neig
 // one advertised route and reruns selection.
 func (rt *routeTable) update(n *neighborState, key routeKey, adv advertisement, hold time.Duration, now time.Time) {
 	if adv.metric != MetricInfinity {
-		rt.forgetRetraction(n)
+		rt.noteFinite(n, key)
 	}
 	feasible := rt.feasible(key, adv, n.peer.ID)
 	// An unfeasible update has a distance recorded for its source, or was
@@ -309,7 +312,7 @@ func (rt *routeTable) offer(n *neighborState, key routeKey, adv advertisement, h
 		}
 		return
 	}
-	rt.forgetRetraction(n)
+	rt.noteFinite(n, key)
 	route := offers[n]
 	if route == nil {
 		if hold <= 0 {
@@ -790,33 +793,57 @@ func (rt *routeTable) expireNeighbor(n *neighborState, now time.Time) {
 // acquisition path, so the prefixes are held rather than vanishing, and
 // every offer it holds goes.
 //
-// It is a walk of the whole route table, and a neighbor can put a hundred and
-// twelve wildcard retractions in one packet: the TLV is twelve bytes. After
-// the first, every route from that neighbor is already at infinity and the
-// walk finds nothing to do, so the repeat is remembered rather than redone.
+// The TLV is twelve bytes, so a neighbor can put a hundred in one packet, or
+// alternate them with finite updates. In a packet of defaultPacketSize only the
+// first walks the table, see retracted. One reassembled from fragments holds
+// more updates, and each retraction behind more than maxKeysSinceRetraction of
+// them walks it again.
 func (rt *routeTable) retractNeighbor(n *neighborState, now time.Time) {
-	if rt.retracted[n] {
+	since, swept := rt.retracted[n]
+	rt.retracted[n] = since[:0]
+	if swept {
+		rt.swept += len(since)
+		for _, key := range since {
+			rt.offer(n, key, advertisement{metric: MetricInfinity}, 0, now)
+			if entry := rt.entries[key]; entry != nil {
+				rt.retract(n, key, entry, now)
+			}
+		}
 		return
 	}
-	rt.retracted[n] = true
+	rt.swept += len(rt.entries) + len(rt.offers)
 	rt.dropOffersOf(n)
 	for key, entry := range rt.entries {
-		if route, ok := entry.routes[n]; ok {
-			// The same rule as update's: the hold starts at the retraction
-			// and runs for the interval of the update it replaces.
-			if route.rxMetric != MetricInfinity && route.hold > 0 {
-				route.expiresAt = now.Add(route.hold)
-			}
-			route.rxMetric = MetricInfinity
-			rt.selectRoute(key, entry, now)
-		}
+		rt.retract(n, key, entry, now)
 	}
 }
 
-// forgetRetraction is called wherever a neighbor advertises a finite metric
-// again, which makes the next wildcard retraction from it real work.
-func (rt *routeTable) forgetRetraction(n *neighborState) {
-	delete(rt.retracted, n)
+// retract takes n's route for key to infinity, and leaves one already there as
+// it is. As in update, the hold starts at the retraction and runs for the
+// interval of the update it replaces.
+func (rt *routeTable) retract(n *neighborState, key routeKey, entry *keyEntry, now time.Time) {
+	route := entry.routes[n]
+	if route == nil || route.rxMetric == MetricInfinity {
+		return
+	}
+	if route.hold > 0 {
+		route.expiresAt = now.Add(route.hold)
+	}
+	route.rxMetric = MetricInfinity
+	rt.selectRoute(key, entry, now)
+}
+
+// noteFinite is called wherever a neighbor advertises a finite metric for key,
+// which its next wildcard retraction has to take back.
+func (rt *routeTable) noteFinite(n *neighborState, key routeKey) {
+	since, swept := rt.retracted[n]
+	switch {
+	case !swept:
+	case len(since) < maxKeysSinceRetraction:
+		rt.retracted[n] = append(since, key)
+	default:
+		delete(rt.retracted, n)
+	}
 }
 
 func (rt *routeTable) sweepExpired(now time.Time) {
