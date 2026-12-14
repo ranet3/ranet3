@@ -21,8 +21,9 @@ import (
 
 // This file is the Babel state kept beside the down flag, which spares the mesh a new speaker at every restart.
 // it holds the node it belongs to, the router id and a seqno limit that no seqno the node has sent passes
-// the speaker saves each new limit through it before it uses a seqno past the last one saved
-// a file that is missing, names another node or cannot be read or parsed costs the router id and nothing else
+// the speaker saves each new limit through it ahead of need, outside its lock, and uses no seqno past the last one saved until the next is
+// a save whose directory did not sync leaves a limit a restart reads and a crash may still undo, so a start syncs the file and its directory before it takes the limit
+// a file that is missing, names another node, cannot be read or parsed, or cannot be synced costs the router id and nothing else
 // the node then starts as one that never had a file, under a new router id from seqno 1, and its first save replaces the file
 
 // babelState holds the file's contents
@@ -45,7 +46,7 @@ type babelStateNode struct {
 }
 
 // startBabel hands the speaker the router id and seqno limit the file in dir holds, and the save of each new limit
-// a file that is missing, names another node or cannot be read or parsed leaves the router id New drew, as the start's event says
+// a file that is missing, names another node, cannot be read or parsed, or cannot be synced leaves the router id New drew, as the start's event says
 func (c *Client) startBabel(dir string) {
 	path, node := filepath.Join(dir, babelStateFile), c.config().Node
 	save := func(origin babel.Origin) error { return writeBabelState(dir, babelState{node: node, origin: origin}) }
@@ -62,8 +63,22 @@ func (c *Client) startBabel(dir string) {
 		slog.Warn("babel state file names another node, so this node starts under a new router id", "path", path, "names", names)
 		c.speaker.SetOrigin(babel.Origin{}, save, "the state file names "+names)
 	default:
+		if err := syncBabelState(dir); err != nil {
+			slog.Warn("babel state file did not sync, so this node starts under a new router id", "path", path, "err", err)
+			c.speaker.SetOrigin(babel.Origin{}, save, "the state file did not sync")
+			return
+		}
 		c.speaker.SetOrigin(state.origin, save, "")
 	}
+}
+
+// syncBabelState makes the file in dir and its entry survive a crash, so no restart after it finds an older limit
+func syncBabelState(dir string) error {
+	file, err := os.Open(filepath.Join(dir, babelStateFile))
+	if err != nil {
+		return err
+	}
+	return errors.Join(file.Sync(), file.Close(), syncDir(dir))
 }
 
 // readBabelState reads the file in dir, reporting false where there is none

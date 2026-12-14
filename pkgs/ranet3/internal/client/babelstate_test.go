@@ -128,23 +128,24 @@ func TestStateFileGivesTheRouterIDItNames(t *testing.T) {
 	}
 }
 
-// the updown view shows the router id and seqno the speaker advertises, with the file and the limit it holds for them
-// the limit is the file's as the view reads it, which a file changed since the last save shows
+// the updown view shows the router id and seqno the speaker advertises, with the limit in force, the file and the limit it holds for them
+// the file's limit is as the view reads it, which a file changed since the last save shows beside the limit in force
 // a file holding another router id or another node's name holds no limit for them, and a node without a state directory names no file
 func TestUpDownViewShowsTheLimitTheFileHoldsForThisRouterID(t *testing.T) {
 	dir := t.TempDir()
 	c, _ := stateNode(t, "alpha", dir)
 	origin, seqno := c.speaker.Origin()
 	view := c.DebugUpDown().Babel
-	if view.RouterID != hex.EncodeToString(origin.RouterID[:]) || view.Seqno != seqno || view.File != filepath.Join(dir, babelStateFile) || view.Limit == nil || *view.Limit != origin.Limit {
-		t.Errorf("the view shows %+v, want router id %x at seqno %d with the limit %d in the file", view, origin.RouterID, seqno, origin.Limit)
+	if view.RouterID != hex.EncodeToString(origin.RouterID[:]) || view.Seqno != seqno || view.File != filepath.Join(dir, babelStateFile) ||
+		view.Limit == nil || *view.Limit != origin.Limit || view.LimitInForce == nil || *view.LimitInForce != origin.Limit {
+		t.Errorf("the view shows %+v, want router id %x at seqno %d with the limit %d in force and in the file", view, origin.RouterID, seqno, origin.Limit)
 	}
 	changed := babelState{node: identity.MustParse("example/alpha"), origin: babel.Origin{RouterID: origin.RouterID, Limit: origin.Limit + 1000}}
 	if err := writeBabelState(dir, changed); err != nil {
 		t.Fatal(err)
 	}
-	if view := c.DebugUpDown().Babel; view.Limit == nil || *view.Limit != changed.origin.Limit {
-		t.Errorf("with the file changed to hold the limit %d the view shows %+v", changed.origin.Limit, view)
+	if view := c.DebugUpDown().Babel; view.Limit == nil || *view.Limit != changed.origin.Limit || view.LimitInForce == nil || *view.LimitInForce != origin.Limit {
+		t.Errorf("with the file changed to hold the limit %d the view shows %+v, want it beside the %d in force", changed.origin.Limit, view, origin.Limit)
 	}
 	for name, state := range map[string]babelState{
 		"another router id": {node: identity.MustParse("example/alpha"), origin: babel.Origin{RouterID: [8]byte{0x72, 1, 2, 3, 4, 5, 6, 7}, Limit: origin.Limit}},
@@ -157,7 +158,7 @@ func TestUpDownViewShowsTheLimitTheFileHoldsForThisRouterID(t *testing.T) {
 			t.Errorf("with a file holding %s the view shows the limit %d", name, *view.Limit)
 		}
 	}
-	if view := writable(t).DebugUpDown().Babel; view.RouterID == "" || view.File != "" || view.Limit != nil {
+	if view := writable(t).DebugUpDown().Babel; view.RouterID == "" || view.File != "" || view.Limit != nil || view.LimitInForce != nil {
 		t.Errorf("a node without a state directory shows %+v, want its router id alone", view)
 	}
 }
@@ -182,7 +183,7 @@ func TestUpDownViewDoesNotTreatAnUnreadableBabelStateAsMissing(t *testing.T) {
 }
 
 // a save whose directory will not sync is a save that failed, since a crash could still lose the limit it wrote
-// the speaker records it, keeps the limit it had and starts all the same
+// the speaker records it and starts under its new router id all the same, within the limit that save may have left in the file
 // a directory the daemon's user can write and not read refuses the sync, which root reads whatever its mode
 func TestSaveFailsWhereTheStateDirectoryWillNotSync(t *testing.T) {
 	if os.Getuid() == 0 {
@@ -195,11 +196,80 @@ func TestSaveFailsWhereTheStateDirectoryWillNotSync(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	c, bus := stateNode(t, "alpha", dir)
 	origin, seqno := c.speaker.Origin()
-	if got := recorded(bus, "babel.state.unsaved"); len(got) != 1 || got[0].Attrs["limit"] != "257" || origin.Limit != 0 || seqno != 1 {
-		t.Errorf("a start whose directory would not sync recorded %+v and holds the limit %d at seqno %d, want one failed save of 257 and the limit 0 at seqno 1", got, origin.Limit, seqno)
+	if got := recorded(bus, "babel.state.unsaved"); len(got) != 1 || got[0].Attrs["limit"] != "257" || origin.Limit != 257 || seqno != 1 {
+		t.Errorf("a start whose directory would not sync recorded %+v and holds the limit %d at seqno %d, want one failed save of 257 and that limit at seqno 1", got, origin.Limit, seqno)
 	}
 	if body, err := os.ReadFile(filepath.Join(dir, babelStateFile)); err != nil || len(body) == 0 {
 		t.Errorf("the save before the sync left %q (err %v), want the file it wrote", body, err)
+	}
+}
+
+// a node whose state directory takes no write starts under the router id its file names at the limit the file holds, and no seqno past it
+// root writes a directory whatever its mode
+func TestStartThatCannotSaveStaysAtTheLimitTheFileHolds(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes a directory whatever its mode")
+	}
+	dir := t.TempDir()
+	held := babelState{node: identity.MustParse("example/alpha"), origin: babel.Origin{RouterID: [8]byte{0x72, 1, 2, 3, 4, 5, 6, 7}, Limit: 300}}
+	if err := writeBabelState(dir, held); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	c, bus := stateNode(t, "alpha", dir)
+	if origin, seqno := c.speaker.Origin(); origin != held.origin || seqno != 300 {
+		t.Errorf("the node advertises %x at seqno %d under the limit %d, want %x at the limit the file holds, 300", origin.RouterID, seqno, origin.Limit, held.origin.RouterID)
+	}
+	if got := recorded(bus, "babel.state.unsaved"); len(got) != 1 || got[0].Attrs["limit"] != "557" {
+		t.Errorf("the start recorded %+v, want one failed save of 557", got)
+	}
+}
+
+// a save whose directory does not sync leaves its limit in the file a restart reads, and a power loss after it can bring back the entry last synced
+// a restart that cannot sync the file it read takes a new router id from seqno 1, says why, and sends nothing under the router id the file names
+// so the start after a power loss, which reads the older limit, still starts that router id past every seqno it was sent with
+// a directory the daemon's user can write and not read refuses the sync, which root reads whatever its mode
+func TestRestartBeforeAPowerLossTakesNoSeqnoBack(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root opens a directory whatever its mode")
+	}
+	dir := t.TempDir()
+	alpha, id := identity.MustParse("example/alpha"), [8]byte{0x72, 1, 2, 3, 4, 5, 6, 7}
+	synced := babelState{node: alpha, origin: babel.Origin{RouterID: id, Limit: 300}}
+	if err := writeBabelState(dir, synced); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	// the process before saved the next limit up to the directory sync, so it sent no seqno past 300
+	if err := writeBabelState(dir, babelState{node: alpha, origin: babel.Origin{RouterID: id, Limit: 557}}); err == nil {
+		t.Fatal("the save in a directory that does not sync succeeded, so this proves nothing")
+	}
+
+	restarted, bus := stateNode(t, "alpha", dir)
+	origin, seqno := restarted.speaker.Origin()
+	if origin.RouterID == id || seqno != 1 {
+		t.Errorf("the restart that could not sync the file holding 557 advertises %x at seqno %d, want a new router id at seqno 1", origin.RouterID, seqno)
+	}
+	if got := startRaise(t, bus)["drawn"]; got != "the state file did not sync" {
+		t.Errorf("the restart says the router id was drawn because %q", got)
+	}
+
+	// the power loss leaves the entry last synced, and the directory syncs again
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeBabelState(dir, synced); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := stateNode(t, "alpha", dir)
+	if origin, seqno := after.speaker.Origin(); origin.RouterID != id || seqno != 301 {
+		t.Errorf("the start after the power loss advertises %x at seqno %d, want %x at 301, past every seqno it was sent with", origin.RouterID, seqno, id)
 	}
 }
 

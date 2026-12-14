@@ -49,9 +49,11 @@ const probeInterval = maxInterval
 // the seqno then moves on by at most this many and one
 // RFC 8966 section 3.2.1 orders two seqnos less than 32768 apart, room for 127 such starts
 // a feasibility distance a far node kept from before them still reads as older than the seqno after them
-// each raise past the limit waits on a write and a directory sync under s.mu
-// one write covers this many raises
 const seqnoLimitAhead = 256
+
+// seqnoSaveAhead is the room left to the limit in force under which the next one is saved
+// requests raise the seqno at most once an update interval, so a slow disk has that many intervals to answer before the seqno waits for it
+const seqnoSaveAhead = seqnoLimitAhead / 2
 
 // maxFragmentedDatagrams is the most datagrams one neighbor's reassembly keeps a place for, under way, read or dropped
 // a full table at maxRouteKeys, each prefix a /128 behind a Router-Id of its own, takes a few packets of the largest size RFC 8966 section 4 allows

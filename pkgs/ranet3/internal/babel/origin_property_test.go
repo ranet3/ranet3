@@ -9,15 +9,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
-	"slices"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"hegel.dev/go/hegel"
 
 	"ranet3.com/pkgs/ranet3/identity"
+	"ranet3.com/pkgs/ranet3/internal/logtest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/internal/pbt"
 )
@@ -35,25 +38,33 @@ const (
 	originRun
 	// originRequests answers a drawn number of seqno requests asking past the seqno in use, one per packet
 	originRequests
-	// originToLimit answers such requests until the seqno in use is the limit on the disk itself
+	// originToLimit answers such requests until the seqno in use is the limit the process holds itself to
 	originToLimit
-	// originStale answers a request asking for the seqno in use, which raises nothing
+	// originStale answers a request asking for the seqno in use, which owes no raise
 	originStale
+	// originAnswer has the disk answer a save it stalled
+	originAnswer
+	// originPowerLoss ends the running process, where one runs, and leaves the disk holding what was last synced
+	originPowerLoss
 	originMoves
 )
 
-var originMoveNames = [originMoves]string{"start", "crash", "run", "requests", "requests up to the limit", "stale request"}
+var originMoveNames = [originMoves]string{"start", "crash", "run", "requests", "requests up to the limit", "stale request", "disk answers", "power loss"}
 
 // what a save the speaker asks for does, by index
 const (
 	saveWritten = iota
 	// saveFailed writes nothing and says so, as a full or read-only disk does
 	saveFailed
+	// saveUnsure says it failed with the limit in the file a restart reads and not synced, as a directory that will not sync does
+	saveUnsure
 	// saveCrashedBefore ends the process before the limit reaches the disk
 	saveCrashedBefore
-	// saveCrashedAfter ends the process with the limit on the disk, before the seqno it covers is used
+	// saveCrashedAfter ends the process with the limit synced, before the speaker hears of it
 	saveCrashedAfter
 	saveOutcomes
+	// saveStalled does one of the others once the disk answers
+	saveStalled = saveOutcomes
 )
 
 var (
@@ -65,37 +76,72 @@ var (
 	errDiskFull = errors.New("no space left on device")
 )
 
-// a save that ends its process panics with crash
-type crash struct{}
-
 // before is the order of RFC 8966 section 3.2.1 as the section writes it, s < later
 func before(s, later uint16) bool {
 	gap := (int(later) - int(s)) & 0xffff
 	return 0 < gap && gap < 32768
 }
 
-// originDisk is the state file as persist sees it, each save written, failed or crashed as the case draws
+// originDisk is the state file as persist sees it, each save doing what the case drew for it
 type originDisk struct {
-	ht    *hegel.T
-	saved *Origin
-	// failed is whether a save failed during the step running, the one way a seqno past the limit on the disk comes into use
-	failed bool
+	mu sync.Mutex
+	// visible is the file a restart reads, and synced the one a power loss leaves
+	visible, synced *Origin
+	// next is the outcome of a save, and answers gives a stalled one its own
+	next    int
+	answers chan int
+	stalled bool
+	// crashed is whether a save ended its process, and failed whether the last one to return said so
+	crashed, failed bool
 }
 
 func (d *originDisk) save(origin Origin) error {
-	switch hegel.Draw(d.ht, pbt.Spanning(0, saveOutcomes-1)) {
-	case saveWritten:
-		d.saved = &origin
-	case saveFailed:
-		d.failed = true
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	outcome := d.next
+	if outcome == saveStalled {
+		d.stalled = true
+		d.mu.Unlock()
+		outcome = <-d.answers
+		d.mu.Lock()
+		d.stalled = false
+	}
+	switch outcome {
+	case saveWritten, saveCrashedAfter:
+		d.visible, d.synced = &origin, &origin
+	case saveUnsure:
+		d.visible = &origin
+	case saveFailed, saveCrashedBefore:
+	}
+	d.crashed = outcome == saveCrashedBefore || outcome == saveCrashedAfter
+	if d.failed = outcome != saveWritten; d.failed {
 		return errDiskFull
-	case saveCrashedBefore:
-		panic(crash{})
-	case saveCrashedAfter:
-		d.saved = &origin
-		panic(crash{})
 	}
 	return nil
+}
+
+// holds is the origin in the file a restart reads, nil where there is none
+func (d *originDisk) holds() *Origin {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.visible
+}
+
+// sync has a start sync the file it read, as the client does before it hands the limit on, reporting whether it could
+func (d *originDisk) sync(works bool) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if works {
+		d.synced = d.visible
+	}
+	return works
+}
+
+// lose leaves the file a power loss leaves
+func (d *originDisk) lose() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.visible = d.synced
 }
 
 // originProcess is one process of the node, its speaker originating originPrefix and a neighbor asking it for seqnos
@@ -121,26 +167,80 @@ func (r *originRig) fail(format string, args ...any) {
 	r.ht.Fatalf("after %s: %s", strings.Join(r.done, ", "), fmt.Sprintf(format, args...))
 }
 
-// survives runs one step of the process, reporting false where a save ended the process inside it
-func (r *originRig) survives(step func()) (survived bool) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			if _, ended := recovered.(crash); !ended {
-				panic(recovered)
-			}
-			r.process = nil
-		}
-	}()
-	r.disk.failed = false
-	step()
-	return true
+// draw has the saves of the next step do one of the first outcomes
+func (r *originRig) draw(outcomes int) {
+	outcome := hegel.Draw(r.ht, pbt.Spanning(0, outcomes-1))
+	r.disk.mu.Lock()
+	defer r.disk.mu.Unlock()
+	r.disk.next = outcome
 }
 
-// start begins the next process from the disk, as the client hands SetOrigin what the file holds
-func (r *originRig) start() {
+// survives runs one step of the process and waits for the save it started to return or to stall, reporting false where the save ended the process
+func (r *originRig) survives(step func(*Speaker)) bool {
+	step(r.process.speaker)
+	for {
+		r.process.speaker.mu.Lock()
+		saving := r.process.speaker.saving
+		r.process.speaker.mu.Unlock()
+		r.disk.mu.Lock()
+		stalled, crashed := r.disk.stalled, r.disk.crashed
+		r.disk.mu.Unlock()
+		switch {
+		case crashed:
+			r.process = nil
+			return false
+		case !saving || stalled:
+			return true
+		}
+		runtime.Gosched()
+	}
+}
+
+// answer has the disk do outcome for a save it stalled, where there is one
+func (r *originRig) answer(outcome int) {
+	if !r.stalled() {
+		return
+	}
+	r.survives(func(*Speaker) {
+		r.disk.answers <- outcome
+		for r.stalled() {
+			runtime.Gosched()
+		}
+	})
+}
+
+func (r *originRig) stalled() bool {
+	r.disk.mu.Lock()
+	defer r.disk.mu.Unlock()
+	return r.disk.stalled
+}
+
+// end ends the process, a save the disk stalled doing outcome, one of the two that end a process
+func (r *originRig) end(outcome int) {
+	if r.process != nil {
+		r.answer(outcome)
+	}
 	r.process = nil
-	disk := r.disk.saved
+	r.disk.mu.Lock()
+	defer r.disk.mu.Unlock()
+	r.disk.crashed = false
+}
+
+// crash draws whether a save the disk stalled had reached it as the process ended
+func (r *originRig) crash() int {
+	return hegel.Draw(r.ht, pbt.Spanning(saveCrashedBefore, saveCrashedAfter))
+}
+
+// start begins the next process from the disk as the client does, which syncs the file it reads and hands SetOrigin what it holds, or nothing where the sync fails
+func (r *originRig) start() {
+	r.end(r.crash())
+	// SetOrigin returns only once its save has, so a stalled one is a start still under way
+	r.draw(saveOutcomes)
+	disk := r.disk.holds()
 	from := Origin{}
+	if disk != nil && !r.disk.sync(hegel.Draw(r.ht, pbt.Spanning(0, 1)) == 1) {
+		disk = nil
+	}
 	if disk != nil {
 		from = *disk
 	}
@@ -154,58 +254,68 @@ func (r *originRig) start() {
 	}
 	r.asker = netstack.NewPeer("asker", plainSealer, func([][]byte) error { return nil }, nil)
 	speaker.AddPeer(r.asker, identity.Identity{})
-	if !r.survives(func() { speaker.SetOrigin(from, r.disk.save, "") }) {
+	r.process = &originProcess{speaker: speaker, neighbor: speaker.neighbors[r.asker.ID]}
+	if !r.survives(func(s *Speaker) { s.SetOrigin(from, r.disk.save, "") }) {
 		return
 	}
-	r.process = &originProcess{speaker: speaker, neighbor: speaker.neighbors[r.asker.ID]}
 	origin, seqno := speaker.Origin()
-	if from.RouterID != ([8]byte{}) && origin.RouterID != from.RouterID {
-		r.fail("the start advertises router id %x, and the disk holds %x", origin.RouterID, from.RouterID)
+	if disk == nil {
+		if seqno != 1 || len(r.inUse[origin.RouterID]) != 0 {
+			r.fail("a start that takes no limit from the disk uses seqno %d under %x, which had %v in use, want 1 under a new router id", seqno, origin.RouterID, r.inUse[origin.RouterID])
+		}
+		r.use(origin.RouterID, seqno)
+		return
 	}
-	r.started(origin.RouterID, seqno, disk)
+	if origin.RouterID != disk.RouterID {
+		r.fail("the start advertises router id %x, and the disk held %x", origin.RouterID, disk.RouterID)
+	}
+	// the limit is on the disk, so its own seqno is the one a start may use before a save succeeds
+	want := disk.Limit + 1
+	if r.disk.failed {
+		want = disk.Limit
+	}
+	if seqno != want {
+		r.fail("a start from %+v uses seqno %d, want %d, its save failing %v", disk, seqno, want, r.disk.failed)
+	}
+	for _, s := range r.inUse[origin.RouterID] {
+		if !before(s, seqno) && (s != seqno || !r.disk.failed) {
+			r.fail("a start under %x uses seqno %d after %d was in use, with the disk holding %+v", origin.RouterID, seqno, s, disk)
+		}
+	}
+	r.use(origin.RouterID, seqno)
 }
 
 // run runs the speaker again with its context already done, and the run makes its start and returns
 func (r *originRig) run() {
-	p, disk := r.process, r.disk.saved
-	_, held := p.speaker.Origin()
+	p := r.process
+	origin, held := p.speaker.Origin()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if !r.survives(func() { _ = p.speaker.Run(ctx) }) {
+	if !r.survives(func(s *Speaker) { _ = s.Run(ctx) }) {
 		return
 	}
-	first := !p.ran
+	want := held
+	if p.ran && held != origin.Limit {
+		want++
+	}
 	p.ran = true
-	origin, seqno := p.speaker.Origin()
-	if first {
-		if seqno != held {
-			r.fail("the first run moved the seqno from %d to %d, after the start of its process", held, seqno)
-		}
-		return
+	_, seqno := p.speaker.Origin()
+	if seqno != want {
+		r.fail("a run moved the seqno from %d to %d, want %d under the limit %d", held, seqno, want, origin.Limit)
 	}
-	r.started(origin.RouterID, seqno, disk)
+	r.use(origin.RouterID, seqno)
 }
 
-// started checks the first seqno of a start against every seqno its router id had in use before
-// disk is the saved origin as the start began, nil where there was none
-// a seqno a failed save left past the limit on the disk is the one exception, and the start owes nothing to what came before it
-func (r *originRig) started(id [8]byte, seqno uint16, disk *Origin) {
-	if disk == nil || disk.RouterID != id || slices.ContainsFunc(r.inUse[id], func(s uint16) bool { return before(disk.Limit, s) }) {
-		r.inUse[id] = nil
-	}
-	for _, s := range r.inUse[id] {
-		if !before(s, seqno) {
-			r.fail("a start under %x uses seqno %d after %d was in use, with the disk holding %+v", id, seqno, s, disk)
-		}
-	}
-	r.use(id, seqno)
-}
-
-// use records a seqno a step brought into use, which the limit on the disk covers unless the save for it failed
+// use records the seqno in use, which no limit the disk holds for its router id may fall short of, in the file a restart reads or the one a power loss leaves, whatever the saves did
 func (r *originRig) use(id [8]byte, seqno uint16) {
 	r.inUse[id] = append(r.inUse[id], seqno)
-	if saved := r.disk.saved; !r.disk.failed && (saved == nil || saved.RouterID != id || before(saved.Limit, seqno)) {
-		r.fail("seqno %d is in use under %x, the disk holds %+v and no save failed", seqno, id, saved)
+	r.disk.mu.Lock()
+	files := map[string]*Origin{"a restart": r.disk.visible, "a power loss": r.disk.synced}
+	r.disk.mu.Unlock()
+	for after, disk := range files {
+		if disk != nil && disk.RouterID == id && before(disk.Limit, seqno) {
+			r.fail("seqno %d is in use under %x and the disk holds %+v, so %s now starts at or under it", seqno, id, disk, after)
+		}
 	}
 }
 
@@ -214,61 +324,66 @@ func (r *originRig) request(ahead uint16) bool {
 	p := r.process
 	r.now = r.now.Add(p.speaker.update)
 	origin, held := p.speaker.Origin()
+	owed := ahead != 0 || p.speaker.raiseOwed.cause != ""
 	packet := EncodePacket([]RawTLV{EncodeSeqnoRequest(SeqnoRequest{
 		AE: AEIPv6, Prefix: originPrefix, Seqno: held + ahead, HopCount: 64, RouterID: origin.RouterID})})
-	if !r.survives(func() {
-		p.speaker.receive(p.neighbor.peer, p.neighbor.addr, packet, r.now, neighborHoldNow())
-		p.speaker.flushUpdatesAt(r.now)
-	}) {
-		return false
+	survived := r.survives(func(s *Speaker) {
+		s.receive(p.neighbor.peer, p.neighbor.addr, packet, r.now, neighborHoldNow())
+		s.flushUpdatesAt(r.now)
+	})
+	want := held
+	if owed && held != origin.Limit {
+		want++
 	}
 	_, seqno := p.speaker.Origin()
-	if want := held + min(ahead, 1); seqno != want {
-		r.fail("a request for seqno %d moved the seqno from %d to %d, want %d", held+ahead, held, seqno, want)
+	if seqno != want {
+		r.fail("a request for seqno %d moved the seqno from %d to %d, want %d under the limit %d", held+ahead, held, seqno, want, origin.Limit)
 	}
-	if seqno != held {
-		r.use(origin.RouterID, seqno)
-	}
-	return true
+	r.use(origin.RouterID, seqno)
+	return survived
 }
 
-// toLimit asks until the seqno in use is the limit on the disk, where the disk covers it
+// toLimit asks until the seqno in use is the limit in force
 func (r *originRig) toLimit() {
-	for range seqnoLimitAhead + 1 {
-		origin, seqno := r.process.speaker.Origin()
-		saved := r.disk.saved
-		if saved == nil || saved.RouterID != origin.RouterID || !before(seqno, saved.Limit) {
-			return
-		}
-		if !r.request(1) {
+	for range 2 * seqnoLimitAhead {
+		if origin, seqno := r.process.speaker.Origin(); seqno == origin.Limit || !r.request(1) {
 			return
 		}
 	}
 }
 
-// for any run of starts, crashes, runs and seqno requests, each save written, failed or ending the process before or after its write
-// the first seqno of each start is past every seqno its router id had in use before, unless a failed save left one past the disk
-// a seqno in use is never past the limit on the disk, unless the save for it failed
-// a start from the disk advertises the router id it holds
+// for any run of starts, crashes, power losses, runs and seqno requests, each save written, failed, failed with its limit in the file a restart reads and not synced, stalled, or ending the process before or after its write, and each start's sync of the file it read working or not
+// a seqno in use is never past a limit the disk holds for its router id, in the file a restart reads or the one a power loss leaves
+// the first seqno of each start is past every seqno its router id had in use before, or where the start's own save failed no older than any
+// a raise is owed until it is made, and only a seqno at the limit in force holds it back
+// a start whose sync works advertises the router id the file holds, and one whose sync fails a new one from seqno 1
 func TestSeqnoOutlivesEveryStartAndCrash(t *testing.T) {
+	logtest.SetDefault(t, slog.New(slog.DiscardHandler))
 	pbt.Check(t, func(ht *hegel.T) {
-		r := &originRig{ht: ht, disk: &originDisk{ht: ht}, inUse: map[[8]byte][]uint16{}}
+		r := &originRig{ht: ht, disk: &originDisk{answers: make(chan int)}, inUse: map[[8]byte][]uint16{}, now: time.Now()}
 		if hegel.Draw(ht, pbt.Spanning(0, 1)) == 1 {
-			r.disk.saved = &Origin{RouterID: originRouterID, Limit: uint16(hegel.Draw(ht, pbt.Spanning(0, 65535)))}
+			held := &Origin{RouterID: originRouterID, Limit: uint16(hegel.Draw(ht, pbt.Spanning(0, 65535)))}
+			r.disk.visible, r.disk.synced = held, held
 		}
 		r.start()
-		defer func() { r.asker.Close() }()
+		defer func() {
+			r.end(saveCrashedBefore)
+			r.asker.Close()
+		}()
 		for range hegel.Draw(ht, pbt.Spanning(1, originSteps)) {
 			move := hegel.Draw(ht, pbt.Spanning(0, originMoves-1))
 			if r.process == nil {
 				move = originStart
 			}
 			r.done = append(r.done, originMoveNames[move])
+			if move != originStart {
+				r.draw(saveOutcomes + 1)
+			}
 			switch move {
 			case originStart:
 				r.start()
 			case originCrash:
-				r.process = nil
+				r.end(r.crash())
 			case originRun:
 				r.run()
 			case originRequests:
@@ -281,6 +396,11 @@ func TestSeqnoOutlivesEveryStartAndCrash(t *testing.T) {
 				r.toLimit()
 			case originStale:
 				r.request(0)
+			case originAnswer:
+				r.answer(hegel.Draw(ht, pbt.Spanning(0, saveOutcomes-1)))
+			case originPowerLoss:
+				r.end(r.crash())
+				r.disk.lose()
 			}
 		}
 	})

@@ -15,6 +15,7 @@
     "router_id": "7201020304050607",
     "seqno": 300,
     "file": "/var/lib/ranet3/babel.json",
-    "limit": 523
+    "limit": 523,
+    "limit_in_force": 523
   }
 }

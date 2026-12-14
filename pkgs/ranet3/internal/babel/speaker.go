@@ -141,16 +141,17 @@ type Speaker struct {
 	// starveBy is how much of that each neighbor is holding.
 	starveBy    map[string]int
 	originSeqno uint16
-	// seqnoLimit is the limit last saved, see raiseSeqnoLocked
+	// seqnoLimit is the limit originSeqno never passes where persist is set, the one last saved or SetOrigin's for a new router id
 	seqnoLimit uint16
-	// persist saves the next limit before originSeqno passes seqnoLimit
+	// persist saves the next limit, see saveLimitLocked
 	persist func(Origin) error
+	// saving is a save under way, limitUnsaved one that failed with none succeeding since, and nextSave when the next may start
+	saving, limitUnsaved bool
+	nextSave             time.Time
 	// ran marks a speaker whose Run has started, see startRunLocked
 	ran bool
-	// raiseOwedTo is the neighbor whose seqno request first owed a raise not
-	// yet made, see seqnoRequestedLocked, and empty where none is owed. A peer
-	// ID is never empty: it is a session's identity.Path.
-	raiseOwedTo string
+	// raiseOwed is the raise not yet made, see raiseOwedLocked
+	raiseOwed owedRaise
 	// lastRequestRaise bounds request-driven raises across all neighbors and prefixes.
 	lastRequestRaise time.Time
 	updatePending    bool
@@ -657,6 +658,10 @@ func (s *Speaker) SetOriginated(routes []OriginatedRoute) {
 	defer s.mu.Unlock()
 	previous := s.originate
 	s.originate = wanted
+	maps.DeleteFunc(s.raiseOwed.asked, func(key routeKey, _ struct{}) bool {
+		_, kept := wanted[key]
+		return !kept
+	})
 	now, clock := s.clock.read()
 	defer s.routes.at(clock)()
 	s.replaceOwnLocked("originated", previous, wanted, now)
@@ -823,6 +828,9 @@ func (s *Speaker) sendRetryInterval() time.Duration {
 // brought that moment forward.
 func (s *Speaker) deadlineLocked() time.Time {
 	deadline := earlier(earlier(s.nextHello, s.nextUpdate), s.routes.nextExpiry())
+	if s.saveAwaitedLocked() {
+		deadline = earlier(deadline, s.nextSave)
+	}
 	deadline = earlier(earlier(deadline, s.nextStarveRetry), s.retryAt)
 	deadline = earlier(deadline, s.nextRequestSweep)
 	for _, n := range s.neighbors {
@@ -908,6 +916,9 @@ func (s *Speaker) Run(ctx context.Context) error {
 		s.passes++
 		s.applyLostLocked()
 		s.sweepExpiredLocked(now)
+		if s.saveAwaitedLocked() {
+			s.saveLimitLocked(now)
+		}
 		actions := s.scheduledHellosLocked(now)
 		if !now.Before(s.nextUpdate) || s.updatePending {
 			actions = append(actions, s.updateActions(now)...)

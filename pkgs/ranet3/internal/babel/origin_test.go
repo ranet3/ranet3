@@ -8,13 +8,18 @@ import (
 	"errors"
 	"log/slog"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"ranet3.com/pkgs/ranet3/identity"
+	"ranet3.com/pkgs/ranet3/internal/bubble"
 	"ranet3.com/pkgs/ranet3/internal/events"
+	"ranet3.com/pkgs/ranet3/internal/netstack"
 )
 
 // seqnoEvents is every babel.seqno and babel.state event bus holds, each as its kind, its peer and the attributes named in order
@@ -189,44 +194,518 @@ func TestRaiseNamesTheFirstNeighborWhoseRequestOwedIt(t *testing.T) {
 	}
 }
 
-// a save that fails is logged and recorded, and the seqno rises all the same
-// the next raise past the limit last saved tries the save again
-func TestFailedSaveRaisesAnywayAndIsTriedAgain(t *testing.T) {
+// settleSave returns once no save is under way
+func (s *Speaker) settleSave() {
+	for {
+		s.mu.Lock()
+		saving := s.saving
+		s.mu.Unlock()
+		if !saving {
+			return
+		}
+		runtime.Gosched()
+	}
+}
+
+// a start whose save fails uses the limit the file holds and no seqno past it, logged and recorded
+// the raise it owes is made once a later update's save has succeeded, and the update after it carries the raised seqno
+func TestFailedSaveHoldsTheSeqnoAtTheLimitSaved(t *testing.T) {
 	bus := events.New()
 	id := [8]byte{0x72, 1, 2, 3, 4, 5, 6, 7}
-	speaker, neighbor, _ := captureSpeaker(t, Config{}, Runtime{RouterID: id, Events: bus})
+	speaker, neighbor, packets := captureSpeaker(t, Config{}, Runtime{RouterID: id, Events: bus})
 	prefix := netip.MustParsePrefix("fd00:5::/64")
 	speaker.Originate(prefix)
-	var tried []Origin
-	full := true
+	var full atomic.Bool
+	full.Store(true)
+	tried := make(chan Origin, 8)
 	speaker.SetOrigin(Origin{RouterID: id, Limit: 10}, func(origin Origin) error {
-		tried = append(tried, origin)
-		if full {
+		tried <- origin
+		if full.Load() {
 			return errors.New("no space left on device")
 		}
 		return nil
 	}, "")
-	if origin, seqno := speaker.Origin(); origin.Limit != 10 || seqno != 11 {
-		t.Errorf("a start whose save failed holds the limit %d and the seqno %d, want 10 and 11", origin.Limit, seqno)
+	now := time.Now()
+	pass := func() (Origin, uint16) {
+		now = now.Add(speaker.update)
+		speaker.flushUpdatesAt(now)
+		speaker.settleSave()
+		return speaker.Origin()
 	}
-	full = false
-	speaker.handlePacket(neighbor, EncodePacket([]RawTLV{askSeqno(id, prefix, 12)}))
-	speaker.sendTriggered(time.Now())
-	if origin, seqno := speaker.Origin(); origin.Limit != 268 || seqno != 12 {
-		t.Errorf("the raise after a failed save holds the limit %d and the seqno %d, want 268 and 12", origin.Limit, seqno)
+	if origin, seqno := speaker.Origin(); origin.Limit != 10 || seqno != 10 {
+		t.Errorf("a start whose save failed holds the limit %d and the seqno %d, want 10 and 10", origin.Limit, seqno)
 	}
-	if want := []Origin{{RouterID: id, Limit: 267}, {RouterID: id, Limit: 268}}; !slices.Equal(tried, want) {
-		t.Errorf("the speaker tried to save %v, want %v", tried, want)
+	speaker.handlePacket(neighbor, EncodePacket([]RawTLV{askSeqno(id, prefix, 11)}))
+	if origin, seqno := pass(); origin.Limit != 10 || seqno != 10 {
+		t.Errorf("an update whose save failed holds the limit %d and the seqno %d, want 10 and 10", origin.Limit, seqno)
 	}
-	got := seqnoEvents(bus, "cause", "from", "to", "limit", "seqno", "err")
+	// updates inside the interval after a failed save leave the disk alone
+	for i := range 3 {
+		speaker.flushUpdatesAt(now.Add(time.Duration(i+1) * time.Millisecond))
+		speaker.settleSave()
+	}
+	full.Store(false)
+	if origin, seqno := pass(); origin.Limit != 266 || seqno != 10 {
+		t.Errorf("the update that saved holds the limit %d and the seqno %d, want 266 and still 10", origin.Limit, seqno)
+	}
+	packets.reset()
+	if origin, seqno := pass(); origin.Limit != 266 || seqno != 11 {
+		t.Errorf("the update after the save holds the limit %d and the seqno %d, want 266 and 11", origin.Limit, seqno)
+	}
+	if got := updatesIn(t, packets.sent(), prefix); len(got) != 1 || got[0].Seqno != 11 {
+		t.Errorf("the update after the save sent %+v, want the prefix at seqno 11", got)
+	}
+	close(tried)
+	var limits []uint16
+	for origin := range tried {
+		limits = append(limits, origin.Limit)
+	}
+	if want := []uint16{267, 266, 266}; !slices.Equal(limits, want) {
+		t.Errorf("the speaker tried to save the limits %v, want %v", limits, want)
+	}
+	got := seqnoEvents(bus, "cause", "from", "to", "limit", "seqno", "router_id", "err")
 	want := []string{
-		"babel.state.unsaved  limit=267 seqno=11 err=no space left on device",
-		"babel.seqno.raised  cause=start from=10 to=11 limit=10",
-		"babel.seqno.requested peer seqno=11",
-		"babel.seqno.raised peer cause=request from=11 to=12 limit=268",
+		"babel.state.unsaved  limit=267 seqno=10 err=no space left on device",
+		"babel.seqno.requested peer seqno=10",
+		"babel.state.unsaved  limit=266 seqno=10 err=no space left on device",
+		"babel.seqno.raised  cause=start from=10 to=11 limit=266 router_id=7201020304050607",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the speaker recorded\n%q\nwant\n%q", got, want)
+	}
+}
+
+// a router id no file holds starts past nothing a restart could resume under, so it uses the limit of its first save though that save fails, and no seqno past it
+// each later raise tries the save again, and the first to succeed lets the seqno go on
+func TestNewRouterIDWhoseSavesFailRaisesWithinItsFirstLimit(t *testing.T) {
+	speaker, neighbor, _ := captureSpeaker(t, Config{})
+	prefix := netip.MustParsePrefix("fd00:5::/64")
+	speaker.Originate(prefix)
+	var full atomic.Bool
+	full.Store(true)
+	var tries atomic.Int32
+	speaker.SetOrigin(Origin{}, func(Origin) error {
+		tries.Add(1)
+		if full.Load() {
+			return errors.New("no space left on device")
+		}
+		return nil
+	}, "no state file")
+	now := time.Now()
+	ask := func() uint16 {
+		now = now.Add(speaker.update)
+		_, seqno := speaker.Origin()
+		speaker.receive(neighbor.peer, neighbor.addr, EncodePacket([]RawTLV{askSeqno(speaker.routerID, prefix, seqno+1)}), now, neighborHoldNow())
+		speaker.flushUpdatesAt(now)
+		speaker.settleSave()
+		_, seqno = speaker.Origin()
+		return seqno
+	}
+	if _, seqno := speaker.Origin(); seqno != 1 {
+		t.Fatalf("the start uses seqno %d, want 1", seqno)
+	}
+	for i := range seqnoLimitAhead {
+		if got, want := ask(), uint16(i+2); got != want {
+			t.Fatalf("raise %d of a node whose saves fail reached seqno %d, want %d", i+1, got, want)
+		}
+	}
+	if got := tries.Load(); got != seqnoLimitAhead+1 {
+		t.Errorf("the start and %d raises tried %d saves, want one each", seqnoLimitAhead, got)
+	}
+	for range 3 {
+		if got := ask(); got != 1+seqnoLimitAhead {
+			t.Fatalf("past its first limit the node uses seqno %d, want %d", got, 1+seqnoLimitAhead)
+		}
+	}
+	full.Store(false)
+	ask()
+	if got := ask(); got != 2+seqnoLimitAhead {
+		t.Errorf("after a save that succeeded the node uses seqno %d, want %d", got, 2+seqnoLimitAhead)
+	}
+}
+
+// stalledSaveWait is when the disk of the test below answers a speaker that waits for it
+const stalledSaveWait = 30 * time.Second
+
+// a save the disk stalls holds neither the packets a speaker reads nor the updates it sends
+// the seqno rises to the limit in force and waits there, the save of the next one begun seqnoSaveAhead before it
+// once the disk answers the speaker wakes and dumps its table at the raised seqno
+func TestStalledSaveHoldsOnlyTheSeqnoPastItsLimit(t *testing.T) {
+	id := [8]byte{0x72, 1, 2, 3, 4, 5, 6, 7}
+	speaker, neighbor, packets := captureSpeaker(t, Config{}, Runtime{RouterID: id})
+	prefix := netip.MustParsePrefix("fd00:5::/64")
+	speaker.Originate(prefix)
+	stalled, answer := make(chan Origin, 8), make(chan struct{})
+	release := sync.OnceFunc(func() { close(answer) })
+	// a speaker that waits for the disk goes on once it answers here, and fails below
+	watch := time.AfterFunc(stalledSaveWait, release)
+	first := true
+	speaker.SetOrigin(Origin{RouterID: id, Limit: 10}, func(origin Origin) error {
+		if first {
+			first = false
+			return nil
+		}
+		stalled <- origin
+		<-answer
+		return nil
+	}, "")
+	const limit = 11 + seqnoLimitAhead
+	now := time.Now()
+	ask := func() uint16 {
+		now = now.Add(speaker.update)
+		_, seqno := speaker.Origin()
+		speaker.receive(neighbor.peer, neighbor.addr, EncodePacket([]RawTLV{askSeqno(id, prefix, seqno+1)}), now, neighborHoldNow())
+		speaker.flushUpdatesAt(now)
+		_, seqno = speaker.Origin()
+		return seqno
+	}
+	for seqno := uint16(11); seqno != limit; {
+		next := ask()
+		if next != seqno+1 {
+			t.Fatalf("a request under the limit %d moved the seqno from %d to %d", limit, seqno, next)
+		}
+		seqno = next
+	}
+	if !watch.Stop() {
+		t.Fatalf("the speaker waited %v for a stalled save", stalledSaveWait)
+	}
+	speaker.mu.Lock()
+	saving := speaker.saving
+	speaker.mu.Unlock()
+	if !saving {
+		t.Fatalf("at the limit %d no save of the next one is under way", limit)
+	}
+	if next := <-stalled; limit-(next.Limit-seqnoLimitAhead) != seqnoSaveAhead-1 {
+		t.Errorf("the save of the limit %d began at seqno %d under the limit %d, want it %d seqnos ahead", next.Limit, next.Limit-seqnoLimitAhead, limit, seqnoSaveAhead-1)
+	}
+	for range 3 {
+		if got := ask(); got != limit {
+			t.Fatalf("with the save stalled the node uses seqno %d past its limit %d", got, limit)
+		}
+	}
+	packets.reset()
+	ask()
+	if got := updatesIn(t, packets.sent(), prefix); len(got) != 1 || got[0].Seqno != limit {
+		t.Errorf("with the save stalled the periodic update sent %+v, want the prefix at seqno %d", got, limit)
+	}
+	settleRunLoop(speaker)
+	release()
+	speaker.settleSave()
+	if len(speaker.changed) == 0 || !speaker.updatePending {
+		t.Error("the save returned with a raise owed and left the run loop asleep or with no dump to make")
+	}
+	packets.reset()
+	speaker.flushUpdatesAt(now.Add(time.Second))
+	if got := updatesIn(t, packets.sent(), prefix); len(got) != 1 || got[0].Seqno != limit+1 {
+		t.Errorf("the dump after the save sent %+v, want the prefix at seqno %d", got, limit+1)
+	}
+}
+
+// stallAtLimit starts speaker under id on a disk that answers its first save alone, with the seqno in use, held, at the limit in force, as raises up to it leave it
+// saves carries each later save as it begins, and release has the disk answer them all
+func stallAtLimit(t *testing.T, speaker *Speaker, id [8]byte) (held uint16, saves <-chan Origin, release func()) {
+	t.Helper()
+	stalled, answer := make(chan Origin, 8), make(chan struct{})
+	answered := sync.OnceFunc(func() { close(answer) })
+	t.Cleanup(answered)
+	// a speaker that waits for the disk goes on once it answers here, and fails at release
+	watch := time.AfterFunc(stalledSaveWait, answered)
+	first := true
+	speaker.SetOrigin(Origin{RouterID: id, Limit: 10}, func(origin Origin) error {
+		if first {
+			first = false
+			return nil
+		}
+		stalled <- origin
+		<-answer
+		return nil
+	}, "")
+	speaker.mu.Lock()
+	defer speaker.mu.Unlock()
+	speaker.seqnoLimit, speaker.nextSave = speaker.originSeqno, time.Time{}
+	return speaker.originSeqno, stalled, func() {
+		t.Helper()
+		if !watch.Stop() {
+			t.Fatalf("the speaker waited %v for a stalled save", stalledSaveWait)
+		}
+		answered()
+	}
+}
+
+// at the limit with the save of the next one stalled, requests for two prefixes each owe the raise, since the first starts no update interval while no raise is made
+// once the disk answers, the dump carries both at the one raised seqno, and the interval starts there: a request inside it is refused and one after it raises again
+func TestRequestsAtAStalledLimitWaitForOneRaise(t *testing.T) {
+	bus := events.New()
+	id := [8]byte{0x72, 1, 2, 3, 4, 5, 6, 7}
+	speaker, neighbor, packets := captureSpeaker(t, Config{}, Runtime{RouterID: id, Events: bus})
+	mine, other := netip.MustParsePrefix("fd00:5::/64"), netip.MustParsePrefix("fd00:6::/64")
+	speaker.Originate(mine)
+	speaker.Originate(other)
+	held, saves, release := stallAtLimit(t, speaker, id)
+	ask := func(prefix netip.Prefix, seqno uint16, at time.Time) {
+		speaker.receive(neighbor.peer, neighbor.addr, EncodePacket([]RawTLV{askSeqno(id, prefix, seqno)}), at, neighborHoldNow())
+		speaker.sendTriggered(at)
+	}
+	now := time.Now()
+	ask(mine, held+1, now)
+	<-saves
+	ask(other, held+1, now.Add(time.Millisecond))
+	if _, seqno := speaker.Origin(); seqno != held {
+		t.Fatalf("with the save stalled at the limit %d the node uses seqno %d", held, seqno)
+	}
+	release()
+	speaker.settleSave()
+	packets.reset()
+	raisedAt := now.Add(time.Second)
+	speaker.flushUpdatesAt(raisedAt)
+	for _, prefix := range []netip.Prefix{mine, other} {
+		if got := updatesIn(t, packets.sent(), prefix); len(got) != 1 || got[0].Seqno != held+1 {
+			t.Errorf("the dump after the save sent %+v for %s, want one Update at the raised seqno %d", got, prefix, held+1)
+		}
+	}
+	ask(mine, held+2, raisedAt.Add(time.Millisecond))
+	ask(mine, held+2, raisedAt.Add(speaker.update))
+
+	got := seqnoEvents(bus, "route", "raised", "cause", "from", "to")
+	want := []string{
+		"babel.seqno.raised  cause=start from=10 to=11",
+		"babel.seqno.requested peer route=fd00:5::/64 raised=true",
+		"babel.seqno.requested peer route=fd00:6::/64 raised=true",
+		"babel.seqno.raised peer cause=request from=11 to=12",
+		"babel.seqno.requested peer route=fd00:5::/64 raised=false",
+		"babel.seqno.requested peer route=fd00:5::/64 raised=true",
+		"babel.seqno.raised peer cause=request from=12 to=13",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the speaker recorded\n%q\nwant\n%q", got, want)
+	}
+}
+
+// repeatedRequests is how many requests for one prefix follow the first inside one triggerPace, and paceSteps the steps of it they are spaced by
+const repeatedRequests, paceSteps = 20, 50
+
+// at the limit with the save of the next one stalled, a neighbor repeats its request for one prefix after every pass, inside one triggerPace
+// only the first request for each prefix wakes a pass over the whole table, and the end of the pace one more, which sends the second prefix at the seqno in use
+// the save that returns still wakes the dump of both at the raised seqno
+func TestRepeatedRequestsAtAStalledLimitWakeNoPass(t *testing.T) {
+	id := [8]byte{0x72, 1, 2, 3, 4, 5, 6, 7}
+	speaker, neighbor, packets := captureSpeaker(t, Config{}, Runtime{RouterID: id})
+	mine, other := netip.MustParsePrefix("fd00:5::/64"), netip.MustParsePrefix("fd00:6::/64")
+	speaker.Originate(mine)
+	speaker.Originate(other)
+	held, saves, release := stallAtLimit(t, speaker, id)
+	settleRunLoop(speaker)
+	packets.reset()
+
+	now, pace := time.Now(), speaker.triggerPace()
+	passes := 0
+	// turn is Run's loop at one time, a pass where a packet woke it or its deadline has come and none otherwise
+	turn := func(at time.Time) {
+		speaker.mu.Lock()
+		due := !at.Before(speaker.sleepUntil)
+		select {
+		case <-speaker.changed:
+			due = true
+		default:
+		}
+		send := func() {}
+		if due {
+			passes++
+			speaker.sweepExpiredLocked(at)
+			send = speaker.emitLocked(speaker.triggeredActions(at))
+			speaker.sleepUntil = speaker.deadlineLocked()
+		}
+		speaker.mu.Unlock()
+		send()
+	}
+	step := 0
+	ask := func(prefix netip.Prefix) {
+		at := now.Add(pace * time.Duration(step) / paceSteps)
+		step++
+		speaker.receive(neighbor.peer, neighbor.addr, EncodePacket([]RawTLV{askSeqno(id, prefix, held+1)}), at, neighborHoldNow())
+		turn(at)
+	}
+	want := func(when string, count int) {
+		t.Helper()
+		if passes != count {
+			t.Errorf("%s the run loop has made %d passes, want %d", when, passes, count)
+		}
+	}
+
+	ask(mine)
+	<-saves
+	want("after the first request", 1)
+	for range repeatedRequests {
+		ask(mine)
+	}
+	want("after the same request again and again", 1)
+	ask(other)
+	want("after the first request for another prefix", 2)
+	for range repeatedRequests / 2 {
+		ask(mine)
+		ask(other)
+	}
+	want("after both requests again and again", 2)
+	if step >= paceSteps {
+		t.Fatalf("%d requests reach past one pace of %d steps, so this proves nothing", step, paceSteps)
+	}
+	turn(now.Add(pace))
+	want("at the end of the pace", 3)
+	for _, prefix := range []netip.Prefix{mine, other} {
+		if got := updatesIn(t, packets.sent(), prefix); len(got) != 1 || got[0].Seqno != held {
+			t.Errorf("with the save stalled the neighbor was sent %+v for %s, want one Update at the seqno in use, %d", got, prefix, held)
+		}
+	}
+
+	release()
+	speaker.settleSave()
+	if len(speaker.changed) == 0 || !speaker.updatePending {
+		t.Error("the save returned with a raise owed and left the run loop asleep or with no dump to make")
+	}
+	packets.reset()
+	speaker.flushUpdatesAt(now.Add(2 * pace))
+	for _, prefix := range []netip.Prefix{mine, other} {
+		if got := updatesIn(t, packets.sent(), prefix); len(got) != 1 || got[0].Seqno != held+1 {
+			t.Errorf("the dump after the save sent %+v for %s, want one Update at the raised seqno %d", got, prefix, held+1)
+		}
+	}
+}
+
+// changedSets is how many configurations of one prefix each the test below goes through while a save is stalled
+const changedSets = 100
+
+// a prefix this node stops originating leaves those the owed raise was asked for, so however often the configuration changes while a save is stalled, they are no more than the node originates
+// the first prefix, originated and asked for again, is among them again, stays there while a configuration keeps it, and goes out at the raised seqno once the save returns
+func TestAskedPrefixLeavesWithItsConfiguration(t *testing.T) {
+	id := [8]byte{0x72, 1, 2, 3, 4, 5, 6, 7}
+	speaker, neighbor, packets := captureSpeaker(t, Config{}, Runtime{RouterID: id})
+	held, saves, release := stallAtLimit(t, speaker, id)
+	now := time.Now()
+	askedAlone := func(prefix netip.Prefix) {
+		t.Helper()
+		speaker.mu.Lock()
+		defer speaker.mu.Unlock()
+		if _, asked := speaker.raiseOwed.asked[routeKey{dest: prefix}]; !asked || len(speaker.raiseOwed.asked) != 1 {
+			t.Fatalf("the owed raise holds %d prefixes, %s among them %v, want that one alone", len(speaker.raiseOwed.asked), prefix, asked)
+		}
+	}
+	// configure has the node originate the one prefix of set, and the neighbor ask for it
+	configure := func(set byte) netip.Prefix {
+		t.Helper()
+		prefix := netip.PrefixFrom(netip.AddrFrom16([16]byte{0xfd, 0, 0, 5, 0, 0, 0, set}), 64)
+		speaker.SetOriginated([]OriginatedRoute{{Destination: prefix}})
+		speaker.receive(neighbor.peer, neighbor.addr, EncodePacket([]RawTLV{askSeqno(id, prefix, held+1)}), now, neighborHoldNow())
+		speaker.sendTriggered(now)
+		askedAlone(prefix)
+		return prefix
+	}
+	for set := range byte(changedSets) {
+		configure(set)
+	}
+	<-saves
+	first := configure(0)
+	speaker.Originate(netip.MustParsePrefix("fd00:6::/64"))
+	askedAlone(first)
+	release()
+	speaker.settleSave()
+	packets.reset()
+	speaker.flushUpdatesAt(now.Add(time.Second))
+	if got := updatesIn(t, packets.sent(), first); len(got) != 1 || got[0].Seqno != held+1 {
+		t.Errorf("the dump after the save sent %+v for %s, want one Update at the raised seqno %d", got, first, held+1)
+	}
+}
+
+// refusedSaves is how many saves the disk of the test below refuses before it takes one, the start's the first
+const refusedSaves = 3
+
+// runAfterStartSave is how long after the start's save the run loop of the test below starts, which puts its Hellos and periodic updates between the times the save is tried again
+const runAfterStartSave = 5 * time.Second
+
+// slowRefusalMargin is how long before nextSave the disk of the test below refuses a save, with no Hello and no update of the run loop due in between
+const slowRefusalMargin = time.Second
+
+// a start whose save fails owes its raise at the limit the file holds, and the run loop tries the save again each time nextSave comes, with no neighbor to send it anything and no update due then
+// so it does where the disk takes nearly until then to refuse the one before
+// the save the disk takes wakes the dump that makes the raise, and none follows it
+func TestFailedSaveIsTriedAgainAtNextSave(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		speaker, err := New(Config{}, Routes{}, Runtime{}, netstack.NewRoutesOnly())
+		if err != nil {
+			t.Fatal(err)
+		}
+		start, period := time.Now(), sendPeriod(speaker.update)
+		// one save runs at a time, and the speaker's lock orders each after the one before it
+		var tries []time.Duration
+		speaker.SetOrigin(Origin{RouterID: [8]byte{0x72, 1, 2, 3, 4, 5, 6, 7}, Limit: 10}, func(Origin) error {
+			tries = append(tries, time.Since(start))
+			switch n := len(tries); {
+			case n > refusedSaves:
+				return nil
+			case n > 1:
+				time.Sleep(period - slowRefusalMargin)
+			}
+			return errors.New("no space left on device")
+		}, "")
+		time.Sleep(runAfterStartSave)
+		ctx, cancel := context.WithCancel(t.Context())
+		stopped := make(chan struct{})
+		go func() { defer close(stopped); _ = speaker.Run(ctx) }()
+		time.Sleep((refusedSaves+1)*period - runAfterStartSave + time.Second)
+		cancel()
+		<-stopped
+
+		origin, seqno := speaker.Origin()
+		var want []time.Duration
+		for try := range refusedSaves + 1 {
+			want = append(want, time.Duration(try)*period)
+		}
+		if !slices.Equal(tries, want) {
+			t.Errorf("the save was tried %v after the start, want %v", tries, want)
+		}
+		if origin.Limit != 10+seqnoLimitAhead || seqno != 11 {
+			t.Errorf("after the save the node uses seqno %d under the limit %d, want 11 under %d", seqno, origin.Limit, 10+seqnoLimitAhead)
+		}
+	})(t)
+}
+
+// a request that arrives while the start's save is under way, outside the speaker's lock, and the update it triggers start no second save beside it
+func TestRequestDuringTheStartSaveStartsNoSecondSave(t *testing.T) {
+	id := [8]byte{0x72, 1, 2, 3, 4, 5, 6, 7}
+	speaker, neighbor, _ := captureSpeaker(t, Config{}, Runtime{RouterID: id})
+	prefix := netip.MustParsePrefix("fd00:5::/64")
+	speaker.Originate(prefix)
+	entered, answer := make(chan Origin, 8), make(chan struct{})
+	var saves atomic.Int32
+	started := make(chan struct{})
+	go func() {
+		defer close(started)
+		speaker.SetOrigin(Origin{RouterID: id, Limit: 10}, func(origin Origin) error {
+			saves.Add(1)
+			entered <- origin
+			<-answer
+			return nil
+		}, "")
+	}()
+	<-entered
+	now := time.Now()
+	speaker.receive(neighbor.peer, neighbor.addr, EncodePacket([]RawTLV{askSeqno(id, prefix, 11)}), now, neighborHoldNow())
+	speaker.sendTriggered(now)
+	// a save started here sets when the next may start, which the start's sets only once it returns
+	// its own call of persist runs on a goroutine, which may come after the count below
+	speaker.mu.Lock()
+	next := speaker.nextSave
+	speaker.mu.Unlock()
+	if !next.IsZero() {
+		t.Errorf("a request during the start's save started a save of its own, the next one due at %v", next)
+	}
+	close(answer)
+	<-started
+	speaker.settleSave()
+	if got := saves.Load(); got != 1 {
+		t.Errorf("a request during the start's save left %d saves made, want the start's alone", got)
+	}
+	if _, seqno := speaker.Origin(); seqno != 11 {
+		t.Errorf("after the start's save the node uses seqno %d, want 11", seqno)
 	}
 }
 
@@ -236,9 +715,14 @@ func TestRestartedOriginIsFeasibleFarAwayWithoutASeqnoRequest(t *testing.T) {
 	fabric := newMeshFabric(t, Config{}, "d-a", "a-b", "b-c")
 	dest := netip.MustParsePrefix("fd00:c::/64")
 	key := routeKey{dest: dest}
+	// the disk takes each start's save and no later one, so the origin stops at the limit saved
 	var saved Origin
+	full := false
 	save := func(origin Origin) error {
-		saved = origin
+		if full {
+			return errors.New("no space left on device")
+		}
+		saved, full = origin, true
 		return nil
 	}
 	origin := fabric.speakers["c"]
@@ -253,6 +737,7 @@ func TestRestartedOriginIsFeasibleFarAwayWithoutASeqnoRequest(t *testing.T) {
 			neighbor := fabric.neighbor("c", "b")
 			origin.receive(neighbor.peer, neighbor.addr, EncodePacket([]RawTLV{askSeqno(routerID("c"), dest, origin.originSeqno+1)}), now, neighborHoldNow())
 			origin.flushUpdatesAt(now)
+			origin.settleSave()
 			fabric.deliver()
 		}
 	}
@@ -265,6 +750,7 @@ func TestRestartedOriginIsFeasibleFarAwayWithoutASeqnoRequest(t *testing.T) {
 	fabric.flush("b", "a")
 	delete(fabric.speakers, "c")
 	restarted := fabric.node(Config{}, "c")
+	full = false
 	restarted.SetOrigin(saved, save, "")
 	restarted.Originate(dest)
 	fabric.connect(Config{}, "b", "c")

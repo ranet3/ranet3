@@ -15,7 +15,7 @@ import (
 )
 
 // DebugUpDown reads whether the node is on the mesh, its flag as the directory holds it now, and the last move between the two
-// with the Babel router id and seqno, and the limit their file holds now
+// with the Babel router id and seqno, the limit in force and the one their file holds now
 func (c *Client) DebugUpDown() control.UpDownInfo {
 	info := control.UpDownInfo{Down: c.downStatus(), Babel: c.babelOrigin(), Flagged: new(bool)}
 	if c.stateDir != "" {
@@ -36,14 +36,14 @@ func (c *Client) DebugUpDown() control.UpDownInfo {
 	return info
 }
 
-// babelOrigin is the router id and seqno of the node's own routes, with the limit the state file holds for them
+// babelOrigin is the router id and seqno of the node's own routes, with the limit in force and the one the state file holds for them
 func (c *Client) babelOrigin() control.BabelOrigin {
 	origin, seqno := c.speaker.Origin()
 	view := control.BabelOrigin{RouterID: hex.EncodeToString(origin.RouterID[:]), Seqno: seqno}
 	if c.stateDir == "" {
 		return view
 	}
-	view.File = filepath.Join(c.stateDir, babelStateFile)
+	view.File, view.LimitInForce = filepath.Join(c.stateDir, babelStateFile), &origin.Limit
 	state, found, err := readBabelState(c.stateDir)
 	if err != nil {
 		view.Error = err.Error()

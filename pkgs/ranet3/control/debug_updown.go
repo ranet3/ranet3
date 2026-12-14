@@ -49,6 +49,9 @@ type BabelOrigin struct {
 	// Limit is the seqno limit the file holds for this node and router id, read when the view was asked for
 	// it is absent where the file holds none for them or could not be read
 	Limit *uint16 `json:"limit,omitempty"`
+	// LimitInForce is the limit the seqno rises no further than until a later one is saved, absent where the daemon keeps no state directory
+	// a save that failed after its write landed leaves Limit past it
+	LimitInForce *uint16 `json:"limit_in_force,omitempty"`
 	// Error is why the state file could not be read or decoded
 	Error string `json:"error,omitempty"`
 }
@@ -115,21 +118,26 @@ func routerIDLine(origin BabelOrigin) string {
 	return origin.RouterID + ", kept in " + origin.File
 }
 
-// seqnoLine names the seqno and the limit a restart starts past
-// a seqno past that limit, in the order of RFC 8966 section 3.2.1, as a failed save leaves one, could be sent again after a restart
+// seqnoLine names the seqno, the limit in force and the one the file holds, and leaves out what a restart does with them, which takes a sync and a save that can fail
+// a seqno past the file's limit, in the order of RFC 8966 section 3.2.1, as an older copy put in the file's place leaves one, is said to be past it
 func seqnoLine(origin BabelOrigin) string {
-	seqno := strconv.Itoa(int(origin.Seqno))
-	if origin.Error != "" {
-		return seqno + ", limit unknown: " + origin.Error
+	line := strconv.Itoa(int(origin.Seqno))
+	if origin.LimitInForce != nil {
+		line += ", limit " + strconv.Itoa(int(*origin.LimitInForce)) + " in force"
 	}
-	if origin.Limit == nil {
-		return seqno
+	switch {
+	case origin.Error != "":
+		return line + ", limit in the file unknown: " + origin.Error
+	case origin.File == "":
+		return line
+	case origin.Limit == nil:
+		return line + ", no limit in the file"
 	}
 	limit := strconv.Itoa(int(*origin.Limit))
 	if int16(origin.Seqno-*origin.Limit) > 0 {
-		return seqno + ", past " + limit + ", the limit the file holds, and a restart could reuse a seqno this node has sent"
+		return line + ", past the limit " + limit + " in the file"
 	}
-	return seqno + ", and a restart starts past " + limit + ", the limit the file holds"
+	return line + ", limit " + limit + " in the file"
 }
 
 // flagLine names the flag and whether it is there, and says what a restart does where the flag and the state disagree

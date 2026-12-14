@@ -50,7 +50,7 @@ func upDownFixture() UpDownInfo {
 		Down: &Down{Since: wentDown, For: Duration(downFor)},
 		Flag: "/var/lib/ranet3/down", Flagged: new(true),
 		Last:  &UpDownChange{Down: true, Cause: CauseRequest, At: wentDown, Ago: Duration(downFor)},
-		Babel: BabelOrigin{RouterID: "7201020304050607", Seqno: 300, File: babelState, Limit: new(uint16(523))},
+		Babel: BabelOrigin{RouterID: "7201020304050607", Seqno: 300, File: babelState, Limit: new(uint16(523)), LimitInForce: new(uint16(523))},
 	}
 }
 
@@ -64,7 +64,7 @@ func TestUpDownRendersAsTheGoldenFiles(t *testing.T) {
 	// restarted an hour later past the limit the file held, and down again from the flag rather than from a request
 	info.Down = &Down{Since: wentDown, For: Duration(time.Hour + time.Minute)}
 	info.Last = &UpDownChange{Down: true, Cause: CauseFlag, At: wentDown.Add(time.Hour), Ago: Duration(time.Minute)}
-	info.Babel = BabelOrigin{RouterID: "7201020304050607", Seqno: 524, File: babelState, Limit: new(uint16(780))}
+	info.Babel = BabelOrigin{RouterID: "7201020304050607", Seqno: 524, File: babelState, Limit: new(uint16(780)), LimitInForce: new(uint16(780))}
 	out.Reset()
 	RenderUpDown(&out, info)
 	golden(t, "updown-restarted.txt", []byte(out.String()))
@@ -73,7 +73,7 @@ func TestUpDownRendersAsTheGoldenFiles(t *testing.T) {
 	info = UpDownInfo{
 		Flag:  "/var/lib/ranet3/down",
 		Last:  &UpDownChange{Cause: CauseRequest, At: wentDown, Ago: Duration(downFor)},
-		Babel: BabelOrigin{RouterID: "7201020304050607", Seqno: 525, File: babelState, Limit: new(uint16(780))},
+		Babel: BabelOrigin{RouterID: "7201020304050607", Seqno: 525, File: babelState, Limit: new(uint16(780)), LimitInForce: new(uint16(780))},
 	}
 	out.Reset()
 	RenderUpDown(&out, info)
@@ -81,7 +81,7 @@ func TestUpDownRendersAsTheGoldenFiles(t *testing.T) {
 }
 
 // a flag and a state that disagree say what a restart would do, and a daemon without a state directory says it keeps none
-// so do a router id the state file does not hold and a seqno past the limit it holds, in the order of RFC 8966 section 3.2.1
+// so does a router id the state file does not hold
 func TestUpDownSaysWhatARestartWouldDo(t *testing.T) {
 	const id = "7201020304050607"
 	for name, test := range map[string]struct {
@@ -100,24 +100,59 @@ func TestUpDownSaysWhatARestartWouldDo(t *testing.T) {
 			UpDownInfo{Flag: "/var/lib/ranet3/down", Babel: BabelOrigin{RouterID: id, Seqno: 1, File: babelState}},
 			id + ", which a restart does not keep, as " + babelState + " does not hold it",
 		},
-		"a seqno past the limit": {
-			UpDownInfo{Flag: "/var/lib/ranet3/down", Babel: BabelOrigin{RouterID: id, Seqno: 268, File: babelState, Limit: new(uint16(267))}},
-			"268, past 267, the limit the file holds, and a restart could reuse a seqno this node has sent",
-		},
-		"a seqno past the limit across the wrap": {
-			UpDownInfo{Flag: "/var/lib/ranet3/down", Babel: BabelOrigin{RouterID: id, Seqno: 3, File: babelState, Limit: new(uint16(65530))}},
-			"3, past 65530, the limit the file holds",
-		},
-		"a limit ahead across the wrap": {
-			UpDownInfo{Flag: "/var/lib/ranet3/down", Babel: BabelOrigin{RouterID: id, Seqno: 65530, File: babelState, Limit: new(uint16(250))}},
-			"65530, and a restart starts past 250, the limit the file holds",
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out strings.Builder
 			RenderUpDown(&out, test.info)
 			if !strings.Contains(out.String(), test.want) {
 				t.Errorf("the view reads %q, want it to say %q", out.String(), test.want)
+			}
+		})
+	}
+}
+
+// the seqno goes with the limit in force and the one in the file, whichever of them there is and whether they agree, and with nothing about a restart, whose sync and save can fail
+// a seqno past the file's limit, in the order of RFC 8966 section 3.2.1, is said to be past it
+func TestUpDownReportsTheSeqnoLimitsAsTheyAre(t *testing.T) {
+	for name, test := range map[string]struct {
+		babel BabelOrigin
+		want  string
+	}{
+		"one limit in force and in the file": {
+			BabelOrigin{Seqno: 300, File: babelState, Limit: new(uint16(523)), LimitInForce: new(uint16(523))},
+			"300, limit 523 in force, limit 523 in the file",
+		},
+		"a limit in force short of the file's": {
+			BabelOrigin{Seqno: 300, File: babelState, Limit: new(uint16(557)), LimitInForce: new(uint16(300))},
+			"300, limit 300 in force, limit 557 in the file",
+		},
+		"a limit in force the file does not hold": {
+			BabelOrigin{Seqno: 1, File: babelState, LimitInForce: new(uint16(257))},
+			"1, limit 257 in force, no limit in the file",
+		},
+		"a seqno past the file's limit": {
+			BabelOrigin{Seqno: 268, File: babelState, Limit: new(uint16(267)), LimitInForce: new(uint16(523))},
+			"268, limit 523 in force, past the limit 267 in the file",
+		},
+		"a seqno past the file's limit across the wrap": {
+			BabelOrigin{Seqno: 3, File: babelState, Limit: new(uint16(65530)), LimitInForce: new(uint16(250))},
+			"3, limit 250 in force, past the limit 65530 in the file",
+		},
+		"a limit ahead across the wrap": {
+			BabelOrigin{Seqno: 65530, File: babelState, Limit: new(uint16(250)), LimitInForce: new(uint16(250))},
+			"65530, limit 250 in force, limit 250 in the file",
+		},
+		"a file that cannot be read": {
+			BabelOrigin{Seqno: 30, File: babelState, LimitInForce: new(uint16(257)), Error: "input/output error"},
+			"30, limit 257 in force, limit in the file unknown: input/output error",
+		},
+		"no state directory": {BabelOrigin{Seqno: 1}, "1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out strings.Builder
+			RenderUpDown(&out, UpDownInfo{Babel: test.babel})
+			if !strings.Contains(out.String(), "Seqno      "+test.want+"\n") {
+				t.Errorf("the view reads %q, want its seqno as %q", out.String(), test.want)
 			}
 		})
 	}
@@ -136,7 +171,7 @@ func TestUpDownUnreadableStateDoesNotPredictRestart(t *testing.T) {
 		"babel state": {
 			UpDownInfo{Down: &Down{Since: wentDown}, Flag: "/var/lib/ranet3/down", Flagged: new(false),
 				Babel: BabelOrigin{RouterID: "7201020304050607", Seqno: 30, File: babelState, Error: "input/output error"}},
-			"limit unknown: input/output error",
+			"limit in the file unknown: input/output error",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
