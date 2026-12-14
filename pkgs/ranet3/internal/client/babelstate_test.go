@@ -111,17 +111,17 @@ func TestCopiedStateDirectoryGivesEachNodeItsOwnRouterID(t *testing.T) {
 	}
 }
 
-// the node keeps the router id a state file an older release wrote names, and starts past its limit
-func TestStateFileOfAnOlderReleaseKeepsItsRouterID(t *testing.T) {
+// the node keeps the router id its state file names, and starts past its limit
+func TestStateFileGivesTheRouterIDItNames(t *testing.T) {
 	dir := t.TempDir()
-	const old = `{"node":{"org":"example","name":"alpha"},"router_id":"7201020304050607","seqno_limit":300}`
-	if err := os.WriteFile(filepath.Join(dir, babelStateFile), []byte(old+"\n"), 0o600); err != nil {
+	const body = `{"node":{"org":"example","name":"alpha"},"router_id":"7201020304050607","seqno_limit":300}`
+	if err := os.WriteFile(filepath.Join(dir, babelStateFile), []byte(body+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c, bus := stateNode(t, "alpha", dir)
 	origin, seqno := c.speaker.Origin()
 	if hex.EncodeToString(origin.RouterID[:]) != "7201020304050607" || seqno != 301 {
-		t.Errorf("a node whose state file an older release wrote advertises %x at seqno %d, want 7201020304050607 at 301", origin.RouterID, seqno)
+		t.Errorf("the node advertises %x at seqno %d, want 7201020304050607 at 301", origin.RouterID, seqno)
 	}
 	if got := startRaise(t, bus)["drawn"]; got != "" {
 		t.Errorf("the start says the router id was drawn because %q", got)

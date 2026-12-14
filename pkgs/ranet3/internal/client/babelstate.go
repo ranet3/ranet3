@@ -38,7 +38,7 @@ type babelStateBody struct {
 	Limit    *uint16         `json:"seqno_limit"`
 }
 
-// babelStateNode is node as the file holds it, the raw organization and name, which every release reads
+// babelStateNode is node as the file holds it, the raw organization and name
 type babelStateNode struct {
 	Org  string `json:"org"`
 	Name string `json:"name"`
