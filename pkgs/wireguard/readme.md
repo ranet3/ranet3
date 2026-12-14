@@ -61,6 +61,11 @@ here. The changes made here since the first commit are the later commits that
 | `cbffc0a83ffa`   | device,tun: shard the tun side of the dataplane across queues (#96)  | Alex Valiushko   | The `tun` files merge without a conflict. The `device` half is ported by hand onto upstream's `device` and is not part of this copy.                                                                                                                                                                                                                                                                                                                                             |
 | `e61b6b78110b`   | device: serialize nonce stamping with the outbound enqueue (#103)    | Alex Valiushko   | `device` only, not part of this copy: the hunk in tailscale's `SendPriorityMessage` and its registry change are dropped, and the lock goes into upstream's `SendStagedPackets`.                                                                                                                                                                                                                                                                                                  |
 
+`d74d4ff62061` (tun: segment GSO packets that arrive without checksum offsets
+(#129), Stephane Loeuillet) was ported later. A packet whose offsets it cannot
+set is refused with `ErrInvalidFrame`, as every other refused frame is here,
+where tailscale's drops it and returns no error.
+
 ### What was left out
 
 The commits of tailscale's branch since the merge base that touch `tun`, `conn`
@@ -80,7 +85,7 @@ or `rwcancel` and are not picked:
   rename to `ranet3.com/pkgs/wireguard`.
 - Platforms ranet3 does not build for: `6cd5922` (all: adjust build tags for
   plan9), `202a340` (adjust build tags for tamago), `91a0587` (tun: add plan9
-  support).
+  support), `fa9c992` (conn, ipc, rwcancel: build on Haiku).
 - tailscale's peer-aware endpoints, which ranet3 does not use: `2f5d148`
   (conn,device: enable cryptorouting via PeerAwareEndpoint), `24483d7`
   (conn,device: always perform PeerAwareEndpoint check), `1f398ae` (conn,device:
@@ -90,6 +95,14 @@ or `rwcancel` and are not picked:
   `device` change ranet3 does not use.
 - `cd4feb8` (conn: coalesce via scatter-gather writes), which changes only
   `conn/bind_std.go`, a file the trim does not keep.
+- How tailscale opens the queues of an interface, which `Exclusive`,
+  `MultiQueue` and `WithQueues` settle here: `c49c39e` (tun: set IFF_TUN_EXCL on
+  the first queue open), `fb0a4f5` (tun: open the multiqueue group best effort),
+  `33eb830` (tun: acquire existing Linux interfaces with active-queue checks),
+  `a8c4fbf` (tun: validate acquired Linux TUN packet formats) and `229f3b5`
+  (tun: use 32-bit ioctl reads for vnet header checks).
+- `a1800e9` (tun: stop polling tun link state once a second on Linux), since
+  ranet3 opens its tun `Unmonitored`, which starts no listener.
 
 ## Syncing with upstream
 
