@@ -510,6 +510,21 @@ func (c *Client) firstDial() {
 	}
 }
 
+// TransportFailed is closed once a failed read ended the socket every session shares, as transport.Hub's Failed is
+// nothing opens the socket again, so the daemon stops for its supervisor to start it anew
+func (c *Client) TransportFailed() <-chan struct{} { return c.hub.Failed() }
+
+// transportLost reports whether TransportFailed is closed, which the hub does before it ends any session
+// the hub's error line then says why every session and the responder ended, so neither says it again, and no dialer dials a socket that is gone
+func (c *Client) transportLost() bool {
+	select {
+	case <-c.hub.Failed():
+		return true
+	default:
+		return false
+	}
+}
+
 // MarkStopping refuses up, reload and redial from here on and returns at
 // once, for the cancel that ends the daemon's run, which must not wait on a
 // verb

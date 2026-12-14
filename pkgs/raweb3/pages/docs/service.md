@@ -357,36 +357,44 @@ any other file succeeds. A switch or an activation during the wait reloads in
 that way. Every other command is refused with the file the daemon waits for. A
 reload of a running daemon never waits for either file.
 
-The mesh tun going away under a running node, such as one an operator deleted,
-is a failure the daemon cannot repair. It logs `netstack tun failed` with the
-interface and the error, records a `netstack.tun.failed` event, and stops as it
-does on SIGTERM: it closes every session with its grace period and withdraws its
-routes and rules and its translation rules, but on Linux with `cap.table` it
-first adds [the down set](routing.md#the-overlay-while-a-node-is-down) and
-leaves it, unless `ranet3 disable reconciler` stopped the reconciler. Its
-antispoof filter's chains follow
-[the filter's lifetime](antispoof.md#where-it-runs). Where
-`cap.exit.fallback = "none"`, or mode 3 with `fallback` unwritten, asks for
-[the kill switch](routing.md#the-kill-switch-on-linux), it leaves the switch's
-chains, or on macOS [its rejects](routing.md#the-kill-switch-on-macos), as the
-switch's lifetime gives. It then exits 1, and the unit starts it again 5 seconds
-later, which opens the tun anew. On macOS launchd starts it again through
-`KeepAlive`. A single frame the tun hands over that cannot be read as packets
-costs that frame alone, as [metrics](metrics.md#tun-reads) describes. An exit's
-egress segments have no device of their own to lose: on Linux they write to the
-same tun, and on macOS the userspace exit ends their TCP in a stack of its own
-and relays their UDP and echo through the host's sockets. An uplink going away
-does not stop the daemon either. On Linux the lookups of
-[readiness](exit-nodes.md#readiness) run on an exit with `overlay` and a member
-of the family, and they then fail, so the exit holds each family the uplink
-carried not ready, and withdraws its egress SIDs, until the kernel routes the
-family out again. A family whose lookups are skipped is judged by its chain, its
-forwarding and the addresses its classes name, and stays ready unless one of
-those addresses went with the uplink. On macOS a family is ready only while a
-link outside the mesh reaches each prefix it advertises, or its default where it
-advertises none, as [readiness](exit-nodes.md#readiness) gives, so the exit
-holds each family the uplink alone carried not ready until a link reaches it
-again.
+The mesh fails where its tun goes away under a running node, such as one an
+operator deleted, and where a read of the UDP socket the sessions share fails.
+The daemon repairs neither. It logs `netstack tun failed` with the interface and
+the error and records a `netstack.tun.failed` event, or for the socket
+`transport socket failed` with the port and the error and a
+`transport.socket.failed` event, and stops as it does on SIGTERM. After the
+tun's failure it closes every session with its grace period. After the socket's
+the sessions end with the socket while the daemon stops, so as a rule no Delete
+reaches a peer, and the peer finds out as it does for a node that vanished, by
+[its own liveness check](design/limits.md#ike). The daemon withdraws its routes
+and rules and its translation rules, but on Linux with `cap.table` it first adds
+[the down set](routing.md#the-overlay-while-a-node-is-down) and leaves it,
+unless `ranet3 disable reconciler` stopped the reconciler. Its antispoof
+filter's chains follow [the filter's lifetime](antispoof.md#where-it-runs).
+Where `cap.exit.fallback = "none"`, or mode 3 with `fallback` unwritten, asks
+for [the kill switch](routing.md#the-kill-switch-on-linux), it leaves the
+switch's chains, or on macOS [its rejects](routing.md#the-kill-switch-on-macos),
+as the switch's lifetime gives. It then exits 1, and the unit starts it again 5
+seconds later, which opens the tun and the socket anew. On macOS launchd starts
+it again through `KeepAlive`. A read of the shared socket that the kernel
+answers with a lack of memory is tried again every millisecond and ends nothing,
+and a socket [connected to 1 peer](platforms.md#sockets-connected-to-1-peer)
+that fails costs that socket alone. A single frame the tun hands over that
+cannot be read as packets costs that frame alone, as
+[metrics](metrics.md#tun-reads) describes. An exit's egress segments have no
+device of their own to lose: on Linux they write to the same tun, and on macOS
+the userspace exit ends their TCP in a stack of its own and relays their UDP and
+echo through the host's sockets. An uplink going away does not stop the daemon
+either. On Linux the lookups of [readiness](exit-nodes.md#readiness) run on an
+exit with `overlay` and a member of the family, and they then fail, so the exit
+holds each family the uplink carried not ready, and withdraws its egress SIDs,
+until the kernel routes the family out again. A family whose lookups are skipped
+is judged by its chain, its forwarding and the addresses its classes name, and
+stays ready unless one of those addresses went with the uplink. On macOS a
+family is ready only while a link outside the mesh reaches each prefix it
+advertises, or its default where it advertises none, as
+[readiness](exit-nodes.md#readiness) gives, so the exit holds each family the
+uplink alone carried not ready until a link reaches it again.
 
 dhcpcd and NetworkManager are told to leave the tun alone. The module adds
 `ranet*` to `networking.dhcpcd.denyInterfaces`, and as an `interface-name:`
