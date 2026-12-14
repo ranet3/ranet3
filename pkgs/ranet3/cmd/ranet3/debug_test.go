@@ -5,11 +5,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,7 +53,7 @@ func TestDebugIsListedAndListsItsCommands(t *testing.T) {
 	}
 	// the description is wrapped, so a phrase may break across lines
 	tree = strings.Join(strings.Fields(tree), " ")
-	for _, want := range []string{"socket", "runtime", "buildinfo", "netmon", "probe", "updown", "rules", "route", "egress", "segments", "trust", "not a stable interface", "--control", "--json"} {
+	for _, want := range []string{"socket", "runtime", "build Print Go build information", "report Print node state for a bug report", "netmon", "probe", "updown", "rules", "route", "egress", "segments", "trust", "not a stable interface", "--control", "--json"} {
 		if !strings.Contains(tree, want) {
 			t.Errorf("debug --help reads %q, want it to carry %q", tree, want)
 		}
@@ -273,6 +276,24 @@ func TestDebugSocketRefusesABodyPastTheLimitBeforeItDials(t *testing.T) {
 	_, _, err := executeApart(t, strings.NewReader(strings.Repeat(" ", control.MaxRequest+1)), "debug", "socket", "POST", control.PathRedial, "-", "--control", socket)
 	if err == nil || !strings.Contains(err.Error(), strconv.Itoa(control.MaxRequest)) {
 		t.Errorf("a body of %d bytes on standard input ended with %v, want a refusal that names the limit", control.MaxRequest+1, err)
+	}
+}
+
+// debug build reads the binary it runs in, with no daemon behind the socket
+func TestDebugBuildPrintsThisBinarysBuild(t *testing.T) {
+	socket := socketPath(t)
+	out, err := execute(t, "debug", "build", "--control", socket)
+	if err != nil || !strings.Contains(out, "go\t"+runtime.Version()+"\n") {
+		t.Errorf("debug build printed %q, %v", out, err)
+	}
+	out, err = execute(t, "debug", "build", "--json", "--control", socket)
+	var info debug.BuildInfo
+	if err != nil || json.Unmarshal([]byte(out), &info) != nil || info.GoVersion != runtime.Version() {
+		t.Errorf("debug build --json printed %q, %v", out, err)
+	}
+	out, err = execute(t, "debug", "build", "--help")
+	if err != nil || !strings.Contains(out, "ranet3 debug build [flags]") {
+		t.Errorf("debug build --help printed %q, %v", out, err)
 	}
 }
 

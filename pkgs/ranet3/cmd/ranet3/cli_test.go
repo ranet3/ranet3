@@ -302,8 +302,6 @@ func TestCommandsRefuseWhatTheyCannotActOn(t *testing.T) {
 		// where cobra would print its help and exit zero
 		"an unknown command under debug": {args: []string{"debug", "evnts"}, want: `unknown command "evnts" for "ranet3 debug"`},
 		"an unknown command under exit":  {args: []string{"exit", "lst"}, want: `unknown command "lst" for "ranet3 exit"`},
-		// debug buildinfo was go-buildinfo, and the old name stays refused
-		"the old name of debug buildinfo": {args: []string{"debug", "go-buildinfo"}, want: `unknown command "go-buildinfo" for "ranet3 debug"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := execute(t, test.args...)

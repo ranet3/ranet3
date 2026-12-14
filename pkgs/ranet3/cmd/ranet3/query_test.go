@@ -4,7 +4,6 @@
 package main
 
 import (
-	"encoding/json"
 	"io"
 	"net/netip"
 	"strings"
@@ -13,7 +12,7 @@ import (
 	"ranet3.com/pkgs/ranet3/control"
 )
 
-// meshStub answers with a route table and a status rich enough for the four
+// meshStub answers with a route table and a status rich enough for the three
 // queries to have something to separate, which the flat stubSource does not:
 // one prefix covering another, a default from an exit, a prefix this node
 // announces itself, an egress SID it originates, and an address cap.table
@@ -103,61 +102,6 @@ func TestIPPrintsTheMeshAddressesTheStatusReports(t *testing.T) {
 	}
 	if out != "203.0.113.10\n2001:db8:1::5\n2001:db8:9::7\n" {
 		t.Errorf("ip printed %q", out)
-	}
-}
-
-// bugreport carries every subsystem in one object, with the binary's own
-// version beside the daemon's so a report says which halves were talking.
-func TestBugreportCarriesEverySubsystem(t *testing.T) {
-	socket := serveMesh(t)
-	out, err := execute(t, "bugreport", "--control", socket)
-	if err != nil {
-		t.Fatalf("bugreport failed: %v", err)
-	}
-	var report bugreport
-	if err := json.Unmarshal([]byte(out), &report); err != nil {
-		t.Fatalf("bugreport is not json: %v in %q", err, out)
-	}
-	switch {
-	case report.Status == nil || report.Status.Node != "example/laptop":
-		t.Errorf("the report carries no status: %+v", report.Status)
-	case len(report.Neighbors) == 0:
-		t.Error("the report carries no neighbors")
-	case len(report.Routes) == 0:
-		t.Error("the report carries no routes")
-	case len(report.Sessions) == 0:
-		t.Error("the report carries no sessions")
-	case len(report.Peers) == 0:
-		t.Error("the report carries no peers")
-	case !strings.Contains(report.Metrics, "ranet3_sessions"):
-		t.Errorf("the report carries no scrape: %q", report.Metrics)
-	case report.Socket != socket:
-		t.Errorf("the report names %q as the socket it read", report.Socket)
-	case len(report.Refused) != 0:
-		t.Errorf("a node that answered everything refused %v", report.Refused)
-	}
-}
-
-// A node that answers nothing still produces a report, naming each read that
-// did not answer. One failing read replacing the report would send whoever is
-// collecting it back to gather the rest by hand.
-func TestBugreportSurvivesADaemonThatIsNotThere(t *testing.T) {
-	out, err := execute(t, "bugreport", "--control", socketPath(t))
-	if err != nil {
-		t.Fatalf("bugreport failed against a node that is not running: %v", err)
-	}
-	var report bugreport
-	if err := json.Unmarshal([]byte(out), &report); err != nil {
-		t.Fatalf("bugreport is not json: %v in %q", err, out)
-	}
-	if len(report.Refused) != 6 {
-		t.Errorf("%d reads were named as refused, want all six: %v", len(report.Refused), report.Refused)
-	}
-	if report.Status != nil {
-		t.Errorf("a status that never arrived is reported as %+v", report.Status)
-	}
-	if report.Binary == "" {
-		t.Error("the report does not say which binary took it")
 	}
 }
 

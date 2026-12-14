@@ -41,7 +41,7 @@ change in any revision.`,
 	flags.StringVar(&r.socket, "control", control.DefaultSocket, "Path to the control socket")
 	flags.BoolVar(&r.asJSON, "json", false, "Print JSON output")
 	cmd.MarkPersistentFlagFilename("control", "sock")
-	cmd.AddCommand(r.socketCommand(), r.buildInfoCommand())
+	cmd.AddCommand(r.socketCommand(), r.buildCommand())
 	for _, build := range debugCommands {
 		cmd.AddCommand(build(r))
 	}
@@ -159,11 +159,11 @@ func rawRequest(args []string, stdin io.Reader) (method, path string, body io.Re
 	return method, path, body, nil
 }
 
-// buildInfoCommand prints what the toolchain recorded about this binary
+// buildCommand prints what the toolchain recorded about this binary
 // the daemon's own build is under debug runtime
-func (r *reader) buildInfoCommand() *cobra.Command {
+func (r *reader) buildCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "buildinfo",
+		Use:   "build",
 		Short: "Print Go build information",
 		Long: `The information is the one this binary carries. The build of the running
 node is under debug runtime.`,
