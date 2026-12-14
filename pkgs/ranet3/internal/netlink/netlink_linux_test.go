@@ -20,6 +20,37 @@ const sizeofFibRuleHdr = 12
 // unansweredTimeout is the receive timeout of a socket nothing answers
 const unansweredTimeout = 20 * time.Millisecond
 
+// A second Close answers EBADF and leaves alone the descriptor the process opened under the socket's number since
+func TestSecondCloseLeavesTheDescriptorReusedSince(t *testing.T) {
+	conn, err := Dial(unix.NETLINK_ROUTE, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd := conn.Fd()
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var pipe [2]int
+	if err := unix.Pipe2(pipe[:], unix.O_CLOEXEC); err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(pipe[0])
+	defer unix.Close(pipe[1])
+	if pipe[0] != fd && pipe[1] != fd {
+		t.Skipf("the pipe took %v, not the socket's descriptor %d, so no reuse is shown", pipe, fd)
+	}
+	if err := conn.Close(); !errors.Is(err, unix.EBADF) {
+		t.Errorf("the second close returned %v, want %v", err, unix.EBADF)
+	}
+	if _, err := unix.Write(pipe[1], []byte("x")); err != nil {
+		t.Errorf("the pipe that took the socket's descriptor no longer writes: %v", err)
+	}
+	buf := make([]byte, 1)
+	if n, err := unix.Read(pipe[0], buf); n != 1 || err != nil {
+		t.Errorf("the pipe that took the socket's descriptor read %d bytes: %v", n, err)
+	}
+}
+
 // a dump whose reply or end carries NLM_F_DUMP_INTR comes back as ErrDumpInterrupted with none of its replies, and one that carries it
 // nowhere comes back whole
 func TestCollectRefusesAnInterruptedDump(t *testing.T) {

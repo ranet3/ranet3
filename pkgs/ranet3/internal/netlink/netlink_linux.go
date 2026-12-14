@@ -31,6 +31,8 @@ type Conn struct {
 	buf      []byte
 	timeout  time.Duration
 	deadline time.Time
+	// closed says Close has run, so a second one closes no descriptor the process has opened under that number since
+	closed bool
 }
 
 // Options set a socket up beyond its protocol
@@ -87,7 +89,15 @@ func bind(fd int, options Options) (*Conn, error) {
 	return &Conn{fd: fd, pid: local.Pid, buf: make([]byte, readSize), timeout: options.Timeout}, nil
 }
 
-func (c *Conn) Close() error { return unix.Close(c.fd) }
+// Close closes the socket once, and answers EBADF after, as the kernel answers
+// a close of a descriptor no longer open
+func (c *Conn) Close() error {
+	if c.closed {
+		return unix.EBADF
+	}
+	c.closed = true
+	return unix.Close(c.fd)
+}
 
 // Fd is the socket's descriptor, for an option of its owner's
 func (c *Conn) Fd() int { return c.fd }
