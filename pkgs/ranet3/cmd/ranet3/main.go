@@ -696,9 +696,8 @@ func announceStop(beginStop func(), bus *events.Bus) {
 // bindControl binds the socket path names, so a path an operator named and
 // this node cannot bind refuses the startup instead of leaving a node nobody
 // has a way to ask anything. The default path is the one case that warns and
-// carries on: it is on without being asked for, so a node whose unit cannot
-// reach /var/run would otherwise stop starting on upgrade over a diagnostic it
-// never requested. --control "" is the opt-out.
+// carries on, since a node carries traffic without its diagnostics.
+// --control "" is the opt-out.
 // a nil listener and no error is a node running without a socket
 func bindControl(path string) (net.Listener, error) {
 	if path == "" {
