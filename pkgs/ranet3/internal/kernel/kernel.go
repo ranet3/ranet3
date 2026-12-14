@@ -734,8 +734,12 @@ type Reconciler struct {
 	assigned []netip.Prefix
 	unlisted bool
 	// pickable is each address the last pass could name as the unsourced
-	// default's preferred source, the one it names first (pickPreferred)
-	pickable []netip.Addr
+	// default's preferred source, the one it names first (pickPreferred),
+	// defaultLeftOut says that pass left a default out for its source
+	// (leavesOut), and defaultStrayed that one it installs with no source does
+	// not take every address of the tun (strays)
+	pickable                       []netip.Addr
+	defaultLeftOut, defaultStrayed bool
 	// warned is the routes reported as unrepresentable, a window ending with
 	// each snapshot
 	warned warnOnce[Route]
@@ -1752,6 +1756,7 @@ func (r *Reconciler) settle(ctx context.Context, changed, notify <-chan struct{}
 func (r *Reconciler) reconcile() (err error) {
 	started := time.Now()
 	r.routePass = Stats{Members: r.routePass.Members, Holes: r.routePass.Holes, Beneath: r.routePass.Beneath, Held: r.routePass.Held, HeldUnknown: r.routePass.HeldUnknown, Owed: r.routePass.Owed}
+	r.routesListed = false
 	fallbackAttempted := false
 	defer func() {
 		if err != nil && r.table.Sourced != nil {
@@ -1897,7 +1902,7 @@ func (r *Reconciler) reconcile() (err error) {
 	canWriteRoutes := judged || !r.refuses() || r.rules == nil || r.switchForm().keys != nil
 	if protect {
 		fallbackAttempted = true
-		fallback, fallbackErr = r.applyFallback(sets, asked)
+		fallback, fallbackErr = r.standFallback(sets, asked)
 		canWriteRoutes = fallbackErr == nil && fallback != nil && fallback.State != FallbackNotHolding
 		if canWriteRoutes {
 			for _, rule := range derivedRules(r.table.ID, r.rt.Overlay, own, exit) {
@@ -1925,13 +1930,7 @@ func (r *Reconciler) reconcile() (err error) {
 	}
 	if judged && asked {
 		if protect {
-			if canWriteRoutes && fallback != nil && fallback.State != FallbackNotHolding {
-				fallback.State = FallbackHolding
-				if r.capturing {
-					fallback.State = FallbackPassing
-				}
-				r.reportFallbackState(fallback)
-			}
+			r.wordFallback(fallback)
 		} else {
 			fallbackAttempted = true
 			fallback, fallbackErr = r.applyFallback(sets, asked)
@@ -2024,7 +2023,7 @@ func (r *Reconciler) sampleCapture() {
 	allowed, changed := r.liveness.sample(r.now(), r.rt.Sessions())
 	r.capture = allowed
 	// capture becoming allowed is reported by applyRoutes, since an exit installs no route that counts
-	if changed && !allowed && r.capturing {
+	if changed && !allowed && r.carriesUnsourced(maps.Keys(r.installed)) {
 		slog.Warn("kernel is withdrawing the routes that would carry this machine's own traffic",
 			"grace", r.table.CaptureGrace,
 			"detail", "no session has been live for that long, so this node falls back to its own uplink")
@@ -2161,7 +2160,6 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 	if cover != nil {
 		cover.cover(r.rt.Overlay, families, addressless, hosts)
 	}
-	r.routesListed = false
 	actual, err := r.plat.Routes()
 	if err != nil {
 		return fmt.Errorf("list routes: %w", err)
@@ -2169,7 +2167,8 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 	r.routesListed = true
 	// the listing read whether each add answered with an error landed
 	r.unanswered = nil
-	captured := slices.ContainsFunc(actual, r.captures)
+	// an unsourced default carried them whatever address it named
+	captured := slices.ContainsFunc(actual, isUnsourcedDefault) || r.carriesUnsourced(slices.Values(actual))
 	covering, scopes := len(families) > 0, r.platformScopes()
 	scoped := func(route Route) bool { return route.Scoped || scopes != nil && scopes(route) }
 	// A route row L6 scopes lies outside the overlay beneath a route of the
@@ -2434,7 +2433,7 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 			removed++
 		}
 	}
-	if !captured && slices.ContainsFunc(heldRoutes(), r.captures) {
+	if !captured && r.carriesUnsourced(maps.Keys(held)) {
 		slog.Info("kernel is installing the routes that carry this machine's own traffic over the mesh")
 	}
 	// A route the platform refuses stays in the diff on purpose, because the
@@ -2592,8 +2591,11 @@ func (r *Reconciler) projected(snapshot []sadr.Route[*netstack.Peer], network pa
 	// Only explicit wildcard sources can alias an unsourced kernel key.
 	// Allocate their index lazily, keeping ordinary source-free passes unchanged.
 	var wildcards map[netip.Prefix]int
-	// rootSources is each source of a learned ::/0 mode 2 installs
+	// rootSources is each source of a learned ::/0 mode 2 installs, and
+	// defaults each route that counts with the source it was learned from
 	var rootSources []netip.Prefix
+	var defaults []Route
+	leftOut := false
 	for _, entry := range snapshot {
 		// the host's kernel holds every address cap.table assigns as one of its
 		// own already, so the mirror copies no entry for one this node does not
@@ -2669,10 +2671,14 @@ func (r *Reconciler) projected(snapshot []sadr.Route[*netstack.Peer], network pa
 						"destination", destination, "source", source,
 						"detail", "the traffic it would carry goes where the routes that stand and any kill switch send it")
 				}
+				leftOut = leftOut || counts
 				continue
 			}
 			if source.Bits() > 0 {
 				route.Source = source
+			}
+			if counts {
+				defaults = append(defaults, route)
 			}
 			switch {
 			case source.Bits() == 0 || !counts || r.table.Mode() == nil:
@@ -2689,6 +2695,8 @@ func (r *Reconciler) projected(snapshot []sadr.Route[*netstack.Peer], network pa
 					}
 				}
 			}
+		} else if counts {
+			defaults = append(defaults, route)
 		}
 		if wildcards != nil && destination.Addr().Is6() && !route.Source.IsValid() {
 			if i, exists := wildcards[destination]; exists {
@@ -2707,7 +2715,7 @@ func (r *Reconciler) projected(snapshot []sadr.Route[*netstack.Peer], network pa
 		return out
 	}
 	r.warned.end()
-	r.pickable = nil
+	r.pickable, r.defaultLeftOut, r.defaultStrayed = nil, leftOut, r.sourcer == nil && r.strays(defaults)
 	if r.sourcer != nil {
 		r.pickable = r.pickPreferred(rootSources)
 	}

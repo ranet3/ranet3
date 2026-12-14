@@ -207,7 +207,7 @@ func newUnsourcedHost(t *testing.T, shape unsourcedShape) *unsourcedHost {
 			}
 		}
 	}
-	writeBatchRoute(t, conn, unix.RT_TABLE_MAIN, prefix("0.0.0.0/0"), batchHop{index: h.index[unsourcedUplink]})
+	writeBatchRoute(t, conn, unix.RT_TABLE_MAIN, ipv4Zero, batchHop{index: h.index[unsourcedUplink]})
 	if !shape.noNative6 {
 		writeBatchRoute(t, conn, unix.RT_TABLE_MAIN, ipv6Zero, batchHop{index: h.index[unsourcedUplink]})
 	}
@@ -230,7 +230,7 @@ func newUnsourcedHost(t *testing.T, shape unsourcedShape) *unsourcedHost {
 	for _, address := range shape.addresses {
 		h.routes.Set(netip.Prefix{}, address, netstack.Assigned)
 	}
-	h.routes.Set(netip.Prefix{}, prefix("0.0.0.0/0"), unsourcedExit)
+	h.routes.Set(netip.Prefix{}, ipv4Zero, unsourcedExit)
 	for _, entry := range shape.entries {
 		value := entry.value
 		if value == nil {
@@ -485,8 +485,8 @@ func TestModeTwoCarriesSendWithNoSourcePastDualStackUplink(t *testing.T) {
 }
 
 // At a counted destination other than ::/0 a learned route from ::/2 stands though the tun holds an address outside it,
-// and an unbound send that takes that address enters the tun with it, none of the flow by the uplink. The mesh,
-// whose route does not hold the source, refuses the packet
+// and an unbound send that takes that address enters the tun with it, none of the flow by the uplink. The switch does
+// not count the route. The mesh, whose route does not hold the source, refuses the packet
 // (TestLeafHandsExitOnlyReadsItsDefaultsSourceHolds). A send bound inside the source and a LAN host inside it enter the
 // tun by the route.
 func TestUnboundSendAtSplitDefaultStaysInsideTheTun(t *testing.T) {
@@ -514,6 +514,9 @@ func TestUnboundSendAtSplitDefaultStaysInsideTheTun(t *testing.T) {
 			}
 			if out := h.forwarded(t, insideS, target); out != outTun {
 				t.Errorf("a LAN host inside the source came out of %s, want the tun", out)
+			}
+			if fallback == FallbackNone {
+				wantSwitch(t, h.reconciler, "the pass after", FallbackPassing, noteSources)
 			}
 		})
 	}
@@ -759,9 +762,11 @@ func TestRefusedSourcedReloadRestoresBesideUnsourcedDefault(t *testing.T) {
 		name          string
 		before, after []netip.Prefix
 		restored      []Route
+		state         FallbackState
+		note          string
 	}{
-		{"its only address swapped for another", []netip.Prefix{first}, []netip.Prefix{second}, nil},
-		{"the first of two taken off", []netip.Prefix{first, second}, []netip.Prefix{second}, []Route{unsourcedDefault(second.Addr())}},
+		{"its only address swapped for another", []netip.Prefix{first}, []netip.Prefix{second}, nil, FallbackHolding, noteSources},
+		{"the first of two taken off", []netip.Prefix{first, second}, []netip.Prefix{second}, []Route{unsourcedDefault(second.Addr())}, FallbackPassing, noteNo4},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			tbl := switchedTable()
@@ -794,11 +799,13 @@ func TestRefusedSourcedReloadRestoresBesideUnsourcedDefault(t *testing.T) {
 			if status, _ := reconciler.SourcedStatus(); status.State != "active" {
 				t.Errorf("after the reload the sourced state is %q: %s", status.State, status.Error)
 			}
+			wantSwitch(t, reconciler, "the pass that restores", test.state, test.note)
 			if got := kernel.unsourced(); !slices.Equal(got, test.restored) {
 				t.Errorf("the pass that restores holds %v from ::/128, want %v", got, test.restored)
 			}
 			next()
 			waitFor(t, prefers(first.Addr()))
+			wantSwitch(t, reconciler, "the pass after", FallbackPassing, noteNo4)
 			if status, _ := reconciler.SourcedStatus(); status.State != "active" || reconciler.Stats().Err != "" {
 				t.Errorf("after the next pass the sourced state is %q and the pass says %q", status.State, reconciler.Stats().Err)
 			}
@@ -940,6 +947,7 @@ func TestDefaultReadsTunWithNoModeOnLinux(t *testing.T) {
 func TestSendLookedUpAgainFromLinkAddressMeetsMainOnLinux(t *testing.T) {
 	h := newUnsourcedHost(t, unsourcedShape{fallback: FallbackNone, addresses: []netip.Prefix{unsourcedTun4, unsourcedTun6}, entries: []mirrorEntry{{source: prefix("2001:db8::/32"), destination: ipv6Zero}}})
 	h.settle(t, "the first pass")
+	wantSwitch(t, h.reconciler, "the pass after", FallbackPassing, noteSources)
 	for _, target := range []netip.Addr{addr("2001:db8:2::1"), addr("2001:db8:301::1")} {
 		if out, from, err := h.datagram(t, netip.Addr{}, target); out != outNeither {
 			t.Errorf("an unbound datagram to %s came out of %s from %s (%v), want neither link", target, out, from, err)

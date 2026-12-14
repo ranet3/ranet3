@@ -35,6 +35,20 @@ func membersOn(t *testing.T, index int) (every, any bool) {
 	return every, any
 }
 
+// readdress has rig adopt its table with addresses and run a pass
+func readdress(t *testing.T, rig *killRig, step string, addresses []schema.Prefix) {
+	t.Helper()
+	next := rig.reconcile.Table()
+	next.Addresses = addresses
+	if err := rig.reconcile.SetTable(next, killOverlay, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !rig.reconcile.adopt() {
+		t.Fatalf("%s: the reload was not taken", step)
+	}
+	rig.pass(t, step)
+}
+
 // In mode 2 a default from the prefix holding M's address goes in as the cover's members, unscoped, so an unbound
 // datagram takes M's address and comes out of M, and the stop takes every member out
 func TestDarwinDefaultFromOwnedSourceGoesInAsCover(t *testing.T) {
@@ -76,30 +90,46 @@ func TestDarwinAddressMovesIntoDefaultsSourceAndOut(t *testing.T) {
 	requireNetTest(t)
 	rig := newKillRig(t, killRigOptions{fallback: FallbackUplink, live: 1})
 	defaultFrom(rig, prefix("2001:db8:bd::/48"))
-	reload := func(step string, addresses []schema.Prefix) {
-		t.Helper()
-		next := rig.reconcile.Table()
-		next.Addresses = addresses
-		if err := rig.reconcile.SetTable(next, killOverlay, nil); err != nil {
-			t.Fatal(err)
-		}
-		if !rig.reconcile.adopt() {
-			t.Fatalf("%s: the reload was not taken", step)
-		}
-		rig.pass(t, step)
-	}
 	rig.pass(t, "the first pass")
 	if _, any := membersOn(t, rig.index); any {
 		t.Error("with no address of M inside the source M holds a member of the IPv6 cover")
 	}
-	reload("the reload into the source", append(slices.Clone(killAddresses), schema.PrefixFrom(prefix("2001:db8:bd::1/128"))))
+	readdress(t, rig, "the reload into the source", append(slices.Clone(killAddresses), schema.PrefixFrom(prefix("2001:db8:bd::1/128"))))
 	waitHoleDAD(t, rig.name)
 	if every, _ := membersOn(t, rig.index); !every {
 		t.Error("after the reload into the source M lacks a member of the IPv6 cover unscoped")
 	}
-	reload("the reload out of the source", killAddresses)
+	readdress(t, rig, "the reload out of the source", killAddresses)
 	if _, any := membersOn(t, rig.index); any {
 		t.Error("after the reload out of the source M holds a member of the IPv6 cover")
 	}
 	rig.stop(t)
+}
+
+// Under fallback = "none" the same default stands as the halves of each member at the rejects' keys and the switch
+// passes with no note, or with one for an address of M outside the prefix. macOS installs none from another prefix,
+// which the note says beside the IPv4 default, and the stop leaves no reject.
+func TestDarwinSwitchPassesForDefaultFromOwnedSource(t *testing.T) {
+	requireNetTest(t)
+	killLeavesTheHost(t, slices.Concat(overlayKeys(killOverlay), rejectKeys)...)
+	rig := newKillRig(t, killRigOptions{fallback: FallbackNone, live: 1})
+	defaultFrom(rig, ownedSource)
+	rig.pass(t, "the first pass")
+	waitHoleDAD(t, rig.name)
+	killHalvesOn(t, rig.index, true)
+	wantSwitch(t, rig.reconcile, "the first pass", FallbackPassing)
+	readdress(t, rig, "an address outside the prefix", append(slices.Clone(killAddresses), schema.PrefixFrom(prefix("2001:db8:bd::1/128"))))
+	wantSwitch(t, rig.reconcile, "an address outside the prefix", FallbackPassing, noteStray)
+	readdress(t, rig, "the address gone", killAddresses)
+	rig.table.Remove(ownedSource, ipv6Zero)
+	rig.table.Set(prefix("2001:db8:be::/48"), ipv6Zero, nil)
+	rig.pass(t, "a default from another prefix")
+	if _, any := membersOn(t, rig.index); any {
+		t.Error("for a default from another prefix M holds a member of the IPv6 cover")
+	}
+	wantSwitch(t, rig.reconcile, "a default from another prefix", FallbackPassing, noteNo6)
+	rig.stop(t)
+	if rows := loopbackRejects(t, rejectKeys...); len(rows) > 0 {
+		t.Errorf("after the stop lo0 holds %v", rows)
+	}
 }

@@ -538,11 +538,12 @@ type KernelExit struct {
 // KernelFallback is the kill switch as the reconciler's last pass read it
 // back, Linux's chains in the table inet ranet3 or macOS's rejects on lo0
 type KernelFallback struct {
-	// State is holding while no exit is live and the switch reads back as
-	// written, passing while an exit is live, and not holding while it does
-	// not read back as written, for the Reason given. routing.md's "The kill
-	// switch on Linux" lists the chains' lines, and "The kill switch on macOS"
-	// the rejects.
+	// State is holding, passing or not holding, and Reason why it does not
+	// hold, or under the other two the note naming each family the mesh's
+	// default does not carry and a pass that could not list the routes, as
+	// routing.md's "The kill switch's state" gives them. Its "The kill switch
+	// on Linux" lists the chains' lines, and "The kill switch on macOS" the
+	// rejects.
 	State  string `json:"state"`
 	Reason string `json:"reason,omitempty"`
 	// Dropped sums the last lines of the three chains as the last successful read found them, absent until a read by this process succeeds

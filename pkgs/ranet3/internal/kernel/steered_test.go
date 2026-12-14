@@ -432,8 +432,9 @@ func TestReloadProtectsCapturingDefaultsBeforeWithdrawal(t *testing.T) {
 
 // Mode 3 with fallback unwritten holds the switch, mode 2 with it unwritten
 // does not: its chains written and 5450 refusing the host's own lookups, holding
-// while the path is down and passing while the steered defaults stand. Under
-// fallback = "uplink" written, mode 3 writes neither and deletes the switch.
+// while the path is down and passing while the steered defaults stand, the tun
+// holding an overlay address of each family. Under fallback = "uplink" written,
+// mode 3 writes neither and deletes the switch.
 func TestModeThreeRefusesUnlessFallbackSaysUplink(t *testing.T) {
 	refused := func(fake *fakeKernel) bool {
 		return slices.ContainsFunc(slices.Collect(maps.Keys(fake.heldRules())), func(rule Rule) bool { return rule.Priority == priorityRefused })
@@ -461,6 +462,7 @@ func TestModeThreeRefusesUnlessFallbackSaysUplink(t *testing.T) {
 		} else {
 			table.Remove(netip.Prefix{}, netip.PrefixFrom(exitSID, 128))
 		}
+		step.table.Addresses = prefixes(prefix("192.0.2.1/32"), prefix("3fff::1/128"))
 		if err := reconciler.SetTable(step.table, steeredOverlay, nil); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}

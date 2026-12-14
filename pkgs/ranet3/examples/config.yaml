@@ -101,8 +101,9 @@ dial:
 #   table above and this block together. Do not enable it on a node offering
 #   an exit through cap.egress, a default under cap.route or an egress segment.
 #   Linux and macOS only. Without via, an unwritten fallback means uplink:
-#   the host uses its own default while no mesh exit is live. Explicit none
-#   keeps the kill switch in place whether an exit is live or not.
+#   traffic no default of the mesh's carries takes the host's own. Explicit
+#   none keeps the kill switch in place whether the mesh has such a default or
+#   not.
 #   exit: # use-only
 #     fallback: none
 #     forward: [docker0]                # linux only, forwarded traffic from these links follows exit mode

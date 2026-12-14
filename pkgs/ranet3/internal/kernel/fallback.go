@@ -25,10 +25,10 @@ import (
 type FallbackState string
 
 const (
-	// FallbackHolding is the switch reading back as written while no exit is live
+	// FallbackHolding is the switch reading back as written while no route of
+	// the mesh meets a send of the host's own with no source yet
 	FallbackHolding FallbackState = "holding"
-	// FallbackPassing is the switch in place while an exit is live, the
-	// host's traffic going to it through the tun
+	// FallbackPassing is the same while one does, which takes it into the tun
 	FallbackPassing FallbackState = "passing"
 	// FallbackNotHolding is a switch that does not read back as written or
 	// cannot be read or written, while on linux 5405 and 5435 stay out
@@ -38,7 +38,8 @@ const (
 // FallbackStatus is the switch as the last pass left it
 type FallbackStatus struct {
 	State FallbackState
-	// Fault is why the switch does not read back, under FallbackNotHolding
+	// Fault is why the switch does not read back, under FallbackNotHolding, and
+	// otherwise the note on the routes the state was read from (switchState)
 	Fault string
 	// Dropped and DroppedBytes sum the last lines of the three chains as the
 	// last successful read found them. DropsRead says a read succeeded.
@@ -242,6 +243,27 @@ func (r *Reconciler) fallbackFor(exit exitView, own []netip.Prefix) (fallbackSet
 // switch and before it where the pass does not, so on darwin a route of ours
 // out of the tun never meets a reject at its key (see splitAtKeys).
 func (r *Reconciler) applyFallback(sets fallbackSets, asked bool) (*FallbackStatus, error) {
+	status, err := r.standFallback(sets, asked)
+	r.wordFallback(status)
+	return status, err
+}
+
+// wordFallback gives a switch standFallback read back its state and note and
+// reports it. Both read the routes, so a pass that writes routes words the
+// switch after them.
+func (r *Reconciler) wordFallback(status *FallbackStatus) {
+	if status == nil {
+		return
+	}
+	if status.State != FallbackNotHolding {
+		status.State, status.Fault = r.switchState()
+	}
+	r.reportFallbackState(status)
+}
+
+// standFallback is applyFallback but for the state of a switch that reads back,
+// which wordFallback gives it
+func (r *Reconciler) standFallback(sets fallbackSets, asked bool) (*FallbackStatus, error) {
 	sw := r.sw
 	if sw == nil {
 		r.reportFallbackState(nil)
@@ -303,13 +325,9 @@ func (r *Reconciler) applyFallback(sets fallbackSets, asked bool) (*FallbackStat
 		State: FallbackHolding, Fault: read.fault, Dropped: read.dropped, DroppedBytes: read.bytes, DropsRead: r.fallbackDropsRead, Uncounted: form.uncounted,
 		Captured: sets.captured, Public: sets.public, tun: sets.tun, passed: slices.Concat(sets.lan4, sets.lan6, sets.self4, sets.self6),
 	}
-	switch {
-	case read.fault != "":
+	if read.fault != "" {
 		status.State = FallbackNotHolding
-	case r.capturing:
-		status.State = FallbackPassing
 	}
-	r.reportFallbackState(status)
 	return status, err
 }
 
@@ -430,13 +448,15 @@ func withoutNFTables(err error) bool {
 
 // reportFallbackState records the switch's state, nil where no pass asks for
 // it, with a line each time it or the switch's fault changes and an event each
-// time the state does
+// time the state does. A note that changes under the same state is recorded
+// alone.
 func (r *Reconciler) reportFallbackState(status *FallbackStatus) {
 	state, fault := FallbackState(""), ""
 	if status != nil {
 		state, fault = status.State, status.Fault
 	}
-	if state == r.fallbackState && fault == r.fallbackFault {
+	if state == r.fallbackState && (fault == r.fallbackFault || state != FallbackNotHolding) {
+		r.fallbackFault = fault
 		return
 	}
 	form := r.switchForm()
@@ -444,9 +464,9 @@ func (r *Reconciler) reportFallbackState(status *FallbackStatus) {
 	case FallbackNotHolding:
 		slog.Warn("kernel's kill switch does not read back as written", "where", form.where, "fault", fault, "detail", form.unheld)
 	case FallbackHolding:
-		slog.Info("kernel's kill switch holds the host's traffic while no exit is live", "where", form.where)
+		slog.Info("kernel's kill switch holds the host's traffic that no route of the mesh takes", "where", form.where, "note", fault)
 	case FallbackPassing:
-		slog.Info("kernel's kill switch passes the host's traffic to the exit live through the tun", "where", form.where)
+		slog.Info("kernel's kill switch passes the host's traffic that a route of the mesh takes into the tun", "where", form.where, "note", fault)
 	case "":
 		slog.Info("kernel's kill switch is no longer asked for", "where", form.where)
 	}
@@ -458,8 +478,7 @@ func (r *Reconciler) reportFallbackState(status *FallbackStatus) {
 
 // startUnverified is why the first pass of a start leaves the kill switch
 // fallback = "none" asks for unverified, nil where the mode asks for no switch
-// or the pass read the switch back as written: holding while no exit is live,
-// or passing while one is and its capturing route is installed. A sourced
+// or the pass read the switch back as written, holding or passing. A sourced
 // start dials only past a first pass this answers nil for (FirstPassError).
 func (r *Reconciler) startUnverified() error {
 	if !r.refuses() {

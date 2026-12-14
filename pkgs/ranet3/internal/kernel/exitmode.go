@@ -33,9 +33,9 @@ type ExitMode struct {
 	// there in a family the mode covers follows the mode as the host's own
 	// does.
 	Forward []string `yaml:"forward,omitempty" json:"forward,omitempty" toml:"forward,omitempty"`
-	// Fallback is where the host's traffic leaves while no exit is live,
-	// where it is unwritten FallbackUplink in mode 2 and FallbackNone in mode
-	// 3, whose path names the one exit the host's traffic may leave by
+	// Fallback is where the host's traffic leaves while no default of the
+	// mesh's carries it, unwritten FallbackUplink in mode 2 and FallbackNone
+	// in mode 3, whose path names the one exit that traffic may leave by
 	Fallback Fallback `yaml:"fallback,omitempty" json:"fallback,omitempty" toml:"fallback,omitempty"`
 	// Inbound is the services on the uplink's addresses whose replies the
 	// switch's reply lines pass while fallback is "none", on flows conntrack saw
@@ -62,7 +62,7 @@ type Fallback string
 
 const (
 	// FallbackUplink lets the host's traffic leave by the host's own default
-	// while no exit is live
+	// while no default of the mesh's carries it
 	FallbackUplink Fallback = "uplink"
 	// FallbackNone writes the kill switch whether an exit is live or not.
 	// routing.md's "The kill switch on Linux" lists the three chains and

@@ -199,9 +199,10 @@ to = ["example/gateway:0"]
 # even if that table has no keys. Do not enable this block on a node offering an
 # exit through cap.egress, a default under cap.route, or an egress segment.
 # [cap.exit] # use-only
-# With no via, an unwritten fallback means "uplink": while no mesh exit is live,
-# the host uses its own default. "none" instead keeps the kill switch in place
-# whether an exit is live or not. Either value may be written explicitly.
+# With no via, an unwritten fallback means "uplink": traffic no default of the
+# mesh's carries takes the host's own. "none" instead keeps the kill switch in
+# place whether the mesh has such a default or not. Either value may be written
+# explicitly.
 # fallback = "none"
 # forward = ["docker0"]              # linux only: forwarded traffic from these links follows exit mode
 # inbound = ["22/tcp"]               # linux only, with fallback = "none": services whose replies may leave by the uplink

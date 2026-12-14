@@ -694,7 +694,7 @@ func TestNetlinkFallbackLeavesASetAnotherWritersRuleSizedToItsPass(t *testing.T)
 	beyond := netip.MustParseAddr("192.0.2.200")
 	wide := sets
 	wide.lan4 = slices.Concat([]netip.Prefix{prefix("192.0.2.0/24")}, sets.lan4)
-	reconciler.capturing = true
+	reconciler.installed = map[Route]bool{{Destination: prefix("0.0.0.0/0")}: true}
 	if status, err := reconciler.applyFallback(wide, true); err != nil || status == nil || status.State != FallbackPassing {
 		t.Fatalf("the pass with 192.0.2.0/24 among the LAN reports %+v (%v), want passing", status, err)
 	}
@@ -714,7 +714,7 @@ func TestNetlinkFallbackLeavesASetAnotherWritersRuleSizedToItsPass(t *testing.T)
 	}
 	read, err := plat.readFallback(sets)
 	t.Logf("with the rule the switch reads back with %q, remake %v (%v)", read.fault, read.remake, err)
-	reconciler.capturing = false
+	reconciler.installed = nil
 	held := `size 0 and comment "" were written, and chain other holds a rule using it, so it stays until that rule goes`
 	for i := range 2 {
 		status, err := reconciler.applyFallback(sets, true)
