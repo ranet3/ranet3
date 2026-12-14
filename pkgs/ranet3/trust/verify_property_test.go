@@ -8,9 +8,7 @@ package trust
 import (
 	"bytes"
 	"crypto/ed25519"
-	"crypto/sha256"
 	"fmt"
-	"reflect"
 	"testing"
 
 	"hegel.dev/go/hegel"
@@ -25,7 +23,8 @@ func TestVerifiedEnvelopeProperty(t *testing.T) {
 		var body []byte
 		choice := hegel.Draw(ht, pbt.Spanning(0, 127))
 		if choice <= len(signedLengthBoundaries) {
-			// Keep the 16 MiB cases rare while sampling the four-byte head at the span edge.
+			// the span edge samples the four-byte head. A 16 MiB payload takes seconds a case, so
+			// TestSignedByteStringWidthBoundaries checks that length instead, on every run.
 			size := 65536
 			if choice != 0 {
 				size = signedLengthBoundaries[choice-1]
@@ -49,14 +48,8 @@ func TestVerifiedEnvelopeProperty(t *testing.T) {
 			}
 		}
 		file, key := signTestFile(t, body, private, algorithmEd25519)
-		verified, err := VerifySignedFile(file, []AuthorityKey{key})
-		if err != nil || verified.Digest != sha256.Sum256(body) || !reflect.DeepEqual(verified.Payload, payload) {
-			ht.Fatalf("verified %+v, want %+v: %v", verified, payload, err)
-		}
-		tampered := bytes.Clone(file)
-		tampered[bytes.Index(tampered, body)+len(body)-1] ^= 1
-		if _, err := VerifySignedFile(tampered, []AuthorityKey{key}); err == nil {
-			ht.Fatal("accepted a changed payload under the original signature")
+		if err := checkEnvelope(file, body, payload, key); err != nil {
+			ht.Fatalf("payload %+v: %v", payload, err)
 		}
 	})
 }

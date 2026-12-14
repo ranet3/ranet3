@@ -6,12 +6,17 @@ package trust
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
 
-var signedLengthBoundaries = [...]int{255, 256, 65535, 65536, 16777215, 16777216}
+// signedLengthBoundaries are the payload lengths on both sides of each wider head
+var signedLengthBoundaries = []int{255, 256, 65535, 65536}
 
 // payloadAtLength uses valid document fields and real endpoint records, not
 // arbitrary padding outside the signed document.
@@ -34,41 +39,39 @@ func payloadAtLength(t *testing.T, size int) (Payload, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(body) >= size {
-		t.Fatalf("base payload of %d bytes leaves no room to reach %d", len(body), size)
+	length := len(body)
+	if length >= size {
+		t.Fatalf("base payload of %d bytes leaves no room to reach %d", length, size)
 	}
-	if len(payload.Document.Nodes[0].Endpoints) == 0 {
-		payload.Document.Nodes[0].Endpoints = append(payload.Document.Nodes[0].Endpoints, Endpoint{Family: "ip4", Port: 1})
-		body, err = encodePayload(payload)
-		if err != nil {
-			t.Fatal(err)
-		}
+	// a large document takes seconds to encode, so the padding is measured on the parts it changes
+	first := &payload.Document.Nodes[0]
+	if len(first.Endpoints) == 0 {
+		first.Endpoints = append(first.Endpoints, Endpoint{Family: "ip4", Port: 1})
+		length += encodedLength(t, first.Endpoints[0])
 	}
-	for i := 0; len(body) < size-62; i++ {
-		length := min(200, size-len(body)-62)
-		address := hostPadding(length)
-		payload.Document.Nodes[0].Endpoints[i].Address = &address
-		body, err = encodePayload(payload)
-		if err != nil {
-			t.Fatal(err)
-		}
+	for i := 0; length < size-62; i++ {
+		endpoint := &first.Endpoints[i]
+		before := encodedLength(t, *endpoint)
+		endpoint.Address = new(hostPadding(min(200, size-length-62)))
+		length += encodedLength(t, *endpoint) - before
 	}
-	first := &payload.Document.Nodes[0].Name
-	*first += strings.Repeat("x", size-len(body))
-	body, err = encodePayload(payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(body) > size {
-		*first = (*first)[:len(*first)-(len(body)-size)]
-	} else if len(body) < size {
-		*first += strings.Repeat("x", size-len(body))
-	}
+	room := size - length + encodedLength(t, first.Name)
+	first.Name += strings.Repeat("x", room-len(first.Name))
+	first.Name = first.Name[:len(first.Name)-(encodedLength(t, first.Name)-room)]
 	body, err = encodePayload(payload)
 	if err != nil || len(body) != size {
 		t.Fatalf("payload length %d, want %d: %v", len(body), size, err)
 	}
 	return payload, body
+}
+
+func encodedLength(t *testing.T, value any) int {
+	t.Helper()
+	body, err := marshalCBOR(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(body)
 }
 
 func hostPadding(length int) string {
@@ -82,22 +85,38 @@ func hostPadding(length int) string {
 	return strings.Join(labels, ".")
 }
 
+// checkEnvelope verifies file, the signature of body, as payload and refuses it with the last byte of body changed
+func checkEnvelope(file, body []byte, payload Payload, key AuthorityKey) error {
+	verified, err := VerifySignedFile(file, []AuthorityKey{key})
+	if err != nil {
+		return err
+	}
+	if verified.Digest != sha256.Sum256(body) {
+		return fmt.Errorf("digest %x is not that of the payload", verified.Digest)
+	}
+	if !reflect.DeepEqual(verified.Payload, payload) {
+		return errors.New("verified payload differs from the signed one")
+	}
+	tampered := bytes.Clone(file)
+	tampered[bytes.Index(tampered, body)+len(body)-1] ^= 1
+	if _, err := VerifySignedFile(tampered, []AuthorityKey{key}); err == nil {
+		return errors.New("accepted a changed payload under the original signature")
+	}
+	return nil
+}
+
 func TestSignedByteStringWidthBoundaries(t *testing.T) {
 	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x6c}, ed25519.SeedSize))
-	for _, size := range signedLengthBoundaries {
+	// 16777216 is the first length to use the top byte of the widest head
+	for _, size := range slices.Concat(signedLengthBoundaries, []int{16777215, 16777216}) {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			payload, body := payloadAtLength(t, size)
 			file, key := signTestFile(t, body, private, algorithmEd25519)
 			if len(file) > MaxSignedBytes {
 				t.Fatalf("signed file has %d bytes, exceeds the cap", len(file))
 			}
-			authenticated, err := AuthenticateSignedFile(file, []AuthorityKey{key})
-			if err != nil {
-				t.Fatalf("authenticate %d-byte payload: %v", size, err)
-			}
-			verified, err := authenticated.Validate()
-			if err != nil || len(verified.Payload.Document.Nodes) != len(payload.Document.Nodes) {
-				t.Fatalf("validate %d-byte payload: %v", size, err)
+			if err := checkEnvelope(file, body, payload, key); err != nil {
+				t.Fatalf("%d-byte payload: %v", size, err)
 			}
 		})
 	}
