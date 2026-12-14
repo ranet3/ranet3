@@ -204,6 +204,92 @@ func TestControlPacketGoesInATransmitOfItsOwn(t *testing.T) {
 	}
 }
 
+// a sender lets the first wakeTurn packets of a wake share messages over their reads, the next wakeTurn not, and goes on in turn
+// it merges reads into transmits alike in both, and each packet goes once and in order across the turns, control packets between them alone
+func TestWakeTakesTurnsInWhichReadsShareMessagesAndDoNot(t *testing.T) {
+	// control stands for a control packet among the reads
+	const control = 0
+	lone := func(count int) []int { return slices.Repeat([]int{1}, count) }
+	for _, test := range []struct {
+		name string
+		// reads are the packets of each read in the order they were reserved, and want those of each transmit, below zero where reads share no message
+		reads, want []int
+	}{
+		{"100 lone packets", lone(100), []int{100}},
+		{"one turn", lone(256), []int{128, 128}},
+		{"one past a turn", lone(257), []int{128, 128, -1}},
+		{"into the third turn", lone(600), []int{128, 128, -128, -128, 88}},
+		{"into the fifth turn", lone(1100), []int{128, 128, -128, -128, 128, 128, -128, -128, 76}},
+		// a turn ends with the transmit that passes it, here at 282, 564 and 846 packets
+		{"reads of 47", slices.Repeat([]int{47}, 20), []int{141, 141, -141, -141, 141, 141, -94}},
+		// 200 packets and a control packet leave the first turn 55, which the next transmit passes
+		{"control packets between", slices.Concat(lone(200), []int{control}, lone(100), []int{control}, lone(10)), []int{128, 72, 1, 100, -1, -10}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var carried []int
+			var order []uint32
+			var peer *Peer
+			peer = NewPeer("peer", func(int) (BatchSealer, error) { return passThrough, nil }, func(sealed [][]byte) error {
+				if count := len(sealed); peer.JoinsReads() {
+					carried = append(carried, count)
+				} else {
+					carried = append(carried, -count)
+				}
+				for _, packet := range sealed {
+					order = append(order, binary.BigEndian.Uint32(packet))
+				}
+				return nil
+			}, nil)
+			t.Cleanup(peer.Close)
+			number := uint32(0)
+			packet := func() []byte {
+				number++
+				return binary.BigEndian.AppendUint32(nil, number-1)
+			}
+			// the first read is sealed last, so the sender wakes once and finds all behind it sealed
+			var seals []func() error
+			for _, count := range test.reads {
+				if count == control {
+					place, err := peer.ReserveRawOrDrop(packet(), 41)
+					if err != nil {
+						t.Fatal(err)
+					}
+					seals = append(seals, place.Send)
+					continue
+				}
+				batch := peer.reserveBatchNow(count, count*4)
+				if batch == nil {
+					t.Fatalf("the budget had no room for the read of packet %d", number)
+				}
+				for range count {
+					batch.append(packet(), 4)
+				}
+				// read below the delay control's target however long the case runs
+				batch.admitted += time.Hour
+				seals = append(seals, batch.finish)
+			}
+			for _, seal := range slices.Backward(seals) {
+				if err := seal(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitForBudget(t, peer)
+			peer.Close()
+			if !slices.Equal(carried, test.want) {
+				t.Errorf("the wake's transmits carried %v packets, want %v", carried, test.want)
+			}
+			for i, got := range order {
+				if got != uint32(i) {
+					t.Fatalf("packet %d of the wake went as number %d, want each once in order", got, i)
+				}
+			}
+			if len(order) != int(number) {
+				t.Errorf("%d of the wake's %d packets went", len(order), number)
+			}
+		})
+	}
+}
+
 // sentOnce sends one control packet of size through a peer whose transmit answers err, a probe where probe holds,
 // and returns the peer's lost count and what the sender logged at info and above once it took the packet
 func sentOnce(t *testing.T, size int, probe bool, err error) (uint64, string) {

@@ -441,11 +441,13 @@ func (s *pathSearch) relinked(link int, now time.Time) {
 type pathDriver struct {
 	mux      *transport.Mux
 	fragment func(bool) error
-	peer     *netstack.Peer
-	probe    func(peer *netstack.Peer, size int, nonce uint16, complete func(error)) error
-	events   *events.Bus
-	totals   *probeTotals
-	blocked  atomic.Bool
+	// join tells the mux whether the next batch may share messages over the reads it came from
+	join    func(bool)
+	peer    *netstack.Peer
+	probe   func(peer *netstack.Peer, size int, nonce uint16, complete func(error)) error
+	events  *events.Bus
+	totals  *probeTotals
+	blocked atomic.Bool
 	// steering is the steering table in force at the session's start or the one a reload last handed it, whose longest segment list a steered 1280-byte packet carries
 	// the start sets it before serve runs, and serve replaces it under mu
 	steering *srv6.SteerTable
@@ -506,7 +508,7 @@ type probeTotals struct{ acked, lost atomic.Uint64 }
 // timeout is how long one waits for its Ack
 // interval is how often a settled search confirms its budget
 func newPathDriver(mux *transport.Mux, probe func(peer *netstack.Peer, size int, nonce uint16, complete func(error)) error, bus *events.Bus, totals *probeTotals, timeout, interval time.Duration) *pathDriver {
-	return &pathDriver{mux: mux, fragment: mux.Fragment, probe: probe, events: bus, totals: totals, timeout: timeout, interval: interval,
+	return &pathDriver{mux: mux, fragment: mux.Fragment, join: mux.JoinBuffers, probe: probe, events: bus, totals: totals, timeout: timeout, interval: interval,
 		acks: make(chan uint16, 2*maxProbes), reports: make(chan *transport.PathMTUError, 1), nudges: make(chan struct{}, 1)}
 }
 
@@ -515,6 +517,7 @@ func (d *pathDriver) transmit(packets [][]byte) error {
 	if d.blocked.Load() {
 		return errPathDegraded
 	}
+	d.join(d.peer.JoinsReads())
 	err := d.mux.SendESPBatch(packets)
 	if err == nil {
 		return nil

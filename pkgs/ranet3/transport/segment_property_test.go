@@ -20,7 +20,7 @@ import (
 var segmentSizes = []int{100, 0, 1, 99, 1436, 30000, 65507}
 
 // however a batch's datagrams lie in memory, its messages carry each of them once, in order and from where it lies
-// every message holds datagrams that may share one and ends only where the next may not, but for a run in several buffers of fewer than the least that are joined, which goes one buffer to a message
+// every message holds datagrams that may share one and ends only where the next may not, but for a run in several buffers of fewer than the least that are joined, and any at a least of 1, which goes one buffer to a message
 // datagrams next to each other lie in one buffer, and each message carries the pin and its own segment size and no other control message
 // the batch holds no buffer that no message carries, so a write that clears the messages' buffers lets go of every datagram
 func TestMessagesCarryEveryDatagramFromWhereItLies(t *testing.T) {
@@ -51,7 +51,7 @@ func TestMessagesCarryEveryDatagramFromWhereItLies(t *testing.T) {
 			packets = append(packets, run...)
 		}
 		packets = packets[:min(len(packets), espSendBatch)]
-		pin, least := hegel.Draw(ht, hegel.SampledFrom(pins)), hegel.Draw(ht, hegel.SampledFrom([]int{leastIPv4Segments, 2, 0}))
+		pin, least := hegel.Draw(ht, hegel.SampledFrom(pins)), hegel.Draw(ht, hegel.SampledFrom([]int{leastIPv4Segments, 2, 1, 0}))
 		sizes := make([]int, len(packets))
 		for i, packet := range packets {
 			sizes[i] = len(packet)

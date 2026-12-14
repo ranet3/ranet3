@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"math"
 	"net"
 	"slices"
 	"testing"
@@ -171,6 +172,64 @@ func TestFewDatagramsInSeveralBuffersGoOneBufferToAMessageOverIPv4(t *testing.T)
 	}
 }
 
+// a mux told not to join buffers sends each in a message of its own, over either family and through the shared socket and a connected one, and joins them again once told to
+// an endpoint that stopped segmenting, or whose mux fragments, segments nothing whatever the mux is told
+func TestMuxToldNotToJoinBuffersSendsEachByItself(t *testing.T) {
+	for _, address := range []string{"198.51.100.1", "2001:db8:7::1"} {
+		kernel := newFakeKernel()
+		kernel.hold("192.0.2.10", 2)
+		kernel.hold("2001:db8::10", 2)
+		hub := kernelHub(kernel, &eventLog{})
+		mux, err := hub.NewMux(net.ParseIP(address), 4500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ep := mux.Endpoint().(*udpEndpoint)
+		socket := &udpSocket{pc: connectedKernel{kernel, ep.addr}, ipv6: ep.AddrPort().Addr().Is6()}
+		socket.send.New = func() any { return newUDPSendBatch() }
+		pair := &udpPair{socket: socket, bind: hub.bind.(*udpBind)}
+		// as many lone datagrams as fill a message for either family, ahead of a read of 5
+		packets := slices.Concat(apart(numbered(leastIPv4Segments, 100)), numbered(5, 100))
+		each := append(slices.Repeat([]triedMessage{{size: 100}}, leastIPv4Segments), triedMessage{segment: 100, size: 500})
+		joined := []triedMessage{{segment: 100, size: (leastIPv4Segments + 5) * 100}}
+		single := slices.Repeat([]triedMessage{{size: 100}}, leastIPv4Segments+5)
+		for _, turn := range []struct {
+			join, stopped, fragments bool
+			want                     []triedMessage
+		}{
+			{join: true, want: joined}, {join: false, want: each}, {join: true, want: joined},
+			{join: false, stopped: true, want: single}, {join: true, stopped: true, want: single},
+			{join: false, fragments: true, want: single}, {join: true, fragments: true, want: single},
+		} {
+			ep.unsegmentedUntil.Store(0)
+			if turn.stopped {
+				ep.unsegmentedUntil.Store(math.MaxInt64)
+			}
+			ep.fragmenting.Store(turn.fragments)
+			mux.JoinBuffers(turn.join)
+			for name, send := range map[string]func() error{
+				"the shared socket": func() error { return mux.SendESPBatch(packets) },
+				"a connected one": func() error {
+					_, _, err := pair.transmit(packets, ep)
+					return err
+				},
+			} {
+				before := len(kernel.messages())
+				if err := send(); err != nil {
+					t.Fatal(err)
+				}
+				var got []triedMessage
+				for _, m := range kernel.messages()[before:] {
+					got = append(got, triedMessage{segment: m.segment, size: m.size})
+				}
+				if !slices.Equal(got, turn.want) {
+					t.Errorf("a mux to %s told to join buffers %v, its segments stopped %v and fragmenting %v, handed linux %+v through %s, want %+v", address, turn.join, turn.stopped, turn.fragments, got, name, turn.want)
+				}
+			}
+		}
+	}
+}
+
 // a write of datagrams apart in memory, a full batch or runs too short to join, allocates nothing, and the batch its pool takes back holds none of them, whether the kernel took them or not
 func TestWriteAllocatesNothingAndLetsGoOfItsDatagrams(t *testing.T) {
 	for _, test := range []struct {
@@ -191,7 +250,7 @@ func TestWriteAllocatesNothingAndLetsGoOfItsDatagrams(t *testing.T) {
 		}}}
 		batch, to := newUDPSendBatch(), &net.UDPAddr{}
 		if allocated := testing.AllocsPerRun(100, func() {
-			if _, _, err := socket.write(batch, packets, to, nil, true); err != refusal {
+			if _, _, err := socket.write(batch, packets, to, nil, leastIPv4Segments); err != refusal {
 				t.Fatalf("the write answered %v, want %v", err, refusal)
 			}
 		}); allocated != 0 {

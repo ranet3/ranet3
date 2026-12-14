@@ -73,6 +73,11 @@ const (
 // the transport hands its socket at most espSendBatch datagrams per send, so one merge fills one send
 const transmitBatchSize = 128
 
+// wakeTurn is how many packets of one wake may share messages over the reads they came from before as many may not, in turn
+// a seal that stalls holds back all behind it, and joined without end they would fill a receiving card's ring faster than its host empties it
+// two datagrams to a message would slow them too, but over IPv4, and on a link that passes messages whole, each such message holds a whole receive buffer at the peer, so a backlog of them runs into what it holds for the session
+const wakeTurn = 256
+
 // histogramBounds is how many powers of two bound the buckets of a sender's histograms, from 1 of their unit up
 // WaitUnit is the unit of its head wait and seal time histograms, whose largest bound stays above codelTarget so a wait of the delay control's target falls under a bound
 const (

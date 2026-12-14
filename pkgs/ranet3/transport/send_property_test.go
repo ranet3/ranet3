@@ -79,10 +79,10 @@ func messageEnd(sizes []int, adjoins []bool, start int) int {
 	return end
 }
 
-// joinedEnd is messageEnd, but the end of the first buffer where fewer than least datagrams in several would share the message
+// joinedEnd is messageEnd, but the end of the first buffer where fewer than least datagrams in several would share the message, or any for a least of 1
 func joinedEnd(sizes []int, adjoins []bool, start, least int) int {
 	end := messageEnd(sizes, adjoins, start)
-	if buffer := slices.Index(adjoins[start+1:end], false); buffer != -1 && end-start < least {
+	if buffer := slices.Index(adjoins[start+1:end], false); buffer != -1 && (end-start < least || least == 1) {
 		return start + 1 + buffer
 	}
 	return end

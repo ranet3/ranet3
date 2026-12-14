@@ -1401,6 +1401,16 @@ type SendFailure struct {
 func (e *SendFailure) Error() string { return e.Err.Error() }
 func (e *SendFailure) Unwrap() error { return e.Err }
 
+// JoinBuffers says whether ESP sent from now on joins datagrams that lie in buffers of their own, as it does until told not to
+// those next to each other in memory share messages either way
+// it holds for the endpoint the mux sends to now, so a sender says it ahead of each batch
+// a batch sent after the mux moved in between joins, and the next one's call sets the new endpoint
+func (m *Mux) JoinBuffers(on bool) {
+	if endpoint, ok := m.Endpoint().(interface{ joinBuffers(on bool) }); ok {
+		endpoint.joinBuffers(on)
+	}
+}
+
 func (m *Mux) SendESPBatch(bufs [][]byte) error {
 	if len(bufs) == 0 {
 		return nil

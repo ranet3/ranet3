@@ -28,6 +28,8 @@ type Peer struct {
 	mtu atomic.Int64
 	// sent is set once the sender hands the transport a data packet, and TakeSent clears it
 	sent atomic.Bool
+	// apart says the transmit under way is of a turn whose packets share no message over reads, for JoinsReads
+	apart bool
 
 	// reserveMu makes a batch's sequence range and its place at the tail of the queue one step
 	// and the sender's stop closing the queue, so no batch joins it once the sender has given back what it held
@@ -115,6 +117,10 @@ func (p *Peer) SetMTU(mtu int) { p.mtu.Store(int64(mtu)) }
 // MTU is the largest inner packet the peer's session carries
 // the mesh answers a packet past it, cuts it into fragments or drops it, rather than send it
 func (p *Peer) MTU() int { return int(p.mtu.Load()) }
+
+// JoinsReads says whether the packets of the transmit under way may share messages over the reads they came from, which those of every second wakeTurn of a wake do not
+// only transmitBatchFn may ask, on the sender's goroutine, which alone writes the answer
+func (p *Peer) JoinsReads() bool { return !p.apart }
 
 // TakeSent reports whether the sender handed the transport a data packet since the last call
 func (p *Peer) TakeSent() bool { return p.sent.Swap(false) }
@@ -750,6 +756,7 @@ func (p *Peer) senderLoop() {
 		// the transport's successful prefix is counted only on a generic failure
 		remaining := 0
 		if len(packets) != 0 {
+			p.apart = released/wakeTurn%2 == 1
 			sendErr = p.transmitBatchFn(packets)
 			if sendErr != nil {
 				report, _ = sendErr.(*transport.PathMTUError)
