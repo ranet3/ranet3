@@ -247,10 +247,16 @@ func (c *Client) reloadFrom(path string, origin TrustOrigin) (err error) {
 			defer c.republishMu.Unlock()
 		}
 		c.discovery.mu.Lock()
+		closed := c.discovery.closedReason()
 		c.serving.Store(&servingState{cfg: cfg, held: held, index: x, result: frozenTrust(result, held)})
 		// discovery without a view does not run, as on a node that is down, and a sync there would open its socket
-		if c.discovery.view != nil {
+		switch {
+		case c.discovery.view != nil:
 			c.discovery.sync(time.Now())
+		case c.downSince.Load() != nil:
+			// against the reason the views gave until now, which a discovery that never ran has not recorded
+			c.discovery.lastReason = closed
+			c.discovery.announce(false, c.discovery.closedReason())
 		}
 		c.discovery.mu.Unlock()
 		if !cfg.Link.Listen {

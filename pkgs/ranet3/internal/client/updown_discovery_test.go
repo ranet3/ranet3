@@ -366,6 +366,88 @@ func TestDownBesideAShutdownWaitsForDiscoveryToEnd(t *testing.T) {
 	n.closed(t, offMeshReason)
 }
 
+// a reload of link.discover on a node that is down records the reason the views give from then on, and opens no socket for it
+// it does so whether discovery ran before the node went down or never did, and a reload that changes nothing records nothing
+func TestReloadWhileDownRecordsWhyDiscoveryIsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// goes takes the node down, running it
+		goes func(*testing.T, *discoveringNode)
+	}{
+		{"after a down", func(t *testing.T, n *discoveringNode) {
+			if err := n.client.SetStateDir(t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+			run(t, n.loopbackNode)
+			waitFor(t, convergeBudget, "discovery's first query", func() bool { return n.traffic().queries > 0 })
+			n.down(t)
+		}},
+		{"after a down before discovery ran", func(t *testing.T, n *discoveringNode) {
+			if err := n.client.SetStateDir(t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+			n.down(t)
+			run(t, n.loopbackNode)
+			n.ended(t, offMeshReason)
+		}},
+		{"after a start from the flag", func(t *testing.T, n *discoveringNode) {
+			dir := t.TempDir()
+			if err := errors.Join(writeDownFlag(dir, flaggedAt), n.client.SetStateDir(dir)); err != nil {
+				t.Fatal(err)
+			}
+			run(t, n.loopbackNode)
+			n.ended(t, offMeshReason)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newDiscoveringNode(t, true)
+			tc.goes(t, n)
+			before, changes := n.traffic(), len(recorded(n.events, "discovery.changed"))
+			for _, step := range []struct {
+				discover bool
+				// records is whether the reload changes the reason, which is want after it
+				records bool
+				want    string
+			}{{true, false, offMeshReason}, {false, true, "off"}, {false, false, "off"}, {true, true, offMeshReason}, {false, true, "off"}} {
+				n.describe(t, step.discover)
+				if err := n.client.ReloadFrom(n.configPath); err != nil {
+					t.Fatal(err)
+				}
+				changed := recorded(n.events, "discovery.changed")
+				if step.records {
+					changes++
+					if last := changed[max(len(changed), 1)-1:]; len(last) != 1 || last[0].Attrs["enabled"] != "false" || last[0].Attrs["reason"] != step.want {
+						t.Errorf("after a reload with link.discover %t the last change reads %+v, want it off for %q", step.discover, last, step.want)
+					}
+				}
+				if len(changed) != changes {
+					t.Fatalf("after a reload with link.discover %t discovery has recorded %+v, want %d changes", step.discover, changed, changes)
+				}
+				n.closed(t, step.want)
+			}
+			if _, err := n.client.Up(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			settle(t)
+			if got, changed := n.traffic(), recorded(n.events, "discovery.changed"); got != before || len(changed) != changes {
+				t.Errorf("up took a discovery the file turns off from %+v to %+v and recorded %+v, want nothing new", before, got, changed)
+			}
+		})
+	}
+}
+
+// a reload of link.discover before the node first dials records nothing, since it is not off the mesh and its first run says how discovery stands
+func TestReloadBeforeTheFirstDialLeavesDiscoveryToItsRun(t *testing.T) {
+	n := newDiscoveringNode(t, false)
+	n.describe(t, true)
+	if err := n.client.ReloadFrom(n.configPath); err != nil {
+		t.Fatal(err)
+	}
+	if changed := recorded(n.events, "discovery.changed"); len(changed) != 0 {
+		t.Errorf("the reload recorded %+v before discovery ran", changed)
+	}
+}
+
 // withThird is the trust document c holds with a third node of the same organization in it
 func withThird(c *Client, third identity.Identity) trustdoc.Document {
 	document := c.serving.Load().held.Verified.Payload.Document
