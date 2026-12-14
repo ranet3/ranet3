@@ -79,6 +79,15 @@ func messageEnd(sizes []int, adjoins []bool, start int) int {
 	return end
 }
 
+// joinedEnd is messageEnd, but the end of the first buffer where fewer than least datagrams in several would share the message
+func joinedEnd(sizes []int, adjoins []bool, start, least int) int {
+	end := messageEnd(sizes, adjoins, start)
+	if buffer := slices.Index(adjoins[start+1:end], false); buffer != -1 && end-start < least {
+		return start + 1 + buffer
+	}
+	return end
+}
+
 // roamingMachine drives a dialed and an accepted mux on the fake kernel beside a model of each
 type roamingMachine struct {
 	kernel *fakeKernel
@@ -195,7 +204,7 @@ func (m *roamingMachine) RuleAdopt(tc hegel.TestCase) {
 	}
 }
 
-// RuleSend sends one IKE message, or a batch of runs that do not adjoin one another and share a message where they are of one size, through either mux
+// RuleSend sends one IKE message, or a batch of runs that do not adjoin one another and share a message where they are of one size and join enough datagrams for their family, through either mux
 // a run's size is one of roamingSizes, or the largest the path to the mux carries, a byte under it or a byte over it
 // a batch through the pinned accepted mux loses the pin's address once a drawn number of messages went to the kernel, if it has that many
 func (m *roamingMachine) RuleSend(tc hegel.TestCase) {
@@ -255,6 +264,8 @@ func (m *roamingMachine) RuleSend(tc hegel.TestCase) {
 	// the datagrams that fit the path, which are all that leave, by number and size
 	// stretches holds where each stretch of them ends that no datagram past the path parts, since no message reaches over one
 	var carriedNumbers []uint32
+	// within a run each datagram adjoins the one before it
+	var adjoins []bool
 	var carriedSizes, stretches []int
 	oversize := false
 	for _, run := range runs {
@@ -266,12 +277,11 @@ func (m *roamingMachine) RuleSend(tc hegel.TestCase) {
 		for i := run.start; i < run.end; i++ {
 			carriedNumbers = append(carriedNumbers, first+uint32(i))
 			carriedSizes = append(carriedSizes, run.size)
+			adjoins = append(adjoins, i != run.start)
 		}
 	}
 	stretches = append(stretches, len(carriedSizes))
 	fit := len(carriedNumbers)
-	// each run is of one size, so no datagram is shorter than one it adjoins
-	adjoins := make([]bool, fit)
 
 	// the first kept datagrams that fit leave as the endpoint is
 	// and the rest from the kernel's choice once linux refuses the pin
@@ -301,6 +311,10 @@ func (m *roamingMachine) RuleSend(tc hegel.TestCase) {
 	var stops, unpinned []string
 	var segmented []bool
 	stopped := *until != 0 && m.clock < *until
+	least := 2
+	if m.ipv4 {
+		least = leastIPv4Segments
+	}
 	// walk follows the messages of the datagrams that fit from to upto
 	// a message a refused pin cut short went one datagram to a message and stopped nothing
 	// and its rest goes on from where it was cut
@@ -308,7 +322,7 @@ func (m *roamingMachine) RuleSend(tc hegel.TestCase) {
 	walk := func(from, upto int) {
 		for _, stretch := range stretches {
 			for from < min(stretch, upto) {
-				end := messageEnd(carriedSizes[:stretch], adjoins, from)
+				end := joinedEnd(carriedSizes[:stretch], adjoins, from, least)
 				together := !stopped && end <= upto && end-from > 1
 				if together && segmentRefusal != 0 {
 					stopped, together = true, false

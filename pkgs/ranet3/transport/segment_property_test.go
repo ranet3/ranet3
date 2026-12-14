@@ -20,8 +20,9 @@ import (
 var segmentSizes = []int{100, 0, 1, 99, 1436, 30000, 65507}
 
 // however a batch's datagrams lie in memory, its messages carry each of them once, in order and from where it lies
-// every message holds datagrams that may share one and ends only where the next may not
+// every message holds datagrams that may share one and ends only where the next may not, but for a run in several buffers of fewer than the least that are joined, which goes one buffer to a message
 // datagrams next to each other lie in one buffer, and each message carries the pin and its own segment size and no other control message
+// the batch holds no buffer that no message carries, so a write that clears the messages' buffers lets go of every datagram
 func TestMessagesCarryEveryDatagramFromWhereItLies(t *testing.T) {
 	to := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 4500}
 	pins := [][]byte{nil, arrivedFrom("198.51.100.1:4500", "192.0.2.10", 2).control}
@@ -50,21 +51,30 @@ func TestMessagesCarryEveryDatagramFromWhereItLies(t *testing.T) {
 			packets = append(packets, run...)
 		}
 		packets = packets[:min(len(packets), espSendBatch)]
-		pin, segment := hegel.Draw(ht, hegel.SampledFrom(pins)), hegel.Draw(ht, hegel.WeightedBooleans(3.0/4))
+		pin, least := hegel.Draw(ht, hegel.SampledFrom(pins)), hegel.Draw(ht, hegel.SampledFrom([]int{leastIPv4Segments, 2, 0}))
 		sizes := make([]int, len(packets))
 		for i, packet := range packets {
 			sizes[i] = len(packet)
 		}
 
+		// ends are where the messages end
+		var ends []int
+		for at := 0; at < len(sizes); {
+			end := at + 1
+			if least != 0 {
+				end = joinedEnd(sizes, adjoins, at, least)
+			}
+			at = end
+			ends = append(ends, at)
+		}
+		clear(batch.buffers[:])
+		n := batch.prepare(packets, to, pin, least)
+		if got := batch.ends[:n]; !slices.Equal(got, ends) {
+			ht.Fatalf("the messages of sizes %v with a least of %d end at datagrams %v, want %v", sizes, least, got, ends)
+		}
 		start := 0
-		for i := range batch.prepare(packets, to, pin, segment) {
+		for i := range n {
 			m, end := &batch.messages[i], batch.ends[i]
-			if want := start + 1; !segment && end != want {
-				ht.Fatalf("message %d of a send without segments ends at datagram %d, want %d", i, end, want)
-			}
-			if segment && (!shareMessage(sizes[start:end], adjoins[start:end]) || end != messageEnd(sizes, adjoins, start)) {
-				ht.Fatalf("message %d of sizes %v holds datagrams %d to %d, want them up to %d", i, sizes, start, end, messageEnd(sizes, adjoins, start))
-			}
 			control := slices.Clone(pin)
 			if end-start > 1 {
 				control = appendUDPSegment(control, sizes[start])
@@ -93,6 +103,12 @@ func TestMessagesCarryEveryDatagramFromWhereItLies(t *testing.T) {
 				ht.Fatalf("message %d holds more than its datagrams %d to %d", i, start, end)
 			}
 			start = end
+		}
+		for i := range n {
+			clear(batch.messages[i].Buffers)
+		}
+		if i := slices.IndexFunc(batch.buffers[:], func(b []byte) bool { return b != nil }); i != -1 {
+			ht.Fatalf("the batch of sizes %v with a least of %d holds buffer %d, which no message carries", sizes, least, i)
 		}
 		if start != len(packets) {
 			ht.Fatalf("the messages carry %d of %d datagrams", start, len(packets))

@@ -115,7 +115,7 @@ func TestUDPSendKeepsEmptyDatagramSeparate(t *testing.T) {
 	b := newUDPSendBatch()
 	first := make([]byte, 16, 64)
 	packets := [][]byte{first, {}, []byte("last")}
-	if got := b.prepare(packets, &net.UDPAddr{}, nil, true); got != 3 {
+	if got := b.prepare(packets, &net.UDPAddr{}, nil, 2); got != 3 {
 		t.Fatalf("got %d messages, want the empty datagram preserved", got)
 	}
 }
@@ -127,7 +127,7 @@ func TestUDPSendDoesNotOverwriteNonadjacentPackets(t *testing.T) {
 	middle := bytes.Repeat([]byte{2}, 8)
 	packets := [][]byte{first, middle, last}
 	b := newUDPSendBatch()
-	if got := b.prepare(packets, &net.UDPAddr{}, nil, true); got != 3 {
+	if got := b.prepare(packets, &net.UDPAddr{}, nil, 2); got != 3 {
 		t.Fatalf("got %d messages, want three nonadjacent datagrams", got)
 	}
 	if !bytes.Equal(last, bytes.Repeat([]byte{3}, 16)) {

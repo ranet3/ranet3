@@ -610,18 +610,19 @@ func appendUDPSegment(control []byte, size int) []byte {
 }
 
 // prepare puts each run of datagrams of one size in one segmented message, and a shorter one behind it that adjoins it
+// a run of fewer than least in several buffers goes one buffer to a message, and a least of 0 segments nothing
 // a datagram adjoins the one before it where it starts at that one's end, as ciphertext of one SealBatchInto does, and extends its buffer, and any other takes a buffer of its own
 // linux cuts the segments from the bytes of all a message's buffers, so nothing is copied here
 // a shorter datagram that adjoins nothing starts the next message
 // size alone keeps no packet apart, so whoever sends one that must not share a message sends it by itself, as a peer's sender does its control packets
 // a nil to sends to the peer a connected socket holds
-func (b *udpSendBatch) prepare(packets [][]byte, to net.Addr, control []byte, segment bool) int {
+func (b *udpSendBatch) prepare(packets [][]byte, to net.Addr, control []byte, least int) int {
 	n, used := 0, 0
 	for first := 0; first < len(packets); {
 		size := len(packets[first])
 		total, end, held := size, first+1, used+1
 		b.buffers[used] = packets[first]
-		for segment && end < len(packets) && end-first < gsoMaxSegments && len(packets[end-1]) == size {
+		for least > 0 && end < len(packets) && end-first < gsoMaxSegments && len(packets[end-1]) == size {
 			next := packets[end]
 			if len(next) == 0 || len(next) > size || total+len(next) > 65507 {
 				break
@@ -638,6 +639,9 @@ func (b *udpSendBatch) prepare(packets [][]byte, to net.Addr, control []byte, se
 			}
 			total += len(next)
 			end++
+		}
+		if held-used > 1 && end-first < least {
+			end, held = first+len(b.buffers[used])/size, used+1
 		}
 		m := &b.messages[n]
 		m.Buffers, m.Addr = b.buffers[used:held], to
@@ -732,9 +736,8 @@ func (b *udpBind) sendWithin(socket *udpSocket, batch *udpSendBatch, packets [][
 
 // sendWithSegmentFallback segments packets to ep unless sends to ep have stopped segmenting
 // it never segments them while ep's mux lets them fragment
-// linux numbers a message's segments up from one IPv4 ID
-// the next message may start one ID on
-// a router fragmenting both would put fragments of two datagrams under one ID
+// linux numbers a message's segments up from one IPv4 ID, and the next message may start at an ID among theirs, see leastIPv4Segments
+// a router fragmenting both would then put fragments of two datagrams under one ID
 // when linux refuses a message of several datagrams with an errno segments can cause and they then pass one to a message
 // ep stops segmenting for unsegmentedFor
 // a socket connected to one peer runs its family's mode, which the family's listener counts
@@ -781,8 +784,15 @@ func segmentRefusal(err error, fragments bool) bool {
 
 // write stops at the first refused message and reports the datagrams sent before it and those it carried
 func (s *udpSocket) write(batch *udpSendBatch, packets [][]byte, to net.Addr, control []byte, segment bool) (sent, refused int, err error) {
+	least := 0
+	switch {
+	case segment && s.ipv6:
+		least = 2
+	case segment:
+		least = leastIPv4Segments
+	}
 	for sent < len(packets) {
-		n := batch.prepare(packets[sent:min(len(packets), sent+espSendBatch)], to, control, segment)
+		n := batch.prepare(packets[sent:min(len(packets), sent+espSendBatch)], to, control, least)
 		var written int
 		// sendmmsg answers -1 when the first message is refused and a short count with no error when a later one is
 		written, err = s.pc.WriteBatch(batch.messages[:n], 0)

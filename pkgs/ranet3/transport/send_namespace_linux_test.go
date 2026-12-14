@@ -86,13 +86,15 @@ func TestKernelRefusesWhatALockedPathCannotCarry(t *testing.T) {
 		} {
 			pinned := way.ep.control != nil
 			for _, lie := range []string{"adjacent", "apart", "alone"} {
-				// eight datagrams past the path in one message with the first of four within it, the rest of those and a short one in the next
-				sizes := []int{1400, 1400, 1400, 1400, 1400, 1400, 1400, 1400, 600, 600, 600, 600, 64}
+				// a run past the path in one message with the first datagram of one within it, which goes again in the next with the rest of that run and a short one
+				const count = leastIPv4Segments
+				past, within := slices.Repeat([]int{1400}, count), slices.Repeat([]int{600}, count)
+				sizes := slices.Concat(past, within, []int{64})
 				packets := sized(sizes...)
 				switch lie {
 				case "apart":
-					// each in memory of its own, the eight past the path in one message of eight buffers between a message linux takes and another
-					sizes = []int{600, 600, 1400, 1400, 1400, 1400, 1400, 1400, 1400, 1400, 600, 600, 600, 600}
+					// each in memory of its own, those past the path in one message of as many buffers between a message linux takes and another
+					sizes = slices.Concat(within, past, within)
 					packets = apart(sized(sizes...))
 				case "alone":
 					sizes = []int{1400}
@@ -112,12 +114,12 @@ func TestKernelRefusesWhatALockedPathCannotCarry(t *testing.T) {
 					if slices.ContainsFunc(way.log.handed, func(m triedMessage) bool { return m.errno == unix.EINVAL }) {
 						refusal = unix.EINVAL
 					}
-					past, rest := 8*1400+600, 4*600+64
+					refused, rest := count*1400+600, count*600+64
 					if lie == "apart" {
-						past, rest = 8*1400, 4*600
-						want = append(want, triedMessage{pinned: pinned, segment: 600, size: 2 * 600})
+						refused, rest = count*1400, count*600
+						want = append(want, triedMessage{pinned: pinned, segment: 600, size: rest})
 					}
-					want = append(want, triedMessage{pinned: pinned, segment: 1400, size: past, errno: refusal})
+					want = append(want, triedMessage{pinned: pinned, segment: 1400, size: refused, errno: refusal})
 					if refusal == unix.EINVAL {
 						want = append(want, triedMessage{pinned: pinned, size: 1400, errno: unix.EMSGSIZE})
 					}
@@ -131,14 +133,14 @@ func TestKernelRefusesWhatALockedPathCannotCarry(t *testing.T) {
 				if err := way.bind.Send([][]byte{binary.BigEndian.AppendUint32(nil, sentinel)}, way.ep); err != nil {
 					t.Fatalf("the datagram after the batch failed: %v", err)
 				}
-				var within []arrival
+				var fitting []arrival
 				for number, size := range sizes {
 					if size+header <= lockedPathMTU {
-						within = append(within, arrival{uint32(number), size})
+						fitting = append(fitting, arrival{uint32(number), size})
 					}
 				}
-				if got := arrivals(t, listener); !slices.Equal(got, within) {
-					t.Errorf("a send routed by %s to %s reached the far end as %v, want the datagrams within the path whole, %v", way.name, way.ep, got, within)
+				if got := arrivals(t, listener); !slices.Equal(got, fitting) {
+					t.Errorf("a send routed by %s to %s reached the far end as %v, want the datagrams within the path whole, %v", way.name, way.ep, got, fitting)
 				}
 			}
 			if way.ep.unsegmentedUntil.Load() != 0 {

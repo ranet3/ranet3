@@ -616,7 +616,8 @@ func TestSegmentationStopsOnlyForTheEndpointThatRefusedIt(t *testing.T) {
 // a run of datagrams that fill the path goes in one message after the report, as a shorter run does, next to each other in memory or apart
 func TestRefusedDatagramReportsItsPathAndTheRestStillGo(t *testing.T) {
 	const pathMTU = 1280
-	sizes := []int{64, 1400, 1400, 1400, 600, 600, 1240, 1240, 64, 1400, 64, 1252, 1252, 1253, 64, 1232, 1232, 1233, 64}
+	run := func(size int) []int { return slices.Repeat([]int{size}, leastIPv4Segments) }
+	sizes := slices.Concat([]int{64}, run(1400), run(600), []int{1240, 1240, 64, 1400, 64}, run(1252), []int{1253, 64}, run(1232), []int{1233, 64})
 	for _, test := range []struct {
 		gsoErrno unix.Errno
 		ep       *udpEndpoint
@@ -785,7 +786,7 @@ func TestMuxPreservesThePrefixOfAPartialNativeBatch(t *testing.T) {
 	}{
 		{sized(4, 5, 6), 1},
 		{sized(5, 5, 5, 6), 3},
-		{apart(sized(5, 5, 5, 6)), 3},
+		{apart(sized(append(slices.Repeat([]int{5}, leastIPv4Segments), 6)...)), leastIPv4Segments},
 	} {
 		kernel := newFakeKernel()
 		kernel.hold("192.0.2.10", 2)
