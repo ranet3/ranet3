@@ -695,7 +695,7 @@ func holdsOf(x *Exit) []string {
 // destination with its time left, and each echo mapping with its time left,
 // an echo's identifier in place of both ports
 func tableOf(x *Exit) []egresstest.Flow {
-	now, elapsed := time.Now(), x.udp.elapsed()
+	echoElapsed, elapsed := x.echo.elapsed(), x.udp.elapsed()
 	var flows []egresstest.Flow
 	x.tcp.mu.Lock()
 	for id := range x.tcp.dialing {
@@ -727,7 +727,7 @@ func tableOf(x *Exit) []egresstest.Flow {
 		if key.leaf.Is6() {
 			protocol = syscall.IPPROTO_ICMPV6
 		}
-		left := time.Unix(0, m.last.Load()).Add(echoIdle).Sub(now).Truncate(time.Second)
+		left := (time.Duration(m.deadline.Load()) - echoElapsed).Truncate(time.Second)
 		flows = append(flows, egresstest.Flow{Protocol: protocol, From: netip.AddrPortFrom(key.leaf, key.id), Left: left})
 	}
 	x.echo.mu.Unlock()

@@ -245,7 +245,7 @@ func TestQuotedErrorIsRelayedBeforeMappingRetires(t *testing.T) {
 	})
 	retired := make(chan struct{})
 	go func() {
-		h.x.udp.expire(h.now().Add(2 * mappingSweep))
+		h.x.udp.expire()
 		close(retired)
 	}()
 	retiredEarly := false

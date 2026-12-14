@@ -440,21 +440,18 @@ func (x *Exit) sweep() {
 	defer ticker.Stop()
 	for {
 		select {
-		case now := <-ticker.C:
-			x.expire(now)
+		case <-ticker.C:
+			x.expire()
 		case <-x.stop:
 			return
 		}
 	}
 }
 
-// expire ends each UDP and echo mapping past its time at now, and runs the
-// hold's sweep on the hold's own clock: it reads the range and the MSL again,
-// reads each watched host socket's state and acts on it, aborts each socket
-// past its hold and gives back each slot past its margin
-func (x *Exit) expire(now time.Time) {
-	x.udp.expire(now)
-	x.echo.expire(now)
+// Each relay reads the same clock that set its deadlines.
+func (x *Exit) expire() {
+	x.udp.expire()
+	x.echo.expire()
 	x.tcp.holds.pass()
 }
 
