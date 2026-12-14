@@ -40,8 +40,8 @@ var propertySuites = []espSuite{
 	{ENCRChaCha20Poly1305, 0}, {ENCRChaCha20Poly1305, 256},
 }
 
-// withEdges draws from gen half the time and one of edges the rest. A run
-// draws the same 200 cases every time, so an edge a property depends on is
+// withEdges draws from gen half the time and one of edges the rest. A run of
+// a few hundred cases need not land on an edge a property depends on, so it is
 // named here rather than left to the sample to reach. gen comes first so a
 // failure shrinks within it rather than to whichever edge is listed first.
 func withEdges[T any](gen hegel.Generator[T], edges ...T) hegel.Generator[T] {

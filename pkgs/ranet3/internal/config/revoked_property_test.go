@@ -17,7 +17,7 @@ import (
 	"ranet3.com/pkgs/ranet3/trust"
 )
 
-func TestRevokedConfigurationProperty(t *testing.T) {
+func TestRevokedKeyCountProperty(t *testing.T) {
 	distinct := make([]RevokedKey, 65)
 	for i := range distinct {
 		seed := make([]byte, ed25519.SeedSize)
@@ -30,6 +30,9 @@ func TestRevokedConfigurationProperty(t *testing.T) {
 			ht.Fatalf("%d distinct revoked keys: %v", count, err)
 		}
 	})
+}
+
+func TestRevokedConfigurationProperty(t *testing.T) {
 	valid := []string{testAuthority, authorityCurveText(t, elliptic.P256()), authorityCurveText(t, elliptic.P384())}
 	invalid := []string{authorityCurveText(t, elliptic.P521()), authorityText(t, ed25519.PublicKey(make([]byte, ed25519.PublicKeySize))), strings.TrimSuffix(testAuthority, "=")}
 	pbt.Check(t, func(ht *hegel.T) {

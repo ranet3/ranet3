@@ -27,21 +27,20 @@ import (
 // Check runs fn as a property over generated inputs.
 //
 // The example database is off. A run writes nothing into the tree and replays
-// nothing an earlier run left behind, so the result depends on the code alone.
-// The run is derandomized, though not to the point of repeating itself: hegel's
-// Go package hashes the labels of nested generators with a seed each process
-// picks for itself, so a property built from them draws a different sample in
-// each run. A boundary the code branches on is drawn outright, through Spanning
-// or by name, rather than left to the sample. Each property gets propertyCases
-// cases, except under go test -short, where hegel.Test replaces the count with
-// 10.
+// nothing an earlier run left behind. Each run draws a fresh sample, so a fault
+// one run misses the next may find. A failure prints a hegel.WithReplay option,
+// which repeats its case when added to those below. A boundary the code
+// branches on is drawn outright, through Spanning or by name, rather than left
+// to the sample. Each property gets propertyCases cases, except under go test
+// -short, where hegel.Test replaces the count with 10.
 func Check(t *testing.T, fn func(*hegel.T)) {
 	t.Helper()
 	hegel.Test(t, fn,
 		hegel.WithDatabase(""),
-		hegel.WithDerandomize(true),
+		// hegel fixes the seed by itself where it finds it runs in CI
+		hegel.WithDerandomize(false),
 		hegel.WithTestCases(propertyCases),
-		// the speed check reads the machine's clock and not the property, and hegel.Test fails it with no message
+		// the speed check reads the machine's clock and not the property
 		hegel.SuppressHealthCheck(hegel.TooSlow),
 	)
 }

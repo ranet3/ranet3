@@ -25,7 +25,7 @@ import (
 )
 
 // edges draws from lo through hi with both ends drawn on their own as well,
-// since a derandomized run of a few hundred cases need not land on either.
+// since a run of a few hundred cases need not land on either.
 func edges[T interface {
 	~int | ~int8 | ~int16 | ~int32 | ~int64 | ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64
 }](lo, hi T) hegel.Generator[T] {

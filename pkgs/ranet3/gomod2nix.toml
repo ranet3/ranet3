@@ -6,8 +6,8 @@ version = 'v1.6.0'
 hash = 'sha256-ptdUJvuc21ixeLt+M5way/na3aCnCO4MYHWulWp8NEY='
 
 [mod.'github.com/ebitengine/purego']
-version = 'v0.12.0-alpha.2.0.20261110150042-cfb65d5afce1'
-hash = 'sha256-q1ek+txkgToh0NKy/kEEsobGf9sfrTmz6Cwu5PPkFqo='
+version = 'v0.12.0-alpha.2.0.20261212130616-656532334196'
+hash = 'sha256-8XXJHE2jHr94nPAmyb0oiVEP8K+/EreisO33RkmbMm4='
 
 [mod.'github.com/fxamacker/cbor/v2']
 version = 'v2.10.0'
@@ -67,5 +67,5 @@ hash = 'sha256-8x7W/S/sUdkfWxgPai5xlwTKqBhNwwxPJLzONcFSSc8='
 replaced = 'github.com/stepbrobd/gvisor'
 
 [mod.'hegel.dev/go/hegel']
-version = 'v0.9.38'
-hash = 'sha256-QuLoMg1lHvdGSjCxwVitwINcC0x8CHQhXC+ddP9fLtc='
+version = 'v0.11.0'
+hash = 'sha256-RgErrUZDYFjAfxiy2CaZxzovT007qcNQTEBAiAOwOcE='

@@ -15,12 +15,12 @@ require (
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	gvisor.dev/gvisor v0.0.0-20261119000822-2d74d5c17655
-	hegel.dev/go/hegel v0.9.38
+	hegel.dev/go/hegel v0.11.0
 	ranet3.com/pkgs/wireguard v0.0.0-00010101000000-000000000000
 )
 
 require (
-	github.com/ebitengine/purego v0.12.0-alpha.2.0.20261110150042-cfb65d5afce1 // indirect
+	github.com/ebitengine/purego v0.12.0-alpha.2.0.20261212130616-656532334196 // indirect
 	github.com/google/btree v1.1.3 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/spf13/pflag v1.1.0 // indirect
