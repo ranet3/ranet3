@@ -124,21 +124,21 @@ type Table struct {
 	// shutdown or when a reload stops assigning them. Only addresses the
 	// reconciler added itself are ever removed.
 	Addresses []schema.Prefix `yaml:"addresses,omitempty" json:"addresses,omitempty" toml:"addresses,omitempty"`
-	// AssignAnnounced assigns every prefix cap.route announces as well, which
+	// Localize assigns every prefix cap.route announces as well, which
 	// is the locally originated address an operator otherwise configures by
 	// hand. A default is announced and never assigned, so it is skipped.
-	AssignAnnounced bool `yaml:"localize,omitempty" json:"localize,omitempty" toml:"localize,omitempty"`
+	Localize bool `yaml:"localize,omitempty" json:"localize,omitempty" toml:"localize,omitempty"`
 	// Reconcile is the periodic sweep correcting drift nothing announced.
 	// Zero uses DefaultReconcileInterval, and any other value under
 	// schema.MinPassInterval is refused.
 	Reconcile schema.Duration `yaml:"reconcile,omitempty" json:"reconcile,omitempty" toml:"reconcile,omitempty"`
-	// CaptureGrace is how long a route that would carry this machine's own
+	// Grace is how long a route that would carry this machine's own
 	// traffic, an announced default above all, stays installed after the last
 	// live session went away. Such a route is never installed before one has
 	// been live and comes back on the next one, so this only sets how long a
 	// node waits before falling back to its own uplink. Zero uses
-	// DefaultCaptureGrace.
-	CaptureGrace schema.Duration `yaml:"grace,omitempty" json:"grace,omitempty" toml:"grace,omitempty"`
+	// DefaultGrace.
+	Grace schema.Duration `yaml:"grace,omitempty" json:"grace,omitempty" toml:"grace,omitempty"`
 	// Sourced names the IPv6 destinations with a separate table id
 	Sourced *Sourced `yaml:"sourced,omitempty" json:"sourced,omitempty" toml:"sourced,omitempty"`
 
@@ -197,7 +197,7 @@ type Runtime struct {
 	// with a socket mark instead.
 	Underlay func() []netip.Addr
 	// Announced carries the prefixes cap.route announces, which
-	// Table.AssignAnnounced puts on the device beside the addresses written
+	// Table.Localize puts on the device beside the addresses written
 	// here, and one schema.CapturesTheMachine counts makes this node an exit.
 	// SetTable replaces it on a reload.
 	Announced []netip.Prefix
@@ -225,7 +225,7 @@ type Runtime struct {
 	LocalSID func(netip.Addr) bool
 	// Sessions reports how many of this node's mesh sessions have recently
 	// proved their peer is there. Until one has, and once none has for
-	// Table.CaptureGrace, no route that would carry this machine's own
+	// Table.Grace, no route that would carry this machine's own
 	// traffic is installed: see captureLiveness, which is the whole of why.
 	// Nil installs every route the mesh announces as soon as it announces it,
 	// which is right for a reconciler in mode off driven by something that
@@ -293,7 +293,7 @@ func (t Table) Assigned(announced []netip.Prefix) []netip.Prefix {
 	for _, prefix := range t.Addresses {
 		add(prefix.Prefix)
 	}
-	if t.AssignAnnounced {
+	if t.Localize {
 		for _, prefix := range announced {
 			add(prefix)
 		}
@@ -352,12 +352,12 @@ func (t Table) Validate() error {
 	if t.Reconcile > 0 && t.Reconcile.Duration() < schema.MinPassInterval {
 		return fmt.Errorf("kernel: cap.table reconcile %s is shorter than %s", t.Reconcile, schema.MinPassInterval)
 	}
-	if t.CaptureGrace < 0 {
-		return fmt.Errorf("kernel: cap.table grace %s is not an interval", t.CaptureGrace)
+	if t.Grace < 0 {
+		return fmt.Errorf("kernel: cap.table grace %s is not an interval", t.Grace)
 	}
-	if t.CaptureGrace > 0 && t.CaptureGrace.Duration() < MinCaptureGrace {
+	if t.Grace > 0 && t.Grace.Duration() < MinGrace {
 		return fmt.Errorf("kernel: cap.table grace %s is shorter than %s, which the reconciler cannot honor: the sessions' liveness is sampled once a pass and a pass reads the routing table",
-			t.CaptureGrace, MinCaptureGrace)
+			t.Grace, MinGrace)
 	}
 	if t.Sourced != nil {
 		mesh := t.ID
@@ -1088,8 +1088,8 @@ func (t Table) Normalized() Table {
 	if t.Reconcile <= 0 {
 		t.Reconcile = schema.Duration(DefaultReconcileInterval)
 	}
-	if t.CaptureGrace <= 0 {
-		t.CaptureGrace = schema.Duration(DefaultCaptureGrace)
+	if t.Grace <= 0 {
+		t.Grace = schema.Duration(DefaultGrace)
 	}
 	if len(t.Addresses) == 0 {
 		t.Addresses = nil
@@ -1123,7 +1123,7 @@ func newReconciler(t Table, rt Runtime, addresses []netip.Prefix, src RouteSourc
 		table: t, rt: rt, addresses: addresses,
 		src:       src,
 		owned:     make(map[netip.Prefix]bool),
-		liveness:  captureLiveness{grace: t.CaptureGrace.Duration()},
+		liveness:  captureLiveness{grace: t.Grace.Duration()},
 		clock:     newSleepClock(),
 		wake:      make(chan chan error, 1),
 		reload:    make(chan struct{}, 1),
@@ -1449,7 +1449,7 @@ func (r *Reconciler) adopt() bool {
 	if r.rt.Selection != nil {
 		r.rt.Selection.holdOverlay(r.rt.Overlay)
 	}
-	r.liveness.grace = next.table.CaptureGrace.Duration()
+	r.liveness.grace = next.table.Grace.Duration()
 	r.plat.retable(next.table)
 	if next.done == nil {
 		r.inForce.Store(&next.table)
@@ -1506,7 +1506,7 @@ func (r *Reconciler) restoreReload() {
 	if r.rt.Selection != nil {
 		r.rt.Selection.holdOverlay(r.rt.Overlay)
 	}
-	r.liveness.grace = previous.table.CaptureGrace.Duration()
+	r.liveness.grace = previous.table.Grace.Duration()
 	r.plat.retable(previous.table)
 	r.inForce.Store(&previous.table)
 	r.reloadPrevious = nil
@@ -1603,7 +1603,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 
 			grace.Stop()
 			if at, ok := r.captureDeadline(); ok {
-				grace.Reset(min(max(at.Sub(r.now()), 0), MinCaptureGrace))
+				grace.Reset(min(max(at.Sub(r.now()), 0), MinGrace))
 			}
 		}
 		select {
@@ -2025,7 +2025,7 @@ func (r *Reconciler) sampleCapture() {
 	// capture becoming allowed is reported by applyRoutes, since an exit installs no route that counts
 	if changed && !allowed && r.carriesUnsourced(maps.Keys(r.installed)) {
 		slog.Warn("kernel is withdrawing the routes that would carry this machine's own traffic",
-			"grace", r.table.CaptureGrace,
+			"grace", r.table.Grace,
 			"detail", "no session has been live for that long, so this node falls back to its own uplink")
 	}
 }

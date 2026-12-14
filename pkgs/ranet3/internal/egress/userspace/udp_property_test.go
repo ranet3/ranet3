@@ -241,7 +241,7 @@ func mappingsAreTheModels(t *testing.T, addresses []netip.Addr, stranger netip.A
 	pbt.Check(t, func(ht *hegel.T) {
 		share := hegel.Draw(ht, pbt.Spanning(1, 6))
 		h := newRelayHarness(t, func(rt *Runtime, cfg *egress.Egress) {
-			cfg.FlowsPerSource = uint32(share)
+			cfg.Share = uint32(share)
 			if change != nil {
 				change(rt)
 			}

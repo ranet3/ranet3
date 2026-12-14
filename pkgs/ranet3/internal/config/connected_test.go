@@ -58,7 +58,7 @@ func assigningLeaf(classes []egress.Class, addresses ...string) Config {
 
 func withAnnounced(c Config, assign bool, prefix string) Config {
 	c.Cap.Route = &babel.Routes{Announce: []schema.Announce{{Prefix: schema.MustPrefix(prefix)}}}
-	c.Cap.Table.AssignAnnounced = assign
+	c.Cap.Table.Localize = assign
 	return c
 }
 

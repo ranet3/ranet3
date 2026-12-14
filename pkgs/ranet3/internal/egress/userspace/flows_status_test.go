@@ -284,7 +284,7 @@ func TestStatusReadAsFlowsMove(t *testing.T) {
 	h := newRelayHarness(t, func(rt *Runtime, cfg *egress.Egress) {
 		rt.Platform.hostSockets = fake.platform()
 		rt.Limits.Flows = 6
-		cfg.FlowsPerSource = 6
+		cfg.Share = 6
 	})
 	allowLoopback(t, h.x.stack)
 	loopback := netip.MustParseAddr("127.0.0.1")

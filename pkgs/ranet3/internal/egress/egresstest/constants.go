@@ -69,7 +69,7 @@ const (
 	// flow is counted and not yet confirmed
 	missedFillBatch = 1
 	// namedLimit is the share of flows the suite's last exit runs at, below
-	// egress.DefaultFlowsPerSource so a backend that kept the default admits
+	// egress.DefaultShare so a backend that kept the default admits
 	// the flow past it, and no whole number of fillBatch
 	namedLimit = 200
 	// carriedBound is the most flows past a source's share the limit's row

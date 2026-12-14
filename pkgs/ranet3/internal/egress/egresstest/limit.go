@@ -28,7 +28,7 @@ import (
 // and every later check holds it to the share exactly.
 func (r *rows) sourceLimit(t *testing.T) {
 	status := r.exit.Status()
-	limit := status.FlowsPerSource
+	limit := status.Share
 	switch {
 	case !r.family.Spare.IsValid():
 		t.Fatal("the network gives the leaf no spare address")
@@ -109,7 +109,7 @@ func (r *rows) nextRefused(server *net.UDPConn, to netip.AddrPort, data []byte, 
 		}
 		if carried == carriedBound {
 			return port, fmt.Errorf("the server read the spare address's %d flows past its share of %d, past the %d the row takes from an arm whose count misses flows%s",
-				carried+1, before.FlowsPerSource, carriedBound, conntrackSince(before, r.exit.Status()))
+				carried+1, before.Share, carriedBound, conntrackSince(before, r.exit.Status()))
 		}
 	}
 }

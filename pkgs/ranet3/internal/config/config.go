@@ -1212,7 +1212,7 @@ func (c *Config) sourcedLimits() kernel.SourcedLimits {
 		}
 	}
 	var announced []netip.Prefix
-	if c.Cap.Table.AssignAnnounced {
+	if c.Cap.Table.Localize {
 		announced = c.Routes().Announced()
 	}
 	for _, assigned := range c.Cap.Table.Assigned(announced) {

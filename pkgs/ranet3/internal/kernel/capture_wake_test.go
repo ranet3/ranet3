@@ -20,7 +20,7 @@ func TestRunWithdrawsCaptureAtFirstTickAfterSleep(t *testing.T) {
 	var live, suspended atomic.Int64
 	live.Store(1)
 	r, table, fake := harness(t,
-		Table{Reconcile: schema.Duration(time.Minute), CaptureGrace: schema.Duration(DefaultCaptureGrace)},
+		Table{Reconcile: schema.Duration(time.Minute), Grace: schema.Duration(DefaultGrace)},
 		Runtime{Sessions: func() int { return int(live.Load()) }})
 	base := time.Now()
 	r.clock.mono = func() time.Duration { return time.Since(base) }
@@ -45,8 +45,8 @@ func TestRunWithdrawsCaptureAtFirstTickAfterSleep(t *testing.T) {
 	suspended.Store(int64(time.Hour))
 	woke := time.Now()
 	waitFor(t, func() bool { return !fake.has(capture) && r.Stats().Removed > 0 })
-	if took := time.Since(woke); took > MinCaptureGrace+time.Second {
-		t.Fatalf("the capture went %v after the wake, want the first tick, within %v", took, MinCaptureGrace)
+	if took := time.Since(woke); took > MinGrace+time.Second {
+		t.Fatalf("the capture went %v after the wake, want the first tick, within %v", took, MinGrace)
 	}
 }
 

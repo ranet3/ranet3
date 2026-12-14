@@ -1532,7 +1532,7 @@ func TestReloadAcceptsDefaultWrittenOutInFull(t *testing.T) {
 			c.Cap.Table = &kernel.Table{Proto: kernel.DefaultProtocol}
 		},
 		"the capture grace": func(c *config.Config) {
-			c.Cap.Table = &kernel.Table{CaptureGrace: schema.Duration(kernel.DefaultCaptureGrace)}
+			c.Cap.Table = &kernel.Table{Grace: schema.Duration(kernel.DefaultGrace)}
 		},
 		"the replay window": func(c *config.Config) {
 			c.Cap.Crypto = &ike.Crypto{Replay: &replay}
@@ -1583,7 +1583,7 @@ func TestReloadAcceptsDefaultWrittenOutInFull(t *testing.T) {
 		},
 		"the egress share of flows written as the default it means": {
 			{Egress: &egress.Egress{Advertise: exit}},
-			{Egress: &egress.Egress{Advertise: exit, FlowsPerSource: egress.DefaultFlowsPerSource}},
+			{Egress: &egress.Egress{Advertise: exit, Share: egress.DefaultShare}},
 		},
 		"the same egress classes in the other order": {
 			{Egress: &egress.Egress{Advertise: exit, Translate: []egress.Class{

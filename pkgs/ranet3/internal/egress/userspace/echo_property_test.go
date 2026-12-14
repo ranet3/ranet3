@@ -71,7 +71,7 @@ func TestEchoIdentifiersAreTheModels(t *testing.T) {
 	delays := []time.Duration{time.Second, 30 * time.Second, 59 * time.Second, 61 * time.Second}
 	pbt.Check(t, func(ht *hegel.T) {
 		share := hegel.Draw(ht, pbt.Spanning(1, 3))
-		h := newRelayHarness(t, func(_ *Runtime, cfg *egress.Egress) { cfg.FlowsPerSource = uint32(share) })
+		h := newRelayHarness(t, func(_ *Runtime, cfg *egress.Egress) { cfg.Share = uint32(share) })
 		defer closeWithin(t, h.x)
 		model := &echoModel{share: share, mappings: map[echoKey]time.Duration{}}
 		for step := range hegel.Draw(ht, hegel.Integers(1, 20)) {

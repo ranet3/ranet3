@@ -129,7 +129,7 @@ func TestRuleEncodesTheExpressionsItsCommentDescribes(t *testing.T) {
 		},
 		{
 			"the limit on each source's flows out of the mesh",
-			Rule{Family: egress.FamilyIPv6, Direction: Out, Interface: "ranet0", Limit: egress.DefaultFlowsPerSource},
+			Rule{Family: egress.FamilyIPv6, Direction: Out, Interface: "ranet0", Limit: egress.DefaultShare},
 			// The family just before the source the count is keyed by.
 			[]string{"ct", "bitwise", "cmp", "ct", "bitwise", "cmp", "meta", "cmp", "meta", "cmp", "meta", "cmp", "payload", "dynset", "counter", "reject"},
 		},
@@ -349,7 +349,7 @@ func TestLongestRuleFitsTheCommentLimit(t *testing.T) {
 			}
 		}
 	}
-	if _, err := newRule(Rule{Family: egress.FamilyIPv6, Direction: Out, Interface: device, Limit: egress.MaxFlowsPerSource}, unix.NFT_CT_LABELS); err != nil {
+	if _, err := newRule(Rule{Family: egress.FamilyIPv6, Direction: Out, Interface: device, Limit: egress.MaxShare}, unix.NFT_CT_LABELS); err != nil {
 		t.Errorf("the longest limit rule was refused: %v", err)
 	}
 	for _, none := range []bool{false, true} {
@@ -367,7 +367,7 @@ func TestLongestRuleFitsTheCommentLimit(t *testing.T) {
 			t.Errorf("the longest pass, drop or refusal was refused: %v", err)
 		}
 	}
-	if _, err := flowSet(egress.FamilyIPv6, egress.MaxFlowsPerSource).Create(unix.NFPROTO_INET); err != nil {
+	if _, err := flowSet(egress.FamilyIPv6, egress.MaxShare).Create(unix.NFPROTO_INET); err != nil {
 		t.Errorf("the set of the largest limit was refused: %v", err)
 	}
 }
@@ -478,7 +478,7 @@ func TestChainsAnEarlierTranslatorWroteGo(t *testing.T) {
 		if got := noneChainsFault(c.held, c.in); got != c.want {
 			t.Errorf("%s reads back with the fault %q, want %q", name, got, c.want)
 		}
-		requests, err := translatorBatch(translatorContents([]uint8{egress.FamilyIPv4}, egress.DefaultFlowsPerSource, nil), nil, nftables.Contents{}, strays(c.held, c.in), nil, unix.NFT_CT_LABELS, false)
+		requests, err := translatorBatch(translatorContents([]uint8{egress.FamilyIPv4}, egress.DefaultShare, nil), nil, nftables.Contents{}, strays(c.held, c.in), nil, unix.NFT_CT_LABELS, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -497,7 +497,7 @@ func TestChainsAnEarlierTranslatorWroteGo(t *testing.T) {
 // the commit that writes the objects under their names deletes them
 func TestTranslatorBatchDeletesTheEarlierTimeoutObjectsInItsTransaction(t *testing.T) {
 	rules := everyTranslation()
-	contents := translatorContents([]uint8{egress.FamilyIPv4, egress.FamilyIPv6}, egress.DefaultFlowsPerSource, rules)
+	contents := translatorContents([]uint8{egress.FamilyIPv4, egress.FamilyIPv6}, egress.DefaultShare, rules)
 	without, err := translatorBatch(contents, rules, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, false)
 	if err != nil {
 		t.Fatal(err)

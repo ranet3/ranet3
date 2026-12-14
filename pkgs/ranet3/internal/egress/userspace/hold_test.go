@@ -808,7 +808,7 @@ func holdHarness(t *testing.T, platform *hostSockets) (h *relayHarness, bus *eve
 		rt.Platform.hostSockets = platform
 		rt.Limits.Flows = 12
 		rt.Events = bus
-		cfg.FlowsPerSource = 4
+		cfg.Share = 4
 		prepare := rt.Platform.Prepare
 		rt.Platform.Prepare = func(network string, to netip.AddrPort, raw syscall.RawConn) error {
 			if to.Addr() == server6 {
@@ -1040,7 +1040,7 @@ func TestHostPortsCountOpenAndHeldConnectionsAcrossFamilies(t *testing.T) {
 // closes its host socket and gives its slot back at the relay's end, nothing
 // is held, and the status reports no bound and no held slot
 func TestExitWithNoBoundOnHostPortsHoldsNothing(t *testing.T) {
-	h := newRelayHarness(t, func(_ *Runtime, cfg *egress.Egress) { cfg.FlowsPerSource = 1 })
+	h := newRelayHarness(t, func(_ *Runtime, cfg *egress.Egress) { cfg.Share = 1 })
 	allowLoopback(t, h.x.stack)
 	server := tcpServer(t, netip.MustParseAddr("127.0.0.1"), readsToTheEnd)
 	c := h.open(t, netip.AddrPortFrom(leaf4, 42800), server)

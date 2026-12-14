@@ -6,7 +6,7 @@
       "ipv4",
       "ipv6"
     ],
-    "flows_per_source": 4096,
+    "share": 4096,
     "refused": {
       "ipv4": 2,
       "ipv6": 0

@@ -365,12 +365,12 @@ func owned() hegel.Generator[schema.TableID] {
 func reconcilers() hegel.Generator[kernel.Table] {
 	return hegel.Composite(func(tc hegel.TestCase) kernel.Table {
 		table := kernel.Table{
-			ID:              hegel.Draw(tc, owned()),
-			Proto:           hegel.Draw(tc, unset(edges[uint8](5, math.MaxUint8))),
-			Addresses:       hegel.Draw(tc, hegel.Lists(eitherFamily(false)).MaxSize(3)),
-			AssignAnnounced: hegel.Draw(tc, hegel.Booleans()),
-			Reconcile:       hegel.Draw(tc, unset(between(schema.MinPassInterval, time.Hour))),
-			CaptureGrace:    hegel.Draw(tc, unset(between(kernel.MinCaptureGrace, time.Hour))),
+			ID:        hegel.Draw(tc, owned()),
+			Proto:     hegel.Draw(tc, unset(edges[uint8](5, math.MaxUint8))),
+			Addresses: hegel.Draw(tc, hegel.Lists(eitherFamily(false)).MaxSize(3)),
+			Localize:  hegel.Draw(tc, hegel.Booleans()),
+			Reconcile: hegel.Draw(tc, unset(between(schema.MinPassInterval, time.Hour))),
+			Grace:     hegel.Draw(tc, unset(between(kernel.MinGrace, time.Hour))),
 		}
 		if hegel.Draw(tc, hegel.WeightedBooleans(0.1)) {
 			table.Addresses = append(table.Addresses, hegel.Draw(tc, notPrefixes()))
@@ -737,11 +737,11 @@ func exits() hegel.Generator[egress.Egress] {
 			}
 		}
 		return egress.Egress{
-			Advertise:      advertise,
-			Translate:      hegel.Draw(tc, classes()),
-			Return:         hegel.Draw(tc, hegel.Booleans()),
-			FlowsPerSource: hegel.Draw(tc, unset(edges[uint32](1, egress.MaxFlowsPerSource))),
-			Sweep:          hegel.Draw(tc, unset(between(time.Second, time.Hour))),
+			Advertise: advertise,
+			Translate: hegel.Draw(tc, classes()),
+			Return:    hegel.Draw(tc, hegel.Booleans()),
+			Share:     hegel.Draw(tc, unset(edges[uint32](1, egress.MaxShare))),
+			Sweep:     hegel.Draw(tc, unset(between(time.Second, time.Hour))),
 		}
 	})
 }

@@ -838,7 +838,7 @@ func TestReloadWithdrawsSteeredDefaultAfterLocalSIDChanges(t *testing.T) {
 		mode := *next.Cap.Exit
 		table := *next.Cap.Table
 		table.Reconcile = schema.Duration(pathReloadSweep)
-		table.CaptureGrace = schema.Duration(pathReloadSweep)
+		table.Grace = schema.Duration(pathReloadSweep)
 		next.Cap.Table = &table
 		mode.Via = []schema.Addr{schema.AddrFrom(pathSIDW), schema.AddrFrom(via), schema.AddrFrom(pathSIDA)}
 		next.Cap.Exit = &mode

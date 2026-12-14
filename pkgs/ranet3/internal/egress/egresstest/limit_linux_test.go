@@ -129,7 +129,7 @@ func pastTheShare(t *testing.T, r *rows) error {
 	before := r.exit.Status()
 	to, refusedTo := netip.AddrPortFrom(r.family.Server, limitPort), netip.AddrPortFrom(r.family.Server, limitRefusedPort)
 	server, refusedServer := r.listenUDP(t, to), r.listenUDP(t, refusedTo)
-	r.fill(t, server, to, before.FlowsPerSource)
+	r.fill(t, server, to, before.Share)
 	_, err := r.nextRefused(refusedServer, refusedTo, []byte("past the limit over "+r.family.Name), before)
 	t.Logf("the next flow's step failed by %v", err)
 	return err
@@ -275,6 +275,6 @@ func (l *limitedExit) Status() egress.Status {
 	s := l.fakeExit.Status()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	s.FlowsPerSource, s.Refused4, s.Refused6 = l.cfg.SourceLimit(), l.refused4, l.refused6
+	s.Share, s.Refused4, s.Refused6 = l.cfg.SourceLimit(), l.refused4, l.refused6
 	return s
 }

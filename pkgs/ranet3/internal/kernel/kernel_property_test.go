@@ -52,10 +52,10 @@ func capabilities() hegel.Generator[Table] {
 	assignable := hegel.Filter(hegel.IPAddresses(), func(address netip.Addr) bool { return !address.IsUnspecified() })
 	return hegel.Composite(func(tc hegel.TestCase) Table {
 		table := Table{
-			ID:           schema.TableID(hegel.Draw(tc, hegel.OneOf(hegel.Just(uint32(0)), edges[uint32](1, reservedTable-1), edges[uint32](lastByteTable+1, math.MaxUint32)))),
-			Proto:        hegel.Draw(tc, hegel.OneOf(hegel.Just(uint8(0)), edges[uint8](protocolStatic+1, math.MaxUint8))),
-			Reconcile:    schema.Duration(hegel.Draw(tc, hegel.OneOf(hegel.Just(int64(0)), edges(int64(1), int64(time.Hour))))),
-			CaptureGrace: schema.Duration(hegel.Draw(tc, hegel.OneOf(hegel.Just(int64(0)), edges(int64(MinCaptureGrace), int64(time.Hour))))),
+			ID:        schema.TableID(hegel.Draw(tc, hegel.OneOf(hegel.Just(uint32(0)), edges[uint32](1, reservedTable-1), edges[uint32](lastByteTable+1, math.MaxUint32)))),
+			Proto:     hegel.Draw(tc, hegel.OneOf(hegel.Just(uint8(0)), edges[uint8](protocolStatic+1, math.MaxUint8))),
+			Reconcile: schema.Duration(hegel.Draw(tc, hegel.OneOf(hegel.Just(int64(0)), edges(int64(1), int64(time.Hour))))),
+			Grace:     schema.Duration(hegel.Draw(tc, hegel.OneOf(hegel.Just(int64(0)), edges(int64(MinGrace), int64(time.Hour))))),
 		}
 		for range hegel.Draw(tc, hegel.Integers(0, 3)) {
 			address := hegel.Draw(tc, assignable)
@@ -215,12 +215,12 @@ var reloadSID, reloadSource = addr("2001:db8:200::46"), addr("2001:db8::5")
 func reloads() hegel.Generator[Table] {
 	return hegel.Composite(func(tc hegel.TestCase) Table {
 		table := Table{
-			ID:              schema.TableID(hegel.Draw(tc, hegel.SampledFrom([]uint32{0, DefaultTable, DefaultTable + 1}))),
-			Proto:           hegel.Draw(tc, hegel.SampledFrom([]uint8{0, DefaultProtocol, DefaultProtocol + 1})),
-			Addresses:       hegel.Draw(tc, reloadAddresses()),
-			AssignAnnounced: hegel.Draw(tc, hegel.Booleans()),
-			Reconcile:       schema.Duration(hegel.Draw(tc, hegel.SampledFrom([]time.Duration{0, time.Second, time.Minute}))),
-			CaptureGrace:    schema.Duration(hegel.Draw(tc, hegel.SampledFrom([]time.Duration{0, MinCaptureGrace, time.Minute}))),
+			ID:        schema.TableID(hegel.Draw(tc, hegel.SampledFrom([]uint32{0, DefaultTable, DefaultTable + 1}))),
+			Proto:     hegel.Draw(tc, hegel.SampledFrom([]uint8{0, DefaultProtocol, DefaultProtocol + 1})),
+			Addresses: hegel.Draw(tc, reloadAddresses()),
+			Localize:  hegel.Draw(tc, hegel.Booleans()),
+			Reconcile: schema.Duration(hegel.Draw(tc, hegel.SampledFrom([]time.Duration{0, time.Second, time.Minute}))),
+			Grace:     schema.Duration(hegel.Draw(tc, hegel.SampledFrom([]time.Duration{0, MinGrace, time.Minute}))),
 		}
 		switch hegel.Draw(tc, pbt.Spanning(0, 3)) {
 		case 1:

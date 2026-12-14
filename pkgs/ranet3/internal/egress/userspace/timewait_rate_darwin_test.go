@@ -197,7 +197,7 @@ func timewaitRateRun(t *testing.T, server netip.AddrPort, leafFirst, pair int, b
 		position = "first"
 	}
 	h := newRelayHarness(t, func(rt *Runtime, cfg *egress.Egress) {
-		cfg.FlowsPerSource = timewaitRateConnections + 1
+		cfg.Share = timewaitRateConnections + 1
 		rt.Platform.hostSockets = platform
 		// hostPortsOf halves Flows, so a live connection fits beside every hold
 		rt.Limits.Flows = 2 * (timewaitRateConnections + 1)
@@ -211,9 +211,9 @@ func timewaitRateRun(t *testing.T, server netip.AddrPort, leafFirst, pair int, b
 	if bounded {
 		hostBound = status.Flows.Host.Bound
 	}
-	t.Logf("bench: pair %d %s (%s in pair): source share %d, Flows %d, HostPorts %d", pair, kind, position, status.FlowsPerSource, status.Flows.Limits.Flows, hostBound)
+	t.Logf("bench: pair %d %s (%s in pair): source share %d, Flows %d, HostPorts %d", pair, kind, position, status.Share, status.Flows.Limits.Flows, hostBound)
 	// the measurement admits every hold plus one live connection, without refusals from sizing
-	if status.FlowsPerSource < timewaitRateConnections+1 || status.Flows.Limits.Flows < timewaitRateConnections+1 || bounded && hostBound < timewaitRateConnections+1 {
+	if status.Share < timewaitRateConnections+1 || status.Flows.Limits.Flows < timewaitRateConnections+1 || bounded && hostBound < timewaitRateConnections+1 {
 		t.Fatal("bench: setup: the exit's limits do not admit every held slot plus one open connection")
 	}
 	attempted, done, tableAtEnd := 0, 0, -1

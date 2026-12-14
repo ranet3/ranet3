@@ -282,7 +282,7 @@ func TestCoverIsInstalledAndWithdrawnWholeAcrossTheGrace(t *testing.T) {
 	live := 0
 	bus := events.New()
 	reconciler, fake, set := coveringHarness(t,
-		Table{CaptureGrace: schema.Duration(10 * time.Second)},
+		Table{Grace: schema.Duration(10 * time.Second)},
 		Runtime{Sessions: func() int { return live }, Events: bus})
 	clock := start
 	reconciler.now = func() time.Time { return clock }

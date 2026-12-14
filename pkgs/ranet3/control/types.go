@@ -658,10 +658,9 @@ type EgressStatus struct {
 	Return    bool           `json:"return,omitempty"`
 	Advertise []netip.Prefix `json:"advertise,omitempty"`
 	Announced []netip.Prefix `json:"announced,omitempty"`
-	// FlowsPerSource is cap.egress share in force, the share of the
-	// flows one source address of one family under a class that translates
-	// holds open through this node: once the exit counts that many of the
-	// source's flows, it refuses the next new one (exit-nodes.md, "Each
+	// Share is cap.egress share in force: once the exit counts that many
+	// flows of one source address of one family under a class that
+	// translates, it refuses that source's next new one (exit-nodes.md, "Each
 	// source's share of the flows"). Refused is the packets so refused, each
 	// retry of a refused flow counted.
 	// Dropped is the packets dropped as belonging to no flow the exit
@@ -671,9 +670,9 @@ type EgressStatus struct {
 	// send on under their own source, and on the userspace exit the leaves'
 	// ICMP messages its echo relay takes that are no echo request and their
 	// errors about no datagram of a live mapping.
-	FlowsPerSource int           `json:"flows_per_source"`
-	Refused        EgressPackets `json:"refused"`
-	Dropped        EgressPackets `json:"dropped"`
+	Share   int           `json:"share"`
+	Refused EgressPackets `json:"refused"`
+	Dropped EgressPackets `json:"dropped"`
 	// PassAt is when the record was stored, zero until the first pass or stop.
 	PassAt    time.Time `json:"pass_at,omitzero"`
 	Installed int       `json:"installed"`

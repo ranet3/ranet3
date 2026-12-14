@@ -52,16 +52,15 @@ type Egress struct {
 	// deployment that advertises a prefix the far end does not hold a route
 	// for. An exit node does not: nothing sits behind it to start a flow.
 	Return bool `yaml:"return,omitempty" json:"return,omitempty" toml:"return,omitempty"`
-	// FlowsPerSource is the share of the flows one mesh source address under a
-	// class that translates holds open through this node in each family, every
-	// protocol's (RFC 6888 REQ-4). Once the exit counts that many of its flows,
-	// its next new flow is refused, as exit-nodes.md, "Each source's share of
-	// the flows", gives. Each address of a routed prefix holds a share of its
-	// own. A source under none holds none. Zero uses DefaultFlowsPerSource. A
-	// host whose connection table holds less than a share for each source it
-	// serves takes a smaller one, and an exit serving a leaf that translates a
-	// LAN behind its one mesh address a larger.
-	FlowsPerSource uint32 `yaml:"share,omitempty" json:"share,omitempty" toml:"share,omitempty"`
+	// Share is how many flows of one mesh source address under a class that
+	// translates the exit counts in each family, every protocol's (RFC 6888
+	// REQ-4), before it refuses that source's next new one. exit-nodes.md, "Each
+	// source's share of the flows", gives what it counts. Each address of a
+	// routed prefix holds a share of its own. A source under none holds none.
+	// Zero uses DefaultShare. A host whose connection table holds less than a
+	// share for each source it serves takes a smaller one, and an exit serving a
+	// leaf that translates a LAN behind its one mesh address a larger.
+	Share uint32 `yaml:"share,omitempty" json:"share,omitempty" toml:"share,omitempty"`
 	// Sweep is the period of the exit's pass, which reads again what each
 	// family's readiness rests on and announces the families ready, and on the
 	// kernel exit also reinstalls chains somebody removed. Zero uses
@@ -87,8 +86,8 @@ func (e Egress) Normalized() Egress {
 	} else {
 		e.Advertise = slices.SortedFunc(slices.Values(e.Advertise), schema.ComparePrefix)
 	}
-	if e.FlowsPerSource == 0 {
-		e.FlowsPerSource = DefaultFlowsPerSource
+	if e.Share == 0 {
+		e.Share = DefaultShare
 	}
 	if e.Sweep == 0 {
 		e.Sweep = schema.Duration(DefaultSweep)
@@ -136,9 +135,9 @@ func (e Egress) Validate() error {
 			return err
 		}
 	}
-	if e.FlowsPerSource > MaxFlowsPerSource {
+	if e.Share > MaxShare {
 		return fmt.Errorf("egress: cap.egress share %d is past %d, the most entries the host's connection table can be set to hold, so it would refuse nothing",
-			e.FlowsPerSource, MaxFlowsPerSource)
+			e.Share, MaxShare)
 	}
 	if e.Sweep < 0 {
 		return fmt.Errorf("egress: cap.egress sweep %s is negative", e.Sweep)
@@ -193,7 +192,7 @@ func (e Egress) families() []uint8 {
 }
 
 // SourceLimit is the share in force, which every backend writes and reports
-func (e Egress) SourceLimit() int { return int(e.Normalized().FlowsPerSource) }
+func (e Egress) SourceLimit() int { return int(e.Normalized().Share) }
 
 // SweepInterval is the interval in force
 func (e Egress) SweepInterval() time.Duration { return e.Normalized().Sweep.Duration() }

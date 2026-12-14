@@ -210,7 +210,7 @@ func TestNftablesPassesTheUntranslatedSourcesAlonePastTheScreens(t *testing.T) {
 		t.Cleanup(func() { _ = listeners[i].conn.Close() })
 	}
 
-	cfg := egress.Egress{FlowsPerSource: 1, Translate: []egress.Class{
+	cfg := egress.Egress{Share: 1, Translate: []egress.Class{
 		{From: schema.MustPrefix("192.0.2.0/24"), To: egress.Translation{None: true}},
 		{From: schema.MustPrefix("192.0.2.0/25"), To: egress.Translation{Auto: true}},
 		{From: schema.MustPrefix("192.0.2.0/26"), To: egress.Translation{None: true}},

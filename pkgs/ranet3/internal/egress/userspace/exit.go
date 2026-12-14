@@ -294,7 +294,7 @@ func (x *Exit) Status() egress.Status {
 		Backend: "userspace",
 		Ready4:  pass.Ready4, Ready6: pass.Ready6, Unready: pass.Unready,
 		Advertise: advertise, Announced: pass.Announced,
-		Translate: x.cfg.Translate, FlowsPerSource: x.cfg.SourceLimit(),
+		Translate: x.cfg.Translate, Share: x.cfg.SourceLimit(),
 		Refused4: x.counts.share[0].Load(), Refused6: x.counts.share[1].Load(),
 		Dropped4: x.counts.untracked[0].Load(), Dropped6: x.counts.untracked[1].Load(),
 		PassAt: pass.At,

@@ -163,7 +163,7 @@ func TestDialsConnectionsAndSharesComeBackAfterFailures(t *testing.T) {
 				return syscall.ENETUNREACH
 			}
 			cfg := exitConfig()
-			cfg.FlowsPerSource = c.share
+			cfg.Share = c.share
 			x, err := New(cfg, rt)
 			if err != nil {
 				t.Fatal(err)

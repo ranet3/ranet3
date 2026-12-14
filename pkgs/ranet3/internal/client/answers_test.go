@@ -164,7 +164,7 @@ func TestAnswerSourcesAreTheRouterIDsAndTheFirstSID(t *testing.T) {
 		{
 			name: "a table assigning what is announced",
 			cfg: config.Config{Cap: config.Caps{
-				Table: &kernel.Table{AssignAnnounced: true},
+				Table: &kernel.Table{Localize: true},
 				Route: &babel.Routes{Announce: announce("10.66.1.1/24")},
 			}},
 			router4: "10.66.1.1",
@@ -172,7 +172,7 @@ func TestAnswerSourcesAreTheRouterIDsAndTheFirstSID(t *testing.T) {
 		{
 			name: "a table assigning networks by their base addresses",
 			cfg: config.Config{Cap: config.Caps{
-				Table: &kernel.Table{Addresses: []schema.Prefix{schema.MustPrefix("3fff:1::/64"), schema.MustPrefix("3fff:1::7/64")}, AssignAnnounced: true},
+				Table: &kernel.Table{Addresses: []schema.Prefix{schema.MustPrefix("3fff:1::/64"), schema.MustPrefix("3fff:1::7/64")}, Localize: true},
 				Route: &babel.Routes{Announce: announce("10.66.1.0/24", "3fff:1::/48", "10.66.2.9/32")},
 			}},
 			router4: "10.66.2.9", router6: "3fff:1::7",

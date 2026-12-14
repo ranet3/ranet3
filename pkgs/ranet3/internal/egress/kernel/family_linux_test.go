@@ -193,7 +193,7 @@ func TestTranslatorLineLeavesTheOtherFamilysFlowsUncounted(t *testing.T) {
 	const untracked = 4002
 	run(fmt.Sprintf(`add table inet exempt; add chain inet exempt raw { type filter hook prerouting priority raw; }; add rule inet exempt raw iifname "%s" udp sport %d notrack`, mesh, untracked))
 
-	cfg := egress.Egress{Advertise: prefixes(t, "2001:db8:1::/48"), FlowsPerSource: 1}
+	cfg := egress.Egress{Advertise: prefixes(t, "2001:db8:1::/48"), Share: 1}
 	rt := Runtime{Interface: mesh, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(cfg, rt)
 	if err != nil {

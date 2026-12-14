@@ -180,8 +180,8 @@ func TestExamplesDocumentTheDefaultsTheNodeRuns(t *testing.T) {
 				"link.mtu":            {cfg.Link.SessionMTU(), Link{}.SessionMTU()},
 				"cap.babel":           {cfg.Babel().Effective(), babel.Config{}.Effective()},
 				"cap.table reconcile": {table.Reconcile, unwritten.Reconcile},
-				"cap.table grace":     {table.CaptureGrace, unwritten.CaptureGrace},
-				"cap.egress share":    {cfg.Cap.Egress.FlowsPerSource, egress.Egress{}.Normalized().FlowsPerSource},
+				"cap.table grace":     {table.Grace, unwritten.Grace},
+				"cap.egress share":    {cfg.Cap.Egress.Share, egress.Egress{}.Normalized().Share},
 				"cap.crypto replay":   {cfg.Crypto().ReplayWindow(), ike.Crypto{}.ReplayWindow()},
 				"cap.crypto lists":    {strings.Join(ike.Suites{}.Changed(suites), " "), ""},
 			} {

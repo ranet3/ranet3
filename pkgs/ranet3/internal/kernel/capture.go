@@ -9,7 +9,7 @@ import (
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
-// DefaultCaptureGrace is how long a route that would capture this machine's
+// DefaultGrace is how long a route that would capture this machine's
 // own traffic stays installed after the last live session went away. It is ten
 // seconds because the quantity it has to outlast is a reconnect and not an
 // outage: a session that drops and is dialed again completes a handshake in
@@ -17,17 +17,17 @@ import (
 // twice the dead peer detection interval before it stops counting as live. A
 // longer grace buys nothing and is paid for in seconds during which the
 // machine has no working network at all.
-const DefaultCaptureGrace = 10 * time.Second
+const DefaultGrace = 10 * time.Second
 
 func (r *Reconciler) captures(route Route) bool {
 	return schema.CapturesTheMachine(route.Destination, r.rt.Overlay)
 }
 
-// MinCaptureGrace is the shortest grace a configuration may name. The
+// MinGrace is the shortest grace a configuration may name. The
 // sessions' liveness is sampled once a reconcile pass and a pass is a route
 // dump and an address dump, so a grace shorter than this cannot be honored and
 // only sets how often that happens.
-const MinCaptureGrace = time.Second
+const MinGrace = time.Second
 
 // captureLiveness decides when the mesh may be handed this machine's own
 // traffic.

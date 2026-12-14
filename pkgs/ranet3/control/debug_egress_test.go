@@ -24,7 +24,7 @@ func egressFixtures(passAt time.Time) map[string]EgressInfo {
 	status := EgressStatus{
 		Enabled: true, Where: "nftables table inet ranet3 chains forward, forward6 and postrouting",
 		Ready: []string{"ipv4"}, Unready: "forwarding is off for ipv6",
-		Advertise: advertise, Announced: advertise[:1], FlowsPerSource: 1000,
+		Advertise: advertise, Announced: advertise[:1], Share: 1000,
 		PassAt: passAt, Installed: 5, Flows: 12, Bytes: 960,
 	}
 	lookup := EgressLookup{

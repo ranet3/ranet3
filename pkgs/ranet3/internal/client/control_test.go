@@ -456,7 +456,7 @@ func TestLocalSegmentOnOneOfThisNodesAddressesIsRefused(t *testing.T) {
 	// localize puts the announced prefixes on the device too, but one whose
 	// address is unspecified, so the check covers everything the reconciler
 	// assigns rather than the addresses list alone.
-	cfg.Cap.Table.AssignAnnounced = true
+	cfg.Cap.Table.Localize = true
 	cfg.Cap.Route = &babel.Routes{Announce: announce("3fff:b:0:106::1/128")}
 	if err := cfg.Validate(); err == nil {
 		t.Error("a segment on a prefix this node assigns from cap.route was accepted")
@@ -546,8 +546,8 @@ func assignedRows(c *Client) []netip.Prefix {
 func TestAssignedAddressesAreThisNodesOwnFromTheStart(t *testing.T) {
 	cfg, privateKey, reg := runtimeFixture(t)
 	cfg.Cap.Table = &kernel.Table{
-		Addresses:       []schema.Prefix{schema.MustPrefix("10.66.0.5/24")},
-		AssignAnnounced: true,
+		Addresses: []schema.Prefix{schema.MustPrefix("10.66.0.5/24")},
+		Localize:  true,
 	}
 	cfg.Cap.Route = &babel.Routes{Announce: announce("fd00:1::1/64")}
 	c, err := newClient(cfg, testSigner(privateKey), trust(t, reg), netstack.NewRoutesOnly(), nil, events.New())

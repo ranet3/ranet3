@@ -664,7 +664,7 @@ func TestDatagramClosedTwiceIsCountedOnce(t *testing.T) {
 func TestShareCountsEachDestinationOneFlow(t *testing.T) {
 	const share = 3
 	server := loopbackServer(t, netip.MustParseAddr("127.0.0.1"))
-	h := newRelayHarness(t, func(_ *Runtime, cfg *egress.Egress) { cfg.FlowsPerSource = share })
+	h := newRelayHarness(t, func(_ *Runtime, cfg *egress.Egress) { cfg.Share = share })
 	for i := range share {
 		leaf := netip.AddrPortFrom(leaf4, freeUDPPort(t, leaf4))
 		payload := []byte(fmt.Sprintf("mapping %d of the share", i))
@@ -766,7 +766,7 @@ func TestShareHeldFromTheLaneIsAnsweredPastTheLimit(t *testing.T) {
 		{"echo", ipPacket(leaf4, server4, protoICMP, echoRequest(leaf4, server4, 7, 1, []byte("past the share held")))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			h := newRelayHarness(t, func(_ *Runtime, cfg *egress.Egress) { cfg.FlowsPerSource = share })
+			h := newRelayHarness(t, func(_ *Runtime, cfg *egress.Egress) { cfg.Share = share })
 			h.x.flows.mu.Lock()
 			h.x.flows.bySource[leaf4], h.x.flows.heldBy[leaf4] = share, share
 			h.x.flows.open, h.x.flows.held = share, share

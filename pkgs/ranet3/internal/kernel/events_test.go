@@ -220,7 +220,7 @@ func TestReconcilerNamesTheGrace(t *testing.T) {
 	var live atomic.Int64
 	live.Store(1)
 	reconciler, table, fake := harness(t,
-		Table{Reconcile: schema.Duration(time.Minute), CaptureGrace: schema.Duration(MinCaptureGrace)},
+		Table{Reconcile: schema.Duration(time.Minute), Grace: schema.Duration(MinGrace)},
 		Runtime{Events: bus, Sessions: func() int { return int(live.Load()) }})
 	capture := Route{Destination: prefix("::/0"), Metric: defaultIPv6Metric}
 	table.Set(netip.Prefix{}, capture.Destination, nil)

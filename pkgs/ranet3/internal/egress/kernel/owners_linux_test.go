@@ -284,7 +284,7 @@ func TestEachOwnerMakesAgainASetItsCreateIsRefusedFor(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
 	}
-	flows6 := flowSet(egress.FamilyIPv6, egress.DefaultFlowsPerSource)
+	flows6 := flowSet(egress.FamilyIPv6, egress.DefaultShare)
 	for _, c := range []struct {
 		name   string
 		set    nftables.Set
@@ -301,7 +301,7 @@ func TestEachOwnerMakesAgainASetItsCreateIsRefusedFor(t *testing.T) {
 			func(_ *Translator, f *BorderFilter) (bool, string) { return f.ready, f.unready }, false,
 		},
 		{
-			"the translator", flowSet(egress.FamilyIPv4, egress.DefaultFlowsPerSource), translatorChains,
+			"the translator", flowSet(egress.FamilyIPv4, egress.DefaultShare), translatorChains,
 			func(tr *Translator, _ *BorderFilter) error { return tr.reconcile() },
 			func(tr *Translator, _ *BorderFilter) (bool, string) {
 				s := tr.lastPass()

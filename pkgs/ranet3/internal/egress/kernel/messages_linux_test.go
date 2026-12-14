@@ -53,7 +53,7 @@ func everyTranslation() []Rule {
 		{Family: egress.FamilyIPv4, Direction: In, Interface: "ranet3", From: netip.MustParsePrefix("198.51.100.0/24"), Untracked: true},
 		{Family: egress.FamilyIPv4, Direction: Out, Interface: "ranet3", Drops: SourceQuench},
 		{Family: egress.FamilyIPv4, Direction: In, Interface: "ranet3", Drops: Information},
-		{Family: egress.FamilyIPv4, Direction: Out, Interface: "ranet3", Limit: egress.DefaultFlowsPerSource},
+		{Family: egress.FamilyIPv4, Direction: Out, Interface: "ranet3", Limit: egress.DefaultShare},
 		{Family: egress.FamilyIPv4, Direction: Out, Interface: "ranet3", Protocol: dccp},
 		{Family: egress.FamilyIPv4, Direction: In, Interface: "ranet3", From: netip.MustParsePrefix("198.51.100.0/24"), Protocol: udpLite},
 		{Family: egress.FamilyIPv4, Direction: Out, Interface: "ranet3"},
@@ -71,7 +71,7 @@ func everyTranslation() []Rule {
 		{Family: egress.FamilyIPv6, Direction: Out, Interface: "ranet3", Passes: true, Sources: prefixSet([]netip.Prefix{netip.MustParsePrefix("3fff:800::/21")})},
 		{Family: egress.FamilyIPv6, Direction: Out, Interface: "ranet3", From: netip.MustParsePrefix("3fff::/20"), Untracked: true},
 		{Family: egress.FamilyIPv6, Direction: In, Interface: "ranet3", Untracked: true},
-		{Family: egress.FamilyIPv6, Direction: Out, Interface: "ranet3", Limit: egress.DefaultFlowsPerSource},
+		{Family: egress.FamilyIPv6, Direction: Out, Interface: "ranet3", Limit: egress.DefaultShare},
 		{Family: egress.FamilyIPv6, Direction: Out, Interface: "ranet3", From: netip.MustParsePrefix("3fff::/20"), Protocol: udpLite},
 		{Family: egress.FamilyIPv6, Direction: In, Interface: "ranet3", Protocol: dccp},
 		{Family: egress.FamilyIPv6, Direction: Out, Interface: "ranet3"},
@@ -89,7 +89,7 @@ func everyTranslation() []Rule {
 // each family
 func TestLimitLineCountsToItsRulesLimit(t *testing.T) {
 	for _, family := range []uint8{egress.FamilyIPv4, egress.FamilyIPv6} {
-		for _, limit := range []int{1, 300, egress.DefaultFlowsPerSource} {
+		for _, limit := range []int{1, 300, egress.DefaultShare} {
 			line, err := translatorLine(Rule{Family: family, Direction: Out, Interface: "ranet3", Limit: limit}, unix.NFT_CT_LABELS)
 			if err != nil {
 				t.Fatal(err)
@@ -196,7 +196,7 @@ func TestRefusedIsTheHostsRefusalOfTheWriteAlone(t *testing.T) {
 // it, and in any other it writes them as 0.
 func TestTranslatorWritesInADormantTableLeaveItsFlags(t *testing.T) {
 	rules := everyTranslation()
-	contents := translatorContents([]uint8{egress.FamilyIPv4, egress.FamilyIPv6}, egress.DefaultFlowsPerSource, rules)
+	contents := translatorContents([]uint8{egress.FamilyIPv4, egress.FamilyIPv6}, egress.DefaultShare, rules)
 	for _, dormant := range []bool{false, true} {
 		written, err := translatorBatch(contents, rules, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, dormant)
 		if err != nil {
@@ -307,7 +307,7 @@ func TestTranslatorAndBorderMessagesKeepTheirBytes(t *testing.T) {
 			fmt.Fprintf(&out, "  kind %#06x flags %#06x body %x\n", request.Kind, request.Flags, request.Body)
 		}
 	}
-	both, rules, limit := []uint8{egress.FamilyIPv4, egress.FamilyIPv6}, everyTranslation(), egress.DefaultFlowsPerSource
+	both, rules, limit := []uint8{egress.FamilyIPv4, egress.FamilyIPv6}, everyTranslation(), egress.DefaultShare
 	contents := translatorContents(both, limit, rules)
 	requests, err := translatorBatch(contents, rules, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, false)
 	write("translator in both families", requests, err)

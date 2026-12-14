@@ -157,11 +157,11 @@ func TestReloadGivingAnAddressAnotherLengthOnAPlatformKeyingByAddressKeepsIt(t *
 // the addresses localize expands cap.route into follow the announcements a reload hands over
 func TestReloadAssignsWhatTheNewAnnouncementsExpandInto(t *testing.T) {
 	first, second := prefix("2001:db8:1::1/64"), prefix("2001:db8:2::1/64")
-	r, _, fake := harness(t, Table{AssignAnnounced: true}, Runtime{Announced: []netip.Prefix{first}})
+	r, _, fake := harness(t, Table{Localize: true}, Runtime{Announced: []netip.Prefix{first}})
 	if err := r.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	reload(t, r, Table{AssignAnnounced: true}, second, prefix("::/0"))
+	reload(t, r, Table{Localize: true}, second, prefix("::/0"))
 	if got := fake.heldAddresses(); !slices.Equal(got, []netip.Prefix{second}) {
 		t.Errorf("the pass after the reload left %v on the link, want %s alone", got, second)
 	}
@@ -190,13 +190,13 @@ func TestReloadWithdrawsTheCaptureOnTheNewGrace(t *testing.T) {
 	var live atomic.Int64
 	live.Store(1)
 	r, table, fake := harness(t,
-		Table{Reconcile: schema.Duration(time.Hour), CaptureGrace: schema.Duration(time.Hour)},
+		Table{Reconcile: schema.Duration(time.Hour), Grace: schema.Duration(time.Hour)},
 		Runtime{Events: bus, Sessions: func() int { return int(live.Load()) }})
 	capture := Route{Destination: prefix("::/0"), Metric: defaultIPv6Metric}
 	table.Set(netip.Prefix{}, capture.Destination, nil)
 	last := runToRecord(t, r, table, bus)
 	awaitPass(t, last, "the capture", "start", func() bool { return fake.has(capture) })
-	shorter := Table{Reconcile: schema.Duration(time.Hour), CaptureGrace: schema.Duration(MinCaptureGrace)}
+	shorter := Table{Reconcile: schema.Duration(time.Hour), Grace: schema.Duration(MinGrace)}
 	if err := r.SetTable(shorter, nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -221,11 +221,11 @@ func TestStoppedReconcilerTakesAReloadAndInstallsItOnlyOnceStarted(t *testing.T)
 	r.SetEnabled(false)
 	waitFor(t, func() bool { return len(fake.snapshot()) == 0 && len(fake.heldAddresses()) == 0 })
 
-	next := Table{CaptureGrace: schema.Duration(time.Minute), Addresses: prefixes(prefix("203.0.113.6/32"))}
+	next := Table{Grace: schema.Duration(time.Minute), Addresses: prefixes(prefix("203.0.113.6/32"))}
 	if err := r.SetTable(next, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, func() bool { return r.Table().CaptureGrace.Duration() == time.Minute })
+	waitFor(t, func() bool { return r.Table().Grace.Duration() == time.Minute })
 	later := next
 	later.Reconcile = schema.Duration(time.Minute)
 	if err := r.SetTable(later, nil, nil); err != nil {

@@ -407,8 +407,8 @@ func TestAssignedAddressesExpandWhatIsAnnounced(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			table := Table{
-				Addresses:       prefixes(explicit, explicit),
-				AssignAnnounced: test.which,
+				Addresses: prefixes(explicit, explicit),
+				Localize:  test.which,
 			}
 			if got := table.Assigned(announced); !slices.Equal(got, test.want) {
 				t.Fatalf("assigned addresses = %v, want %v", got, test.want)

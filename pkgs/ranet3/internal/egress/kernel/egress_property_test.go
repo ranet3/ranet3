@@ -88,7 +88,7 @@ func exits() hegel.Generator[exit] {
 			}
 			cfg.Translate = append(cfg.Translate, egress.Class{From: from, To: to})
 		}
-		cfg.FlowsPerSource = hegel.Draw(tc, hegel.OneOf(hegel.Just[uint32](0), pbt.Spanning[uint32](1, egress.MaxFlowsPerSource)))
+		cfg.Share = hegel.Draw(tc, hegel.OneOf(hegel.Just[uint32](0), pbt.Spanning[uint32](1, egress.MaxShare)))
 		mesh := pbt.Subset(tc, meshPool, 0, 4)
 		if len(mesh) > 0 && hegel.Draw(tc, hegel.WeightedBooleans(1.0/4)) {
 			mesh = append(mesh, mesh[0])

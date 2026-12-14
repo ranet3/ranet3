@@ -319,11 +319,11 @@ func TestStatusEgressLineRendersAsTheGoldenFile(t *testing.T) {
 	}
 	count, most := uint64(9000), uint64(262144)
 	for _, limited := range []EgressStatus{
-		{FlowsPerSource: 4096, ConntrackCount: &count, ConntrackMax: &most},
-		{FlowsPerSource: 4096, Refused: EgressPackets{IPv4: 12}, ConntrackCount: &count, ConntrackMax: &most},
-		{FlowsPerSource: 4096, Refused: EgressPackets{IPv4: 12, IPv6: 3}, Dropped: EgressPackets{IPv6: 2}, ConntrackCount: &count},
-		{FlowsPerSource: 4096, Refused: EgressPackets{IPv6: 3}},
-		{FlowsPerSource: 4096, Dropped: EgressPackets{IPv4: 5, IPv6: 2}},
+		{Share: 4096, ConntrackCount: &count, ConntrackMax: &most},
+		{Share: 4096, Refused: EgressPackets{IPv4: 12}, ConntrackCount: &count, ConntrackMax: &most},
+		{Share: 4096, Refused: EgressPackets{IPv4: 12, IPv6: 3}, Dropped: EgressPackets{IPv6: 2}, ConntrackCount: &count},
+		{Share: 4096, Refused: EgressPackets{IPv6: 3}},
+		{Share: 4096, Dropped: EgressPackets{IPv4: 5, IPv6: 2}},
 	} {
 		limited.Enabled, limited.Where, limited.Installed, limited.Flows = true, "nftables ip ranet3, ip6 ranet3", 20, 4100
 		out.WriteString(egressLine(limited) + "\n")
@@ -340,7 +340,7 @@ func userspaceFixture(from string) EgressStatus {
 		budget = 4 << 30
 	}
 	return EgressStatus{
-		Enabled: true, Ready: []string{"ipv4", "ipv6"}, FlowsPerSource: 4096,
+		Enabled: true, Ready: []string{"ipv4", "ipv6"}, Share: 4096,
 		Refused: EgressPackets{IPv4: 2},
 		Userspace: &EgressUserspace{
 			Counted: 24,

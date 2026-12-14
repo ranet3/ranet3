@@ -733,7 +733,7 @@ func (t *Translator) statusOf(stats passStats) egress.Status {
 		Ready4: stats.Ready4, Ready6: stats.Ready6, Unready: stats.Unready, Skipped: stats.Skipped,
 		Advertise: advertise, Announced: stats.Announced,
 		Translate: t.cfg.Translate, Return: t.cfg.Return,
-		FlowsPerSource: t.cfg.SourceLimit(), Refused4: stats.Refused4, Refused6: stats.Refused6,
+		Share: t.cfg.SourceLimit(), Refused4: stats.Refused4, Refused6: stats.Refused6,
 		Dropped4: stats.Dropped4, Dropped6: stats.Dropped6,
 		PassAt: stats.At, Err: stats.Err,
 		Rules: &egress.Rules{

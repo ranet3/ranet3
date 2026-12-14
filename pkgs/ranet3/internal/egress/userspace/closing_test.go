@@ -461,7 +461,7 @@ func TestHostPortAdmissionCountsSharedClosingSocketOnce(t *testing.T) {
 	h := newRelayHarness(t, func(rt *Runtime, cfg *egress.Egress) {
 		rt.Platform.hostSockets = fake.platform()
 		rt.Limits.Flows = 4
-		cfg.FlowsPerSource = 4
+		cfg.Share = 4
 	})
 	allowLoopback(t, h.x.stack)
 	server := tcpServer(t, netip.MustParseAddr("127.0.0.1"), readsToTheEnd)

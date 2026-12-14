@@ -354,7 +354,7 @@ func egressLine(e EgressStatus) string {
 		line += fmt.Sprintf(", %d flows untranslated", e.Untranslated)
 	}
 	if refused := packetsText(e.Refused); refused != "" {
-		line += fmt.Sprintf(", %s refused past %d a source", refused, e.FlowsPerSource)
+		line += fmt.Sprintf(", %s refused past %d a source", refused, e.Share)
 	}
 	if dropped := packetsText(e.Dropped); dropped != "" {
 		line += fmt.Sprintf(", %s dropped with no tracked flow", dropped)

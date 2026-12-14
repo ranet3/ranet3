@@ -144,7 +144,7 @@ func TestCaptureLivenessAsksToBeWokenOnlyWhileCaptureIsAllowed(t *testing.T) {
 func TestReconcileInstallsAnAnnouncedDefaultOnlyWhileASessionIsLive(t *testing.T) {
 	live := 0
 	reconciler, table, fake := harness(t,
-		Table{CaptureGrace: schema.Duration(10 * time.Second)},
+		Table{Grace: schema.Duration(10 * time.Second)},
 		Runtime{Sessions: func() int { return live }})
 	clock := start
 	reconciler.now = func() time.Time { return clock }
@@ -228,7 +228,7 @@ func TestCaptureIsLoggedOnlyWhereARouteCarriesTheMachine(t *testing.T) {
 			said := logged(t)
 			live := 0
 			reconciler, table, _ := harness(t,
-				Table{CaptureGrace: schema.Duration(10 * time.Second)},
+				Table{Grace: schema.Duration(10 * time.Second)},
 				Runtime{Sessions: func() int { return live }})
 			clock := start
 			reconciler.now = func() time.Time { return clock }
@@ -265,7 +265,7 @@ func TestCaptureIsLoggedFromWhatAPassInstalled(t *testing.T) {
 	said := logged(t)
 	live := 0
 	reconciler, table, fake := harness(t,
-		Table{CaptureGrace: schema.Duration(10 * time.Second)},
+		Table{Grace: schema.Duration(10 * time.Second)},
 		Runtime{Sessions: func() int { return live }})
 	clock := start
 	reconciler.now = func() time.Time { return clock }
@@ -325,7 +325,7 @@ func TestCaptureWithdrawalIsLoggedForWhatAFailedStopLeft(t *testing.T) {
 			said := logged(t)
 			live := 1
 			reconciler, table, fake := harness(t,
-				Table{CaptureGrace: schema.Duration(10 * time.Second)},
+				Table{Grace: schema.Duration(10 * time.Second)},
 				Runtime{Sessions: func() int { return live }})
 			clock := start
 			reconciler.now = func() time.Time { return clock }
@@ -497,7 +497,7 @@ func TestReconcileInstallsADefaultWhenNothingReportsSessions(t *testing.T) {
 func TestReconcilerAsksToBeWokenWhenTheGraceExpires(t *testing.T) {
 	live := 1
 	reconciler, table, _ := harness(t,
-		Table{CaptureGrace: schema.Duration(10 * time.Second)},
+		Table{Grace: schema.Duration(10 * time.Second)},
 		Runtime{Sessions: func() int { return live }})
 	clock := start
 	reconciler.now = func() time.Time { return clock }
@@ -558,7 +558,7 @@ func TestRunWithdrawsTheCaptureOnTheGraceRatherThanTheSweep(t *testing.T) {
 	var live atomic.Int64
 	live.Store(1)
 	reconciler, table, fake := harness(t,
-		Table{Reconcile: schema.Duration(time.Minute), CaptureGrace: schema.Duration(MinCaptureGrace)},
+		Table{Reconcile: schema.Duration(time.Minute), Grace: schema.Duration(MinGrace)},
 		Runtime{Sessions: func() int { return int(live.Load()) }})
 	capture := Route{Destination: prefix("::/0"), Metric: defaultIPv6Metric}
 	table.Set(netip.Prefix{}, capture.Destination, nil)
@@ -597,7 +597,7 @@ func TestGraceWakesOnlyWhileACaptureIsInPlay(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			reconciler, table, _ := harness(t,
-				Table{CaptureGrace: schema.Duration(time.Second)},
+				Table{Grace: schema.Duration(time.Second)},
 				Runtime{Sessions: func() int { return 1 }})
 			reconciler.now = func() time.Time { return start }
 			table.Set(netip.Prefix{}, test.announce, nil)
@@ -614,13 +614,13 @@ func TestGraceWakesOnlyWhileACaptureIsInPlay(t *testing.T) {
 // And a grace too short to honor is refused by name rather than spun on. The
 // sessions' liveness is sampled once a pass and a pass reads the routing
 // table, so a millisecond grace only sets how often that happens.
-func TestCaptureGraceBelowTheFloorIsRefused(t *testing.T) {
+func TestGraceBelowTheFloorIsRefused(t *testing.T) {
 	for name, grace := range map[string]time.Duration{
 		"a millisecond":       time.Millisecond,
-		"just under a second": MinCaptureGrace - time.Nanosecond,
+		"just under a second": MinGrace - time.Nanosecond,
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := Table{CaptureGrace: schema.Duration(grace)}.Validate()
+			err := Table{Grace: schema.Duration(grace)}.Validate()
 			if err == nil {
 				t.Fatal("a grace the reconciler cannot honor was accepted")
 			}
@@ -631,8 +631,8 @@ func TestCaptureGraceBelowTheFloorIsRefused(t *testing.T) {
 	}
 	// The floor itself and the default are both fine, and an omitted one still
 	// means the default rather than an error.
-	for _, grace := range []time.Duration{0, MinCaptureGrace, DefaultCaptureGrace} {
-		if err := (Table{CaptureGrace: schema.Duration(grace)}).Validate(); err != nil {
+	for _, grace := range []time.Duration{0, MinGrace, DefaultGrace} {
+		if err := (Table{Grace: schema.Duration(grace)}).Validate(); err != nil {
 			t.Errorf("a grace of %s was refused: %v", grace, err)
 		}
 	}

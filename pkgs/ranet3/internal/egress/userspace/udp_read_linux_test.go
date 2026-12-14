@@ -163,7 +163,7 @@ func TestFlowHoldsAtMostItsBoundsAtRestAndRelayed(t *testing.T) {
 	onLoopback(t, prefix)
 	h := newRelayHarness(t, func(rt *Runtime, cfg *egress.Egress) {
 		rt.Limits.Flows = 2 * flows
-		cfg.FlowsPerSource = 2 * flows
+		cfg.Share = 2 * flows
 	})
 	h.x.rt.Platform.Prepare = func(string, netip.AddrPort, syscall.RawConn) error { return nil }
 	server := rigLoopbackServer(t, prefix.Addr())

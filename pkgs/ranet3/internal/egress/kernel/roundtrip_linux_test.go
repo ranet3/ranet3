@@ -487,7 +487,7 @@ func TestNftablesRewritesALineEditedUnderItsComment(t *testing.T) {
 		kept string
 	}{
 		{egress.FamilyIPv4, ChainName, Rule{Family: egress.FamilyIPv4, Direction: Out, Interface: "ranet0"}, "masquerade"},
-		{egress.FamilyIPv4, LimitChain, Rule{Family: egress.FamilyIPv4, Direction: Out, Interface: "ranet0", Limit: egress.DefaultFlowsPerSource}, "ct count over"},
+		{egress.FamilyIPv4, LimitChain, Rule{Family: egress.FamilyIPv4, Direction: Out, Interface: "ranet0", Limit: egress.DefaultShare}, "ct count over"},
 		{egress.FamilyIPv6, ChainName, Rule{Family: egress.FamilyIPv6, Direction: Out, Interface: "ranet0"}, "masquerade"},
 		{egress.FamilyIPv6, "forward6", Rule{Family: egress.FamilyIPv6, Direction: Out, Interface: "ranet0", Untracked: true}, "ct state invalid,untracked"},
 	} {
@@ -1421,7 +1421,7 @@ func TestNftablesRemakesBesideAKilledInstancesChainOfNone(t *testing.T) {
 	netnstest.EnterEmpty(t)
 	run := nftRun(t)
 	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
-	killed := egress.Egress{FlowsPerSource: 64}
+	killed := egress.Egress{Share: 64}
 	before, err := newBackend(killed, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)
@@ -1626,9 +1626,9 @@ func TestNftablesKeepsTheSetsCountsAcrossARewrite(t *testing.T) {
 		source string
 	}{{egress.FamilyIPv4, "192.0.2.2"}, {egress.FamilyIPv6, "3fff::2"}}
 	for _, c := range counted {
-		run("add", "element", "inet", nftables.Table, flowSet(c.family, egress.DefaultFlowsPerSource).Name, "{ "+c.source+" }")
+		run("add", "element", "inet", nftables.Table, flowSet(c.family, egress.DefaultShare).Name, "{ "+c.source+" }")
 	}
-	resized := flowSet(egress.FamilyIPv6, egress.DefaultFlowsPerSource).Name
+	resized := flowSet(egress.FamilyIPv6, egress.DefaultShare).Name
 	run("add", "set", "inet", nftables.Table, resized, "{ type ipv6_addr; size 100; flags dynamic; }")
 	// a kernel before 6.5 keeps a set's size through an update of it, so there no set is resized for the pass to read back
 	if listing := run("list", "set", "inet", nftables.Table, resized); !regexp.MustCompile(`(?m)^\s*size 100\b`).MatchString(listing) {
@@ -1650,7 +1650,7 @@ func TestNftablesKeepsTheSetsCountsAcrossARewrite(t *testing.T) {
 		t.Errorf("after the pass the families read back as %+v (%v), want both as written", read, err)
 	}
 	for _, c := range counted {
-		if listing := run("list", "set", "inet", nftables.Table, flowSet(c.family, egress.DefaultFlowsPerSource).Name); !strings.Contains(listing, "elements = { "+c.source+" }") {
+		if listing := run("list", "set", "inet", nftables.Table, flowSet(c.family, egress.DefaultShare).Name); !strings.Contains(listing, "elements = { "+c.source+" }") {
 			t.Errorf("after the pass the %s set no longer holds %s's element:\n%s", familyLabel(c.family), c.source, listing)
 		}
 	}
@@ -1682,7 +1682,7 @@ func TestNftablesRemakesASetThatCountsAnotherLimit(t *testing.T) {
 		return string(out)
 	}
 	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
-	earlier, later := egress.Egress{FlowsPerSource: 64}, egress.Egress{}
+	earlier, later := egress.Egress{Share: 64}, egress.Egress{}
 	before, err := newBackend(earlier, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)

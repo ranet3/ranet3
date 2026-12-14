@@ -199,10 +199,10 @@ func TestHostPortBoundPreservesUnboundConnectsUnderALeafFirstAttack(t *testing.T
 	if host == nil || host.Bound != bound {
 		fail("undecided", "setup: the exit did not read the narrowed range, host hold %v, want bound %d", host, bound)
 	}
-	if status.Flows.Limits.Flows < 2*timewaitAttackWindow || status.FlowsPerSource <= bound {
-		fail("undecided", "setup: Flows %d and source share %d do not isolate the host bound", status.Flows.Limits.Flows, status.FlowsPerSource)
+	if status.Flows.Limits.Flows < 2*timewaitAttackWindow || status.Share <= bound {
+		fail("undecided", "setup: Flows %d and source share %d do not isolate the host bound", status.Flows.Limits.Flows, status.Share)
 	}
-	t.Logf("attack: with bound starts at %s, Flows %d, source share %d, Held %d, Ports %d, Bound %d", time.Since(narrowedAt), status.Flows.Limits.Flows, status.FlowsPerSource, host.Held, host.Ports, host.Bound)
+	t.Logf("attack: with bound starts at %s, Flows %d, source share %d, Held %d, Ports %d, Bound %d", time.Since(narrowedAt), status.Flows.Limits.Flows, status.Share, host.Held, host.Ports, host.Bound)
 	// held slots can outlive their TIME_WAIT rows by a sweep and the margin
 	func() {
 		start := time.Now()
@@ -551,7 +551,7 @@ func timewaitAttackProbe(parent context.Context, server netip.AddrPort) error {
 func timewaitAttackHarness(t *testing.T, bounded bool) *relayHarness {
 	t.Helper()
 	h := newRelayHarness(t, func(rt *Runtime, cfg *egress.Egress) {
-		cfg.FlowsPerSource = timewaitAttackWindow + 1
+		cfg.Share = timewaitAttackWindow + 1
 		rt.Limits.Flows = 2 * timewaitAttackWindow
 		rt.Platform.hostSockets = nil
 		if bounded {

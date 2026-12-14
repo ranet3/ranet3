@@ -162,7 +162,7 @@ func newKillRig(t *testing.T, options killRigOptions) *killRig {
 	}
 	table := Table{
 		ID: DefaultTable, Proto: DefaultProtocol, Addresses: killAddresses,
-		Reconcile: schema.Duration(time.Minute), CaptureGrace: schema.Duration(MinCaptureGrace),
+		Reconcile: schema.Duration(time.Minute), Grace: schema.Duration(MinGrace),
 	}
 	reconciler, err := New(table.WithMode(&ExitMode{Fallback: options.fallback}), runtime, rig.table)
 	if err != nil {
@@ -367,7 +367,7 @@ func TestDarwinSwitchPassesThenHolds(t *testing.T) {
 	t.Run("holding", func(t *testing.T) {
 		rig.live.Store(0)
 		rig.pass(t, "the pass that finds the session gone")
-		rig.later(2 * MinCaptureGrace)
+		rig.later(2 * MinGrace)
 		rig.pass(t, "the pass after the grace")
 		killHalvesOn(t, rig.index, false)
 		loops := killLoops(t, loopback)
@@ -1172,7 +1172,7 @@ func TestDarwinBoundNameserverSocketLeavesByTheSelectedInterface(t *testing.T) {
 	t.Run("holding", func(t *testing.T) {
 		rig.live.Store(0)
 		rig.pass(t, "the pass that finds the session gone")
-		rig.later(2 * MinCaptureGrace)
+		rig.later(2 * MinGrace)
 		rig.pass(t, "the pass after the grace")
 		if got := switchReads(rig.reconcile); got != string(FallbackHolding) {
 			t.Fatalf("the switch is %s, want holding", got)

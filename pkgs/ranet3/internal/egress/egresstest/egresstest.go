@@ -655,7 +655,7 @@ type withdrawal struct {
 // it is zero
 func start(t *testing.T, network Network, arm Arm, class Class, flows uint32) *running {
 	t.Helper()
-	cfg := egress.Egress{Translate: class.classes(network.Family(false), network.Family(true)), FlowsPerSource: flows, Sweep: schema.Duration(suiteSweep)}
+	cfg := egress.Egress{Translate: class.classes(network.Family(false), network.Family(true)), Share: flows, Sweep: schema.Duration(suiteSweep)}
 	for _, prefix := range defaults {
 		cfg.Advertise = append(cfg.Advertise, schema.PrefixFrom(prefix))
 	}

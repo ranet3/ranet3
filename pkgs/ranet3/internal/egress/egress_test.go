@@ -191,7 +191,7 @@ func TestValidateRefusesWhatCannotBeTranslated(t *testing.T) {
 		},
 		{
 			"a share past any connection table",
-			Egress{Advertise: prefixes(t, "0.0.0.0/0"), FlowsPerSource: MaxFlowsPerSource + 1},
+			Egress{Advertise: prefixes(t, "0.0.0.0/0"), Share: MaxShare + 1},
 			"egress: cap.egress share 2147483648 is past 2147483647",
 		},
 	} {
@@ -435,10 +435,10 @@ func TestCapabilityRoundTripsThroughEverySerialization(t *testing.T) {
 	want := Egress{
 		Advertise: prefixes(t, "0.0.0.0/0", "2001:db8:1::/48"),
 		// one of each spelling a to takes, so each crosses every encoder in this one case
-		Translate:      []Class{class(t, "198.51.100.0/24", "none"), class(t, "0.0.0.0/0", "auto"), class(t, "::/0", "2001:db8::1")},
-		Return:         true,
-		FlowsPerSource: 1000,
-		Sweep:          schema.Duration(90 * time.Second),
+		Translate: []Class{class(t, "198.51.100.0/24", "none"), class(t, "0.0.0.0/0", "auto"), class(t, "::/0", "2001:db8::1")},
+		Return:    true,
+		Share:     1000,
+		Sweep:     schema.Duration(90 * time.Second),
 	}
 	for _, one := range []struct {
 		name    string
@@ -493,7 +493,7 @@ func sameCapability(a, b Egress) bool {
 			return false
 		}
 	}
-	return slices.Equal(a.Translate, b.Translate) && a.Return == b.Return && a.FlowsPerSource == b.FlowsPerSource && a.Sweep == b.Sweep
+	return slices.Equal(a.Translate, b.Translate) && a.Return == b.Return && a.Share == b.Share && a.Sweep == b.Sweep
 }
 
 // An absent translate list asks for auto from every source, and reads back as
@@ -547,16 +547,16 @@ func TestTranslationRefusesWhatIsNeitherNoneAutoNorAnAddress(t *testing.T) {
 // one capability as the translator runs it, and SourceLimit reads the share in
 // force either way and the one named where a file names another
 func TestShareLeftOutIsTheDefault(t *testing.T) {
-	written := Egress{FlowsPerSource: DefaultFlowsPerSource}
-	if left, full := (Egress{}).Normalized(), written.Normalized(); left.FlowsPerSource != full.FlowsPerSource {
-		t.Errorf("a share left out normalized to %d and one written as the default to %d, want one", left.FlowsPerSource, full.FlowsPerSource)
+	written := Egress{Share: DefaultShare}
+	if left, full := (Egress{}).Normalized(), written.Normalized(); left.Share != full.Share {
+		t.Errorf("a share left out normalized to %d and one written as the default to %d, want one", left.Share, full.Share)
 	}
 	for _, e := range []Egress{{}, written, (Egress{}).Normalized()} {
-		if got := e.SourceLimit(); got != DefaultFlowsPerSource {
-			t.Errorf("%+v runs a share of %d, want the default %d", e, got, DefaultFlowsPerSource)
+		if got := e.SourceLimit(); got != DefaultShare {
+			t.Errorf("%+v runs a share of %d, want the default %d", e, got, DefaultShare)
 		}
 	}
-	if got := (Egress{FlowsPerSource: 300}).SourceLimit(); got != 300 {
+	if got := (Egress{Share: 300}).SourceLimit(); got != 300 {
 		t.Errorf("a share of 300 runs as %d", got)
 	}
 }

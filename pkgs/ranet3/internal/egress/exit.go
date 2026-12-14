@@ -98,12 +98,12 @@ type Status struct {
 	// Translate and Return are the capability's translation
 	Translate []Class
 	Return    bool
-	// FlowsPerSource is the limit in force on the flows one source address of
+	// Share is the limit in force on the flows one source address of
 	// one family under a class that translates holds open, and Refused4 and
 	// Refused6 the packets refused past it in each family, each retry of a
 	// refused flow counted, from zero again wherever the backend wrote what
 	// counts them anew
-	FlowsPerSource     int
+	Share              int
 	Refused4, Refused6 uint64
 	// Dropped4 and Dropped6 are the packets dropped in each family as
 	// belonging to no flow the exit carries. On a backend that installs rules they are the packets out of the

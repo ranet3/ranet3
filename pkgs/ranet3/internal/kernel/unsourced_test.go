@@ -811,7 +811,7 @@ func TestWithdrawalLineGoesWithARouteMeetingOwnTraffic(t *testing.T) {
 		want   int
 	}{{sourceS, 1}, {sourceOther, 0}} {
 		said := logged(t)
-		reconciler, table, kernel := ownedHarness(t, Table{CaptureGrace: schema.Duration(10 * time.Second)}.WithMode(&ExitMode{}), ownedAddresses...)
+		reconciler, table, kernel := ownedHarness(t, Table{Grace: schema.Duration(10 * time.Second)}.WithMode(&ExitMode{}), ownedAddresses...)
 		live, clock := 1, reconciler.now()
 		reconciler.rt.Sessions = func() int { return live }
 		reconciler.now = func() time.Time { return clock }

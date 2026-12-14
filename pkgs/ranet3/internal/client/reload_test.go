@@ -76,7 +76,7 @@ func lastReload(t *testing.T, bus *events.Bus) map[string]string {
 	return reloads[len(reloads)-1].Attrs
 }
 
-func TestReloadHandsTheReconcilerWhatAssignAnnouncedExpandsInto(t *testing.T) {
+func TestReloadHandsTheReconcilerWhatLocalizeExpandsInto(t *testing.T) {
 	for name, change := range map[string]func(*config.Config){
 		"an addition": func(c *config.Config) {
 			c.Cap.Route = &babel.Routes{Announce: announce("fd00:1::1/64", "fd00:2::1/64")}
@@ -94,7 +94,7 @@ func TestReloadHandsTheReconcilerWhatAssignAnnouncedExpandsInto(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, path, reconciler, _ := reloadOf(t, func(old *config.Config) {
-				old.Cap.Table = &kernel.Table{AssignAnnounced: true}
+				old.Cap.Table = &kernel.Table{Localize: true}
 				old.Cap.Route = &babel.Routes{Announce: announce("fd00:1::1/64")}
 			})
 			next := *c.config()
@@ -196,10 +196,10 @@ func TestReloadHandsAChangedTableToTheReconciler(t *testing.T) {
 	})
 	next := *c.config()
 	next.Cap.Table = &kernel.Table{
-		Addresses:       []schema.Prefix{schema.MustPrefix("10.66.0.6/32")},
-		AssignAnnounced: true,
-		Reconcile:       schema.Duration(time.Minute),
-		CaptureGrace:    schema.Duration(20 * time.Second),
+		Addresses: []schema.Prefix{schema.MustPrefix("10.66.0.6/32")},
+		Localize:  true,
+		Reconcile: schema.Duration(time.Minute),
+		Grace:     schema.Duration(20 * time.Second),
 	}
 	next.Cap.Route = &babel.Routes{Announce: announce("fd00:2::1/64")}
 	writeConfig(t, path, &next)
@@ -464,11 +464,11 @@ func TestReloadHandsTheReconcilerNothingWhileTheAssignedAddressesStay(t *testing
 		before, after []schema.Announce
 	}{
 		"announcements reordered with one written twice": {
-			&kernel.Table{AssignAnnounced: true},
+			&kernel.Table{Localize: true},
 			announce("fd00:1::1/64", "fd00:2::1/64"), announce("fd00:2::1/64", "fd00:1::1/64", "fd00:2::1/64"),
 		},
 		"one announcement given a source": {
-			&kernel.Table{AssignAnnounced: true},
+			&kernel.Table{Localize: true},
 			announce("fd00:1::1/64", "fd00:2::1/64"),
 			[]schema.Announce{{Prefix: schema.MustPrefix("fd00:1::1/64")}, {Prefix: schema.MustPrefix("fd00:2::1/64"), From: schema.MustPrefix("fd00:3::/64")}},
 		},
@@ -937,7 +937,7 @@ func TestReloadRefusesMovingAMeshAddressCapEgressTranslatesUnder(t *testing.T) {
 		"a link-local address beside it":                     {start, node(auto, assigning("192.0.2.5/32", "169.254.0.5/32"))},
 		"a range rather than an address":                     {start, node(auto, assigning("192.0.2.5/32", "192.0.2.128/25"))},
 		"the announced address no longer assigned as well": {
-			node(auto, &kernel.Table{AssignAnnounced: true}, "192.0.2.5/32"), node(auto, &kernel.Table{}, "192.0.2.5/32"),
+			node(auto, &kernel.Table{Localize: true}, "192.0.2.5/32"), node(auto, &kernel.Table{}, "192.0.2.5/32"),
 		},
 		"another sweep": {start, node(auto, &kernel.Table{Reconcile: schema.Duration(time.Minute), Addresses: start.Cap.Table.Addresses})},
 	} {
@@ -953,7 +953,7 @@ func TestReloadRefusesMovingAMeshAddressCapEgressTranslatesUnder(t *testing.T) {
 // the translator wrote the share into each family's limit and set at startup, and each source's count holds it
 func TestReloadRefusesAnotherShareOfFlows(t *testing.T) {
 	exit := func(flows uint32) *config.Config {
-		return &config.Config{Cap: config.Caps{Egress: &egress.Egress{Advertise: []schema.Prefix{schema.MustPrefix("198.51.100.0/24")}, FlowsPerSource: flows}}}
+		return &config.Config{Cap: config.Caps{Egress: &egress.Egress{Advertise: []schema.Prefix{schema.MustPrefix("198.51.100.0/24")}, Share: flows}}}
 	}
 	const changed = "config: cap.egress changed, restart to apply"
 	for name, move := range map[string][2]uint32{

@@ -222,19 +222,19 @@ func readyFamilies(v4, v6 bool) []string {
 // detail of a backend holding rules in the host's packet filter among it
 func egressStatus(status egress.Status) control.EgressStatus {
 	out := control.EgressStatus{
-		Enabled:        true,
-		Where:          status.Where,
-		Ready:          readyFamilies(status.Ready4, status.Ready6),
-		Unready:        status.Unready,
-		Skipped:        status.Skipped,
-		Return:         status.Return,
-		Advertise:      status.Advertise,
-		Announced:      status.Announced,
-		FlowsPerSource: status.FlowsPerSource,
-		Refused:        control.EgressPackets{IPv4: status.Refused4, IPv6: status.Refused6},
-		Dropped:        control.EgressPackets{IPv4: status.Dropped4, IPv6: status.Dropped6},
-		PassAt:         status.PassAt,
-		Err:            status.Err,
+		Enabled:   true,
+		Where:     status.Where,
+		Ready:     readyFamilies(status.Ready4, status.Ready6),
+		Unready:   status.Unready,
+		Skipped:   status.Skipped,
+		Return:    status.Return,
+		Advertise: status.Advertise,
+		Announced: status.Announced,
+		Share:     status.Share,
+		Refused:   control.EgressPackets{IPv4: status.Refused4, IPv6: status.Refused6},
+		Dropped:   control.EgressPackets{IPv4: status.Dropped4, IPv6: status.Dropped6},
+		PassAt:    status.PassAt,
+		Err:       status.Err,
 	}
 	for _, class := range status.Translate {
 		out.Translate = append(out.Translate, control.EgressClass{From: class.From.Prefix, To: class.To.String()})

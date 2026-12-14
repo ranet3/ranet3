@@ -632,7 +632,7 @@ func TestKernelExitShutdownLeavesItsStoppedRulesWhereTheTunOutlivesTheMesh(t *te
 				t.Fatalf("add the counting table: %v", err)
 			}
 			arrivals := shutdownArrivals(t, server, shutdownCycles)
-			cfg := egress.Egress{Advertise: []schema.Prefix{schema.MustPrefix("0.0.0.0/0")}, Sweep: schema.Duration(time.Hour), FlowsPerSource: 1 << 20}
+			cfg := egress.Egress{Advertise: []schema.Prefix{schema.MustPrefix("0.0.0.0/0")}, Sweep: schema.Duration(time.Hour), Share: 1 << 20}
 			handed := 0
 			for cycle := range shutdownCycles {
 				handed += shutdown(t, exit, cfg, cycle, !c.layout.persistent)

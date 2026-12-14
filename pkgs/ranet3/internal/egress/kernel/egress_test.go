@@ -570,11 +570,11 @@ func TestEachFamilysLimitIsTheShareTheCapabilityNames(t *testing.T) {
 		want  int
 	}{
 		"named":     {300, 300},
-		"left out":  {0, egress.DefaultFlowsPerSource},
+		"left out":  {0, egress.DefaultShare},
 		"the least": {1, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cfg := egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0"), FlowsPerSource: one.named}
+			cfg := egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0"), Share: one.named}
 			be := &fakeBackend{}
 			tr := translator(t, cfg, Runtime{}, be)
 			if err := tr.reconcile(); err != nil {
@@ -585,7 +585,7 @@ func TestEachFamilysLimitIsTheShareTheCapabilityNames(t *testing.T) {
 			if !slices.Equal(limits, want) {
 				t.Errorf("installed the limits %q, want %q", limits, want)
 			}
-			if got := tr.Status().FlowsPerSource; got != one.want {
+			if got := tr.Status().Share; got != one.want {
 				t.Errorf("Status reads a limit of %d flows a source, want %d", got, one.want)
 			}
 		})
@@ -2980,7 +2980,7 @@ func TestStatusIsTheLastPassWithTheRulesAsItsDetail(t *testing.T) {
 		Ready4: true, Unready: stats.Unready, Skipped: stats.Skipped,
 		Advertise: plain(cfg.Advertise), Announced: plain(cfg.Advertise[:1]),
 		Translate: cfg.Translate, Return: true,
-		FlowsPerSource: egress.DefaultFlowsPerSource, Refused4: 3, Refused6: 3, Dropped4: 6, Dropped6: 6,
+		Share: egress.DefaultShare, Refused4: 3, Refused6: 3, Dropped4: 6, Dropped6: 6,
 		PassAt: stats.At,
 		// in each family the drops of what no flow is tracked for out of the mesh,
 		// after ip's pass of none's, and into it, and the limit, in ip the two

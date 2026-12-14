@@ -476,11 +476,11 @@ func TestCapKeysLoadTheValueTheyWrite(t *testing.T) {
 	}{
 		{
 			block:     capBlock{"table", [][2]string{{"localize", "true"}}},
-			effective: func(c *Config) any { return c.Cap.Table.Normalized().AssignAnnounced }, want: true,
+			effective: func(c *Config) any { return c.Cap.Table.Normalized().Localize }, want: true,
 		},
 		{
 			block:     capBlock{"table", [][2]string{{"grace", `"20s"`}}},
-			effective: func(c *Config) any { return c.Cap.Table.Normalized().CaptureGrace.Duration() }, want: 20 * time.Second,
+			effective: func(c *Config) any { return c.Cap.Table.Normalized().Grace.Duration() }, want: 20 * time.Second,
 		},
 		{
 			block:     capBlock{"egress", [][2]string{{"advertise", `["0.0.0.0/0"]`}, {"share", "1024"}}},
@@ -1386,12 +1386,12 @@ func fullConfig() Config {
 				Margin: &switching,
 			},
 			Table: &kernel.Table{
-				ID:              200,
-				Proto:           155,
-				Addresses:       []schema.Prefix{schema.MustPrefix("10.66.0.5/32")},
-				AssignAnnounced: true,
-				Reconcile:       schema.Duration(30 * time.Second),
-				CaptureGrace:    schema.Duration(10 * time.Second),
+				ID:        200,
+				Proto:     155,
+				Addresses: []schema.Prefix{schema.MustPrefix("10.66.0.5/32")},
+				Localize:  true,
+				Reconcile: schema.Duration(30 * time.Second),
+				Grace:     schema.Duration(10 * time.Second),
 			},
 			Segment: &srv6.Segments{
 				Source: schema.MustAddr("3fff:b:0:100::1"),
@@ -1450,9 +1450,9 @@ func fullConfig() Config {
 					{From: schema.MustPrefix("198.51.100.0/24"), To: egress.Translation{None: true}},
 					{From: schema.MustPrefix("3fff::/20"), To: egress.Translation{Auto: true}},
 				},
-				Return:         true,
-				FlowsPerSource: 2048,
-				Sweep:          schema.Duration(45 * time.Second),
+				Return: true,
+				Share:  2048,
+				Sweep:  schema.Duration(45 * time.Second),
 			},
 			Antispoof: &egress.Antispoof{
 				Exempt:    []schema.Prefix{schema.MustPrefix("203.0.113.0/24")},

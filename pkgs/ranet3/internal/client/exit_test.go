@@ -70,8 +70,8 @@ func TestStatusRendersTheExitsStatusFieldForField(t *testing.T) {
 			{From: schema.MustPrefix("0.0.0.0/0"), To: egress.Translation{Addr: netip.MustParseAddr("198.51.100.7")}},
 			{From: schema.MustPrefix("198.51.100.0/24"), To: egress.Translation{None: true}},
 		},
-		Return:         true,
-		FlowsPerSource: 1000, Refused4: 7, Refused6: 1, Dropped4: 4, Dropped6: 2,
+		Return: true,
+		Share:  1000, Refused4: 7, Refused6: 1, Dropped4: 4, Dropped6: 2,
 		PassAt: passAt, Err: "list rules: no",
 		Rules: &egress.Rules{
 			Installed: 3, Flows: 5, Bytes: 420, Untranslated: 2, ConntrackCount: &count, ConntrackMax: &most,
@@ -87,7 +87,7 @@ func TestStatusRendersTheExitsStatusFieldForField(t *testing.T) {
 		},
 		Return:    true,
 		Advertise: advertise, Announced: advertise[:1],
-		FlowsPerSource: 1000, Refused: control.EgressPackets{IPv4: 7, IPv6: 1}, Dropped: control.EgressPackets{IPv4: 4, IPv6: 2},
+		Share: 1000, Refused: control.EgressPackets{IPv4: 7, IPv6: 1}, Dropped: control.EgressPackets{IPv4: 4, IPv6: 2},
 		PassAt: passAt, Installed: 3, Flows: 5, Bytes: 420, Untranslated: 2, ConntrackCount: &count, ConntrackMax: &most,
 		Conflicts: status.Rules.Conflicts, Err: status.Err,
 	}
