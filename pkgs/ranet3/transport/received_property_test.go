@@ -380,7 +380,8 @@ func TestReceiveBuffersAgainstAModel(t *testing.T) {
 
 // one mux's held receive storage against the bound, over reads it never releases, of drawn datagram sizes laid a drawn number to a block
 // a block of several datagrams is counted whole, and a datagram alone in its block goes into a copy counted at its size, the least power of two of 2 KiB or more that holds it
-// each block of a read is taken where the batch, charged itself and the blocks taken before it, still fits it under espHeldBytes beside what the mux holds, and a refused block counts the reader alone, as does a block whose one datagram was copied
+// each block of a read is taken where the batch, charged itself and the blocks taken before it, still fits it under espHeldBytes beside what the mux holds, a block of several datagrams only where it leaves room for 4 batches of one copy of 2 KiB each,
+// and a refused block counts the reader alone, as does a block whose one datagram was copied
 // half the runs first fill the mux with reads of whole blocks to within one such read of the bound, and a read's last block holds one datagram behind blocks of several where drawn,
 // so blocks the bound refuses come before a copy it takes
 // so datagrams of a few bytes each in a block of its own hold no block and no more than espHeldBytes / 2 KiB copies, and those sharing blocks no more than espHeldBytes / readBufferSize blocks
@@ -423,11 +424,11 @@ func TestHeldStorageAgainstTheBound(t *testing.T) {
 			charge, alone := batchBytes, 0
 			for k := range reads[i].blocks {
 				one := min((k+1)*s.perBlock, s.count)-k*s.perBlock == 1
-				cost := readBufferSize
+				cost, left := readBufferSize, 4*(batchBytes+2048)
 				if one {
-					cost = 2048
+					cost, left = 2048, 0
 				}
-				took := held+charge+cost <= espHeldBytes
+				took := held+charge+cost+left <= espHeldBytes
 				reads[i].alone, reads[i].took = append(reads[i].alone, one), append(reads[i].took, took)
 				if !took {
 					continue

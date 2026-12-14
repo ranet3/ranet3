@@ -116,6 +116,9 @@ type Received struct {
 // a queue of batches of one small datagram each holds more in its batches than in their copies
 var batchBytes = sizeClass(int(unsafe.Sizeof(Received{})))
 
+// copyRoom is the room whole receive buffers leave free for datagrams read alone
+var copyRoom = int64(loneCopies * (batchBytes + smallestCopy))
+
 // sizeClass is the size the allocator gives an object of size bytes, the least of the classes it reports that holds it, or size past them
 func sizeClass(size int) int {
 	var stats runtime.MemStats

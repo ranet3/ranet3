@@ -19,7 +19,7 @@ func whole(i int) groMessage {
 	return groMessage{spi: uint32(boundSPI + i), segments: 2, size: espDatagram}
 }
 
-// leave sends m, the mux of boundSPI plus i, reads of one whole buffer and then reads of one copy of the smallest class, until the room it has left is under hi,
+// leave sends m, the mux of boundSPI plus i, reads of one whole buffer for as long as it takes one and then reads of one copy of the smallest class, until the room it has left is under hi,
 // and fails the test if it refused any of them or if the room it has left is under lo
 func leave(t *testing.T, reads chan<- []groMessage, hub *Hub, m *Mux, i, lo, hi int) {
 	t.Helper()
@@ -27,16 +27,16 @@ func leave(t *testing.T, reads chan<- []groMessage, hub *Hub, m *Mux, i, lo, hi 
 		t.Fatalf("the room asked of session %d, from %d to under %d, is narrower than the read of one copy that steps it", i, lo, hi)
 	}
 	dropped := droppedTotal(hub)
-	for hub.room(m.standing())-(batchBytes+readBufferSize) >= hi {
+	for buffer := batchBytes + readBufferSize; hub.room(m.standing(), true) >= buffer && hub.room(m.standing(), false)-buffer >= hi; {
 		send(reads, []groMessage{whole(i)})
 	}
-	for hub.room(m.standing()) >= hi {
+	for hub.room(m.standing(), false) >= hi {
 		send(reads, []groMessage{lone(i, smallestCopy)})
 	}
 	if got := droppedTotal(hub); got != dropped {
 		t.Fatalf("filling session %d dropped %d datagrams, want none", i, got-dropped)
 	}
-	if room := hub.room(m.standing()); room < lo {
+	if room := hub.room(m.standing(), false); room < lo {
 		t.Fatalf("session %d has %d bytes of room left, want from %d to under %d", i, room, lo, hi)
 	}
 }

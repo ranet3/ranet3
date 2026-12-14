@@ -184,6 +184,7 @@ func (h *Hub) Dropped() Dropped {
 
 // Dropped counts the datagrams received for a session that its hub dropped, by the check that dropped them,
 // those of one read a session's room refused by the check that refused the first of them
+// the first three refuse a whole receive buffer already where it would take the room it must leave for datagrams read alone
 type Dropped struct {
 	// SessionShare is those past their session's share while the hub held too much of its budget to lend it more
 	SessionShare uint64
@@ -241,6 +242,8 @@ type drop struct {
 	datagram []byte
 	// datagrams is the datagrams dropped, buffers the receive buffers among theirs a batch of them would hold whole, and charge what the check that dropped them was asked to take
 	datagrams, buffers, charge int
+	// kept is the room the check wanted left beside the charge, 0 but where a whole receive buffer was refused as it was read
+	kept int64
 	// at is the mux's standing the check read
 	at standing
 }
@@ -337,7 +340,11 @@ func (h *Hub) noteDrop(d drop) {
 	}
 	attrs := []any{"cause", dropCauses[d.cause], "peer", d.mux.peer(), "socket", string(d.socket),
 		"held", d.at.held, "share", d.at.share, "hub_held", d.at.hubHeld, "budget", h.receiveBudget(), "ceiling", h.ceiling(),
-		"datagrams", d.datagrams, "buffers", d.buffers, "charge", d.charge, "dropped_total", total}
+		"datagrams", d.datagrams, "buffers", d.buffers, "charge", d.charge}
+	if d.kept != 0 {
+		attrs = append(attrs, "kept", d.kept)
+	}
+	attrs = append(attrs, "dropped_total", total)
 	if d.datagram != nil {
 		spi, seq := espHeader(d.datagram)
 		attrs = append(attrs, "spi", fmt.Sprintf("%08x", spi), "seq", seq)
@@ -436,14 +443,15 @@ type espChain struct {
 	// marked says a datagram of the chain arrived with an outer ECN field other than Not-ECT
 	marked bool
 	// at is the mux's standing when the read reached it, others the charge of the read's other chains holding a datagram when room was last worked out, room the charge the chain could take beside them, under its share or borrowed,
-	// and refused counts the datagrams past it, which the chain does not hold
-	at                    standing
-	others, room, refused int
-	// cause is the check that refused the first datagram past room, refusedOthers the others it was judged beside, asked the charge it was asked to take, refusedBuffers the receive buffers of the datagrams past room, the last of them refusedBlock,
+	// wholeRoom the same for a charge that ends in a whole receive buffer, and refused counts the datagrams past them, which the chain does not hold
+	at                               standing
+	others, room, wholeRoom, refused int
+	// cause is the check that refused the first datagram past room, refusedOthers the others it was judged beside, asked the charge it was asked to take and kept the room it wanted left beside that, refusedBuffers the receive buffers of the datagrams past room, the last of them refusedBlock,
 	// and refusedLast the index in the read of the last datagram past room, wherever it lies among those the chain took, which the chain's report names
 	cause          dropCause
 	refusedOthers  int
 	asked          int
+	kept           int64
 	refusedBuffers int
 	refusedBlock   *rxBlock
 	refusedLast    int
@@ -736,15 +744,22 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 							c.others = others
 							at := c.at
 							at.hubHeld += int64(others)
-							c.room = h.room(at)
+							c.room, c.wholeRoom = h.room(at, false), h.room(at, true)
 						}
 					}
-					// the room goes to the read's datagrams in the order they arrived
-					if c.charge+cost > c.room {
+					// the room goes to the read's datagrams in the order they arrived, a whole receive buffer only where it leaves some for copies
+					// the dispatch judges the batch by the plain room alone, so what was let in here still has room there unless another receive loop took of it or the share fell since
+					// a full queue and a mux closed meanwhile refuse it whatever its room
+					room, whole := c.room, cost != 0 && copies[i] == 0
+					if whole {
+						room = c.wholeRoom
+					}
+					if c.charge+cost > room {
 						if c.refused == 0 {
 							c.refusedOthers = c.others
-							c.cause, _ = h.refuses(c.refusedAt(), int64(c.charge+cost))
+							c.cause, _ = h.refuses(c.refusedAt(), int64(c.charge+cost), whole)
 							c.asked = c.charge + cost
+							_, c.kept = h.keeps(whole, c.at.share)
 						}
 						c.refused++
 						c.refusedLast = i
@@ -835,7 +850,7 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 			}
 			// a dropped datagram's report reads it from the read, which the reader holds until its next read
 			if c.refused != 0 {
-				h.noteDrop(drop{cause: c.cause, mux: m, socket: socket, datagram: bufs[c.refusedLast][:sizes[c.refusedLast]], datagrams: c.refused, buffers: c.refusedBuffers, charge: c.asked, at: c.refusedAt()})
+				h.noteDrop(drop{cause: c.cause, mux: m, socket: socket, datagram: bufs[c.refusedLast][:sizes[c.refusedLast]], datagrams: c.refused, buffers: c.refusedBuffers, charge: c.asked, kept: c.kept, at: c.refusedAt()})
 			}
 			if c.count == 0 {
 				continue
@@ -1009,7 +1024,7 @@ func (m *Mux) hasRoomForESP(charge int) (dropCause, bool) {
 	if len(m.espCh) >= cap(m.espCh) {
 		return dropQueueFull, false
 	}
-	cause, refused := m.hub.refuses(m.standing(), int64(charge))
+	cause, refused := m.hub.refuses(m.standing(), int64(charge), false)
 	return cause, !refused
 }
 
@@ -1022,37 +1037,52 @@ func (m *Mux) standing() standing {
 	return standing{held: m.espHeld.Load(), hubHeld: m.hub.held.Load(), share: m.hub.share()}
 }
 
+// leastShare is the share a mux keeps however many share the budget, one receive buffer and its batch
+var leastShare = int64(readBufferSize + batchBytes)
+
+// keeps is the room a charge leaves free for copies, of its mux's share and of every other bound it meets
+// only a whole receive buffer keeps any, and no more of a share or of the ceiling than lies past one buffer and its batch, so a mux and a hub that hold nothing take one
+func (h *Hub) keeps(whole bool, share int64) (ofShare, ofRest int64) {
+	if !whole {
+		return 0, 0
+	}
+	return min(copyRoom, share-leastShare), min(copyRoom, max(0, h.ceiling()-leastShare))
+}
+
 // limit is the most the hub may hold once a mux holding held of share took charge more, and the cause the bound refuses the charge for past it
-// the hub's ceiling while the mux stays within its share, its budget past the share, and no room at all where the mux would pass espHeldBytes
-func (h *Hub) limit(held, share, charge int64) (int64, dropCause) {
+// the hub's ceiling while the mux stays within its share, its budget past the share, and no room at all where the mux would pass espHeldBytes, each less what a whole receive buffer keeps free
+func (h *Hub) limit(held, share, charge int64, whole bool) (int64, dropCause) {
+	ofShare, ofRest := h.keeps(whole, share)
 	switch {
-	case held+charge <= share:
-		return h.ceiling(), dropHubCeiling
-	case held+charge <= espHeldBytes:
-		return h.receiveBudget(), dropSessionShare
+	case held+charge <= share-ofShare:
+		return h.ceiling() - ofRest, dropHubCeiling
+	case held+charge <= espHeldBytes-ofRest:
+		return h.receiveBudget() - ofRest, dropSessionShare
 	}
 	return 0, dropBorrowLimit
 }
 
-// refuses reports whether the bound refuses a mux at at charge more, and the cause it refuses it for
-func (h *Hub) refuses(at standing, charge int64) (dropCause, bool) {
-	limit, cause := h.limit(at.held, at.share, charge)
+// refuses reports whether the bound refuses a mux at at charge more, the last of it a whole receive buffer where whole says so, and the cause it refuses it for
+func (h *Hub) refuses(at standing, charge int64, whole bool) (dropCause, bool) {
+	limit, cause := h.limit(at.held, at.share, charge, whole)
 	return cause, at.hubHeld+charge > limit
 }
 
 // room is the receive storage a mux at at may still take, the most a charge may be that refuses lets through, below zero where the mux holds more than a share that fell since and the hub lends it nothing
 // a share is at most espHeldBytes and the budget half the ceiling, so the larger of the two terms is the one limit applies to that charge
-func (h *Hub) room(at standing) int {
-	return int(max(min(at.share-at.held, h.ceiling()-at.hubHeld), min(espHeldBytes-at.held, h.receiveBudget()-at.hubHeld)))
+func (h *Hub) room(at standing, whole bool) int {
+	ofShare, ofRest := h.keeps(whole, at.share)
+	return int(max(min(at.share-ofShare-at.held, h.ceiling()-ofRest-at.hubHeld), min(espHeldBytes-at.held, h.receiveBudget()-at.hubHeld)-ofRest))
 }
 
 // share is the receive storage one mux is kept, espHeldBytes or an even part of the budget among the hub's open muxes that took an ESP SPI where that is less,
 // and never less than one receive buffer and its batch, so a datagram GRO coalesced into a whole buffer is taken however many muxes share the budget
-// a mux under its share takes up to the hub's ceiling, and one at it borrows up to espHeldBytes while the hub holds at most the budget
+// a mux within its share takes up to the hub's ceiling, and past it borrows up to espHeldBytes while the hub holds at most the budget
+// what a whole receive buffer keeps free of a share counts as past it for such a buffer, which takes that stretch only where the budget lends it, so the stretch is left for copies wherever the hub is short, but for what two receive loops at the same moment take of it
 // so what was borrowed is at most the budget, and while the share of the moment is above its least the shares come to at most the budget too,
-// and a mux under its share finds its own unless the others hold a whole budget past shares that fell since
+// and a mux finds its share, a whole receive buffer all of it but that stretch, unless the others hold a whole budget past shares that fell since
 func (h *Hub) share() int64 {
-	return max(int64(readBufferSize+batchBytes), min(espHeldBytes, h.receiveBudget()/max(1, h.receiving.Load())))
+	return max(leastShare, min(espHeldBytes, h.receiveBudget()/max(1, h.receiving.Load())))
 }
 
 // receiveBudget is the budget the hub's Runtime named, receiveHeldBytes where it named none
@@ -1115,7 +1145,7 @@ func (m *Mux) dispatchESP(batch *Received) (dropCause, bool) {
 	cause := dropClosed
 	if !m.closed.Load() {
 		var limit int64
-		limit, cause = m.hub.limit(m.espHeld.Load(), m.hub.share(), charge)
+		limit, cause = m.hub.limit(m.espHeld.Load(), m.hub.share(), charge, false)
 		// the peak counts a reservation only once the queue took its batch, since one a full queue backs out held nothing
 		if held, ok := m.hub.reserve(charge, limit); ok {
 			batch.ticket, batch.mux = m.espTicket, m

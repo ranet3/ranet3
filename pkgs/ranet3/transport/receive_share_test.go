@@ -81,25 +81,36 @@ func groReceiver(reads <-chan []groMessage) receiveFunc {
 	}
 }
 
-// groHub is a hub given budget whose receive loops, one for each channel it returns, hand out what the test sends on it, with sessions muxes that each took an ESP SPI, boundSPI plus its index
+// groHub is openGroHub's hub, closed once the test is over
 func groHub(t testing.TB, budget int64, sessions, loops int) (*Hub, []chan<- []groMessage, []*Mux) {
+	t.Helper()
+	hub, reads, muxes, done := openGroHub(t, budget, sessions, loops)
+	t.Cleanup(done)
+	return hub, reads, muxes
+}
+
+// openGroHub is a hub given budget whose receive loops, one for each channel it returns, hand out what the test sends on it, with sessions muxes that each took an ESP SPI, boundSPI plus its index
+// done closes the hub and its channels, which a property calls at the end of each case, since a cleanup would keep the buffers of every case until the last is over
+func openGroHub(t testing.TB, budget int64, sessions, loops int) (hub *Hub, reads []chan<- []groMessage, muxes []*Mux, done func()) {
 	t.Helper()
 	network := NewMemoryNetwork()
 	port := network.hold(netip.Addr{})
-	channels := make([]chan<- []groMessage, loops)
+	reads = make([]chan<- []groMessage, loops)
 	receivers := make([]receiveFunc, loops)
 	for i := range loops {
-		reads := make(chan []groMessage)
-		channels[i], receivers[i] = reads, groReceiver(reads)
-		t.Cleanup(func() { close(reads) })
+		read := make(chan []groMessage)
+		reads[i], receivers[i] = read, groReceiver(read)
 	}
-	hub := startHub(&memoryBind{network: network, port: port}, receivers, port.port, Runtime{ReceiveBudget: budget})
-	t.Cleanup(func() { _ = hub.Close() })
-	muxes := make([]*Mux, sessions)
-	for i := range muxes {
-		muxes[i] = groMux(t, hub, i)
+	hub = startHub(&memoryBind{network: network, port: port}, receivers, port.port, Runtime{ReceiveBudget: budget})
+	for i := range sessions {
+		muxes = append(muxes, groMux(t, hub, i))
 	}
-	return hub, channels, muxes
+	return hub, reads, muxes, func() {
+		_ = hub.Close()
+		for _, read := range reads {
+			close(read)
+		}
+	}
 }
 
 // groMux is a mux of hub that took the ESP SPI boundSPI plus i
@@ -304,6 +315,7 @@ func TestClosedBorrowerGivesBackWhatItBorrowed(t *testing.T) {
 }
 
 // the room a read gives a mux takes a charge exactly where the check before a batch takes its blocks and the dispatch take it, and the two name the same cause where they refuse it
+// the room for a charge that ends in a whole receive buffer takes none the dispatch then refuses, and takes what refuses lets through as such a charge
 // over the boundaries the bound branches on: a share at espHeldBytes, under it and at its least, a mux and a hub at and past the share, espHeldBytes, the budget and the ceiling
 func TestRoomAgreesWithTheChecks(t *testing.T) {
 	const budget = 4 * espHeldBytes
@@ -322,8 +334,12 @@ func TestRoomAgreesWithTheChecks(t *testing.T) {
 					m.espHeld.Store(held)
 					h.held.Store(hubHeld)
 					at := m.standing()
-					fits := charge <= int64(h.room(at))
-					cause, refused := h.refuses(at, charge)
+					fits := charge <= int64(h.room(at, false))
+					cause, refused := h.refuses(at, charge, false)
+					if wholeFits, wholeCause, wholeRefused := wholeRoomOf(h, at, charge); wholeFits == wholeRefused || wholeFits && !fits {
+						t.Fatalf("a mux holding %d of share %d on a hub holding %d of budget %d: a charge of %d that ends in a whole buffer fits its room %t, refuses says %t for %s, and the plain room takes it %t",
+							held, share, hubHeld, budget, charge, wholeFits, wholeRefused, dropCauses[wholeCause], fits)
+					}
 					early, before := m.hasRoomForESP(int(charge))
 					late, taken := m.dispatchESP(&Received{pool: &pool, charge: int(charge)})
 					if taken {
@@ -337,6 +353,174 @@ func TestRoomAgreesWithTheChecks(t *testing.T) {
 			}
 		}
 	}
+}
+
+// a session's receive storage filled with whole receive buffers, whatever number of them its reads held, still takes as many datagrams read alone as copyRoom holds, each the size a Hello or a path MTU probe arrives in
+// at the most one session holds, at its share while the hub lends nothing, and under its share on a hub other sessions filled to its ceiling
+// so a peer's Hellos are heard while its own flood fills what its session may hold, and a session within its share hears them while other sessions' floods fill the hub
+func TestWholeBuffersLeaveRoomForLoneDatagrams(t *testing.T) {
+	const hello = 120
+	lones := func(t *testing.T, reads chan<- []groMessage, hub *Hub, m *Mux, i int, where string) {
+		t.Helper()
+		dropped, queued := droppedTotal(hub), queuedPackets(m)
+		for range loneCopies {
+			send(reads, []groMessage{lone(i, hello)})
+		}
+		if got, refused := queuedPackets(m)-queued, droppedTotal(hub)-dropped; got != loneCopies || refused != 0 {
+			t.Errorf("%s: the session took %d of %d datagrams read alone and the hub dropped %d, with room for %d bytes left after them", where, got, loneCopies, refused, hub.room(m.standing(), false))
+		}
+	}
+	// flood sends session i reads of buffers whole buffers until the hub refuses one
+	flood := func(t *testing.T, reads chan<- []groMessage, hub *Hub, i, buffers int) {
+		t.Helper()
+		for dropped := droppedTotal(hub); droppedTotal(hub) == dropped; {
+			send(reads, groRead(uint32(boundSPI+i), buffers, 2))
+		}
+	}
+	for buffers := 1; buffers <= 8; buffers++ {
+		t.Run(fmt.Sprintf("reads of %d buffers", buffers), func(t *testing.T) {
+			hub, loops, muxes := groHub(t, receiveHeldBytes, 1, 1)
+			flood(t, loops[0], hub, 0, buffers)
+			lones(t, loops[0], hub, muxes[0], 0, "a session at the most one holds")
+
+			const budget, first, joined = 2 * espHeldBytes, 4, 8
+			hub, loops, muxes = groHub(t, budget, first, 1)
+			for i := range muxes {
+				flood(t, loops[0], hub, i, buffers)
+			}
+			lones(t, loops[0], hub, muxes[first-1], first-1, "a session at its share on a hub at its budget")
+			// the shares of the sessions that came first fall under what they hold, so those that join fill the hub to its ceiling
+			for i := first; i < first+joined; i++ {
+				muxes = append(muxes, groMux(t, hub, i))
+			}
+			for i := first; i < first+joined-1; i++ {
+				flood(t, loops[0], hub, i, buffers)
+			}
+			if hub.Dropped().HubCeiling == 0 {
+				t.Fatalf("the hub dropped %+v, nothing at its ceiling", hub.Dropped())
+			}
+			quiet := first + joined - 1
+			lones(t, loops[0], hub, muxes[quiet], quiet, "a session that holds nothing on a hub at its ceiling")
+		})
+	}
+}
+
+// a session past its share whose whole receive buffers the hub's budget stopped, whatever was left of the budget before them, still takes as many datagrams read alone as copyRoom holds
+// each room left is some buffers with a batch of their own and less than copyRoom past them, so buffers that filled the budget would leave too little
+func TestBudgetLeavesRoomForLoneDatagrams(t *testing.T) {
+	for _, past := range []int64{0, 1, int64(batchBytes + smallestCopy), copyRoom - 1} {
+		hub, loops, muxes := nearBudget(t, 3*leastShare+past)
+		const borrower = 3
+		for hub.Dropped().SessionShare == 0 {
+			send(loops[0], []groMessage{whole(borrower)})
+		}
+		if held, share := muxes[borrower].espHeld.Load(), hub.share(); held != share+2*leastShare {
+			t.Errorf("with %d bytes of the budget past 3 buffers: the session at its share of %d borrowed %d bytes, want two buffers, %d", past, share, held-share, 2*leastShare)
+		}
+		dropped, queued := droppedTotal(hub), queuedPackets(muxes[borrower])
+		for range loneCopies {
+			send(loops[0], []groMessage{lone(borrower, 120)})
+		}
+		if got, refused := queuedPackets(muxes[borrower])-queued, droppedTotal(hub)-dropped; got != loneCopies || refused != 0 {
+			t.Errorf("with %d bytes of the budget past 3 buffers: the session took %d of %d datagrams read alone and the hub dropped %d", past, got, loneCopies, refused)
+		}
+		if held := hub.held.Load(); held > hub.receiveBudget() {
+			t.Errorf("with %d bytes of the budget past 3 buffers: the hub holds %d bytes, past its budget of %d", past, held, hub.receiveBudget())
+		}
+	}
+}
+
+// a session that holds nothing takes a whole receive buffer however many sessions share the budget, also where its share is the least one, one buffer and its batch, and keeps nothing for copies
+// from a share of one copyRoom more than the least on, it takes one and leaves copyRoom of the share free, and between the two what lies past the buffer
+// a hub that holds nothing does the same of its ceiling, from one that holds one buffer and its batch on, however small the budget it was given, and takes no buffer past a smaller one
+func TestEveryShareTakesOneWholeBuffer(t *testing.T) {
+	for _, past := range []int64{-2, 0, 2, copyRoom - 2, copyRoom, copyRoom + 2} {
+		h := &Hub{budget: (leastShare + past) / 2}
+		at := standing{share: h.share()}
+		if room := int64(h.room(at, true)); room != leastShare+min(past, 0) {
+			t.Errorf("a hub of ceiling %d that holds nothing has room for %d bytes that end in a whole buffer, want one buffer and its batch, %d, or the ceiling where that is less", h.ceiling(), room, leastShare)
+		}
+		// another session's copies find what the first one's buffer left of the ceiling
+		if room := int64(h.room(standing{hubHeld: leastShare, share: at.share}, false)); room != past {
+			t.Errorf("a hub of ceiling %d that holds one buffer has room for %d bytes of copies, want %d", h.ceiling(), room, past)
+		}
+	}
+	for _, c := range []struct{ past, left int64 }{{0, 0}, {1, 1}, {copyRoom - 1, copyRoom - 1}, {copyRoom, copyRoom}, {copyRoom + 1, copyRoom + 1}} {
+		share := leastShare + c.past
+		// a hub that lends nothing, since it holds its budget, and whose ceiling is far
+		const sessions = 1 << 10
+		h := &Hub{budget: share * sessions}
+		h.receiving.Store(sessions)
+		if got := h.share(); got != share {
+			t.Fatalf("%d sessions sharing %d bytes have a share of %d, want %d", sessions, h.budget, got, share)
+		}
+		at := standing{hubHeld: h.budget, share: share}
+		if room := int64(h.room(at, true)); room != leastShare+max(0, c.past-copyRoom) {
+			t.Errorf("a session holding nothing of a share of %d has room for %d bytes that end in a whole buffer, want one buffer and its batch, %d, and what lies past %d of it", share, room, leastShare, copyRoom)
+		}
+		at.held, at.hubHeld = leastShare, at.hubHeld+leastShare
+		if room := int64(h.room(at, false)); room != c.left {
+			t.Errorf("a session holding one buffer of a share of %d has room for %d bytes of copies, want %d", share, room, c.left)
+		}
+	}
+}
+
+// two receive loops that take a whole receive buffer for one session at the same moment each find it fits beside copyRoom, and the dispatches that follow may leave less of that room than either saw
+// the first is taken whatever the second does, the second only where it still fits, and neither the session's bound nor the hub's is ever passed
+func TestLoopsAtOnceMayUseTheRoomForCopiesAndNeverPassTheBound(t *testing.T) {
+	const budget = 2 * espHeldBytes
+	var pool blockPool
+	used := false
+	for _, full := range []string{"session", "hub"} {
+		for _, room := range []int64{leastShare + copyRoom, leastShare + copyRoom + 1, 2*leastShare - 1, 2 * leastShare, 2*leastShare + 1, 2*leastShare + copyRoom - 1, 2*leastShare + copyRoom} {
+			h := &Hub{budget: budget, muxes: make(map[*Mux]struct{})}
+			h.receiving.Store(1)
+			m := &Mux{hub: h, espCh: make(chan *Received, espChanSize), done: make(chan struct{})}
+			if full == "session" {
+				m.espHeld.Store(espHeldBytes - room)
+				h.held.Store(espHeldBytes - room)
+			} else {
+				h.held.Store(h.ceiling() - room)
+			}
+			// each loop judges its buffer by the standing both read before either dispatched
+			if fits := int64(h.room(m.standing(), true)); fits < leastShare {
+				t.Fatalf("%s with room for %d bytes: a loop finds room for %d of them to end in a whole buffer, want one buffer", full, room, fits)
+			}
+			_, first := m.dispatchESP(&Received{pool: &pool, charge: int(leastShare)})
+			_, second := m.dispatchESP(&Received{pool: &pool, charge: int(leastShare)})
+			if !first || second != (room >= 2*leastShare) {
+				t.Errorf("%s with room for %d bytes: the first buffer was taken %t and the second %t, want the second where both fit", full, room, first, second)
+			}
+			left := int64(h.room(m.standing(), false))
+			if held, all := m.espHeld.Load(), h.held.Load(); held > espHeldBytes || all > h.ceiling() || left < 0 {
+				t.Errorf("%s with room for %d bytes: the session holds %d of %d, the hub %d of %d and %d bytes are left", full, room, held, espHeldBytes, all, h.ceiling(), left)
+			}
+			used = used || second && left < copyRoom
+		}
+	}
+	if !used {
+		t.Error("no case left less than copyRoom, so the test shows nothing of two loops at once")
+	}
+	// and with the loops truly at once, flooding one session until each was refused
+	hub, loops, muxes := groHub(t, budget, 1, 2)
+	var wg sync.WaitGroup
+	for _, reads := range loops {
+		wg.Go(func() {
+			for range 2 * espHeldBytes / leastShare {
+				send(reads, []groMessage{whole(0)})
+			}
+		})
+	}
+	wg.Wait()
+	if held, peak := muxes[0].espHeld.Load(), hub.heldPeak.Load(); held > espHeldBytes || peak > espHeldBytes || held <= espHeldBytes-leastShare-copyRoom {
+		t.Errorf("two loops flooding one session left it holding %d bytes, at most %d at once, want at most %d and all of it but one buffer and the room for copies", held, peak, espHeldBytes)
+	}
+}
+
+// wholeRoomOf says whether the room at at takes charge as one that ends in a whole receive buffer, and what refuses says of it
+func wholeRoomOf(h *Hub, at standing, charge int64) (fits bool, cause dropCause, refused bool) {
+	cause, refused = h.refuses(at, charge, true)
+	return charge <= int64(h.room(at, true)), cause, refused
 }
 
 // each check names the cause it refuses for, the same before a batch takes its blocks and at its dispatch
@@ -377,7 +561,7 @@ func TestEachCheckNamesItsCause(t *testing.T) {
 	}
 }
 
-// a read a session takes only part of is reported by the cause that refused the rest, the datagrams refused, the receive buffers among theirs and the charge the check was asked to take, on the socket it came from
+// a read a session takes only part of is reported by the cause that refused the rest, the datagrams refused, the receive buffers among theirs, the charge the check was asked to take and the room it wanted left beside it, on the socket it came from
 func TestDropReportNamesWhatTheReadRefused(t *testing.T) {
 	logs := captureTransportLogs(t)
 	const budget = 5 * espHeldBytes / 2
@@ -389,8 +573,8 @@ func TestDropReportNamesWhatTheReadRefused(t *testing.T) {
 		t.Fatalf("three sessions borrowing hold %d bytes, short of the budget of %d", hub.held.Load(), budget)
 	}
 	share := hub.share()
-	// the buffers that fit the share, each charged whole, then the first buffer past it
-	fit := (share - int64(batchBytes)) / readBufferSize
+	// the buffers that fit the share less what they leave for copies, each charged whole, then the first buffer past it
+	fit := (share - copyRoom - int64(batchBytes)) / readBufferSize
 	asked := int64(batchBytes) + (fit+1)*readBufferSize
 	before := hub.Dropped().SessionShare
 	hub.reported[dropSessionShare].Store(-int64(dropReportInterval))
@@ -401,7 +585,7 @@ func TestDropReportNamesWhatTheReadRefused(t *testing.T) {
 		t.Fatalf("a session of share %d took %d datagrams and %d were dropped at its share, want %d and %d", share, queuedPackets(muxes[3]), got, fit*segments, refused)
 	}
 	fields := fmt.Sprintf("cause=session_share peer=198.51.100.3:4500 socket=shared held=0 share=%d", share)
-	counts := fmt.Sprintf("budget=%d ceiling=%d datagrams=%d buffers=%d charge=%d", budget, 2*budget, refused, messages-fit, asked)
+	counts := fmt.Sprintf("budget=%d ceiling=%d datagrams=%d buffers=%d charge=%d kept=%d", budget, 2*budget, refused, messages-fit, asked, copyRoom)
 	if !strings.Contains(logs.String(), fields) || !strings.Contains(logs.String(), counts) {
 		t.Fatalf("no line carries %q and %q:\n%s", fields, counts, logs.String())
 	}
@@ -516,23 +700,23 @@ func nearBudget(t *testing.T, free int64) (*Hub, []chan<- []groMessage, []*Mux) 
 	return hub, loops, muxes
 }
 
-// two sessions borrowing in one read, the first with one receive buffer and the second with four, on a hub with room for two batches and three buffers under its budget:
+// two sessions borrowing in one read, the first with one receive buffer and the second with four, on a hub with room for two batches and three buffers under its budget, beside what buffers leave for copies:
 // the second takes the two buffers the first left room for and drops the rest at its share, so the read loses only what does not fit
 func TestChainsOfOneReadBorrowTheBudgetInTurn(t *testing.T) {
-	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+3*readBufferSize))
+	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+3*readBufferSize)+copyRoom)
 	read := append([]groMessage{{spi: boundSPI + 3, segments: 2, size: espDatagram}}, groRead(boundSPI+4, 4, 2)...)
 	send(loops[0], read)
 	if first, second, d := queuedPackets(muxes[3]), queuedPackets(muxes[4]), hub.Dropped(); first != 2 || second != 4 || d != (Dropped{SessionShare: 4}) {
 		t.Fatalf("the first session queued %d of 2 datagrams and the second %d of 8, the hub dropped %+v, want 2, 4 and 4 at the share", first, second, d)
 	}
-	if held, budget := hub.held.Load(), hub.receiveBudget(); held > budget || budget-held >= int64(readBufferSize) {
-		t.Fatalf("the hub holds %d bytes of its budget of %d, want all of it but less than one buffer", held, budget)
+	if held, budget := hub.held.Load(), hub.receiveBudget()-copyRoom; held > budget || budget-held >= int64(readBufferSize) {
+		t.Fatalf("the hub holds %d bytes of the %d its budget has for whole buffers, want all of it but less than one buffer", held, budget)
 	}
 }
 
 // the same with two buffers of 32 datagrams for each session on a hub with room for two batches and three buffers: the second session takes the one buffer left
 func TestSecondBorrowingChainTakesTheBufferLeft(t *testing.T) {
-	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+3*readBufferSize))
+	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+3*readBufferSize)+copyRoom)
 	send(loops[0], append(groRead(boundSPI+3, 2, 32), groRead(boundSPI+4, 2, 32)...))
 	if first, second, d := queuedPackets(muxes[3]), queuedPackets(muxes[4]), hub.Dropped(); first != 64 || second != 32 || d != (Dropped{SessionShare: 32}) {
 		t.Fatalf("the first session queued %d of 64 datagrams and the second %d of 64, the hub dropped %+v, want 64, 32 and 32 at the share", first, second, d)
@@ -542,7 +726,7 @@ func TestSecondBorrowingChainTakesTheBufferLeft(t *testing.T) {
 // a session under its share whose datagrams come before and after those of a session borrowing in one read: the borrowing session's chain, sized beside the first datagrams of the other,
 // dispatches first, since its last datagram came first, so neither is dropped where the read fits under the budget in the order it came
 func TestInterleavedChainsDispatchInTheOrderTheyEnded(t *testing.T) {
-	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+2*readBufferSize))
+	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+2*readBufferSize)+copyRoom)
 	under := groMux(t, hub, burstSessions)
 	send(loops[0], []groMessage{
 		{spi: boundSPI + burstSessions, segments: 2, size: espDatagram},
@@ -558,7 +742,7 @@ func TestInterleavedChainsDispatchInTheOrderTheyEnded(t *testing.T) {
 // and the first's next buffer counts what the second took since, so it is dropped at the share where the room the first worked out at its first datagram would have taken it
 // and left the whole chain to be refused at dispatch
 func TestChainCountsWhatAnotherTookSinceItsLastDatagram(t *testing.T) {
-	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+2*readBufferSize))
+	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+2*readBufferSize)+copyRoom)
 	send(loops[0], []groMessage{
 		{spi: boundSPI + 3, segments: 2, size: espDatagram},
 		{spi: boundSPI + 4, segments: 2, size: espDatagram},
@@ -573,7 +757,7 @@ func TestChainCountsWhatAnotherTookSinceItsLastDatagram(t *testing.T) {
 // and the second's next buffer counts the first's second, taken after the second's own first, so it is dropped at the share
 // rather than let in against the room the second worked out before and leaving its whole chain to be refused at dispatch
 func TestChainCountsWhatAnotherTookAfterItsOwnLastDatagram(t *testing.T) {
-	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+3*readBufferSize))
+	hub, loops, muxes := nearBudget(t, int64(2*batchBytes+3*readBufferSize)+copyRoom)
 	send(loops[0], []groMessage{
 		{spi: boundSPI + 3, segments: 2, size: espDatagram},
 		{spi: boundSPI + 4, segments: 2, size: espDatagram},

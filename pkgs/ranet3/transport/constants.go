@@ -22,6 +22,9 @@ const (
 	// so a copy is charged under twice its datagram above half the smallest, and a datagram past half a receive buffer would gain nothing from one
 	copyClasses = 5
 	largestCopy = smallestCopy << (copyClasses - 1)
+	// loneCopies is how many datagrams read alone, each in a copy of the smallest size with a batch of its own, find room past what whole receive buffers may fill
+	// a peer's control packets come that way, and as many as a Hello, a path MTU probe, the companion behind it and an answer may wait for a worker at once
+	loneCopies = 4
 	// espHeldBytes is the most receive storage one mux's batches hold from dispatch to release, queued or on their way to the tun, each batch and each receive buffer and copy counted whole
 	// without it a mux would hold espChanSize batches of whole buffers
 	// a mux holds more than its share of its hub's receive budget only while the hub holds at most that budget

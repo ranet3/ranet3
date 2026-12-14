@@ -118,8 +118,8 @@ func TestReceiveBoundLeavesEachMuxItsShare(t *testing.T) {
 	fillStalled(t, hub, peer, to, stalled)
 	share := hub.share()
 	for i, m := range stalled {
-		if held := m.espHeld.Load(); held > espHeldBytes || held <= share-readBufferSize-int64(batchBytes) {
-			t.Fatalf("stalled mux %d holds %d bytes, want at least its share of %d less one batch and at most espHeldBytes", i, held, share)
+		if held := m.espHeld.Load(); held > espHeldBytes || held <= share-copyRoom-leastShare {
+			t.Fatalf("stalled mux %d holds %d bytes, want at least its share of %d less one batch and what it leaves for copies, and at most espHeldBytes", i, held, share)
 		}
 	}
 	dropped := droppedTotal(hub)
@@ -222,14 +222,15 @@ func TestMuxThatJoinsAFullHubFindsItsShare(t *testing.T) {
 	muxes := openBoundMuxes(t, hub, receiveHeldBytes/espHeldBytes+1)
 	stalled, late := muxes[:len(muxes)-1], muxes[len(muxes)-1:]
 	fillStalled(t, hub, peer, to, stalled)
-	batch := int64(readBufferSize + batchBytes)
-	if held := hub.held.Load(); held <= receiveHeldBytes-int64(len(stalled))*batch {
-		t.Fatalf("%d stalled muxes hold %d bytes, want receiveHeldBytes less at most a batch each", len(stalled), held)
+	// a batch that did not fit, and what a whole buffer leaves for copies
+	least := leastShare + copyRoom
+	if held := hub.held.Load(); held <= receiveHeldBytes-int64(len(stalled))*least {
+		t.Fatalf("%d stalled muxes hold %d bytes, want receiveHeldBytes less at most %d each", len(stalled), held, least)
 	}
 	fillStalled(t, hub, peer, to, late)
 	share := hub.share()
-	if held := late[0].espHeld.Load(); held <= share-batch || held > share {
-		t.Fatalf("the mux that joined a full hub holds %d bytes, want its share of %d less at most one batch", held, share)
+	if held := late[0].espHeld.Load(); held <= share-least || held > share {
+		t.Fatalf("the mux that joined a full hub holds %d bytes, want its share of %d less at most %d", held, share, least)
 	}
 	if held := hub.held.Load(); held > 2*receiveHeldBytes {
 		t.Fatalf("the hub holds %d bytes, past twice receiveHeldBytes", held)
