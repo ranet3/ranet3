@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-12-14
+updated: 2026-12-15
 order: 50
 ---
 
@@ -747,14 +747,15 @@ which reassembles or parses it first:
   rest: a request toward one of the 16 makes it the latest, and one toward a
   seventeenth drops the one its requests went toward longest ago. A mapping ends
   at the first sweep, every 5 seconds, that finds no send of it in flight and 60
-  seconds past the last request that left on it or reply it took, so one that
-  carried neither ends at the first sweep after its sends end. Replies from
-  those destinations keep a mapping and its flow, with no request from the leaf,
-  for as long as they come 60 seconds apart or closer. The exit's stop, at the
-  times [watching it](#watching-it) gives, ends every mapping at once, and a
-  request whose mapping it closed meanwhile is refused and counted as
-  `withdrawn`. A request the exit or the host refuses to send once its mapping
-  is open is dropped and counted as `echo unsent`: the exit refuses one toward a
+  seconds past the last request that left on it or reply it took. The exit
+  measures that time on the monotonic clock. A mapping that carried neither ends
+  at the first sweep after its sends end. Replies from those destinations keep a
+  mapping and its flow, with no request from the leaf, for as long as they come
+  60 seconds apart or closer. The exit's stop, at the times
+  [watching it](#watching-it) gives, ends every mapping at once, and a request
+  whose mapping it closed meanwhile is refused and counted as `withdrawn`. A
+  request the exit or the host refuses to send once its mapping is open is
+  dropped and counted as `echo unsent`: the exit refuses one toward a
   destination its underlay names no link for, and the host refuses one on the
   send. The exit's refusal, and the host's with `ENETUNREACH` or `EHOSTUNREACH`,
   which say no route or no way leads to the destination's host, are answered
@@ -770,14 +771,18 @@ which reassembles or parses it first:
   [protocol deviations](design/protocol-deviations.md) declares. What it gives a
   send its pf blocks, or one toward a neighbor that never answers, is not known
   here. Any other refusal is answered nothing, a departure the same page
-  declares.
+  declares. When a read of one of the exit's ICMP sockets fails with `ENOMEM` or
+  `ENOBUFS`, the reader waits 1 millisecond before trying again. The wait
+  doubles up to 100 milliseconds and starts over after a successful read.
 - **Errors.** A destination unreachable a server or a router raises about a dial
   that fails reaches the leaf from the address that raised it where the exit
   catches it: on Linux from the dial's error queue, and on macOS from the exit's
   ICMP socket of the family, where that socket is open and hands the error over
-  within a short wait past the dial's failure. A dial whose error the exit does
-  not catch has its leaf reset, as for a refused connection. The errors about a
-  mapping's datagram that
+  within a short wait past the dial's failure. If a prohibition fails the
+  connect, the exit tries no second port even when it missed the ICMP message.
+  Only a bind failure allows a second port on `EACCES`. A dial whose error the
+  exit does not catch has its leaf reset, as for a refused connection. The
+  errors about a mapping's datagram that
   [the userspace exit](design/protocol-deviations.md#the-userspace-exit) relays
   reach the leaf from the address that raised them too, quoting the fields of
   the datagram the exit kept. A leaf's own error about a reply leaves from a
@@ -787,9 +792,13 @@ which reassembles or parses it first:
   hairpinned it goes back to that leaf with no raw socket. Where the exit finds
   no mapping, or an error toward a server finds no raw socket or fails to send,
   the error is dropped and counted. Any other error a leaf sends reaches the
-  exit's stack only where the exit reads its quote down to a TCP header, or is
-  dropped and counted as `leaf error quote`. An error in fragments is counted as
-  `leaf error fragment`.
+  exit's stack only if its quote includes the first 8 bytes of the TCP header.
+  The exit excludes any RFC 4884 extension the error's length field identifies.
+  For errors from either side, the exit reads an IPv6 quote only up to the
+  packet's declared payload length, which includes any extension headers. The
+  quote can omit the rest of the packet. The exit counts a short quote from a
+  leaf as `malformed` on the UDP path and `leaf error quote` on the TCP path. An
+  error in fragments is counted as `leaf error fragment`.
   - A Packet Too Big below 1280 bytes or a Fragmentation Needed below 552 is
     counted as `leaf error mtu`. One at or above that floor reaches the stack
     from any session, since one from a waypoint or a later hop comes from an
