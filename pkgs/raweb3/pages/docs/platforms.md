@@ -4,7 +4,7 @@
 title: "Platforms"
 description: "What differs between Linux, macOS and other platforms: the tun, the route reconciler, the underlay socket, the sockets connected to 1 peer, moving hosts and path MTU."
 created: 2026-09-21
-updated: 2026-12-10
+updated: 2026-12-14
 order: 100
 ---
 
@@ -204,7 +204,8 @@ each route's scope and where each lookup ends. The reconciler installs these
 routes scoped to the tun, which answer a socket bound to neither the tun nor an
 address of it only where that section gives:
 
-- a source-specific route, but one at an address the utun holds
+- a source-specific route, but one at an address the utun holds, and a default
+  [mode 2](routing.md#a-send-with-no-source-in-mode-2) installs with no source
 - a retracted route, which it holds as a reject route, unless the route counts
   as a default, is at an address the utun holds, has no source and is at a
   prefix of `overlay`, or is a prefix the mesh cannot carry, as
@@ -222,7 +223,9 @@ A source-specific route is installed only when its source prefix holds an
 address on the tun, because interface scope stands in for "from an address of
 ours". A destination holds 1 scoped route. A scoped route a pass still wants
 keeps its destination. Otherwise the pass installs the route with the most
-specific source, and skips and logs the rest once.
+specific source, and skips and logs the rest once. A source prefix
+[holding the unspecified address](routing.md#a-source-holding-the-unspecified-address)
+has to hold every IPv6 address of the utun but link-local ones.
 
 Under `cap.exit` a Mac takes a mesh exit through
 [the zero-free cover](routing.md#the-zero-free-cover-on-macos), which gives the
@@ -239,7 +242,7 @@ on `lo0`, the overlay's holds and the kill switch's, as
 [the kill switch on macOS](routing.md#the-kill-switch-on-macos) gives, and a
 reload moves the routes between the two forms with no restart.
 
-A source-specific route and a retracted one stay scoped in either mode.
+Any other source-specific route and a retracted one stay scoped in either mode.
 Interface scope is the only way macOS expresses a source. An unscoped reject
 route at a default would answer the whole host's traffic with an error.
 

@@ -4,7 +4,7 @@
 title: "Command line"
 description: "Every RANet3 command and flag, the signals the daemon takes and the exit status of each command."
 created: 2026-10-16
-updated: 2026-12-12
+updated: 2026-12-14
 order: 75
 ---
 
@@ -139,11 +139,12 @@ fields under `kernel`.
   lines under it, as [exit nodes](exit-nodes.md#watching-it) shows.
 - `status --long` on a node with `cap.exit` names the links the last pass
   forwarded, each link a `forward` entry matched and left out with its reason,
-  any unaddressed family, the kill switch state and its drops if read, the LAN
-  networks left out, unresolved endpoints and out-of-LAN resolvers. Under
-  `cap.exit.via` it names the path, outer source, state, installed steered
-  defaults and the path's own steered and unrouted counts. JSON retains these
-  fields under `kernel.exit` and `kernel.exit_path`.
+  any unaddressed family, the kill switch's
+  [state](routing.md#the-kill-switchs-state), its note or reason, and its drops
+  if read, the LAN networks left out, unresolved endpoints and out-of-LAN
+  resolvers. Under `cap.exit.via` it names the path, outer source, state,
+  installed steered defaults and the path's own steered and unrouted counts.
+  JSON retains these fields under `kernel.exit` and `kernel.exit_path`.
 - `down` withdraws [the kill switch's](routing.md#the-kill-switch-on-linux)
   rules and chains, or on macOS
   [its rejects](routing.md#the-kill-switch-on-macos), with the rest of the

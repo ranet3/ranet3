@@ -4,7 +4,7 @@
 title: "Sharing a host"
 description: "Sharing a host with other routing daemons, firewalls and VPNs."
 created: 2026-09-12
-updated: 2026-12-10
+updated: 2026-12-14
 order: 110
 ---
 
@@ -28,10 +28,10 @@ same protocol as `FRA_PROTOCOL`, and it reads back and removes only those. A
 delete names its own rule's selectors and the kernel takes the first rule they
 match, so the reconciler reads the rules first and refuses a delete where it
 cannot read them or where the kernel would take another writer's rule for it. It
-never touches another writer's routes, and never deletes another writer's rule
-that its read before the delete saw. A rule another writer adds between that
-read and the delete, and that the delete matches, could still go in place of the
-reconciler's own.
+touches another writer's route only by the one replace below, and never deletes
+another writer's rule that its read before the delete saw. A rule another writer
+adds between that read and the delete, and that the delete matches, could still
+go in place of the reconciler's own.
 
 systemd-networkd removes every policy rule it did not ask for whenever it
 configures a link, on resume, on a `.network` change and on its own restart. The
@@ -50,7 +50,12 @@ Installing is where a router daemon usually takes over from its neighbors, and
 this one does not. It asks for the route exclusively, and a key something else
 already holds is left alone and reported once. A replace compares neither the
 protocol nor the route type, so it would take the route from the writer that
-holds it.
+holds it. The reconciler sends one, to move the preferred source of its own
+[route at `::/0 from ::/128`](routing.md#a-send-with-no-source-in-mode-2). It
+asks for no create, so it fails where that route is gone. Where another writer
+deletes the route and writes its own there at the same metric, between the
+pass's listing of the table and the replace, the replace takes that writer's
+route.
 
 At startup, before its first pass, the reconciler logs
 `kernel is sharing its table with another routing protocol` when another

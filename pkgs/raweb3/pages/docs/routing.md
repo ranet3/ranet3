@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-09
+updated: 2026-12-14
 order: 45
 ---
 
@@ -611,7 +611,7 @@ it derives.
 | Metric      | the kernel's default, 0 for IPv4 and 1024 for IPv6, on Linux                                                                                                                                                                                                                                                           |
 | Hold        | an `unreachable` route at metric 4294967295, with no device, read back over IPv6 as `dev lo`, on Linux, and on macOS a reject route scoped to the utun, or its pieces around the live routes inside it, as [holds around live routes](#holds-around-live-routes-on-macos) gives, an overlay prefix's unscoped on `lo0` |
 | Throw       | a `throw` route at metric 4294967295, with no device, read back over IPv6 as `dev lo`, on Linux only                                                                                                                                                                                                                   |
-| IPv6 source | on Linux nondefault sourced entries use only the explicit keyed path below, while default-counting entries retain their source. On macOS scoped to the utun                                                                                                                                                            |
+| IPv6 source | on Linux nondefault sourced entries use only the explicit keyed path below, while default-counting entries retain their source, beside [the route for a send with no source](#a-send-with-no-source-in-mode-2) in mode 2. On macOS scoped to the utun, but for a default mode 2 installs with none                     |
 | IPv4 source | none written, so the kernel picks the tun's own IPv4 address, or another link's where the tun has none                                                                                                                                                                                                                 |
 
 Each entry of the mesh's table becomes:
@@ -647,6 +647,90 @@ sessions, since with another exit's default in its table its own traffic from
 its own prefixes would end at row L11 of
 [where a lookup ends](#where-a-lookup-ends-on-linux), into the tun and out
 through that exit.
+
+#### A send with no source in mode 2
+
+A learned default from a source prefix, `::/0 from S`, answers a lookup only
+from a source inside S. A send whose socket binds no address is looked up before
+it has a source,
+[from the unspecified address](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/net/ipv6/ip6_output.c#L1156-L1188),
+so that default alone never answers it. In mode 2, `cap.exit` without `via`, the
+reconciler writes one more route on Linux, `::/0 from ::/128` out of the tun,
+with an address of the tun's inside S as the
+[preferred source](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/include/net/ip6_route.h#L145-L169)
+the send then takes:
+
+- It stands beside a learned `::/0` from a source prefix holding an address
+  `cap.table` assigns and the tun holds, and goes with the last of them. A split
+  default from S, such as `::/1` and `8000::/1`, gets none.
+- The address is the first such one in the order `cap.table` keeps them, the
+  file's sorted and then the announced prefixes. An address a pass assigns waits
+  for the pass its notification [wakes](#when-a-pass-runs), since Linux
+  [refuses](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/net/ipv6/route.c#L3936-L3942)
+  a preferred source that is still tentative. The pass that restores the old
+  addresses after a refused [sourced](#sourced-routing-on-linux) reload leaves
+  it to that pass too.
+- A pass that finds the route with another address, or with none after the one
+  it named
+  [left the tun](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/net/ipv6/route.c#L4747-L4772),
+  replaces it in place ahead of its deletes. A replace that fails fails the
+  pass, and the next pass works its writes out again.
+  [Sharing a host](coexistence.md#routes-on-linux) gives the one window a
+  replace has.
+
+The mesh decides a packet it reads off the tun by the packet's own source, as
+[source-specific routing](design/limits.md#source-specific-routing) gives,
+whatever route of the kernel's brought it there.
+
+macOS's table keys no route by its source. There mode 2 installs a default from
+a source prefix holding an address `cap.table` assigns with no source, as
+[the zero-free cover](#the-zero-free-cover-on-macos) gives, so a packet this
+host forwards from outside that prefix enters the utun by it too, and the mesh
+decides it by its source. A send whose socket binds no address can take any
+address of the utun, as
+[macOS selects its source](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/netinet6/in6_src.c).
+From one outside the prefix that no other default of the mesh's takes, the mesh
+answers the packet as one it has no route for, ICMPv6 type 1 code 0, and hands
+it to no peer, and [the kill switch's state](#the-kill-switchs-state) notes that
+the utun holds such an address.
+
+#### A source holding the unspecified address
+
+A learned route whose source prefix holds the unspecified address, such as
+`::/0 from ::/2`, answers the first lookup of a send with no source itself,
+whatever source the send then takes. On Linux, at `::/0` and in every mode, the
+reconciler installs such a route only while the tun holds an IPv6 address other
+than a link-local one and the prefix holds each of those, whoever assigned them.
+On macOS it asks the same at every destination. Otherwise it leaves the route
+out and logs
+`kernel is not installing a route whose source holds the unspecified address but not every IPv6 address of the tun`,
+once while it stays out. At `::/0` a route from `::/128` is always left out. The
+mesh's own table holds the route throughout, and the next pass after the address
+outside the prefix is gone installs it.
+
+While a `::/0` is left out, a lookup from inside its prefix, such as a send
+bound to the tun's address there or a packet forwarded from there, walks the
+same [rules](#where-a-lookup-ends-on-linux) without it. Where no other route of
+the mesh's answers it goes on to main, or under `fallback = "none"` to 5450.
+
+At another destination that counts as a default, such as `2000::/3 from ::/2`,
+Linux keeps the route whatever the tun holds, and no change of the tun's
+addresses writes there, since a route with a source deleted at such a
+destination can leave
+[another beside it unmet](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/net/ipv6/ip6_fib.c#L1612-L1706).
+The first lookup of a send with no source ends at that route, in the tun, and
+Linux can give the send an address of the tun outside the prefix. The mesh
+answers such a packet as one it has no route for, ICMPv6 type 1 code 0, and
+hands it to no peer, and [the kill switch's state](#the-kill-switchs-state) does
+not count the route.
+[The protocol deviations](design/protocol-deviations.md#source-specific-routes-in-the-kernel)
+list the departure.
+
+A pass with such a route reads the tun's addresses in mode off with nothing to
+assign as well. A reading that fails there keeps the last one, fails no pass and
+is logged as
+`kernel could not list the tun's addresses, so it keeps what the last listing found`
+once until one answers.
 
 ### Sourced routing on Linux
 
@@ -688,7 +772,9 @@ key is on or off. Unsupported forwarded sources and unmarked tun ingress keep
 ordinary Form N route selection without a copied D/S route. The filter checks a
 packet arriving on the tun only when it belongs to a protected pair, a reply
 from D to a supported source among them, so unprotected tun ingress keeps its
-ordinary outcome. Default-counting entries keep their existing admission policy.
+ordinary outcome. Default-counting entries keep their existing admission policy,
+which at `::/0` [leaves one out](#a-source-holding-the-unspecified-address)
+whose source holds the unspecified address but not every address of the tun.
 
 An explicit source `::/0` and an absent source share the kernel's wildcard
 source selector. If both entries produce a route at one destination, the
@@ -1027,15 +1113,15 @@ the process that wrote them:
   key, even a pass that fails before ordinary route writes repairs the switch
   independently, reports the sourced failure and disarms positive admission.
   With a sourced key the start dials only past a first pass that failed nothing
-  and read the chains back as written, `holding` while no exit is live or
-  `passing` while one is and its capturing route is installed. A first pass that
-  fails, one whose chains still do not read back as written after its own write,
-  and one that has not ended within the 10 s each refuse the start, whether the
-  host holds no rule of the reconciler's or the rules an earlier instance left.
-  The daemon logs the refusal's error, which where the chains do not read back
-  leads with the switch's fault, that they do not read back as written and then
-  what the read found, as `daemon part failed, so the exit status is 1` with
-  `part=kernel`, stops as on `SIGTERM` and exits 1 for
+  and read the chains back as written, in either
+  [state](#the-kill-switchs-state). A first pass that fails, one whose chains
+  still do not read back as written after its own write, and one that has not
+  ended within the 10 s each refuse the start, whether the host holds no rule of
+  the reconciler's or the rules an earlier instance left. The daemon logs the
+  refusal's error, which where the chains do not read back leads with the
+  switch's fault, that they do not read back as written and then what the read
+  found, as `daemon part failed, so the exit status is 1` with `part=kernel`,
+  stops as on `SIGTERM` and exits 1 for
   [the supervisor's restart](service.md#restarts-and-the-network). Chains left
   by an earlier instance are taken over: a pass that reads them back as written
   keeps them, with their drop's count, and one that does not rewrites them. That
@@ -1312,8 +1398,10 @@ In a family it holds none of, the rows above hold alone.
 - E2: the lookup is a `fib` expression's reverse path check of a reply main
   routes to that link. Without it the check would find the tun at E3 and drop
   the reply.
-- E3: the mesh's default, which 5420 skips at L11, answers here, so the host's
-  own traffic from any source leaves by the exit. A throw goes on to main.
+- E3: the mesh's default, which 5420 skips at L11, answers here for each source
+  it holds, and beside one from a source prefix
+  [the route for a send with no source](#a-send-with-no-source-in-mode-2)
+  answers that send. A throw goes on to main.
 - Under [the kill switch](#the-kill-switch-on-linux), E3's lookup goes on to
   5445 rather than main: to one of this node's own prefixes or a carve-out it
   ends by main's route there, and any other ends refused at 5450. E1 and E2
@@ -1674,11 +1762,13 @@ session follows, as
 [endpoint updates](design/protocol-deviations.md#endpoint-updates) gives, and
 for 20 to 30 seconds after the last authenticated ESP packet, as
 [the design's limits](design/limits.md#ike) list. A pass that installs such a
-route where the last held none logs
+route that [meets a send with no source](#the-kill-switchs-state), where its
+listing held none, logs
 `kernel is installing the routes that carry this machine's own traffic over the mesh`,
-and the withdrawal of them logs
+and the withdrawal of one once no session is live logs
 `kernel is withdrawing the routes that would carry this machine's own traffic`.
-An exit logs neither for the default it announces, which it never installs.
+An exit logs neither for the default it announces, which it never installs, nor
+does a node whose only default is from a source prefix holding no address of it.
 
 The reconciler never installs a hold of a route that counts, nor this node's own
 prefix that counts, whatever the sessions. An `unreachable` route of that width
@@ -1789,6 +1879,8 @@ connect row D6 gives. A route that counts as a default goes in only once a
 session has been live, and never on an exit or in mode 3, but for mode 3's
 steered defaults, as [what it installs](#what-it-installs) says. Under
 `cap.exit` a family the tun holds an overlay address of takes the second column,
+where [mode 2](#a-send-with-no-source-in-mode-2) reads a source-specific default
+whose source prefix holds an address `cap.table` assigns as one with no source,
 and a family it holds none of is left out of the mode and takes the first. A
 family the utun holds no address of at all goes in in neither, as
 [the zero-free cover](#the-zero-free-cover-on-macos) gives, but for a hold with
@@ -2021,22 +2113,23 @@ names with the route it matched, or `no route`. Each row's `Source` and
 
 Exit mode on macOS is routes in the one table. Under
 [`cap.exit`](configuration-reference.md#capexit) without `via`, in each family
-the tun holds an overlay address of, a route Babel selects with no source that
-holds its family's zero address goes into the kernel as the members of the
-zero-free cover it contains, and every other route of the family with no source
-that counts as a default goes in unscoped, but for one outside the overlay
-inside an unscoped route of the host's longer than `/0` out of another
+the tun holds an overlay address of, it covers the routes Babel selects with no
+source and the defaults from a source prefix holding an address `cap.table`
+assigns, which go in with none. One that holds its family's zero address goes
+into the kernel as the members of the zero-free cover it contains, and every
+other one that counts as a default goes in unscoped, but for one outside the
+overlay inside an unscoped route of the host's longer than `/0` out of another
 interface, which goes in scoped to the utun. In [mode 3](#mode-3-on-linux) the
 reconciler declines every route that counts as a default and installs its
 steered defaults alone, as below. A family the tun holds no overlay address of
-keeps mode off's form, and a source-specific route stays scoped to the utun in
-either mode, as [where a lookup ends on macOS](#where-a-lookup-ends-on-macos)
-gives. The members of each family together hold every address but the hole,
-which is `0.0.0.0/8`, and `::/8` less NAT64's two prefixes, the well-known
-`64:ff9b::/96` ([RFC 6052](https://www.rfc-editor.org/rfc/rfc6052#section-2.1))
-and the local-use `64:ff9b:1::/48`
-([RFC 8215](https://www.rfc-editor.org/rfc/rfc8215)), which are IPv6 members of
-their own:
+keeps mode off's form, and any other source-specific route stays scoped to the
+utun in either mode, as
+[where a lookup ends on macOS](#where-a-lookup-ends-on-macos) gives. The members
+of each family together hold every address but the hole, which is `0.0.0.0/8`,
+and `::/8` less NAT64's two prefixes, the well-known `64:ff9b::/96`
+([RFC 6052](https://www.rfc-editor.org/rfc/rfc6052#section-2.1)) and the
+local-use `64:ff9b:1::/48` ([RFC 8215](https://www.rfc-editor.org/rfc/rfc8215)),
+which are IPv6 members of their own:
 
 | Family | Members                                                                                                                      |
 | ------ | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -2135,7 +2228,7 @@ listing fails keeps both as the last listing that answered found them, and the
 first pass covers none until a listing answers. Where nothing else of the pass
 needs the listing, in mode off with no address `cap.table` assigns or takes off,
 that pass does not fail, and the reconciler logs
-`kernel could not list the tun's addresses, so it keeps the families the last listing found without one`
+`kernel could not list the tun's addresses, so it keeps what the last listing found`
 once until a listing answers.
 
 A reload that adds or removes `cap.exit`, or a family that gains or loses its
@@ -2151,8 +2244,9 @@ written leaves by its uplink.
 
 Until exit selection exists, a Mac under `cap.exit` without `via` takes
 whichever `/0` Babel selects, once a session has been live. Babel, its updates
-and `ranet3 exit list` keep the `/0`. A source-specific default is not covered.
-It is a route like any other, and a hold of a default is not installed at all.
+and `ranet3 exit list` keep the `/0`. A default from a source prefix holding no
+address `cap.table` assigns is not covered. It is a route like any other, and a
+hold of a default is not installed at all.
 
 ### The kill switch on macOS
 
@@ -2314,6 +2408,56 @@ The daemon reads no count of the sends a reject refuses, so the switch reports
 no drops on macOS, and `ranet3 debug rules` lists each reject with no count, as
 [debugging](development/debug.md#commands) gives.
 
+### The kill switch's state
+
+Under `fallback = "none"` a pass that reads the switch back as written states
+one of two things about it, by the routes its listing and its writes left
+installed:
+
+- `passing`: a family the mode covers holds a route that counts as a default and
+  meets a send of the host's own with no source yet
+- `holding`: no family does
+
+On Linux these routes meet such a send:
+
+- [the route from `::/128`](#a-send-with-no-source-in-mode-2), while the pass
+  could still pick the address it names. One a failed write left with no
+  address, or with one the pass could not pick, does not
+- a route whose source prefix holds the unspecified address and, as
+  [its section](#a-source-holding-the-unspecified-address) reads them, every
+  address of the tun
+- a route with no source, but at a destination other than `::/0` where another
+  stands with one, or where the pass wants one
+
+On macOS a route with no source does, and one with a source does not.
+
+In either state a note names each family the mode covers, and `cap.table`
+assigns the tun an overlay address of, that holds no such route. It is the first
+that holds of:
+
+- `the mesh's ipv6 default takes only the sources it names`: a default of the
+  family is installed with a source
+- `the mesh's ipv6 default is left out for its source`: the rule on
+  [a source holding the unspecified address](#a-source-holding-the-unspecified-address)
+  left one out
+- `no ipv6 default from the mesh is installed`: the other family is passing
+
+On macOS a family with such a route has a note of its own,
+`the tun holds an ipv6 address the mesh's ipv6 default does not take`: mode 2
+installed a default with its source prefix dropped, and
+[a send from an address outside it](#a-send-with-no-source-in-mode-2) that no
+other default takes reaches no peer.
+
+A pass that did not list the routes wrote none. It judges the routes the last
+listing and the writes after it left by its own addresses, and puts
+`the pass did not list the routes, so the state reads the last listing` ahead of
+the other notes. Before any listing that reads `holding`. A failed listing is no
+change of the state by itself.
+
+`not holding` is the read back of the switch alone, with its reason in the
+note's place. A note that changes under the same state is neither logged nor
+recorded as an event.
+
 ## Watching it
 
 These commands show the routes. [Command line](cli.md) lists their flags.
@@ -2355,9 +2499,10 @@ These commands show the routes. [Command line](cli.md) lists their flags.
   and the holds it left whole, as
   `2 holds left whole past the budget of 4096 pieces`, as
   [holds around live routes](#holds-around-live-routes-on-macos) gives. Under
-  `fallback = "none"` it names the switch's state, `holding`, `passing` while an
-  exit is live, or `not holding` with the reason the switch does not read back,
-  and on Linux what the last lines of both chains had dropped at
+  `fallback = "none"` it names the switch's state, `holding` or `passing` with
+  the note [the kill switch's state](#the-kill-switchs-state) gives where there
+  is one, or `not holding` with the reason the switch does not read back, and on
+  Linux what the last lines of both chains had dropped at
   [the last read](#the-kill-switch-on-linux) of them, summed, as
   `fallback none holding, 12 packets, 720 B dropped`, or `drops not read yet` in
   place of the counts until a read of the chains by this process succeeds. On
@@ -2402,6 +2547,7 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel routes reconciled`                                                                                                                                     | info  | a pass added or removed a route                                                                                                                                                                                                                                                                                 |
 | `kernel changed the endpoints it cuts out of the mesh's routes or the routes it scopes beneath the host's`                                                     | info  | on macOS, a pass began or stopped cutting an address out or scoping a route beneath the host's, with `cut`, `restored`, `scoped` and `unscoped`, once for each change                                                                                                                                           |
 | `kernel reconciler withdrawn`                                                                                                                                  | info  | shutdown, `ranet3 down` or `ranet3 disable reconciler` removed the routes, addresses and rules, with `held`, the overlay prefixes whose pair of down rules stands after it, and a stopped reconciler's later pass where it wrote                                                                                |
+| `kernel is not installing a route whose source holds the unspecified address but not every IPv6 address of the tun`                                            | warn  | a pass left a learned route out by [that rule](#a-source-holding-the-unspecified-address), with `destination`, `source` and `detail`, once while it stays out                                                                                                                                                   |
 | `kernel found rules an earlier instance left to hold overlay prefixes, which refuse each prefix whose 32765 rule stands until they are deleted`                | warn  | a start with no `cap.table` found rules of the down set of its `overlay` under protocol 155, with `rules` and `fix`                                                                                                                                                                                             |
 | `kernel found a rule of its own that another writer deleted`                                                                                                   | warn  | a pass or a stopped pass found missing a rule that the pass or stop before it left standing, with `rule`. It is not warned of again until a listing has shown the rule standing, so another delete after a pass put it back and before such a listing goes untold. The hold routes are put back with no warning |
 | `kernel is leaving an address it does not own whose network reaches a none class outside overlay`                                                              | warn  | a pass found an address this process did not add, other than IPv6 link-local, whose network the load would refuse, with `interface`, `address`, `class` and `fix`, once while it stays                                                                                                                          |
@@ -2418,8 +2564,8 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel no longer leaves a family out of the exit mode`                                                                                                        | info  | the tun holds one again, `cap.exit` was removed or the reconciler withdrew                                                                                                                                                                                                                                      |
 | `kernel is withdrawing the steered defaults`                                                                                                                   | warn  | under `cap.exit.via`, a pass found a segment of the path unresolved, with `segment` and `verdict`, once until that changes                                                                                                                                                                                      |
 | `kernel holds the steered defaults while every segment of cap.exit via resolves to a peer through its own /128, or for a segment after the first to this node` | info  | under `cap.exit.via`, a pass found every segment resolved, with `installed`, the families whose steered default, or on macOS its zero-free cover, it left in the table, once until that changes                                                                                                                 |
-| `kernel's kill switch holds the host's traffic while no exit is live`                                                                                          | info  | the switch began holding, or holds again once it reads back, with `where`, the chains or the rejects on `lo0`                                                                                                                                                                                                   |
-| `kernel's kill switch passes the host's traffic to the exit live through the tun`                                                                              | info  | an exit became live under the switch, with `where`                                                                                                                                                                                                                                                              |
+| `kernel's kill switch holds the host's traffic that no route of the mesh takes`                                                                                | info  | the switch came to [hold](#the-kill-switchs-state), or holds again once it reads back, with `where`, the chains or the rejects on `lo0`, and `note`                                                                                                                                                             |
+| `kernel's kill switch passes the host's traffic that a route of the mesh takes into the tun`                                                                   | info  | the switch came to [pass](#the-kill-switchs-state), with `where` and `note`                                                                                                                                                                                                                                     |
 | `kernel's kill switch is no longer asked for`                                                                                                                  | info  | a reload or a withdrawal ended the switch, with `where`                                                                                                                                                                                                                                                         |
 | `kernel is leaving its kill switch after the mesh failed`                                                                                                      | warn  | under `fallback = "none"` a failed tun's stop left the switch it found, with `where` and the last pass's `state`, empty before one                                                                                                                                                                              |
 | `kernel found no kill switch to leave after the mesh failed, so the host's traffic leaves by its routes`                                                       | warn  | under `fallback = "none"` a failed tun's stop found no switch, with `where` and the last pass's `state`, empty before one                                                                                                                                                                                       |

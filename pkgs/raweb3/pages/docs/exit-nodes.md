@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-12-10
+updated: 2026-12-14
 order: 50
 ---
 
@@ -467,7 +467,8 @@ loader, a reload and the reconciler read one rule for what makes a node an exit,
 so a file that loads never runs the mode on one.
 
 A host using an exit can ask with `cap.exit.fallback = "none"` for the kill
-switch, which holds while no exit is live and the switch reads back as written.
+switch, whose [state](routing.md#the-kill-switchs-state) says whether a route of
+the mesh takes the host's traffic.
 [The kill switch](routing.md#the-kill-switch-on-linux) lists in first-match
 order what the host's own and forwarded traffic can send out, including
 own-prefix sources on links outside `forward`, and gives the chains' lifetime.

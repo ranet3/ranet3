@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-07
+updated: 2026-12-14
 order: 35
 ---
 
@@ -1096,13 +1096,13 @@ installs on macOS, and [mode 3](routing.md#mode-3-on-linux) what `via` changes,
 and [sharing a host](coexistence.md#exit-mode-beside-other-programs) what other
 programs' rules do beside them.
 
-| Key        | Value                | Default                         | Meaning                                                                                                                  |
-| ---------- | -------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `forward`  | list of names        | none                            | Links whose forwarded traffic follows the mode as the host's does                                                        |
-| `fallback` | `"uplink"`, `"none"` | `"uplink"`, `"none"` with `via` | Where the host's traffic leaves while no exit is live, or with `via` while the path is down. `"none"` is the kill switch |
-| `via`      | list of addresses    | none                            | The SIDs the host's internet traffic visits, an exit's egress segment last                                               |
-| `inbound`  | list of services     | none                            | Under `"none"`, the services on the uplink's addresses that answer beyond the LAN, on flows opened to them               |
-| `lan`      | list of prefixes     | none                            | Under `"none"`, the parts of connected networks beyond the private and link-local ranges that count as LAN               |
+| Key        | Value                | Default                         | Meaning                                                                                                                                                                  |
+| ---------- | -------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `forward`  | list of names        | none                            | Links whose forwarded traffic follows the mode as the host's does                                                                                                        |
+| `fallback` | `"uplink"`, `"none"` | `"uplink"`, `"none"` with `via` | Where the host's traffic that no route of the mesh takes leaves, what only a default would carry with `via` while the path is down among it. `"none"` is the kill switch |
+| `via`      | list of addresses    | none                            | The SIDs the host's internet traffic visits, an exit's egress segment last                                                                                               |
+| `inbound`  | list of services     | none                            | Under `"none"`, the services on the uplink's addresses that answer beyond the LAN, on flows opened to them                                                               |
+| `lan`      | list of prefixes     | none                            | Under `"none"`, the parts of connected networks beyond the private and link-local ranges that count as LAN                                                               |
 
 - `fallback = "uplink"` sends the host's traffic by its own default wherever the
   mesh's table holds none. `"none"` writes

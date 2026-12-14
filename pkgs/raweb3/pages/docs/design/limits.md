@@ -792,6 +792,45 @@ included. [The checks at the mesh's edge](../routing.md#transit) judge a
 packet's source by answers they may keep until the first read that begins after
 the write of the change completes.
 
+The kernel's table is not the mesh's.
+[What a send with no source meets](../routing.md#a-send-with-no-source-in-mode-2)
+there, and which routes
+[stay out of it](../routing.md#a-source-holding-the-unspecified-address), are
+the reconciler's, and
+[the protocol deviations](protocol-deviations.md#source-specific-routes-in-the-kernel)
+say where the two differ.
+
+An ICMPv6 error this host sends about a packet it forwards
+[has no source yet](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/net/ipv6/icmp.c#L746-L765)
+either where the route it takes has a preferred source. So in mode 2 on Linux a
+node forwarding between its uplink and a LAN outside the mesh sends its time
+exceeded and packet too big about a packet from beyond the uplink into the tun,
+where no route of main longer than `/0` holds the remote. The error quotes the
+start of that packet, and the exit has no flow to match it to, so path MTU
+discovery and traceroute toward that LAN's hosts fail. This stands until a
+router in use takes a mesh exit and forwards for such a LAN, or a flow stalled
+this way is reported.
+
+Linux records a smaller path MTU on
+[the route it finds from the quoted packet's source](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/net/ipv6/route.c#L3015-L3033),
+the learned default. In mode 2 a UDP socket bound to no address, connected or
+not, sends by
+[the route for a send with no source](../routing.md#a-send-with-no-source-in-mode-2)
+instead. It goes on sending datagrams the path does not carry, and each is
+dropped and answered with Packet Too Big, where a socket bound to an address of
+the tun fits from the second datagram on. A connected socket reads `EMSGSIZE`,
+"Message too long", from the send after each answer, and an unconnected one
+reads nothing. With [`link.mtu`](../path-mtu.md) at what the path carries, which
+a reload applies, the host cuts such datagrams itself. A TCP connection
+[looks its route up again from its address](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/net/ipv6/tcp_ipv6.c#L361-L374)
+and fits from then on. It loses the segments in flight, and Linux 6.1 and 6.18
+can lose a lone one twice, one retransmission timeout apart. Each later
+connection from a socket bound to no address loses its own first segments again.
+An MTU on the route would hold every such connection to the narrowest path, so
+the reconciler writes none. This stands until an application whose datagrams are
+lost this way is reported, or Linux records the answer where such a socket's
+next send reads it.
+
 ## The tun device
 
 **The daemon does not manage the tun device's address or routes unless you ask
