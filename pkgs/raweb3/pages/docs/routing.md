@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-14
+updated: 2026-12-15
 order: 45
 ---
 
@@ -62,12 +62,11 @@ session that has just left. The status warning, unlike the event, names only
 live sessions. See [Events](development/debug.md#events).
 
 The router id is random. The speaker keeps it in the state directory
-(`--state-dir`) together with a limit on the seqnos it has sent. If each needed
-limit is saved and the state file stays readable and names this node, a restart
-keeps that router id and starts past every seqno the last run sent. A file
-naming another node draws a new router id instead. If saving the limit fails,
-the speaker logs and records the failure but still advances its seqno. A crash
-before a successful save may restart with a seqno it already sent.
+(`--state-dir`) together with a limit on the seqnos it sends. While the state
+file stays readable, names this node and can be synced, a restart keeps that
+router id and resumes behind no seqno the last run sent. Any other file draws a
+new router id instead. A limit that cannot be saved holds the seqno back, as
+[the state directory](service.md#the-state-directory) describes.
 
 ## Link cost
 
@@ -86,7 +85,13 @@ between them. Each new sample moves the smoothed round trip 16.4 percent of the
 way toward it. A neighbor that timestamps its Hellos but whose link has no
 usable sample, before the first or after the last expired, takes the whole
 penalty until one comes, and a neighbor whose Hellos carry no timestamps takes
-none. This node adds the penalty to its own cost of the link and does not
+none. The smoothed round trip goes with a neighbor that goes down, one whose
+Hello comes back after its hold ran out, and one that restarted, as
+[RFC 8966 Appendix A.1](https://www.rfc-editor.org/rfc/rfc8966.html#appendix-A.1)
+reads a Hello whose seqno is more than 16 ahead of the one expected or behind
+it. Each is then measured afresh from its next sample, which the packet that
+brings it back can carry. No IHU sent while a neighbor is down echoes a Hello it
+sent before. This node adds the penalty to its own cost of the link and does not
 advertise it.
 
 A third part is the amount `cap.babel.cost.extra` charges the neighbor, chosen
@@ -182,7 +187,8 @@ of RFC 8966 section 3.5.1 is per origin, and an unfeasible route is never
 selected. It does not prevent a transient cross-origin forwarding cycle when
 competing origins' old advertisements remain at different relays. Such a cycle
 ends when those routes expire. For the same origin, the speaker keeps its
-feasibility distance through the last advertised update's expiry, even if a
+feasibility distance for 3 minutes after it last advertised the prefix, and
+through the last advertised update's expiry where that comes later, even if a
 retraction is lost or a reload shortens the update interval.
 
 Selection has hysteresis (RFC 8966 Appendix A.3) with a time constant of 3 Hello
@@ -222,11 +228,15 @@ interval, and one that falls inside that time goes out at its end.
 
 Every seqno request that asks past this node's own seqno before the next update
 is built shares 1 raise, which that update carries for each prefix asked about.
-The node's other prefixes carry the new seqno in the next full update, and the
-full update a start sends at once carries the seqno it raised. This bounds a
-burst of requests, not a steady requester: a neighbor that asks once a second
-raises the seqno about once a second. A new session is sent the full update at
-once, and the other neighbors are not.
+Where the seqno has reached the limit in the
+[state file](service.md#the-state-directory), the raise waits for a save: the
+next update goes out at the old seqno, and the whole table at the raised one
+once a save returns. The node's other prefixes carry the new seqno in the next
+full update, and the full update a start sends at once carries the seqno it
+raised. A steady requester raises the seqno at most once an update interval, as
+[the deviations page](design/protocol-deviations.md#request-driven-seqno-raises)
+says. A new session is sent the full update at once, and the other neighbors are
+not.
 
 | Limit                                  | Value |
 | -------------------------------------- | ----- |
@@ -2545,6 +2555,8 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `babel neighbor up`, `babel neighbor down`                                                                                                                     | info  | a neighbor comes up or goes down                                                                                                                                                                                                                                                                                |
 | `babel route installed`                                                                                                                                        | info  | a route is selected                                                                                                                                                                                                                                                                                             |
 | `babel route retracted`                                                                                                                                        | info  | a route is held unreachable                                                                                                                                                                                                                                                                                     |
+| `babel seqno limit not saved, so this node raises its seqno no further than the limit before it`                                                               | warn  | a write of `babel.json` failed, with the `limit` it was for, the `seqno` in use and `err`                                                                                                                                                                                                                       |
+| `babel dropped log lines that waited behind a slow log`                                                                                                        | warn  | the log took no line for so long that the speaker's lines filled [their queue](design/limits.md#babel-1), with how many were `dropped`, after the ones that waited                                                                                                                                              |
 | `kernel reconciler started`                                                                                                                                    | info  | the reconciler starts, naming where it writes                                                                                                                                                                                                                                                                   |
 | `kernel routes reconciled`                                                                                                                                     | info  | a pass added or removed a route                                                                                                                                                                                                                                                                                 |
 | `kernel changed the endpoints it cuts out of the mesh's routes or the routes it scopes beneath the host's`                                                     | info  | on macOS, a pass began or stopped cutting an address out or scoping a route beneath the host's, with `cut`, `restored`, `scoped` and `unscoped`, once for each change                                                                                                                                           |

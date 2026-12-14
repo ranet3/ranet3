@@ -440,11 +440,14 @@ The duration flags take the
   that keeps it off through a restart and whether the flag is there, and the
   last move between up and down with its cause, a request or the flag at start.
   Where the flag and the node disagree, it says what a restart would do. It also
-  shows the node's Babel router id and seqno, with the state file a restart
-  starts them from and the seqno limit the file holds, read when the view is
-  asked for. A router id the file does not hold is one a restart would not keep,
-  and a seqno past the limit, as a failed save leaves one, is one a restart
-  could send again.
+  shows the node's Babel router id, with the state file that holds it or why a
+  restart would not keep it, and the seqno with 2 limits. The one in force is
+  the one the seqno rises no further than until a later limit is saved. The one
+  in the file is read when the view is asked for. They differ where a save
+  failed after its write landed or another copy was put in the file's place, and
+  a seqno past the file's limit is named as past it. The view does not say where
+  a restart would resume, which takes a sync and a save that can fail, as
+  [the state directory](../service.md#the-state-directory) describes.
 - `debug events [-f] [--kind K]... [--peer P] [--since 5m] [--for 30s]` prints
   the events the daemon has recorded and exits, or with `-f` goes on printing
   the ones after them until `--for` has passed. `--kind`, given up to 16 times,
@@ -1196,21 +1199,24 @@ rose back, as [segment routing](../segment-routing.md) describes.
 
 A `babel.seqno.requested` names the neighbor that sent the request as its peer
 and carries the `route` asked about, the seqno it `asked` for, the node's own
-`seqno` when it arrived and whether it `raised` that seqno. A request raises it
-only where it asks past the seqno of a prefix this node originates, and every
-such request before the next update is built shares 1 raise, as
-[route selection](../routing.md#route-selection) says. A `babel.seqno.raised`
-carries its `cause`, `start` or `request`, with the neighbor of the first
-request it answers as its peer, the seqno it went `from` and `to`, and where a
-state file is kept the seqno `limit` the speaker last saved, which a restart
-starts past. The raise a process makes as it starts carries the `router_id` as
-well, and `drawn` where that router id is a new one, saying why:
-`no state file`, `the state file names example/alpha` for a file another node
-wrote, or `the state file is unreadable`. The run of the speaker after
-`ranet3 up` makes a raise with `cause=start` of its own. A `babel.state.unsaved`
-carries the `limit` the speaker could not save, the `seqno` in use and the
-`err`, and the seqno rises all the same. A `babel.state.unreadable` carries the
-state `file` and the `err`, and the node starts under a new router id from
+`seqno` when it arrived and, as `raised`, whether a raise answers it. A request
+gets one only where it asks past the seqno of a prefix this node originates, and
+every such request before the next update is built shares 1 raise, as
+[route selection](../routing.md#route-selection) says. At the limit in the state
+file the raise waits for a save, so a request with `raised=true` can be followed
+by an update at the old seqno, and the `babel.seqno.raised` event comes once the
+raise is made. A `babel.seqno.raised` carries its `cause`, `start` or `request`,
+with the neighbor of the first request it answers as its peer, the seqno it went
+`from` and `to`, and where a state file is kept the seqno `limit` in force, past
+which no seqno goes out before a later one is saved. The raise a process makes
+as it starts carries the `router_id` as well, and `drawn` where that router id
+is a new one, saying why: `no state file`, `the state file names example/alpha`
+for a file another node wrote, `the state file is unreadable`, or
+`the state file did not sync`. The run of the speaker after `ranet3 up` makes a
+raise with `cause=start` of its own. A `babel.state.unsaved` carries the `limit`
+the speaker could not save, the `seqno` in use and the `err`, and the seqno
+rises no further than the limit before it. A `babel.state.unreadable` carries
+the state `file` and the `err`, and the node starts under a new router id from
 seqno 1.
 
 An `ike.id.resolved` is recorded by each end of a handshake under the session's

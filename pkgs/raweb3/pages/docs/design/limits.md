@@ -934,6 +934,42 @@ reading. Local prefixes take precedence even after a router id change. Remote
 Hello, IHU, and Update expiration is scheduled independently of local send
 intervals.
 
+No log line and no file is written under the mutex. The speaker's log lines wait
+in a queue for 1 writer, which keeps their order, and a seqno limit is saved
+beside the speaker's work, so neither a slow log nor a slow disk holds up the
+Hellos, the updates or the packets it reads. A line said while the queue is full
+is dropped and counted in `ranet3_babel_log_dropped_total`, which
+[the metrics](../metrics.md) serve while the log still takes no line. The routes
+a full route table or a full source table refuses are counted there too, so a
+dropped warning leaves its count. When the speaker stops, it waits up to 1
+second for the lines still in the queue, and a process that exits after that
+loses those still waiting.
+
+A missed Multicast Hello reruns selection for the whole table, as
+[RFC 8966 section 3.4.1](https://www.rfc-editor.org/rfc/rfc8966.html#section-3.4.1)
+asks. A pass counts every Hello missed by then in one step, and the misses wake
+one no sooner than a quarter of this node's Hello interval after the last pass,
+and no sooner than 25 ms after it where that is longer, however short the
+interval the neighbor names. That is at most 1 pass a second at the defaults and
+40 at the shortest intervals, and the cost trails the misses by up to that long.
+Once the neighbor's last 16 Hellos are all missed ones, another miss changes
+nothing, and none wakes the speaker however long the neighbor's Unicast Hellos
+keep it up. With `cap.babel.quality` at `"etx"` the link's cost is infinite by
+then. At `"none"` the cost is not adjusted for loss, so no miss moves it: it is
+still the cost the neighbor reports, the round-trip penalty and the configured
+extra.
+
+A wildcard retraction,
+[RFC 8966 section 4.6.9](https://www.rfc-editor.org/rfc/rfc8966.html#section-4.6.9),
+reads the whole table the first time. The neighbor's next one reads only the
+prefixes it sent up to 128 finite updates for in between, and passes over the
+routes that are retracted already. One after 129 finite updates or more reads
+the whole table again. A packet of the 1232 octets this node sends holds fewer
+updates than that, so one that alternates updates and wildcard retractions has
+the table read once at most. A neighbor's packet cut into fragments is put back
+together up to 65,535 octets, and it has the table read once more for each
+wildcard retraction behind 129 finite updates or more.
+
 When a neighbor comes up, a node sends it a Hello at once and asks it for its
 whole table with a wildcard Route Request, which
 [RFC 8966 section 3.8.2](https://www.rfc-editor.org/rfc/rfc8966.html#section-3.8.2)
@@ -1586,15 +1622,19 @@ counts, and is answered with `INVALID_SYNTAX`.
 
 ### Babel
 
-| Limit                                  | Value                                   | Past it                                                        |
-| -------------------------------------- | --------------------------------------- | -------------------------------------------------------------- |
-| Route table and own keys with an offer | 16,384 destination and source pairs     | A route or offer for a new pair is refused, with a warning     |
-| Source table                           | 65,536 entries                          | Taken as a retraction, see [why](protocol-deviations.md#babel) |
-| Origins of 1 prefix                    | 1,024, of which 256 through 1 neighbor  | The same                                                       |
-| Source entries through 1 neighbor      | 8,192                                   | The same                                                       |
-| Control packets queued for 1 neighbor  | 256                                     | A periodic update that needs more packets is cut short         |
-| Full dumps for wildcard Route Requests | 1 per update interval for each neighbor | A further wildcard request within the interval goes unanswered |
-| Seqno requests tracked                 | 4,096, of which 1,024 from 1 neighbor   | A request past either cap is not forwarded                     |
+| Limit                                   | Value                                   | Past it                                                        |
+| --------------------------------------- | --------------------------------------- | -------------------------------------------------------------- |
+| Route table and own keys with an offer  | 16,384 destination and source pairs     | A route or offer for a new pair is refused, with a warning     |
+| Source table                            | 65,536 entries                          | Taken as a retraction, see [why](protocol-deviations.md#babel) |
+| Origins of 1 prefix                     | 1,024, of which 256 through 1 neighbor  | The same                                                       |
+| Source entries through 1 neighbor       | 8,192                                   | The same                                                       |
+| Control packets queued for 1 neighbor   | 256                                     | A periodic update that needs more packets is cut short         |
+| Full dumps for wildcard Route Requests  | 1 per update interval for each neighbor | A further wildcard request within the interval goes unanswered |
+| Seqno requests tracked                  | 4,096, of which 1,024 from 1 neighbor   | A request past either cap is not forwarded                     |
+| Updates between 2 wildcard retractions  | 128 finite ones from 1 neighbor         | The second one reads the whole table                           |
+| Passes for missed Multicast Hellos      | 4 per own Hello interval, 40 a second   | A further miss is counted at the next pass                     |
+| Log lines behind a slow log             | 4,096, and as many being written        | A line is dropped, and a warning and a metric count them       |
+| Wait for log lines as the speaker stops | 1 second                                | A process that exits loses the lines still waiting             |
 
 The queue's 256 packets carry about 9,700 prefixes of length 64 from distinct
 origins, and more when prefixes share an origin. A larger table walks its routes

@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-12-13
+updated: 2026-12-15
 order: 40
 ---
 
@@ -251,39 +251,58 @@ limit, at mode 0600:
 }
 ```
 
-The limit stays ahead of every seqno the node has sent. Before the speaker uses
-a seqno past the limit, it saves a new limit 256 past that seqno. The save
-writes the whole file beside its name, syncs it, renames it into place and then
-syncs the directory. A start resumes one past the limit the file holds. A crash
-at any point of a write leaves the old limit or the new one, and either is ahead
-of every seqno sent.
+The limit is never behind a seqno the node has sent. With fewer than 128 seqnos
+left before it, the speaker saves a new one 256 past the seqno in use, and sends
+no seqno past the old limit until that save has returned. The save writes the
+whole file beside its name, syncs it, renames it into place and then syncs the
+directory, while the speaker goes on sending Hellos and routes. A crash at any
+point of a write leaves the old limit or the new one, and neither is behind a
+seqno sent. A write whose directory sync fails has failed, and the node sends no
+seqno past the old limit, but a restart reads the new one while a power loss can
+still bring the old one back. A start therefore syncs the file and its directory
+before it takes the limit, and then resumes one past it.
 
-A file that is missing, names another node or is unreadable costs the router id
-and nothing else. A disk image or a backup taken from another node holds a file
-that names that node. A file is unreadable when it cannot be read or parsed,
-such as one that names a field twice, in another case or other than those above,
-or holds a string that is not valid UTF-8. In each case the node starts under a
-new router id at seqno 1, and its first write replaces the file. The start's
-`babel.seqno.raised` event says why the router id is new, and the log gives the
-reason too where the file names another node or is unreadable. An unreadable
-file also records a `babel.state.unreadable` event.
+A file that is missing, names another node, is unreadable or cannot be synced
+costs the router id and nothing else. A disk image or a backup taken from
+another node holds a file that names that node. A file is unreadable when it
+cannot be read or parsed, such as one that names a field twice, in another case
+or other than those above, or holds a string that is not valid UTF-8. In each
+case the node starts under a new router id at seqno 1, and its first write
+replaces the file. The rest of the mesh then takes the node's routes from a new
+origin, as from a node that never ran, and the process that started fresh sends
+nothing under the router id the file named. Where the file could not be synced,
+a power loss can bring back the copy of it last synced. The start after that
+takes the old router id again and resumes one past the limit in that copy, which
+is behind no seqno sent under it. The start's `babel.seqno.raised` event says
+why the router id is new, and the log gives the reason too where the file names
+another node, is unreadable or cannot be synced. An unreadable file also records
+a `babel.state.unreadable` event.
 
-A write that fails is logged and recorded as a `babel.state.unsaved` event, and
-the node still raises its seqno when a neighbor asks for a newer one. A crash
-before a later write succeeds can then resume at a seqno the node has already
-sent. A node that holds this node's routes at a newer seqno finds the new routes
-unfeasible. They stay unfeasible until seqno requests raise this node's seqno
-past it, or until the source entry there expires, 3 minutes after its last
-update.
+A write that fails is logged and recorded as a `babel.state.unsaved` event. The
+node then raises its seqno up to the last limit it saved and no further, so a
+restart still resumes behind no seqno it sent. A start that cannot write the
+file sends the limit it found there rather than the seqno after it. A start
+under a new router id has the 256 seqnos after its first whatever the write
+does, since a restart that finds no limit for that router id draws another.
+
+At the limit, whether the write failed or the disk has yet to answer, the node's
+routes go out at the seqno they have, and a neighbor that asked for a newer one
+waits. The node tries a failed write again about an update interval after the
+last try, whatever its neighbors send. Once it succeeds, the whole table goes
+out at the raised seqno.
 
 A start from an older copy of the node's own state directory, such as a snapshot
-rollback or a backup restore, can resume at seqnos the node has already sent as
-well. Its routes are then unfeasible for up to 3 minutes wherever a far node
-holds a newer source entry. Removing `babel.json` before such a start costs the
-router id alone, as a missing file does.
+rollback or a backup restore, can resume at seqnos the node has already sent. A
+node that holds this node's routes at a newer seqno finds the new ones
+unfeasible. They stay unfeasible until seqno requests raise this node's seqno
+past it, or until that node drops the feasibility distance it keeps for them, 3
+minutes or more after it last advertised them, as
+[route selection](routing.md#route-selection) describes. Removing `babel.json`
+before such a start costs the router id alone, as a missing file does.
 
-The `ranet3 debug updown` command shows the router id, the seqno and the limit
-the file holds, as [debugging](development/debug.md#commands) describes.
+The `ranet3 debug updown` command shows the router id, the seqno, the limit in
+force and the one the file holds, as [debugging](development/debug.md#commands)
+describes.
 
 ## What a switch does
 
