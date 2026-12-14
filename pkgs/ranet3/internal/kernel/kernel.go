@@ -31,7 +31,8 @@
 // Installation asks for the route exclusively, so a key another writer already
 // holds in that table is left alone and reported once rather than taken
 // over. A replace compares neither rtm_protocol nor the route type, so it
-// would take the route another writer holds at that key. Give the reconciler a
+// would take the route another writer holds at that key, and the reconciler
+// makes one for its own route from ::/128 alone (replaceRoute). Give it a
 // table no other daemon writes all the same, or the routes it declines to
 // fight over are routes the mesh wanted.
 //
@@ -53,6 +54,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/netip"
@@ -426,6 +428,9 @@ type Route struct {
 	// coverDefaults). It is scoped only beneath a route of the host's, as row
 	// L6, and a dump reads it back only for a member this process installed.
 	Cover bool
+	// Prefsrc is RTA_PREFSRC, the source the kernel gives a send with none yet
+	// that leaves by the route. Only an unsourcedDefault carries one.
+	Prefsrc netip.Addr
 }
 
 func (r Route) String() string {
@@ -438,6 +443,9 @@ func (r Route) String() string {
 	}
 	if r.Cover {
 		kind = " cover"
+	}
+	if r.Prefsrc.IsValid() {
+		kind += " src " + r.Prefsrc.String()
 	}
 	if r.Source.IsValid() {
 		return fmt.Sprintf("%s from %s metric %d%s", r.Destination, r.Source, r.Metric, kind)
@@ -718,11 +726,16 @@ type Reconciler struct {
 	warnedConnected warnOnce[netip.Prefix]
 	// bare is each family the tun held no address of at the last listing,
 	// which a covering platform skips the routes of, tun the addresses it held
-	// there, whoever wrote them, and unlisted says the listings since have
-	// failed where no other step asked for one
+	// there, whoever wrote them, assigned those of them the pass under way
+	// added, and unlisted says the listings since have failed where no other
+	// step asked for one
 	bare     []Family
 	tun      []netip.Prefix
+	assigned []netip.Prefix
 	unlisted bool
+	// pickable is each address the last pass could name as the unsourced
+	// default's preferred source, the one it names first (pickPreferred)
+	pickable []netip.Addr
 	// warned is the routes reported as unrepresentable, a window ending with
 	// each snapshot
 	warned warnOnce[Route]
@@ -749,17 +762,19 @@ type Reconciler struct {
 	pathVerdict  string
 	pathReported *PathStatus
 
-	// rules, keyer, rewriter, sw, fib and custody are the platform's optional
-	// halves, set by use with plat: nil where it has no policy engine, writes
-	// no hold apart from the tun, keeps a route at an address of the tun's as
-	// written, writes no kill switch, judges no lookup by the route it ends at,
-	// and keeps no evidence of which entry at an address its own request made
+	// rules, keyer, rewriter, sw, fib, custody and sourcer are the platform's
+	// optional halves, set by use with plat: nil where it has no policy engine,
+	// writes no hold apart from the tun, keeps a route at an address of the
+	// tun's as written, writes no kill switch, judges no lookup by the route it
+	// ends at, keeps no evidence of which entry at an address its own request
+	// made, and keys no route by its source
 	rules    ruler
 	keyer    holdKeyer
 	rewriter ownRewriter
 	sw       switcher
 	fib      fibLooker
 	custody  custodian
+	sourcer  sourcer
 	// look is the platform's lookups, nil where it answers none, also set by
 	// use. lookups holds what the last pass whose batch answered found,
 	// lookFailed whether the last batch failed, and installed what the kernel
@@ -770,9 +785,9 @@ type Reconciler struct {
 	lookFailed bool
 	installed  map[Route]bool
 
-	// unanswered is each route add the kernel answered with an error since the
-	// last route listing that read the kernel, which may have landed. It
-	// belongs to the reconcile goroutine.
+	// unanswered is each route add or replace the kernel answered with an error
+	// since the last route listing that read the kernel, which may have landed.
+	// It belongs to the reconcile goroutine.
 	unanswered []Route
 	// routesListed says the route step of the pass under way listed the kernel's routes, so installed is this pass's own reading,
 	// and wanted is the routes that step was handed
@@ -1137,6 +1152,7 @@ func (r *Reconciler) use(plat platform) {
 	r.rewriter, _ = plat.(ownRewriter)
 	r.sw, _ = plat.(switcher)
 	r.custody, _ = plat.(custodian)
+	r.sourcer, _ = plat.(sourcer)
 }
 
 // Where names the space this reconciler owns, for an operator reading a log
@@ -1806,6 +1822,13 @@ func (r *Reconciler) reconcile() (err error) {
 	// under fallback = "none" a pass that cannot list the rules puts the refusing ones in all the same, ahead of those writes
 	r.refuseBlind(rules)
 	held, listed, addressErr := r.applyAddresses()
+	if !listed && addressErr == nil && r.snapshotReadsTun(snapshot) {
+		held, listed = r.listTun()
+	}
+	// a pass that cannot list the tun keeps the last listing's, as the cover's families stand
+	if listed {
+		r.bare, r.tun = bareFamilies(held), held
+	}
 	// modes 2 and 3 cannot tell which families the tun holds an overlay address of without the listing, so the last pass's mode stands
 	// the address step's error has the pass retried
 	judged := r.table.Mode() == nil || listed
@@ -1831,10 +1854,6 @@ func (r *Reconciler) reconcile() (err error) {
 		if err := retire.retireSourced(r, sourcedDesired, rules != nil && (rules.staging || slices.ContainsFunc(rules.rules, isDownRule))); err != nil {
 			return err
 		}
-	}
-	// a pass that cannot list the tun keeps the last listing's, as the cover's families stand
-	if listed {
-		r.bare, r.tun = bareFamilies(held), held
 	}
 	if exit.fallback {
 		exit.own = thrown(desired)
@@ -2283,6 +2302,26 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 	exposes := func(route Route) bool {
 		return !route.Scoped && slices.ContainsFunc(open, route.Destination.Overlaps)
 	}
+	// rewritten at its key, so no lookup finds the key empty between a delete
+	// and an add
+	if at, old := slices.IndexFunc(add, isUnsourcedDefault), slices.IndexFunc(del, isUnsourcedDefault); at >= 0 && old >= 0 {
+		route := add[at]
+		if err := r.sourcer.replaceRoute(route); err != nil {
+			errs = append(errs, fmt.Errorf("replace route %s: %w", route, err))
+			r.unanswered = append(r.unanswered, route)
+			// gone since the listing, so counted as a delete that finds none is
+			if errors.Is(err, fs.ErrNotExist) {
+				delete(held, del[old])
+				removed++
+			}
+		} else {
+			delete(held, del[old])
+			held[route] = true
+			added++
+			removed++
+		}
+		add, del = slices.Delete(add, at, at+1), slices.Delete(del, old, old+1)
+	}
 	var late []Route
 	for _, route := range del {
 		if holdBack(route, true) || exposes(route) {
@@ -2553,6 +2592,8 @@ func (r *Reconciler) projected(snapshot []sadr.Route[*netstack.Peer], network pa
 	// Only explicit wildcard sources can alias an unsourced kernel key.
 	// Allocate their index lazily, keeping ordinary source-free passes unchanged.
 	var wildcards map[netip.Prefix]int
+	// rootSources is each source of a learned ::/0 mode 2 installs
+	var rootSources []netip.Prefix
 	for _, entry := range snapshot {
 		// the host's kernel holds every address cap.table assigns as one of its
 		// own already, so the mirror copies no entry for one this node does not
@@ -2622,10 +2663,25 @@ func (r *Reconciler) projected(snapshot []sadr.Route[*netstack.Peer], network pa
 			if policy && !sourced && source.Bits() > 0 && !counts {
 				continue
 			}
+			if r.leavesOut(source, destination) {
+				if r.warned.mark(Route{Destination: destination, Source: source}) {
+					slog.Warn("kernel is not installing a route whose source holds the unspecified address but not every IPv6 address of the tun",
+						"destination", destination, "source", source,
+						"detail", "the traffic it would carry goes where the routes that stand and any kill switch send it")
+				}
+				continue
+			}
 			if source.Bits() > 0 {
 				route.Source = source
 			}
-			if source.Bits() == 0 && wildcards == nil {
+			switch {
+			case source.Bits() == 0 || !counts || r.table.Mode() == nil:
+			case r.sourcer != nil && destination.Bits() == 0:
+				rootSources = append(rootSources, source)
+			case r.sourcer == nil && r.ownsAddressIn(source):
+				route.Source = netip.Prefix{}
+			}
+			if !route.Source.IsValid() && wildcards == nil {
 				wildcards = make(map[netip.Prefix]int)
 				for i, held := range out {
 					if held.Destination.Addr().Is6() && !held.Source.IsValid() {
@@ -2651,6 +2707,13 @@ func (r *Reconciler) projected(snapshot []sadr.Route[*netstack.Peer], network pa
 		return out
 	}
 	r.warned.end()
+	r.pickable = nil
+	if r.sourcer != nil {
+		r.pickable = r.pickPreferred(rootSources)
+	}
+	if len(r.pickable) > 0 {
+		out = append(out, unsourcedDefault(r.pickable[0]))
+	}
 	if policy || apart {
 		out = r.overlayHolds(out, network.carved)
 	}
@@ -2870,6 +2933,28 @@ func compareSourceSpecificity(a, b netip.Prefix) int {
 	return cmp.Or(cmp.Compare(b.Bits(), a.Bits()), a.Addr().Compare(b.Addr()))
 }
 
+// listTun is the tun's addresses where the address step read none and a route
+// asks for them. A listing that fails fails no pass.
+func (r *Reconciler) listTun() (tun []netip.Prefix, listed bool) {
+	tun, err := r.plat.Addrs()
+	if err != nil {
+		r.warnUnlisted(err)
+		return nil, false
+	}
+	r.unlisted = false
+	return tun, true
+}
+
+// warnUnlisted logs a listing that no address of cap.table's asked for, once
+// until one answers
+func (r *Reconciler) warnUnlisted(err error) {
+	if !r.unlisted {
+		slog.Warn("kernel could not list the tun's addresses, so it keeps what the last listing found",
+			"interface", r.rt.Interface, "err", err)
+	}
+	r.unlisted = true
+}
+
 // applyAddresses brings the link to the configured addresses. The only ones it
 // removes are recorded in owned: an address on the link that is not configured
 // and not recorded belongs to somebody else. It returns the link's addresses
@@ -2877,8 +2962,9 @@ func compareSourceSpecificity(a, b netip.Prefix) int {
 // them: modes 2 and 3, and every pass on a covering platform, which skips a
 // route of a family the link holds no address of, read them even where
 // cap.table assigns nothing. A listing that serves the covering platform's
-// read alone fails no pass, and is logged once per run of failures.
+// read alone fails no pass (warnUnlisted).
 func (r *Reconciler) applyAddresses() (tun []netip.Prefix, listed bool, err error) {
+	r.assigned = nil
 	_, covering := r.plat.(coverer)
 	bareOnly := len(r.addresses) == 0 && len(r.owned) == 0 && r.table.Mode() == nil
 	if bareOnly && !covering {
@@ -2886,11 +2972,7 @@ func (r *Reconciler) applyAddresses() (tun []netip.Prefix, listed bool, err erro
 	}
 	actual, err := r.plat.Addrs()
 	if err != nil && bareOnly {
-		if !r.unlisted {
-			slog.Warn("kernel could not list the tun's addresses, so it keeps the families the last listing found without one",
-				"interface", r.rt.Interface, "err", err)
-		}
-		r.unlisted = true
+		r.warnUnlisted(err)
 		return nil, false, nil
 	}
 	if err != nil {
@@ -2945,7 +3027,6 @@ func (r *Reconciler) applyAddresses() (tun []netip.Prefix, listed bool, err erro
 				"interface", r.rt.Interface, "address", prefix, "class", class.From, "fix", "delete the address")
 		}
 	}
-	var added []netip.Prefix
 	for _, prefix := range r.addresses {
 		if have[prefix] {
 			continue
@@ -2967,7 +3048,7 @@ func (r *Reconciler) applyAddresses() (tun []netip.Prefix, listed bool, err erro
 			continue
 		}
 		r.changed = true
-		added = append(added, prefix)
+		r.assigned = append(r.assigned, prefix)
 		// the platform holds no evidence that its own request created the entry, which stays whoever's it is
 		if r.custody != nil && !r.custody.claimed(prefix) {
 			if r.warnedAddrs.mark(prefix) {
@@ -2992,7 +3073,7 @@ func (r *Reconciler) applyAddresses() (tun []netip.Prefix, listed bool, err erro
 	tun = slices.DeleteFunc(slices.Clone(actual), func(prefix netip.Prefix) bool {
 		return slices.Contains(removed, prefix) || slices.Contains(gone, prefix)
 	})
-	return append(tun, added...), true, errors.Join(errs...)
+	return append(tun, r.assigned...), true, errors.Join(errs...)
 }
 
 // mendDownSet lists the rules once more after the last withdrawal for cause,

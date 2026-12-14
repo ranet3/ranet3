@@ -8,18 +8,21 @@ package kernel
 import (
 	"cmp"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
 	"net/netip"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"hegel.dev/go/hegel"
 
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/internal/pbt"
+	"ranet3.com/pkgs/ranet3/sadr"
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
@@ -30,6 +33,8 @@ type fibRoute struct {
 	// device is the link a unicast route leaves by, empty for a throw or an unreachable route
 	device             string
 	throw, unreachable bool
+	// prefsrc is the source a send of the host's own with none yet takes from the route
+	prefsrc netip.Addr
 }
 
 // fibPacket is one lookup: a packet's source, its destination, its mark and the
@@ -112,6 +117,12 @@ func matches(rule Rule, p fibPacket) bool {
 // unicast route ends it unless its length is at or under the rule's suppress
 // length. It answers the device, "unreachable", or "none" past the last rule.
 func (f fib) walk(p fibPacket) string {
+	device, _ := f.walkRoute(p)
+	return device
+}
+
+// walkRoute is walk with the route that ends the walk on a device
+func (f fib) walkRoute(p fibPacket) (string, fibRoute) {
 	for i := 0; i < len(f.rules); i++ {
 		rule := f.rules[i]
 		if !matches(rule, p) {
@@ -126,21 +137,21 @@ func (f fib) walk(p fibPacket) string {
 		case actionNop:
 			continue
 		case actionUnreachable:
-			return "unreachable"
+			return "unreachable", fibRoute{}
 		}
 		route, ok := lookup(f.tables[rule.Table], p)
 		switch {
 		case !ok, route.throw:
 			continue
 		case route.unreachable:
-			return "unreachable"
+			return "unreachable", fibRoute{}
 		}
 		if bits, set := rule.suppress.Bits(); set && route.destination.Bits() <= bits {
 			continue
 		}
-		return route.device
+		return route.device, route
 	}
-	return "none"
+	return "none", fibRoute{}
 }
 
 // only is f with the rules keep takes
@@ -388,6 +399,15 @@ func drawInterpretedIn(t *testing.T, ht *hegel.T, mode func(*hegel.T, []schema.P
 			entries = append(entries, mirrorEntry{destination: netip.PrefixFrom(interpretedSID, 48).Masked(), value: learned})
 		}
 	}
+	// a learned IPv6 default from a source cap.table assigns the tun an address
+	// inside or outside of, outright where no path is drawn
+	if len(via) == 0 {
+		source := prefix("3fff:100::/40")
+		within := []netip.Prefix{prefix("3fff:200::/40"), source}[hegel.Draw(ht, pbt.Spanning(0, 1))]
+		address := addressIn(ht, within)
+		entries = append(entries, mirrorEntry{source: source, destination: prefix("::/0"), value: learned},
+			mirrorEntry{destination: netip.PrefixFrom(address, address.BitLen()), value: netstack.Assigned})
+	}
 	return func(unaddressed []Family) interpreted {
 		m := drawn
 		m.unaddressed = unaddressed
@@ -500,6 +520,9 @@ func interpret(t *testing.T, overlay []schema.Prefix, entries []mirrorEntry, adv
 	}
 	exit := rt.EgressSegment || slices.ContainsFunc(rt.Advertised, counts) || slices.ContainsFunc(rt.Announced, counts)
 	table := Table{}.Normalized()
+	if mode.on {
+		table = Table{}.WithMode(&ExitMode{}).Normalized()
+	}
 	// the path is up while every SID resolves to a peer from the path's source through its own /128, and capture is allowed
 	pathUp := len(via) > 0 && capture
 	if len(via) > 0 {
@@ -511,13 +534,15 @@ func interpret(t *testing.T, overlay []schema.Prefix, entries []mirrorEntry, adv
 		}
 		table = Table{}.WithMode(mode).WithPathSource(interpretedSource).Normalized()
 	}
-	reconciler := newReconciler(table, rt, nil, routes, newFakeKernel(t))
-	reconciler.capture = capture
+	slices.SortFunc(assigned, comparePrefixes)
+	reconciler := newReconciler(table, rt, assigned, routes, &sourcingKernel{fakeKernel: newFakeKernel(t)})
+	// the tun's listing holds each address cap.table assigns
+	reconciler.capture, reconciler.tun = capture, assigned
 	snapshot := routes.Snapshot()
 	ordinary := netstack.NewRouteTable()
 	ordinary.SetOverlay(overlay)
 	for _, entry := range snapshot {
-		if entry.Source.Bits() > 0 && !counts(entry.Destination) {
+		if entry.Source.Bits() > 0 && !counts(entry.Destination) || leftOut(entry, assigned) {
 			continue
 		}
 		ordinary.Set(entry.Source, entry.Destination, entry.Value)
@@ -543,7 +568,7 @@ func interpret(t *testing.T, overlay []schema.Prefix, entries []mirrorEntry, adv
 		tables[DefaultTable] = append(tables[DefaultTable], fibRoute{
 			destination: route.Destination, source: route.Source, metric: route.Metric,
 			device: map[bool]string{false: tunDevice, true: ""}[route.Throw || route.Unreachable],
-			throw:  route.Throw, unreachable: route.Unreachable,
+			throw:  route.Throw, unreachable: route.Unreachable, prefsrc: route.Prefsrc,
 		})
 	}
 	host.tables = tables
@@ -551,6 +576,26 @@ func interpret(t *testing.T, overlay []schema.Prefix, entries []mirrorEntry, adv
 	slices.SortStableFunc(kernel.rules, func(a, b Rule) int { return cmp.Compare(a.Priority, b.Priority) })
 	return interpreted{routes: routes, ordinary: ordinary, rt: rt, capture: capture, exit: exit, own: own, sources: sources, assigned: assigned, host: host, kernel: kernel, desired: desired, mode: mode,
 		via: len(via) > 0, pathUp: pathUp}
+}
+
+// leftOut is a learned ::/0 whose source, longer than ::/0, holds the
+// unspecified address but not every IPv6 address of assigned, the tun's, or
+// where it holds none
+func leftOut(entry sadr.Route[*netstack.Peer], assigned []netip.Prefix) bool {
+	if entry.Destination.Bits() != 0 || entry.Source.Bits() <= 0 || !entry.Source.Contains(netip.IPv6Unspecified()) {
+		return false
+	}
+	inside, outside := 0, 0
+	for _, address := range assigned {
+		switch {
+		case address.Addr().Is4() || address.Addr().IsLinkLocalUnicast():
+		case entry.Source.Contains(address.Addr()):
+			inside++
+		default:
+			outside++
+		}
+	}
+	return inside == 0 || outside > 0
 }
 
 // links is every link of v's network, both families'
@@ -954,6 +999,303 @@ func TestRuleWalkSendsEveryPacketWhereTheRulesSay(t *testing.T) {
 			}
 		}
 	})
+}
+
+// sourcingKernel is the fake holding routes as linux's table does: one route a
+// key whatever its preferred source, which it refuses where the link does not
+// hold the address or took it since the last listing, as linux refuses a
+// tentative one, drops where the address leaves, and rewrites in place
+type sourcingKernel struct {
+	*fakeKernel
+	fresh    map[netip.Addr]bool
+	replaced int
+	// vanishes has a route leave ahead of its replace, as another program takes it
+	vanishes bool
+}
+
+// errInvalidSource is linux's answer to a preferred source it cannot use
+var errInvalidSource = errors.New("invalid source address")
+
+func (k *sourcingKernel) AddAddr(address netip.Prefix) error {
+	if err := k.fakeKernel.AddAddr(address); err != nil {
+		return err
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.fresh == nil {
+		k.fresh = map[netip.Addr]bool{}
+	}
+	k.fresh[address.Addr()] = true
+	return nil
+}
+
+func (k *sourcingKernel) Addrs() ([]netip.Prefix, error) {
+	k.mu.Lock()
+	clear(k.fresh)
+	k.mu.Unlock()
+	return k.fakeKernel.Addrs()
+}
+
+// usable reports an address a route may prefer, called with mu held
+func (k *sourcingKernel) usable(address netip.Addr) bool {
+	for held := range k.addrs {
+		if held.Addr() == address {
+			return !k.fresh[address]
+		}
+	}
+	return !address.IsValid()
+}
+
+// atKey is the route held at route's key, whatever its preferred source,
+// called with mu held
+func (k *sourcingKernel) atKey(route Route) (Route, bool) {
+	for held := range k.routes {
+		key := held
+		key.Prefsrc = route.Prefsrc
+		if key == route {
+			return held, true
+		}
+	}
+	return Route{}, false
+}
+
+func (k *sourcingKernel) AddRoute(route Route) error {
+	k.mu.Lock()
+	usable := k.usable(route.Prefsrc)
+	_, taken := k.atKey(route)
+	k.mu.Unlock()
+	if !usable {
+		return errInvalidSource
+	}
+	if taken {
+		return errRouteSkipped
+	}
+	return k.fakeKernel.AddRoute(route)
+}
+
+func (k *sourcingKernel) replaceRoute(route Route) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if err := k.failAdd[route]; err != nil {
+		return err
+	}
+	if !k.usable(route.Prefsrc) {
+		return errInvalidSource
+	}
+	held, ok := k.atKey(route)
+	delete(k.routes, held)
+	if !ok || k.vanishes {
+		return syscall.ENOENT
+	}
+	k.routes[route] = true
+	k.replaced++
+	return nil
+}
+
+// leave takes address off the link as another writer does, and off every route
+// that prefers it
+func (k *sourcingKernel) leave(address netip.Prefix) {
+	k.byHand(address, false)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for held := range k.routes {
+		if held.Prefsrc == address.Addr() {
+			delete(k.routes, held)
+			held.Prefsrc = netip.Addr{}
+			k.routes[held] = true
+		}
+	}
+}
+
+// unsourcedWay is where a send of the host's own ends and the source it carries
+type unsourcedWay struct {
+	device string
+	source netip.Addr
+}
+
+// unsourced is each way the kernel may send a datagram to destination from a
+// socket bound to no address (ip6_dst_lookup_tail). It looks destination up
+// from the unspecified address, and where that ends on a link it keeps the
+// route and gives the datagram the route's preferred source, or else an address
+// of the link. Where the lookup fails it takes an address of any link and looks
+// up again from it.
+func (h interpreted) unsourced(destination netip.Addr) []unsourcedWay {
+	device, route := h.kernel.walkRoute(fibPacket{source: netip.IPv6Unspecified(), destination: destination})
+	failed := device == "unreachable" || device == "none"
+	if !failed && route.prefsrc.IsValid() {
+		return []unsourcedWay{{device, route.prefsrc}}
+	}
+	on := map[string][]netip.Addr{}
+	for _, address := range h.assigned {
+		if address.Addr().Is6() {
+			on[tunDevice] = append(on[tunDevice], address.Addr())
+		}
+	}
+	for _, link := range h.mode.network.IPv6.Links {
+		for _, prefix := range link.Prefixes {
+			on[link.Name] = append(on[link.Name], prefix.Addr())
+		}
+	}
+	candidates := on[device]
+	if failed || len(candidates) == 0 {
+		candidates = slices.Concat(slices.Collect(maps.Values(on))...)
+	}
+	var out []unsourcedWay
+	for _, source := range candidates {
+		if failed {
+			out = append(out, unsourcedWay{h.kernel.walk(fibPacket{source: source, destination: destination}), source})
+		} else {
+			out = append(out, unsourcedWay{device, source})
+		}
+	}
+	return out
+}
+
+// sourcedShapes are the learned IPv6 routes that count drawn below: from
+// shapeS, which owned addresses may lie in, from shapeOther, which none does,
+// and from shapeInside, inside shapeS. shapeOutside, where an owned address
+// outside shapeS may lie, sorts below it.
+var (
+	shapeS        = prefix("3fff:100::/40")
+	shapeOther    = prefix("3fff:500::/40")
+	shapeInside   = prefix("3fff:1ff::/48")
+	shapeOutside  = prefix("3fff:80::/40")
+	exitOther     = &netstack.Peer{ID: "example/other"}
+	bothHalves    = []string{"::/1", "8000::/1"}
+	sourcedShapes = map[string][]mirrorEntry{
+		"::/0 from S":                   shapesAt([]string{"::/0"}, shapeS),
+		"::/0 from S and another":       shapesAt([]string{"::/0"}, shapeS, shapeOther),
+		"the halves from S and another": shapesAt(bothHalves, shapeS, shapeOther),
+		"2000::/3 from S and another":   shapesAt([]string{"2000::/3"}, shapeS, shapeOther),
+		"the halves from S and inside":  shapesAt(bothHalves, shapeS, shapeInside),
+	}
+)
+
+// shapesAt is a learned entry at each destination from each source, the first
+// source's to learned and the rest's to exitOther
+func shapesAt(destinations []string, sources ...netip.Prefix) []mirrorEntry {
+	var out []mirrorEntry
+	for _, destination := range destinations {
+		for i, source := range sources {
+			out = append(out, mirrorEntry{source: source, destination: prefix(destination), value: []*netstack.Peer{learned, exitOther}[min(i, 1)]})
+		}
+	}
+	return out
+}
+
+// A datagram of the host's own from a socket bound to no address enters the tun
+// only from an address cap.table assigns that the mesh's table routes to a peer
+// through a route that counts, and only while capture is allowed. In mode 2 it
+// does enter wherever such an address exists and ::/0 stands with no source or
+// from a source holding an address of cap.table's. Past a split default by
+// source alone it may enter under fallback = "none", where the kill switch
+// refuses the first lookup and Linux asks again from the source it then picks.
+// Each case holds one of sourcedShapes, now and then beside ::/0 from S and
+// beside one with no source, and one to three owned addresses inside S, outside
+// it or inside a source inside it. A destination on a link's network is left to
+// main's route for it and skipped.
+func TestSendWithNoSourceGoesWhereTheMeshRoutesIt(t *testing.T) {
+	names := slices.Sorted(maps.Keys(sourcedShapes))
+	pbt.Check(t, func(ht *hegel.T) {
+		overlay := hegel.Draw(ht, overlays())
+		entries := slices.Clone(sourcedShapes[hegel.Draw(ht, hegel.SampledFrom(names))])
+		rootFromS := mirrorEntry{source: shapeS, destination: prefix("::/0"), value: learned}
+		if !slices.Contains(entries, rootFromS) && hegel.Draw(ht, hegel.Booleans()) {
+			entries = append(entries, rootFromS)
+		}
+		if hegel.Draw(ht, hegel.Booleans()) {
+			entries = append(entries, learnedAt("::/0"))
+		}
+		for range hegel.Draw(ht, hegel.Integers(1, 3)) {
+			address := addressIn(ht, hegel.Draw(ht, hegel.SampledFrom([]netip.Prefix{shapeS, shapeOutside, shapeInside})))
+			entries = append(entries, mirrorEntry{destination: netip.PrefixFrom(address, address.BitLen()), value: netstack.Assigned})
+		}
+		mode := drawExitMode(ht, overlay)
+		mode.on = true
+		capture := hegel.Draw(ht, hegel.WeightedBooleans(0.75))
+		h := interpret(t, overlay, entries, map[netip.Prefix]bool{}, false, capture, plainHost(false), mode, nil)
+		rooted := slices.ContainsFunc(entries, func(entry mirrorEntry) bool {
+			return entry.value != netstack.Assigned && entry.destination == prefix("::/0") && (!entry.source.IsValid() ||
+				slices.ContainsFunc(h.assigned, func(address netip.Prefix) bool { return entry.source.Contains(address.Addr()) }))
+		})
+		var destinations []netip.Prefix
+		for _, entry := range entries {
+			if entry.value != netstack.Assigned && !slices.Contains(destinations, entry.destination) {
+				destinations = append(destinations, entry.destination)
+			}
+		}
+		for _, within := range destinations {
+			destination := addressIn(ht, within)
+			if h.inOverlay(destination) || !h.lookedUp(fibPacket{destination: destination}) || slices.ContainsFunc(h.mode.network.IPv6.Links, func(link Link) bool {
+				return slices.ContainsFunc(slices.Concat(link.Prefixes, link.Peers), func(network netip.Prefix) bool { return network.Masked().Contains(destination) })
+			}) {
+				continue
+			}
+			var routed []netip.Addr
+			for _, address := range h.assigned {
+				if _, verdict, match := h.routes.Resolve(address.Addr(), destination); address.Addr().Is6() && verdict == netstack.RoutePeer && match.Counted {
+					routed = append(routed, address.Addr())
+				}
+			}
+			carried := capture && len(routed) > 0 && rooted
+			for _, way := range h.unsourced(destination) {
+				into := way.device == tunDevice
+				if !into && carried || into && (!capture || !slices.Contains(routed, way.source)) || into && !carried && !mode.fallback {
+					ht.Fatalf("a send with no source to %s goes to %s from %s, the mesh routing it from %v, capture allowed %v\nranet3's table:\n%s\nthe mirror:\n%v\nthe rules:\n%s",
+						destination, way.device, way.source, routed, capture, strings.Join(h.routes.Debug(), "\n"), h.desired, rulesText(h.kernel.rules))
+				}
+			}
+		}
+	})
+}
+
+// Beside a learned default from a source holding the tun's address, a send with
+// no source to a host on a link of this node's keeps main's route for the link
+// at 5410 under either fallback, and one beyond the link enters the tun
+func TestUnboundSendToLANHostStaysOutOfTun(t *testing.T) {
+	refusing := namedForwarding
+	refusing.fallback = true
+	entries := []mirrorEntry{at(netstack.Assigned, "3fff:5::5/128"), {source: prefix("3fff:5::/48"), destination: prefix("::/0"), value: learned}}
+	for name, mode := range map[string]exitView{"uplink": namedForwarding, "none": refusing} {
+		h := interpret(t, namedOverlay, entries, nil, false, true, plainHost(false), mode, nil)
+		if !slices.Contains(h.desired, unsourcedDefault(addr("3fff:5::5"))) {
+			t.Fatalf("%s: the mirror holds no route from the unspecified source: %v", name, h.desired)
+		}
+		for p, want := range map[fibPacket]string{from("::", "2001:db8:50::2"): "eth1", from("::", "2001:db8:c::1"): tunDevice} {
+			if got := h.kernel.walk(p); got != want {
+				t.Errorf("%s: %s went to %s, want %s\nthe mirror:\n%v", name, p, got, want, h.desired)
+			}
+		}
+	}
+}
+
+// In mode off a learned ::/0 from ::/2 carries a send bound to the tun's address
+// inside the source and a LAN's forwarded packet from this node's own prefix
+// there. While the tun holds an address outside the source the route is left
+// out, and both leave by the uplink.
+func TestModeOffLeavesOutDefaultWhoseSourceMissesTunAddress(t *testing.T) {
+	bound := fibPacket{source: addr("3fff:5::5"), destination: addr("2001:db8:c::1")}
+	forwarded := fibPacket{source: addr("3fff:5:1::20"), destination: addr("2001:db8:c::1"), iif: "eth1"}
+	entries := []mirrorEntry{at(netstack.Assigned, "3fff:5::5/128"), at(netstack.Local, "3fff:5:1::/64"), {source: prefix("::/2"), destination: prefix("::/0"), value: learned}}
+	for _, test := range []struct {
+		name    string
+		outside bool
+		want    string
+	}{{"every address of the tun inside the source", false, tunDevice}, {"one outside it", true, "eth0"}} {
+		held := slices.Clone(entries)
+		if test.outside {
+			held = append(held, at(netstack.Assigned, "fd00::1/128"))
+		}
+		h := interpret(t, namedOverlay, held, nil, false, true, plainHost(false), exitView{network: namedForwarding.network}, nil)
+		for _, p := range []fibPacket{bound, forwarded} {
+			if got := h.kernel.walk(p); got != test.want {
+				t.Errorf("%s: %s went to %s, want %s\nthe mirror:\n%v", test.name, p, got, test.want, h.desired)
+			}
+		}
+		if slices.ContainsFunc(h.desired, isUnsourcedDefault) {
+			t.Errorf("%s: mode off wants a route from the unspecified source: %v", test.name, h.desired)
+		}
+	}
 }
 
 // plainHost is a host with main's default and connected network through eth0,

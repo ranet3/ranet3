@@ -85,8 +85,10 @@ func (r *Reconciler) verifySourcedReloadState(state sourcedReloadState) error {
 	if err != nil {
 		return err
 	}
+	// the unsourced default follows the listing of the addresses, so a pass that assigns one anew leaves it to the next
+	routes := func(routes []Route) []Route { return slices.DeleteFunc(slices.Clone(routes), isUnsourcedDefault) }
 	if !sameSourcedMembers(state.addresses, actual.addresses) ||
-		!sameSourcedMembers(state.routes, actual.routes) ||
+		!sameSourcedMembers(routes(state.routes), routes(actual.routes)) ||
 		!sameSourcedMembers(state.rules, actual.rules) ||
 		!sameSourcedMembers(state.mirror, actual.mirror) ||
 		!sameSourcedMembers(state.admission, actual.admission) || !maps.Equal(state.owned, actual.owned) {

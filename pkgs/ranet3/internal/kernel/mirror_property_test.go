@@ -144,8 +144,10 @@ func classWhole(prefix netip.Prefix) bool {
 // unreachable hold for each overlay prefix and a throw for each carve-out,
 // which takes the place of the hold of an overlay prefix it equals and gives
 // way to an entry of its own destination for every source that the table
-// installs, so not to an address only cap.table assigns. policy is a
-// platform with the policy rules, capture whether capture is allowed.
+// installs, so not to an address only cap.table assigns. The tun holds no
+// address here, so a source that holds the unspecified address, longer than
+// ::/0, is left out, with the policy rules at ::/0 alone. policy is a platform
+// with the policy rules, capture whether capture is allowed.
 func sectionOneThree(entries []mirrorEntry, overlay []schema.Prefix, carved []netip.Prefix, exit, capture, policy bool) map[Route]bool {
 	out := map[Route]bool{}
 	counts := func(prefix netip.Prefix) bool { return schema.CapturesTheMachine(prefix, overlay) }
@@ -155,6 +157,9 @@ func sectionOneThree(entries []mirrorEntry, overlay []schema.Prefix, carved []ne
 			continue
 		}
 		if policy && entry.source.Bits() > 0 && !counts(d) {
+			continue
+		}
+		if entry.source.Bits() > 0 && entry.source.Contains(netip.IPv6Unspecified()) && (!policy || d.Bits() == 0) {
 			continue
 		}
 		route := Route{Destination: d, Source: entry.source}

@@ -108,6 +108,7 @@ var (
 	_ lengthKeyer = (*netlinkPlatform)(nil)
 	_ hostScoper  = (*netlinkPlatform)(nil)
 	_ looker      = (*netlinkPlatform)(nil)
+	_ sourcer     = (*netlinkPlatform)(nil)
 )
 
 func (p *netlinkPlatform) lookups(reads []RouteRead) ([]BatchAnswer, error) {
@@ -230,7 +231,7 @@ func (p *netlinkPlatform) decodeRoute(message netlink.Message) (Route, bool) {
 	if family != unix.AF_INET && family != unix.AF_INET6 {
 		return Route{}, false
 	}
-	var destination, source netip.Addr
+	var destination, source, prefsrc netip.Addr
 	var oif, metric uint32
 	for attr, value := range message.Attributes(unix.SizeofRtMsg) {
 		switch attr {
@@ -243,6 +244,8 @@ func (p *netlinkPlatform) decodeRoute(message netlink.Message) (Route, bool) {
 			destination, _ = addressFromBytes(value)
 		case unix.RTA_SRC:
 			source, _ = addressFromBytes(value)
+		case unix.RTA_PREFSRC:
+			prefsrc, _ = addressFromBytes(value)
 		case unix.RTA_OIF:
 			if len(value) == 4 {
 				oif = binary.NativeEndian.Uint32(value)
@@ -280,6 +283,10 @@ func (p *netlinkPlatform) decodeRoute(message netlink.Message) (Route, bool) {
 		if decoded.Source, ok = canonicalPrefix(netip.PrefixFrom(source, int(srcLen))); !ok {
 			return Route{}, false
 		}
+	}
+	// no other route of ours names one, and another writer's on it moves none
+	if isUnsourcedDefault(decoded) {
+		decoded.Prefsrc = prefsrc
 	}
 	return decoded, true
 }
@@ -334,6 +341,9 @@ func (p *netlinkPlatform) routeMessage(route Route, del bool) []byte {
 	if srcLen > 0 {
 		body = netlink.PutAttr(body, unix.RTA_SRC, netlink.AddressBytes(route.Source.Addr()))
 	}
+	if route.Prefsrc.IsValid() && !del {
+		body = netlink.PutAttr(body, unix.RTA_PREFSRC, netlink.AddressBytes(route.Prefsrc))
+	}
 	if !route.Unreachable && !route.Throw {
 		body = netlink.PutAttrU32(body, unix.RTA_OIF, p.index)
 	}
@@ -363,7 +373,7 @@ func (p *netlinkPlatform) AddRoute(route Route) error {
 	//
 	// Refusing instead costs an update that changes only a non-key attribute,
 	// the type at an unchanged metric. applyRoutes withdraws before it installs
-	// so that case arrives here as a plain add.
+	// so that case arrives here as a plain add. replaceRoute is the exception.
 	flags := uint16(unix.NLM_F_CREATE | unix.NLM_F_EXCL | unix.NLM_F_ACK)
 	_, err := p.conn.execute(unix.RTM_NEWROUTE, flags, p.routeMessage(route, false))
 	if errors.Is(err, unix.EEXIST) {
@@ -375,6 +385,14 @@ func (p *netlinkPlatform) AddRoute(route Route) error {
 		// skipped rather than failed, since no retry frees a key another writer holds
 		return errRouteSkipped
 	}
+	return err
+}
+
+// replaceRoute carries no create, so it fails where the route has gone. A route
+// another writer put at the key since the pass's dump is taken over, the window
+// coexistence.md gives.
+func (p *netlinkPlatform) replaceRoute(route Route) error {
+	_, err := p.conn.execute(unix.RTM_NEWROUTE, unix.NLM_F_REPLACE|unix.NLM_F_ACK, p.routeMessage(route, false))
 	return err
 }
 
