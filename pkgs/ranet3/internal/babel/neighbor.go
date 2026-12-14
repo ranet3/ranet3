@@ -186,6 +186,19 @@ func (n *neighborState) forgetLink() {
 	n.unicastHelloHold = 0
 }
 
+// missHellos is the timer half of RFC 8966 Appendix A.1 run up to now: each
+// multicast Hello due by then is a missed one, and the next is due an interval
+// after the last of them with no further margin. It is one step however long
+// the silence was, so it needs no pass for each of them, see deadlineLocked.
+func (n *neighborState) missHellos(now time.Time) {
+	if n.helloInterval <= 0 || n.nextHelloDue.IsZero() || now.Before(n.nextHelloDue) {
+		return
+	}
+	missed := now.Sub(n.nextHelloDue)/n.helloInterval + 1
+	n.multicastHistory.missed(int(missed))
+	n.nextHelloDue = n.nextHelloDue.Add(missed * n.helloInterval)
+}
+
 // linkCost is C(A,B) of RFC 8966 section 3.4.3, the cost this node puts on the
 // link for its own metric computation. It is the rxcost the neighbor reports
 // plus this node's own round-trip penalty, which RFC 9616 section 4.2 feeds to

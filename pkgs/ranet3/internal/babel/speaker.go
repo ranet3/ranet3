@@ -190,6 +190,8 @@ type Speaker struct {
 	// budgets are held that long by entries that serve nothing. Only ever
 	// moved earlier between sweeps. sweepRequestsLocked rebuilds it exactly.
 	nextRequestSweep time.Time
+	// lastSweep is when sweepExpiredLocked last caught every neighbor's missed Hellos up, see missWakesPerHello
+	lastSweep time.Time
 	// routeChanges counts the moves of a prefix off or onto a next hop, see Stats.RouteChanges
 	routeChanges uint64
 	// passes counts what wakeForPacketLocked exists to keep down: one pass is
@@ -833,14 +835,28 @@ func (s *Speaker) deadlineLocked() time.Time {
 	}
 	deadline = earlier(earlier(deadline, s.nextStarveRetry), s.retryAt)
 	deadline = earlier(deadline, s.nextRequestSweep)
+	missFloor := s.lastSweep.Add(max(s.hello/missWakesPerHello, minMissWait))
 	for _, n := range s.neighbors {
 		if n.schedulePeriod() != 0 {
 			deadline = earlier(deadline, n.nextHello)
 		}
 		if n.alive {
 			deadline = earlier(deadline, n.helloExpiry())
-			if !n.nextHelloDue.IsZero() {
-				deadline = earlier(deadline, n.nextHelloDue)
+			// RFC 8966 section 3.4.1 has a missed Hello recompute the cost and
+			// run selection. With every Hello in the history missed, ETX costs
+			// the link infinity and quality none reads no history, and one more
+			// changes neither, so none is waited for. Short of that a miss
+			// wakes a pass no sooner than missFloor, and the pass counts every
+			// one due by then. A neighbor held up by its Unicast Hellos could
+			// otherwise have every route weighed again each time the interval
+			// its Multicast Hellos name passes, 10 ms at the shortest, for as
+			// long as one of them arrives now and then.
+			if !n.nextHelloDue.IsZero() && n.multicastHistory.bits != 0 {
+				due := n.nextHelloDue
+				if due.Before(missFloor) {
+					due = missFloor
+				}
+				deadline = earlier(deadline, due)
 			}
 		}
 		if n.haveReportedCost {
@@ -1043,17 +1059,12 @@ func (s *Speaker) timeoutNeighborLocked(n *neighborState) {
 func (s *Speaker) sweepExpiredLocked(now time.Time) {
 	clock := s.routes.holdClock()
 	defer s.routes.at(clock)()
+	s.lastSweep = now
 	for _, n := range s.neighbors {
 		// The timer half of RFC 8966 Appendix A.1, before liveness, so a
 		// neighbor going quiet writes zeros into its history on the way down
-		// rather than keeping the quality of its last Hello. Bounded by the
-		// vector width: a link silent for an hour costs the same walk as one
-		// silent for two intervals.
-		for i := 0; i < historyDepth && n.helloInterval > 0 &&
-			!n.nextHelloDue.IsZero() && !now.Before(n.nextHelloDue); i++ {
-			n.multicastHistory.missed()
-			n.nextHelloDue = n.nextHelloDue.Add(n.helloInterval)
-		}
+		// rather than keeping the quality of its last Hello.
+		n.missHellos(now)
 		if n.alive && !n.isAlive(clock) {
 			s.timeoutNeighborLocked(n)
 		}

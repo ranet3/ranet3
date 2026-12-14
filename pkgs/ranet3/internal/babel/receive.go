@@ -75,6 +75,11 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 				cameUp = true
 			}
 			n.alive = true
+			// the Hellos due before this one are missed first, so its seqno is
+			// compared with the one expected now, whether or not a pass ran
+			if !h.Unicast {
+				n.missHellos(now)
+			}
 			// An unscheduled Hello cannot extend the last scheduled promise.
 			if h.Interval != 0 {
 				if h.Unicast {

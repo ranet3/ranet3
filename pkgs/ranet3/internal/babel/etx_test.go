@@ -46,8 +46,7 @@ func TestHelloHistoryFollowsAppendixA1(t *testing.T) {
 	t.Run("a lengthened interval undoes history", func(t *testing.T) {
 		var h helloHistory
 		h.record(1)
-		h.missed()
-		h.missed()
+		h.missed(2)
 		// The sender was not missing Hellos, it had slowed down: seqno 2 is
 		// the one this node wrote two zeros waiting for.
 		h.record(2)
@@ -79,7 +78,7 @@ func TestHelloHistoryFollowsAppendixA1(t *testing.T) {
 		for seqno := uint16(1); seqno <= 4; seqno++ {
 			h.record(seqno)
 		}
-		h.missed() // seqno 5 is overdue
+		h.missed(1) // seqno 5 is overdue
 		h.record(6)
 		received, window, _ := h.beta()
 		if received != 5 || window != 6 {
@@ -207,7 +206,7 @@ func TestSilenceDegradesTheLinkBeforeItDies(t *testing.T) {
 	}
 	costs := []uint16{}
 	for range 3 {
-		h.missed()
+		h.missed(1)
 		costs = append(costs, params.linkQualityCost(&h, 96))
 	}
 	for i := 1; i < len(costs); i++ {

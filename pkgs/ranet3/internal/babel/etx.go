@@ -65,14 +65,14 @@ func (h *helloHistory) record(seqno uint16) bool {
 	return true
 }
 
-// missed applies the timer half of Appendix A.1: a Hello that never came is a
-// zero, and the next one expected moves on.
-func (h *helloHistory) missed() {
+// missed applies the timer half of Appendix A.1 to count Hellos that never
+// came: each is a zero, and the next one expected moves on past them.
+func (h *helloHistory) missed(count int) {
 	if !h.started {
 		return
 	}
-	h.shiftIn(0, 1)
-	h.expected++
+	h.shiftIn(0, count)
+	h.expected += uint16(count)
 }
 
 func (h *helloHistory) shiftIn(bit uint16, count int) {

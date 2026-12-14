@@ -276,3 +276,12 @@ const refreshHalves = 5
 // a refused Hello thus gets several attempts inside the three and a half intervals that withdraw the routes through the neighbor, each costing a pass rather than a packet
 // at the shortest interval Config.Validate accepts, the first retry still comes before the neighbor's dead timeout
 const sendRetriesPerHello = 4
+
+// missWakesPerHello is how many passes the Multicast Hellos neighbors miss may wake in one of the speaker's Hello intervals
+// a pass counts every Hello missed by then in one step, so the interval a neighbor names sets how fast its history fills and not how often the table is weighed
+// the cost it reads follows the misses at most that share of an interval late, or minMissWait where that is longer, and the hold that takes a neighbor down is a deadline of its own
+const missWakesPerHello = 4
+
+// minMissWait is the least time between two passes missed Multicast Hellos wake, whatever the speaker's Hello interval
+// at the shortest one Config.Validate accepts, 10 ms, a quarter would wake 400 passes a second, each over the whole table
+const minMissWait = 25 * time.Millisecond
