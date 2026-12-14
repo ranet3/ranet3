@@ -15,93 +15,86 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 )
 
-// timeWait frees a leaf-side endpoint in TIME_WAIT for a new connection on
-// its four-tuple, which the stack reflects to no forwarder. A lane retains a
-// FIN only when the stack acknowledges it, and only for the endpoint that
-// consumed it. A bare SYN can then retire that endpoint before delivery.
+// The stack forwards no SYN in TIME_WAIT. Only a SYN past the same
+// endpoint's last RCV.NXT may retire it before delivery.
 type timeWait struct {
-	mu sync.Mutex
-	// fins holds the most recent FIN seen for each tuple, confirmed by the
-	// stack's ACK only when it consumed that FIN
+	mu    sync.Mutex
 	fins  map[stack.TransportEndpointID]finRecord
 	order []stack.TransportEndpointID
 	limit int
 }
 
 type finRecord struct {
-	fin       uint32
-	endpoint  *tcp.Endpoint
-	confirmed bool
+	endpoint *tcp.Endpoint
+	next     uint32
+	acked    bool
 }
 
 func newTimeWait(limit int) *timeWait {
 	return &timeWait{fins: map[stack.TransportEndpointID]finRecord{}, limit: limit}
 }
 
-// segment is the four-tuple, flags and sequence numbers of raw, a TCP
+// segment is the four-tuple, flags and sequence number of raw, a TCP
 // segment in an unfragmented packet with no IPv6 extension header, and false
 // for any other packet
-func segment(raw []byte) (id stack.TransportEndpointID, network tcpip.NetworkProtocolNumber, flags header.TCPFlags, seq, fin uint32, ok bool) {
+func segment(raw []byte) (id stack.TransportEndpointID, network tcpip.NetworkProtocolNumber, flags header.TCPFlags, seq uint32, ok bool) {
 	var body []byte
 	switch {
 	case len(raw) >= header.IPv4MinimumSize && raw[0]>>4 == 4:
 		ihl := int(raw[0]&0x0f) * 4
 		if raw[9] != 6 || binary.BigEndian.Uint16(raw[6:8])&0x3fff != 0 || len(raw) < ihl {
-			return id, 0, 0, 0, 0, false
+			return id, 0, 0, 0, false
 		}
 		network, body = header.IPv4ProtocolNumber, raw[ihl:]
 	case len(raw) >= header.IPv6MinimumSize && raw[0]>>4 == 6:
 		if raw[6] != 6 {
-			return id, 0, 0, 0, 0, false
+			return id, 0, 0, 0, false
 		}
 		network, body = header.IPv6ProtocolNumber, raw[40:]
 	default:
-		return id, 0, 0, 0, 0, false
+		return id, 0, 0, 0, false
 	}
 	if len(body) < header.TCPMinimumSize || len(body) < int(body[12]>>4)*4 {
-		return id, 0, 0, 0, 0, false
+		return id, 0, 0, 0, false
 	}
 	tcp := header.TCP(body)
 	from, to := packetAddresses(raw)
 	id.Remote, id.Local = netip.AddrPortFrom(from, tcp.SourcePort()), netip.AddrPortFrom(to, tcp.DestinationPort())
-	seq = tcp.SequenceNumber()
-	return id, network, tcp.Flags(), seq, seq + uint32(len(body)-int(tcp.DataOffset())), true
+	return id, network, tcp.Flags(), tcp.SequenceNumber(), true
 }
 
-// see runs on the lane before raw reaches the stack. A FIN becomes eligible
-// only after the stack sends its ACK, and a SYN may retire only that endpoint.
 func (w *timeWait) see(s *stack.Stack, raw []byte) bool {
-	id, network, flags, seq, fin, ok := segment(raw)
+	id, network, flags, seq, ok := segment(raw)
 	if !ok {
 		return false
 	}
 	if flags&header.TCPFlagFin != 0 {
 		ep, isTCP := s.FindTransportEndpoint(network, tcp.ProtocolNumber, id, nicID).(*tcp.Endpoint)
 		if isTCP {
-			w.record(id, fin, ep)
+			w.record(id, ep)
 		}
 		return false
 	}
 	if flags&(header.TCPFlagSyn|header.TCPFlagAck|header.TCPFlagRst) != header.TCPFlagSyn {
 		return false
 	}
-	w.mu.Lock()
-	last, recorded := w.fins[id]
-	w.mu.Unlock()
-	if !recorded || !last.confirmed || !reuses(last.fin, seq) {
+	// The stack sends the closing ACK before entering TIME_WAIT. Reading
+	// the record first could pick up an earlier cumulative ACK.
+	ep, isTCP := s.FindTransportEndpoint(network, tcp.ProtocolNumber, id, nicID).(*tcp.Endpoint)
+	if !isTCP || !inTimeWait(ep) {
 		return false
 	}
-	ep, isTCP := s.FindTransportEndpoint(network, tcp.ProtocolNumber, id, nicID).(*tcp.Endpoint)
-	if !isTCP || ep != last.endpoint || ep.EndpointState() != tcp.StateTimeWait {
+	w.mu.Lock()
+	last := w.fins[id]
+	w.mu.Unlock()
+	if last.endpoint != ep || !last.acked || !reuses(last.next, seq) {
 		return false
 	}
 	ep.Abort()
 	return true
 }
 
-// acknowledge observes the ACK the stack generates after it processes an
-// incoming segment. An ACK to an out-of-window FIN names RCV.NXT instead of
-// that FIN plus one, and cannot confirm the recorded FIN.
+// Even an out-of-window FIN draws an ACK naming RCV.NXT.
 func (w *timeWait) acknowledge(pkt *stack.PacketBuffer) {
 	network, body := pkt.NetworkHeader().Slice(), pkt.TransportHeader().Slice()
 	if len(body) < header.TCPMinimumSize {
@@ -114,33 +107,31 @@ func (w *timeWait) acknowledge(pkt *stack.PacketBuffer) {
 	from, to := packetAddresses(network)
 	id := stack.TransportEndpointID{Local: netip.AddrPortFrom(from, tcpHeader.SourcePort()), Remote: netip.AddrPortFrom(to, tcpHeader.DestinationPort())}
 	w.mu.Lock()
-	if record, ok := w.fins[id]; ok && tcpHeader.AckNumber() == record.fin+1 {
-		record.confirmed = true
+	if record, ok := w.fins[id]; ok && (!record.acked || record.next != tcpHeader.AckNumber()) {
+		record.next, record.acked = tcpHeader.AckNumber(), true
 		w.fins[id] = record
 	}
 	w.mu.Unlock()
 }
 
-// record keeps fin as id's pending FIN, the oldest record dropped past the limit
-func (w *timeWait) record(id stack.TransportEndpointID, fin uint32, ep *tcp.Endpoint) {
+func (w *timeWait) record(id stack.TransportEndpointID, ep *tcp.Endpoint) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if _, ok := w.fins[id]; !ok {
+	if record, ok := w.fins[id]; !ok {
 		w.order = append(w.order, id)
+	} else if record.endpoint == ep {
+		return
 	}
-	w.fins[id] = finRecord{fin: fin, endpoint: ep}
+	w.fins[id] = finRecord{endpoint: ep}
 	for len(w.order) > w.limit {
 		delete(w.fins, w.order[0])
 		w.order = w.order[1:]
 	}
 }
 
-// reuses is the remote-sequence rule gVisor's TIME_WAIT applies to a SYN
-// that reopens its connection (RcvNxt < segSeq): the leaf's SYN after
-// RCV.NXT, its FIN's plus one, in sequence space. It checks nothing of the
-// ISN the stack gives the new connection, which RFC 1122 section 4.2.2.13's
-// condition (1) asks of.
-func reuses(fin, syn uint32) bool { return int32(syn-(fin+1)) > 0 }
+// The stack compares sequence numbers alone, a departure from the
+// timestamp rule in RFC 9293 section 3.6.1 and RFC 6191 section 2.
+func reuses(next, syn uint32) bool { return int32(syn-next) > 0 }
 
 // closedEndpoints keeps endpoints admitted in TIME_WAIT, oldest first.
 // Only endpoints still read in TIME_WAIT may give way to the cap.
