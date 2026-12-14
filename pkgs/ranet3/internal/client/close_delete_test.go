@@ -29,8 +29,8 @@ type lossRelay struct {
 	deaf  bool
 	// mute drops every INFORMATIONAL message bravo sends once armed, as from a peer that went quiet, while its handshakes and its ESP pass
 	mute bool
-	// requests is the Message ID of each request recorded, in the order the relay took them, and at when it took each
-	requests []uint32
+	// requests is each request recorded, in the order the relay took them, and at when it took each
+	requests []ikeRequest
 	at       []time.Time
 	// seen gets a value at each request recorded
 	seen chan struct{}
@@ -61,9 +61,15 @@ func newLossRelay(t *testing.T, alpha, bravo *loopbackNode, lost int) *lossRelay
 	return r
 }
 
-// messageID is the Message ID of datagram, an IKE message behind the four zero octets of RFC 3948 section 2.2
-func messageID(datagram []byte) uint32 {
-	return binary.BigEndian.Uint32(datagram[4+20:])
+// ikeRequest names a request by its IKE SA's initiator SPI and its Message ID, since each SA numbers its requests from the same start
+type ikeRequest struct {
+	spi uint64
+	id  uint32
+}
+
+// requestOf is the request datagram sends or answers, datagram an IKE message behind the four zero octets of RFC 3948 section 2.2
+func requestOf(datagram []byte) ikeRequest {
+	return ikeRequest{spi: binary.BigEndian.Uint64(datagram[4:]), id: binary.BigEndian.Uint32(datagram[4+20:])}
 }
 
 func (r *lossRelay) fromAlpha() {
@@ -76,7 +82,7 @@ func (r *lossRelay) fromAlpha() {
 		r.mu.Lock()
 		r.alpha = from
 		if r.armed && ikeExchange(buf[:n], ike.INFORMATIONAL, false) {
-			r.requests = append(r.requests, messageID(buf[:n]))
+			r.requests = append(r.requests, requestOf(buf[:n]))
 			r.at = append(r.at, time.Now())
 			r.seen <- struct{}{}
 		}
@@ -95,9 +101,9 @@ func (r *lossRelay) fromBravo() {
 		r.mu.Lock()
 		check, later := false, false
 		if len(r.requests) > 0 && ikeExchange(buf[:n], ike.INFORMATIONAL, true) {
-			id := messageID(buf[:n])
-			check = id == r.requests[0]
-			later = !check && slices.Contains(r.requests[1:], id)
+			answered := requestOf(buf[:n])
+			check = answered == r.requests[0]
+			later = !check && slices.Contains(r.requests[1:], answered)
 		}
 		informational := ikeExchange(buf[:n], ike.INFORMATIONAL, true) || ikeExchange(buf[:n], ike.INFORMATIONAL, false)
 		drop := check && r.lost > 0 || later && r.deaf || r.armed && r.mute && informational
@@ -122,7 +128,7 @@ func (r *lossRelay) fromBravo() {
 }
 
 // taken is a copy of the requests the relay recorded
-func (r *lossRelay) taken() []uint32 {
+func (r *lossRelay) taken() []ikeRequest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.requests)
@@ -135,11 +141,11 @@ func (r *lossRelay) tookAt() []time.Time {
 	return slices.Clone(r.at)
 }
 
-// count is how many of requests are sends of id
-func count(requests []uint32, id uint32) int {
+// count is how many of requests are sends of sent
+func count(requests []ikeRequest, sent ikeRequest) int {
 	n := 0
 	for _, request := range requests {
-		if request == id {
+		if request == sent {
 			n++
 		}
 	}
@@ -185,7 +191,7 @@ func TestCloseSendsItsDeleteAfterTheLostRequestsNextSend(t *testing.T) {
 	if sent := count(took, took[0]); sent != 3 {
 		t.Errorf("before the close returned the relay took %d sends of the check, want 3", sent)
 	}
-	switch first := slices.IndexFunc(took, func(id uint32) bool { return id != took[0] }); {
+	switch first := slices.IndexFunc(took, func(request ikeRequest) bool { return request != took[0] }); {
 	case first < 0:
 		t.Error("the close returned before any Delete went, want it after the Delete that follows the check's third send")
 	case first < 3:
@@ -227,8 +233,8 @@ func TestCloseWaitsForItsOwnDeletesSecondSend(t *testing.T) {
 	returned := time.Now()
 	took, at := relay.taken(), relay.tookAt()
 	var deletes []time.Time
-	for i, id := range took {
-		if id != took[0] {
+	for i, request := range took {
+		if request != took[0] {
 			deletes = append(deletes, at[i])
 		}
 	}
@@ -256,9 +262,12 @@ func TestReplacementReceivesBeforeTheOldSessionsNextSend(t *testing.T) {
 	})
 	set := alpha.client.sessions
 	old := set.snapshot()[0].session
+	// bravo's Delete of the session it replaces would end alpha's
 	relay.mu.Lock()
 	relay.armed, relay.mute = true, true
 	relay.mu.Unlock()
+	// the replacement's handshake runs ahead of the check, so its duration takes nothing from the time before the check's next send
+	sess, local, remote, key := dialOnce(t, ctx, alpha, set.contact)
 	old.Probe()
 	for range sends {
 		select {
@@ -268,7 +277,6 @@ func TestReplacementReceivesBeforeTheOldSessionsNextSend(t *testing.T) {
 		}
 	}
 
-	sess, local, remote, key := dialOnce(t, ctx, alpha, set.contact)
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
