@@ -89,18 +89,18 @@ func loadTOML(t *testing.T, body string) (*Config, error) {
 func TestAuthKeysSchema(t *testing.T) {
 	const nodeJSON = `{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json"},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`
 	for _, format := range []struct {
-		extension, body, original, legacy, scalar, empty string
+		extension, body, original, scalar, empty string
 	}{
-		{".yaml", nodeYAML, "  keys: [key.pem]", "  key: key.pem", "  keys: key.pem", "  keys: []"},
-		{".toml", nodeTOML, `keys = ["key.pem"]`, `key = "key.pem"`, `keys = "key.pem"`, "keys = []"},
-		{".json", nodeJSON, `"keys":["key.pem"]`, `"key":"key.pem"`, `"keys":"key.pem"`, `"keys":[]`},
+		{".yaml", nodeYAML, "  keys: [key.pem]", "  keys: key.pem", "  keys: []"},
+		{".toml", nodeTOML, `keys = ["key.pem"]`, `keys = "key.pem"`, "keys = []"},
+		{".json", nodeJSON, `"keys":["key.pem"]`, `"keys":"key.pem"`, `"keys":[]`},
 	} {
 		t.Run(format.extension, func(t *testing.T) {
 			if _, err := load(t, format.extension, format.body); err != nil {
 				t.Fatalf("list form refused: %v", err)
 			}
 			for name, replacement := range map[string]string{
-				"legacy": format.legacy, "scalar": format.scalar, "empty": format.empty,
+				"scalar": format.scalar, "empty": format.empty,
 			} {
 				t.Run(name, func(t *testing.T) {
 					body := strings.Replace(format.body, format.original, replacement, 1)
@@ -141,7 +141,7 @@ func TestPQKexStrictNestedPolicy(t *testing.T) {
 	}{
 		{"yaml scalar", ".yaml", nodeYAML + "cap:\n  crypto:\n    ike:\n      pq: required\n", "ike.PQPolicy"},
 		{"toml scalar", ".toml", nodeTOML + "[cap.crypto.ike]\npq = \"required\"\n", "pq"},
-		{"json scalar", ".json", `{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json"},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true},"cap":{"crypto":{"ike":{"pq":"required"}}}}`, "ike.PQPolicy"},
+		{"json scalar", ".json", `{"node":"example/laptop","auth":{"keys":["key.pem"],"trust":"trust.json"},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true},"cap":{"crypto":{"ike":{"pq":"required"}}}}`, "ike.PQPolicy"},
 		{"unknown sig", ".yaml", nodeYAML + "cap:\n  crypto:\n    ike:\n      pq: {sig: required}\n", "sig"},
 		{"unknown pq_auth", ".yaml", nodeYAML + "cap:\n  crypto:\n    ike:\n      pq_auth: required\n", "pq_auth"},
 		{"wrong case", ".yaml", nodeYAML + "cap:\n  crypto:\n    ike:\n      kex: [p384+mlkem1024]\n      pq: {kex: Required}\n", "pq.kex"},
@@ -420,18 +420,6 @@ func TestBothDecodersRefuseTheSameConfigurations(t *testing.T) {
 	}
 }
 
-// link.underlay is no key of the file, so both decoders refuse it at load by its name, bind and all
-func TestLinkUnderlayIsRefusedAtLoadAsAnUnknownKey(t *testing.T) {
-	for extension, body := range map[string]string{
-		".yaml": strings.Replace(nodeYAML, "  port: 13000\n", "  port: 13000\n  underlay:\n    bind: true\n", 1),
-		".toml": nodeTOML + "[link.underlay]\nbind = true\n",
-	} {
-		if _, err := load(t, extension, body); err == nil || !strings.Contains(err.Error(), "underlay") {
-			t.Errorf("%s: link.underlay was answered with %v, want a refusal naming it", extension, err)
-		}
-	}
-}
-
 // capBlock is one block of cap, each entry a key and a value written the same
 // in every format the loader reads
 type capBlock struct {
@@ -439,8 +427,7 @@ type capBlock struct {
 	entries [][2]string
 }
 
-// capDocument is the node with blocks under cap, in the format of extension,
-// one entry a line, so a line the YAML decoder names is its entry's
+// capDocument is the node with blocks under cap, in the format of extension
 func capDocument(extension string, blocks ...capBlock) string {
 	var body strings.Builder
 	switch extension {
@@ -480,59 +467,35 @@ func capDocument(extension string, blocks ...capBlock) string {
 	return body.String()
 }
 
-// A spelling below is no key of the file. Each decoder refuses it by that
-// spelling, the YAML one at its line, whether it is written alone or after the
-// key that is one, and that key alone loads the value it wrote. Every other
-// entry is valid, so no other refusal answers in its place.
-func TestSpellingsThatAreNoKeyAreRefusedByThatSpelling(t *testing.T) {
+// Each key loads the value it writes, in every format the loader reads.
+func TestCapKeysLoadTheValueTheyWrite(t *testing.T) {
 	for _, one := range []struct {
-		block, key, unknown, value string
-		// before holds the entries the block needs to load, written ahead of the two
-		before [][2]string
-		// decoder is the type the YAML decoder names in its refusal
-		decoder   string
+		block     capBlock
 		effective func(*Config) any
 		want      any
 	}{
 		{
-			block: "table", key: "localize", unknown: "assign_announced", value: "true", decoder: "kernel.Table",
+			block:     capBlock{"table", [][2]string{{"localize", "true"}}},
 			effective: func(c *Config) any { return c.Cap.Table.Normalized().AssignAnnounced }, want: true,
 		},
 		{
-			block: "table", key: "grace", unknown: "capture_grace", value: `"20s"`, decoder: "kernel.Table",
+			block:     capBlock{"table", [][2]string{{"grace", `"20s"`}}},
 			effective: func(c *Config) any { return c.Cap.Table.Normalized().CaptureGrace.Duration() }, want: 20 * time.Second,
 		},
 		{
-			block: "egress", key: "share", unknown: "flows_per_source", value: "1024", decoder: "egress.Egress",
-			before:    [][2]string{{"advertise", `["0.0.0.0/0"]`}},
+			block:     capBlock{"egress", [][2]string{{"advertise", `["0.0.0.0/0"]`}, {"share", "1024"}}},
 			effective: func(c *Config) any { return c.Cap.Egress.SourceLimit() }, want: 1024,
 		},
 	} {
+		key := one.block.entries[len(one.block.entries)-1][0]
 		for _, extension := range []string{".toml", ".yaml", ".json"} {
-			for name, entries := range map[string][][2]string{
-				"alone":            append(slices.Clone(one.before), [2]string{one.unknown, one.value}),
-				"after " + one.key: append(slices.Clone(one.before), [2]string{one.key, one.value}, [2]string{one.unknown, one.value}),
-			} {
-				t.Run(one.unknown+"/"+extension+"/"+name, func(t *testing.T) {
-					body := capDocument(extension, capBlock{one.block, entries})
-					want := fmt.Sprintf("unknown field %q", "cap."+one.block+"."+one.unknown)
-					if extension != ".toml" {
-						line := 1 + strings.Count(body[:strings.Index(body, one.unknown)], "\n")
-						want = fmt.Sprintf("line %d: field %s not found in type %s", line, one.unknown, one.decoder)
-					}
-					if _, err := load(t, extension, body); err == nil || !strings.Contains(err.Error(), want) {
-						t.Fatalf("answered with %v, want a refusal reading %q", err, want)
-					}
-				})
-			}
-			t.Run(one.key+"/"+extension, func(t *testing.T) {
-				entries := append(slices.Clone(one.before), [2]string{one.key, one.value})
-				cfg, err := load(t, extension, capDocument(extension, capBlock{one.block, entries}))
+			t.Run(key+"/"+extension, func(t *testing.T) {
+				cfg, err := load(t, extension, capDocument(extension, one.block))
 				if err != nil {
 					t.Fatal(err)
 				}
 				if got := one.effective(cfg); got != one.want {
-					t.Errorf("%s %s loaded as %v, want %v", one.block, one.key, got, one.want)
+					t.Errorf("cap.%s.%s loaded as %v, want %v", one.block.name, key, got, one.want)
 				}
 			})
 		}

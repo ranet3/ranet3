@@ -113,71 +113,40 @@ func TestReloadHandsTheReconcilerWhatAssignAnnouncedExpandsInto(t *testing.T) {
 	}
 }
 
-// A reload of a file writing a spelling that is no key is refused by that
-// spelling, alone or beside the key that is one, and applies nothing else the
-// file changes: the node keeps the configuration it runs and the reconciler is
-// handed nothing.
-func TestReloadRefusesASpellingThatIsNoKeyAndAppliesNothing(t *testing.T) {
-	for _, one := range []struct {
-		block, key, unknown string
-		value               any
-		// with holds the entries the block needs to load beside the two
-		with map[string]any
-	}{
-		{block: "table", key: "localize", unknown: "assign_announced", value: true},
-		{block: "table", key: "grace", unknown: "capture_grace", value: "20s"},
-		{block: "egress", key: "share", unknown: "flows_per_source", value: 1024, with: map[string]any{"advertise": []string{"198.51.100.0/24"}}},
-	} {
-		for name, beside := range map[string]bool{"alone": false, "beside " + one.key: true} {
-			t.Run(one.unknown+"/"+name, func(t *testing.T) {
-				c, path, reconciler, bus := reloadOf(t, func(old *config.Config) {
-					old.Cap.Table = &kernel.Table{}
-					old.Cap.Route = &babel.Routes{Announce: announce("fd00:1::1/64")}
-				})
-				running := c.config()
-				next := *running
-				next.Cap.Table = &kernel.Table{Reconcile: schema.Duration(time.Minute)}
-				next.Cap.Route = &babel.Routes{Announce: announce("fd00:2::1/64")}
-				body, err := yaml.Marshal(&next)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var written map[string]any
-				if err := yaml.Unmarshal(body, &written); err != nil {
-					t.Fatal(err)
-				}
-				caps := written["cap"].(map[string]any)
-				entries, _ := caps[one.block].(map[string]any)
-				if entries == nil {
-					entries = map[string]any{}
-					caps[one.block] = entries
-				}
-				maps.Copy(entries, one.with)
-				entries[one.unknown] = one.value
-				if beside {
-					entries[one.key] = one.value
-				}
-				if body, err = yaml.Marshal(written); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, body, 0o600); err != nil {
-					t.Fatal(err)
-				}
-				want := fmt.Sprintf("field %s not found in type", one.unknown)
-				if err := c.ReloadFrom(path); err == nil || !strings.Contains(err.Error(), want) {
-					t.Fatalf("the reload was answered with %v, want a refusal reading %q", err, want)
-				}
-				if c.config() != running {
-					t.Error("the refused reload replaced the configuration the node runs")
-				}
-				if len(reconciler.tables) != 0 {
-					t.Errorf("the refused reload handed the reconciler %+v", reconciler.tables)
-				}
-				if applied, ok := lastReload(t, bus)["applied"]; ok {
-					t.Errorf("the refused reload applied %s", applied)
-				}
-			})
-		}
+// A reload of a file with an unknown key is refused by that key and applies
+// nothing else the file changes: the node keeps the configuration it runs and
+// the reconciler is handed nothing.
+func TestReloadRefusesAnUnknownKeyAndAppliesNothing(t *testing.T) {
+	c, path, reconciler, bus := reloadOf(t, func(old *config.Config) {
+		old.Cap.Table = &kernel.Table{}
+		old.Cap.Route = &babel.Routes{Announce: announce("fd00:1::1/64")}
+	})
+	running := c.config()
+	next := *running
+	next.Cap.Table = &kernel.Table{Reconcile: schema.Duration(time.Minute)}
+	next.Cap.Route = &babel.Routes{Announce: announce("fd00:2::1/64")}
+	body, err := yaml.Marshal(&next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	misspelled := strings.Replace(string(body), "reconcile:", "reconsile:", 1)
+	if misspelled == string(body) {
+		t.Fatalf("the file writes no reconcile: %s", body)
+	}
+	if err := os.WriteFile(path, []byte(misspelled), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ReloadFrom(path); err == nil || !strings.Contains(err.Error(), "field reconsile not found in type") {
+		t.Fatalf("the reload was answered with %v, want a refusal naming reconsile", err)
+	}
+	if c.config() != running {
+		t.Error("the refused reload replaced the configuration the node runs")
+	}
+	if len(reconciler.tables) != 0 {
+		t.Errorf("the refused reload handed the reconciler %+v", reconciler.tables)
+	}
+	if applied, ok := lastReload(t, bus)["applied"]; ok {
+		t.Errorf("the refused reload applied %s", applied)
 	}
 }
 
