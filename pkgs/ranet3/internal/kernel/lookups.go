@@ -181,10 +181,8 @@ func (r *Reconciler) lookUp(network passNetwork, listed bool) error {
 		asked = judged
 	}
 	r.report(asked)
-	for _, lookup := range asked {
-		if lookup.Taken {
-			return fmt.Errorf("kernel: lookup of %s is taken by %s", lookup.Address, lookup.Answer)
-		}
+	if taken := slices.DeleteFunc(slices.Clone(asked), func(lookup Lookup) bool { return !lookup.Taken }); len(taken) > 0 {
+		return takenError(taken)
 	}
 	return nil
 }
@@ -234,6 +232,14 @@ func localAlone(answer BatchAnswer) bool {
 		(route.Type == "local" || route.Type == "broadcast" && route.Table == uint32(schema.TableLocal))
 }
 
+// takenError is a pass that failed at the lookups it found taken and at
+// nothing else, and names the first
+type takenError []Lookup
+
+func (e takenError) Error() string {
+	return fmt.Sprintf("kernel: lookup of %s is taken by %s", e[0].Address, e[0].Answer)
+}
+
 func (r *Reconciler) report(asked []Lookup) {
 	for _, lookup := range asked {
 		at := slices.IndexFunc(r.lookups, lookup.asks)
@@ -278,7 +284,8 @@ func (r *Reconciler) reportLookup(level slog.Level, message string, lookup Looku
 	r.rt.Events.Emit("kernel.taken", "", append(attrs, slog.String("lookup", kind), slog.Bool("taken", lookup.Taken))...)
 }
 
-// judgeLookup puts the kernel's answer as text and says whether it is taken.
+// judgeLookup puts the kernel's answer as text, an overlay lookup's naming the
+// route it matched as ip-route(8) does, and says whether it is taken.
 // EHOSTUNREACH is the hold's refusal. An overlay answer leaving through the tun
 // is the mesh's whatever table gave it, but for a local route of more than one
 // address, which delivers the rest of the prefix here. An underlay answer is
@@ -288,7 +295,7 @@ func judgeLookup(underlay bool, answer BatchAnswer, tun string) (string, bool) {
 		return refusal(answer.Err), !underlay && !errors.Is(answer.Err, syscall.EHOSTUNREACH)
 	}
 	route := answer.Route
-	text := "table " + schema.TableID(route.Table).String()
+	table, device := "table "+schema.TableID(route.Table).String(), ""
 	selected := -1
 	for i, hop := range route.NextHops {
 		if hop.Dead || hop.LinkDown {
@@ -308,11 +315,15 @@ func judgeLookup(underlay bool, answer BatchAnswer, tun string) (string, bool) {
 	}
 	onTun := false
 	if selected >= 0 {
-		text += " dev " + route.NextHops[selected].Device
+		device = " dev " + route.NextHops[selected].Device
 		onTun = route.NextHops[selected].Device == tun
 	}
 	if underlay {
-		return text, onTun && route.Table != uint32(schema.TableLocal)
+		return table + device, onTun && route.Table != uint32(schema.TableLocal)
+	}
+	text := route.Prefix.String() + device + " " + table
+	if route.Type != "unicast" {
+		text = route.Type + " " + text
 	}
 	return text, !onTun || route.Type == "local" && !route.Prefix.IsSingleIP()
 }

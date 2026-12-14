@@ -805,7 +805,8 @@ func TestNetlinkLookupsReportAnotherProgramsRuleAhead(t *testing.T) {
 		held6  = "ipv6 3fff::2 "
 		mesh4  = "ipv4 203.0.113.70 table 200 dev " + device
 		mesh6  = "ipv6 2001:db8:400::7 table 200 dev " + device
-		other4 = " dev " + other
+		other4 = "0.0.0.0/0 dev " + other + " table "
+		other6 = "::/0 dev " + other + " table "
 	)
 
 	// the hold refuses the overlay's lookup and main answers the marked one
@@ -822,7 +823,7 @@ func TestNetlinkLookupsReportAnotherProgramsRuleAhead(t *testing.T) {
 	if got, want := priorities(), []string{"ipv4 5098", "ipv4 5099", "ipv6 5098", "ipv6 5099"}; !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 		t.Errorf("W: wg-quick's rules landed at %v, want %v", got, want)
 	}
-	expect("W", held4+"table 51820"+other4, held6+"table 51820"+other4)
+	expect("W", held4+other4+"51820", held6+other6+"51820")
 	del(wg)
 
 	held, err := plat.Rules()
@@ -865,7 +866,7 @@ func TestNetlinkLookupsReportAnotherProgramsRuleAhead(t *testing.T) {
 	expect("T1300 (a)")
 	route(unix.RTM_DELROUTE, 52, tailnet...)
 	route(unix.RTM_NEWROUTE, 52, defaults...)
-	expect("T1300 (b)", held4+"table 52"+other4, held6+"table 52"+other4)
+	expect("T1300 (b)", held4+other4+"52", held6+other6+"52")
 	del(tailscale(1300))
 	add(tailscale(5200))
 	expect("T5200")
@@ -889,7 +890,7 @@ func TestNetlinkLookupsReportAnotherProgramsRuleAhead(t *testing.T) {
 	}{
 		// past 5110 alone the lookup still ends at 5420 in the mesh's table
 		{"G", gotoAt(1000, priorityOverlayEnd), nil},
-		{"G-g", slices.Concat(gotoAt(1000, priorityOverlayEnd), gotoAt(5300, priorityMeshEnd)), []string{held4 + "table main dev " + uplink, held6 + "table main dev " + uplink}},
+		{"G-g", slices.Concat(gotoAt(1000, priorityOverlayEnd), gotoAt(5300, priorityMeshEnd)), []string{held4 + "0.0.0.0/0 dev " + uplink + " table main", held6 + "::/0 dev " + uplink + " table main"}},
 		{"M", gotoAt(5300, priorityMesh), []string{mesh4, mesh6}},
 		{"E prohibit", refusing(unix.FR_ACT_PROHIBIT), []string{held4 + "a refusal (permission denied)", held6 + "a refusal (permission denied)"}},
 		{"E unreachable", refusing(unix.FR_ACT_UNREACHABLE), []string{held4 + "a refusal (network is unreachable)", held6 + "a refusal (network is unreachable)"}},
@@ -1113,7 +1114,7 @@ func TestNetlinkLookupsReportAnotherProgramsRuleAhead(t *testing.T) {
 	expect("X2", "ipv4 192.0.2.5"+onTun, "ipv6 3fff::5"+onTun)
 	route(unix.RTM_NEWROUTE, 51820, defaults...)
 	add(wg)
-	expect("X2 under wg-quick", "ipv6 3fff:0:0:1:: table 51820"+other4, "ipv4 192.0.2.5"+onTun, "ipv6 3fff::5"+onTun)
+	expect("X2 under wg-quick", "ipv6 3fff:0:0:1:: "+other6+"51820", "ipv4 192.0.2.5"+onTun, "ipv6 3fff::5"+onTun)
 	del(wg)
 	route(unix.RTM_DELROUTE, 51820, defaults...)
 	if err := reconciler.withdraw(nil); err != nil {

@@ -50,7 +50,7 @@ func lookingHarness(t *testing.T, tbl Table, rt Runtime) (*Reconciler, *netstack
 	tbl = tbl.Normalized()
 	table := netstack.NewRouteTable()
 	look := &lookingKernel{fakeKernel: newFakeKernel(t), answer: func(RouteRead) BatchAnswer {
-		return BatchAnswer{Route: MatchedRoute{Table: uint32(tbl.ID), NextHops: []NextHop{{Device: rt.Interface}}}}
+		return answeredBy(uint32(tbl.ID), rt.Interface)
 	}}
 	return newReconciler(tbl, rt, tbl.Assigned(rt.Announced), table, look), table, look
 }
@@ -59,8 +59,9 @@ func refused(errno syscall.Errno) BatchAnswer {
 	return BatchAnswer{Err: fmt.Errorf("kernel: look up the route: %w", errno)}
 }
 
+// answeredBy is the kernel's answer of table's default out of device
 func answeredBy(table uint32, device string) BatchAnswer {
-	return BatchAnswer{Route: MatchedRoute{Table: table, NextHops: []NextHop{{Device: device}}}}
+	return unicastAnswer(table, prefix("0.0.0.0/0"), device)
 }
 
 // deliveredBy is the kernel's answer of local's route at prefix on device
@@ -81,46 +82,45 @@ func bareSends(addresses ...netip.Addr) []Send {
 // an overlay lookup is the mesh's when it leaves through the tun, whatever
 // table answers, but by a local route of more than one address, or its hold
 // refuses, and taken by anything else, while the underlay's marked lookup is
-// taken only when it leaves through the tun
+// taken only when it leaves through the tun. The overlay's answer names the
+// route it matched, so a route over a whole prefix reads apart from one held
+// address
 func TestLookupAnswersAreJudgedByWhereTheyEnd(t *testing.T) {
 	const mesh, tun = 200, "ranet0"
-	localOn := func(table uint32, prefix netip.Prefix, device string) BatchAnswer {
-		return BatchAnswer{Route: MatchedRoute{Prefix: prefix, Table: table, Type: "local", NextHops: []NextHop{{Device: device}}}}
+	overlay := prefix("192.0.2.0/24")
+	localIn := func(table uint32, prefix netip.Prefix) BatchAnswer {
+		return BatchAnswer{Route: MatchedRoute{Prefix: prefix, Table: table, Type: "local", NextHops: []NextHop{{Device: tun}}}}
 	}
-	overlay, local := prefix("192.0.2.0/24"), uint32(schema.TableLocal)
 	for _, test := range []struct {
-		name     string
-		answer   BatchAnswer
-		overlay  bool
-		underlay bool
-		text     string
+		name          string
+		answer        BatchAnswer
+		taken         bool
+		text          string
+		underlayTaken bool
+		underlayText  string
 	}{
-		{"the mesh's table", answeredBy(mesh, tun), false, true, "table 200 dev ranet0"},
-		{"main on the tun", answeredBy(uint32(schema.TableMain), tun), false, true, "table main dev ranet0"},
-		{"the hold", refused(syscall.EHOSTUNREACH), false, false, "a refusal (no route to host)"},
-		{"local on the tun", localOn(local, prefix("192.0.2.1/32"), tun), false, false, "table local dev ranet0"},
-		{"local on another device", localOn(local, prefix("192.0.2.1/32"), "eth0"), true, false, "table local dev eth0"},
-		{"the whole prefix local", localOn(local, overlay, "lo"), true, false, "table local dev lo"},
-		{"the whole prefix local on the tun", localOn(local, overlay, tun), true, false, "table local dev ranet0"},
-		{"the whole prefix local on the tun in another table", localOn(300, overlay, tun), true, true, "table 300 dev ranet0"},
-		{"the whole IPv6 prefix local on the tun", localOn(local, prefix("3fff::/20"), tun), true, false, "table local dev ranet0"},
-		{"one address local on the tun in another table", localOn(300, prefix("192.0.2.1/32"), tun), false, true, "table 300 dev ranet0"},
-		{"wg-quick's table", answeredBy(51820, "wg0"), true, false, "table 51820 dev wg0"},
-		{"tailscale's table", answeredBy(52, "tailscale0"), true, false, "table 52 dev tailscale0"},
-		{"main", answeredBy(uint32(schema.TableMain), "eth0"), true, false, "table main dev eth0"},
-		{"a prohibit rule", refused(syscall.EACCES), true, false, "a refusal (permission denied)"},
-		{"an unreachable rule", refused(syscall.ENETUNREACH), true, false, "a refusal (network is unreachable)"},
-		{"a blackhole rule", refused(syscall.EINVAL), true, false, "a refusal (invalid argument)"},
+		{"the mesh's table", unicastAnswer(mesh, overlay, tun), false, "192.0.2.0/24 dev ranet0 table 200", true, "table 200 dev ranet0"},
+		{"main on the tun", unicastAnswer(uint32(schema.TableMain), overlay, tun), false, "192.0.2.0/24 dev ranet0 table main", true, "table main dev ranet0"},
+		{"the hold", refused(syscall.EHOSTUNREACH), false, "a refusal (no route to host)", false, "a refusal (no route to host)"},
+		{"local on the tun", deliveredBy(prefix("192.0.2.1/32"), tun), false, "local 192.0.2.1/32 dev ranet0 table local", false, "table local dev ranet0"},
+		{"one address local on another device", deliveredBy(prefix("192.0.2.1/32"), "eth0"), true, "local 192.0.2.1/32 dev eth0 table local", false, "table local dev eth0"},
+		{"the whole prefix local", deliveredBy(overlay, "lo"), true, "local 192.0.2.0/24 dev lo table local", false, "table local dev lo"},
+		{"the whole prefix local on the tun", deliveredBy(overlay, tun), true, "local 192.0.2.0/24 dev ranet0 table local", false, "table local dev ranet0"},
+		{"the whole prefix local on the tun in another table", localIn(300, overlay), true, "local 192.0.2.0/24 dev ranet0 table 300", true, "table 300 dev ranet0"},
+		{"the whole IPv6 prefix local on the tun", deliveredBy(prefix("3fff::/20"), tun), true, "local 3fff::/20 dev ranet0 table local", false, "table local dev ranet0"},
+		{"one address local on the tun in another table", localIn(300, prefix("192.0.2.1/32")), false, "local 192.0.2.1/32 dev ranet0 table 300", true, "table 300 dev ranet0"},
+		{"wg-quick's table", answeredBy(51820, "wg0"), true, "0.0.0.0/0 dev wg0 table 51820", false, "table 51820 dev wg0"},
+		{"tailscale's table", answeredBy(52, "tailscale0"), true, "0.0.0.0/0 dev tailscale0 table 52", false, "table 52 dev tailscale0"},
+		{"main", answeredBy(uint32(schema.TableMain), "eth0"), true, "0.0.0.0/0 dev eth0 table main", false, "table main dev eth0"},
+		{"a prohibit rule", refused(syscall.EACCES), true, "a refusal (permission denied)", false, "a refusal (permission denied)"},
+		{"an unreachable rule", refused(syscall.ENETUNREACH), true, "a refusal (network is unreachable)", false, "a refusal (network is unreachable)"},
+		{"a blackhole rule", refused(syscall.EINVAL), true, "a refusal (invalid argument)", false, "a refusal (invalid argument)"},
 	} {
-		for _, underlay := range []bool{false, true} {
-			want := test.overlay
-			if underlay {
-				want = test.underlay
-			}
-			text, taken := judgeLookup(underlay, test.answer, tun)
-			if taken != want || text != test.text {
-				t.Errorf("%s, underlay %v: judged %q taken %v, want %q taken %v", test.name, underlay, text, taken, test.text, want)
-			}
+		if text, taken := judgeLookup(false, test.answer, tun); taken != test.taken || text != test.text {
+			t.Errorf("%s inside the overlay: judged %q taken %v, want %q taken %v", test.name, text, taken, test.text, test.taken)
+		}
+		if text, taken := judgeLookup(true, test.answer, tun); taken != test.underlayTaken || text != test.underlayText {
+			t.Errorf("%s under the mark: judged %q taken %v, want %q taken %v", test.name, text, taken, test.underlayText, test.underlayTaken)
 		}
 	}
 }
@@ -838,8 +838,8 @@ func TestTakenLookupIsReportedOncePerChange(t *testing.T) {
 		got = append(got, event.Attrs["lookup"]+" "+event.Attrs["prefix"]+" "+event.Attrs["answer"]+" "+event.Attrs["taken"])
 	}
 	want := []string{
-		"overlay 192.0.2.0/24 table 51820 dev wg0 true",
-		"overlay 192.0.2.0/24 table 52 dev tailscale0 true",
+		"overlay 192.0.2.0/24 0.0.0.0/0 dev wg0 table 51820 true",
+		"overlay 192.0.2.0/24 0.0.0.0/0 dev tailscale0 table 52 true",
 		"overlay 192.0.2.0/24 a refusal (no route to host) false",
 	}
 	if !slices.Equal(got, want) {

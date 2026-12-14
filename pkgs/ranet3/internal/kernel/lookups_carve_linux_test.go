@@ -156,7 +156,7 @@ func TestNetlinkCarvedHoldFindsAnotherProgramsRuleAhead(t *testing.T) {
 	writeOtherRule(t, conn, unix.RTM_NEWRULE, ahead)
 	err = reconciler.reconcile()
 	lookups := reconciler.Stats().Lookups
-	if err == nil || !strings.Contains(err.Error(), "is taken by table 300 dev "+other) {
+	if err == nil || !strings.Contains(err.Error(), "is taken by 198.51.100.0/24 dev "+other+" table 300") {
 		t.Errorf("with another program's rule ahead the pass returned %v, want the lookup taken by table 300", err)
 	}
 	if len(lookups) != 2 || !lookups[0].Taken || !lookups[1].Taken {

@@ -152,7 +152,8 @@ func overlayLookupOf(t *testing.T, lookups []Lookup, prefix netip.Prefix) Lookup
 // beside the rules and the holds a pass writes, single addresses local to the
 // host leave an overlay prefix to the mesh, another writer's on the tun among
 // them, and a local route of more than one address takes it whatever link and
-// table it is of, as another program's table ahead does. An address some link
+// table it is of, as another program's table ahead does, each named by the
+// route the kernel matched and not by the address asked. An address some link
 // lists costs no further batch, and a local route of one address that none
 // lists costs one, whatever link and table it is of
 func TestNetlinkOverlayPrefixIsTakenByMoreThanHeldAddresses(t *testing.T) {
@@ -191,31 +192,42 @@ func TestNetlinkOverlayPrefixIsTakenByMoreThanHeldAddresses(t *testing.T) {
 		missed  int
 		overlay netip.Prefix
 		asked   netip.Addr
+		answer  string
 		taken   bool
 	}{
-		{name: "nothing held", overlay: overlay4, asked: addr("192.0.2.1")},
-		{name: "one address on lo", held: []netip.Prefix{prefix("192.0.2.1/32")}, overlay: overlay4, asked: addr("192.0.2.2")},
-		{name: "an address on lo with the prefix's length", held: []netip.Prefix{prefix("192.0.2.1/24")}, overlay: overlay4, asked: addr("192.0.2.2"), taken: true},
-		{name: "the whole prefix local with no address assigned", local: []localRoute{{overlay4, lo, schema.TableLocal}}, overlay: overlay4, asked: addr("192.0.2.1"), taken: true},
-		{name: "another program's rule and table ahead", rule: 300, overlay: overlay4, asked: addr("192.0.2.1"), taken: true},
+		{name: "nothing held", overlay: overlay4, asked: addr("192.0.2.1"), answer: holdRefusal},
+		{name: "one address on lo", held: []netip.Prefix{prefix("192.0.2.1/32")}, overlay: overlay4, asked: addr("192.0.2.2"), answer: holdRefusal},
+		{name: "an address on lo with the prefix's length", held: []netip.Prefix{prefix("192.0.2.1/24")}, overlay: overlay4, asked: addr("192.0.2.2"),
+			answer: "local 192.0.2.0/24 dev lo table local", taken: true},
+		{name: "an address on lo with the length of half the prefix", held: []netip.Prefix{prefix("192.0.2.1/25")}, overlay: overlay4, asked: addr("192.0.2.2"),
+			answer: "local 192.0.2.0/25 dev lo table local", taken: true},
+		{name: "the whole prefix local with no address assigned", local: []localRoute{{overlay4, lo, schema.TableLocal}}, overlay: overlay4, asked: addr("192.0.2.1"),
+			answer: "local 192.0.2.0/24 dev lo table local", taken: true},
+		{name: "the whole IPv6 prefix local with no address assigned", local: []localRoute{{overlay6, lo, schema.TableLocal}}, overlay: overlay6, asked: addr("3fff::1"),
+			answer: "local 3fff::/20 dev lo table local", taken: true},
+		{name: "another program's rule and table ahead", rule: 300, overlay: overlay4, asked: addr("192.0.2.1"),
+			answer: "192.0.2.0/24 dev " + other + " table 300", taken: true},
 		{name: "single addresses local past the asked one", local: []localRoute{{prefix("192.0.2.17/32"), lo, schema.TableLocal}, {prefix("192.0.2.18/32"), lo, schema.TableLocal}},
-			overlay: overlay4, asked: addr("192.0.2.1")},
-		{name: "one IPv6 address on lo under a longer network", held: []netip.Prefix{prefix("3fff::1/64")}, overlay: overlay6, asked: addr("3fff::2")},
-		{name: "the far address of a /31 on lo alone", held: []netip.Prefix{prefix("198.51.100.1/32")}, overlay: pair, asked: addr("198.51.100.0")},
-		{name: "the far address of a /31 on lo with its length", held: []netip.Prefix{prefix("198.51.100.1/31")}, overlay: pair, asked: addr("198.51.100.0"), taken: true},
+			overlay: overlay4, asked: addr("192.0.2.1"), answer: holdRefusal},
+		{name: "one IPv6 address on lo under a longer network", held: []netip.Prefix{prefix("3fff::1/64")}, overlay: overlay6, asked: addr("3fff::2"), answer: holdRefusal},
+		{name: "the far address of a /31 on lo alone", held: []netip.Prefix{prefix("198.51.100.1/32")}, overlay: pair, asked: addr("198.51.100.0"), answer: holdRefusal},
+		{name: "the far address of a /31 on lo with its length", held: []netip.Prefix{prefix("198.51.100.1/31")}, overlay: pair, asked: addr("198.51.100.0"),
+			answer: "local 198.51.100.0/31 dev lo table local", taken: true},
 		{name: "a local route out of the tun past an address on lo", held: []netip.Prefix{prefix("192.0.2.1/32")}, local: []localRoute{{overlay4, tun, schema.TableLocal}},
-			overlay: overlay4, asked: addr("192.0.2.2"), taken: true},
+			overlay: overlay4, asked: addr("192.0.2.2"), answer: "local 192.0.2.0/24 dev " + device + " table local", taken: true},
 		{name: "a local route out of the tun in a table a rule ahead looks up", held: []netip.Prefix{prefix("192.0.2.1/32")}, local: []localRoute{{overlay4, tun, 301}}, rule: 301,
-			overlay: overlay4, asked: addr("192.0.2.2"), taken: true},
+			overlay: overlay4, asked: addr("192.0.2.2"), answer: "local 192.0.2.0/24 dev " + device + " table 301", taken: true},
 		{name: "a local IPv6 route out of the tun past an address on lo", held: []netip.Prefix{prefix("3fff::1/128")}, local: []localRoute{{overlay6, tun, schema.TableLocal}},
-			overlay: overlay6, asked: addr("3fff::2"), taken: true},
-		{name: "a local single address out of the tun", local: []localRoute{{prefix("192.0.2.1/32"), tun, schema.TableLocal}}, missed: 1, overlay: overlay4, asked: addr("192.0.2.2")},
-		{name: "a local single address out of the tun with the rest taken", local: []localRoute{{prefix("192.0.2.1/32"), tun, schema.TableLocal}}, rule: 300, missed: 1, overlay: overlay4, asked: addr("192.0.2.2"), taken: true},
-		{name: "a local single address out of the tun in a table a rule ahead looks up", local: []localRoute{{prefix("192.0.2.1/32"), tun, 301}}, rule: 301, missed: 1, overlay: overlay4, asked: addr("192.0.2.2")},
-		{name: "single addresses local on lo from the first on", local: []localRoute{{prefix("192.0.2.1/32"), lo, schema.TableLocal}, {prefix("192.0.2.2/32"), lo, schema.TableLocal}}, missed: 2, overlay: overlay4, asked: addr("192.0.2.3")},
-		{name: "a local single IPv6 address on lo", local: []localRoute{{prefix("3fff::1/128"), lo, schema.TableLocal}}, missed: 1, overlay: overlay6, asked: addr("3fff::2")},
-		{name: "another writer's address on the tun with the rest held", tun: []netip.Prefix{prefix("192.0.2.1/32")}, overlay: overlay4, asked: addr("192.0.2.2")},
-		{name: "another writer's address on the tun with the rest taken", tun: []netip.Prefix{prefix("192.0.2.1/32")}, rule: 300, overlay: overlay4, asked: addr("192.0.2.2"), taken: true},
+			overlay: overlay6, asked: addr("3fff::2"), answer: "local 3fff::/20 dev " + device + " table local", taken: true},
+		{name: "a local single address out of the tun", local: []localRoute{{prefix("192.0.2.1/32"), tun, schema.TableLocal}}, missed: 1, overlay: overlay4, asked: addr("192.0.2.2"), answer: holdRefusal},
+		{name: "a local single address out of the tun with the rest taken", local: []localRoute{{prefix("192.0.2.1/32"), tun, schema.TableLocal}}, rule: 300, missed: 1, overlay: overlay4, asked: addr("192.0.2.2"),
+			answer: "192.0.2.0/24 dev " + other + " table 300", taken: true},
+		{name: "a local single address out of the tun in a table a rule ahead looks up", local: []localRoute{{prefix("192.0.2.1/32"), tun, 301}}, rule: 301, missed: 1, overlay: overlay4, asked: addr("192.0.2.2"), answer: holdRefusal},
+		{name: "single addresses local on lo from the first on", local: []localRoute{{prefix("192.0.2.1/32"), lo, schema.TableLocal}, {prefix("192.0.2.2/32"), lo, schema.TableLocal}}, missed: 2, overlay: overlay4, asked: addr("192.0.2.3"), answer: holdRefusal},
+		{name: "a local single IPv6 address on lo", local: []localRoute{{prefix("3fff::1/128"), lo, schema.TableLocal}}, missed: 1, overlay: overlay6, asked: addr("3fff::2"), answer: holdRefusal},
+		{name: "another writer's address on the tun with the rest held", tun: []netip.Prefix{prefix("192.0.2.1/32")}, overlay: overlay4, asked: addr("192.0.2.2"), answer: holdRefusal},
+		{name: "another writer's address on the tun with the rest taken", tun: []netip.Prefix{prefix("192.0.2.1/32")}, rule: 300, overlay: overlay4, asked: addr("192.0.2.2"),
+			answer: "192.0.2.0/24 dev " + other + " table 300", taken: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			for _, held := range test.held {
@@ -244,8 +256,8 @@ func TestNetlinkOverlayPrefixIsTakenByMoreThanHeldAddresses(t *testing.T) {
 			if len(lookups) != len(reconciler.rt.Overlay) {
 				t.Errorf("the pass asked %d lookups, want one a prefix of the overlay", len(lookups))
 			}
-			if lookup := overlayLookupOf(t, lookups, test.overlay); lookup.Address != test.asked || lookup.Taken != test.taken {
-				t.Errorf("the pass asked %s of %s, answered %q and taken %v, want %s and taken %v", lookup.Address, test.overlay, lookup.Answer, lookup.Taken, test.asked, test.taken)
+			if lookup := overlayLookupOf(t, lookups, test.overlay); lookup.Address != test.asked || lookup.Answer != test.answer || lookup.Taken != test.taken {
+				t.Errorf("the pass asked %s of %s, answered %q and taken %v, want %s, %q and %v", lookup.Address, test.overlay, lookup.Answer, lookup.Taken, test.asked, test.answer, test.taken)
 			}
 			for _, lookup := range lookups {
 				if lookup.Prefix != test.overlay && lookup.Taken {
