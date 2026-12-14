@@ -20,16 +20,16 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 )
 
-// retiredTable is a table holding an owner's chain mine, another writer's
+// heldTable is a table holding an owner's chain mine, another writer's
 // chain other and a named verdict map, object map and counter of another
-// writer's, and under retired names: the chains loose and free, which only
+// writer's, and of the owner's: the chains loose and free, which only
 // mine and loose go to, jumped, which other jumps to, and mapped, which the
 // verdict map holds, the set freeset, which only mine reads, lookedup and
 // added, which other looks up and adds to, and objects, the object map, which
 // other reads, the ct timeout freeobj, which only mine attaches and whose name
 // the counter other counts by shares, attached, which other attaches, and
 // inmap, which the object map holds
-const retiredTable = `table inet ranet3 {
+const heldTable = `table inet ranet3 {
 	ct timeout freeobj { protocol udp; l3proto ip; policy = { unreplied: 120s, replied: 120s }; }
 	ct timeout attached { protocol udp; l3proto ip; policy = { unreplied: 120s, replied: 120s }; }
 	ct timeout inmap { protocol udp; l3proto ip; policy = { unreplied: 120s, replied: 120s }; }
@@ -47,16 +47,12 @@ const retiredTable = `table inet ranet3 {
 }
 `
 
-// Each object of an owner's retired names the table holds is found, chains,
-// then sets, then ct timeouts, with what holds it once the owner's chains and
-// the retired chains are flushed: another writer's rule or named map for a
-// chain, its lookup, dynset or objref map for a set, and its objref or a map's
-// element for a ct timeout, while a rule of the owner's chain or of a retired
-// chain holds nothing, nor does an objref of an object of another type under
-// the timeout's name. Retire in a transaction that flushes those chains first
-// deletes each that nothing holds and leaves the rest, and a table holding none
-// of the names gives none.
-func TestNftablesFindsWhatHoldsARetiredObject(t *testing.T) {
+// What holds a chain, a set or a ct timeout once the owner's chains are flushed
+// is another writer's rule or named map for a chain, its lookup, dynset or
+// objref map for a set, and its objref or a map's element for a ct timeout,
+// while a rule of a chain the owner flushes holds nothing, nor does an objref of
+// an object of another type under the timeout's name.
+func TestNftablesFindsWhatHoldsAnObject(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
 	}
@@ -66,7 +62,7 @@ func TestNftablesFindsWhatHoldsARetiredObject(t *testing.T) {
 		t.Fatal("the table is written through nft, which is not on the path")
 	}
 	load := exec.Command(nft, "-f", "-")
-	load.Stdin = strings.NewReader(retiredTable)
+	load.Stdin = strings.NewReader(heldTable)
 	if out, err := load.CombinedOutput(); err != nil {
 		t.Fatalf("nft -f: %v\n%s", err, out)
 	}
@@ -94,84 +90,26 @@ func TestNftablesFindsWhatHoldsARetiredObject(t *testing.T) {
 	if err := conn.Batch([]Request{reads}); err != nil {
 		t.Fatalf("write the rule reading the map of objects: %v", err)
 	}
-	old := Scope{Chains: []string{"loose", "free", "jumped", "mapped", "absent"}, Sets: []string{"freeset", "lookedup", "added", "objects", "absent"}, Timeouts: []string{"freeobj", "attached", "inmap", "absent"}}
-	owner := Scope{Chains: []string{"mine"}}
-	got, err := Leftovers(conn, nil, old, owner)
+	uses := map[string]uint32{}
+	dumped, err := conn.Dump(Command(unix.NFT_MSG_GETOBJ), netlink.PutAttrString(PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_OBJ_TABLE, Table))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Retired{
-		{Kind: "chain", Name: "loose"}, {Kind: "chain", Name: "free"}, {Kind: "chain", Name: "jumped", HeldBy: "chain other"}, {Kind: "chain", Name: "mapped", HeldBy: "map verdicts"},
-		{Kind: "set", Name: "freeset"}, {Kind: "set", Name: "lookedup", HeldBy: "chain other"}, {Kind: "set", Name: "added", HeldBy: "chain other"}, {Kind: "set", Name: "objects", HeldBy: "chain other"},
-		{Kind: "ct timeout", Name: "freeobj"}, {Kind: "ct timeout", Name: "attached", HeldBy: "chain other"}, {Kind: "ct timeout", Name: "inmap", HeldBy: "a map"},
-	}
-	if !sameRetired(got, want) {
-		t.Fatalf("the leftovers read %+v, want %+v", got, want)
-	}
-	requests := []Request{Chain{Table: Table, Name: "mine"}.Flush(unix.NFPROTO_INET)}
-	for _, name := range old.Chains[:4] {
-		requests = append(requests, Chain{Table: Table, Name: name}.Flush(unix.NFPROTO_INET))
-	}
-	if err := conn.Batch(append(requests, Retire(got)...)); err != nil {
-		t.Fatalf("the transaction that retires the leftovers: %v", err)
-	}
-	left, err := Leftovers(conn, nil, old, owner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	held := slices.DeleteFunc(slices.Clone(want), func(r Retired) bool { return r.HeldBy == "" })
-	if !sameRetired(left, held) {
-		t.Errorf("after the transaction the leftovers read %+v, want those held, %+v", left, held)
-	}
-	if none, err := Leftovers(conn, nil, Scope{Chains: []string{"absent"}, Sets: []string{"absent"}, Timeouts: []string{"absent"}}, owner); err != nil || none != nil {
-		t.Errorf("names the table does not hold read as leftovers %+v (%v), want none", none, err)
-	}
-}
-
-func sameRetired(got, want []Retired) bool {
-	return slices.EqualFunc(got, want, func(a, b Retired) bool {
-		a.Handle = 0
-		return a == b
-	})
-}
-
-// boundObjects is another writer's transaction that makes under name a binding
-// chain, or with set an anonymous set holding 127.0.0.0/8, and binds it by a
-// line at the head of from: a goto, or a lookup
-func boundObjects(t *testing.T, from Chain, name string, set bool) []Request {
-	t.Helper()
-	var made []Request
-	var line [][]byte
-	if set {
-		anonymous := Set{Table: Table, Name: name, ID: 1, KeyType: TypeIPv4Addr, KeyLen: 4, Flags: unix.NFT_SET_INTERVAL | unix.NFT_SET_ANONYMOUS | unix.NFT_SET_CONSTANT}
-		create, err := anonymous.Create(unix.NFPROTO_INET)
-		if err != nil {
-			t.Fatal(err)
+	for _, reply := range dumped {
+		if timeout, ok := DecodeTimeout(reply); ok {
+			uses[timeout.Name] = objectUse(reply)
 		}
-		filled, err := anonymous.Fill(unix.NFPROTO_INET, Prefixes(prefixList("127.0.0.0/8")))
-		if err != nil {
-			t.Fatal(err)
-		}
-		made = append([]Request{create}, filled...)
-		line = slices.Concat(NFProto(unix.NFPROTO_IPV4), [][]byte{DestinationLoad(unix.NFPROTO_IPV4), Lookup(anonymous, false)}, CountedDrop())
-	} else {
-		chain := Chain{Table: Table, Name: name, Hook: NoHook}
-		create := chain.Create(unix.NFPROTO_INET)
-		create.Body = PutAttrBE32(create.Body, chainFlags, chainBinding)
-		drop, err := chain.Rule(unix.NFPROTO_INET, "theirs", CountedDrop())
-		if err != nil {
-			t.Fatal(err)
-		}
-		made = []Request{create, drop}
-		line = [][]byte{Goto(name)}
 	}
-	bind, err := from.Rule(unix.NFPROTO_INET, "theirs", line)
-	if err != nil {
-		t.Fatal(err)
+	owner := Scope{Chains: []string{"mine", "loose", "free", "jumped", "mapped"}}
+	for _, c := range []struct{ kind, name, by string }{
+		{"chain", "loose", ""}, {"chain", "free", ""}, {"chain", "jumped", "chain other"}, {"chain", "mapped", "map verdicts"},
+		{"set", "freeset", ""}, {"set", "lookedup", "chain other"}, {"set", "added", "chain other"}, {"set", "objects", "chain other"},
+		{"ct timeout", "freeobj", ""}, {"ct timeout", "attached", "chain other"}, {"ct timeout", "inmap", "a map"},
+	} {
+		if got, err := hold(conn, unix.NFPROTO_INET, Table, c.kind, c.name, uses[c.name], owner.chain); err != nil || got.by != c.by {
+			t.Errorf("%s %s is held by %q (%v), want %q", c.kind, c.name, got.by, err, c.by)
+		}
 	}
-	// with no NLM_F_APPEND nf_tables puts the line at the head of the chain
-	bind.Flags = unix.NLM_F_CREATE
-	return append(made, bind)
 }
 
 // bindingTo is another writer's transaction that makes a binding chain under
@@ -211,15 +149,13 @@ func sendLoopback() error {
 	return unix.Sendto(fd, []byte("probe"), 0, &unix.SockaddrInet4{Port: 9, Addr: [4]byte{127, 0, 0, 2}})
 }
 
-// A binding chain under a retired name that another writer binds from a chain
-// of its own is no chain the owner's transaction flushes, so the regular chain
-// under another retired name it goes to is a leftover held by it, named by the
-// chain that binds it, and the
-// regular chain of the owner's prefix that a binding chain of that prefix goes
-// to stays through the withdrawal. Nor is a regular chain of that writer's
-// that a line of the owner's chain goes to, so a set under a retired name it
-// reads is held by it. The owner's transaction and the withdrawal commit, and each
-// takes out the drop that writer put at the head of the owner's chain.
+// A binding chain under a name of the owner's that another writer binds from a
+// chain of its own is no chain the owner's transaction flushes, so the regular
+// chain it goes to and the set it reads are held by it, named by the chain that
+// binds it, and the regular chain stays through the withdrawal. Nor is a
+// regular chain of that writer's that a line of the owner's chain goes to, so a
+// set it reads is held by it. The withdrawal commits, and takes out the drop
+// that writer put at the head of the owner's chain.
 func TestNftablesCountsABindingChainFlushedOnlyWithItsBinder(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
@@ -237,37 +173,34 @@ func TestNftablesCountsABindingChainFlushedOnlyWithItsBinder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads, err := reading.Rule(unix.NFPROTO_INET, "theirs", slices.Concat(NFProto(unix.NFPROTO_IPV4), [][]byte{DestinationLoad(unix.NFPROTO_IPV4), Lookup(oldset, false)}))
+	boundset := Set{Table: Table, Name: "boundset", ID: 2, KeyType: TypeIPv4Addr, KeyLen: 4}
+	madeBound, err := boundset.Create(unix.NFPROTO_INET)
 	if err != nil {
 		t.Fatal(err)
 	}
-	requests := slices.Concat([]Request{other.Create(unix.NFPROTO_INET), Chain{Table: Table, Name: "old2", Hook: NoHook}.Create(unix.NFPROTO_INET), Chain{Table: Table, Name: "none_y", Hook: NoHook}.Create(unix.NFPROTO_INET)},
-		[]Request{reading.Create(unix.NFPROTO_INET), madeSet, reads, headLine(t, mine, [][]byte{Goto(reading.Name)})},
-		bindingTo(t, other, "gone", [][]byte{Goto("old2")}), bindingTo(t, other, "none_x", [][]byte{Goto("none_y")}), []Request{headLine(t, mine, CountedDrop())})
+	looksUp := func(set Set) [][]byte {
+		return slices.Concat(NFProto(unix.NFPROTO_IPV4), [][]byte{DestinationLoad(unix.NFPROTO_IPV4), Lookup(set, false)})
+	}
+	reads, err := reading.Rule(unix.NFPROTO_INET, "theirs", looksUp(oldset))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := slices.Concat([]Request{other.Create(unix.NFPROTO_INET), Chain{Table: Table, Name: "kept", Hook: NoHook}.Create(unix.NFPROTO_INET)},
+		[]Request{reading.Create(unix.NFPROTO_INET), madeSet, madeBound, reads, headLine(t, mine, [][]byte{Goto(reading.Name)})},
+		bindingTo(t, other, "bound", [][]byte{Goto("kept")}), bindingTo(t, other, "looking", looksUp(boundset)), []Request{headLine(t, mine, CountedDrop())})
 	if err := another.Batch(requests); err != nil {
 		t.Fatalf("another writer's chains, binding chains, set and drop: %v", err)
 	}
 	if err := sendLoopback(); !errors.Is(err, unix.EPERM) {
 		t.Fatalf("with the drop a datagram left with %v, want EPERM", err)
 	}
-	old, owner := Scope{Chains: []string{"gone", "old2"}, Sets: []string{oldset.Name}}, Scope{Chains: []string{"mine"}, Prefix: "none_"}
-	held := []Retired{{Kind: "chain", Name: "gone", HeldBy: "chain other"}, {Kind: "chain", Name: "old2", HeldBy: "chain other"}, {Kind: "set", Name: oldset.Name, HeldBy: "chain reading"}}
-	leftovers, err := Leftovers(conn, nil, old, owner)
-	if err != nil || !sameRetired(leftovers, held) {
-		t.Fatalf("the leftovers read %+v (%v), want %+v", leftovers, err, held)
-	}
-	pass := []Request{mine.Flush(unix.NFPROTO_INET), Chain{Table: Table, Name: "old2"}.Flush(unix.NFPROTO_INET)}
-	if err := conn.Batch(append(pass, Retire(leftovers)...)); err != nil {
-		t.Errorf("the owner's transaction: %v", err)
-	}
-	if err := sendLoopback(); err != nil {
-		t.Errorf("after the owner's transaction a datagram left with %v, want sent", err)
-	}
-	if left, err := Leftovers(conn, nil, old, owner); err != nil || !sameRetired(left, held) {
-		t.Errorf("after the owner's transaction the leftovers read %+v (%v), want %+v", left, err, held)
-	}
-	if err := another.Batch([]Request{headLine(t, mine, CountedDrop())}); err != nil {
-		t.Fatalf("another writer's drop again: %v", err)
+	owner := Scope{Chains: []string{"mine", "bound", "looking", "kept"}}
+	for _, c := range []struct{ kind, name, by string }{
+		{"chain", "bound", "chain other"}, {"chain", "kept", "chain other"}, {"set", oldset.Name, "chain reading"}, {"set", boundset.Name, "chain other"},
+	} {
+		if got, err := hold(conn, unix.NFPROTO_INET, Table, c.kind, c.name, 0, owner.chain); err != nil || got.by != c.by {
+			t.Errorf("%s %s is held by %q (%v), want %q", c.kind, c.name, got.by, err, c.by)
+		}
 	}
 	var hold Hold
 	if _, err := hold.Withdraw(conn, owner); err != nil {
@@ -276,8 +209,8 @@ func TestNftablesCountsABindingChainFlushedOnlyWithItsBinder(t *testing.T) {
 	if err := sendLoopback(); err != nil {
 		t.Errorf("after the withdrawal a datagram left with %v, want sent", err)
 	}
-	if names := chainNames(t, conn); !slices.Equal(names, []string{"other", "old2", "none_y", "reading", "gone", "none_x"}) {
-		t.Errorf("after the withdrawal the table holds the chains %v, want other, old2, none_y, reading, gone and none_x", names)
+	if names := chainNames(t, conn); !slices.Equal(names, []string{"other", "kept", "reading", "bound", "looking"}) {
+		t.Errorf("after the withdrawal the table holds the chains %v, want other, kept, reading, bound and looking", names)
 	}
 }
 
@@ -298,14 +231,11 @@ func chainNames(t *testing.T, conn *Conn) []string {
 	return out
 }
 
-// A binding chain and an anonymous set another writer makes under an owner's
-// retired names are left out of what TableChains lists and of the leftovers
-// where a line in the owner's chain binds them, and are leftovers held by
-// another writer's chain where a line there binds them. The owner's
-// transaction, which flushes its chain and each retired chain TableChains
-// lists and retires the leftovers, commits, takes the first two out with the
-// line and keeps the others, which still read as leftovers. A withdrawal of
-// names some of which binding chains carry commits the same way.
+// A binding chain another writer makes under an owner's name is left out of
+// what TableChains lists. A flush of the owner's chain takes out the binding
+// chain a line in it binds and keeps the one a line in another writer's chain
+// binds, and a withdrawal of names some of which binding chains carry commits
+// the same way.
 func TestNftablesLeavesWhatItsFlushTakesOutToIt(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
@@ -318,39 +248,20 @@ func TestNftablesLeavesWhatItsFlushTakesOutToIt(t *testing.T) {
 		t.Fatalf("the owner's chain: %v", err)
 	}
 	requests := slices.Concat([]Request{other.Create(unix.NFPROTO_INET)},
-		boundObjects(t, mine, "gone", false), boundObjects(t, other, "kept", false), boundObjects(t, mine, "goneset", true), boundObjects(t, other, "keptset", true))
+		bindingTo(t, mine, "gone", CountedDrop()), bindingTo(t, other, "kept", CountedDrop()))
 	if err := another.Batch(requests); err != nil {
-		t.Fatalf("another writer's binding chains and anonymous sets: %v", err)
+		t.Fatalf("another writer's binding chains: %v", err)
 	}
-	old, owner := Scope{Chains: []string{"gone", "kept"}, Sets: []string{"goneset", "keptset"}}, Scope{Chains: []string{"mine"}}
 	if listed, err := TableChains(conn, unix.NFPROTO_INET, Table); err != nil || !slices.Equal(listed, []string{"mine", "other"}) {
 		t.Errorf("TableChains lists %v (%v), want mine and other", listed, err)
 	}
-	held := []Retired{{Kind: "chain", Name: "kept", HeldBy: "chain other"}, {Kind: "set", Name: "keptset", HeldBy: "chain other"}}
-	leftovers, err := Leftovers(conn, nil, old, owner)
-	if err != nil || !sameRetired(leftovers, held) {
-		t.Fatalf("the leftovers read %+v (%v), want %+v", leftovers, err, held)
-	}
-	listed, err := TableChains(conn, unix.NFPROTO_INET, Table)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pass := []Request{mine.Flush(unix.NFPROTO_INET)}
-	for _, name := range old.Chains {
-		if slices.Contains(listed, name) {
-			pass = append(pass, Chain{Table: Table, Name: name}.Flush(unix.NFPROTO_INET))
-		}
-	}
-	if err := conn.Batch(append(pass, Retire(leftovers)...)); err != nil {
+	if err := conn.Batch([]Request{mine.Flush(unix.NFPROTO_INET)}); err != nil {
 		t.Errorf("the owner's transaction: %v", err)
-	}
-	if left, err := Leftovers(conn, nil, old, owner); err != nil || !sameRetired(left, held) {
-		t.Errorf("after the owner's transaction the leftovers read %+v (%v), want %+v", left, err, held)
 	}
 	if names := chainNames(t, conn); !slices.Equal(names, []string{"mine", "other", "kept"}) {
 		t.Errorf("after the owner's transaction the table holds the chains %v, want mine, other and kept", names)
 	}
-	if err := another.Batch(boundObjects(t, mine, "again", false)); err != nil {
+	if err := another.Batch(bindingTo(t, mine, "again", CountedDrop())); err != nil {
 		t.Fatalf("another writer's binding chain again: %v", err)
 	}
 	var hold Hold
@@ -362,106 +273,22 @@ func TestNftablesLeavesWhatItsFlushTakesOutToIt(t *testing.T) {
 	}
 }
 
-// readTable holds under retired names the chain loose, the set freeset and the
-// ct timeout freeobj, which nothing holds
-const readTable = `table inet ranet3 {
-	ct timeout freeobj { protocol udp; l3proto ip; policy = { unreplied: 120s, replied: 120s }; }
-	set freeset { type ipv4_addr; }
-	chain loose { }
-}
-`
-
-// Leftovers finds the same objects whether or not its owner read the tables,
-// dumps the tables only where it did not, then nothing more where the family
-// holds no table, and otherwise one dump of each kind its scope names and none
-// of what holds an object where it finds none
-func TestLeftoversDumpTheTablesOnlyWhereTheOwnerReadNone(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("the real nftables path needs root on linux")
-	}
-	netnstest.EnterEmpty(t)
-	nft, err := exec.LookPath("nft")
-	if err != nil {
-		t.Fatal("the table is written through nft, which is not on the path")
-	}
-	load := exec.Command(nft, "-f", "-")
-	load.Stdin = strings.NewReader(readTable)
-	if out, err := load.CombinedOutput(); err != nil {
-		t.Fatalf("nft -f: %v\n%s", err, out)
-	}
-	conn := dial(t)
-	tables, err := Tables(conn, Table)
-	if err != nil {
-		t.Fatal(err)
-	}
-	owner := Scope{Chains: []string{"mine"}}
-	retired := Scope{Chains: []string{"loose"}, Sets: []string{"freeset"}, Timeouts: []string{"freeobj"}}
-	want := []Retired{{Kind: "chain", Name: "loose"}, {Kind: "set", Name: "freeset"}, {Kind: "ct timeout", Name: "freeobj"}}
-	for _, read := range []map[uint8]uint32{tables, nil} {
-		if got, err := Leftovers(conn, read, retired, owner); err != nil || !sameRetired(got, want) {
-			t.Errorf("with tables %v the leftovers read %+v (%v), want %+v", read, got, err, want)
-		}
-	}
-	absent := Scope{Chains: []string{"absent"}, Sets: []string{"absent"}, Timeouts: []string{"absent"}}
-	type count struct {
-		name   string
-		tables map[uint8]uint32
-		old    Scope
-		dumps  uint32
-	}
-	counts := func(cases []count) {
-		for _, c := range cases {
-			// one sequence number for each request the socket sends
-			before := conn.link.Next()
-			none, err := Leftovers(conn, c.tables, c.old, owner)
-			if sent := conn.link.Next() - before - 1; err != nil || none != nil || sent != c.dumps {
-				t.Errorf("%s: names the table does not hold read as leftovers %+v (%v) in %d dumps, want none in %d", c.name, none, err, sent, c.dumps)
-			}
-		}
-	}
-	counts([]count{
-		{"the owner's tables and every kind", tables, absent, 3},
-		{"no tables and every kind", nil, absent, 4},
-		{"the owner's tables and chains", tables, Scope{Chains: absent.Chains}, 1},
-		{"the owner's tables and sets", tables, Scope{Sets: absent.Sets}, 1},
-		{"the owner's tables and ct timeouts", tables, Scope{Timeouts: absent.Timeouts}, 1},
-	})
-	if out, err := exec.Command(nft, "delete", "table", "inet", Table).CombinedOutput(); err != nil {
-		t.Fatalf("nft delete table: %v\n%s", err, out)
-	}
-	gone, err := Tables(conn, Table)
-	if err != nil {
-		t.Fatal(err)
-	}
-	counts([]count{
-		{"the owner's tables without the table", gone, absent, 0},
-		{"no tables without the table", nil, absent, 1},
-	})
-}
-
-// A leftover's fault names its kind, its name and its owner, and what holds
-// it and until when where anything does
-func TestRetiredFaultNamesWhatHoldsIt(t *testing.T) {
+// A stale object's fault says what holds it and until when, where anything does
+func TestHoldingSaysHowLongAnObjectStays(t *testing.T) {
+	const fault = "its object reads back otherwise"
 	for _, c := range []struct {
-		r    Retired
+		held heldBy
 		want string
 	}{
-		{Retired{Kind: "chain", Name: "jumped"}, "its chain jumped is not one the filter writes"},
-		{Retired{Kind: "chain", Name: "jumped", HeldBy: "chain other"}, "its chain jumped is not one the filter writes, and chain other holds a rule going to it, so it stays until that rule goes"},
-		{Retired{Kind: "chain", Name: "mapped", HeldBy: "map verdicts"}, "its chain mapped is not one the filter writes, and map verdicts holds an element going to it, so it stays until that element goes"},
-		{Retired{Kind: "set", Name: "lookedup", HeldBy: "chain other"}, "its set lookedup is not one the filter writes, and chain other holds a rule using it, so it stays until that rule goes"},
-		{Retired{Kind: "ct timeout", Name: "inmap", HeldBy: "a map"}, "its ct timeout inmap is not one the filter writes, and a map holds an element using it, so it stays until that element goes"},
+		{heldBy{kind: "chain"}, fault},
+		{heldBy{"chain", "chain other"}, fault + ", and chain other holds a rule going to it, so it stays until that rule goes"},
+		{heldBy{"chain", "map verdicts"}, fault + ", and map verdicts holds an element going to it, so it stays until that element goes"},
+		{heldBy{"set", "chain other"}, fault + ", and chain other holds a rule using it, so it stays until that rule goes"},
+		{heldBy{"ct timeout", "a map"}, fault + ", and a map holds an element using it, so it stays until that element goes"},
 	} {
-		if got := c.r.Fault("the filter"); got != c.want {
-			t.Errorf("%+v reads %q, want %q", c.r, got, c.want)
+		if got := c.held.stays(fault); got != c.want {
+			t.Errorf("%+v reads %q, want %q", c.held, got, c.want)
 		}
-	}
-	read := "its set s reads back with key type 7 of 4 bytes, flags 0x0, size 10 and comment \"\", where key type 7 of 4 bytes, flags 0x0, size 0 and comment \"\" were written"
-	if got, want := (Retired{Kind: "set", Name: "s", HeldBy: "chain other"}).stays(read), read+", and chain other holds a rule using it, so it stays until that rule goes"; got != want {
-		t.Errorf("a stale set's fault with its holder reads %q, want %q", got, want)
-	}
-	if got := (Retired{Kind: "set", Name: "s"}).stays(read); got != read {
-		t.Errorf("a stale set's fault with no holder reads %q, want %q", got, read)
 	}
 }
 
@@ -569,7 +396,7 @@ func TestNftablesReadNamesWhatHoldsAStaleObject(t *testing.T) {
 		}
 	}
 	mapped := Contents{Timeouts: []Timeout{timeout("m")}}
-	if err := conn.Batch(append(mapped.Rewrite(unix.NFPROTO_INET, read(mapped).Stale, nil), timeout("m").Create(unix.NFPROTO_INET))); err != nil {
+	if err := conn.Batch(append(mapped.Rewrite(unix.NFPROTO_INET, read(mapped).Stale), timeout("m").Create(unix.NFPROTO_INET))); err != nil {
 		t.Errorf("the owner's transaction over ct timeout m with its create: %v", err)
 	}
 	got := read(contents)
@@ -577,7 +404,7 @@ func TestNftablesReadNamesWhatHoldsAStaleObject(t *testing.T) {
 	if !reflect.DeepEqual(got.Stale, want) {
 		t.Errorf("the owner's read finds stale %+v, want %+v", got.Stale, want)
 	}
-	if err := conn.Batch(contents.Rewrite(unix.NFPROTO_INET, got.Stale, nil)); !errors.Is(err, unix.EBUSY) {
+	if err := conn.Batch(contents.Rewrite(unix.NFPROTO_INET, got.Stale)); !errors.Is(err, unix.EBUSY) {
 		t.Errorf("the owner's transaction over what reads stale: %v, want %v", err, unix.EBUSY)
 	}
 	if err := conn.Batch([]Request{Chain{Table: Table, Name: "other"}.Flush(unix.NFPROTO_INET)}); err != nil {
@@ -588,7 +415,7 @@ func TestNftablesReadNamesWhatHoldsAStaleObject(t *testing.T) {
 	if !reflect.DeepEqual(got.Stale, want) || strings.Contains(got.Fault, "holds") {
 		t.Errorf("with the other chain flushed the owner's read finds stale %+v with %q, want %+v and no holder", got.Stale, got.Fault, want)
 	}
-	if err := conn.Batch(contents.Rewrite(unix.NFPROTO_INET, got.Stale, nil)); err != nil {
+	if err := conn.Batch(contents.Rewrite(unix.NFPROTO_INET, got.Stale)); err != nil {
 		t.Errorf("with the other chain flushed the owner's transaction: %v", err)
 	}
 }
@@ -624,7 +451,7 @@ func TestNftablesReadNamesTheOwnersChainThatHoldsAStaleChain(t *testing.T) {
 	if want := ", and chain mine holds a rule going to it, so it stays until that rule goes"; !read.Remake() || !strings.HasSuffix(read.Fault, want) {
 		t.Errorf("the owner's read finds stale %+v with %q, want chain c and a fault ending %q", read.Stale, read.Fault, want)
 	}
-	if err := conn.Batch(contents.Rewrite(unix.NFPROTO_INET, read.Stale, nil)); !errors.Is(err, unix.EBUSY) {
+	if err := conn.Batch(contents.Rewrite(unix.NFPROTO_INET, read.Stale)); !errors.Is(err, unix.EBUSY) {
 		t.Errorf("the owner's transaction over chain c: %v, want %v", err, unix.EBUSY)
 	}
 }

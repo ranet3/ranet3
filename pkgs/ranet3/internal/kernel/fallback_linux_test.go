@@ -356,13 +356,12 @@ func TestNetlinkFallbackMakesAgainASetAnotherWriterMadeAnonymous(t *testing.T) {
 	}
 }
 
-// Anonymous sets another writer makes under own4 and udp_ports, the names an
-// earlier switch gave self4 and udpports, holding every IPv4 address and port
-// 9, each read by a line of that writer's that accepts at the head of one of
-// the switch's chains, pass a datagram beyond the LAN. The switch's pass,
+// Anonymous sets another writer makes, holding every IPv4 address and port 9,
+// each read by a line of that writer's that accepts at the head of one of the
+// switch's chains, pass a datagram beyond the LAN. The switch's pass,
 // whose flush of those lines takes the sets out with them, holds and reads
 // back as written, and refuses that datagram while it passes one to the LAN.
-func TestNetlinkFallbackLeavesAnonymousSetsUnderEarlierNamesToItsFlush(t *testing.T) {
+func TestNetlinkFallbackLeavesAnonymousSetsToItsFlush(t *testing.T) {
 	const device, uplink = "ranetsw0", "ranetup0"
 	plat := rootRulePlatform(t, device)
 	tbl, rt := fallbackNoneOverUplink(t, device, uplink)
@@ -393,11 +392,11 @@ func TestNetlinkFallbackLeavesAnonymousSetsUnderEarlierNamesToItsFlush(t *testin
 		load  [][]byte
 	}{
 		{
-			fallbackChain, nftables.Set{Table: nftables.Table, Name: earlierSets["self4"], ID: 1, KeyType: nftables.TypeIPv4Addr, KeyLen: 4},
+			fallbackChain, nftables.Set{Table: nftables.Table, Name: "theirs4", ID: 1, KeyType: nftables.TypeIPv4Addr, KeyLen: 4},
 			nftables.Prefixes([]netip.Prefix{prefix("0.0.0.0/0")}), slices.Concat(nftables.NFProto(unix.NFPROTO_IPV4), [][]byte{nftables.DestinationLoad(unix.NFPROTO_IPV4)}),
 		},
 		{
-			fallbackOutput, nftables.Set{Table: nftables.Table, Name: earlierSets["udpports"], ID: 2, KeyType: nftables.TypeInetService, KeyLen: 2},
+			fallbackOutput, nftables.Set{Table: nftables.Table, Name: "theirports", ID: 2, KeyType: nftables.TypeInetService, KeyLen: 2},
 			[]nftables.Interval{{First: []byte{0, 9}, Last: []byte{0, 9}}}, append(nftables.MetaCompareValue(unix.NFT_META_L4PROTO, unix.NFT_CMP_EQ, []byte{unix.IPPROTO_UDP}), nftables.TransportLoad(2, 2)),
 		},
 	} {
@@ -441,34 +440,6 @@ func TestNetlinkFallbackLeavesAnonymousSetsUnderEarlierNamesToItsFlush(t *testin
 	}
 	if err := sendFrom(t, lan, 9, ""); err != nil {
 		t.Errorf("after the switch's pass a datagram to the LAN was refused: %v", err)
-	}
-	// the same set read by a line of a chain of that writer's own, which no flush of the switch's takes out
-	other := nftables.Chain{Table: nftables.Table, Name: "other", Type: "filter", Hook: unix.NF_INET_LOCAL_OUT, Priority: 0}
-	held := nftables.Set{Table: nftables.Table, Name: earlierSets["self4"], ID: 1, KeyType: nftables.TypeIPv4Addr, KeyLen: 4, Flags: unix.NFT_SET_INTERVAL | unix.NFT_SET_ANONYMOUS | unix.NFT_SET_CONSTANT}
-	create, err := held.Create(unix.NFPROTO_INET)
-	if err != nil {
-		t.Fatal(err)
-	}
-	filled, err := held.Fill(unix.NFPROTO_INET, nftables.Prefixes([]netip.Prefix{prefix("0.0.0.0/0")}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	line, err := other.Rule(unix.NFPROTO_INET, "theirs", slices.Concat(nftables.NFProto(unix.NFPROTO_IPV4), [][]byte{nftables.DestinationLoad(unix.NFPROTO_IPV4), nftables.Lookup(held, false), nftables.Verdict(nftables.Accept)}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := another.Batch(slices.Concat([]nftables.Request{other.Create(unix.NFPROTO_INET), create}, filled, []nftables.Request{line})); err != nil {
-		t.Fatalf("another writer makes %s again read by a line of its own chain: %v", held.Name, err)
-	}
-	want := "its set " + held.Name + " is not one the kill switch writes, and chain other holds a rule using it, so it stays until that rule goes"
-	if status, err := reconciler.applyFallback(sets, true); err != nil || status == nil || status.State != FallbackNotHolding || status.Fault != want {
-		t.Errorf("the switch's pass beside the set another writer's chain holds reports %+v (%v), want not holding with %q", status, err, want)
-	}
-	if err := sendFrom(t, beyond, 9, ""); !errors.Is(err, unix.EPERM) {
-		t.Errorf("beside the set another writer's chain holds a datagram beyond the LAN left with %v, want EPERM", err)
-	}
-	if err := sendFrom(t, lan, 9, ""); err != nil {
-		t.Errorf("beside the set another writer's chain holds a datagram to the LAN was refused: %v", err)
 	}
 }
 
@@ -524,9 +495,8 @@ func holdingSwitch(t *testing.T) (*netlinkPlatform, *Reconciler, fallbackSets) {
 	return plat, reconciler, sets
 }
 
-// An anonymous set another writer makes under own4, the name an earlier switch
-// gave self4, holding every IPv4 address and read by an accepting line of a
-// binding chain bound from the head of the switch's chain at postrouting,
+// An anonymous set another writer makes, holding every IPv4 address and read
+// by an accepting line of a binding chain bound from the head of the switch's chain at postrouting,
 // beside one accepting from the head of output, passes a datagram beyond the
 // LAN. The switch's flush of the chain at postrouting takes the set out with
 // the binding chain, so the read before the pass names the foreign line and
@@ -539,7 +509,7 @@ func TestNetlinkFallbackReadsNoSetHeldByABindingChainItsFlushTakesOut(t *testing
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = another.Close() })
-	set := nftables.Set{Table: nftables.Table, Name: earlierSets["self4"], ID: 1, KeyType: nftables.TypeIPv4Addr, KeyLen: 4, Flags: unix.NFT_SET_INTERVAL | unix.NFT_SET_ANONYMOUS | unix.NFT_SET_CONSTANT}
+	set := nftables.Set{Table: nftables.Table, Name: "theirset4", ID: 1, KeyType: nftables.TypeIPv4Addr, KeyLen: 4, Flags: unix.NFT_SET_INTERVAL | unix.NFT_SET_ANONYMOUS | unix.NFT_SET_CONSTANT}
 	create, err := set.Create(unix.NFPROTO_INET)
 	if err != nil {
 		t.Fatal(err)
@@ -879,7 +849,7 @@ var fallbackSample = fallbackSets{
 func TestNetlinkFallbackTakesOverTheTwoChainSwitch(t *testing.T) {
 	plat := rootRulePlatform(t, fallbackSample.tun)
 	old := nftables.Contents{Chains: fallbackChains[:2]}
-	requests := old.Rewrite(unix.NFPROTO_INET, nftables.Contents{}, nil)
+	requests := old.Rewrite(unix.NFPROTO_INET, nftables.Contents{})
 	elements := fallbackSample.elements()
 	for _, set := range fallbackNamed[:7] {
 		replaced, err := set.Replace(unix.NFPROTO_INET, elements[set.Name])
@@ -1737,7 +1707,7 @@ func flaggedTable(t *testing.T, flags uint32, live bool, held *fallbackSets) (re
 	var batch []nftables.Request
 	if held != nil {
 		var err error
-		if batch, err = fallbackBatch(*held, nftables.Contents{}, nil, false); err != nil {
+		if batch, err = fallbackBatch(*held, nftables.Contents{}, false); err != nil {
 			t.Fatal(err)
 		}
 	}

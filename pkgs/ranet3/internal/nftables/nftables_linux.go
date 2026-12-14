@@ -325,9 +325,9 @@ func FlagFault(table string, flags uint32) string {
 
 // Read takes tables as Tables read them, and owner as the scope whose chains
 // the owner's transaction flushes before it deletes a stale set or object.
-// Where it finds anything stale it reads what holds it as Leftovers does: a
-// set or object past the owner's chains, a chain past none, the owner's among
-// them, since Rewrite deletes a stale chain before it flushes any.
+// Where it finds anything stale it reads what holds it: a set or object past
+// the owner's chains, a chain past none, the owner's among them, since Rewrite
+// deletes a stale chain before it flushes any.
 func (c Contents) Read(conn *Conn, tables map[uint8]uint32, proto uint8, owner Scope) (Readback, error) {
 	flags, held := tables[proto]
 	if !held {
@@ -353,11 +353,8 @@ func (c Contents) Read(conn *Conn, tables map[uint8]uint32, proto uint8, owner S
 	}
 	// holder is fault, of a stale object of kind and name, with what holds it past the chains flushes names, and whether anything does
 	holder := func(fault, kind, name string, uses uint32, flushes func(chain string) bool) (string, bool, error) {
-		out, err := hold(conn, proto, c.table(), []Retired{{Kind: kind, Name: name}}, map[string]uint32{name: uses}, flushes)
-		if err != nil {
-			return "", false, err
-		}
-		return out[0].stays(fault), out[0].HeldBy != "", nil
+		held, err := hold(conn, proto, c.table(), kind, name, uses, flushes)
+		return held.stays(fault), held.by != "", err
 	}
 	note(FlagFault(c.table(), flags))
 	// the kernel dumps the sets, objects and rules of the table and chain a
@@ -517,10 +514,8 @@ func (c Contents) table() string {
 
 // Rewrite is the head of the one transaction that writes c over stale: Table,
 // adopted where it is there, each chain of stale deleted with its rules, each
-// chain of c made and flushed, which makes a deleted one again, each of strays
-// flushed, then each set and object of stale deleted.
-// strays are the owner's chains TableChains lists that c does not write, which
-// the owner deletes after the head. Every chain of the owner's is flushed
+// chain of c made and flushed, which makes a deleted one again, then each set
+// and object of stale deleted. Every chain of the owner's is flushed
 // before any set or object goes, since nf_tables refuses to delete one a rule
 // still uses, so another writer's rule or map element holding a stale set or
 // object fails the transaction, as does any rule going to a stale chain, the
@@ -530,15 +525,15 @@ func (c Contents) table() string {
 // owner's create takes as it is.
 // Its owner then makes c's sets and objects, fills the sets and writes its
 // rules, which makes every one stale named again.
-func (c Contents) Rewrite(proto uint8, stale Contents, strays []string) []Request {
-	return c.rewrite(NewTable(proto, Table), proto, stale, strays)
+func (c Contents) Rewrite(proto uint8, stale Contents) []Request {
+	return c.rewrite(NewTable(proto, Table), proto, stale)
 }
 
 // RewriteDormant is Rewrite of a table read dormant, its head AdoptTable's, so
 // no request of the transaction wakes the table, which stays dormant whether
 // nf_tables takes the transaction or refuses it
-func (c Contents) RewriteDormant(proto uint8, stale Contents, strays []string) []Request {
-	return c.rewrite(AdoptTable(proto, Table), proto, stale, strays)
+func (c Contents) RewriteDormant(proto uint8, stale Contents) []Request {
+	return c.rewrite(AdoptTable(proto, Table), proto, stale)
 }
 
 // Wake follows an owner's write to the table in proto that it read dormant and
@@ -548,10 +543,8 @@ func (c Contents) RewriteDormant(proto uint8, stale Contents, strays []string) [
 // the table is still dormant, clears the flag in a transaction of its own once
 // read, over those flags with the dormant one cleared, so that it hides no
 // other fault, names none: what the owner holds in the table reads back as
-// written, so the chains the table wakes with run that. The owner's read leaves
-// out the leftovers another writer holds (Unheld), which its write keeps
-// whether nf_tables takes it or not. It returns written, joined with any
-// failure of its own.
+// written, so the chains the table wakes with run that. It returns written,
+// joined with any failure of its own.
 func Wake(conn *Conn, proto uint8, written error, read func(tables map[uint8]uint32) (string, error)) error {
 	if _, unknown := errors.AsType[*CommitUnknown](written); written != nil && !unknown {
 		return written
@@ -582,16 +575,13 @@ func Dormant(tables map[uint8]uint32, proto uint8) bool {
 	return tables[proto]&unix.NFT_TABLE_F_DORMANT != 0
 }
 
-func (c Contents) rewrite(table Request, proto uint8, stale Contents, strays []string) []Request {
+func (c Contents) rewrite(table Request, proto uint8, stale Contents) []Request {
 	requests := []Request{table}
 	for _, chain := range stale.Chains {
 		requests = append(requests, chain.Delete(proto))
 	}
 	for _, chain := range c.Chains {
 		requests = append(requests, chain.Create(proto), chain.Flush(proto))
-	}
-	for _, name := range strays {
-		requests = append(requests, Chain{Table: Table, Name: name}.Flush(proto))
 	}
 	for _, set := range stale.Sets {
 		requests = append(requests, set.Delete(proto))

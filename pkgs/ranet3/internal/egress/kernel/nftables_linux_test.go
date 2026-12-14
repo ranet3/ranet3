@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"net/netip"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -378,12 +377,8 @@ func TestLongestRuleFitsTheCommentLimit(t *testing.T) {
 // filters at the forward hook, where a forwarded packet meets it before the
 // translation, as the host's own filters do. IPv6's chain, which forward's
 // first line sends IPv6's packets on to, is a regular chain, which no packet
-// enters but by a goto. The translator writes no chain of IPv4's own and none
-// whose name NoneChain starts.
+// enters but by a goto.
 func TestChainsHookWhereTheirRulesAct(t *testing.T) {
-	if slices.ContainsFunc(translatorChains, func(c nftables.Chain) bool { return c.Name == retiredChain || strings.HasPrefix(c.Name, NoneChain) }) {
-		t.Errorf("the translator writes a chain of an earlier translator's among %v", translatorChains)
-	}
 	for _, want := range []struct {
 		chain, kind string
 		hook        uint32
@@ -404,116 +399,6 @@ func TestChainsHookWhereTheirRulesAct(t *testing.T) {
 			t.Errorf("created %s/%s, a %s chain at hook %d, priority %d, want %s/%s, a %s chain at hook %d, priority %d",
 				table, chain, kind, hook, priority, nftables.Table, want.chain, want.kind, want.hook, want.priority)
 		}
-	}
-}
-
-// A chain the table holds whose name starts as an earlier translator's chain
-// of a class of none did is a fault naming the chain, and another writer's
-// chain of another name, the start alone among them, is none. A pass deletes
-// such a chain, but for one a rule of another writer's chain goes to, by a
-// goto or by its vmap, or an element of a named map, which nf_tables would
-// refuse to delete: the fault names that chain or map too, and the chain stays.
-// A rule going to it from a chain the pass empties, or a vmap going only to
-// other chains, keeps it from nothing, and one of a binding chain, which no
-// listing shows, keeps it unless a chain the pass empties binds that binding
-// chain, and the fault names the chain that binds it. The chain an earlier
-// translator held IPv4's forward lines in reads back and goes as such a chain
-// does.
-func TestChainsAnEarlierTranslatorWroteGo(t *testing.T) {
-	stray := "none_198_51_100_0_24"
-	goes := func(chain, to string) nftables.Installed {
-		return nftables.Installed{Chain: chain, Expressions: nftables.Goto(to)}
-	}
-	looksUp := func(chain, set string) nftables.Installed {
-		return nftables.Installed{Chain: chain, Expressions: nftables.Lookup(nftables.Set{Name: set}, false)}
-	}
-	vmap := []nftables.VerdictMap{{Name: "__map0", Anonymous: true, Chains: []string{stray}}}
-	named := []nftables.VerdictMap{{Name: "vm", Chains: []string{"other", stray}}}
-	written := []string{LimitChain, forward6.Name, ChainName}
-	for name, c := range map[string]struct {
-		held []string
-		in   holders
-		want string
-		// deleted is whether a pass deletes the chain named stray, or none_mine
-		deleted bool
-	}{
-		"as written":                    {append(slices.Clone(written), "other"), holders{}, "", false},
-		"beside one of a class of none": {append(slices.Clone(written), stray), holders{}, "its chain " + stray + " is not one the translator writes", true},
-		"beside one whose name alone starts as a class of none's": {append(slices.Clone(written), "none_mine"), holders{}, "its chain none_mine is not one the translator writes", true},
-		"beside another writer's chain named as the start alone":  {append(slices.Clone(written), NoneChain), holders{}, "", false},
-		"beside one another writer's chain goes to": {append(slices.Clone(written), "other", stray), holders{rules: []nftables.Installed{goes("other", stray)}},
-			"its chain " + stray + " is not one the translator writes, and chain other holds a rule going to it, so it stays until that rule goes", false},
-		"beside one a chain a pass empties goes to": {append(slices.Clone(written), stray, "none_203_0_113_0_24"),
-			holders{rules: []nftables.Installed{goes(LimitChain, stray), goes("none_203_0_113_0_24", stray)}}, "its chain " + stray + " is not one the translator writes", true},
-		"beside one another writer's vmap goes to": {append(slices.Clone(written), "other", stray), holders{rules: []nftables.Installed{looksUp("other", "__map0")}, maps: vmap},
-			"its chain " + stray + " is not one the translator writes, and chain other holds a rule going to it, so it stays until that rule goes", false},
-		"beside one the vmap of a chain a pass empties goes to": {append(slices.Clone(written), stray), holders{rules: []nftables.Installed{looksUp(LimitChain, "__map0")}, maps: vmap},
-			"its chain " + stray + " is not one the translator writes", true},
-		"beside one another writer's vmap goes elsewhere than": {append(slices.Clone(written), "other", stray),
-			holders{rules: []nftables.Installed{looksUp("other", "__map0")}, maps: []nftables.VerdictMap{{Name: "__map0", Anonymous: true, Chains: []string{"other2"}}}},
-			"its chain " + stray + " is not one the translator writes", true},
-		"beside one a named map goes to": {append(slices.Clone(written), "other", stray), holders{maps: named},
-			"its chain " + stray + " is not one the translator writes, and map vm holds an element going to it, so it stays until that element goes", false},
-		"beside the chain of IPv4's an earlier translator wrote": {append(slices.Clone(written), retiredChain),
-			holders{rules: []nftables.Installed{goes(LimitChain, retiredChain), looksUp(LimitChain, "__map0")}, maps: []nftables.VerdictMap{{Name: "__map0", Anonymous: true, Chains: []string{retiredChain, "forward6"}}}},
-			"its chain " + retiredChain + " is not one the translator writes", true},
-		"beside the chain of IPv4's another writer's chain goes to": {append(slices.Clone(written), "other", retiredChain), holders{rules: []nftables.Installed{goes("other", retiredChain)}},
-			"its chain " + retiredChain + " is not one the translator writes, and chain other holds a rule going to it, so it stays until that rule goes", false},
-		"beside the chain of IPv4's a binding chain another writer's chain binds goes to": {append(slices.Clone(written), "other", retiredChain, stray),
-			holders{rules: []nftables.Installed{goes("other", stray), goes(stray, retiredChain)}, listed: append(slices.Clone(written), "other", retiredChain)},
-			"its chain " + retiredChain + " is not one the translator writes, and chain other holds a rule going to it, so it stays until that rule goes", false},
-		"beside the chain of IPv4's a binding chain a chain a pass empties binds goes to": {append(slices.Clone(written), retiredChain, stray),
-			holders{rules: []nftables.Installed{goes(LimitChain, stray), goes(stray, retiredChain)}, listed: append(slices.Clone(written), retiredChain)},
-			"its chain " + retiredChain + " is not one the translator writes", true},
-	} {
-		if c.in.listed == nil {
-			c.in.listed = c.held
-		}
-		chain := stray
-		for _, other := range []string{"none_mine", NoneChain, retiredChain} {
-			if slices.Contains(c.held, other) {
-				chain = other
-			}
-		}
-		if got := noneChainsFault(c.held, c.in); got != c.want {
-			t.Errorf("%s reads back with the fault %q, want %q", name, got, c.want)
-		}
-		requests, err := translatorBatch(translatorContents([]uint8{egress.FamilyIPv4}, egress.DefaultShare, nil), nil, nftables.Contents{}, strays(c.held, c.in), nil, unix.NFT_CT_LABELS, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		deleted := slices.ContainsFunc(requests, func(r nftables.Request) bool {
-			return r.Kind == nftables.Command(unix.NFT_MSG_DELCHAIN) && slices.Equal(r.Body, regularChain(chain).Delete(unix.NFPROTO_INET).Body)
-		})
-		if deleted != c.deleted {
-			t.Errorf("%s: a pass deletes the chain %s: %v, want %v", name, chain, deleted, c.deleted)
-		}
-	}
-}
-
-// A pass over a table holding the timeout objects an earlier translator made
-// sends the transaction it sends over a table without them with their
-// deletions last, after the flush of the chains whose lines attached them, so
-// the commit that writes the objects under their names deletes them
-func TestTranslatorBatchDeletesTheEarlierTimeoutObjectsInItsTransaction(t *testing.T) {
-	rules := everyTranslation()
-	contents := translatorContents([]uint8{egress.FamilyIPv4, egress.FamilyIPv6}, egress.DefaultShare, rules)
-	without, err := translatorBatch(contents, rules, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var leftovers []nftables.Retired
-	want := slices.Clone(without)
-	for _, name := range []string{"translated-udp4", "translated-tcp4", "translated-icmp4", "translated-udp6", "translated-tcp6", "translated-icmpv66"} {
-		leftovers = append(leftovers, nftables.Retired{Kind: "ct timeout", Name: name})
-		want = append(want, nftables.Timeout{Table: nftables.Table, Name: name}.Delete(unix.NFPROTO_INET))
-	}
-	with, err := translatorBatch(contents, rules, nftables.Contents{}, nil, leftovers, unix.NFT_CT_LABELS, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(with, want) {
-		t.Errorf("the batch over the earlier timeout objects sends %d requests, want the %d of the batch without them and the six deletions last", len(with), len(without))
 	}
 }
 

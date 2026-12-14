@@ -204,7 +204,7 @@ func (s sourcedFilter) batch(stale nftables.Contents, dormant bool) ([]nftables.
 	if dormant {
 		rewrite = sourcedContents.RewriteDormant
 	}
-	requests := rewrite(unix.NFPROTO_INET, stale, nil)
+	requests := rewrite(unix.NFPROTO_INET, stale)
 	return sourcedRequests(requests, sourcedContents.Chains, s.lines(nftables.Table))
 }
 

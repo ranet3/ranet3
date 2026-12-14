@@ -7,7 +7,6 @@ package kernel
 
 import (
 	"net/netip"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -26,7 +25,7 @@ func encodedTable(t testing.TB, cfg *egress.Border, sets egress.BorderSets) ([]B
 	t.Helper()
 	rt := egress.BorderRuntime{Tun: "ranet3", Inside: []string{"ranet3", "lo"}, Sets: func(*egress.Border) egress.BorderSets { return sets }}
 	rules, written, _ := newBorderFilter(cfg, rt, &fakeBorder{}).desired()
-	requests, err := borderBatch(rules, written, nftables.Contents{}, nil, nil, false)
+	requests, err := borderBatch(rules, written, nftables.Contents{}, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,12 +135,12 @@ func TestBorderRuleEncodesTheExpressionsItsCommentDescribes(t *testing.T) {
 // and never deletes the table.
 func TestBorderChainFiltersAtPreroutingBeforeConntrack(t *testing.T) {
 	rules, sets, _ := newBorderFilter(overlay(t), borderRuntime(nil), &fakeBorder{}).desired()
-	requests, err := borderBatch(rules, sets, nftables.Contents{}, nil, nil, false)
+	requests, err := borderBatch(rules, sets, nftables.Contents{}, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stale := nftables.Contents{Chains: []nftables.Chain{prerouting}, Sets: borderNamed[:1]}
-	remade, err := borderBatch(rules, sets, stale, []string{BorderChain, EntryChain}, nil, false)
+	remade, err := borderBatch(rules, sets, stale, []string{BorderChain, EntryChain}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,38 +221,17 @@ func TestBorderChainFiltersAtPreroutingBeforeConntrack(t *testing.T) {
 	}
 }
 
-// A pass over a table holding mesh_entry, the entry chain an earlier filter
-// wrote, sends the transaction it sends with no leftovers, the chain's deletion
-// last, so the commit that writes entry deletes mesh_entry and no packet meets
-// both chains or neither
-func TestBorderBatchDeletesTheEarlierEntryChainInItsTransaction(t *testing.T) {
-	rules, sets, _ := newBorderFilter(overlay(t), borderRuntime(nil), &fakeBorder{}).desired()
-	held := []string{BorderChain, EntryChain, "mesh_entry"}
-	without, err := borderBatch(rules, sets, nftables.Contents{}, held, nil, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	with, err := borderBatch(rules, sets, nftables.Contents{}, held, []nftables.Retired{{Kind: "chain", Name: "mesh_entry"}}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := append(slices.Clone(without), nftables.Chain{Table: nftables.Table, Name: "mesh_entry"}.Delete(unix.NFPROTO_INET))
-	if !reflect.DeepEqual(with, want) {
-		t.Errorf("the batch over the earlier entry chain sends %d requests, want the %d of the batch without it and the chain's deletion last", len(with), len(without))
-	}
-}
-
 // The antispoof chain reads back as written only as the filter chain at
 // prerouting, priority raw, accepting by default, that the batch creates, and
 // the translator's only as the chains it creates. Another type, hook,
 // priority or policy, or a regular chain of its name, is a fault, all but the
 // policy one nf_tables will not change in place, and a chain of another name
 // or in another table is none of the filter's business. A base chain read
-// under the name of a regular one, here one an earlier translator wrote for a
-// class of none, is a fault nf_tables will not change in place.
+// under the name of a regular one, here the translator's for IPv6, is a fault
+// nf_tables will not change in place.
 func TestBorderChainReadsBackOnlyAsWritten(t *testing.T) {
 	rules, sets, _ := newBorderFilter(overlay(t), borderRuntime(nil), &fakeBorder{}).desired()
-	requests, err := borderBatch(rules, sets, nftables.Contents{}, nil, nil, false)
+	requests, err := borderBatch(rules, sets, nftables.Contents{}, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,9 +277,8 @@ func TestBorderChainReadsBackOnlyAsWritten(t *testing.T) {
 			t.Errorf("a chain %s reads back faulted %v and remade %v, want %v and %v", name, fault != "", remake, c.fault, c.remake)
 		}
 	}
-	none := regularChain("none_192_0_2_0_24")
-	if fault, remake := none.Fault(chain(nftables.Table, none.Name, "filter", unix.NF_INET_FORWARD, 0, nftables.Accept)); fault == "" || !remake {
-		t.Errorf("a class of none's chain held as a base chain reads back with the fault %q, remade %v, want a fault that remakes the chain", fault, remake)
+	if fault, remake := forward6.Fault(chain(nftables.Table, forward6.Name, "filter", unix.NF_INET_FORWARD, 0, nftables.Accept)); fault == "" || !remake {
+		t.Errorf("the chain %s held as a base chain reads back with the fault %q, remade %v, want a fault that remakes the chain", forward6.Name, fault, remake)
 	}
 }
 
@@ -384,8 +361,9 @@ func TestBorderExemptionPassesFromTheInterfacesItNames(t *testing.T) {
 // change to a chain, a rule or a set of the filter's wakes the filter, and its
 // own writes do not, nor does the NEWTABLE of flags 0 with which another owner
 // makes the table again. The translator's and the kill switch's chains and
-// sets in the same table wake the filter no more than the translator's ip and
-// ip6 tables of an older instance, and the filter's wake neither of them.
+// sets in the same table do not wake the filter, and the filter's wake neither
+// of them. A chain of another name in the table, and an ip or ip6 table of the
+// table's name, wake neither the filter nor the translator.
 func TestEachOwnerWakesOnItsOwnNames(t *testing.T) {
 	const own, other = 7, 9
 	tableMessage := func(command int, family uint8, pid uint32) netlink.Message {
@@ -422,12 +400,12 @@ func TestEachOwnerWakesOnItsOwnNames(t *testing.T) {
 		"a rule added to forward":             {rule(LimitChain, other), false, true},
 		"a rule added to IPv6's chain":        {rule(familyChain(egress.FamilyIPv6), other), false, true},
 		"a rule added to postrouting":         {rule(ChainName, other), false, true},
-		"a chain of a class of none":          {named(unix.NFT_MSG_NEWCHAIN, unix.NFTA_CHAIN_TABLE, unix.NFTA_CHAIN_NAME, NoneChain+"192_0_2_0_24", other), false, true},
+		"another writer's chain":              {named(unix.NFT_MSG_NEWCHAIN, unix.NFTA_CHAIN_TABLE, unix.NFTA_CHAIN_NAME, "other", other), false, false},
 		"a translator's set":                  {set(flowsSet+"6", other), false, true},
 		"a rule added to the kill switch":     {rule("fallback", other), false, false},
 		"a kill switch's set":                 {set("lan4", other), false, false},
-		"an older ip table":                   {tableMessage(unix.NFT_MSG_DELTABLE, unix.NFPROTO_IPV4, other), false, false},
-		"an older ip6 table":                  {tableMessage(unix.NFT_MSG_NEWTABLE, unix.NFPROTO_IPV6, other), false, false},
+		"an ip table of the same name":        {tableMessage(unix.NFT_MSG_DELTABLE, unix.NFPROTO_IPV4, other), false, false},
+		"an ip6 table of the same name":       {tableMessage(unix.NFT_MSG_NEWTABLE, unix.NFPROTO_IPV6, other), false, false},
 	} {
 		if got := borderScope.ChangedByAnother(c.message, own); got != c.border {
 			t.Errorf("%s: woke the antispoof filter %v, want %v", name, got, c.border)

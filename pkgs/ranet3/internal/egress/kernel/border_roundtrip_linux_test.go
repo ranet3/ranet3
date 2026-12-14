@@ -622,7 +622,7 @@ func TestBorderRoundTripLeavesAnotherWritersChainInTheTable(t *testing.T) {
 		}
 		f, err := startBorderFilter(c.cfg, entryRuntime(nil), be)
 		if err != nil {
-			t.Fatalf("%s: start the filter over a table with a stray chain: %v", c.name, err)
+			t.Fatalf("%s: start the filter over a table with another writer's chain: %v", c.name, err)
 		}
 		replies, err := conn.Dump(nftables.Command(unix.NFT_MSG_GETCHAIN), nftables.PutNfgenmsg(nil, unix.NFPROTO_INET))
 		if err != nil {
@@ -1025,58 +1025,37 @@ func TestBorderRoundTripOutlivesAKilledOwner(t *testing.T) {
 
 // A table a killed owner left, which another writer then set dormant, carries
 // no flag after the next start of the antispoof filter, which reads back as
-// written. Where another writer also holds mesh_entry, a chain of
-// borderRetired, by a jump of its own, the table carries no flag after the
-// start either, the start is refused with that chain named, and the filter
-// reads back with that chain as its fault.
+// written
 func TestBorderNextStartWakesTheDormantTableAKilledOwnerLeft(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
 	}
-	for _, c := range []struct {
-		name string
-		held bool
-	}{{"the filter's chains alone", false}, {"an earlier chain another writer holds", true}} {
-		t.Run(c.name, func(t *testing.T) {
-			netnstest.EnterEmpty(t)
-			killBorderOwner(t)
-			script := fmt.Sprintf("add table inet %s { flags dormant; }", nftables.Table)
-			var want string
-			if c.held {
-				script = fmt.Sprintf("add chain inet %[1]s %[2]s; add chain inet %[1]s other; add rule inet %[1]s other jump %[2]s; ", nftables.Table, retiredEntry[0]) + script
-				want = fmt.Sprintf("its chain %s is not one the filter writes, and chain other holds a rule going to it, so it stays until that rule goes", retiredEntry[0])
-			}
-			nftRun(t)(script)
-			conn, err := nftables.Dial()
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = conn.Close() })
-			if tables, err := nftables.Tables(conn, nftables.Table); err != nil || !nftables.Dormant(tables, unix.NFPROTO_INET) {
-				t.Fatalf("another writer left the table with %v (%v), want it dormant", tables, err)
-			}
-			rt := entryRuntime(events.New())
-			desired, sets, _ := newBorderFilter(overlay(t), rt, &fakeBorder{}).desired()
-			be, err := newBorderBackend(nil, egress.BorderRuntime{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			f, err := startBorderFilter(overlay(t), rt, be)
-			if err == nil {
-				t.Cleanup(func() { _ = f.finish() })
-			}
-			switch {
-			case !c.held && err != nil:
-				t.Fatalf("start an antispoof filter over the dormant table a killed owner left: %v", err)
-			case c.held && (err == nil || !strings.Contains(err.Error(), want)):
-				t.Errorf("the start over the held chain returned %v, want its refusal naming %q", err, want)
-			}
-			if tables, err := nftables.Tables(conn, nftables.Table); err != nil || nftables.Dormant(tables, unix.NFPROTO_INET) {
-				t.Errorf("after the next start the table is held with %v (%v), want it awake", tables, err)
-			}
-			if read, err := readBorder(conn, desired, sets); err != nil || read.fault != want {
-				t.Errorf("after the next start the filter reads back with %q (%v), want %q", read.fault, err, want)
-			}
-		})
+	netnstest.EnterEmpty(t)
+	killBorderOwner(t)
+	nftRun(t)(fmt.Sprintf("add table inet %s { flags dormant; }", nftables.Table))
+	conn, err := nftables.Dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if tables, err := nftables.Tables(conn, nftables.Table); err != nil || !nftables.Dormant(tables, unix.NFPROTO_INET) {
+		t.Fatalf("another writer left the table with %v (%v), want it dormant", tables, err)
+	}
+	rt := entryRuntime(events.New())
+	desired, sets, _ := newBorderFilter(overlay(t), rt, &fakeBorder{}).desired()
+	be, err := newBorderBackend(nil, egress.BorderRuntime{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := startBorderFilter(overlay(t), rt, be)
+	if err != nil {
+		t.Fatalf("start an antispoof filter over the dormant table a killed owner left: %v", err)
+	}
+	t.Cleanup(func() { _ = f.finish() })
+	if tables, err := nftables.Tables(conn, nftables.Table); err != nil || nftables.Dormant(tables, unix.NFPROTO_INET) {
+		t.Errorf("after the next start the table is held with %v (%v), want it awake", tables, err)
+	}
+	if read, err := readBorder(conn, desired, sets); err != nil || read.fault != "" {
+		t.Errorf("after the next start the filter reads back with %q (%v), want as written", read.fault, err)
 	}
 }

@@ -25,10 +25,6 @@ const (
 	natPriority = 99
 	// filterPriority is NF_IP_PRI_FILTER, where the forward hook's chain runs
 	filterPriority = 0
-	// retiredChain is the regular chain an earlier translator held IPv4's lines
-	// at the forward hook in. A pass empties it and deletes it once nothing
-	// holds it.
-	retiredChain = LimitChain + "4"
 	// flowsSet starts the name of the set each family's limit line counts each
 	// source's flows in, and untranslatedSet that of the set of the family's
 	// sources whose class is none, the family's digit ending each
@@ -44,15 +40,6 @@ const (
 	// keeps on a conntrack entry (Rule.setsLabel). No registry assigns them,
 	// and a program numbering its labels from 0 reaches the highest last.
 	labelBit = 127
-)
-
-// The names an earlier version of an owner gave an object the owner now
-// writes under another, which its pass deletes once nothing holds it
-var (
-	// retiredEntry is the entry chain's name in an earlier filter
-	retiredEntry = []string{"mesh_entry"}
-	// retiredTimeouts is the timeout objects' names in an earlier translator
-	retiredTimeouts = []string{"translated-udp4", "translated-tcp4", "translated-icmp4", "translated-udp6", "translated-tcp6", "translated-icmpv66"}
 )
 
 // The seconds a flow this exit translates is kept idle in each state, by the

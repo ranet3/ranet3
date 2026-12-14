@@ -387,7 +387,7 @@ func TestKernelExitDownLeavesNoReplyAWayOutButTheMesh(t *testing.T) {
 	t.Cleanup(func() {
 		held, err := kernelExitTables(host)
 		exits := slices.DeleteFunc(held, func(item string) bool {
-			return !slices.ContainsFunc([]string{kernelexit.ChainName, kernelexit.LimitChain, kernelexit.NoneChain}, func(name string) bool {
+			return !slices.ContainsFunc([]string{kernelexit.ChainName, kernelexit.LimitChain}, func(name string) bool {
 				return strings.HasPrefix(item, "chain "+name)
 			})
 		})
@@ -1082,10 +1082,7 @@ func TestKernelExitDownNamesTheFlagOfItsTableMadeAgain(t *testing.T) {
 // acknowledgments can overflow the socket. In a fifth, and in a sixth under
 // 600 classes, it holds untranslated4 and adds to forward and forward6 decoys,
 // rules that only count under the comments of the stopped rules a running exit
-// lacks. In a seventh it holds untranslated6 beside a chain it makes under the
-// name of an earlier version's chain, and in an eighth beside a ct timeout it
-// makes under the name of an earlier version's timeout, neither held by
-// anything. In a ninth it holds untranslated4 and makes the table dormant, a
+// lacks. In a seventh it holds untranslated4 and makes the table dormant, a
 // flag the write would clear. The stop's write must delete a set another
 // writer holds. The host refuses the whole write. A down leaves the table with
 // the running rules, the decoys where there are any, and none of the stopped
@@ -1122,10 +1119,6 @@ func TestKernelExitDownOverAHeldSetItMustDeleteKeepsTheRunningRules(t *testing.T
 		{"untranslated4 under 600 classes", []string{"untranslated4"}, "untranslated4", 600, false, "", ""},
 		{"untranslated4 beside decoys", []string{"untranslated4"}, "untranslated4", 0, true, "", ""},
 		{"untranslated4 beside decoys under 600 classes", []string{"untranslated4"}, "untranslated4", 600, true, "", ""},
-		{"a stray chain beside untranslated6 held", []string{"untranslated6"}, "untranslated6", 0, false,
-			fmt.Sprintf("add chain inet %s %s4\n", nftables.Table, kernelexit.LimitChain), "chain " + kernelexit.LimitChain + "4"},
-		{"an earlier version's timeout beside untranslated6 held", []string{"untranslated6"}, "untranslated6", 0, false,
-			fmt.Sprintf("add ct timeout inet %s translated-udp4 { protocol udp; l3proto ip; policy = { unreplied : 30, replied : 60 }; }\n", nftables.Table), "ct timeout translated-udp4"},
 		{"untranslated4 held in a dormant table", []string{"untranslated4"}, "untranslated4", 0, false,
 			fmt.Sprintf("add table inet %s { flags dormant; }\n", nftables.Table), "flags 0x1"},
 	} {
@@ -1332,14 +1325,11 @@ func TestKernelExitDownOverAHeldSetItMustDeleteKeepsTheRunningRules(t *testing.T
 
 // The faults a stop names of another writer's change: held4 and held6 of
 // untranslated4 and untranslated6 as heldSet makes them, dormantFault of the
-// table's dormant flag, strayFault of an earlier version's chain forward4
-// that a rule of the chain other goes to, and the reason's and the error's
-// heads
+// table's dormant flag, and the reason's and the error's heads
 const (
 	held4Fault   = `its set untranslated4 reads back with key type 7 of 4 bytes, flags 0x0, size 0 and comment "", where key type 7 of 4 bytes, flags 0x4, size 0 and comment "" were written, and chain other holds a rule using it, so it stays until that rule goes`
 	held6Fault   = `its set untranslated6 reads back with key type 8 of 16 bytes, flags 0x0, size 0 and comment "", where key type 8 of 16 bytes, flags 0x4, size 0 and comment "" were written, and chain other holds a rule using it, so it stays until that rule goes`
 	dormantFault = "its table carries flags 0x1, where none are written and 0x1 is dormant"
-	strayFault   = "its chain forward4 is not one the translator writes, and chain other holds a rule going to it, so it stays until that rule goes"
 	refusedOut   = "the host refused the stopped rules, which are not in place: "
 	outOfPlace   = "the stopped rules are not in place: "
 	readBackAs   = ", then the stopped rules read back other than written: "
@@ -1520,13 +1510,10 @@ type stopWriter struct {
 // chain, set or object read back otherwise than written, each once. The
 // error, each retry's warning and the shutdown over the tun, which outlives
 // the exit, name the same faults, after the write's answer where it was not
-// taken. Where the stop's write is taken over a change that keeps them in
-// place, as a held stray chain does, the reason names the fault without
-// those words, and no flow leaves. A write taken in a dormant table leaves it
-// dormant where the stopped rules read back otherwise than written but for
-// the flag, as a held timeout object of other seconds makes them. When the
-// table is dormant, the separate source guard also keeps new mesh-source flows
-// from leaving untranslated.
+// taken. A write taken in a dormant table leaves it dormant where the stopped
+// rules read back otherwise than written but for the flag, as a held timeout
+// object of other seconds makes them. When the table is dormant, the separate
+// source guard also keeps new mesh-source flows from leaving untranslated.
 func TestKernelExitDownSaysWhetherAPacketMeetsItsStoppedRules(t *testing.T) {
 	nft := asRootWithNft(t)
 	none4, none6 := netip.MustParsePrefix("198.18.0.0/24"), netip.MustParsePrefix("100::/64")
@@ -1554,9 +1541,6 @@ func TestKernelExitDownSaysWhetherAPacketMeetsItsStoppedRules(t *testing.T) {
 		// stopFirst takes a stop before the change, which script makes
 		stopFirst bool
 		script    func(t *testing.T, w stopWriter) string
-		// pass, where it is not empty, is a text the running pass's reason
-		// holds after the change, and that reason never names the dormant flag
-		pass string
 		// stopped is whether the down reads the translator stopped. Otherwise
 		// head follows "the translator is stopping: ", and then parts, joined
 		// by ", and ", and what rest holds where it is not nil
@@ -1604,14 +1588,6 @@ func TestKernelExitDownSaysWhetherAPacketMeetsItsStoppedRules(t *testing.T) {
 		{name: "a dormant table alone after a taken stop", stopFirst: true, script: func(*testing.T, stopWriter) string {
 			return fmt.Sprintf("add table inet %s { flags dormant; }\n", nftables.Table)
 		}, stopped: true},
-		{name: "a held stray chain beside a held set in a dormant table", script: func(*testing.T, stopWriter) string {
-			return heldSet("untranslated4") + fmt.Sprintf("add table inet %[1]s { flags dormant; }\nadd chain inet %[1]s forward4\nadd rule inet %[1]s other jump forward4\n", nftables.Table)
-		}, pass: strayFault, head: refusedOut, parts: func(r read) []string {
-			return []string{held4Fault, dormantFault, holds(kernelexit.LimitChain, r.specs(kernelexit.LimitChain, false), r.specs(kernelexit.LimitChain, true))}
-		}},
-		{name: "a held stray chain alone in a dormant table", script: func(*testing.T, stopWriter) string {
-			return fmt.Sprintf("add table inet %[1]s { flags dormant; }\nadd chain inet %[1]s forward4\nadd chain inet %[1]s other\nadd rule inet %[1]s other jump forward4\n", nftables.Table)
-		}, pass: strayFault, parts: func(read) []string { return []string{strayFault} }},
 		{name: "a stopped rule rewritten under its comment after a taken stop", stopFirst: true, script: func(t *testing.T, w stopWriter) string {
 			comment := fmt.Sprintf(`comment "out via %s ipv4 dropped while stopped"`, w.tun)
 			for _, line := range handled.FindAllStringSubmatch(w.chain(kernelexit.LimitChain), -1) {
@@ -1750,13 +1726,7 @@ func TestKernelExitDownSaysWhetherAPacketMeetsItsStoppedRules(t *testing.T) {
 				t.Fatalf("another writer's change: %v\n%s", err, script)
 			}
 			if !c.stopFirst {
-				waitRead(t, exit, "the running pass to read the change", func(s egress.Status) bool {
-					v4, _ := mesh.EgressReady()
-					return !v4 && (c.pass == "" || strings.Contains(s.Unready, c.pass) || strings.Contains(s.Unready, "flags 0x1"))
-				})
-				if s := exit.Status(); c.pass != "" && (!strings.Contains(s.Unready, c.pass) || strings.Contains(s.Unready, "flags 0x1")) {
-					t.Errorf("the running pass reads %q, want it to name %q and not the dormant flag", s.Unready, c.pass)
-				}
+				waitFor(t, "the running pass to read the change", func() bool { v4, _ := mesh.EgressReady(); return !v4 })
 				exit.SetEnabled(false)
 			}
 
@@ -1857,10 +1827,9 @@ func TestKernelExitDownSaysWhetherAPacketMeetsItsStoppedRules(t *testing.T) {
 					t.Errorf("the shutdown over the tun returned %v, want no write taken and the down's error, and no warning of the rules left", err)
 				}
 			default:
-				// a write taken over a fault, out of place where the reason says so
-				placed := c.head == ""
-				if err == nil || !errs(err.Error()) || inPlace != placed || outOf == placed {
-					t.Errorf("the shutdown over the tun returned %v, warned that it left the stopped rules in place %v and out of place %v, want the down's error and in place %v", err, inPlace, outOf, placed)
+				// a write taken over a fault that puts the stopped rules out of place
+				if err == nil || !errs(err.Error()) || inPlace || !outOf {
+					t.Errorf("the shutdown over the tun returned %v, warned that it left the stopped rules in place %v and out of place %v, want the down's error and out of place", err, inPlace, outOf)
 				}
 			}
 		})

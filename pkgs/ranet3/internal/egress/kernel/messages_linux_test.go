@@ -125,7 +125,7 @@ func TestLabelProbeIsRefusedWhateverTheKernelMakesOfTheLabel(t *testing.T) {
 		if made.Kind&0xff != unix.NFT_MSG_NEWCHAIN || again.Kind != made.Kind || !bytes.Equal(again.Body, made.Body) || again.Flags != made.Flags|unix.NLM_F_EXCL {
 			t.Errorf("the probe makes the chain %+v and ends in %+v, want the same chain made again under NLM_F_EXCL", made, again)
 		}
-		if scope := translatorScope; slices.Contains(scope.Chains, probeChain) || strings.HasPrefix(probeChain, scope.Prefix) {
+		if slices.Contains(translatorScope.Chains, probeChain) {
 			t.Errorf("the probe's chain %s is named as one of the translator's", probeChain)
 		}
 	}
@@ -198,7 +198,7 @@ func TestTranslatorWritesInADormantTableLeaveItsFlags(t *testing.T) {
 	rules := everyTranslation()
 	contents := translatorContents([]uint8{egress.FamilyIPv4, egress.FamilyIPv6}, egress.DefaultShare, rules)
 	for _, dormant := range []bool{false, true} {
-		written, err := translatorBatch(contents, rules, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, dormant)
+		written, err := translatorBatch(contents, rules, nftables.Contents{}, unix.NFT_CT_LABELS, dormant)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -309,26 +309,20 @@ func TestTranslatorAndBorderMessagesKeepTheirBytes(t *testing.T) {
 	}
 	both, rules, limit := []uint8{egress.FamilyIPv4, egress.FamilyIPv6}, everyTranslation(), egress.DefaultShare
 	contents := translatorContents(both, limit, rules)
-	requests, err := translatorBatch(contents, rules, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, false)
+	requests, err := translatorBatch(contents, rules, nftables.Contents{}, unix.NFT_CT_LABELS, false)
 	write("translator in both families", requests, err)
-	requests, err = translatorBatch(contents, rules, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, true)
+	requests, err = translatorBatch(contents, rules, nftables.Contents{}, unix.NFT_CT_LABELS, true)
 	write("translator in both families in a table read dormant", requests, err)
-	requests, err = translatorBatch(contents, rules, nftables.Contents{}, nil, nil, 0, false)
+	requests, err = translatorBatch(contents, rules, nftables.Contents{}, 0, false)
 	write("translator in both families on a kernel that refuses connection labels", requests, err)
-	requests, err = translatorBatch(contents, rules, nftables.Contents{Chains: []nftables.Chain{forward}, Sets: contents.Sets, Timeouts: contents.Timeouts}, nil, nil, unix.NFT_CT_LABELS, false)
+	requests, err = translatorBatch(contents, rules, nftables.Contents{Chains: []nftables.Chain{forward}, Sets: contents.Sets, Timeouts: contents.Timeouts}, unix.NFT_CT_LABELS, false)
 	write("translator remaking its forward chain and both families' sets and timeout objects", requests, err)
 	ipv6 := translatorContents([]uint8{egress.FamilyIPv6}, limit, nil)
-	requests, err = translatorBatch(contents, rules, nftables.Contents{Sets: ipv6.Sets, Timeouts: ipv6.Timeouts[:1]}, nil, nil, unix.NFT_CT_LABELS, false)
+	requests, err = translatorBatch(contents, rules, nftables.Contents{Sets: ipv6.Sets, Timeouts: ipv6.Timeouts[:1]}, unix.NFT_CT_LABELS, false)
 	write("translator remaking the ipv6 set and one ipv6 timeout object alone", requests, err)
 	ipv4 := translatorContents([]uint8{egress.FamilyIPv4}, limit, nil)
-	requests, err = translatorBatch(ipv4, nil, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, false)
+	requests, err = translatorBatch(ipv4, nil, nftables.Contents{}, unix.NFT_CT_LABELS, false)
 	write("translator in ipv4 with no rule", requests, err)
-	// a table holding three chains an earlier translator wrote for classes of
-	// none, one of which a goto of another names and one a rule of another
-	// writer's chain goes to, which stays
-	stray := []noneStray{{name: "none_198_51_100_0_24"}, {name: "none_198_51_100_0_25"}, {name: "none_203_0_113_0_24", heldBy: "chain other"}}
-	requests, err = translatorBatch(ipv4, nil, nftables.Contents{}, stray, nil, unix.NFT_CT_LABELS, false)
-	write("translator in ipv4 deleting the chains an earlier translator wrote", requests, err)
 	// what a pass writes for the default capability and for one of each kind of
 	// class, one that translates inside one of none among them, without return
 	// and under it
@@ -353,11 +347,11 @@ func TestTranslatorAndBorderMessagesKeepTheirBytes(t *testing.T) {
 		{"translator of that capability under return", returned},
 	} {
 		desired := newTranslator(c.cfg, node, &fakeBackend{}).desired()
-		requests, err = translatorBatch(translatorContents(both, limit, desired), desired, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, false)
+		requests, err = translatorBatch(translatorContents(both, limit, desired), desired, nftables.Contents{}, unix.NFT_CT_LABELS, false)
 		write(c.name, requests, err)
 	}
 	stopped := newTranslator(returned, node, &fakeBackend{}).stopped()
-	requests, err = translatorBatch(translatorContents(both, limit, stopped), stopped, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, false)
+	requests, err = translatorBatch(translatorContents(both, limit, stopped), stopped, nftables.Contents{}, unix.NFT_CT_LABELS, false)
 	write("stopped translator of that capability under return", requests, err)
 	requests, _, err = labelProbe(unix.NFT_CT_LABELS, false)
 	write("translator's probe of the connection label", requests, err)
@@ -376,16 +370,16 @@ func TestTranslatorAndBorderMessagesKeepTheirBytes(t *testing.T) {
 		"eth1": {Exempt: prefixes(t, "2001:db8:1::7/128")}, "wl*": {Exempt: prefixes(t, "192.0.2.128/26")},
 	}}
 	desired, written, _ := newBorderFilter(exempted, rt, &fakeBorder{}).desired()
-	requests, err = borderBatch(desired, written, nftables.Contents{}, nil, nil, false)
+	requests, err = borderBatch(desired, written, nftables.Contents{}, nil, false)
 	write("antispoof filter", requests, err)
-	requests, err = borderBatch(desired, written, nftables.Contents{Chains: []nftables.Chain{prerouting}, Sets: borderNamed[2:3]}, []string{BorderChain, EntryChain}, nil, false)
+	requests, err = borderBatch(desired, written, nftables.Contents{Chains: []nftables.Chain{prerouting}, Sets: borderNamed[2:3]}, []string{BorderChain, EntryChain}, false)
 	write("antispoof filter remaking its antispoof chain and one set", requests, err)
 	// none4 gains a range below its own and grows its own downward, and owned6 empties
 	moved := borderSets{noneSet + "4": ranges("198.51.100.0/24", "203.0.112.0/23"), ownedSet + "6": nil}
 	requests, err = fillBatch(written, moved)
 	write("antispoof filter moving two sets", requests, err)
 	desired, written, _ = newBorderFilter(nil, rt, &fakeBorder{}).desired()
-	requests, err = borderBatch(desired, written, nftables.Contents{}, []string{BorderChain, EntryChain}, nil, false)
+	requests, err = borderBatch(desired, written, nftables.Contents{}, []string{BorderChain, EntryChain}, false)
 	write("entry chain deleting the antispoof chain it no longer writes", requests, err)
 
 	path := filepath.Join("testdata", "messages.golden")

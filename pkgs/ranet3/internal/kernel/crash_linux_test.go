@@ -287,13 +287,10 @@ func TestNetlinkScopeHostFamilyLosesTheCatchAllAKilledNodeLeft(t *testing.T) {
 }
 
 // A node in exit mode under fallback = "none" with no sourced key, killed with
-// SIGKILL, leaves the kill switch's chains in table inet ranet3. Another writer
-// then holds own4, a set of fallbackRetired, by a rule of a chain of its own,
-// and sets the table dormant. The next start's first pass returns the error
-// that keeps the routes until the exit refusal is installed, the table carries
-// no flag after it and the switch reads not holding with the held set as its
-// fault, and once the other writer lets go the pass after reads it holding.
-func TestNetlinkKillSwitchAKilledNodeLeftIsWokenOverAnEarlierSetAnotherWriterHolds(t *testing.T) {
+// SIGKILL, leaves the kill switch's chains in table inet ranet3, which another
+// writer then sets dormant. The next start's first pass ends without error, the
+// table carries no flag after it and the switch reads holding.
+func TestNetlinkKillSwitchAKilledNodeLeftIsWokenByTheNextStart(t *testing.T) {
 	netnstest.RunIsolated(t, func(t *testing.T) {
 		startCrashHelper(t, crashExit+string(FallbackNone), scopeDevice)()
 		another, err := nftables.Dial()
@@ -311,39 +308,19 @@ func TestNetlinkKillSwitchAKilledNodeLeftIsWokenOverAnEarlierSetAnotherWriterHol
 			}
 		}
 		run := nftRunner(t)
-		held := fallbackRetired.Sets[0]
-		run(fmt.Sprintf("add set inet %[1]s %[2]s { type ipv4_addr; }; add chain inet %[1]s other; add rule inet %[1]s other ip saddr @%[2]s counter; add table inet %[1]s { flags dormant; }", nftables.Table, held))
+		run(fmt.Sprintf("add table inet %s { flags dormant; }", nftables.Table))
 		if tables, err := nftables.Tables(another, nftables.Table); err != nil || !nftables.Dormant(tables, unix.NFPROTO_INET) {
 			t.Fatalf("another writer left the table with %v (%v), want it dormant", tables, err)
 		}
 		r, _ := scopeExitStart(t, FallbackNone, unix.RT_SCOPE_UNIVERSE)
-		release := sync.OnceFunc(func() {
-			run(fmt.Sprintf("flush chain inet %[1]s other; delete chain inet %[1]s other", nftables.Table))
-		})
-		t.Cleanup(release)
-		fallback := func() *FallbackStatus {
-			if exit := r.Stats().Exit; exit != nil {
-				return exit.Fallback
-			}
-			return nil
-		}
-		const routesHeld = "kernel: leave routes unchanged until exit refusal is installed"
-		if err := r.reconcile(); err == nil || err.Error() != routesHeld {
-			t.Errorf("the next start's first pass returned %v, want %q", err, routesHeld)
+		if err := r.reconcile(); err != nil {
+			t.Fatalf("the next start's first pass over the dormant table: %v", err)
 		}
 		if tables, err := nftables.Tables(another, nftables.Table); err != nil || nftables.Dormant(tables, unix.NFPROTO_INET) {
 			t.Errorf("after the next start's first pass the table is held with %v (%v), want it awake", tables, err)
 		}
-		want := fmt.Sprintf("its set %s is not one the kill switch writes, and chain other holds a rule using it, so it stays until that rule goes", held)
-		if status := fallback(); status == nil || status.State != FallbackNotHolding || status.Fault != want {
-			t.Errorf("after the next start's first pass the switch reads %+v, want it not holding with the fault %q", status, want)
-		}
-		release()
-		if err := r.reconcile(); err != nil {
-			t.Fatalf("the pass after the other writer let go: %v", err)
-		}
-		if status := fallback(); status == nil || status.State != FallbackHolding {
-			t.Errorf("once the other writer let go the switch reads %+v, want it holding", status)
+		if exit := r.Stats().Exit; exit == nil || exit.Fallback == nil || exit.Fallback.State != FallbackHolding {
+			t.Errorf("after the next start's first pass the exit reads %+v, want its switch holding", exit)
 		}
 	})
 }

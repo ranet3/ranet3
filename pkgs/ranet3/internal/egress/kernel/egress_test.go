@@ -1506,7 +1506,7 @@ func TestStopReadsInEffectOnlyOnceItsRulesReadBack(t *testing.T) {
 	if err := tr.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	fault := "its chain none_x is not one the translator writes, and chain other holds a rule going to it, so it stays until that rule goes"
+	const fault = "the source guard table is missing"
 	be.faults, be.stuck = map[uint8]string{egress.FamilyIPv6: fault}, true
 	_, err := tr.stop()
 	if s := tr.Status(); err == nil || !strings.Contains(err.Error(), fault) || s.Ready4 || s.Ready6 || s.Unready != "the translator is stopping: "+fault ||
@@ -1600,16 +1600,16 @@ func TestRefusedStopNamesHowItsRulesReadBack(t *testing.T) {
 }
 
 // A stop names no refusal in Status's reason where the host refused nothing of
-// its write and its rules read back with a fault, a chain of an earlier
-// version's another writer holds, which leaves the stopped rules in place. One
-// such write failed before it was sent. Its reason says the stopped rules are
+// its write and its rules read back with a fault, the source guard's table
+// missing, which leaves the stopped rules in place. One such write failed
+// before it was sent. Its reason says the stopped rules are
 // not in place, ahead of the fault and the running rules it found. The host
 // committed another, and its answers were lost. Its reason names the fault
 // alone. The error names the write's answer and then what the reason names
 // after its colon. The host holds what it held in the first case and the
 // stopped rules in the second.
 func TestStopNamesNoRefusalWhereTheHostRefusedNothing(t *testing.T) {
-	const fault = "its chain forward4 is not one the translator writes, and chain other holds a rule going to it, so it stays until that rule goes"
+	const fault = "the source guard table is missing"
 	for _, c := range []struct {
 		name         string
 		unsent, lost bool
@@ -1847,26 +1847,25 @@ func TestStopFindsTheStoppedRulesByWhatTheyDoNotByTheirComments(t *testing.T) {
 
 // A stop names the fault of a family's set or object that its write is
 // refused on ahead of any family's lines, IPv6's among them. A flag of the
-// table's that the write is refused for stays first. A stray chain or an
-// object of an earlier version that every family's fault starts with comes
-// after any family's set or object the write is refused on, held or not. Where
-// no family has a held one, IPv4's fault goes first. IPv4's stale set that
+// table's that the write is refused for stays first. A fault of a chain the
+// families share, which every family's fault starts with, comes after any
+// family's set or object the write is refused on. Where no family has a held
+// one, IPv4's fault goes first. IPv4's stale set that
 // nothing holds comes after IPv6's held one. After that cause come the table's
 // dormant flag and then the first family's misplaced chain, set or object,
 // IPv4's then IPv6's, each where it is not the cause or already named.
 func TestStopFaultNamesAHeldObjectAheadOfTheLines(t *testing.T) {
 	const (
-		lines    = "its chain forward holds the running lines where the stopped ones were written"
-		held     = "its set untranslated6 reads back with flags 0x0, where flags 0x4 were written, and chain other holds a rule using it, so it stays until that rule goes"
-		table    = "its table carries flags 0x4, where none are written and 0x1 is dormant"
-		stale    = "its set untranslated4 reads back with flags 0x0, where flags 0x4 were written"
-		stray    = "its chain forward4 is not one the translator writes"
-		leftover = "its ct timeout translated-udp4 is not one the translator writes, and chain other holds a rule using it, so it stays until that rule goes"
-		held4    = "its set untranslated4 reads back with flags 0x0, where flags 0x4 were written, and chain other holds a rule using it, so it stays until that rule goes"
-		dormant  = "its table carries flags 0x1, where none are written and 0x1 is dormant"
-		both     = "its table carries flags 0x5, where none are written and 0x1 is dormant, and only nft delete table inet ranet3 clears another"
-		lines6   = "its chain forward6 holds the stopped lines after a line with no comment"
-		refill6  = "its set untranslated6 holds { 3fff::2 }, where { } was written"
+		lines   = "its chain forward holds the running lines where the stopped ones were written"
+		held    = "its set untranslated6 reads back with flags 0x0, where flags 0x4 were written, and chain other holds a rule using it, so it stays until that rule goes"
+		table   = "its table carries flags 0x4, where none are written and 0x1 is dormant"
+		stale   = "its set untranslated4 reads back with flags 0x0, where flags 0x4 were written"
+		shared  = "its chain postrouting reads back at priority 0, where priority 99 was written"
+		held4   = "its set untranslated4 reads back with flags 0x0, where flags 0x4 were written, and chain other holds a rule using it, so it stays until that rule goes"
+		dormant = "its table carries flags 0x1, where none are written and 0x1 is dormant"
+		both    = "its table carries flags 0x5, where none are written and 0x1 is dormant, and only nft delete table inet ranet3 clears another"
+		lines6  = "its chain forward6 holds the stopped lines after a line with no comment"
+		refill6 = "its set untranslated6 holds { 3fff::2 }, where { } was written"
 	)
 	for _, c := range []struct {
 		name string
@@ -1877,12 +1876,12 @@ func TestStopFaultNamesAHeldObjectAheadOfTheLines(t *testing.T) {
 		{"the table's flag", map[uint8]chainReadback{egress.FamilyIPv4: {fault: table, flag: table}, egress.FamilyIPv6: {fault: table, flag: table, refusedOn: held}}, table},
 		{"lines alone", map[uint8]chainReadback{egress.FamilyIPv4: {fault: lines}, egress.FamilyIPv6: {fault: "its chain forward6 is missing"}}, lines},
 		{"IPv4's stale set beside IPv6's held one", map[uint8]chainReadback{egress.FamilyIPv4: {fault: stale}, egress.FamilyIPv6: {fault: held, refusedOn: held}}, held},
-		{"a stray chain beside IPv6's held set", map[uint8]chainReadback{egress.FamilyIPv4: {fault: stray}, egress.FamilyIPv6: {fault: stray, refusedOn: held}}, held},
-		{"a held timeout of an earlier version beside IPv4's held set", map[uint8]chainReadback{egress.FamilyIPv4: {fault: leftover, refusedOn: held4}, egress.FamilyIPv6: {fault: leftover}}, held4},
-		{"a stray chain alone", map[uint8]chainReadback{egress.FamilyIPv4: {fault: stray}, egress.FamilyIPv6: {fault: stray}}, stray},
+		{"a shared chain's fault beside IPv6's held set", map[uint8]chainReadback{egress.FamilyIPv4: {fault: shared, misplaced: shared}, egress.FamilyIPv6: {fault: shared, refusedOn: held, misplaced: shared}}, held + ", and " + shared},
+		{"a shared chain's fault beside IPv4's held set", map[uint8]chainReadback{egress.FamilyIPv4: {fault: shared, refusedOn: held4, misplaced: shared}, egress.FamilyIPv6: {fault: shared, misplaced: shared}}, held4 + ", and " + shared},
+		{"a shared chain's fault alone", map[uint8]chainReadback{egress.FamilyIPv4: {fault: shared, misplaced: shared}, egress.FamilyIPv6: {fault: shared, misplaced: shared}}, shared},
 		{"the dormant flag beside IPv6's held set", map[uint8]chainReadback{egress.FamilyIPv4: {fault: dormant, dormant: dormant}, egress.FamilyIPv6: {fault: dormant, dormant: dormant, refusedOn: held}}, held + ", and " + dormant},
 		{"the dormant flag beside another flag", map[uint8]chainReadback{egress.FamilyIPv4: {fault: both, flag: both, dormant: both}, egress.FamilyIPv6: {fault: both, flag: both, dormant: both, refusedOn: held}}, both},
-		{"the dormant flag beside a stray chain", map[uint8]chainReadback{egress.FamilyIPv4: {fault: stray, dormant: dormant}, egress.FamilyIPv6: {fault: stray, dormant: dormant}}, stray + ", and " + dormant},
+		{"the dormant flag beside a shared chain's fault", map[uint8]chainReadback{egress.FamilyIPv4: {fault: shared, dormant: dormant, misplaced: shared}, egress.FamilyIPv6: {fault: shared, dormant: dormant, misplaced: shared}}, shared + ", and " + dormant},
 		{"the dormant flag alone", map[uint8]chainReadback{egress.FamilyIPv4: {fault: dormant, dormant: dormant}, egress.FamilyIPv6: {fault: dormant, dormant: dormant}}, dormant},
 		{"lines beside IPv6's held set", map[uint8]chainReadback{egress.FamilyIPv4: {fault: lines, misplaced: lines}, egress.FamilyIPv6: {fault: held, refusedOn: held, misplaced: lines}}, held + ", and " + lines},
 		{"IPv6's lines alone beside IPv4's held set", map[uint8]chainReadback{egress.FamilyIPv4: {fault: held4, refusedOn: held4}, egress.FamilyIPv6: {fault: lines6, misplaced: lines6}}, held4 + ", and " + lines6},

@@ -73,10 +73,6 @@ var fallbackNamed = []nftables.Set{
 	{Table: nftables.Table, Name: "from6", ID: 9, KeyType: nftables.TypeIPv6Addr, KeyLen: 16, Flags: unix.NFT_SET_INTERVAL},
 }
 
-// fallbackRetired is the names an earlier switch gave the sets self4, self6,
-// tcpports and udpports, in that order
-var fallbackRetired = nftables.Scope{Sets: []string{"own4", "own6", "tcp_ports", "udp_ports"}}
-
 // fallbackContents is the switch's chains and sets as a readback reads them
 var fallbackContents = nftables.Contents{Chains: fallbackChains, Sets: fallbackNamed}
 
@@ -320,14 +316,14 @@ func addressLine(proto uint8, set string, lookup []byte, anonymous *nftables.Set
 // flag, and no flags at all where dormant (nftables.Contents.RewriteDormant),
 // each chain made and flushed, its named sets made, flushed and filled,
 // and each line behind the anonymous set it reads, deleting first each chain
-// and set of stale, and leftovers retired last
-func fallbackBatch(s fallbackSets, stale nftables.Contents, leftovers []nftables.Retired, dormant bool) ([]nftables.Request, error) {
+// and set of stale
+func fallbackBatch(s fallbackSets, stale nftables.Contents, dormant bool) ([]nftables.Request, error) {
 	switched := nftables.Contents{Chains: fallbackChains}
 	rewrite := switched.Rewrite
 	if dormant {
 		rewrite = switched.RewriteDormant
 	}
-	requests := rewrite(unix.NFPROTO_INET, stale, nil)
+	requests := rewrite(unix.NFPROTO_INET, stale)
 	elements := s.elements()
 	for _, set := range fallbackNamed {
 		replaced, err := set.Replace(unix.NFPROTO_INET, elements[set.Name])
@@ -360,7 +356,7 @@ func fallbackBatch(s fallbackSets, stale nftables.Contents, leftovers []nftables
 			requests = append(requests, request)
 		}
 	}
-	return append(requests, nftables.Retire(leftovers)...), nil
+	return requests, nil
 }
 
 // chainFirstSet is the ID of the first anonymous set the lines of the chain
@@ -368,13 +364,12 @@ func fallbackBatch(s fallbackSets, stale nftables.Contents, leftovers []nftables
 // chains before it
 func chainFirstSet(i int) uint32 { return uint32(fallbackSetIDs * (i + 1)) }
 
-// fallbackScope is the switch's chains and sets and fallbackRetired, whose
+// fallbackScope is the switch's chains and sets, whose
 // change by another writer wakes the reconciler, as the table's deletion or a
 // flag set on it does, and any chain made or deleted in the table, since a
 // chain of the switch renamed out of its names carries its new name
 var fallbackScope = func() nftables.Scope {
 	scope := fallbackContents.Scope()
-	scope.Sets = append(scope.Sets, fallbackRetired.Sets...)
 	scope.AnyChain = true
 	return scope
 }()
@@ -465,47 +460,34 @@ func (p *netlinkPlatform) unwatchFallback() error {
 // the batch deletes first, and writes it as nftables.Hold.Rewrite does. Where
 // the table is dormant, the write leaves its flags as they are, so a write the
 // host refuses runs none of the table's chains, and the flag is cleared in a
-// transaction of its own once the switch reads back as written, a set of
-// fallbackRetired another writer holds apart (nftables.Wake).
+// transaction of its own once the switch reads back as written (nftables.Wake).
 func (p *netlinkPlatform) writeFallback(s fallbackSets, remake bool) error {
 	conn, err := p.watchFallback()
 	if err != nil {
 		return err
 	}
-	flags, err := nftables.Tables(conn, nftables.Table)
+	tables, err := nftables.Tables(conn, nftables.Table)
 	if err != nil {
 		return err
 	}
-	dormant := nftables.Dormant(flags, unix.NFPROTO_INET)
-	var tables map[uint8]uint32
+	dormant := nftables.Dormant(tables, unix.NFPROTO_INET)
 	var stale nftables.Contents
 	if remake {
-		tables = flags
 		read, err := readFallback(conn, s, tables)
 		if err != nil {
 			return err
 		}
 		stale = read.Stale
 	}
-	leftovers, err := nftables.Leftovers(conn, tables, fallbackRetired, fallbackScope)
-	if err != nil {
-		return err
-	}
 	err = p.fallbackHeld.Rewrite(conn, fallbackNamed, stale, func(stale nftables.Contents) ([]nftables.Request, error) {
-		return fallbackBatch(s, stale, leftovers, dormant)
+		return fallbackBatch(s, stale, dormant)
 	})
 	p.fallback.written = err == nil
 	if !dormant {
 		return err
 	}
 	return nftables.Wake(conn, unix.NFPROTO_INET, err, func(tables map[uint8]uint32) (string, error) {
-		reads := connReads(conn, s)
-		leftovers := reads.leftovers
-		reads.leftovers = func(tables map[uint8]uint32) ([]nftables.Retired, error) {
-			held, err := leftovers(tables)
-			return nftables.Unheld(held), err
-		}
-		read, _, err := faultOver(reads, tables)
+		read, _, err := faultOver(connReads(conn, s), tables)
 		return read.fault, err
 	})
 }
@@ -565,11 +547,10 @@ func readOrGone(dump func() (map[uint8]uint32, error), read func(tables map[uint
 	return out, found, err
 }
 
-// fallbackReads is the three reads of the switch faultOver folds, each over
+// fallbackReads is the two reads of the switch faultOver folds, each over
 // the tables a dump gave or the lines the first read found
 type fallbackReads struct {
 	contents   func(tables map[uint8]uint32) (nftables.Readback, error)
-	leftovers  func(tables map[uint8]uint32) ([]nftables.Retired, error)
 	chainFault func(chain int, held []nftables.Installed) (string, error)
 }
 
@@ -577,10 +558,7 @@ type fallbackReads struct {
 // for s
 func connReads(conn *nftables.Conn, s fallbackSets) fallbackReads {
 	return fallbackReads{
-		contents: func(tables map[uint8]uint32) (nftables.Readback, error) { return readFallback(conn, s, tables) },
-		leftovers: func(tables map[uint8]uint32) ([]nftables.Retired, error) {
-			return nftables.Leftovers(conn, tables, fallbackRetired, fallbackScope)
-		},
+		contents:   func(tables map[uint8]uint32) (nftables.Readback, error) { return readFallback(conn, s, tables) },
 		chainFault: func(chain int, held []nftables.Installed) (string, error) { return chainFault(conn, s, chain, held) },
 	}
 }
@@ -592,10 +570,6 @@ func faultOver(r fallbackReads, tables map[uint8]uint32) (out fallbackRead, foun
 	if err != nil {
 		return fallbackRead{}, false, err
 	}
-	leftovers, err := r.leftovers(tables)
-	if err != nil {
-		return fallbackRead{}, false, err
-	}
 	found = read.Held
 	out = fallbackRead{remake: read.Remake()}
 	for _, rule := range read.Rules {
@@ -603,13 +577,9 @@ func faultOver(r fallbackReads, tables map[uint8]uint32) (out fallbackRead, foun
 			out.dropped, out.bytes = out.dropped+rule.Packets, out.bytes+rule.Bytes
 		}
 	}
-	switch {
-	case read.Fault != "":
+	if read.Fault != "" {
 		// the fault of a set the pass is refused on, which names what holds it, leads
 		out.fault = cmp.Or(read.Refused, read.Fault)
-		return out, found, nil
-	case len(leftovers) > 0:
-		out.fault = leftovers[0].Fault("the kill switch")
 		return out, found, nil
 	}
 	for i := range fallbackChains {

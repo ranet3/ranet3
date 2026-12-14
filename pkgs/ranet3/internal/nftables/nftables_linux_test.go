@@ -21,9 +21,9 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/netlink"
 )
 
-// translatorNames is a scope of the shape the translator watches, two chains,
-// those of a prefix and two sets
-var translatorNames = Scope{Chains: []string{"forward", "postrouting"}, Prefix: "none_", Sets: []string{"flows4", "flows6"}}
+// translatorNames is a scope of the shape the translator watches, two chains
+// and two sets
+var translatorNames = Scope{Chains: []string{"forward", "postrouting"}, Sets: []string{"flows4", "flows6"}}
 
 // A prefix narrows a rule by the bits it actually covers, so a /24 masks the
 // last octet away and a /0 is never encoded at all.
@@ -259,37 +259,36 @@ func TestOnlyAnotherWritersChangeToItsNamesWakes(t *testing.T) {
 		message netlink.Message
 		wakes   bool
 	}{
-		"the table deleted":                     {tableOnly(unix.NFT_MSG_DELTABLE, unix.NFPROTO_INET, Table, other), true},
-		"the table set dormant":                 {flagged(unix.NFT_TABLE_F_DORMANT), true},
-		"the table given the owner flag":        {flagged(0x2), true},
-		"the table with no flags attribute":     {tableOnly(unix.NFT_MSG_NEWTABLE, unix.NFPROTO_INET, Table, other), true},
-		"the table made or its flags cleared":   {flagged(0), false},
-		"its chain deleted":                     {chain(unix.NFT_MSG_DELCHAIN, "forward", other), true},
-		"its chain added or changed":            {chain(unix.NFT_MSG_NEWCHAIN, "postrouting", other), true},
-		"a chain of its prefix added":           {chain(unix.NFT_MSG_NEWCHAIN, "none_a", other), true},
-		"a rule of its chain deleted":           {rule(unix.NFT_MSG_DELRULE, Table, "forward", other), true},
-		"a rule added to a chain of its prefix": {rule(unix.NFT_MSG_NEWRULE, Table, "none_b", other), true},
-		"its set added":                         {set(unix.NFT_MSG_NEWSET, "flows4", other), true},
-		"its set deleted":                       {set(unix.NFT_MSG_DELSET, "flows6", other), true},
-		"an element of its set added":           {element(unix.NFT_MSG_NEWSETELEM, Table, "flows4", other), true},
-		"an element of its set deleted":         {element(unix.NFT_MSG_DELSETELEM, Table, "flows6", other), true},
-		"its own flush":                         {rule(unix.NFT_MSG_DELRULE, Table, "forward", own), false},
-		"its own withdrawal":                    {tableOnly(unix.NFT_MSG_DELTABLE, unix.NFPROTO_INET, Table, own), false},
-		"its own table":                         {tableOnly(unix.NFT_MSG_NEWTABLE, unix.NFPROTO_INET, Table, own), false},
-		"its own refill":                        {element(unix.NFT_MSG_NEWSETELEM, Table, "flows4", own), false},
-		"another owner's chain":                 {chain(unix.NFT_MSG_NEWCHAIN, "antispoof", other), false},
-		"a rule of another owner's chain":       {rule(unix.NFT_MSG_NEWRULE, Table, "fallback", other), false},
-		"another owner's set":                   {set(unix.NFT_MSG_NEWSET, "lan4", other), false},
-		"an element of another owner's set":     {element(unix.NFT_MSG_NEWSETELEM, Table, "carved4", other), false},
-		"an anonymous set":                      {set(unix.NFT_MSG_NEWSET, "__set0", other), false},
-		"a name its prefix ends":                {chain(unix.NFT_MSG_NEWCHAIN, "none", other), false},
-		"an element of another table":           {element(unix.NFT_MSG_NEWSETELEM, "nat", "flows4", other), false},
-		"a rule added to another table":         {rule(unix.NFT_MSG_NEWRULE, "nat", "forward", other), false},
-		"another table deleted":                 {tableOnly(unix.NFT_MSG_DELTABLE, unix.NFPROTO_INET, "nat", other), false},
-		"an ip table of its name":               {tableOnly(unix.NFT_MSG_NEWTABLE, unix.NFPROTO_IPV4, Table, other), false},
-		"an ip6 table of its name":              {tableOnly(unix.NFT_MSG_DELTABLE, unix.NFPROTO_IPV6, Table, other), false},
-		"a name it starts":                      {tableOnly(unix.NFT_MSG_DELTABLE, unix.NFPROTO_INET, Table+"x", other), false},
-		"an object of its table":                {named(unix.NFT_MSG_NEWOBJ, unix.NFTA_OBJ_TABLE, unix.NFTA_OBJ_NAME, Table, "udp4", other), false},
+		"the table deleted":                   {tableOnly(unix.NFT_MSG_DELTABLE, unix.NFPROTO_INET, Table, other), true},
+		"the table set dormant":               {flagged(unix.NFT_TABLE_F_DORMANT), true},
+		"the table given the owner flag":      {flagged(0x2), true},
+		"the table with no flags attribute":   {tableOnly(unix.NFT_MSG_NEWTABLE, unix.NFPROTO_INET, Table, other), true},
+		"the table made or its flags cleared": {flagged(0), false},
+		"its chain deleted":                   {chain(unix.NFT_MSG_DELCHAIN, "forward", other), true},
+		"its chain added or changed":          {chain(unix.NFT_MSG_NEWCHAIN, "postrouting", other), true},
+		"a rule of its chain deleted":         {rule(unix.NFT_MSG_DELRULE, Table, "forward", other), true},
+		"a rule added to its chain":           {rule(unix.NFT_MSG_NEWRULE, Table, "postrouting", other), true},
+		"its set added":                       {set(unix.NFT_MSG_NEWSET, "flows4", other), true},
+		"its set deleted":                     {set(unix.NFT_MSG_DELSET, "flows6", other), true},
+		"an element of its set added":         {element(unix.NFT_MSG_NEWSETELEM, Table, "flows4", other), true},
+		"an element of its set deleted":       {element(unix.NFT_MSG_DELSETELEM, Table, "flows6", other), true},
+		"its own flush":                       {rule(unix.NFT_MSG_DELRULE, Table, "forward", own), false},
+		"its own withdrawal":                  {tableOnly(unix.NFT_MSG_DELTABLE, unix.NFPROTO_INET, Table, own), false},
+		"its own table":                       {tableOnly(unix.NFT_MSG_NEWTABLE, unix.NFPROTO_INET, Table, own), false},
+		"its own refill":                      {element(unix.NFT_MSG_NEWSETELEM, Table, "flows4", own), false},
+		"another owner's chain":               {chain(unix.NFT_MSG_NEWCHAIN, "antispoof", other), false},
+		"a rule of another owner's chain":     {rule(unix.NFT_MSG_NEWRULE, Table, "fallback", other), false},
+		"another owner's set":                 {set(unix.NFT_MSG_NEWSET, "lan4", other), false},
+		"an element of another owner's set":   {element(unix.NFT_MSG_NEWSETELEM, Table, "carved4", other), false},
+		"an anonymous set":                    {set(unix.NFT_MSG_NEWSET, "__set0", other), false},
+		"a name its chain's starts":           {chain(unix.NFT_MSG_NEWCHAIN, "forward6", other), false},
+		"an element of another table":         {element(unix.NFT_MSG_NEWSETELEM, "nat", "flows4", other), false},
+		"a rule added to another table":       {rule(unix.NFT_MSG_NEWRULE, "nat", "forward", other), false},
+		"another table deleted":               {tableOnly(unix.NFT_MSG_DELTABLE, unix.NFPROTO_INET, "nat", other), false},
+		"an ip table of its name":             {tableOnly(unix.NFT_MSG_NEWTABLE, unix.NFPROTO_IPV4, Table, other), false},
+		"an ip6 table of its name":            {tableOnly(unix.NFT_MSG_DELTABLE, unix.NFPROTO_IPV6, Table, other), false},
+		"a name it starts":                    {tableOnly(unix.NFT_MSG_DELTABLE, unix.NFPROTO_INET, Table+"x", other), false},
+		"an object of its table":              {named(unix.NFT_MSG_NEWOBJ, unix.NFTA_OBJ_TABLE, unix.NFTA_OBJ_NAME, Table, "udp4", other), false},
 		"another subsystem": {
 			netlink.Message{Kind: uint16(unix.NFNL_SUBSYS_CTNETLINK)<<8 | unix.NFT_MSG_DELTABLE, Pid: other, Data: netlink.PutAttrString(PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_TABLE_NAME, Table)},
 			false,
@@ -456,8 +455,8 @@ func TestExpressionFaultTellsAnEditFromADumpsSpelling(t *testing.T) {
 		{"an inversion added", toTheLAN, [][]byte{DestinationLoad(unix.NFPROTO_IPV4), dumpedLookup("lan4", unix.NFT_LOOKUP_F_INV), dumpedVerdict(Accept)}, true},
 		{"another comparison's data", marked, [][]byte{MetaLoad(unix.NFT_META_MARK), dumpedCompare(binary.NativeEndian.AppendUint32(nil, 0x73)), dumpedVerdict(Accept)}, true},
 		{"another verdict", marked, [][]byte{MetaLoad(unix.NFT_META_MARK), dumpedCompare(mark), dumpedVerdict(Drop)}, true},
-		{"a goto as a dump spells it", [][]byte{Goto("none_a")}, [][]byte{dumpedGoto("none_a")}, false},
-		{"a goto to another chain", [][]byte{Goto("none_a")}, [][]byte{dumpedGoto("none_b")}, true},
+		{"a goto as a dump spells it", [][]byte{Goto("loose")}, [][]byte{dumpedGoto("loose")}, false},
+		{"a goto to another chain", [][]byte{Goto("loose")}, [][]byte{dumpedGoto("free")}, true},
 		{"an expression gone", notForwarded, [][]byte{dumpedLookup("forwarded", unix.NFT_LOOKUP_F_INV), dumpedVerdict(Accept)}, true},
 		{"another set looked up", toTheLAN, [][]byte{DestinationLoad(unix.NFPROTO_IPV4), dumpedLookup("lan6", 0), dumpedVerdict(Accept)}, true},
 	} {
@@ -789,6 +788,35 @@ func TestHolderCountsABindingChainEmptiedWithItsBinder(t *testing.T) {
 	}
 }
 
+// A vmap of a chain the flush leaves holds each chain it goes to under that
+// chain's name, and one of a chain the flush empties holds none. An element of a
+// named map holds its chain under the map's name, whatever the flush empties.
+func TestHolderReadsTheVerdictMaps(t *testing.T) {
+	looksUp := func(chain string) []Installed {
+		return []Installed{{Chain: chain, Expressions: Lookup(Set{Name: "__map0"}, false)}}
+	}
+	vmap := func(to string) []VerdictMap {
+		return []VerdictMap{{Name: "__map0", Anonymous: true, Chains: []string{to}}}
+	}
+	listed := []string{"mine", "theirs", "target"}
+	flushes := func(chain string) bool { return chain == "mine" }
+	for _, c := range []struct {
+		name  string
+		rules []Installed
+		maps  []VerdictMap
+		want  string
+	}{
+		{"a vmap of theirs", looksUp("theirs"), vmap("target"), "chain theirs"},
+		{"a vmap of theirs that goes elsewhere", looksUp("theirs"), vmap("mine"), ""},
+		{"a vmap of mine", looksUp("mine"), vmap("target"), ""},
+		{"a named map", nil, []VerdictMap{{Name: "verdicts", Chains: []string{"theirs", "target"}}}, "map verdicts"},
+	} {
+		if got := Holder("target", c.rules, c.maps, listed, flushes); got != c.want {
+			t.Errorf("%s: Holder is %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 // heldSets is each of the owner's sets a dump of the table names, in the
 // owner's order: none the dump lacks, none of the dump's the owner does not
 // write, and none the dump flags anonymous
@@ -895,7 +923,7 @@ func TestRewriteDormantLeavesTheTablesFlags(t *testing.T) {
 	forward := Chain{Table: Table, Name: "forward", Type: "filter", Hook: unix.NF_INET_FORWARD}
 	c := Contents{Chains: []Chain{forward}, Sets: []Set{{Table: Table, Name: "flows4"}}}
 	stale := Contents{Chains: c.Chains, Sets: c.Sets}
-	woken, kept := c.Rewrite(unix.NFPROTO_INET, stale, []string{"none_a"}), c.RewriteDormant(unix.NFPROTO_INET, stale, []string{"none_a"})
+	woken, kept := c.Rewrite(unix.NFPROTO_INET, stale), c.RewriteDormant(unix.NFPROTO_INET, stale)
 	same := func(a, b Request) bool { return a.Kind == b.Kind && a.Flags == b.Flags && slices.Equal(a.Body, b.Body) }
 	if len(woken) != len(kept) || !slices.EqualFunc(woken[1:], kept[1:], same) {
 		t.Fatalf("the dormant rewrite sends %d requests past its head other than the rewrite's %d", len(kept)-1, len(woken)-1)

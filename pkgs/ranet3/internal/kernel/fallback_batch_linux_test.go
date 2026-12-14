@@ -50,12 +50,12 @@ func TestFallbackBatchKeepsItsBytes(t *testing.T) {
 			}
 		}
 	}
-	whole, err := fallbackBatch(fallbackSample, nftables.Contents{}, nil, false)
+	whole, err := fallbackBatch(fallbackSample, nftables.Contents{}, false)
 	write("the switch of every line", whole, err)
-	requests, err := fallbackBatch(fallbackSets{tun: "ranetsw0"}, nftables.Contents{}, nil, false)
+	requests, err := fallbackBatch(fallbackSets{tun: "ranetsw0"}, nftables.Contents{}, false)
 	write("the switch with nothing forwarded, no LAN, no own prefix and no service", requests, err)
 	stale := nftables.Contents{Chains: fallbackChains[:1], Sets: fallbackNamed[:1]}
-	remade, err := fallbackBatch(fallbackSample, stale, nil, false)
+	remade, err := fallbackBatch(fallbackSample, stale, false)
 	write("the switch remaking its first chain and its first set", remade, err)
 	goldentest.Check(t, "./internal/kernel", "testdata/fallback.golden", old.Bytes())
 	if got := fmt.Sprintf("%x", sha256.Sum256(all.Bytes())); got != "41649a8b27d7da2f4687de01a1e5e62c86420a6af3cf57a52b42ea9d223b9452" {
@@ -80,37 +80,25 @@ func TestFallbackBatchTakesAnyNumberOfServices(t *testing.T) {
 		many.tcp = append(many.tcp, Service{Protocol: "tcp", First: port, Last: port})
 		many.udp = append(many.udp, Service{Protocol: "udp", First: port, Last: port})
 	}
-	if _, err := fallbackBatch(many, nftables.Contents{}, nil, false); err != nil {
+	if _, err := fallbackBatch(many, nftables.Contents{}, false); err != nil {
 		t.Fatalf("the table of a hundred services of each protocol: %v", err)
 	}
 }
 
-// A pass over a table holding own4, own6, tcp_ports and udp_ports, the sets an
-// earlier switch wrote, sends the transaction it sends over a table without
-// them with their deletions last, after the flush of the chains whose lines
-// read them, so the commit that writes the switch's sets deletes them, and one
-// another writer's rule reads stays
-func TestFallbackBatchDeletesTheEarlierSetsInItsTransaction(t *testing.T) {
-	without, err := fallbackBatch(fallbackSample, nftables.Contents{}, nil, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leftovers := []nftables.Retired{{Kind: "set", Name: "own4", Handle: 1}, {Kind: "set", Name: "own6", Handle: 2}, {Kind: "set", Name: "tcp_ports", HeldBy: "chain other", Handle: 3}, {Kind: "set", Name: "udp_ports", Handle: 4}}
-	with, err := fallbackBatch(fallbackSample, nftables.Contents{}, leftovers, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := slices.Clone(without)
-	for _, set := range []struct {
-		name   string
-		handle byte
-	}{{"own4", 1}, {"own6", 2}, {"udp_ports", 4}} {
-		request := nftables.Set{Table: nftables.Table, Name: set.name}.Delete(unix.NFPROTO_INET)
-		request.Body = netlink.PutAttr(request.Body, 16, []byte{0, 0, 0, 0, 0, 0, 0, set.handle})
-		want = append(want, request)
-	}
-	if !reflect.DeepEqual(with, want) {
-		t.Errorf("the batch over the earlier sets sends %d requests, want the %d of the batch without them and the three free sets' deletions last", len(with), len(without))
+// The switch's monitor wakes for another writer's change to each of its sets
+func TestFallbackMonitorWakesForEachOfItsSets(t *testing.T) {
+	const own, other = 7, 9
+	for _, set := range fallbackNamed {
+		for _, command := range []int{unix.NFT_MSG_NEWSET, unix.NFT_MSG_DELSET, unix.NFT_MSG_NEWSETELEM, unix.NFT_MSG_DELSETELEM} {
+			tableAttr, nameAttr := uint16(unix.NFTA_SET_TABLE), uint16(unix.NFTA_SET_NAME)
+			if command == unix.NFT_MSG_NEWSETELEM || command == unix.NFT_MSG_DELSETELEM {
+				tableAttr, nameAttr = unix.NFTA_SET_ELEM_LIST_TABLE, unix.NFTA_SET_ELEM_LIST_SET
+			}
+			body := netlink.PutAttrString(netlink.PutAttrString(nftables.PutNfgenmsg(nil, unix.NFPROTO_INET), tableAttr, nftables.Table), nameAttr, set.Name)
+			if !fallbackScope.ChangedByAnother(netlink.Message{Kind: nftables.Command(command), Pid: other, Data: body}, own) {
+				t.Errorf("another writer's message %d naming the set %s does not wake the switch", command, set.Name)
+			}
+		}
 	}
 }
 

@@ -108,21 +108,10 @@ func (n *natTables) Changed() <-chan struct{} { return n.monitor.Changed() }
 
 func (n *natTables) Missed() <-chan struct{} { return n.monitor.Missed() }
 
-// translatorScope is the translator's chains, the stray chains,
-// translatorRetired, and the sets and timeout objects of both families,
-// whatever the configuration translates, so a withdrawal takes what an
-// instance under another configuration left
-var translatorScope = func() nftables.Scope {
-	scope := translatorContents([]uint8{egress.FamilyIPv4, egress.FamilyIPv6}, 0, nil).Scope()
-	scope.Chains = append(scope.Chains, retiredChain)
-	scope.Prefix = NoneChain
-	scope.Timeouts = append(scope.Timeouts, translatorRetired.Timeouts...)
-	return scope
-}()
-
-// translatorRetired is the translator's timeout objects under the names an
-// earlier translator gave them
-var translatorRetired = nftables.Scope{Timeouts: retiredTimeouts}
+// translatorScope is the translator's chains and the sets and timeout objects
+// of both families, whatever the configuration translates, so a withdrawal
+// takes what an instance under another configuration left
+var translatorScope = translatorContents([]uint8{egress.FamilyIPv4, egress.FamilyIPv6}, 0, nil).Scope()
 
 func (n *natTables) where() string {
 	return fmt.Sprintf("nftables table inet %s chains %s, %s and %s", nftables.Table, LimitChain, familyChain(egress.FamilyIPv6), ChainName)
@@ -165,15 +154,12 @@ func nftFamily(family uint8) uint8 {
 // changes what the chain does to a packet, so it is read back too, one with no
 // comment as an empty spec. In IPv6's chain it holds IPv6 not ready, and in
 // another every family, while it stays, and the next pass rewrites the chain
-// without it. IPv6's chain missing holds IPv6 not ready the same way. A stray
-// chain holds every family not ready the same way, and the next pass deletes
-// it, but for one a rule of another writer's chain or an element of a named
-// map goes to, which the fault names and which stays until that rule or
-// element goes. A set or an object holds its own family not ready, a set of
-// untranslated sources holding other elements than were written among them. A
-// rule in any other table or chain is skipped, and never removed. It counts the
-// translator among the table's holders where it finds any of the translator's
-// chains, sets or objects, as a start that takes them over keeps them.
+// without it. IPv6's chain missing holds IPv6 not ready the same way. A set or
+// an object holds its own family not ready, a set of untranslated sources
+// holding other elements than were written among them. A rule in any other
+// table or chain is skipped, and never removed. It counts the translator among
+// the table's holders where it finds any of the translator's chains, sets or
+// objects, as a start that takes them over keeps them.
 func (n *natTables) Rules(desired []Rule) (map[uint8]chainReadback, error) {
 	out, err := n.read(n.conn, desired, true)
 	if err == nil && (out[egress.FamilyIPv4].held || out[egress.FamilyIPv6].held) {
@@ -222,21 +208,8 @@ func (n *natTables) readAwake(conn *nftables.Conn, desired []Rule, lines bool) (
 	if err != nil {
 		return nil, nil, fmt.Errorf("egress: read table inet %s: %w", nftables.Table, err)
 	}
-	leftovers, err := nftables.Leftovers(conn, tables, translatorRetired, translatorScope)
-	if err != nil {
-		return nil, nil, err
-	}
-	fault := cmp.Or(flag, shared.Fault)
-	if there && fault == "" {
-		if fault, err = noneChainsRead(conn, shared.Chains); err != nil {
-			return nil, nil, err
-		}
-	}
-	if fault == "" && len(leftovers) > 0 {
-		fault = leftovers[0].Fault("the translator")
-	}
-	asAwake := fault
-	fault = cmp.Or(fault, dormant)
+	asAwake := cmp.Or(flag, shared.Fault)
+	fault := cmp.Or(asAwake, dormant)
 	var linesFault string
 	if lines {
 		if linesFault, err = translatorRulesFault(common, desired, shared.Rules, label); err != nil {
@@ -389,82 +362,6 @@ func placeRules(held []nftables.Installed, desired []Rule, families []uint8, lab
 	return out, nil
 }
 
-// noneChainsRead is noneChainsFault of the table, whose chains are held,
-// reading the table's rules and verdict maps where a chain is stray
-func noneChainsRead(conn *nftables.Conn, held []string) (string, error) {
-	in, err := strayHolders(conn, held)
-	if err != nil {
-		return "", err
-	}
-	return noneChainsFault(held, in), nil
-}
-
-// holders is the rules and the verdict maps of the table, each map with the
-// chains its elements go to, and its chains nftables.TableChains lists
-type holders struct {
-	rules  []nftables.Installed
-	maps   []nftables.VerdictMap
-	listed []string
-}
-
-// strayHolders is the rules, the verdict maps and the listed chains of the
-// table where it holds a stray chain, so strays can name what holds one, and
-// none where it holds none
-func strayHolders(conn *nftables.Conn, held []string) (holders, error) {
-	if len(strays(held, holders{})) == 0 {
-		return holders{}, nil
-	}
-	rules, err := nftables.TableRules(conn, unix.NFPROTO_INET, nftables.Table)
-	if err != nil {
-		return holders{}, fmt.Errorf("egress: read table inet %s: %w", nftables.Table, err)
-	}
-	maps, err := nftables.VerdictMaps(conn, unix.NFPROTO_INET, nftables.Table)
-	if err != nil {
-		return holders{}, fmt.Errorf("egress: read table inet %s: %w", nftables.Table, err)
-	}
-	listed, err := nftables.TableChains(conn, unix.NFPROTO_INET, nftables.Table)
-	if err != nil {
-		return holders{}, fmt.Errorf("egress: read table inet %s: %w", nftables.Table, err)
-	}
-	return holders{rules, maps, listed}, nil
-}
-
-// noneChainsFault names a stray chain the table, held, holds, with what of
-// in, the table's, goes to it, empty where it holds none
-func noneChainsFault(held []string, in holders) string {
-	found := strays(held, in)
-	if len(found) == 0 {
-		return ""
-	}
-	return nftables.Retired{Kind: "chain", Name: found[0].name, HeldBy: found[0].heldBy}.Fault("the translator")
-}
-
-// noneStray is a stray chain, and heldBy what goes to it, which keeps
-// nf_tables from deleting it: "chain c" for chain c's rule, by a goto, a jump
-// or its vmap, "map m" for an element of the named map m, empty where nothing
-// does
-type noneStray struct{ name, heldBy string }
-
-// strays is each chain of held that is retiredChain or that NoneChain starts,
-// with what of in, the table's, goes to it, past the chains a pass flushes,
-// the stray chains in.listed lists and the translator's
-func strays(held []string, in holders) []noneStray {
-	var names []string
-	for _, name := range held {
-		if name == retiredChain || len(name) > len(NoneChain) && strings.HasPrefix(name, NoneChain) {
-			names = append(names, name)
-		}
-	}
-	flushes := func(chain string) bool {
-		return slices.Contains(names, chain) || slices.ContainsFunc(translatorChains, func(own nftables.Chain) bool { return own.Name == chain })
-	}
-	out := make([]noneStray, 0, len(names))
-	for _, name := range names {
-		out = append(out, noneStray{name: name, heldBy: nftables.Holder(name, in.rules, in.maps, in.listed, flushes)})
-	}
-	return out
-}
-
 // translatorRulesFault names how a chain holds lines other than desired
 // writes there under the label key label, the forward hook's first its line to
 // IPv6's chain, empty where none does
@@ -498,11 +395,7 @@ func translatorRulesFault(chains []nftables.Chain, desired []Rule, held []nftabl
 // conntrack then holds that decision for its whole lifetime. Where remake, it
 // reads its chains, sets and objects again and deletes first in the same
 // transaction each that nf_tables will not change in place, then makes it
-// again. A stray chain is emptied after every chain rules writes, and deleted
-// unless a rule of a chain another writer holds or an element of a named map
-// goes to it, which nf_tables would refuse the whole transaction for, so the
-// readback names that chain or map until it goes. The strays are of the chains
-// nftables.TableChains lists, none a binding chain, which goes with its rule.
+// again.
 //
 // The timeout objects and the sets of flows are written on every apply and
 // changed by none. nf_tables has no update for a ct timeout, so a write of an
@@ -514,11 +407,9 @@ func translatorRulesFault(chains []nftables.Chain, desired []Rule, held []nftabl
 // leaves a timeout object another writer holds that differs in its timeouts
 // alone, and leaves the other family's, or a transaction
 // nf_tables refuses as nftables.Hold.Rewrite says, which deletes every set the
-// table holds of those the pass writes. The flows an object
-// of translatorRetired timed take the host's timeouts when the pass deletes
-// it. The sets of untranslated sources are emptied and filled in the
-// transaction, so a lookup meets the sources the old rules pass or those the
-// new ones do.
+// table holds of those the pass writes. The sets of untranslated sources are
+// emptied and filled in the transaction, so a lookup meets the sources the old
+// rules pass or those the new ones do.
 //
 // The first Apply learns whether the kernel takes the exit's label
 // (learnLabel), and writes, as every Apply after it does, with the label or
@@ -564,21 +455,9 @@ func (n *natTables) Apply(rules []Rule, remake bool) error {
 		}
 		stale = read.Stale
 	}
-	held, err := nftables.TableChains(n.conn, unix.NFPROTO_INET, nftables.Table)
-	if err != nil {
-		return err
-	}
-	in, err := strayHolders(n.conn, held)
-	if err != nil {
-		return err
-	}
-	leftovers, err := nftables.Leftovers(n.conn, tables, translatorRetired, translatorScope)
-	if err != nil {
-		return err
-	}
 	label := n.label.Load()
 	err = n.holder.Rewrite(n.conn, contents.Sets, stale, func(stale nftables.Contents) ([]nftables.Request, error) {
-		return translatorBatch(contents, rules, stale, strays(held, in), leftovers, label, dormant)
+		return translatorBatch(contents, rules, stale, label, dormant)
 	})
 	// a write whose answers the socket lost may or may not have been taken
 	_, unknown := errors.AsType[*nftables.CommitUnknown](err)
@@ -743,25 +622,16 @@ func familyContents(family uint8, limit int, rules []Rule) nftables.Contents {
 }
 
 // translatorBatch is the transaction Apply sends: contents over the stale
-// chains, sets and objects of stale, the stray chains as stray names them, the
-// forward hook's first line, rules in their order under the label key label,
-// and leftovers retired, in a table whose flags it leaves as they are where
-// dormant. A set contents fills is emptied and filled, and the others made,
-// keeping their elements.
-func translatorBatch(contents nftables.Contents, rules []Rule, stale nftables.Contents, stray []noneStray, leftovers []nftables.Retired, label uint32, dormant bool) ([]nftables.Request, error) {
-	names := make([]string, 0, len(stray))
-	for _, chain := range stray {
-		names = append(names, chain.name)
-	}
-	// the head flushes every stray chain, a crashed instance's limit line among
-	// their rules, before it deletes a stale set such a line uses, and before
-	// any stray is deleted, since a goto in one keeps another it names from
-	// being deleted
+// chains, sets and objects of stale, the forward hook's first line and rules in
+// their order under the label key label, in a table whose flags it leaves as
+// they are where dormant. A set contents fills is emptied and filled, and the
+// others made, keeping their elements.
+func translatorBatch(contents nftables.Contents, rules []Rule, stale nftables.Contents, label uint32, dormant bool) ([]nftables.Request, error) {
 	rewrite := contents.Rewrite
 	if dormant {
 		rewrite = contents.RewriteDormant
 	}
-	requests := rewrite(unix.NFPROTO_INET, stale, names)
+	requests := rewrite(unix.NFPROTO_INET, stale)
 	for _, object := range contents.Timeouts {
 		requests = append(requests, object.Create(unix.NFPROTO_INET))
 	}
@@ -781,11 +651,6 @@ func translatorBatch(contents nftables.Contents, rules []Rule, stale nftables.Co
 		}
 		requests = append(requests, replaced...)
 	}
-	for _, chain := range stray {
-		if chain.heldBy == "" {
-			requests = append(requests, regularChain(chain.name).Delete(unix.NFPROTO_INET))
-		}
-	}
 	line := dispatchLine()
 	dispatch, err := forward.Rule(unix.NFPROTO_INET, line.Spec, line.Expressions)
 	if err != nil {
@@ -799,7 +664,7 @@ func translatorBatch(contents nftables.Contents, rules []Rule, stale nftables.Co
 		}
 		requests = append(requests, request)
 	}
-	return append(requests, nftables.Retire(leftovers)...), nil
+	return requests, nil
 }
 
 // Withdraw removes the translator's chains, sets and timeout objects of both
@@ -889,7 +754,7 @@ func dispatchLine() nftables.Line {
 var translatorChains = []nftables.Chain{forward, forward6, postrouting}
 
 // regularChain is a regular chain by its name, which a packet enters by a
-// goto alone: IPv6's, by forward's first line, or a stray one
+// goto alone: IPv6's, by forward's first line
 func regularChain(name string) nftables.Chain {
 	return nftables.Chain{Table: nftables.Table, Name: name, Hook: nftables.NoHook}
 }

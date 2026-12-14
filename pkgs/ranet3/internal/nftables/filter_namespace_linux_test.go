@@ -494,7 +494,7 @@ func TestNftablesSetMadeAgainOtherwiseIsMadeAgainByItsOwner(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return conn.Batch(slices.Concat(contents.Rewrite(unix.NFPROTO_INET, read().Stale, nil), replaced, []Request{line}))
+				return conn.Batch(slices.Concat(contents.Rewrite(unix.NFPROTO_INET, read().Stale), replaced, []Request{line}))
 			}
 			dropped := func() bool {
 				t.Helper()
@@ -613,7 +613,7 @@ func TestNftablesSetNoDumpTellsFromTheOwnersIsMadeAgainByItsOwner(t *testing.T) 
 				if err != nil {
 					return nil, err
 				}
-				return slices.Concat(contents.Rewrite(unix.NFPROTO_INET, stale, nil), replaced, []Request{line}), nil
+				return slices.Concat(contents.Rewrite(unix.NFPROTO_INET, stale), replaced, []Request{line}), nil
 			}
 			var hold Hold
 			// pass is the owner's: the table written over what its read found stale
@@ -873,7 +873,7 @@ func TestNftablesSetMadeAgainAnonymousUnderTheOwnersNameIsMadeAgainByItsOwner(t 
 				if err != nil {
 					return nil, err
 				}
-				return slices.Concat(contents.Rewrite(unix.NFPROTO_INET, stale, nil), replaced, []Request{single, lookup(chain, lan4)}), nil
+				return slices.Concat(contents.Rewrite(unix.NFPROTO_INET, stale), replaced, []Request{single, lookup(chain, lan4)}), nil
 			}
 			var hold Hold
 			// pass is the owner's: the table written over what its read found stale
@@ -999,7 +999,7 @@ func TestNftablesRewriteRefusedOtherwiseIsSentOnce(t *testing.T) {
 	err = hold.Rewrite(conn, contents.Sets, Contents{Sets: []Set{x}}, func(stale Contents) ([]Request, error) {
 		built++
 		made, err := x.Create(unix.NFPROTO_INET)
-		return append(contents.Rewrite(unix.NFPROTO_INET, stale, nil), made), err
+		return append(contents.Rewrite(unix.NFPROTO_INET, stale), made), err
 	})
 	if !errors.Is(err, unix.ENOENT) || built != 1 {
 		t.Errorf("a transaction deleting a set the table lacks: %v, built %d times, want %v and once", err, built, unix.ENOENT)
@@ -1052,7 +1052,7 @@ func TestNftablesRewriteDeletesOnlyTheOwnersSetsTheTableHolds(t *testing.T) {
 	var hold Hold
 	err := hold.Rewrite(conn, contents.Sets, Contents{}, func(stale Contents) ([]Request, error) {
 		stales = append(stales, slices.Clone(stale.Sets))
-		requests := contents.Rewrite(unix.NFPROTO_INET, stale, nil)
+		requests := contents.Rewrite(unix.NFPROTO_INET, stale)
 		for _, set := range contents.Sets {
 			made, err := set.Create(unix.NFPROTO_INET)
 			if err != nil {
@@ -1093,7 +1093,7 @@ func TestNftablesRewriteKeepsTheReadsStaleChains(t *testing.T) {
 	var hold Hold
 	err = hold.Rewrite(conn, contents.Sets, read.Stale, func(stale Contents) ([]Request, error) {
 		made, err := x.Create(unix.NFPROTO_INET)
-		return append(contents.Rewrite(unix.NFPROTO_INET, stale, nil), made), err
+		return append(contents.Rewrite(unix.NFPROTO_INET, stale), made), err
 	})
 	if err != nil {
 		t.Errorf("the owner's pass over a stale chain and x made again with one field: %v", err)

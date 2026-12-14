@@ -17,26 +17,24 @@ import (
 )
 
 // owners is the three writers of Table as the model knows them, each chain,
-// chain prefix, named set and ct timeout by the name its owner writes it
-// under or an earlier version of it wrote it under, written apart from any
-// Scope
+// named set and ct timeout by the name its owner writes it under, written apart
+// from any Scope
 var owners = []struct {
 	name     string
 	chains   []string
-	prefix   string
 	sets     []string
 	timeouts []string
 }{
-	{"translator", []string{"forward", "forward4", "forward6", "postrouting"}, "none_", []string{"flows4", "flows6"}, []string{"udp4", "icmp6", "translated-udp4", "translated-icmpv66"}},
-	{"filter", []string{"antispoof", "entry", "mesh_entry"}, "", []string{"carved4", "carved6", "owned4", "owned6", "none4", "none6"}, nil},
-	{"switch", []string{"fallback", "output"}, "", []string{"lan4", "forwarded", "lan6", "self4", "self6", "tcpports", "udpports", "own4", "tcp_ports"}, nil},
+	{"translator", []string{"forward", "forward6", "postrouting"}, []string{"flows4", "flows6"}, []string{"udp4", "icmp6"}},
+	{"filter", []string{"antispoof", "entry"}, []string{"carved4", "carved6", "owned4", "owned6", "none4", "none6"}, nil},
+	{"switch", []string{"fallback", "output"}, []string{"lan4", "forwarded", "lan6", "self4", "self6", "tcpports", "udpports"}, nil},
 }
 
 // ownerOf is the owner the model gives a chain, set or object name, -1 for a
 // stranger's
 func ownerOf(name string) int {
 	for i, o := range owners {
-		if slices.Contains(o.chains, name) || slices.Contains(o.sets, name) || slices.Contains(o.timeouts, name) || o.prefix != "" && len(name) > len(o.prefix) && name[:len(o.prefix)] == o.prefix {
+		if slices.Contains(o.chains, name) || slices.Contains(o.sets, name) || slices.Contains(o.timeouts, name) {
 			return i
 		}
 	}
@@ -45,7 +43,7 @@ func ownerOf(name string) int {
 
 func ownerScope(i int) Scope {
 	o := owners[i]
-	return Scope{Chains: o.chains, Prefix: o.prefix, Sets: o.sets, Timeouts: o.timeouts}
+	return Scope{Chains: o.chains, Sets: o.sets, Timeouts: o.timeouts}
 }
 
 // requestName is the table, chain, set or object a request names, by its kind
@@ -73,10 +71,9 @@ func TestWithdrawalTakesTheOwnersObjectsAlone(t *testing.T) {
 		owner := hegel.Draw(ht, pbt.Spanning(0, len(owners)-1))
 		var pool []string
 		for _, o := range owners {
-			pool = slices.Concat(pool, o.chains, []string{o.prefix + "192_0_2_0_24"}, o.sets, o.timeouts)
+			pool = slices.Concat(pool, o.chains, o.sets, o.timeouts)
 		}
-		pool = slices.DeleteFunc(pool, func(name string) bool { return name == "192_0_2_0_24" })
-		pool = append(pool, "other", "stranger_set", "none", "none_")
+		pool = append(pool, "other", "stranger_set", "forward9")
 		l := listing{}
 		drawn := hegel.Draw(ht, hegel.Lists(hegel.SampledFrom(pool)).MaxSize(10))
 		slices.Sort(drawn)
@@ -182,24 +179,15 @@ func withdrawsAlone(ht *hegel.T, owner int, l listing, held string, requests []R
 	}
 }
 
-// A rewrite over any stale subset of an owner's chains, sets and objects,
-// beside any chains of its prefix it does not write, never deletes the table,
-// names nothing but the owner's, makes and flushes each chain it writes,
-// flushes each chain of the prefix and deletes none, deletes each stale chain,
-// set and object once, each stale chain before it makes it, and each stale set
-// or object after every flush
+// A rewrite over any stale subset of an owner's chains, sets and objects never
+// deletes the table, names nothing but the owner's, makes and flushes each
+// chain it writes, and deletes each stale chain, set and object once, each
+// stale chain before it makes it, and each stale set or object after every
+// flush
 func TestRewriteDeletesTheStaleObjectsAlone(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		owner := hegel.Draw(ht, pbt.Spanning(0, len(owners)-1))
 		o := owners[owner]
-		var strays []string
-		if o.prefix != "" {
-			for _, name := range []string{o.prefix + "198_51_100_0_24", o.prefix + "203_0_113_0_24"} {
-				if hegel.Draw(ht, hegel.Booleans()) {
-					strays = append(strays, name)
-				}
-			}
-		}
 		var c, stale Contents
 		for _, name := range o.chains {
 			chain := Chain{Table: Table, Name: name, Type: "filter", Hook: unix.NF_INET_FORWARD}
@@ -218,7 +206,7 @@ func TestRewriteDeletesTheStaleObjectsAlone(t *testing.T) {
 				stale.Timeouts = append(stale.Timeouts, Timeout{Table: Table, Name: name})
 			}
 		}
-		requests := c.Rewrite(unix.NFPROTO_INET, stale, strays)
+		requests := c.Rewrite(unix.NFPROTO_INET, stale)
 		lastFlush := -1
 		for i, r := range requests {
 			if r.Kind == Command(unix.NFT_MSG_DELRULE) {
@@ -237,11 +225,6 @@ func TestRewriteDeletesTheStaleObjectsAlone(t *testing.T) {
 		for _, chain := range c.Chains {
 			if sent(unix.NFT_MSG_NEWCHAIN, chain.Name) != 1 || sent(unix.NFT_MSG_DELRULE, chain.Name) != 1 {
 				ht.Fatalf("the %s's rewrite makes its chain %s %d times and flushes it %d times, want once each", o.name, chain.Name, sent(unix.NFT_MSG_NEWCHAIN, chain.Name), sent(unix.NFT_MSG_DELRULE, chain.Name))
-			}
-		}
-		for _, name := range strays {
-			if sent(unix.NFT_MSG_DELRULE, name) != 1 || sent(unix.NFT_MSG_DELCHAIN, name) != 0 {
-				ht.Fatalf("the %s's rewrite flushes the chain %s it does not write %d times and deletes it %d times, want one flush", o.name, name, sent(unix.NFT_MSG_DELRULE, name), sent(unix.NFT_MSG_DELCHAIN, name))
 			}
 		}
 		for _, chain := range stale.Chains {

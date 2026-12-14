@@ -43,7 +43,7 @@ var (
 // a comment, and its set lan4 with an element, in one transaction of conn
 func writeSwitch(t *testing.T, conn *nftables.Conn) {
 	t.Helper()
-	requests := nftables.Contents{Chains: switchChains}.Rewrite(unix.NFPROTO_INET, nftables.Contents{}, nil)
+	requests := nftables.Contents{Chains: switchChains}.Rewrite(unix.NFPROTO_INET, nftables.Contents{})
 	replaced, err := switchSet.Replace(unix.NFPROTO_INET, nftables.Prefixes([]netip.Prefix{netip.MustParsePrefix("198.51.100.0/25")}))
 	if err != nil {
 		t.Fatal(err)
@@ -560,14 +560,11 @@ func startTranslator(t *testing.T) (*Translator, backend) {
 	return tr, be
 }
 
-// A binding chain another writer makes under mesh_entry, the name an earlier
-// filter gave its entry chain, holding a line that drops and reached by that
-// writer's goto at the head of the filter's entry chain, drops a datagram the
-// filter passes. The filter's pass, whose flush of the goto takes the chain
-// out with it, is ready, and the datagram passes again. One reached from
-// another writer's chain stays through the pass, which commits, and the
-// filter is not ready with a reason that names that chain.
-func TestBorderLeavesABindingChainUnderAnEarlierNameToItsFlush(t *testing.T) {
+// A binding chain another writer makes, holding a line that drops and reached
+// by that writer's goto at the head of the filter's entry chain, drops a
+// datagram the filter passes. The filter's pass, whose flush of the goto takes
+// the chain out with it, is ready, and the datagram passes again.
+func TestBorderFlushTakesOutAnotherWritersBindingChain(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
 	}
@@ -589,8 +586,8 @@ func TestBorderLeavesABindingChainUnderAnEarlierNameToItsFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = another.Close() })
-	if err := another.Batch(bindingChain(t, entry, retiredEntry[0])); err != nil {
-		t.Fatalf("another writer makes the binding chain %s: %v", retiredEntry[0], err)
+	if err := another.Batch(bindingChain(t, entry, "bound")); err != nil {
+		t.Fatalf("another writer makes the binding chain: %v", err)
 	}
 	if err := datagram(); !errors.Is(err, unix.EPERM) {
 		t.Fatalf("with the binding chain a datagram left with %v, want EPERM", err)
@@ -604,27 +601,14 @@ func TestBorderLeavesABindingChainUnderAnEarlierNameToItsFlush(t *testing.T) {
 	if err := datagram(); err != nil {
 		t.Errorf("after the filter's pass a datagram left with %v, want sent", err)
 	}
-	other := nftables.Chain{Table: nftables.Table, Name: "other", Type: "filter", Hook: unix.NF_INET_LOCAL_OUT, Priority: 0}
-	if err := another.Batch(append([]nftables.Request{other.Create(unix.NFPROTO_INET)}, bindingChain(t, other, retiredEntry[0])...)); err != nil {
-		t.Fatalf("another writer makes the binding chain %s from its own chain: %v", retiredEntry[0], err)
-	}
-	held := "its chain " + retiredEntry[0] + " is not one the filter writes, and chain other holds a rule going to it, so it stays until that rule goes"
-	if err := f.reconcile(); err != nil {
-		t.Errorf("the filter's pass beside the binding chain another writer's chain holds: %v", err)
-	}
-	if f.ready || !strings.Contains(f.unready, held) {
-		t.Errorf("beside the binding chain another writer's chain holds the filter reads ready %v with %q, want not ready with %q", f.ready, f.unready, held)
-	}
 }
 
-// A binding chain another writer makes under a stray chain's name, holding a
-// line that drops and reached by that writer's goto at the head of the
-// translator's chain at postrouting, drops a datagram the translator passes.
-// The translator's pass, whose flush of the goto takes the chain out with it,
-// is ready in both families, and the datagram passes again. One reached from
-// another writer's chain stays through the pass, which commits, and neither
-// family is ready, with a reason that names that chain.
-func TestTranslatorLeavesABindingChainUnderAStrayNameToItsFlush(t *testing.T) {
+// A binding chain another writer makes, holding a line that drops and reached
+// by that writer's goto at the head of the translator's chain at postrouting,
+// drops a datagram the translator passes. The translator's pass, whose flush of
+// the goto takes the chain out with it, is ready in both families, and the
+// datagram passes again.
+func TestTranslatorFlushTakesOutAnotherWritersBindingChain(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
 	}
@@ -647,9 +631,8 @@ func TestTranslatorLeavesABindingChainUnderAStrayNameToItsFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = another.Close() })
-	stray := NoneChain + "192_0_2_0_24"
-	if err := another.Batch(bindingChain(t, postrouting, stray)); err != nil {
-		t.Fatalf("another writer makes the binding chain %s: %v", stray, err)
+	if err := another.Batch(bindingChain(t, postrouting, "bound")); err != nil {
+		t.Fatalf("another writer makes the binding chain: %v", err)
 	}
 	if err := datagram(); !errors.Is(err, unix.EPERM) {
 		t.Fatalf("with the binding chain a datagram left with %v, want EPERM", err)
@@ -663,69 +646,13 @@ func TestTranslatorLeavesABindingChainUnderAStrayNameToItsFlush(t *testing.T) {
 	if err := datagram(); err != nil {
 		t.Errorf("after the translator's pass a datagram left with %v, want sent", err)
 	}
-	other := nftables.Chain{Table: nftables.Table, Name: "other", Type: "filter", Hook: unix.NF_INET_LOCAL_OUT, Priority: 0}
-	if err := another.Batch(append([]nftables.Request{other.Create(unix.NFPROTO_INET)}, bindingChain(t, other, stray)...)); err != nil {
-		t.Fatalf("another writer makes the binding chain %s from its own chain: %v", stray, err)
-	}
-	held := "its chain " + stray + " is not one the translator writes, and chain other holds a rule going to it, so it stays until that rule goes"
-	if err := tr.reconcile(); err != nil {
-		t.Errorf("the translator's pass beside the binding chain another writer's chain holds: %v", err)
-	}
-	if s := tr.lastPass(); s.Ready4 || s.Ready6 || !strings.Contains(s.Unready, held) {
-		t.Errorf("beside the binding chain another writer's chain holds the translator reads ready %v and %v with %q, want not ready with %q", s.Ready4, s.Ready6, s.Unready, held)
-	}
 }
 
-// A ct timeout under a name an earlier translator gave one, attached by a line
-// of a binding chain another writer makes under a stray chain's name and binds
-// from a chain of its own, beside that writer's drop at the head of the
-// translator's chain at postrouting, is held by that binding chain, which no
-// flush of the translator's takes out. The translator's pass commits, keeps
-// the timeout and takes out the drop, and neither family is ready, with a
-// reason that names the binding chain and the chain that binds it, which the
-// timeout's leftover names as what holds it.
-func TestTranslatorKeepsATimeoutABindingChainOfAnotherWriterUses(t *testing.T) {
-	for _, name := range []string{NoneChain + "192_0_2_0_24", retiredChain} {
-		t.Run(name, func(t *testing.T) {
-			if runtime.GOOS != "linux" || os.Getuid() != 0 {
-				t.Skip("the real nftables path needs root on linux")
-			}
-			netnstest.EnterEmpty(t)
-			tr, _ := startTranslator(t)
-			another := anotherWriter(t)
-			timeout := nftables.Timeout{Table: nftables.Table, Name: retiredTimeouts[0], L3Proto: unix.NFPROTO_IPV4, L4Proto: unix.IPPROTO_UDP, Policy: []uint32{30, 120}}
-			requests := slices.Concat([]nftables.Request{otherOutput.Create(unix.NFPROTO_INET), timeout.Create(unix.NFPROTO_INET)},
-				bindingChainOf(t, otherOutput, name, [][]byte{nftables.ObjectReference(unix.NFT_OBJECT_CT_TIMEOUT, timeout.Name)}),
-				[]nftables.Request{headLine(t, postrouting, nftables.CountedDrop())})
-			if err := another.Batch(requests); err != nil {
-				t.Fatalf("another writer makes the timeout, the binding chain attaching it and the drop: %v", err)
-			}
-			if err := datagram(); !errors.Is(err, unix.EPERM) {
-				t.Fatalf("with the drop a datagram left with %v, want EPERM", err)
-			}
-			if err := tr.reconcile(); err != nil {
-				t.Errorf("the translator's pass: %v", err)
-			}
-			if err := datagram(); err != nil {
-				t.Errorf("after the translator's pass a datagram left with %v, want sent", err)
-			}
-			held := "its chain " + name + " is not one the translator writes, and chain other holds a rule going to it, so it stays until that rule goes"
-			if s := tr.lastPass(); s.Ready4 || s.Ready6 || !strings.Contains(s.Unready, held) {
-				t.Errorf("after the translator's pass it reads ready %v and %v with %q, want not ready with %q", s.Ready4, s.Ready6, s.Unready, held)
-			}
-			want := []nftables.Retired{{Kind: "ct timeout", Name: timeout.Name, HeldBy: "chain " + otherOutput.Name}}
-			if left, err := nftables.Leftovers(another, nil, translatorRetired, translatorScope); err != nil || !slices.Equal(left, want) {
-				t.Errorf("after the translator's pass the leftovers read %+v (%v), want %+v", left, err, want)
-			}
-		})
-	}
-}
-
-// A binding chain another writer makes under a stray chain's name, binds from
-// a chain of its own and sends on to the translator's IPv6 chain, beside that
-// writer's drop at the head of the translator's chain at postrouting, holds
-// that chain through the translator's withdrawal, which no flush of the
-// translator's takes the binding chain out of. The withdrawal commits, takes
+// A binding chain another writer makes, binds from a chain of its own and
+// sends on to the translator's IPv6 chain, beside that writer's drop at the
+// head of the translator's chain at postrouting, holds that chain through the
+// translator's withdrawal, which no flush of the translator's takes the
+// binding chain out of. The withdrawal commits, takes
 // out the drop, and leaves IPv6's chain empty beside the other writer's.
 func TestTranslatorWithdrawalKeepsAChainABindingChainOfAnotherWriterGoesTo(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Getuid() != 0 {
@@ -735,7 +662,7 @@ func TestTranslatorWithdrawalKeepsAChainABindingChainOfAnotherWriterGoesTo(t *te
 	_, be := startTranslator(t)
 	another := anotherWriter(t)
 	requests := slices.Concat([]nftables.Request{otherOutput.Create(unix.NFPROTO_INET)},
-		bindingChainOf(t, otherOutput, NoneChain+"192_0_2_0_24", [][]byte{nftables.Goto(forward6.Name)}),
+		bindingChainOf(t, otherOutput, "bound", [][]byte{nftables.Goto(forward6.Name)}),
 		[]nftables.Request{headLine(t, postrouting, nftables.CountedDrop())})
 	if err := another.Batch(requests); err != nil {
 		t.Fatalf("another writer makes the binding chain going to %s and the drop: %v", forward6.Name, err)
@@ -805,10 +732,10 @@ func TestBorderMakesAgainAChainUnderItsNameItsFlushTakesOut(t *testing.T) {
 	}
 }
 
-// A chain another writer makes in a table of its own under mesh_entry, the
-// name an earlier filter gave its entry chain, is no leftover of the filter's,
-// and the filter's pass over that writer's line in entry commits and is ready
-func TestBorderLeavesAnEarlierNameInAnotherTableAlone(t *testing.T) {
+// A chain another writer makes in a table of its own under the entry chain's
+// name is none of the filter's: the filter's pass over that writer's line in
+// entry commits and is ready, and that chain stays
+func TestBorderLeavesItsEntryChainsNameInAnotherTableAlone(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
 	}
@@ -823,19 +750,22 @@ func TestBorderLeavesAnEarlierNameInAnotherTableAlone(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = f.finish() })
 	another := anotherWriter(t)
-	theirs := nftables.Chain{Table: "other", Name: retiredEntry[0], Hook: nftables.NoHook}
+	theirs := nftables.Chain{Table: "other", Name: entry.Name, Hook: nftables.NoHook}
 	requests := []nftables.Request{nftables.NewTable(unix.NFPROTO_INET, theirs.Table), theirs.Create(unix.NFPROTO_INET), headLine(t, entry, [][]byte{nftables.Verdict(nftables.Accept)})}
 	if err := another.Batch(requests); err != nil {
-		t.Fatalf("another writer makes chain %s in its table and a line in %s: %v", theirs.Name, entry.Name, err)
-	}
-	if left, err := nftables.Leftovers(another, nil, borderRetired, borderScope); err != nil || left != nil {
-		t.Errorf("the leftovers read %+v (%v), want none", left, err)
+		t.Fatalf("another writer makes chain %s in its table and a line in the filter's: %v", theirs.Name, err)
 	}
 	if err := f.reconcile(); err != nil {
 		t.Errorf("the filter's pass: %v", err)
 	}
 	if !f.ready {
 		t.Errorf("after the filter's pass it is not ready: %q", f.unready)
+	}
+	if theirsIn(t, another, []nftables.Chain{entry}) {
+		t.Errorf("after the filter's pass another writer's line is still in %s", entry.Name)
+	}
+	if chains, err := nftables.TableChains(another, unix.NFPROTO_INET, theirs.Table); err != nil || !slices.Equal(chains, []string{theirs.Name}) {
+		t.Errorf("after the filter's pass table %s lists the chains %v (%v), want %s", theirs.Table, chains, err, theirs.Name)
 	}
 }
 
@@ -1295,43 +1225,6 @@ func TestTranslatorNamesTheHolderOfATimeoutItCannotMakeAgain(t *testing.T) {
 	}
 	if err := datagram(); err != nil {
 		t.Errorf("once the rule is gone a datagram left with %v, want sent", err)
-	}
-}
-
-// A regular chain another writer makes under the name of the chain an earlier
-// translator held IPv4's forward lines in, holding a drop, which a binding
-// chain under a stray chain's name goes to from that writer's own chain at
-// output, reads back with that writer's chain, which binds the binding chain,
-// as what holds it, though the translator's read finds the binding chain among
-// the table's chains. Each pass commits and keeps it.
-func TestTranslatorNamesTheHolderOfAStrayABindingStrayGoesTo(t *testing.T) {
-	if runtime.GOOS != "linux" || os.Getuid() != 0 {
-		t.Skip("the real nftables path needs root on linux")
-	}
-	netnstest.EnterEmpty(t)
-	tr, _ := startTranslator(t)
-	another := anotherWriter(t)
-	old := regularChain(retiredChain)
-	drop, err := old.Rule(unix.NFPROTO_INET, "theirs", nftables.CountedDrop())
-	if err != nil {
-		t.Fatal(err)
-	}
-	stray := NoneChain + "192_0_2_0_24"
-	requests := slices.Concat([]nftables.Request{old.Create(unix.NFPROTO_INET), drop, otherOutput.Create(unix.NFPROTO_INET)},
-		bindingChainOf(t, otherOutput, stray, [][]byte{nftables.Goto(old.Name)}))
-	if err := another.Batch(requests); err != nil {
-		t.Fatalf("another writer makes %s and the binding chain %s going to it: %v", old.Name, stray, err)
-	}
-	held := "its chain " + old.Name + " is not one the translator writes, and chain " + otherOutput.Name + " holds a rule going to it, so it stays until that rule goes"
-	for i := range 2 {
-		err := tr.reconcile()
-		s := tr.lastPass()
-		if err != nil || s.Ready4 || s.Ready6 || !strings.Contains(s.Unready, held) {
-			t.Errorf("the translator's pass %d: %v, ready %v and %v with %q, want not ready with %q", i+1, err, s.Ready4, s.Ready6, s.Unready, held)
-		}
-	}
-	if chains, err := nftables.TableChains(another, unix.NFPROTO_INET, nftables.Table); err != nil || !slices.Contains(chains, old.Name) {
-		t.Errorf("after the translator's passes the table lists the chains %v (%v), want %s among them", chains, err, old.Name)
 	}
 }
 

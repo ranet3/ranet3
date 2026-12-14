@@ -1748,15 +1748,15 @@ const (
 	sourcedNone = sourcedKey + leafCaps
 )
 
-// earlierSetFault is the kill switch's fault while a rule of another writer's reads the set own4, the name an earlier switch
-// gave self4: the switch's write leaves that set to the rule, so the switch still does not read back as written after its own
-// write, as sharing a host gives
-const earlierSetFault = "its set own4 is not one the kill switch writes, and chain other holds a rule using it, so it stays until that rule goes"
+// heldSetFault is the kill switch's fault while a rule of another writer's reads the switch's set forwarded, which that writer
+// made with a size the switch does not write: the switch's write keeps that set for the rule, so the switch still does not read
+// back as written after its own write, as sharing a host gives
+const heldSetFault = `its set forwarded reads back with key type 41 of 16 bytes, flags 0x0, size 65535 and comment "", where key type 41 of 16 bytes, flags 0x0, size 0 and comment "" were written, and chain other holds a rule using it, so it stays until that rule goes`
 
-// readEarlierSet makes, as another writer would, the table with the set own4 and the chain other holding a rule that reads it,
-// and answers the heal, which deletes that chain so the switch's next write deletes the set. A cleanup deletes the table where
-// the test left it.
-func readEarlierSet(t *testing.T) (heal func()) {
+// holdSizedSet makes, as another writer would, the table with the set forwarded of size 65535 and the chain other holding a
+// rule that reads it, and answers the heal, which deletes that chain so the switch's next write makes the set again. A cleanup
+// deletes the table where the test left it.
+func holdSizedSet(t *testing.T) (heal func()) {
 	t.Helper()
 	nft, err := exec.LookPath("nft")
 	if err != nil {
@@ -1768,8 +1768,8 @@ func readEarlierSet(t *testing.T) (heal func()) {
 			t.Fatalf("nft %s: %v\n%s", script, err, out)
 		}
 	}
-	run(fmt.Sprintf("add table inet %[1]s; add set inet %[1]s own4 { type ipv4_addr; flags interval; }; "+
-		"add chain inet %[1]s other; add rule inet %[1]s other ip daddr @own4 accept", nftables.Table))
+	run(fmt.Sprintf("add table inet %[1]s; add set inet %[1]s forwarded { type ifname; size 65535; }; "+
+		"add chain inet %[1]s other; add rule inet %[1]s other iifname @forwarded accept", nftables.Table))
 	t.Cleanup(func() { _ = exec.Command(nft, "delete", "table", "inet", nftables.Table).Run() })
 	return func() { run(fmt.Sprintf("delete chain inet %s other", nftables.Table)) }
 }
@@ -1960,10 +1960,10 @@ func TestDaemonSourcedFirstStartRefusesAKillSwitchThatDoesNotReadBack(t *testing
 	ownNamespace(t, func(t *testing.T) {
 		logged := warnLog(t)
 		f := writeDaemon(t, sourcedNone)
-		heal := readEarlierSet(t)
+		heal := holdSizedSet(t)
 		was := before(t)
 		var bus atomic.Pointer[events.Bus]
-		refused(t, f, &bus, runAsync(f, watched(&bus)), logged, 0, earlierSetFault, true)
+		refused(t, f, &bus, runAsync(f, watched(&bus)), logged, 0, heldSetFault, true)
 		heal()
 		var healed atomic.Pointer[events.Bus]
 		stopRetiring(t, f, admitted(t, f, watched(&healed), &healed, kernel.FallbackHolding))
@@ -1996,10 +1996,10 @@ func TestDaemonSourcedRestartOverItsRulesRefusesAKillSwitchThatDoesNotReadBack(t
 			}) {
 			t.Fatalf("precondition of the restart: the first start's stop left %+v, want its down set and its sourced refusal 5404 among them", rules)
 		}
-		heal := readEarlierSet(t)
+		heal := holdSizedSet(t)
 		time.Sleep(daemonQuiet)
 		var second atomic.Pointer[events.Bus]
-		refused(t, f, &second, runAsync(f, watched(&second)), logged, f.dials.Load(), earlierSetFault, false)
+		refused(t, f, &second, runAsync(f, watched(&second)), logged, f.dials.Load(), heldSetFault, false)
 		heal()
 		var healed atomic.Pointer[events.Bus]
 		stopRetiring(t, f, admitted(t, f, watched(&healed), &healed, kernel.FallbackHolding))

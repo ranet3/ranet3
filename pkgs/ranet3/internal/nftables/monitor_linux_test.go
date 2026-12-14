@@ -45,7 +45,7 @@ var timeoutObjects = []string{"udp4", "tcp4", "icmp4", "udp6", "tcp6", "icmp6"}
 
 // kernelExitNames is the scope the kernel exit's monitor watched where the
 // datagrams below were read
-var kernelExitNames = Scope{Chains: []string{"forward", "forward6", "postrouting", "forward4"}, Prefix: "none_", Sets: []string{"flows4", "flows6"}, Timeouts: timeoutObjects}
+var kernelExitNames = Scope{Chains: []string{"forward", "forward6", "postrouting"}, Sets: []string{"flows4", "flows6"}, Timeouts: timeoutObjects}
 
 // fedMonitor is a monitor of kernelExitNames owned through ownPort whose
 // every read waits for the test's answer
@@ -858,12 +858,12 @@ func chainNotice(kind int, port uint32, table, name string, handle uint64) monit
 // Another writer's rename of a chain of the scope out of its names, which the
 // kernel notifies under the new name alone, wakes Changed by the chain's
 // handle, whether the read at the start found the chain or the owner's own
-// write made it, and so does a rename of a chain of its prefix. The chain
+// write made it. The chain
 // leaves the scope with the rename, so a later change to it wakes nothing, and
 // neither does another owner's chain made, renamed and deleted in the table,
 // nor a chain of another table under a handle one of the scope's holds.
 func TestMonitorWakesForAChainRenamedOutOfItsNames(t *testing.T) {
-	const found, made, prefixed, sibling = 1, 2, 3, 4
+	const found, made, kept, sibling = 1, 2, 3, 4
 	f := feedMonitorHolding(t, chainHandles{found: true})
 	step := func(what string, port uint32, wakes bool, notices ...monitorRead) {
 		t.Helper()
@@ -883,9 +883,8 @@ func TestMonitorWakesForAChainRenamedOutOfItsNames(t *testing.T) {
 	step("another writer's deletion of that chain under its new name", otherPort, false, chainNotice(unix.NFT_MSG_DELCHAIN, otherPort, Table, "elsewhere", found))
 	step("the owner's own chain made", ownPort, false, chainNotice(unix.NFT_MSG_NEWCHAIN, ownPort, Table, "forward", made))
 	step("another writer's rename of the chain the owner made", otherPort, true, chainNotice(unix.NFT_MSG_NEWCHAIN, otherPort, Table, "moved", made))
-	step("the owner's own chain of its prefix made", ownPort, false, chainNotice(unix.NFT_MSG_NEWCHAIN, ownPort, Table, "none_a", prefixed))
-	step("a chain of another table under that handle renamed", otherPort, false, chainNotice(unix.NFT_MSG_NEWCHAIN, otherPort, "nat", "elsewhere", prefixed))
-	step("another writer's rename of the chain of its prefix to the prefix alone", otherPort, true, chainNotice(unix.NFT_MSG_NEWCHAIN, otherPort, Table, "none_", prefixed))
+	step("another of the owner's own chains made", ownPort, false, chainNotice(unix.NFT_MSG_NEWCHAIN, ownPort, Table, "postrouting", kept))
+	step("a chain of another table under that handle renamed", otherPort, false, chainNotice(unix.NFT_MSG_NEWCHAIN, otherPort, "nat", "elsewhere", kept))
 	step("another owner's chain made, renamed and deleted", siblingPort, false,
 		chainNotice(unix.NFT_MSG_NEWCHAIN, siblingPort, Table, "antispoof", sibling),
 		chainNotice(unix.NFT_MSG_NEWCHAIN, siblingPort, Table, "elsewhere", sibling),

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"os"
 	"runtime"
-	"strings"
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/internal/egress"
@@ -47,9 +46,10 @@ func TestBorderStartLeavesPriorLayoutAfterAbort(t *testing.T) {
 		t.Fatalf("start the prior antispoof filter: %v", err)
 	}
 	fresh := run("list", "ruleset")
-	run("rename", "chain", "inet", nftables.Table, EntryChain, earlierEntry)
-	if listing := run("list", "table", "inet", nftables.Table); !strings.Contains(listing, "chain "+earlierEntry+" {\n\t\ttype filter hook postrouting") {
-		t.Fatalf("the prior layout does not list its entry chain")
+	// an entry chain without its lines has the restarting filter write before its second read
+	run("flush", "chain", "inet", nftables.Table, EntryChain)
+	if listing := run("list", "ruleset"); listing == fresh {
+		t.Fatalf("the prior layout lists as before the flush of the chain %s:\n%s", EntryChain, listing)
 	}
 	if err := prior.be.Leave(); err != nil {
 		t.Fatalf("leave the prior antispoof filter: %v", err)

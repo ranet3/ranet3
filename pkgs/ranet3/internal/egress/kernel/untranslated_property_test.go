@@ -216,9 +216,8 @@ func TestPacketsMeetTheScreensAsTheirLongestClassSays(t *testing.T) {
 }
 
 // Another writer's change to a set of untranslated sources, its elements or
-// the set itself, or to a chain an earlier translator wrote, wakes the
-// translator, and its own does not
-func TestTranslatorWakesOnItsUntranslatedSetsAndTheChainsAnEarlierTranslatorWrote(t *testing.T) {
+// the set itself, wakes the translator, and its own does not
+func TestTranslatorWakesOnItsUntranslatedSets(t *testing.T) {
 	const own, other = 7, 9
 	named := func(command int, tableKind, nameKind uint16, name string, pid uint32) netlink.Message {
 		body := netlink.PutAttrString(netlink.PutAttrString(nftables.PutNfgenmsg(nil, unix.NFPROTO_INET), tableKind, nftables.Table), nameKind, name)
@@ -232,8 +231,6 @@ func TestTranslatorWakesOnItsUntranslatedSetsAndTheChainsAnEarlierTranslatorWrot
 		"a source taken from untranslated6": {named(unix.NFT_MSG_DELSETELEM, unix.NFTA_SET_ELEM_LIST_TABLE, unix.NFTA_SET_ELEM_LIST_SET, untranslatedSet+"6", other), true},
 		"untranslated6 deleted":             {named(unix.NFT_MSG_DELSET, unix.NFTA_SET_TABLE, unix.NFTA_SET_NAME, untranslatedSet+"6", other), true},
 		"its own fill of untranslated4":     {named(unix.NFT_MSG_NEWSETELEM, unix.NFTA_SET_ELEM_LIST_TABLE, unix.NFTA_SET_ELEM_LIST_SET, untranslatedSet+"4", own), false},
-		"a rule added to a none_ chain":     {named(unix.NFT_MSG_NEWRULE, unix.NFTA_RULE_TABLE, unix.NFTA_RULE_CHAIN, NoneChain+"192_0_2_0_24", other), true},
-		"a rule added to forward4":          {named(unix.NFT_MSG_NEWRULE, unix.NFTA_RULE_TABLE, unix.NFTA_RULE_CHAIN, retiredChain, other), true},
 	} {
 		if got := translatorScope.ChangedByAnother(c.message, own); got != c.wakes {
 			t.Errorf("%s: woke the translator %v, want %v", name, got, c.wakes)
@@ -263,7 +260,7 @@ func TestPassChangesTheUntranslatedSetsInTheTransactionOfItsRules(t *testing.T) 
 	}}
 	both := []uint8{egress.FamilyIPv4, egress.FamilyIPv6}
 	desired := newTranslator(cfg, Runtime{Interface: "ranet0", Steered: true}, &fakeBackend{}).desired()
-	requests, err := translatorBatch(translatorContents(both, cfg.SourceLimit(), desired), desired, nftables.Contents{}, nil, nil, unix.NFT_CT_LABELS, false)
+	requests, err := translatorBatch(translatorContents(both, cfg.SourceLimit(), desired), desired, nftables.Contents{}, unix.NFT_CT_LABELS, false)
 	if err != nil {
 		t.Fatal(err)
 	}

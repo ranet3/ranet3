@@ -83,7 +83,6 @@ func (g *goneSwitch) readFallback(fallbackSets) (fallbackRead, error) {
 			}
 			return nftables.Readback{Fault: "its chains are missing"}, nil
 		},
-		leftovers:  func(map[uint8]uint32) ([]nftables.Retired, error) { return nil, failing("leftovers") },
 		chainFault: func(int, []nftables.Installed) (string, error) { return "", failing("lines") },
 	}
 	read, _, err := readOrGone(g.dump, func(tables map[uint8]uint32) (fallbackRead, bool, error) { return faultOver(reads, tables) }, !g.readback)
@@ -116,7 +115,6 @@ func TestFallbackReadsTheTableGoneOnlyWhereAFreshDumpConfirmsIt(t *testing.T) {
 		dumps int
 	}{
 		"ENOENT from the switch's chains and sets and the table absent from the fresh dump": {goneSwitch: goneSwitch{first: vanish, confirm: absent}, gone: true},
-		"ENOENT from the leftovers and the table absent from the fresh dump":                {goneSwitch: goneSwitch{first: fmt.Errorf("nftables: dump sets: %w", unix.ENOENT), from: "leftovers", confirm: absent}, gone: true},
 		"ENOENT from a line's anonymous set and the table absent from the fresh dump":       {goneSwitch: goneSwitch{first: fmt.Errorf("nftables: dump the elements of set __set0: %w", unix.ENOENT), from: "lines", confirm: absent}, gone: true},
 		"ENOENT and the table in the fresh dump":                                            {goneSwitch: goneSwitch{first: vanish, confirm: present}, dumps: 2},
 		"ENOENT and the fresh dump failing":                                                 {goneSwitch: goneSwitch{first: vanish, confirm: failing}, dumps: 2},
@@ -308,7 +306,7 @@ func TestNetlinkFallbackFailsThePassWhoseReadbackDumpsNoTable(t *testing.T) {
 
 // Each dump of the switch's read past its dump of the tables fails on a table
 // deleted after that dump in a way the read takes for the table gone: the
-// switch's chains and sets, the leftovers and a line's anonymous set
+// switch's chains and sets, and a line's anonymous set
 func TestNetlinkFallbackReadsEachDumpOfADeletedTableAsGone(t *testing.T) {
 	plat, _, sets := holdingSwitch(t)
 	conn, err := plat.watchFallback()
@@ -318,10 +316,6 @@ func TestNetlinkFallbackReadsEachDumpOfADeletedTableAsGone(t *testing.T) {
 	for name, dump := range map[string]func(tables map[uint8]uint32, held []nftables.Installed) error{
 		"the switch's chains and sets": func(tables map[uint8]uint32, _ []nftables.Installed) error {
 			_, err := readFallback(conn, sets, tables)
-			return err
-		},
-		"the leftovers": func(tables map[uint8]uint32, _ []nftables.Installed) error {
-			_, err := nftables.Leftovers(conn, tables, fallbackRetired, fallbackScope)
 			return err
 		},
 		"a line's anonymous set": func(_ map[uint8]uint32, held []nftables.Installed) error {

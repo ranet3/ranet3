@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"os"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -23,24 +22,20 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/netlink"
 )
 
-// Scope names the objects one owner writes in Table: its chains, those whose
-// name runs past Prefix among them, its named sets and its ct timeout
-// objects. Its monitor watches the chains and the sets, never a timeout
-// object, whose change the owner's next read finds, and Hold.Withdraw
-// removes all of them. AnyChain has the monitor take every chain made or
-// deleted in Table whatever its name. Without it the monitor still takes one
-// of Chains renamed out of them, by its handle, as Monitor says.
+// Scope names the objects one owner writes in Table: its chains, its named
+// sets and its ct timeout objects. Its monitor watches the chains and the
+// sets, never a timeout object, whose change the owner's next read finds, and
+// Hold.Withdraw removes all of them. AnyChain has the monitor take every chain
+// made or deleted in Table whatever its name. Without it the monitor still
+// takes one of Chains renamed out of them, by its handle, as Monitor says.
 type Scope struct {
 	Chains   []string
-	Prefix   string
 	Sets     []string
 	Timeouts []string
 	AnyChain bool
 }
 
-func (s Scope) chain(name string) bool {
-	return slices.Contains(s.Chains, name) || s.Prefix != "" && len(name) > len(s.Prefix) && strings.HasPrefix(name, s.Prefix)
-}
+func (s Scope) chain(name string) bool { return slices.Contains(s.Chains, name) }
 
 func (s Scope) set(name string) bool { return slices.Contains(s.Sets, name) }
 

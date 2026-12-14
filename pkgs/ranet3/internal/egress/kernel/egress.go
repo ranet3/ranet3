@@ -1405,11 +1405,10 @@ func (t *Translator) stop() (bool, error) {
 // stopFault is how a stop names the way read differs from what it wrote. A
 // flag of the table's that the write is refused for goes first. Then a
 // family's refusedOn, IPv4's then IPv6's, which names a set or object the
-// write is refused on and what holds it. It goes ahead of a stray chain or an
-// object of an earlier version that every family's fault starts with, held or
-// not. Where neither is, it is the first family's fault, IPv4's then IPv6's.
-// Each way unplaced gives that is not equal to that cause or to a way already
-// named follows it.
+// write is refused on and what holds it. It goes ahead of a fault of a chain
+// the families share, which every family's fault starts with. Where neither
+// is, it is the first family's fault, IPv4's then IPv6's. Each way unplaced
+// gives that is not equal to that cause or to a way already named follows it.
 func stopFault(read map[uint8]chainReadback) string {
 	v4, v6 := read[egress.FamilyIPv4], read[egress.FamilyIPv6]
 	out := []string{cmp.Or(v4.flag, v6.flag, v4.refusedOn, v6.refusedOn, v4.fault, v6.fault)}
