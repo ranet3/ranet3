@@ -1478,27 +1478,9 @@ func fastLeafError(raw []byte) bool {
 	return false
 }
 
-// leafError carries raw, an ICMP error a leaf sent about a datagram one of
-// its mappings delivered, to that datagram's server through the platform's
-// raw socket, and ends no mapping. The quote names the server and the leaf's
-// address and port, nothing of the mapping, so the error goes from the
-// mapping toward (RFC 5508 REQ-5 (a)) picks: the one holding the socket
-// toward the quoted server's address and port, else the one mapping of the
-// leaf holding a socket toward the server's address. It quotes the server's
-// datagram as that mapping received it, the quoted destination the mapping's
-// address and port, the UDP checksum moved with them. An error about a
-// datagram one mapping hairpinned to the leaf goes back to the sender's leaf
-// (hairpinError) from the one mapping of the leaf whose address and port the
-// sender's record still names and which lets the sender's address in
-// (hairpinTarget). The error is dropped and counted as about no mapping
-// (rfc5508.txt:767-769) where no mapping answers either way, where several
-// of the leaf's mappings sent to the server's address and none holds its
-// address and port, or several of the target leaf's mappings match a
-// hairpinned error, since the quote names the leaf's address and port and
-// nothing of the mapping, and where its source is not the quoted
-// destination. An error whose ICMP checksum or quoted IPv4 header's checksum
-// fails is dropped and counted before any checksum is written anew (RFC 5508
-// REQ-3 (a) and (b)), as is one the platform has no raw socket to send.
+// Only the original datagram can identify a mapping. The ICMP checksum
+// and the relayed error cover the entire message, including any RFC 4884
+// extension (RFC 5508 REQ-3 and REQ-5).
 func (u *udpRelay) leafError(raw []byte) {
 	raw, version := packet.Payload(raw)
 	header, quotedHeader := 40, 40
@@ -1517,10 +1499,13 @@ func (u *udpRelay) leafError(raw []byte) {
 		return
 	}
 	message := raw[header:]
+	quote := original(message, version == 6)
 	if version == 4 {
-		quotedHeader = int(message[8]&0x0f) * 4
+		quotedHeader = int(quote[0]&0x0f) * 4
+	} else {
+		quote = quotedIPv6(quote)
 	}
-	if quotedHeader < 20 || len(message) < 8+quotedHeader+8 {
+	if quotedHeader < 20 || len(quote) < quotedHeader+8 {
 		u.x.counts.drop(reasonMalformed)
 		return
 	}
@@ -1529,11 +1514,10 @@ func (u *udpRelay) leafError(raw []byte) {
 		u.x.counts.drop(reasonICMPChecksum)
 		return
 	}
-	if version == 4 && packet.Sum(0, message[8:8+quotedHeader]) != 0xffff {
+	if version == 4 && packet.Sum(0, quote[:quotedHeader]) != 0xffff {
 		u.x.counts.drop(reasonQuotedChecksum)
 		return
 	}
-	quote := message[8:]
 	quotedFrom, quotedTo := packetAddresses(quote)
 	udp := quote[quotedHeader:]
 	server := netip.AddrPortFrom(quotedFrom, binary.BigEndian.Uint16(udp[0:2]))
