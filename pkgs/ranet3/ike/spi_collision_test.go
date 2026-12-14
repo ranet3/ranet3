@@ -116,6 +116,8 @@ func TestPendingChildSPICollisionKeepsPeerRoute(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		s, peer, hub, other := spiSession(t)
 		s.current.answeredAuth = true
+		// the retry delay's jitter would take a 4-byte draw too, and the count below is of SPI draws
+		s.rekeyJitterSource = unjittered
 		original := rand.Reader
 		reader := &childSPICollisionReader{Reader: original}
 		rand.Reader = reader
