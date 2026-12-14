@@ -118,6 +118,8 @@ type udpBind struct {
 	port uint16
 	// prepare readies every socket the bind opens
 	prepare underlay.Prepare
+	// drops follows each socket the bind opens until it closes
+	drops dropTally
 }
 
 func (b *udpBind) ParseEndpoint(s string) (Endpoint, error) {
@@ -132,6 +134,7 @@ func (b *udpBind) Close() error {
 	var errs []error
 	for _, socket := range []*udpSocket{b.v4, b.v6} {
 		if socket != nil {
+			b.drops.leave(socket)
 			errs = append(errs, socket.conn.Close())
 		}
 	}
@@ -158,7 +161,8 @@ func openPacketBind(port uint16, prepare underlay.Prepare, _ Selection, events f
 
 func listenPacketBind(port uint16, prepare underlay.Prepare, events func(string, ...slog.Attr)) (packetBind, []receiveFunc, uint16, error) {
 	b := &udpBind{events: events, started: time.Now(), pathMTU: func(ep *udpEndpoint) (int, error) { return routeMTU(ep, prepare) },
-		discover: setDiscovery, cookie: namespaceCookie, prepare: prepare}
+		discover: setDiscovery, cookie: namespaceCookie, prepare: prepare,
+		drops: dropTally{read: socketDropped, open: make(map[*udpSocket]*dropReading)}}
 	var receivers []receiveFunc
 	for i, network := range []string{"udp4", "udp6"} {
 		lc := net.ListenConfig{Control: socketControl(i == 1, prepare, netip.AddrPort{}, socketBufferSize, false)}
@@ -188,6 +192,7 @@ func listenPacketBind(port uint16, prepare underlay.Prepare, events func(string,
 		} else {
 			b.v4 = socket
 		}
+		b.drops.follow(socket, &b.drops.total.Shared)
 		port = uint16(pc.LocalAddr().(*net.UDPAddr).Port)
 		receivers = append(receivers, socket.receiver(espSendBatch))
 	}
@@ -315,6 +320,7 @@ func (b *udpBind) connectPair(k pairKey) (pairSocket, receiveFunc, error) {
 		_ = conn.Close()
 		return nil, nil, err
 	}
+	b.drops.follow(socket, &b.drops.total.Pair)
 	return &udpPair{socket: socket, bind: b, address: local}, retryICMP(socket.receiver(pairReadMessages)), nil
 }
 
@@ -412,7 +418,10 @@ func (p *udpPair) transmit(packets [][]byte, endpoint Endpoint) (int, bool, erro
 
 func (p *udpPair) local() netip.Addr { return p.address }
 
-func (p *udpPair) Close() error { return p.socket.conn.Close() }
+func (p *udpPair) Close() error {
+	p.bind.drops.leave(p.socket)
+	return p.socket.conn.Close()
+}
 
 // receiver reads a full recvmmsg vector even when UDP_GRO is enabled. Each
 // message may contain many datagrams. A message whose datagrams do not all fit
