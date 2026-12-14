@@ -716,6 +716,28 @@ func TestReloadRefusesMovingTheTableByName(t *testing.T) {
 	}
 }
 
+// a reload that moves link.port is refused, so no reload closes the shared socket or opens another, and the node reports none lost
+func TestReloadRefusesAMovedPortAndKeepsTheSharedSocket(t *testing.T) {
+	c, path, _, bus := sourcedReloadOf(t, nil)
+	old := c.config()
+	next := *old
+	next.Link.Port++
+	joinedAndAnnounced(t, c, &next)
+	writeConfig(t, path, &next)
+	const want = "config: link.port changed, restart to apply"
+	if err := c.ReloadFrom(path); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("the reload was refused with %v, want it to say %q", err, want)
+	}
+	changedNothing(t, c, old, bus)
+	select {
+	case <-c.hub.Done():
+		t.Error("the refused reload closed the shared socket")
+	case <-c.TransportFailed():
+		t.Error("the refused reload reported the shared socket lost")
+	default:
+	}
+}
+
 func TestReloadKeepsEqualSourcedIDAndRemovesTheKey(t *testing.T) {
 	destination := []schema.Prefix{schema.MustPrefix("2001:db8:1::/96")}
 	for name, replacement := range map[string]*kernel.Sourced{

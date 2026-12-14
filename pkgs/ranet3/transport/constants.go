@@ -51,6 +51,8 @@ const (
 	// socketBufferSize is the bytes asked for as each socket's send and receive buffer
 	// the most a default macOS takes, the size wireguard-go asks for, which linux grants past its mem_max sysctls only with CAP_NET_ADMIN
 	socketBufferSize = 7 << 20
+	// transientReadBackoff spaces the reads of a socket that fail for a lack of memory, so one that never ends does not spin and delays a close by at most one
+	transientReadBackoff = time.Millisecond
 	// ephemeralPortRetries is how many ports a hub asked for any port tries
 	// the port the IPv4 bind gets may be taken for IPv6, and each try draws another
 	ephemeralPortRetries = 10
