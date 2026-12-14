@@ -836,14 +836,21 @@ func (b *darwinBind) dontFragment(endpoint Endpoint) bool {
 // receiver reads one datagram per call into a block of the hub's pool, and
 // into a fresh one where a batch still retains the block of the call before.
 // Only an IKE datagram gets an endpoint, which the hub reads for nothing else.
-func (s *darwinSocket) receiver() receiveFunc {
+func (s *darwinSocket) receiver() receiveFunc { return s.receiveFrom(s.conn.ReadMsgUDPAddrPort) }
+
+// receiveFrom is receiver over read, which a test answers in place of darwin
+func (s *darwinSocket) receiveFrom(read func(b, oob []byte) (n, oobn, flags int, from netip.AddrPort, err error)) receiveFunc {
 	var block *rxBlock
 	oob := make([]byte, controlMessageSize)
 	return func(pool *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, records []receiveRecord, refused *refusals) (int, error) {
 		pool.refill(&block)
 		buf := block.data
-		n, oobn, flags, from, err := s.conn.ReadMsgUDPAddrPort(buf, oob)
-		if err != nil {
+		var n, oobn, flags int
+		var from netip.AddrPort
+		if err := pastTransient(func() (err error) {
+			n, oobn, flags, from, err = read(buf, oob)
+			return err
+		}); err != nil {
 			return 0, err
 		}
 		// a datagram whose control message was cut or will not parse has no known outer ECN field, and an IKE one no address to be answered from

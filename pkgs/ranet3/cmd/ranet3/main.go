@@ -467,7 +467,10 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 		}
 	}()
 	// the supervisor restarts the node on the exit status
-	go cancelOnMeshFailure(ctx, mesh.Failed(), &failed, stop)
+	failures := []<-chan struct{}{mesh.Failed(), d.node.TransportFailed()}
+	for _, failure := range failures {
+		go cancelOnMeshFailure(ctx, failure, &failed, stop)
+	}
 
 	var served sync.WaitGroup
 	defer func() {
@@ -636,10 +639,7 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 		}
 		exits.Wait()
 	}, func() { stopBorder(context.Cause(ctx)) })
-	if failed.Load() {
-		return 1
-	}
-	return 0
+	return exitStatus(failed.Load(), failures...)
 }
 
 // awaitFirstPass reports whether the start goes on to dial. firstPass is nil
@@ -748,4 +748,20 @@ func cancelOnMeshFailure(ctx context.Context, meshFailed <-chan struct{}, failed
 		cancel(kernel.ErrMeshFailed)
 	case <-ctx.Done():
 	}
+}
+
+// exitStatus is 1 where a part failed or one of failures is closed, which a watcher that found the stop's cancel first left uncounted
+// a clean stop closes none of them: the mesh marks itself closed before it closes its device, and the hub's Close leaves its failure open
+func exitStatus(failed bool, failures ...<-chan struct{}) int {
+	for _, failure := range failures {
+		select {
+		case <-failure:
+			failed = true
+		default:
+		}
+	}
+	if failed {
+		return 1
+	}
+	return 0
 }

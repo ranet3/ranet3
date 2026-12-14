@@ -94,9 +94,11 @@ type Hub struct {
 
 	mu sync.Mutex
 	// tables is replaced whole under mu and loaded by the receive loops without it
-	tables    atomic.Pointer[spiTables]
-	muxes     map[*Mux]struct{}
-	done      chan struct{}
+	tables atomic.Pointer[spiTables]
+	muxes  map[*Mux]struct{}
+	done   chan struct{}
+	// failed is closed where a failed read of a shared socket closed the hub, and stays open where Close did
+	failed    chan struct{}
 	closed    atomic.Bool
 	closeOnce sync.Once
 	// closeErr is the socket's close failure, stored by closeOnce's one close
@@ -490,7 +492,7 @@ func NewHub(port uint16, rt Runtime) (*Hub, error) {
 
 func startHub(bind packetBind, fns []receiveFunc, port uint16, rt Runtime) *Hub {
 	h := &Hub{bind: bind, port: port, events: rt.Events, budget: rt.ReceiveBudget,
-		muxes: make(map[*Mux]struct{}), done: make(chan struct{}), started: time.Now(), retired: make(map[uint32]int64)}
+		muxes: make(map[*Mux]struct{}), done: make(chan struct{}), failed: make(chan struct{}), started: time.Now(), retired: make(map[uint32]int64)}
 	h.tables.Store(&spiTables{ike: map[uint64]*Mux{}, esp: map[uint32]*Mux{}})
 	for i := range h.reported {
 		h.reported[i].Store(-int64(dropReportInterval))
@@ -499,13 +501,14 @@ func startHub(bind packetBind, fns []receiveFunc, port uint16, rt Runtime) *Hub 
 	if p, ok := bind.(poisoner); ok {
 		h.pool.poison = p.poison
 	}
-	for _, fn := range fns {
-		go h.receiveLoop(socketShared, fn, h.readFailed)
-	}
 	if connector, ok := bind.(pairConnector); ok {
 		h.pairs = &pairTable{connector: connector, events: rt.Events, pairs: make(map[pairKey]*pair)}
 		fragmentOwners.Store(bind, h)
 		go h.sweepPairsEvery()
+	}
+	// the receivers start last, so a first read that fails at once finds the pair table and the bind's owner to take with the hub
+	for _, fn := range fns {
+		go h.receiveLoop(socketShared, fn, h.readFailed)
 	}
 	return h
 }
@@ -592,6 +595,10 @@ func (h *Hub) SendIKETo(b []byte, endpoint Endpoint) error {
 // Done is closed when the hub's socket is gone, so an accept loop can stop.
 func (h *Hub) Done() <-chan struct{} { return h.done }
 
+// Failed is closed once a failed read of a shared socket ended the hub, the error line and the event transport.socket.failed written before it
+// a hub that Close ended, and one whose socket connected to one peer failed or closed, leaves it open
+func (h *Hub) Failed() <-chan struct{} { return h.failed }
+
 // LocalAddr returns the hub's wildcard local address, but only its port is useful.
 func (h *Hub) LocalAddr() net.Addr { return &net.UDPAddr{Port: int(h.port)} }
 
@@ -603,6 +610,15 @@ func (h *Hub) Close() error {
 
 func (h *Hub) fail(cause error) error {
 	h.closeOnce.Do(func() {
+		// Close alone gives ErrClosed, and the reads its close of the sockets fails come after this has run
+		if cause != ErrClosed {
+			slog.Error("transport socket failed", "port", h.port, "err", cause)
+			if h.events != nil {
+				h.events("transport.socket.failed", slog.Int("port", int(h.port)), slog.String("err", cause.Error()))
+			}
+			close(h.failed)
+		}
+		// after failed, so a dial the closed hub refuses finds the failure already told
 		h.closed.Store(true)
 		h.closeErr = h.bind.Close()
 		fragmentOwners.Delete(h.bind)

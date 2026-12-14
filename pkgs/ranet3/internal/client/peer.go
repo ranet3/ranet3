@@ -83,7 +83,7 @@ func (c *Client) runPeer(ctx context.Context, d dial, running *dialer) {
 	var failure repeatedFailure
 	var unrouted time.Duration
 	for {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || c.transportLost() {
 			return
 		}
 		if refused := refuseDial(c.index(), d); refused != nil {
@@ -103,7 +103,7 @@ func (c *Client) runPeer(ctx context.Context, d dial, running *dialer) {
 			level = slog.LevelInfo
 		}
 		err := c.connectPeer(ctx, d, level)
-		if ctx.Err() != nil || c.stopping() {
+		if ctx.Err() != nil || c.stopping() || c.transportLost() {
 			return
 		}
 		end, _ := errors.AsType[*servedEnd](err)
