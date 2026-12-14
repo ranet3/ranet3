@@ -6,10 +6,14 @@
 package kernel
 
 import (
-	"net"
+	"bytes"
+	"fmt"
 	"net/netip"
 	"slices"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"ranet3.com/pkgs/ranet3/schema"
 )
@@ -49,10 +53,51 @@ func readdress(t *testing.T, rig *killRig, step string, addresses []schema.Prefi
 	rig.pass(t, step)
 }
 
+// splitKeys is the halves of each of keys, at which a member goes in beside its reject
+func splitKeys(keys []netip.Prefix) []netip.Prefix {
+	var out []netip.Prefix
+	for _, key := range keys {
+		out = append(out, halves(key)...)
+	}
+	return out
+}
+
+// unboundFrom sends one datagram of its own to target from a socket bound to no address, and answers the source that
+// datagram carries out of the utun at tun, and whether it came out there
+func unboundFrom(t *testing.T, tun int, target netip.Addr) (netip.Addr, bool) {
+	t.Helper()
+	fd, err := unix.Socket(unix.AF_INET6, unix.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatalf("open a udp socket: %v", err)
+	}
+	defer unix.Close(fd)
+	drainTUN(tun)
+	payload := fmt.Appendf(nil, "unbound probe %d", time.Now().UnixNano())
+	if err := unix.Sendto(fd, payload, 0, &unix.SockaddrInet6{Addr: target.As16(), Port: killPort}); err != nil {
+		t.Logf("sendto %s: %v", target, err)
+		return netip.Addr{}, false
+	}
+	buf := make([]byte, 2048)
+	for deadline := time.Now().Add(coverProbeWait); time.Now().Before(deadline); {
+		n, err := unix.Read(tun, buf)
+		if err != nil || n < 4+48 {
+			time.Sleep(killPoll)
+			continue
+		}
+		// the utun puts a four byte address family ahead of the packet
+		packet := buf[4:n]
+		if packet[0]>>4 == 6 && packet[6] == unix.IPPROTO_UDP && netip.AddrFrom16([16]byte(packet[24:40])) == target && bytes.HasSuffix(packet, payload) {
+			return netip.AddrFrom16([16]byte(packet[8:24])), true
+		}
+	}
+	return netip.Addr{}, false
+}
+
 // In mode 2 a default from the prefix holding M's address goes in as the cover's members, unscoped, so an unbound
 // datagram takes M's address and comes out of M, and the stop takes every member out
 func TestDarwinDefaultFromOwnedSourceGoesInAsCover(t *testing.T) {
 	requireNetTest(t)
+	killLeavesTheHost(t, slices.Concat(overlayKeys(killOverlay), rejectKeys)...)
 	rig := newKillRig(t, killRigOptions{fallback: FallbackUplink, live: 1})
 	defaultFrom(rig, ownedSource)
 	rig.pass(t, "the first pass")
@@ -67,16 +112,8 @@ func TestDarwinDefaultFromOwnedSourceGoesInAsCover(t *testing.T) {
 		}
 	}
 	target := killTargets[1]
-	conn, err := net.DialUDP("udp6", nil, net.UDPAddrFromAddrPort(netip.AddrPortFrom(target, killPort)))
-	if err != nil {
-		t.Fatalf("an unbound socket to %s: %v", target, err)
-	}
-	if got, want := conn.LocalAddr().(*net.UDPAddr).AddrPort().Addr(), killAddresses[1].Addr(); got != want {
-		t.Errorf("an unbound socket to %s takes %s as its source, want %s", target, got, want)
-	}
-	_ = conn.Close()
-	if !arrivesUnbound(t, rig.fd, target) {
-		t.Errorf("an unbound datagram to %s did not come out of M", target)
+	if from, out := unboundFrom(t, rig.fd, target); !out || from != killAddresses[1].Addr() {
+		t.Errorf("an unbound datagram to %s came out of M %v from %s, want from %s", target, out, from, killAddresses[1].Addr())
 	}
 	rig.stop(t)
 	if _, any := membersOn(t, rig.index); any {
@@ -88,6 +125,7 @@ func TestDarwinDefaultFromOwnedSourceGoesInAsCover(t *testing.T) {
 // the address away takes them out
 func TestDarwinAddressMovesIntoDefaultsSourceAndOut(t *testing.T) {
 	requireNetTest(t)
+	killLeavesTheHost(t, slices.Concat(overlayKeys(killOverlay), rejectKeys)...)
 	rig := newKillRig(t, killRigOptions{fallback: FallbackUplink, live: 1})
 	defaultFrom(rig, prefix("2001:db8:bd::/48"))
 	rig.pass(t, "the first pass")
@@ -108,10 +146,10 @@ func TestDarwinAddressMovesIntoDefaultsSourceAndOut(t *testing.T) {
 
 // Under fallback = "none" the same default stands as the halves of each member at the rejects' keys and the switch
 // passes with no note, or with one for an address of M outside the prefix. macOS installs none from another prefix,
-// which the note says beside the IPv4 default, and the stop leaves no reject.
+// no IPv6 half among them, which the note says beside the IPv4 default, and the stop leaves no reject.
 func TestDarwinSwitchPassesForDefaultFromOwnedSource(t *testing.T) {
 	requireNetTest(t)
-	killLeavesTheHost(t, slices.Concat(overlayKeys(killOverlay), rejectKeys)...)
+	killLeavesTheHost(t, slices.Concat(overlayKeys(killOverlay), rejectKeys, splitKeys(rejectKeys))...)
 	rig := newKillRig(t, killRigOptions{fallback: FallbackNone, live: 1})
 	defaultFrom(rig, ownedSource)
 	rig.pass(t, "the first pass")
@@ -126,6 +164,17 @@ func TestDarwinSwitchPassesForDefaultFromOwnedSource(t *testing.T) {
 	rig.pass(t, "a default from another prefix")
 	if _, any := membersOn(t, rig.index); any {
 		t.Error("for a default from another prefix M holds a member of the IPv6 cover")
+	}
+	// the IPv4 halves stay with their default
+	rows := modeRowsOn(t, rig.index)
+	for family, want := range map[bool]bool{true: true, false: false} {
+		for _, half := range splitKeys(zeroFreeCover[family]) {
+			for _, scoped := range []bool{false, true} {
+				if got := modeHolds(rows, half, scoped); got != (want && !scoped) {
+					t.Errorf("for a default from another prefix M holds the half %s, scoped %v: %v", half, scoped, got)
+				}
+			}
+		}
 	}
 	wantSwitch(t, rig.reconcile, "a default from another prefix", FallbackPassing, noteNo6)
 	rig.stop(t)
