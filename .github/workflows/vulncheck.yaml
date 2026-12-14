@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+name: Vulncheck
+
+on:
+  schedule:
+    - cron: "43 4 * * *"
+  push:
+    branches: ["**"]
+    paths:
+      - "**/go.mod"
+      - "**/go.sum"
+      - .github/workflows/vulncheck.yaml
+      - checks/common.nu
+      - checks/vulncheck.nu
+      - flake.lock
+  pull_request:
+    paths:
+      - "**/go.mod"
+      - "**/go.sum"
+      - .github/workflows/vulncheck.yaml
+      - checks/common.nu
+      - checks/vulncheck.nu
+      - flake.lock
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  Vulncheck:
+    # a branch of this repository already runs on its push
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-latest
+    # a job past its limit ends cancelled and a step past its own fails the run, so the limits of the steps add up to less than the job's
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        timeout-minutes: 5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        timeout-minutes: 10
+        uses: nixos/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
+      - name: Scan
+        timeout-minutes: 40
+        # outside the build sandbox, since a pinned database misses what is published after the pin
+        run: >-
+          nix develop .#raweb3 --accept-flake-config --command
+          nix shell --inputs-from . nixpkgs#govulncheck nixpkgs#nushell --command
+          nu checks/vulncheck.nu
