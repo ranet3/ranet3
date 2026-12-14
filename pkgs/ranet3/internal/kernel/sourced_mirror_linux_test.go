@@ -59,7 +59,7 @@ func (c *sourcedMirrorConn) execute(kind, flags uint16, body []byte) ([]netlink.
 	}
 	switch kind {
 	case unix.RTM_GETRULE:
-		return c.rules, nil
+		return slices.Clone(c.rules), nil
 	case unix.RTM_NEWRULE:
 		c.rules = append(c.rules, netlink.Message{Kind: kind, Data: slices.Clone(body)})
 		return nil, nil
@@ -89,14 +89,14 @@ func (c *sourcedMirrorConn) execute(kind, flags uint16, body []byte) ([]netlink.
 			switch binary.NativeEndian.Uint32(value) {
 			case 201:
 				c.reads++
-				return c.mirror, nil
+				return slices.Clone(c.mirror), nil
 			case uint32(schema.TableMain):
 				c.mainReads++
 				if c.failMain || c.failMainOnce {
 					c.failMainOnce = false
 					return nil, unix.EIO
 				}
-				return c.main, nil
+				return slices.Clone(c.main), nil
 			}
 		}
 		return nil, nil
