@@ -4,7 +4,7 @@
 title: "Metrics"
 description: "The Prometheus series a node exports."
 created: 2026-09-12
-updated: 2026-12-10
+updated: 2026-12-14
 order: 90
 ---
 
@@ -317,7 +317,9 @@ The datagrams of one read that their session had no room for as they were read
 all count under the cause that refused the first of them, `session_share`,
 `borrow_limit` or `hub_ceiling`, also a later one that another of these would
 refuse. A datagram the session took that one of these then refused as its batch
-was queued counts under that check's own cause.
+was queued counts under that check's own cause. The three refuse the datagrams
+of a whole 64 KiB buffer already where it would take the room
+[kept for datagrams read alone](design/limits.md).
 
 The daemon logs a warning for each cause at most every 10 seconds, with the
 cause's count since startup. It names the session as `peer`, its path, or its
@@ -325,10 +327,11 @@ address and port before it has one, the socket the datagrams came on as
 `socket`, `shared` or `pair` for one connected to a busy peer, the session's
 `held` storage and `share`, all sessions' `hub_held` storage, the `budget` R and
 the `ceiling` 2R, and the `datagrams` dropped, the 64 KiB `buffers` they lay in
-and the `charge` in bytes the check was asked to take. A warning of ESP
-datagrams ends with the last one dropped, its SPI in 8 hex digits as `spi` and
-its sequence number as `seq`, 0 for a datagram too short to hold one, and an
-`ike_queue` warning names neither.
+and the `charge` in bytes the check was asked to take, with `kept`, the bytes
+that had to stay free beside it, where a whole buffer was refused as it was
+read. A warning of ESP datagrams ends with the last one dropped, its SPI in 8
+hex digits as `spi` and its sequence number as `seq`, 0 for a datagram too short
+to hold one, and an `ike_queue` warning names neither.
 
 ## Dropped by a session
 
