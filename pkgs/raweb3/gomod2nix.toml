@@ -10,8 +10,8 @@ version = 'v2.27.0'
 hash = 'sha256-nL8pyVmx45wouhzd1WSYqRu2IuuyiiBqC9f+aScgZXA='
 
 [mod.'github.com/dlclark/regexp2/v2']
-version = 'v2.13.1'
-hash = 'sha256-QWoGWiSi6ULsubT5b2ia5FyqM2GK7e7KM73LUJdQ0S4='
+version = 'v2.14.0'
+hash = 'sha256-1FGYhoMC86BdRTGAiAS/FtmhB02zgTJWEgnxGscrI6g='
 
 [mod.'github.com/inconshreveable/mousetrap']
 version = 'v1.1.0'
