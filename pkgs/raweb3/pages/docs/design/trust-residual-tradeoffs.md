@@ -4,7 +4,7 @@
 title: "Trust document residual tradeoffs"
 description: "Security and availability limits of signed membership, recovery and the store."
 created: 2026-11-28
-updated: 2026-12-14
+updated: 2026-12-15
 order: 15
 ---
 
@@ -28,19 +28,23 @@ records and 720.5 MiB taken from the system after verification on its own
 estimate before index and runtime headroom, not a resident-memory bound. The
 file cap and signature-before-payload order bound what an unauthenticated writer
 can make the loader decode, but do not promise that a host or phone fits a
-particular memory budget. Two current measurements exist, with no bound
-asserted. `TestPeakMemory` records the isolated peak RSS of a process that
-builds the `trust.Index` of a signed file within 16 KiB of the 64 MiB limit, 140
-keyed nodes holding 4,576,752 identified endpoints. `TestHostMapMaxEntries`
-records the isolated peak RSS of a process that builds the `trust.Index` of
-262,144 overlay addresses, the most a document holds, for each of the three
-documents [limits](limits.md#configuration-bounds) gives. Isolated
-start-with-store and two-snapshot-reload peak RSS and heap measurements remain
-due. Sources: `pkgs/ranet3/trust/verify.go`,
-`pkgs/ranet3/trust/peak_memory_test.go`,
+particular memory budget. After verification, the readers count the nodes,
+endpoints and overlay addresses of the document and the keys of each node before
+they decode one. That bounds how many entries a trusted signer can make the
+loader hold, and the file cap bounds their text, but it is no bound on memory.
+[Limits](limits.md#configuration-bounds) gives the peak RSS measured for a first
+start and for a reload beside the held snapshot, at most 1,467 MiB for the
+documents measured within the limits, and a document not measured may take more.
+Two tests record a peak, with no bound asserted. `TestPeakMemory` records the
+isolated peak RSS of a process that verifies and indexes a signed file at the
+file and endpoint limits, and of the same process once it holds a second such
+snapshot. `TestHostMapMaxEntries` records the isolated peak RSS of a process
+that builds the `trust.Index` of 262,144 overlay addresses, the most a document
+holds, for each of the three documents that page gives. Sources:
+`pkgs/ranet3/trust/verify.go`, `pkgs/ranet3/trust/peak_memory_test.go`,
 `pkgs/ranet3/internal/client/truststate.go`,
 [limits](limits.md#configuration-bounds). Evidence: historical probe
-measurements, design arithmetic and the two isolated `trust.Index` measurements.
+measurements, design arithmetic, the measured loads and the two tests.
 
 Contract: TD:101,361-367.
 

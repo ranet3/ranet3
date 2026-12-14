@@ -1875,25 +1875,63 @@ The signed trust file is at most 64 MiB, checked before reading the whole file.
 An authored canonical JSON document is at most 256 MiB for each signer, never
 the daemon's input. Each node, endpoint and overlay array holds at most 131,072
 entries. All nodes of a document together hold at most 262,144 overlay addresses
-and ranges, and one node may hold them all. The stored image is capped at 64 MiB
-plus 192 KiB, room for a signed file at its limit with an ML-DSA-87 signer and
-64 ML-DSA-87 compromised keys. These are input bounds, not resident-memory
-limits.
+and ranges, and one node may hold them all. Together they hold at most 524,288
+endpoints, room for two IPv4 and two IPv6 endpoints on every node of a document
+with the most nodes. A node lists at most four keys, one of each algorithm.
+
+Before the JSON or the CBOR reader decodes an entry, a count of its own checks
+five limits: the nodes, the overlay prefixes, the addresses of all nodes, the
+endpoints of all nodes and at most four entries in the `keys` of each node. A
+document over one of them is refused before typed decoding. That `key` and
+`keys` together name no algorithm twice is checked in validation after decoding.
+So is the limit of 131,072 endpoints on one node, which until then the limit on
+the endpoints of all nodes bounds. A JSON text that breaks inside an entry is
+refused as a parse error before decoding starts, never as one entry too many.
+The stored image is capped at 64 MiB plus 192 KiB, room for a signed file at its
+limit with an ML-DSA-87 signer and 64 ML-DSA-87 compromised keys. These are
+input bounds, not resident-memory limits. The
+[reason](../trust.md#the-reason-of-a-refused-file) of a refused signed file is
+at most 512 bytes and gives up the middle of a longer text.
+
+The endpoint limit follows from the peak RSS of a process that loads a signed
+file as the daemon does, once at a first start and once more for a reload, which
+holds the old snapshot until the new one is ready. Measured on Linux amd64 with
+Go 1.27.4 and 12 CPUs, with no memory limit set, and not asserted by a test:
+
+| Signed document                                                                                  | First start | Reload    |
+| ------------------------------------------------------------------------------------------------ | ----------- | --------- |
+| 67,000,000 endpoints of one byte, which no check accepts, without the limit                      | 2,286 MiB   |           |
+| The same, refused by the count                                                                   | 153 MiB     |           |
+| 255 nodes of 262,144 empty keys each, without the count of keys                                  | 3,009 MiB   |           |
+| The same, refused by the count                                                                   | 152 MiB     |           |
+| 5,400,000 endpoints with an `id`, without the limit                                              | 1,273 MiB   | 2,693 MiB |
+| 40,000 nodes, each with an ML-DSA-44 key, 13 endpoints with an `id` and 2 addresses, in 58.6 MiB | 748 MiB     | 1,390 MiB |
+| 20,000 nodes, each with an ML-DSA-87 key, 26 endpoints with an `id` and 2 addresses, in 56.5 MiB | 702 MiB     | 1,221 MiB |
+| 131,070 nodes, each with an Ed25519 key, 2 endpoints with an `id` and 2 addresses, in 22.0 MiB   | 448 MiB     | 821 MiB   |
+
+The ML-DSA-44 document is the largest of the documents measured within the
+limits. Its reload peaked at 1,390 MiB in the run of the table and at 1,467 MiB
+in an earlier run of the same document. A third run, of the same shape built by
+another test with two more nodes, peaked at 1,340 MiB, of which 739 MiB was live
+heap. On a host with 2 GiB of memory these peaks leave about 580 to 710 MiB for
+the daemon's sessions and routes, the kernel and whatever else the host runs,
+none of which these figures hold. They are the peaks of one process that loads
+the file and does nothing else, with no memory limit set, and say nothing of a
+document not measured.
 
 A historical probe with different record types measured 127.9 MiB in outer
 payload copies and 473.6 MiB in decoded records for its 63.97 MiB file. Roughly
 256 MiB pre-signature copying versus roughly 128 MiB with slices are inferred
 figures. Roughly 0.9 to 1.1 GiB for a held and offered snapshot is a sizing
 estimate before index and runtime headroom, not a measured peak or a
-small-device budget. Two current measurements exist, with no bound asserted.
-`TestPeakMemory` records the isolated peak RSS of a process that builds the
-`trust.Index` of a signed file within 16 KiB of the 64 MiB limit, 140 keyed
-nodes holding 4,576,752 identified endpoints. `TestHostMapMaxEntries` records
-the isolated peak RSS of a process that builds the `trust.Index` of 262,144
-addresses under two overlay prefixes, for two addresses on each of 131,072
-nodes, for the same addresses marked shared, and for all of them on one node,
-which takes the least. Isolated start-with-store and two-snapshot-reload peak
-RSS and heap measurements remain due.
+small-device budget. Two tests record a peak, with no bound asserted.
+`TestPeakMemory` records the isolated peak RSS of a process that verifies and
+indexes a signed file with 524,288 identified endpoints and host names that fill
+the 64 MiB, and of the same process once it holds a second such snapshot.
+`TestHostMapMaxEntries` records the isolated peak RSS of a process that builds
+the `trust.Index` of 262,144 addresses under two overlay prefixes, for two
+addresses on each of 131,072 nodes, for the same addresses marked shared, and
+for all of them on one node, which takes the least.
 [Trust residual tradeoffs](trust-residual-tradeoffs.md) separates those
 estimates from the other availability and security risks.
 

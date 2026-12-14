@@ -718,12 +718,13 @@ height and digest, with the previous digest where present. A recovery's
 `trust.accepted` has no `height`, `digest` or `previous` keys. Its `reason` is
 `recovery`, and `held_height`, `held_digest`, `offered_height` and
 `offered_digest` give the prior held and the offered heights and digests.
-`trust.refused` records the path, reason and verified-only offered height and
-digest, and held facts where present. With the reason `duplicate_overlay_host`
-it adds the `family` of the address or range, `ipv4` or `ipv6`, and two nodes it
-is allocated to, the first one the document lists as `owner` and the one whose
-entry is refused beside it as `other`. A D24 refusal adds floor, stored-height
-and file-mesh qualifiers when applicable and exactly one reset-readiness value.
+`trust.refused` records the path,
+[reason](../trust.md#the-reason-of-a-refused-file) and verified-only offered
+height and digest, and held facts where present. For an address or range
+allocated to two nodes it adds the `family`, `ipv4` or `ipv6`, and both nodes,
+the first one the document lists as `owner` and the one whose entry is refused
+beside it as `other`. A D24 refusal adds floor, stored-height and file-mesh
+qualifiers when applicable and exactly one reset-readiness value.
 `trust.persistence_failed` names the store path, stage and an encoded array of
 compromised keys not persisted. It need not imply publication. The status and
 [trust order](../trust.md#order-and-refusals) describe their relation to the

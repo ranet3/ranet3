@@ -4,7 +4,7 @@
 title: "Trust document and keys"
 description: "The document naming who may join the mesh, and the key files nodes authenticate with."
 created: 2026-10-16
-updated: 2026-12-14
+updated: 2026-12-15
 order: 38
 ---
 
@@ -86,8 +86,8 @@ Reset's refusal has empty stdout and this stderr grammar:
 The reason names a malformed `--digest`, an absent or unreadable configuration
 or store, a store whose lock a running daemon or another reset holds
 (`a running daemon or another reset holds the store`) or that cannot be locked,
-an absent configured file, a configured file that cannot be read or does not
-verify (`not verified`), a missing or uncompromised stored signer, a configured
+an absent configured file, [why](#the-reason-of-a-refused-file) a configured
+file does not verify, a missing or uncompromised stored signer, a configured
 file signed below `auth.floor`, a digest mismatch or
 `the configuration refuses the replacement: load step <step>, <diagnostic>`. A
 persistence failure uses
@@ -427,21 +427,10 @@ included, only where every node that lists it marks it shared. A `shared`
 written `false` is not canonical and is refused.
 
 An offer that gives one entry to two nodes without that mark on each is refused
-as a whole, keeping any held snapshot. Where a held snapshot goes on serving,
-the `trust.refused` event names `duplicate_overlay_host`, the address family and
-both nodes, and the trust status shows the reason, with the family and both
-nodes in its JSON alone. A refused reload, and a start the offer stops, name the
-address or range and both nodes in their error. An entry that one node lists
-twice has no second owner. The signing commands name the node and the entry, and
-a daemon refuses a file that holds one as `not verified`.
-
-A stored signer that is compromised (D24) or below `auth.floor` (D25) comes
-first in the [trust order](#order-and-refusals), and the event and the status
-then give that reason in place of the duplicate. At D24 the error of a refused
-reload still names the entry and both nodes, and a start that goes on with the
-held snapshot names them nowhere. At D25 the error names the floor alone. A
-refusal that comes earlier still in that order, such as a configuration check
-that fails, hides the duplicate until it is repaired.
+as a whole, keeping any held snapshot. The
+[reason](#the-reason-of-a-refused-file) names the entry and both nodes. Where a
+held snapshot goes on serving, the `trust.refused` event and the JSON of the
+trust status also give the address family and both nodes as fields of their own.
 
 An allocation attests an address only to an admitted keyed identity of a node
 the address belongs to. The entry of a node with no key still takes its
@@ -469,6 +458,62 @@ an unreadable `trust.store`. A reload refuses a candidate it cannot verify or
 apply where the trust order requires it, retaining the serving snapshot.
 [Signed documents and running nodes](#signed-documents-and-running-nodes)
 describes the stored selection.
+
+A signer and daemons from before the
+[input limits](design/limits.md#configuration-bounds) accept a document over one
+of them, such as one of more than 524,288 endpoints, and a daemon with the
+limits refuses a `trust.store` that holds such a snapshot. Upgrade a mesh whose
+document is over a limit while its old signer and daemons still run:
+
+1. Sign a successor within the limits with the old `trust sign --previous`.
+2. Confirm on every node that the trust status shows the successor's height and
+   digest and that the log has its `trust store written` line.
+3. Then upgrade the signer and the daemons.
+
+A node that starts with the limits on a store over one of them is stranded. Its
+start is refused as unreadable (D14), under the NixOS module systemd starts it
+again every 5 seconds with the same result, and it takes no reload until a start
+succeeds. `trust reset` refuses the store as well, and `trust sign --previous`
+cannot read the signed file of such a snapshot as its parent. Where a successor
+within the limits exists, as for a node that missed it and restarted on the new
+daemon, run the previous release on that node until its trust status and log
+show that it applied and stored the successor, then start the new one again.
+Removing `trust.store` by hand is the way out only where the old daemon cannot
+be used to accept and store such a successor. That loses the held snapshot, the
+mesh it pins, the height a later file must reach and the list of compromised
+authority keys, apart from those `auth.revoked` repeats, so the node takes the
+next verified file of any mesh as its first. A new mesh, signed with
+`trust init` under a new admin state, then replaces the old one.
+
+### The reason of a refused file
+
+A signed file that does not verify is refused with one reason, the same in the
+errors of `trust show`, `trust verify` and `trust reset`, in the error of a
+refused start or reload, in the `trust.refused` event and in the trust status. A
+file that cannot be read whole is `absent`, `over 64 MiB` or `unreadable`, an
+unreadable one followed by the system's own text, as in
+`unreadable: permission denied` or `unreadable: is a directory`. The daemon and
+`trust reset` give it as `configured file absent` and the like, and the commands
+after the file's path. Where no authority key verifies the signature, the reason
+says so and repeats nothing the file holds. A file signed for an algorithm that
+no eligible authority key has, one configured and not compromised, is named as
+that, since a signer key of the wrong type is the likely mistake. Every other
+file that is not a whole signed envelope is named
+`trust: signed file is not a whole COSE_Sign1 envelope`, which tells neither
+where it breaks nor how long any part of it is. After a good signature the
+reason is the text of the check that failed, with the node and the entry it
+names. A long one loses its [middle](design/limits.md#configuration-bounds).
+Where two nodes hold one address or range and their names do not fit whole, each
+name keeps its start and its end, and the reason gives the place of each node in
+the document as `nodes[<number>]`, counted from 0.
+
+A stored signer that is compromised (D24) or below `auth.floor` (D25) comes
+first in the [trust order](#order-and-refusals), and the event and the status
+then give that reason in place of the file's. At D24 the error of a refused
+reload still gives the file's, and a start that goes on with the held snapshot
+gives it nowhere. At D25 the error names the floor alone. A refusal that comes
+earlier still in that order, such as a configuration check that fails, hides the
+file's reason until it is repaired.
 
 ## Order and refusals
 
