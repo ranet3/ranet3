@@ -69,7 +69,7 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 				s.events.Emit("babel.neighbor.timeout", n.peer.ID)
 			}
 			if !n.alive {
-				slog.Info("babel neighbor up", "peer", n.peer.ID)
+				s.log.say(slog.LevelInfo, "babel neighbor up", "peer", n.peer.ID)
 				s.events.Emit("babel.neighbor.up", n.peer.ID)
 				s.events.Emit("babel.request.sent", n.peer.ID)
 				cameUp = true
@@ -180,7 +180,7 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 			u, err := prefixDec.Decode(t.Body)
 			if err != nil {
 				if ignored, ok := s.badUpdateLog.due(now, refusalLogInterval); ok {
-					slog.Warn("babel bad update", "peer", n.peer.ID, "err", err, "ignored_since_last", ignored)
+					s.log.say(slog.LevelWarn, "babel bad update", "peer", n.peer.ID, "err", err, "ignored_since_last", ignored)
 				}
 				continue
 			}

@@ -6,6 +6,7 @@ package babel
 import (
 	"net"
 	"net/netip"
+	"runtime"
 	"time"
 )
 
@@ -40,6 +41,19 @@ func (s *Speaker) flushUpdatesAt(now time.Time) {
 	s.wakeForPacketLocked()
 	s.mu.Unlock()
 	send()
+}
+
+// settle returns once every line said before the call is written
+func (q *logQueue) settle() {
+	for {
+		q.mu.Lock()
+		writing := q.writing
+		q.mu.Unlock()
+		if !writing {
+			return
+		}
+		runtime.Gosched()
+	}
 }
 
 // EncodeNextHop is the NextHop TLV of RFC 8966 section 4.6.8

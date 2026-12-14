@@ -4,7 +4,6 @@
 package client
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +17,7 @@ import (
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/esp"
+	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/bubble"
 	"ranet3.com/pkgs/ranet3/internal/logtest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
@@ -147,20 +147,6 @@ func TestBatchProvesThePeerAtItsFirstPassingPacketAndAfterItsLast(t *testing.T) 
 	}
 }
 
-// holdingLog stops at the speaker's warning of a malformed packet, which it logs under its lock, until release closes, and discards every record
-type holdingLog struct {
-	slog.Handler
-	held, release chan struct{}
-}
-
-func (h holdingLog) Handle(_ context.Context, record slog.Record) error {
-	if record.Message == "babel dropped a malformed packet" {
-		close(h.held)
-		<-h.release
-	}
-	return nil
-}
-
 // waitingInSpeaker reports whether a session's emit waits for the speaker's lock to hand it a Babel packet
 func waitingInSpeaker() bool {
 	stacks := make([]byte, stackDumpSize)
@@ -178,7 +164,16 @@ func waitingInSpeaker() bool {
 func TestBatchProvesThePeerBeforeItWaitsForTheSpeaker(t *testing.T) {
 	c := ecnNode(t)
 	held, release := make(chan struct{}), make(chan struct{})
-	logtest.SetDefault(t, slog.New(holdingLog{slog.NewTextHandler(io.Discard, nil), held, release}))
+	logtest.SetDefault(t, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	// the speaker records a change of its own prefixes under its lock, and the event waits in this match until release closes
+	_, holding := c.events.Subscribe(func(kind, _ string, _ []slog.Attr) bool {
+		if kind == "babel.own.changed" {
+			close(held)
+			<-release
+		}
+		return false
+	}, 0)
+	t.Cleanup(holding.Close)
 	const path = "example/gateway:0@0"
 	peer := netstack.NewPeer(path, func(int) (netstack.BatchSealer, error) { return nil, errors.New("this peer sends nothing") },
 		func([][]byte) error { return nil }, nil)
@@ -196,10 +191,9 @@ func TestBatchProvesThePeerBeforeItWaitsForTheSpeaker(t *testing.T) {
 		running.Wait()
 	})
 	defer unhold()
-	// its checksum is wrong, so the speaker warns of it under its lock
-	malformed := babelPacket()
-	malformed[len(malformed)-1] ^= 1
-	running.Go(func() { c.speaker.Receive(peer, malformed) })
+	running.Go(func() {
+		c.speaker.SetOriginated([]babel.OriginatedRoute{{Destination: netip.MustParsePrefix("3fff:5::/32")}})
+	})
 	waitFor(t, convergeBudget, "the speaker to hold its lock", func() bool {
 		select {
 		case <-held:

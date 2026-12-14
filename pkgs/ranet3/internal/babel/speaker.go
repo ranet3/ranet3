@@ -157,6 +157,8 @@ type Speaker struct {
 	// routeLog, malformedLog and badUpdateLog space the selection-change line, the malformed packet warning and the bad Update warning
 	// each is touched only under s.mu
 	routeLog, malformedLog, badUpdateLog spacedLog
+	// log takes every line said under s.mu or on a goroutine that sends or receives
+	log *logQueue
 
 	changed chan struct{}
 
@@ -319,6 +321,7 @@ func New(cfg Config, routes Routes, rt Runtime, mesh *netstack.Mesh) (*Speaker, 
 		changed:        make(chan struct{}, 1),
 	}
 	s.routes = newRouteTable(s.installRoute)
+	s.log = s.routes.log
 	s.routes.forget, s.routes.answers = s.unrouteLocked, s.answersRequestLocked
 	s.applyEffective(cfg.Effective())
 	s.SetOriginated(routes.Originated())
@@ -487,7 +490,7 @@ func (s *Speaker) Receive(peer *netstack.Peer, raw []byte) bool {
 // malformedLocked warns of a packet from src the speaker consumed and could not parse, at most once per refusalLogInterval
 func (s *Speaker) malformedLocked(src netip.Addr, err error, now time.Time) {
 	if refused, ok := s.malformedLog.due(now, refusalLogInterval); ok {
-		slog.Warn("babel dropped a malformed packet", "from", src, "err", err, "refused_since_last", refused)
+		s.log.say(slog.LevelWarn, "babel dropped a malformed packet", "from", src, "err", err, "refused_since_last", refused)
 	}
 }
 
@@ -884,6 +887,7 @@ func (s *Speaker) phaseLocked(n *neighborState, period time.Duration, now time.T
 // Run owns the timers and waits for all of its work before returning.
 // Remote Hello, IHU and Update deadlines are independent of our send intervals.
 func (s *Speaker) Run(ctx context.Context) error {
+	defer s.log.flush(logFlushWait)
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	s.mu.Lock()
@@ -976,7 +980,7 @@ func (s *Speaker) installRoute(key routeKey, sel routeSelection, previous *neigh
 	if sel.neighbor != nil {
 		peer = sel.neighbor.peer.ID
 		s.mesh.Routes.Set(key.source, key.dest, sel.neighbor.peer)
-		slog.Debug("babel route installed", "route", desc, "peer", peer, "metric", sel.cost)
+		s.log.say(slog.LevelDebug, "babel route installed", "route", desc, "peer", peer, "metric", sel.cost)
 		attrs := append(make([]slog.Attr, 0, 3), slog.String("route", desc), slog.Int("metric", int(sel.cost)))
 		if previous != nil {
 			attrs = append(attrs, slog.String("from", previous.peer.ID))
@@ -987,7 +991,7 @@ func (s *Speaker) installRoute(key routeKey, sel routeSelection, previous *neigh
 		// RFC 8966 section 3.5.4, and until it is flushed a packet for this
 		// prefix must not follow a shorter one instead.
 		s.mesh.Routes.Set(key.source, key.dest, netstack.Unreachable)
-		slog.Debug("babel route retracted", "route", desc)
+		s.log.say(slog.LevelDebug, "babel route retracted", "route", desc)
 		s.events.Emit("babel.route.retracted", "", slog.String("route", desc))
 	}
 	changes, ok := s.routeLog.due(time.Now(), routeLogInterval)
@@ -995,10 +999,10 @@ func (s *Speaker) installRoute(key routeKey, sel routeSelection, previous *neigh
 		return
 	}
 	if sel.neighbor != nil {
-		slog.Info("babel route installed", "route", desc, "peer", peer,
+		s.log.say(slog.LevelInfo, "babel route installed", "route", desc, "peer", peer,
 			"metric", sel.cost, "changes_since_last", changes)
 	} else {
-		slog.Info("babel route retracted", "route", desc, "changes_since_last", changes)
+		s.log.say(slog.LevelInfo, "babel route retracted", "route", desc, "changes_since_last", changes)
 	}
 }
 
@@ -1012,7 +1016,7 @@ func describeRoute(key routeKey) string {
 
 // neighborDownLocked takes a live neighbor down, whether its Hellos stopped or its session went
 func (s *Speaker) neighborDownLocked(n *neighborState) {
-	slog.Info("babel neighbor down", "peer", n.peer.ID)
+	s.log.say(slog.LevelInfo, "babel neighbor down", "peer", n.peer.ID)
 	s.events.Emit("babel.neighbor.down", n.peer.ID)
 	n.alive, n.haveReportedCost = false, false
 	n.forgetLink()
@@ -1220,6 +1224,11 @@ type Stats struct {
 	// babel.own.changed event of the change names the keys it added, not the
 	// routes it displaced.
 	RouteChanges uint64
+	// LogDropped counts the log lines dropped since the speaker started, each said while maxWaitingLines waited for a log that took none
+	LogDropped uint64
+	// PrefixesRefused counts the routes refused since the speaker started because the table held maxRouteKeys prefixes, and OriginsRefused those refused because the source table had no room for their origin
+	// the log warns of each at most once a refusalLogInterval
+	PrefixesRefused, OriginsRefused uint64
 }
 
 func (s *Speaker) Stats() Stats {
@@ -1227,9 +1236,12 @@ func (s *Speaker) Stats() Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stats := Stats{
-		Neighbors:    make([]NeighborStat, 0, len(s.neighbors)),
-		Originated:   len(s.originate),
-		RouteChanges: s.routeChanges,
+		Neighbors:       make([]NeighborStat, 0, len(s.neighbors)),
+		Originated:      len(s.originate),
+		RouteChanges:    s.routeChanges,
+		LogDropped:      s.log.refusedLines(),
+		PrefixesRefused: s.routes.refusedPrefixes,
+		OriginsRefused:  s.routes.refusedOrigins,
 	}
 	received := make(map[*neighborState]int, len(s.neighbors))
 	for _, entry := range s.routes.entries {

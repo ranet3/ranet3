@@ -73,6 +73,7 @@ func TestSpeakerRecordsANeighborLeavingWithItsSession(t *testing.T) {
 	if want := []string{up, asked, down, up, asked, down}; !slices.Equal(got, want) {
 		t.Errorf("a neighbor replaced and then closed recorded %q, want %q", got, want)
 	}
+	speaker.log.settle()
 	var lines []string
 	for line := range strings.Lines(said.String()) {
 		if strings.Contains(line, "msg=\"babel neighbor") {

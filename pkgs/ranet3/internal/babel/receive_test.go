@@ -109,6 +109,7 @@ func TestBadUpdatesAreSaidOncePerIntervalWithTheirCount(t *testing.T) {
 		speaker.handlePacketLocked(neighbor, neighbor.addr, packet, start.Add(at), nowMicros())
 	}
 	speaker.mu.Unlock()
+	speaker.log.settle()
 	if got, want := saidCounts(said.String(), "babel bad update", "ignored_since_last"), []string{"1", "6"}; !slices.Equal(got, want) {
 		t.Fatalf("four packets of two undecodable Updates each, the fourth past the interval, were said with counts %q, want %q, in\n%s", got, want, said.String())
 	}
@@ -146,6 +147,7 @@ func TestMalformedPacketsAreSaidOncePerIntervalWithTheirCount(t *testing.T) {
 			speaker.malformedLog.said = speaker.malformedLog.said.Add(-refusalLogInterval - time.Second)
 			speaker.mu.Unlock()
 			speaker.Receive(neighbor.peer, raw)
+			speaker.log.settle()
 			if got, want := saidCounts(said.String(), "babel dropped a malformed packet", "refused_since_last"), []string{"1", "3"}; !slices.Equal(got, want) {
 				t.Fatalf("three malformed packets back to back and a fourth past the interval were said with counts %q, want %q, in\n%s", got, want, said.String())
 			}

@@ -1047,6 +1047,10 @@ func TestMetricsExposesBabelAndSessionState(t *testing.T) {
 		"ranet3_babel_routes_originated 1",
 		fmt.Sprintf("ranet3_babel_routes_selected %d", stats.Selected),
 		fmt.Sprintf("ranet3_babel_route_changes_total %d", stats.RouteChanges),
+		// nothing here stalls the log or fills a table
+		"ranet3_babel_log_dropped_total 0",
+		"ranet3_babel_prefixes_refused_total 0",
+		"ranet3_babel_origins_refused_total 0",
 		// each refusal the hub counted is of an IKE_SA_INIT the full queue had no room for, so this cause's line carries the whole count
 		fmt.Sprintf(`ranet3_receive_refused_total{cause="unclaimed_full"} %d`, refused),
 		`ranet3_receive_refused_total{cause="unknown_esp"} 0`,

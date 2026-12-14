@@ -25,6 +25,14 @@ const defaultMargin = 4
 // a neighbor past a bound is refused for every update it repeats, and a spaced line says the bound still holds it without the refusals flooding the log
 const refusalLogInterval = time.Minute
 
+// maxWaitingLines bounds the log lines that wait while the log takes none, and as many more may be on their way to it
+// a line past it is dropped and counted, so a log that stalls costs lines rather than memory
+const maxWaitingLines = 1 << 12
+
+// logFlushWait is how long Run waits as it returns for the lines still waiting to be written, the last sessions' among them
+// a stop and a down wait for Run, so a log that stays stalled holds them this long at most, and a process that exits after it loses what still waits
+const logFlushWait = time.Second
+
 // maxTriggerPace is the longest triggerPace spaces two triggered updates to one neighbor
 const maxTriggerPace = time.Second
 
@@ -154,10 +162,9 @@ const (
 
 // routeLogInterval bounds how often a selection change is said out loud at
 // info. One neighbor alternating an update and a retraction for one prefix
-// drives a change per TLV, many to one packet, each a synchronous write on the
-// goroutine holding s.mu. Every change is still written at debug, where it
-// costs a level comparison unless somebody asked for it, and the info line
-// carries how many it stands for.
+// drives a change per TLV, many to one packet. Every change is still written
+// at debug, where it costs a level comparison unless somebody asked for it, and
+// the info line carries how many it stands for.
 //
 // Kept at or below a second so an operator watching a flapping mesh still sees
 // it move. TestSelectionChangesAreNotOneLogLineEach holds that bound.

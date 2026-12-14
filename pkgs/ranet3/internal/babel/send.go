@@ -160,7 +160,7 @@ func (s *Speaker) emitLocked(actions []sendAction) func() {
 			// finish with the packet before Send returns.
 			packet.place.OnFailure(s.noteLost(packet.neighbor, packet.undo))
 			if err := packet.place.Send(); err != nil {
-				slog.Warn("babel send failed", "err", err)
+				s.log.say(slog.LevelWarn, "babel send failed", "err", err)
 			}
 		}
 	}
@@ -189,7 +189,7 @@ func (s *Speaker) noteLost(n *neighborState, undo []tlvUndo) func(error) {
 			s.lostWoke = now
 		}
 		s.lostMu.Unlock()
-		slog.Debug("babel packet lost after it was queued", "err", err)
+		s.log.say(slog.LevelDebug, "babel packet lost after it was queued", "err", err)
 		if !soon {
 			s.wake()
 		}
@@ -286,13 +286,13 @@ func (s *Speaker) reserveTo(n *neighborState, destination netip.Addr, tlvs []Raw
 	reserved, err := n.peer.ReserveRawOrDrop(pkt, esp.NextHeaderIPv6)
 	switch {
 	case errors.Is(err, netstack.ErrSendQueueFull):
-		slog.Warn("babel packet dropped, peer send queue full", "peer", n.peer.ID, "tlvs", len(tlvs))
+		s.log.say(slog.LevelWarn, "babel packet dropped, peer send queue full", "peer", n.peer.ID, "tlvs", len(tlvs))
 		return nil
 	case err != nil:
-		slog.Warn("babel send failed", "peer", n.peer.ID, "err", err)
+		s.log.say(slog.LevelWarn, "babel send failed", "peer", n.peer.ID, "err", err)
 		return nil
 	default:
-		slog.Debug("babel queued packet", "peer", n.peer.ID, "tlvs", len(tlvs), "bytes", len(pkt))
+		s.log.say(slog.LevelDebug, "babel queued packet", "peer", n.peer.ID, "tlvs", len(tlvs), "bytes", len(pkt))
 		return reserved
 	}
 }

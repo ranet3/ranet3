@@ -2442,9 +2442,8 @@ func TestRepeatedWildcardRetractionsCostNothing(t *testing.T) {
 }
 
 // One neighbor alternating an update and a retraction for one prefix drives a
-// selection change per TLV, and sixty-six of those fit in one packet. Each was
-// a synchronous log write on the goroutine holding s.mu, the same shape as the
-// one fixed in the hub's receive loop one level out.
+// selection change per TLV, and sixty-six of those fit in one packet, which a
+// line each would fill the log with.
 func TestSelectionChangesAreNotOneLogLineEach(t *testing.T) {
 	var lines atomic.Int64
 	logtest.SetDefault(t, slog.New(slog.NewTextHandler(countingWriter{&lines}, nil)))
@@ -2465,6 +2464,7 @@ func TestSelectionChangesAreNotOneLogLineEach(t *testing.T) {
 		speaker.routes.update(neighbor, key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: metric},
 			time.Minute, now)
 	}
+	speaker.log.settle()
 	if got := lines.Load(); got != 1 {
 		t.Errorf("%d selection changes produced %d log lines, want the one the interval allows", flaps, got)
 	}
@@ -2485,6 +2485,7 @@ func TestSelectionChangesAreNotOneLogLineEach(t *testing.T) {
 	suppressed := speaker.routeLog.count
 	speaker.routes.update(neighbor, key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: 64},
 		time.Minute, now)
+	speaker.log.settle()
 	if got := said.String(); !strings.Contains(got, "changes_since_last="+strconv.Itoa(suppressed+1)) {
 		t.Errorf("the line after the interval reads %q, which does not stand for the %d changes before it",
 			strings.TrimSpace(got), suppressed+1)

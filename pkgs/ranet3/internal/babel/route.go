@@ -178,6 +178,10 @@ type routeTable struct {
 	held map[routeKey]struct{}
 
 	overfullWarning, originsWarning spacedLog
+	// refusedPrefixes and refusedOrigins count every refusal the two warnings speak for, see Stats.PrefixesRefused
+	refusedPrefixes, refusedOrigins uint64
+	// log is the queue the Speaker's lines leave through as well, so the lines of both keep one order
+	log *logQueue
 
 	// nextExpiryAt is the earliest route.expiresAt, route.refreshAt or end of a hold in the
 	// table, the deadline the run loop sleeps on, kept rather than recomputed
@@ -201,6 +205,7 @@ func newRouteTable(install func(key routeKey, sel routeSelection, previous *neig
 		advertisedUntil: make(map[routeKey]time.Time),
 		held:            make(map[routeKey]struct{}),
 		install:         install,
+		log:             &logQueue{},
 		forget:          func(routeKey, bool) {},
 		answers:         func(routeKey, [8]byte, uint16, time.Time) bool { return false },
 	}
@@ -887,15 +892,17 @@ func earlier(a, b time.Time) time.Time {
 func seqnoGT(a, b uint16) bool { return int16(a-b) > 0 }
 
 func (rt *routeTable) overfull(key routeKey, now time.Time) {
+	rt.refusedPrefixes++
 	if refused, ok := rt.overfullWarning.due(now, refusalLogInterval); ok {
-		slog.Warn("babel route table is full, refusing new prefixes",
+		rt.log.say(slog.LevelWarn, "babel route table is full, refusing new prefixes",
 			"limit", maxRouteKeys, "refused", key.dest, "refused_since_last", refused)
 	}
 }
 
 func (rt *routeTable) tooManyOrigins(key routeKey, routerID [8]byte, why string, limit int, now time.Time) {
+	rt.refusedOrigins++
 	if refused, ok := rt.originsWarning.due(now, refusalLogInterval); ok {
-		slog.Warn("babel is refusing a new origin: "+why,
+		rt.log.say(slog.LevelWarn, "babel is refusing a new origin: "+why,
 			"limit", limit, "prefix", key.dest, "refused", fmt.Sprintf("%x", routerID), "refused_since_last", refused)
 	}
 }

@@ -815,6 +815,7 @@ func TestRefusalsAreSaidOncePerIntervalWithTheirCount(t *testing.T) {
 			for i, at := range []time.Duration{0, refusalLogInterval / 2, refusalLogInterval + time.Second} {
 				test.rt.update(n, key, advertisement{routerID: [8]byte{byte(i + 1)}, seqno: 1, metric: 64}, time.Minute, start.Add(at))
 			}
+			test.rt.log.settle()
 			var counts []string
 			for line := range strings.Lines(said.String()) {
 				if strings.Contains(line, test.msg) {

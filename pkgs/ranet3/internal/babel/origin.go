@@ -103,7 +103,7 @@ func (s *Speaker) raiseSeqnoLocked(cause, peer string, attrs ...slog.Attr) {
 	if s.persist != nil && seqnoGT(s.originSeqno, s.seqnoLimit) {
 		limit := s.originSeqno + seqnoLimitAhead
 		if err := s.persist(Origin{RouterID: s.routerID, Limit: limit}); err != nil {
-			slog.Warn("babel seqno limit not saved, so a crash before the next save may restart this node at a seqno it has sent",
+			s.log.say(slog.LevelWarn, "babel seqno limit not saved, so a crash before the next save may restart this node at a seqno it has sent",
 				"limit", limit, "seqno", s.originSeqno, "err", err)
 			s.events.Emit("babel.state.unsaved", peer, slog.Int("limit", int(limit)), slog.Int("seqno", int(s.originSeqno)),
 				slog.String("err", err.Error()))
