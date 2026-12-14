@@ -121,7 +121,16 @@ type heldSource struct {
 // then waits until open is closed
 type orderStall struct{ entered, open chan struct{} }
 
-func (s *heldSource) Snapshot() []sadr.Route[*netstack.Peer] {
+func (s *heldSource) Snapshot() []sadr.Route[*netstack.Peer] { return s.read(s.RouteSource.Snapshot) }
+
+func (s *heldSource) SnapshotSourced(sourced []schema.Prefix) []sadr.Route[*netstack.Peer] {
+	return s.read(func() []sadr.Route[*netstack.Peer] {
+		return s.RouteSource.(meshkernel.InstalledSink).SnapshotSourced(sourced)
+	})
+}
+
+// read is the snapshot handed while held, or the one inner reads
+func (s *heldSource) read(inner func() []sadr.Route[*netstack.Peer]) []sadr.Route[*netstack.Peer] {
 	if stall := s.stall.Swap(nil); stall != nil {
 		close(stall.entered)
 		<-stall.open
@@ -129,7 +138,7 @@ func (s *heldSource) Snapshot() []sadr.Route[*netstack.Peer] {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.held.Load() {
-		s.last = s.RouteSource.Snapshot()
+		s.last = inner()
 	}
 	return s.last
 }

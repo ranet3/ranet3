@@ -190,16 +190,19 @@ func orderSentinel(peer *netstack.Peer) bool {
 }
 
 // orderRoutes is the routes a reconciler of an exit writes for the entries it
-// read, as internal/kernel's Promised names them. A hold goes where its
+// read, those of the sourced table for the destinations sourced among them, as
+// internal/kernel's Promised names them. That package's
+// TestPromisedNamesWhatAPassWritesForEachEntry holds Promised to what the
+// reconciler's own pass writes, which no run here does. A hold goes where its
 // entry's route would.
-func orderRoutes(read []sadr.Route[*netstack.Peer], overlay []schema.Prefix) map[meshkernel.Route]bool {
+func orderRoutes(read []sadr.Route[*netstack.Peer], overlay, sourced []schema.Prefix) map[meshkernel.Route]bool {
 	routes := map[meshkernel.Route]bool{}
 	for _, entry := range read {
 		hold := entry.Value == netstack.Unreachable
 		if hold {
 			entry.Value = &netstack.Peer{}
 		}
-		for _, route := range meshkernel.Promised([]sadr.Route[*netstack.Peer]{entry}, overlay) {
+		for _, route := range meshkernel.Promised([]sadr.Route[*netstack.Peer]{entry}, overlay, sourced) {
 			route.Unreachable = hold
 			routes[route] = true
 		}
@@ -230,20 +233,21 @@ const (
 )
 
 // The run is an exit with any subset of orderClasses, the empty one among
-// them. Its steps are changes to the mesh's table, reloads that move the
-// overlay, passes of the antispoof filter, and the two halves of a model
-// reconciler's pass, which reads the route source and then writes the
-// kernel's routes and tells the source what it left. A filter pass reads or
-// writes with a failure, a write that lands and fails, or a clean write, and
-// the table may change while it reads, an entry routed again as the pass its
-// removal woke reads among those changes. One step draws outright a LAN whose
-// route the kernel holds, removed and learned again from another node, and
-// another a LAN inside a none class, gone with its route, held over a failed
-// read with its hold written, its route's add refused, then its route written
-// and its delete refused. A third draws a LAN inside a none class handed to a
-// pass of the reconciler, removed, the sets written, and learned again before
-// that pass writes. The model reconciler's deletes or adds may be refused, or
-// its adds may land with an error.
+// them, which writes cap.table.sourced over the IPv6 class or not. Its steps
+// are changes to the mesh's table, reloads that move the overlay, passes of
+// the antispoof filter, and the two halves of a model reconciler's pass,
+// which reads the route source and then writes the kernel's routes and tells
+// the source what it left. A filter pass reads or writes with a failure, a
+// write that lands and fails, or a clean write, and the table may change
+// while it reads, an entry routed again as the pass its removal woke reads
+// among those changes. One step draws outright a LAN whose route the kernel
+// holds, removed and learned again from another node, and another a LAN
+// inside a none class, gone with its route, held over a failed read with its
+// hold written, its route's add refused, then its route written and its
+// delete refused. A third draws a LAN inside a none class handed to a pass of
+// the reconciler, removed, the sets written, and learned again before that
+// pass writes. The model reconciler's deletes or adds may be refused, or its
+// adds may land with an error.
 //
 // After each step and the moment each write of the sets lands, no address
 // outside both the overlay the sets were written under and the overlay now is
@@ -265,6 +269,10 @@ func TestRoutesNeverHandAnEntryTheHostsNoneSetsLetStrangersTo(t *testing.T) {
 		be := &orderFake{fakeBorder: &fakeBorder{}}
 		drawn := hegel.Draw(ht, pbt.Spanning(0, 1<<len(orderClasses)-1))
 		none := orderNone(drawn)
+		var sourced []schema.Prefix
+		if hegel.Draw(ht, pbt.Spanning(0, 1)) == 1 {
+			sourced = []schema.Prefix{orderClasses[3].From}
+		}
 		rt := borderRuntime(nil)
 		rt.Sets = orderSets(orderDrawn(drawn), table)
 		f := newBorderFilter(&egress.Border{Overlay: orderOverlay}, rt, be)
@@ -326,13 +334,13 @@ func TestRoutesNeverHandAnEntryTheHostsNoneSetsLetStrangersTo(t *testing.T) {
 		}
 		// snapshot is a reconciler's read of the source at the start of its pass
 		snapshot := func() string {
-			read = src.Snapshot()
+			read = src.SnapshotSourced(sourced)
 			return fmt.Sprintf("the reconciler read %d entries", len(read))
 		}
 		// write is the reconciler's writes for the snapshot it read, as the
 		// kernel takes them, and its report of what they left
 		write := func(outcome orderPassOutcome) string {
-			desired := orderRoutes(read, overlay)
+			desired := orderRoutes(read, overlay, sourced)
 			read = nil
 			// the pass's listing reads the kernel
 			left := maps.Clone(kernel)

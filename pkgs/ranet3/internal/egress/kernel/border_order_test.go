@@ -341,6 +341,47 @@ func TestPromiseOfASnapshotStandsUntilTheReconcilerReports(t *testing.T) {
 	}
 }
 
+// A LAN routed for one source alone that a snapshot handed keeps its addresses
+// out of the none sets until the reconciler reports where the pass writes the
+// sourced table for the LAN, though the LAN left the mesh's table. A pass
+// writes it nowhere else, so any other snapshot promises nothing for it.
+func TestPromiseOfASourcedLANStandsWhereThePassWritesTheSourcedTable(t *testing.T) {
+	source, lan := netip.MustParsePrefix("2001:db8:a::/48"), netip.MustParsePrefix("2001:db8:76:6::/64")
+	host := lan.Addr().Next()
+	for _, c := range []struct {
+		name    string
+		sourced []schema.Prefix
+		kept    bool
+	}{
+		{"no sourced table", nil, false},
+		{"another destination", []schema.Prefix{schema.MustPrefix("2001:db8:77::/48")}, false},
+		{"a destination around the LAN", []schema.Prefix{schema.MustPrefix("2001:db8:76::/48")}, true},
+		{"a destination inside the LAN", []schema.Prefix{schema.MustPrefix("2001:db8:76:6:1::/80")}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			table := netstack.NewRouteTable()
+			be := &fakeBorder{}
+			f := orderFilter(t, table, be, nil)
+			sink := f.Routes(table).(meshkernel.InstalledSink)
+			table.Set(source, lan, &netstack.Peer{ID: "example/router"})
+			orderPass(t, f, "routes")
+			if !hands(sink.SnapshotSourced(c.sourced), lan, false) {
+				t.Fatal("setup: after the pass that wrote the sets without the LAN the source holds it back")
+			}
+			table.Remove(source, lan)
+			orderPass(t, f, "routes")
+			if kept := !noneHolds(be, host); kept != c.kept {
+				t.Errorf("with the LAN gone from the table and its pass unreported the none set leaves %s out %v, want %v", host, kept, c.kept)
+			}
+			sink.Installed(nil)
+			orderPass(t, f, "kernel")
+			if !noneHolds(be, host) {
+				t.Errorf("after a report naming no route to the LAN the none set leaves %s out", host)
+			}
+		})
+	}
+}
+
 // A pass writes each family's none ranges into that family's set, and takes
 // out the addresses of a route the kernel holds and of a route the source
 // promised though the held route's addresses sort after the promised one's
