@@ -33,10 +33,17 @@ type sharer struct{ entry, node int32 }
 
 type indexedNode struct {
 	number    int32
-	key       DeviceVerifier
-	keys      map[DeviceAlgorithm]DeviceVerifier
+	key       *indexedKey
+	keys      map[DeviceAlgorithm]*indexedKey
 	targets   []Target
 	addresses []netip.Prefix
+}
+
+// indexedKey is one key of the document, which every record that enrolls it
+// points to.
+type indexedKey struct {
+	DeviceVerifier
+	shared bool
 }
 
 // Target names one peer endpoint and carries its address for dialing.
@@ -56,6 +63,21 @@ func NewIndex(document Document) (*Index, error) {
 	index := &Index{nodes: make(map[identity.Identity]indexedNode, len(document.Nodes)), order: make([]identity.Identity, 0, len(document.Nodes)), overlay: overlay, sharers: make(map[sharer]struct{})}
 	hosts := make(map[netip.Prefix]holding)
 	var sharedEntries int32
+	enrolled := make(map[string]*indexedKey)
+	enroll := func(text string) (*indexedKey, error) {
+		key, err := ParseNodeKey(text)
+		if err != nil {
+			return nil, err
+		}
+		// a record enrolls a key once, so a key met again is another record's too
+		if held, again := enrolled[string(key.DER)]; again {
+			held.shared = true
+			return held, nil
+		}
+		held := &indexedKey{DeviceVerifier: key.DeviceVerifier}
+		enrolled[string(key.DER)] = held
+		return held, nil
+	}
 	for number, node := range document.Nodes {
 		id, err := identity.Parse(node.Name)
 		if err != nil {
@@ -81,23 +103,23 @@ func NewIndex(document Document) (*Index, error) {
 			index.sharers[sharer{entry: held.number, node: entry.number}] = struct{}{}
 		}
 		if node.Key != nil {
-			key, err := ParseNodeKey(*node.Key)
+			key, err := enroll(*node.Key)
 			if err != nil {
 				return nil, fmt.Errorf("trust: index key of %s: %w", id, err)
 			}
-			entry.key = key.DeviceVerifier
+			entry.key = key
 		}
 		if len(node.Keys) != 0 {
-			entry.keys = make(map[DeviceAlgorithm]DeviceVerifier, len(node.Keys))
+			entry.keys = make(map[DeviceAlgorithm]*indexedKey, len(node.Keys))
 			for _, text := range node.Keys {
-				key, err := ParseNodeKey(text)
+				key, err := enroll(text)
 				if err != nil {
 					return nil, fmt.Errorf("trust: index key of %s: %w", id, err)
 				}
-				entry.keys[key.Algorithm] = key.DeviceVerifier
+				entry.keys[key.Algorithm] = key
 			}
 		}
-		if entry.key.Key != nil || len(entry.keys) != 0 {
+		if entry.key != nil || len(entry.keys) != 0 {
 			for _, endpoint := range node.Endpoints {
 				if endpoint.ID == nil {
 					continue
@@ -120,7 +142,7 @@ func NewIndex(document Document) (*Index, error) {
 // Keyless reports a named node with no raw key, including its endpoint names.
 func (x *Index) Keyless(id identity.Identity) bool {
 	node, ok := x.nodes[id.Node()]
-	return ok && node.key.Key == nil && len(node.keys) == 0
+	return ok && node.key == nil && len(node.keys) == 0
 }
 
 // Keys admits a node under every key it enrolls, one for each algorithm in the order of DeviceAlgorithm, and an endpoint only if it has an id
@@ -131,10 +153,10 @@ func (x *Index) Keys(id identity.Identity) ([]DeviceVerifier, error) {
 	}
 	var keys []DeviceVerifier
 	for _, algorithm := range []DeviceAlgorithm{Ed25519, MLDSA44, MLDSA65, MLDSA87} {
-		if node.key.Key != nil && node.key.Algorithm == algorithm {
-			keys = append(keys, node.key)
-		} else if key := node.keys[algorithm]; key.Key != nil {
-			keys = append(keys, key)
+		if node.key != nil && node.key.Algorithm == algorithm {
+			keys = append(keys, node.key.DeviceVerifier)
+		} else if key := node.keys[algorithm]; key != nil {
+			keys = append(keys, key.DeviceVerifier)
 		}
 	}
 	if len(keys) == 0 {
@@ -148,20 +170,39 @@ func (x *Index) Keys(id identity.Identity) ([]DeviceVerifier, error) {
 
 // Verifier returns the enrolled verifier for an algorithm and an admitted identity.
 func (x *Index) Verifier(id identity.Identity, algorithm DeviceAlgorithm) (DeviceVerifier, error) {
+	key, err := x.enrolled(id, algorithm)
+	if err != nil {
+		return DeviceVerifier{}, err
+	}
+	return key.DeviceVerifier, nil
+}
+
+// Exclusive reports whether no other record holds the key Verifier returns. It
+// fails where Verifier does, since a key that is not enrolled is not shared
+// either.
+func (x *Index) Exclusive(id identity.Identity, algorithm DeviceAlgorithm) (bool, error) {
+	key, err := x.enrolled(id, algorithm)
+	if err != nil {
+		return false, err
+	}
+	return !key.shared, nil
+}
+
+func (x *Index) enrolled(id identity.Identity, algorithm DeviceAlgorithm) (*indexedKey, error) {
 	node, ok := x.nodes[id.Node()]
 	if !ok {
-		return DeviceVerifier{}, fmt.Errorf("trust: %s is not in the document", id.Node())
+		return nil, fmt.Errorf("trust: %s is not in the document", id.Node())
 	}
 	if id != id.Node() && !slices.ContainsFunc(node.targets, func(target Target) bool { return target.ID == id }) {
-		return DeviceVerifier{}, fmt.Errorf("trust: node %s lists no endpoint %s", id.Node(), id)
+		return nil, fmt.Errorf("trust: node %s lists no endpoint %s", id.Node(), id)
 	}
-	if algorithm == Ed25519 && node.key.Key != nil {
+	if algorithm == Ed25519 && node.key != nil {
 		return node.key, nil
 	}
-	if key := node.keys[algorithm]; key.Key != nil {
+	if key := node.keys[algorithm]; key != nil {
 		return key, nil
 	}
-	return DeviceVerifier{}, fmt.Errorf("trust: node %s has no %s key", id.Node(), mustDeviceName(algorithm))
+	return nil, fmt.Errorf("trust: node %s has no %s key", id.Node(), mustDeviceName(algorithm))
 }
 
 // Targets returns a node's keyed, identified endpoints in document order, or

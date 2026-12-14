@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/identity"
@@ -79,6 +80,44 @@ func TestIndexSkipsKeylessAndUnidentifiedEndpoints(t *testing.T) {
 	}
 	if got := index.Nodes(); !reflect.DeepEqual(got, []identity.Identity{idle, live}) {
 		t.Fatalf("wrong node order %v", got)
+	}
+}
+
+func TestIndexExclusiveAnswersForEachKey(t *testing.T) {
+	ed := indexKey(t)
+	_, _, own := mldsaFixture(t, MLDSA87, 1)
+	a := "a"
+	index, err := NewIndex(Document{Nodes: []Node{
+		{Name: "example/mixed", Key: &ed, Keys: []string{own}, Endpoints: []Endpoint{{ID: &a, Family: "ip4", Port: 443}}},
+		{Name: "example/sibling", Keys: []string{ed}, Endpoints: []Endpoint{}},
+		{Name: "example/idle", Endpoints: []Endpoint{}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixed, sibling := identity.MustParse("example/mixed"), identity.MustParse("example/sibling")
+	for _, tc := range []struct {
+		id        identity.Identity
+		algorithm DeviceAlgorithm
+		exclusive bool
+		refusal   string
+	}{
+		{id: mixed, algorithm: Ed25519},
+		{id: sibling, algorithm: Ed25519},
+		{id: mixed, algorithm: MLDSA87, exclusive: true},
+		{id: mixed.At(a), algorithm: Ed25519},
+		{id: mixed.At(a), algorithm: MLDSA87, exclusive: true},
+		{id: mixed.At("b"), algorithm: MLDSA87, refusal: "lists no endpoint"},
+		{id: mixed, algorithm: MLDSA65, refusal: "has no mldsa65 key"},
+		{id: sibling, algorithm: MLDSA87, refusal: "has no mldsa87 key"},
+		{id: identity.MustParse("example/idle"), algorithm: Ed25519, refusal: "has no ed25519 key"},
+		{id: identity.MustParse("example/missing"), algorithm: Ed25519, refusal: "is not in the document"},
+	} {
+		exclusive, err := index.Exclusive(tc.id, tc.algorithm)
+		refused := err != nil && tc.refusal != "" && strings.Contains(err.Error(), tc.refusal)
+		if exclusive != tc.exclusive || refused != (tc.refusal != "") || (err != nil) != refused {
+			t.Errorf("%s key of %s is exclusive %v (%v), want %v and refusal %q", mustDeviceName(tc.algorithm), tc.id, exclusive, err, tc.exclusive, tc.refusal)
+		}
 	}
 }
 
