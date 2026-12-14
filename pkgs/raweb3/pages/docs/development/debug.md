@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-13
+updated: 2026-12-14
 order: 30
 ---
 
@@ -709,13 +709,14 @@ height and digest, with the previous digest where present. A recovery's
 `offered_digest` give the prior held and the offered heights and digests.
 `trust.refused` records the path, reason and verified-only offered height and
 digest, and held facts where present. With the reason `duplicate_overlay_host`
-it adds the address's `family`, `ipv4` or `ipv6`, and the nodes it is allocated
-to, the one the document lists first as `owner` and the next as `other`. A D24
-refusal adds floor, stored-height and file-mesh qualifiers when applicable and
-exactly one reset-readiness value. `trust.persistence_failed` names the store
-path, stage and an encoded array of compromised keys not persisted. It need not
-imply publication. The status and [trust order](../trust.md#order-and-refusals)
-describe their relation to the serving snapshot.
+it adds the `family` of the address or range, `ipv4` or `ipv6`, and two nodes it
+is allocated to, the first one the document lists as `owner` and the one whose
+entry is refused beside it as `other`. A D24 refusal adds floor, stored-height
+and file-mesh qualifiers when applicable and exactly one reset-readiness value.
+`trust.persistence_failed` names the store path, stage and an encoded array of
+compromised keys not persisted. It need not imply publication. The status and
+[trust order](../trust.md#order-and-refusals) describe their relation to the
+serving snapshot.
 
 `egress.pass`, `egress.ready` and `egress.refused` are recorded on Linux by the
 kernel exit and on macOS by the userspace exit, whose `egress.pass` carries

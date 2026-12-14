@@ -4,7 +4,7 @@
 title: "Trust document and keys"
 description: "The document naming who may join the mesh, and the key files nodes authenticate with."
 created: 2026-10-16
-updated: 2026-12-13
+updated: 2026-12-14
 order: 38
 ---
 
@@ -302,7 +302,7 @@ and these endpoints omit `id`, so they have no wire identity.
 | `key`       | Its Ed25519 public key as padded base64 DER SPKI, optional |
 | `keys`      | Additional typed public keys as padded base64 DER SPKI     |
 | `endpoints` | The node's endpoints, including ones no peer can dial      |
-| `addresses` | Its overlay host addresses, at most one a family, optional |
+| `addresses` | Its overlay addresses and ranges, any number, optional     |
 
 The top-level object has `nodes`, present even when empty, and an optional
 `overlay`, described under [host addresses](#host-addresses). Each node has a
@@ -384,53 +384,90 @@ The authority that signs membership also signs the optional `overlay` list and
 each node's optional `addresses`. `overlay` lists 1 to 131,072 canonical masked
 prefixes from which the mesh numbers its nodes, with no IPv4-mapped prefix and
 none written twice. Prefixes may overlap, and an address inside any of them is
-inside the overlay. Each address is an object containing exactly one `address`
-member, and a node's `addresses` lists one or two. An empty `overlay` or
-`addresses` array is refused, so a document that signs none leaves the member
-out. The order of both lists is kept in the signed document, as the order of
-nodes and endpoints is, so two orderings of one allocation are two snapshots
-with two digests. This canonical JSON line signs both fields:
+inside the overlay. A node's `addresses` lists any number of entries of either
+family in any mix, up to the
+[limit of the whole document](design/limits.md#configuration-bounds). An empty
+`overlay` or `addresses` array is refused, so a document that signs none leaves
+the member out. The order of both lists is kept in the signed document, as the
+order of nodes and endpoints is, so two orderings of one allocation are two
+snapshots with two digests.
+
+| Field     | Meaning                                                                  |
+| --------- | ------------------------------------------------------------------------ |
+| `address` | An address, or a masked prefix for a range of them                       |
+| `shared`  | `true` where other nodes may list the same entry, and left out otherwise |
+
+This canonical JSON line signs one address of each family for a node:
 
 ```text
 {"nodes":[{"addresses":[{"address":"192.0.2.10"},{"address":"2001:db8::10"}],"endpoints":[],"key":"MCowBQYDK2VwAyEAO2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik=","name":"example/gateway"},{"endpoints":[],"name":"example/my-laptop"}],"overlay":["192.0.2.0/24","2001:db8::/48"]}
 ```
 
-An address must be a canonical IP literal with no zone, port, prefix length or
-IPv4-mapped form. It must lie inside a signed overlay prefix of its family. A
-node has at most one address of each family. No address may be held by two
-nodes, including nodes of different organizations, and addresses without an
-overlay are refused. A duplicate-owner offer is refused as a whole, keeping any
-held snapshot. Where a held snapshot goes on serving, the `trust.refused` event
-names `duplicate_overlay_host`, the address family and both nodes, and the trust
-status shows the reason, with the family and both nodes in its JSON alone. A
-refused reload, and a start the offer stops, name the address and both nodes in
-their error.
+In this one the gateway holds a range and the laptop one address inside it, with
+the keys left out:
+
+```text
+{"nodes":[{"addresses":[{"address":"192.0.2.0/25"}],"endpoints":[],"name":"example/gateway"},{"addresses":[{"address":"192.0.2.10"}],"endpoints":[],"name":"example/my-laptop"}],"overlay":["192.0.2.0/24"]}
+```
+
+An address belongs to the node that lists the longest entry containing it, and
+to each node that lists that entry where it is shared, so `192.0.2.10` is the
+laptop's and the rest of `192.0.2.0/25` the gateway's. Here both nodes hold the
+same address:
+
+```text
+{"nodes":[{"addresses":[{"address":"2001:db8::53","shared":true}],"endpoints":[],"name":"example/gateway"},{"addresses":[{"address":"2001:db8::53","shared":true}],"endpoints":[],"name":"example/my-laptop"}],"overlay":["2001:db8::/48"]}
+```
+
+An address must be a canonical IP literal with no zone, port or IPv4-mapped
+form. A range must be a canonical masked prefix under the same rules, and one
+address is written without a prefix length. Each entry must lie whole inside one
+signed overlay prefix, and entries without an overlay are refused. Entries may
+lie inside each other, on one node or on several. One node may not list an entry
+twice. Two nodes may list the same entry, nodes of different organizations
+included, only where every node that lists it marks it shared. A `shared`
+written `false` is not canonical and is refused.
+
+An offer that gives one entry to two nodes without that mark on each is refused
+as a whole, keeping any held snapshot. Where a held snapshot goes on serving,
+the `trust.refused` event names `duplicate_overlay_host`, the address family and
+both nodes, and the trust status shows the reason, with the family and both
+nodes in its JSON alone. A refused reload, and a start the offer stops, name the
+address or range and both nodes in their error. An entry that one node lists
+twice has no second owner. The signing commands name the node and the entry, and
+a daemon refuses a file that holds one as `not verified`.
 
 A stored signer that is compromised (D24) or below `auth.floor` (D25) comes
 first in the [trust order](#order-and-refusals), and the event and the status
 then give that reason in place of the duplicate. At D24 the error of a refused
-reload still names the address and both nodes, and a start that goes on with the
+reload still names the entry and both nodes, and a start that goes on with the
 held snapshot names them nowhere. At D25 the error names the floor alone. A
 refusal that comes earlier still in that order, such as a configuration check
 that fails, hides the duplicate until it is repaired.
 
-An allocation attests an address only to an admitted keyed identity of its
-owner's node. Routes, reachability and a successful exchange do not grant
-ownership. Prefix admission remains separate work.
+An allocation attests an address only to an admitted keyed identity of a node
+the address belongs to. The entry of a node with no key still takes its
+addresses out of a range around it, so they are not attested to the range's
+node. Routes, reachability and a successful exchange do not grant ownership.
+Prefix admission remains separate work.
 
-Older daemons reject the new fields as unknown and retain their held snapshot.
-Before the authority signs an allocation, upgrade every daemon that reads the
-trust document or a `trust.store` written from it. A peer that runs other
-software and is only named in the document reads neither. Once a daemon has
-stored a snapshot with these fields, an older release cannot decode its
-`trust.store` and does not start, and its `trust reset` refuses that store too.
-Going back to an older release therefore takes one more document first. The
-authority signs a successor that leaves out `overlay` and every `addresses`,
-each daemon of this release takes it and writes its store anew, and an older
-release can read that store, with the compromised keys, the height and the mesh
-pin as they were. If the older release is installed already and does not start,
-install this one again, let it take the successor, and then go back. Only a node
-on which this release cannot run needs its store removed by hand, at the cost
+An older daemon refuses a document that holds what its release does not take, as
+a whole, and retains its held snapshot. A release from before these fields takes
+neither `overlay` nor `addresses`. A release with the rule of one address of
+each family for a node takes no second one, no range and no `shared`. Every node
+that reads the trust document, or a `trust.store` written from it, therefore
+needs a release that takes them before the authority signs the first document
+that uses them. A peer that runs other software and is only named in the
+document reads neither. Once a daemon has stored such a snapshot, an older
+release refuses its `trust.store` and does not start, and its `trust reset`
+refuses that store too. Going back to an older release therefore takes one more
+document first. The authority signs a successor that leaves out what the older
+release does not take, each daemon of this release takes it and writes its store
+anew, and the older release can read that store, with the compromised keys, the
+height and the mesh pin as they were. If the older release is installed already
+and does not start, install this one again, let it take the successor, and then
+go back. Only a node on which this release cannot run needs its store removed by
+hand, at the cost
 [R1.2](design/trust-residual-tradeoffs.md#r12-older-or-missing-stored-trust)
 gives: the list of compromised keys, the accepted height and the mesh pin.
 

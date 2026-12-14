@@ -4,7 +4,7 @@
 title: "Trust document residual tradeoffs"
 description: "Security and availability limits of signed membership, recovery and the store."
 created: 2026-11-28
-updated: 2026-12-11
+updated: 2026-12-14
 order: 15
 ---
 
@@ -32,10 +32,11 @@ particular memory budget. Two current measurements exist, with no bound
 asserted. `TestPeakMemory` records the isolated peak RSS of a process that
 builds the `trust.Index` of a signed file within 16 KiB of the 64 MiB limit, 140
 keyed nodes holding 4,576,752 identified endpoints. `TestHostMapMaxEntries`
-records the isolated peak RSS of a process that builds the `trust.Index` of the
-largest host allocation, two addresses on each of 131,072 nodes under two
-overlay prefixes. Isolated start-with-store and two-snapshot-reload peak RSS and
-heap measurements remain due. Sources: `pkgs/ranet3/trust/verify.go`,
+records the isolated peak RSS of a process that builds the `trust.Index` of
+262,144 overlay addresses, the most a document holds, for each of the three
+documents [limits](limits.md#configuration-bounds) gives. Isolated
+start-with-store and two-snapshot-reload peak RSS and heap measurements remain
+due. Sources: `pkgs/ranet3/trust/verify.go`,
 `pkgs/ranet3/trust/peak_memory_test.go`,
 `pkgs/ranet3/internal/client/truststate.go`,
 [limits](limits.md#configuration-bounds). Evidence: historical probe
@@ -152,7 +153,7 @@ A signed snapshot has no expiry: elapsed time alone does not stop its membership
 from serving. A compromised-key declaration does not expire after a month
 either, even if an offline node was expected back by then. The snapshot can
 allocate
-[one overlay host address per family per node](../trust.md#host-addresses). It
+[overlay addresses and ranges to each node](../trust.md#host-addresses). It
 grants no prefix admission. These choices preserve an offline node's chance to
 recover only when the declaration still reaches it, and leave stale-but-valid
 membership and prefix control as separate risks. Sources:

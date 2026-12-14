@@ -1814,7 +1814,8 @@ every setting. These bounds have consequences the ranges do not show:
 The signed trust file is at most 64 MiB, checked before reading the whole file.
 An authored canonical JSON document is at most 256 MiB for each signer, never
 the daemon's input. Each node, endpoint and overlay array holds at most 131,072
-entries, and a node at most two addresses. The stored image is capped at 64 MiB
+entries. All nodes of a document together hold at most 262,144 overlay addresses
+and ranges, and one node may hold them all. The stored image is capped at 64 MiB
 plus 192 KiB, room for a signed file at its limit with an ML-DSA-87 signer and
 64 ML-DSA-87 compromised keys. These are input bounds, not resident-memory
 limits.
@@ -1828,11 +1829,13 @@ small-device budget. Two current measurements exist, with no bound asserted.
 `TestPeakMemory` records the isolated peak RSS of a process that builds the
 `trust.Index` of a signed file within 16 KiB of the 64 MiB limit, 140 keyed
 nodes holding 4,576,752 identified endpoints. `TestHostMapMaxEntries` records
-the isolated peak RSS of a process that builds the `trust.Index` of the largest
-host allocation, two addresses on each of 131,072 nodes under two overlay
-prefixes. Isolated start-with-store and two-snapshot-reload peak RSS and heap
-measurements remain due. [Trust residual tradeoffs](trust-residual-tradeoffs.md)
-separates those estimates from the other availability and security risks.
+the isolated peak RSS of a process that builds the `trust.Index` of 262,144
+addresses under two overlay prefixes, for two addresses on each of 131,072
+nodes, for the same addresses marked shared, and for all of them on one node,
+which takes the least. Isolated start-with-store and two-snapshot-reload peak
+RSS and heap measurements remain due.
+[Trust residual tradeoffs](trust-residual-tradeoffs.md) separates those
+estimates from the other availability and security risks.
 
 For NAT traversal, see
 [protocol deviations](protocol-deviations.md#nat-traversal-and-ports).
