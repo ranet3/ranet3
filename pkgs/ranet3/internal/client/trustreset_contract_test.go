@@ -52,7 +52,17 @@ func TestTrustResetClosedPrewriteRefusals(t *testing.T) {
 			if err := os.WriteFile(f.cfg.Auth.Trust, f.first, 0600); err != nil {
 				t.Fatal(err)
 			}
-		}, "not verified"},
+		}, trustdoc.ErrSignature.Error()},
+		{"verified file breaks a rule", func(t *testing.T, f *localTrustFixture, _ *string) {
+			signed := signHostMutation(t, f.replacement, f.newPrivate, "example/gateway", "example-gateway")
+			if err := os.WriteFile(f.cfg.Auth.Trust, signed, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}, `trust: signed payload: trust: invalid canonical node name "example-gateway"`},
+		{"configured file unreadable", func(t *testing.T, f *localTrustFixture, _ *string) {
+			f.cfg.Auth.Trust = f.dir
+			writeConfig(t, f.configPath, f.cfg)
+		}, ""},
 		{"digest mismatch", func(_ *testing.T, f *localTrustFixture, digest *string) {
 			*digest = hex.EncodeToString(f.firstProof.Digest[:])
 		}, ""},
@@ -141,6 +151,8 @@ func TestTrustResetClosedPrewriteRefusals(t *testing.T) {
 			switch test.name {
 			case "step 1":
 				reason = "the configuration refuses the replacement: load step 1, config: parse " + f.configPath + ": yaml: unmarshal errors:\n  line 1: field unexpected not found in type config.Config"
+			case "configured file unreadable":
+				reason = "read " + f.dir + ": is a directory"
 			case "digest mismatch":
 				reason = f.cfg.Auth.Trust + " has digest " + hex.EncodeToString(f.newProof.Digest[:]) + ", not the one given"
 			case "signer outside own L":

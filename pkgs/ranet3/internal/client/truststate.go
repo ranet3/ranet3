@@ -423,14 +423,17 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 	}
 	eligible := eligibleAuthorities(keys, list)
 	var authenticated *trustdoc.Authenticated
-	var absent bool
-	body, readErr := readTrustBytes(cfg.Auth.Trust, trustdoc.MaxSignedBytes)
-	if readErr == nil {
-		if value, err := trustdoc.AuthenticateSignedFile(body, eligible); err == nil {
+	body, err := readTrustBytes(cfg.Auth.Trust, trustdoc.MaxSignedBytes)
+	if err == nil {
+		var value trustdoc.Authenticated
+		if value, err = trustdoc.AuthenticateSignedFile(body, eligible); err == nil {
 			authenticated = &value
 		}
-	} else {
-		absent = errors.Is(readErr, fs.ErrNotExist)
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		result.Failure = "configured file absent"
+	} else if err != nil {
+		result.Failure = err.Error()
 	}
 	var overlap error
 	if result.Held != nil {
@@ -445,7 +448,8 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 	if authenticated != nil && overlap == nil {
 		if verified, err := authenticated.Validate(); err == nil {
 			result.Offered = &TrustHeld{Signed: body, Verified: verified, ReadAt: time.Now().UTC()}
-		} else if errors.As(err, &result.duplicate) {
+		} else {
+			errors.As(err, &result.duplicate)
 			result.Failure = err.Error()
 		}
 	}
@@ -580,7 +584,7 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 		len(notPersisted(previous.List, previous.Marker)) != 0) {
 		previous.FailureStage = result.FailureStage
 	}
-	result.finishTrust(cfg.Auth.Trust, path, absent, floor, entryHeight, result.Held)
+	result.finishTrust(cfg.Auth.Trust, path, floor, entryHeight, result.Held)
 	result.keepConflict(dir, persistence)
 	result.Applies = result.Row != trustdoc.D15 && !rowRefuses(result.Row, start, result.Held, result.Offered, floor, entryHeight) ||
 		start && result.Row == trustdoc.D15 && result.CanFallback && result.Held != nil

@@ -19,6 +19,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/fxamacker/cbor/v2"
+
+	"ranet3.com/pkgs/ranet3/internal/client"
 	"ranet3.com/pkgs/ranet3/internal/statefile"
 	"ranet3.com/pkgs/ranet3/trust"
 )
@@ -580,6 +583,85 @@ func TestTrustSignChecksConfiguredAuthority(t *testing.T) {
 	}
 }
 
+// resignTrust signs the payload of file again with from replaced by to, as a signer that checks nothing would
+func resignTrust(t *testing.T, file []byte, private ed25519.PrivateKey, from, to string) []byte {
+	t.Helper()
+	var tagged cbor.RawTag
+	var envelope struct {
+		_                  struct{} `cbor:",toarray"`
+		Protected          []byte
+		Unprotected        map[int]int
+		Payload, Signature []byte
+	}
+	if err := cbor.Unmarshal(file, &tagged); err != nil {
+		t.Fatal(err)
+	}
+	if err := cbor.Unmarshal(tagged.Content, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if len(from) != len(to) || bytes.Count(envelope.Payload, []byte(from)) != 1 {
+		t.Fatalf("%q cannot stand in for %q", to, from)
+	}
+	envelope.Payload = bytes.Replace(envelope.Payload, []byte(from), []byte(to), 1)
+	structure, err := cbor.Marshal([]any{"Signature1", envelope.Protected, []byte{}, envelope.Payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope.Signature = ed25519.Sign(private, structure)
+	if tagged.Content, err = cbor.Marshal(envelope); err != nil {
+		t.Fatal(err)
+	}
+	signed, err := cbor.Marshal(tagged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signed
+}
+
+// show and verify give the text the daemon's load of the same file gives, whether the signature or a rule under it fails
+func TestTrustCommandsRefuseAsTheDaemonDoes(t *testing.T) {
+	dir := t.TempDir()
+	authorityPath, devicePath, trustPath := filepath.Join(dir, "authority.pem"), filepath.Join(dir, "device.pem"), filepath.Join(dir, "trust.cose")
+	private, authority := writeTrustTestKey(t, authorityPath, 0x61)
+	_, device := writeTrustTestKey(t, devicePath, 0x62)
+	local, peer := "0", "1"
+	valid, err := trust.SignPayload(trust.Payload{Height: 1, Mesh: trust.MeshID{6: 0x70, 8: 0x80}, Document: trust.Document{Nodes: []trust.Node{
+		{Name: "example/gateway", Key: &device, Endpoints: []trust.Endpoint{{ID: &peer, Family: "ip4", Port: 13000}}},
+		{Name: "example/local", Key: &device, Endpoints: []trust.Endpoint{{ID: &local, Family: "ip4", Port: 13000}}},
+	}}}, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := resignTrust(t, valid, private, "example/gateway", "example-gateway")
+	unsigned := bytes.Clone(broken)
+	unsigned[len(unsigned)-1] ^= 1
+	cfg, _ := nodeTrustConfig(t, devicePath, trustPath, "classical", authority)
+	for _, test := range []struct {
+		name string
+		file []byte
+		want string
+	}{
+		{"good signature", broken, `trust: signed payload: trust: invalid canonical node name "example-gateway"`},
+		{"bad signature", unsigned, trust.ErrSignature.Error()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := os.WriteFile(trustPath, test.file, 0600); err != nil {
+				t.Fatal(err)
+			}
+			start, err := client.LoadTrust(cfg, t.TempDir(), nil, nil, nil)
+			if err != nil || start.Applies || start.Failure != test.want {
+				t.Errorf("daemon: applies %t, %q, %v, want %q", start.Applies, start.Failure, err, test.want)
+			}
+			for _, verb := range []string{"show", "verify"} {
+				out, stderr, err := runTrustCommand("trust", verb, "--authority", authority, trustPath)
+				if err == nil || out != "" || stderr != trustPath+": "+test.want+"\n" {
+					t.Errorf("%s: stdout %q, stderr %q, error %v, want %q", verb, out, stderr, err, test.want)
+				}
+			}
+		})
+	}
+}
+
 func TestTrustReadRefusalClasses(t *testing.T) {
 	path, _ := trustVector(t)
 	for _, verb := range []string{"show", "verify"} {
@@ -596,31 +678,28 @@ func TestTrustReadRefusalClasses(t *testing.T) {
 	if err := os.WriteFile(path, file, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, test := range []struct{ verb, message string }{
-		{"show", ": bad signature, payload not decoded\n"},
-		{"verify", ": signature does not verify under the key given\n"},
-	} {
-		out, stderr, err := runTrustCommand("trust", test.verb, "--authority", vectorAuthority, path)
-		if err == nil || out != "" || stderr != path+test.message {
-			t.Fatalf("%s bad signature: stdout %q, stderr %q, error %v", test.verb, out, stderr, err)
+	for _, verb := range []string{"show", "verify"} {
+		out, stderr, err := runTrustCommand("trust", verb, "--authority", vectorAuthority, path)
+		if err == nil || out != "" || stderr != path+": trust: no authority key verifies the signature\n" {
+			t.Fatalf("%s bad signature: stdout %q, stderr %q, error %v", verb, out, stderr, err)
 		}
 	}
 	file[len(file)-1] ^= 1
+	// the signature of none of these was checked, so each is named alike
 	for _, test := range []struct {
 		name string
 		body []byte
-		want string
 	}{
-		{"CBOR map", []byte{0xa0}, ": malformed input: not a COSE_Sign1 under tag 18\n"},
-		{"JSON", []byte(`{"nodes":[]}`), ": malformed input: not a COSE_Sign1 under tag 18\n"},
-		{"empty", nil, ": malformed input: not a COSE_Sign1 under tag 18\n"},
-		{"tagged with no protected header", []byte{0xd2, 0x84, 0xa0}, ": malformed envelope\n"},
-		{"tagged with wrong protected header", []byte{0xd2, 0x84, 0x40}, ": malformed envelope\n"},
-		{"tagged with no unprotected header", append([]byte{0xd2, 0x84}, file[2:43]...), ": malformed envelope\n"},
-		{"tagged with no payload", append(append([]byte{0xd2, 0x84}, file[2:43]...), 0xa0, 0xa0), ": malformed envelope\n"},
-		{"tagged with no signature", file[:71], ": malformed envelope\n"},
-		{"tagged with truncated signature", file[:len(file)-1], ": malformed envelope\n"},
-		{"tagged with trailing bytes", append(append([]byte(nil), file...), 0), ": malformed envelope\n"},
+		{"CBOR map", []byte{0xa0}},
+		{"JSON", []byte(`{"nodes":[]}`)},
+		{"empty", nil},
+		{"tagged with no protected header", []byte{0xd2, 0x84, 0xa0}},
+		{"tagged with wrong protected header", []byte{0xd2, 0x84, 0x40}},
+		{"tagged with no unprotected header", append([]byte{0xd2, 0x84}, file[2:43]...)},
+		{"tagged with no payload", append(append([]byte{0xd2, 0x84}, file[2:43]...), 0xa0, 0xa0)},
+		{"tagged with no signature", file[:71]},
+		{"tagged with truncated signature", file[:len(file)-1]},
+		{"tagged with trailing bytes", append(append([]byte(nil), file...), 0)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if err := os.WriteFile(path, test.body, 0600); err != nil {
@@ -628,8 +707,8 @@ func TestTrustReadRefusalClasses(t *testing.T) {
 			}
 			for _, verb := range []string{"show", "verify"} {
 				out, stderr, err := runTrustCommand("trust", verb, "--authority", vectorAuthority, path)
-				if err == nil || out != "" || stderr != path+test.want {
-					t.Fatalf("%s: stdout %q, stderr %q, error %v, want %q", verb, out, stderr, err, path+test.want)
+				if want := path + ": " + trust.ErrEnvelope.Error() + "\n"; err == nil || out != "" || stderr != want {
+					t.Fatalf("%s: stdout %q, stderr %q, error %v, want %q", verb, out, stderr, err, want)
 				}
 			}
 		})

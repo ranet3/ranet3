@@ -39,7 +39,7 @@
     ]
   },
   "refused": {
-    "reason": "duplicate_overlay_host",
+    "reason": "trust: signed payload: trust: overlay address 192.0.2.10 is allocated to both \"example/gateway\" and \"example/my-laptop\"",
     "at": "2026-12-04T12:01:00Z",
     "held_height": 3,
     "held_digest": "0c0d",

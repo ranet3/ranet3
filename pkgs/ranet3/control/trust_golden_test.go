@@ -63,7 +63,7 @@ func TestTrustDuplicateRefusalRendersAsTheGoldenFiles(t *testing.T) {
 			Overlay: []string{"192.0.2.0/24", "2001:db8::/48"},
 		},
 		Refused: &TrustRefusalView{
-			Reason:     "duplicate_overlay_host",
+			Reason:     "trust: signed payload: trust: overlay address 192.0.2.10 is allocated to both \"example/gateway\" and \"example/my-laptop\"",
 			At:         "2026-12-04T12:01:00Z",
 			HeldHeight: &height,
 			HeldDigest: "0c0d",

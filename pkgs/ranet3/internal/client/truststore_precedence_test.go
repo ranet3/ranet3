@@ -38,7 +38,7 @@ func TestTrustStoredLExcludesAuthorityAfterEntryRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := LoadTrust(f.cfg, f.dir, first.Record, first.Prepared, nil)
-	if err != nil || result.Row != trustdoc.D13 || result.Offered != nil || result.Prepared != nil || result.Held != first.Prepared || len(result.Record.List) != 1 || result.Record.List[0].Floor != 1 || result.Refused == nil || result.Refused.Reason != "not verified" {
+	if err != nil || result.Row != trustdoc.D13 || result.Offered != nil || result.Prepared != nil || result.Held != first.Prepared || len(result.Record.List) != 1 || result.Record.List[0].Floor != 1 || result.Refused == nil || result.Refused.Reason != trustdoc.ErrSignature.Error() {
 		t.Fatalf("stored L must outlive removed E and exclude reintroduced K: %+v, %v", result, err)
 	}
 	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, before) {

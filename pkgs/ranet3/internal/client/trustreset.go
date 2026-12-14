@@ -92,18 +92,18 @@ func resetTrust(configPath, dir, digest string, replace func(string, []byte) err
 		return refuse("configured file absent")
 	}
 	if bodyErr != nil {
-		return refuse("not verified")
+		return refuse(bodyErr.Error())
 	}
 	authenticated, err := trustdoc.AuthenticateSignedFile(body, eligibleAuthorities(keys, candidate))
 	if err != nil {
-		return refuse("not verified")
+		return refuse(err.Error())
 	}
 	if err := trustdoc.CheckOverlap(keys, authenticated.Payload()); err != nil {
 		return step("6", err.Error())
 	}
 	verified, err := authenticated.Validate()
 	if err != nil {
-		return refuse("not verified")
+		return refuse(err.Error())
 	}
 	if !verified.Key.Meets(floor) {
 		return refuse(fmt.Sprintf("%s is signed by a %s key below the signature floor %s", cfg.Auth.Trust, verified.Key.Family(), floor))

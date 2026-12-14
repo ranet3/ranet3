@@ -28,25 +28,25 @@ func TestTrustClosedRowAttributes(t *testing.T) {
 	other := &TrustHeld{Verified: f.newProof}
 	other.Verified.Payload.Mesh[0] ^= 1
 	for _, test := range []struct {
-		name   string
-		row    trustdoc.Row
-		file   *TrustHeld
-		absent bool
-		want   map[string]string
+		name    string
+		row     trustdoc.Row
+		file    *TrustHeld
+		failure string
+		want    map[string]string
 	}{
-		{"older", trustdoc.D4, offered, false, addTrustAttrs(four, "reason", "older")},
-		{"conflict", trustdoc.D5, conflict, false, addTrustAttrs(conflictAttrs, "reason", "conflict")},
-		{"parent", trustdoc.D6, offered, false, addTrustAttrs(four, "reason", "parent")},
-		{"another mesh", trustdoc.D12, other, false, addTrustAttrs(four, "reason", "file of another mesh")},
-		{"retired older", trustdoc.D22, offered, false, addTrustAttrs(addTrustAttrs(four, "reason", "older"), "stored_signer_status", "signer not listed")},
-		{"retired parent", trustdoc.D23, offered, false, addTrustAttrs(addTrustAttrs(four, "reason", "parent"), "stored_signer_status", "signer not listed")},
-		{"not listed absent", trustdoc.D11, nil, true, map[string]string{"path": path, "reason": "configured file absent", "held_height": oldHeight, "held_digest": oldDigest, "stored_signer_status": "signer not listed"}},
-		{"listed unverified", trustdoc.D13, nil, false, map[string]string{"path": path, "reason": "not verified", "held_height": oldHeight, "held_digest": oldDigest}},
-		{"ordinary accepted", trustdoc.D7, offered, false, map[string]string{"path": path, "height": newHeight, "digest": newDigest, "previous": oldDigest}},
+		{"older", trustdoc.D4, offered, "", addTrustAttrs(four, "reason", "older")},
+		{"conflict", trustdoc.D5, conflict, "", addTrustAttrs(conflictAttrs, "reason", "conflict")},
+		{"parent", trustdoc.D6, offered, "", addTrustAttrs(four, "reason", "parent")},
+		{"another mesh", trustdoc.D12, other, "", addTrustAttrs(four, "reason", "file of another mesh")},
+		{"retired older", trustdoc.D22, offered, "", addTrustAttrs(addTrustAttrs(four, "reason", "older"), "stored_signer_status", "signer not listed")},
+		{"retired parent", trustdoc.D23, offered, "", addTrustAttrs(addTrustAttrs(four, "reason", "parent"), "stored_signer_status", "signer not listed")},
+		{"not listed absent", trustdoc.D11, nil, "configured file absent", map[string]string{"path": path, "reason": "configured file absent", "held_height": oldHeight, "held_digest": oldDigest, "stored_signer_status": "signer not listed"}},
+		{"listed unverified", trustdoc.D13, nil, trustdoc.ErrSignature.Error(), map[string]string{"path": path, "reason": trustdoc.ErrSignature.Error(), "held_height": oldHeight, "held_digest": oldDigest}},
+		{"ordinary accepted", trustdoc.D7, offered, "", map[string]string{"path": path, "height": newHeight, "digest": newDigest, "previous": oldDigest}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			result := TrustResult{Row: test.row, Held: held, Offered: test.file}
-			result.finishTrust(path, filepath.Join(f.dir, trustStoreName), test.absent, 0, 0, held)
+			result := TrustResult{Row: test.row, Held: held, Offered: test.file, Failure: test.failure}
+			result.finishTrust(path, filepath.Join(f.dir, trustStoreName), 0, 0, held)
 			if len(result.Events) != 1 || !equalTrustAttrs(result.Events[0].Attrs, test.want) {
 				t.Fatalf("row %s attributes %+v, want %+v", test.row, result.Events, test.want)
 			}
@@ -60,7 +60,7 @@ func TestTrustClosedRowAttributes(t *testing.T) {
 		})
 	}
 	first := TrustResult{Row: trustdoc.D2, Offered: held}
-	first.finishTrust(path, filepath.Join(f.dir, trustStoreName), false, 0, 0, nil)
+	first.finishTrust(path, filepath.Join(f.dir, trustStoreName), 0, 0, nil)
 	if len(first.Events) != 1 || !equalTrustAttrs(first.Events[0].Attrs, map[string]string{"path": path, "height": "1", "digest": oldDigest}) {
 		t.Fatalf("first acceptance: %+v", first.Events)
 	}
@@ -82,7 +82,7 @@ func TestTrustD24ClosedQualifiersAndReadiness(t *testing.T) {
 	offered.Verified.Payload.Mesh[0] ^= 1
 	result := TrustResult{Row: trustdoc.D24, Held: held, Offered: offered,
 		Record: &TrustRecord{Marker: &TrustMarker{Image: markerImage(held, nil), Synced: true}}}
-	result.finishTrust(f.cfg.Auth.Trust, filepath.Join(f.dir, trustStoreName), false, 0, 1, held)
+	result.finishTrust(f.cfg.Auth.Trust, filepath.Join(f.dir, trustStoreName), 0, 1, held)
 	want := map[string]string{
 		"path": f.cfg.Auth.Trust, "reason": "stored signer compromised",
 		"held_height": "1", "held_digest": hex.EncodeToString(f.firstProof.Digest[:]),
@@ -95,7 +95,7 @@ func TestTrustD24ClosedQualifiersAndReadiness(t *testing.T) {
 	}
 	result.Record.Marker.Synced = false
 	result.Events = nil
-	result.finishTrust(f.cfg.Auth.Trust, filepath.Join(f.dir, trustStoreName), false, 0, 1, held)
+	result.finishTrust(f.cfg.Auth.Trust, filepath.Join(f.dir, trustStoreName), 0, 1, held)
 	delete(want, "reset_ready")
 	want["reset_waits"] = "directory sync owed"
 	if len(result.Events) != 1 || !equalTrustAttrs(result.Events[0].Attrs, want) {

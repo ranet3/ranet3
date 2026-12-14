@@ -31,7 +31,7 @@ func heldAttrs(attrs map[string]string, prefix string, held *TrustHeld) {
 	attrs[prefix+"digest"] = hex.EncodeToString(held.Verified.Digest[:])
 }
 
-func (r *TrustResult) finishTrust(distributionPath, storePath string, absent bool, floor, entry uint64, before *TrustHeld) {
+func (r *TrustResult) finishTrust(distributionPath, storePath string, floor, entry uint64, before *TrustHeld) {
 	if r.Row == trustdoc.D24 && before != nil {
 		r.ResetReady, r.ResetWaits = trustReadiness(r.Record.Marker, before, r.NotPersisted)
 	}
@@ -90,19 +90,14 @@ func (r *TrustResult) finishTrust(distributionPath, storePath string, absent boo
 	case trustdoc.D26:
 		refused("signer below floor")
 	case trustdoc.D11, trustdoc.D13:
-		switch {
-		case absent:
-			refused("configured file absent")
-		case r.duplicate != nil:
+		refused(r.Failure)
+		if r.duplicate != nil {
 			attrs["family"] = "ipv6"
 			if r.duplicate.Entry.Addr().Is4() {
 				attrs["family"] = "ipv4"
 			}
 			attrs["owner"], attrs["other"] = r.duplicate.Owner, r.duplicate.Other
-			refused("duplicate_overlay_host")
 			r.Refused.Family, r.Refused.Owner, r.Refused.Other = attrs["family"], attrs["owner"], attrs["other"]
-		default:
-			refused("not verified")
 		}
 	case trustdoc.D24:
 		refused("stored signer compromised")

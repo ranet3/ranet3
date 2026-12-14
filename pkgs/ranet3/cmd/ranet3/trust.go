@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/spf13/cobra"
 
@@ -86,27 +85,12 @@ func (source *trustSource) keys(command *cobra.Command) ([]trust.AuthorityKey, e
 	return keys, nil
 }
 
-func trustVerified(path string, keys []trust.AuthorityKey, verb string) (trust.Verified, error) {
+func trustVerified(path string, keys []trust.AuthorityKey) (trust.Verified, error) {
 	verified, err := trust.ReadSignedFile(path, keys)
-	if err == nil {
-		return verified, nil
-	}
-	if errors.Is(err, trust.ErrSignature) {
-		switch verb {
-		case "show":
-			return trust.Verified{}, fmt.Errorf("%s: bad signature, payload not decoded", path)
-		case "verify":
-			return trust.Verified{}, fmt.Errorf("%s: signature does not verify under the key given", path)
-		}
-	}
-	var pathError *os.PathError
-	if errors.As(err, &pathError) {
+	if err != nil {
 		return trust.Verified{}, fmt.Errorf("%s: %w", path, err)
 	}
-	if errors.Is(err, trust.ErrNotSign1) {
-		return trust.Verified{}, fmt.Errorf("%s: malformed input: not a COSE_Sign1 under tag 18", path)
-	}
-	return trust.Verified{}, fmt.Errorf("%s: malformed envelope", path)
+	return verified, nil
 }
 
 func trustFacts(w io.Writer, verified trust.Verified, mesh, first bool) error {
@@ -168,7 +152,7 @@ func trustShowCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			verified, err := trustVerified(args[0], keys, "show")
+			verified, err := trustVerified(args[0], keys)
 			if err != nil {
 				return err
 			}
@@ -206,7 +190,7 @@ func trustVerifyCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			verified, err := trustVerified(args[0], keys, "verify")
+			verified, err := trustVerified(args[0], keys)
 			if err != nil {
 				return err
 			}

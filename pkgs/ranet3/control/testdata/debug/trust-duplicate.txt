@@ -6,4 +6,4 @@ Algorithm  Ed25519 (-19)
 Key        SHA256:AAAA
 Read at    2026-12-04T12:00:00Z
 Nodes      2 in 1 organizations, 0 sharing a key
-Refused    duplicate_overlay_host at 2026-12-04T12:01:00Z
+Refused    trust: signed payload: trust: overlay address 192.0.2.10 is allocated to both "example/gateway" and "example/my-laptop" at 2026-12-04T12:01:00Z

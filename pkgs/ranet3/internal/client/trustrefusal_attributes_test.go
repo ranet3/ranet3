@@ -261,6 +261,66 @@ func signHostMutation(t *testing.T, signed []byte, signer ed25519.PrivateKey, fr
 	return appendHostCBORBytes(appendHostCBORBytes(out, payload), ed25519.Sign(signer, structure))
 }
 
+// every surface of one reload gives one text, and a file whose signature does not verify gives no more than that
+func TestTrustReloadGivesOneReasonEverywhere(t *testing.T) {
+	f := localTrustFixtureOf(t)
+	first, keys, err := loadStartTrust(f.cfg, f.dir, syncedTrustStore)
+	if err != nil || first.Prepared == nil {
+		t.Fatalf("start: row %s, error %v", first.Row, err)
+	}
+	c := testClientOf(t, f.cfg, keys[0].Key.(ed25519.PrivateKey), first.Prepared.Verified.Payload.Document)
+	setSignedServing(c, f.cfg, f.dir, first)
+	original := c.index()
+	broken := signHostMutation(t, f.first, f.oldPrivate, "example/gateway", "example-gateway")
+	unsigned := bytes.Clone(broken)
+	unsigned[len(unsigned)-1] ^= 1
+	for _, tc := range []struct {
+		name string
+		file []byte
+		want string
+	}{
+		{"broken rule under a bad signature", unsigned, trustdoc.ErrSignature.Error()},
+		{"broken rule under a good signature", broken, `trust: signed payload: trust: invalid canonical node name "example-gateway"`},
+		{"cut off", broken[:len(broken)-1], trustdoc.ErrEnvelope.Error()},
+		{"absent", nil, "configured file absent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.file == nil {
+				if err := os.Remove(f.cfg.Auth.Trust); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(f.cfg.Auth.Trust, tc.file, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.ReloadFrom(f.configPath); err == nil || err.Error() != "trust: reload refused: D13: "+tc.want || c.index() != original {
+				t.Errorf("reload: %v, want %q and the index kept", err, tc.want)
+			}
+			if refused := recorded(c.events, "trust.refused"); len(refused) == 0 || refused[len(refused)-1].Attrs["reason"] != tc.want {
+				t.Errorf("events %+v, want the last to give %q", refused, tc.want)
+			}
+			status := c.Status().Trust
+			if status == nil || status.Refused == nil || status.Refused.Reason != tc.want || status.Refused.Height != nil || status.Refused.Digest != "" {
+				t.Errorf("status %+v, want %q and nothing of the offer", status, tc.want)
+			}
+		})
+	}
+}
+
+// The signer of the file is an authority key that the store lists as compromised, and no other authority key has its
+// algorithm, so the reason speaks of the eligible keys.
+func TestTrustFileOfCompromisedSignerHasNoEligibleKey(t *testing.T) {
+	f := localTrustFixtureOf(t)
+	otherPrivate, other := localMLDSAAuthority(t, trustdoc.MLDSA65, 0x77)
+	f.cfg.Auth.Authority = []string{base64.StdEncoding.EncodeToString(f.oldKey.DER), base64.StdEncoding.EncodeToString(other.DER)}
+	held, verified := signedBy(t, f.firstProof.Payload, otherPrivate, other)
+	f.writeStore(t, other, held, verified, []trustdoc.CompromisedKey{{Key: f.oldKey}})
+	const want = "trust: no authority key verifies the signature: no eligible authority key has the protected header's algorithm"
+	start, err := LoadTrust(f.cfg, f.dir, nil, nil, nil)
+	if err != nil || !start.Applies || start.Offered != nil || start.Failure != want {
+		t.Fatalf("start on a file of a compromised signer: row %s, applies %t, %q, %v, want %q", start.Row, start.Applies, start.Failure, err, want)
+	}
+}
+
 func TestTrustDuplicateHostRefusalKeepsHeldAcrossOrganizations(t *testing.T) {
 	for _, tc := range []struct {
 		family, held, taken string
@@ -297,14 +357,14 @@ func TestTrustDuplicateHostRefusalKeepsHeldAcrossOrganizations(t *testing.T) {
 				t.Fatalf("duplicate reload failure %q names neither the address nor both nodes", result.Failure)
 			}
 			want := map[string]string{
-				"path": f.cfg.Auth.Trust, "reason": "duplicate_overlay_host", "family": tc.family,
+				"path": f.cfg.Auth.Trust, "reason": "trust: signed payload: " + duplicate.Error(), "family": tc.family,
 				"owner": "org-c/node-3", "other": "org-d/node-4",
 				"held_height": "1", "held_digest": hex.EncodeToString(f.firstProof.Digest[:]),
 			}
 			status := result.Status(f.cfg)
 			if len(result.Events) != 1 || result.Events[0].Kind != "trust.refused" || !equalTrustAttrs(result.Events[0].Attrs, want) ||
-				result.Refused == nil || result.Refused.Reason != "duplicate_overlay_host" ||
-				status == nil || status.Refused == nil || status.Refused.Reason != "duplicate_overlay_host" ||
+				result.Refused == nil || result.Refused.Reason != want["reason"] || result.Failure != want["reason"] ||
+				status == nil || status.Refused == nil || status.Refused.Reason != want["reason"] ||
 				status.Refused.Family != tc.family || status.Refused.Owner != "org-c/node-3" || status.Refused.Other != "org-d/node-4" {
 				t.Fatalf("duplicate refusal: %+v, status %+v, want %+v", result.Events, status, want)
 			}
@@ -320,13 +380,13 @@ func TestTrustDuplicateHostRefusalKeepsHeldAcrossOrganizations(t *testing.T) {
 			if got, err := os.ReadFile(filepath.Join(f.dir, trustStoreName)); err != nil || !bytes.Equal(got, before) {
 				t.Fatalf("held store changed: %v", err)
 			}
-			// A different invalid document must retain the ordinary refusal.
+			// a check that names one node gives no second owner
 			notCanonical := signHostMutation(t, valid, f.newPrivate, "2001:db8::/48", "2001:DB8::/48")
 			if err := os.WriteFile(f.cfg.Auth.Trust, notCanonical, 0600); err != nil {
 				t.Fatal(err)
 			}
 			other, err := LoadTrust(f.cfg, f.dir, result.Record, result.Held, nil)
-			if err != nil || other.Row != trustdoc.D13 || other.Refused == nil || other.Refused.Reason != "not verified" {
+			if err != nil || other.Row != trustdoc.D13 || other.Refused == nil || other.Refused.Reason != `trust: signed payload: trust: overlay prefix "2001:DB8::/48" is not a canonical prefix` || other.Refused.Owner != "" {
 				t.Fatalf("unrelated validation failure: row %s refusal %+v, %v", other.Row, other.Refused, err)
 			}
 		})
@@ -408,7 +468,7 @@ func TestTrustEntryTwiceOnOneNodeIsNoDuplicateOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := LoadTrust(f.cfg, f.dir, first.Record, first.Held, nil)
-	if err != nil || result.Row != trustdoc.D13 || result.Refused == nil || result.Refused.Reason != "not verified" ||
+	if err != nil || result.Row != trustdoc.D13 || result.Refused == nil || result.Refused.Reason != refusal ||
 		result.Refused.Family != "" || result.Refused.Owner != "" || result.Refused.Other != "" {
 		t.Fatalf("entry listed twice: row %s, refusal %+v, %v", result.Row, result.Refused, err)
 	}
