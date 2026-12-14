@@ -411,7 +411,8 @@ accepts it.
 A verb can finish after its caller has gone. If the client loses the answer
 after sending the request, it warns that the daemon may have carried it out and
 does not retry. Check `ranet3 debug events --kind control.verb` before repeating
-the command. A verb still running has no result there yet.
+the command, with the same `--control` where the command had one. A verb still
+running has no result there yet.
 
 While the start waits for the key or the trust document, as
 [restarts and the network](service.md#restarts-and-the-network) describes, the

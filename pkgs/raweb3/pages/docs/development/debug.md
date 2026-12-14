@@ -680,7 +680,7 @@ connections to the reads.
 | `antispoof.held`                          | the route source held a learned route back, a hold in its place, as two passes in a row ended, or released it                                                                                                                                                                                                                                                                                                                                                     |
 | `antispoof.kept`                          | the sets left out the addresses of a route no learned entry asks for as two passes ended, or no longer left them out for it                                                                                                                                                                                                                                                                                                                                       |
 | `antispoof.pf`                            | on macOS, a pass took a new reference on pf where pf no longer listed the daemon's, turning pf back on where it was off                                                                                                                                                                                                                                                                                                                                           |
-| `discovery.changed`                       | discovery's enabled state or closed reason changed, as at `ranet3 down` and `ranet3 up` where `link.discover` is on                                                                                                                                                                                                                                                                                                                                               |
+| `discovery.changed`                       | discovery's enabled state or closed reason changed, as at `ranet3 down` and `ranet3 up` where `link.discover` is on, and at a reload that changes `link.discover` while the node is down                                                                                                                                                                                                                                                                          |
 | `discovery.learned`, `.expired`           | a live entry appeared or changed its address or port, or was removed by expiry, link change, trust change, disabling discovery or `ranet3 down`                                                                                                                                                                                                                                                                                                                   |
 | `discovery.sparse`                        | an eligible link entered or left sparse scheduling                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `discovery.skew`, `.refused`              | a received datagram was refused for its clock or another reason, at most 1 event per kind per link per 10 seconds, with a suppressed count per kind and the sender's clock ahead or behind                                                                                                                                                                                                                                                                        |
@@ -1210,12 +1210,14 @@ is the type of the ID this end sent. A strongSwan peer that `auth.aliases` names
 by an FQDN reads, for instance, `type=fqdn id=gw.example.net sent=fqdn`, as
 [the trust document](../trust.md#ids-on-the-wire) describes.
 
-An `ike.session.revoked` is recorded under the session's path before the session
-closes, so it comes before that session's `ike.session.ended`. Its `reason` is
-`handshake` where a handshake finished under a trust that no longer admits its
-peer, or `reload` where a reload's sweep closed a live session or ended one
-whose close was under way, so one reload can record more than one on one path.
-It carries the `peer`, the endpoint the peer authenticated as, such as
+An `ike.session.revoked` is recorded under the session's path before the node
+closes the session for it. Where the session held its path, its
+`ike.session.ended` comes after that. Only where the session was ending already,
+by itself or by a close under way, can the two come in either order. The event's
+`reason` is `handshake` where a handshake finished under a trust that no longer
+admits its peer, or `reload` where a reload's sweep closed a live session or
+ended one whose close was under way, so one reload can record more than one on
+one path. It carries the `peer`, the endpoint the peer authenticated as, such as
 `example/gateway:1`, the `endpoint` address the session sends to, such as
 `198.51.100.7:13000`, and the trust's refusal as `err`, such as
 `the trust document holds another key for example/gateway` when the
