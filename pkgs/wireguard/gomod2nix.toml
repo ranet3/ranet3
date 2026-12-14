@@ -2,12 +2,12 @@ schema = 3
 
 [mod]
 [mod.'golang.org/x/exp']
-version = 'v0.0.0-20261118215729-2791e4028fd4'
-hash = 'sha256-J5bbNDn9ATxwVnM/km9wHrAmYgNllJOnfE5vDrDV7MQ='
+version = 'v0.0.0-20261211212107-2c960c75c82f'
+hash = 'sha256-YUEG0BiZ6vxtX1rem/Pi/J2rWQi/MeoHSQVW/HsS8cQ='
 
 [mod.'golang.org/x/sys']
-version = 'v0.50.0'
-hash = 'sha256-3T1I5T5pgbQBxRhN9Q2Ajvsy1kJW9WM/uddR9cOUVNA='
+version = 'v0.51.0'
+hash = 'sha256-VwpekRCcFYNHyIV2SEU1sy4ws1DkDI19wj2zzkee6Sc='
 
 [mod.'golang.org/x/time']
 version = 'v0.16.0'

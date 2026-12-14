@@ -730,7 +730,7 @@ limitations under the License.
 
 ## golang.org/x/crypto
 
-golang.org/x/crypto v0.59.0, from `LICENSE`.
+golang.org/x/crypto v0.61.0, from `LICENSE`.
 
 ```
 Copyright 2009 The Go Authors.
@@ -764,7 +764,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## golang.org/x/exp
 
-golang.org/x/exp v0.0.0-20261118215729-2791e4028fd4, from `LICENSE`.
+golang.org/x/exp v0.0.0-20261211212107-2c960c75c82f, from `LICENSE`.
 
 ```
 Copyright 2009 The Go Authors.
@@ -798,7 +798,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## golang.org/x/net
 
-golang.org/x/net v0.63.0, from `LICENSE`.
+golang.org/x/net v0.65.0, from `LICENSE`.
 
 ```
 Copyright 2009 The Go Authors.
@@ -832,7 +832,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## golang.org/x/sys
 
-golang.org/x/sys v0.50.0, from `LICENSE`.
+golang.org/x/sys v0.51.0, from `LICENSE`.
 
 ```
 Copyright 2009 The Go Authors.
@@ -866,7 +866,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## golang.org/x/text
 
-golang.org/x/text v0.44.0, from `LICENSE`.
+golang.org/x/text v0.45.0, from `LICENSE`.
 
 ```
 Copyright 2009 The Go Authors.

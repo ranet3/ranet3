@@ -38,24 +38,24 @@ version = 'v3.0.6'
 hash = 'sha256-4XBaZyVp0pU1FzRY+M/juXISzENKJ+v189aVvU0mvqM='
 
 [mod.'golang.org/x/crypto']
-version = 'v0.59.0'
-hash = 'sha256-fV67qsYNvsuqUtB92wKlWxrmcKOcZBehfEtAX0k3JTQ='
+version = 'v0.61.0'
+hash = 'sha256-VVBxzXw1XWn4/DnX40pFzu9nOnY02Kji77yJ8M73PQA='
 
 [mod.'golang.org/x/exp']
-version = 'v0.0.0-20261118215729-2791e4028fd4'
-hash = 'sha256-J5bbNDn9ATxwVnM/km9wHrAmYgNllJOnfE5vDrDV7MQ='
+version = 'v0.0.0-20261211212107-2c960c75c82f'
+hash = 'sha256-YUEG0BiZ6vxtX1rem/Pi/J2rWQi/MeoHSQVW/HsS8cQ='
 
 [mod.'golang.org/x/net']
-version = 'v0.63.0'
-hash = 'sha256-CVMFUR5O5JBQEM78dg5gBubXIiseB55Yoy1OEutoU0I='
+version = 'v0.65.0'
+hash = 'sha256-4ExAxFF8Q/kKUc05FPRBy9I6O1SgojSi5qfrXAs+aSM='
 
 [mod.'golang.org/x/sys']
-version = 'v0.50.0'
-hash = 'sha256-3T1I5T5pgbQBxRhN9Q2Ajvsy1kJW9WM/uddR9cOUVNA='
+version = 'v0.51.0'
+hash = 'sha256-VwpekRCcFYNHyIV2SEU1sy4ws1DkDI19wj2zzkee6Sc='
 
 [mod.'golang.org/x/text']
-version = 'v0.44.0'
-hash = 'sha256-dTeEJZSwSLJ5jumnR+JjT4gSpXW6E22IxT0aCrcf2vQ='
+version = 'v0.45.0'
+hash = 'sha256-1HiaqQf9eLU4JZdFzwtRaMQXLYOp4aDmBu6r14ZUSZ4='
 
 [mod.'golang.org/x/time']
 version = 'v0.16.0'
