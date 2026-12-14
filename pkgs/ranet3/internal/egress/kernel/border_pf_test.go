@@ -508,7 +508,7 @@ func TestPfBorderLoadsNothingForASetItDoesNotHold(t *testing.T) {
 // a pass moved after the drops, an exemption's pass under the carve-out's
 // label it shares a link and a prefix with, which only the label tells apart,
 // a table holding another overlay, and the tables and the rules reading them
-// under the names an earlier filter gave them
+// under other names
 func TestPfBorderRewritesEveryAnchorThatReadsBackOtherwise(t *testing.T) {
 	for name, change := range map[string]func(p *fakePF){
 		"a rule of the same label that is not quick": func(p *fakePF) {
@@ -540,13 +540,13 @@ func TestPfBorderRewritesEveryAnchorThatReadsBackOtherwise(t *testing.T) {
 		"a table the filter does not write": func(p *fakePF) {
 			p.tables = append(p.tables, pf.Table{Name: "other", Const: true})
 		},
-		"the tables under the names an earlier filter gave them": func(p *fakePF) {
+		"the tables and the rules reading them under other names": func(p *fakePF) {
 			for i := range p.tables {
-				p.tables[i].Name = "ranet3_" + p.tables[i].Name
+				p.tables[i].Name = "other_" + p.tables[i].Name
 			}
 			for i := range p.rules {
 				if p.rules[i].Rule.From.Table != "" {
-					p.rules[i].Rule.From.Table = "ranet3_" + p.rules[i].Rule.From.Table
+					p.rules[i].Rule.From.Table = "other_" + p.rules[i].Rule.From.Table
 				}
 			}
 		},
