@@ -334,6 +334,54 @@ func TestSharedKeyOmission(t *testing.T) {
 	}
 }
 
+func TestSharedEd25519KeyBesideOwnMLDSAKey(t *testing.T) {
+	text := func(public any) string {
+		t.Helper()
+		der, err := x509.MarshalPKIXPublicKey(public)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(der)
+	}
+	own, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), bytes.Repeat([]byte{4}, mldsa.PrivateKeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, peerKey := text(lanKey(1).Public()), text(lanKey(2).Public())
+	index, err := trust.NewIndex(trust.Document{Nodes: []trust.Node{
+		{Name: lanSelf.String(), Key: &shared, Keys: []string{text(own.Public())}, Endpoints: []trust.Endpoint{}},
+		{Name: "example/sibling", Key: &shared, Endpoints: []trust.Endpoint{}},
+		{Name: lanPeer.String(), Key: &peerKey, Endpoints: []trust.Endpoint{}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exclusive, err := index.Exclusive(lanSelf, trust.MLDSA87); err != nil || !exclusive {
+		t.Fatalf("ML-DSA key is exclusive %v (%v), want the node's own", exclusive, err)
+	}
+	self, err := New(index, lanMesh(), lanSelf, lanKey(1))
+	if err != nil || self.Warning != "lan: local node shares its key, discovery is off" {
+		t.Fatalf("no local warning: %+v, %v", self, err)
+	}
+	if _, err := self.Send(Query, 500, lanOwn, netip.Addr{}, lanNow); err == nil {
+		t.Fatal("shared Ed25519 key sent discovery")
+	}
+	peer, err := New(index, lanMesh(), lanPeer, lanKey(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if peer.HasRecord(lanSelf) || !peer.HasRecord(lanPeer) {
+		t.Fatal("peer admitted the shared Ed25519 key or not its own")
+	}
+	packet, err := peer.Send(Query, 500, lanSource, netip.Addr{}, lanNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := self.Receive(lanNow, lanArrival(), packet[:]); v.Reason != Disabled {
+		t.Fatalf("shared Ed25519 key received discovery: %+v", v)
+	}
+}
+
 func TestRecordsOnlyEd25519(t *testing.T) {
 	text := func(public any) string {
 		t.Helper()

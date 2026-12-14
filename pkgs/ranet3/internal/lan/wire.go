@@ -172,24 +172,16 @@ func New(index *trust.Index, mesh trust.MeshID, self identity.Identity, key ed25
 	w := &Wire{self: self, key: key, mesh: mesh, verifySignature: ed25519.Verify,
 		verified: make(map[[DatagramSize]byte]verification), buckets: make(map[sourceKey]bucket), links: make(map[string]bucket)}
 	organization, _ := self.NodeParts()
-	counts := make(map[[32]byte]int)
 	for _, id := range index.Nodes() {
 		pub, ok := ed25519Key(index, id)
 		if !ok {
 			continue
 		}
-		var raw [32]byte
-		copy(raw[:], pub)
-		counts[raw]++
-	}
-	for _, id := range index.Nodes() {
-		pub, ok := ed25519Key(index, id)
-		if !ok {
-			continue
+		exclusive, err := index.Exclusive(id, trust.Ed25519)
+		if err != nil {
+			return nil, fmt.Errorf("lan: %w", err)
 		}
-		var raw [32]byte
-		copy(raw[:], pub)
-		if counts[raw] != 1 {
+		if !exclusive {
 			if id == self {
 				w.Warning = "lan: local node shares its key, discovery is off"
 			}
