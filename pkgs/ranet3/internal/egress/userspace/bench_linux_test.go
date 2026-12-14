@@ -237,7 +237,8 @@ func TestBenchOneFlowAtTheWindow(t *testing.T) {
 func TestBenchBytesPerConnection(t *testing.T) {
 	r, limits := benchRig(t)
 	server := r.listen(rigServer4.Addr(), benchPort+1, echoOnce)
-	flows := min(benchFlows, limits.Connections)
+	// one leaf address may hold half of the connections
+	flows := min(benchFlows, limits.Connections/2)
 	before := heap()
 	conns := make([]*net.TCPConn, 0, flows)
 	defer func() {
@@ -1033,6 +1034,10 @@ func TestBenchConnectionRate(t *testing.T) {
 					_, err = conn.Write(buf)
 					if err == nil {
 						_, err = io.ReadFull(conn, buf)
+					}
+					// read to the server's FIN, since a leaf that closes first has its own kernel hold the port in TIME_WAIT and refuse the next dial
+					if err == nil {
+						_, err = io.Copy(io.Discard, conn)
 					}
 					_ = conn.Close()
 					if err != nil {
