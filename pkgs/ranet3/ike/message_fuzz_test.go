@@ -6,7 +6,9 @@ package ike
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 	"testing"
+	"time"
 )
 
 func FuzzDecodeMessage(f *testing.F) {
@@ -23,11 +25,30 @@ func FuzzDecodeMessage(f *testing.F) {
 	trailing := append((&Message{Payloads: []RawPayload{{Type: PayloadNonce, Body: []byte{1}}}}).Encode(), 0)
 	binary.BigEndian.PutUint32(trailing[24:28], uint32(len(trailing)))
 	f.Add(trailing)
+	// an encrypted payload whole and in a fragment, under the key each input is opened with and under another
+	// then one too short for its IV and tag and one too short for its fragment's numbers
+	key, other := make([]byte, modelKeyLen), bytes.Repeat([]byte{1}, modelKeyLen)
+	for _, sealing := range [][]byte{key, other} {
+		sealed, err := encryptMessagePlaintextIV(modelSuite, sealing, Header{ExchangeType: IKE_AUTH}, nil, PayloadNone, []byte{0}, make([]byte, 8))
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(sealed)
+		piece, err := encryptFragmentIV(modelSuite, sealing, Header{ExchangeType: IKE_AUTH}, nil, PayloadNone, 1, 2, []byte{0}, make([]byte, 8))
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(piece)
+	}
+	f.Add((&Message{Payloads: []RawPayload{{Type: PayloadSKF, Body: make([]byte, 27)}}}).Encode())
+	f.Add((&Message{Payloads: []RawPayload{{Type: PayloadSKF, Body: []byte{0, 1, 0}}}}).Encode())
 
 	f.Fuzz(func(t *testing.T, wire []byte) {
 		if len(wire) > 2048 {
 			return
 		}
+		// without the room go leaves behind an input, reading past its end panics
+		wire = slices.Clip(wire)
 		message, err := DecodeMessage(wire)
 		if err != nil {
 			if message != nil {
@@ -63,6 +84,52 @@ func FuzzDecodeMessage(f *testing.F) {
 		}
 		if len(message.Payloads) > (len(wire)-HeaderLen)/genericPayloadHeaderLen {
 			t.Fatal("payload descriptors exceed wire headers")
+		}
+		// an input may be sealed under this key, and yields its whole content if it authenticates and nothing if it does not
+		first, plain, err := decryptMessagePlaintext(modelSuite, key, wire, message)
+		if err != nil && (first != PayloadNone || plain != nil) {
+			t.Fatalf("a message that does not authenticate yields payload type %d with %x", first, plain)
+		}
+		if err == nil {
+			// the IV is 8 octets and the tag 16, and the Fragment Number and Total Fragments ahead of them take 4
+			size := len(message.Payloads[len(message.Payloads)-1].Body) - 8 - 16
+			if fragment(message) {
+				size -= 4
+			}
+			if first != PayloadType(wire[message.skHeaderOffset]) || len(plain) != size {
+				t.Fatalf("a message of %d octets of content yields payload type %d with %x", size, first, plain)
+			}
+		}
+		if fragment(message) {
+			var q reassembly
+			if opened, limit := q.take(modelSuite, key, wire, message, time.Now()); err != nil && (opened != nil || limit != nil || q.chunks != nil) {
+				t.Fatalf("a fragment that does not authenticate left %d in the queue, %v", len(q.chunks), limit)
+			}
+		}
+		// a message sealed under another key never authenticates, whatever it carries
+		sealed, err := encryptMessagePlaintextIV(modelSuite, other, message.Header, nil, PayloadNone, wire, make([]byte, 8))
+		if err != nil {
+			t.Fatal(err)
+		}
+		piece, err := encryptFragmentIV(modelSuite, other, message.Header, nil, PayloadNone, 1, 2, wire, make([]byte, 8))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range [][]byte{sealed, piece} {
+			foreign, err := DecodeMessage(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, plain, err := decryptMessagePlaintext(modelSuite, key, raw, foreign); err == nil || plain != nil {
+				t.Fatalf("opened a message of another key to %x", plain)
+			}
+			if !fragment(foreign) {
+				continue
+			}
+			var q reassembly
+			if opened, err := q.take(modelSuite, key, raw, foreign, time.Now()); opened != nil || err != nil || q.chunks != nil {
+				t.Fatalf("a fragment of another key left %d in the queue, %v", len(q.chunks), err)
+			}
 		}
 		encoded := message.Encode()
 		again, err := DecodeMessage(encoded)
