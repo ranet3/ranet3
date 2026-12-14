@@ -46,13 +46,11 @@ closes.
 
 At startup and reload, the daemon reads one ordered trust load before using the
 membership. It verifies the configured file under eligible `auth.authority` keys
-before decoding its payload. The signed file is not a `registry.json` reader,
-and neither the old unsigned format nor a stored-file migration is accepted. The
-first verified snapshot pins the mesh. Later membership must name that mesh. The
-accepted snapshot and its verifying signer are stored with the list of
-compromised authority keys in `<state dir>/trust.store`. The daemon serves one
-published, immutable held snapshot. A refused or equal offered file never
-replaces its held document.
+before decoding its payload. The first verified snapshot pins the mesh. Later
+membership must name that mesh. The accepted snapshot and its verifying signer
+are stored with the list of compromised authority keys in
+`<state dir>/trust.store`. The daemon serves one published, immutable held
+snapshot. A refused or equal offered file never replaces its held document.
 
 The [signed trust commands](cli.md#signed-trust-commands) inspect or produce
 files without contacting the daemon. `trust show` and `trust verify`
@@ -318,9 +316,9 @@ and only while that peering continues. When it ends, give those nodes distinct
 device keys. This is a wire-compatibility deviation, not an organization record
 or a flag. A key cannot be shared across organizations. The responder refuses an
 initiator claiming its own node even when the key is shared. The `ranet3 status`
-output counts every node record whose legacy `key` appears in more than 1
-record. A node without any key cannot authenticate. A node's full name follows
-[configuration](configuration.md#names).
+output counts every node record that holds a key another record holds too, in
+`key` or in `keys`. A node without any key cannot authenticate. A node's full
+name follows [configuration](configuration.md#names).
 
 The organization and common name each take 1 to 64 characters. An endpoint
 serial takes 1 to 64 PrintableString characters. Values outside these bounds are
@@ -451,25 +449,8 @@ addresses out of a range around it, so they are not attested to the range's
 node. Routes, reachability and a successful exchange do not grant ownership.
 Prefix admission remains separate work.
 
-An older daemon refuses a document that holds what its release does not take, as
-a whole, and retains its held snapshot. A release from before these fields takes
-neither `overlay` nor `addresses`. A release with the rule of one address of
-each family for a node takes no second one, no range and no `shared`. Every node
-that reads the trust document, or a `trust.store` written from it, therefore
-needs a release that takes them before the authority signs the first document
-that uses them. A peer that runs other software and is only named in the
-document reads neither. Once a daemon has stored such a snapshot, an older
-release refuses its `trust.store` and does not start, and its `trust reset`
-refuses that store too. Going back to an older release therefore takes one more
-document first. The authority signs a successor that leaves out what the older
-release does not take, each daemon of this release takes it and writes its store
-anew, and the older release can read that store, with the compromised keys, the
-height and the mesh pin as they were. If the older release is installed already
-and does not start, install this one again, let it take the successor, and then
-go back. Only a node on which this release cannot run needs its store removed by
-hand, at the cost
-[R1.2](design/trust-residual-tradeoffs.md#r12-older-or-missing-stored-trust)
-gives: the list of compromised keys, the accepted height and the mesh pin.
+A daemon refuses a document that holds a member it does not know, as a whole,
+and retains its held snapshot.
 
 ## What is refused
 
@@ -479,8 +460,8 @@ endpoint violates the field rules above. Node names must be canonical and unique
 under ASCII case folding. An endpoint's `id` must be a PrintableString and
 unique within its node under ASCII case folding. Every key must be canonical
 padded base64 DER SPKI for a valid Ed25519 point or one of the three ML-DSA
-parameter sets. The legacy `key` is Ed25519 only. Ports must be between 1 and
-65535. A literal address must be canonical and match its endpoint's family.
+parameter sets. A `key` is Ed25519 only. Ports must be between 1 and 65535. A
+literal address must be canonical and match its endpoint's family.
 
 The running daemon also refuses to start without an eligible authority, a
 verified snapshot or a local identity the selected snapshot admits. It refuses
@@ -673,11 +654,11 @@ names that endpoint by several IDs.
 ## Key files
 
 `auth.keys` is a nonempty list of PKCS8 PEM private key files, one file for each
-distinct algorithm. Ed25519 matches the legacy `key` or an entry of `keys`. An
-ML-DSA-44, -65 or -87 seed-form key matches an entry of `keys` with the same
-algorithm. Expanded-only and seed-plus-expanded ML-DSA files are refused. Each
-file has one PEM `PRIVATE KEY` block and is bounded to 65536 bytes. IKE signs
-its AUTH payload with the key of the first algorithm of
+distinct algorithm. Ed25519 matches `key` or an entry of `keys`. An ML-DSA-44,
+-65 or -87 seed-form key matches an entry of `keys` with the same algorithm.
+Expanded-only and seed-plus-expanded ML-DSA files are refused. Each file has one
+PEM `PRIVATE KEY` block and is bounded to 65536 bytes. IKE signs its AUTH
+payload with the key of the first algorithm of
 [`cap.crypto.ike.sig`](configuration-reference.md#capcryptoike) that the peer's
 record also enrolls, and verifies the peer's AUTH with the key of its record of
 the algorithm that AUTH names. The list holds Ed25519 alone by default, so an
@@ -757,12 +738,8 @@ ranet3 trust sign document.json --mesh example --key authority.pem --previous tr
 ranet3 trust verify trust-2.cose --authority "$(cat authority.pub)"
 ```
 
-The `auth.keys` configuration and the binary must move together. Older binaries
-refuse `auth.keys`, and newer binaries refuse `auth.key`. Older trust decoders
-refuse a snapshot using the `keys` member, including its CBOR map key 5, so do
-not publish one until every reader is upgraded. Enrollment alone does not rotate
-a running node's key material: a reload adding or removing a local key is
-refused and needs a restart.
+Enrollment alone does not rotate a running node's key material: a reload adding
+or removing a local key is refused and needs a restart.
 
 ## Keep it private
 

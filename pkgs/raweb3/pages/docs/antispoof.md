@@ -4,7 +4,7 @@
 title: "The antispoof filter"
 description: "Dropping a mesh source that arrives from outside the mesh, carving an interface's own network out of the overlay, exempting what the operator names, and letting into the mesh only what this node owns."
 created: 2026-10-19
-updated: 2026-12-10
+updated: 2026-12-14
 order: 55
 ---
 
@@ -708,9 +708,7 @@ loads the anchor whole in 1 transaction, which replaces every ruleset it holds
 and leaves it as it was where pfctl refuses the text, then `-t <table> -T kill`
 removes each table of the anchor the load does not define, which that
 transaction keeps, by the whole name pf holds, a tab or a newline in it
-included. So go `<ranet3_overlay>` and `<ranet3_carved>`, the tables an earlier
-version held the overlay and the carved prefixes in, at the first pass.
-`pfctl -a com.apple/ranet3 -T load -f -` loads its tables alone in 1
+included. `pfctl -a com.apple/ranet3 -T load -f -` loads its tables alone in 1
 transaction, which keeps the rules and their counters, when only the carved sets
 move. Each pass reads the anchor back with `-sr -vv` for its filter rules,
 `-s nat` for its nat, binat and rdr rules, `-s dummynet`, `-s Tables -vv` and

@@ -1046,17 +1046,6 @@ flow of the other that no chain translates gets the kernel's null binding, which
 changes no address, and its port only where 2 flows would share a tuple, as on
 any host with a NAT chain in that family.
 
-An older RANet3 wrote the translator's chains in the tables `ip ranet3` and
-`ip6 ranet3`, and the kill switch's in `inet ranet3_fallback`. Its clean stop
-withdraws them, so they outlive an upgrade only where the older daemon was
-killed or crashed, and the kill switch's also where it stopped for the mesh's
-failure. No later instance writes or removes them. The old nat chain at priority
-99 shows as a conflict in `status` on an exit that translates its family, while
-the old forward chain and kill switch go on refusing and dropping by the
-configuration they were written for. Delete them with
-`nft delete table ip ranet3`, `nft delete table ip6 ranet3` and
-`nft delete table inet ranet3_fallback`, or reboot.
-
 #### What goes of another writer's
 
 A writer's rewrite and its withdrawal empty or delete chains of its own. A rule

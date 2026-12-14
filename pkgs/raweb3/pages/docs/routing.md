@@ -828,12 +828,12 @@ visible as an unverified status instead of claiming that protection ended. This
 policy applies only to the named D and the supported sources, not to arbitrary
 destinations or non-Linux hosts.
 
-Routed protected delivery is refused in this release. A main route inside D, or
-a route to a sub-LAN inside a supported source, that names a router meets the
-check's drop for forwarded packets and host output alike, and no route read or
-configuration grants it. This stays until the coordinated managed control-plane
-design, or until a real supported deployment regresses and needs a minimal local
-remedy. `status --long` shows each such answer as
+Routed protected delivery is refused. A main route inside D, or a route to a
+sub-LAN inside a supported source, that names a router meets the check's drop
+for forwarded packets and host output alike, and no route read or configuration
+grants it. This stays until the coordinated managed control-plane design, or
+until a real supported deployment regresses and needs a minimal local remedy.
+`status --long` shows each such answer as
 `Sourced: D from S refused, protection true, main P protocol N`, where P is
 main's winning route through the router, and the line
 `Sourced: forward refusal held, L lines, N packets refused` counts the packets

@@ -29,7 +29,8 @@ A binary run with these capabilities instead of root also needs a state
 directory it can write. The daemon refuses to start when it cannot create or
 read that directory. It is `/var/lib/ranet3` on Linux and `/var/db/ranet3` on
 macOS, unless `--state-dir` names another. Failure to bind the literal default
-control socket path warns but does not itself stop startup. The
+control socket path warns but does not itself stop startup, since a node carries
+traffic without its diagnostics. The
 [control socket binding rules](control-socket.md#who-owns-the-path) describe
 explicit paths and what happens when another daemon owns the default path.
 

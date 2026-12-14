@@ -127,8 +127,8 @@ The duration flags take the
   The default is the verb timeout for POST and the read timeout otherwise.
   `--timeout` overrides it for the exchange with the daemon, a stream included.
   The wait for standard input takes none of that time. The command reaches a
-  path no command covers yet, or a daemon of another revision. Its completion
-  offers GET, HEAD and POST, then every control and debug path.
+  path no command covers. Its completion offers GET, HEAD and POST, then every
+  control and debug path.
 - `debug runtime` is the daemon's process: its version and revision, the Go
   version, GOMAXPROCS and the CPUs, goroutines, the OS threads the runtime has
   started, open descriptors against `RLIMIT_NOFILE`, the heap and the collector,

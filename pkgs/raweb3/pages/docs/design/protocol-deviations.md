@@ -3329,23 +3329,21 @@ The exit relays no error whose offender is an address
 router on the uplink answers from, or a loopback or unspecified one, among
 others. The mesh drops a packet from such a source wherever it meets one, and
 the exit restates no error from the node's own answer source, which carries the
-exit's own answers alone. Such an error used to cross a session to the leaf's
-node, which dropped it, so the leaf learned nothing of it then either. What a
-leaf gets for each: a TCP dial is reset, which the exit's stack withheld before,
-since the relayed error counted as sent, so the leaf reads a refused connection,
-not the unreachable. For a UDP Packet Too Big on Linux, the exit's socket takes
-the router's MTU into its path MTU, and the exit asks its mesh for its own
-Packet Too Big at that MTU for the leaf's next datagram past the path's MTU that
-may not be fragmented, one with DF set or an IPv6 one the leaf did not cut,
-whose write fails with `EMSGSIZE`. A datagram the exit may fragment, an IPv4 one
-with DF clear or one its stack reassembled, draws no answer and arrives whole,
-cut by the exit's socket. On macOS, where XNU supplies the lower IPv6 socket
-path MTU, the exit answers a datagram between that MTU and the interface MTU
-with Packet Too Big at the socket MTU, instead of counting it as `udp unsent`
-with no answer (`pkgs/ranet3/internal/egress/userspace/udp.go:826-833`). IPv4
-still uses the route's interface MTU. Every other error from such an offender,
-Destination Unreachable, Time Exceeded and Parameter Problem in both families
-and an ICMPv6 error of a type RFC 4443 does not name among them, is lost.
+exit's own answers alone. What a leaf gets for each: a TCP dial is reset, so the
+leaf reads a refused connection, not the unreachable. For a UDP Packet Too Big
+on Linux, the exit's socket takes the router's MTU into its path MTU, and the
+exit asks its mesh for its own Packet Too Big at that MTU for the leaf's next
+datagram past the path's MTU that may not be fragmented, one with DF set or an
+IPv6 one the leaf did not cut, whose write fails with `EMSGSIZE`. A datagram the
+exit may fragment, an IPv4 one with DF clear or one its stack reassembled, draws
+no answer and arrives whole, cut by the exit's socket. On macOS, where XNU
+supplies the lower IPv6 socket path MTU, the exit answers a datagram between
+that MTU and the interface MTU with Packet Too Big at the socket MTU, instead of
+counting it as `udp unsent` with no answer
+(`pkgs/ranet3/internal/egress/userspace/udp.go:826-833`). IPv4 still uses the
+route's interface MTU. Every other error from such an offender, Destination
+Unreachable, Time Exceeded and Parameter Problem in both families and an ICMPv6
+error of a type RFC 4443 does not name among them, is lost.
 
 The leaf's socket is told of the relayed error, since Linux's UDP finds the
 socket an error is about by the quote's addresses and ports alone

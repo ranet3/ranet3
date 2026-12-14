@@ -134,16 +134,15 @@ semantics and local signed-input assertions. No live activation result.
 
 Contract: TD:471,616.
 
-## R1.8: unreadable store and layout changes
+## R1.8: unreadable store
 
-An unreadable or unsupported-layout store refuses start and remains byte for
-byte unchanged. There is no compatibility reader, version discriminator or
-stored-format migration. The refusal preserves existing trust facts instead of
-silently starting fresh, but a binary unable to read the stored layout cannot
-start from it. Losing the store separately loses its pin, accepted height and
-compromised-key list. Sources: `pkgs/ranet3/internal/client/truststate.go`,
+An unreadable store refuses start and remains byte for byte unchanged. The
+refusal preserves existing trust facts instead of silently starting fresh, but
+the daemon cannot start from it. Losing the store separately loses its pin,
+accepted height and compromised-key list. Sources:
+`pkgs/ranet3/internal/client/truststate.go`,
 [trust order](../trust.md#order-and-refusals). Evidence: D14 source contract and
-isolated byte-preservation checks, not an upgrade or rollback procedure.
+isolated byte-preservation checks.
 
 Contract: TD:473,610-611.
 
@@ -173,8 +172,7 @@ lowered. Snapshot rollback stays covered by the height, previous digest, order
 and compromised-key checks, so an older snapshot does not become current. The
 local configuration is not signed, and no local check tells a replayed
 configuration from an intended one. An authenticated monotonic configuration
-source could address this for managed deployments, and none exists. With no new
-store member, an older binary reads the store as before. Sources:
+source could address this for managed deployments, and none exists. Sources:
 `pkgs/ranet3/internal/config/authority.go`,
 `pkgs/ranet3/internal/client/truststate.go`,
 [trust order](../trust.md#order-and-refusals). Evidence: local start, reload,
