@@ -430,13 +430,25 @@ sudo env RANET3_TIMEWAIT_ATTACK=1 "${bin:?the build failed}" -test.run '^TestHos
 Property tests sit beside the unit tests of their package and run with the rest
 of `go test`, under Hegel for Go through `internal/pbt`, whose `Check` gives
 every property the same terms: 200 cases, or 10 under `go test -short`, where
-Hegel replaces the count `Check` sets, no example database, and a derandomized
-engine. Hegel seeds the labels of nested generators per process, so two runs
-need not draw the same sample, and a boundary the code branches on is drawn
-outright, with `pbt.Spanning` or by name, rather than left to the sample. Hegel
-is a test dependency only: `internal/notices` fails when a non-test file outside
+Hegel replaces the count `Check` sets, no example database, and a fresh sample
+in every run, in CI too. `go test` can answer from its cache without a run, and
+`-count=1` makes it run. A boundary the code branches on is drawn outright, with
+`pbt.Spanning` or by name, rather than left to the sample. Hegel is a test
+dependency only: `internal/notices` fails when a non-test file outside
 `internal/pbt` imports it, or when a non-test file imports `internal/pbt`, so it
 never reaches the binary or its notices.
+
+A property can fail in one run and pass in the next, so a failure may come from
+a fault older than the change under test. Its output ends with the option that
+repeats the failing case, such as `hegel.WithReplay("AAIAAAAACgEAAAA=")`. To
+repeat it, add that option to the ones `Check` passes to `hegel.Test` and run
+that test alone, with the version of Hegel `go.mod` names. The option reaches
+every property that runs, so where a subtest failed, run it alone, as in
+`-run '^TestTrafficSelectorsRoundTrip$/^1$'`. Hegel then runs that one case, and
+fails the test once the case passes, which is when the option goes again. A
+check made after the whole run, such as that some case came up at all, prints no
+option. No option repeats such a failure. Running the test again draws a fresh
+sample, in which it may not come back.
 
 Hegel runs on a library of its own. The `go-test` check sets
 `HEGEL_LIBHEGEL_PATH` to the library in the vendored Hegel module, and fails if
