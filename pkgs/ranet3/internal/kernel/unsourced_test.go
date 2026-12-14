@@ -454,7 +454,8 @@ func TestRefusedReplaceIsAccountedAndRetried(t *testing.T) {
 	if err := pass(t, reconciler, "the refused replace", true); !strings.Contains(err.Error(), "replace route "+moved.String()) {
 		t.Errorf("the pass returned %v, want the replace named", err)
 	}
-	if got, want := kernel.unsourced(), []Route{unsourcedDefault(addr("3fff::2"))}; !slices.Equal(got, want) {
+	// the address left with the reload, and linux took it off the route
+	if got, want := kernel.unsourced(), []Route{unsourcedDefault(netip.Addr{})}; !slices.Equal(got, want) {
 		t.Errorf("the refused replace left %v, want %v", got, want)
 	}
 	if !slices.Contains(reconciler.unanswered, moved) {
@@ -1002,6 +1003,14 @@ func TestSourcingKernelHoldsOneRouteAKey(t *testing.T) {
 	if err := kernel.AddRoute(first); !errors.Is(err, errInvalidSource) {
 		t.Errorf("a source just assigned gives %v, want %v", err, errInvalidSource)
 	}
+	kernel.failAddrs = errors.New("the addresses will not list")
+	if _, err := kernel.Addrs(); err == nil {
+		t.Fatal("the failing listing succeeded")
+	}
+	if err := kernel.AddRoute(first); !errors.Is(err, errInvalidSource) {
+		t.Errorf("a source just assigned gives %v after a failed listing, want %v", err, errInvalidSource)
+	}
+	kernel.failAddrs = nil
 	if _, err := kernel.Addrs(); err != nil {
 		t.Fatal(err)
 	}

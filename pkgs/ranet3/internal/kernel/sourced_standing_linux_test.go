@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,8 +23,11 @@ import (
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
+// sourcedStandingConn is the fake socket of a sourced platform, whose rules and link state mu guards, since a test writes
+// them beside a running loop
 type sourcedStandingConn struct {
 	*fakeNetlink
+	mu      sync.Mutex
 	rules   []netlink.Message
 	failNew bool
 	writes  atomic.Int64
@@ -31,6 +35,8 @@ type sourcedStandingConn struct {
 }
 
 func (c *sourcedStandingConn) link(index uint32, _ string) (linkInfo, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	info := linkInfo{index: index, name: "tun7"}
 	if c.up {
 		info.flags = unix.IFF_UP
@@ -38,18 +44,28 @@ func (c *sourcedStandingConn) link(index uint32, _ string) (linkInfo, error) {
 	return info, nil
 }
 
+// stand puts rules in the fake and brings its link up, as another program does
+func (c *sourcedStandingConn) stand(rules ...netlink.Message) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.up = true
+	c.rules = append(c.rules, rules...)
+}
+
 func (c *sourcedStandingConn) execute(kind, flags uint16, body []byte) ([]netlink.Message, error) {
 	switch kind {
 	case unix.RTM_NEWRULE, unix.RTM_DELRULE, unix.RTM_NEWROUTE, unix.RTM_DELROUTE, unix.RTM_NEWADDR, unix.RTM_DELADDR:
 		c.writes.Add(1)
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	_, err := c.fakeNetlink.execute(kind, flags, body)
 	if err != nil {
 		return nil, err
 	}
 	switch kind {
 	case unix.RTM_GETRULE:
-		return c.rules, nil
+		return slices.Clone(c.rules), nil
 	case unix.RTM_NEWRULE:
 		if c.failNew {
 			return nil, unix.ENOBUFS
@@ -226,11 +242,9 @@ func TestSourcedReloadRefusesForeignSelectorWithoutPublishingOrWriting(t *testin
 		t.Fatal("initial sourced pass did not finish")
 	}
 	before := conn.writes.Load()
-	conn.up = true
-	conn.rules = append(conn.rules, netlink.Message{Kind: unix.RTM_NEWRULE, Data: plat.ruleMessage(sourcedIngressRule(r.rt.Interface))})
 	refusal := sourcedStandingRules(r.table.Sourced.To, nil)[1]
-	conn.rules = append(conn.rules, netlink.Message{Kind: unix.RTM_NEWRULE,
-		Data: netlink.PutAttr(plat.ruleMessage(refusal), unix.FRA_IP_PROTO, []byte{unix.IPPROTO_UDP})})
+	conn.stand(netlink.Message{Kind: unix.RTM_NEWRULE, Data: plat.ruleMessage(sourcedIngressRule(r.rt.Interface))},
+		netlink.Message{Kind: unix.RTM_NEWRULE, Data: netlink.PutAttr(plat.ruleMessage(refusal), unix.FRA_IP_PROTO, []byte{unix.IPPROTO_UDP})})
 	// Run follows a refused reload with an ordinary pass over the table in force,
 	// whose writes are not the reload's, so that pass waits until the count is read
 	src.armed.Store(true)

@@ -1029,11 +1029,25 @@ func (k *sourcingKernel) AddAddr(address netip.Prefix) error {
 	return nil
 }
 
+// Addrs is the listing. An address assigned before one that answers is no longer tentative after it, and one that fails
+// leaves the address tentative.
 func (k *sourcingKernel) Addrs() ([]netip.Prefix, error) {
-	k.mu.Lock()
-	clear(k.fresh)
-	k.mu.Unlock()
-	return k.fakeKernel.Addrs()
+	held, err := k.fakeKernel.Addrs()
+	if err == nil {
+		k.mu.Lock()
+		clear(k.fresh)
+		k.mu.Unlock()
+	}
+	return held, err
+}
+
+// DelAddr takes address off the link and off every route that prefers it, as linux does
+func (k *sourcingKernel) DelAddr(address netip.Prefix) error {
+	if err := k.fakeKernel.DelAddr(address); err != nil {
+		return err
+	}
+	k.unprefer(address.Addr())
+	return nil
 }
 
 // usable reports an address a route may prefer, called with mu held
@@ -1096,10 +1110,15 @@ func (k *sourcingKernel) replaceRoute(route Route) error {
 // that prefers it
 func (k *sourcingKernel) leave(address netip.Prefix) {
 	k.byHand(address, false)
+	k.unprefer(address.Addr())
+}
+
+// unprefer clears address from every route that prefers it
+func (k *sourcingKernel) unprefer(address netip.Addr) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	for held := range k.routes {
-		if held.Prefsrc == address.Addr() {
+		if held.Prefsrc == address {
 			delete(k.routes, held)
 			held.Prefsrc = netip.Addr{}
 			k.routes[held] = true
@@ -1158,7 +1177,7 @@ func (h interpreted) unsourced(destination netip.Addr) []unsourcedWay {
 var (
 	shapeS        = prefix("3fff:100::/40")
 	shapeOther    = prefix("3fff:500::/40")
-	shapeInside   = prefix("3fff:1ff::/48")
+	shapeInside   = prefix("3fff:100:ff::/48")
 	shapeOutside  = prefix("3fff:80::/40")
 	exitOther     = &netstack.Peer{ID: "example/other"}
 	bothHalves    = []string{"::/1", "8000::/1"}
