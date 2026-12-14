@@ -501,16 +501,19 @@ session then reads that MTU and lowers its budget to the largest packet it
 leaves room for, as [path MTU](path-mtu.md) describes, and the datagrams within
 it still go.
 
-A batch of ESP for 1 peer goes out as segmented messages where it can. Linux can
-refuse a segmented message where it takes single datagrams. This happens on a
-route through an IPsec policy, on a kernel before 6.14 when a segment exceeds
-the path MTU, and on a socket that fragments for a session under the floor. The
-node then sends those datagrams again, 1 per message. That peer gets single
-datagrams for 10 minutes, the time Linux keeps a path MTU it learned. Every
-other peer keeps segmenting. On a socket that fragments, a message refused with
-`EMSGSIZE` is first sent once more segmented, because a socket connected to 1
-peer holds the `EMSGSIZE` of a Packet Too Big for its next send alone. Only a
-second refusal stops the segments. A
+A batch of ESP for 1 peer goes out as segmented messages where it can. The
+packets of 1 batch, 1 read from the tun or what is forwarded from 1 receive,
+share a message however few they are. Those of several batches share one under
+the [limits](design/limits.md#dataplane-and-sockets) of their family and of a
+long backlog. Linux can refuse a segmented message where it takes single
+datagrams. This happens on a route through an IPsec policy, on a kernel before
+6.14 when a segment exceeds the path MTU, and on a socket that fragments for a
+session under the floor. The node then sends those datagrams again, 1 per
+message. That peer gets single datagrams for 10 minutes, the time Linux keeps a
+path MTU it learned. Every other peer keeps segmenting. On a socket that
+fragments, a message refused with `EMSGSIZE` is first sent once more segmented,
+because a socket connected to 1 peer holds the `EMSGSIZE` of a Packet Too Big
+for its next send alone. Only a second refusal stops the segments. A
 [socket connected to 1 peer](#sockets-connected-to-1-peer) does the same and
 stays open. The stop holds for that peer on the shared socket and on its own
 alike.
