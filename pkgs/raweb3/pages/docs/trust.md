@@ -350,12 +350,12 @@ bounded by the [input limits](design/limits.md#configuration-bounds).
   Linux and macOS Go's own resolver answers it. On macOS it reads `/etc/hosts`
   and then asks the nameservers `/etc/resolv.conf` lists, and on Linux the hosts
   line of `/etc/nsswitch.conf` sets
-  [which of the two it reads and in what order](https://github.com/golang/go/blob/go1.27.3/src/net/conf.go#L351).
+  [which of the two it reads and in what order](https://github.com/golang/go/blob/go1.27.4/src/net/conf.go#L351).
   It asks neither an NSS module on Linux nor mDNSResponder or a domain's own
   resolver on macOS, so a name only they answer, a `.local` name among them,
   does not resolve. Its queries are plain DNS on port 53 to the nameservers
   `/etc/resolv.conf` lists
-  ([exchange](https://github.com/golang/go/blob/go1.27.3/src/net/dnsclient_unix.go#L169)),
+  ([exchange](https://github.com/golang/go/blob/go1.27.4/src/net/dnsclient_unix.go#L169)),
   so an encrypted DNS profile does not apply to them. On macOS its query to a
   nameserver outside `overlay` leaves as
   [limits](design/limits.md#routes-that-carry-the-hosts-own-traffic) gives. On

@@ -5,7 +5,7 @@
 title: "Getting started"
 description: "Building the binary, the binary cache and prerequisites for running a node."
 created: 2026-08-17
-updated: 2026-12-03
+updated: 2026-12-14
 order: 20
 ---
 
@@ -19,7 +19,7 @@ prerequisites.
 cd pkgs/ranet3 && go build -o ranet3 ./cmd/ranet3
 ```
 
-Requires Go 1.27.3 or later.
+Requires Go 1.27.4 or later.
 
 On Linux the daemon needs `CAP_NET_ADMIN` to create the tun and to write routes.
 A `link.port` below 1024 also needs `CAP_NET_BIND_SERVICE`. Root has both. On

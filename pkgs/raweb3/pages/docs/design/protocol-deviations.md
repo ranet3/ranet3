@@ -5,7 +5,7 @@
 title: "Deliberate protocol deviations"
 description: "Where RANet3 departs from the IKEv2, ESP, Babel, IPv6, ICMP and NAT specifications on purpose."
 created: 2026-08-23
-updated: 2026-12-13
+updated: 2026-12-14
 order: 20
 ---
 
@@ -1024,7 +1024,7 @@ host's restart delete the other's IKE SAs on that path. A strongSwan responder
 takes the notice to destroy without a Delete every IKE SA it holds with the same
 2 IDs in that address family, unless its `unique` is `never`, a session it
 dialed across the notice's among them
-([`check_uniqueness`](https://github.com/strongswan/strongswan/blob/6.1.0/src/libcharon/sa/ike_sa_manager.c)),
+([`check_uniqueness`](https://github.com/strongswan/strongswan/blob/6.2.0/src/libcharon/sa/ike_sa_manager.c)),
 so where the rule keeps that session here, this node holds it alone until its
 liveness check fails on the [schedule in limits](limits.md#ike).
 
