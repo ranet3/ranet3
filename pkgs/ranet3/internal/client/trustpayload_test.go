@@ -107,6 +107,27 @@ func TestTrustStatusCountsOnlyRecordsWithSharedKeys(t *testing.T) {
 	}
 }
 
+// a record counts as sharing once, whichever of key and keys holds the key and however many it shares
+func TestTrustCountsTakeASharedKeyFromEitherMember(t *testing.T) {
+	a, b, c := "a", "b", "c"
+	for name, test := range map[string]struct {
+		nodes  []trustdoc.Node
+		shared int
+	}{
+		"no key":                     {[]trustdoc.Node{{Name: "example/a"}, {Name: "example/b"}}, 0},
+		"a key each":                 {[]trustdoc.Node{{Name: "example/a", Key: &a}, {Name: "example/b", Keys: []string{b}}}, 0},
+		"under key":                  {[]trustdoc.Node{{Name: "example/a", Key: &a}, {Name: "example/b", Key: &a}}, 2},
+		"under keys":                 {[]trustdoc.Node{{Name: "example/a", Keys: []string{a}}, {Name: "example/b", Keys: []string{a}}, {Name: "example/c", Keys: []string{c}}}, 2},
+		"under key and keys":         {[]trustdoc.Node{{Name: "example/a", Key: &a}, {Name: "example/b", Keys: []string{b, a}}}, 2},
+		"2 keys shared by 2 records": {[]trustdoc.Node{{Name: "example/a", Key: &a, Keys: []string{b}}, {Name: "example/b", Keys: []string{a, b}}}, 2},
+		"each shared with another":   {[]trustdoc.Node{{Name: "example/a", Keys: []string{a, b}}, {Name: "example/b", Key: &a}, {Name: "example/c", Keys: []string{b}}}, 3},
+	} {
+		if _, _, shared := trustCounts(trustdoc.Document{Nodes: test.nodes}); shared != test.shared {
+			t.Errorf("%s: %d records share a key, want %d", name, shared, test.shared)
+		}
+	}
+}
+
 // DebugTrust answers with the configured path alone where the serving result
 // has no debug view, which Status gives only for a refused start
 func TestDebugTrustWithoutDebugViewShowsOnlyThePath(t *testing.T) {

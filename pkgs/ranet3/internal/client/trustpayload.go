@@ -169,8 +169,17 @@ func trustReadiness(marker *TrustMarker, held *TrustHeld, notPersisted []trustdo
 	return keyFingerprint(held.Verified.Key.DER), ""
 }
 
+// enrolledKeys is each key node's record enrolls, under key or keys
+func enrolledKeys(node trustdoc.Node) []string {
+	if node.Key == nil {
+		return node.Keys
+	}
+	return append([]string{*node.Key}, node.Keys...)
+}
+
+// trustCounts counts document's records, their organizations and the records that hold a key another one holds
 func trustCounts(document trustdoc.Document) (nodes, organizations, shared int) {
-	keys := make(map[string]int)
+	holders := make(map[string]int)
 	orgs := make(map[string]struct{})
 	for _, node := range document.Nodes {
 		nodes++
@@ -181,18 +190,19 @@ func trustCounts(document trustdoc.Document) (nodes, organizations, shared int) 
 				break
 			}
 		}
-		if node.Key != nil {
-			keys[*node.Key]++
+		for _, key := range enrolledKeys(node) {
+			holders[key]++
 		}
 	}
 	organizations = len(orgs)
-	for _, count := range keys {
-		if count > 1 {
-			shared += count
+	for _, node := range document.Nodes {
+		if slices.ContainsFunc(enrolledKeys(node), func(key string) bool { return holders[key] > 1 }) {
+			shared++
 		}
 	}
 	return
 }
+
 func (r TrustResult) Status(cfg *config.Config) *control.TrustStatus {
 	held := r.Held
 	if r.Prepared != nil {
