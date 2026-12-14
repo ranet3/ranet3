@@ -7,6 +7,7 @@
   inputs,
   lib,
   nixfmt,
+  nushell,
   python3,
   reuse,
   runCommand,
@@ -59,6 +60,7 @@ runCommand "ranet3-tree"
       deno
       go
       nixfmt
+      nushell
       python3
       reuse
       taplo
@@ -92,6 +94,26 @@ runCommand "ranet3-tree"
     fi
     nixfmt --check $files
     taplo format --check atelier.toml REUSE.toml pkgs/ranet3/REUSE.toml pkgs/ranet3/examples/*.toml pkgs/ranet3/gomod2nix.toml pkgs/wireguard/REUSE.toml pkgs/wireguard/gomod2nix.toml pkgs/raweb3/REUSE.toml pkgs/raweb3/gomod2nix.toml
+    # every Nushell file parses, hidden directories and any name among them.
+    # The scheduled checks run from Nushell, so a walk that finds none has gone
+    # wrong. A .nu path that is not a regular file, such as a symlink, fails
+    # unfollowed. The name goes in through the environment, never into the
+    # command
+    find . -name '*.nu' ! -type f -print0 > ../nushell-others
+    while IFS= read -r -d "" path; do
+      echo "$path ends in .nu but is not a regular file" >&2
+    done < ../nushell-others
+    test ! -s ../nushell-others
+    find . -type f -name '*.nu' -print0 > ../nushell-files
+    parsed=0
+    while IFS= read -r -d "" file; do
+      NU_FILE="$file" nu --no-config-file --commands 'nu-check --debug $env.NU_FILE | ignore'
+      parsed=$((parsed + 1))
+    done < ../nushell-files
+    if [ "$parsed" -eq 0 ]; then
+      echo "the tree check reached no Nushell file" >&2
+      exit 1
+    fi
 
     if [ ${toString (lib.length kvm)} -eq 0 ]; then
       echo "the tree check found no aarch64-linux check that needs kvm" >&2

@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  Fuzz:
+    runs-on: ubuntu-latest
+    # a hosted runner ends a job after 6 hours
+    # a job past its limit ends cancelled and a step past its own fails the run, so the limits of the steps add up to less than the job's
+    timeout-minutes: 350
+    steps:
+      - name: Checkout
+        timeout-minutes: 5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        timeout-minutes: 10
+        uses: nixos/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
+      - name: Fuzz
+        timeout-minutes: 330
+        run: >-
+          nix develop .#ranet3 --accept-flake-config --command
+          nix shell --inputs-from . nixpkgs#nushell --command
+          nu checks/fuzz.nu 15m
