@@ -131,6 +131,9 @@ func (c *Client) Metrics(w io.Writer) {
 	c.renderPathMTU(w)
 	c.renderSenders(w)
 	c.renderReceiveCounters(w)
+	if drops, ok := c.hub.SocketDrops(); ok {
+		renderSocketDrops(w, drops)
+	}
 	c.renderReceiveStorage(w)
 	c.renderPairSockets(w)
 	c.renderSegmentCounters(w)
@@ -480,6 +483,14 @@ func unixOrZero(at time.Time) int64 {
 		return 0
 	}
 	return at.Unix()
+}
+
+// renderSocketDrops writes what the kernel dropped at the hub's sockets, the daemon's own drops left to renderReceiveCounters
+func renderSocketDrops(w io.Writer, drops transport.SocketDrops) {
+	fmt.Fprint(w, "# HELP ranet3_receive_socket_dropped_total Drops the kernel counted at the UDP sockets before the daemon read them, for a full receive buffer or any other reason, by socket.\n")
+	fmt.Fprint(w, "# TYPE ranet3_receive_socket_dropped_total counter\n")
+	fmt.Fprintf(w, "ranet3_receive_socket_dropped_total{socket=\"shared\"} %d\n", drops.Shared)
+	fmt.Fprintf(w, "ranet3_receive_socket_dropped_total{socket=\"pair\"} %d\n", drops.Pair)
 }
 
 // renderReceiveCounters writes the three the hub keeps. They are separate
