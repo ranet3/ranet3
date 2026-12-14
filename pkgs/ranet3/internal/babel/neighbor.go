@@ -177,6 +177,10 @@ func (n *neighborState) isAlive(now time.Duration) bool {
 // on the receive path never fires and the link returns costed by its outage.
 // It clears the scheduled promise too, so a later unscheduled Hello reads as
 // the promiseless packet it is rather than as one still covered.
+//
+// The round trip and the timestamps of the neighbor's last Hello go with the
+// rest of the neighbor table entry that flush takes, where RFC 9616 section 3.1
+// keeps them, so no IHU sent during the outage echoes a Hello from before it.
 func (n *neighborState) forgetLink() {
 	n.multicastHistory = helloHistory{}
 	n.nextHelloDue = time.Time{}
@@ -184,6 +188,36 @@ func (n *neighborState) forgetLink() {
 	n.lastHelloHold = 0
 	n.unicastHelloTime, n.unicastHelloInterval = time.Time{}, 0
 	n.unicastHelloHold = 0
+	n.theirHelloTxTS, n.theirHelloRxTS, n.haveTheirHello = 0, 0, false
+	n.forgetRTT()
+}
+
+// forgetRTT drops the round trip measured before a neighbor went quiet or
+// rebooted. It takes the penalty of an unmeasured one until its first sample
+// after, and that sample is averaged with none from before, see rttPenalty.
+func (n *neighborState) forgetRTT() {
+	n.measuredRTT, n.haveRTT, n.rttExpiry = 0, false, time.Time{}
+}
+
+// rttSample is one round trip, positive, and when a measurement it is taken
+// into lapses, as the interval of the IHU that gave it promises. The zero value
+// is no sample.
+type rttSample struct {
+	rtt    time.Duration
+	expiry time.Time
+}
+
+// measureRTT takes sample into the measurement, and nothing where it is none.
+func (n *neighborState) measureRTT(sample rttSample) {
+	if sample.rtt == 0 {
+		return
+	}
+	if n.haveRTT {
+		n.measuredRTT = (836*n.measuredRTT + 164*sample.rtt) / 1000
+	} else {
+		n.measuredRTT, n.haveRTT = sample.rtt, true
+	}
+	n.rttExpiry = sample.expiry
 }
 
 // missHellos is the timer half of RFC 8966 Appendix A.1 run up to now: each

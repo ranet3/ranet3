@@ -5,6 +5,7 @@ package babel
 
 import (
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -116,6 +117,187 @@ func TestLapsedRTTTakesTheWholePenalty(t *testing.T) {
 	answer(seqno, true)
 	if got := cost(); got != sampled {
 		t.Fatalf("a usable sample after the lapse leaves the link at %d, want %d", got, sampled)
+	}
+}
+
+// A neighbor's IHUs promise the next one minutes later than its Hellos, so the
+// expiry of its measurement is still ahead when its Hellos have lapsed. The
+// measurement goes with the neighbor, whether the pass that takes it down or
+// its returning Hello comes first, and so does the measurement of a neighbor
+// RFC 8966 Appendix A.1 reads as rebooted from a Hello far past the one
+// expected. The link then takes the whole penalty until a sample comes, and
+// that sample is its measurement alone. The returning packet can carry that
+// sample itself, and keeps it whichever of its Hello and its IHU comes first,
+// which RFC 9616 leaves open. An IHU sent while the neighbor is down echoes no
+// Hello of the neighbor's.
+func TestMeasuredRoundTripGoesWithTheNeighbor(t *testing.T) {
+	const before, after = 110 * time.Millisecond, 60 * time.Millisecond
+	for _, test := range []struct {
+		name, lapse       string
+		ihuFirst, sampled bool
+	}{
+		{"swept", "sweep", false, false},
+		{"swept with a sample", "sweep", false, true},
+		{"swept with a sample ahead of the Hello", "sweep", true, true},
+		{"late Hello", "late Hello", false, false},
+		{"late Hello with a sample", "late Hello", false, true},
+		{"late Hello with a sample ahead of it", "late Hello", true, true},
+		{"reboot", "reboot", false, false},
+		{"reboot with a sample", "reboot", false, true},
+		{"reboot with a sample ahead of the Hello", "reboot", true, true},
+	} {
+		lapse := test.lapse
+		t.Run(test.name, func(t *testing.T) {
+			boot := neighborHoldNow
+			t.Cleanup(func() { neighborHoldNow = boot })
+			atBoot := boot()
+			var elapsed time.Duration
+			neighborHoldNow = func() time.Duration { return atBoot + elapsed }
+			start := time.Now()
+			s, n, _ := captureSpeaker(t, Config{})
+			params := DefaultCostParams()
+
+			// answer is the neighbor's Hello and IHU in the order the case has them, the
+			// IHU echoing a Hello this node sent rtt before the packet arrived, and none
+			// where rtt is zero
+			answer := func(seqno uint16, rtt time.Duration) {
+				theirs, arrived := 7_000_000+uint32(seqno)*4_000_000, nowMicros()
+				ihu := IHU{RxCost: 96, Interval: 60000}
+				if rtt != 0 {
+					ihu.OriginTS, ihu.ReceiveTS, ihu.HasTS = arrived-uint32(rtt/time.Microsecond), theirs, true
+				}
+				tlvs := []RawTLV{EncodeHello(Hello{Seqno: seqno, Interval: 400, TxTS: theirs, HasTS: true}), EncodeIHU(ihu)}
+				if test.ihuFirst {
+					slices.Reverse(tlvs)
+				}
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				s.handlePacketLocked(n, n.addr, EncodePacket(tlvs), start.Add(elapsed), arrived)
+			}
+			// penalty sweeps as a pass does and reads what the round trip adds to the link, with the round trip measured
+			penalty := func() (uint16, time.Duration) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				s.sweepExpiredLocked(start.Add(elapsed))
+				return n.rttPenalty(s.cost), n.measuredRTT
+			}
+
+			answer(1, before)
+			if got, _ := penalty(); got != params.RTTPenalty(before, true) {
+				t.Fatalf("a %s round trip adds %d to the link, want %d", before, got, params.RTTPenalty(before, true))
+			}
+			back := uint16(6)
+			switch lapse {
+			case "sweep":
+				elapsed += deadTimeout(4*time.Second) + time.Second
+				penalty()
+				s.mu.Lock()
+				alive, outage := n.alive, s.helloAction(n, start.Add(elapsed))
+				s.mu.Unlock()
+				if alive {
+					t.Fatalf("%s of silence left the neighbor up, so this proves nothing", elapsed)
+				}
+				for _, peer := range s.Stats().Neighbors {
+					if peer.HaveRTT || peer.RTT != 0 {
+						t.Errorf("a neighbor that is down has a round trip of %s in force (%v)", peer.RTT, peer.HaveRTT)
+					}
+				}
+				if ihu, _, err := DecodeIHU(outage.tlvs[1].Body); err != nil || ihu.HasTS {
+					t.Errorf("an IHU sent while the neighbor is down reads %+v (err %v), want no timestamps", ihu, err)
+				}
+			case "late Hello":
+				elapsed += deadTimeout(4*time.Second) + time.Second
+			case "reboot":
+				elapsed += 4 * time.Second
+				back = 2 + rebootDrift + 1
+			}
+			if !test.sampled {
+				answer(back, 0)
+				if got, _ := penalty(); got != params.RTT.Weight {
+					t.Errorf("before its first sample after the %s a neighbor's round trip adds %d, want the whole penalty, %d", lapse, got, params.RTT.Weight)
+				}
+				back++
+			}
+			answer(back, after)
+			if got, measured := penalty(); got != params.RTTPenalty(after, true) || measured != after {
+				t.Errorf("a first sample of %s after the %s measures %s and adds %d, want %d", after, lapse, measured, got, params.RTTPenalty(after, true))
+			}
+		})
+	}
+}
+
+// A packet carries two IHUs ahead of the Hello that resets the measurement. The
+// measurement then starts from the last of them that gave a sample, and lapses
+// when that IHU's own interval has it, whatever one behind it without a sample
+// says.
+func TestResetKeepsTheLastValidSampleWithItsLifetime(t *testing.T) {
+	const before, sampled, later = 110 * time.Millisecond, 60 * time.Millisecond, 80 * time.Millisecond
+	// the intervals the IHUs name, in centiseconds
+	const short, long = 400, 60000
+	// answer is one IHU of a packet, echoing a Hello this node sent rtt before
+	// the packet arrived where it is stamped
+	type answer struct {
+		rtt      time.Duration
+		stamped  bool
+		interval uint16
+	}
+	for _, lapse := range []string{"late Hello", "reboot"} {
+		for _, test := range []struct {
+			name     string
+			behind   answer
+			rtt      time.Duration
+			interval uint16
+		}{
+			{"an IHU with equal gaps", answer{0, true, long}, sampled, short},
+			{"an IHU without timestamps", answer{0, false, long}, sampled, short},
+			{"a second sample", answer{later, true, long}, later, long},
+		} {
+			t.Run(lapse+" behind "+test.name, func(t *testing.T) {
+				boot := neighborHoldNow
+				t.Cleanup(func() { neighborHoldNow = boot })
+				atBoot := boot()
+				var elapsed time.Duration
+				neighborHoldNow = func() time.Duration { return atBoot + elapsed }
+				start := time.Now()
+				s, n, _ := captureSpeaker(t, Config{})
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				receive := func(seqno uint16, answers ...answer) {
+					// the neighbor held each Hello it echoes this long
+					const heldMicros = 10_000
+					theirs, arrived := 7_000_000+uint32(seqno)*4_000_000, nowMicros()
+					var tlvs []RawTLV
+					for _, a := range answers {
+						ihu := IHU{RxCost: 96, Interval: a.interval}
+						if a.stamped {
+							ihu.OriginTS, ihu.ReceiveTS, ihu.HasTS = arrived-heldMicros-uint32(a.rtt/time.Microsecond), theirs-heldMicros, true
+						}
+						tlvs = append(tlvs, EncodeIHU(ihu))
+					}
+					tlvs = append(tlvs, EncodeHello(Hello{Seqno: seqno, Interval: 400, TxTS: theirs, HasTS: true}))
+					s.handlePacketLocked(n, n.addr, EncodePacket(tlvs), start.Add(elapsed), arrived)
+				}
+				receive(1, answer{before, true, long})
+				if !n.haveRTT || n.measuredRTT != before {
+					t.Fatalf("the packet before measures %s (%v), want %s, so this proves nothing", n.measuredRTT, n.haveRTT, before)
+				}
+				back := uint16(6)
+				switch lapse {
+				case "late Hello":
+					elapsed += deadTimeout(4*time.Second) + time.Second
+				case "reboot":
+					elapsed += 4 * time.Second
+					back = 2 + rebootDrift + 1
+				}
+				receive(back, answer{sampled, true, short}, test.behind)
+				if !n.haveRTT || n.measuredRTT != test.rtt {
+					t.Errorf("the returning packet measures %s (%v), want its last valid sample alone, %s", n.measuredRTT, n.haveRTT, test.rtt)
+				}
+				if got, want := n.rttExpiry.Sub(start.Add(elapsed)), deadTimeout(time.Duration(test.interval)*centisecond); got != want {
+					t.Errorf("the measurement lapses %s after the returning packet, want %s, as the IHU of that sample promises", got, want)
+				}
+			})
+		}
 	}
 }
 

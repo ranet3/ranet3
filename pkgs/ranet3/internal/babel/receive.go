@@ -46,6 +46,12 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 	// next hop an IPv6 prefix falls back to.
 	var haveIPv4NextHop bool
 	linkChanged, cameUp := false, false
+	// sample is the packet's last valid round trip once its IHU is read. A Hello
+	// behind it that drops the measurement from before starts the next from it,
+	// so the order of the two decides nothing. A packet carries one IHU for a
+	// neighbor, and of two that each give a sample the last is kept alone, a
+	// fresh measurement of the same moment.
+	var sample rttSample
 	for _, t := range tlvs {
 		switch t.Type {
 		case TLVHello:
@@ -67,6 +73,8 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 				// The late Hello reports the missed hold without taking down a
 				// neighbor whose receive path is about to renew it.
 				s.events.Emit("babel.neighbor.timeout", n.peer.ID)
+				n.forgetRTT()
+				n.measureRTT(sample)
 			}
 			if !n.alive {
 				s.log.say(slog.LevelInfo, "babel neighbor up", "peer", n.peer.ID)
@@ -106,6 +114,8 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 				// describes the link and is started again from this Hello.
 				n.multicastHistory = helloHistory{}
 				n.multicastHistory.record(h.Seqno)
+				n.forgetRTT()
+				n.measureRTT(sample)
 			}
 			// a Hello without timestamps ends the whole penalty of an
 			// unmeasured link, see unmeasured
@@ -144,14 +154,9 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 			// bounds timestamp ages. It does not require the latest local Hello.
 			if ihu.HasTS && haveHelloTS &&
 				validTimestampGap(microDelta(recvTS, ihu.OriginTS)) && validTimestampGap(microDelta(helloTxTS, ihu.ReceiveTS)) {
-				rtt := microDelta(recvTS, ihu.OriginTS) - microDelta(helloTxTS, ihu.ReceiveTS)
-				if rtt > 0 {
-					if n.haveRTT {
-						n.measuredRTT = (836*n.measuredRTT + 164*rtt) / 1000
-					} else {
-						n.measuredRTT, n.haveRTT = rtt, true
-					}
-					n.rttExpiry = n.ihuExpiry
+				if rtt := microDelta(recvTS, ihu.OriginTS) - microDelta(helloTxTS, ihu.ReceiveTS); rtt > 0 {
+					sample = rttSample{rtt: rtt, expiry: n.ihuExpiry}
+					n.measureRTT(sample)
 				}
 			}
 			linkChanged = true
