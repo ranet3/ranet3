@@ -5,6 +5,7 @@ package userspace
 
 import (
 	"encoding/binary"
+	"net/netip"
 	"slices"
 	"sync"
 
@@ -48,13 +49,11 @@ func segment(raw []byte) (id stack.TransportEndpointID, network tcpip.NetworkPro
 		if raw[9] != 6 || binary.BigEndian.Uint16(raw[6:8])&0x3fff != 0 || len(raw) < ihl {
 			return id, 0, 0, 0, 0, false
 		}
-		id.RemoteAddress, id.LocalAddress = tcpip.AddrFrom4([4]byte(raw[12:16])), tcpip.AddrFrom4([4]byte(raw[16:20]))
 		network, body = header.IPv4ProtocolNumber, raw[ihl:]
 	case len(raw) >= header.IPv6MinimumSize && raw[0]>>4 == 6:
 		if raw[6] != 6 {
 			return id, 0, 0, 0, 0, false
 		}
-		id.RemoteAddress, id.LocalAddress = tcpip.AddrFrom16([16]byte(raw[8:24])), tcpip.AddrFrom16([16]byte(raw[24:40]))
 		network, body = header.IPv6ProtocolNumber, raw[40:]
 	default:
 		return id, 0, 0, 0, 0, false
@@ -63,7 +62,8 @@ func segment(raw []byte) (id stack.TransportEndpointID, network tcpip.NetworkPro
 		return id, 0, 0, 0, 0, false
 	}
 	tcp := header.TCP(body)
-	id.RemotePort, id.LocalPort = tcp.SourcePort(), tcp.DestinationPort()
+	from, to := packetAddresses(raw)
+	id.Remote, id.Local = netip.AddrPortFrom(from, tcp.SourcePort()), netip.AddrPortFrom(to, tcp.DestinationPort())
 	seq = tcp.SequenceNumber()
 	return id, network, tcp.Flags(), seq, seq + uint32(len(body)-int(tcp.DataOffset())), true
 }
@@ -111,18 +111,8 @@ func (w *timeWait) acknowledge(pkt *stack.PacketBuffer) {
 	if tcpHeader.Flags()&header.TCPFlagAck == 0 {
 		return
 	}
-	var id stack.TransportEndpointID
-	switch {
-	case len(network) >= header.IPv4MinimumSize && network[0]>>4 == 4:
-		id.LocalAddress = tcpip.AddrFrom4([4]byte(network[12:16]))
-		id.RemoteAddress = tcpip.AddrFrom4([4]byte(network[16:20]))
-	case len(network) >= header.IPv6MinimumSize && network[0]>>4 == 6:
-		id.LocalAddress = tcpip.AddrFrom16([16]byte(network[8:24]))
-		id.RemoteAddress = tcpip.AddrFrom16([16]byte(network[24:40]))
-	default:
-		return
-	}
-	id.LocalPort, id.RemotePort = tcpHeader.SourcePort(), tcpHeader.DestinationPort()
+	from, to := packetAddresses(network)
+	id := stack.TransportEndpointID{Local: netip.AddrPortFrom(from, tcpHeader.SourcePort()), Remote: netip.AddrPortFrom(to, tcpHeader.DestinationPort())}
 	w.mu.Lock()
 	if record, ok := w.fins[id]; ok && tcpHeader.AckNumber() == record.fin+1 {
 		record.confirmed = true

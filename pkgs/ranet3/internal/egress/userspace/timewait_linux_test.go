@@ -235,10 +235,7 @@ func endpointOf(s *stack.Stack, leaf, server netip.AddrPort) (tcp.EndpointState,
 	if server.Addr().Is6() {
 		network = header.IPv6ProtocolNumber
 	}
-	id := stack.TransportEndpointID{
-		LocalPort: server.Port(), LocalAddress: tcpip.AddrFromSlice(server.Addr().AsSlice()),
-		RemotePort: leaf.Port(), RemoteAddress: tcpip.AddrFromSlice(leaf.Addr().AsSlice()),
-	}
+	id := stack.TransportEndpointID{Local: server, Remote: leaf}
 	ep, ok := s.FindTransportEndpoint(network, tcp.ProtocolNumber, id, nicID).(*tcp.Endpoint)
 	if !ok {
 		return tcp.StateClose, nil

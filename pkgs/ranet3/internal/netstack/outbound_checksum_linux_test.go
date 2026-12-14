@@ -37,12 +37,7 @@ func verifyPeerSegment(t *testing.T, raw []byte, version int, protocol uint8) in
 	if protocol == 17 && binary.BigEndian.Uint16(raw[iphLen+checksumOffset:]) == 0 {
 		t.Fatalf("peer received a zero UDP checksum: %x", raw)
 	}
-	var src, dst tcpip.Address
-	if version == 4 {
-		src, dst = tcpip.AddrFromSlice(raw[12:16]), tcpip.AddrFromSlice(raw[16:20])
-	} else {
-		src, dst = tcpip.AddrFromSlice(raw[8:24]), tcpip.AddrFromSlice(raw[24:40])
-	}
+	src, dst := addressesOf(raw, byte(version))
 	pseudo := header.PseudoHeaderChecksum(tcpip.TransportProtocolNumber(protocol), src, dst, uint16(len(raw)-iphLen))
 	if got := gvisorChecksum.Checksum(raw[iphLen:], pseudo); got != 0xffff {
 		t.Fatalf("peer segment checksum verifies as %#x, want 0xffff: %x", got, raw)
@@ -78,7 +73,7 @@ func TestVerifyPeerSegment(t *testing.T) {
 			} else {
 				binary.BigEndian.PutUint16(raw[20+4:], uint16(transportLen+2))
 			}
-			src, dst := tcpip.AddrFromSlice(raw[12:16]), tcpip.AddrFromSlice(raw[16:20])
+			src, dst := addressesOf(raw, 4)
 			pseudo := header.PseudoHeaderChecksum(tcpip.TransportProtocolNumber(tc.protocol), src, dst, uint16(transportLen+2))
 			binary.BigEndian.PutUint16(raw[len(raw)-2:], ^gvisorChecksum.Checksum(raw[20:], pseudo))
 			if tc.corrupt {

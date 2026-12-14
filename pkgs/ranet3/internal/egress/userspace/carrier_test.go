@@ -735,11 +735,11 @@ func tableOf(x *Exit) []egresstest.Flow {
 }
 
 func leafEnd(id stack.TransportEndpointID) netip.AddrPort {
-	return netip.AddrPortFrom(addrOf(id.RemoteAddress), id.RemotePort)
+	return netip.AddrPortFrom(id.Remote.Addr().Unmap(), id.Remote.Port())
 }
 
 func serverEnd(id stack.TransportEndpointID) netip.AddrPort {
-	return netip.AddrPortFrom(addrOf(id.LocalAddress), id.LocalPort)
+	return netip.AddrPortFrom(id.Local.Addr().Unmap(), id.Local.Port())
 }
 
 // tcpPhase gives RFC 5382 section 5's phase of a leaf's endpoint and untimed

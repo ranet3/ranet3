@@ -138,18 +138,12 @@ func TestTimeWaitDoesNotTrustAnUnconsumedFin(t *testing.T) {
 func TestTimeWaitKeepsNoMoreFinsThanItsLimit(t *testing.T) {
 	w := newTimeWait(2)
 	for i := range 3 {
-		w.record(stack.TransportEndpointID{
-			LocalPort: 80, LocalAddress: tcpip.AddrFrom4(server4.As4()),
-			RemotePort: uint16(42000 + i), RemoteAddress: tcpip.AddrFrom4(leaf4.As4()),
-		}, leafFIN, nil)
+		w.record(stack.TransportEndpointID{Local: netip.AddrPortFrom(server4, 80), Remote: netip.AddrPortFrom(leaf4, uint16(42000+i))}, leafFIN, nil)
 	}
 	if len(w.fins) != 2 || len(w.order) != 2 {
 		t.Fatalf("recorded %d FINs in an order of %d, want 2", len(w.fins), len(w.order))
 	}
-	first := stack.TransportEndpointID{
-		LocalPort: 80, LocalAddress: tcpip.AddrFrom4(server4.As4()),
-		RemotePort: 42000, RemoteAddress: tcpip.AddrFrom4(leaf4.As4()),
-	}
+	first := stack.TransportEndpointID{Local: netip.AddrPortFrom(server4, 80), Remote: netip.AddrPortFrom(leaf4, 42000)}
 	if _, kept := w.fins[first]; kept {
 		t.Error("the oldest FIN outlived the limit")
 	}

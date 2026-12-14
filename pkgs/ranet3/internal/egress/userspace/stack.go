@@ -71,9 +71,10 @@ func newStackOn(clock tcpip.Clock, l *link, window int, handlers stackHandlers) 
 	if err := s.SetSpoofing(nicID, true); err != nil {
 		return fail("spoofing", err)
 	}
-	every4, _ := tcpip.NewSubnet(tcpip.AddrFrom4([4]byte{}), tcpip.MaskFromBytes(make([]byte, 4)))
-	every6, _ := tcpip.NewSubnet(tcpip.AddrFrom16([16]byte{}), tcpip.MaskFromBytes(make([]byte, 16)))
-	s.SetRouteTable([]tcpip.Route{{Destination: every4, NIC: nicID}, {Destination: every6, NIC: nicID}})
+	s.SetRouteTable([]tcpip.Route{
+		{Destination: netip.PrefixFrom(netip.IPv4Unspecified(), 0), NIC: nicID},
+		{Destination: netip.PrefixFrom(netip.IPv6Unspecified(), 0), NIC: nicID},
+	})
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, taking(handlers.udp))
 	s.SetTransportProtocolHandler(icmp.ProtocolNumber4, taking(handlers.icmp))
 	s.SetTransportProtocolHandler(icmp.ProtocolNumber6, taking(handlers.icmp))
@@ -116,15 +117,4 @@ func reassembled(pkt *stack.PacketBuffer, protocol byte) ([]byte, bool) {
 		return nil, false
 	}
 	return append(raw, data...), true
-}
-
-// addrOf is a stack's address as the rest of the node writes it
-func addrOf(address tcpip.Address) netip.Addr {
-	switch address.Len() {
-	case 4:
-		return netip.AddrFrom4(address.As4())
-	case 16:
-		return netip.AddrFrom16(address.As16()).Unmap()
-	}
-	return netip.Addr{}
 }

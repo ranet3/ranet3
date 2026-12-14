@@ -620,7 +620,7 @@ func flowDrops(x *Exit) map[int]uint64 {
 		info, ok := flow.ep.Info().(*stack.TransportEndpointInfo)
 		s, counted := flow.ep.Stats().(*tcp.Stats)
 		if ok && counted {
-			drops[int(info.ID.RemotePort)] = s.SendErrors.SegmentSendToNetworkFailed.Value() + s.SendErrors.SynSendToNetworkFailed.Value()
+			drops[int(info.ID.Remote.Port())] = s.SendErrors.SegmentSendToNetworkFailed.Value() + s.SendErrors.SynSendToNetworkFailed.Value()
 		}
 	}
 	return drops
@@ -914,7 +914,7 @@ func (r *leafRig) flowOf(leafPort int) *tcpFlow {
 	r.exit.tcp.mu.Lock()
 	defer r.exit.tcp.mu.Unlock()
 	for f := range r.exit.tcp.flows {
-		if info, ok := f.ep.Info().(*stack.TransportEndpointInfo); ok && int(info.ID.RemotePort) == leafPort {
+		if info, ok := f.ep.Info().(*stack.TransportEndpointInfo); ok && int(info.ID.Remote.Port()) == leafPort {
 			return f
 		}
 	}

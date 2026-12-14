@@ -14,7 +14,7 @@ require (
 	golang.org/x/crypto v0.61.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
-	gvisor.dev/gvisor v0.0.0-20261119000822-2d74d5c17655
+	gvisor.dev/gvisor v0.0.0-20261214005411-0cb39f0972f1
 	hegel.dev/go/hegel v0.11.0
 	ranet3.com/pkgs/wireguard v0.0.0-00010101000000-000000000000
 )
@@ -32,4 +32,4 @@ require (
 
 replace ranet3.com/pkgs/wireguard => ../wireguard
 
-replace gvisor.dev/gvisor => github.com/stepbrobd/gvisor v0.0.0-20261119014715-8a3ad4c177b0
+replace gvisor.dev/gvisor => github.com/stepbrobd/gvisor v0.0.0-20261214015552-da5fc36c783e

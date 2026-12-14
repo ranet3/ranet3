@@ -103,7 +103,7 @@ func (r *tcpRelay) handle(id stack.TransportEndpointID, pkt *stack.PacketBuffer)
 	if len(segment) < header.TCPMinimumSize || segment.Flags()&(header.TCPFlagSyn|header.TCPFlagAck) != header.TCPFlagSyn {
 		return false
 	}
-	source := addrOf(id.RemoteAddress)
+	source := id.Remote.Addr().Unmap()
 	r.mu.Lock()
 	if _, dialing := r.dialing[id]; dialing {
 		r.mu.Unlock()
@@ -203,8 +203,8 @@ func (r *tcpRelay) endpointFailed(id stack.TransportEndpointID, source netip.Add
 func (r *tcpRelay) accept(req *tcp.ForwarderRequest) {
 	defer r.running.Done()
 	id := req.ID()
-	leaf := netip.AddrPortFrom(addrOf(id.RemoteAddress), id.RemotePort)
-	server := netip.AddrPortFrom(addrOf(id.LocalAddress), id.LocalPort)
+	leaf := netip.AddrPortFrom(id.Remote.Addr().Unmap(), id.Remote.Port())
+	server := netip.AddrPortFrom(id.Local.Addr().Unmap(), id.Local.Port())
 	r.mu.Lock()
 	syn, ctx := r.dialing[id], r.ctx
 	r.mu.Unlock()

@@ -15,8 +15,8 @@ github.com/spf13/cobra v1.10.2/go.mod h1:7C1pvHqHw5A4vrJfjNwvOdzYu0Gml16OCs2GRiT
 github.com/spf13/pflag v1.0.9/go.mod h1:McXfInJRrz4CZXVZOBLb0bTZqETkiAhM9Iw0y3An2Bg=
 github.com/spf13/pflag v1.1.0 h1:6W6MbVUrnMb8PEhjkqwsVLY7ryuzRfFHF4mQd7L94ag=
 github.com/spf13/pflag v1.1.0/go.mod h1:McXfInJRrz4CZXVZOBLb0bTZqETkiAhM9Iw0y3An2Bg=
-github.com/stepbrobd/gvisor v0.0.0-20261119014715-8a3ad4c177b0 h1:Tvad6LJ6hp1ZDJpuaVzs5IX+hYTCH+k8tGc3pYKYevI=
-github.com/stepbrobd/gvisor v0.0.0-20261119014715-8a3ad4c177b0/go.mod h1:AGCFHJ8yer01MsPbOE1JJtEOoLx79kr4ranU2wAm67k=
+github.com/stepbrobd/gvisor v0.0.0-20261214015552-da5fc36c783e h1:VePLFGmC8zNcxn3L7Grh+UJLMm53VcCRr10Ts+s7T3k=
+github.com/stepbrobd/gvisor v0.0.0-20261214015552-da5fc36c783e/go.mod h1:2T4XTpGWbAVdUNA38xaMg0wMir9CK7GSMyYXcudHy98=
 github.com/x448/float16 v0.8.4 h1:qLwI1I70+NjRFUR3zs1JPUCgaCXSh3SW62uAKT1mSBM=
 github.com/x448/float16 v0.8.4/go.mod h1:14CWIYCyZA/cWjXOioeEpHeN/83MdbZDRQHoFcYsOfg=
 go.yaml.in/yaml/v3 v3.0.4/go.mod h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=

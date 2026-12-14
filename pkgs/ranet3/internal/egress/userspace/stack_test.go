@@ -85,7 +85,7 @@ func newStackHarnessOn(t *testing.T, clock tcpip.Clock) *stackHarness {
 // first bytes of its transport message
 func (h *stackHarness) took(into *[]sent, protocol byte, id stack.TransportEndpointID, pkt *stack.PacketBuffer) {
 	message := append(bytes.Clone(pkt.TransportHeader().Slice()), pkt.Data().AsRange().ToSlice()...)
-	p := sent{src: addrOf(id.RemoteAddress), dst: addrOf(id.LocalAddress), protocol: protocol, payload: len(message)}
+	p := sent{src: id.Remote.Addr().Unmap(), dst: id.Local.Addr().Unmap(), protocol: protocol, payload: len(message)}
 	if protocol == 0 && len(message) >= 2 {
 		p.protocol, p.kind, p.code = icmpProtocol(p.src), message[0], message[1]
 	}

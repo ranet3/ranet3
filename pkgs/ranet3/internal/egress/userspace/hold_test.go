@@ -1135,7 +1135,7 @@ func TestNarrowedRangeLowersHostPortsAtTheNextSweep(t *testing.T) {
 func TestFailedLeafEndpointKeepsTheSlotOfItsHalfClosedSocket(t *testing.T) {
 	h, _, _ := holdHarness(t, newFakeHostSockets(hostFinWait).platform())
 	conn, server := hostPair(t)
-	id := stack.TransportEndpointID{LocalPort: 80, LocalAddress: tcpip.AddrFrom4(server4.As4()), RemotePort: 42600, RemoteAddress: tcpip.AddrFrom4(leaf4.As4())}
+	id := stack.TransportEndpointID{Local: netip.AddrPortFrom(server4, 80), Remote: netip.AddrPortFrom(leaf4, 42600)}
 	r := h.x.tcp
 	r.mu.Lock()
 	r.dialing[id] = nil
