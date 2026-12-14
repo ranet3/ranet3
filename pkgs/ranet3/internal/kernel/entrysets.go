@@ -145,17 +145,15 @@ func entersTun(entry sadr.Route[*netstack.Peer], overlay []schema.Prefix) (netip
 // them.
 //
 // The reconciler installs a hold as an unreachable route in the mesh's table
-// at the entry's key, its source with it. A lookup in that table that the
-// hold matches meets it before any shorter route there, the default among
-// them, and ends refused, so no rule after that lookup's answers either. The
-// hold of an IPv6 entry with a source matches a lookup from that source alone:
-// one from another source passes it, as it would pass the entry's route, and
-// meets what else the table holds for it, the default among them. A lookup
-// that ends before the mesh's table, as one a route of main longer than /0
-// answers at rule 5410, never meets it, as routing.md's "where a lookup ends
-// on Linux" gives. No hold reaches the
-// kernel for an IPv4 entry with a source, for which the reconciler installs
-// nothing, nor while the reconciler's passes write nothing, and
+// at the entry's key. A lookup in that table that the hold matches meets it
+// before any shorter route there, the default among them, and ends refused, so
+// no rule after that lookup's answers either. The hold of an entry with a
+// source goes where Promised has the entry's route go, into the sourced table
+// or nowhere, so a lookup toward it in the mesh's table meets what else that
+// table holds, the default among them. A lookup that ends before the mesh's
+// table, as one a route of main longer than /0 answers at rule 5410, never
+// meets a hold there, as routing.md's "where a lookup ends on Linux" gives. No
+// hold reaches the kernel while the reconciler's passes write nothing, and
 // design/limits.md gives what a forwarded link's packet meets then in
 // cap.exit's mode. The hold and the entry's route lie at two keys, so the pass
 // that replaces a hold deletes it before it adds the route, and a lookup
@@ -181,8 +179,10 @@ func Unentered(snapshot []sadr.Route[*netstack.Peer], none []egress.Range, overl
 
 // Promised is the route the reconciler may install for each learned entry of
 // handed, the entries a Snapshot hands it, whose route takes a packet into the
-// tun
-func Promised(handed []sadr.Route[*netstack.Peer], overlay []schema.Prefix) []Route {
+// tun. On Linux an entry with a source that counts as no default goes into the
+// sourced table alone, and only where its destination meets one of sourced, the
+// destinations cap.table.sourced names.
+func Promised(handed []sadr.Route[*netstack.Peer], overlay, sourced []schema.Prefix) []Route {
 	out := make([]Route, 0, len(handed))
 	for _, entry := range handed {
 		destination, ok := entersTun(entry, overlay)
@@ -191,7 +191,8 @@ func Promised(handed []sadr.Route[*netstack.Peer], overlay []schema.Prefix) []Ro
 		}
 		route := Route{Destination: destination, Metric: routeMetric(destination, false)}
 		if source, ok := canonicalPrefix(entry.Source); ok {
-			if runtime.GOOS == "linux" && source.Addr().Is6() && source.Bits() > 0 && !schema.CapturesTheMachine(destination, overlay) {
+			if runtime.GOOS == "linux" && source.Addr().Is6() && source.Bits() > 0 &&
+				!slices.ContainsFunc(sourced, func(named schema.Prefix) bool { return named.Overlaps(destination) }) {
 				continue
 			}
 			route.Source = source

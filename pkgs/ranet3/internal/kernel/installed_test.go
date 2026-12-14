@@ -12,16 +12,19 @@ import (
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/internal/netstack"
+	"ranet3.com/pkgs/ranet3/sadr"
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
 // toldSource is the mesh's table as a route source told which routes each
-// pass may have left in the kernel, keeping the last report
+// pass may have left in the kernel, keeping the last report and the
+// destinations the last pass that writes the sourced table read it for
 type toldSource struct {
 	*netstack.RouteTable
 	mu      sync.Mutex
 	reports int
 	routes  []Route
+	sourced []schema.Prefix
 }
 
 func (s *toldSource) Installed(routes []Route) {
@@ -29,6 +32,11 @@ func (s *toldSource) Installed(routes []Route) {
 	defer s.mu.Unlock()
 	s.reports++
 	s.routes = slices.Clone(routes)
+}
+
+func (s *toldSource) SnapshotSourced(sourced []schema.Prefix) []sadr.Route[*netstack.Peer] {
+	s.sourced = sourced
+	return s.Snapshot()
 }
 
 // last is the destinations of the last report's routes, sorted, and how many
@@ -208,8 +216,10 @@ func TestKeptIsWhatRoutesTheKernelHoldsTakeOutOfNone(t *testing.T) {
 	}
 }
 
-// Promised contains only routes that may enter the ordinary table, not a Linux
-// nondefault IPv6 source-specific route that needs its configured keyed table.
+// Promised is the route of each handed learned entry that routes into the tun,
+// and nothing for a hold, an entry of this node's own or a default. On Linux it
+// names one with an IPv6 source only where cap.table.sourced names a
+// destination meeting its own.
 func TestPromisedIsWhatHandedEntriesMayInstall(t *testing.T) {
 	overlay := []schema.Prefix{schema.MustPrefix("203.0.113.0/24")}
 	peer := &netstack.Peer{ID: "example/router"}
@@ -225,13 +235,23 @@ func TestPromisedIsWhatHandedEntriesMayInstall(t *testing.T) {
 		{Destination: prefix("203.0.112.0/23")},
 		{Destination: prefix("2001:db8:76::/48"), Source: prefix("2001:db8:5::/48"), Metric: defaultIPv6Metric},
 	}
-	if runtime.GOOS == "linux" {
-		want = want[:2]
-	}
-	got := Promised(table.Snapshot(), overlay)
-	slices.SortFunc(got, compareRoutes)
-	if !slices.Equal(got, want) {
-		t.Errorf("promised %v, want %v", got, want)
+	for _, c := range []struct {
+		sourced []schema.Prefix
+		named   bool
+	}{
+		{nil, false},
+		{[]schema.Prefix{schema.MustPrefix("2001:db8:77::/48")}, false},
+		{[]schema.Prefix{schema.MustPrefix("2001:db8:77::/48"), schema.MustPrefix("2001:db8:76:1::/64")}, true},
+	} {
+		want := want
+		if runtime.GOOS == "linux" && !c.named {
+			want = want[:2]
+		}
+		got := Promised(table.Snapshot(), overlay, c.sourced)
+		slices.SortFunc(got, compareRoutes)
+		if !slices.Equal(got, want) {
+			t.Errorf("under the sourced destinations %v promised %v, want %v", c.sourced, got, want)
+		}
 	}
 }
 

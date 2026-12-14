@@ -391,9 +391,14 @@ type RouteSource interface {
 // goroutine, after each pass and after each withdrawal that listed the routes.
 // A pass tells each route of the reconciler's record of what it installed and
 // each add the kernel answered with an error since the last listing, and a
-// withdrawal each route whose delete failed.
+// withdrawal each route whose delete failed. Both tell each route the sourced
+// table may hold as well. Under cap.table.sourced a pass tells as it ends, its
+// writes to that table done, and one that failed ahead of its writes tells too.
 type InstalledSink interface {
 	Installed(routes []Route)
+	// SnapshotSourced is Snapshot for a pass that also writes the sourced table
+	// for the destinations sourced, those cap.table.sourced names
+	SnapshotSourced(sourced []schema.Prefix) []sadr.Route[*netstack.Peer]
 }
 
 // Route is one kernel route the reconciler manages, and simultaneously the
@@ -793,6 +798,12 @@ type Reconciler struct {
 	// since the last route listing that read the kernel, which may have landed.
 	// It belongs to the reconcile goroutine.
 	unanswered []Route
+	// mirrored is each route the sourced table may hold, as the last pass or
+	// withdrawal that listed the table left it. It is empty before the first
+	// one does, though an earlier instance's routes may stand there, and after
+	// a withdrawal it is the routes that withdrawal may have left. It belongs
+	// to the reconcile goroutine.
+	mirrored []Route
 	// routesListed says the route step of the pass under way listed the kernel's routes, so installed is this pass's own reading,
 	// and wanted is the routes that step was handed
 	// both belong to the reconcile goroutine
@@ -1783,6 +1794,9 @@ func (r *Reconciler) reconcile() (err error) {
 				err = errors.Join(err, fallbackErr)
 			}
 		}
+		if r.table.Sourced != nil {
+			r.tell()
+		}
 		r.recordPass(err, time.Since(started))
 	}()
 	if err := r.cleanupSourcedKey(); err != nil {
@@ -1807,7 +1821,7 @@ func (r *Reconciler) reconcile() (err error) {
 	// installed under one answer and withdrawn under another would leave the
 	// kernel holding a key the diff never names again.
 	r.sampleCapture()
-	snapshot := r.src.Snapshot()
+	snapshot := r.snapshot()
 	// the routes and the rules carve what one reading of the network gives
 	network := r.readNetwork()
 	if r.table.Sourced != nil {
@@ -1921,8 +1935,8 @@ func (r *Reconciler) reconcile() (err error) {
 	}
 	// a pass whose listing failed wrote nothing and tells the record the last pass
 	// or withdrawal that listed the routes left.
-	if sink, ok := r.src.(InstalledSink); ok {
-		sink.Installed(append(slices.Collect(maps.Keys(r.installed)), r.unanswered...))
+	if r.table.Sourced == nil {
+		r.tell()
 	}
 	// after the route writes, so kernel.exit and kernel.forward follow the pass's kernel.path and kernel.cover
 	if judged {
@@ -1978,6 +1992,22 @@ func (r *Reconciler) reconcile() (err error) {
 		err = r.observeSourced(sourcedDesired)
 	}
 	return err
+}
+
+// snapshot is the entries of the pass that begins, read for the tables it
+// writes
+func (r *Reconciler) snapshot() []sadr.Route[*netstack.Peer] {
+	if sink, ok := r.src.(InstalledSink); ok && r.table.Sourced != nil {
+		return sink.SnapshotSourced(r.table.Sourced.To)
+	}
+	return r.src.Snapshot()
+}
+
+// tell reports the routes the kernel may hold to a source that takes them
+func (r *Reconciler) tell() {
+	if sink, ok := r.src.(InstalledSink); ok {
+		sink.Installed(append(append(slices.Collect(maps.Keys(r.installed)), r.unanswered...), r.mirrored...))
+	}
 }
 
 // observeSourced publishes a read-back answer, or lets the failed pass publish
@@ -3191,9 +3221,7 @@ func (r *Reconciler) withdraw(cause error) error {
 		for _, route := range stayed {
 			r.installed[route] = true
 		}
-		if sink, ok := r.src.(InstalledSink); ok {
-			sink.Installed(stayed)
-		}
+		r.tell()
 	}
 	// An address is removed only while the link still carries exactly what was
 	// installed. darwin's SIOCDIFADDR matches on the address alone, so another
