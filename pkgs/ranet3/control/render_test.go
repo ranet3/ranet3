@@ -290,11 +290,11 @@ func TestStatusESPLineRendersAsTheGoldenFile(t *testing.T) {
 func TestStatusEgressLineRendersAsTheGoldenFile(t *testing.T) {
 	var out strings.Builder
 	for _, ready := range [][]string{nil, {"ipv6"}, {"ipv4", "ipv6"}} {
-		out.WriteString(egressLine(EgressStatus{Enabled: true, Where: "nftables ip ranet3, ip6 ranet3", Ready: ready}) + "\n")
+		out.WriteString(egressLine(EgressStatus{Enabled: true, Where: "nftables table inet ranet3 chains forward, forward6 and postrouting", Ready: ready}) + "\n")
 	}
-	out.WriteString(egressLine(EgressStatus{Enabled: true, Where: "nftables ip ranet3, ip6 ranet3",
+	out.WriteString(egressLine(EgressStatus{Enabled: true, Where: "nftables table inet ranet3 chains forward, forward6 and postrouting",
 		Unready: "the host does not forward ipv4 or ipv6"}) + "\n")
-	out.WriteString(egressLine(EgressStatus{Enabled: true, Where: "nftables ip ranet3", Installed: 1}) + "\n")
+	out.WriteString(egressLine(EgressStatus{Enabled: true, Where: "nftables table inet ranet3 chains forward, forward6 and postrouting", Installed: 1}) + "\n")
 	advertise := []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("::/0")}
 	for _, judged := range []EgressStatus{
 		{
@@ -314,7 +314,7 @@ func TestStatusEgressLineRendersAsTheGoldenFile(t *testing.T) {
 			Skipped: "lookup skipped, the mesh routes no other node's ipv4 or ipv6 prefix inside overlay",
 		},
 	} {
-		judged.Enabled, judged.Where, judged.Installed = true, "nftables ip ranet3, ip6 ranet3", 2
+		judged.Enabled, judged.Where, judged.Installed = true, "nftables table inet ranet3 chains forward, forward6 and postrouting", 2
 		out.WriteString(egressLine(judged) + "\n")
 	}
 	count, most := uint64(9000), uint64(262144)
@@ -325,10 +325,10 @@ func TestStatusEgressLineRendersAsTheGoldenFile(t *testing.T) {
 		{Share: 4096, Refused: EgressPackets{IPv6: 3}},
 		{Share: 4096, Dropped: EgressPackets{IPv4: 5, IPv6: 2}},
 	} {
-		limited.Enabled, limited.Where, limited.Installed, limited.Flows = true, "nftables ip ranet3, ip6 ranet3", 20, 4100
+		limited.Enabled, limited.Where, limited.Installed, limited.Flows = true, "nftables table inet ranet3 chains forward, forward6 and postrouting", 20, 4100
 		out.WriteString(egressLine(limited) + "\n")
 	}
-	out.WriteString(egressLine(EgressStatus{Enabled: true, Where: "nftables ip ranet3, ip6 ranet3", Installed: 64, Untranslated: 3108371}) + "\n")
+	out.WriteString(egressLine(EgressStatus{Enabled: true, Where: "nftables table inet ranet3 chains forward, forward6 and postrouting", Installed: 64, Untranslated: 3108371}) + "\n")
 	golden(t, "status-egress.txt", []byte(out.String()))
 }
 
@@ -440,7 +440,7 @@ func TestStatusPlacesTheUserspaceRowsUnderEgress(t *testing.T) {
 		want   []string
 	}{
 		{userspaceFixture(EgressBudgetGoLimit), []string{"Egress", "Flows", "Buffers", "Antispoof"}},
-		{EgressStatus{Enabled: true, Where: "nftables ip ranet3", Installed: 1}, []string{"Egress", "Antispoof"}},
+		{EgressStatus{Enabled: true, Where: "nftables table inet ranet3 chains forward, forward6 and postrouting", Installed: 1}, []string{"Egress", "Antispoof"}},
 	} {
 		status.Egress = test.egress
 		var out strings.Builder

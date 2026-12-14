@@ -52,7 +52,7 @@ func egressFixtures(passAt time.Time) map[string]EgressInfo {
 	unreadyStatus := status
 	unreadyStatus.Ready, unreadyStatus.Unready, unreadyStatus.Announced = nil, "the reply lookup of 192.0.2.65 for 203.0.113.0/24 from 203.0.113.128 arriving on up0 leaves by up0 rather than ranet0", nil
 	unready.Status = unreadyStatus
-	unready.Rules, unready.ReadErr = nil, "egress: read table ip ranet3: operation not permitted"
+	unready.Rules, unready.ReadErr = nil, "egress: read table inet ranet3: operation not permitted"
 	failed := lookup
 	failed.ReplyRoute = &EgressRoute{Type: "unicast", NextHops: []RouteNextHop{{Dev: "up0"}}}
 	unready.Families = []EgressFamily{
