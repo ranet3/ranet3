@@ -2502,7 +2502,7 @@ These commands show the routes. [Command line](cli.md) lists their flags.
   `fallback = "none"` it names the switch's state, `holding` or `passing` with
   the note [the kill switch's state](#the-kill-switchs-state) gives where there
   is one, or `not holding` with the reason the switch does not read back, and on
-  Linux what the last lines of both chains had dropped at
+  Linux what the last lines of its three chains had dropped at
   [the last read](#the-kill-switch-on-linux) of them, summed, as
   `fallback none holding, 12 packets, 720 B dropped`, or `drops not read yet` in
   place of the counts until a read of the chains by this process succeeds. On

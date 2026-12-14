@@ -820,8 +820,10 @@ instead. It goes on sending datagrams the path does not carry, and each is
 dropped and answered with Packet Too Big, where a socket bound to an address of
 the tun fits from the second datagram on. A connected socket reads `EMSGSIZE`,
 "Message too long", from the send after each answer, and an unconnected one
-reads nothing. With [`link.mtu`](../path-mtu.md) at what the path carries, which
-a reload applies, the host cuts such datagrams itself. A TCP connection
+reads it only where it
+[sets `IPV6_RECVERR`](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/net/ipv6/udp.c#L772-L780).
+With [`link.mtu`](../path-mtu.md) at what the path carries, which a reload
+applies, the host cuts such datagrams itself. A TCP connection
 [looks its route up again from its address](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/net/ipv6/tcp_ipv6.c#L361-L374)
 and fits from then on. It loses the segments in flight, and Linux 6.1 and 6.18
 can lose a lone one twice, one retransmission timeout apart. Each later

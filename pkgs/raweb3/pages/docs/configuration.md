@@ -5,7 +5,7 @@
 title: "Configuration"
 description: "The configuration file: the node, its links, and the capabilities it turns on."
 created: 2026-08-17
-updated: 2026-12-04
+updated: 2026-12-14
 order: 30
 ---
 
@@ -153,11 +153,13 @@ forward = ["docker0", "br-*"]     # names, or patterns as path.Match reads them
 
 With `fallback = "none"` RANet3 writes
 [the kill switch](routing.md#the-kill-switch-on-linux), or on macOS
-[its rejects](routing.md#the-kill-switch-on-macos), which hold while no exit is
-live and the switch reads back as written. Its section lists the lines that let
-the host's traffic leave by a link outside the mesh, the switch's reach, and
-what each stop leaves of it. The LAN's line passes what that list gives as the
-LAN, and `lan` adds a network outside the overlay that its ranges leave out:
+[its rejects](routing.md#the-kill-switch-on-macos), whether or not a route of
+the mesh takes the host's traffic, which
+[the switch's state](routing.md#the-kill-switchs-state) tells. Its section lists
+the lines that let the host's traffic leave by a link outside the mesh, the
+switch's reach, and what each stop leaves of it. The LAN's line passes what that
+list gives as the LAN, and `lan` adds a network outside the overlay that its
+ranges leave out:
 
 ```toml
 [cap.exit]

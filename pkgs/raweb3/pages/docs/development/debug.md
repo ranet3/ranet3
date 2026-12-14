@@ -22,10 +22,12 @@ every command, this tree included.
 Every command but `debug socket` and `debug report` prints text, or the wire
 form with `--json`, and `debug trace` writes pcapng with `--pcap`.
 `debug socket` prints the answer's body as it arrives, and `debug report` prints
-JSON with or without `--json`. Every command that could run for long is bounded
-by a flag, `--for` or `--timeout`, so a script can call one without having to
-interrupt it. Arguments and flags that name a peer, an event kind, a path or the
-socket complete in bash, zsh and fish, the shells `ranet3 completion` writes
+JSON with or without `--json`. Every command that follows or waits is bounded by
+a flag, `--for` or `--timeout`, and any other request to the daemon by
+[the control socket's limits](../control-socket.md#limits), each of the 6 reads
+`debug report` makes in turn among them, so a script can call one without having
+to interrupt it. Arguments and flags that name a peer, an event kind, a path or
+the socket complete in bash, zsh and fish, the shells `ranet3 completion` writes
 for.
 
 ## Debug paths

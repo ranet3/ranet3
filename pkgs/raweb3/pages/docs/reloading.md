@@ -90,13 +90,16 @@ different normalized sourced ID refuses the reload with
 equal explicit derived ID compare equal.
 
 A reload whose pass fails while the old or the new table has the key puts the
-old table back and compares what the kernel then holds with what it held before.
-Where the two differ the answer says the state `could not be restored`, the
-sourced state reads `failing` and no peer pair is admitted. The next pass that
-succeeds ends that, whatever the mesh or another program changed meanwhile. Only
-an address on the tun that was not there before the reload keeps it, IPv6
-link-local ones aside. Each pass names that address until it is off the tun, an
-accepted reload lists it in `cap.table.addresses`, or the daemon restarts.
+old table back and compares what the kernel then holds with what it held before,
+but for mode 2's
+[route from `::/128`](routing.md#a-send-with-no-source-in-mode-2), which the
+next pass puts back. Where the two differ the answer says the state
+`could not be restored`, the sourced state reads `failing` and no peer pair is
+admitted. The next pass that succeeds ends that, whatever the mesh or another
+program changed meanwhile. Only an address on the tun that was not there before
+the reload keeps it, IPv6 link-local ones aside. Each pass names that address
+until it is off the tun, an accepted reload lists it in `cap.table.addresses`,
+or the daemon restarts.
 
 The [sourced mirror budget](design/limits.md#kernel-routes) is reserved from
 configuration alone. An over-budget load or reload fails with
