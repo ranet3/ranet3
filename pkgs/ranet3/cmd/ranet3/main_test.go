@@ -138,6 +138,38 @@ func TestMeshFailureCancelsForItsCause(t *testing.T) {
 	}
 }
 
+// A failure of the tun or of the shared socket that closes once a stop such as a SIGTERM's has canceled the run, after its watcher
+// returned on that cancel alone, still fails the exit status and leaves the stop's cause, and a stop with neither failed exits 0
+func TestFailureAfterTheStopsCancelFailsTheExitStatus(t *testing.T) {
+	for name, test := range map[string]struct {
+		tun, socket bool
+		want        int
+	}{
+		"an ordinary stop":         {false, false, 0},
+		"the tun failed":           {true, false, 1},
+		"the shared socket failed": {false, true, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			cancel(nil)
+			var failed atomic.Bool
+			var failures []<-chan struct{}
+			for _, fails := range []bool{test.tun, test.socket} {
+				failure := make(chan struct{})
+				// ctx has ended and failure is open, so the watcher returns on the cancel alone
+				cancelOnMeshFailure(ctx, failure, &failed, cancel)
+				if fails {
+					close(failure)
+				}
+				failures = append(failures, failure)
+			}
+			if got := exitStatus(failed.Load(), failures...); got != test.want || context.Cause(ctx) != context.Canceled {
+				t.Errorf("the stop exits %d for the cause %v, want %d for %v", got, context.Cause(ctx), test.want, context.Canceled)
+			}
+		})
+	}
+}
+
 // The node refuses up, reload and redial before the run's context ends for the stop, so none starts as the stop withdraws,
 // and the cause reaches the context
 func TestStopRefusesTheVerbsBeforeTheContextEnds(t *testing.T) {

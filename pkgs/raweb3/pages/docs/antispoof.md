@@ -4,7 +4,7 @@
 title: "The antispoof filter"
 description: "Dropping a mesh source that arrives from outside the mesh, carving an interface's own network out of the overlay, exempting what the operator names, and letting into the mesh only what this node owns."
 created: 2026-10-19
-updated: 2026-12-21
+updated: 2026-12-23
 order: 55
 ---
 
@@ -673,17 +673,17 @@ The lifetime of its chains and sets:
   `antispoof filter is leaving the chains it found`. A first pass that fails
   ends the start the same way, and one whose read fails leaves whatever is there
   and logs nothing beyond the start's refusal.
-- The stop a failed tun or
-  [an unread request](reloading.md#prepublication-failures) causes leaves them,
-  as [the kill switch's](routing.md#the-kill-switch-on-linux) stop leaves its
-  chains, and logs
+- The stop for [the mesh's failure](service.md#restarts-and-the-network) leaves
+  them, as [the kill switch's](routing.md#the-kill-switch-on-linux) stop leaves
+  its chains, and logs
   `antispoof filter is leaving its chains after the mesh failed`. After a failed
-  tun `antispoof` keeps dropping forged sources while the supervisor starts the
-  daemon again. After an unread request the host may hold other rules than the
-  file asks for. `entry` passes every packet at its first line with the tun
-  gone, and the next start takes them over as above. While RANet3 stays down,
-  the operator removes the chains, and with them their drops, by
-  `nft delete chain inet ranet3 antispoof` and
+  tun or a failed socket `antispoof` keeps dropping forged sources while the
+  supervisor starts the daemon again. After
+  [an unread request](reloading.md#prepublication-failures) the host may hold
+  other rules than the file asks for. `entry` passes every packet at its first
+  line with the tun gone, and the next start takes them over as above. While
+  RANet3 stays down, the operator removes the chains, and with them their drops,
+  by `nft delete chain inet ranet3 antispoof` and
   `nft delete chain inet ranet3 entry`, which leave the 6 sets for the next
   start to take over, or everything of the filter's, the kill switch's and the
   translator's by `nft delete table inet ranet3`.
@@ -760,9 +760,8 @@ The anchor's and the reference's lifetime:
   so it can outlast the 30 seconds launchd gives a stopping daemon under
   [the nix-darwin module](service.md#nix-darwin) before it kills it, which
   leaves the anchor and the reference as a crash does, below.
-- The stop a failed tun or
-  [an unread request](reloading.md#prepublication-failures) causes leaves the
-  anchor, the reference and its record, and logs
+- The stop for [the mesh's failure](service.md#restarts-and-the-network) leaves
+  the anchor, the reference and its record, and logs
   `antispoof filter is leaving its chains after the mesh failed`. pf keeps the
   anchor's rules while the supervisor starts the daemon again, and the next
   start takes both over, or gives both back where it has no `overlay`.
@@ -1035,7 +1034,7 @@ anchor, its spelling past 63 bytes.
 | `antispoof no longer sees another router announce this node's range`                                                                                                                                                                                                          | info  | that conflict went, with `exemption`, `interface` and `prefix`                                                                                                                                            |
 | `antispoof leaves out an exemption naming a device inside the mesh, where no overlay or carved drop applies`                                                                                                                                                                  | warn  | the start or a reload brought in an exemption under the exact name of the mesh tun or the loopback link, which writes no rule, with `interface` and `prefix`                                              |
 | `antispoof filter withdrawn`                                                                                                                                                                                                                                                  | info  | its chains and sets are removed at shutdown, or by a start that ended in its build after making them                                                                                                      |
-| `antispoof filter is leaving its chains after the mesh failed`                                                                                                                                                                                                                | warn  | the stop a failed tun or an unread request causes left its chains, with `where`                                                                                                                           |
+| `antispoof filter is leaving its chains after the mesh failed`                                                                                                                                                                                                                | warn  | the stop for the mesh's failure left its chains, with `where`                                                                                                                                             |
 | `antispoof filter is leaving the chains it found`                                                                                                                                                                                                                             | info  | a start that ended before its build completed left the chains its first pass's read found, with `where`. A read that failed logs only the start's refusal                                                 |
 | `nf_tables notification read failed, reconnecting`                                                                                                                                                                                                                            | warn  | a read of the filter's notification socket failed, with `table`, `chains` and `err`, and the monitor subscribes again, whose rejoin wakes a pass that reads what another writer changed meanwhile         |
 | `nf_tables notification subscription failed, retrying`                                                                                                                                                                                                                        | warn  | the monitor's subscription after a read error failed, with `table`, `chains` and `err`, and it tries again after twice the last wait, 5 seconds at most                                                   |
@@ -1047,9 +1046,9 @@ anchor, its spelling past 63 bytes.
 | `pf dropped the record of a reference it no longer lists under its pid, which a reboot or another program stopping pf ends`                                                                                                                                                   | info  | on macOS, a start found the record naming a reference pf no longer lists under its pid, or a pass's renewal dropped the daemon's own ended reference beside the renewal's warning, with `token` and `pid` |
 | `antispoof filter gave back the pf anchor and reference an earlier run left, since overlay is not written`                                                                                                                                                                    | info  | on macOS, a start without `overlay` found the record naming a reference pf still listed under its pid, emptied the anchor and gave it back, with `where`. One pfctl refused fails the start, naming it    |
 
-A stop of a filter that is ready, the one a failed tun causes among them, logs
-`antispoof filter not ready` at info. A stop of a filter that is not ready, as
-it often is after an unread request, logs no such line.
+A stop of a filter that is ready, the one for the mesh's failure among them,
+logs `antispoof filter not ready` at info. A stop of a filter that is not ready,
+as it often is after an unread request, logs no such line.
 
 A pass that rewrote its chains or a set, or failed, records an `antispoof.pass`
 event with `trigger`, `took`, `installed`, `wrote` and, on failure, `err`. A

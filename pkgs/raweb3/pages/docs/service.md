@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-12-22
+updated: 2026-12-23
 order: 40
 ---
 
@@ -404,18 +404,27 @@ one queued during startup, asks for the running daemon's reload. See
 returned error and [A pending reload](reloading.md#a-pending-reload) for the log
 of the eventual outcome.
 
-The mesh tun going away under a running node, such as one an operator deleted,
-is a failure the daemon cannot repair. It logs `netstack tun failed` with the
-interface and the error and records a `netstack.tun.failed` event. Where that
-failure starts the [shutdown](#the-nixos-unit), the daemon marks the run as
-failed and exits 1 if the shutdown finishes. Where a stop came first, the
-failure does not replace its cause. A successful restart opens a new tun.
+The mesh fails where its tun goes away under a running node, such as one an
+operator deleted, where a read of a UDP socket the sessions share, 1 per family,
+fails, and where a node closed itself over
+[an antispoof readback failure](reloading.md#prepublication-failures). The
+daemon repairs none of them. For the tun it logs `netstack tun failed` with the
+interface and the error and records a `netstack.tun.failed` event, and for a
+socket `transport socket failed` with the port and the error and a
+`transport.socket.failed` event. Where such a failure starts the
+[shutdown](#the-nixos-unit), the daemon marks the run as failed and exits 1 if
+the shutdown finishes. Where a stop came first, the failure does not replace its
+cause, and a tun or a socket that fails before the shutdown ends still has it
+exit 1. A successful restart opens a new tun and new sockets.
 
-A node that closed itself over
-[an antispoof readback failure](reloading.md#prepublication-failures) shuts down
-as for this failure and exits 1. A stop asked for behind either failure still
-releases the kill switch until the daemon has begun to stop for the failure. If
-every restart is refused, the operator removes the switch by hand as
+A socket's failure closes the shared sockets of both families, and every session
+ends with them while the daemon stops, so as a rule no Delete reaches a peer,
+and the peer finds out as it does for a node that vanished, by
+[its own liveness check](design/limits.md#ike).
+
+A stop asked for behind any of these failures still releases the kill switch
+until the daemon has begun to stop for the failure. If every restart is refused,
+the operator removes the switch by hand as
 [routing](routing.md#the-kill-switch-on-linux) gives, on macOS as
 [its section](routing.md#the-kill-switch-on-macos) gives.
 
@@ -435,12 +444,15 @@ any existing switch in place, its chains on Linux or
 as [routing](routing.md#the-kill-switch-on-linux) gives. An earlier ordinary
 stop can remove the switch.
 
-If the tun hands over a frame the daemon cannot read as packets, the failure
-costs that frame alone, as [metrics](metrics.md#tun-reads) describes. An exit's
-egress segments have no device of their own to lose: on Linux they write to the
-same tun, and on macOS the userspace exit ends their TCP in a stack of its own
-and relays their UDP and echo through the host's sockets. An uplink going away
-does not stop the daemon either. On Linux the lookups of
+A read of a shared socket that the kernel answers with a lack of memory is tried
+again every millisecond and ends nothing, and a socket
+[connected to 1 peer](platforms.md#sockets-connected-to-1-peer) that fails costs
+that socket alone. If the tun hands over a frame the daemon cannot read as
+packets, the failure costs that frame alone, as [metrics](metrics.md#tun-reads)
+describes. An exit's egress segments have no device of their own to lose: on
+Linux they write to the same tun, and on macOS the userspace exit ends their TCP
+in a stack of its own and relays their UDP and echo through the host's sockets.
+An uplink going away does not stop the daemon either. On Linux the lookups of
 [readiness](exit-nodes.md#readiness) run on an exit with `overlay` and a member
 of the family, and they then fail, so the exit holds each family the uplink
 carried not ready, and withdraws its egress SIDs, until the kernel routes the
