@@ -576,7 +576,7 @@ func (c *Client) syncSpeaker() {
 
 // syncRun runs loop while the node is on the mesh and stops it once it is not, waiting for it to return
 // nothing starts it again behind the flag that stopped it, so two runs of the one loop never overlap
-// held is the loop's run, which c.dialersMu guards
+// held is the loop's run, which c.dialersMu guards and which stays there until it has ended, so a down and a shutdown at once both wait for it
 func (c *Client) syncRun(held **meshRun, loop func(context.Context)) {
 	c.dialersMu.Lock()
 	run, want := *held, c.onMeshLocked()
@@ -593,10 +593,14 @@ func (c *Client) syncRun(held **meshRun, loop func(context.Context)) {
 		c.dialersMu.Unlock()
 		return
 	}
-	*held = nil
 	c.dialersMu.Unlock()
 	run.cancel()
 	<-run.done
+	c.dialersMu.Lock()
+	defer c.dialersMu.Unlock()
+	if *held == run {
+		*held = nil
+	}
 }
 
 func (c *Client) closeHubOnce() error {

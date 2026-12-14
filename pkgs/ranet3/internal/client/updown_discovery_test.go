@@ -326,6 +326,46 @@ func TestDownWaitsOutADiscoverySend(t *testing.T) {
 	n.closed(t, offMeshReason)
 }
 
+// a down that comes while a shutdown already waits for discovery to end waits for the same run, so it returns with discovery's socket closed as well
+func TestDownBesideAShutdownWaitsForDiscoveryToEnd(t *testing.T) {
+	n := newDiscoveringNode(t, true)
+	if err := n.client.SetStateDir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	n.sending = make(chan struct{})
+	release := sync.OnceFunc(func() { close(n.sending) })
+	run(t, n.loopbackNode)
+	// ahead of the stop that run registered, which waits for the send too
+	t.Cleanup(release)
+	waitFor(t, convergeBudget, "a query on its way out", func() bool { return n.traffic().queries == 1 })
+	ended := make(chan string, 2)
+	go func() {
+		n.client.stopDialers()
+		n.client.leave()
+		ended <- "the shutdown"
+	}()
+	settle(t)
+	go func() {
+		if _, err := n.client.Down(context.Background()); err != nil {
+			t.Error(err)
+		}
+		ended <- "down"
+	}()
+	settle(t)
+	if len(ended) != 0 {
+		t.Fatalf("%s returned with a query on its way out", <-ended)
+	}
+	release()
+	for range cap(ended) {
+		select {
+		case <-ended:
+		case <-time.After(convergeBudget):
+			t.Fatal("the shutdown and down did not both return once the query had left")
+		}
+	}
+	n.closed(t, offMeshReason)
+}
+
 // withThird is the trust document c holds with a third node of the same organization in it
 func withThird(c *Client, third identity.Identity) trustdoc.Document {
 	document := c.serving.Load().held.Verified.Payload.Document
