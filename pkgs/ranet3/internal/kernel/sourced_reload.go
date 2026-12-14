@@ -172,6 +172,10 @@ func (r *Reconciler) restoreSourcedReload(previous error) error {
 		}
 		return degraded
 	}
+	// a pass that fails leaves no tentative answer, so this one is the restoration's
+	if r.sourcedTentative != nil {
+		r.publishSourced(*r.sourcedTentative)
+	}
 	return previous
 }
 

@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +34,8 @@ type sourcedTransactionPlatform struct {
 	unexpectedAddress netip.Prefix
 	// failStatusOnce has the next read of the status fail
 	failStatusOnce bool
+	// passes counts the passes begun under a key
+	passes atomic.Int64
 }
 
 func (p *sourcedTransactionPlatform) Routes() ([]Route, error)       { return p.ordinary.Routes() }
@@ -105,6 +108,7 @@ func (p *sourcedTransactionPlatform) removeSourcedKey(r *Reconciler) error {
 	return p.source.removeSourcedKey(r)
 }
 func (p *sourcedTransactionPlatform) standSourced(r *Reconciler, network passNetwork) error {
+	p.passes.Add(1)
 	return p.source.standSourced(r, network)
 }
 func (p *sourcedTransactionPlatform) retireSourced(r *Reconciler, routes []Route, staged bool) error {
@@ -411,6 +415,66 @@ func TestSourcedReloadConfirmsKernelAfterLostAcknowledgmentOrMainRead(t *testing
 				t.Fatal("failed reload published tentative answers")
 			default:
 			}
+		})
+	}
+}
+
+// A refused keyed reload whose restoration verifies answers with the state that restoration read, where a failed pass or an
+// earlier reload's unverified restoration had left it failing
+func TestSourcedVerifiedRestorationEndsFailingState(t *testing.T) {
+	overlay, refused := []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}, netip.MustParsePrefix("2001:db8:cc::1/128")
+	for _, test := range []struct {
+		name, left string
+		passes     int64
+		leave      func(*testing.T, *Reconciler, *sourcedMirrorConn)
+	}{
+		{"a failed pass", unix.EIO.Error(), 1, func(t *testing.T, r *Reconciler, conn *sourcedMirrorConn) {
+			conn.mu.Lock()
+			conn.failMainOnce = true
+			conn.mu.Unlock()
+			r.network <- struct{}{}
+			waitFor(t, func() bool {
+				status, _ := r.SourcedStatus()
+				return status.State == "failing"
+			})
+		}},
+		{"an unverified restoration", "could not be restored", 2, func(t *testing.T, r *Reconciler, conn *sourcedMirrorConn) {
+			refusedUnread(t, r, conn, overlay, func(p *sourcedTransactionPlatform) { p.failRestoreRead = true })
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// a retry ends the state by itself, so a try counts only where the reload's two passes alone follow the failure
+			try := func() bool {
+				r, ordinary, conn, stop := sourcedTransactionHarness(t)
+				defer stop()
+				ordinary.failAssign[refused] = unix.EIO
+				platform, next := r.plat.(*sourcedTransactionPlatform), r.Table()
+				next.Addresses = append(slices.Clone(next.Addresses), schema.PrefixFrom(refused))
+				before := platform.passes.Load()
+				test.leave(t, r, conn)
+				failing, _ := r.SourcedStatus()
+				err := r.SetTable(next, overlay, nil)
+				status, _ := r.SourcedStatus()
+				if platform.passes.Load() != before+test.passes+2 {
+					return false
+				}
+				if failing.State != "failing" || !strings.Contains(failing.Error, test.left) {
+					t.Errorf("ahead of the reload the state reads %q: %s", failing.State, failing.Error)
+				}
+				if !errors.Is(err, unix.EIO) || strings.Contains(err.Error(), "could not be restored") {
+					t.Errorf("the reload returned %v, want the refused address alone", err)
+				}
+				if status.State != "active" || status.Error != "" {
+					t.Errorf("at the reload's answer the state reads %q: %s", status.State, status.Error)
+				}
+				return true
+			}
+			for range 3 {
+				if try() {
+					return
+				}
+			}
+			t.Fatal("each try met a pass beside the reload's own")
 		})
 	}
 }
