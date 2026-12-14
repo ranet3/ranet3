@@ -593,9 +593,11 @@ func (p *netlinkPlatform) dropSourcedForwardedMain() error {
 	return nil
 }
 
-// retireSourcedStanding removes obsolete D/source protection only after
-// admission and the mirror have converged. A guard retains its D's refusals
-// until the foreign selector leaves and a later pass removes the guard.
+// retireSourcedStanding removes obsolete D/source protection once the mirror
+// has converged, and admission with it, but in a pass an unverified
+// restoration stops ahead of arming, which admits no pair. A guard retains its
+// D's refusals until the foreign selector leaves and a later pass removes the
+// guard.
 func (p *netlinkPlatform) retireSourcedStanding(r *Reconciler) error {
 	installed, err := p.sourcedMain(r.table.Sourced.To)
 	if err != nil {

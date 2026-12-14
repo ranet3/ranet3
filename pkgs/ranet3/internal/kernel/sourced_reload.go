@@ -95,6 +95,32 @@ func (r *Reconciler) verifySourcedReloadState(state sourcedReloadState) error {
 	return nil
 }
 
+// verifySourcedRestoration names an address on the tun that was not there
+// before the refused reload sourcedUnverified is from, if one is. A pass that
+// succeeds leaves the routes, the rules and the mirror the accepted table's,
+// and the snapshot's measure nothing once the mesh, another program or a stop
+// has moved one. An address the reconciler holds no claim on outlasts every
+// pass.
+func (r *Reconciler) verifySourcedRestoration() error {
+	state := r.sourcedUnverified
+	if state == nil {
+		return nil
+	}
+	actual, err := r.plat.Addrs()
+	if err != nil {
+		return fmt.Errorf("kernel: sourced restoration remains unverified: read tun addresses: %w", err)
+	}
+	for _, prefix := range actual {
+		// the kernel gives the tun a link-local address of its own
+		if slices.Contains(r.addresses, prefix) || slices.Contains(state.addresses, prefix) ||
+			prefix.Addr().Is6() && prefix.Addr().IsLinkLocalUnicast() {
+			continue
+		}
+		return fmt.Errorf("kernel: sourced restoration remains unverified: the tun holds %s, which it did not before the refused reload", prefix)
+	}
+	return nil
+}
+
 func (r *Reconciler) restoreSourcedReload(previous error) error {
 	if r.reloadPrevious.table.Sourced == nil && r.table.Sourced != nil {
 		r.sourcedCleanup = r.table.Sourced

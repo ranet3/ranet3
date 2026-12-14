@@ -831,8 +831,9 @@ type Reconciler struct {
 	reloadPrevious   *accepted
 	reloadState      *sourcedReloadState
 	sourcedTentative *SourcedStatus
-	// A failed restoration retains the confirmed snapshot until fresh readback
-	// proves it has returned, even when that table has no sourced key.
+	// A failed restoration retains the confirmed snapshot until a later pass
+	// succeeds and verifies it (verifySourcedRestoration), even when that table
+	// has no sourced key.
 	sourcedUnverified *sourcedReloadState
 	// A refused first key keeps its cleanup owner after the accepted table is restored.
 	sourcedCleanup *Sourced
@@ -1933,15 +1934,22 @@ func (r *Reconciler) reconcile() (err error) {
 			err = fmt.Errorf("kernel: sourced mirror is unavailable on %s", r.Where())
 		} else {
 			err = mirror.mirrorSourced(r, sourcedDesired)
+			// a pass that names an address admits no pair at any moment of it, and
+			// still retires the refusals of a destination the table no longer names
+			var unverified error
 			if err == nil {
+				unverified = r.verifySourcedRestoration()
+			}
+			if err == nil && unverified == nil {
 				err = mirror.armSourced(r, sourcedDesired)
 			}
-			if err == nil {
+			if err == nil && unverified == nil {
 				err = mirror.releaseSourcedGuards(r)
 			}
 			if err == nil {
 				err = mirror.retireSourcedStanding(r)
 			}
+			err = errors.Join(unverified, err)
 		}
 	}
 	// a pass missing a rule or a hold would find its own fault, which err reports
@@ -1957,16 +1965,14 @@ func (r *Reconciler) reconcile() (err error) {
 // observeSourced publishes a read-back answer, or lets the failed pass publish
 // an explicit unknown. Platforms without sourced policy never take this path.
 func (r *Reconciler) observeSourced(desired []Route) error {
-	if state := r.sourcedUnverified; state != nil {
-		if err := r.verifySourcedReloadState(*state); err != nil {
-			return fmt.Errorf("kernel: sourced restoration remains unverified: %w", err)
-		}
-		r.sourcedUnverified = nil
-		if r.table.Sourced == nil {
-			r.withdrawSourcedStatus()
-		}
+	if err := r.verifySourcedRestoration(); err != nil {
+		return err
 	}
 	if r.table.Sourced == nil {
+		if r.sourcedUnverified != nil {
+			r.sourcedUnverified = nil
+			r.withdrawSourcedStatus()
+		}
 		return nil
 	}
 	observer, ok := r.plat.(interface {
@@ -1977,6 +1983,8 @@ func (r *Reconciler) observeSourced(desired []Route) error {
 	}
 	status, err := observer.sourcedObserved(r, desired)
 	if err == nil {
+		// a reload whose pass fails at that read is followed by one of the old table, which has the address to judge again
+		r.sourcedUnverified = nil
 		if r.activeReload != nil {
 			r.sourcedTentative = &status
 		} else {

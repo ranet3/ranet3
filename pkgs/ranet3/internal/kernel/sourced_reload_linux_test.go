@@ -31,6 +31,8 @@ type sourcedTransactionPlatform struct {
 	restorePrefix     netip.Prefix
 	failRestoreRead   bool
 	unexpectedAddress netip.Prefix
+	// failStatusOnce has the next read of the status fail
+	failStatusOnce bool
 }
 
 func (p *sourcedTransactionPlatform) Routes() ([]Route, error)       { return p.ordinary.Routes() }
@@ -130,6 +132,10 @@ func (p *sourcedTransactionPlatform) clearSourcedStanding() error {
 	return p.source.clearSourcedStanding()
 }
 func (p *sourcedTransactionPlatform) sourcedObserved(r *Reconciler, routes []Route) (SourcedStatus, error) {
+	if p.failStatusOnce {
+		p.failStatusOnce = false
+		return SourcedStatus{}, unix.EIO
+	}
 	status, err := p.source.sourcedObserved(r, routes)
 	if err == nil && r.activeReload != nil && r.table.Sourced != nil &&
 		r.table.Sourced.To[0].Prefix == p.restorePrefix {
@@ -555,6 +561,244 @@ func TestSourcedUnverifiedRestorationAdmitsNoPair(t *testing.T) {
 				t.Errorf("the pass after the fault cleared reads %+v with %d pairs admitted, want %d", current, admitted, committed)
 			}
 		})
+	}
+}
+
+// refusedUnread has a keyed reload fail and its restoration meet inject's fault, which no later reload meets, then has the
+// addresses list again
+func refusedUnread(t *testing.T, r *Reconciler, conn *sourcedMirrorConn, overlay []schema.Prefix, inject func(*sourcedTransactionPlatform)) {
+	t.Helper()
+	previous := r.Table()
+	next := previous
+	next.Sourced = &Sourced{To: []schema.Prefix{schema.MustPrefix("fd5e:db8:10:3::/96")}, ID: 201}
+	platform := r.plat.(*sourcedTransactionPlatform)
+	platform.restorePrefix = previous.Sourced.To[0].Prefix
+	inject(platform)
+	conn.failMainOnce = true
+	if err := r.SetTable(next, overlay, nil); err == nil || !strings.Contains(err.Error(), "could not be restored") {
+		t.Fatalf("the restoration did not end unverified: %v", err)
+	}
+	platform.restorePrefix = netip.Prefix{}
+	platform.ordinary.mu.Lock()
+	platform.ordinary.failAddrs = nil
+	platform.ordinary.mu.Unlock()
+}
+
+// passOnce runs one pass of r
+func passOnce(t *testing.T, r *Reconciler) {
+	t.Helper()
+	before := r.Stats().At
+	select {
+	case r.network <- struct{}{}:
+	default:
+	}
+	waitSyntheticSourcedPass(t, r, before)
+}
+
+// A keyed restoration that could not be read back ends at the next pass that succeeds, whatever the mesh, the kernel, another
+// program or the operator changed before it, and the node then takes a reload
+func TestSourcedUnverifiedRestorationEndsAtAPassingPass(t *testing.T) {
+	overlay := []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}
+	for _, test := range []struct {
+		name  string
+		moves func(*testing.T, *Reconciler)
+	}{
+		{"nothing", func(*testing.T, *Reconciler) {}},
+		{"a learned route", func(_ *testing.T, r *Reconciler) {
+			r.src.(*netstack.RouteTable).Set(netip.Prefix{}, netip.MustParsePrefix("2001:db8:5::/48"), &netstack.Peer{ID: "synthetic"})
+		}},
+		{"another program's rule", func(_ *testing.T, r *Reconciler) {
+			conn := r.plat.(*sourcedTransactionPlatform).source.conn.(*sourcedMirrorConn)
+			other := &netlinkPlatform{table: Table{ID: 52, Proto: 99}}
+			conn.mu.Lock()
+			conn.rules = append(conn.rules, netlink.Message{Kind: unix.RTM_NEWRULE, Data: other.ruleMessage(Rule{Family: FamilyIPv6, Priority: 5500, Table: 52})})
+			conn.mu.Unlock()
+		}},
+		{"the link-local address the kernel gives the tun", func(_ *testing.T, r *Reconciler) {
+			r.plat.(*sourcedTransactionPlatform).ordinary.byHand(netip.MustParsePrefix("fe80::1/64"), true)
+		}},
+		{"a reload that assigns an address", func(t *testing.T, r *Reconciler) {
+			next := r.Table()
+			next.Addresses = append(slices.Clone(next.Addresses), schema.MustPrefix("2001:db8:cc::1/128"))
+			if err := r.SetTable(next, overlay, nil); err != nil {
+				t.Errorf("the reload is refused: %v", err)
+			}
+		}},
+		{"a disable and an enable", func(t *testing.T, r *Reconciler) {
+			if err := r.SetEnabled(false); err != nil {
+				t.Errorf("the disable is refused: %v", err)
+			}
+			waitFor(t, func() bool { return r.Stats().Stopped })
+			if err := r.SetEnabled(true); err != nil {
+				t.Errorf("the enable is refused: %v", err)
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r, ordinary, conn, stop := sourcedTransactionHarness(t)
+			defer stop()
+			accepted := r.Table()
+			// another writer's, on the tun since before the reload
+			ordinary.byHand(netip.MustParsePrefix("2001:db8:ee::1/128"), true)
+			refusedUnread(t, r, conn, overlay, func(p *sourcedTransactionPlatform) { p.failRestoreRead = true })
+			test.moves(t, r)
+			passOnce(t, r)
+			if status, _ := r.SourcedStatus(); status.State == "failing" || r.Stats().Err != "" {
+				t.Errorf("a pass after the fault went reads %q, the state %q: %s", r.Stats().Err, status.State, status.Error)
+			}
+			ordinary.byHand(netip.MustParsePrefix("2001:db8:ef::1/128"), true)
+			passOnce(t, r)
+			if err := r.Stats().Err; err != "" {
+				t.Errorf("with an address another writer adds once the state has ended a pass reads %q", err)
+			}
+			if err := r.SetTable(accepted, overlay, nil); err != nil {
+				t.Errorf("a reload of the table in force is refused: %v", err)
+			}
+		})
+	}
+}
+
+// pairsAdded is how many peer rules, 5403, the fake was asked to add past its first from messages, and how many messages it holds
+func pairsAdded(conn *sourcedMirrorConn, from int) (pairs, messages int) {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	for _, sent := range conn.sent[from:] {
+		if rule, ok := decodeDumpedRule(netlink.Message{Kind: sent.kind, Data: sent.body}); ok && sent.kind == unix.RTM_NEWRULE && rule.Priority == prioritySourcedPeer {
+			pairs++
+		}
+	}
+	return pairs, len(conn.sent)
+}
+
+// An address on the tun that was not there before the refused reload keeps the restoration unverified and the pass names it,
+// beside a route the mesh moved and with no pair admitted at any moment of it, until the address is off the tun
+func TestSourcedUnverifiedRestorationNamesTheAddressLeft(t *testing.T) {
+	overlay := []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}
+	r, ordinary, conn, stop := sourcedTransactionHarnessAnnouncing(t, []netip.Prefix{netip.MustParsePrefix("2001:db8:40::/48")})
+	defer stop()
+	committed := len(admittedSourcedPairs(conn))
+	left := netip.MustParsePrefix("2001:db8:dd::1/128")
+	refusedUnread(t, r, conn, overlay, func(p *sourcedTransactionPlatform) { p.unexpectedAddress = left })
+	r.src.(*netstack.RouteTable).Set(netip.Prefix{}, netip.MustParsePrefix("2001:db8:5::/48"), &netstack.Peer{ID: "synthetic"})
+	_, before := pairsAdded(conn, 0)
+	passOnce(t, r)
+	if status, _ := r.SourcedStatus(); status.State != "failing" || !strings.Contains(r.Stats().Err, left.String()) {
+		t.Errorf("with %s left on the tun the state reads %q and the pass %q", left, status.State, r.Stats().Err)
+	}
+	if pairs, _ := pairsAdded(conn, before); pairs != 0 {
+		t.Errorf("the pass that names %s added %d pairs ahead of its check", left, pairs)
+	}
+	ordinary.byHand(left, false)
+	passOnce(t, r)
+	if status, _ := r.SourcedStatus(); status.State == "failing" || r.Stats().Err != "" {
+		t.Errorf("with %s off the tun the state reads %q and the pass %q", left, status.State, r.Stats().Err)
+	}
+	if admitted := len(admittedSourcedPairs(conn)); committed == 0 || admitted != committed {
+		t.Errorf("with %s off the tun %d pairs are admitted, want %d", left, admitted, committed)
+	}
+}
+
+// A reload that lists the address left on the tun ends the unverified state where its pass reads the status too. One whose
+// pass fails at that read leaves the old table in force with the state as it was, and the next pass names the address again.
+func TestSourcedUnverifiedRestorationEndsWithTheStatusRead(t *testing.T) {
+	overlay := []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}
+	r, _, conn, stop := sourcedTransactionHarnessAnnouncing(t, []netip.Prefix{netip.MustParsePrefix("2001:db8:40::/48")})
+	defer stop()
+	committed := len(admittedSourcedPairs(conn))
+	left := netip.MustParsePrefix("2001:db8:dd::1/128")
+	refusedUnread(t, r, conn, overlay, func(p *sourcedTransactionPlatform) { p.unexpectedAddress = left })
+	next := r.Table()
+	next.Addresses = append(slices.Clone(next.Addresses), schema.PrefixFrom(left))
+	r.plat.(*sourcedTransactionPlatform).failStatusOnce = true
+	if err := r.SetTable(next, overlay, nil); !errors.Is(err, unix.EIO) {
+		t.Fatalf("the reload whose status read fails returned %v", err)
+	}
+	passOnce(t, r)
+	if status, _ := r.SourcedStatus(); status.State != "failing" || !strings.Contains(r.Stats().Err, left.String()) || len(admittedSourcedPairs(conn)) != 0 {
+		t.Errorf("after the refused reload the state reads %q, the pass %q and %d pairs are admitted", status.State, r.Stats().Err, len(admittedSourcedPairs(conn)))
+	}
+	if err := r.SetTable(next, overlay, nil); err != nil {
+		t.Fatalf("the reload that lists %s is refused: %v", left, err)
+	}
+	// the address is a source of this node's own now
+	if status, _ := r.SourcedStatus(); status.State == "failing" || committed == 0 || len(admittedSourcedPairs(conn)) != committed+1 {
+		t.Errorf("after the accepted reload the state reads %q with %d pairs admitted, want %d", status.State, len(admittedSourcedPairs(conn)), committed+1)
+	}
+}
+
+// sourcedRulesTo is how many rules to destination the fake holds
+func sourcedRulesTo(conn *sourcedMirrorConn, destination netip.Prefix) (n int) {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	for _, message := range conn.rules {
+		if rule, ok := decodeDumpedRule(message); ok && rule.To == destination {
+			n++
+		}
+	}
+	return n
+}
+
+// While an address left on the tun keeps the restoration unverified, a reload naming one more destination writes that
+// destination's refusals and is refused for the address, and the pass that restores the old table takes them out though it
+// stops at the address too
+func TestSourcedUnverifiedPassRetiresTheRefusedTablesRules(t *testing.T) {
+	overlay := []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}
+	r, _, conn, stop := sourcedTransactionHarness(t)
+	defer stop()
+	left, added := netip.MustParsePrefix("2001:db8:dd::1/128"), netip.MustParsePrefix("fd5e:db8:10:4::/96")
+	refusedUnread(t, r, conn, overlay, func(p *sourcedTransactionPlatform) { p.unexpectedAddress = left })
+	next := r.Table()
+	next.Sourced = &Sourced{To: append(slices.Clone(next.Sourced.To), schema.PrefixFrom(added)), ID: 201}
+	_, before := pairsAdded(conn, 0)
+	if err := r.SetTable(next, overlay, nil); err == nil || !strings.Contains(err.Error(), left.String()) {
+		t.Fatalf("the reload past %s returned %v", left, err)
+	}
+	conn.mu.Lock()
+	written := 0
+	for _, sent := range conn.sent[before:] {
+		if rule, ok := decodeDumpedRule(netlink.Message{Kind: sent.kind, Data: sent.body}); ok && sent.kind == unix.RTM_NEWRULE && rule.To == added {
+			written++
+		}
+	}
+	conn.mu.Unlock()
+	if written == 0 {
+		t.Fatalf("the reload wrote no rule to %s, so the row shows nothing", added)
+	}
+	if held := sourcedRulesTo(conn, added); held != 0 {
+		t.Errorf("after the reload past %s the kernel holds %d rules to %s, which the table in force does not name", left, held, added)
+	}
+	passOnce(t, r)
+	if status, _ := r.SourcedStatus(); status.State != "failing" || sourcedRulesTo(conn, added) != 0 {
+		t.Errorf("the pass after reads %q with %d rules to %s", status.State, sourcedRulesTo(conn, added), added)
+	}
+}
+
+// Where the pass that restores the old table fails as well, the refusals of the refused table stand until the next pass that
+// succeeds, which takes them out
+func TestSourcedRestorationThatFailedLosesTheRefusedTablesRules(t *testing.T) {
+	overlay := []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}
+	r, _, conn, stop := sourcedTransactionHarness(t)
+	defer stop()
+	accepted, refused := r.Table(), netip.MustParsePrefix("fd5e:db8:10:3::/96")
+	toRefused := func() int { return sourcedRulesTo(conn, refused) }
+	fails := func(failing bool) {
+		conn.mu.Lock()
+		defer conn.mu.Unlock()
+		conn.failMain = failing
+	}
+	next := accepted
+	next.Sourced = &Sourced{To: []schema.Prefix{schema.PrefixFrom(refused)}, ID: 201}
+	fails(true)
+	if err := r.SetTable(next, overlay, nil); err == nil || !strings.Contains(err.Error(), "could not be restored") {
+		t.Fatalf("the restoration did not fail: %v", err)
+	}
+	if toRefused() == 0 {
+		t.Fatal("the refused table left no rule, so the row shows nothing")
+	}
+	fails(false)
+	passOnce(t, r)
+	if status, _ := r.SourcedStatus(); status.State == "failing" || r.Stats().Err != "" || toRefused() != 0 {
+		t.Errorf("the pass after reads %q, the state %q, with %d rules to %s", r.Stats().Err, status.State, toRefused(), refused)
 	}
 }
 
