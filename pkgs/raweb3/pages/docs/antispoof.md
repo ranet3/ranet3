@@ -583,15 +583,7 @@ place, that transaction deletes it and makes it again, except where another
 writer holds it, as
 [sharing a host](coexistence.md#a-writers-own-that-another-writer-holds) gives.
 Where nf_tables refuses that transaction with `file exists`, the pass sends it
-once more as [sharing a host](coexistence.md#the-nftables-table) gives. The
-pass's transaction also deletes `mesh_entry`, the entry chain an earlier version
-wrote, and a stop withdraws it with the filter's chains. A regular chain another
-writer made under that name stays while a rule or a map element goes to it, as
-[sharing a host](coexistence.md#the-nftables-table) gives. A chain under that
-name that another writer flagged binding is neither emptied nor deleted by name,
-and goes only as
-[what goes of another writer's](coexistence.md#what-goes-of-another-writers)
-gives.
+once more as [sharing a host](coexistence.md#the-nftables-table) gives.
 
 A change of the mesh's table or the host's interfaces that moves only a set
 deletes each range that set no longer holds and adds each new one, a range's
@@ -799,9 +791,9 @@ install its chains and sets and read them back, which on a host means a kernel
 without nf_tables or conntrack, a daemon without `CAP_NET_ADMIN`, nftables
 changes interrupting one of its reads
 [3 times in a row](design/limits.md#dataplane-and-sockets), or another writer
-holding `mesh_entry`, or holding a chain or set of the filter's that the pass
-would otherwise delete and make again, as [where it runs](#where-it-runs) gives.
-A node does not run without its entry chain.
+holding a chain or set of the filter's that the pass would otherwise delete and
+make again, as [where it runs](#where-it-runs) gives. A node does not run
+without its entry chain.
 
 On macOS the pass runs every 5 seconds, since pf tells no program of another's
 change, so another program's change to the anchor goes unnoticed for up to 5

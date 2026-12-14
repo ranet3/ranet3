@@ -699,11 +699,8 @@ it finds no other. The next pass also undoes one that another writer adds and
 that widens such a set, and an expression another writer puts on one of the
 set's elements. It does not read back the sets' counts.
 
-The chains and timeout objects an earlier version wrote in the table
-`inet ranet3` are its own, as
-[refusing to advertise](exit-nodes.md#refusing-to-advertise) names them, and a
-chain of the table under any other name is another writer's. A pass writes,
-replaces or deletes nothing but its own, beyond
+A chain of the table `inet ranet3` under a name the translator does not write is
+another writer's. A pass writes, replaces or deletes nothing but its own, beyond
 [what goes of another writer's](#what-goes-of-another-writers). It replaces the
 chains' rules in 1 transaction, so no packet is ever evaluated against half a
 ruleset. When a chain, set or timeout object of the translator's reads back
@@ -718,11 +715,8 @@ withdrawal of `cap.egress` removes nothing of another writer's beyond
 
 Another writer's chain holds a family [not ready](exit-nodes.md#readiness) only
 where a rule of it goes to or uses a chain, set or object of the translator's
-that an earlier version wrote, or that reads back otherwise than written in a
-difference nf_tables will not change in place. Where that is one an earlier
-version wrote, the pass keeps it, and both families stay not ready with a reason
-that names it and what holds it, as [the nftables table](#the-nftables-table)
-gives. Where that is one the translator writes, the pass does with it what
+that reads back otherwise than written in a difference nf_tables will not change
+in place. The pass then does with it what
 [a writer's own that another writer holds](#a-writers-own-that-another-writer-holds)
 gives. Where another writer's rule, in a chain the pass does not empty, uses a
 set of flows read back under another share, nf_tables refuses the pass, since
@@ -974,39 +968,26 @@ its next pass reads the sets against all they should hold and rewrites them.
 The daemon counts its own writers. Each holds the table from its first write
 that succeeds, or from the read that finds what an earlier instance of it left,
 until its withdrawal, or until it ends without one. A withdrawal deletes only
-its writer's chains, named sets and timeout objects. It never deletes the shared
-table, even when its listing shows no other writer's content: another writer may
-have added a chain after that listing. Once every writer withdraws, the table
-remains empty for the next start to take over.
+its writer's chains, named sets and timeout objects. The last writer to withdraw
+also deletes the table in that transaction, where none of the others ended
+without a withdrawal, the table carries no flag but dormant and nothing else is
+left in it. Otherwise the table stays. A transaction that deletes it names the
+generation of the ruleset its listing read, so nf_tables refuses it where
+anything changed the ruleset since, and the withdrawal lists the table again and
+fails after 3 such changes.
 
-Each writer's pass also deletes what an earlier version of it wrote under the
-names its own section lists, in the transaction that writes its own, and its
-withdrawal deletes them with its own. Those sections are
-[where it runs](antispoof.md#where-it-runs) for the antispoof filter,
-[the kill switch on Linux](routing.md#the-kill-switch-on-linux) for the kill
-switch and [refusing to advertise](exit-nodes.md#refusing-to-advertise) for the
-translator. nf_tables deletes no chain that a rule of another chain or an
-element of a named map goes to, and no set or object that a rule or an element
-of a map uses. Where such a rule or element is another writer's and holds one of
-those earlier names, the pass keeps that chain, emptied, or that set or object,
-and writes the rest, and the writer names it as a fault until that goes and the
-next pass deletes it: the antispoof filter in its readiness, the kill switch in
-its `not holding` reason and the translator in the reason both families are not
-ready. Such a name carries none of the lines the writer writes, so a write of
-the writer's that the host takes clears a dormant flag over it once the rest
-reads back as written. The fault names what holds it: the chain of a rule, a
-named map by its name where its element goes to a chain, and a map alone where
-its element uses an object. The pass and a withdrawal alike keep the writer's
-chain under an earlier name emptied where it is a regular chain, and as it is
-where another writer flagged it [binding](#what-goes-of-another-writers), since
-nf_tables refuses its flush. A withdrawal deletes every set and object of the
-writer's, whatever uses it, but for an
-[anonymous set](#what-goes-of-another-writers) under one of its names, which it
-does not delete by name, since that set goes with the rule that uses it. So
-while a rule or a map element of another writer's uses a set or object the
-withdrawal deletes, the writer's own or an earlier version's, nf_tables refuses
-the whole withdrawal and the writer's chains, rules, sets and objects stay as
-they were.
+nf_tables deletes no chain that a rule of another chain or an element of a named
+map goes to, and no set or object that a rule or an element of a map uses. A
+withdrawal empties the writer's chains and keeps, emptied, one that a rule or a
+map element of another writer's goes to. A
+[chain flagged binding](#what-goes-of-another-writers) under one of its names it
+neither empties nor deletes by name, since that chain goes with the rule that
+goes to it. The withdrawal deletes every set and object of the writer's,
+whatever uses it, but for an [anonymous set](#what-goes-of-another-writers)
+under one of its names, which it does not delete by name, since that set goes
+with the rule that uses it. So while a rule or a map element of another writer's
+uses a set or object the withdrawal deletes, nf_tables refuses the whole
+withdrawal and the writer's chains, rules, sets and objects stay as they were.
 
 A table another writer gave a flag other than dormant refuses every writer's
 rewrite, but for a dormant one whose `persist` flag outlived its owner, and each
@@ -1081,14 +1062,15 @@ does one of two things while that rule or element stays:
   [changes nothing](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nfnetlink.c?id=940de590b839f71d6dc846160534bf202401b8b7#n593),
   so the table holds what it held before that pass.
 
-In both cases the writer names it and what holds it as a fault, as it names
-[what an earlier version wrote](#the-nftables-table), until that rule or element
-is gone and the next pass makes it again. The antispoof filter names it in its
-readiness and the kill switch in its `not holding` reason. The translator names
-it in the reason of the family it is in, and of both families for a chain they
-share. Where the rewrite kept it and nf_tables took the pass, the writer's
-chains and rules are written and in force, and the writer still reads not ready
-or `not holding`, with what follows from that as
+In both cases the writer names it and what holds it as a fault until that rule
+or element is gone and the next pass makes it again: the chain of a rule, a
+named map by its name where its element goes to a chain, and a map alone where
+its element uses an object. The antispoof filter names it in its readiness and
+the kill switch in its `not holding` reason. The translator names it in the
+reason of the family it is in, and of both families for a chain they share.
+Where the rewrite kept it and nf_tables took the pass, the writer's chains and
+rules are written and in force, and the writer still reads not ready or
+`not holding`, with what follows from that as
 [the antispoof filter's readiness](antispoof.md#readiness),
 [the translator's readiness](exit-nodes.md#readiness) and
 [the kill switch](routing.md#the-kill-switch-on-linux) give. A second send after

@@ -1124,12 +1124,7 @@ the process that wrote them:
   stops as on `SIGTERM` and exits 1 for
   [the supervisor's restart](service.md#restarts-and-the-network). Chains left
   by an earlier instance are taken over: a pass that reads them back as written
-  keeps them, with their drop's count, and one that does not rewrites them. That
-  transaction deletes `own4`, `own6`, `tcp_ports` and `udp_ports`, the sets an
-  earlier version held `self4`, `self6`, `tcpports` and `udpports` in, and a
-  withdrawal deletes them with the rest. Neither deletes a set that a rule of
-  another writer's uses, as [sharing a host](coexistence.md#the-nftables-table)
-  gives.
+  keeps them, with their drop's count, and one that does not rewrites them.
 - A clean stop, `ranet3 down`, `ranet3 disable reconciler` and a reload to
   `"uplink"` or without `cap.exit` withdraw its chains and sets with the rules,
   and the table as [sharing a host](coexistence.md#the-nftables-table) gives. A
