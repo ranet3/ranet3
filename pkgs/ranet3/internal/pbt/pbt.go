@@ -3,10 +3,10 @@
 
 //go:build linux || darwin
 
-// Package pbt holds the settings every property test in this module runs
-// under, so the engine is configured in one place and a property is written
-// against the same terms wherever it lives. Test files import it and nothing
-// else does, which keeps the property engine out of the daemon.
+// Package pbt configures the property test engine in one place. Check draws
+// a fresh sample for each run of a property. Sample uses a fixed seed for the
+// test that counts how many generated configurations pass validation. Only
+// test files import this package, which keeps the engine out of the daemon.
 //
 // The engine is a prebuilt library that purego opens at run time, and purego
 // does not build everywhere the daemon does: freebsd without cgo needs a
@@ -42,6 +42,24 @@ func Check(t *testing.T, fn func(*hegel.T)) {
 		hegel.WithTestCases(propertyCases),
 		// the speed check reads the machine's clock and not the property
 		hegel.SuppressHealthCheck(hegel.TooSlow),
+	)
+}
+
+// Sample runs fn with a fixed seed so a test of how often a generator draws
+// a value cannot pass or fail by chance. The seed takes precedence over CI
+// and HEGEL_SEED, but HEGEL_BACKEND can select a source that ignores the seed
+// and HEGEL_PHASES can turn generation off. The count includes cases a
+// property would throw away, so the engine's health checks are off. A test
+// of the count skips under go test -short, which cuts the sample to 10 cases.
+func Sample(t *testing.T, seed int64, cases int, fn func(*hegel.T)) {
+	t.Helper()
+	hegel.Test(t, fn,
+		hegel.WithDatabase(""),
+		hegel.WithSeed(seed),
+		hegel.WithBackend(hegel.BackendDefault),
+		hegel.WithPhases(hegel.PhaseGenerate),
+		hegel.WithTestCases(cases),
+		hegel.SuppressHealthCheck(hegel.FilterTooMuch, hegel.TooSlow, hegel.TestCasesTooLarge, hegel.LargeInitialTestCase),
 	)
 }
 

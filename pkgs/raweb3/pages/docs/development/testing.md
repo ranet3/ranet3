@@ -447,8 +447,12 @@ every property that runs, so where a subtest failed, run it alone, as in
 `-run '^TestTrafficSelectorsRoundTrip$/^1$'`. Hegel then runs that one case, and
 fails the test once the case passes, which is when the option goes again. A
 check made after the whole run, such as that some case came up at all, prints no
-option. No option repeats such a failure. Running the test again draws a fresh
+option. No option repeats such a failure. Running `Check` again draws a fresh
 sample, in which it may not come back.
+
+To measure the share of generated configurations that `Validate` accepts,
+`internal/config` uses `pbt.Sample` with a fixed seed so that the count repeats
+across runs, including in CI, and skips that test under `go test -short`.
 
 Hegel runs on a library of its own. The `go-test` check sets
 `HEGEL_LIBHEGEL_PATH` to the library in the vendored Hegel module, and fails if

@@ -54,7 +54,7 @@ func textOf(alphabet string, longest int) hegel.Generator[string] {
 	characters := hegel.SampledFrom([]rune(alphabet))
 	return hegel.Composite(func(tc hegel.TestCase) string {
 		name := string(hegel.Draw(tc, hegel.Lists(characters).MinSize(1).MaxSize(longest)))
-		if hegel.Draw(tc, hegel.WeightedBooleans(0.01)) {
+		if hegel.Draw(tc, hegel.WeightedBooleans(0.0005)) {
 			at := hegel.Draw(tc, hegel.Integers(0, len(name)))
 			name = name[:at] + "\xff" + name[at:]
 		}
@@ -226,10 +226,13 @@ func family(v6 bool) hegel.Generator[netip.Addr] {
 // prefixOf draws a prefix of one family at a length from one through the
 // family's width. A selector here may not carry host bits, so masked clears
 // them, while an announcement and an assigned address keep the ones written.
-func prefixOf(v6, masked bool) hegel.Generator[schema.Prefix] {
+func prefixOf(v6, masked bool) hegel.Generator[schema.Prefix] { return prefixFrom(v6, 1, masked) }
+
+// prefixFrom is prefixOf at a length from shortest
+func prefixFrom(v6 bool, shortest int, masked bool) hegel.Generator[schema.Prefix] {
 	return hegel.Composite(func(tc hegel.TestCase) schema.Prefix {
 		address := hegel.Draw(tc, family(v6))
-		prefix := netip.PrefixFrom(address, hegel.Draw(tc, edges(1, address.BitLen())))
+		prefix := netip.PrefixFrom(address, hegel.Draw(tc, edges(shortest, address.BitLen())))
 		if masked {
 			prefix = prefix.Masked()
 		}
@@ -243,9 +246,17 @@ func eitherFamily(masked bool) hegel.Generator[schema.Prefix] {
 }
 
 // segmentAddresses draws an address a segment routed packet can be sent to or
-// from, the only kind cap.segment takes.
+// from, the only kind cap.segment takes. A draw that is none is moved into
+// 3f00::/8 rather than thrown away.
 func segmentAddresses() hegel.Generator[schema.Addr] {
-	return hegel.Map(hegel.Filter(hegel.IPAddresses().IPv6(), srv6.Usable), schema.AddrFrom)
+	return hegel.Map(hegel.IPAddresses().IPv6(), func(address netip.Addr) schema.Addr {
+		if !srv6.Usable(address) {
+			octets := address.As16()
+			octets[0] = 0x3f
+			address = netip.AddrFrom16(octets)
+		}
+		return schema.AddrFrom(address)
+	})
 }
 
 // steeringSources draws an outer source inside every overlay used below
@@ -299,11 +310,11 @@ func speakers() hegel.Generator[babel.Config] {
 	}
 	// now and then a node key is a bare name or an endpoint, which Validate refuses
 	nodeKeys := hegel.Composite(func(tc hegel.TestCase) string {
-		if hegel.Draw(tc, hegel.WeightedBooleans(0.05)) {
+		if hegel.Draw(tc, hegel.WeightedBooleans(0.02)) {
 			return hegel.Draw(tc, names())
 		}
 		serial := ""
-		if hegel.Draw(tc, hegel.WeightedBooleans(0.05)) {
+		if hegel.Draw(tc, hegel.WeightedBooleans(0.02)) {
 			serial = hegel.Draw(tc, names())
 		}
 		id, err := identity.From(hegel.Draw(tc, names()), hegel.Draw(tc, names()), serial)
@@ -315,7 +326,7 @@ func speakers() hegel.Generator[babel.Config] {
 	// an empty map is written as no map, which reads back as nil
 	// now and then an amount is infinity, which Validate refuses, and drawn as an edge it would refuse most maps
 	amount := hegel.Composite(func(tc hegel.TestCase) uint16 {
-		if hegel.Draw(tc, hegel.WeightedBooleans(0.05)) {
+		if hegel.Draw(tc, hegel.WeightedBooleans(0.02)) {
 			return babel.MetricInfinity
 		}
 		return hegel.Draw(tc, edges[uint16](0, babel.MetricInfinity-1))
@@ -372,7 +383,7 @@ func reconcilers() hegel.Generator[kernel.Table] {
 			Reconcile: hegel.Draw(tc, unset(between(schema.MinPassInterval, time.Hour))),
 			Grace:     hegel.Draw(tc, unset(between(kernel.MinGrace, time.Hour))),
 		}
-		if hegel.Draw(tc, hegel.WeightedBooleans(0.1)) {
+		if hegel.Draw(tc, hegel.WeightedBooleans(0.02)) {
 			table.Addresses = append(table.Addresses, hegel.Draw(tc, notPrefixes()))
 		}
 		return table
@@ -385,7 +396,12 @@ func reconcilers() hegel.Generator[kernel.Table] {
 func steering(inherited bool) hegel.Generator[srv6.Steer] {
 	return hegel.Composite(func(tc hegel.TestCase) srv6.Steer {
 		v6 := hegel.Draw(tc, hegel.Booleans())
-		to := hegel.Filter(prefixOf(v6, true), func(prefix schema.Prefix) bool { return !schema.CapturesTheMachine(prefix.Prefix, nil) })
+		// a to shorter than the floor counts as a default, so none is drawn to be thrown away
+		floor := schema.MinSubnetBits4
+		if v6 {
+			floor = schema.MinSubnetBits6
+		}
+		to := hegel.Filter(prefixFrom(v6, floor, true), func(prefix schema.Prefix) bool { return !schema.CapturesTheMachine(prefix.Prefix, nil) })
 		var entry srv6.Steer
 		switch hegel.Draw(tc, hegel.Integers(0, 2)) {
 		case 0:
@@ -868,19 +884,93 @@ func nodes() hegel.Generator[Config] {
 	})
 }
 
+// firstOfEach is the first entry of list under each key
+func firstOfEach[T any, K comparable](list []T, key func(T) K) []T {
+	var out []T
+	for _, entry := range list {
+		if !slices.ContainsFunc(out, func(kept T) bool { return key(kept) == key(entry) }) {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// onePerFamily is the first of endpoints in each family
+func onePerFamily(endpoints []Endpoint) []Endpoint {
+	return firstOfEach(endpoints, func(endpoint Endpoint) string { return endpoint.Family })
+}
+
+// apart is advertise less each entry that is no default and overlaps an entry of overlay
+func apart(advertise, overlay []schema.Prefix) []schema.Prefix {
+	return slices.DeleteFunc(slices.Clone(advertise), func(prefix schema.Prefix) bool {
+		return prefix.Bits() > 0 && slices.ContainsFunc(overlay, func(entry schema.Prefix) bool { return prefix.Overlaps(entry.Prefix) })
+	})
+}
+
+// covering is overlay with each entry of overlayPool appended that holds an
+// address of needed which overlay does not
+func covering(overlay []schema.Prefix, needed []netip.Addr) []schema.Prefix {
+	uncovered := slices.DeleteFunc(slices.Clone(needed), func(address netip.Addr) bool {
+		return slices.ContainsFunc(overlay, func(prefix schema.Prefix) bool { return prefix.Contains(address) })
+	})
+	out := slices.Clone(overlay)
+	for _, prefix := range overlayPool {
+		if slices.ContainsFunc(uncovered, prefix.Contains) {
+			out = append(out, prefix)
+		}
+	}
+	return out
+}
+
+// overlayNeeded is an address of each range the overlay has to hold for c's
+// segments and exemptions: every steering source, one in IPv6 for local
+// segments under an overlay holding none, and every prefix exempted
+func overlayNeeded(c Config) []netip.Addr {
+	var needed []netip.Addr
+	if segment := c.Cap.Segment; segment != nil {
+		for _, entry := range segment.Steer {
+			source := segment.Source
+			if entry.Source.IsValid() {
+				source = entry.Source
+			}
+			needed = append(needed, source.Addr)
+		}
+		if len(segment.Local) > 0 && !slices.ContainsFunc(c.Overlay, func(prefix schema.Prefix) bool { return prefix.Addr().Is6() }) {
+			needed = append(needed, overlayPool[0].Addr())
+		}
+	}
+	if antispoof := c.Cap.Antispoof; antispoof != nil {
+		exempted := slices.Clone(antispoof.Exempt)
+		for _, entry := range antispoof.Interface {
+			exempted = append(exempted, entry.Exempt...)
+		}
+		for _, prefix := range exempted {
+			needed = append(needed, prefix.Addr())
+		}
+	}
+	return needed
+}
+
 // configurations draws a node and any subset of its capability blocks. Each
 // block present draws mostly values its own validation takes, plus now and
 // then one of the values no file can write that its helper names, which
-// Validate refuses by name. Most of what Validate refuses is those, by design.
-// The rest falls in three classes. One is a collision between two drawn
-// values, a duplicate or a segment the table also assigns. One is a node with
-// nothing to dial. The last is a value an ordinary branch of a helper draws
-// and the block's own validation refuses. For example, an egress class may
-// translate to an address nothing can reply to, such as a loopback or
-// multicast address, or leave every source of a family untranslated, a
-// cap.table address may be the unspecified address, a cap.segment steering
-// selector may be a v4-mapped prefix, and an email address under auth.aliases
-// may end at its last @.
+// Validate refuses by name. The rest of what Validate refuses falls in three
+// classes. One is a collision between two drawn values, a duplicate or a
+// segment the table also assigns. One is two draws that do not fit each
+// other: a node with nothing to dial, a local alias table beside two
+// endpoints of one family, a segment delivering to egress with no cap.egress,
+// an overlay leaving out what a segment or an exemption needs in it, and an
+// advertised prefix overlapping the overlay. The last is a value an ordinary
+// branch of a helper draws and the block's own validation refuses. For
+// example, an egress class may translate to an address nothing can reply to,
+// such as a loopback or multicast address, or leave every source of a family
+// untranslated, a cap.table address may be the unspecified address, a
+// cap.segment steering selector may be a v4-mapped prefix, and an email
+// address under auth.aliases may end at its last @.
+//
+// The encoder property discards every configuration Validate refuses. Fitting
+// the blocks together and dropping duplicate serials and dial.to entries must
+// leave every configuration Validate already accepts unchanged.
 func configurations() hegel.Generator[Config] {
 	return hegel.Composite(func(tc hegel.TestCase) Config {
 		c := hegel.Draw(tc, nodes())
@@ -901,8 +991,44 @@ func configurations() hegel.Generator[Config] {
 			}
 		}
 		// now and then cost.extra charges the node itself, which Validate refuses
-		if c.Cap.Babel != nil && hegel.Draw(tc, hegel.WeightedBooleans(0.05)) {
+		if c.Cap.Babel != nil && hegel.Draw(tc, hegel.WeightedBooleans(0.02)) {
 			c.Cap.Babel.Cost.Extra.Node = map[string]uint16{c.Node.String(): hegel.Draw(tc, edges[uint16](0, math.MaxUint16))}
+		}
+
+		if once := firstOfEach(c.Link.Endpoints, func(endpoint Endpoint) string { return endpoint.Serial }); len(once) < len(c.Link.Endpoints) {
+			c.Link.Endpoints = once
+		}
+		if once := firstOfEach(c.Dial.To, func(peer identity.Identity) identity.Identity { return peer }); len(once) < len(c.Dial.To) {
+			c.Dial.To = once
+		}
+		if len(c.Dial.To) == 0 && !c.Link.Listen && !c.Dial.All {
+			if hegel.Draw(tc, hegel.Booleans()) {
+				c.Link.Listen = true
+			} else {
+				c.Dial.All = true
+			}
+		}
+		if len(c.Auth.Aliases.Local) > 0 && len(onePerFamily(c.Link.Endpoints)) < len(c.Link.Endpoints) {
+			// either half gives way, so that neither becomes rare among what is taken
+			if hegel.Draw(tc, hegel.Booleans()) {
+				c.Auth.Aliases.Local = nil
+			} else {
+				c.Link.Endpoints = onePerFamily(c.Link.Endpoints)
+			}
+		}
+		if segment := c.Cap.Segment; segment != nil && c.Cap.Egress == nil && len(segment.Egress()) > 0 {
+			for i, local := range segment.Local {
+				segment.Local[i] = srv6.Segment{SID: local.SID, Behavior: local.Behavior}
+			}
+		}
+		if covered := covering(c.Overlay, overlayNeeded(c)); len(covered) > len(c.Overlay) {
+			c.Overlay = covered
+		}
+		// an advertise left with no entry is left as drawn, since cap.egress always advertises one
+		if exit := c.Cap.Egress; exit != nil {
+			if kept := apart(exit.Advertise, c.Overlay); len(kept) > 0 && len(kept) < len(exit.Advertise) {
+				exit.Advertise = kept
+			}
 		}
 		return c
 	})
@@ -924,6 +1050,33 @@ func TestGeneratedConfigurationSurvivesEachEncoder(t *testing.T) {
 		ht.Assume(drawn.Validate() == nil)
 		sameAfterEachEncoder(ht, drawn)
 	})
+}
+
+// The engine stops the encoder property if it rejects 50 cases before it
+// accepts its tenth. The minimum share leaves room for variation between
+// samples while keeping that early stop rare. A fixed seed lets the count
+// catch a change to the generator, the engine, Validate or any validator it
+// calls without failing by chance on a fresh sample.
+func TestConfigurationsAreMostlyTaken(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a short run draws 10 cases in place of the sample")
+	}
+	const cases = 1000
+	drawn, taken := 0, 0
+	pbt.Sample(t, 1, cases, func(ht *hegel.T) {
+		drawn++
+		configuration := hegel.Draw(ht, configurations())
+		if configuration.Validate() == nil {
+			taken++
+		}
+	})
+	if drawn < cases {
+		t.Fatalf("drew %d configurations, want at least %d", drawn, cases)
+	}
+	t.Logf("Validate took %d of %d drawn configurations", taken, drawn)
+	if 100*taken < 40*drawn {
+		t.Errorf("Validate took %d of %d drawn configurations, want 40 in 100 or more", taken, drawn)
+	}
 }
 
 // The same for a node whose only block is cap.egress, with the overlay a
@@ -986,12 +1139,7 @@ func TestValidatedAliasesReadBackFromTheirFile(t *testing.T) {
 			bare.Auth.Aliases.Local = nil
 			ht.Assume(bare.Validate() == nil)
 			single := drawn
-			single.Link.Endpoints = nil
-			for _, endpoint := range drawn.Link.Endpoints {
-				if !slices.ContainsFunc(single.Link.Endpoints, func(kept Endpoint) bool { return kept.Family == endpoint.Family }) {
-					single.Link.Endpoints = append(single.Link.Endpoints, endpoint)
-				}
-			}
+			single.Link.Endpoints = onePerFamily(drawn.Link.Endpoints)
 			ht.Assume(single.Validate() == nil)
 			want := fmt.Sprintf("auth.aliases.local is refused on a node whose link.endpoints holds %d endpoints of the %s family", count, family)
 			if err := drawn.Validate(); err == nil || !strings.Contains(err.Error(), want) {
