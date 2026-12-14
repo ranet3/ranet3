@@ -35,6 +35,12 @@ type HostAddress struct {
 }
 
 var errHostAddresses = fmt.Errorf("trust: document lists more than %d overlay addresses and ranges", MaxHostAddresses)
+var errEndpoints = fmt.Errorf("trust: document lists more than %d endpoints", MaxEndpoints)
+var errNodes = fmt.Errorf("trust: nodes must be present and have at most %d entries", MaxEntries)
+var errOverlay = fmt.Errorf("trust: overlay must be omitted or have between 1 and %d prefixes", MaxEntries)
+
+// errKeys refuses a node that lists more keys than there are algorithms for them.
+func errKeys(name string) error { return fmt.Errorf("trust: node %q has too many keys", name) }
 
 // DuplicateHostError identifies two nodes allocated the same address or range,
 // an address as the prefix of its full length.
@@ -94,14 +100,18 @@ type overlayLookup func(prefixTable[bool], netip.Prefix) (netip.Prefix, int, boo
 
 func (d Document) validate(lookup overlayLookup) error {
 	if d.Nodes == nil || len(d.Nodes) > MaxEntries {
-		return fmt.Errorf("trust: nodes must be present and have at most %d entries", MaxEntries)
+		return errNodes
 	}
-	addresses := 0
+	addresses, endpoints := 0, 0
 	for _, node := range d.Nodes {
 		addresses += len(node.Addresses)
+		endpoints += len(node.Endpoints)
 	}
 	if addresses > MaxHostAddresses {
 		return errHostAddresses
+	}
+	if endpoints > MaxEndpoints {
+		return errEndpoints
 	}
 	overlay, err := d.overlay()
 	if err != nil {
@@ -130,7 +140,7 @@ func (d Document) validate(lookup overlayLookup) error {
 			return err
 		}
 		if len(node.Keys) > int(MLDSA87) {
-			return fmt.Errorf("trust: node %q has too many keys", node.Name)
+			return errKeys(node.Name)
 		}
 		var seen [MLDSA87 + 1]bool
 		organization, _ := id.NodeParts()
@@ -242,7 +252,7 @@ func (d Document) overlay() (prefixTable[bool], error) {
 		return prefixTable[bool]{}, nil
 	}
 	if len(d.Overlay) == 0 || len(d.Overlay) > MaxEntries {
-		return prefixTable[bool]{}, fmt.Errorf("trust: overlay must be omitted or have between 1 and %d prefixes", MaxEntries)
+		return prefixTable[bool]{}, errOverlay
 	}
 	held := make(map[netip.Prefix]bool, len(d.Overlay))
 	for _, text := range d.Overlay {

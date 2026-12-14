@@ -22,19 +22,19 @@ var signedLengthBoundaries = []int{255, 256, 65535, 65536}
 // arbitrary padding outside the signed document.
 func payloadAtLength(t *testing.T, size int) (Payload, []byte) {
 	t.Helper()
-	endpoints := max(0, (size-1024)/8)
-	count := max(1, (endpoints+MaxEntries-1)/MaxEntries)
-	payload := Payload{Height: 1, Mesh: MeshID{6: 0x70, 8: 0x80}, Document: Document{Nodes: make([]Node, count)}}
-	for i := range payload.Document.Nodes {
-		node := &payload.Document.Nodes[i]
-		node.Name = fmt.Sprintf("example/n%d", i)
-		take := min(endpoints, MaxEntries)
-		node.Endpoints = make([]Endpoint, take)
-		for j := range node.Endpoints {
-			node.Endpoints[j] = Endpoint{Family: "ip4", Port: 1}
-		}
-		endpoints -= take
+	// the first endpoints take the padding, and each later one a host name that leaves them room
+	padded, filled, host := 0, 0, hostPadding(200)
+	if size > 4096 {
+		padded, filled = 24, (size-4096)/encodedLength(t, Endpoint{Address: &host, Family: "ip4", Port: 1})
 	}
+	node := Node{Name: "example/n0", Endpoints: make([]Endpoint, padded+filled)}
+	for i := range node.Endpoints {
+		node.Endpoints[i] = Endpoint{Family: "ip4", Port: 1}
+		if i >= padded {
+			node.Endpoints[i].Address = &host
+		}
+	}
+	payload := Payload{Height: 1, Mesh: MeshID{6: 0x70, 8: 0x80}, Document: Document{Nodes: []Node{node}}}
 	body, err := encodePayload(payload)
 	if err != nil {
 		t.Fatal(err)

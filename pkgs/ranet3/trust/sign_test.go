@@ -115,11 +115,12 @@ func TestSignPayload(t *testing.T) {
 }
 
 func TestSignPayloadRejectsOversize(t *testing.T) {
-	endpoints := make([]Endpoint, MaxEntries)
+	// the endpoint limit leaves host names of the greatest length to pass the file's
+	endpoints, host := make([]Endpoint, MaxEntries), hostPadding(253)
 	for i := range endpoints {
-		endpoints[i] = Endpoint{Family: "ip4", Port: 1}
+		endpoints[i] = Endpoint{Address: &host, Family: "ip4", Port: 1}
 	}
-	document := Document{Nodes: make([]Node, 64)}
+	document := Document{Nodes: make([]Node, MaxEndpoints/MaxEntries)}
 	for i := range document.Nodes {
 		document.Nodes[i] = Node{Name: fmt.Sprintf("example/n%d", i), Endpoints: endpoints}
 	}

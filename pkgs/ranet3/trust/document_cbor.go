@@ -15,24 +15,49 @@ type cborDocument struct {
 	Overlay []string   `cbor:"2,keyasint,omitempty"`
 }
 
-// UnmarshalCBOR refuses too many addresses before it decodes one, since the
-// decoder bounds the list of each node and not their sum. Counting into empty
-// structs takes no memory for an entry.
+// uncounted takes any one item and keeps nothing of it.
+type uncounted struct{}
+
+func (*uncounted) UnmarshalCBOR([]byte) error { return nil }
+
+// UnmarshalCBOR refuses too many nodes or overlay prefixes, addresses or
+// endpoints of the document, or keys of a node, before it decodes one, since the
+// decoder bounds the length of each list at more than these limits and not their
+// sum. Counting into elements of no size takes no memory for an entry.
 func (d *cborDocument) UnmarshalCBOR(data []byte) error {
 	var counted struct {
 		Nodes []struct {
-			Addresses []struct{} `cbor:"4,keyasint"`
+			Name      string      `cbor:"1,keyasint"`
+			Endpoints []struct{}  `cbor:"3,keyasint"`
+			Addresses []struct{}  `cbor:"4,keyasint"`
+			Keys      []uncounted `cbor:"5,keyasint"`
 		} `cbor:"1,keyasint"`
+		Overlay []uncounted `cbor:"2,keyasint"`
 	}
 	if err := countCBOR.Unmarshal(data, &counted); err != nil {
 		return err
 	}
-	addresses := 0
+	if len(counted.Nodes) > MaxEntries {
+		return errNodes
+	}
+	addresses, endpoints := 0, 0
 	for _, node := range counted.Nodes {
 		addresses += len(node.Addresses)
+		endpoints += len(node.Endpoints)
 	}
 	if addresses > MaxHostAddresses {
 		return errHostAddresses
+	}
+	if endpoints > MaxEndpoints {
+		return errEndpoints
+	}
+	if len(counted.Overlay) > MaxEntries {
+		return errOverlay
+	}
+	for _, node := range counted.Nodes {
+		if len(node.Keys) > int(MLDSA87) {
+			return errKeys(node.Name)
+		}
 	}
 	type members cborDocument
 	return decodeCBOR.Unmarshal(data, (*members)(d))

@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -94,89 +95,112 @@ func TestHostMapMaxEntries(t *testing.T) {
 	runtime.KeepAlive(file)
 }
 
+// TestPeakMemory verifies and indexes a signed file at the file and endpoint limits in an isolated process, then once more
+// with the first index and payload held, as a reload and a start over a store hold them.
 func TestPeakMemory(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("peak RSS is read from Linux procfs")
 	}
 	const childEnv = "RANET3_TRUST_INDEX_PEAK_CHILD"
-	if os.Getenv(childEnv) != "" {
-		peakRSS, signedBytes, targets := indexWorstSignedSnapshot(t)
-		runtime.GC()
-		var after runtime.MemStats
-		runtime.ReadMemStats(&after)
-		fmt.Printf("INDEX_PEAK %d %d %d %d %d\n", os.Getpid(), peakRSS, signedBytes, targets, after.HeapAlloc)
+	private := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	if path := os.Getenv(childEnv); path != "" {
+		loadSignedSnapshotTwice(t, path, private)
 		return
 	}
+	path := filepath.Join(t.TempDir(), "signed")
+	signed := largestSignedSnapshot(t, private)
+	if err := os.WriteFile(path, signed, 0600); err != nil {
+		t.Fatal(err)
+	}
 	run := exec.Command(os.Args[0], "-test.run=^TestPeakMemory$", "-test.count=1", "-test.v")
-	run.Env = append(os.Environ(), childEnv+"=1")
+	run.Env = append(os.Environ(), childEnv+"="+path)
 	out, err := run.CombinedOutput()
 	if err != nil {
-		t.Fatalf("isolated Index measurement: %v\n%s", err, out)
+		t.Fatalf("isolated load: %v\n%s", err, out)
 	}
-	marker := strings.Index(string(out), "INDEX_PEAK ")
+	marker := strings.Index(string(out), "LOAD_PEAK ")
 	if marker < 0 {
-		t.Fatalf("isolated Index measurement has no peak: %s", out)
+		t.Fatalf("isolated load has no peak: %s", out)
 	}
-	var pid, signedBytes, targets int
-	var peakRSS, afterGCHeap uint64
-	if _, err := fmt.Sscanf(string(out[marker:]), "INDEX_PEAK %d %d %d %d %d", &pid, &peakRSS, &signedBytes, &targets, &afterGCHeap); err != nil {
-		t.Fatalf("isolated Index measurement: %v\n%s", err, out)
+	var one, two, heap uint64
+	if _, err := fmt.Sscanf(string(out[marker:]), "LOAD_PEAK %d %d %d", &one, &two, &heap); err != nil {
+		t.Fatalf("isolated load: %v\n%s", err, out)
 	}
-	if pid == os.Getpid() || peakRSS <= afterGCHeap {
-		t.Fatalf("Index child %d, parent %d, peak RSS %d, after-GC heap %d", pid, os.Getpid(), peakRSS, afterGCHeap)
+	if one == 0 || two < one || two <= heap {
+		t.Fatalf("peak RSS %d for one snapshot and %d for two, heap %d", one, two, heap)
 	}
-	t.Logf("Index worst signed file: signed=%d indexed-targets=%d isolated-peak-RSS=%d after-GC-heap=%d bytes", signedBytes, targets, peakRSS, afterGCHeap)
+	t.Logf("largest signed file: signed=%d endpoints=%d peak-RSS=%d with a second one=%d heap-of-both=%d bytes", len(signed), MaxEndpoints, one, two, heap)
 }
 
-// The input is signed-limit sized and has keyed nodes and distinct endpoint
-// identities throughout, so Index materializes every target and its key.
-func indexWorstSignedSnapshot(t *testing.T) (peakRSS uint64, signedBytes, targets int) {
+func loadSignedSnapshotTwice(t *testing.T, path string, private ed25519.PrivateKey) {
 	t.Helper()
-	private := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	der, err := x509.MarshalPKIXPublicKey(private.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ParseAuthorityKey(base64.StdEncoding.EncodeToString(der))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var peaks [2]uint64
+	var held [2]Verified
+	var indexes [2]*Index
+	for i := range peaks {
+		if held[i], err = ReadSignedFile(path, []AuthorityKey{key}); err != nil {
+			t.Fatal(err)
+		}
+		if indexes[i], err = NewIndex(held[i].Payload.Document); err != nil {
+			t.Fatal(err)
+		}
+		targets := 0
+		for _, id := range indexes[i].Nodes() {
+			targets += len(indexes[i].Targets(id))
+		}
+		if targets != MaxEndpoints {
+			t.Fatalf("the index holds %d targets, want %d", targets, MaxEndpoints)
+		}
+		peaks[i] = linuxPeakRSS(t)
+	}
+	runtime.GC()
+	var after runtime.MemStats
+	runtime.ReadMemStats(&after)
+	fmt.Printf("LOAD_PEAK %d %d %d\n", peaks[0], peaks[1], after.HeapAlloc)
+	runtime.KeepAlive(held)
+	runtime.KeepAlive(indexes)
+}
+
+// largestSignedSnapshot has the most endpoints, each one a target with an identity, and host names that fill the file
+func largestSignedSnapshot(t *testing.T, private ed25519.PrivateKey) []byte {
+	t.Helper()
 	der, err := x509.MarshalPKIXPublicKey(private.Public())
 	if err != nil {
 		t.Fatal(err)
 	}
 	key := base64.StdEncoding.EncodeToString(der)
-	const fullNodes = 139
-	const endpointsPerNode = 32768
-	document := Document{Nodes: make([]Node, fullNodes+1)}
-	for i := range document.Nodes {
-		count := endpointsPerNode
-		if i == fullNodes {
-			count = 22000
+	sign := func(width int) []byte {
+		const nodes = 8
+		host := hostPadding(width)
+		document := Document{Nodes: make([]Node, nodes)}
+		for i := range document.Nodes {
+			node := &document.Nodes[i]
+			node.Name, node.Key, node.Endpoints = fmt.Sprintf("example/n%d", i), &key, make([]Endpoint, MaxEndpoints/nodes)
+			for j := range node.Endpoints {
+				node.Endpoints[j] = Endpoint{ID: new(strconv.Itoa(j)), Address: &host, Family: "ip4", Port: 1}
+			}
 		}
-		node := &document.Nodes[i]
-		node.Name = fmt.Sprintf("example/n%d", i)
-		node.Key = &key
-		node.Endpoints = make([]Endpoint, count)
-		for j := range node.Endpoints {
-			serial := strconv.Itoa(j)
-			node.Endpoints[j] = Endpoint{ID: &serial, Family: "ip4", Port: 1}
+		body, err := encodePayload(Payload{Height: 1, Document: document, Mesh: MeshID{6: 0x70, 8: 0x80}})
+		if err != nil {
+			t.Fatal(err)
 		}
-		targets += count
+		file, _ := signTestFile(t, body, private, algorithmEd25519)
+		return file
 	}
-	mesh := MeshID{6: 0x70, 8: 0x80}
-	body, err := encodePayload(Payload{Height: 1, Document: document, Mesh: mesh})
-	if err != nil {
-		t.Fatal(err)
+	const width = 32
+	file := sign(width + (MaxSignedBytes-len(sign(width)))/MaxEndpoints)
+	if len(file) > MaxSignedBytes || len(file)+MaxEndpoints <= MaxSignedBytes {
+		t.Fatalf("signed snapshot has %d bytes, want less than a letter a host name below the limit", len(file))
 	}
-	file, _ := signTestFile(t, body, private, algorithmEd25519)
-	signedBytes = len(file)
-	if signedBytes > MaxSignedBytes || signedBytes < MaxSignedBytes-(16<<10) {
-		t.Fatalf("indexed snapshot has %d bytes, want within 16 KiB of the signed limit", signedBytes)
-	}
-	index, err := NewIndex(document)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(index.Nodes()) != len(document.Nodes) || len(index.Targets(index.Nodes()[0])) != endpointsPerNode {
-		t.Fatal("Index did not retain the keyed endpoints")
-	}
-	peakRSS = linuxPeakRSS(t)
-	runtime.KeepAlive(file)
-	runtime.KeepAlive(index)
-	return peakRSS, signedBytes, targets
+	return file
 }
 
 func linuxPeakRSS(t *testing.T) uint64 {
