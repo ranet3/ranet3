@@ -53,15 +53,26 @@ func algorithmName(algorithm trust.DeviceAlgorithm) string {
 	return fmt.Sprintf("algorithm %d", algorithm)
 }
 
-// signer is the local key of the first algorithm of cap.crypto.ike.sig the peer's record also enrolls a key of, the one this end's AUTH is signed with
-// IKEv2 carries no signal of the algorithms a peer verifies that this end reads, and an enrolled key shows only that the peer holds it, so whether the peer takes the algorithm is its own sig list, which the rollout order keeps in step with this end's
-// draft-ietf-ipsecme-ikev2-pqc-auth-12 section 8: "When such authentication is optional, an implementation may use a traditional signature algorithm when a suitable PQC signature algorithm cannot be negotiated."
-func (s Suites) signer(locals []trust.DeviceSigner, remotes []trust.DeviceVerifier) (trust.DeviceSigner, error) {
-	for _, algorithm := range s.Sig() {
-		at := slices.IndexFunc(locals, func(key trust.DeviceSigner) bool { return key.Algorithm == algorithm })
-		if at >= 0 && slices.ContainsFunc(remotes, func(key trust.DeviceVerifier) bool { return key.Algorithm == algorithm }) {
-			return locals[at], nil
+// signer is the local key this end's AUTH is signed with, of the first algorithm of cap.crypto.ike.sig the peer's record enrolls a key of and announced, its SUPPORTED_AUTH_METHODS, names
+// toward a peer that announced nothing, or nothing this end can sign under, the record alone chooses, and the peer's own list judges that AUTH
+func (s Suites) signer(locals []trust.DeviceSigner, remotes []trust.DeviceVerifier, announced []trust.DeviceAlgorithm, fragments bool) (trust.DeviceSigner, error) {
+	// first is the local key of the first algorithm of the list the record enrolls a key of and usable allows
+	first := func(usable func(trust.DeviceAlgorithm) bool) (trust.DeviceSigner, bool) {
+		for _, algorithm := range s.Sig() {
+			at := slices.IndexFunc(locals, func(key trust.DeviceSigner) bool { return key.Algorithm == algorithm })
+			if at >= 0 && slices.ContainsFunc(remotes, func(key trust.DeviceVerifier) bool { return key.Algorithm == algorithm }) && usable(algorithm) {
+				return locals[at], true
+			}
 		}
+		return trust.DeviceSigner{}, false
+	}
+	if signer, ok := first(func(algorithm trust.DeviceAlgorithm) bool {
+		return slices.Contains(announced, algorithm) && (fragments || algorithm == trust.Ed25519)
+	}); ok {
+		return signer, nil
+	}
+	if signer, ok := first(func(trust.DeviceAlgorithm) bool { return true }); ok {
+		return signer, authFits(signer, fragments)
 	}
 	names := func(algorithms []trust.DeviceAlgorithm) string {
 		if len(algorithms) == 0 {

@@ -14,18 +14,25 @@ import (
 	"ranet3.com/pkgs/ranet3/transport"
 )
 
+// freshCookieReplies fills the limit on COOKIE answers at the test's now, and puts it back as it was at cleanup
+// an earlier test may have spent it, and a bubble's clock starts before it was last filled
+func freshCookieReplies(t *testing.T) {
+	t.Helper()
+	cookieReplies.mu.Lock()
+	defer cookieReplies.mu.Unlock()
+	tokens, filled, dropped, reported := cookieReplies.tokens, cookieReplies.filled, cookieReplies.dropped, cookieReplies.reported
+	cookieReplies.tokens, cookieReplies.filled, cookieReplies.dropped, cookieReplies.reported = cookieReplyBurst, time.Now(), 0, time.Now().Add(-statelessHeldReport)
+	t.Cleanup(func() {
+		cookieReplies.mu.Lock()
+		defer cookieReplies.mu.Unlock()
+		cookieReplies.tokens, cookieReplies.filled, cookieReplies.dropped, cookieReplies.reported = tokens, filled, dropped, reported
+	})
+}
+
 func TestCookieRepliesBoundForgedInitStream(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		hub := listenHub(t)
-		cookieReplies.mu.Lock()
-		tokens, filled, dropped, reported := cookieReplies.tokens, cookieReplies.filled, cookieReplies.dropped, cookieReplies.reported
-		cookieReplies.tokens, cookieReplies.filled, cookieReplies.dropped, cookieReplies.reported = cookieReplyBurst, time.Now(), 0, time.Now().Add(-statelessHeldReport)
-		cookieReplies.mu.Unlock()
-		t.Cleanup(func() {
-			cookieReplies.mu.Lock()
-			cookieReplies.tokens, cookieReplies.filled, cookieReplies.dropped, cookieReplies.reported = tokens, filled, dropped, reported
-			cookieReplies.mu.Unlock()
-		})
+		freshCookieReplies(t)
 		endpoint, peer := observedPeerFrom(t, hub, 1, net.IPv4(127, 0, 0, 1))
 		endpoint2, peer2 := observedPeerFrom(t, hub, 2, net.IPv4(127, 0, 0, 2))
 		var sent atomic.Uint64

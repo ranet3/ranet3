@@ -91,18 +91,23 @@ func (o *outbound) fragments(size int) ([][]byte, error) {
 // RFC 7383 section 2.5.1: "If the sender has information about the PMTU size, it SHOULD use it."
 func (s *Session) path() (threshold, room int) {
 	threshold, room = s.floor()
-	read := s.pathMTU
-	if read == nil {
-		read = s.mux.PathMTU
-	}
-	if mtu, err := read(); err == nil && mtu > threshold {
+	if mtu, err := s.knownMTU(); err == nil && mtu > threshold {
 		room += mtu - threshold
 		threshold = mtu
 	}
 	return threshold, room
 }
 
+// knownMTU is the path MTU to the peer the host holds now
+func (s *Session) knownMTU() (int, error) {
+	if s.pathMTU != nil {
+		return s.pathMTU()
+	}
+	return s.mux.PathMTU()
+}
+
 // floor is the smallest threshold of a send to the peer, and the octets of IKE message one datagram carries within it
+// room is the threshold less an IP header without options, the UDP header and the non-ESP marker, which every IKE datagram of the transport carries whatever its port
 // RFC 7383 section 2.5.1: "Otherwise, for messages to be sent over IPv6, it is RECOMMENDED that a value of 1280 bytes as a maximum IP datagram size be used ([RFC2460]). For messages to be sent over IPv4, it is RECOMMENDED that a value of 576 bytes as a maximum IP datagram size be used."
 // the two are the floor, since IPv6 carries 1280 on every link and RFC 7383 section 2.5.1 says of 576 that "the value is large enough for the presented solution and small enough to avoid IP fragmentation in most situations"
 func (s *Session) floor() (threshold, room int) {

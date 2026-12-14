@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/identity"
@@ -200,36 +199,33 @@ func authenticatedAs(node *loopbackNode, local, remote string) bool {
 	return len(held) == 1 && held[0].IKEAuth == local && held[0].IKEPeerAuth == remote
 }
 
-// sigEnd is one end of TestMixedSigListsMeetInTheRolloutOrderAndFailClosedOutOfIt: whether its record enrolls ML-DSA-65 beside Ed25519, its pq.sig and its sig list, nil for the default
+// sigEnd is one end of TestMixedSigListsMeetAtTheFirstAlgorithmEachEndCanUse: whether its record enrolls ML-DSA-65 beside Ed25519, its pq.sig and its sig list, nil for the default
 type sigEnd struct {
 	enrolled bool
 	pq       string
 	sig      []string
 }
 
-// a peer verifies only under its own sig list, which neither its record nor the wire shows, so two ends meet where the rollout order holds: each lists ML-DSA-65 after ed25519 before either lists it first, and a peer lists it first before the other end requires it
-// out of that order the end whose AUTH the other refuses fails closed, under no other algorithm, and both ends name the refused algorithm: the refusing end as the peer's, in its dial.failed where it dialed and in ike.handshake.failed where it answered, and the refused end as its own, in its dial.failed where it dialed and in ike.session.ended where it answered
+// each end signs under its first listed algorithm the peer announces and enrolls, even when the record enrolls an algorithm the peer does not list
+// a required list meets a peer listing the set after ed25519 under the set
 // draft-ietf-ipsecme-ikev2-pqc-auth-12 section 8: "When such authentication is mandatory, an implementation MUST NOT fall back to authentication using a traditional algorithm if a suitable PQC signature algorithm cannot be negotiated."
-func TestMixedSigListsMeetInTheRolloutOrderAndFailClosedOutOfIt(t *testing.T) {
+func TestMixedSigListsMeetAtTheFirstAlgorithmEachEndCanUse(t *testing.T) {
 	preferring := sigEnd{true, "preferred", []string{"mldsa65", "ed25519"}}
 	after := sigEnd{true, "preferred", []string{"ed25519", "mldsa65"}}
 	requiring := sigEnd{true, "required", []string{"mldsa65"}}
 	for _, test := range []struct {
 		name         string
 		alpha, bravo sigEnd
-		// auth is the algorithms of alpha's AUTH and of bravo's where the two meet
+		// auth is the algorithms of alpha's AUTH and of bravo's
 		auth [2]string
-		// refused is the algorithm of the AUTH the end at refuser refuses where they do not
-		refused string
-		refuser int
 	}{
-		{"preferring against an Ed25519-only peer", preferring, sigEnd{}, [2]string{"ed25519", "ed25519"}, "", 0},
-		{"preferring against a peer preferring the set", preferring, preferring, [2]string{"mldsa65", "mldsa65"}, "", 0},
-		{"both listing the set after ed25519", after, after, [2]string{"ed25519", "ed25519"}, "", 0},
-		{"preferring against a peer listing the set after ed25519", preferring, after, [2]string{"mldsa65", "ed25519"}, "", 0},
-		{"requiring against a peer preferring the set", requiring, preferring, [2]string{"mldsa65", "mldsa65"}, "", 0},
-		{"preferring against a peer keeping ed25519 alone", preferring, sigEnd{enrolled: true}, [2]string{}, "mldsa65", 1},
-		{"requiring against a peer listing the set after ed25519", requiring, after, [2]string{}, "ed25519", 0},
+		{"preferring against an Ed25519-only peer", preferring, sigEnd{}, [2]string{"ed25519", "ed25519"}},
+		{"preferring against a peer preferring the set", preferring, preferring, [2]string{"mldsa65", "mldsa65"}},
+		{"both listing the set after ed25519", after, after, [2]string{"ed25519", "ed25519"}},
+		{"preferring against a peer listing the set after ed25519", preferring, after, [2]string{"mldsa65", "ed25519"}},
+		{"requiring against a peer preferring the set", requiring, preferring, [2]string{"mldsa65", "mldsa65"}},
+		{"preferring against a peer keeping ed25519 alone", preferring, sigEnd{enrolled: true}, [2]string{"ed25519", "ed25519"}},
+		{"requiring against a peer listing the set after ed25519", requiring, after, [2]string{"mldsa65", "mldsa65"}},
 	} {
 		for _, dialing := range []int{0, 1} {
 			t.Run(fmt.Sprintf("%s, node %d dialing", test.name, dialing), func(t *testing.T) {
@@ -248,28 +244,9 @@ func TestMixedSigListsMeetInTheRolloutOrderAndFailClosedOutOfIt(t *testing.T) {
 				}
 				nodes[dialing].client.dialRetry = pqRedial
 				run(t, alpha, bravo)
-				if test.refused == "" {
-					waitFor(t, convergeBudget, fmt.Sprintf("a session of alpha's AUTH under %s and bravo's under %s", test.auth[0], test.auth[1]), func() bool {
-						return authenticatedAs(alpha, test.auth[0], test.auth[1]) && authenticatedAs(bravo, test.auth[1], test.auth[0])
-					})
-					return
-				}
-				refuser, refused := nodes[test.refuser], nodes[1-test.refuser]
-				theirs := fmt.Sprintf("the peer's AUTH is signed under %s, which cap.crypto.ike.sig leaves out", test.refused)
-				own := "answering this end's AUTH signed under " + test.refused
-				if dialing == test.refuser {
-					waitFor(t, convergeBudget, "the dialer refusing the answer's AUTH", recordedWith(refuser, "dial.failed", theirs))
-					waitFor(t, convergeBudget, "the answering end naming its refused AUTH as its session ends", recordedWith(refused, "ike.session.ended", own))
-				} else {
-					waitFor(t, convergeBudget, "the answering end refusing the request's AUTH", recordedWith(refuser, "ike.handshake.failed", theirs))
-					waitFor(t, convergeBudget, "the dialer naming its refused AUTH", recordedWith(refused, "dial.failed", own))
-				}
-				// the dialer redials every pqRedial, so the refusing end is read across three of its attempts
-				for deadline := time.Now().Add(3 * pqRedial); time.Now().Before(deadline); time.Sleep(pqRedial / 10) {
-					if held := refuser.client.Sessions(); len(held) != 0 {
-						t.Fatalf("the refusing end holds %+v", held)
-					}
-				}
+				waitFor(t, convergeBudget, fmt.Sprintf("a session of alpha's AUTH under %s and bravo's under %s", test.auth[0], test.auth[1]), func() bool {
+					return authenticatedAs(alpha, test.auth[0], test.auth[1]) && authenticatedAs(bravo, test.auth[1], test.auth[0])
+				})
 			})
 		}
 	}

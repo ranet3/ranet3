@@ -87,7 +87,7 @@ const (
 	// map storage allowances cover the heap measured by TestReassemblyCountsSmallFragmentStorage
 	reassemblyMapSize   = 256
 	reassemblyEntrySize = 128
-	// authBudgetIPv4 and authBudgetIPv6 are the most octets of IDi data, IDr data and AUTH payload together an IKE_AUTH request holds whose fragments at the floor of its family a peer reassembles within reassemblyLimit, which TestAuthBudgetsAreExact holds to the octet
+	// authBudgetIPv4 and authBudgetIPv6 are the most octets of IDi data, IDr data, AUTH payload and SUPPORTED_AUTH_METHODS notification together an IKE_AUTH request holds whose fragments at the floor of its family a peer reassembles within reassemblyLimit, which TestAuthBudgetsAreExact holds to the octet
 	authBudgetIPv4 = 11383
 	authBudgetIPv6 = 13651
 	// RFC 7383 section 2.6: "It is RECOMMENDED that the reassembling timeout for the responder be equal to the time interval that the implementation waits before completely giving up when acting as the initiator of an exchange."

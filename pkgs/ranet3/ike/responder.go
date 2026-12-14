@@ -341,7 +341,8 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	intermediate := carriesNotify(request, N_INTERMEDIATE_EXCHANGE_SUPPORTED)
 	// RFC 7383 section 2.3: "If the responder also supports this extension and is willing to use it, it includes this notification in the response message."
 	fragments := carriesNotify(request, N_IKEV2_FRAGMENTATION_SUPPORTED)
-	proposal, suite, err := selectIKEProposal(saPayload.Body, peerGroup, current(r.cfg.Suites), intermediate)
+	lists := current(r.cfg.Suites)
+	proposal, suite, err := selectIKEProposal(saPayload.Body, peerGroup, lists, intermediate)
 	if err != nil {
 		if wrongGroup, ok := errors.AsType[*invalidKEError](err); ok {
 			// outside statelessErrors, as COOKIE is
@@ -407,7 +408,7 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 		}
 	}()
 
-	response, err := r.buildSAInitResponse(spiI, spiR, proposal, suite, dh, nr, datagram.Endpoint, intermediate, fragments)
+	response, err := r.buildSAInitResponse(spiI, spiR, proposal, suite, dh, nr, datagram.Endpoint, intermediate, fragments, lists.Sig())
 	if err != nil {
 		return nil, Accepted{}, err
 	}
@@ -434,7 +435,7 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 		r.createdHalfOpen(session, keys)
 	}
 
-	accepted, created, err := session.completeResponderAuth(ctx, r, datagram.Raw, response, ni, nr, stopCancel)
+	accepted, created, err := session.completeResponderAuth(ctx, r, datagram.Raw, response, authMethodsLen(lists.Sig()), ni, nr, stopCancel)
 	if err != nil {
 		if !created && errors.Is(err, transport.ErrClosed) && ctx.Err() != nil {
 			return nil, Accepted{}, ctx.Err()
@@ -459,7 +460,7 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 // so the peer must reach this end on the port it knows: an initiator that sees the mismatch moves to UDP 4500 by RFC 7296 section 2.23, nothing binds 4500 apart, and the endpoint's one port, which IKE and ESP alike use, is the one both ends keep
 // strongSwan keeps it with charon.port_nat_t set to it, and config refuses port 500, where the non-ESP marker cannot be used
 // intermediate and fragments tell whether the request carried INTERMEDIATE_EXCHANGE_SUPPORTED and IKEV2_FRAGMENTATION_SUPPORTED, which the response then returns
-func (r *Responder) buildSAInitResponse(spiI, spiR uint64, proposal Proposal, suite SASuite, dh *DHKeyPair, nr []byte, endpoint transport.Endpoint, intermediate, fragments bool) ([]byte, error) {
+func (r *Responder) buildSAInitResponse(spiI, spiR uint64, proposal Proposal, suite SASuite, dh *DHKeyPair, nr []byte, endpoint transport.Endpoint, intermediate, fragments bool, methods []trust.DeviceAlgorithm) ([]byte, error) {
 	hashAlgos := make([]byte, 2)
 	binary.BigEndian.PutUint16(hashAlgos, HashIdentity)
 	var fakeAddr [4]byte
@@ -488,15 +489,18 @@ func (r *Responder) buildSAInitResponse(spiI, spiR uint64, proposal Proposal, su
 		payloads = append(payloads, RawPayload{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_IKEV2_FRAGMENTATION_SUPPORTED})})
 	}
 	header := Header{SPIInitiator: spiI, SPIResponder: spiR, ExchangeType: IKE_SA_INIT, Flags: FlagResponse, MessageID: 0}
+	// RFC 9593 section 3.1: "Because the responder sends the SUPPORTED_AUTH_METHODS notification in the IKE_SA_INIT exchange, it must take into account that the response message could grow so much that the IP fragmentation might take place."
+	// the largest answer any lists draw fits the IPv4 floor with every algorithm announced, so the list always goes here and never waits for IKE_INTERMEDIATE
+	payloads = append(payloads, authMethods(methods))
 	return (&Message{Header: header, Payloads: payloads}).Encode(), nil
 }
 
 // completeResponderAuth returns created after committing an authenticated IKE_AUTH answer, even if its Child SA is refused
 // stopCancel must disarm handshakeCtx's mux closure before commitment, or the returned error wraps handshakeCtx.Err()
-func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Responder, realMessage1, realMessage2, ni, nr []byte, stopCancel func() bool) (_ Accepted, created bool, _ error) {
+func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Responder, realMessage1, realMessage2 []byte, announced int, ni, nr []byte, stopCancel func() bool) (_ Accepted, created bool, _ error) {
 	ctx := s.current
 	deadline, _ := handshakeCtx.Deadline()
-	got, chain, err := s.awaitAuthRequest(realMessage1, realMessage2, ni, nr, deadline)
+	got, chain, err := s.awaitAuthRequest(realMessage1, realMessage2, announced, ni, nr, deadline)
 	if err != nil {
 		return Accepted{}, false, err
 	}
@@ -567,10 +571,16 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 	if r.cfg.Events != nil {
 		r.cfg.Events(localID, peerID, "ike.id.resolved", peer.attrs(idrBody)...)
 	}
-	signer, err := lists.signer(r.cfg.LocalPrivateKeys, peerKeys)
-	if err == nil {
-		err = authFits(signer, s.fragments)
+	// an ML-DSA AUTH is thousands of octets longer than an Ed25519 one, so the peer's list moves the choice only toward an address proven to receive
+	// elsewhere it is ignored as if the peer had sent none, which ike.auth_methods.ignored records, and only of a peer whose AUTH verified
+	methods := announcedMethods(inner, request.find(PayloadCERTREQ) != nil)
+	if methods != nil && !got.proven {
+		methods = nil
+		if r.cfg.Events != nil {
+			r.cfg.Events(localID, peerID, "ike.auth_methods.ignored", slog.String("from", source.String()))
+		}
 	}
+	signer, err := lists.signer(r.cfg.LocalPrivateKeys, peerKeys, methods, s.fragments)
 	if err != nil {
 		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
 	}
@@ -655,9 +665,11 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 }
 
 // authRequest is a request of the handshake that decrypted under the half-open SA's keys, an IKE_INTERMEDIATE or the first IKE_AUTH, and where its last datagram came from
+// proven holds where source is the origin and no other address drew the IKE_SA_INIT answer, so whoever holds the keys receives there
 type authRequest struct {
 	opened
 	source transport.Endpoint
+	proven bool
 }
 
 // awaitAuthRequest waits for the initiator's IKE_AUTH, answering a repeat of the IKE_SA_INIT request through answerInitRepeat and first the IKE_INTERMEDIATE exchange of the additional key exchange the suite runs, where it runs one
@@ -670,7 +682,7 @@ type authRequest struct {
 // RFC 9242 section 3.2: "Implementations MUST verify that Message IDs in the IKE_INTERMEDIATE messages they receive actually follow this rule."
 // RFC 9242 section 3.2: "these exchanges MUST be sequential and MUST all be completed before the IKE_AUTH exchange is initiated."
 // RFC 9242 section 5: "Specifications utilizing the Intermediate Exchange MUST NOT allow an unlimited number of these exchanges to take place at the initiator's discretion."
-func (s *Session) awaitAuthRequest(saInitRequest, saInitResponse, ni, nr []byte, deadline time.Time) (*authRequest, intAuth, error) {
+func (s *Session) awaitAuthRequest(saInitRequest, saInitResponse []byte, announced int, ni, nr []byte, deadline time.Time) (*authRequest, intAuth, error) {
 	ctx := s.current
 	method := ctx.suite.Addition
 	// exchanges is how many IKE_INTERMEDIATE exchanges the suite runs, one for its additional key exchange
@@ -699,7 +711,7 @@ func (s *Session) awaitAuthRequest(saInitRequest, saInitResponse, ni, nr []byte,
 		}
 		if header.ExchangeType == IKE_SA_INIT && header.MessageID == 0 && header.SPIResponder == 0 {
 			if answered == 0 {
-				drew, err := s.answerInitRepeat(&saInit, saInitRequest, saInitResponse, raw, source)
+				drew, err := s.answerInitRepeat(&saInit, saInitRequest, saInitResponse, announced, raw, source)
 				if err != nil {
 					return nil, intAuth{}, err
 				}
@@ -735,7 +747,7 @@ func (s *Session) awaitAuthRequest(saInitRequest, saInitResponse, ni, nr []byte,
 		if message == nil {
 			continue
 		}
-		request := &authRequest{opened: *message, source: source}
+		request := &authRequest{opened: *message, source: source, proven: !elsewhere && !s.moved(source)}
 		switch {
 		case header.ExchangeType == IKE_AUTH && answered == exchanges:
 			return request, chain, nil
@@ -773,7 +785,7 @@ type answeredRequest struct {
 
 // repeatCredits holds the counts and the credits an exchange keeps of the repeats of its request under answerRepeat's rule
 // answers counts the repeats the origin drew the answer with, movedAnswers those every other address drew it with together, origin holds the origin's credit, others that of each other address a repeat came from, at most movedCredits of them, and arrivals counts the datagrams those credits took, which orders them
-// every address other than the origin draws within the octets it sent, and the origin does too in the IKE_SA_INIT exchange and in a half-open wait whose IKE_SA_INIT answer another address drew
+// every address other than the origin draws within the octets it sent, and the origin does too in the IKE_SA_INIT exchange and in a half-open wait whose IKE_SA_INIT answer another address drew, the IKE_SA_INIT answer's SUPPORTED_AUTH_METHODS notification aside, which answerInitRepeat charges no address for
 type repeatCredits struct {
 	answers      int
 	movedAnswers int
@@ -858,16 +870,17 @@ func (s *Session) moved(source transport.Endpoint) bool {
 
 // answerInitRepeat sends response, the IKE_SA_INIT answer, to source where raw repeats request octet for octet, through the account and draw of answerRepeat's rule, c holding the IKE_SA_INIT exchange's credits, and reports whether the answer went, whose send may have failed
 // a repeat comes in the clear, and below the cookie thresholds its source proved nothing it receives, so every address, the origin among them, draws the answer only within the octets of its repeats and draw's counts
+// announced is the octets of response's SUPPORTED_AUTH_METHODS notification, which no request carries, so draw charges every address the answer less those octets alone, and each other octet one for one
 // RFC 7296 section 2.4: "Implementations MUST limit the rate at which they take actions based on unprotected messages."
 // RFC 7383 section 2.2: "This implies that messages of the IKE_SA_INIT exchange cannot be fragmented."
 // so the answer goes whole in one datagram, which draw counts as one
 // a send that fails toward another address never ends the handshake, since any datagram can name one, and one toward the origin ends it as the answer's first send does, where answerRepeat ends nothing
-func (s *Session) answerInitRepeat(c *repeatCredits, request, response, raw []byte, source transport.Endpoint) (bool, error) {
+func (s *Session) answerInitRepeat(c *repeatCredits, request, response []byte, announced int, raw []byte, source transport.Endpoint) (bool, error) {
 	if !bytes.Equal(raw, request) {
 		return false, nil
 	}
 	from := c.account(source, s.moved(source), onWire(source, 1, len(raw)))
-	if !c.draw(from, s.moved(source), source, 1, len(response)) {
+	if !c.draw(from, s.moved(source), source, 1, len(response)-announced) {
 		return false, nil
 	}
 	if err := s.mux.SendIKETo(response, source); err != nil && !s.moved(source) {
@@ -877,7 +890,7 @@ func (s *Session) answerInitRepeat(c *repeatCredits, request, response, raw []by
 }
 
 // answerRepeat sends the answer ctx.lastPeer holds to source where raw, decoded as m, repeats its request, gathering in source's credit a repeat in fragments from any address answered as other than the origin
-// it is the one rule of every site that resends a kept answer: the half-open wait, whose IKE_SA_INIT exchange answerInitRepeat answers with the same account and draw, the origin's repeats among those it accounts, Run's dispatch and answerAgain, which is the wait after IKE_AUTH's
+// it is the one rule of every site that resends a kept answer: the half-open wait, whose IKE_SA_INIT exchange answerInitRepeat answers with the same account and draw, the origin's repeats among those it accounts and the answer's SUPPORTED_AUTH_METHODS notification uncharged, Run's dispatch and answerAgain, which is the wait after IKE_AUTH's
 // RFC 7296 section 2.11: "MUST respond to the address and port from which the request was received."
 // the origin is the session's endpoint
 // a responder's endpoint starts at the address and port the IKE_SA_INIT request came from and moves to those of the IKE_AUTH request

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+
+	"ranet3.com/pkgs/ranet3/trust"
 )
 
 // intAuthChunk is IntAuth_[i/r]*A followed by IntAuth_[i/r]*P of one IKE_INTERMEDIATE message
@@ -107,9 +109,10 @@ func (e *kexRejection) attrs() []slog.Attr {
 
 // runIntermediate runs the IKE_INTERMEDIATE exchange of the additional key exchange of the SA's entry at Message ID 1, where the entry holds one, and leaves the SA under that exchange's keys
 // it returns IntAuth's chain over it, empty where the entry holds none
+// certificates tells whether the IKE_SA_INIT answer carried a CERTREQ payload, and methods is the responder's list of that answer, which a list of its IKE_INTERMEDIATE answer replaces
 // RFC 9370 section 2.2.2: "For each additional key exchange agreed to in the IKE_SA_INIT exchange, the initiator and the responder perform an IKE_INTERMEDIATE exchange, as described in [RFC9242]."
 // RFC 9242 section 3.3.1: "Every subsequent IKE_INTERMEDIATE exchange uses the most recently calculated IKE SA keys before this exchange is started."
-func (s *Session) runIntermediate(ni, nr []byte) (intAuth, error) {
+func (s *Session) runIntermediate(ni, nr []byte, certificates bool, methods *[]trust.DeviceAlgorithm) (intAuth, error) {
 	ctx := s.current
 	method := ctx.suite.Addition
 	if method == 0 {
@@ -136,6 +139,10 @@ func (s *Session) runIntermediate(ni, nr []byte) (intAuth, error) {
 	// RFC 9242 section 3.4 on the error handling of RFC 7296 sections 2.21.1 and 2.21.2: "these considerations are also applied to the IKE_INTERMEDIATE exchange"
 	if err := refusal(exchangeName(IKE_INTERMEDIATE), answer); err != nil {
 		return intAuth{}, fmt.Errorf("ike: IKE_INTERMEDIATE %d: %w", mid, err)
+	}
+	// RFC 9593 section 3.1: "Instead, the initiator MAY either link the Announcements to the CAs received in the IKE_SA_INIT response, or it MAY ignore the Announcements containing links to CAs."
+	if announced := announcedMethods(answer, certificates || findType(answer, PayloadCERTREQ) != nil); announced != nil {
+		*methods = announced
 	}
 	ciphertext, err := keData(answer, method)
 	var secret []byte

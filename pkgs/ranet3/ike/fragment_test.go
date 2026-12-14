@@ -197,6 +197,7 @@ func wantFits(t *testing.T, datagrams [][]byte, room int) {
 }
 
 // the threshold is the path MTU where the host knows one at or above its family's floor, and the floor otherwise, 576 octets for IPv4 and 1280 for IPv6
+// a request sent whole keeps its SUPPORTED_AUTH_METHODS notification within the floor whatever larger path MTU the host knows, and within a smaller one
 // a datagram carries the threshold less an IP header without options, the UDP header and the non-ESP marker, and a message larger than that goes in fragments that each fit it
 // RFC 7383 section 2.5.1: "the sender SHOULD choose their size so that the resulting IP datagrams will be smaller than some fragmentation threshold."
 // RFC 7383 section 2.5.1: "If the sender has information about the PMTU size, it SHOULD use it."
@@ -208,14 +209,15 @@ func TestThresholdIsThePathMTUOrTheFloorOfItsFamily(t *testing.T) {
 		mtu       func() (int, error)
 		threshold int
 		room      int
+		whole     int
 	}{
-		"IPv4 with no path MTU":                  {v4, noPathMTU, 576, 544},
-		"IPv4 mapped into IPv6 with no path MTU": {mapped, noPathMTU, 576, 544},
-		"IPv6 with no path MTU":                  {v6, noPathMTU, 1280, 1228},
-		"IPv4 under a path MTU of 1500":          {v4, pathMTUOf(1500), 1500, 1468},
-		"IPv6 under a path MTU of 9000":          {v6, pathMTUOf(9000), 9000, 8948},
-		"IPv4 under a path MTU below its floor":  {v4, pathMTUOf(400), 576, 544},
-		"IPv6 under a path MTU below its floor":  {v6, pathMTUOf(1000), 1280, 1228},
+		"IPv4 with no path MTU":                  {v4, noPathMTU, 576, 544, 544},
+		"IPv4 mapped into IPv6 with no path MTU": {mapped, noPathMTU, 576, 544, 544},
+		"IPv6 with no path MTU":                  {v6, noPathMTU, 1280, 1228, 1228},
+		"IPv4 under a path MTU of 1500":          {v4, pathMTUOf(1500), 1500, 1468, 544},
+		"IPv6 under a path MTU of 9000":          {v6, pathMTUOf(9000), 9000, 8948, 1228},
+		"IPv4 under a path MTU below its floor":  {v4, pathMTUOf(400), 576, 544, 368},
+		"IPv6 under a path MTU below its floor":  {v6, pathMTUOf(1000), 1280, 1228, 948},
 	} {
 		t.Run(name, func(t *testing.T) {
 			hub, err := transport.NewHub(0, transport.Runtime{Prepare: testPrepare()})
@@ -230,6 +232,9 @@ func TestThresholdIsThePathMTUOrTheFloorOfItsFamily(t *testing.T) {
 			s := &Session{mux: mux, fragments: true, pathMTU: test.mtu}
 			if threshold, room := s.path(); threshold != test.threshold || room != test.room {
 				t.Errorf("the threshold is %d with room for %d octets, want %d and %d", threshold, room, test.threshold, test.room)
+			}
+			if whole := s.requestRoom(); whole != test.whole {
+				t.Errorf("a request sent whole announces within %d octets, want %d", whole, test.whole)
 			}
 			ctx := testContext()
 			for _, size := range []int{test.room - 100, test.room + 100} {

@@ -322,7 +322,7 @@ func initiatorExchange(t *testing.T, x payloadExchange, events Recorder) ([]RawP
 			answer(from, request, nil)
 		}
 	})
-	authErr := s.completeIKEAuth(cfg, cfg.LocalPrivateKeys[0], goldenMessage1, goldenMessage2, goldenNi, goldenNr, intAuth{})
+	authErr := s.completeIKEAuth(cfg, cfg.LocalPrivateKeys[0], nil, goldenMessage1, goldenMessage2, goldenNi, goldenNr, intAuth{})
 	return <-sent, authErr
 }
 
@@ -420,7 +420,7 @@ func answerExchange(t testing.TB, x payloadExchange, events Recorder, cleanup fu
 	}
 	handshakeCtx, cancel := context.WithTimeout(t.Context(), answerBudget)
 	defer cancel()
-	accepted, _, authErr := s.completeResponderAuth(handshakeCtx, r, goldenMessage1, goldenMessage2, goldenNi, goldenNr, func() bool { return true })
+	accepted, _, authErr := s.completeResponderAuth(handshakeCtx, r, goldenMessage1, goldenMessage2, 0, goldenNi, goldenNr, func() bool { return true })
 	raw, err := recvIKEUntil(peer, time.Now().Add(answerBudget))
 	if err != nil {
 		t.Fatalf("the responder sent no answer: %v", err)

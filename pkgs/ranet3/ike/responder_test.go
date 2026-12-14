@@ -1062,7 +1062,88 @@ func testDialWhoseIKESAInitAnswersAreLostDrawsTheAnswerWithEachRetransmission(t 
 	}
 }
 
-// openSAInitRepeats opens a half-open SA of h's responder through a scripted initiator that offers ML-KEM-768 and IKE fragmentation, whose IKE_SA_INIT answer is larger than its request
+// a dial whose first IKE_SA_INIT answer is lost draws it at its first retransmission, though with one cipher, one PRF and one kex entry on both ends the answer passes the request by its SUPPORTED_AUTH_METHODS notification, of one set or of all four in the responder's sig list
+// RFC 7296 section 2.1: "in which case the responder retransmits the same response"
+func TestDialWhoseFirstIKESAInitAnswerIsLostDrawsItAtItsFirstRetransmission(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		sig  []trust.DeviceAlgorithm
+	}{{"one set", nil}, {"four sets", deviceAlgorithms}} {
+		t.Run(c.name, bubble.Run(func(t *testing.T) {
+			compact := suitesOf(t, Crypto{IKE: IKESuites{Cipher: []string{"aes128gcm"}, PRF: []string{"sha256"}, Kex: []string{"x25519"}}})
+			answering := compact
+			answering.sig = c.sig
+			h := newResponderHarness(t, nil)
+			h.lists.Store(&answering)
+			var mu sync.Mutex
+			var requests, answers [][]byte
+			cfg := h.peerConfig()
+			cfg.Suites = func() Suites { return compact }
+			cfg.RemotePort = relay(t, h.remotePort, func(fromInitiator bool, header *Header, raw []byte) bool {
+				if header == nil || header.ExchangeType != IKE_SA_INIT {
+					return true
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if fromInitiator {
+					requests = append(requests, slices.Clone(raw))
+					return true
+				}
+				answers = append(answers, slices.Clone(raw))
+				return len(answers) > 1
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), answerBudget)
+			defer cancel()
+			dialed := time.Now()
+			initiator, err := InitiateContext(ctx, cfg)
+			if err != nil {
+				t.Fatalf("the dial whose first IKE_SA_INIT answer was lost failed: %v", err)
+			}
+			if took := time.Since(dialed); took != requestTimeout {
+				t.Errorf("the dial whose first IKE_SA_INIT answer was lost took %v, want the %v to its first retransmission", took, requestTimeout)
+			}
+			defer initiator.Mux().Close()
+			select {
+			case responder := <-h.sessions:
+				defer responder.Mux().Close()
+			case <-time.After(answerBudget):
+				t.Fatal("the responder handed over no session")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(requests) != 2 || len(answers) != 2 {
+				t.Fatalf("the dial sent %d IKE_SA_INIT requests and they drew %d answers, want 2 of each", len(requests), len(answers))
+			}
+			if len(answers[0]) <= len(requests[0]) {
+				t.Fatalf("the IKE_SA_INIT answer of %d octets is no longer than its request of %d, so its loss tests nothing", len(answers[0]), len(requests[0]))
+			}
+		}))
+	}
+}
+
+// announcedIn is the octets of the SUPPORTED_AUTH_METHODS notifications the IKE message raw carries, their generic headers with them
+func announcedIn(t *testing.T, raw []byte) int {
+	t.Helper()
+	m, err := DecodeMessage(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	octets := 0
+	for _, payload := range m.Payloads {
+		if authMethodsNotify(payload) {
+			octets += genericPayloadHeaderLen + len(payload.Body)
+		}
+	}
+	return octets
+}
+
+// charged is the octets of the IKE_SA_INIT answer raw that a repeat drawing it is charged for, all but its SUPPORTED_AUTH_METHODS notification
+func charged(t *testing.T, raw []byte) int {
+	t.Helper()
+	return len(raw) - announcedIn(t, raw)
+}
+
+// openSAInitRepeats opens a half-open SA of h's responder through a scripted initiator that offers ML-KEM-768 and IKE fragmentation, whose IKE_SA_INIT answer is larger than its request though its SUPPORTED_AUTH_METHODS notification is left out
 func openSAInitRepeats(t *testing.T, h *responderHarness) *scripted {
 	t.Helper()
 	h.lists.Store(&Suites{kex: []kexEntry{entry768}})
@@ -1070,8 +1151,8 @@ func openSAInitRepeats(t *testing.T, h *responderHarness) *scripted {
 	if s == nil {
 		t.Fatalf("the responder refused the offer with notify %d", refused)
 	}
-	if len(s.message2) <= len(s.message1) {
-		t.Fatalf("the IKE_SA_INIT answer of %d octets is no larger than its request of %d", len(s.message2), len(s.message1))
+	if charged(t, s.message2) <= len(s.message1) {
+		t.Fatalf("the IKE_SA_INIT answer of %d octets, %d charged, is no larger than its request of %d", len(s.message2), charged(t, s.message2), len(s.message1))
 	}
 	return s
 }
@@ -1099,31 +1180,32 @@ func originRepeats(t *testing.T, s *scripted, times, answered int) {
 	}
 }
 
-// originCredited sends s's IKE_SA_INIT request from the origin, an IPv4 address, times times, and fails unless each draws the answer whole in one datagram where the octets on the wire of the origin's repeats cover those of every answer they drew, this one included, and nothing otherwise
+// originCredited sends s's IKE_SA_INIT request from the origin, an IPv4 address, times times, and fails unless each draws the answer whole in one datagram where the octets on the wire of the origin's repeats cover those of every answer they drew, this one included, each less its SUPPORTED_AUTH_METHODS notification, and nothing otherwise
 func originCredited(t *testing.T, s *scripted, times int) {
 	t.Helper()
 	const around = 20 + 8 + NonESPMarkerLen
+	charge := charged(t, s.message2) + around
 	sent, drawn := 0, 0
 	for repeat := 1; repeat <= times; repeat++ {
 		sent += len(s.message1) + around
-		want := sent >= drawn+len(s.message2)+around
+		want := sent >= drawn+charge
 		if err := s.mux.SendIKE(s.message1); err != nil {
 			t.Fatal(err)
 		}
 		if !want {
 			if !s.silent() {
-				t.Fatalf("the origin's repeat %d of IKE_SA_INIT, after %d octets on the wire sent and %d drawn, drew the answer, want nothing", repeat, sent, drawn)
+				t.Fatalf("the origin's repeat %d of IKE_SA_INIT, after %d octets on the wire sent and %d charged, drew the answer, want nothing", repeat, sent, drawn)
 			}
 			continue
 		}
 		got, err := recvIKEUntil(s.mux, time.Now().Add(answerBudget))
 		if err != nil {
-			t.Fatalf("the origin's repeat %d of IKE_SA_INIT, after %d octets on the wire sent and %d drawn, drew nothing: %v", repeat, sent, drawn, err)
+			t.Fatalf("the origin's repeat %d of IKE_SA_INIT, after %d octets on the wire sent and %d charged, drew nothing: %v", repeat, sent, drawn, err)
 		}
 		if !bytes.Equal(got, s.message2) {
 			t.Fatalf("the origin's repeat %d of IKE_SA_INIT drew %d octets, want the answer of %d whole", repeat, len(got), len(s.message2))
 		}
-		drawn += len(s.message2) + around
+		drawn += charge
 	}
 }
 
@@ -1152,7 +1234,7 @@ func replaySocket(t *testing.T, ip net.IP) *transport.MemoryConn {
 	return conn
 }
 
-// in the half-open wait a repeat of the IKE_SA_INIT request from the origin draws the answer only where the octets on the wire of the origin's repeats cover those of every answer they drew, this one included, so the first draws nothing where the answer is larger than the request
+// in the half-open wait a repeat of the IKE_SA_INIT request from the origin draws the answer only where the octets on the wire of the origin's repeats cover those of every answer they drew, this one included, each less its SUPPORTED_AUTH_METHODS notification, so the first draws nothing where the answer less that notification is larger than the request
 // each answer goes whole in one datagram though both ends negotiated IKE fragmentation, and the handshake goes on after maxRetransmitsWhileBusy+1 repeats
 // RFC 7296 section 2.4: "Implementations MUST limit the rate at which they take actions based on unprotected messages."
 // RFC 7383 section 2.2: "This implies that messages of the IKE_SA_INIT exchange cannot be fragmented."
@@ -1203,8 +1285,8 @@ func testIKESAInitRepeatsCoveringTheAnswerDrawItAtMostTheBoundAtTheOriginAndElse
 	s.accepted(2, ML_KEM_768)
 }
 
-// in the half-open wait a replay of the IKE_SA_INIT request from an address other than the origin draws the answer only where the octets on the wire of that address's replays cover those of every answer it drew, this one included
-// each datagram is counted with the IP header of the address's family, the UDP header and the non-ESP marker, so one replay draws nothing where the answer is larger than the request
+// in the half-open wait a replay of the IKE_SA_INIT request from an address other than the origin draws the answer only where the octets on the wire of that address's replays cover those of every answer it drew, this one included, each less its SUPPORTED_AUTH_METHODS notification
+// each datagram is counted with the IP header of the address's family, the UDP header and the non-ESP marker, so one replay draws nothing where the answer less that notification is larger than the request
 func TestIKESAInitReplayFromAnotherAddressDrawsTheAnswerOnlyWithinTheOctetsItSent(t *testing.T) {
 	for _, family := range []struct {
 		name   string
@@ -1215,15 +1297,16 @@ func TestIKESAInitReplayFromAnotherAddressDrawsTheAnswerOnlyWithinTheOctetsItSen
 			h := newResponderHarness(t, nil)
 			s := openSAInitRepeats(t, h)
 			conn := replaySocket(t, family.ip)
+			charge := charged(t, s.message2) + family.around
 			sent, drawn := 0, 0
 			for replay := 1; replay <= 12; replay++ {
 				sent += len(s.message1) + family.around
-				want := sent >= drawn+len(s.message2)+family.around
+				want := sent >= drawn+charge
 				if got := replaySAInit(t, s, conn); got != want {
-					t.Fatalf("replay %d, after %d octets on the wire sent and %d drawn, drew the answer %v, want %v", replay, sent, drawn, got, want)
+					t.Fatalf("replay %d, after %d octets on the wire sent and %d charged, drew the answer %v, want %v", replay, sent, drawn, got, want)
 				}
 				if want {
-					drawn += len(s.message2) + family.around
+					drawn += charge
 				}
 				if replay == 1 && drawn > 0 {
 					t.Fatal("one replay drew an answer larger than itself")
@@ -1261,8 +1344,8 @@ func TestIKESAInitRepeatsKeepCreditsForAtMostMovedCreditsAddresses(t *testing.T)
 		t.Run(fmt.Sprintf("%d newcomers", newcomers), bubble.Run(func(t *testing.T) {
 			h := newResponderHarness(t, nil)
 			s := openSAInitRepeats(t, h)
-			if 2*len(s.message1) < len(s.message2) {
-				t.Fatalf("2 requests of %d octets do not cover the answer of %d", len(s.message1), len(s.message2))
+			if 2*len(s.message1) < charged(t, s.message2) {
+				t.Fatalf("2 requests of %d octets do not cover the %d charged of the answer", len(s.message1), charged(t, s.message2))
 			}
 			first := replaySocket(t, net.IPv4(127, 0, 0, 2))
 			if replaySAInit(t, s, first) {
@@ -1289,8 +1372,8 @@ func TestIKESAInitOriginRepeatTakesNoPlaceAmongTheCreditsOfOtherAddresses(t *tes
 func testIKESAInitOriginRepeatTakesNoPlaceAmongTheCreditsOfOtherAddresses(t *testing.T) {
 	h := newResponderHarness(t, nil)
 	s := openSAInitRepeats(t, h)
-	if 2*len(s.message1) < len(s.message2) {
-		t.Fatalf("2 requests of %d octets do not cover the answer of %d", len(s.message1), len(s.message2))
+	if 2*len(s.message1) < charged(t, s.message2) {
+		t.Fatalf("2 requests of %d octets do not cover the %d charged of the answer", len(s.message1), charged(t, s.message2))
 	}
 	first := replaySocket(t, net.IPv4(127, 0, 0, 2))
 	if replaySAInit(t, s, first) {
@@ -1402,59 +1485,120 @@ func testNodeAsksForACookieAtItsHalfOpenThreshold(t *testing.T) {
 }
 
 // below the cookie thresholds the origin of a half-open SA is the source of its first IKE_SA_INIT request, which proved nothing it receives
-// the smallest request forged in one address and sent from there 21 times draws the answer and then 13 more in each half-open SA, each answer 238 octets on the IPv4 wire for a request of 166, so the 21 requests of 3486 octets draw 3332, for 2 half-open SAs, and the address's third request draws a COOKIE and no answer
+// the smallest request forged in one address and sent from there 21 times draws the answer and then 13 more in each half-open SA, each answer 256 octets on the IPv4 wire for a request of 166, 18 of them its SUPPORTED_AUTH_METHODS notification, which no repeat is charged for
+// so the 21 requests of 3486 octets draw 3584, 3332 of them less the notifications, and with all four sets in the sig list answers of 304 octets, 66 of them the notification, draw 4256, 3332 of them less the notifications, for 2 half-open SAs, and the address's third request draws a COOKIE and no answer
 // the figures are the limits page's, each a literal, so behavior that moves under the page fails here
 func TestForgedOriginDrawsTheBoundForEachOfItsHalfOpenSAs(t *testing.T) {
-	bubble.Run(testForgedOriginDrawsTheBoundForEachOfItsHalfOpenSAs)(t)
+	for _, c := range []struct {
+		name string
+		sig  []trust.DeviceAlgorithm
+		// the answer on the IPv4 wire with an IP header, the UDP header and the non-ESP marker, its SUPPORTED_AUTH_METHODS notification, and the answers of one half-open SA together
+		answerOnWire, announced, drawn int
+	}{
+		{"one set", nil, 256, 18, 3584},
+		{"four sets", deviceAlgorithms, 304, 66, 4256},
+	} {
+		t.Run(c.name, bubble.Run(func(t *testing.T) {
+			const (
+				// the first request and maxRetransmitsWhileBusy (20) repeats
+				requestsEach = 21
+				// the answer and the 13 repeats whose octets on the wire, with those before them, cover one answer each less its notification
+				answersEach = 14
+				// halfOpenPerSourceWithoutCookie
+				halfOpenBeforeCookie = 2
+				// the smallest request on the IPv4 wire
+				requestOnWire = 166
+			)
+			h := newConfiguredResponderHarness(t, map[identity.Identity]Family{identity.MustParse("testorg/server:1"): IPv4}, nil,
+				func(cfg *ResponderConfig) { cfg.HandshakeTimeout = handshakeTimeout })
+			lists := classicalLists
+			lists.sig = c.sig
+			h.lists.Store(&lists)
+			victim := replaySocket(t, net.IPv4(127, 0, 0, 5))
+			to := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 5), Port: h.remotePort}
+			send := func(request []byte) [][]byte {
+				t.Helper()
+				if _, err := victim.WriteToUDP(withNonESPMarker(request), to); err != nil {
+					t.Fatal(err)
+				}
+				return peerReads(t, victim, quietPeriod)
+			}
+			for at := range halfOpenBeforeCookie {
+				request := smallestSAInit(t, uint64(0x0a0a0a0a0a0a0a0a+at))
+				answers, in, out, announced := 0, 0, 0, 0
+				for range requestsEach {
+					got := send(request)
+					in += len(request) + 20 + 8 + NonESPMarkerLen
+					for _, answer := range got {
+						m, err := DecodeMessage(answer)
+						if err != nil || m.find(PayloadSA) == nil {
+							t.Fatalf("half-open SA %d drew %d octets that are no IKE_SA_INIT answer: %v", at+1, len(answer), err)
+						}
+						answers, out, announced = answers+1, out+len(answer)+20+8+NonESPMarkerLen, announced+announcedIn(t, answer)
+					}
+				}
+				if answers != answersEach || in != requestsEach*requestOnWire || out != answersEach*c.answerOnWire || out != c.drawn || announced != answersEach*c.announced || out-announced > in {
+					t.Fatalf("half-open SA %d: %d requests forged in one address, %d octets on the wire, drew %d answers of %d octets, %d of them SUPPORTED_AUTH_METHODS, want %d answers of %d octets each, %d of them, for requests of %d",
+						at+1, requestsEach, in, answers, out, announced, answersEach, c.answerOnWire, c.announced, requestOnWire)
+				}
+			}
+			got := send(smallestSAInit(t, 0x0c0c0c0c0c0c0c0c))
+			if len(got) != 1 {
+				t.Fatalf("the address's request past its %d half-open SAs drew %d datagrams, want a COOKIE", halfOpenBeforeCookie, len(got))
+			}
+			if m, err := DecodeMessage(got[0]); err != nil || !carriesNotify(m, N_COOKIE) || m.find(PayloadSA) != nil {
+				t.Errorf("the address's request past its %d half-open SAs drew %d octets, want a COOKIE and no answer: %v", halfOpenBeforeCookie, len(got[0]), err)
+			}
+		}))
+	}
 }
 
-func testForgedOriginDrawsTheBoundForEachOfItsHalfOpenSAs(t *testing.T) {
-	const (
-		// the first request and maxRetransmitsWhileBusy (20) repeats
-		requestsEach = 21
-		// the answer and the 13 repeats whose octets on the wire, with those before them, cover one answer each
-		answersEach = 14
-		// halfOpenPerSourceWithoutCookie
-		halfOpenBeforeCookie = 2
-		// the smallest request and its answer on the IPv4 wire, each with an IP header, the UDP header and the non-ESP marker
-		requestOnWire, answerOnWire = 166, 238
-	)
-	h := newConfiguredResponderHarness(t, map[identity.Identity]Family{identity.MustParse("testorg/server:1"): IPv4}, nil,
-		func(cfg *ResponderConfig) { cfg.HandshakeTimeout = handshakeTimeout })
-	victim := replaySocket(t, net.IPv4(127, 0, 0, 5))
-	to := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 5), Port: h.remotePort}
-	send := func(request []byte) [][]byte {
-		t.Helper()
-		if _, err := victim.WriteToUDP(withNonESPMarker(request), to); err != nil {
-			t.Fatal(err)
-		}
-		return peerReads(t, victim, quietPeriod)
-	}
-	for at := range halfOpenBeforeCookie {
-		request := smallestSAInit(t, uint64(0x0a0a0a0a0a0a0a0a+at))
-		answers, in, out := 0, 0, 0
-		for range requestsEach {
-			got := send(request)
-			in += len(request) + 20 + 8 + NonESPMarkerLen
-			for _, answer := range got {
-				m, err := DecodeMessage(answer)
-				if err != nil || m.find(PayloadSA) == nil {
-					t.Fatalf("half-open SA %d drew %d octets that are no IKE_SA_INIT answer: %v", at+1, len(answer), err)
-				}
-				answers, out = answers+1, out+len(answer)+20+8+NonESPMarkerLen
+// in the IKE_SA_INIT exchange every address, the origin among them, is charged for each octet of the answer but its SUPPORTED_AUTH_METHODS notification, one for one
+// so a repeat of a request exactly as long as the answer less that notification draws the answer, and one of a request an octet shorter draws nothing, from the origin and from another address alike
+// the notification is 18 octets with one set in the sig list and 66 with all four
+func TestIKESAInitRepeatIsChargedTheAnswerLessItsAuthMethods(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		sig       []trust.DeviceAlgorithm
+		announced int
+	}{
+		{"one set", nil, 18},
+		{"four sets", deviceAlgorithms, 66},
+	} {
+		t.Run(c.name, bubble.Run(func(t *testing.T) {
+			h := newConfiguredResponderHarness(t, map[identity.Identity]Family{identity.MustParse("testorg/server:1"): IPv4}, nil,
+				func(cfg *ResponderConfig) { cfg.HandshakeTimeout = handshakeTimeout })
+			lists := classicalLists
+			lists.sig = c.sig
+			h.lists.Store(&lists)
+			got, answered, _ := forgedSAInit(t, h, replaySocket(t, net.IPv4(127, 0, 0, 9)), smallestSAInit(t, 0x0909090909090909))
+			if !answered || len(got) != 1 {
+				t.Fatalf("the smallest request drew %d datagrams, want the answer", len(got))
 			}
-		}
-		if answers != answersEach || in != requestsEach*requestOnWire || out != answersEach*answerOnWire || out > in {
-			t.Fatalf("half-open SA %d: %d requests forged in one address, %d octets on the wire, drew %d answers of %d octets, want %d answers of %d octets each for requests of %d",
-				at+1, requestsEach, in, answers, out, answersEach, answerOnWire, requestOnWire)
-		}
-	}
-	got := send(smallestSAInit(t, 0x0c0c0c0c0c0c0c0c))
-	if len(got) != 1 {
-		t.Fatalf("the address's request past its %d half-open SAs drew %d datagrams, want a COOKIE", halfOpenBeforeCookie, len(got))
-	}
-	if m, err := DecodeMessage(got[0]); err != nil || !carriesNotify(m, N_COOKIE) || m.find(PayloadSA) != nil {
-		t.Errorf("the address's request past its %d half-open SAs drew %d octets, want a COOKIE and no answer: %v", halfOpenBeforeCookie, len(got[0]), err)
+			answer := got[0]
+			if announced := announcedIn(t, answer); announced != c.announced {
+				t.Fatalf("the answer of %d octets carries %d of SUPPORTED_AUTH_METHODS, want %d", len(answer), announced, c.announced)
+			}
+			smallest := len(smallestSAInit(t, 0))
+			for short := range 2 {
+				request := saInitOf(t, uint64(0x1010101010101010+short), 16+len(answer)-c.announced-short-smallest, true)
+				if len(request) != len(answer)-c.announced-short {
+					t.Fatalf("the request is %d octets, want %d", len(request), len(answer)-c.announced-short)
+				}
+				origin := replaySocket(t, net.IPv4(127, 0, 0, byte(10+2*short)))
+				if first, answered, _ := forgedSAInit(t, h, origin, request); !answered || len(first[0]) != len(answer) {
+					t.Fatalf("a request %d octets short of the answer less its notification drew %d datagrams, want the answer of %d octets", short, len(first), len(answer))
+				}
+				for _, from := range []struct {
+					name string
+					conn *transport.MemoryConn
+				}{{"the origin", origin}, {"another address", replaySocket(t, net.IPv4(127, 0, 0, byte(11+2*short)))}} {
+					if _, answered, _ := forgedSAInit(t, h, from.conn, request); answered != (short == 0) {
+						t.Errorf("a repeat from %s of a request %d octets short of the answer less its notification drew the answer %v, want %v", from.name, short, answered, short == 0)
+					}
+				}
+			}
+		}))
 	}
 }
 
@@ -1515,7 +1659,7 @@ func testFailedIKESAInitAnswerEndsTheHandshakeOnlyTowardTheOrigin(t *testing.T) 
 	var elsewhere repeatCredits
 	s := &Session{mux: mux}
 	for replay := 1; replay <= 3; replay++ {
-		if _, err := s.answerInitRepeat(&elsewhere, request, response, request, unreachable.Endpoint()); err != nil {
+		if _, err := s.answerInitRepeat(&elsewhere, request, response, 0, request, unreachable.Endpoint()); err != nil {
 			t.Fatalf("replay %d from an address that takes nothing ended the handshake: %v", replay, err)
 		}
 	}
@@ -1525,10 +1669,10 @@ func testFailedIKESAInitAnswerEndsTheHandshakeOnlyTowardTheOrigin(t *testing.T) 
 	}
 	var atOrigin repeatCredits
 	s = &Session{mux: unreachable}
-	if _, err := s.answerInitRepeat(&atOrigin, request, response, request, unreachable.Endpoint()); err != nil {
+	if _, err := s.answerInitRepeat(&atOrigin, request, response, 0, request, unreachable.Endpoint()); err != nil {
 		t.Fatalf("one repeat from the origin, short of the answer, ended the handshake: %v", err)
 	}
-	if _, err := s.answerInitRepeat(&atOrigin, request, response, request, unreachable.Endpoint()); err == nil {
+	if _, err := s.answerInitRepeat(&atOrigin, request, response, 0, request, unreachable.Endpoint()); err == nil {
 		t.Fatal("a repeat from an origin that takes nothing left the handshake going")
 	}
 }
@@ -3122,7 +3266,7 @@ func initHalfOpen(t *testing.T, mux *transport.Mux, shape func([]RawPayload) []R
 	}
 	// the figure of section 1.2: "HDR, SAr1, KEr, Nr, [CERTREQ]"
 	// the notifies follow Nr
-	if got, want := payloadTypes(answer.Payloads), []PayloadType{PayloadSA, PayloadKE, PayloadNonce, PayloadN, PayloadN, PayloadN}; !slices.Equal(got, want) {
+	if got, want := payloadTypes(answer.Payloads), []PayloadType{PayloadSA, PayloadKE, PayloadNonce, PayloadN, PayloadN, PayloadN, PayloadN}; !slices.Equal(got, want) {
 		t.Errorf("the IKE_SA_INIT answer carries payload types %v, want %v", got, want)
 	}
 	selected, err := DecodeSA(sa.Body)
@@ -3333,7 +3477,7 @@ func testUndecryptableDatagramDoesNotEndTheHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, _, err := s.awaitAuthRequest(nil, nil, nil, nil, time.Now().Add(10*time.Second))
+	got, _, err := s.awaitAuthRequest(nil, nil, 0, nil, nil, time.Now().Add(10*time.Second))
 	if err != nil {
 		t.Fatalf("an undecryptable datagram ended the handshake: %v", err)
 	}

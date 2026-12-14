@@ -206,6 +206,8 @@ const (
 	N_IKEV2_FRAGMENTATION_SUPPORTED NotifyType = 16430
 	// RFC 9242 section 3.1: "The INTERMEDIATE_EXCHANGE_SUPPORTED is a Status Type IKEv2 notification with Notify Message Type 16438."
 	N_INTERMEDIATE_EXCHANGE_SUPPORTED NotifyType = 16438
+	// RFC 9593 section 3.2: "the Notify Message Type is set to 16443."
+	N_SUPPORTED_AUTH_METHODS NotifyType = 16443
 	// RFC 9370 section 2.2.4 of ADDITIONAL_KEY_EXCHANGE: "Its Notify Message Type value is 16441, and the Protocol ID and SPI Size are both set to 0."
 	N_ADDITIONAL_KEY_EXCHANGE NotifyType = 16441
 )

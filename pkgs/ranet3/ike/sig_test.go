@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/internal/bubble"
@@ -79,6 +80,72 @@ func sigLists(required bool, sig ...trust.DeviceAlgorithm) Suites {
 	lists := classicalLists
 	lists.sig, lists.sigRequired = sig, required
 	return lists
+}
+
+// with an announcement an end signs under the first algorithm of its list that both keys, the announcement and the fragmentation of the exchange allow
+// with none, and where the announcement allows none, it signs as the record alone has it, under the first algorithm of its list both keys allow, and refuses to where that needs the fragmentation the exchange lacks
+// so whatever the peer announces, no key is signed with whose algorithm the list, the keys held or the record leaves out
+func TestSignerTakesTheAnnouncementAndElseTheRecordAlone(t *testing.T) {
+	sets := []trust.DeviceAlgorithm{trust.Ed25519, trust.MLDSA44, trust.MLDSA87}
+	of := func(mask int) (algorithms []trust.DeviceAlgorithm) {
+		for i, algorithm := range sets {
+			if mask&(1<<i) != 0 {
+				algorithms = append(algorithms, algorithm)
+			}
+		}
+		return algorithms
+	}
+	lists := [][]trust.DeviceAlgorithm{{sets[0]}, {sets[1]}, {sets[2]}}
+	for i, first := range sets {
+		for j, second := range sets {
+			if i != j {
+				lists = append(lists, []trust.DeviceAlgorithm{first, second}, []trust.DeviceAlgorithm{first, second, sets[3-i-j]})
+			}
+		}
+	}
+	first := func(list []trust.DeviceAlgorithm, allowed ...[]trust.DeviceAlgorithm) trust.DeviceAlgorithm {
+		for _, algorithm := range list {
+			if !slices.ContainsFunc(allowed, func(by []trust.DeviceAlgorithm) bool { return !slices.Contains(by, algorithm) }) {
+				return algorithm
+			}
+		}
+		return 0
+	}
+	for _, list := range lists {
+		for mask := range 8 * 8 * 9 * 2 {
+			held, enrolled, fragments := of(mask&7), of(mask>>3&7), mask >= 8*8*9
+			announced, usable := []trust.DeviceAlgorithm(nil), sets[:1]
+			if said := mask >> 6 % 9; said < 8 {
+				announced = append([]trust.DeviceAlgorithm{}, of(said)...)
+			}
+			if fragments {
+				usable = sets
+			}
+			want, refusal := trust.DeviceAlgorithm(0), ""
+			if announced != nil {
+				want = first(list, held, enrolled, announced, usable)
+			}
+			if want == 0 {
+				if want = first(list, held, enrolled); want == 0 {
+					refusal = "holds no algorithm both of a local key and of a key in the peer's record"
+				} else if !slices.Contains(usable, want) {
+					refusal = "the peer did not send IKEV2_FRAGMENTATION_SUPPORTED, which an AUTH under " + algorithmName(want) + " needs"
+				}
+			}
+			var locals []trust.DeviceSigner
+			var remotes []trust.DeviceVerifier
+			for _, algorithm := range held {
+				locals = append(locals, trust.DeviceSigner{Algorithm: algorithm})
+			}
+			for _, algorithm := range enrolled {
+				remotes = append(remotes, trust.DeviceVerifier{Algorithm: algorithm})
+			}
+			signer, err := Suites{sig: list}.signer(locals, remotes, announced, fragments)
+			if refusal != "" && (err == nil || !strings.Contains(err.Error(), refusal)) || refusal == "" && (err != nil || signer.Algorithm != want) {
+				t.Fatalf("list %v, held %v, enrolled %v, announced %v, fragments %v: signer %v and %v, want %v and %q", list, held, enrolled, announced, fragments, signer.Algorithm, err, want, refusal)
+			}
+		}
+	}
 }
 
 // signedPair is a responder answering under answer with the keys answering and a dial of it under dial with the keys dialing, both at the IPv4 floor
@@ -181,12 +248,12 @@ func TestSignerIsTheFirstSigAlgorithmOfALocalKeyAndOfTheRecord(t *testing.T) {
 		{sigLists(false, trust.MLDSA87, trust.Ed25519), publics([]trust.DeviceSigner{ed, ml44}), trust.Ed25519},
 		{sigLists(false, trust.MLDSA65, trust.MLDSA44), publics([]trust.DeviceSigner{ml65, ml44}), trust.MLDSA44},
 	} {
-		signer, err := test.lists.signer(locals, test.remotes)
+		signer, err := test.lists.signer(locals, test.remotes, nil, true)
 		if err != nil || signer.Algorithm != test.want {
 			t.Errorf("under %v against a record of %v the signer is %s: %v, want %s", test.lists.Sig(), test.remotes, algorithmName(signer.Algorithm), err, algorithmName(test.want))
 		}
 	}
-	_, err := sigLists(true, trust.MLDSA65).signer(locals, publics([]trust.DeviceSigner{ml65, ed}))
+	_, err := sigLists(true, trust.MLDSA65).signer(locals, publics([]trust.DeviceSigner{ml65, ed}), nil, true)
 	if want := "cap.crypto.ike.sig mldsa65 holds no algorithm both of a local key and of a key in the peer's record, which this node holds of ed25519, mldsa44, mldsa87 and the peer's record enrolls of mldsa65, ed25519"; err == nil || err.Error() != "ike: "+want {
 		t.Errorf("a list no local key meets drew %v, want %q", err, want)
 	}
@@ -284,14 +351,77 @@ func TestResponderRefusesAnAuthItsListsOrTheRecordLeaveOut(t *testing.T) {
 	}
 }
 
-// a dial under pq.sig required refuses an Ed25519 AUTH answering it though its own was ML-DSA, and one under no sig algorithm both ends hold keys of sends nothing
+// a responder whose AUTH the dial refuses names the algorithm of its own AUTH as its session ends on the dial's AUTHENTICATION_FAILED, as a dial does where the responder refuses
+// the dial's record of the responder enrolls Ed25519 alone, and the responder signs under ML-DSA-65, the first algorithm of its list the dial announces and enrolls
+func TestResponderNamesItsOwnAuthTheDialRefuses(t *testing.T) {
+	bubble.Run(testResponderNamesItsOwnAuthTheDialRefuses)(t)
+}
+
+func testResponderNamesItsOwnAuthTheDialRefuses(t *testing.T) {
+	ed, ml := fixedKey(t, trust.Ed25519, 1), fixedKey(t, trust.MLDSA65, 2)
+	lists := sigLists(false, trust.MLDSA65, trust.Ed25519)
+	cfg, h, _, _ := signedPair(t, []trust.DeviceSigner{ed, ml}, []trust.DeviceSigner{ed, ml}, lists, lists)
+	cfg.RemotePublicKeys = publics([]trust.DeviceSigner{ed})
+	dialed := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), answerBudget)
+		defer cancel()
+		session, err := InitiateContext(ctx, cfg)
+		if session != nil {
+			session.Mux().Close()
+		}
+		dialed <- err
+	}()
+	var responder *Session
+	select {
+	case responder = <-h.sessions:
+		<-h.identities
+	case <-time.After(answerBudget):
+		t.Fatal("the responder handed over no session")
+	}
+	defer responder.Mux().Close()
+	ended := runSession(t, responder)
+	if err := <-dialed; err == nil || !strings.Contains(err.Error(), "the peer's AUTH is signed under mldsa65, and its record enrolls no mldsa65 key") {
+		t.Errorf("the dial ended with %v, want its refusal of the responder's AUTH", err)
+	}
+	want := fmt.Sprintf("peer ended the IKE SA with notify type %d, answering this end's AUTH signed under mldsa65", N_AUTHENTICATION_FAILED)
+	if err := endedWithin(t, ended, "responder"); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("the responder's session ended with %v, want %q", err, want)
+	}
+}
+
+// a required list makes an Ed25519-first peer sign under ML-DSA when the initiator announces ML-DSA alone
+// a responder that signs under Ed25519 all the same, with the key its record enrolls, is refused with AUTHENTICATION_FAILED and draws no session
+// a dial with no common key still sends nothing
 func TestDialRefusesAnAuthItsListsLeaveOut(t *testing.T) {
-	t.Run("Ed25519 answer under required", bubble.Run(func(t *testing.T) {
+	t.Run("required announced to responder", bubble.Run(func(t *testing.T) {
 		ed, ml87 := fixedKey(t, trust.Ed25519, 1), fixedKey(t, trust.MLDSA87, 2)
-		cfg, _, _, _ := signedPair(t, []trust.DeviceSigner{ed, ml87}, []trust.DeviceSigner{ed, ml87}, sigLists(true, trust.MLDSA87), Suites{sig: []trust.DeviceAlgorithm{trust.Ed25519, trust.MLDSA87}})
-		var refusal *authRefusal
-		if err := dialRefused(t, cfg); !errors.As(err, &refusal) || !strings.Contains(err.Error(), "the peer's AUTH is signed under ed25519, which cap.crypto.ike.sig leaves out") {
-			t.Errorf("the dial ended with %v, want it to refuse the Ed25519 AUTH", err)
+		cfg, h, _, _ := signedPair(t, []trust.DeviceSigner{ed, ml87}, []trust.DeviceSigner{ed, ml87}, sigLists(true, trust.MLDSA87), Suites{sig: []trust.DeviceAlgorithm{trust.Ed25519, trust.MLDSA87}})
+		initiator, responder := dialPaused(t, h, cfg)
+		defer initiator.Mux().Close()
+		defer responder.Mux().Close()
+		if local, remote := initiator.Auth(); local != trust.MLDSA87 || remote != trust.MLDSA87 {
+			t.Errorf("required dial authenticated under %v and %v", local, remote)
+		}
+	}))
+	t.Run("Ed25519 answer under required", bubble.Run(func(t *testing.T) {
+		p := dialPlayedWith(t, sigLists(true, trust.MLDSA65), nil, func(cfg *PeerConfig) {
+			cfg.LocalPrivateKeys = []trust.DeviceSigner{fixedKey(t, trust.MLDSA65, 1)}
+			cfg.RemotePublicKeys = append(cfg.RemotePublicKeys, fixedKey(t, trust.MLDSA65, 2).Public())
+			cfg.pathMTU = noPathMTU
+		})
+		p.fragments = true
+		p.answerSAInit(1, modelBase, false)
+		p.open(IKE_AUTH, 1)
+		p.sendAuth(1, nil)
+		inner, _ := p.open(INFORMATIONAL, 2)
+		if got := notifyIn(t, inner); got != N_AUTHENTICATION_FAILED {
+			t.Errorf("the dial answered the Ed25519 AUTH with notify %d, want AUTHENTICATION_FAILED", got)
+		}
+		p.send(p.model.keys[2], INFORMATIONAL, 2, nil)
+		session, err := p.ended()
+		if want := "the peer's AUTH is signed under ed25519, which cap.crypto.ike.sig leaves out"; session != nil || err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the dial ended with session %v and %v, want %q", session, err, want)
 		}
 	}))
 	t.Run("no common algorithm", bubble.Run(func(t *testing.T) {
@@ -311,6 +441,15 @@ func TestDialRefusesAnAuthItsListsLeaveOut(t *testing.T) {
 // an end refuses to send an ML-DSA AUTH where the other did not send IKEV2_FRAGMENTATION_SUPPORTED, a dial before its IKE_AUTH request and a responder with AUTHENTICATION_FAILED
 // an ML-DSA AUTH payload passes the IPv4 and IPv6 floors alike, so neither sends it whole
 func TestMLDSAAuthGoesOnlyWhereBothEndsSupportFragments(t *testing.T) {
+	t.Run("preferred selects next listed key", func(t *testing.T) {
+		ed, ml := fixedKey(t, trust.Ed25519, 1), fixedKey(t, trust.MLDSA65, 2)
+		keys := []trust.DeviceSigner{ed, ml}
+		lists := sigLists(false, trust.MLDSA65, trust.Ed25519)
+		selected, err := lists.signer(keys, publics(keys), []trust.DeviceAlgorithm{trust.MLDSA65, trust.Ed25519}, false)
+		if err != nil || selected.Algorithm != trust.Ed25519 {
+			t.Errorf("no fragmentation selected %v: %v, want ed25519", selected.Algorithm, err)
+		}
+	})
 	t.Run("dial", bubble.Run(func(t *testing.T) {
 		ml65 := fixedKey(t, trust.MLDSA65, 1)
 		p := dialPlayedWith(t, sigLists(true, trust.MLDSA65), nil, func(cfg *PeerConfig) {

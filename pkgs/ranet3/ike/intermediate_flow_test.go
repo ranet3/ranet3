@@ -860,7 +860,7 @@ func keptIntermediate(t *testing.T, method kemMethod, cipher Transform, prfID, g
 		t.Fatal("the largest opening request never reached the responder")
 	}
 	lists := Suites{ikeCipher: []Transform{cipher}, ikePRF: []Transform{{Type: TransPRF, ID: prfID}},
-		kex: []kexEntry{{group: group, addition: method.id}}}
+		kex: []kexEntry{{group: group, addition: method.id}}, sig: deviceAlgorithms}
 	r := &Responder{cfg: ResponderConfig{Hub: hub, Suites: func() Suites { return lists },
 		pathMTU: func() (int, error) { return 576, nil }}}
 	var descriptors weak.Pointer[RawPayload]
@@ -1082,8 +1082,8 @@ func TestHalfOpenSAsKeepABoundedIntermediateStateEach(t *testing.T) {
 		}
 	}
 	t.Logf("largest retained state: %d octets per SA, %d in all, offer %s integrity=none addke2-7=none", largest, halfOpenLimit*largest, largestOffer)
-	// design/limits.md counts the opening request and answer, both key generations, the nonce and the retained intermediate exchange
-	const perSA, allSAs = 71539, 18313984
+	// design/limits.md counts the opening request and answer, both key generations, the nonce and the retained intermediate exchange, the answer announcing all four sig sets
+	const perSA, allSAs = 71605, 18330880
 	if largest != perSA || halfOpenLimit*largest != allSAs {
 		t.Errorf("half-open state holds %d octets per SA and %d in all, want %d and %d", largest, halfOpenLimit*largest, perSA, allSAs)
 	}
@@ -1106,11 +1106,14 @@ type played struct {
 	key    ed25519.PrivateKey
 	// forge sends a response under another key ahead of each IKE_INTERMEDIATE response
 	forge bool
-	// fragments answers IKE_SA_INIT with IKEV2_FRAGMENTATION_SUPPORTED, cut, where it is set, sends each response in IKE Fragment messages of that many octets of plaintext, and last is the datagrams of the last request read
+	// extra is payloads the IKE_SA_INIT answer carries after the others
+	extra []RawPayload
+	// fragments answers IKE_SA_INIT with IKEV2_FRAGMENTATION_SUPPORTED, cut, where it is set, sends each response in IKE Fragment messages of that many octets of plaintext, and last is the datagrams of the last request read, carried the octets UDP carried the last of them in, its non-ESP marker among them
 	fragments   bool
 	fragmentSPI []byte
 	cut         int
 	last        [][]byte
+	carried     int
 	cancel      context.CancelFunc
 	done        chan struct{}
 	session     *Session
@@ -1186,7 +1189,7 @@ func (p *played) read(exchange ExchangeType) (*Message, []byte) {
 		if message.Header.ExchangeType != exchange {
 			p.t.Fatalf("the dial sent exchange %d at Message ID %d, want exchange %d", message.Header.ExchangeType, message.Header.MessageID, exchange)
 		}
-		p.from = from
+		p.from, p.carried = from, n
 		return message, raw
 	}
 }
@@ -1260,6 +1263,7 @@ func (p *played) answerSAInit(number uint8, transforms []Transform, notify bool,
 		}
 		payloads = append(payloads, RawPayload{Type: PayloadN, Body: EncodeNotify(notify)})
 	}
+	payloads = append(payloads, p.extra...)
 	p.message2 = (&Message{Header: Header{SPIInitiator: p.spiI, SPIResponder: p.spiR, ExchangeType: IKE_SA_INIT, Flags: FlagResponse}, Payloads: payloads}).Encode()
 	if _, err := p.peer.WriteToUDP(withNonESPMarker(p.message2), p.from); err != nil {
 		p.t.Fatal(err)
@@ -1323,8 +1327,7 @@ func (p *played) answerIntermediate(mid uint32, method uint16, shape func(cipher
 // playedIDr is the IDr payload body of every played responder
 var playedIDr = idBody("ranet-test/responder:2")
 
-// answerAuth takes IKE_AUTH at mid, its AUTH checked over the model's octets with IntAuth at mid, and answers with the played responder's AUTH over signed and a Child SA
-// a nil signed is the model's octets
+// answerAuth takes IKE_AUTH at mid, its AUTH checked over the model's octets with IntAuth at mid, and answers it as sendAuth does
 func (p *played) answerAuth(mid uint32, signed []byte) {
 	p.t.Helper()
 	inner, _ := p.open(IKE_AUTH, mid)
@@ -1335,6 +1338,12 @@ func (p *played) answerAuth(mid uint32, signed []byte) {
 	if err := testVerifyAuth(p.dialer, p.model.signed(p.message1, p.model.nr, p.model.keys[3], idi.Body, mid), auth.Body); err != nil {
 		p.t.Errorf("the dial's AUTH does not verify over the model's octets: %v", err)
 	}
+	p.sendAuth(mid, signed)
+}
+
+// sendAuth answers IKE_AUTH at mid with the played responder's AUTH over signed, the model's octets where it is nil, and a Child SA
+func (p *played) sendAuth(mid uint32, signed []byte) {
+	p.t.Helper()
 	if signed == nil {
 		signed = p.model.signed(p.message2, p.model.ni, p.model.keys[4], playedIDr, mid)
 	}
