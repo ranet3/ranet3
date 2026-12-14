@@ -114,16 +114,15 @@ The `ranet3 version --daemon` command reports the running node, which tells the
 ## Reading a node
 
 The read subcommands print a table, or the wire form with `--json`. `metrics`
-prints the scrape, and `bugreport` prints JSON alone. [Command line](cli.md)
-lists every command and its flags.
+prints the scrape. [Command line](cli.md) lists every command and its flags.
 
 The `Kernel` row has one state (`off`, `ready` or `not ready`) and four
 always-present last-observed counts. Use `status --long` for location, pass
 timing, owed writes, taken lookups, exit and fallback details and
 [sourced routing](routing.md#sourced-routing-on-linux). The same typed
-`kernel.sourced` observation appears in status, socket and bugreport JSON. When
-its state is `failing`, `rules` is the last stored numeric count, not verified
-current, and `status --long` reports `R unknown` with the error.
+`kernel.sourced` observation appears in status, socket and `debug report` JSON.
+When its state is `failing`, `rules` is the last stored numeric count, not
+verified current, and `status --long` reports `R unknown` with the error.
 
 ```console
 $ ranet3 status
@@ -209,7 +208,7 @@ it offers the names the recorded events carry.
 
 ### Questions
 
-4 more commands answer questions instead of printing 1 subsystem:
+3 more commands answer questions instead of printing 1 subsystem:
 
 - `whois <address>` is a longest prefix match over the Babel route table. It
   prints the prefix that covers the address and the peer this node reaches it
@@ -223,9 +222,6 @@ it offers the names the recorded events carry.
 - `exit list` prints the defaults the mesh advertises, with the 2 `/1` halves of
   a family that 1 node advertises together, and which of them this node would
   take. It tells a withdrawn default from one that carries traffic.
-- `bugreport` prints every subsystem in 1 JSON object. A read that did not
-  answer leaves its own line in the report, so a node that is half up still
-  produces one.
 
 `metrics` prints the same scrape the metrics listener serves, read over the
 control socket, so a node's counters are readable without it binding a port a

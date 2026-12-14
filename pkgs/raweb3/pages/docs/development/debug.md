@@ -10,8 +10,8 @@ order: 30
 
 `ranet3 debug` is a command tree for looking inside a running node. Most of its
 commands speak to the daemon over the control socket, under paths starting with
-`/v0/debug/`. `debug buildinfo` reads the binary it runs in, and `debug socket`
-sends a request to any path.
+`/v0/debug/`. `debug build` reads the binary it runs in, `debug report` asks the
+read paths outside `/v0/debug/`, and `debug socket` sends a request to any path.
 
 The tree is not a stable interface. A debug path, a field of its answer, an
 event kind and a command may each change or go in any revision. A client and a
@@ -19,10 +19,11 @@ daemon built from the same revision agree, and nothing wider is promised.
 `ranet3 debug --help` lists its commands, and [command line](../cli.md) lists
 every command, this tree included.
 
-Every command but `debug socket` prints text, or the wire form with `--json`,
-and `debug trace` writes pcapng with `--pcap`. `debug socket` prints the
-answer's body as it arrives. Every command that could run for long is bounded by
-a flag, `--for` or `--timeout`, so a script can call one without having to
+Every command but `debug socket` and `debug report` prints text, or the wire
+form with `--json`, and `debug trace` writes pcapng with `--pcap`.
+`debug socket` prints the answer's body as it arrives, and `debug report` prints
+JSON with or without `--json`. Every command that could run for long is bounded
+by a flag, `--for` or `--timeout`, so a script can call one without having to
 interrupt it. Arguments and flags that name a peer, an event kind, a path or the
 socket complete in bash, zsh and fish, the shells `ranet3 completion` writes
 for.
@@ -138,7 +139,11 @@ The duration flags take the
   the daemon's goroutines, so polling it leaves the data path running. It also
   shows the memory taken from the system, the total pause of the collector, and
   whether the build's tree had uncommitted changes.
-- `debug buildinfo` prints this binary's own Go build information.
+- `debug build` prints this binary's own Go build information.
+- `debug report` is 1 JSON object for a bug report: the version of this binary,
+  the socket it read, the time, and the status, neighbors, routes, sessions,
+  peers and metrics of the node. A read that did not answer is named with its
+  error under `refused`, so a node that is half up still produces a report.
 - `debug discovery` shows whether [LAN discovery](../discovery.md) is on, why it
   is closed when requested, a node that is down among the reasons, and each
   eligible link's ordinary or sparse state, next query, sent and answered

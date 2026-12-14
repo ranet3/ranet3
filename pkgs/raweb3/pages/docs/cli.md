@@ -15,14 +15,14 @@ Most other commands ask a running node through its
 
 These commands run without a daemon:
 
-- `ranet3 daemon`
-- `ranet3 version` without `--daemon`, and `ranet3 --version`
-- `ranet3 licenses`
-- `ranet3 completion`
-- `ranet3 help`
-- `ranet3 debug buildinfo`
-- `ranet3 key generate`
-- `ranet3 trust show`, `verify`, `init`, `sign` and `reset`
+- `daemon`
+- `version` without `--daemon`, and the `--version` flag
+- `licenses`
+- `completion`
+- `help`
+- `debug build`
+- `key generate`
+- `trust show`, `verify`, `init`, `sign` and `reset`
 
 Every command takes `-h` or `--help`. A word that names no command is refused,
 with the commands spelled within 2 edits of it.
@@ -95,7 +95,6 @@ exits 1. The page of each writer gives what a refusal leaves of it:
 | `whois <address>` | Show the prefix and peer that reach an IP | `--control`, `--json`           |
 | `ip`              | Show mesh IP addresses                    | `--control`, `--json`           |
 | `exit list`       | List exit nodes and the one in use        | `--control`, `--json`           |
-| `bugreport`       | Print node state for a bug report         | `--control`                     |
 | `metrics`         | Print metrics in Prometheus format        | `--control`                     |
 | `version`         | `Print ranet3 version`                    | `--daemon`, `--control`         |
 
@@ -184,8 +183,6 @@ fields under `kernel`.
   [the status answer](control-socket.md#requests-and-answers), 1 address per
   line.
 - `exit` on its own prints its help.
-- `bugreport` prints 1 JSON object of every read, and names any read that
-  failed.
 - `version` prints the version of the binary. With `--daemon` it prints the
   version of the running node.
 
@@ -301,13 +298,14 @@ describes `down` and `up`, and [reloading](reloading.md) describes `reload`.
 
 Most commands under `ranet3 debug` look inside a running node. They are not a
 stable interface. A command, its output and the events it reports may change in
-any revision. `--control` and `--json` on `debug` apply to every command under
-it. [Debugging](development/debug.md) describes each command and the events.
+any revision. Every command under `debug` takes `--control` and `--json`.
+[Debugging](development/debug.md) describes each command and the events.
 
 | Command                                | Help                                                                   | Flags                                                                                                                 |
 | -------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `debug socket [METHOD] PATH [BODY\|-]` | Send a raw control socket request                                      | `--timeout` (36 seconds for POST, 10 seconds otherwise)                                                               |
-| `debug buildinfo`                      | Print Go build information                                             | none                                                                                                                  |
+| `debug report`                         | Print node state for a bug report                                      | none                                                                                                                  |
+| `debug build`                          | Print Go build information                                             | none                                                                                                                  |
 | `debug events`                         | Show node events                                                       | `-f`, `--follow`, `--for` (30 seconds), `--kind`, `--since`, `--peer`                                                 |
 | `debug wait <kind>`                    | Wait for a node event                                                  | `--attr key=value`, `--past` (0), `--timeout` (10 seconds), `--peer`                                                  |
 | `debug netmon`                         | Show the host network the node watches                                 | none                                                                                                                  |
@@ -327,7 +325,10 @@ it. [Debugging](development/debug.md) describes each command and the events.
 - `debug socket` sends GET, or POST when a body follows the path. A body of `-`
   is read from standard input. The answer goes to standard output and its status
   line to standard error.
-- `debug buildinfo` prints the build of this binary. `debug runtime` prints the
+- `debug report` prints 1 JSON object of the status, neighbors, routes,
+  sessions, peers and metrics, with or without `--json`, and names any read that
+  failed.
+- `debug build` prints the build of this binary. `debug runtime` prints the
   build of the running node.
 - `debug events` prints the recorded events and exits. With `--follow` it prints
   new events until `--for` has passed. `--kind` may be repeated, and a kind also

@@ -91,8 +91,8 @@ behind the node, goes in `announce` as well, as
 `daemon` is the node. Most other subcommands speak to a running daemon over its
 control socket, and they ship in the same binary. Most of them ask a question,
 while `disable`, `enable`, `redial`, `rekey`, `reload`, `down` and `up` act on
-one. `version` without `--daemon`, `licenses`, `completion`, `debug buildinfo`
-and `help` run without a daemon. See [Control socket](control-socket.md) and
+one. `version` without `--daemon`, `licenses`, `completion`, `debug build` and
+`help` run without a daemon. See [Control socket](control-socket.md) and
 [command line](cli.md).
 
 `ranet3 completion bash`, `ranet3 completion zsh` or `ranet3 completion fish`
