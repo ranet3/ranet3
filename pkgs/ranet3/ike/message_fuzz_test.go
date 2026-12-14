@@ -75,8 +75,10 @@ func FuzzDecodeMessage(f *testing.F) {
 				t.Fatal("payload changed after encoding")
 			}
 		}
+		// RFC 7296 section 3.1 has the reserved bits and the version bit cleared when sending and ignored on receipt
+		sent := message.Header.Flags & (FlagInitiator | FlagResponse)
 		if again.Header.SPIInitiator != message.Header.SPIInitiator || again.Header.SPIResponder != message.Header.SPIResponder ||
-			again.Header.ExchangeType != message.Header.ExchangeType || again.Header.Flags != message.Header.Flags || again.Header.MessageID != message.Header.MessageID {
+			again.Header.ExchangeType != message.Header.ExchangeType || again.Header.Flags != sent || again.Header.MessageID != message.Header.MessageID {
 			t.Fatal("message header changed after encoding")
 		}
 		trailing := append(bytes.Clone(wire), 0)
