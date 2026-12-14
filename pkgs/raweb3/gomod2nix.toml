@@ -2,8 +2,8 @@ schema = 3
 
 [mod]
 [mod.'github.com/a-h/templ']
-version = 'v0.3.1020'
-hash = 'sha256-CdZZ9Td8IbeYsjBqqr+TixEIlLjezkmah0Ww2qrv7JQ='
+version = 'v0.3.1118'
+hash = 'sha256-tq1WsUicSQkY89oFrrwphrtEzjsHDpMgF73pfD6Ixks='
 
 [mod.'github.com/alecthomas/chroma/v2']
 version = 'v2.27.0'
@@ -12,10 +12,6 @@ hash = 'sha256-nL8pyVmx45wouhzd1WSYqRu2IuuyiiBqC9f+aScgZXA='
 [mod.'github.com/dlclark/regexp2/v2']
 version = 'v2.13.1'
 hash = 'sha256-QWoGWiSi6ULsubT5b2ia5FyqM2GK7e7KM73LUJdQ0S4='
-
-[mod.'github.com/google/go-cmp']
-version = 'v0.7.0'
-hash = 'sha256-JbxZFBFGCh/Rj5XZ1vG94V2x7c18L8XKB0N9ZD5F2rM='
 
 [mod.'github.com/inconshreveable/mousetrap']
 version = 'v1.1.0'
