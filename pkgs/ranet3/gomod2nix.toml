@@ -10,8 +10,8 @@ version = 'v0.12.0-alpha.2.0.20261110150042-cfb65d5afce1'
 hash = 'sha256-q1ek+txkgToh0NKy/kEEsobGf9sfrTmz6Cwu5PPkFqo='
 
 [mod.'github.com/fxamacker/cbor/v2']
-version = 'v2.9.6'
-hash = 'sha256-rF42MKl4TDC0UOWBw8BDWXW1MzAiEij/JUF3of/+fWc='
+version = 'v2.10.0'
+hash = 'sha256-CwLEICe9iFIk4//nBn+KOCnYvFAZ++o7PWpEOYN7/+Q='
 
 [mod.'github.com/google/btree']
 version = 'v1.1.3'

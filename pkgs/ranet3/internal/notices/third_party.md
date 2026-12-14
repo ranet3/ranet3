@@ -176,7 +176,7 @@ THE SOFTWARE.
 
 ## github.com/fxamacker/cbor/v2
 
-github.com/fxamacker/cbor/v2 v2.9.6, from `LICENSE`.
+github.com/fxamacker/cbor/v2 v2.10.0, from `LICENSE`.
 
 ```
 MIT License
