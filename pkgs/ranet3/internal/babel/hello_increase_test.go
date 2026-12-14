@@ -234,52 +234,70 @@ func TestReloadBelowTheHeldIntervalEndsTheShorterSchedule(t *testing.T) {
 	heldAfter(t, link.far, end, reloaded)
 }
 
-// a Hello the session refuses gives back what it changed of the shorter schedule after the interval grew, so a refused one that would have been the last on it leaves that schedule in place, is tried again within a quarter of the shorter interval, and the Hello that gets through ends it
+// a Hello the session refuses gives back what it changed of the shorter schedule after the interval grew, so a refused one that would have been the last on it leaves that schedule in place, is tried again a quarter of the shorter interval after the refusal, and the Hello that gets through ends it
+// on the host's clock the two readings around the pass bound the retry however long the host stalls, and on a wall clock fixed through the pass the retry is exactly that quarter after the one reading
 func TestRefusedLastHeldHelloLeavesTheShorterScheduleInPlace(t *testing.T) {
 	const speakerHello, own = time.Minute, time.Second
-	var refusing atomic.Bool
-	c := refusablePeer(t, "c", &refusing)
-	speaker, link, pass, last := increasing(t, speakerHello, own, c)
-	change := last.Add(sendPeriod(own) / 2)
-	link.far.moveTo(change)
-	setAt(speaker, "c", 0, change)
-	link.carry(t)
-	held := func() (next, until time.Time, period time.Duration) {
-		speaker.mu.Lock()
-		defer speaker.mu.Unlock()
-		n := speaker.neighbors["c"]
-		return n.nextHello, n.holdUntil, n.holdPeriod
+	for _, fixed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "host clock", true: "fixed clock"}[fixed], func(t *testing.T) {
+			var refusing atomic.Bool
+			c := refusablePeer(t, "c", &refusing)
+			speaker, link, pass, last := increasing(t, speakerHello, own, c)
+			change := last.Add(sendPeriod(own) / 2)
+			link.far.moveTo(change)
+			setAt(speaker, "c", 0, change)
+			link.carry(t)
+			held := func() (next, until time.Time, period time.Duration) {
+				speaker.mu.Lock()
+				defer speaker.mu.Unlock()
+				n := speaker.neighbors["c"]
+				return n.nextHello, n.holdUntil, n.holdPeriod
+			}
+			// the passes on the shorter schedule before the one whose Hello would end it
+			next, until, period := held()
+			for passes := 0; next.Add(sendPeriod(own)).Before(until); passes++ {
+				if period != own || passes == drivenPasses {
+					t.Fatalf("c left the schedule of %s %s after the change, before its last Hello on it", own, next.Sub(change))
+				}
+				pass(next)
+				next, until, period = held()
+			}
+			refusing.Store(true)
+			link.far.moveTo(next)
+			wall := wallNow
+			t.Cleanup(func() { wallNow = wall })
+			if fixed {
+				at := time.Now()
+				wallNow = func() time.Time { return at }
+			}
+			before := speaker.clock.now()
+			passAt(speaker, next)
+			after := speaker.clock.now()
+			wallNow = wall
+			speaker.mu.Lock()
+			retry, sent := speaker.retryAt, speaker.neighbors["c"].sentHello
+			speaker.mu.Unlock()
+			if sent {
+				t.Fatal("the session took the Hello, so this proves nothing")
+			}
+			if _, _, period := held(); period != own {
+				t.Errorf("after the refused Hello c's Hellos go on a schedule of %s, want the %s the far end may hold it by", period, own)
+			}
+			// the retry is set from the speaker's clock as the session refuses
+			if least, most := retry.Sub(after), retry.Sub(before); least > own/sendRetriesPerHello || most < own/sendRetriesPerHello {
+				t.Errorf("the refused Hello is tried again %s to %s after the session refused it, want %s", least, most, own/sendRetriesPerHello)
+			}
+			if fixed && (!after.Equal(before) || retry.Sub(before) != own/sendRetriesPerHello) {
+				t.Errorf("on a fixed wall clock the speaker's reads %s and then %s, and the refused Hello is tried again %s after the first, want %s after the one reading", before, after, retry.Sub(before), own/sendRetriesPerHello)
+			}
+			refusing.Store(false)
+			pass(retry)
+			if _, _, period := held(); period != 0 {
+				t.Errorf("the Hello that got through left c on a schedule of %s, want the shorter one ended", period)
+			}
+			heldAfter(t, link.far, retry, speakerHello)
+		})
 	}
-	// the passes on the shorter schedule before the one whose Hello would end it
-	next, until, period := held()
-	for passes := 0; next.Add(sendPeriod(own)).Before(until); passes++ {
-		if period != own || passes == drivenPasses {
-			t.Fatalf("c left the schedule of %s %s after the change, before its last Hello on it", own, next.Sub(change))
-		}
-		pass(next)
-		next, until, period = held()
-	}
-	refusing.Store(true)
-	link.far.moveTo(next)
-	passAt(speaker, next)
-	speaker.mu.Lock()
-	retry, sent := speaker.retryAt, speaker.neighbors["c"].sentHello
-	speaker.mu.Unlock()
-	if sent {
-		t.Fatal("the session took the Hello, so this proves nothing")
-	}
-	if _, _, period := held(); period != own {
-		t.Errorf("after the refused Hello c's Hellos go on a schedule of %s, want the %s the far end may hold it by", period, own)
-	}
-	if wait := retry.Sub(next); wait <= 0 || wait > own/sendRetriesPerHello+time.Millisecond {
-		t.Errorf("the refused Hello is tried again %s after it, want within %s", wait, own/sendRetriesPerHello)
-	}
-	refusing.Store(false)
-	pass(retry)
-	if _, _, period := held(); period != 0 {
-		t.Errorf("the Hello that got through left c on a schedule of %s, want the shorter one ended", period)
-	}
-	heldAfter(t, link.far, retry, speakerHello)
 }
 
 // a second increase while the far end may still hold this node by the shorter interval keeps the shorter schedule until the later of the two holds ends, the one by the last Hello naming the middle interval, so a far end that loses every packet from the second change to the end of the first hold still hears a Hello inside the hold it keeps

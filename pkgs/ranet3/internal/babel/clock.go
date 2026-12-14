@@ -40,6 +40,9 @@ var startLead = func() time.Duration {
 	return lead
 }()
 
+// wallNow is the reading speakerClock moves ahead
+var wallNow = time.Now
+
 // speakerClock is the clock a speaker's protocol timers and its run loop's wake
 // are set from and checked against. Its now is time.Now moved ahead by the time
 // the host has spent suspended since start, in whole suspendSteps, so it is
@@ -62,7 +65,7 @@ func (c *speakerClock) now() time.Time {
 // packet or a pass that needs both reads the boot clock once, see
 // routeTable.at
 func (c *speakerClock) read() (time.Time, time.Duration) {
-	wall := time.Now()
+	wall := wallNow()
 	hold := neighborHoldNow()
 	return wall.Add(c.applied(max(0, (hold - monoTime() - startLead).Truncate(suspendStep)))), hold
 }
