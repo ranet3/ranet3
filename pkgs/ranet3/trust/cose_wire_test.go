@@ -6,6 +6,7 @@ package trust
 import (
 	"bytes"
 	"crypto/ed25519"
+	"errors"
 	"runtime"
 	"testing"
 )
@@ -123,7 +124,7 @@ func TestSignedFileRejectsNullOuterValue(t *testing.T) {
 			if _, err := parseEnvelope(test.file); err == nil || err.Error() != "trust: signed file is not tagged COSE_Sign1" {
 				t.Fatalf("parsed null outer value %x: %v", test.file, err)
 			}
-			if _, err := AuthenticateSignedFile(test.file, nil); err == nil || err.Error() != "trust: signed file is not tagged COSE_Sign1" {
+			if _, err := AuthenticateSignedFile(test.file, nil); envelopeFault(err) != "trust: signed file is not tagged COSE_Sign1" || !errors.Is(err, ErrNotSign1) {
 				t.Fatalf("authenticated null outer value %x: %v", test.file, err)
 			}
 		})

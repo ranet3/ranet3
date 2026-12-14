@@ -65,7 +65,7 @@ func TestSignedFileNonminimalHeadsRejected(t *testing.T) {
 	cases, _, key := signedNonminimalHeads(t)
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := AuthenticateSignedFile(test.file, []AuthorityKey{key}); err == nil || !strings.Contains(err.Error(), "nonminimal byte string length") {
+			if _, err := AuthenticateSignedFile(test.file, []AuthorityKey{key}); !strings.Contains(envelopeFault(err), "nonminimal byte string length") {
 				t.Fatalf("accepted signed %s nonminimal head: %v", test.name, err)
 			}
 		})
@@ -117,8 +117,8 @@ func TestSignedFileEnvelopeRefusalsBeforeComparison(t *testing.T) {
 		{"trailing", append(bytes.Clone(file), 0), "trust: bytes after signed file"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := AuthenticateSignedFile(test.file, []AuthorityKey{key}); err == nil || err.Error() != test.want {
-				t.Fatalf("accepted signed file with %s before comparison: %v", test.name, err)
+			if _, err := AuthenticateSignedFile(test.file, []AuthorityKey{key}); envelopeFault(err) != test.want {
+				t.Fatalf("accepted signed file with %s before comparison: %v, behind it %q", test.name, err, envelopeFault(err))
 			}
 		})
 	}

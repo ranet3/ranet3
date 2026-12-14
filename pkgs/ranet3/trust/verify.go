@@ -22,8 +22,11 @@ import (
 var ErrSignature = errors.New("trust: no authority key verifies the signature")
 
 // ErrAlgorithm means no supplied authority key has the algorithm the protected
-// header names, so no signature was checked.
-var ErrAlgorithm = fmt.Errorf("%w: none has the protected header's algorithm", ErrSignature)
+// header names, so no signature was checked. The daemon supplies only the keys
+// that are not compromised, so a key of that algorithm may exist and not be
+// eligible. It tells only that the header names one of a fixed set of
+// algorithms that no eligible key has, and nothing else of the file.
+var ErrAlgorithm = fmt.Errorf("%w: no eligible authority key has the protected header's algorithm", ErrSignature)
 
 // Authenticated is an intact, strictly decoded file whose signature verified.
 // Its document profile is checked separately after the authority overlap check.
@@ -44,7 +47,7 @@ type Verified struct {
 
 func (a Authenticated) Validate() (Verified, error) {
 	if err := a.payload.Validate(); err != nil {
-		return Verified{}, fmt.Errorf("trust: signed payload: %w", err)
+		return Verified{}, refuseSigned(fmt.Errorf("trust: signed payload: %w", err))
 	}
 	return Verified{Payload: a.payload, Digest: a.digest, Key: a.key}, nil
 }
@@ -61,9 +64,12 @@ func VerifySignedFile(file []byte, keys []AuthorityKey) (Verified, error) {
 // AuthenticateSignedFile performs load steps 5a and 5b, before the overlap
 // check and the field validation of step 7.
 func AuthenticateSignedFile(file []byte, keys []AuthorityKey) (Authenticated, error) {
+	if len(file) > MaxSignedBytes {
+		return Authenticated{}, errSignedBytes
+	}
 	envelope, err := parseEnvelope(file)
 	if err != nil {
-		return Authenticated{}, err
+		return Authenticated{}, &envelopeRefusal{fault: err}
 	}
 	return authenticateParsedEnvelope(file, envelope, keys)
 }
@@ -78,7 +84,7 @@ func authenticateParsedEnvelope(file []byte, envelope signedEnvelope, keys []Aut
 	}
 	payload, err := decodePayloadUnvalidated(envelope.Payload)
 	if err != nil {
-		return Authenticated{}, fmt.Errorf("trust: signed payload: %w", err)
+		return Authenticated{}, refuseSigned(fmt.Errorf("trust: signed payload: %w", err))
 	}
 	canonical := make([]byte, 0, len(file))
 	canonical = append(canonical, 0xd2, 0x84)

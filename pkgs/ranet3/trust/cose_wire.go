@@ -76,9 +76,11 @@ type signedEnvelope struct {
 	Signature []byte
 }
 
+var errSignedBytes = errors.New("trust: signed file exceeds 64 MiB")
+
 func parseEnvelope(file []byte) (signedEnvelope, error) {
 	if len(file) > MaxSignedBytes {
-		return signedEnvelope{}, errors.New("trust: signed file exceeds 64 MiB")
+		return signedEnvelope{}, errSignedBytes
 	}
 	if len(file) < 2 || file[0] != 0xd2 || file[1] != 0x84 {
 		return signedEnvelope{}, ErrNotSign1

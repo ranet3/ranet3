@@ -41,6 +41,8 @@ var errHostAddresses = fmt.Errorf("trust: document lists more than %d overlay ad
 type DuplicateHostError struct {
 	Entry        netip.Prefix
 	Owner, Other string
+	// the places of the two nodes in the document
+	ownerNumber, otherNumber int
 }
 
 func (e *DuplicateHostError) Error() string {
@@ -289,7 +291,7 @@ func (d Document) validateAddresses(number int, overlay prefixTable[bool], looku
 		case listed.latest == number:
 			return fmt.Errorf("trust: node %q lists %s twice", node.Name, hostText(entry))
 		case !listed.shared || !host.Shared:
-			return &DuplicateHostError{Entry: entry, Owner: d.Nodes[listed.first].Name, Other: node.Name}
+			return &DuplicateHostError{Entry: entry, Owner: d.Nodes[listed.first].Name, Other: node.Name, ownerNumber: listed.first, otherNumber: number}
 		}
 		listed.latest = number
 		allocations[entry] = listed
