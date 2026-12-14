@@ -140,6 +140,8 @@ type unsourcedHost struct {
 	routes            *netstack.RouteTable
 	sent              int
 	others            []netip.Addr
+	// ran says a row ran the reconciler's loop, which withdraws and closes the platform as it ends, so the cleanup does neither
+	ran bool
 }
 
 func newUnsourcedHost(t *testing.T, shape unsourcedShape) *unsourcedHost {
@@ -239,8 +241,19 @@ func newUnsourcedHost(t *testing.T, shape unsourcedShape) *unsourcedHost {
 		h.routes.Set(entry.source, entry.destination, value)
 	}
 	h.reconciler = newReconciler(tbl, rt, tbl.Assigned(nil), h.routes, h.plat)
-	t.Cleanup(func() { _ = h.reconciler.withdraw(nil); _ = opened.Close() })
+	t.Cleanup(func() {
+		if !h.ran {
+			_ = h.reconciler.withdraw(nil)
+			_ = opened.Close()
+		}
+	})
 	return h
+}
+
+// run is the reconciler's loop, on the calling goroutine
+func (h *unsourcedHost) run(ctx context.Context) error {
+	h.ran = true
+	return h.reconciler.Run(ctx)
 }
 
 // settle runs a pass, waits until a socket can bind each address the host should hold, which it cannot while the
@@ -887,7 +900,7 @@ func TestSourcedEnableStandsWhileAddressIsTentative(t *testing.T) {
 		told <- fmt.Errorf("the kernel holds %v from ::/128, want %v, and the switch reads %+v, want passing for both families", written, want, h.reconciler.Stats().Exit)
 	}()
 	// on this goroutine, whose thread is in the test's namespace
-	if err := h.reconciler.Run(ctx); err != nil {
+	if err := h.run(ctx); err != nil {
 		t.Errorf("run: %v", err)
 	}
 	if err := <-told; err != nil {
