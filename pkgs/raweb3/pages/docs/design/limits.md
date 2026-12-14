@@ -976,7 +976,8 @@ its own. It sends a UDP datagram it takes straight from the mesh through the
 host's socket from that buffer, copies an echo request once more to write its
 mapping's identifier into it, and copies a datagram it hairpins to another
 mapping into a new packet toward the mesh. Each packet it hands its stack, each
-TCP segment among them, is copied again into a buffer of gVisor's. A UDP
+TCP segment among them, is copied again into a buffer of gVisor's, and a small
+segment once more where gVisor appends it to the last in a receive queue. A UDP
 datagram or an ICMP message the stack hands back is copied twice more, gathered
 out of the stack's buffers and then written after its headers as 1 packet. For a
 TCP connection the exit copies what the stack received into a buffer of its own
@@ -1635,14 +1636,15 @@ again. The node puts L back to none once the exit stops. The `Memory` row of
 waits in 1 queue for the pump, the one goroutine that takes from it and writes
 each packet to its lane. Its bound drops at the tail and the controlled delay at
 the head, and `ranet3 debug egress` counts the two apart among the drops by
-reason, as `link full` and `link codel`. What the two took at full rate is in
-[the deviations](protocol-deviations.md#the-userspace-exit).
+reason, as `link full` and `link codel`. Which of the two takes more at full
+rate is in [the deviations](protocol-deviations.md#the-userspace-exit).
 
 **The windows.** gVisor holds a flow's received segments within its receive
-buffer of `Window`, each segment's bytes counted with its structs. Its send
-queue is counted the same way against its send buffer of `Window`, so the send
-side holds about `Window` however short the server's reads. That count is
-[the fork's](protocol-deviations.md#the-userspace-exit).
+buffer of `Window`, each segment's bytes counted with its structs. It may append
+a small one to the last in the queue, and then counts it by its bytes alone. Its
+send queue is counted against its send buffer of `Window`, every segment with
+its structs, so the send side holds about `Window` however short the server's
+reads. That count is [the fork's](protocol-deviations.md#the-userspace-exit).
 
 #### Closing TCP
 
