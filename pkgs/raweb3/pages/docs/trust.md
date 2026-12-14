@@ -658,19 +658,16 @@ distinct algorithm. Ed25519 matches `key` or an entry of `keys`. An ML-DSA-44,
 -65 or -87 seed-form key matches an entry of `keys` with the same algorithm.
 Expanded-only and seed-plus-expanded ML-DSA files are refused. Each file has one
 PEM `PRIVATE KEY` block and is bounded to 65536 bytes. IKE signs its AUTH
-payload with the key of the first algorithm of
-[`cap.crypto.ike.sig`](configuration-reference.md#capcryptoike) that the peer's
-record also enrolls, and verifies the peer's AUTH with the key of its record of
-the algorithm that AUTH names. The list holds Ed25519 alone by default, so an
-enrolled ML-DSA key authenticates IKE only where the list names its set, and a
-node with ML-DSA keys alone completes IKE_AUTH only under such a list. Enrolling
-a key says that the node holds it, not that its list takes the algorithm, so a
-peer that lists the set first fails against this node until its list names the
-set, and the lists change in the
-[rollout order](configuration-reference.md#capcryptoike). GOFIPS140=v1.0.0
-refuses ML-DSA local keys and enrolled public keys because that cryptographic
-module does not provide ML-DSA. GOFIPS140=v1.26.0 supports all three parameter
-sets.
+payload with the key
+[the configured-order rule](configuration-reference.md#capcryptoike) of
+`cap.crypto.ike.sig` selects, and verifies the peer's AUTH with the key of its
+record of the algorithm that AUTH names. The list holds Ed25519 alone by
+default, so an enrolled ML-DSA key authenticates IKE only where the list names
+its set, and a node with ML-DSA keys alone completes IKE_AUTH only under such a
+list. Enrolling a key says that the node holds it, not that its list takes the
+algorithm. GOFIPS140=v1.0.0 refuses ML-DSA local keys and enrolled public keys
+because that cryptographic module does not provide ML-DSA. GOFIPS140=v1.26.0
+supports all three parameter sets.
 
 `auth.authority` holds the public key of a signer of the COSE_Sign1 file, not
 the node's private key. Its keys are canonical padded base64 DER

@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-14
+updated: 2026-12-15
 order: 35
 ---
 
@@ -226,12 +226,14 @@ handshake reads an ID.
   request with both IDi and IDr within the receiver's fragment bound under an
   Ed25519 or ML-DSA-44 AUTH.
 - At startup and reload, an endpoint that a `local` entry covers and exactly 1
-  `remote` entry names is refused where the data of both IDs and the largest
-  AUTH payload this node signs under [`cap.crypto.ike.sig`](#capcryptoike) and
-  `auth.keys` pass 11383 octets, or 13651 where `link.endpoints` holds no `ip4`
-  entry. The AUTH payload is 80 octets under Ed25519 and 2442, 3331 and 4649
-  under ML-DSA-44, -65 and -87, so 2 aliases of 4096 octets fit an ML-DSA-65 or
-  ML-DSA-87 node only without an `ip4` endpoint.
+  `remote` entry names is refused where the data of both IDs, the largest AUTH
+  payload this node signs under [`cap.crypto.ike.sig`](#capcryptoike) and
+  `auth.keys`, and the `SUPPORTED_AUTH_METHODS` notification of that list pass
+  11383 octets, or 13651 where `link.endpoints` holds no `ip4` entry. The AUTH
+  payload is 80 octets under Ed25519 and 2442, 3331 and 4649 under ML-DSA-44,
+  -65 and -87. The notification is 8 octets, 10 more for Ed25519 and 16 more for
+  each ML-DSA set, so 18 for the default list and 66 for all four. 2 aliases of
+  4096 octets fit an ML-DSA-65 or ML-DSA-87 node only without an `ip4` endpoint.
 - At load, the file is refused for a key or value that does not parse, an empty
   one, a control character or a line or paragraph separator in a domain name or
   an email address, a character outside ASCII in a domain name, an email address
@@ -792,43 +794,95 @@ them, and needs the whole path with one that does not, as
 of [RFC 8420](https://www.rfc-editor.org/rfc/rfc8420.html), and pure ML-DSA with
 an empty context as
 [draft-ietf-ipsecme-ikev2-pqc-auth-12](https://datatracker.ietf.org/doc/html/draft-ietf-ipsecme-ikev2-pqc-auth-12)
-gives it. A node sends and reads no `SUPPORTED_AUTH_METHODS` notification of
-[RFC 9593](https://www.rfc-editor.org/rfc/rfc9593.html) and no Certificate
-Request, as [protocol deviations](design/protocol-deviations.md#authentication)
-gives, so it signs with the key of the first `sig` algorithm that it holds in
-`auth.keys` and that the peer's record in the trust document also enrolls, and a
-dial with no such algorithm sends nothing. It verifies a peer's AUTH only under
-an algorithm `sig` lists, with the key of that algorithm in the peer's record,
-and answers any other AUTH with `AUTHENTICATION_FAILED` without trying another
-key. Startup and reload refuse a written `sig` that names no algorithm of a key
-in `auth.keys`.
+gives it. Each end sends its `sig` list in configured order as
+`SUPPORTED_AUTH_METHODS` of
+[RFC 9593](https://www.rfc-editor.org/rfc/rfc9593.html): each Digital Signature
+announcement has a one-octet length counting itself, method 14, a Cert Link
+octet of zero, and the algorithm's DER AlgorithmIdentifier. The responder sends
+the list in its `IKE_SA_INIT` response, which cannot be fragmented and stays
+within 576 bytes on the wire with all four algorithms listed. The initiator
+sends its list in `IKE_AUTH`. A nonzero Cert Link ties an announcement to a
+trust anchor of the Certificate Request its sender sent. Where the reading end
+received no Certificate Request from the peer, it reads the link as zero, as RFC
+9593 section 3.2.2 requires. Where it received one, in the same message or, for
+a list in `IKE_INTERMEDIATE`, in the `IKE_SA_INIT` response, it skips each
+announcement with a nonzero link, since a node presents no certificate under any
+trust anchor.
 
-A record shows which keys a peer holds, not which algorithms its own `sig`
-takes. So a node that lists a set first signs under it toward every peer whose
-record enrolls that set, and a peer whose list leaves the set out answers with
-`AUTHENTICATION_FAILED`. The two ends then make no session, and no AUTH is sent
-again under another algorithm. Since such a refusal may come from the algorithm,
-every `AUTHENTICATION_FAILED` an end receives names the algorithm of its own
-AUTH, in its `dial.failed` event where it dialed and in its `ike.session.ended`
-event where it answered, though an ID or a key the peer refuses is answered the
-same way. The refusing end names the algorithm as the peer's in its
-`ike.handshake.failed` or `dial.failed` event. Lists and records must agree,
-which this rollout order keeps:
+An end signs with the first algorithm of its own `sig` list that it holds in
+`auth.keys`, that the peer's signed record enrolls, and that the peer announces.
+Unknown announcement shapes are skipped, and an algorithm announced twice counts
+once. Where the peer sends no list, a malformed one, or one that leaves this end
+nothing to sign with, the record-only rule holds: an end signs with the first
+algorithm of its own `sig` list that it holds and that the peer's record
+enrolls, and the peer's own list judges that AUTH. The responder also keeps to
+the record-only rule where it has not seen that the initiator receives at the
+address its request came from, as [limits](design/limits.md#ike) gives, and
+records `ike.auth_methods.ignored` where a list came with that request. An empty
+notification is no list. From a peer, in the `IKE_SA_INIT` response, it means
+that the peer defers its list to `IKE_INTERMEDIATE`. A node never sends one. The
+initiator takes a list from there before it selects a signer where the exchange
+already runs, and does not start an exchange solely for it. No `IKE_SA_INIT` is
+sent if no local key and peer record can meet the list.
 
-1. Each node holds a key of the set in `auth.keys`, and the trust document
-   enrolls it.
-2. Every node lists the set after ed25519, as in `[ed25519, mldsa65]`, and still
-   signs under Ed25519 while it takes both.
-3. Then any node may list the set first, as in `[mldsa65, ed25519]`.
-4. A node turns `pq.sig` to `required` only once every peer it meets lists the
-   set first, since a peer listing ed25519 first signs under Ed25519 toward a
-   node whose record enrolls an Ed25519 key.
+An ML-DSA AUTH also needs `IKEV2_FRAGMENTATION_SUPPORTED` from both ends.
+Without that notification, selection passes over the ML-DSA sets a peer
+announces for the next algorithm it announces. For example, an ML-DSA-first list
+under `pq.sig = preferred` uses its Ed25519 entry toward a peer that announces
+both and cannot fragment. Under the record-only rule nothing is passed over, and
+the handshake fails where the first algorithm is an ML-DSA set.
 
-To roll back, take the steps in reverse while each node still holds an Ed25519
-key its record enrolls: each node that requires the set turns `pq.sig` back to
-`preferred` with ed25519 listed after the set, every node then lists the set
-after ed25519, and only then does a node leave the set out of its list, before
-the trust document withdraws its key.
+To a peer that supports IKE fragmentation, as RANet3 does, the initiator's list
+always goes. To any other peer the `IKE_AUTH` request goes in one datagram, and
+without the list wherever the list would take that datagram past the floor of
+the address family, 576 bytes over IPv4 and 1280 over IPv6, or past a smaller
+path MTU the host knows. The floor counts the IP header, the UDP header and the
+4 bytes of the non-ESP marker, which every IKE datagram carries whatever its
+port. A larger path MTU the host reports widens nothing, since it may be the MTU
+of the interface and the path narrower. What decides it over IPv4 is the length
+of the two ends' IDs as sent, their names or the aliases
+[`auth.aliases`](#authaliases) presents and asks for in their place. At the
+576-byte IPv4 floor, under the default lists, with names for both IDs, the
+request always takes the list while the organizations, common names and serials
+of both ends hold at most 110 bytes together, one for each character written as
+itself and one for each `%` with its 2 hex digits, and each ML-DSA set in `sig`
+takes 16 of those. Past that the size of the encoded request decides, so names a
+few bytes longer may still take the list. Besides the bytes of the IDs, these
+change that size:
+
+- one more DER length octet each time a length in an end's DN outgrows its form,
+  the first where that end's names pass 94 bytes
+- the 8 octets of `INITIAL_CONTACT`, where the initiator sends it
+- 16 octets for each ML-DSA set in `sig`
+
+Where the list does not fit, the connection forms as it does without the
+announcement: the initiator records `ike.auth_methods.omitted`, and the
+responder signs by the record-only rule.
+
+No AUTH is retried under another algorithm after a refusal. Every
+`AUTHENTICATION_FAILED` an end receives in answer to its AUTH names the
+algorithm of its own AUTH, in its `dial.failed` event where it dialed and in its
+`ike.session.ended` event where it answered. Each end verifies an AUTH only
+under an algorithm its own list names and the peer's record enrolls, and answers
+another with `AUTHENTICATION_FAILED` without trying another key. Startup and
+reload refuse a written `sig` that names no algorithm of a key in `auth.keys`.
+
+To bring in an ML-DSA set, first enroll its keys in the signed document. Where
+each end goes by the other's list, the lists may then change in any order while
+the two ends still share an algorithm. A handshake under the record-only rule
+goes by each end's own list alone. That is so toward a peer without the
+announcement, and where the responder ignores the initiator's list because the
+initiator's address or port changed during the handshake or another address drew
+its `IKE_SA_INIT` response. This order holds there too:
+
+1. Every node lists the set after `ed25519`, as in `[ed25519, mldsa65]`.
+2. Then any node may list it first, as in `[mldsa65, ed25519]`.
+3. A node sets `pq.sig` to `required` only once each peer whose session must
+   form lists the set first.
+
+Out of this order, a handshake under the record-only rule can end in
+`AUTHENTICATION_FAILED` though both ends list the set, and the next dial starts
+over.
 
 A node that leaves `sig` out and holds no Ed25519 key loads, takes an Ed25519
 AUTH alone and signs none, so each of its dials fails as no common algorithm,
@@ -858,11 +912,10 @@ leaves out, since a rekey signs nothing. The status exposes `ike_pq.sig`, and
 
 An ML-DSA AUTH payload is 2442, 3331 or 4649 octets for ML-DSA-44, -65 and -87,
 more than a datagram at the IPv4 floor of 576 bytes or the IPv6 floor of 1280
-carries, so it goes only to a peer that sent `IKEV2_FRAGMENTATION_SUPPORTED`,
-and a handshake with any other peer ends before the AUTH is sent. Under
-`preferred` with `ed25519` in `sig`, a session runs Ed25519 where either end
-lacks a key of a listed ML-DSA set or lists ed25519 first, and an attacker who
-can forge Ed25519 can then impersonate either end, as
+carries, so it goes only to a peer that sent `IKEV2_FRAGMENTATION_SUPPORTED`.
+Under `preferred` with `ed25519` in `sig`, a node takes an Ed25519 AUTH from
+every peer whose record enrolls an Ed25519 key, whatever that peer lists first,
+so an attacker who can forge Ed25519 can impersonate that peer to it, as
 [the draft's section 9](https://datatracker.ietf.org/doc/html/draft-ietf-ipsecme-ikev2-pqc-auth-12#section-9)
 says. List only ML-DSA sets, under `required`, for peers known to hold their
 keys.

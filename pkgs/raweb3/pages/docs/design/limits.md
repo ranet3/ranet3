@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-14
+updated: 2026-12-15
 order: 10
 ---
 
@@ -1179,7 +1179,7 @@ can configure are in
 | Replaced IKE SA past this end's lost Delete                       | the earlier of its lifetime and 2 minutes after the rekey, answering requests, or as long as it keeps an answer for the peer's resends                    | It is dropped, and a later rekey of the current IKE SA, the peer's or this end's, drops it sooner                             |
 | Messages in reassembly                                            | 1 for each direction of an IKE SA, beside the repeats below                                                                                               | A fragment of another message drops the fragments held                                                                        |
 | Fragments of 1 message in reassembly                              | 16 KiB of charged datagrams, descriptor capacity and map storage                                                                                          | The IKE SA ends, and a dial fails                                                                                             |
-| Alias data with the largest AUTH of `IKE_AUTH`                    | 11383 octets with an `ip4` endpoint, 13651 without, which a request reassembles within at the floor                                                       | The start or reload is refused                                                                                                |
+| Alias data, largest AUTH and `SUPPORTED_AUTH_METHODS`             | 11383 octets with an `ip4` endpoint, 13651 without, which a request reassembles within at the floor                                                       | The start or reload is refused                                                                                                |
 | Wait for the rest of a message's fragments                        | 62 seconds from the first fragment of its cut                                                                                                             | The fragments held are dropped                                                                                                |
 | Answers to the peer's repeats of 1 request                        | 20 from the origin, the session's stored peer endpoint defined below, and 20 from all other addresses together                                            | A further repeat from there draws nothing                                                                                     |
 | Other addresses repeating 1 request                               | 4, each with a credit of the bytes it sent repeating it                                                                                                   | A newcomer takes the place of the one heard from least recently                                                               |
@@ -1232,12 +1232,14 @@ above, with no smaller admission limit.
 
 After an intermediate exchange, the largest retained byte buffers and digests
 come of an offer of P-384 for the key exchange, ML-KEM-1024 for the additional
-one, AES-256-GCM and HMAC-SHA2-384, cut at the IPv4 floor:
+one, AES-256-GCM and HMAC-SHA2-384, cut at the IPv4 floor, from a responder
+whose `sig` list holds all four sets, the longest `SUPPORTED_AUTH_METHODS` it
+sends:
 
 | Retained data                       |     Octets |
 | ----------------------------------- | ---------: |
-| One half-open SA                    |     71,539 |
-| All half-open SAs at the node's cap | 18,313,984 |
+| One half-open SA                    |     71,605 |
+| All half-open SAs at the node's cap | 18,330,880 |
 
 These figures include the opening request and answer, the responder nonce, both
 key generations, the sealed intermediate answer and its plaintext and fragments,
@@ -1318,7 +1320,9 @@ came, or the whole set of its fragments from there reassembled to the request's
 content, draws the answer, which goes there. It draws it only within the bytes
 that address sent repeating the request in the exchange, each datagram counted
 with its IP header, UDP header and Non-ESP Marker. Each answer there spends its
-datagrams as that send cuts them. An answer the credit does not cover draws
+datagrams as that send cuts them. An `IKE_SA_INIT` answer spends every byte but
+its `SUPPORTED_AUTH_METHODS` notification, which no request carries, from the
+origin's credit as from any other. An answer the credit does not cover draws
 nothing, a later repeat adds to the credit, and the answer spends that address's
 credit alone and nothing of the origin's 20. The other addresses together draw
 at most 20 answers in each exchange, since a credit bounds the bytes of the
@@ -1338,35 +1342,45 @@ queue the next request is gathered in.
 
 So in answers to repeats an address other than the origin draws no more bytes
 than were sent in its name repeating the request, and so does the origin
-wherever that credit holds it. The origin draws at most 20 answers an exchange
-and the other addresses at most 20 together, counted by answers whatever their
-bytes. A request forged in another address draws its answer there, and its
-repeats from there draw more only within their bytes and the origin's 20. Each
-answer exceeds the request that drew it by at most 72 bytes, a nonce of 32
-octets against the request's floor of 16 and the 2 `NAT_DETECTION` notifies of
-28 each, so the factor is largest at the smallest request the responder answers.
-Where the lists hold ChaCha20-Poly1305, HMAC-SHA2-256 and the kex entry X25519
-alone, as the defaults do, that request is 166 bytes on the IPv4 wire and draws
-238, 1.43 times as many, and 20 repeats of it draw 13 answers more, so its 21
-sends of 3,486 bytes draw 3,332. One address holds at most 2 such half-open SAs
-and the node 32, the cookie row of the table above, each for as long as the
-responder's handshake lasts, and a request past them without a valid cookie
-draws a `COOKIE`. An initiator whose request is at least its answer on the wire,
-as RANet3's is, draws the answer with each retransmission. A moved initiator is
-answered 1 retransmission later, and a datagram replayed from a third address
-takes nothing from its credit or from the origin's 20. To hold a moved
-initiator, an observer has to send from more than 3 fresh addresses between
-every 2 of its datagrams, and one that keeps up that rate can hold it until its
-exchange times out. An observer whose replays from elsewhere draw the 20 answers
-the other addresses share, sending the bytes of each, holds it for the rest of
-that exchange too. A datagram replayed in the origin's own address and port
-spends the origin's count, so a captured fragment 1 can aim at most 20 answers
-an exchange at the origin: 38,960 bytes on the wire for an ML-KEM-1024 answer at
-the IPv4 floor. When the path MTU falls before every answer, the 20 come to up
-to 78,020 bytes over IPv4 and up to 83,500 over IPv6. An ML-KEM-1024 answer is
-kept in at most 4 datagrams at or above the IPv4 floor and in at most 2 at or
-above the IPv6 floor, and each fall cuts it into 2 more. Its 20 answers then run
-from 6 to 44 datagrams over IPv4 and from 4 to 42 over IPv6, where each
+wherever that credit holds it, but for the `SUPPORTED_AUTH_METHODS` notification
+of each `IKE_SA_INIT` answer. That notification is 18 to 66 bytes, so in an
+`IKE_SA_INIT` exchange the origin's 20 answers draw at most 1,320 bytes more
+than its repeats sent, 66 an answer, and the 20 of the other addresses as many
+together. An address that has not shown it receives there gets nothing else from
+the announcements. An ML-DSA AUTH is thousands of bytes longer than an Ed25519
+one, so the responder selects its AUTH by the initiator's list only where the
+request came from the origin and no other address drew the `IKE_SA_INIT` answer.
+The origin draws at most 20 answers an exchange and the other addresses at most
+20 together, counted by answers whatever their bytes. A request forged in
+another address draws its answer there, and its repeats from there draw more
+only within their bytes, the notification aside, and the origin's 20. Each
+answer exceeds the request that drew it by at most 138 bytes: 72 from the nonce
+and 2 `NAT_DETECTION` notifies, and at most 66 from the notification. The factor
+is largest at the smallest request the responder answers. Where the lists hold
+ChaCha20-Poly1305, HMAC-SHA2-256 and the kex entry X25519 alone, as the defaults
+do, that request is 166 bytes on the IPv4 wire and draws 256, 1.54 times as
+many, 18 of them the notification of the default `sig` list. Twenty repeats draw
+13 more answers, so its 21 sends of 3,486 bytes draw 3,584, or 4,256 where the
+`sig` list holds all four sets, 3,332 in either case without the notifications.
+One address holds at most 2 such half-open SAs and the node 32, the cookie row
+of the table above, each for as long as the responder's handshake lasts, and a
+request past them without a valid cookie draws a `COOKIE`. An initiator whose
+request is at least its answer on the wire less the notification, as RANet3's
+is, draws the answer with each retransmission, a lost first answer included. A
+moved initiator is answered 1 retransmission later, and a datagram replayed from
+a third address takes nothing from its credit or from the origin's 20. To hold a
+moved initiator, an observer has to send from more than 3 fresh addresses
+between every 2 of its datagrams, and one that keeps up that rate can hold it
+until its exchange times out. An observer whose replays from elsewhere draw the
+20 answers the other addresses share, sending the bytes of each, holds it for
+the rest of that exchange too. A datagram replayed in the origin's own address
+and port spends the origin's count, so a captured fragment 1 can aim at most 20
+answers an exchange at the origin: 38,960 bytes on the wire for an ML-KEM-1024
+answer at the IPv4 floor. When the path MTU falls before every answer, the 20
+come to up to 78,020 bytes over IPv4 and up to 83,500 over IPv6. An ML-KEM-1024
+answer is kept in at most 4 datagrams at or above the IPv4 floor and in at most
+2 at or above the IPv6 floor, and each fall cuts it into 2 more. Its 20 answers
+then run from 6 to 44 datagrams over IPv4 and from 4 to 42 over IPv6, where each
 datagram's IP header takes 40 bytes against IPv4's 20.
 
 The wait for a peer's `IKE_FOLLOWUP_KE` is the time this end resends 1 cut of a

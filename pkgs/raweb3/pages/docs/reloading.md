@@ -380,10 +380,10 @@ closes that session the same way, since a rekey signs nothing, and the
 among what it applied when they change. A reload is refused whose
 `cap.crypto.ike.sig` names no algorithm of a key of `auth.keys`, or whose
 aliases with the largest AUTH it signs pass the budget
-[`auth.aliases`](configuration-reference.md#authaliases) gives. A reload that
-lists a set first signs under it from the next handshake toward each peer whose
-record enrolls it, and a peer whose list leaves the set out refuses that AUTH,
-so lists change in the [rollout order](configuration-reference.md#capcryptoike).
+[`auth.aliases`](configuration-reference.md#authaliases) gives. From a reload
+that changes `cap.crypto.ike.sig` on, a handshake selects the algorithm it signs
+under from the new list, by
+[the configured-order rule](configuration-reference.md#capcryptoike).
 
 A peer's offer the new lists refuse with `NO_PROPOSAL_CHOSEN` has the session
 check its SAs as well. A peer's rekey of an SA the lists left out then starts
