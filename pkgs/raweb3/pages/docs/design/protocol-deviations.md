@@ -1951,8 +1951,8 @@ raise by more than 1 for a single request.
 An accepted raise also waits where the seqno has reached the limit
 [the state directory](../service.md#the-state-directory) holds and no later one
 is saved yet. The update then goes out at the seqno the node has, and the whole
-table at the raised one once the save returns, so the node that asked may have
-no feasible route through this one until then. No interval has started while the
+table at the raised one once a save succeeds, so the node that asked may have no
+feasible route through this one until then. No interval has started while the
 raise waits, so a request for another prefix is accepted too, its prefix gets a
 triggered update at the seqno the node has, and the one raise answers both. A
 request repeated for a prefix that already waits adds no update of its own. A

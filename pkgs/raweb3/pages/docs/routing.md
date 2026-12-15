@@ -231,7 +231,7 @@ is built shares 1 raise, which that update carries for each prefix asked about.
 Where the seqno has reached the limit in the
 [state file](service.md#the-state-directory), the raise waits for a save: the
 next update goes out at the old seqno, and the whole table at the raised one
-once a save returns. The node's other prefixes carry the new seqno in the next
+once a save succeeds. The node's other prefixes carry the new seqno in the next
 full update, and the full update a start sends at once carries the seqno it
 raised. A steady requester raises the seqno at most once an update interval, as
 [the deviations page](design/protocol-deviations.md#request-driven-seqno-raises)
