@@ -361,6 +361,11 @@ runCommand "ranet3-modules"
     );
     networkdOff = foreign (host false { });
     networkdConf = withNetworkd.environment.etc."systemd/networkd.conf".text;
+    inherit (withNetworkd.systemd.services.ranet3.serviceConfig)
+      RestartKillSignal
+      RestartForceExitStatus
+      SuccessExitStatus
+      ;
     nixosStop = builtins.head (
       builtins.match "([0-9]+)s" withNetworkd.systemd.services.ranet3.serviceConfig.TimeoutStopSec
     );
@@ -394,6 +399,9 @@ runCommand "ranet3-modules"
         failed=1
       fi
     }
+    same RestartKillSignal "$RestartKillSignal" SIGUSR2
+    same RestartForceExitStatus "$RestartForceExitStatus" 75
+    same SuccessExitStatus "$SuccessExitStatus" 75
     covers "the NixOS unit's TimeoutStopSec" "$nixosStop" "$stopWorst"
     covers "the darwin job's ExitTimeOut" "$darwinStop" "$stopWorst"
     holds "the darwin job's script" "$darwinScript" " daemon --config /etc/ranet3/config.toml "

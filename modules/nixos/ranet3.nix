@@ -109,6 +109,9 @@ in
         # daemon refuses fails here instead of only reaching the log
         ExecReload = utils.escapeSystemdExecArgs reload;
         Restart = "on-failure";
+        RestartKillSignal = "SIGUSR2";
+        RestartForceExitStatus = 75;
+        SuccessExitStatus = 75;
         # a delay of 5 seconds keeps a failing daemon under systemd's limit of 5 starts in 10 seconds
         RestartSec = "5s";
         # shutdown closes every session with a grace period and withdraws the
