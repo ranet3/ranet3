@@ -42,14 +42,15 @@ func TestPumpAllocatesNothingAtAFill(t *testing.T) {
 	defer l.Close()
 	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(make([]byte, 100))})
 	defer pkt.DecRef()
-	p := &pump{link: l, unlaid: func() {}}
+	p := newPump(l, func() {})
 	allocs := func(fills int) float64 {
 		lane := &fillsLane{fills: fills}
 		return testing.AllocsPerRun(pumpAllocRuns, func() {
 			lane.calls = 0
-			// the run gives the packet back as it ends, so it holds one more
-			// reference each time
+			// the run gives the packet back and closes done as it ends, so it
+			// holds one more reference and a done of its own each time
 			p.held = pkt.IncRef()
+			p.done = make(chan struct{})
 			p.run(lane, nil)
 		})
 	}
