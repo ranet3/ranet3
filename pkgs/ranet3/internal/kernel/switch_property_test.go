@@ -255,7 +255,7 @@ func (c switchCase) run(ht testing.TB, reconciler *Reconciler, table *netstack.R
 
 // toggle runs a pass on reconciler with the switch asked for where switched
 func (c switchCase) toggle(ht testing.TB, reconciler *Reconciler, switched bool) {
-	if err := reconciler.SetTable(reconciler.table.WithMode(c.exitMode(switched)), c.overlay, nil); err != nil {
+	if err := reconciler.setTable(reconciler.table.WithMode(c.exitMode(switched)), c.overlay, nil); err != nil {
 		ht.Fatal(err)
 	}
 	reconciler.adopt()

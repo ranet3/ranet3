@@ -26,7 +26,7 @@ func TestSourcedExpansionRefusedReloadKeepsRunningState(t *testing.T) {
 	adds, deletes := fake.counts()
 	next := (Table{Sourced: &Sourced{To: namedDestinations(17)}}).WithSourcedOwn(
 		[]schema.Announce{{Prefix: schema.MustPrefix("2001:db8:40::/48")}}, nil)
-	if err := r.SetTable(next, nil, nil); err == nil || !strings.Contains(err.Error(), "sourced mirror expansion") {
+	if err := r.setTable(next, nil, nil); err == nil || !strings.Contains(err.Error(), "sourced mirror expansion") {
 		t.Fatalf("over-budget reload was not refused by name: %v", err)
 	}
 	if r.next.Load() != nil || r.Table().Sourced != nil || !r.Enabled() {
@@ -43,7 +43,7 @@ func TestSourcedExpansionAcceptsBudgetReloadBeforeRefusingNext(t *testing.T) {
 	defer stop()
 	next := r.Table()
 	next.Sourced = &Sourced{To: namedDestinations(16), ID: next.Sourced.ID}
-	if err := r.SetTable(next, r.rt.Overlay, r.rt.Announced); err != nil {
+	if err := r.setTable(next, r.rt.Overlay, r.rt.Announced); err != nil {
 		t.Fatal(err)
 	}
 	for until := time.Now().Add(waitBudget); time.Now().Before(until); {
@@ -62,7 +62,7 @@ func TestSourcedExpansionAcceptsBudgetReloadBeforeRefusingNext(t *testing.T) {
 	conn.mu.Unlock()
 	routes, ordinaryRules := ordinary.snapshot(), ordinary.heldRules()
 	next.Sourced = &Sourced{To: namedDestinations(17), ID: next.Sourced.ID}
-	if err := r.SetTable(next, r.rt.Overlay, r.rt.Announced); err == nil || !strings.Contains(err.Error(), "sourced mirror expansion") {
+	if err := r.setTable(next, r.rt.Overlay, r.rt.Announced); err == nil || !strings.Contains(err.Error(), "sourced mirror expansion") {
 		t.Fatalf("budget-plus-one reload was not refused by name: %v", err)
 	}
 	if len(r.Table().Sourced.To) != 16 || !r.Enabled() {

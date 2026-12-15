@@ -119,10 +119,10 @@ func TestReconcilerNamesWhatWokeIt(t *testing.T) {
 	table.Set(netip.Prefix{}, prefix("192.0.2.0/24"), nil)
 	awaitPass(t, last, "the retry of a failed pass", "retry", always)
 	locked(func() { fake.failList, fake.failDel[installed] = nil, errors.New("netlink is busy") })
-	reconciler.SetEnabled(false)
+	reconciler.setEnabled(false)
 	awaitPass(t, last, "the withdrawal that failed", "disable", always)
 	locked(func() { delete(fake.failDel, installed) })
-	reconciler.SetEnabled(true)
+	reconciler.setEnabled(true)
 	awaitPass(t, last, "the pass the start asked for", "enable", always)
 }
 

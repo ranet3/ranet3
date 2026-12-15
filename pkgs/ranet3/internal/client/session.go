@@ -251,7 +251,8 @@ type sessionSet struct {
 	// still in flight completes after closeAll has swept, and without this it
 	// would install a session nobody is left to tell the peer about.
 	shut bool
-	// hurried has closeAll end each session as close does, for a stop that already waited for a verb
+	// hurried has closeAll end each session as close does, for a stop that already waited for a verb and for a down that
+	// got the node once the stop had begun
 	hurried bool
 
 	// close is closeSession, active is (*ike.Session).Active and rekey is

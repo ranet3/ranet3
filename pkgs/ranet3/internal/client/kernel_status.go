@@ -4,6 +4,7 @@
 package client
 
 import (
+	"context"
 	"net/netip"
 
 	"ranet3.com/pkgs/ranet3/control"
@@ -19,11 +20,13 @@ type Reconciler struct {
 	// Status is its own view of its last pass, the status's and the metrics'
 	Status func() control.KernelStatus
 	// Enable stops and starts it, for the write path and for down and up
-	Enable func(bool) error
+	// a start it judges in a pass waits for that pass until the context ends, which withdraws the start
+	Enable func(context.Context, bool) error
 	// DropHold has its next stop, the operator's, take the down set a down leaves
 	DropHold func()
 	// Table hands it a reloaded cap.table with the overlay and the prefixes cap.route announces
-	Table func(kernel.Table, []schema.Prefix, []netip.Prefix) error
+	// the channel carries its answer once where it judges the change in a pass, and is nil where it judges nothing
+	Table func(kernel.Table, []schema.Prefix, []netip.Prefix) (<-chan error, error)
 	// SegmentsChanged wakes mode 3 after the local SID table changes
 	SegmentsChanged func()
 	// Network wakes it for a change of the host's network
@@ -71,7 +74,7 @@ func (c *Client) SetReconciler(r Reconciler) {
 	defer c.runningMu.Unlock()
 	c.reconciler.Store(&r)
 	if r.Enable != nil && c.downSince.Load() != nil {
-		r.Enable(false)
+		r.Enable(context.Background(), false)
 	}
 }
 

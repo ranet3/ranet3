@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/bubble"
@@ -343,11 +344,14 @@ func (u undecidedTrust) Keys(id identity.Identity) ([]trustdoc.DeviceVerifier, i
 }
 
 // stopParked reports whether a BeginStop waits for the lock a verb holds
-func stopParked() bool {
+func stopParked() bool { return lockParked("(*Client).BeginStop(") }
+
+// lockParked reports whether a goroutine in call waits for a lock
+func lockParked(call string) bool {
 	stacks := make([]byte, stackDumpSize)
 	n := runtime.Stack(stacks, true)
 	for goroutine := range strings.SplitSeq(string(stacks[:n]), "\n\n") {
-		if strings.Contains(goroutine, "sync.(*Mutex).Lock") && strings.Contains(goroutine, "(*Client).BeginStop") {
+		if strings.Contains(goroutine, "sync.(*Mutex).Lock") && strings.Contains(goroutine, call) {
 			return true
 		}
 	}
@@ -358,33 +362,66 @@ func stopParked() bool {
 // behind a verb it closes them at the grace alone, and with nobody before it, it waits for a next send the cap holds
 // each session has a liveness check its quiet peer leaves unanswered, the first's next send the latest the cap holds as the verb begins, and the second's check starts up to 14 seconds after the first's, so its next send falls at any point of the stop
 // the userspace exit's wait for its handshakes begins at the signal, beside all of it
+// a reload that waits for a pass of the reconciler adds nothing: the stop ends that wait, and a reload left pending ends with the stop
+// a down queued for the node behind a reload's steps gets it ahead of the stop and closes at the grace alone, in the stop's place
 func TestStopAndTheVerbBeforeItEndInsideTheEarlierStopTime(t *testing.T) {
-	const ordinary = deleteGrace + deleteWaitCap + canceledAuth
+	const (
+		ordinary     = deleteGrace + deleteWaitCap + canceledAuth
+		behindReload = borderReloadTimeout + deleteGrace + canceledAuth + deleteGrace + canceledAuth
+	)
+	unjudged := func() *reloadRun { return &reloadRun{path: "ranet3.toml", asked: time.Now()} }
+	// steps runs a reload under reloadMu from its antispoof filter on, as one asked and one left pending both do
+	steps := func(c *Client) {
+		// the changed filter reads back as its bound runs out
+		time.Sleep(borderReloadTimeout)
+		c.sessions.publishAndRevoke(func() {
+			c.sessions.trust = trustFunc(func(identity.Identity) (ed25519.PublicKey, error) { return nil, errors.New("no such node") })
+		})
+		for _, stopped := range c.syncPeers() {
+			<-stopped.done
+		}
+	}
 	for _, test := range []struct {
 		name string
 		// verb does what the verb does while it holds reloadMu, nil where the stop finds none
 		verb func(c *Client)
 		// dials is whether the verb cancels a dial in its IKE_AUTH, and leaves whether it closes every session and dial itself
 		dials, leaves bool
-		most          time.Duration
+		// down has a down ask for the node while the verb holds it, ahead of the stop
+		down bool
+		most time.Duration
+		// waits leaves the node as the stop finds it where a reload waits for the reconciler, which never answers
+		waits func(c *Client)
 	}{
-		{"nobody", nil, false, false, ordinary},
-		{"a redial", func(c *Client) { c.sessions.closeMatching("example/first", false) }, false, false, deleteGrace + deleteGrace + canceledAuth},
+		{"nobody", nil, false, false, false, ordinary, nil},
+		{"a redial", func(c *Client) { c.sessions.closeMatching("example/first", false) }, false, false, false, deleteGrace + deleteGrace + canceledAuth, nil},
 		{"a down", func(c *Client) {
 			since := time.Now()
 			c.downSince.Store(&since)
 			c.leave()
-		}, true, true, ordinary},
-		{"a reload", func(c *Client) {
-			// the changed filter reads back as its bound runs out
-			time.Sleep(borderReloadTimeout)
-			c.sessions.publishAndRevoke(func() {
-				c.sessions.trust = trustFunc(func(identity.Identity) (ed25519.PublicKey, error) { return nil, errors.New("no such node") })
-			})
-			for _, stopped := range c.syncPeers() {
-				<-stopped.done
-			}
-		}, true, false, borderReloadTimeout + deleteGrace + canceledAuth + deleteGrace + canceledAuth},
+		}, true, true, false, ordinary, nil},
+		{"a reload", steps, true, false, false, behindReload, nil},
+		// the down reads that the stop has begun, so what it closes takes no longer than the stop's own closes would have
+		{"a reload left pending in its remaining steps and a down queued behind it", steps, true, false, true, behindReload, nil},
+		// the reload holds reloadMu in its wait, so the stop waited for a verb and closes at the grace alone
+		{"a reload in its wait for a pass", nil, false, false, false, deleteGrace + canceledAuth, func(c *Client) {
+			waiting := make(chan struct{})
+			go func() {
+				c.reloadMu.Lock()
+				defer c.reloadMu.Unlock()
+				wait, done, _ := c.passBudget(time.Now())
+				close(waiting)
+				<-wait.Done()
+				done()
+				c.hold(unjudged(), make(chan error))
+			}()
+			<-waiting
+		}},
+		{"a reload left pending", nil, false, false, false, ordinary, func(c *Client) {
+			c.reloadMu.Lock()
+			defer c.reloadMu.Unlock()
+			c.hold(unjudged(), make(chan error))
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if test.most >= earlierStop {
@@ -393,7 +430,7 @@ func TestStopAndTheVerbBeforeItEndInsideTheEarlierStopTime(t *testing.T) {
 			var longest time.Duration
 			for apart := time.Duration(0); apart <= fourthSend; apart += time.Second {
 				t.Run(fmt.Sprint(apart), bubble.Run(func(t *testing.T) {
-					took := stopBehind(t, test.verb, test.dials, test.leaves, apart)
+					took := stopBehind(t, test.verb, test.waits, test.dials, test.leaves, test.down, apart)
 					if took > test.most {
 						t.Errorf("the stop and what it found took %s, want %s at most", took, test.most)
 					}
@@ -408,7 +445,9 @@ func TestStopAndTheVerbBeforeItEndInsideTheEarlierStopTime(t *testing.T) {
 }
 
 // stopBehind is how long a stop takes together with verb, which holds reloadMu as the stop begins
-func stopBehind(t *testing.T, verb func(*Client), dials, leaves bool, apart time.Duration) time.Duration {
+// waits runs as the stop is about to begin, in the daemon's order: the refusals, then the wait for the verb under way
+// down has a down ask for the node behind verb and ahead of the stop, and the lock's queue then gives it the node first
+func stopBehind(t *testing.T, verb, waits func(*Client), dials, leaves, down bool, apart time.Duration) time.Duration {
 	t.Helper()
 	c, first := closingClient(t), quietSession(t)
 	setServingConfig(c, &config.Config{})
@@ -441,13 +480,36 @@ func stopBehind(t *testing.T, verb func(*Client), dials, leaves bool, apart time
 			t.Fatal("the second session was not adopted")
 		}
 	}
+	if waits != nil {
+		waits(c)
+	}
+	went := make(chan error, 1)
+	if down {
+		c.stateDir = t.TempDir()
+		go func() {
+			_, err := c.Down(context.Background())
+			went <- err
+		}()
+		for !lockParked("(*Client).Down(") {
+			runtime.Gosched()
+		}
+	}
 	stop := time.Now()
 	begun := make(chan struct{})
+	c.MarkStopping()
+	if down {
+		// the bubble's clock stands while a goroutine waits for a lock, and the down's closes need it to run
+		// so the stop asks for the lock once the down has returned, which is when the lock's queue gives it to the stop
+		c.reloadMu.Unlock()
+		if err := <-went; err != nil || c.downSince.Load() == nil {
+			t.Errorf("the down queued ahead of the stop answered %v with the node down %t", err, c.downSince.Load() != nil)
+		}
+	}
 	go func() {
 		defer close(begun)
 		c.BeginStop()
 	}()
-	if verb != nil {
+	if verb != nil && !down {
 		// the bubble's clock stands while BeginStop waits for the lock
 		for !stopParked() {
 			runtime.Gosched()
@@ -455,8 +517,16 @@ func stopBehind(t *testing.T, verb func(*Client), dials, leaves bool, apart time
 		c.reloadMu.Unlock()
 	}
 	<-begun
+	if waits != nil {
+		c.reloadMu.Lock()
+		pending, status := c.pending != nil, c.lateReload.Load()
+		c.reloadMu.Unlock()
+		if pending || status == nil || status.State != control.ReloadRefused {
+			t.Errorf("the stop left a reload pending %t and the status %+v, want the reload ended with the stop", pending, status)
+		}
+	}
 	c.stopDialers()
-	if closed, want := c.leave(), !leaves; (len(closed) == 1) != want {
+	if closed, want := c.leave(), !leaves && !down; (len(closed) == 1) != want {
 		t.Errorf("the stop closed %v, want the second session %v", closed, want)
 	}
 	return took + time.Since(stop)
@@ -486,5 +556,38 @@ func TestStopBegunInsideADownLeavesItItsWait(t *testing.T) {
 	closing()
 	if want := []string{"leaving", "at the grace"}; !slices.Equal(ended, want) {
 		t.Errorf("the down's close and the stop's ended %q, want %q", ended, want)
+	}
+}
+
+// a down queued for the node ahead of the stop gets it first, with the stop begun, and closes its sessions at the grace
+// the verb both waited for took its own time, and the wait of a node leaving the mesh on top of it would pass the stop's bound
+func TestDownThatGetsTheNodeOnceTheStopHasBegunClosesAtTheGrace(t *testing.T) {
+	c := closingClient(t)
+	c.stateDir = t.TempDir()
+	setServingConfig(c, &config.Config{})
+	var ended []string
+	c.sessions.close = func(*ike.Session) { ended = append(ended, "at the grace") }
+	c.sessions.leave = func(*ike.Session) { ended = append(ended, "leaving") }
+	c.sessions.live["example/quiet:0@0"] = &liveSession{session: &ike.Session{}}
+	c.reloadMu.Lock()
+	went := make(chan error, 1)
+	go func() {
+		_, err := c.Down(context.Background())
+		went <- err
+	}()
+	waitFor(t, convergeBudget, "the down to wait for the verb", func() bool { return lockParked("(*Client).Down(") })
+	begun := make(chan struct{})
+	go func() {
+		defer close(begun)
+		c.BeginStop()
+	}()
+	waitFor(t, convergeBudget, "the stop to wait behind the down", stopParked)
+	c.reloadMu.Unlock()
+	if err := <-went; err != nil || c.downSince.Load() == nil {
+		t.Fatalf("the down answered %v with the node down %t", err, c.downSince.Load() != nil)
+	}
+	<-begun
+	if want := []string{"at the grace"}; !slices.Equal(ended, want) {
+		t.Errorf("the down that got the node behind a stop begun ended its session %q, want %q", ended, want)
 	}
 }

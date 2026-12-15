@@ -147,9 +147,9 @@ func TestStandingTakenLookupsWarnOnce(t *testing.T) {
 			{"every lookup in order", func() { looks.set(nil, nil) }, false, false},
 			{"the taken lookup after a pass that stood", func() { looks.set(map[netip.Prefix]BatchAnswer{overlay4: other4}, nil) }, false, true},
 			{"the taken lookup after a stop", func() {
-				reconciler.SetEnabled(false)
+				reconciler.setEnabled(false)
 				synctest.Wait()
-				reconciler.SetEnabled(true)
+				reconciler.setEnabled(true)
 			}, false, true},
 		} {
 			asked, before := looks.batches(), len(warned.since(0))

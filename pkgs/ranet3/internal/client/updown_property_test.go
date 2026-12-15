@@ -162,7 +162,7 @@ func (r *upDownRig) start(model upDownModel) {
 	}
 	flag := filepath.Join(r.dir, downFlag)
 	r.reconciler, r.translator = &switchRecord{flag: flag}, &switchRecord{flag: flag}
-	c.SetReconciler(Reconciler{Enable: func(on bool) error { r.reconciler.set(on); return nil }})
+	c.SetReconciler(Reconciler{Enable: func(_ context.Context, on bool) error { r.reconciler.set(on); return nil }})
 	c.SetExit(&fakeExit{enable: r.translator.set})
 	r.sessions = holdSessions(c)
 	ctx, cancel := context.WithCancel(context.Background())

@@ -234,7 +234,7 @@ func TestReloadMovesTheZeroRouteIntoTheCoverAndBack(t *testing.T) {
 		{"a reload into mode 2", Table{}.WithMode(&ExitMode{}), bothFamilies},
 		{"a reload back to mode off", Table{}, nil},
 	} {
-		if err := reconciler.SetTable(step.table, coverOverlay, nil); err != nil {
+		if err := reconciler.setTable(step.table, coverOverlay, nil); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
 		if !reconciler.adopt() {
@@ -346,7 +346,7 @@ func TestFailedRouteDumpKeepsTheMembersNamed(t *testing.T) {
 
 	// the next good pass counts its own members, and in mode off it has none
 	kernel.failList = nil
-	if err := reconciler.SetTable(Table{}, coverOverlay, nil); err != nil {
+	if err := reconciler.setTable(Table{}, coverOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !reconciler.adopt() {

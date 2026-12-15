@@ -479,7 +479,7 @@ func switchMode(t *testing.T, d *exitDaemon, forward, inbound []string, unaddres
 	table.Addresses = slices.DeleteFunc(slices.Clone(table.Addresses), func(address schema.Prefix) bool {
 		return address.Addr().Is4() && unaddressed == 4 || address.Addr().Is6() && unaddressed == 6
 	})
-	if err := d.routes.SetTable(table, cfg.Overlay, nil); err != nil {
+	if _, err := d.routes.SetTable(table, cfg.Overlay, nil); err != nil {
 		t.Fatalf("hand the reconciler cap.exit with fallback none: %v", err)
 	}
 }
