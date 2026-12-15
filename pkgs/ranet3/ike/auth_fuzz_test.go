@@ -63,7 +63,11 @@ func FuzzDecodeID(f *testing.F) {
 		case ID_DER_ASN1_DN:
 			names, _ = identity.FromDN(data)
 		case ID_KEY_ID:
-			if spelled, err := identity.Parse(string(data)); err == nil && spelled != spelled.Node() {
+			spelled, err := identity.Parse(string(data))
+			if err == nil && spelled.String() != string(data) {
+				t.Fatalf("KEY_ID %q reads as %q", data, spelled)
+			}
+			if err == nil && spelled != spelled.Node() {
 				names = spelled
 			} else if bytes.Equal(data, []byte{0, 0xff}) {
 				names = endpoint

@@ -26,7 +26,7 @@ func FuzzDecodeMessage(f *testing.F) {
 	binary.BigEndian.PutUint32(trailing[24:28], uint32(len(trailing)))
 	f.Add(trailing)
 	// an encrypted payload whole and in a fragment, under the key each input is opened with and under another
-	// then one too short for its IV and tag and one too short for its fragment's numbers
+	// then one too short for its IV, one too short for its IV and tag and one too short for its fragment's numbers
 	key, other := make([]byte, modelKeyLen), bytes.Repeat([]byte{1}, modelKeyLen)
 	for _, sealing := range [][]byte{key, other} {
 		sealed, err := encryptMessagePlaintextIV(modelSuite, sealing, Header{ExchangeType: IKE_AUTH}, nil, PayloadNone, []byte{0}, make([]byte, 8))
@@ -40,6 +40,7 @@ func FuzzDecodeMessage(f *testing.F) {
 		}
 		f.Add(piece)
 	}
+	f.Add((&Message{Payloads: []RawPayload{{Type: PayloadSK, Body: []byte{0}}}}).Encode())
 	f.Add((&Message{Payloads: []RawPayload{{Type: PayloadSKF, Body: make([]byte, 27)}}}).Encode())
 	f.Add((&Message{Payloads: []RawPayload{{Type: PayloadSKF, Body: []byte{0, 1, 0}}}}).Encode())
 
