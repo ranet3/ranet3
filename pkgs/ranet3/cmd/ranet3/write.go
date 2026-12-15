@@ -31,7 +31,15 @@ func (r *reader) writeCommands() []*cobra.Command {
 restarts, and a reload does not start it. A node refuses the command for
 a subsystem it does not run.`, false),
 		r.subsystemCommand("enable", "Enable a subsystem", `This starts a subsystem that somebody disabled. A node refuses the
-command for a subsystem it does not run.`, true),
+command for a subsystem it does not run. Under cap.table.sourced a start
+of the reconciler waits for the pass that judges it, up to `+control.Spelled(control.PassWait)+`
+from when the command was asked. Where that pass fails, the command
+fails and the reconciler stays disabled. Where the pass has not ended by
+then, or ranet3 down is asked or the daemon stops first, the start is
+withdrawn and the command fails the same way, unless the pass had
+committed the start before the withdrawal: the command then succeeds,
+and the down or the stop comes after it. A node refuses to start the
+reconciler while a reload is pending.`, true),
 		r.redialCommand(),
 		r.rekeyCommand(),
 		r.reloadCommand(),
@@ -44,11 +52,22 @@ first. A Linux exit keeps its translation chain and writes stopped rules
 in place of its own, whose drops the exit nodes page gives under
 "Reloads, down and up". The daemon, its tun, the control socket and the
 metrics stay. A flag in the state directory keeps the node down through
-a restart or a reboot until ranet3 up.`, false),
+a restart or a reboot until ranet3 up. Down waits for no pass of the
+reconciler, and it ends the wait of a reload, an up or an enable that is
+in one.`, false),
 		r.meshCommand("up", "Put this node back on the mesh", `This removes the flag ranet3 down left and starts Babel, the responder
 and every dialer at once. The addresses, rules and routes and the kill
 switch come back on the reconciler's next pass, which up does not wait
-for. A subsystem somebody disabled stays disabled.`, true),
+for. Under cap.table.sourced up does wait for that pass, up to `+control.Spelled(control.PassWait)+`
+from when it was asked. Where the pass fails, up fails and the node
+stays down. Where the pass has not ended by then, or ranet3 disable
+reconciler is asked or the daemon stops first, the start is withdrawn
+and up fails the same way, unless the pass had committed the start
+before the withdrawal: up then goes on to remove the flag and succeeds,
+and the disable or the stop comes after it. A flag that is already gone
+by then counts as removed. Where the flag is there and cannot be
+removed, up fails and the node stays down. A node refuses up while a
+reload is pending. A subsystem somebody disabled stays disabled.`, true),
 	}
 	for _, cmd := range commands {
 		cmd.Long = verbHelp(cmd.Long)
@@ -182,7 +201,21 @@ file and the trust document again without restarting, and a subsystem
 that was disabled stays disabled. While the start waits for the key or
 the trust document, the daemon reads the config file again and answers
 at once with its refusal or success, where a SIGHUP waits until the node
-dials.`,
+dials.
+
+Under cap.table.sourced the reconciler judges a changed cap.table in one
+pass, which the reload waits for, up to ` + control.Spelled(control.PassWait) + ` from when it was asked.
+Where the pass has not ended by then, or ranet3 down or ranet3 disable
+reconciler is asked first, the reload is pending: the command says so
+and exits 1 with nothing of the file applied. Once the pass has
+confirmed the cap.table, the daemon runs the remaining steps of the
+reload, and each of them can still refuse it. Where the pass has failed
+the reload is refused. ranet3 status shows how it ended, and the
+reloading page gives each outcome under "A pending reload". Until then
+the node refuses another reload, ranet3 up and a start of the
+reconciler. The daemon's stop ends a pending reload as refused, unless
+its remaining steps have begun by then: those run to their end, and the
+stop waits for them.`,
 		Args: noArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			result, err := control.Dial(r.socket).Reload()
