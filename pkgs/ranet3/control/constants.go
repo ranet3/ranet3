@@ -43,6 +43,9 @@ const (
 	VerbTimeout = requestTimeout + writeTimeout + time.Second
 	// RekeyWait lets a slow rekey finish in the background instead of holding the answer for every retransmission.
 	RekeyWait = 5 * time.Second
+	// PassWait is how long one reload, up or enable of the reconciler waits for the reconciler's passes, all its waits together
+	// it is the wait a start gives a sourced first pass, and stays under writeTimeout, so the daemon writes the answer
+	PassWait = 10 * time.Second
 	// maxStreams is how many streams a daemon holds open at once, leaving the rest of maxConnections to the reads
 	maxStreams = 4
 	// streamBudget is how long one stream write may wait on its reader before the stream is dropped
