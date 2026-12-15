@@ -4,7 +4,7 @@
 title: "Reloading"
 description: "What a reload applies, how it can drop sessions, and what needs a restart."
 created: 2026-09-12
-updated: 2026-12-14
+updated: 2026-12-15
 order: 70
 ---
 
@@ -101,9 +101,12 @@ the reload keeps it, IPv6 link-local ones aside. Each pass names that address
 until it is off the tun, an accepted reload lists it in `cap.table.addresses`,
 or the daemon restarts.
 
-A pair stays admitted where both the delete of its peer rule and the write of
-its guard fail, and the answer names both failures. The sourced state's error
-names them only where the old table `could not be restored`, and keeps the error
+The answer names each failed delete of a peer rule and each failed write of a
+pair's [guard](design/limits.md#kernel-routes), including those of a pair that a
+later write guarded. Where the old table `could not be restored`, a pair stays
+admitted only if the last write of its guard failed and a rule still admits it:
+its peer rule, or another program's lookalike, which the daemon never deletes.
+The sourced state's error names those failures only there, and keeps the error
 of an earlier such reload until a pass succeeds.
 
 The [sourced mirror budget](design/limits.md#kernel-routes) is reserved from
