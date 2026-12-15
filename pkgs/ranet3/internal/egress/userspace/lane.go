@@ -91,10 +91,11 @@ func bufferClass(size int) int {
 // handed over while the exit takes nothing, before Run and from each of the
 // exit's stops until it takes again, is dropped and counted as not taking,
 // all of a call's frames in one update. It reads no frame after it returns, so
-// it retains nothing of hold.
+// it retains nothing of hold. A stop waits for the calls in flight through
+// egressMu.
 func (x *Exit) Egress(frames [][]byte, _ netstack.Hold) {
-	x.pump.mu.RLock()
-	defer x.pump.mu.RUnlock()
+	x.egressMu.RLock()
+	defer x.egressMu.RUnlock()
 	if !x.taking.Load() {
 		x.counts.dropFrames(reasonNotTaking, len(frames))
 		return
