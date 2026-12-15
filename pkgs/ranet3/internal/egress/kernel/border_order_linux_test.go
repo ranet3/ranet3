@@ -370,21 +370,17 @@ func (l *orderLab) awaitInstalled(what string, want int) {
 	}
 }
 
-// passNow has the filter run a pass that reads, as a reload wakes one where a
-// change of the table alone may move no set, waits for it to end and reports
-// whether it left the filter ready
-func (l *orderLab) passNow(what string) bool {
+// passNow has the filter run a pass, as a reload wakes one where a change of
+// the table alone may move no set, and waits until that pass left the filter
+// ready. Apply answers for a pass that took up the configuration handed here,
+// so never for one that derived its sets before the call.
+func (l *orderLab) passNow(what string) {
 	l.t.Helper()
-	since := time.Now()
-	if err := l.filter.SetConfig(l.filter.Capability()); err != nil {
-		l.t.Fatal(err)
+	ctx, cancel := context.WithTimeout(context.Background(), orderWait)
+	defer cancel()
+	if err := l.filter.Apply(ctx, l.filter.Capability()); err != nil {
+		l.t.Fatalf("%s: %v", what, err)
 	}
-	for deadline := time.Now().Add(orderWait); !l.filter.Stats().At.After(since); time.Sleep(orderPoll) {
-		if time.Now().After(deadline) {
-			l.t.Fatalf("%s: no pass of the filter's ended", what)
-		}
-	}
-	return l.filter.Stats().Ready
 }
 
 // moveGeneration commits another writer's transaction that makes a table
@@ -616,10 +612,10 @@ func TestTUNEntryKeepsALANThatComesBackOutWhileItsRouteIsThere(t *testing.T) {
 			lab.source.held.Store(waiting)
 			start := time.Now()
 			lab.routes.Remove(netip.Prefix{}, lan)
-			if !lab.passNow("a pass after the removal") {
-				t.Fatal("the pass after the removal left the filter not ready")
-			}
+			lab.passNow("a pass after the removal")
+			// a pass that skips its read fills first, so both fail
 			lab.be.failRules.Store(orderFailing)
+			lab.be.failFill.Store(orderFailing)
 			lab.routes.Set(netip.Prefix{}, lan, &netstack.Peer{ID: "example/other"})
 			there, entered, dropped := lab.sendRouted(host, before+1)
 			if !there {
@@ -638,6 +634,7 @@ func TestTUNEntryKeepsALANThatComesBackOutWhileItsRouteIsThere(t *testing.T) {
 				}
 			}
 			lab.be.failRules.Store(0)
+			lab.be.failFill.Store(0)
 			lab.source.held.Store(false)
 			lab.routes.Remove(netip.Prefix{}, lan)
 			lab.awaitInstalled("the route's removal", before)
@@ -674,10 +671,10 @@ func TestTUNEntryKeepsALANInsideAWiderRouteThatIsStillThereOut(t *testing.T) {
 	lab.source.held.Store(true)
 	start := time.Now()
 	lab.routes.Remove(netip.Prefix{}, wide)
-	if !lab.passNow("a pass after the wider route's removal") {
-		t.Fatal("the pass after the removal left the filter not ready")
-	}
+	lab.passNow("a pass after the wider route's removal")
+	// a pass that skips its read fills first, so both fail
 	lab.be.failRules.Store(orderFailing)
+	lab.be.failFill.Store(orderFailing)
 	lab.routes.Set(netip.Prefix{}, narrow, lab.peer)
 	there, entered, dropped := lab.sendRouted(host, before+1)
 	if !there {
@@ -688,6 +685,7 @@ func TestTUNEntryKeepsALANInsideAWiderRouteThatIsStillThereOut(t *testing.T) {
 		t.Error("a narrower LAN learned: want no entry and one drop")
 	}
 	lab.be.failRules.Store(0)
+	lab.be.failFill.Store(0)
 	lab.source.held.Store(false)
 }
 
@@ -718,10 +716,10 @@ func TestTUNEntryKeepsAForwardedDatagramOutOfAHeldLAN(t *testing.T) {
 	}
 	lan := netip.MustParsePrefix("198.51.100.16/28")
 	host := lan.Addr().Next()
-	if !lab.passNow("a pass before the learn") {
-		t.Fatal("setup: the pass before the learn left the filter not ready")
-	}
+	lab.passNow("setup: a pass before the learn")
+	// a pass that skips its read fills first, so both fail
 	lab.be.failRules.Store(orderFailing)
+	lab.be.failFill.Store(orderFailing)
 	start := time.Now()
 	lab.routes.Set(netip.Prefix{}, lan, lab.peer)
 	// with no hold by orderWait the datagram goes all the same, to show where it lands
@@ -732,6 +730,7 @@ func TestTUNEntryKeepsAForwardedDatagramOutOfAHeldLAN(t *testing.T) {
 		t.Error("with the filter failing, want a hold at the LAN and the forwarded datagram out of the tun")
 	}
 	lab.be.failRules.Store(0)
+	lab.be.failFill.Store(0)
 	lab.awaitInstalled("the LAN's route once the filter writes", before+2)
 	entered, dropped = lab.sendFrom(lab.forward, orderForwarded, host)
 	if entered || dropped != 1 {
@@ -749,7 +748,9 @@ func TestTUNEntryTakesARouteOutAtAReloadThatMakesItALAN(t *testing.T) {
 	host := lan.Addr().Next()
 	lab.routes.Set(netip.Prefix{}, lan, lab.peer)
 	lab.awaitInstalled("the route inside the overlay", before+1)
+	// a pass that skips its read fills first, so both fail
 	lab.be.failRules.Store(orderFailing)
+	lab.be.failFill.Store(orderFailing)
 	start := time.Now()
 	if err := lab.filter.SetConfig(egress.Border{Overlay: []schema.Prefix{schema.MustPrefix("203.0.113.0/26")}}); err != nil {
 		t.Fatal(err)
@@ -761,4 +762,6 @@ func TestTUNEntryTakesARouteOutAtAReloadThatMakesItALAN(t *testing.T) {
 	if ready || !holding || entered {
 		t.Error("after a reload that made the route a LAN and whose pass fails: want the filter not ready, a hold at the LAN and no entry")
 	}
+	lab.be.failRules.Store(0)
+	lab.be.failFill.Store(0)
 }

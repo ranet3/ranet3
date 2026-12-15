@@ -225,9 +225,7 @@ func TestTUNEntryKeepsASourcedLANThatComesBackOutWhileItsRouteIsThere(t *testing
 	}
 	lab.source.held.Store(true)
 	lab.routes.Remove(orderSite, orderSourcedLAN)
-	if !lab.passNow("a pass after the removal") {
-		t.Fatal("the pass after the removal left the filter not ready")
-	}
+	lab.passNow("a pass after the removal")
 	// a pass that skips its read fills first, so both fail
 	lab.be.failRules.Store(orderFailing)
 	lab.be.failFill.Store(orderFailing)
