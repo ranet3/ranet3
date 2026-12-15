@@ -64,6 +64,9 @@ func BenchmarkResponderAdmission(b *testing.B) {
 	}
 }
 
+// BenchmarkResponderCookie is one COOKIE answer to an IKE_SA_INIT past the half-open threshold, read back by the peer
+// the global budget of cookie replies gets its burst back before each answer, an uncontended lock the time holds, since past
+// the burst the budget holds back all but cookieRepliesPerSecond a second and the peer would wait for an answer never sent
 func BenchmarkResponderCookie(b *testing.B) {
 	hub, peer, endpoint := benchmarkInitEndpoint(b)
 	var answers atomic.Uint64
@@ -76,6 +79,9 @@ func BenchmarkResponderCookie(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
+		cookieReplies.mu.Lock()
+		cookieReplies.tokens = cookieReplyBurst
+		cookieReplies.mu.Unlock()
 		if _, _, err := r.handshake(b.Context(), datagram); !errors.Is(err, errCookieChallenge) {
 			b.Fatalf("cookie answer: %v", err)
 		}
