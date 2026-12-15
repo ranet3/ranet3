@@ -4,7 +4,7 @@
 title: "The antispoof filter"
 description: "Dropping a mesh source that arrives from outside the mesh, carving an interface's own network out of the overlay, exempting what the operator names, and letting into the mesh only what this node owns."
 created: 2026-10-19
-updated: 2026-12-14
+updated: 2026-12-16
 order: 55
 ---
 
@@ -658,16 +658,17 @@ The lifetime of its chains and sets:
   transaction, so `antispoof` drops forged sources throughout.
 - `ranet3 down` leaves them: the kernel still forwards and the host's services
   still trust mesh sources.
-- A stop on `SIGINT` or `SIGTERM` withdraws its chains and sets last, leaving
+- A stop on `SIGINT`, `SIGTERM` or `SIGUSR2` on Linux, or the refusal of a
+  sourced start at its first pass, withdraws its chains and sets last, leaving
   the shared table as [sharing a host](coexistence.md#the-nftables-table) gives,
   after the reconciler withdrew the routes into the tun and the mesh closed its
   sessions, so nothing forwards into the mesh by the time they are gone.
-- A start that a refusal or either signal ends before its build completes, after
-  the filter's first pass, withdraws its chains and sets where that pass made
-  them, and leaves those the pass found, taken over or rewritten, logging
-  `antispoof filter is leaving the chains it found`. A first pass that fails
-  ends the start the same way, and one whose read fails leaves whatever is there
-  and logs nothing beyond the start's refusal.
+- A start that a refusal or any of those signals ends before its build
+  completes, after the filter's first pass, withdraws its chains and sets where
+  that pass made them, and leaves those the pass found, taken over or rewritten,
+  logging `antispoof filter is leaving the chains it found`. A first pass that
+  fails ends the start the same way, and one whose read fails leaves whatever is
+  there and logs nothing beyond the start's refusal.
 - The stop a failed tun causes leaves them, as
   [the kill switch's](routing.md#the-kill-switch-on-linux) stop leaves its
   chains, and logs

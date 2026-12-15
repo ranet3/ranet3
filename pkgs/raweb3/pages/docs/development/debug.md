@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-15
+updated: 2026-12-16
 order: 30
 ---
 
@@ -759,7 +759,7 @@ Each kind carries these attributes:
 | Kind                                          | Attributes                                                                                                                                                                                                                                                                                                 |
 | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `daemon.started`                              | `version`, `config`                                                                                                                                                                                                                                                                                        |
-| `daemon.stopping`                             | none                                                                                                                                                                                                                                                                                                       |
+| `daemon.stopping`                             | `cause` is `stop` for an intentional stop, `restart` for `SIGUSR2` on Linux, `failure` for a failed mesh or `refusal` for a sourced start refused at its first pass. The event can follow the start of the withdrawal.                                                                                     |
 | `daemon.reload`                               | `path`, `applied`, `err`                                                                                                                                                                                                                                                                                   |
 | `daemon.ttl`                                  | `ttl`, the TTL the answers keep, or `hop_limit`, the hop limit the exit's IPv6 replies keep, and `err`                                                                                                                                                                                                     |
 | `daemon.memory`                               | `limit`, Go's memory limit as given, `node`, the node's own heap as weighed, and `room`, what the limit leaves the node beside the exit's budget                                                                                                                                                           |

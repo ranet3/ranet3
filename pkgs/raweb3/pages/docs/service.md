@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-12-15
+updated: 2026-12-16
 order: 40
 ---
 
@@ -150,6 +150,9 @@ Members of `group` run every subcommand, as
 | `ExecStart`                                    | `ranet3 daemon --config /etc/ranet3/config.<extension> --log-level <logLevel> --state-dir /var/lib/ranet3`, then `extraArgs` |
 | `ExecReload`                                   | `ranet3 reload`, with the last `--control` that `extraArgs` gives                                                            |
 | `Restart`, `RestartSec`                        | `on-failure`, `5s`                                                                                                           |
+| `RestartKillSignal`                            | `SIGUSR2`                                                                                                                    |
+| `RestartForceExitStatus`                       | `75`                                                                                                                         |
+| `SuccessExitStatus`                            | `75`                                                                                                                         |
 | `TimeoutStopSec`                               | `30s`, the time a shutdown has to close every session and withdraw its routes, counted below                                 |
 | `RuntimeDirectory`                             | `ranet3` at mode 0750, the control socket's directory                                                                        |
 | `StateDirectory`                               | `ranet3` at mode 0700                                                                                                        |
@@ -160,6 +163,12 @@ Members of `group` run every subcommand, as
 | `reloadTriggers`                               | `configFile`                                                                                                                 |
 | `stopIfChanged`                                | `false`                                                                                                                      |
 | `StandardOutput`, `StandardError`              | `append:<logFile>`, when `logFile` is set                                                                                    |
+
+The unit leaves `KillSignal` at `SIGTERM` for a stop and sets
+`RestartKillSignal=SIGUSR2` for a restart. A unit that uses `SIGTERM` for both,
+as one without `RestartKillSignal` does by default, releases
+[the kill switch](routing.md#the-kill-switch-on-linux) at a restart until the
+next start's first pass.
 
 A shutdown withdraws the routes and waits for a command under way that changes
 the node, such as a `redial`, a reload or a `down`. It then closes every session
@@ -327,15 +336,30 @@ A new build, or a change to `package`, `logLevel`, `extraArgs`, `group` or
 `logFile`, changes the unit itself. So does a `settings.link.port` that moves
 across 1024, a switch between `settings` with a port below 1024 and a
 `configFile` set by hand, or a `configFile` with another extension. The switch
-then restarts the daemon. With `stopIfChanged` off, the restart comes once the
-switch is done. A node switched over its own mesh then keeps the mesh while the
-switch runs.
+then [restarts the daemon](routing.md#the-kill-switch-on-linux). With
+`stopIfChanged` off, the restart comes once the switch is done. A node switched
+over its own mesh then keeps the mesh while the switch runs. Setting
+`stopIfChanged` to true instead asks for a separate stop and start.
 
 ## Restarts and the network
 
-The unit starts the daemon again 5 seconds after it fails, and it does not stop
-trying. A port another IKE daemon still holds costs 5 seconds a try and nothing
-else.
+Use `systemctl restart ranet3` to replace a running daemon. The unit sends
+`SIGUSR2` for a restart, including `try-restart` of a running unit. The daemon
+closes its sessions and exits 75 if the stop succeeds. The unit accepts that
+status as success and starts the replacement. `systemctl stop ranet3` followed
+by `systemctl start ranet3` asks for an intentional stop first, as does removal
+of the unit. See [the kill switch on Linux](routing.md#the-kill-switch-on-linux)
+for what the difference means for traffic.
+
+Even a `SIGUSR2` sent outside a job interrupts the mesh and ends every session.
+Status 75 asks the unit to start the daemon again after 5 seconds. A failure
+exits 1 and also gets a retry after 5 seconds. A stop job can cancel the start
+of a replacement without undoing a restart signal already received. A second
+stop signal forces exit 1 at once.
+
+A file the daemon refuses on each try, or a unit that reaches its start limit,
+can leave the host held with no daemon running. See
+[recovery without a daemon](routing.md#recovery-without-a-daemon).
 
 A key or a trust document that a secrets tool has not installed yet costs no
 failure. Once the daemon has read the config file and bound the control socket,
@@ -346,10 +370,11 @@ for the files the file names now, and the daemon builds from the file as the
 last look read it, or refuses to start where the loader refuses that file. It
 logs `waiting for a file the config names to exist` at warn once for each file
 missing as the wait for it begins, and `a file the start waited for exists` at
-info once that file is there. A stop signal ends the wait at once, and the
-daemon exits 0. A path the daemon cannot stat for a reason other than its
-absence, such as one under a regular file, ends the wait for that file with a
-warning that holds the error, and the start then fails on it.
+info once that file is there. A stop signal ends the wait at once. The daemon
+exits 0 on `SIGINT` or `SIGTERM` and 75 on Linux on `SIGUSR2` if the undo
+succeeds. A path the daemon cannot stat for a reason other than its absence,
+such as one under a regular file, ends the wait for that file with a warning
+that holds the error, and the start then fails on it.
 
 During the wait the control socket answers `ranet3 reload` by reading the file
 again: a file the loader refuses fails the reload with the loader's reason, and
