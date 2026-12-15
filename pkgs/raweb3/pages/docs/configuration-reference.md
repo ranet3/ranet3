@@ -867,10 +867,18 @@ under an algorithm its own list names and the peer's record enrolls, and answers
 another with `AUTHENTICATION_FAILED` without trying another key. Startup and
 reload refuse a written `sig` that names no algorithm of a key in `auth.keys`.
 
-To bring in an ML-DSA set, first enroll its keys in the signed document. Where
-each end goes by the other's list, the lists may then change in any order while
-the two ends still share an algorithm. A handshake under the record-only rule
-goes by each end's own list alone. That is so toward a peer without the
+To bring in an ML-DSA set, the keys come before any list changes. The signed
+document first enrolls the public half of each node's key of the set, and each
+node then loads its private key through [`auth.keys`](trust.md#key-files) and
+restarts. A start is refused while `auth.keys` holds a key the node's record
+does not enroll, and a reload that adds a key is refused. A node without its
+private key still signs under Ed25519 in steps 1 and 2. At step 3 its startup
+and reload refuse a list of the set alone, and a peer under `required` refuses
+its AUTH.
+
+Where each end goes by the other's list, the lists may then change in any order
+while the two ends still share an algorithm. A handshake under the record-only
+rule goes by each end's own list alone. That is so toward a peer without the
 announcement, and where the responder ignores the initiator's list because the
 initiator's address or port changed during the handshake or another address drew
 its `IKE_SA_INIT` response. This order holds there too:
