@@ -3,9 +3,9 @@
 # SPDX-FileCopyrightText: 2026 Yifei Sun
 # SPDX-License-Identifier: MIT AND CC-BY-4.0
 title: "Testing"
-description: "The unit and property tests, the root-only tests, the Nix checks and CI, the VM tests and the benchmarks."
+description: "The unit and property tests, the fuzz targets, the root-only tests, the Nix checks and CI, the VM tests and the benchmarks."
 created: 2026-08-17
-updated: 2026-12-14
+updated: 2026-12-15
 order: 20
 ---
 
@@ -465,6 +465,44 @@ both of them, and a file that names one runs in that platform's `go test` alone.
 The `go-lint` check vets the tree for FreeBSD and for OpenBSD, each of which
 fails on a property test without the constraint.
 
+## Fuzz targets
+
+A fuzz target is a test whose name begins with `Fuzz`. `go test` runs it on its
+seeds and on the inputs in its package's `testdata/fuzz`, and with `-fuzz` on
+new inputs:
+
+```sh
+go test -run '^$' -fuzz '^FuzzDecodeMessage$' -fuzztime 15m ./ike
+```
+
+Every night `.github/workflows/fuzz.yaml` runs `checks/fuzz.nu` on the default
+branch. The script finds each target of `pkgs/ranet3` in the tree and runs it
+for 15 minutes. Anybody can read a run, and an input that fails may stop a node
+that receives it, so the run publishes neither the input nor what `go test`
+prints. For a target that passed, its log gives the time, the runs and the new
+inputs, read from the numbers of go's last line on its progress. A target that
+fails fails the run, and the summary names it with the commit in one of two
+ways.
+
+A target that failed on a new input comes with the SHA-256 of the file `go test`
+wrote that input to. To reproduce such a failure, check out the commit and run
+the target with `-fuzz` on a machine of your own, for longer than the 15 minutes
+of the night. `go test` ends at the first input that fails and writes it to
+`testdata/fuzz` in the target's package. Where its SHA-256 differs from the
+summary's, it is another input than the night's, which may fail for the same
+reason.
+
+A target can also fail without a verified input digest. Then one of its seeds or
+of the inputs in its `testdata/fuzz` failed, its run was killed before go wrote
+an input, or go wrote an input whose digest the script could not read. Replay
+the seeds first, which `go test` without `-fuzz` does at once:
+
+```sh
+go test -run '^FuzzDecodeMessage$' ./ike
+```
+
+If they pass, fuzz the target again at that commit as above.
+
 ## Nix checks
 
 Every check builds from the root of the repository:
@@ -492,7 +530,7 @@ of the host's system. The VM tests below have commands of their own.
 | ---------------------- | ------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `go-test`              | all 3   | all 3                            | `go test -race ./...` on the vendored libhegel, then a check that no test wrote Hegel's cache                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `go-lint`              | all 3   | `x86_64-linux`, `aarch64-darwin` | `go vet ./...`, the same vet with `GOOS=freebsd` and with `GOOS=openbsd`, `staticcheck ./...`, a build of `cmd/ranet3` for Android with cgo off, builds of `internal/egress/userspace` and `internal/underlay` for Android and iOS with cgo off, and a build of `cmd/ranet3` that keeps its symbols, which fails where the daemon links `transport`'s network in memory, `internal/bubble` or `testing`, or a non-test file, outside the network's own files, that names `NewMemoryNetwork`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `tree`                 | all 3   | `x86_64-linux`                   | `gofmt -l`, `deno fmt --check`, `templ fmt -fail`, `nixfmt --check` on every Nix file, `taplo format --check`, a comparison of the module versions the 3 `go.mod` files require, a check of the `aarch64-linux` exclusions in `atelier.toml`, a check of the VM tests' absent and counted log lines, a check that each VM test's script begins with `checks/start-bound/start.py`, calls `start_machines()` and holds no `start_all(` after it, and `reuse lint`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `tree`                 | all 3   | `x86_64-linux`                   | `gofmt -l`, `deno fmt --check`, `templ fmt -fail`, `nixfmt --check` on every Nix file, `taplo format --check`, `nu-check` on every Nushell file, a comparison of the module versions the 3 `go.mod` files require, a check of the `aarch64-linux` exclusions in `atelier.toml`, a check of the VM tests' absent and counted log lines, a check that each VM test's script begins with `checks/start-bound/start.py`, calls `start_machines()` and holds no `start_all(` after it, and `reuse lint`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `wireguard`            | all 3   | all 3                            | `go vet ./...` and `go test -race ./...` in `pkgs/wireguard`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `raweb3`               | all 3   | all 3                            | a check of the kernel exit's rows of protocol deviations and limits, as [the exit behavior suite](#the-exit-behavior-suite) says, then `go vet ./...` and `go test ./...` in `pkgs/raweb3`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `trust-commands`       | all 3   | all 3                            | every `sh` block of the pages that runs `ranet3 trust` or `ranet3 key`, in page order, in a directory and home of its own for each page, after the node keys the commands of [key files](../trust.md#key-files) print and the document the page authors. A block that no page run covers fails the check. Then two `trust sign` processes sign different documents against one parent in one admin state at once, and exactly one may succeed and deliver its snapshot                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |

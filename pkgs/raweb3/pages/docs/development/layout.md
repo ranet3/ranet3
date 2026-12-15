@@ -4,7 +4,7 @@
 title: "Repository layout"
 description: "Where everything lives in the repository."
 created: 2026-10-03
-updated: 2026-12-11
+updated: 2026-12-15
 order: 10
 ---
 
@@ -23,7 +23,8 @@ readme.md               the front page of the repository
 .gitignore              build results, test binaries, root-level PEM files
                         and files named trust.cose
 .github/workflows/      ci.yaml runs the flake through atelier, label.yaml labels pull requests,
-                        pages.yaml deploys raweb3
+                        pages.yaml deploys raweb3, and every night fuzz.yaml runs the fuzz
+                        targets and vulncheck.yaml runs govulncheck
 .github/labeler.yaml    the labels a pull request gets from the paths it changes
 .github/dependabot.yaml weekly updates of the actions and the flake inputs
 .github/codeowners      the owner of every path
