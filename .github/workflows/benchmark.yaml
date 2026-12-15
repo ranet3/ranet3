@@ -1,0 +1,155 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# compares the Go benchmarks of a pull request's head with those of the commit it branches from, the small set and every
+# package the change touches or that imports one it touches, and every night, in a sweep, the whole set of the default
+# branch with what the last sweep compared. Compare runs the pull request's code with a token that reads the repository
+# alone, and comment.yaml, which runs none of it, writes the result on the pull request
+name: Benchmark
+
+on:
+  pull_request:
+    # an edit that moves the pull request to another base runs again, and any other edit skips, see the job
+    types: [opened, synchronize, reopened, edited]
+    paths:
+      - .github/workflows/benchmark.yaml
+      - checks/benchmark/**
+      - checks/common.nu
+      - flake.lock
+      - flake.nix
+      - lib/**
+      - modules/flake/**
+      - pkgs/rabench3/**
+      - pkgs/ranet3-benchmarks/**
+      - pkgs/ranet3/**
+      - pkgs/wireguard/**
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+    inputs:
+      base:
+        description: The base commit, the head of the last sweep where empty
+        type: string
+        default: ""
+      head:
+        description: The head commit, that of the branch the run is started on where empty
+        type: string
+        default: ""
+      set:
+        description: The cases to run
+        type: choice
+        options: [full, small]
+        default: full
+
+permissions: {}
+
+defaults:
+  run:
+    # named, so a step runs with pipefail
+    shell: bash
+
+concurrency:
+  # a newer push or base of a pull request stops the run of the older one, and an edit that moves no base stops nothing
+  group: >-
+    benchmark-${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base)
+    && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  Sweeps:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # the scheduled runs before this one
+      actions: read
+      contents: read
+    outputs:
+      head: ${{ steps.sweeps.outputs.head }}
+      sweep: ${{ steps.sweeps.outputs.sweep }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # which sweeps the head descends from
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set Up Nix
+        uses: stepbrobd/atelier/.github/actions/atelier@6b7ece8957540e8ecca66332142e81f214d40100 # 2026.1211.0
+        with:
+          system: x86_64-linux
+          reclaim: "false"
+      - name: Sweeps
+        id: sweeps
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_BASE: ${{ inputs.base }}
+          INPUT_HEAD: ${{ inputs.head }}
+        run: nix shell --inputs-from . nixpkgs#nushell --command nu checks/benchmark/sweeps.nu | tee -a "$GITHUB_OUTPUT"
+  Compare:
+    needs: Sweeps
+    # a skipped job keeps the name of the check it skips, so the one an edit that moves no base skips is named apart
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base && 'Unchanged base' || 'Compare' }}
+    # a pull request skips Sweeps, which would skip this job as well but for the two functions
+    if: >-
+      !failure() && !cancelled() &&
+      (github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base)
+    runs-on: ubuntu-latest
+    # a change to a package most others import selects nearly every case, which took 52 minutes on 12 CPUs once, and a
+    # hosted runner ends a job after 6 hours, which a sweep stays well below
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 120 || 330 }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set Up Nix
+        uses: stepbrobd/atelier/.github/actions/atelier@6b7ece8957540e8ecca66332142e81f214d40100 # 2026.1211.0
+        with:
+          system: x86_64-linux
+          reclaim: "false"
+      - name: Revisions
+        id: revisions
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          INPUT_BASE: ${{ inputs.base }}
+          # the commit Sweeps took inputs.head or its checkout for, so the sweep stays that of the head it compares
+          # though a ref moves meanwhile
+          INPUT_HEAD: ${{ needs.Sweeps.outputs.head }}
+          INPUT_SET: ${{ inputs.set }}
+          SWEEP: ${{ needs.Sweeps.outputs.sweep }}
+        run: nix shell --inputs-from . nixpkgs#nushell --command nu checks/benchmark/revisions.nu | tee -a "$GITHUB_OUTPUT"
+      - name: Nothing To Compare
+        if: steps.revisions.outputs.same == 'true'
+        run: echo "::notice::the base and the head are one commit, so nothing is compared"
+      - name: Build
+        if: steps.revisions.outputs.same == 'false'
+        env:
+          BASE: ${{ steps.revisions.outputs.base }}
+          HEAD: ${{ steps.revisions.outputs.head }}
+        run: nix shell --inputs-from . nixpkgs#nushell --command nu checks/benchmark/build.nu "$BASE" "$HEAD"
+      - name: Compare
+        if: steps.revisions.outputs.same == 'false'
+        env:
+          SET: ${{ steps.revisions.outputs.set }}
+          BASE: ${{ steps.revisions.outputs.base }}
+          HEAD: ${{ steps.revisions.outputs.head }}
+        run: ./driver/bin/rabench3 run -set "$SET" -base base -base-commit "$BASE" -head head -head-commit "$HEAD" -out results
+      # sweeps.nu takes a run whose step of this name ran for one that reached a verdict
+      - name: Summary
+        if: ${{ !cancelled() && hashFiles('results/summary.md') != '' }}
+        run: cat results/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload
+        if: ${{ !cancelled() && hashFiles('results/samples.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # the attempt, since a failed one uploads nothing and leaves the artifact of the one before it
+          name: benchmark-samples-${{ github.run_attempt }}
+          path: results/
+          if-no-files-found: error

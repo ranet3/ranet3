@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+paths:
+  .github/workflows/comment.yaml:
+    ignore:
+      # GitHub's workflow syntax documents concurrency.queue, single by default or max, which actionlint 1.7.12, the
+      # version atelier pins, predates. This goes once the pinned actionlint knows the key
+      - 'unexpected key "queue" for "concurrency" section'

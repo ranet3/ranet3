@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# writes the comparison of a finished run of benchmark.yaml on the pull request it ran. It runs the default branch's
+# driver and none of the pull request's code, reads the run's artifact as outside data, and drops a result whose head
+# or base the pull request no longer has
+name: Benchmark Comment
+
+on:
+  # zizmor: ignore[dangerous-triggers] the job checks out the default branch alone and judges the artifact itself
+  workflow_run:
+    workflows: [Benchmark]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  # one group a head branch, so the runs that write on its pull requests write one at a time, in the order they came, and
+  # a later head's comment is never written over by an earlier one's or added beside it. A run that writes nothing has a
+  # group of its own
+  group: >-
+    comment-${{ github.event.workflow_run.event == 'pull_request'
+    && github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'action_required'
+    && format('{0}-{1}', github.event.workflow_run.head_repository.id, github.event.workflow_run.head_branch)
+    || github.run_id }}
+  cancel-in-progress: false
+  # a group keeps one waiting run by default and drops the one before it, which may be another pull request's
+  queue: max
+
+jobs:
+  Publish:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'skipped' &&
+      github.event.workflow_run.conclusion != 'action_required'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      # the run's artifact
+      actions: read
+      # the default branch's checkout and the merge base of the pull request
+      contents: read
+      # the one comment
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set Up Nix
+        uses: stepbrobd/atelier/.github/actions/atelier@6b7ece8957540e8ecca66332142e81f214d40100 # 2026.1211.0
+        with:
+          system: x86_64-linux
+          reclaim: "false"
+      - name: Publish
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: nix run .#legacyPackages.x86_64-linux.rabench3 -- publish

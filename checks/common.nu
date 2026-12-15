@@ -14,6 +14,18 @@ export def --wrapped checked [command: string, ...arguments: string]: nothing ->
   $result.stdout
 }
 
+# whether a command whose status is its answer, as git merge-base --is-ancestor's is, answered yes by 0 or no by 1
+# any other status, as git's where it cannot read an object or the repository, or a signal, ends the script with it
+export def --wrapped answered [command: string, ...arguments: string]: nothing -> bool {
+  let result = (^$command ...$arguments | complete)
+  if $result.exit_code not-in [0 1] {
+    print --raw --stderr --no-newline $result.stderr
+    print --stderr $"($command) ($arguments | str join ' ') exited with ($result.exit_code)"
+    exit $result.exit_code
+  }
+  $result.exit_code == 0
+}
+
 # as ${name:-fallback} reads a variable
 export def env-or [name: string, fallback: string]: nothing -> string {
   let value = ($env | get --optional $name | default '')
