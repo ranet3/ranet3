@@ -1929,14 +1929,16 @@ So is the limit of 131,072 endpoints on one node, which until then the limit on
 the endpoints of all nodes bounds. A JSON text that breaks inside an entry is
 refused as a parse error before decoding starts, never as one entry too many,
 unless the text went over a limit before that, since the fault that comes first
-gives the reason. A text that holds the bytes `null` anywhere, inside a string
-too, is first read whole for a `null` value, and there the first `null` value or
-break gives the reason, even where a limit was passed before it. The stored
-image is capped at 64 MiB plus 192 KiB, room for a signed file at its limit with
-an ML-DSA-87 signer and 64 ML-DSA-87 compromised keys. These are input bounds,
-not resident-memory limits. The
-[reason](../trust.md#the-reason-of-a-refused-file) of a refused signed file is
-at most 512 bytes and gives up the middle of a longer text.
+gives the reason. The keys of a node count only once the whole node was read, so
+a break in that node, or another limit it passes, gives the reason instead of
+its keys. A text that holds the bytes `null` anywhere, inside a string too, is
+first read whole for a `null` value, and there the first `null` value or break
+gives the reason, even where a limit was passed before it. The stored image is
+capped at 64 MiB plus 192 KiB, room for a signed file at its limit with an
+ML-DSA-87 signer and 64 ML-DSA-87 compromised keys. These are input bounds, not
+resident-memory limits. The [reason](../trust.md#the-reason-of-a-refused-file)
+of a refused signed file is at most 512 bytes and gives up the middle of a
+longer text.
 
 The endpoint limit follows from the peak RSS of a process that loads a signed
 file as the daemon does, once at a first start and once more for a reload, which

@@ -94,20 +94,19 @@ old table back and compares what the kernel then holds with what it held before,
 but for mode 2's
 [route from `::/128`](routing.md#a-send-with-no-source-in-mode-2), which the
 next pass puts back. Where the two differ the answer says the state
-`could not be restored`, the sourced state reads `failing` and no peer pair is
-admitted. The next pass that succeeds ends that, whatever the mesh or another
-program changed meanwhile. Only an address on the tun that was not there before
-the reload keeps it, IPv6 link-local ones aside. Each pass names that address
-until it is off the tun, an accepted reload lists it in `cap.table.addresses`,
-or the daemon restarts.
+`could not be restored` and the sourced state reads `failing`. The next pass
+that succeeds ends that, whatever the mesh or another program changed meanwhile.
+Only an address on the tun that was not there before the reload keeps it, IPv6
+link-local ones aside. Each pass names that address until it is off the tun, an
+accepted reload lists it in `cap.table.addresses`, or the daemon restarts.
 
 The answer names each failed delete of a peer rule and each failed write of a
 pair's [guard](design/limits.md#kernel-routes), including those of a pair that a
-later write guarded. Where the old table `could not be restored`, a pair stays
-admitted only if the last write of its guard failed and a rule still admits it:
-its peer rule, or another program's lookalike, which the daemon never deletes.
-The sourced state's error names those failures only there, and keeps the error
-of an earlier such reload until a pass succeeds.
+later write guarded. Where the old table `could not be restored`, no peer pair
+is admitted unless the last write of its guard failed and a rule still admits
+it: its peer rule, or another program's lookalike, which the daemon never
+deletes. The sourced state's error names those failures only there, and keeps
+the error of an earlier such reload until a pass succeeds.
 
 The [sourced mirror budget](design/limits.md#kernel-routes) is reserved from
 configuration alone. An over-budget load or reload fails with
