@@ -166,13 +166,14 @@ func BenchmarkRunLoopDeadline(b *testing.B) {
 // one-neighbor table and on the eight-neighbor table BenchmarkRunLoopPass uses,
 // so a Hello and a pass can be set against each other on one fixture.
 //
-// The neighbor holds the whole table, which is the shape one peer can build:
-// maxRouteKeys is table-wide and has no per-neighbor share.
+// The one neighbor holds its whole share of the source table,
+// maxSourcesPerNeighbor, the most one peer can build.
 func BenchmarkReceiveHello(b *testing.B) {
 	hello := EncodePacket([]RawTLV{EncodeHello(Hello{Seqno: 1, Interval: 400})})
 	for _, neighbors := range []int{1, 8} {
-		b.Run(fmt.Sprintf("neighbors=%d", neighbors), func(b *testing.B) {
-			s := fillRouteTable(b, neighbors, maxRouteKeys)
+		prefixes := min(neighbors*maxSourcesPerNeighbor, maxRouteKeys)
+		b.Run(fmt.Sprintf("neighbors=%d/prefixes=%d", neighbors, prefixes), func(b *testing.B) {
+			s := fillRouteTable(b, neighbors, prefixes)
 			n := s.neighbors["peer0"]
 			n.addr = netip.MustParseAddr("fe80::2")
 			b.ResetTimer()
