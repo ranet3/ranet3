@@ -532,6 +532,7 @@ of the host's system. The VM tests below have commands of their own.
 | `go-test`              | all 3   | all 3                            | `go test -race ./...` on the vendored libhegel, then a check that no test wrote Hegel's cache                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `go-lint`              | all 3   | `x86_64-linux`, `aarch64-darwin` | `go vet ./...`, the same vet with `GOOS=freebsd` and with `GOOS=openbsd`, `staticcheck ./...`, a build of `cmd/ranet3` for Android with cgo off, builds of `internal/egress/userspace` and `internal/underlay` for Android and iOS with cgo off, and a build of `cmd/ranet3` that keeps its symbols, which fails where the daemon links `transport`'s network in memory, `internal/bubble` or `testing`, or a non-test file, outside the network's own files, that names `NewMemoryNetwork`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `tree`                 | all 3   | `x86_64-linux`                   | `gofmt -l`, `deno fmt --check`, `templ fmt -fail`, `nixfmt --check` on every Nix file, `taplo format --check`, `nu-check` on every Nushell file, a comparison of the module versions `pkgs/wireguard` and `pkgs/raweb3` require with those `pkgs/ranet3` requires, which leaves out `pkgs/rabench3`, since it requires none, a check of the `aarch64-linux` exclusions in `atelier.toml`, a check of the VM tests' absent and counted log lines, a check that each VM test's script begins with `checks/start-bound/start.py`, calls `start_machines()` and holds no `start_all(` after it, and `reuse lint`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `packet-rate`          | all 3   | all 3                            | Python tests of packet accounting, comparison and replay of the recorded trials                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `raweb3`               | all 3   | all 3                            | a check of the kernel exit's rows of protocol deviations and limits, as [the exit behavior suite](#the-exit-behavior-suite) says, then `go vet ./...` and `go test ./...` in `pkgs/raweb3`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `trust-commands`       | all 3   | all 3                            | every `sh` block of the pages that runs `ranet3 trust` or `ranet3 key`, in page order, in a directory and home of its own for each page, after the node keys the commands of [key files](../trust.md#key-files) print and the document the page authors. A block that no page run covers fails the check. Then two `trust sign` processes sign different documents against one parent in one admin state at once, and exactly one may succeed and deliver its snapshot                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `rabench3`             | all 3   | all 3                            | `go vet ./...`, `staticcheck ./...` and `go test -race ./...` in `pkgs/rabench3`, whose tests compile a module of their own at 2 commits and compare them with the pinned benchstat                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -767,8 +768,9 @@ network namespaces, a private `/run`, strongSwan, BIRD, and a real TUN and XFRM
 tunnel using the synthetic test keys in `checks/fixtures`. `--peer ranet3`
 answers with another RANet3 node. It records binary identity, CPU affinity,
 iperf3 JSON, CPU profiles, socket drops, and key-free XFRM counters in a new
-output directory. All processes and interfaces are removed when the namespaces
-exit.
+output directory. All processes and interfaces are removed when the run ends,
+also when a signal kills `performance.py`, except for a process it was just
+starting.
 
 `--cores` sets GOMAXPROCS. `--affinity` restricts the client to actual CPUs. Use
 `--cores 1 --affinity 0` for a pinned single-core comparison. Keep flow ports,
@@ -788,26 +790,185 @@ unchanged.
 
 `performance.py` takes these flags:
 
-| Flag              | Default           | What it sets                                                |
-| ----------------- | ----------------- | ----------------------------------------------------------- |
-| `--client`        | required          | the `ranet3` binary under test                              |
-| `--output`        | required          | the results directory, which must not exist yet             |
-| `--fixtures`      | `checks/fixtures` | the synthetic keys                                          |
-| `--cores`         | 6                 | GOMAXPROCS of the client                                    |
-| `--affinity`      | none              | the CPUs the client runs on                                 |
-| `--duration`      | 15                | the seconds of each iperf3 run and CPU profile              |
-| `--streams`       | 8                 | the parallel iperf3 streams                                 |
-| `--directions`    | `bidir`           | a comma-separated list of `outbound`, `inbound` and `bidir` |
-| `--protocol`      | `tcp`             | `tcp` or `udp`                                              |
-| `--rate`          | 10                | the aggregate UDP Gbit/s per direction                      |
-| `--replay-window` | 4096              | the anti-replay window of every instance                    |
-| `--gro`           | unchanged         | `on` or `off` for GRO on both ends of the veth pair         |
-| `--delay`         | none              | a netem delay on both ends of the veth pair                 |
-| `--peer`          | `strongswan`      | `strongswan` or `ranet3`                                    |
-| `--peer-cores`    | `--cores`         | GOMAXPROCS of a RANet3 peer                                 |
-| `--peer-affinity` | none              | the CPUs a RANet3 peer runs on                              |
-| `--load-affinity` | none              | the CPUs both iperf3 processes run on                       |
-| `--client-port`   | 20000             | the base of the iperf3 client ports                         |
+| Flag                 | Default                                 | What it sets                                                    |
+| -------------------- | --------------------------------------- | --------------------------------------------------------------- |
+| `--client`           | required                                | the `ranet3` binary under test                                  |
+| `--output`           | required                                | the results directory, which must not exist yet                 |
+| `--fixtures`         | `checks/fixtures`                       | the synthetic keys                                              |
+| `--cores`            | 6                                       | GOMAXPROCS of the client                                        |
+| `--affinity`         | none                                    | the CPUs the client runs on                                     |
+| `--duration`         | 15                                      | seconds per iperf3 run, CPU profile or fixed packet point       |
+| `--streams`          | 8                                       | the parallel iperf3 streams                                     |
+| `--directions`       | `bidir`                                 | a comma-separated list of `outbound`, `inbound` and `bidir`     |
+| `--protocol`         | `udp` with `--packets`, otherwise `tcp` | `tcp` or `udp`                                                  |
+| `--rate`             | 10                                      | the aggregate UDP Gbit/s per direction                          |
+| `--replay-window`    | 4096                                    | the anti-replay window of every instance                        |
+| `--gro`              | unchanged                               | `on` or `off` for GRO on both ends of the veth pair             |
+| `--delay`            | none                                    | a netem delay on both ends of the veth pair                     |
+| `--peer`             | `strongswan`                            | `strongswan` or `ranet3`                                        |
+| `--peer-cores`       | `--cores`                               | GOMAXPROCS of a RANet3 peer                                     |
+| `--peer-affinity`    | none                                    | the CPUs a RANet3 peer runs on                                  |
+| `--load-affinity`    | none                                    | the CPUs for the load generator and receiver                    |
+| `--client-port`      | 20000                                   | the base of the iperf3 client ports                             |
+| `--case`             | unset                                   | the comparison case with `--peer ranet3`                        |
+| `--diagnostic`       | off                                     | mark a comparison fixture as diagnostic                         |
+| `--packets`          | none                                    | the `internal/packetbench` executable for packet cases          |
+| `--pps`              | 100000                                  | packets per second at fixed load and at the start of the search |
+| `--overload`         | 2000000                                 | packets per second at the sweep's overload point                |
+| `--congestion`       | unset                                   | `cubic` or `bbr` for TCP                                        |
+| `--transit-affinity` | unset                                   | the transit CPUs in `forward`                                   |
+
+Without a case or packet executable, `performance.py` runs the ordinary iperf3
+profile. An explicit case needs `--peer ranet3` and eight streams. `tcp` uses
+TCP without a packet executable. Each packet case requires `--packets` and uses
+UDP. Supplying the executable alone selects `direct`. `forward` also requires an
+explicit `--transit-affinity` with at least two CPUs.
+
+### Comparing revisions
+
+In `checks/profile/namespace`,
+`compare.py OUTPUT --base BASE --candidate CANDIDATE` builds two local revisions
+and runs them in private namespaces. Use a new output directory. Choose disjoint
+CPU lists with `--affinity`, `--peer-affinity`, `--load-affinity` and, for
+forwarding, `--transit-affinity`. The defaults use 0,2,4,6 for the client, 8-11
+for the peer, 1,3,5,7 for the load and 12-15 for transit. The profiler refuses
+unavailable CPUs before startup. Both revisions must accept the same
+configuration. `compare.py --read OUTPUT` checks the recorded inputs and
+recomputes the scores with the same scripts. Each trial needs its own identity
+and a later start than the preceding trial across the entire run. The lab checks
+the target network namespaces before starting any daemon, then checks the
+running processes against the recorded layout before traffic. Replay checks the
+layout and the daemon settings even for a failed arm. It accepts the failure of
+a packet case only where the recorded trials end in that failure, or where such
+a failure can stop a trial before it is recorded. These checks find mistakes and
+damaged files, not a run that somebody edited together with its `complete`
+files. In `forward`, the transit has a separate link to each end. The plain
+control keeps the direct link.
+
+The default `--case tcp` compares cubic throughput outbound, inbound and in both
+directions. Each TCP arm reports the increase in `peer_send_dropped` at each
+end. An increase in `peer_send_failed` or `tun_reads_truncated` fails the arm,
+as does an ESP packet that a daemon drops on receipt, and a direction through
+the tunnel that delivers nothing or does not end in time. The extra BBR pair
+reports rates and any arm failures separately. A failed arm still reports its
+drops, and in the BBR pair the rates it recorded before. Only the cubic
+rotations decide the result. Make BBR available before starting.
+
+For packet cases, build `./internal/packetbench` in the Go module and pass its
+path with `--packets`. Use `--rate` in packets per second and `--duration` in
+seconds. The defaults are 100000 and 10. The cases are `direct`, `ordered`,
+`shuffled`, `updates`, `shuffled-updates`, `forward`, `exit`, `rekey` and
+`sweep`. `ordered`, `shuffled`, `updates` and `shuffled-updates` use 64 address
+pairs and need at least 1800 packets in a trial to reach each of them.
+
+Give `--load-affinity` at least two CPUs for namespace packet cases. The sender
+runs on the first half of the sorted list, the receiver on the rest. The harness
+records both workers' `GOMAXPROCS`, which defaults to the sender's CPU count. It
+reads each daemon's process CPU clock in nanoseconds across all threads. Two
+busy senders on two CPUs have little scheduling margin. A stall can exceed the
+lag bound even at a low requested rate. A separate four-worker run cannot
+establish that the two-worker layout holds the same rate.
+
+Each packet case compares plain and tunneled traffic at 64 and 1400 bytes with 1
+and 32 segments per write. Each write due in the window can start up to 10 ms
+after its due time, even past the window's end. The offered rate counts
+successful writes by packet over the agreed duration. The sender separately
+records how many packets it started within the window, how many it left unsent
+and its largest lag. Fixed points and plain controls require every scheduled
+packet within the lag bound. A shortfall makes them inconclusive. The card and
+the load's sockets also count packets of others, so their drops decide nothing
+there while every packet arrives. The load asks for socket buffers of 8 MiB,
+which `net.core.rmem_max` and `net.core.wmem_max` can cut without notice.
+
+An arm fails when the tunnel delivers nothing, when no ping or fewer than two
+status requests are answered during a fixed point, or when a daemon leaves a
+control request without an answer for 10 seconds.
+
+At overload only, a partial schedule can qualify. A sender that falls behind
+goes on without a pause until the window ends and leaves the rest unsent.
+Waiting until a write is due is no lag. Lag counts from the due time, or from
+the sender's last write if that came later, and at the end of the window always
+from the last write. More than 10 ms makes the point inconclusive. The achieved
+offered rate must exceed the delivered rate, with loss and a corresponding
+discard on the daemon path. Card or load socket drops invalidate the point. A
+plain control must deliver the same packet count over the same duration without
+loss or a shortfall. The control uses the count directly, including when the
+achieved rate is fractional.
+
+A sweep steps down after a search or confirmation point with excessive lag or
+unsent packets. It retains the loss and drop counts for that point. Only loss or
+drops with all packets sent within the lag bound establish the upper end of a
+capacity bracket. A bracket limited by the generator ends in 3 and reports the
+last passing rate when there was one. Repeated packets alone cannot establish
+capacity. No rate below 1000 is tried. A sweep that still has no rate with three
+passing confirmations after ten steps down ends in 3.
+
+A neighbor timeout, neighbor loss or ended session makes a packet trial or a TCP
+arm disturbed and ends the measurement in 3, on a physical pair too. The same
+holds for a plain link that does not come up. A daemon that exits or restarts
+fails its arm, also where that disturbed the trial first. On a physical pair,
+settings found changed in the snapshots make the run invalid even then, if both
+ends returned one. An end whose snapshot fails counts as an exit if its daemon
+is gone or restarted, and the settings of the other end are not checked. If both
+daemons still run, the run is invalid, unless one of them left a control request
+unanswered.
+
+Each role reports UDP receive and send buffer errors for diagnosis. Other
+receive errors exclude receive buffer overflows already counted in `InErrors`.
+These counters do not decide the result. A sender buffer error alongside a
+shortfall can indicate back-pressure. TCP drop counts and the available BBR
+results are reported even when a cubic arm fails.
+
+The receiver counts unique packets, including late arrivals during the drain,
+and reports the in-window rate separately. A flow's longest gap includes silence
+at both edges of the window. Only ping replies stamped within the window
+contribute to loaded latency.
+
+`pair.py` runs `direct` or `sweep` on a physical pair with synchronized clocks.
+It takes the same comparison arguments and requires `--sender` and `--receiver`
+launchers and a shared `--paths` file. Its module description gives their
+interface. After each arm it asks both launchers to stop their daemons, also
+when only one of them started. Pin each daemon's JSON configuration digest by
+role in `configs`. The harness identifies the daemon through the control socket
+and checks its selected configuration, explicit replay window, runtime CPU limit
+and card GRO setting on each snapshot. If selection fails, a convergence failure
+counts against an arm only when both requested daemons are running with the
+requested settings. Use `compare.py --read` for these results too.
+
+Before the comparison, two independent base runs measure the absolute percent
+change of each proposed primary. A floor above 5% leaves that metric in the
+report only. The selection in `set.json` stays fixed through all rotations. The
+physical pair measures its own floors. Namespace floors do not predict them.
+Floors apply only at the recorded rate and duration. The 5% comparison uses
+exact ratios of CPU time to delivered packets before rounding for display.
+
+`compare.py OUTPUT --base BASE --diagnostic` checks collection with two base
+arms. It records the diagnostic intent in the workload. Collection and replay
+report diagnostic floors without selecting primaries, running candidate arms or
+issuing a comparison verdict. The rate alone never selects this mode.
+
+- TCP starts with the three cubic directions.
+- `sweep` starts with confirmed lossless rate, receiver CPU per delivered packet
+  at fixed load and overload delivery rate.
+- `rekey` starts with rekey time, longest flow gap and receiver CPU per
+  delivered packet. It also reports loss and the change in each drop counter for
+  each arm, even when revisions export different causes.
+- Other packet cases start with receiver CPU per delivered packet at both sizes
+  and the median client status request time.
+
+Packet primaries use 64 bytes and one segment unless stated otherwise. `--sets`
+defaults to 6 and takes multiples of 3 from 6 up. Each set rotates base,
+repeated base and candidate. For each primary the threshold is the larger of 5%
+and the largest absolute change between paired bases. A regression requires more
+deterioration than the threshold in at least 80% of pairs.
+
+| Exit | Meaning                                                                                                                                                                      |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | All primaries resolve 5% and at most the remaining 20% of pairs deteriorate beyond the threshold for each.                                                                   |
+| 1    | A primary regressed or only candidate arms failed. Even one lost packet at a lossless fixed point can fail an arm. Repeat an arm failure before treating it as a regression. |
+| 2    | A base arm failed, evidence is invalid or the harness failed.                                                                                                                |
+| 3    | The measurement is inconclusive, including when no primary remains.                                                                                                          |
+| 4    | Diagnostic collection or replay completed without a comparison.                                                                                                              |
 
 ## Benchmarks
 

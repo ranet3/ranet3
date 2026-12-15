@@ -36,7 +36,7 @@ parser.add_argument("--streams", type=int, default=8)
 parser.add_argument("--directions", default="bidir")
 parser.add_argument("--gro", choices=["on", "off"])
 parser.add_argument("--delay", default=None)
-parser.add_argument("--protocol", choices=["tcp", "udp"], default="tcp")
+parser.add_argument("--protocol", choices=["tcp", "udp"])
 parser.add_argument(
     "--rate", type=float, default=10, help="aggregate UDP Gbit/s per direction"
 )
@@ -60,8 +60,37 @@ parser.add_argument(
     "including the ones under test",
 )
 parser.add_argument("--client-port", type=int, default=20000)
+parser.add_argument("--congestion", choices=("cubic", "bbr"))
+parser.add_argument("--packets", type=Path, help="Packet generator and receiver binary")
+parser.add_argument("--pps", type=int, default=100000)
+parser.add_argument("--case")
+parser.add_argument("--diagnostic", action="store_true")
+parser.add_argument("--overload", type=int, default=2000000)
+parser.add_argument("--transit-affinity")
 args = parser.parse_args()
 ranet_peer = args.peer == "ranet3"
+work = None
+if args.case is None and args.packets:
+    args.case = "direct"
+if args.protocol is None:
+    args.protocol = "udp" if args.packets else "tcp"
+if args.case is not None:
+    import packets
+    import results
+    from lab import Lab, converge, namespaces, targets
+
+    if args.case not in ("tcp", *results.CASES) or bool(args.packets) != (args.case in results.CASES):
+        parser.error("unknown case or case inconsistent with --packets")
+    if not ranet_peer or args.streams != 8:
+        parser.error("comparison cases require --peer ranet3 and eight streams")
+    if args.protocol != ("udp" if args.packets else "tcp") or (args.packets and args.congestion):
+        parser.error("protocol or congestion setting inconsistent with the case")
+if args.transit_affinity == "":
+    parser.error("empty transit CPU list")
+if args.transit_affinity is not None and args.case != "forward":
+    parser.error("transit CPUs require the forward case")
+if args.diagnostic and args.case is None:
+    parser.error("diagnostic runs require a comparison case")
 
 
 def cpu_list(spec):
@@ -72,7 +101,13 @@ def cpu_list(spec):
         bounds = part.split("-")
         if len(bounds) > 2 or not all(bound.isdigit() for bound in bounds):
             parser.error(f"invalid cpu list {spec!r}")
-        selected.update(range(int(bounds[0]), int(bounds[-1]) + 1))
+        first, last = int(bounds[0]), int(bounds[-1])
+        available = os.sched_getaffinity(0)
+        if first > last or last > max(available):
+            parser.error(f"unavailable cpu in {spec!r}")
+        selected.update(range(first, last + 1))
+    if not selected <= available:
+        parser.error(f"unavailable cpu in {spec!r}")
     if not selected:
         parser.error(f"invalid cpu list {spec!r}")
     return selected
@@ -90,8 +125,11 @@ specs = {
     "--affinity": args.affinity,
     "--peer-affinity": args.peer_affinity,
     "--load-affinity": args.load_affinity,
+    "--transit-affinity": args.transit_affinity,
 }
 pinned = {name: cpu_list(spec) for name, spec in specs.items() if spec}
+if args.case == "forward" and len(pinned.get("--transit-affinity", ())) < 2:
+    parser.error("forward requires at least two transit CPUs")
 for left, right in itertools.combinations(sorted(pinned), 2):
     # Two of these on one cpu measures how they contend, not the dataplane.
     # iperf3 matters as much as the instances here: at ten gigabits the two
@@ -106,6 +144,16 @@ if any(
     parser.error(
         "directions must be a comma-separated list of outbound, inbound, or bidir"
     )
+if args.case is not None:
+    if args.packets:
+        args.packets = args.packets.resolve(strict=True)
+    try:
+        work = results.workload(args)
+    except ValueError as error:
+        parser.error(str(error))
+    devices = Path("/proc/self/net/dev").read_text().splitlines()[2:]
+    if [line.split(":")[0].strip() for line in devices] != ["lo"]:
+        parser.error("comparisons require an empty network namespace")
 uid_map = Path("/proc/self/uid_map").read_text().split()
 if (
     os.geteuid() != 0
@@ -129,6 +177,7 @@ for name in [
     "ip",
     "mount",
     "unshare",
+    "setpriv",
     "nsenter",
     "sleep",
     "cat",
@@ -140,6 +189,7 @@ for name in [
     "taskset",
     "iperf3",
     "ethtool",
+    *(["sysctl"] if args.packets and args.case == "exit" else []),
 ]:
     executable = shutil.which(name)
     if executable is None:
@@ -160,6 +210,7 @@ with args.client.open("rb") as binary:
     json.dumps(
         {
             "arguments": vars(args),
+            "workload": work,
             "kernel": os.uname().release,
             "client_sha256": client_hash,
             "iperf3": {
@@ -186,6 +237,7 @@ with args.client.open("rb") as binary:
     + "\n"
 )
 processes = []
+daemons = {}
 # Every instance serves pprof and metrics. The client answers on its own
 # loopback. The peer answers over a management veth kept off the data path, so
 # no scrape shares the link under measurement.
@@ -211,24 +263,48 @@ def run(command, gateway=False, check=True, **kwargs):
         check=check,
         text=True,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=None if check and commands["ip"] in command else subprocess.STDOUT,
         **kwargs,
     )
+
+
+def bound(command):
+    # The kernel kills it with this process, however that ends, and its namespaces go with it.
+    return [commands["setpriv"], "--pdeathsig", "KILL", *command]
 
 
 def start(command, name, gateway=False, env=None):
     command = [commands.get(str(command[0]), str(command[0]))] + [
         str(v) for v in command[1:]
     ]
+    if name in ("client", "peer", "transit"):
+        if work:
+            results.require(not gateway, "daemon placement must use the checked namespace")
+            pid = target_pids[name]
+            if pid != os.getpid():
+                command = [commands["nsenter"], "-t", str(pid), "-n", *command]
+        # The ancestors of the output directory have unmapped owners in this user namespace.
+        directory = args.output / (name + "-control")
+        directory.mkdir(mode=0o700)
+        os.unshare(os.CLONE_NEWNS)
+        run(["mount", "--bind", directory, "/run/ranet3"])
     if gateway:
         command = [commands["nsenter"], "-t", str(ns.pid), "-n"] + command
+    command = bound(command)
     with (args.output / (name + ".log")).open("w") as log:
         proc = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env)
     processes.append(proc)
+    if name in ("client", "peer", "transit"):
+        daemons[name] = proc
     return proc
 
 
-def wait_for(test, message, timeout=15):
+def link_up(device, gateway=False):
+    result = run(["ip", "-j", "link", "show", "dev", device], gateway=gateway, check=False)
+    return result.returncode == 0 and "UP" in json.loads(result.stdout)[0]["flags"]
+
+
+def wait_for(test, message, timeout=15, error=RuntimeError):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         try:
@@ -242,7 +318,7 @@ def wait_for(test, message, timeout=15):
                     f"process {proc.args} exited with {proc.returncode}; see {args.output}"
                 )
         time.sleep(0.1)
-    raise RuntimeError(message)
+    raise error(message)
 
 
 # The client keeps the unsuffixed artifact names the strongSwan mode writes, so
@@ -338,6 +414,8 @@ def traffic(label, address, flags, collect_profile=False):
                 for name, address, _ in instances
             ]
             pending.append(pool.submit(sample_state, label))
+        if args.protocol == "tcp" and args.congestion:
+            flags = flags + ["--congestion", args.congestion]
         if args.protocol == "udp":
             flags = flags + [
                 "--udp",
@@ -354,14 +432,21 @@ def traffic(label, address, flags, collect_profile=False):
             + {"plain-bidir": 0, "outbound": 100, "inbound": 200, "bidir": 300}[label]
         )
         flags = flags + ["--cport", str(port)]
-        load = ["taskset", "-c", args.load_affinity] if args.load_affinity else []
-        result = run(
-            load
-            + ["iperf3", "-c", address, "-P", args.streams, "-t", args.duration, "--json"]
-            + flags,
-            check=False,
-            timeout=args.duration + 15,
-        )
+        load = [commands["taskset"], "-c", args.load_affinity] if args.load_affinity else []
+        try:
+            result = run(
+                bound(
+                    load
+                    + [commands["iperf3"], "-c", address, "-P", args.streams, "-t", args.duration, "--json"]
+                    + flags
+                ),
+                check=False,
+                timeout=args.duration + 15,
+            )
+        except subprocess.TimeoutExpired as error:
+            if work and label != "plain-bidir":
+                raise results.Failure(f"{label} traffic did not end") from error
+            raise
         (args.output / (label + ".json")).write_text(result.stdout)
         if result.returncode:
             raise RuntimeError(result.stdout)
@@ -379,10 +464,23 @@ def traffic(label, address, flags, collect_profile=False):
             future.result()
 
 
+tunnel = []
+
+
+def check_tunnel():
+    tunnel.append({name: packets.tunnel(args.output / (name + "-control") / "control.sock", proc.pid)[1]
+                   for name, proc in daemons.items()})
+    (args.output / "tunnel.json").write_text(json.dumps(tunnel))
+    results.check_disturbed(*tunnel)
+
+
 try:
     # Isolate daemon PID/socket files as well as networking. All executable
     # paths were resolved before hiding the host's /run/current-system link.
     run(["mount", "-t", "tmpfs", "tmpfs", "/run"])
+    if not Path("/var/run").samefile("/run"):
+        raise RuntimeError("the runtime directory must refer to the private mount")
+    Path("/run/ranet3").mkdir(mode=0o700)
     ns = start(["unshare", "--net", commands["sleep"], "infinity"], "namespace")
     wait_for(
         lambda: (
@@ -584,7 +682,7 @@ protocol babel {
         )
     start(
         (["taskset", "-c", args.load_affinity] if args.load_affinity else [])
-        + ["iperf3", "-s"],
+        + [commands["iperf3"], "-s"],
         "iperf-server",
         gateway=True,
     )
@@ -625,6 +723,15 @@ protocol babel {
             separators=(",", ":"),
         )
     )
+    if args.packets:
+        lab = Lab(args, run, start, wait_for, work, ns.pid, commands)
+        lab.prepare(document)
+    if work:
+        target_pids = {"client": os.getpid(), "peer": ns.pid}
+        if args.case == "forward":
+            target_pids["transit"] = lab.transit_pid
+        intended = targets(target_pids)
+        (args.output / "targets.json").write_text(json.dumps(intended))
     trust = args.output / "trust.cose"
     backup = args.output / "trust-backup"
     backup.mkdir(exist_ok=True)
@@ -662,6 +769,7 @@ protocol babel {
                         "authority": [authority],
                     },
                     "link": {
+                        "mtu": 1400,
                         "port": 13000,
                         "endpoints": [{"serial": "1", "family": "ip4"}],
                         "tun": "ranet1",
@@ -686,8 +794,6 @@ protocol babel {
             peer_conf,
             "--state-dir",
             states["peer"],
-            "--control",
-            args.output / "peer-control.sock",
             "--pprof",
             peer_pprof,
             "--metrics",
@@ -695,21 +801,16 @@ protocol babel {
         ]
         if args.peer_affinity:
             peer_command = ["taskset", "-c", args.peer_affinity] + peer_command
-        start(
+        if args.packets:
+            lab.configure_peer(peer_conf, peer_metrics, peer_pprof)
+        peer_proc = start(
             peer_command,
             "peer",
-            gateway=True,
+            gateway=not work,
             env=dict(os.environ, GOMAXPROCS=str(args.peer_cores or args.cores)),
         )
-        wait_for(
-            lambda: (
-                run(
-                    ["ip", "link", "show", "ranet1"], gateway=True, check=False
-                ).returncode
-                == 0
-            ),
-            "peer did not create TUN",
-        )
+        wait_for(lambda: link_up("ranet1", gateway=True), "peer did not bring up TUN",
+                 error=results.Failure if work else RuntimeError)
         for command in [
             ["ip", "addr", "add", "fd00:99::1/64", "dev", "ranet1", "nodad"],
             ["ip", "route", "add", "fd00:88::2/128", "dev", "ranet1"],
@@ -726,6 +827,7 @@ protocol babel {
                     "authority": [authority],
                 },
                 "link": {
+                    "mtu": 1400,
                     "port": 14000,
                     "endpoints": [{"serial": "2", "family": "ip4"}],
                     "tun": "ranet0",
@@ -750,21 +852,23 @@ protocol babel {
         client_conf,
         "--state-dir",
         states["client"],
-        "--control",
-        args.output / "client-control.sock",
         "--pprof",
         client_pprof,
     ]
     client_command += ["--metrics", client_metrics]
     if args.affinity:
         client_command = ["taskset", "-c", args.affinity] + client_command
-    start(client_command, "client", env=dict(os.environ, GOMAXPROCS=str(args.cores)))
-    wait_for(
-        lambda: run(["ip", "link", "show", "ranet0"], check=False).returncode == 0,
-        "client did not create TUN",
-    )
+    if args.packets:
+        lab.configure_client(client_conf, client_metrics, peer_proc.pid)
+    client_proc = start(client_command, "client", env=dict(os.environ, GOMAXPROCS=str(args.cores)))
+    wait_for(lambda: link_up("ranet0"), "client did not bring up TUN",
+             error=results.Failure if work else RuntimeError)
     run(["ip", "addr", "add", "fd00:88::2/128", "dev", "ranet0", "nodad"])
     run(["ip", "route", "add", "fd00:99::/64", "dev", "ranet0"])
+    if work:
+        netns = namespaces(daemons)
+        results.require(netns == intended, "wrong daemon namespace")
+    convergence = results.Failure if work else RuntimeError
     if ranet_peer:
         # Each instance reports its own IKE and babel state, so a half-open
         # mesh fails here naming the side that never came up rather than as a
@@ -790,7 +894,10 @@ protocol babel {
             )
 
         try:
-            wait_for(established, "IKE and babel did not converge", timeout=30)
+            if work:
+                converge(wait_for, established, "IKE and babel did not converge")
+            else:
+                wait_for(established, "IKE and babel did not converge", timeout=30)
         except RuntimeError as error:
             raise RuntimeError(f"{error}: {json.dumps(live)}") from error
     wait_for(
@@ -800,6 +907,7 @@ protocol babel {
         ),
         "ESP/Babel did not converge",
         timeout=30,
+        error=convergence,
     )
     saved = {}
     for name in states:
@@ -814,6 +922,32 @@ protocol babel {
         assert saved["client"]["router_id"] != saved["peer"]["router_id"], (
             "the two roles share a Babel router id"
         )
+
+    if work:
+        active = {}
+        for name, proc in daemons.items():
+            config = json.loads((args.output / f"{name}.json").read_text())
+            dev = config["link"]["tun"]
+            if args.packets:
+                prefix, card, _, _ = lab.ends[name]
+            else:
+                prefix = [] if name == "client" else [commands["nsenter"], "-t", str(ns.pid), "-n"]
+                card = "client0" if name == "client" else "gateway0"
+
+            def inspect(argv):
+                return run([*prefix, commands[argv[0]], *argv[1:]]).stdout
+
+            link = inspect(["ip", "-j", "link", "show", "dev", dev])
+            socket = args.output / (name + "-control") / "control.sock"
+            active[name] = packets.settings(inspect, card, socket, proc.pid)
+            active[name].update(mtu=json.loads(link)[0]["mtu"], namespace=netns[name])
+            results.verify_settings(active[name], name, work, client_hash)
+            results.require(active[name]["config"] == results.digest(args.output / f"{name}.json"),
+                            "wrong daemon configuration")
+        (args.output / "active.json").write_text(json.dumps(active))
+    if args.packets:
+        lab.measure(client_proc.pid)
+        raise SystemExit(0)
 
     # The baselines the end-of-run checks subtract from. Taken for both arms,
     # since the client exports metrics either way. The gateway's counters are
@@ -843,6 +977,8 @@ protocol babel {
             ).stdout,
             flush=True,
         )
+    if work:
+        check_tunnel()
     traffic("plain-bidir", "10.200.0.2", ["--bidir"])
     for direction in args.directions.split(","):
         flags = {"bidir": ["--bidir"], "outbound": [], "inbound": ["--reverse"]}[
@@ -872,6 +1008,7 @@ protocol babel {
     # Both arms, not only the two-instance one. The client exports metrics
     # either way, and a strongSwan run that ended with no session or with ESP
     # drops is exactly as unusable as a ranet3 one.
+    degraded = []
     for name, _, metrics in instances:
         final = scrape(metrics)
         (args.output / ("final" + suffix(name) + "-metrics.txt")).write_text(final)
@@ -889,7 +1026,32 @@ protocol babel {
             or report["esp_inbound_packets"] <= 0
             or report["esp_inbound_dropped"]
         ):
-            raise RuntimeError(f"degraded run: {json.dumps(report)}")
+            degraded.append(report)
+    if work:
+        check_tunnel()
+    if degraded:
+        if work:
+            raise results.Failure("degraded tunnel")
+        raise RuntimeError(f"degraded run: {json.dumps(degraded)}")
+except Exception as error:
+    if tunnel and not isinstance(error, ValueError):
+        # A neighbor or session lost on the way explains what failed.
+        try:
+            check_tunnel()
+        except Exception as cause:
+            error = cause
+    exited = [name for name, proc in daemons.items() if proc.poll() is not None]
+    if work:
+        if isinstance(error, ValueError):
+            print(error, flush=True)
+            raise SystemExit(2) from error
+        # The end of a daemon outranks what it left inconclusive.
+        if exited and not isinstance(error, results.Failure):
+            error = results.Failure(" and ".join(exited) + " daemon exited")
+        status = results.record_failure(args.output, error)
+        print(error, flush=True)
+        raise SystemExit(status) from error
+    raise
 finally:
     for proc in reversed(processes):
         if proc.poll() is None:
