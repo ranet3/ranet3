@@ -123,6 +123,12 @@ type Exit struct {
 	// the exit is enabled, and laneHeld the bytes queued to the workers
 	taking   atomic.Bool
 	laneHeld atomic.Int64
+	// egressMu orders Egress against a stop. Egress holds its read lock while
+	// it reads taking and queues, and withdraw sets taking false under its
+	// write lock, so each call that read the exit taking has queued all it will
+	// before the stop drains the queues. It is not the pump's lock, which a
+	// worker holds while it answers and a stop waits on.
+	egressMu sync.RWMutex
 	// stop is closed at Run's end, which stops the workers and the pump, and
 	// running counts them
 	stop    chan struct{}
@@ -375,9 +381,11 @@ func (x *Exit) Run(ctx context.Context) error {
 }
 
 // withdraw is the exit's stop, which Run calls once for each down and once at
-// its end. It takes nothing more from the sessions, waits for the frames,
-// answers and fills in flight, and drops what is queued and what the link
-// holds, so nothing the exit took or the stack sent before leaves after it.
+// its end. It takes nothing more from the sessions, once their calls in
+// flight have queued, so no session waits on what the stop waits for next. It
+// waits for the frames, answers and fills in flight, and drops what is queued
+// and what the link holds, so nothing the exit took or the stack sent before
+// leaves after it.
 // It then calls Retract, stores the stop's record, ends each dial and resets
 // each connection. It waits up to pendingHandshakeWait for each handshake
 // already sending a SYN-ACK (tcpRelay.join), so an endpoint whose accept
@@ -386,7 +394,9 @@ func (x *Exit) Run(ctx context.Context) error {
 // socket of each handshake not claimed by then, one the stack completed among
 // them, and leaves its leaf to the known gap join states.
 func (x *Exit) withdraw(why string) {
+	x.egressMu.Lock()
 	x.taking.Store(false)
+	x.egressMu.Unlock()
 	x.pump.mu.Lock()
 	x.pump.halt()
 	x.pump.mu.Unlock()
