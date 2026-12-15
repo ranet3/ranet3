@@ -1829,7 +1829,8 @@ and is refused where it cannot read them or where the kernel would take another
 writer's rule for it. A refused delete leaves its rule in place and is reported.
 A withdrawal that cannot read the rules therefore leaves a down lookup whose
 refusal it cannot establish, which answers nothing its whole pair would not
-answer.
+answer. The delete of a peer rule that stands behind another writer's lookalike
+is never tried, and the daemon adds the pair's 5402 refusal instead.
 
 The budget of pieces is a quarter of the mesh's table at its limit, so a full
 table's kernel routes grow by a quarter at most. Without it, a peer's
@@ -1926,10 +1927,14 @@ document over one of them is refused before typed decoding. That `key` and
 `keys` together name no algorithm twice is checked in validation after decoding.
 So is the limit of 131,072 endpoints on one node, which until then the limit on
 the endpoints of all nodes bounds. A JSON text that breaks inside an entry is
-refused as a parse error before decoding starts, never as one entry too many.
-The stored image is capped at 64 MiB plus 192 KiB, room for a signed file at its
-limit with an ML-DSA-87 signer and 64 ML-DSA-87 compromised keys. These are
-input bounds, not resident-memory limits. The
+refused as a parse error before decoding starts, never as one entry too many,
+unless the text went over a limit before that, since the fault that comes first
+gives the reason. A text that holds the bytes `null` anywhere, inside a string
+too, is first read whole for a `null` value, and there the first `null` value or
+break gives the reason, even where a limit was passed before it. The stored
+image is capped at 64 MiB plus 192 KiB, room for a signed file at its limit with
+an ML-DSA-87 signer and 64 ML-DSA-87 compromised keys. These are input bounds,
+not resident-memory limits. The
 [reason](../trust.md#the-reason-of-a-refused-file) of a refused signed file is
 at most 512 bytes and gives up the middle of a longer text.
 
