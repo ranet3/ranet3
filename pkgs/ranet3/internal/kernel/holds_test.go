@@ -255,11 +255,9 @@ func TestReconcilerHandsItsSelectionTheOverlayInForce(t *testing.T) {
 	}
 }
 
-// A failed mesh's stop takes the holds with the routes and leaves the switch,
-// and an operator's stop takes the holds, the routes and the switch
 func TestOverlayHoldsGoAtEveryStop(t *testing.T) {
 	for name, mode := range holdModes {
-		for _, cause := range []error{ErrMeshFailed, nil} {
+		for _, cause := range []error{ErrMeshFailed, ErrRestart, ErrStartRefused, nil} {
 			reconciler, _, k := rejectingHarness(t, mode, coverAddresses...)
 			stop := runThroughFirstPass(t, reconciler)
 			if !k.has(overlayHold("192.0.2.0/24")) {
@@ -268,7 +266,7 @@ func TestOverlayHoldsGoAtEveryStop(t *testing.T) {
 			stop(cause)
 			held, _ := k.held()
 			if len(k.snapshot()) != 0 || !slices.Equal(held, map[bool][]netip.Prefix{true: rejectKeys}[name == "none" && cause != nil]) {
-				t.Errorf("in mode %s the stop for %v left %v and rejects at %v, want no route and the switch where a failed mesh's stop asks for it", name, cause, k.snapshot(), held)
+				t.Errorf("in mode %s the stop for %v left %v and rejects at %v, want no route and only the rejects the cause keeps", name, cause, k.snapshot(), held)
 			}
 		}
 	}

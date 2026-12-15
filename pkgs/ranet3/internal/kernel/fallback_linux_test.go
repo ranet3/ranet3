@@ -1431,6 +1431,118 @@ func fallbackNoneOverUplink(t *testing.T, device, uplink string) (Table, Runtime
 	return tbl, rt
 }
 
+func TestNetlinkFallbackWithdrawalOverPartialState(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the real netlink path needs root on linux")
+	}
+	for cause, why := range keepingStops {
+		for _, state := range []string{"one chain", "empty chain", "other elements", "dormant", "foreign chain", "no table"} {
+			t.Run(why+" "+state, func(t *testing.T) {
+				device := fallbackSample.tun
+				plat := rootRulePlatform(t, device)
+				tbl, rt := fallbackNoneOverUplink(t, device, "ranetup0")
+				open := func() *Reconciler {
+					p, err := newPlatform(tbl, rt)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return newReconciler(tbl, rt, tbl.Assigned(nil), netstack.NewRouteTable(), p)
+				}
+				r := open()
+				exit, _ := r.exitPass(r.addresses, nil, r.readNetwork())
+				sets, asked := r.fallbackFor(exit, nil)
+				if !asked {
+					t.Fatal("the first pass would ask for no switch")
+				}
+				reader, err := nftables.Dial()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer reader.Close()
+				generation := func() uint32 {
+					n, err := reader.Generation()
+					if err != nil {
+						t.Fatal(err)
+					}
+					return n
+				}
+				dump := func() nftables.Readback {
+					tables, err := nftables.Tables(reader, nftables.Table)
+					if err != nil {
+						t.Fatal(err)
+					}
+					read, err := readFallback(reader, sets, tables)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return read
+				}
+				planted := sets
+				if state == "other elements" {
+					planted.forwarded = fallbackSample.forwarded
+				}
+				batch, err := fallbackBatch(planted, nftables.Contents{}, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				const family = unix.NFPROTO_INET
+				want := unverifiedLine
+				commits := uint32(1)
+				switch state {
+				case "one chain", "foreign chain":
+					chain := nftables.Chain{Table: nftables.Table, Name: fallbackChains[0].Name, Hook: nftables.NoHook}
+					if state == "foreign chain" {
+						chain.Name, want = "other", absentLine
+					}
+					err = reader.Batch([]nftables.Request{nftables.NewTable(family, nftables.Table), chain.Create(family)})
+				case "empty chain":
+					if err = reader.Batch(batch); err == nil {
+						err = reader.Batch([]nftables.Request{fallbackChains[0].Flush(family)})
+					}
+				case "other elements":
+					err = reader.Batch(batch)
+				case "dormant":
+					err = makeFlaggedTable(reader, unix.NFT_TABLE_F_DORMANT, batch)
+					commits = 2
+				case "no table":
+					want = absentLine
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				before, gen := dump(), generation()
+				if got, err := plat.holdsFallback(); err != nil || got != (want == unverifiedLine) {
+					t.Fatalf("the listing answered %v with %v", got, err)
+				}
+				if read, _, err := fallbackFault(reader, sets); err != nil || read.fault == "" {
+					t.Fatalf("the planted switch read %+v with %v", read, err)
+				}
+				ctx, cancel := context.WithCancelCause(context.Background())
+				cancel(cause)
+				said := logged(t)
+				if err := r.Run(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if r.fallbackState != "" || !strings.Contains(said.String(), fmt.Sprintf(want, why)) || generation() != gen || !reflect.DeepEqual(before, dump()) {
+					t.Fatalf("the stop changed the table or misstated its condition:\n%s", said)
+				}
+				checkTakeoverBatch(t, sets, before.Stale, state == "dormant")
+				next := open()
+				defer next.Close()
+				if err := next.reconcile(); err != nil {
+					t.Fatal(err)
+				}
+				if diff := generation() - gen; diff != commits || next.fallbackState != FallbackHolding {
+					t.Errorf("the next pass committed %d transactions and reported %q, want %d and holding", diff, next.fallbackState, commits)
+				}
+				if read, found, err := fallbackFault(reader, sets); err != nil || !found || read.fault != "" {
+					t.Errorf("the replacement left %+v, found %v with %v", read, found, err)
+				}
+			})
+		}
+	}
+}
+
 // A Run the failed mesh's stop ends leaves the kill switch's chains, which a
 // listing finds, and no rule, route or address of its own but the down set, so
 // the switch's drop refuses the host's datagram beyond the LAN and the down set
@@ -1523,6 +1635,16 @@ func TestNetlinkFallbackTableOutlivesTheStopOfAFailedMesh(t *testing.T) {
 	stop = runThroughFirstPass(t, open())
 	if left := held(); left.read.fault != "" || left.read.dropped != 2 || left.rules != written {
 		t.Errorf("the next start holds %+v, want the table as written with two drops and %d rules", left, written)
+	}
+	for cause := range keepingStops {
+		stop(cause)
+		if left := held(); left.read.fault != "" || !left.listed || left.routes+left.addresses > 0 || !left.down {
+			t.Fatalf("the stop for %v left %+v", cause, left)
+		}
+		stop = runThroughFirstPass(t, open())
+		if left := held(); left.read.fault != "" || left.rules != written {
+			t.Fatalf("the next start after %v left %+v", cause, left)
+		}
 	}
 	stop(nil)
 	if left := held(); left.read.fault != "its chains are missing" || left.listed || left.routes+left.addresses > 0 || !left.down {

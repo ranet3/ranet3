@@ -98,6 +98,12 @@ var ErrUnsupported = errors.New("kernel: unsupported on this platform")
 // mesh's tun is gone, for which withdraw can leave the kill switch
 var ErrMeshFailed = errors.New("kernel: the mesh failed")
 
+// ErrRestart is the cause of a stop for a restart on Linux
+var ErrRestart = errors.New("kernel: stopping for a restart")
+
+// ErrStartRefused is the cause of a sourced start refused at its first pass
+var ErrStartRefused = errors.New("kernel: the sourced start was refused")
+
 // errRouteSkipped distinguishes a route that was deliberately not installed
 // from one that was, and from a transient failure. It covers a route the
 // platform cannot represent and a key another writer already holds. The
@@ -3122,17 +3128,12 @@ func (r *Reconciler) mendDownSet(cause error) error {
 // errStopped is the cause of a withdrawal the control socket's stop asks for
 var errStopped = errors.New("stopped over the control socket")
 
-// withdraw removes what this reconciler holds for a stop of cause: every route
-// still carrying its marker, every address it added itself, and the kill
-// switch, whoever wrote it, but where cause is ErrMeshFailed and the
-// capability in force asks for the switch, which it leaves, listing it only
-// to say in a warning whether one is there.
-// Routes are read back rather than remembered, so routes an earlier crashed
-// instance left behind go with them.
-//
-// What the rules become is withdrawRules'. A family whose rules did not all
-// go as asked keeps its routes, and the error says so.
-// The rules go first, and the routes after them.
+// withdraw brings the rules to the set a stop leaves before removing the
+// routes and addresses it owns. A family whose rules could not be withdrawn
+// keeps its routes. The reconciler is disabled from the start if the daemon
+// starts down. Where no stopped pass has deleted a requested kill switch,
+// ErrRestart and ErrStartRefused leave it only while enabled, and ErrMeshFailed
+// leaves it even while disabled.
 func (r *Reconciler) withdraw(cause error) error {
 	if err := r.cleanupSourcedKey(); err != nil {
 		return err
@@ -3224,6 +3225,25 @@ func (r *Reconciler) withdraw(cause error) error {
 				slog.Warn("kernel is leaving its kill switch after the mesh failed", "where", where, "state", r.fallbackState)
 			default:
 				slog.Warn("kernel found no kill switch to leave after the mesh failed, so the host's traffic leaves by its routes", "where", where, "state", r.fallbackState)
+			}
+		} else if (errors.Is(cause, ErrRestart) || errors.Is(cause, ErrStartRefused)) && r.enabled.Load() && r.table.writesFallback() {
+			why := "the stop for a restart"
+			if errors.Is(cause, ErrStartRefused) {
+				why = "the start was refused"
+			}
+			log := slog.With("where", where, "state", r.fallbackState)
+			if r.fallbackState == FallbackNotHolding {
+				log = log.With("fault", r.fallbackFault)
+			}
+			switch held, err := sw.holdsFallback(); {
+			case err != nil:
+				log.Warn("kernel is leaving any kill switch there after "+why+", which it could not list", "err", err)
+			case !held:
+				log.Warn("kernel found no kill switch to leave after " + why + ", so the host's traffic leaves by its routes")
+			case r.fallbackState == FallbackHolding || r.fallbackState == FallbackPassing:
+				log.Warn("kernel is leaving its kill switch after " + why + ", last recorded as read back as written")
+			default:
+				log.Warn("kernel is leaving chains of its kill switch after " + why + ", with no current record of a successful readback")
 			}
 		} else {
 			if err := sw.deleteFallback(); err != nil {

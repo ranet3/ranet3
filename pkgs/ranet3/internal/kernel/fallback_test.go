@@ -313,6 +313,371 @@ func logged(t *testing.T) *strings.Builder {
 	return said
 }
 
+const (
+	restartStop    = "the stop for a restart"
+	refusedStop    = "the start was refused"
+	verifiedLine   = "kernel is leaving its kill switch after %s, last recorded as read back as written"
+	unverifiedLine = "kernel is leaving chains of its kill switch after %s, with no current record of a successful readback"
+	absentLine     = "kernel found no kill switch to leave after %s, so the host's traffic leaves by its routes"
+	unknownLine    = "kernel is leaving any kill switch there after %s, which it could not list"
+)
+
+var keepingStops = map[error]string{ErrRestart: restartStop, ErrStartRefused: refusedStop}
+
+func recordedFallback(t *testing.T, mode *ExitMode) (*Reconciler, recordingSwitch) {
+	t.Helper()
+	r, _ := fallbackHarness(t, mode)
+	k := recordingSwitch{newRecording(t)}
+	r.use(k)
+	return r, k
+}
+
+func TestFallbackWithdrawalKeepsTheSwitchUntilAPlainStop(t *testing.T) {
+	for cause, why := range keepingStops {
+		t.Run(why, func(t *testing.T) {
+			if errors.Is(cause, ErrMeshFailed) {
+				t.Fatal("the cause would leave the antispoof filter")
+			}
+			said := logged(t)
+			r, k := recordedFallback(t, &ExitMode{Fallback: FallbackNone})
+			if err := r.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			before := k.fallback
+			from := len(k.taken())
+			if err := r.withdraw(cause); err != nil {
+				t.Fatal(err)
+			}
+			calls := switchCalls(k.taken()[from:])
+			if before == nil || k.fallback != before || !slices.Equal(calls, []string{"list switch"}) || !k.holds(downRules(exitPassOverlay)) || len(k.routes)+len(k.addrs) != 0 {
+				t.Fatalf("the stop left switch %v, rules %v, routes %v, addresses %v after %v", k.fallback, k.rules, k.routes, k.addrs, calls)
+			}
+			if strings.Count(said.String(), fmt.Sprintf(verifiedLine, why)+fakeWhere+" state=holding") != 1 {
+				t.Errorf("want one warning with the recorded verdict holding:\n%s", said)
+			}
+			next := newReconciler(r.table, r.rt, r.addresses, r.src, k)
+			from = len(k.taken())
+			if err := next.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			if calls := switchCalls(k.taken()[from:]); len(calls) != 0 || next.fallbackState != FallbackHolding {
+				t.Fatalf("the next pass reported %q after %v", next.fallbackState, calls)
+			}
+			from = len(k.taken())
+			said.Reset()
+			if err := next.withdraw(context.Canceled); err != nil {
+				t.Fatal(err)
+			}
+			writes := k.taken()[from:]
+			if !slices.ContainsFunc(writes, func(w kernelWrite) bool { return w.op == "delete route" }) ||
+				!slices.ContainsFunc(writes, func(w kernelWrite) bool { return w.op == "delete rule" }) ||
+				!slices.Equal(switchCalls(writes), []string{"delete switch"}) || writes[len(writes)-1].op != "delete switch" || k.fallback != nil || strings.Contains(said.String(), "level=WARN") {
+				t.Errorf("a plain stop must delete the switch last and without warning, got %+v:\n%s", writes, said)
+			}
+		})
+	}
+}
+
+func TestFallbackWithdrawalDeletesOnlyWhenStillOwed(t *testing.T) {
+	failed := errors.New("delete failed")
+	for _, cause := range []error{context.Canceled, ErrRestart, ErrStartRefused, ErrMeshFailed} {
+		for _, policy := range []string{"uplink", "down", "disable"} {
+			for _, prior := range []string{"no pass", "deleted", "failed delete"} {
+				t.Run(fmt.Sprint(cause, " ", policy, " ", prior), func(t *testing.T) {
+					mode := &ExitMode{Fallback: FallbackNone}
+					if policy == "uplink" {
+						mode.Fallback = FallbackUplink
+					}
+					r, k := recordedFallback(t, mode)
+					inherited := &fallbackSets{tun: r.rt.Interface}
+					k.fallback = inherited
+					if policy == "disable" {
+						r.DropHold()
+					}
+					if policy != "uplink" {
+						_ = r.SetEnabled(false)
+					}
+					said := logged(t)
+					if prior != "no pass" {
+						if prior == "failed delete" {
+							k.failFallback = failed
+						}
+						var err error
+						if policy == "uplink" {
+							err = r.reconcile()
+						} else {
+							err = r.withdraw(errStopped)
+						}
+						if (err != nil && !errors.Is(err, failed)) || !slices.Equal(switchCalls(k.taken()), []string{"delete switch"}) || (k.fallback == nil) != (prior == "deleted") {
+							t.Fatalf("the pass left %v after %v with %v", k.fallback, k.taken(), err)
+						}
+						k.failFallback = nil
+					}
+					keep := cause == ErrMeshFailed && policy != "uplink" && prior != "deleted"
+					var want []string
+					switch {
+					case prior == "deleted":
+					case keep:
+						want = []string{"list switch"}
+					default:
+						want = []string{"delete switch"}
+						k.failFallback = failed
+						from := len(k.taken())
+						if err := r.withdraw(cause); !errors.Is(err, failed) || k.fallback != inherited || !slices.Equal(switchCalls(k.taken()[from:]), want) {
+							t.Fatalf("a failed delete left %v after %v with %v", k.fallback, k.taken()[from:], err)
+						}
+						k.failFallback = nil
+					}
+					from := len(k.taken())
+					said.Reset()
+					if err := r.withdraw(cause); err != nil {
+						t.Fatal(err)
+					}
+					if calls := switchCalls(k.taken()[from:]); !slices.Equal(calls, want) || (k.fallback != nil) != keep || strings.Contains(said.String(), "level=WARN") != keep || strings.Contains(said.String(), leftLine) != keep {
+						t.Errorf("the stop made %v, want %v, switch kept %v, want %v:\n%s", calls, want, k.fallback != nil, keep, said)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestFallbackWithdrawalReportsPresenceAndTheRecordedVerdict(t *testing.T) {
+	for cause, why := range keepingStops {
+		for _, c := range []struct {
+			name  string
+			state FallbackState
+			line  string
+		}{
+			{"no pass", "", unverifiedLine},
+			{"no table", "", absentLine},
+			{"read failed", FallbackNotHolding, unverifiedLine},
+			{"passing", FallbackPassing, verifiedLine},
+			{"route change", FallbackHolding, verifiedLine},
+			{"spoiled since read", FallbackHolding, verifiedLine},
+			{"listing failed", FallbackHolding, unknownLine},
+			{"gone since read", FallbackHolding, absentLine},
+		} {
+			t.Run(why+" "+c.name, func(t *testing.T) {
+				r, k, _ := watchedHarness(t)
+				failure := errors.New("read failed")
+				switch c.name {
+				case "no pass", "no table":
+					r = newReconciler(r.table, r.rt, r.addresses, r.src, k)
+					if c.name == "no table" {
+						k.fallback = nil
+					}
+				case "read failed":
+					k.failFallback = failure
+					if reads, err := k.pass(r, "sweep"); reads != 1 || !errors.Is(err, failure) {
+						t.Fatalf("got %d reads and %v", reads, err)
+					}
+					k.failFallback = nil
+				case "passing":
+					routes := r.src.(*netstack.RouteTable)
+					for _, addr := range []netip.Addr{netip.IPv4Unspecified(), netip.IPv6Unspecified()} {
+						routes.Set(netip.Prefix{}, netip.PrefixFrom(addr, 0), nil)
+					}
+					if _, err := k.pass(r, "mesh"); err != nil {
+						t.Fatal(err)
+					}
+				case "route change":
+					if reads, err := k.pass(r, "mesh"); reads != 0 || err != nil {
+						t.Fatalf("a route change made %d reads and returned %v", reads, err)
+					}
+				case "spoiled since read":
+					k.spoiled = "an emptied chain"
+				case "listing failed":
+					k.failListing = failure
+				case "gone since read":
+					k.fallback = nil
+				}
+				if r.fallbackState != c.state {
+					t.Fatalf("the pass recorded %q, want %q", r.fallbackState, c.state)
+				}
+				said := logged(t)
+				before, reads := k.fallback, k.reads
+				if err := r.withdraw(cause); err != nil || k.fallback != before || k.reads != reads {
+					t.Fatalf("withdrawal left %v with %d new reads and %v", k.fallback, k.reads-reads, err)
+				}
+				state := string(c.state)
+				if c.state == "" || c.state == FallbackNotHolding {
+					state = fmt.Sprintf("%q", state)
+				}
+				line := fmt.Sprintf(c.line, why) + fakeWhere + " state=" + state
+				if c.state == FallbackNotHolding {
+					line += fmt.Sprintf(" fault=%q", failure)
+				}
+				if c.line == unknownLine {
+					line += fmt.Sprintf(" err=%q", failure)
+				}
+				if strings.Count(said.String(), "level=WARN") != 1 || !strings.Contains(said.String(), line+"\n") {
+					t.Errorf("want one warning ending in %q:\n%s", line, said)
+				}
+			})
+		}
+	}
+}
+
+func TestFallbackRulesInheritedAfterACrash(t *testing.T) {
+	for _, next := range []string{"same mode", "uplink", "partial withdrawal"} {
+		t.Run(next, func(t *testing.T) {
+			r, k := recordedFallback(t, &ExitMode{Fallback: FallbackNone})
+			if err := r.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			var own, refusal Rule
+			for rule := range k.rules {
+				switch rule.Priority {
+				case priorityOwnPastMesh:
+					own = rule
+				case priorityRefused:
+					if rule.Family == FamilyIPv4 {
+						refusal = rule
+					}
+				}
+			}
+			if own.Family != FamilyIPv4 || refusal.Priority == 0 || !slices.Contains(thrown(k.snapshot()), own.To.Prefix) {
+				t.Fatalf("need an unsourced throw, 5445 and 5450 before the kill, got %v and %v", k.routes, k.rules)
+			}
+			inherited := maps.Clone(k.rules)
+			clear(k.routes)
+			clear(k.addrs)
+			table := r.table
+			if next == "uplink" {
+				table = table.WithMode(&ExitMode{Fallback: FallbackUplink})
+			}
+			from := len(k.taken())
+			replacement := newReconciler(table, r.rt, r.addresses, r.src, k)
+			if err := replacement.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			writes := k.taken()[from:]
+			if next == "uplink" {
+				if len(fallbackRules(k.fakeKernel)) != 0 || !slices.Equal(switchCalls(writes), []string{"delete switch"}) || k.fallback != nil {
+					t.Fatalf("uplink left %v and switch %v after %v", k.rules, k.fallback, writes)
+				}
+			} else if !maps.Equal(k.rules, inherited) || len(writes) != 0 || replacement.fallbackState != FallbackHolding {
+				t.Fatalf("the replacement did not adopt the rules and switch, got %v and %q after %v", k.rules, replacement.fallbackState, writes)
+			}
+			if next == "partial withdrawal" {
+				failed := errors.New("cannot delete rule")
+				k.failDel = map[Rule]error{own: failed}
+				if err := replacement.withdraw(context.Canceled); !errors.Is(err, failed) {
+					t.Fatalf("the withdrawal returned %v", err)
+				}
+				want := downRules(exitPassOverlay)
+				for rule := range inherited {
+					if rule.Family == own.Family && rule != refusal {
+						want = append(want, rule)
+					}
+				}
+				if !k.holds(want) {
+					t.Errorf("the failed delete of 5445 left %v, want %v", k.rules, want)
+				}
+				return
+			}
+			if err := replacement.withdraw(context.Canceled); err != nil || !k.holds(downRules(exitPassOverlay)) || k.fallback != nil {
+				t.Errorf("the stop left rules %v and switch %v with %v", k.rules, k.fallback, err)
+			}
+		})
+	}
+}
+
+type refusedKernel struct {
+	recordingSwitch
+	reading, release chan struct{}
+	before           *fallbackSets
+	from             int
+}
+
+func (k *refusedKernel) standSourced(*Reconciler, passNetwork) error {
+	return errors.New("sourced admission failed")
+}
+
+func (k *refusedKernel) readFallback(s fallbackSets) (fallbackRead, error) {
+	if k.reading != nil {
+		close(k.reading)
+		<-k.release
+		k.reading = nil
+	}
+	return k.fakeKernel.readFallback(s)
+}
+
+func (k *refusedKernel) withdrawSourcedAdmission(*Reconciler) (bool, error) {
+	k.before, k.from = k.fallback, len(k.taken())
+	return true, nil
+}
+
+func TestFallbackWithdrawalKeepsALateRepair(t *testing.T) {
+	for _, prior := range []string{"absent", "wrong sets", "as written"} {
+		for _, outcome := range []string{"repaired", "write failed", "readback failed"} {
+			if prior == "as written" && outcome != "repaired" {
+				continue
+			}
+			t.Run(prior+" "+outcome, func(t *testing.T) {
+				r, record := recordedFallback(t, &ExitMode{Fallback: FallbackNone})
+				if prior == "as written" {
+					if err := r.reconcile(); err != nil {
+						t.Fatal(err)
+					}
+				} else if prior == "wrong sets" {
+					record.fallback = &fallbackSets{}
+				}
+				original := record.fallback
+				from := len(record.taken())
+				reading, release := make(chan struct{}), make(chan struct{})
+				k := &refusedKernel{recordingSwitch: record, reading: reading, release: release}
+				table := r.table
+				table.Sourced = &Sourced{}
+				r = newReconciler(table, r.rt, r.addresses, r.src, k)
+				want, state := verifiedLine, FallbackHolding
+				switch outcome {
+				case "write failed":
+					k.failWrite = errors.New("switch refused")
+					want, state = unverifiedLine, FallbackNotHolding
+					if original == nil {
+						want = absentLine
+					}
+				case "readback failed":
+					k.spoiled = "an empty chain"
+					want, state = unverifiedLine, FallbackNotHolding
+				}
+				said := logged(t)
+				ctx, cancel := context.WithCancelCause(context.Background())
+				done := make(chan error, 1)
+				go func() { done <- r.Run(ctx) }()
+				select {
+				case <-reading:
+				case <-time.After(waitBudget):
+					cancel(nil)
+					close(release)
+					t.Fatal("the pass never reached the repair")
+				}
+				cancel(ErrStartRefused)
+				close(release)
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(waitBudget):
+					t.Fatal("the refused start never withdrew")
+				}
+				writes := k.taken()
+				var attempts []string
+				if prior != "as written" {
+					attempts = []string{"write switch"}
+				}
+				if r.FirstPassError() == nil || k.from < from || !slices.Equal(switchCalls(writes[from:k.from]), attempts) || !slices.Equal(switchCalls(writes[k.from:]), []string{"list switch"}) ||
+					(k.before != original) != (prior != "as written" && outcome != "write failed") || k.fallback != k.before || r.fallbackState != state || !strings.Contains(said.String(), fmt.Sprintf(want, refusedStop)) {
+					t.Errorf("the stop left %v over %v, verdict %q after %v:\n%s", k.fallback, k.before, r.fallbackState, writes, said)
+				}
+			})
+		}
+	}
+}
+
 // A Run the mesh's failure stops withdraws every route, address and rule of
 // its own but the down set and leaves the switch, warning once with the
 // switch's state, and the next Run reads the switch back as written and keeps

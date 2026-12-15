@@ -23,7 +23,7 @@ import (
 // downOverlay is the overlay of the down set's tests, a prefix of each family
 var downOverlay = prefixes(prefix("192.0.2.0/25"), prefix("3fff::/21"))
 
-// kernelWrite is one write the fake took: a route deleted, or a rule added or deleted
+// Rule and route entries record successes. Switch entries include failed attempts.
 type kernelWrite struct {
 	op    string
 	rule  Rule
@@ -132,6 +132,33 @@ func (k *recordingKernel) note(w kernelWrite) {
 	k.noted.Lock()
 	defer k.noted.Unlock()
 	k.writes = append(k.writes, w)
+}
+
+type recordingSwitch struct{ *recordingKernel }
+
+func (k recordingSwitch) writeFallback(s fallbackSets, remake bool) error {
+	k.note(kernelWrite{op: "write switch"})
+	return k.fakeKernel.writeFallback(s, remake)
+}
+
+func (k recordingSwitch) deleteFallback() error {
+	k.note(kernelWrite{op: "delete switch"})
+	return k.fakeKernel.deleteFallback()
+}
+
+func (k recordingSwitch) holdsFallback() (bool, error) {
+	k.note(kernelWrite{op: "list switch"})
+	return k.fakeKernel.holdsFallback()
+}
+
+func switchCalls(writes []kernelWrite) []string {
+	var calls []string
+	for _, w := range writes {
+		if strings.HasSuffix(w.op, " switch") {
+			calls = append(calls, w.op)
+		}
+	}
+	return calls
 }
 
 // taken is every write noted so far
@@ -283,6 +310,8 @@ func TestStopAddsTheDownSetBeforeAnyRouteOrRuleLeaves(t *testing.T) {
 		{"ranet3 down", func(r *Reconciler, _ context.CancelCauseFunc) { r.SetEnabled(false) }},
 		{"a clean stop", func(_ *Reconciler, cancel context.CancelCauseFunc) { cancel(nil) }},
 		{"a stop for a failed mesh", func(_ *Reconciler, cancel context.CancelCauseFunc) { cancel(ErrMeshFailed) }},
+		{"a restart", func(_ *Reconciler, cancel context.CancelCauseFunc) { cancel(ErrRestart) }},
+		{"a refused start", func(_ *Reconciler, cancel context.CancelCauseFunc) { cancel(ErrStartRefused) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, k := downHarness(t)
@@ -296,7 +325,7 @@ func TestStopAddsTheDownSetBeforeAnyRouteOrRuleLeaves(t *testing.T) {
 			}
 		})
 		for _, failing := range downRules(downOverlay) {
-			t.Run(fmt.Sprintf("%s whose add of %s fails", c.name, failing), func(t *testing.T) { stopWhoseAddFails(t, failing, c.name) })
+			t.Run(fmt.Sprintf("%s whose add of %s fails", c.name, failing), func(t *testing.T) { stopWhoseAddFails(t, failing, c.stop) })
 		}
 	}
 }
@@ -569,11 +598,7 @@ func TestWithdrawOrderTakesTheRulesThatLookMainUpAheadOf5110(t *testing.T) {
 	}
 }
 
-// stopWhoseAddFails is a stop of the kind stop names whose add of failing fails. It keeps the routes and rules of failing's family
-// as a kill leaves them and withdraws the other's, and says so: a down records the error with the other family's prefix held and
-// adds the rule again on its retry, and a clean stop and a stop for a failed mesh return it, leaving that family as the last pass
-// left it.
-func stopWhoseAddFails(t *testing.T, failing Rule, stop string) {
+func stopWhoseAddFails(t *testing.T, failing Rule, stop func(*Reconciler, context.CancelCauseFunc)) {
 	t.Helper()
 	r, k := downHarness(t)
 	ctx, cancel := context.WithCancelCause(context.Background())
@@ -616,10 +641,8 @@ func stopWhoseAddFails(t *testing.T, failing Rule, stop string) {
 		}
 		return others == 0 && maps.Equal(gotRules, wantRules) && slices.Equal(gotRoutes, wantRoutes) && len(k.snapshot()) == len(wantRoutes)
 	}
-	var err error
-	switch stop {
-	case "ranet3 down":
-		r.SetEnabled(false)
+	stop(r, cancel)
+	if !r.enabled.Load() {
 		waitFor(t, func() bool { return leftAsKilled() && r.Stats().Err != "" })
 		stats := r.Stats()
 		if stats.Held != 1 || !strings.Contains(stats.Err, leftText(failing.Family)) || !strings.Contains(stats.Err, "netlink says no") {
@@ -632,11 +655,8 @@ func stopWhoseAddFails(t *testing.T, failing Rule, stop string) {
 			return k.holds(downRules(downOverlay)) && len(k.snapshot()) == 0 && r.Stats().Err == "" && r.Stats().Held == 2
 		})
 		return
-	case "a clean stop":
-		cancel(nil)
-	default:
-		cancel(ErrMeshFailed)
 	}
+	var err error
 	select {
 	case err = <-done:
 		done <- err
@@ -2258,6 +2278,8 @@ func TestStopLeavesNoPairAtAPrefixACarveOutEquals(t *testing.T) {
 		{"ranet3 down", func(r *Reconciler, _ context.CancelCauseFunc) { r.SetEnabled(false) }},
 		{"a clean stop", func(_ *Reconciler, cancel context.CancelCauseFunc) { cancel(nil) }},
 		{"a stop for a failed mesh", func(_ *Reconciler, cancel context.CancelCauseFunc) { cancel(ErrMeshFailed) }},
+		{"a restart", func(_ *Reconciler, cancel context.CancelCauseFunc) { cancel(ErrRestart) }},
+		{"a refused start", func(_ *Reconciler, cancel context.CancelCauseFunc) { cancel(ErrStartRefused) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, k, _ := carvedHarness(t, downTable())

@@ -7,6 +7,7 @@ package kernel
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"maps"
@@ -22,6 +23,61 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/pbt"
 	"ranet3.com/pkgs/ranet3/schema"
 )
+
+func TestFallbackWithdrawalByCause(t *testing.T) {
+	// The columns are an enabled refusal, a stopped refusal and an uplink.
+	policy := []struct {
+		cause error
+		keep  [3]bool
+	}{
+		{context.Canceled, [3]bool{}},
+		{ErrRestart, [3]bool{true, false, false}},
+		{ErrMeshFailed, [3]bool{true, true, false}},
+		{ErrStartRefused, [3]bool{true, false, false}},
+	}
+	said := logged(t)
+	pbt.Check(t, func(ht *hegel.T) {
+		row := policy[hegel.Draw(ht, pbt.Spanning(0, len(policy)-1))]
+		column := hegel.Draw(ht, pbt.Spanning(0, 2))
+		mode := &ExitMode{Fallback: FallbackNone}
+		if column == 2 {
+			mode.Fallback = FallbackUplink
+		}
+		r, k := recordedFallback(t, mode)
+		r.enabled.Store(column != 1)
+		r.fallbackClear = hegel.Draw(ht, hegel.Booleans())
+		r.fallbackState = hegel.Draw(ht, hegel.SampledFrom([]FallbackState{"", FallbackNotHolding, FallbackHolding, FallbackPassing}))
+		standing := hegel.Draw(ht, pbt.Spanning(0, 3))
+		switch standing {
+		case 1, 2:
+			k.fallback = &fallbackSets{tun: r.rt.Interface}
+			if standing == 2 {
+				k.spoiled = "another writer changed a set"
+			}
+		case 3:
+			k.fallback = &fallbackSets{}
+			k.spoiled = "one chain"
+		}
+		var want []string
+		left := k.fallback
+		verified := false
+		switch {
+		case r.fallbackClear:
+		case row.keep[column]:
+			want = []string{"list switch"}
+			verified = left != nil && row.cause != ErrMeshFailed && slices.Contains([]FallbackState{FallbackHolding, FallbackPassing}, r.fallbackState)
+		default:
+			want, left = []string{"delete switch"}, nil
+		}
+		said.Reset()
+		if err := r.withdraw(row.cause); err != nil {
+			ht.Fatal(err)
+		}
+		if calls := switchCalls(k.taken()); !slices.Equal(calls, want) || k.fallback != left || strings.Contains(said.String(), "last recorded as read back as written") != verified {
+			ht.Fatalf("stop for %v under policy %d made %v, want %v, switch kept %v, want %v, verified %v:\n%s", row.cause, column, calls, want, k.fallback != nil, left != nil, verified, said)
+		}
+	})
+}
 
 // switchPacket is one packet at a chain's hook as the chain reads it
 type switchPacket struct {

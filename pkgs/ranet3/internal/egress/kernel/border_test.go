@@ -1840,7 +1840,7 @@ func TestBorderLogsItsStopAtInfo(t *testing.T) {
 // A filter stopped for the mesh's failure reports itself not ready and leaves
 // its chains and sets, and one stopped for any other cause withdraws them
 func TestBorderLeavesItsTableOnlyWhenStoppedForTheMeshsFailure(t *testing.T) {
-	for _, cause := range []error{meshkernel.ErrMeshFailed, fmt.Errorf("stop: %w", meshkernel.ErrMeshFailed), nil, errors.New("another cause")} {
+	for _, cause := range []error{meshkernel.ErrMeshFailed, fmt.Errorf("stop: %w", meshkernel.ErrMeshFailed), meshkernel.ErrRestart, meshkernel.ErrStartRefused, nil, errors.New("another cause")} {
 		bus := events.New()
 		be := &fakeBorder{}
 		f, err := startBorderFilter(overlay(t), borderRuntime(bus), be)

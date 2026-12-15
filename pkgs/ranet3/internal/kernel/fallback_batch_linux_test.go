@@ -70,6 +70,48 @@ func TestFallbackBatchKeepsItsBytes(t *testing.T) {
 	}
 }
 
+func checkTakeoverBatch(t *testing.T, sets fallbackSets, stale nftables.Contents, dormant bool) {
+	t.Helper()
+	whole, err := fallbackBatch(sets, nftables.Contents{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dormant {
+		whole[0] = nftables.AdoptTable(unix.NFPROTO_INET, nftables.Table)
+	}
+	var deletes []nftables.Request
+	for _, chain := range stale.Chains {
+		deletes = append(deletes, chain.Delete(unix.NFPROTO_INET))
+	}
+	for _, set := range stale.Sets {
+		deletes = append(deletes, set.Delete(unix.NFPROTO_INET))
+	}
+	batch, err := fallbackBatch(sets, stale, dormant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var removed, kept []nftables.Request
+	for _, req := range batch {
+		switch req.Kind {
+		case nftables.Command(unix.NFT_MSG_DELCHAIN), nftables.Command(unix.NFT_MSG_DELSET):
+			removed = append(removed, req)
+		default:
+			kept = append(kept, req)
+		}
+	}
+	if !reflect.DeepEqual(removed, deletes) || !reflect.DeepEqual(kept, whole) {
+		t.Fatalf("takeover of %+v sent %d deletes and %d other requests, want the stale objects and the whole switch in one batch", stale, len(removed), len(kept))
+	}
+}
+
+func TestFallbackTakeoverBatch(t *testing.T) {
+	for _, stale := range []nftables.Contents{{}, {Chains: fallbackChains[:1]}, {Sets: fallbackNamed[:1]}, {Chains: fallbackChains, Sets: fallbackNamed}} {
+		for _, dormant := range []bool{false, true} {
+			checkTakeoverBatch(t, fallbackSample, stale, dormant)
+		}
+	}
+}
+
 // A switch listing a hundred services of each protocol is written in one
 // transaction, each line's text within the 128 bytes of the comment the
 // readback knows it by

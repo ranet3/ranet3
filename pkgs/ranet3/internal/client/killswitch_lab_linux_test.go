@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -600,6 +601,151 @@ func (lab *switchLab) restart(t *testing.T) {
 	case <-lab.d.routes.FirstPass():
 	case <-time.After(convergeBudget):
 		t.Fatalf("the node's first pass did not end within %s", convergeBudget)
+	}
+}
+
+func (lab *switchLab) replacement(t *testing.T, table kernel.Table, prepare func(*kernel.Runtime)) {
+	t.Helper()
+	lab.d = startExitDaemonUnder(t, lab.leaf, &table, prepare)
+	select {
+	case <-lab.d.routes.FirstPass():
+	case <-time.After(convergeBudget):
+		t.Fatal("the replacement did not finish its first pass")
+	}
+}
+
+func (lab *switchLab) readSwitch(t *testing.T) kernel.FallbackDebug {
+	t.Helper()
+	var held kernel.FallbackDebug
+	if err := lab.leaf.Do(func() (err error) { held, err = kernel.ReadFallback(); return err }); err != nil {
+		t.Fatal(err)
+	}
+	for i, line := range held.Rules {
+		if line.Packets != 0 {
+			t.Logf("%s counted %d packets", line.Chain, line.Packets)
+		}
+		held.Rules[i].Packets, held.Rules[i].Bytes = 0, 0
+	}
+	return held
+}
+
+func (lab *switchLab) restartProbes(t *testing.T, held bool) {
+	t.Helper()
+	first := lab.probe
+	if err := lab.leaf.Do(func() error {
+		for _, family := range []int{4, 6} {
+			for _, mark := range []uint32{0, schema.UnderlayMark} {
+				lab.probe++
+				p := rulesProbe{destination: switchAt(family).internet, socket: rulesUnbound, mark: mark}
+				fd, result, err := rulesSend(p, "udp", lab.probe)
+				if fd >= 0 {
+					_ = unix.Close(fd)
+				}
+				if err != nil || (mark != 0 || !held) && result != rulesSent {
+					return fmt.Errorf("send %d was %s with %v", lab.probe, result, err)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seen := rulesDrain(lab.farCapture)
+	for i := first + 1; i <= lab.probe; i++ {
+		if _, ok := seen[rulesKey{"udp", i}]; ok != (!held || (i-first)%2 == 0) {
+			t.Errorf("the uplink saw probe %d of (%d, %d] %v with switch held %v", i, first, lab.probe, ok, held)
+		}
+	}
+}
+
+// The first network read of a pass sees more sources than the build did.
+func exceedSourcedCapacity(rt *kernel.Runtime) {
+	network := rt.Network
+	started := false
+	rt.Sessions = func() int { started = true; return 1 }
+	rt.Network = func() kernel.NetworkState {
+		n := network()
+		if started {
+			link := kernel.Link{Name: rulesUplink}
+			address := switchOwn[6].Addr()
+			for range 17 {
+				address = address.Next()
+				link.Prefixes = append(link.Prefixes, netip.PrefixFrom(address, address.BitLen()))
+			}
+			n.IPv6.Links = append(slices.Clone(n.IPv6.Links), link)
+		}
+		return n
+	}
+}
+
+func TestTUNKillSwitchAcrossRestart(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("creating a tun needs root on linux")
+	}
+	for _, via := range []bool{false, true} {
+		for _, change := range []string{"unchanged", "other sets", "uplink"} {
+			t.Run(fmt.Sprintf("via %v %s", via, change), func(t *testing.T) {
+				lab := newSwitchLab(t)
+				lab.d.stop()
+				lab.restartProbes(t, false)
+				mode := kernel.ExitMode{Fallback: kernel.FallbackNone}
+				table := *lab.d.node.config().Cap.Table
+				if via {
+					mode.Via = []schema.Addr{schema.AddrFrom(switchSID)}
+					table = table.WithPathSource(rulesHost[6].own.Addr())
+				}
+				held := change != "uplink"
+				if !held {
+					mode.Fallback = kernel.FallbackUplink
+				}
+				table = table.WithMode(&mode)
+				lab.replacement(t, table, nil)
+				check := func() kernel.FallbackDebug {
+					state := lab.switchStatus()
+					if held && state != string(kernel.FallbackHolding) || !held && state != "off" {
+						t.Fatalf("the replacement reported %s", state)
+					}
+					read := lab.readSwitch(t)
+					if read.Held != held {
+						t.Fatalf("switch present %v, want %v", read.Held, held)
+					}
+					return read
+				}
+				before := check()
+				lab.restartProbes(t, held)
+				start := lab.probe
+				lab.d.stopFor(kernel.ErrRestart)
+				if !reflect.DeepEqual(lab.readSwitch(t), before) {
+					t.Fatal("the restart changed the switch")
+				}
+				lab.restartProbes(t, held)
+				if held {
+					refused := table
+					refused.Sourced = &kernel.Sourced{To: []schema.Prefix{schema.PrefixFrom(exitLabHost[6].subnet)}}
+					lab.replacement(t, refused, exceedSourcedCapacity)
+					if err := lab.d.routes.FirstPassError(); err == nil {
+						t.Fatal("the first pass accepted the additional sources")
+					}
+					lab.d.stopFor(kernel.ErrStartRefused)
+					if !reflect.DeepEqual(lab.readSwitch(t), before) {
+						t.Fatal("the refused start changed the switch")
+					}
+					lab.restartProbes(t, true)
+				}
+				if change == "other sets" {
+					mode.Inbound = []string{"7100/udp"}
+					table = table.WithMode(&mode)
+				}
+				lab.replacement(t, table, nil)
+				after := check()
+				if reflect.DeepEqual(before.Sets, after.Sets) != (change != "other sets") || lab.probe <= start {
+					t.Fatalf("the replacement took sets %v over %v across %d attempts", after.Sets, before.Sets, lab.probe-start)
+				}
+				lab.restartProbes(t, held)
+				lab.cleanStop(t)
+				lab.restartProbes(t, false)
+			})
+		}
 	}
 }
 

@@ -176,7 +176,15 @@ type exitDaemon struct {
 // startExitDaemon starts the rules lab's node in the leaf's namespace and its reconciler in mode off, a session counting as live throughout
 func startExitDaemon(t *testing.T, leaf *netnstest.Thread) *exitDaemon {
 	t.Helper()
+	return startExitDaemonUnder(t, leaf, nil, nil)
+}
+
+func startExitDaemonUnder(t *testing.T, leaf *netnstest.Thread, table *kernel.Table, prepare func(*kernel.Runtime)) *exitDaemon {
+	t.Helper()
 	cfg := rulesConfig(t)
+	if table == nil {
+		table = cfg.ReconcilerTable()
+	}
 	d := &exitDaemon{}
 	if err := leaf.Do(func() (err error) {
 		d.node, err = New(cfg, t.TempDir(), events.New())
@@ -194,7 +202,10 @@ func startExitDaemon(t *testing.T, leaf *netnstest.Thread) *exitDaemon {
 	if err := leaf.Do(func() (err error) {
 		rt := d.node.KernelRuntime()
 		rt.Sessions = func() int { return 1 }
-		d.routes, err = kernel.New(*cfg.ReconcilerTable(), rt, d.node.Mesh.Routes)
+		if prepare != nil {
+			prepare(&rt)
+		}
+		d.routes, err = kernel.New(*table, rt, d.node.Mesh.Routes)
 		return err
 	}); err != nil {
 		t.Fatalf("build the reconciler: %v", err)
