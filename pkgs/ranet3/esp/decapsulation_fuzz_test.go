@@ -6,6 +6,7 @@ package esp
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 	"testing"
 )
 
@@ -50,7 +51,8 @@ func FuzzDecapsulation(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		results := in.AuthenticateBatchInPlace([][]byte{bytes.Clone(data)}, nil)
+		// without the room a copy may have behind it, reading past its end panics
+		results := in.AuthenticateBatchInPlace([][]byte{slices.Clip(bytes.Clone(data))}, nil)
 		malformed := false
 		if results[0].Err == nil {
 			raw := results[0].plain

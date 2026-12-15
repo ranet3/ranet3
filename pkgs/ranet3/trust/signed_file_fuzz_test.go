@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -81,6 +82,8 @@ func FuzzSignedFile(f *testing.F) {
 		if len(data) > 4096 {
 			return
 		}
+		// without the room go leaves behind an input, reading past its end panics
+		data = slices.Clip(data)
 		verified, err := VerifySignedFile(data, keys)
 		if err != nil {
 			if !reflect.DeepEqual(verified, Verified{}) {

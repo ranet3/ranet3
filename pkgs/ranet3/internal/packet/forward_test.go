@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 )
@@ -74,6 +75,8 @@ func FuzzHeaderValid(f *testing.F) {
 		f.Add(at(8, func(raw []byte) { binary.BigEndian.PutUint16(raw[2:], uint16(total)); resum(raw) }))
 	}
 	f.Fuzz(func(t *testing.T, b []byte) {
+		// without the room go leaves behind an input, reading past its end panics
+		b = slices.Clip(b)
 		if got, want := HeaderValid(b), fiveTests(b); got != want {
 			t.Fatalf("HeaderValid(% x) is %t, RFC 1812's tests say %t", b, got, want)
 		}

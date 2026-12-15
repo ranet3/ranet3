@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 )
 
@@ -57,6 +58,8 @@ func FuzzBabelPacket(f *testing.F) {
 		if len(wire) > 1500-ipv6HeaderLen-udpHeaderLen {
 			return
 		}
+		// without the room go leaves behind an input, reading past its end panics
+		wire = slices.Clip(wire)
 		tlvs, err := DecodePacket(wire)
 		if err != nil {
 			if tlvs != nil {

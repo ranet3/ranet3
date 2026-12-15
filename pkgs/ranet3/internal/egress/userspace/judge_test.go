@@ -7,6 +7,7 @@ package userspace
 
 import (
 	"net/netip"
+	"slices"
 	"testing"
 
 	"gvisor.dev/gvisor/pkg/tcpip/header"
@@ -43,6 +44,8 @@ func FuzzJudge(f *testing.F) {
 		}
 	}
 	f.Fuzz(func(t *testing.T, raw []byte) {
+		// without the room go leaves behind an input, reading past its end panics
+		raw = slices.Clip(raw)
 		j := judge(raw, heldByHost)
 		if j.act == drop {
 			return
