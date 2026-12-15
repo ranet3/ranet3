@@ -232,7 +232,7 @@ func newOn(clock tcpip.Clock, cfg egress.Egress, rt Runtime) (*Exit, error) {
 	x.Shell = egress.NewShell(&x.rt.Hooks)
 	started := time.Now()
 	x.reportClock = func() int64 { return int64(time.Since(started)) }
-	x.pump = &pump{link: x.link, unlaid: func() { x.counts.unlaid.Add(1) }}
+	x.pump = newPump(x.link, func() { x.counts.unlaid.Add(1) })
 	x.timeWait = newTimeWait(rt.Limits.TimeWait)
 	x.link.timeWait = x.timeWait
 	x.flows = newFlows(cfg.SourceLimit(), rt.Limits.Flows)
