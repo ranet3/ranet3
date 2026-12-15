@@ -18,6 +18,7 @@
   # kernel turns on the route reconciler, so the routes babel learns from BIRD
   # have to reach a real kernel table rather than only the in-process trie.
   kernel ? false,
+  restart ? false,
   # segments steers one destination through a segment routing header that the
   # gateway's own kernel decapsulates, so this tree's encapsulation is checked
   # against the implementation it has to interoperate with rather than against
@@ -469,6 +470,136 @@ let
       };
     };
   # what each program beside ranet3 adds to the client, at its defaults
+  restartProbe = pkgs.writeScriptBin "restart-probe" ''
+    #!${pkgs.python3}/bin/python3
+    import os
+    import socket
+    import sys
+    import time
+
+    def record(path, *fields):
+        with open(path + '.new', 'w') as stream:
+            print(*fields, file=stream)
+        os.replace(path + '.new', path)
+
+    destination = '${meshExitV4}'
+    port = 42000
+
+    def payload(packet):
+        if len(packet) < 20 or packet[0] >> 4 != 4 or packet[9] != 17 or packet[16:20] != socket.inet_aton(destination):
+            return b""
+        header = 4 * (packet[0] & 15)
+        total = int.from_bytes(packet[2:4], 'big')
+        if header < 20 or not header + 8 <= total <= len(packet) or int.from_bytes(packet[6:8], 'big') & 0x3fff:
+            return b""
+        # A short IPv4 packet can have Ethernet padding after its last byte.
+        udp = packet[header:total]
+        length = int.from_bytes(udp[4:6], 'big')
+        if int.from_bytes(udp[2:4], 'big') != port or not 8 <= length <= len(udp):
+            return b""
+        return udp[8:length]
+
+    if sys.argv[1] == 'receive':
+        capture = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(0x0800))
+        capture.bind(('eth1', 0x0800))
+        with open('/run/received', 'w', buffering=1) as received, open('/run/allowed', 'w', buffering=1) as allowed:
+            while True:
+                data = payload(capture.recv(65535))
+                if data.startswith(b'allowed '):
+                    print(int(data.split()[1]), file=allowed)
+                elif data.startswith(b'ordinary '):
+                    print(int(data.split()[1]), file=received)
+    else:
+        ordinary = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        allowed = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        allowed.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, 0x72)
+        target = (destination, port)
+        number = 0
+        while True:
+            number += 1
+            failure = 0
+            try:
+                ordinary.sendto(f'ordinary {number}'.encode(), target)
+            except OSError as err:
+                failure = err.errno
+            try:
+                allowed.sendto(f'allowed {number}'.encode(), target)
+            except OSError:
+                pass
+            record('/run/attempt', number, failure)
+            time.sleep(0.02)
+  '';
+
+  restartClient =
+    { nodes, ... }:
+    {
+      networking.defaultGateway = {
+        address = underlayAddress nodes.gateway "ip4";
+        interface = "eth1";
+      };
+      environment.systemPackages = [ restartProbe ];
+      systemd.services = {
+        cycle.serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${pkgs.coreutils}/bin/true";
+        };
+        ranet3 = {
+          wantedBy = lib.mkForce [ ];
+          partOf = [ "cycle.service" ];
+          unitConfig.StartLimitIntervalSec = lib.mkDefault 0;
+          # MainPID and ExecMainStatus can already belong to the replacement.
+          serviceConfig.ExecStopPost = pkgs.writeShellScript "end-of-invocation" ''
+            echo "main ended $EXIT_CODE $EXIT_STATUS $SERVICE_RESULT"
+            for i in {1..150}; do
+              test -e /run/hold-stop || exit 0
+              ${pkgs.coreutils}/bin/sleep 0.1
+            done
+            echo 'stop not released' >&2
+            exit 1
+          '';
+        };
+      };
+      specialisation =
+        lib.genAttrs
+          [
+            "kept"
+            "changed"
+            "limit"
+            "once"
+            "invalid"
+            "refused"
+            "direct"
+          ]
+          (name: {
+            configuration = {
+              systemd.services.ranet3 = {
+                environment.START_CASE = name;
+                unitConfig = lib.mkIf (name == "limit") {
+                  StartLimitIntervalSec = "1h";
+                  StartLimitBurst = 1;
+                };
+                serviceConfig = lib.optionalAttrs (name == "once") { Restart = lib.mkForce "no"; };
+              };
+              networking.ranet3.settings.cap = lib.mkIf (name != "direct") {
+                table = {
+                  id = kernelTable;
+                  proto = kernelProtocol;
+                  addresses = [
+                    "${clientTunnel}/128"
+                    "${clientTunnelV4}/32"
+                  ];
+                  sourced = lib.mkIf (name == "refused") { to = [ "${meshExitV6}/128" ]; };
+                };
+                exit = {
+                  fallback = if name == "invalid" then "invalid" else "none";
+                  inbound = lib.mkIf (name == "changed") [ "7100/udp" ];
+                };
+              };
+            };
+          });
+    };
+
   besideClient = {
     docker = {
       # main's default, which the catch-all under cap.exit has to come ahead of, as on a deployed host
@@ -573,6 +704,8 @@ testers.runNixOSTest {
       "ranet3-egress-none"
     else if egressSegment then
       "ranet3-egress-segment"
+    else if restart then
+      "ranet3-restart"
     else if kernel then
       "ranet3-kernel"
     else if segments then
@@ -619,7 +752,8 @@ testers.runNixOSTest {
           ]
           # A capture is the only thing that tells a packet that never arrived
           # from one the far end refused.
-          ++ pkgs.lib.optionals (segments || exitArm) [ tcpdump ];
+          ++ pkgs.lib.optionals (segments || exitArm) [ tcpdump ]
+          ++ lib.optional restart restartProbe;
 
         environment.etc = {
           "swanctl/private/org-key.pem".source = ../../fixtures/org-key.pem;
@@ -900,7 +1034,8 @@ testers.runNixOSTest {
           common
           inputs.self.nixosModules.ranet3
         ]
-        ++ lib.optional (beside != null) besideClient.${beside};
+        ++ lib.optional (beside != null) besideClient.${beside}
+        ++ lib.optional restart restartClient;
 
         boot.kernelModules = [ "tun" ];
 
@@ -996,7 +1131,7 @@ testers.runNixOSTest {
           ];
 
         systemd.network = {
-          netdevs."20-${clientDevice}" = {
+          netdevs."20-${clientDevice}" = lib.mkIf (!restart) {
             netdevConfig = {
               Name = clientDevice;
               Kind = "tun";
@@ -1015,7 +1150,7 @@ testers.runNixOSTest {
             # reaches through the segment alone, by its rule.
             addresses = [ { Address = "${clientBehind}/128"; } ];
           };
-          networks."40-${clientDevice}" = {
+          networks."40-${clientDevice}" = lib.mkIf (!restart) {
             matchConfig.Name = clientDevice;
             linkConfig = {
               MTUBytes = 1400;
@@ -1083,7 +1218,7 @@ testers.runNixOSTest {
             # egress segment's allow list
             # and beside another program the reconciler holds each overlay prefix and looks up an address of it
             # and a class of none needs it to tell the mesh's node addresses from the LANs other nodes advertise
-            overlay = pkgs.lib.mkIf (segments || beside != null || none) [
+            overlay = pkgs.lib.mkIf (segments || beside != null || none || restart) [
               "fd00:88::/32"
               "fd00:99::/32"
               "10.88.0.0/16"
@@ -1094,6 +1229,7 @@ testers.runNixOSTest {
                 "${clientTunnel}/128"
                 "${clientTunnelV4}/32"
               ]
+              ++ lib.optional restart exitNetV4
               ++ pkgs.lib.optionals segments [
                 "${clientSID}/128"
                 "${clientBehind}/128"
@@ -1265,7 +1401,7 @@ testers.runNixOSTest {
         client_device = "${clientDevice}"
 
         def journal_after(machine, unit):
-            output = machine.succeed(f"journalctl -u {unit} -n 1 --show-cursor --no-pager")
+            output = machine.succeed(f"journalctl -u {unit} -n 1 --show-cursor --no-pager", timeout=timeout)
             cursor = output.rsplit("-- cursor: ", 1)[1].strip()
             return f"journalctl -u {unit} --after-cursor='{cursor}' --no-pager"
 
@@ -2803,6 +2939,312 @@ testers.runNixOSTest {
             print(client.execute("ranet3 debug events --kind ike")[1])
       '';
 
+      restartScript = ''
+        import errno
+        import json
+
+        unit = 'ranet3.service'
+        switch_path = '${nodes.client.system.build.toplevel}/specialisation'
+        names = {'fallback', 'output', 'routed'}
+
+        def check_probe(machine, service, role):
+            code, state = machine.execute(f'systemctl is-active {service}', timeout=timeout)
+            if code:
+                log = machine.succeed(f'journalctl -b -u {service} -o cat --no-pager', timeout=timeout)
+                raise AssertionError(f'packet {role} is {state.strip()}\n{log}')
+
+        def check_receiver():
+            check_probe(gateway, 'receipts.service', 'receiver')
+
+        def check_sender():
+            check_probe(client, 'attempts.service', 'sender')
+
+        def until(what, read, *, sending=True):
+            deadline = time.monotonic() + timeout.total_seconds()
+            while time.monotonic() < deadline:
+                check_receiver()
+                if sending:
+                    check_sender()
+                value = read()
+                if value:
+                    return value
+                time.sleep(0.1)
+            raise AssertionError(f'timed out waiting for {what}')
+
+        def show(key):
+            return client.succeed(f'systemctl show -P {key} {unit}', timeout=timeout).strip()
+
+        def activate(name):
+            return f'{switch_path}/{name}/bin/switch-to-configuration test'
+
+        def running(previous=None):
+            fields = client.succeed(f'systemctl show -p InvocationID -p MainPID -p SubState {unit}', timeout=timeout)
+            props = dict(line.split('=', 1) for line in fields.splitlines())
+            invocation, pid = props['InvocationID'], int(props['MainPID'])
+            if invocation and invocation != previous and pid > 0 and props['SubState'] == 'running':
+                return invocation, pid
+            return None
+
+        def journal(invocation):
+            return client.succeed(f'journalctl _SYSTEMD_INVOCATION_ID={invocation} -o cat --no-pager', timeout=timeout)
+
+        def ended(old, expected):
+            invocation, pid = old
+            def result():
+                lines = journal(invocation)
+                match = re.search(r'^main ended (\S+) (\S+) (\S+)$', lines, re.M)
+                if match:
+                    print(invocation, pid, match.groups())
+                    status = match[1], match[2]
+                    assert status in expected, (status, expected, lines)
+                    if status == ('exited', '75'):
+                        assert 'after the stop for a restart' in lines, lines
+                    return status
+                return None
+            return until(f'the outgoing main process of {invocation} to end', result)
+
+        def status():
+            code, body = client.execute('ranet3 status --json', timeout=timeout)
+            return json.loads(body) if code == 0 else None
+
+        def ready(old=None, direct=False):
+            process = until('the new running invocation', lambda: running(old[0] if old else None))
+            print('replacement', process)
+            until('the replacement to answer status', status)
+            if not direct:
+                def completed():
+                    record = (status() or {}).get('kernel', {})
+                    if record.get('pass_at') and not record.get('starting'):
+                        return record
+                    return None
+                record = until('a completed pass of the replacement', completed)
+            mark = attempt()[0]
+            assert running() == process and show('Result') == 'success', process
+            if not direct:
+                switch = record['exit']['fallback']
+                print('pass', record['pass_at'], 'drops', switch.get('dropped'))
+                assert switch['state'] in ('holding', 'passing'), record
+                assert chains() == names
+            return mark
+
+        def attempt():
+            number, error = client.succeed('cat /run/attempt', timeout=timeout).split()
+            return int(number), int(error)
+
+        def last_received(path):
+            return int(gateway.succeed(f'tail -1 /run/{path}', timeout=timeout).strip() or '0')
+
+        def reaches():
+            before = attempt()[0]
+            until('ordinary packets on the uplink', lambda: last_received('received') > before)
+
+        def held(first, last=None, refused=False):
+            if last is None:
+                until('an attempt after the request', lambda: attempt()[0] > first)
+                last = attempt()[0]
+            assert last > first, (first, last)
+            end = int(last)
+            until('a permitted packet past the end mark', lambda: last_received('allowed') > end)
+            def numbers(path):
+                return [int(n) for n in gateway.succeed(f'cat /run/{path}', timeout=timeout).split() if first < int(n) <= end]
+            assert numbers('allowed'), (first, last)
+            escaped = numbers('received')
+            assert not escaped, (first, last, escaped)
+            if refused:
+                assert attempt()[1] == errno.ENETUNREACH, attempt()
+            print('no ordinary packets captured from', first + 1, 'through', last)
+
+        def chains():
+            table = json.loads(client.succeed('nft -j list chains inet', timeout=timeout))
+            return {c['name'] for item in table['nftables'] if (c := item.get('chain')) and c['table'] == 'ranet3'} & names
+
+        def rules():
+            # iproute2 7.3 lists every rule even when rule show names a protocol
+            return sorted((family, line) for family in ('-4', '-6') for line in client.succeed(
+                f'ip {family} rule show', timeout=timeout).splitlines() if line.endswith(f' proto {kernel_protocol}'))
+
+        def priorities(listing):
+            return {int(line.split(':', 1)[0]) for family, line in listing}
+
+        def down():
+            actual = rules()
+            for family in ('-4', '-6'):
+                found = sorted(int(line.split(':', 1)[0]) for f, line in actual if f == family)
+                assert found == [32764, 32764, 32765, 32765], actual
+            assert not chains()
+            reaches()
+            return actual
+
+        def stop():
+            old = running()
+            client.succeed(f'systemctl stop {unit}', timeout=timeout)
+            ended(old, [('exited', '0')])
+            assert show('ActiveState') == 'inactive'
+            return down()
+
+        def start_unit():
+            # systemd refuses reset-failed for a unit it has not loaded
+            if show('ActiveState') == 'failed':
+                client.succeed(f'systemctl reset-failed {unit}', timeout=timeout)
+            client.succeed(f'systemctl start {unit}', timeout=timeout)
+
+        def start(name):
+            client.succeed(activate(name), timeout=timeout)
+            start_unit()
+            ready()
+
+        def replace(command, killed=False, automatic=False):
+            old = running()
+            count = int(show('NRestarts'))
+            first = attempt()[0]
+            client.succeed(command, timeout=timeout)
+            ended(old, [('killed', 'KILL')] if killed else [('exited', '75')])
+            held(first, ready(old))
+            if automatic:
+                assert int(show('NRestarts')) == count + 1
+
+        def blocked(old, listing):
+            before = attempt()[0]
+            assert not running() and chains() == names and rules() == listing, (old, rules())
+            client.succeed(f'systemctl stop {unit}', timeout=timeout)
+            assert not running() and chains() == names and rules() == listing, rules()
+            held(before)
+
+        def release_chains():
+            for name in ('routed', 'fallback', 'output'):
+                client.succeed(f'nft delete chain inet ranet3 {name}', timeout=timeout)
+            assert not chains()
+
+        def flush():
+            for family in ('-4', '-6'):
+                client.succeed(f'ip {family} rule flush protocol {kernel_protocol}', timeout=timeout)
+            assert not rules()
+            reaches()
+
+        def recover(first, old):
+            start_unit()
+            held(first, ready(old))
+            stop()
+
+        client.wait_until_succeeds('ip route get ${meshExitV4} | grep -F "dev eth1"', timeout=timeout)
+        gateway.wait_for_unit('systemd-networkd-wait-online.service', timeout=timeout)
+        for key, want in [('RestartKillSignal', '12'), ('RestartForceExitStatus', '75'), ('SuccessExitStatus', '75')]:
+            assert show(key) == want, (key, show(key))
+        client.succeed('systemctl start cycle.service', timeout=timeout)
+        gateway.succeed('systemd-run --unit=receipts ${restartProbe}/bin/restart-probe receive', timeout=timeout)
+        until('the receiver to open both files', lambda: gateway.execute(
+            'test -f /run/received && test -f /run/allowed', timeout=timeout)[0] == 0, sending=False)
+        client.succeed('systemd-run --unit=attempts ${restartProbe}/bin/restart-probe send', timeout=timeout)
+        until('the first send', lambda: client.execute('test -f /run/attempt', timeout=timeout)[0] == 0)
+        reaches()
+        start('kept')
+        stopped_rules = stop()
+        client.succeed(f'systemctl start {unit}', timeout=timeout)
+        ready()
+        for command in [f'systemctl restart {unit}', f'systemctl try-restart {unit}', 'systemctl restart cycle.service']:
+            replace(command)
+        ports = 'nft list set inet ranet3 udpports'
+        assert '7100' not in client.succeed(ports, timeout=timeout)
+        replace(activate('changed'))
+        assert '7100' in client.succeed(ports, timeout=timeout)
+        replace(f'systemctl kill -s USR2 {unit}', automatic=True)
+        replace(f'systemctl kill -s KILL {unit}', killed=True, automatic=True)
+
+        # Keep the restart job open until the stop job replaces it.
+        old = running()
+        first = attempt()[0]
+        client.succeed('touch /run/hold-stop', f'systemctl restart --no-block {unit}', timeout=timeout)
+        until('the restart warning', lambda: 'after the stop for a restart' in journal(old[0]))
+        client.succeed(f'systemctl stop --no-block {unit}', 'unlink /run/hold-stop', timeout=timeout)
+        result = ended(old, [('exited', '75'), ('exited', '1')])
+        until('the overtaking stop', lambda: show('ActiveState') in ('inactive', 'failed'))
+        assert not running() and chains() == names
+        if result == ('exited', '75'):
+            assert rules() == stopped_rules
+        else:
+            assert 'second signal' in journal(old[0])
+            print('forced stop left', rules())
+        recover(first, old)
+
+        for manual in (False, True):
+            start('limit')
+            old = running()
+            first = attempt()[0]
+            client.succeed(f'systemctl kill -s USR2 {unit}', timeout=timeout)
+            ended(old, [('exited', '75')])
+            until('the start limit', lambda: show('Result') == 'start-limit-hit' and show('ActiveState') == 'failed')
+            blocked(old, stopped_rules)
+            if manual:
+                held(first)
+                release_chains()
+                assert rules() == stopped_rules
+                reaches()
+            else:
+                recover(first, old)
+
+        for recovery in ('start', 'by hand', 'direct'):
+            start('once')
+            listing = rules()
+            assert {5445, 5450} <= priorities(listing), listing
+            assert any(line.startswith('5445:') and '${exitNetV4}' in line for family, line in listing)
+            assert 'default via' in client.succeed('ip -4 route show default', timeout=timeout)
+            old = running()
+            first = attempt()[0]
+            client.succeed(f'systemctl kill -s KILL {unit}', timeout=timeout)
+            ended(old, [('killed', 'KILL')])
+            until('the killed service to stay down', lambda: show('ActiveState') == 'failed')
+            blocked(old, listing)
+            if recovery == 'start':
+                recover(first, old)
+                continue
+            if recovery == 'by hand':
+                release_chains()
+            else:
+                client.succeed(activate('direct'), f'systemctl start {unit}', timeout=timeout)
+                ready(old, direct=True)
+            assert not chains() and rules() == listing, rules()
+            held(first)
+            held(attempt()[0], refused=True)
+            flush()
+            if recovery == 'direct':
+                old = running()
+                client.succeed(f'systemctl stop {unit}', timeout=timeout)
+                ended(old, [('exited', '0')])
+
+        start('kept')
+        for name in ('invalid', 'refused'):
+            if name == 'refused':
+                client.succeed('nft add chain inet ranet3 sourced', 'nft add chain inet ranet3 other',
+                               'nft add rule inet ranet3 other jump sourced', timeout=timeout)
+            old = running()
+            since = journal_after(client, unit)
+            first = attempt()[0]
+            code, output = client.execute(activate(name), timeout=timeout)
+            print('switch to', name, code, output)
+            ended(old, [('exited', '75')])
+            def retries():
+                lines = client.succeed(f'{since} -o json', timeout=timeout).splitlines()
+                entries = [json.loads(line) for line in lines]
+                return {e['_SYSTEMD_INVOCATION_ID'] for e in entries if e.get('MESSAGE', "").startswith('main ended exited 1 ')}
+            until('two failed replacement starts', lambda: len(retries()) >= 2)
+            for invocation in retries():
+                lines = journal(invocation)
+                assert ('install sourced forward refusal' if name == 'refused' else 'cap.exit fallback') in lines, lines
+                if name == 'refused':
+                    assert 'after the start was refused' in lines, lines
+            assert chains() == names
+            held(first)
+            client.succeed(f'systemctl stop {unit}', timeout=timeout)
+            if name == 'refused':
+                client.succeed('nft delete chain inet ranet3 other', 'nft delete chain inet ranet3 sourced', timeout=timeout)
+            client.succeed(activate('kept'), f'systemctl start {unit}', timeout=timeout)
+            held(first, ready(old))
+        check_receiver()
+        check_sender()
+        client.succeed('systemctl stop attempts.service', timeout=timeout)
+        gateway.succeed('systemctl stop receipts.service', timeout=timeout)
+      '';
+
       # what ranet3 holds beside another program, read after the program is up and after each disturbance
       besideCommon = ''
         import json
@@ -3278,7 +3720,9 @@ testers.runNixOSTest {
     in
     preamble
     + (
-      if beside != null then
+      if restart then
+        restartScript
+      else if beside != null then
         besideCommon + besideScript.${beside}
       else if suites == "meet" then
         suitesMeet

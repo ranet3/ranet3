@@ -18,6 +18,7 @@ exclude = [
   "checks.aarch64-linux.integration-segments",
   "checks.aarch64-linux.integration-egress",
   "checks.aarch64-linux.integration-reload",
+  "checks.aarch64-linux.integration-restart",
   "checks.aarch64-linux.integration-initiator-fqdn",
   "checks.aarch64-linux.integration-responder-fqdn",
   "checks.aarch64-linux.integration-suites-meet",
