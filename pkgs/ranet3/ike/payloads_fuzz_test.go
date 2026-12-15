@@ -48,7 +48,15 @@ func FuzzDecodeSA(f *testing.F) {
 			for _, transform := range proposals[i].Transforms {
 				transforms[1], transforms[5] = 0, 0
 				end := binary.BigEndian.Uint16(transforms[2:4])
-				supported := end == 8 || end == 12 && binary.BigEndian.Uint16(transforms[8:10]) == 0x8000|AttrKeyLength && transform.KeyLengthBits != 0
+				// a sole Key Length in TV format is read from the wire, and one of zero bits is not supported
+				supported := end == 8
+				if end == 12 && binary.BigEndian.Uint16(transforms[8:10]) == 0x8000|AttrKeyLength {
+					bits := binary.BigEndian.Uint16(transforms[10:12])
+					if transform.KeyLengthBits != bits {
+						t.Fatalf("transform %x decodes to a Key Length of %d bits", transforms[:end], transform.KeyLengthBits)
+					}
+					supported = bits != 0
+				}
 				if transform.UnsupportedAttributes == supported {
 					t.Fatalf("transform %x decodes to %+v", transforms[:end], transform)
 				}

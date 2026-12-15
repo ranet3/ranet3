@@ -20,6 +20,7 @@ func FuzzDecryptMessage(f *testing.F) {
 	f.Add(byte(PayloadIDi), append(bytes.Clone(chain), 0))
 	f.Add(byte(PayloadIDi), append(bytes.Clone(chain), 9, 9, 2))
 	f.Add(byte(PayloadIDi), append(bytes.Clone(chain), 0xff))
+	f.Add(byte(PayloadIDi), append(bytes.Clone(chain), 0, 0, 0, 0, 0))
 	f.Add(byte(PayloadSK), append(bytes.Clone(chain), 0))
 
 	f.Fuzz(func(t *testing.T, first byte, plain []byte) {
@@ -43,8 +44,16 @@ func FuzzDecryptMessage(f *testing.F) {
 		}
 		// the last octet is the Pad Length, and a payload's second octet holds its C bit and RESERVED, which is ignored on receipt
 		want := bytes.Clone(plain[:len(plain)-1-int(plain[len(plain)-1])])
-		for rest := want; len(rest) > 0; rest = rest[binary.BigEndian.Uint16(rest[2:4]):] {
+		for rest := want; len(rest) > 0; {
+			if len(rest) < genericPayloadHeaderLen {
+				t.Fatalf("decrypted chain %x ends in a partial payload header", want)
+			}
+			length := int(binary.BigEndian.Uint16(rest[2:4]))
+			if length < genericPayloadHeaderLen || length > len(rest) {
+				t.Fatalf("decrypted chain %x holds a payload of length %d", want, length)
+			}
 			rest[1] &= 0x80
+			rest = rest[length:]
 		}
 		if got := encodePayloadChain(payloads); !bytes.Equal(got, want) {
 			t.Fatalf("plaintext %x encodes to %x", want, got)
