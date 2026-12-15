@@ -740,6 +740,53 @@ func TestPumpStartsWhileALaneHoldsItsLock(t *testing.T) {
 	release()
 }
 
+// A session's call returns at once while a stop waits for a worker inside an
+// answer, and the frames it hands over then are counted as not taking
+func TestEgressReturnsWhileAStopWaitsOnALane(t *testing.T) {
+	mesh := newFakeMesh()
+	mesh.answerBlock = make(chan struct{})
+	mesh.answerEntered = make(chan struct{}, 1)
+	h := newExitHarness(t, mesh, &fakePlatform{routes4: true, routes6: true})
+	t.Cleanup(func() {
+		select {
+		case <-mesh.answerBlock:
+		default:
+			close(mesh.answerBlock)
+		}
+	})
+	h.run(t)
+	expired := ip4(leaf4, server4, protoUDP, 1, 0, 1, make([]byte, 8))
+	h.exit.Egress(frames(expired), nil)
+	select {
+	case <-mesh.answerEntered:
+	case <-time.After(exitWait):
+		t.Fatal("no answer reached the blocked lane")
+	}
+	h.exit.SetEnabled(false)
+	waitFor(t, "the stop waiting on the answer", func() bool {
+		return len(lockWaiters("(*Exit).withdraw", "sync.RWMutex.Lock")) != 0
+	})
+	untaken := countOf(h.exit, false, reasonNotTaking)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		h.exit.Egress(frames(expired, expired), nil)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(exitWait):
+		t.Fatalf("Egress waited %s on a stop that waits on a lane", exitWait)
+	}
+	if got := countOf(h.exit, false, reasonNotTaking); got != untaken+2 {
+		t.Errorf("counted %d of the 2 frames handed over during the stop as not taking", got-untaken)
+	}
+	close(mesh.answerBlock)
+	waitFor(t, "the exit stopped", func() bool {
+		calls := h.readyCalls()
+		return calls[len(calls)-1] == readyCall{}
+	})
+}
+
 // The mesh closing while the pump holds a batch and the workers wait ends
 // every lane's goroutine and gives every lane back, and Run then ends as
 // asked, with packets still queued
@@ -796,7 +843,9 @@ func TestWithdrawnExitTakesNothing(t *testing.T) {
 	waitFor(t, "the reset once enabled again", func() bool { return len(mesh.laidPackets()) != 0 })
 }
 
-// A stop waits for an answer already in flight and drops every queued frame.
+// A stop takes nothing more once the calls in flight have queued, waits for an
+// answer already in flight and drops every queued frame. The test holds
+// egressMu's read lock in place of a call in flight.
 func TestStopDrainsBlockedAnswers(t *testing.T) {
 	mesh := newFakeMesh()
 	mesh.answerBlock = make(chan struct{})
@@ -819,7 +868,23 @@ func TestStopDrainsBlockedAnswers(t *testing.T) {
 	}
 	const queued = 4
 	h.exit.Egress(frames(slices.Repeat([][]byte{expired}, queued)...), nil)
+	h.exit.egressMu.RLock()
+	inFlight := true
+	release := func() {
+		if inFlight {
+			inFlight = false
+			h.exit.egressMu.RUnlock()
+		}
+	}
+	t.Cleanup(release)
 	h.exit.SetEnabled(false)
+	waitFor(t, "the stop waiting on the call in flight", func() bool {
+		return len(lockWaiters("(*Exit).withdraw", "sync.RWMutex.Lock")) != 0
+	})
+	if !h.exit.taking.Load() {
+		t.Error("the exit stopped taking frames while a call in flight still queued")
+	}
+	release()
 	waitFor(t, "the exit stopped taking frames", func() bool { return !h.exit.taking.Load() })
 	waitFor(t, "the stop waiting on answer", func() bool {
 		return len(lockWaiters("(*Exit).withdraw", "sync.RWMutex.Lock")) != 0
