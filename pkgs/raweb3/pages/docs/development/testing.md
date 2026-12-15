@@ -520,6 +520,7 @@ nix build .#checks.x86_64-linux.start-bound -L
 nix build .#checks.x86_64-linux.start-bound-teardown -L
 nix build .#checks.x86_64-linux.walkthrough -L
 nix build .#checks.x86_64-linux.modules -L
+nix build .#checks.x86_64-linux.rabench3 -L
 ```
 
 The daemon a check builds carries no revision, so a result holds at every commit
@@ -530,10 +531,10 @@ of the host's system. The VM tests below have commands of their own.
 | ---------------------- | ------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `go-test`              | all 3   | all 3                            | `go test -race ./...` on the vendored libhegel, then a check that no test wrote Hegel's cache                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `go-lint`              | all 3   | `x86_64-linux`, `aarch64-darwin` | `go vet ./...`, the same vet with `GOOS=freebsd` and with `GOOS=openbsd`, `staticcheck ./...`, a build of `cmd/ranet3` for Android with cgo off, builds of `internal/egress/userspace` and `internal/underlay` for Android and iOS with cgo off, and a build of `cmd/ranet3` that keeps its symbols, which fails where the daemon links `transport`'s network in memory, `internal/bubble` or `testing`, or a non-test file, outside the network's own files, that names `NewMemoryNetwork`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `tree`                 | all 3   | `x86_64-linux`                   | `gofmt -l`, `deno fmt --check`, `templ fmt -fail`, `nixfmt --check` on every Nix file, `taplo format --check`, `nu-check` on every Nushell file, a comparison of the module versions the 3 `go.mod` files require, a check of the `aarch64-linux` exclusions in `atelier.toml`, a check of the VM tests' absent and counted log lines, a check that each VM test's script begins with `checks/start-bound/start.py`, calls `start_machines()` and holds no `start_all(` after it, and `reuse lint`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `wireguard`            | all 3   | all 3                            | `go vet ./...` and `go test -race ./...` in `pkgs/wireguard`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `tree`                 | all 3   | `x86_64-linux`                   | `gofmt -l`, `deno fmt --check`, `templ fmt -fail`, `nixfmt --check` on every Nix file, `taplo format --check`, `nu-check` on every Nushell file, a comparison of the module versions `pkgs/wireguard` and `pkgs/raweb3` require with those `pkgs/ranet3` requires, which leaves out `pkgs/rabench3`, since it requires none, a check of the `aarch64-linux` exclusions in `atelier.toml`, a check of the VM tests' absent and counted log lines, a check that each VM test's script begins with `checks/start-bound/start.py`, calls `start_machines()` and holds no `start_all(` after it, and `reuse lint`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `raweb3`               | all 3   | all 3                            | a check of the kernel exit's rows of protocol deviations and limits, as [the exit behavior suite](#the-exit-behavior-suite) says, then `go vet ./...` and `go test ./...` in `pkgs/raweb3`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `trust-commands`       | all 3   | all 3                            | every `sh` block of the pages that runs `ranet3 trust` or `ranet3 key`, in page order, in a directory and home of its own for each page, after the node keys the commands of [key files](../trust.md#key-files) print and the document the page authors. A block that no page run covers fails the check. Then two `trust sign` processes sign different documents against one parent in one admin state at once, and exactly one may succeed and deliver its snapshot                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `rabench3`             | all 3   | all 3                            | `go vet ./...`, `staticcheck ./...` and `go test -race ./...` in `pkgs/rabench3`, whose tests compile a module of their own at 2 commits and compare them with the pinned benchstat                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `modules`              | Linux   | `x86_64-linux`, `aarch64-linux`  | an evaluation of the NixOS module with networkd on, on with `ManageForeignRoutingPolicyRules` set by the host, and off, and of the `networkd.conf` it writes with networkd on, and of the nix-darwin module beside a stand-in for the nix-darwin options it reads and sets, which declares each `serviceConfig` key the module sets with nix-darwin's type: its job's command line and its `/etc` entry for a TOML and a YAML file, its `serviceConfig` rendered as a plist, its 2 assertions, its reload past a secrets step at `mkAfter` in 3 module orders, and its activation steps against stand-ins for `ranet3` and `launchctl` in 9 activations                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `netlink`              | Linux   | `x86_64-linux`                   | the Linux root tests, as root in a VM                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `userspace-exit`       | Linux   | none                             | 51 selected root-only tests in a VM, with ICMP extension and jumbogram truncation marked `NOT COVERED` on the pinned guest, plus a separately run flow-cost test                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -546,8 +547,9 @@ The 3 systems are `x86_64-linux`, `aarch64-linux` and `aarch64-darwin`. CI
 builds through atelier, and `atelier.toml` sets what it skips. It runs on a push
 to any branch, and on a pull request from a fork, whose results stay out of the
 binary cache. The `aarch64-linux` runner has no KVM, so CI runs the VM tests on
-`x86_64-linux` alone. CI also builds every package, every dev shell and the
-formatter on all 3 systems, and never builds `legacyPackages.*.profile`.
+`x86_64-linux` alone. CI also builds every dev shell and the formatter on all 3
+systems, and every package on all 3 but `ranet3-benchmarks`, which builds for
+`x86_64-linux` alone. It never builds `legacyPackages.*.profile`.
 
 The `tree` check fails when an `aarch64-linux` check whose derivation requires
 the `kvm` system feature has no `checks.aarch64-linux.<name>` line in the
@@ -635,11 +637,11 @@ toolchain it runs first on PATH, where `staticcheck` and `templ fmt` find it. It
 runs `deno fmt` on the Markdown except `internal/notices/third_party.md`, then
 on the example JSON and the site, then `nixfmt-tree`, then `go fmt`, `go vet`,
 `staticcheck`, `gomod2nix` and `go run ./internal/cmd/notices` in `pkgs/ranet3`,
-then `gomod2nix` in `pkgs/wireguard`, then `templ fmt`, `go fmt` and `gomod2nix`
-in `pkgs/raweb3`, then `taplo format` on every TOML file. The notices command
-regenerates `internal/notices/third_party.md`.
-`TestEveryDirectRequirementIsNoticed` fails when a direct requirement in
-`go.mod` has no section there.
+then `gomod2nix` in `pkgs/wireguard`, then `go fmt`, `go vet` and `staticcheck`
+in `pkgs/rabench3`, then `templ fmt`, `go fmt` and `gomod2nix` in `pkgs/raweb3`,
+then `taplo format` on every TOML file. The notices command regenerates
+`internal/notices/third_party.md`. `TestEveryDirectRequirementIsNoticed` fails
+when a direct requirement in `go.mod` has no section there.
 
 ## VM tests
 
@@ -847,7 +849,7 @@ command.
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `esp`               | `BenchmarkReplayCommitJumpDistances`                                                                                                                                                             | a replay window commit across growing jumps of the sequence number                                                                               |
 | `sadr`              | `BenchmarkLookupBySourceCount`, `BenchmarkLookupByDistinctLengths`, `BenchmarkLookupDownADestinationChain`, `BenchmarkRouteChangeOnOneDestination`, `BenchmarkFillOneDestination`                | lookups and edits with many sources on one destination, or spread over many prefix lengths                                                       |
-| `internal/babel`    | `BenchmarkRunLoopPass`, `BenchmarkRunLoopDeadline`, `BenchmarkEmitDump`, `BenchmarkReceiveHello`, `BenchmarkCoalesceOneTarget`                                                                   | the speaker's run loop, a full table dump, a hello against a full table and send coalescing                                                      |
+| `internal/babel`    | `BenchmarkRunLoopPass`, `BenchmarkRunLoopDeadline`, `BenchmarkEmitDump`, `BenchmarkReceiveHello`, `BenchmarkCoalesceOneTarget`                                                                   | the speaker's run loop, a full table dump, a hello against a full table or one neighbor's whole share of it, and send coalescing                 |
 | `internal/netstack` | `BenchmarkPeerEnqueueSerialSinglePacket`, `BenchmarkPeerEnqueueSerialBatched`, `BenchmarkPeerEnqueueParallelSinglePacket`, `BenchmarkPeerEnqueueParallelBatched`, `BenchmarkPeerSenderRoundTrip` | a peer's send queue with 1 packet or batches of 128, and the round trip through its sender                                                       |
 | `internal/netstack` | `BenchmarkResolve`, `BenchmarkDecide`, `BenchmarkDecideWithheld`, `BenchmarkOptionStage`                                                                                                         | the route lookup with its matched length, the forwarding decision per packet, the decision with every answer withheld, and the IPv4 option stage |
 | `internal/packet`   | `BenchmarkMartianChecks`                                                                                                                                                                         | the checks of a source and a destination no router forwards                                                                                      |
@@ -865,3 +867,123 @@ network namespace of their own:
 ```sh
 RANET3_EXIT_BENCH=1 unshare -rn go test ./internal/egress/userspace -run '^TestBench' -timeout 0
 ```
+
+### Comparison of two commits
+
+`pkgs/ranet3-benchmarks` builds the test binary of each package of `pkgs/ranet3`
+that declares a benchmark, with the sources of `pkgs/ranet3` and
+`pkgs/wireguard` it was compiled from. The binaries carry no revision and no Go
+build ID, so a package whose test binary is the same at two commits runs the
+same code at both. `checks/benchmark/build.nu` builds the binaries of 2 commits
+of a checkout that holds both, the base's from the head's
+`pkgs/ranet3-benchmarks`, and the driver, `pkgs/rabench3`, which runs them. It
+builds them all for x86_64 Linux, where the comparison then runs, and `-out`
+names a directory that does not exist yet:
+
+```sh
+base=$(git rev-parse --verify '<base>^{commit}')
+head=$(git rev-parse --verify '<head>^{commit}')
+nix shell --inputs-from . nixpkgs#nushell --command nu checks/benchmark/build.nu "$base" "$head"
+./driver/bin/rabench3 run -set small -base base -base-commit "$base" \
+  -head head -head-commit "$head" -out results
+```
+
+`-set small` runs the per-packet cases `smallSet` names in
+`pkgs/rabench3/sets.go`. `-set pr` runs them and every case of each package
+whose directory the change touches, that imports such a package, or that has no
+benchmark left at the head. `pkgs/wireguard` counts as one package here. A
+change of a dependency or of the build alone runs the small set, and the summary
+names each package whose test binary changed and of which no other case ran.
+`-set full` runs every case. Neither `-set pr` nor `-set full` times the
+benchmarks `rootOnly` names, which need root in a network namespace of their own
+and time the kernel's path. Their one run at each commit still counts, so one
+that fails or is missing there reads so.
+
+Each run of a binary is a process of its own, with GOMAXPROCS 1 for the small
+and `pr` sets and the host's CPU count for the full set. A case first runs once
+at the base for 200 milliseconds, and its 10 samples of each commit then run at
+the iteration count that run reached, in pairs that alternate which commit goes
+first. A case is not timed where its binary and its package's `testdata` are the
+same at both commits, nor where its fixture changed. The fixture of a package's
+benchmarks is every test file of the package that the build for `linux` on
+`amd64` takes, byte for byte and by name, its `testdata`, the files its test
+files embed, and every package of the module whose own files import `testing`
+that its test files import, or that such a package imports, whole with the files
+it embeds. So a change to any test file of a package, a unit test that no
+benchmark runs included, leaves every benchmark of the package untimed. Files a
+benchmark reads as it runs from outside its `testdata` and its embeds are not in
+the fixture.
+
+The verdict comes from the samples alone. A comparison that holds no case is
+`incomplete`, and any other gets the first row that applies:
+
+| Verdict      | When                                                                                                                                                                                                                         | Exit status |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `fail`       | a sample of the head allocates where none of the base does, or a case fails at the head and not at the base                                                                                                                  | 1           |
+| `incomplete` | a case is missing, missing at the head, skipped, has a changed fixture, takes a time too short to read, or fails at the base, whether or not it fails at the head too                                                        | 2           |
+| `warning`    | a case's median time is at least 5% slower and benchstat finds it significant at 0.05 divided by the cases compared, or the lower quartile of the head's allocations per operation is above the upper quartile of the base's | 0           |
+| `pass`       | none of the above                                                                                                                                                                                                            | 0           |
+
+The exit status is 3 where the run reaches no verdict. Each package's binary
+first runs its cases once at each commit, to learn which it holds. Where that
+run ends in an error none of its benchmarks reports, also after the last result,
+every case of the package fails. A run that times one case and ends in an error
+fails that case alone. A run whose output a process the binary left running
+holds open 5 seconds past the binary's end ends in an error too. The results
+directory holds `samples.json`, every sample with the commits, the toolchains
+and the host, `verdict.json` and `summary.md`. A run of a binary that fails
+writes the last 12 lines of its output to the driver's standard error.
+
+A pass is no proof that nothing got slower:
+
+- With the times of one case raised by 10% in samples of unchanged code, the
+  comparison warned in 124 of 157 cases on a calm machine and in 117 of 279 on a
+  loaded one.
+- A warning leaves the check green, so somebody has to read the comment. One on
+  a shared runner is measured again on a quiet machine before anybody acts on
+  it.
+- Go drops the fraction of the allocations per operation, so a path that
+  allocates less than once an operation reads 0.
+- Unchanged code can warn of more allocations, as 1 of 1481 compared cases did.
+
+`.github/workflows/benchmark.yaml` runs the `pr` set for a pull request that
+changes `pkgs/ranet3`, `pkgs/wireguard`, `pkgs/rabench3`,
+`pkgs/ranet3-benchmarks`, `checks/benchmark`, `checks/common.nu`, `flake.nix`,
+`flake.lock`, `lib`, `modules/flake` or the workflow, with the pull request's
+head and the commit it branches from its base at. A newer push, or an edit that
+moves the pull request to another base, runs it again and stops the older run.
+Every night it runs the full set on the default branch, a sweep. A run by hand
+runs the `full` or the `small` set, of the head and the base it is given. Its
+head is otherwise that of the branch it is started on, and its base that head's
+sweep. The sweep of a head is the head of the newest scheduled run, other than
+the run itself, that the head descends from and that reached a verdict in any of
+its attempts. Where there is none, it is the newest commit of the head's own
+first-parent history from before 24 hours ago, whatever the default branch held
+then. A head committed more than a day before is thus its own base, and the run
+compares nothing. A history with no commit that old ends the run with an error.
+The job that runs a pull request's code has a token that reads the repository
+alone.
+
+`.github/workflows/comment.yaml` runs on each finished run of a pull request
+with the default branch's driver, one at a time for the runs of one head branch,
+in the order GitHub queued them, which need not be the order the runs ended. Two
+runs of the same head and base compare the same commits, so either one's comment
+holds the pull request as it stands. It reads only `samples.json` from the
+artifact of the attempt that ended, refuses an artifact over 8 MiB and samples
+over 16 MiB or not in the form a run writes, judges the samples again, and
+writes the summary as one comment on the pull request, updated in place, while
+the pull request's head is still that of the run and the run has no later
+attempt. A run that was canceled, ran past its time limit, failed before it had
+samples, or left samples that cannot be judged gets a comment that says so, and
+so does a run whose samples have another base than the pull request, where no
+other open pull request has its head. Where one does, a run without a result
+writes on none of them, since nothing tells whose it was, and a run with one
+writes only on the pull request whose base its samples carry. A run that did not
+succeed never reads as a pass, and a result without every case of the default
+branch's small set is incomplete. Either comment names the attempt it comes from
+beside its link to the run, whose page shows the run's latest attempt.
+
+The samples come from a job that ran the pull request's code, so for a change
+from outside they are a claim. A pull request that removes or renames the
+workflow keeps the comment of an earlier head, so compare the head the comment
+names with the pull request's.

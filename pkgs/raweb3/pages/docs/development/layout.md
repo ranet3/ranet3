@@ -23,8 +23,12 @@ readme.md               the front page of the repository
 .gitignore              build results, test binaries, root-level PEM files
                         and files named trust.cose
 .github/workflows/      ci.yaml runs the flake through atelier, label.yaml labels pull requests,
-                        pages.yaml deploys raweb3, and every night fuzz.yaml runs the fuzz
-                        targets and vulncheck.yaml runs govulncheck
+                        pages.yaml deploys raweb3, every night fuzz.yaml runs the fuzz targets
+                        and vulncheck.yaml runs govulncheck, benchmark.yaml compares the
+                        benchmarks of a pull request with its base and every night, in a sweep,
+                        those of the default branch, and comment.yaml writes a pull request's
+                        comparison on it
+.github/actionlint.yaml the one error actionlint skips, a key of GitHub's it does not know yet
 .github/labeler.yaml    the labels a pull request gets from the paths it changes
 .github/dependabot.yaml weekly updates of the actions and the flake inputs
 .github/codeowners      the owner of every path
@@ -41,6 +45,8 @@ checks/fixtures/        the synthetic organization key pair the tests use
 pkgs/ranet3/            the Go module, ranet3.com/pkgs/ranet3
 pkgs/raweb3/            ranet3.com with these pages, and the generator that builds it
 pkgs/iperf3-benchmark/  the iperf3 build the benchmarks use
+pkgs/rabench3/          the driver that compares the Go benchmarks of 2 commits, ranet3.com/pkgs/rabench3
+pkgs/ranet3-benchmarks/ the test binary of each package of ranet3 with benchmarks, with its source
 pkgs/wireguard/         wireguard-go's tun, conn and rwcancel, ranet3.com/pkgs/wireguard
 pkgs/go-tools/          go-tools, built with go_latest
 pkgs/gomod2nix/         gomod2nix, built with go_latest
@@ -219,17 +225,21 @@ also a dev shell of the same name.
 | `legacyPackages.<system>.raweb3`                                    | ranet3.com with these pages, checked as it builds                                                                                                                                                       |
 | `legacyPackages.<system>.iperf3-benchmark`                          | the iperf3 build the benchmarks use                                                                                                                                                                     |
 | `legacyPackages.<system>.wireguard`                                 | the Go module in `pkgs/wireguard`, built without its tests                                                                                                                                              |
+| `legacyPackages.<system>.rabench3`                                  | the driver that compares the Go benchmarks of 2 commits, which [testing](testing.md) describes                                                                                                          |
+| `legacyPackages.x86_64-linux.ranet3-benchmarks`                     | the test binary of each package of `ranet3` with benchmarks, with the source it was compiled from, on `x86_64-linux` alone                                                                              |
 | `legacyPackages.<system>.go-tools`, `.gomod2nix`, `.templ`          | the tools the checks, the formatter and the dev shells take                                                                                                                                             |
 | `legacyPackages.<system>.profile.integration`, `.profile.namespace` | the profiling runs [testing](testing.md) describes, which build only on Linux                                                                                                                           |
 | `checks.<system>.go-test`, `.go-lint`, `.tree`                      | the Go tests, the linters, and the format and licenses of the tree with its `atelier.toml` exclusions, on every system                                                                                  |
 | `checks.<system>.trust-commands`                                    | the documented trust and key commands, run as the pages give them, on every system                                                                                                                      |
 | `checks.<system>.wireguard`                                         | the vet and the tests of `pkgs/wireguard`, on every system                                                                                                                                              |
 | `checks.<system>.raweb3`                                            | the vet and the tests of the generator in `pkgs/raweb3`, on every system                                                                                                                                |
+| `checks.<system>.rabench3`                                          | the vet, staticcheck and tests of the driver in `pkgs/rabench3`, on every system                                                                                                                        |
 | `checks.<system>.modules`                                           | an evaluation of the NixOS module's networkd default and of the nix-darwin module with its activation steps, on Linux                                                                                   |
 | `checks.<system>.netlink`, `.integration-*`, `.walkthrough`         | the VM tests, on Linux                                                                                                                                                                                  |
 | `devShells.<system>.default`                                        | deno, git, nixfmt-tree and taplo                                                                                                                                                                        |
 | `devShells.<system>.ranet3`                                         | the default shell, the build inputs of `ranet3`, go-tools, gomod2nix, gopls, pprof, Python and shellcheck, and on Linux BIRD, strongSwan, iproute2, iputils, ethtool, util-linux and `iperf3-benchmark` |
 | `devShells.<system>.raweb3`                                         | the default shell, the build inputs of the generator, go-tools, gomod2nix, gopls and Tailwind                                                                                                           |
+| `devShells.<system>.rabench3`                                       | the default shell, the build inputs of the driver, go-tools, goperf, which holds benchstat, and gopls                                                                                                   |
 | `formatter.<system>`                                                | what `nix fmt` runs, which [testing](testing.md) lists                                                                                                                                                  |
 | `overlays.default`                                                  | every package under `pkgs/`                                                                                                                                                                             |
 | `nixosModules.ranet3`                                               | the NixOS module                                                                                                                                                                                        |
