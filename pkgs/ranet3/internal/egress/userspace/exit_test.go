@@ -698,6 +698,48 @@ func egressReturnsWhileALaneIsBlocked(t *testing.T, lanes int64) {
 	}
 }
 
+// A pump that starts while a lane holds its lock, as a worker inside an answer
+// holds it, waits for nothing: the session's call returns, another lane hands
+// a segment no endpoint holds to the stack, and the pump lays the reset the
+// stack draws. The test holds the read lock itself, since no code of a test's
+// runs between Run starting the pump's goroutine and that goroutine's first
+// step, so no worker can be put inside an answer ahead of the step without a
+// delay in the pump.
+func TestPumpStartsWhileALaneHoldsItsLock(t *testing.T) {
+	mesh := newFakeMesh()
+	h := newExitHarness(t, mesh, &fakePlatform{routes4: true, routes6: true})
+	h.exit.pump.mu.RLock()
+	held := true
+	release := func() {
+		if held {
+			held = false
+			h.exit.pump.mu.RUnlock()
+		}
+	}
+	t.Cleanup(release)
+	h.run(t)
+	leaf, server := netip.AddrPortFrom(leaf4, 40000), netip.AddrPortFrom(server4, 80)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		h.exit.Egress(frames(tcpSegment(leaf, server, 1000, 1, tcpACK, nil)), nil)
+	}()
+	waitFor(t, "reset laid while a lane holds the pump's lock", func() bool {
+		for _, raw := range mesh.laidPackets() {
+			if p, ok := parse(raw); ok && p.resetToward(leaf) && netip.AddrPortFrom(p.src, p.srcPort) == server {
+				return true
+			}
+		}
+		return false
+	})
+	select {
+	case <-returned:
+	case <-time.After(exitWait):
+		t.Fatalf("Egress waited %s while a lane holds the pump's lock", exitWait)
+	}
+	release()
+}
+
 // The mesh closing while the pump holds a batch and the workers wait ends
 // every lane's goroutine and gives every lane back, and Run then ends as
 // asked, with packets still queued
