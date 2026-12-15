@@ -261,6 +261,7 @@ testers.runNixOSTest {
         "daemon-tests": [
             "TestDaemonStoppedWhileItBuildsStartsNothing/SIGTERM",
             "TestDaemonStoppedWhileItBuildsStartsNothing/SIGINT",
+            "TestDaemonStoppedWhileItBuildsStartsNothing/SIGUSR2",
             "TestDaemonForcedOutOfItsBuildByASecondSignal/in_the_build",
             "TestDaemonForcedOutOfItsBuildByASecondSignal/in_the_undo",
             "TestDaemonEndedInItsBuildLeavesTheChainsItFound/refused_at_the_reconciler",

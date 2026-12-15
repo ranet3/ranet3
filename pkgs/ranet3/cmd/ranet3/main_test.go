@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -32,45 +33,42 @@ import (
 // stopWithin bounds a wait on a part of the daemon's start or stop, long past one that ends
 const stopWithin = 5 * time.Second
 
-// The first signal starts the shutdown and the second gives up on it. An
-// earlier shape registered the second channel only after the first signal had
-// canceled the context, which left a window where a signal reached nobody:
-// two with no gap lost the second and the process sat through the whole
-// shutdown. Registering up front instead delivered the first signal to both
-// readers, so the first Ctrl-C forced an exit rather than shutting down. One
-// channel read in order has neither, and a burst is held by the buffer.
 func TestFirstSignalShutsDownAndTheSecondGivesUp(t *testing.T) {
-	for name, gap := range map[string]bool{"a burst of two": false, "one then another": true} {
-		t.Run(name, func(t *testing.T) {
-			signals := make(chan os.Signal, 2)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			forced := make(chan struct{})
-			go watchSignals(make(chan struct{}), signals, cancel, func() { close(forced) })
-
-			signals <- os.Interrupt
-			if gap {
-				select {
-				case <-ctx.Done():
-				case <-time.After(5 * time.Second):
-					t.Fatal("the first signal did not start the shutdown")
+	for _, first := range stopSignals {
+		for _, second := range stopSignals {
+			for _, gap := range []bool{false, true} {
+				ctx, cancel := context.WithCancelCause(context.Background())
+				signals := make(chan os.Signal, 2)
+				forced := make(chan struct{})
+				go watchSignals(t.Context().Done(), signals, cancel, func() { close(forced) })
+				signals <- first
+				if gap {
+					select {
+					case <-ctx.Done():
+					case <-time.After(stopWithin):
+						t.Fatal("the first signal did not start the shutdown")
+					}
+					select {
+					case <-forced:
+						t.Fatal("the first signal forced an exit")
+					default:
+					}
 				}
+				signals <- second
 				select {
 				case <-forced:
-					t.Fatal("the first signal gave up on the shutdown instead of starting it")
-				case <-time.After(50 * time.Millisecond):
+				case <-time.After(stopWithin):
+					t.Fatal("the second signal was lost")
+				}
+				want, code := context.Canceled, 0
+				if first == syscall.SIGUSR2 {
+					want, code = kernel.ErrRestart, 75
+				}
+				if cause := context.Cause(ctx); cause != want || stopStatus(cause, false) != code || stopStatus(cause, true) != 1 {
+					t.Errorf("%v then %v gave %v and status %d, want %v and %d unless a failure overrides it", first, second, cause, stopStatus(cause, false), want, code)
 				}
 			}
-			signals <- os.Interrupt
-			select {
-			case <-forced:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the second signal was lost, so the shutdown runs to completion with nothing to interrupt it")
-			}
-			if ctx.Err() == nil {
-				t.Error("the shutdown was never started")
-			}
-		})
+		}
 	}
 }
 
@@ -131,6 +129,12 @@ func TestMeshFailureCancelsForItsCause(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("cancelOnMeshFailure did not return")
 			}
+			if failure {
+				cancel(kernel.ErrRestart)
+				if got := stopStatus(context.Cause(ctx), failed.Load()); got != 1 {
+					t.Errorf("the failed mesh followed by a restart gave status %d", got)
+				}
+			}
 			if cause := context.Cause(ctx); cause != want || failed.Load() != failure {
 				t.Errorf("the stop's cause is %v with the exit status failed %v, want %v and %v", cause, failed.Load(), want, failure)
 			}
@@ -156,17 +160,47 @@ func TestStopRefusesTheVerbsBeforeTheContextEnds(t *testing.T) {
 // The stop begins on the node, a verb running ended and the rest refused, before daemon.stopping reaches the stream, and the
 // stream ends after it
 func TestStopBeginsBeforeItIsAnnounced(t *testing.T) {
-	bus := events.New()
-	announced := func() int {
-		return len(bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "daemon.stopping" }, 0))
+	for cause, word := range map[error]string{context.Canceled: "stop", kernel.ErrRestart: "restart", kernel.ErrMeshFailed: "failure", kernel.ErrStartRefused: "refusal"} {
+		bus := events.New()
+		match := func(kind, _ string, _ []slog.Attr) bool { return kind == "daemon.stopping" }
+		begun := -1
+		announceStop(func() { begun = len(bus.Recorded(match, 0)) }, bus, cause)
+		if got := bus.Recorded(match, 0); begun != 0 || len(got) != 1 || got[0].Attrs["cause"] != word {
+			t.Errorf("daemon.stopping for %v appeared %d times before the stop and ended with %v, want %q once after it began", cause, begun, got, word)
+		}
 	}
-	begun := -1
-	announceStop(func() { begun = announced() }, bus)
-	if begun != 0 {
-		t.Errorf("the stop began with daemon.stopping recorded %d times, want none yet", begun)
-	}
-	if got := announced(); got != 1 {
-		t.Errorf("daemon.stopping was recorded %d times, want once", got)
+}
+
+func TestSourcedStartRefusesForItsOwnCause(t *testing.T) {
+	for _, pass := range []string{"failed", "unfinished", "finished"} {
+		t.Run(pass, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			first := make(chan struct{})
+			if pass != "unfinished" {
+				close(first)
+			}
+			failed := errors.New("failed first pass")
+			err := admitSourcedStart(first, func() error {
+				switch pass {
+				case "unfinished":
+					t.Fatal("read the result before the first pass ended")
+				case "failed":
+					return failed
+				}
+				return nil
+			}, firstPassWait, cancel)
+			if pass == "finished" {
+				if err != nil || ctx.Err() != nil {
+					t.Fatalf("a successful start returned %v with cause %v", err, context.Cause(ctx))
+				}
+				return
+			}
+			cancel(nil)
+			if err == nil || errors.Is(err, failed) != (pass == "failed") || context.Cause(ctx) != kernel.ErrStartRefused || stopStatus(context.Cause(ctx), err != nil) != 1 {
+				t.Errorf("the refused start returned %v with cause %v", err, context.Cause(ctx))
+			}
+		})
 	}
 }
 
@@ -331,7 +365,7 @@ func TestStartupRefusalsSurviveAProductionLogLevel(t *testing.T) {
 	signals := make(chan os.Signal, 2)
 	signals <- os.Interrupt
 	signals <- os.Interrupt
-	watchSignals(make(chan struct{}), signals, func() {}, func() {})
+	watchSignals(make(chan struct{}), signals, func(error) {}, func() {})
 	if !strings.Contains(written.String(), "second signal") {
 		t.Errorf("a second signal at --log-level error wrote %q", written.String())
 	}

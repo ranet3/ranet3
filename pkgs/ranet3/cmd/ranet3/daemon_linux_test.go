@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"runtime/debug"
 	"runtime/pprof"
@@ -489,12 +490,31 @@ func TestDaemonHandsItsReconcilerTheAntispoofFiltersRouteSource(t *testing.T) {
 	leftNothing(t, f, was)
 }
 
-// SIGTERM or SIGINT while the start builds ends it there: it closes what it built as a refusal does and exits 0, with no
-// goroutine of the start running, nothing of it bound, nothing dialed, and none of its parts run or logged as started
+func TestDaemonRestartInKeyWait(t *testing.T) {
+	logged := logTo(t)
+	opts, _, s, reached := waitingStart(t, "auth.keys")
+	code := make(chan int, 1)
+	go func() { code <- startDaemon(opts, s) }()
+	waitTill(t, "the key wait", func() bool { began, _ := waitLines(logged, "auth.keys"); return began != 0 })
+	signalSelf(t, syscall.SIGUSR2)
+	if got := exited(t, code); got != 75 {
+		t.Errorf("the restart in the key wait exited %d, want 75", got)
+	}
+	notBuilt(t, reached, "a restart in the key wait")
+}
+
 func TestDaemonStoppedWhileItBuildsStartsNothing(t *testing.T) {
 	claimNamespace(t)
-	for name, stop := range map[string]syscall.Signal{"SIGTERM": syscall.SIGTERM, "SIGINT": syscall.SIGINT} {
-		t.Run(name, func(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		stop syscall.Signal
+		want int
+	}{
+		{"SIGTERM", syscall.SIGTERM, 0},
+		{"SIGINT", syscall.SIGINT, 0},
+		{"SIGUSR2", syscall.SIGUSR2, 75},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			var logged lockedLog
 			defer slog.SetDefault(slog.Default())
 			slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
@@ -502,12 +522,12 @@ func TestDaemonStoppedWhileItBuildsStartsNothing(t *testing.T) {
 			var bus atomic.Pointer[events.Bus]
 			s := watched(&bus)
 			s.load = func(path string) (*config.Config, error) {
-				stopInTheBuild(t, stop)
+				stopInTheBuild(t, c.stop)
 				return config.Load(path)
 			}
 			was := before(t)
-			if code := exited(t, runAsync(f, s)); code != 0 {
-				t.Errorf("a start stopped while it built exited %d", code)
+			if code := exited(t, runAsync(f, s)); code != c.want {
+				t.Errorf("a start stopped while it built exited %d, want %d", code, c.want)
 			}
 			leftNothing(t, f, was)
 			if dials, started := f.dials.Load(), recorded(&bus, "daemon.started"); dials != 0 || started != 0 {
@@ -598,10 +618,9 @@ func (e closingExit) Close() error {
 	return e.Exit.Close()
 }
 
-// A start refused after the antispoof filter's first pass, or stopped while it builds, leaves the antispoof filter's chains
-// and the kill switch's that an earlier instance left, the antispoof filter's as that pass rewrote them, and withdraws
-// neither, the filter's both where it found either. Where the earlier instance left the kill switch's chain alone, the
-// filter's chains are the pass's, and go.
+// A refused file leaves the inherited chains untouched. Once the antispoof
+// filter has run, the undo keeps both of its chains if it found either and
+// removes both if it found neither. The kill switch's chain stays in each case.
 func TestDaemonEndedInItsBuildLeavesTheChainsItFound(t *testing.T) {
 	claimNamespace(t)
 	// empty, as no start writes them, so the antispoof filter's first pass rewrites its own
@@ -610,26 +629,35 @@ func TestDaemonEndedInItsBuildLeavesTheChainsItFound(t *testing.T) {
 	found := []struct {
 		what   string
 		chains []nftables.Chain
-		left   []string
 	}{
-		{"the kill switch's chain alone", []nftables.Chain{switchChain}, []string{"fallback"}},
-		{"the kill switch's chain and the antispoof filter's entry chain", []nftables.Chain{switchChain, entryChain}, []string{kernelexit.BorderChain, "fallback", kernelexit.EntryChain}},
+		{"the kill switch's chain alone", []nftables.Chain{switchChain}},
+		{"the kill switch's chain and the antispoof filter's entry chain", []nftables.Chain{switchChain, entryChain}},
 	}
 	for name, arm := range map[string]struct {
-		end  func(*stages)
-		code int
+		end         func(*stages)
+		code        int
+		afterFilter bool
 	}{
+		"refused file": {func(s *stages) {
+			s.load = func(string) (*config.Config, error) { return nil, errors.New("refused file") }
+		}, 1, false},
+		"restart during a build under uplink": {func(s *stages) {
+			s.load = func(path string) (*config.Config, error) {
+				stopInTheBuild(t, syscall.SIGUSR2)
+				return config.Load(path)
+			}
+		}, 75, true},
 		"refused at the reconciler": {func(s *stages) {
 			s.kernel = func(kernel.Table, kernel.Runtime, kernel.RouteSource) (*kernel.Reconciler, error) {
 				return nil, errors.New("refused at kernel for the test")
 			}
-		}, 1},
+		}, 1, true},
 		"stopped while it builds": {func(s *stages) {
 			s.load = func(path string) (*config.Config, error) {
 				stopInTheBuild(t, syscall.SIGTERM)
 				return config.Load(path)
 			}
-		}, 0},
+		}, 0, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			nft, err := nftables.Dial()
@@ -639,9 +667,17 @@ func TestDaemonEndedInItsBuildLeavesTheChainsItFound(t *testing.T) {
 			defer nft.Close()
 			for _, earlier := range found {
 				f := writeDaemon(t, leafCaps)
+				if arm.code == 75 {
+					rewrite(t, f.opts.configPath, "fallback: none", "fallback: uplink")
+				}
 				requests := []nftables.Request{nftables.NewTable(unix.NFPROTO_INET, nftables.Table)}
+				var want []string
 				for _, chain := range earlier.chains {
 					requests = append(requests, chain.Create(unix.NFPROTO_INET))
+					want = append(want, chain.Name)
+				}
+				if arm.afterFilter && slices.Contains(want, kernelexit.EntryChain) {
+					want = append(want, kernelexit.BorderChain)
 				}
 				if err := nft.Batch(requests); err != nil {
 					t.Fatal(err)
@@ -654,7 +690,7 @@ func TestDaemonEndedInItsBuildLeavesTheChainsItFound(t *testing.T) {
 				}
 				chains, err := nftables.TableChains(nft, unix.NFPROTO_INET, nftables.Table)
 				slices.Sort(chains)
-				want := slices.Sorted(slices.Values(earlier.left))
+				slices.Sort(want)
 				if err != nil || !slices.Equal(chains, want) {
 					t.Errorf("a start %s over %s left the chains %q in the table %s (%v), want %q", name, earlier.what, chains, nftables.Table, err, want)
 				}
@@ -1950,6 +1986,350 @@ func warnLog(t *testing.T) *lockedLog {
 	t.Cleanup(func() { slog.SetDefault(was) })
 	slog.SetDefault(slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	return logged
+}
+
+func switchChains(t *testing.T, stopped bool) []string {
+	t.Helper()
+	conn, err := nftables.Dial()
+	if err != nil {
+		t.Error(err)
+		return nil
+	}
+	defer conn.Close()
+	chains, err := nftables.TableChains(conn, unix.NFPROTO_INET, nftables.Table)
+	if err != nil {
+		t.Error(err)
+	}
+	if stopped && (slices.Contains(chains, kernelexit.BorderChain) || slices.Contains(chains, kernelexit.EntryChain)) {
+		t.Errorf("the antispoof filter stayed after the stop in %v", chains)
+	}
+	chains = slices.DeleteFunc(chains, func(name string) bool { return name != "fallback" && name != "output" && name != "routed" })
+	slices.Sort(chains)
+	return chains
+}
+
+func stoppedFor(bus *events.Bus, word string) bool {
+	if bus == nil {
+		return false
+	}
+	stops := bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "daemon.stopping" }, 0)
+	return len(stops) == 1 && stops[0].Attrs["cause"] == word
+}
+
+func daemonRules(t *testing.T) []kernel.DumpedRule {
+	t.Helper()
+	rules, err := kernel.DumpRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.DeleteFunc(rules, func(r kernel.DumpedRule) bool { return r.Protocol != kernel.DefaultProtocol })
+}
+
+func refusalState(rules []kernel.DumpedRule, chains []string, sourced bool) ([]kernel.DumpedRule, error) {
+	extra, missing := kerneltest.NotDownSet(rules, daemonOverlay)
+	if len(missing) != 0 {
+		return nil, fmt.Errorf("missing down rules %v", missing)
+	}
+	var main, refused bool
+	for _, rule := range extra {
+		switch {
+		case rule.Family == kernel.FamilyIPv6 && rule.Priority == 5401:
+			main = true
+		case rule.Family == kernel.FamilyIPv6 && rule.Priority == 5404:
+			refused = true
+		default:
+			return nil, fmt.Errorf("unexpected rule outside the down set: %+v", rule)
+		}
+	}
+	if main != sourced || refused != sourced {
+		return nil, fmt.Errorf("want sourced protection %t, got %v outside the down set", sourced, extra)
+	}
+	for _, name := range []string{"sourced", "sourcedcheck", "sourcedoutput"} {
+		if slices.Contains(chains, name) != sourced {
+			return nil, fmt.Errorf("want chain %s present %t, got %v", name, sourced, chains)
+		}
+	}
+	return extra, nil
+}
+
+func checkRefusalState(t *testing.T, rules []kernel.DumpedRule, sourced bool) {
+	t.Helper()
+	conn, err := nftables.Dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	chains, err := nftables.TableChains(conn, unix.NFPROTO_INET, nftables.Table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra, err := refusalState(rules, chains, sourced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := ownRoutes(t); n != 0 {
+		t.Errorf("the stop left %d routes of the reconciler's protocol", n)
+	}
+	removeRefusalState(t, conn, extra)
+}
+
+// removeRefusalState leaves every other rule and table for the namespace check.
+func removeRefusalState(t *testing.T, conn *nftables.Conn, extra []kernel.DumpedRule) {
+	t.Helper()
+	for _, rule := range extra {
+		args := []string{"-6", "rule", "del", "priority", fmt.Sprint(rule.Priority), "protocol", fmt.Sprint(rule.Protocol), "to", rule.To.String()}
+		if rule.From.IsValid() {
+			args = append(args, "from", rule.From.String())
+		}
+		if rule.IIF != "" {
+			args = append(args, "iif", rule.IIF)
+		}
+		if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
+			t.Errorf("remove held rule %+v: %v\n%s", rule, err, out)
+		}
+	}
+	if err := conn.Batch([]nftables.Request{nftables.DeleteTable(unix.NFPROTO_INET, nftables.Table)}); err != nil {
+		t.Fatalf("remove the table the refusal left: %v", err)
+	}
+}
+
+func TestDaemonRecoversWithoutAControlSocket(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("a network namespace of its own needs root on linux")
+	}
+	for _, reason := range []string{"restart", "refusal"} {
+		for _, recovery := range []string{"same file", "uplink", "no table"} {
+			t.Run(reason+" "+recovery, func(t *testing.T) {
+				ownNamespace(t, func(t *testing.T) {
+					caps := leafCaps
+					if reason == "refusal" {
+						caps = sourcedNone
+					}
+					f := writeDaemon(t, caps)
+					f.opts.controlPath = ""
+					was := before(t)
+					var first, second atomic.Pointer[events.Bus]
+					if reason == "restart" {
+						code := admitted(t, f, watched(&first), &first, kernel.FallbackHolding)
+						signalSelf(t, syscall.SIGUSR2)
+						if status := exited(t, code); status != 75 {
+							t.Fatalf("restart exited %d, want 75", status)
+						}
+					} else {
+						logged := warnLog(t)
+						heal := holdSizedSet(t)
+						refused(t, f, &first, runAsync(f, watched(&first)), logged, 0, heldSetFault, true)
+						heal()
+					}
+					if chains := switchChains(t, true); len(chains) != 3 || !stoppedFor(first.Load(), reason) {
+						t.Fatalf("want all three chains and a stop for %s, got %v", reason, chains)
+					}
+					inherited := daemonRules(t)
+					s := watched(&second)
+					if recovery != "same file" {
+						s.load = func(path string) (*config.Config, error) {
+							cfg, err := config.Load(path)
+							if err != nil {
+								return nil, err
+							}
+							if recovery == "uplink" {
+								cfg.Cap.Exit.Fallback = kernel.FallbackUplink
+							} else {
+								cfg.Cap.Table, cfg.Cap.Exit = nil, nil
+							}
+							return cfg, cfg.Validate()
+						}
+					}
+					var state kernel.FallbackState
+					if recovery == "same file" {
+						state = kernel.FallbackHolding
+					}
+					code := admitted(t, f, s, &second, state)
+					if recovery != "same file" {
+						waitTill(t, "the inherited switch to go", func() bool { return len(switchChains(t, false)) == 0 })
+					}
+					signalSelf(t, syscall.SIGTERM)
+					if status := exited(t, code); status != 0 || !stoppedFor(second.Load(), "stop") {
+						t.Errorf("the replacement did not stop plainly, status %d", status)
+					}
+					if chains := switchChains(t, true); len(chains) != 0 {
+						t.Errorf("the stop left %v", chains)
+					}
+					rules := daemonRules(t)
+					if recovery == "no table" && !reflect.DeepEqual(inherited, rules) {
+						t.Errorf("a start without a reconciler changed %v to %v", inherited, rules)
+					}
+					if reason == "restart" {
+						leftNothing(t, f, was)
+						return
+					}
+					checkRefusalState(t, rules, true)
+				})
+			})
+		}
+	}
+}
+
+func TestDaemonRestartsAfterAnUnverifiedUnsourcedPass(t *testing.T) {
+	ownNamespace(t, func(t *testing.T) {
+		logged := warnLog(t)
+		f := writeDaemon(t, leafCaps)
+		heal := holdSizedSet(t)
+		var bus atomic.Pointer[events.Bus]
+		code := admitted(t, f, watched(&bus), &bus, kernel.FallbackNotHolding)
+		signalSelf(t, syscall.SIGUSR2)
+		if status := exited(t, code); status != 75 || len(switchChains(t, true)) != 3 || !stoppedFor(bus.Load(), "restart") {
+			t.Fatalf("the restart did not leave the unverified switch, status %d", status)
+		}
+		if text := logged.String(); !strings.Contains(text, "leaving chains of its kill switch after the stop for a restart") || !strings.Contains(text, "fault="+strconv.Quote(heldSetFault)) {
+			t.Errorf("the restart did not warn of the unverified chains:\n%s", text)
+		}
+		heal()
+		var next atomic.Pointer[events.Bus]
+		code = admitted(t, f, watched(&next), &next, kernel.FallbackHolding)
+		signalSelf(t, syscall.SIGTERM)
+		if status := exited(t, code); status != 0 || len(switchChains(t, true)) != 0 {
+			t.Errorf("the replacement did not release its switch, status %d", status)
+		}
+	})
+}
+
+func plantSwitch(t *testing.T, f *daemonFiles, prior string) {
+	t.Helper()
+	switch prior {
+	case "as written":
+		var bus atomic.Pointer[events.Bus]
+		code := admitted(t, f, watched(&bus), &bus, kernel.FallbackHolding)
+		signalSelf(t, syscall.SIGUSR2)
+		if status := exited(t, code); status != 75 || len(switchChains(t, true)) != 3 {
+			t.Fatalf("the first daemon did not leave its switch, status %d", status)
+		}
+	case "one chain":
+		conn, err := nftables.Dial()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		chain := nftables.Chain{Table: nftables.Table, Name: "fallback", Hook: nftables.NoHook}
+		if err := conn.Batch([]nftables.Request{nftables.NewTable(unix.NFPROTO_INET, nftables.Table), chain.Create(unix.NFPROTO_INET)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDaemonRefusalLeavesWhatThePassLeft(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("a network namespace of its own needs root on linux")
+	}
+	for _, prior := range []string{"absent", "one chain", "as written"} {
+		for _, fault := range []string{"sourced", "wait", "late repair", "write", "late write", "readback", "uplink"} {
+			overLimit := fault == "sourced" || fault == "late repair"
+			writeFails := fault == "write" || fault == "late write"
+			if prior == "as written" && (writeFails || fault == "readback") {
+				continue
+			}
+			t.Run(prior+" "+fault, func(t *testing.T) {
+				ownNamespace(t, func(t *testing.T) {
+					f := writeDaemon(t, sourcedNone)
+					plantSwitch(t, f, prior)
+					logged := warnLog(t)
+					if writeFails {
+						script := "add table inet ranet3; add set inet ranet3 lan4 { type ipv4_addr; }; add chain inet ranet3 other; add rule inet ranet3 other ip daddr @lan4 accept"
+						if out, err := exec.Command("nft", script).CombinedOutput(); err != nil {
+							t.Fatalf("hold a set the switch must replace: %v\n%s", err, out)
+						}
+					}
+					if fault == "readback" {
+						holdSizedSet(t)
+					}
+					var bus atomic.Pointer[events.Bus]
+					s := watched(&bus)
+					var asked <-chan struct{}
+					var release func()
+					if fault == "wait" || fault == "late repair" || fault == "late write" || fault == "uplink" {
+						s, asked, release = held(t, &bus)
+						s.firstPassWait = daemonQuiet
+					}
+					if fault == "uplink" {
+						rewrite(t, f.opts.configPath, "fallback: none", "fallback: uplink")
+					}
+					var before []string
+					var sampled bool
+					build := s.kernel
+					s.kernel = func(table kernel.Table, rt kernel.Runtime, src kernel.RouteSource) (*kernel.Reconciler, error) {
+						network := rt.Network
+						var routes *kernel.Reconciler
+						rt.Network = func() kernel.NetworkState {
+							n := network()
+							if routes == nil {
+								return n
+							}
+							// the withdrawal reads the down set before reaching the switch
+							select {
+							case <-routes.FirstPass():
+								if !sampled {
+									before, sampled = switchChains(t, false), true
+								}
+							default:
+							}
+							if overLimit {
+								link := kernel.Link{Name: kernel.Loopback}
+								address := daemonOverlay[1].Addr()
+								for range 17 {
+									address = address.Next()
+									link.Prefixes = append(link.Prefixes, netip.PrefixFrom(address, address.BitLen()))
+								}
+								n.IPv6.Links = append(slices.Clone(n.IPv6.Links), link)
+							}
+							return n
+						}
+						var err error
+						routes, err = build(table, rt, src)
+						return routes, err
+					}
+					dialed := f.dials.Load()
+					code := runAsync(f, s)
+					if asked != nil {
+						select {
+						case <-asked:
+						case <-time.After(daemonSettle):
+							t.Fatal("the first pass did not reach its session read")
+						}
+						waitTill(t, "the refusal before the first pass ended", func() bool { return stoppedFor(bus.Load(), "refusal") })
+						release()
+					}
+					if status := exited(t, code); status != 1 || f.dials.Load() != dialed || recorded(&bus, "daemon.started") != 0 {
+						t.Fatalf("the start exited %d, want refusal before dialing", status)
+					}
+					waitTill(t, "the stop for a refusal", func() bool { return stoppedFor(bus.Load(), "refusal") })
+					left := switchChains(t, true)
+					if !sampled || !slices.Equal(before, left) {
+						t.Fatalf("the withdrawal changed %v to %v, sampled %v", before, left, sampled)
+					}
+					count, warning := 3, "leaving its kill switch after the start was refused"
+					switch {
+					case fault == "uplink":
+						count, warning = 0, ""
+					case writeFails && prior == "absent":
+						count, warning = 0, "found no kill switch to leave after the start was refused"
+					case writeFails:
+						count, warning = 1, "leaving chains of its kill switch after the start was refused"
+					case fault == "readback":
+						warning = "leaving chains of its kill switch after the start was refused"
+					}
+					text := logged.String()
+					if len(left) != count || !strings.Contains(text, warning) || strings.Contains(text, "after the start was refused") != (warning != "") ||
+						(asked != nil) != strings.Contains(text, "sourced protection did not finish its first pass") ||
+						(writeFails && !strings.Contains(text, "the write failed")) || (fault == "readback" && !strings.Contains(text, "fault="+strconv.Quote(heldSetFault))) {
+						t.Errorf("the refused start left %v, want %d chains and %q:\n%s", left, count, warning, text)
+					}
+					// the pair limit refuses before the sourced rules and filter go in
+					// only the earlier daemon left them in that case
+					checkRefusalState(t, daemonRules(t), !overLimit || prior == "as written")
+				})
+			})
+		}
+	}
 }
 
 // A sourced first start under fallback = "none", over a namespace holding no rule of the reconciler's protocol, whose first pass

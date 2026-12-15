@@ -6,6 +6,9 @@ package main
 import "time"
 
 const (
+	// restartStatus must match RestartForceExitStatus and SuccessExitStatus in the NixOS unit
+	restartStatus = 75
+
 	// defaultConfig is the file the daemon reads when --config names none, the conventional place for a host's own
 	defaultConfig = "/etc/ranet3/config.toml"
 	// defaultLogLevel is the daemon's --log-level when none is given, which says what changed without each packet

@@ -141,14 +141,15 @@ socket answers a reload with the config's refusal or success, and refuses
 every other command. The tun, the node's sockets, the network watch and the
 parts' monitors start their own workers as they are built, and the
 antispoof filter writes its chains, but nothing dials, and nothing but the
-wait answers on the socket, before the build ends. A refusal, or
-SIGINT or SIGTERM before the build ends, undoes what was built and starts
-nothing: the antispoof filter's chains go where the start made them, and
-stay where an earlier instance left them, as the kill switch and the
-egress translator's chains do.
-SIGHUP, SIGINT, SIGTERM and SIGUSR1 are taken from the start on, a second
-SIGINT or SIGTERM exits at once, and a SIGHUP or SIGUSR1 that comes before
-the node dials is acted on once it does.`,
+wait answers on the socket, before the build ends. A refusal or a stop
+signal during the build undoes what was built and starts nothing. The
+antispoof filter's chains go where the start made them and stay where an
+earlier instance left them, as the kill switch and the egress translator's
+chains do.
+SIGINT and SIGTERM ask for a stop. On Linux SIGUSR2 asks for a restart
+and a successful stop for it exits 75. A second stop signal exits at
+once. A SIGHUP or SIGUSR1 that comes before the node dials is acted on
+once it does.`,
 		Args: noArguments,
 		RunE: func(*cobra.Command, []string) error {
 			if err := o.level.UnmarshalText([]byte(logLevel)); err != nil {
@@ -201,10 +202,9 @@ func runDaemon(opts options) int {
 	return startDaemon(opts, production)
 }
 
-// stages holds the constructor of each part of the daemon that can refuse,
-// and the exit a second stop signal forces, each of which a test replaces
 type stages struct {
-	preflight func(kernel.Table, []netip.Prefix, string) error
+	firstPassWait time.Duration
+	preflight     func(kernel.Table, []netip.Prefix, string) error
 
 	load   func(path string) (*config.Config, error)
 	node   func(*config.Config, string, *events.Bus) (*client.Client, error)
@@ -215,7 +215,8 @@ type stages struct {
 }
 
 var production = stages{
-	load: config.Load, preflight: kernel.PreflightSourcedStartup, node: client.New,
+	firstPassWait: firstPassWait,
+	load:          config.Load, preflight: kernel.PreflightSourcedStartup, node: client.New,
 	border: kernelexit.NewBorderFilter, exit: newExit, kernel: kernel.New,
 	force: func() { os.Exit(1) },
 }
@@ -224,19 +225,11 @@ type daemonSignals struct {
 	stop, reload, dump chan os.Signal
 }
 
-// notifySignals registers every signal the daemon takes, each of which
-// otherwise ends the process, or for SIGUSR1 goes unread
 func notifySignals() daemonSignals {
+	// one registration holds both signals of a burst in delivery order
 	s := daemonSignals{stop: make(chan os.Signal, 2), reload: make(chan os.Signal, 1), dump: make(chan os.Signal, 1)}
-	// one registration and one reader for the stop, so a burst of two signals
-	// is held by the buffer: the first stops and the second forces the exit
-	signal.Notify(s.stop, os.Interrupt, syscall.SIGTERM)
-	// SIGHUP reconciles rather than restarts. The signed trust snapshot can
-	// change when a node joins the mesh. A restart would drop every SA this
-	// node is carrying.
+	signal.Notify(s.stop, stopSignals...)
 	signal.Notify(s.reload, syscall.SIGHUP)
-	// SIGUSR1 writes the mesh's forwarding table to the log whole, which no
-	// control socket view lists, so a node serving no socket has it too
 	signal.Notify(s.dump, syscall.SIGUSR1)
 	return s
 }
@@ -247,36 +240,39 @@ func (s daemonSignals) close() {
 	signal.Stop(s.dump)
 }
 
-// startDaemon builds the daemon from s and runs it, and answers the process
-// status. Its signals are registered before anything is built, and the stop
-// signals are read from then on, the first closing asked and the second
-// forcing the exit, through the build and its undo too.
 func startDaemon(opts options, s stages) int {
 	if err := fipsOnlyStartupError(); err != nil {
 		return refuseToStart(err)
 	}
 	signals := notifySignals()
 	defer signals.close()
-	returned, asked := make(chan struct{}), make(chan struct{})
+	returned := make(chan struct{})
 	defer close(returned)
-	go watchSignals(returned, signals.stop, func() { close(asked) }, s.force)
-	d, err := assemble(opts, s, asked)
+	asked, request := context.WithCancelCause(context.Background())
+	defer request(nil)
+	go watchSignals(returned, signals.stop, request, s.force)
+	d, err := assemble(opts, s, asked.Done())
 	if err != nil {
 		return refuseToStart(err)
 	}
-	select {
-	case <-asked:
-		// a stop that ended the wait logged its own line, and the bus is the first part built past the wait
+	if asked.Err() != nil {
+		// a stop in the key wait logs its own line before the bus exists
 		if d.bus != nil {
 			slog.Info("stopping while the start builds, so it undoes what it built")
 		}
-		if d.close() {
-			return 1
-		}
-		return 0
-	default:
+		return stopStatus(context.Cause(asked), d.close())
 	}
-	return d.run(asked, signals)
+	return d.run(asked, signals, s.firstPassWait)
+}
+
+func stopStatus(cause error, failed bool) int {
+	if failed {
+		return 1
+	}
+	if errors.Is(cause, kernel.ErrRestart) {
+		return restartStatus
+	}
+	return 0
 }
 
 // daemon holds the parts a start built, each nil where the flags or the file
@@ -441,9 +437,7 @@ func logged(part string, err error) bool {
 	return err != nil
 }
 
-func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
-	// Set by anything that fails on a goroutine or after the daemon has
-	// committed to a clean shutdown. It returns nonzero if any of them did.
+func (d *daemon) run(asked context.Context, signals daemonSignals, wait time.Duration) int {
 	var failed atomic.Bool
 	fail := func(part string, err error) {
 		logged(part, err)
@@ -456,12 +450,11 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 	mesh := d.node.Mesh
 	go func() {
 		select {
-		case <-asked:
-			cancel()
+		case <-asked.Done():
+			stop(context.Cause(asked))
 		case <-ctx.Done():
 		}
 	}()
-	// the supervisor restarts the node on the exit status
 	go cancelOnMeshFailure(ctx, mesh.Failed(), &failed, stop)
 
 	var served sync.WaitGroup
@@ -539,16 +532,10 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 		slog.Info(fmt.Sprintf("tun device %s ready with %d queues, configure its addresses and kernel routes externally",
 			mesh.Name, mesh.QueueCount()))
 	}
-	dials := awaitFirstPass(ctx, firstPass, firstPassWait)
+	dials := awaitFirstPass(ctx, firstPass, wait)
 	if dials && d.routes != nil && d.routes.Table().Sourced != nil {
-		select {
-		case <-firstPass:
-			if err := d.routes.FirstPassError(); err != nil {
-				fail("kernel", err)
-				dials = false
-			}
-		default:
-			fail("kernel", fmt.Errorf("sourced protection did not finish its first pass within %s", firstPassWait))
+		if err := admitSourcedStart(firstPass, d.routes.FirstPassError, wait, stop); err != nil {
+			fail("kernel", err)
 			dials = false
 		}
 	}
@@ -581,7 +568,7 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 	defer stopMesh()
 	go func() {
 		<-ctx.Done()
-		announceStop(d.node.BeginStop, d.bus)
+		announceStop(d.node.BeginStop, d.bus, context.Cause(ctx))
 		withdrawals.Wait()
 		stopMesh()
 	}()
@@ -629,10 +616,23 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 		}
 		exits.Wait()
 	}, func() { stopBorder(context.Cause(ctx)) })
-	if failed.Load() {
-		return 1
+	return stopStatus(context.Cause(ctx), failed.Load())
+}
+
+// admitSourcedStart accepts a successful pass even if it ended just after
+// the wait expired. Otherwise it stops the run for kernel.ErrStartRefused.
+func admitSourcedStart(firstPass <-chan struct{}, result func() error, wait time.Duration, stop context.CancelCauseFunc) error {
+	var err error
+	select {
+	case <-firstPass:
+		err = result()
+	default:
+		err = fmt.Errorf("sourced protection did not finish its first pass within %s", wait)
 	}
-	return 0
+	if err != nil {
+		stop(kernel.ErrStartRefused)
+	}
+	return err
 }
 
 // awaitFirstPass reports whether the start goes on to dial. firstPass is nil
@@ -682,14 +682,19 @@ func stopFor(refuse func(), cancel context.CancelCauseFunc) context.CancelCauseF
 	}
 }
 
-// announceStop has the node refuse up, reload and redial and wait out the
-// one running before daemon.stopping tells the stream, so a caller that reads
-// it meets the refusal. The subscriptions end as the stop starts rather than
-// at exit, so every stream writes its closing line while the process still has
-// seconds to run.
-func announceStop(beginStop func(), bus *events.Bus) {
+// announceStop emits daemon.stopping only once the node refuses up, reload and redial
+func announceStop(beginStop func(), bus *events.Bus, cause error) {
 	beginStop()
-	bus.Emit("daemon.stopping", "")
+	word := "stop"
+	switch cause {
+	case kernel.ErrRestart:
+		word = "restart"
+	case kernel.ErrMeshFailed:
+		word = "failure"
+	case kernel.ErrStartRefused:
+		word = "refusal"
+	}
+	bus.Emit("daemon.stopping", "", slog.String("cause", word))
 	bus.Close()
 }
 
@@ -714,16 +719,17 @@ func bindControl(path string) (net.Listener, error) {
 	return listener, nil
 }
 
-// watchSignals starts the shutdown on the first signal and gives up on the
-// second, until done is closed as the start returns. Both come off one channel
-// in order, which keeps a signal from reaching nobody. See notifySignals.
-func watchSignals(done <-chan struct{}, signals <-chan os.Signal, cancel context.CancelFunc, force func()) {
+func watchSignals(done <-chan struct{}, signals <-chan os.Signal, cancel context.CancelCauseFunc, force func()) {
 	select {
-	case <-signals:
+	case first := <-signals:
+		if first == syscall.SIGUSR2 {
+			cancel(kernel.ErrRestart)
+		} else {
+			cancel(nil)
+		}
 	case <-done:
 		return
 	}
-	cancel()
 	select {
 	case <-signals:
 	case <-done:
