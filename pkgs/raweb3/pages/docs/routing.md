@@ -845,6 +845,23 @@ visible as an unverified status instead of claiming that protection ended. This
 policy applies only to the named D and the supported sources, not to arbitrary
 destinations or non-Linux hosts.
 
+With the key, the reconciler judges a reload's `cap.table` and a start by
+`ranet3 up` or `ranet3 enable reconciler` in one pass each and answers when that
+pass ends. Each command waits 10 seconds at most for it, counted from when the
+command was asked, and `ranet3 down`, `ranet3 disable reconciler` and the
+daemon's stop, which wait for no pass, end the wait at once. A reload left
+waiting is [pending](reloading.md#a-pending-reload). A start left waiting is
+withdrawn and the command fails, unless its pass had committed it before the
+withdrawal, where it stands. A start by `ranet3 enable reconciler` then
+succeeds, and `ranet3 up` goes on to remove its flag and succeeds where that
+removal does, a flag already gone counting as removed, as
+[the control socket](control-socket.md#taking-a-node-off-the-mesh) gives. The
+reconciler runs no pass for a start it has not yet taken, and after the pass of
+one it has taken it stops again and withdraws what that pass installed, as after
+a start whose pass failed. A withdrawn start changes nothing of what the stop
+before it left: the down set stays after `ranet3 down`, and neither it nor the
+standing rules come back after `ranet3 disable reconciler`.
+
 Routed protected delivery is refused. A main route inside D, or a route to a
 sub-LAN inside a supported source, that names a router meets the check's drop
 for forwarded packets and host output alike, and no route read or configuration
