@@ -11,7 +11,6 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -104,7 +103,7 @@ func TestVerifyIndependentVectors(t *testing.T) {
 	if err := os.Truncate(path, MaxSignedBytes+1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadSignedFile(path, keys); err == nil || !strings.Contains(err.Error(), "stat") {
+	if _, err := ReadSignedFile(path, keys); err == nil || err.Error() != "trust: signed file "+ReadOverLimit {
 		t.Fatalf("oversized stat: %v", err)
 	}
 }

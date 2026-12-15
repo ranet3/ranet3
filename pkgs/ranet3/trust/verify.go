@@ -13,6 +13,8 @@ import (
 	"crypto/sha512"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"math/big"
 	"os"
 	"slices"
@@ -151,14 +153,69 @@ func ReadSignedFile(path string, keys []AuthorityKey) (Verified, error) {
 
 // ReadAuthenticatedFile caps the read even if a file grows after stat or is a FIFO.
 func ReadAuthenticatedFile(path string, keys []AuthorityKey) (Authenticated, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return Authenticated{}, fmt.Errorf("trust: open signed file: %w", err)
-	}
-	defer file.Close()
-	body, err := readBounded(file, MaxSignedBytes, "signed file", "64 MiB", false)
+	body, err := ReadSignedBytes(path)
 	if err != nil {
 		return Authenticated{}, err
 	}
 	return AuthenticateSignedFile(body, keys)
+}
+
+// ReadError is a signed file that was not read whole. Its Reason is ReadAbsent,
+// ReadOverLimit, or ReadUnreadable followed by the system's own text where the
+// system gives one. It holds no path and nothing of the file, so an output that
+// names the path apart repeats it bounded, and Unwrap gives the cause.
+type ReadError struct {
+	Reason string
+	cause  error
+}
+
+func (e *ReadError) Error() string { return "trust: signed file " + e.Reason }
+
+func (e *ReadError) Unwrap() error { return e.cause }
+
+// ReadSignedBytes reads the signed file at path, refusing one longer than
+// MaxSignedBytes whatever its size reads, as a stream's does.
+func ReadSignedBytes(path string) ([]byte, error) {
+	unread := func(cause error) error {
+		reason := ReadUnreadable
+		var system *fs.PathError
+		if errors.Is(cause, fs.ErrNotExist) {
+			reason = ReadAbsent
+		} else if errors.As(cause, &system) {
+			// the system's own text, such as "permission denied", without the path the PathError holds
+			reason += ": " + system.Err.Error()
+		}
+		return &ReadError{Reason: reason, cause: cause}
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, unread(err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, unread(err)
+	}
+	if info.Size() > MaxSignedBytes {
+		return nil, &ReadError{Reason: ReadOverLimit, cause: errSignedBytes}
+	}
+	limited := io.LimitReader(file, MaxSignedBytes+1)
+	body := make([]byte, 0, info.Size()+1)
+	for {
+		if len(body) == cap(body) {
+			body = slices.Grow(body, min(len(body), MaxSignedBytes+1-len(body)))
+		}
+		n, err := limited.Read(body[len(body):cap(body)])
+		body = body[:len(body)+n]
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, unread(err)
+		}
+	}
+	if len(body) > MaxSignedBytes {
+		return nil, &ReadError{Reason: ReadOverLimit, cause: errSignedBytes}
+	}
+	return body, nil
 }

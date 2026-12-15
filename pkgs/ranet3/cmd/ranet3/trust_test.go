@@ -660,6 +660,31 @@ func TestTrustCommandsRefuseAsTheDaemonDoes(t *testing.T) {
 			}
 		})
 	}
+	// a file that is not read gets one reason, which the daemon gives for the configured file and the commands for a path
+	large := filepath.Join(dir, "large.cose")
+	if err := os.WriteFile(large, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(large, trust.MaxSignedBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ path, reason string }{
+		{filepath.Join(dir, "absent.cose"), trust.ReadAbsent},
+		{dir, trust.ReadUnreadable + ": is a directory"},
+		{large, trust.ReadOverLimit},
+	} {
+		cfg.Auth.Trust = test.path
+		start, err := client.LoadTrust(cfg, t.TempDir(), nil, nil, nil)
+		if err != nil || start.Applies || start.Failure != "configured file "+test.reason {
+			t.Errorf("daemon on %s: applies %t, %q, %v", test.path, start.Applies, start.Failure, err)
+		}
+		for _, verb := range []string{"show", "verify"} {
+			out, stderr, err := runTrustCommand("trust", verb, "--authority", authority, test.path)
+			if want := test.path + ": trust: signed file " + test.reason + "\n"; err == nil || out != "" || stderr != want {
+				t.Errorf("%s: stdout %q, stderr %q, error %v, want %q", verb, out, stderr, err, want)
+			}
+		}
+	}
 }
 
 func TestTrustReadRefusalClasses(t *testing.T) {

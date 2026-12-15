@@ -148,7 +148,7 @@ func LoadAuthorityPrivateKey(path string) (crypto.Signer, AuthorityKey, error) {
 		return nil, AuthorityKey{}, fmt.Errorf("trust: open authority private key %s: %w", path, err)
 	}
 	defer file.Close()
-	body, err := readBounded(file, maxAuthorityPEMBytes, "authority private key", "65536 bytes", true)
+	body, err := readBounded(file, maxAuthorityPEMBytes, "authority private key", "65536 bytes")
 	if err != nil {
 		return nil, AuthorityKey{}, fmt.Errorf("trust: read authority private key %s: %w", path, err)
 	}
@@ -181,12 +181,12 @@ func LoadAuthorityPrivateKey(path string) (crypto.Signer, AuthorityKey, error) {
 	return signer, key, nil
 }
 
-func readBounded(file *os.File, limit int, kind, sizeLabel string, regular bool) ([]byte, error) {
+func readBounded(file *os.File, limit int, kind, sizeLabel string) ([]byte, error) {
 	info, err := file.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("trust: stat %s: %w", kind, err)
 	}
-	if regular && !info.Mode().IsRegular() {
+	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("trust: %s is not a regular file", kind)
 	}
 	if info.Size() > int64(limit) {

@@ -274,22 +274,24 @@ func TestTrustReloadGivesOneReasonEverywhere(t *testing.T) {
 	broken := signHostMutation(t, f.first, f.oldPrivate, "example/gateway", "example-gateway")
 	unsigned := bytes.Clone(broken)
 	unsigned[len(unsigned)-1] ^= 1
+	write := func(body []byte) func(string) error {
+		return func(path string) error { return os.WriteFile(path, body, 0600) }
+	}
+	// each case leaves the file as the next one needs it
 	for _, tc := range []struct {
-		name string
-		file []byte
-		want string
+		name  string
+		place func(path string) error
+		want  string
 	}{
-		{"broken rule under a bad signature", unsigned, trustdoc.ErrSignature.Error()},
-		{"broken rule under a good signature", broken, `trust: signed payload: trust: invalid canonical node name "example-gateway"`},
-		{"cut off", broken[:len(broken)-1], trustdoc.ErrEnvelope.Error()},
-		{"absent", nil, "configured file absent"},
+		{"broken rule under a bad signature", write(unsigned), trustdoc.ErrSignature.Error()},
+		{"broken rule under a good signature", write(broken), `trust: signed payload: trust: invalid canonical node name "example-gateway"`},
+		{"cut off", write(broken[:len(broken)-1]), trustdoc.ErrEnvelope.Error()},
+		{"over the limit", func(path string) error { return os.Truncate(path, trustdoc.MaxSignedBytes+1) }, "configured file " + trustdoc.ReadOverLimit},
+		{"absent", os.Remove, "configured file " + trustdoc.ReadAbsent},
+		{"a directory", func(path string) error { return os.Mkdir(path, 0700) }, "configured file " + trustdoc.ReadUnreadable + ": is a directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.file == nil {
-				if err := os.Remove(f.cfg.Auth.Trust); err != nil {
-					t.Fatal(err)
-				}
-			} else if err := os.WriteFile(f.cfg.Auth.Trust, tc.file, 0600); err != nil {
+			if err := tc.place(f.cfg.Auth.Trust); err != nil {
 				t.Fatal(err)
 			}
 			if err := c.ReloadFrom(f.configPath); err == nil || err.Error() != "trust: reload refused: D13: "+tc.want || c.index() != original {

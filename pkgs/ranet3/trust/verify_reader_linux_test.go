@@ -6,10 +6,10 @@
 package trust
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
 )
@@ -44,7 +44,7 @@ func TestReadSignedFileCapsFIFO(t *testing.T) {
 	if writeErr != nil {
 		t.Fatal(writeErr)
 	}
-	if err == nil || !strings.Contains(err.Error(), "at read") {
+	if unread := (*ReadError)(nil); !errors.As(err, &unread) || unread.Reason != ReadOverLimit {
 		t.Fatalf("accepted a stream larger than 64 MiB: %v", err)
 	}
 }

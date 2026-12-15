@@ -93,6 +93,16 @@ type TrustResult struct {
 	duplicate *trustdoc.DuplicateHostError
 }
 
+// configuredFailure gives a configured file that was not read by its reason
+// alone, which no path lengthens, and any other error whole
+func configuredFailure(err error) string {
+	var unread *trustdoc.ReadError
+	if errors.As(err, &unread) {
+		return "configured file " + unread.Reason
+	}
+	return err.Error()
+}
+
 func readTrustBytes(path string, limit int) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -423,17 +433,15 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 	}
 	eligible := eligibleAuthorities(keys, list)
 	var authenticated *trustdoc.Authenticated
-	body, err := readTrustBytes(cfg.Auth.Trust, trustdoc.MaxSignedBytes)
+	body, err := trustdoc.ReadSignedBytes(cfg.Auth.Trust)
 	if err == nil {
 		var value trustdoc.Authenticated
 		if value, err = trustdoc.AuthenticateSignedFile(body, eligible); err == nil {
 			authenticated = &value
 		}
 	}
-	if errors.Is(err, fs.ErrNotExist) {
-		result.Failure = "configured file absent"
-	} else if err != nil {
-		result.Failure = err.Error()
+	if err != nil {
+		result.Failure = configuredFailure(err)
 	}
 	var overlap error
 	if result.Held != nil {

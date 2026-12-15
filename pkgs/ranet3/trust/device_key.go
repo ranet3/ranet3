@@ -42,7 +42,7 @@ func loadPrivateKey(path string) (DeviceSigner, error) {
 		return DeviceSigner{}, fmt.Errorf("trust: open device private key %s: %w", path, err)
 	}
 	defer file.Close()
-	body, err := readBounded(file, maxDevicePEMBytes, "device private key", "65536 bytes", true)
+	body, err := readBounded(file, maxDevicePEMBytes, "device private key", "65536 bytes")
 	if err != nil {
 		return DeviceSigner{}, fmt.Errorf("trust: read device private key %s: %w", path, err)
 	}

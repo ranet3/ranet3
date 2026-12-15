@@ -152,7 +152,7 @@ func TestTrustResetClosedPrewriteRefusals(t *testing.T) {
 			case "step 1":
 				reason = "the configuration refuses the replacement: load step 1, config: parse " + f.configPath + ": yaml: unmarshal errors:\n  line 1: field unexpected not found in type config.Config"
 			case "configured file unreadable":
-				reason = "read " + f.dir + ": is a directory"
+				reason = "configured file " + trustdoc.ReadUnreadable + ": is a directory"
 			case "digest mismatch":
 				reason = f.cfg.Auth.Trust + " has digest " + hex.EncodeToString(f.newProof.Digest[:]) + ", not the one given"
 			case "signer outside own L":

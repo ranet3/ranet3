@@ -18,3 +18,11 @@ const (
 	algorithmESP256      = -9
 	algorithmESP384      = -51
 )
+
+// The reasons a ReadError gives. ReadUnreadable is followed by the system's own
+// text, such as ": permission denied", where the system gives one.
+const (
+	ReadAbsent     = "absent"
+	ReadOverLimit  = "over 64 MiB"
+	ReadUnreadable = "unreadable"
+)

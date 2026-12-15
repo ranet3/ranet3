@@ -51,7 +51,7 @@ func resetTrust(configPath, dir, digest string, replace func(string, []byte) err
 		return step("1", "config: auth.authority must contain at least one key")
 	}
 	// inputs that can block are read before the lock, which a starting daemon waits on
-	body, bodyErr := readTrustBytes(cfg.Auth.Trust, trustdoc.MaxSignedBytes)
+	body, bodyErr := trustdoc.ReadSignedBytes(cfg.Auth.Trust)
 	key, keyErr := trustdoc.LoadPrivateKeys(cfg.Auth.Keys)
 	lock, err := statefile.Take(path)
 	switch {
@@ -88,11 +88,8 @@ func resetTrust(configPath, dir, digest string, replace func(string, []byte) err
 	if err != nil {
 		return step("1", err.Error())
 	}
-	if errors.Is(bodyErr, fs.ErrNotExist) {
-		return refuse("configured file absent")
-	}
 	if bodyErr != nil {
-		return refuse(bodyErr.Error())
+		return refuse(configuredFailure(bodyErr))
 	}
 	authenticated, err := trustdoc.AuthenticateSignedFile(body, eligibleAuthorities(keys, candidate))
 	if err != nil {
