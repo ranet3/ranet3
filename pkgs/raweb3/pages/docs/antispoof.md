@@ -4,7 +4,7 @@
 title: "The antispoof filter"
 description: "Dropping a mesh source that arrives from outside the mesh, carving an interface's own network out of the overlay, exempting what the operator names, and letting into the mesh only what this node owns."
 created: 2026-10-19
-updated: 2026-12-14
+updated: 2026-12-15
 order: 55
 ---
 
@@ -415,39 +415,41 @@ the routes, under `cap.table`, the route reconciler reads the mesh's table
 through the filter's route source. The source hands the reconciler a hold in
 place of each learned route whose own destination has an address outside the
 overlay that `none4` or `none6` may hold, and the reconciler installs the hold
-as an `unreachable` route at the LAN's key in the mesh's table. After each of
-its passes, and after each withdrawal that listed its routes, the reconciler
-tells the filter which of its routes the kernel may hold: after a pass, each
-route of its record of what it installed and each add the kernel answered with
-an error since its last listing, and after a withdrawal, each route whose delete
-failed and each route of a family it kept. A pass whose listing fails writes
-nothing and tells the record again. A withdrawal that listed its routes leaves
-the record as that listing and its deletes left it, so such a pass after one
-tells only the routes whose delete failed and the routes of a family the
-withdrawal kept, whose rules did not all go as its stop asks. The filter leaves
-out of the sets the addresses outside the overlay of each learned route into the
-tun that the kernel may hold: each the reconciler names, and each the source
-handed it since the reconciler's last report. A hold, a throw, a member of a
-cover and a route that counts as a default leave no address out. Two orders
-follow, whether a pass fails, a write lands late or the kernel refuses a route:
+as an `unreachable` route at the LAN's key in the mesh's table. A LAN routed for
+one source has no route there, and with
+[`cap.table.sourced`](routing.md#sourced-routing-on-linux) both its hold and its
+route go into the sourced table, where its prefix meets a destination the key
+names. After each of its passes, and after each withdrawal that listed its
+routes, the reconciler tells the filter which of its routes the kernel may hold:
+after a pass, each route of its record of what it installed and each add the
+kernel answered with an error since its last listing, after a withdrawal, each
+route whose delete failed and each route of a family it kept, and after either,
+each route the sourced table may hold. A pass whose listing fails writes nothing
+and tells the record again. A withdrawal that listed its routes leaves the
+record as that listing and its deletes left it, so such a pass after one tells
+only the routes whose delete failed and the routes of a family the withdrawal
+kept, whose rules did not all go as its stop asks. The filter leaves out of the
+sets the addresses outside the overlay of each learned route into the tun that
+the kernel may hold: each the reconciler names, and each the source handed it
+since the reconciler's last report. A hold, a throw, a member of a cover and a
+route that counts as a default leave no address out. Two orders follow, whether
+a pass fails, a write lands late or the kernel refuses a route:
 
 - The route to a LAN another node starts advertising inside a `none` class
   enters the kernel only once a pass has written the sets without the LAN. From
   the first reconciler pass after the learn that installs the hold, a lookup in
   the mesh's table toward the LAN that the hold matches, the host's own among
   them, ends refused at the hold, ahead of any shorter route there, the default
-  among them, and of every rule after that lookup. The hold carries the LAN's
-  source where it has one, so for an IPv6 LAN routed for one source it matches a
-  lookup from that source alone. A lookup from another source passes it, as it
-  would pass the LAN's route, and meets what else the table holds for it, the
-  default among them. A lookup that ends before the mesh's table, as one a route
-  of main longer than `/0` answers at rule 5410, never meets the hold, as
+  among them, and of every rule after that lookup. A lookup in the mesh's table
+  toward a LAN routed for one source meets no hold of the LAN's, and takes what
+  else the table holds for it, the default among them. A lookup that ends before
+  the mesh's table, as one a route of main longer than `/0` answers at rule
+  5410, never meets the hold, as
   [where a lookup ends on Linux](routing.md#where-a-lookup-ends-on-linux) gives.
-  No hold lands for an IPv4 LAN routed for one source, since the reconciler
-  installs no IPv4 route with a source, nor from a reconciler pass whose listing
-  fails, which writes nothing. The hold and the LAN's route lie at two keys, so
-  the pass that replaces the hold deletes it before it adds the route, and a
-  lookup toward the LAN between the two goes as it went before the learn.
+  No hold lands from a reconciler pass whose listing fails, which writes
+  nothing. The hold and the LAN's route lie at two keys, so the pass that
+  replaces the hold deletes it before it adds the route, and a lookup toward the
+  LAN between the two goes as it went before the learn.
 - An address of a LAN the mesh no longer carries comes back into the sets only
   once the reconciler has deleted each of its routes into the tun that covers
   the address and counts as no default, and the kernel has answered. While babel
@@ -455,20 +457,25 @@ follow, whether a pass fails, a write lands late or the kernel refuses a route:
   and while the kernel refuses it, the address stays out of the sets, so a LAN
   that comes back in between meets no address the sets let in through a route of
   its own. A wider learned route into the tun still in the kernel keeps out the
-  addresses of a narrower LAN inside it in the same way. The mesh's default
-  keeps none out, so on a node in `cap.exit`'s mode it takes a packet into the
-  tun toward an address back in the sets.
+  addresses of a narrower LAN inside it in the same way. A route of the sourced
+  table keeps addresses out as well, since a packet from the network of a link
+  outside the mesh may be looked up there. The mesh's default keeps none out, so
+  on a node in `cap.exit`'s mode it takes a packet into the tun toward an
+  address back in the sets.
 
 A reload that takes addresses out of the overlay wakes the reconciler, and the
 source then hands a hold in place of each route it holds back. The sets keep an
 address the reload takes out of the overlay as the old overlay had it until the
-reload's first pass that writes them and reads them back. While the filter's
-passes fail, the routes to the LANs learned inside a `none` class since its last
-good pass wait, and the filter reads not ready. Every other route, every removal
-and every route of a node with no `none` class reach the kernel as before. A
-route the kernel makes itself lies outside both orders: the connected route of
-an address `cap.table` assigns under a shorter length than its own. The load
-refuses such an address in the cases
+reload's first pass that writes them and reads them back. A reload that also
+names the destination under `cap.table.sourced` can write its route before that
+pass, which lets a packet from outside the mesh into the tun until the pass, so
+take the destination out of the overlay in one reload and name it under the key
+in the next. While the filter's passes fail, the routes to the LANs learned
+inside a `none` class since its last good pass wait, and the filter reads not
+ready. Every other route, every removal and every route of a node with no `none`
+class reach the kernel as before. A route the kernel makes itself lies outside
+both orders: the connected route of an address `cap.table` assigns under a
+shorter length than its own. The load refuses such an address in the cases
 [`cap.table`](configuration-reference.md#captable) lists, so `none4` and `none6`
 hold no address outside the overlay that such a route covers. An address that an
 earlier instance left on a tun the operator created, such as one left by an
