@@ -133,8 +133,17 @@ func TestEncapsulationIntoABufferWithRoomAllocatesNothing(t *testing.T) {
 // Every waypoint moves the packet along by one and leaves the rest alone, so a
 // three-segment path arrives at its exit with the inner packet untouched.
 func TestWaypointsWalkThePathInOrder(t *testing.T) {
+	walkThreeSegments(t, innerV6Hops("payload", 10))
+}
+
+// walkThreeSegments sends inner along a path of three segments, whose exit delivers it whole and names its version
+func walkThreeSegments(t *testing.T, inner []byte) {
+	t.Helper()
+	family := uint8(NextHeaderIPv6)
+	if inner[0]>>4 == 4 {
+		family = NextHeaderIPv4
+	}
 	path := []netip.Addr{addr("3fff:b:0:206::2"), addr("3fff:b:0:406::2"), addr("3fff:b:0:506::1")}
-	inner := innerV6Hops("payload", 10)
 	out, err := Encapsulate(inner, addr("3fff:b:0:100::1"), path)
 	if err != nil {
 		t.Fatal(err)
@@ -159,11 +168,11 @@ func TestWaypointsWalkThePathInOrder(t *testing.T) {
 	if _, err := End(out); !refusedWith(err, icmpUpperLayer, ipv6HeaderLen+srhFixedLen+3*addrLen) {
 		t.Errorf("a fourth waypoint on a three-segment path returned %v, want code 4 at the inner packet", err)
 	}
-	delivered, family, err := Decap(out)
+	delivered, arrived, err := Decap(out)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if family != NextHeaderIPv6 || !bytes.Equal(delivered, inner) {
+	if arrived != family || !bytes.Equal(delivered, inner) {
 		t.Error("the packet that arrived is not the one that was sent")
 	}
 }
@@ -649,10 +658,12 @@ func TestWalkFindsTheSRHBehindAnAuthenticationHeader(t *testing.T) {
 }
 
 // Every byte End and Decap read comes from a peer, and the bounds are
-// arithmetic on fields the peer chose, so the one thing none of them may do is
-// panic. The corpus holds well formed packets, so the mutations start near the
-// shapes that reach the interesting code.
-func FuzzEndAndDecapNeverPanic(f *testing.F) {
+// arithmetic on fields the peer chose, so none of them may panic. One packet
+// either goes on from a waypoint or is delivered at an exit, and what an exit
+// delivers arrives whole over a path of its own. The corpus holds well formed
+// packets, so the mutations start near the shapes that reach the interesting
+// code.
+func FuzzEndAndDecap(f *testing.F) {
 	f.Add(innerV6("payload"))
 	f.Add(innerV4("payload"))
 	raw, err := Encapsulate(innerV6("payload"), addr("3fff:b:0:100::1"),
@@ -662,14 +673,72 @@ func FuzzEndAndDecapNeverPanic(f *testing.F) {
 	}
 	f.Add(raw)
 	f.Add(reducedHeader(&testing.T{}, addr("3fff:b:0:206::2"), []netip.Addr{addr("3fff:b:0:506::1")}))
+	// an IPv4 packet behind a destination options header and an SRH at segments left 0
+	v4, err := Encapsulate(innerV4("payload"), addr("3fff:b:0:100::1"), []netip.Addr{addr("3fff:b:0:206::1")})
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(behindOptions(v4, 1))
 
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		_, endErr := End(bytes.Clone(raw))
-		_, _, decapErr := Decap(bytes.Clone(raw))
-		TimeExceeded(raw, addr("3fff:b:0:106::2"), always)
+		// without the room go leaves behind an input, reading past its end panics
+		raw = slices.Clip(raw)
+		forwarded, delivered := slices.Clip(bytes.Clone(raw)), slices.Clip(bytes.Clone(raw))
+		next, endErr := End(forwarded)
+		inner, family, decapErr := Decap(delivered)
+		if endErr == nil && decapErr == nil || (endErr == nil) != next.IsValid() || decapErr != nil && (inner != nil || family != 0) {
+			t.Fatalf("a waypoint sent the packet to %s, %v, and an exit delivered %d octets of family %d, %v", next, endErr, len(inner), family, decapErr)
+		}
+		// a waypoint takes one from the hop limit and from Segments Left and puts the segment that names in the destination, and nothing else changes
+		want := bytes.Clone(raw)
+		if endErr == nil {
+			srh, _, _, _ := walk(raw)
+			want[7]--
+			want[srh+segmentsLeftInHeader]--
+			segment := srh + srhFixedLen + addrLen*int(want[srh+segmentsLeftInHeader])
+			copy(want[24:40], raw[segment:segment+addrLen])
+			if next != netip.AddrFrom16([16]byte(want[24:40])) {
+				t.Fatalf("a waypoint sent the packet to %s, want %s", next, netip.AddrFrom16([16]byte(want[24:40])))
+			}
+		}
+		if !bytes.Equal(forwarded, want) || !bytes.Equal(delivered, raw) {
+			t.Fatalf("a waypoint left %x, want %x, and an exit left %x of %x", forwarded, want, delivered, raw)
+		}
+		if decapErr == nil {
+			if !bytes.HasSuffix(raw, inner) {
+				t.Fatalf("an exit delivered %x out of %x", inner, raw)
+			}
+			// what an exit delivers is an IPv4 or IPv6 packet at least as long as its version's header, and the family it names is the one that version says
+			version := byte(0)
+			if len(inner) > 0 {
+				version = inner[0] >> 4
+			}
+			switch {
+			case version == 4 && family == NextHeaderIPv4 && len(inner) >= ipv4HeaderLen:
+			case version == 6 && family == NextHeaderIPv6 && len(inner) >= ipv6HeaderLen:
+			default:
+				t.Fatalf("an exit delivered %d octets of version %d as family %d", len(inner), version, family)
+			}
+			// an outer payload length holds 16 bits
+			if Overhead(3)-ipv6HeaderLen+len(inner) <= 0xffff {
+				walkThreeSegments(t, inner)
+			}
+		}
+
+		answers := [][]byte{TimeExceeded(raw, addr("3fff:b:0:106::2"), always)}
 		for _, err := range []error{endErr, decapErr} {
 			if refusal, ok := errors.AsType[*Refusal](err); ok {
-				ParameterProblem(raw, addr("3fff:b:0:106::2"), refusal, always)
+				answers = append(answers, ParameterProblem(raw, addr("3fff:b:0:106::2"), refusal, always))
+			}
+		}
+		// RFC 4443 section 2.4 (c) has an error carry as much of the packet as fits the minimum IPv6 MTU
+		for _, answer := range answers {
+			if answer == nil {
+				continue
+			}
+			if quoted := min(len(raw), MinimumIPv6MTU-ipv6HeaderLen-icmpHeaderLen); int(binary.BigEndian.Uint16(answer[4:])) != len(answer)-ipv6HeaderLen ||
+				!bytes.Equal(answer[ipv6HeaderLen+icmpHeaderLen:], raw[:quoted]) {
+				t.Fatalf("an error %x about %x", answer, raw)
 			}
 		}
 	})
