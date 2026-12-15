@@ -60,9 +60,13 @@ def main [] {
 
   # govulncheck matches no entry of the database to a module that go.mod replaces
   # a module vendored with its replacements and then stripped of them names a fork's code as the module it replaces
+  # go mod vendor writes no vendor/modules.txt for a module that requires none, which then has no replacement either
   for module in $modules {
     checked go -C $module mod vendor | print --raw --no-newline
     let listing = ($module | path join vendor modules.txt)
+    if not ($listing | path exists) {
+      continue
+    }
     let lines = (open --raw $listing | split row "\n")
     let replaced = ($lines | parse --regex '^# (?<name>[^ ]*) => ' | get name)
     if ($replaced | is-not-empty) {
