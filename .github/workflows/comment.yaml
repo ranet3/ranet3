@@ -44,11 +44,11 @@ jobs:
       pull-requests: write
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Set Up Nix
-        uses: stepbrobd/atelier/.github/actions/atelier@6b7ece8957540e8ecca66332142e81f214d40100 # 2026.1211.0
+        uses: stepbrobd/atelier/.github/actions/atelier@2026.1211.0
         with:
           system: x86_64-linux
           reclaim: "false"

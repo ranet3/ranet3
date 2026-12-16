@@ -69,13 +69,13 @@ jobs:
       sweep: ${{ steps.sweeps.outputs.sweep }}
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           # which sweeps the head descends from
           fetch-depth: 0
           persist-credentials: false
       - name: Set Up Nix
-        uses: stepbrobd/atelier/.github/actions/atelier@6b7ece8957540e8ecca66332142e81f214d40100 # 2026.1211.0
+        uses: stepbrobd/atelier/.github/actions/atelier@2026.1211.0
         with:
           system: x86_64-linux
           reclaim: "false"
@@ -102,13 +102,13 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Set Up Nix
-        uses: stepbrobd/atelier/.github/actions/atelier@6b7ece8957540e8ecca66332142e81f214d40100 # 2026.1211.0
+        uses: stepbrobd/atelier/.github/actions/atelier@2026.1211.0
         with:
           system: x86_64-linux
           reclaim: "false"
@@ -147,7 +147,7 @@ jobs:
         run: cat results/summary.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload
         if: ${{ !cancelled() && hashFiles('results/samples.json') != '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           # the attempt, since a failed one uploads nothing and leaves the artifact of the one before it
           name: benchmark-samples-${{ github.run_attempt }}

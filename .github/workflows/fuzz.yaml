@@ -20,12 +20,12 @@ jobs:
     steps:
       - name: Checkout
         timeout-minutes: 5
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Install Nix
         timeout-minutes: 10
-        uses: nixos/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
+        uses: nixos/nix-installer-action@v1.1.0
       - name: Fuzz
         timeout-minutes: 330
         run: >-
