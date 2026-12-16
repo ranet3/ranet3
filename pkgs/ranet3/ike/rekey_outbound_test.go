@@ -2124,7 +2124,7 @@ func TestHeldOutboundSAMovesAtEachEndOfItsWait(t *testing.T) {
 		{"spent sequence space of the replaced SA", func(t *testing.T, s *Session, plane *outboundPlane, old, made ChildSA, _ time.Time) {
 			plane.take(made.LocalSPI, "spent")
 			s.ChildSequenceSpent(old.LocalSPI, old.Serial)
-			if s.currentChildSpent() {
+			if s.currentChildLimit() != childUnspent {
 				t.Fatal("the session reads the new SA as spent once the replaced one ran out of sequence numbers")
 			}
 		}},

@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-15
+updated: 2026-12-17
 order: 30
 ---
 
@@ -652,7 +652,7 @@ connections to the reads.
 | `ike.rekey.repeat_answered`               | a repeat of the peer's IKE SA rekey drew the answer kept for it, 2 minutes or more after this end replaced the IKE SA                                                                                                                                                                                                                                                                                                                                             |
 | `ike.rekey.confirmed`                     | the peer's first fresh request reached the IKE SA its rekey made                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `ike.sa.expired`                          | a Child SA reached its lifetime, and its keys left the dataplane                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `ike.sa.closed`                           | a session decided to delete its IKE SA, and why                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `ike.sa.closed`                           | a session decided to close its IKE SA, and why                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `ike.sa.retired`                          | a replaced or redundant IKE SA the session held ended, and why                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `ike.suite.unlisted`                      | an SA runs a transform the lists left out, and its rekey or replacement                                                                                                                                                                                                                                                                                                                                                                                           |
 | `ike.endpoint.moved`                      | a session moved to the addresses of its peer's latest fresh request or answer                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -876,18 +876,18 @@ deleted part of its chains and sets, or `missed` as for an `egress.pass`.
 
 An `ike.sa.expired` is recorded for the current Child SA and for a replaced one
 still waiting for its Delete, with both SPIs in hexadecimal. The `reason` of an
-`ike.sa.closed` is `lifetime` when the SA named by `sa` reached its lifetime
-with no rekey replacing it, `sequence space` when the Child SA ran out of
-sequence numbers with none replacing it, `temporary failure` when the peer had
-answered this end's rekeys with `TEMPORARY_FAILURE` for 5 minutes with no rekey
-of the IKE SA or the Child SA completed by either end in between,
-`invalid syntax` when the peer answered a request of this end's on the current
-IKE SA with `INVALID_SYNTAX`, `fragment limit` when the peer's fragments of 1
-message passed the reassembly limit [limits](../design/limits.md#ike) gives,
-`initial contact` when a newer IKE SA of the session's path carried the peer's
-`INITIAL_CONTACT`, an end that records no `ike.session.resolved`, each of these
-3 ending it without a Delete as
-[closing SAs](../design/protocol-deviations.md#closing-sas) describes, and
+`ike.sa.closed` is `lifetime` when the SA named by `sa` reached its time limit
+with no rekey replacing it. For a Child SA that reached a data limit with no
+replacement, the event and the warning name the first limit reported for that
+SA, `byte lifetime` for bytes or `sequence space` for sequence numbers. The
+reason is `temporary failure` when the peer had answered this end's rekeys with
+`TEMPORARY_FAILURE` for 5 minutes with no rekey of the IKE SA or the Child SA
+completed by either end in between, `invalid syntax` when the peer answered a
+request of this end's on the current IKE SA with `INVALID_SYNTAX`,
+`fragment limit` when the peer's fragments of 1 message passed the reassembly
+limit [limits](../design/limits.md#ike) gives, `initial contact` when a newer
+IKE SA of the session's path carried the peer's `INITIAL_CONTACT`, an end that
+records no `ike.session.resolved`. The session records the reason as
 `local failure` when this node failed on its own side, as when its dataplane
 refused a change to a Child SA, and `collision expired` when the peer's SA of a
 crossing rekey reached its lifetime before this node settled that rekey. An IKE
@@ -896,14 +896,19 @@ SA rekey of this node's that runs `IKE_FOLLOWUP_KE` adds 3 more:
 additional key exchange or carried its link, `kex rejected` when the peer's
 ML-KEM ciphertext was refused, and `state not found` when 3 rekeys in a row drew
 `STATE_NOT_FOUND` with no SA of the peer's crossing rekey with an additional key
-exchange held to take. Each closes the IKE SA with a Delete, except
-`invalid syntax`, `fragment limit`, `initial contact` and an expired crossing
-whose candidate Delete went unanswered. Then no old-SA Delete goes out,
-regardless of which reason first ended the session. Without an earlier ending,
-`ike.sa.closed` records `reason=collision expired` and the warning says
-`ike closing the IKE SA without a Delete`. With an earlier Child SA lifetime,
-sequence-space limit or dataplane failure, `ike.sa.closed` keeps
-`reason=lifetime`, `reason=sequence space` or `reason=local failure`. Its
+exchange held to take.
+
+`ike.sa.closed` records why the session decided to close its IKE SA. Neither the
+event nor the warning `ike deleting the IKE SA` confirms that a Delete went out.
+For example, no Delete goes out if it would take the last Message ID.
+[Closing SAs](../design/protocol-deviations.md#closing-sas) describes when the
+session closes without one.
+
+If a crossing expires and the candidate Delete goes unanswered, no Delete of the
+old IKE SA goes out, whatever ended the session first. Without an earlier
+ending, `ike.sa.closed` records `reason=collision expired` and the warning says
+`ike closing the IKE SA without a Delete`. If a Child SA reached a time or data
+limit or its dataplane failed earlier, `ike.sa.closed` keeps that reason. Its
 warning says `ike deleting the IKE SA` if it preceded the candidate Delete, or
 `ike closing the IKE SA, candidate Delete unconfirmed` if the candidate Delete
 was already outstanding. That warning records the intent before the candidate

@@ -743,20 +743,31 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		for _, schedule := range schedules {
 			schedule.poll()
 			// RFC 7296 section 2.8: "If an SA has expired or is about to expire and rekeying attempts using the mechanisms described here fail, an implementation MUST close the IKE SA and any associated Child SAs and then MAY start new ones."
-			// a rekey running at the lifetime may yet replace the SA, so its result decides, and with none running nothing can
-			// a Child SA rekey started outside the schedule, as a proactive one is, counts as the scheduled one does
+			// a rekey in progress, including a proactive Child SA rekey, may still replace the SA
 			rekeying := schedule == running || schedule == childSchedule && s.childRekeying.Load()
-			spent := schedule == childSchedule && s.currentChildSpent()
-			if ending == nil && !rekeying && (spent || schedule.outlived(now)) {
-				reason, err := "lifetime", fmt.Errorf("ike: the %s reached its lifetime of %s before a rekey replaced it", schedule.name, schedule.interval)
-				if spent {
-					reason, err = "sequence space", errors.New("ike: the Child SA ran out of sequence numbers before a rekey replaced it")
-				}
-				if schedule.lastErr != nil {
-					err = fmt.Errorf("%w: %w", err, schedule.lastErr)
-				}
-				end(schedule, reason, err, false)
+			limit := childUnspent
+			if schedule == childSchedule {
+				limit = s.currentChildLimit()
 			}
+			if ending != nil || rekeying {
+				continue
+			}
+			var reason string
+			var err error
+			switch {
+			case limit == childSequenceLimit:
+				reason, err = "sequence space", errors.New("ike: the Child SA ran out of sequence numbers before a rekey replaced it")
+			case limit == childByteLimit:
+				reason, err = "byte lifetime", errors.New("ike: the Child SA reached its byte lifetime before a rekey replaced it")
+			case schedule.outlived(now):
+				reason, err = "lifetime", fmt.Errorf("ike: the %s reached its lifetime of %s before a rekey replaced it", schedule.name, schedule.interval)
+			default:
+				continue
+			}
+			if schedule.lastErr != nil {
+				err = fmt.Errorf("%w: %w", err, schedule.lastErr)
+			}
+			end(schedule, reason, err, false)
 		}
 		startDueRekey()
 		// a session ending once a caller's Delete of the IKE SA has gone out sends no Delete of its own, and the replacement's ends the session through replaced
