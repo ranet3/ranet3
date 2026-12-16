@@ -385,7 +385,7 @@ func TestTUNDerivedRulesSendEachSocketWhereModeOffSays(t *testing.T) {
 					}
 				})
 			}
-			if err := routes.SetTable(*cfg.Cap.Table, cfg.Overlay, arm.announced); err != nil {
+			if _, err := routes.SetTable(*cfg.Cap.Table, cfg.Overlay, arm.announced); err != nil {
 				t.Fatalf("hand the reconciler the announcements %v: %v", arm.announced, err)
 			}
 			var held string

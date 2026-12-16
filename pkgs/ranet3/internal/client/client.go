@@ -174,6 +174,18 @@ type Client struct {
 	discovery  *discovery
 	// reloadMu runs one reload at a time, so the reconciler takes each cap.table in the order the node stores the files
 	reloadMu sync.Mutex
+	// pending is the reload that has answered while the reconciler still owes it an answer, nil once that answer has come
+	// reloadMu guards it, and every reload, up and enable of the reconciler is refused while it is set
+	pending *pendingReload
+	// lateReload is that reload as the status shows it, from its answer until the next reload starts
+	lateReload atomic.Pointer[control.ReloadStatus]
+	// waitMu guards waitCut and yields: the end of the wait for a pass that the holder of reloadMu is in, and how many
+	// verbs that never wait behind a pass are asking for reloadMu
+	waitMu  sync.Mutex
+	waitCut func()
+	yields  int
+	// passes replaces the wait one call gives the reconciler's passes, which only a test does
+	passes func() (context.Context, context.CancelFunc)
 	// stopBegun is set once the daemon's stop has begun, ahead of reloadMu, and up, reload, redial and Run's first dial each
 	// read it once they hold reloadMu
 	stopBegun atomic.Bool
@@ -530,18 +542,27 @@ func (c *Client) transportLost() bool {
 // verb
 func (c *Client) MarkStopping() { c.stopBegun.Store(true) }
 
-// BeginStop refuses up, reload and redial from here on, then returns once one
-// that held reloadMu as the stop began has returned
-// a stop that waited for one closes its sessions at the grace alone, so the two together stay inside the time a service manager gives a stop
+// BeginStop refuses up, reload and redial from here on, then returns once every verb that got reloadMu ahead of it has
+// returned: the one that held it as the stop began, and each that was queued for it
+// a stop that waited for one closes its sessions at the grace alone, and so does a down that gets reloadMu once the stop has
+// begun, so all of them together stay inside the time a service manager gives a stop
+// it waits for no pass of the reconciler: a verb in its wait for one leaves that wait as behind a down, and a reload left
+// pending ends here without the reconciler's answer, its status and its event out before BeginStop returns
+// that reload ends under reloadMu, so the stop may wait there for a down asked after the stop began as well
 func (c *Client) BeginStop() {
 	c.stopBegun.Store(true)
 	// a verb that takes the lock after this one reads the flag set above
 	if !c.reloadMu.TryLock() {
-		c.reloadMu.Lock()
-		// the verb has returned, so a down that was it closed its own sessions with the longer wait
+		c.lockAhead()
+		// a down that got the node before the stop began closed its own sessions with the longer wait
 		c.sessions.hurry()
 	}
-	defer c.reloadMu.Unlock()
+	ended := c.endPending()
+	c.reloadMu.Unlock()
+	// the pending reload ends under reloadMu, on its own goroutine
+	if ended != nil {
+		<-ended
+	}
 }
 
 // refuseWhileStopping is the answer up, reload and redial get once the daemon's stop has begun, and nil before

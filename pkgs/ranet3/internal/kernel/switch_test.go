@@ -310,7 +310,7 @@ func TestSwitchIsWrittenBeforeTheRoutesAndDeletedBeforeThem(t *testing.T) {
 	if add, rejected := slices.Index(ops, "add 198.51.100.0/24"), lastOp(ops, "reject "); add < 0 || rejected < 0 || add < rejected {
 		t.Errorf("the pass asking for the switch ran %v, want each reject written before the route is added", ops)
 	}
-	if err := reconciler.SetTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), coverOverlay, nil); err != nil {
+	if err := reconciler.setTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), coverOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	reconciler.adopt()
@@ -468,7 +468,7 @@ func openKey(t *testing.T) netip.Prefix {
 func toNone(t *testing.T, reconciler *Reconciler, k *steppedRejects) ([]string, error) {
 	t.Helper()
 	_, before := k.held()
-	if err := reconciler.SetTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackNone}), coverOverlay, nil); err != nil {
+	if err := reconciler.setTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackNone}), coverOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	reconciler.adopt()
@@ -648,7 +648,7 @@ func TestSwitchReloadFromModeOffWaitsForAFailedReject(t *testing.T) {
 	k.smu.Lock()
 	k.failReject = map[netip.Prefix]error{key: errors.New("route socket: no buffer space available")}
 	k.smu.Unlock()
-	if err := reconciler.SetTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackNone}), coverOverlay, nil); err != nil {
+	if err := reconciler.setTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackNone}), coverOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	if reconciler.adopt() {
@@ -689,7 +689,7 @@ func TestSwitchReloadIsTakenAtTheRetryOnceItsRejectsStand(t *testing.T) {
 	k.failReject = map[netip.Prefix]error{key: errors.New("route socket: no buffer space available")}
 	k.smu.Unlock()
 	runThroughFirstPass(t, reconciler)
-	if err := reconciler.SetTable(reconciler.Table().WithMode(&ExitMode{Fallback: FallbackNone}), coverOverlay, nil); err != nil {
+	if err := reconciler.setTable(reconciler.Table().WithMode(&ExitMode{Fallback: FallbackNone}), coverOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool {
@@ -843,7 +843,7 @@ func TestSwitchReloadWaitsWhileAnotherRouteHoldsAKey(t *testing.T) {
 			k.smu.Lock()
 			take(k.rejectingKernel, key, true)
 			k.smu.Unlock()
-			if err := reconciler.SetTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackNone}), coverOverlay, nil); err != nil {
+			if err := reconciler.setTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackNone}), coverOverlay, nil); err != nil {
 				t.Fatal(err)
 			}
 			if reconciler.adopt() {
@@ -1037,7 +1037,7 @@ func TestSwitchLeftInKeepsTheMembersSplit(t *testing.T) {
 	if err := reconciler.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	if err := reconciler.SetTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), coverOverlay, nil); err != nil {
+	if err := reconciler.setTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), coverOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	reconciler.adopt()
@@ -1118,7 +1118,7 @@ func TestSwitchSplitsARouteAtAKey(t *testing.T) {
 	if got := routesAt(k.fakeKernel, "128.0.0.0/1", "128.0.0.0/2", "192.0.0.0/2"); !slices.Equal(got, want) || switchReads(reconciler) != string(FallbackPassing) {
 		t.Errorf("under the switch the kernel holds %v and the switch reads %s, want %v and passing", got, switchReads(reconciler), want)
 	}
-	if err := reconciler.SetTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), coverOverlay, nil); err != nil {
+	if err := reconciler.setTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), coverOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	reconciler.adopt()

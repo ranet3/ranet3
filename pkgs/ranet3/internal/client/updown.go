@@ -55,8 +55,12 @@ func (c *Client) Down(ctx context.Context) (result control.Result, err error) {
 	if c.stateDir == "" {
 		return control.Result{}, errNoStateDir
 	}
-	c.reloadMu.Lock()
+	c.lockAhead()
 	defer c.reloadMu.Unlock()
+	// a down that gets the node once the stop has begun stands between the stop and the node, so it closes as the stop would
+	if c.stopBegun.Load() {
+		c.sessions.hurry()
+	}
 	if since := c.downSince.Load(); since != nil {
 		_, flagErr := os.Stat(filepath.Join(c.stateDir, downFlag))
 		switch {
@@ -77,7 +81,7 @@ func (c *Client) Down(ctx context.Context) (result control.Result, err error) {
 	c.syncStateDir()
 	c.downSince.Store(&since)
 	c.runningMu.Lock()
-	applyErr := c.applyInstalledLocked()
+	applyErr := c.applyInstalledLocked(ctx)
 	c.runningMu.Unlock()
 	closed := c.leave()
 	c.noteMove(true, control.CauseRequest, since, len(closed))
@@ -91,7 +95,12 @@ func (c *Client) Down(ctx context.Context) (result control.Result, err error) {
 
 // Up removes the flag after sourced admission and puts the node back on the mesh, a subsystem somebody disabled staying disabled.
 // The node starts dialing only after that admission succeeds and the flag is gone.
-func (c *Client) Up(ctx context.Context) (result control.Result, err error) {
+func (c *Client) Up(ctx context.Context) (control.Result, error) {
+	return c.up(ctx, time.Now())
+}
+
+// up is Up asked at asked, from which its wait for the reconciler's pass counts
+func (c *Client) up(ctx context.Context, asked time.Time) (result control.Result, err error) {
 	defer func() { c.noteVerb(ctx, "up", "", control.Result{}, err) }()
 	if c.stateDir == "" {
 		return control.Result{}, errNoStateDir
@@ -105,6 +114,14 @@ func (c *Client) Up(ctx context.Context) (result control.Result, err error) {
 	if since == nil {
 		return control.Result{Detail: "This node was already up"}, nil
 	}
+	if err := c.refuseWhilePending("go up"); err != nil {
+		return control.Result{}, err
+	}
+	wait, done, late := c.passBudget(asked)
+	if late != nil {
+		return control.Result{}, fmt.Errorf("control: could not go up: %w", late)
+	}
+	defer done()
 	flag := filepath.Join(c.stateDir, downFlag)
 	if _, statErr := os.Stat(flag); errors.Is(statErr, fs.ErrNotExist) {
 		if err := writeDownFlag(c.stateDir, *since); err != nil {
@@ -118,10 +135,11 @@ func (c *Client) Up(ctx context.Context) (result control.Result, err error) {
 	c.sessions.open()
 	c.downSince.Store(nil)
 	c.runningMu.Lock()
-	applyErr := c.applyInstalledLocked()
+	applyErr := c.applyInstalledLocked(wait)
 	c.runningMu.Unlock()
 	if applyErr == nil {
-		if err := os.Remove(flag); err != nil {
+		// a flag somebody removed during the pass is gone, which is all up asks of it
+		if err := os.Remove(flag); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			applyErr = fmt.Errorf("control: the down flag could not be removed, so this node stays down: %w", err)
 		} else {
 			c.syncStateDir()
@@ -130,7 +148,7 @@ func (c *Client) Up(ctx context.Context) (result control.Result, err error) {
 	if applyErr != nil {
 		c.downSince.Store(since)
 		c.runningMu.Lock()
-		stopErr := c.applyInstalledLocked()
+		stopErr := c.applyInstalledLocked(wait)
 		c.runningMu.Unlock()
 		c.leave()
 		return control.Result{}, errors.Join(fmt.Errorf("control: could not go up: %w", applyErr), stopErr)
@@ -145,11 +163,12 @@ func (c *Client) Up(ctx context.Context) (result control.Result, err error) {
 // a down node holds nothing in the host but the antispoof filter, the chains a kernel exit keeps while stopped, and the down set of a reconciler no disable stopped
 // an up node holds what its file and the stopped set say
 // the filter stays, since a down node's kernel still forwards and its services still trust mesh sources
+// wait bounds a start the reconciler judges in a pass, and a stop reads none
 // c.runningMu is held
-func (c *Client) applyInstalledLocked() error {
+func (c *Client) applyInstalledLocked(wait context.Context) error {
 	up := c.downSince.Load() == nil
 	if set := c.reconcilerNow().Enable; set != nil {
-		if err := set(up && c.running[control.SubsystemReconciler]); err != nil {
+		if err := set(wait, up && c.running[control.SubsystemReconciler]); err != nil {
 			return err
 		}
 	}

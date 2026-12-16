@@ -180,7 +180,7 @@ func TestNetlinkSourcedUnverifiedRestorationAdmitsNoPair(t *testing.T) {
 		committed := passUntil(t, r, reader, func(admitted int, _ SourcedStatus) bool { return admitted > 0 })
 		next := r.Table()
 		next.Sourced = &Sourced{To: []schema.Prefix{candidate}, ID: 201}
-		err = r.SetTable(next, runtime.Overlay, nil)
+		err = r.setTable(next, runtime.Overlay, nil)
 		status, present := r.SourcedStatus()
 		if !errors.Is(err, errCandidateRefused) || !strings.Contains(err.Error(), "could not be restored") ||
 			!present || status.State != "failing" || !plat.added.Load() {

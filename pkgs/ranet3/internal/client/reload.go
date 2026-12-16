@@ -13,7 +13,6 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"ranet3.com/pkgs/ranet3/internal/babel"
@@ -77,37 +76,35 @@ func (c *Client) syncPeers() (stopped []*dialer) {
 // it refuses a change to what peers already authenticated or what the dataplane is attached to
 // so no reload applies by half
 // the store writes it makes are logged as asked for by SIGHUP
+// a reload that outlasts its wait for the reconciler is pending, which is no refusal: its log line and the status say how it ends
 func (c *Client) ReloadFrom(path string) error {
-	return c.reloadFrom(path, TrustOrigin{Trigger: "sighup"})
+	if err := c.reloadFrom(path, TrustOrigin{Trigger: "sighup"}, time.Now()); !errors.Is(err, errReloadPending) {
+		return err
+	}
+	return nil
 }
 
-// reloadFrom is ReloadFrom for the asker origin names
-func (c *Client) reloadFrom(path string, origin TrustOrigin) (err error) {
+// reloadFrom is ReloadFrom for the asker origin names, asked at asked
+// it returns errReloadPending where its wait ends before the reconciler has judged the cap.table it handed, and the rest of the reload then runs once that answer has come
+// a reload that gets the node once its wait has ended reads nothing and is refused, with nothing left pending
+func (c *Client) reloadFrom(path string, origin TrustOrigin, asked time.Time) (err error) {
 	c.reloadMu.Lock()
 	defer c.reloadMu.Unlock()
 	if err := c.refuseWhileStopping("reload"); err != nil {
 		return err
 	}
-	var applied []string
-	var stage string
-	// tunMTU is the MTU the device reads back after it refused a write, zero where it cannot answer
-	var tunMTU int
-	defer func() {
-		attrs := []slog.Attr{slog.String("path", path)}
-		if len(applied) > 0 {
-			attrs = append(attrs, slog.String("applied", strings.Join(applied, ",")))
-		}
-		if err != nil {
-			attrs = append(attrs, slog.String("err", err.Error()))
-			if stage != "" {
-				attrs = append(attrs, slog.String("stage", stage))
-			}
-			if tunMTU > 0 {
-				attrs = append(attrs, slog.Int("tun_mtu", tunMTU))
-			}
-		}
-		c.events.Emit("daemon.reload", "", attrs...)
-	}()
+	if err := c.refuseWhilePending("reload again"); err != nil {
+		return err
+	}
+	run := &reloadRun{path: path, asked: asked.UTC()}
+	defer func() { run.emit(c.events, err) }()
+	wait, done, late := c.passBudget(asked)
+	if late != nil {
+		return fmt.Errorf("config: the reload of %s was not started: %w", path, late)
+	}
+	defer done()
+	run.wait = wait
+	c.lateReload.Store(nil)
 	oldView := c.serving.Load()
 	old := oldView.cfg
 	cfg, err := config.Load(path)
@@ -157,23 +154,35 @@ func (c *Client) reloadFrom(path string, origin TrustOrigin) (err error) {
 		}
 		return fmt.Errorf("trust: reload refused: %s: %s", result.Row, result.Failure)
 	}
+	run.oldView, run.cfg, run.result, run.validation, run.tun = oldView, cfg, result, validation, tun
+	// The reconciler commits only after the keyed policy reads back. A failed
+	// border readback must not leave the mesh serving under a wider host policy.
+	if !sameTable(old, cfg) || cfg.Cap.Table != nil && (!sameOverlay(old, cfg) || !sameExit(old, cfg) || !sameExitMode(old, cfg) || !sameExitPath(old, cfg) || cfg.Cap.Table.Sourced != nil && !sameSourcedInputs(old, cfg)) {
+		answer, err := c.retable(old, cfg)
+		if err == nil && answer != nil {
+			var left bool
+			if left, err = awaitPass(wait, answer); left {
+				c.hold(run, answer)
+				return fmt.Errorf("config: %w, since %w", errReloadPending, context.Cause(wait))
+			}
+		}
+		if err != nil {
+			c.refuseTable(run)
+			return err
+		}
+		run.retabled = true
+	}
+	return c.finish(run)
+}
+
+// finish is a reload from its antispoof filter on, which runs once the reconciler holds the reload's cap.table
+// c.reloadMu is held
+func (c *Client) finish(run *reloadRun) error {
+	old, cfg, oldView, result, tun := run.oldView.cfg, run.cfg, run.oldView, run.result, run.tun
 	x := result.Index
 	held := result.Prepared
 	if held == nil {
 		held = result.Held
-	}
-	// The reconciler commits only after the keyed policy reads back. A failed
-	// border readback must not leave the mesh serving under a wider host policy.
-	retabled := false
-	if !sameTable(old, cfg) || cfg.Cap.Table != nil && (!sameOverlay(old, cfg) || !sameExit(old, cfg) || !sameExitMode(old, cfg) || !sameExitPath(old, cfg) || cfg.Cap.Table.Sourced != nil && !sameSourcedInputs(old, cfg)) {
-		if err := c.retable(old, cfg); err != nil {
-			stage = "retable"
-			result.ApplyFailure(stage)
-			c.refusedTrust(result)
-			emitTrustEvents(c.events, result)
-			return err
-		}
-		retabled = true
 	}
 	border := c.border.Load()
 	var beforeBorder egress.Border
@@ -182,8 +191,8 @@ func (c *Client) reloadFrom(path string, origin TrustOrigin) (err error) {
 	}
 	if err := c.reborder(old, cfg); err != nil {
 		var restoreErr error
-		if retabled {
-			restoreErr = c.retable(cfg, old)
+		if run.retabled {
+			restoreErr = c.retableBack(run)
 		}
 		if border != nil && !reflect.DeepEqual((*border).Capability(), beforeBorder) {
 			// A pass may have failed before it replaced the old host rules.
@@ -194,16 +203,16 @@ func (c *Client) reloadFrom(path string, origin TrustOrigin) (err error) {
 		if restoreErr != nil {
 			err = errors.Join(err, fmt.Errorf("config: restore after reload failure: %w", restoreErr))
 		}
-		stage = "reborder"
-		result.ApplyFailure(stage)
+		run.stage = "reborder"
+		result.ApplyFailure(run.stage)
 		c.refusedTrust(result)
 		emitTrustEvents(c.events, result)
-		return err
+		return c.owed(run, err)
 	}
 	// a peer the trust document cannot support is skipped rather than refused
 	// or one stale entry would block every later reload
 	peers := effectivePeers(cfg, x)
-	warnReloadMembership(validation)
+	warnReloadMembership(run.validation)
 
 	// A refused device write must not publish the new configuration: an
 	// identical retry must reach the write again, not treat it as applied.
@@ -226,18 +235,18 @@ func (c *Client) reloadFrom(path string, origin TrustOrigin) (err error) {
 				}
 				restoreErr = errors.Join(restoreErr, borderErr)
 			}
-			if retabled {
-				restoreErr = errors.Join(restoreErr, c.retable(cfg, old))
+			if run.retabled {
+				restoreErr = errors.Join(restoreErr, c.retableBack(run))
 			}
-			tunMTU = c.Mesh.MTU()
-			stage = "tun mtu"
-			result.ApplyFailure(stage)
+			run.tunMTU = c.Mesh.MTU()
+			run.stage = "tun mtu"
+			result.ApplyFailure(run.stage)
 			c.refusedTrust(result)
 			emitTrustEvents(c.events, result)
 			if restoreErr != nil {
-				return fmt.Errorf("config: reload failed and the old policy could not be restored: %w", errors.Join(mtuErr, restoreErr))
+				mtuErr = fmt.Errorf("config: reload failed and the old policy could not be restored: %w", errors.Join(mtuErr, restoreErr))
 			}
-			return mtuErr
+			return c.owed(run, mtuErr)
 		}
 	}
 	literals := !slices.Equal(oldView.index.Underlay(), x.Underlay())
@@ -304,16 +313,17 @@ func (c *Client) reloadFrom(path string, origin TrustOrigin) (err error) {
 	// Every live session's search takes the new link.mtu and steering table.
 	c.sessions.relink(cfg.Link.SessionMTU(), tun.tables, tun.steering)
 	nodes := len(x.Nodes())
-	applied = changedCapabilities(old, cfg)
-	slog.Info(fmt.Sprintf("reloaded %s: %d peers, %d nodes in the trust document", path, len(peers), nodes))
+	run.applied = changedCapabilities(old, cfg)
+	slog.Info(fmt.Sprintf("reloaded %s: %d peers, %d nodes in the trust document", run.path, len(peers), nodes))
 	warnUnbordered(cfg.Border(), hostForwarding)
 	warnForwardedUnderExit(cfg, hostForwarding, c.events)
 	warnCountedAdvertisements(cfg)
 	return nil
 }
 
-// retable refuses a move where no reconciler was handed over to take it
-func (c *Client) retable(old, next *config.Config) error {
+// retable hands the reconciler next's cap.table and returns the answer the reconciler owes it, nil where it judges nothing
+// it refuses a move where no reconciler was handed over to take it
+func (c *Client) retable(old, next *config.Config) (<-chan error, error) {
 	set := c.reconcilerNow().Table
 	if set == nil {
 		moved := "cap.table"
@@ -328,7 +338,7 @@ func (c *Client) retable(old, next *config.Config) error {
 		default:
 			moved = "cap.route announce"
 		}
-		return fmt.Errorf("config: %s changed and no reconciler is running to take it, restart to apply", moved)
+		return nil, fmt.Errorf("config: %s changed and no reconciler is running to take it, restart to apply", moved)
 	}
 	return set(*next.ReconcilerTable(), next.Overlay, next.Routes().Announced())
 }

@@ -280,7 +280,7 @@ func TestStopAddsTheDownSetBeforeAnyRouteOrRuleLeaves(t *testing.T) {
 		name string
 		stop func(*Reconciler, context.CancelCauseFunc)
 	}{
-		{"ranet3 down", func(r *Reconciler, _ context.CancelCauseFunc) { r.SetEnabled(false) }},
+		{"ranet3 down", func(r *Reconciler, _ context.CancelCauseFunc) { r.setEnabled(false) }},
 		{"a clean stop", func(_ *Reconciler, cancel context.CancelCauseFunc) { cancel(nil) }},
 		{"a stop for a failed mesh", func(_ *Reconciler, cancel context.CancelCauseFunc) { cancel(ErrMeshFailed) }},
 	} {
@@ -311,7 +311,7 @@ func TestDisableTakesTheDownSet(t *testing.T) {
 		t.Helper()
 		from := len(k.taken())
 		r.DropHold()
-		r.SetEnabled(false)
+		r.setEnabled(false)
 		waitFor(t, func() bool { return k.holds(nil) && len(k.snapshot()) == 0 })
 		for _, w := range k.taken()[from:] {
 			if w.op == "add rule" {
@@ -322,13 +322,13 @@ func TestDisableTakesTheDownSet(t *testing.T) {
 	}
 	start := func() {
 		t.Helper()
-		r.SetEnabled(true)
+		r.setEnabled(true)
 		waitFor(t, func() bool { return k.holdsDerived(r) && !k.holdsAny(down) })
 	}
 
 	disable("of a running reconciler")
 	start()
-	r.SetEnabled(false)
+	r.setEnabled(false)
 	waitFor(t, func() bool { return k.holds(down) })
 	disable("of a reconciler a down stopped")
 	start()
@@ -341,7 +341,7 @@ func TestDisableTakesTheDownSet(t *testing.T) {
 	r, k = downHarness(t)
 	cancel, wait = runDown(t, r, k)
 	r.DropHold()
-	r.SetEnabled(false)
+	r.setEnabled(false)
 	waitFor(t, func() bool { return k.holds(nil) })
 	cancel(nil)
 	wait()
@@ -505,7 +505,7 @@ func TestStopDeletesTheRulesFromTheLastAndTheRoutesAfterThem(t *testing.T) {
 	runDown(t, r, k)
 	routes := len(k.snapshot())
 	from := len(k.taken())
-	r.SetEnabled(false)
+	r.setEnabled(false)
 	waitFor(t, func() bool { return k.holds(downRules(downOverlay)) && len(k.snapshot()) == 0 })
 	var got []string
 	for _, w := range k.taken()[from:] {
@@ -619,7 +619,7 @@ func stopWhoseAddFails(t *testing.T, failing Rule, stop string) {
 	var err error
 	switch stop {
 	case "ranet3 down":
-		r.SetEnabled(false)
+		r.setEnabled(false)
 		waitFor(t, func() bool { return leftAsKilled() && r.Stats().Err != "" })
 		stats := r.Stats()
 		if stats.Held != 1 || !strings.Contains(stats.Err, leftText(failing.Family)) || !strings.Contains(stats.Err, "netlink says no") {
@@ -680,7 +680,7 @@ func TestStopWhoseRuleDeleteFailsKeepsTheRestOfThatFamily(t *testing.T) {
 			} else {
 				want = append(want, downRules(downOverlay)...)
 			}
-			r.SetEnabled(false)
+			r.setEnabled(false)
 			waitFor(t, func() bool { return k.holds(want) && slices.Equal(k.snapshot(), routes) && r.Stats().Err != "" })
 			if got := r.Stats().Err; !strings.Contains(got, leftText(FamilyIPv4)) || strings.Contains(got, "held") {
 				t.Errorf("the stop records %q, want it to say the ipv4 routes and the ipv4 rules not deleted stand", got)
@@ -699,12 +699,12 @@ func TestStopWhoseRuleDeleteFailsKeepsTheRestOfThatFamily(t *testing.T) {
 func TestReloadWhileDownRewritesTheDownSet(t *testing.T) {
 	r, k := downHarness(t)
 	runDown(t, r, k)
-	r.SetEnabled(false)
+	r.setEnabled(false)
 	waitFor(t, func() bool { return k.holds(downRules(downOverlay)) && len(k.snapshot()) == 0 && r.Stats().Held == 2 })
 	// 3 prefixes where the stop's overlay holds 2, so the count read is the reload's own
 	moved := prefixes(prefix("192.0.2.0/24"), prefix("198.51.100.0/24"), prefix("3fff::/20"))
 	from, stopped := len(k.taken()), r.Stats().At
-	if err := r.SetTable(r.Table(), moved, nil); err != nil {
+	if err := r.setTable(r.Table(), moved, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return k.holds(downRules(moved)) && !r.Stats().At.Equal(stopped) })
@@ -760,7 +760,7 @@ func TestNestedOverlayGetsEachPrefixsOwnPair(t *testing.T) {
 	t.Run("a stopped pass", func(t *testing.T) {
 		r, k := harness(t, nestedOverlay)
 		runDown(t, r, k)
-		r.SetEnabled(false)
+		r.setEnabled(false)
 		waitFor(t, func() bool { return len(k.snapshot()) == 0 && r.Stats().Held > 0 })
 		check(t, k, r.Stats().Held)
 	})
@@ -768,10 +768,10 @@ func TestNestedOverlayGetsEachPrefixsOwnPair(t *testing.T) {
 		outer := prefixes(prefix("192.0.2.0/24"), prefix("3fff::/21"))
 		r, k := harness(t, outer)
 		runDown(t, r, k)
-		r.SetEnabled(false)
+		r.setEnabled(false)
 		waitFor(t, func() bool { return k.holds(downRules(outer)) && len(k.snapshot()) == 0 && r.Stats().Held == 2 })
 		at := r.Stats().At
-		if err := r.SetTable(r.Table(), nestedOverlay, nil); err != nil {
+		if err := r.setTable(r.Table(), nestedOverlay, nil); err != nil {
 			t.Fatal(err)
 		}
 		check(t, k, passAfter(t, r, at).Held)
@@ -857,9 +857,9 @@ func TestPassThatCannotListTheRulesSaysTheCountIsNotKnown(t *testing.T) {
 		what string
 		ask  func(*Reconciler) error
 	}{
-		{"a disable after a down", func(r *Reconciler) error { r.DropHold(); r.SetEnabled(false); return nil }},
+		{"a disable after a down", func(r *Reconciler) error { r.DropHold(); r.setEnabled(false); return nil }},
 		{"a reload while down", func(r *Reconciler) error {
-			return r.SetTable(r.Table(), prefixes(prefix("198.51.100.0/24"), prefix("3fff:100::/24")), nil)
+			return r.setTable(r.Table(), prefixes(prefix("198.51.100.0/24"), prefix("3fff:100::/24")), nil)
 		}},
 	} {
 		t.Run(c.what, func(t *testing.T) {
@@ -966,7 +966,7 @@ func stoppedDown(t *testing.T) (*Reconciler, *recordingKernel, context.CancelCau
 	t.Helper()
 	r, k := downHarness(t)
 	cancel, wait := runDown(t, r, k)
-	r.SetEnabled(false)
+	r.setEnabled(false)
 	waitFor(t, func() bool { return k.holds(downRules(downOverlay)) && len(k.snapshot()) == 0 && r.Stats().Held == 2 })
 	return r, k, cancel, wait
 }
@@ -997,7 +997,7 @@ func TestUpWhoseRouteListingFailsKeepsTheDownSet(t *testing.T) {
 			runDown(t, r, k)
 			k.failing(busy, nil, nil)
 			at := r.Stats().At
-			r.SetEnabled(false)
+			r.setEnabled(false)
 			if got := passAfter(t, r, at); !strings.Contains(got.Err, "list routes") || !k.holdsAll(downRules(downOverlay)) {
 				t.Fatalf("setup: the down recorded %q", got.Err)
 			}
@@ -1008,7 +1008,7 @@ func TestUpWhoseRouteListingFailsKeepsTheDownSet(t *testing.T) {
 			r, k := c.down(t)
 			down := downRules(downOverlay)
 			at := r.Stats().At
-			r.SetEnabled(true)
+			r.setEnabled(true)
 			// a pass that derived the rules is the up's, where a stopped pass derives none
 			waitFor(t, func() bool { return r.Stats().At.After(at) && r.derived.Load() != nil })
 			if got := r.Stats(); !strings.Contains(got.Err, "list routes") {
@@ -1033,10 +1033,10 @@ func TestUpAndDownBeforeTheLoopRunsLeaveTheDownSet(t *testing.T) {
 	runDown(t, r, k)
 	at := r.Stats().At
 	r.DropHold()
-	r.SetEnabled(false)
+	r.setEnabled(false)
 	waitFor(t, func() bool { return k.holds(nil) && len(k.snapshot()) == 0 && r.Stats().At.After(at) })
-	r.SetEnabled(true)
-	r.SetEnabled(false)
+	r.setEnabled(true)
+	r.setEnabled(false)
 	waitFor(t, func() bool { return k.holds(downRules(downOverlay)) && r.Stats().Held == 2 })
 }
 
@@ -1044,7 +1044,7 @@ func TestUpAndDownBeforeTheLoopRunsLeaveTheDownSet(t *testing.T) {
 func TestStopOfTheDaemonAfterAReloadLeavesTheReloadsDownSet(t *testing.T) {
 	moved := prefixes(prefix("198.51.100.0/24"), prefix("3fff:100::/24"))
 	r, k := downHarness(t)
-	if err := r.SetTable(r.Table(), moved, nil); err != nil {
+	if err := r.setTable(r.Table(), moved, nil); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1077,7 +1077,7 @@ func TestStoppedReconcilersFailedWithdrawalIsRetried(t *testing.T) {
 			k.failing(nil, c.rules, c.del(down))
 			at := r.Stats().At
 			r.DropHold()
-			r.SetEnabled(false)
+			r.setEnabled(false)
 			if got := passAfter(t, r, at); got.Err == "" {
 				t.Fatal("the disable whose withdrawal met the fault recorded no error")
 			}
@@ -1093,7 +1093,7 @@ func TestSweepPutsBackTheDownSetAnotherWriterDeleted(t *testing.T) {
 	r, k, cancel, wait := stoppedDown(t)
 	swept := r.Table()
 	swept.Reconcile = schema.Duration(schema.MinPassInterval)
-	if err := r.SetTable(swept, downOverlay, nil); err != nil {
+	if err := r.setTable(swept, downOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return r.Table().Reconcile.Duration() == schema.MinPassInterval })
@@ -1122,7 +1122,7 @@ func TestHeldCountsThePairsThatStand(t *testing.T) {
 		})
 		k.failing(nil, nil, map[Rule]error{withdrawOrder(held)[at]: errors.New("netlink is busy")})
 		t.Cleanup(func() { k.failing(nil, nil, nil) })
-		r.SetEnabled(false)
+		r.setEnabled(false)
 		waitFor(t, func() bool { return r.Stats().Err != "" })
 		if !k.holdsAll(downRules(downOverlay)) {
 			t.Fatal("setup: the stop left the down set short")
@@ -1137,7 +1137,7 @@ func TestHeldCountsThePairsThatStand(t *testing.T) {
 		k.failing(nil, nil, map[Rule]error{downRules(downOverlay)[1]: errors.New("netlink is busy")})
 		t.Cleanup(func() { k.failing(nil, nil, nil) })
 		at := r.Stats().At
-		if err := r.SetTable(r.Table(), moved, nil); err != nil {
+		if err := r.setTable(r.Table(), moved, nil); err != nil {
 			t.Fatal(err)
 		}
 		// the old IPv4 pair stands beside the new overlay's two
@@ -1153,7 +1153,7 @@ func TestHeldCountsThePairsThatStand(t *testing.T) {
 		k.failAddRule[downOverlayRule] = errors.New("netlink is busy")
 		k.mu.Unlock()
 		at := r.Stats().At
-		r.SetEnabled(true)
+		r.setEnabled(true)
 		if got := passAfter(t, r, at); got.Held != 2 || !k.holdsAll(down) {
 			t.Errorf("a start that found the IPv4 pair and half the IPv6 one counted %d prefixes held, want 2, the IPv6 pair made whole", got.Held)
 		}
@@ -1169,7 +1169,7 @@ func TestHeldCountsThePairsThatStand(t *testing.T) {
 		k.failAddRule[down[3]] = errors.New("netlink is busy")
 		k.mu.Unlock()
 		at := r.Stats().At
-		r.SetEnabled(true)
+		r.setEnabled(true)
 		if got := passAfter(t, r, at); got.Held != 1 || !k.holdsAll(down[:3]) {
 			t.Errorf("a start that found the IPv4 pair and the IPv6 refusal alone counted %d prefixes held, want 1", got.Held)
 		}
@@ -1186,7 +1186,7 @@ func TestStoppedPassThatFindsTheKernelAsAskedWritesNothing(t *testing.T) {
 	r, k, cancel, wait := stoppedDown(t)
 	before := len(k.taken())
 	at := r.Stats().At
-	r.SetEnabled(false)
+	r.setEnabled(false)
 	if got := passAfter(t, r, at); got.Err != "" || got.Held != 2 {
 		t.Fatalf("the stopped pass recorded %q with %d prefixes held", got.Err, got.Held)
 	}
@@ -1441,7 +1441,7 @@ func TestSetTableAfterTheLastWithdrawalIsRefused(t *testing.T) {
 	if err := r.Run(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SetTable(r.Table(), moved, nil); !errors.Is(err, ErrStopping) {
+	if err := r.setTable(r.Table(), moved, nil); !errors.Is(err, ErrStopping) {
 		t.Errorf("a SetTable after Run returned answered %v, want %v", err, ErrStopping)
 	}
 	if !k.holds(downRules(downOverlay)) {
@@ -2255,7 +2255,7 @@ func TestStopLeavesNoPairAtAPrefixACarveOutEquals(t *testing.T) {
 		name string
 		stop func(*Reconciler, context.CancelCauseFunc)
 	}{
-		{"ranet3 down", func(r *Reconciler, _ context.CancelCauseFunc) { r.SetEnabled(false) }},
+		{"ranet3 down", func(r *Reconciler, _ context.CancelCauseFunc) { r.setEnabled(false) }},
 		{"a clean stop", func(_ *Reconciler, cancel context.CancelCauseFunc) { cancel(nil) }},
 		{"a stop for a failed mesh", func(_ *Reconciler, cancel context.CancelCauseFunc) { cancel(ErrMeshFailed) }},
 	} {
@@ -2282,7 +2282,7 @@ func TestStopLeavesNoPairAtAPrefixACarveOutEquals(t *testing.T) {
 func TestStoppedPassMovesTheDownSetWithTheCarveOuts(t *testing.T) {
 	r, k, network := carvedHarness(t, downTable())
 	runDown(t, r, k)
-	r.SetEnabled(false)
+	r.setEnabled(false)
 	waitFor(t, func() bool { return k.holds(downRules(carvedHeld)) && len(k.snapshot()) == 0 && r.Stats().Held == 2 })
 	for _, c := range []struct {
 		what    string
@@ -2294,7 +2294,7 @@ func TestStoppedPassMovesTheDownSetWithTheCarveOuts(t *testing.T) {
 	} {
 		network.Store(c.network)
 		// a wake of the stopped reconciler, as its sweep gives it in mode off, where a change of links alone wakes nothing
-		r.SetEnabled(false)
+		r.setEnabled(false)
 		waitFor(t, func() bool { return k.holds(downRules(c.held)) && r.Stats().Held == len(c.held) })
 	}
 }
@@ -2304,12 +2304,12 @@ func TestStoppedPassMovesTheDownSetWithTheCarveOuts(t *testing.T) {
 func TestReloadWhileDownLeavesOutThePrefixesACarveOutEquals(t *testing.T) {
 	r, k, _ := carvedHarness(t, downTable())
 	runDown(t, r, k)
-	r.SetEnabled(false)
+	r.setEnabled(false)
 	waitFor(t, func() bool { return k.holds(downRules(carvedHeld)) && len(k.snapshot()) == 0 && r.Stats().Held == 2 })
 	moved := prefixes(prefix("192.0.2.0/24"), prefix("198.51.100.0/24"), prefix("3fff::/20"), prefix("2001:db8:2::/48"))
 	held := prefixes(prefix("198.51.100.0/24"), prefix("2001:db8:2::/48"))
 	stopped := r.Stats().At
-	if err := r.SetTable(r.Table(), moved, nil); err != nil {
+	if err := r.setTable(r.Table(), moved, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return !r.Stats().At.Equal(stopped) && k.holds(downRules(held)) && r.Stats().Held == 2 })

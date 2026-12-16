@@ -1557,14 +1557,16 @@ exchange's answer or end, or the rekey's Delete where one goes. A node closing a
 session waits up to 2 seconds for its Delete to be answered, and then closes the
 session either way. Only `down` and a shutdown wait longer, since the node
 leaves the mesh, and not a shutdown that first had to wait for a command under
-way, as [the service units](../service.md#the-nixos-unit) give. Where their
-Delete is unanswered with its second send still to come, they wait until that
-send and 1 second more, about 3 seconds. Where it still waits behind an exchange
-then, and that exchange has a send left and has gone out fewer than 5 times, the
-node waits on until that exchange's next scheduled send and 1 second more. Where
-it waits behind the rekey's Delete of the IKE SA it replaced or of a redundant
-one, the node waits until that Delete ends, 6 seconds after its first send, and
-1 second more, whether or not its second send went, since a peer that took it
+way, nor a `down` that gets the node once a shutdown has begun, nor the
+shutdown's own close that such a `down` comes before or meets, as
+[the service units](../service.md#the-nixos-unit) give. Where their Delete is
+unanswered with its second send still to come, they wait until that send and 1
+second more, about 3 seconds. Where it still waits behind an exchange then, and
+that exchange has a send left and has gone out fewer than 5 times, the node
+waits on until that exchange's next scheduled send and 1 second more. Where it
+waits behind the rekey's Delete of the IKE SA it replaced or of a redundant one,
+the node waits until that Delete ends, 6 seconds after its first send, and 1
+second more, whether or not its second send went, since a peer that took it
 answers none of its resends and only its end lets the session's Delete go. Each
 of these waits is taken only where it ends within 5 seconds past the 2, which
 reaches the third send of an exchange whose first 2 were lost. Where the next

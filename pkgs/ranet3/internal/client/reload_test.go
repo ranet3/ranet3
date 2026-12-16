@@ -44,17 +44,44 @@ import (
 
 // reconcilerStandIn is the reconciler a reload hands cap.table to, answering with refusal
 type reconcilerStandIn struct {
+	// mu guards the rest, for a test whose reload ends on a goroutine of its own
+	mu        sync.Mutex
 	tables    []kernel.Table
 	overlays  [][]schema.Prefix
 	announced [][]netip.Prefix
-	refusal   error
+	// at is when each table was handed
+	at      []time.Time
+	refusal error
+	// answers is the answer each table handed is owed, in the order handed
+	// a table past its end, or at a nil one, is owed none and gets refusal
+	answers []chan error
 }
 
-func (s *reconcilerStandIn) setTable(t kernel.Table, overlay []schema.Prefix, announced []netip.Prefix) error {
+func (s *reconcilerStandIn) setTable(t kernel.Table, overlay []schema.Prefix, announced []netip.Prefix) (<-chan error, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.tables = append(s.tables, t)
 	s.overlays = append(s.overlays, overlay)
 	s.announced = append(s.announced, announced)
-	return s.refusal
+	s.at = append(s.at, time.Now())
+	if n := len(s.tables); n <= len(s.answers) && s.answers[n-1] != nil {
+		return s.answers[n-1], nil
+	}
+	return nil, s.refusal
+}
+
+// firstHanded is when the stand-in was handed its first table
+func (s *reconcilerStandIn) firstHanded() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.at[0]
+}
+
+// handed is how many tables the stand-in was handed
+func (s *reconcilerStandIn) handed() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.tables)
 }
 
 // reloadOf is reloadFixtureOf with a stand-in reconciler and the client's bus
@@ -565,7 +592,7 @@ func TestOverlappingReloadsLeaveTheReconcilerOnTheStoredTable(t *testing.T) {
 	var running kernel.Table
 	calls := 0
 	entered, release := make(chan struct{}), make(chan struct{})
-	c.SetReconciler(Reconciler{Table: func(table kernel.Table, _ []schema.Prefix, _ []netip.Prefix) error {
+	c.SetReconciler(Reconciler{Table: func(table kernel.Table, _ []schema.Prefix, _ []netip.Prefix) (<-chan error, error) {
 		mu.Lock()
 		running, calls = table, calls+1
 		hold := calls == 1
@@ -574,7 +601,7 @@ func TestOverlappingReloadsLeaveTheReconcilerOnTheStoredTable(t *testing.T) {
 			close(entered)
 			<-release
 		}
-		return nil
+		return nil, nil
 	}})
 	done := make(chan error, 2)
 	go func() { done <- c.ReloadFrom(first) }()

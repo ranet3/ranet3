@@ -177,7 +177,14 @@ under way closes the sessions itself, in the same 9 seconds. Behind a reload
 they come to 13: 5 for the antispoof filter to read back where the reload
 changes it, 2 for the sessions it no longer admits and those of the responder it
 stops, 2 for those of the dialers it stops, beside any dial it cancels, then 4
-for the shutdown's own. All stay inside the 30 seconds `TimeoutStopSec` and
+for the shutdown's own. A `down` that gets the node once the shutdown has begun,
+one that was waiting behind that reload among them, takes those 4 in the
+shutdown's place. A command that waits for a pass of the reconciler adds nothing
+to these: the shutdown ends that wait, and a
+[pending reload](reloading.md#a-pending-reload) whose remaining steps have not
+begun ends as refused when the shutdown begins. One whose remaining steps have
+begun is a reload under way, which the shutdown waits for as above and which can
+still be applied. All stay inside the 30 seconds `TimeoutStopSec` and
 `ExitTimeOut` give, and the module check fails where either gives 9 seconds or
 less.
 
@@ -323,6 +330,19 @@ applies the new one, which drops every session. A border readback failure can
 stop the mesh despite leaving the old configuration selected, as
 [prepublication failures](reloading.md#prepublication-failures) describes.
 
+With `cap.table.sourced`, a switch can also meet a
+[pending reload](reloading.md#a-pending-reload), where the reconciler's pass
+outlasts the 10 seconds the reload waits for it. There `ranet3 reload` exits 1,
+so the switch reports a failed reload in the same way, but the daemon has
+refused nothing yet. Once the pass has confirmed the new `cap.table`, the daemon
+runs the remaining steps of the reload, and each of them can still refuse it, by
+[the outcomes of a pending reload](reloading.md#a-pending-reload). Where the
+pass fails, the reload is refused. Nobody may take the previous configuration to
+stay in force after such a switch, nor the new one to be applied. The `Reload`
+row of `ranet3 status` and a second `daemon.reload` event show how the reload
+ended, and until it has ended the node refuses another reload, so a switch
+repeated then fails with a message that names the pending one.
+
 A new build, or a change to `package`, `logLevel`, `extraArgs`, `group` or
 `logFile`, changes the unit itself. So does a `settings.link.port` that moves
 across 1024, a switch between `settings` with a port below 1024 and a
@@ -465,7 +485,9 @@ for this reason.
 A reload the daemon refuses fails the activation with the reload's status before
 `/run/current-system` moves, so the link still names the previous system. The
 old configuration remains selected. If the daemon is still running, the next
-activation reloads it onto the files it installs, a rollback among them.
+activation reloads it onto the files it installs, a rollback among them. An
+activation never meets a [pending reload](reloading.md#a-pending-reload): only
+`cap.table.sourced` brings one, and a node on macOS refuses that key.
 
 The module refuses 2 configurations at evaluation:
 

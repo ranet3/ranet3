@@ -26,8 +26,10 @@ The `ranet3 reload` command asks for the same reload over the
 started with. When the daemon refuses the reload, `ranet3 reload` prints the
 refusal and exits 1. After `SIGHUP`, a reload that fails goes to the log as the
 warning `reload failed`, with the reason in `err`, and to the `err` of the
-`daemon.reload` event. A `SIGHUP` that comes while the daemon starts is applied
-once the node dials. While the start waits for the key or the trust document,
+`daemon.reload` event. A reload that outlasts its wait for the reconciler is
+[pending](#a-pending-reload), which is neither, and `ranet3 reload` exits 1 for
+it as well. A `SIGHUP` that comes while the daemon starts is applied once the
+node dials. While the start waits for the key or the trust document,
 `ranet3 reload` reads the file again, as
 [restarts and the network](service.md#restarts-and-the-network) describes. Once
 the daemon has begun to stop, a `SIGHUP` applies nothing, at most logging the
@@ -90,8 +92,8 @@ different normalized sourced ID refuses the reload with
 equal explicit derived ID compare equal.
 
 A reload whose pass fails while the old or the new table has the key puts the
-old table back and compares what the kernel then holds with what it held before,
-but for mode 2's
+old table back. Where the reconciler still runs, it then compares what the
+kernel holds with what it held before, but for mode 2's
 [route from `::/128`](routing.md#a-send-with-no-source-in-mode-2), which the
 next pass puts back. Where the two differ the answer says the state
 `could not be restored` and the sourced state reads `failing`. The next pass
@@ -99,6 +101,14 @@ that succeeds ends that, whatever the mesh or another program changed meanwhile.
 Only an address on the tun that was not there before the reload keeps it, IPv6
 link-local ones aside. Each pass names that address until it is off the tun, an
 accepted reload lists it in `cap.table.addresses`, or the daemon restarts.
+
+Where the reconciler is stopped by the time it puts the old table back, since a
+`ranet3 down` or a `ranet3 disable reconciler` came during the pass that failed,
+it withdraws under the old table, as that command asks, and compares nothing:
+the state before the reload was that of a running reconciler. The answer then
+says `could not be restored` where the withdrawal failed, where a key the reload
+added could not be removed, or where the read of the kernel's sourced state that
+verifies the withdrawal failed.
 
 The answer names each failed delete of a peer rule and each failed write of a
 pair's [guard](design/limits.md#kernel-routes), including those of a pair that a
@@ -112,6 +122,66 @@ The [sourced mirror budget](design/limits.md#kernel-routes) is reserved from
 configuration alone. An over-budget load or reload fails with
 `cap.table.sourced mirror expansion` before kernel changes. A refused reload
 keeps the previous configuration and running delivery, with no partial table.
+
+### A pending reload
+
+While the old or the new table has the key, the reconciler judges a changed
+`cap.table` in one pass and answers the reload when that pass ends. A reload
+waits 10 seconds for the reconciler, all its waits together and counted from
+when it was asked: for the commands that held the node before it, for the pass
+that judges its own table, and for the pass that takes the old table back where
+a later step of the reload fails. A `ranet3 down`, a `ranet3 disable reconciler`
+or the daemon's stop ends the wait at once. A reload with the key in neither
+table waits for no pass.
+
+A reload that gets the node only once its 10 seconds have passed reads nothing
+and is refused, with nothing pending, and its refusal says that the commands
+before it held the node. This holds with and without the key.
+
+A reload whose wait ends before the pass does is pending. It has handed the
+reconciler its `cap.table` and applied nothing else, so the node serves the old
+file, the old [antispoof filter](antispoof.md#reloads) and the old steering. The
+command `ranet3 reload` prints that the reload is pending and exits 1. After
+`SIGHUP` the log says so at `info`. The `daemon.reload` event carries
+`state=pending`.
+
+The daemon ends a pending reload when the pass ends:
+
+| The pass                          | The reload                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| confirms the table                | The remaining steps run, from the antispoof filter on, and each can still refuse the reload, as [prepublication failures](#prepublication-failures) gives. A step that fails there refuses the reload and hands the reconciler the old table, as in a reload that never waited. Where none fails the reload is applied.                                                                                                                                                               |
+| fails                             | The reload is refused. The reconciler has put the old table back, or says that it could not, as above.                                                                                                                                                                                                                                                                                                                                                                                |
+| is cut short by the daemon's stop | The reload is refused as the stop begins, with its event recorded ahead of `daemon.stopping`, and nothing more is applied. So is a reload whose table the pass confirmed and whose remaining steps had not begun by then. Remaining steps that had begun run to their end, which the stop waits for, and can still apply the reload. A refusal the reconciler gave beside the stop keeps its reason. Nothing pending survives a restart: the next start reads the file as it is then. |
+
+A refused reload has applied nothing of the file, so the same reload asked again
+hands the reconciler the table again. Where the pass that takes the old table
+back outlasts the wait as well, the reload is refused at once, and it stays in
+the node's way as a pending one does until that pass has ended or the daemon
+stops. Its outcome keeps every failure of its rollback, such as a filter or a
+device MTU that could not be put back.
+
+The reload shows in the `Reload` row of `ranet3 status`, and in `reload` of its
+JSON, from the pending answer until the next reload starts. The row holds the
+state alone: `pending`, then `applied` or `refused`, and `restoring` in between
+for a refused reload whose old table is yet to be judged. A `Reload:` note below
+the rows gives the file, when the reload was asked and, for a refused one, when
+it ended and why. An applied reload has that line in `ranet3 status --long`
+alone. Each end is recorded as a `daemon.reload` event of its own, as
+[events](#events) gives.
+
+While a reload is pending, the node refuses another reload, by `ranet3 reload`
+or `SIGHUP`, a `ranet3 up` on a node that is down and a start of a stopped
+reconciler by `ranet3 enable`, with a message that names the pending reload's
+file and when it was asked. A `ranet3 down` and a `ranet3 disable reconciler` go
+through and wait for nothing. Nobody may take the previous configuration to stay
+in force after a pending answer: once the pass confirms the table, the daemon
+runs the remaining steps with no further command.
+
+A pass that never ends leaves its reload pending until the daemon stops. A
+`ranet3 down` still takes the node off the mesh at once, closing the sessions
+and stopping the dialers, the responder and Babel. The withdrawal of the routes,
+rules and addresses is the reconciler's own, so a reconciler stalled in a pass
+withdraws them only once that pass has ended.
 
 ### LAN discovery
 
@@ -406,6 +476,14 @@ the new tun MTU, it also names `tun mtu` in `stage` and carries in `tun_mtu` the
 MTU the device reads back, the one in force, unless the device cannot answer.
 `cap.route` is listed when `announce` changed. `cap.transit` is never listed,
 since a reload that would change it is refused.
+
+A [pending reload](#a-pending-reload) is recorded with `state=pending` and
+neither `applied` nor `err`. A second `daemon.reload` records how it ended, with
+`applied` or `err` as for any reload. A refused reload whose old table the
+reconciler answered for only later is recorded once more then, with
+`stage=retable back` and the reason in `err`, and the same event records a
+daemon's stop that came before that answer. A reload refused for the 10 seconds
+it waited behind other commands is recorded as any refused reload.
 
 The speaker records a `babel.config.applied` with the intervals, the cost and
 the margin it took, and a `babel.neighbor.extra` for each neighbor whose amount

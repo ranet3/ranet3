@@ -97,7 +97,7 @@ func TestTakenLookupWarnsAgainAfterARestoredReload(t *testing.T) {
 		reload.Addresses = append(slices.Clone(reload.Addresses), schema.PrefixFrom(prefix("192.0.2.2/32")))
 		for i := range 2 {
 			before := len(warned.since(0))
-			err := reconciler.SetTable(reload, exitPassOverlay, nil)
+			err := reconciler.setTable(reload, exitPassOverlay, nil)
 			if err == nil || !strings.Contains(err.Error(), "is taken by") || strings.Contains(err.Error(), "could not be restored") {
 				t.Fatalf("reload %d returned %v with %+v asked, want the taken lookup alone", i+1, err, reconciler.Stats().Lookups)
 			}

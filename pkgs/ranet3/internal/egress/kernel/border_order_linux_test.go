@@ -413,7 +413,7 @@ func (l *orderLab) learnRead(lan netip.Prefix, arm func(*orderBackend)) {
 	stall := &orderStall{entered: make(chan struct{}), open: make(chan struct{})}
 	defer close(stall.open)
 	l.source.stall.Store(stall)
-	if err := l.router.SetTable(l.table, l.overlay, nil); err != nil {
+	if _, err := l.router.SetTable(l.table, l.overlay, nil); err != nil {
 		l.t.Fatal(err)
 	}
 	select {

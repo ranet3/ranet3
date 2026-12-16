@@ -244,7 +244,7 @@ func TestReconcilerHandsItsSelectionTheOverlayInForce(t *testing.T) {
 	selection := newFakeSelection()
 	reconciler, _, _ := harness(t, Table{}, Runtime{Overlay: coverOverlay, Selection: selection})
 	next := prefixes(prefix("198.51.100.0/24"))
-	if err := reconciler.SetTable(reconciler.Table(), next, nil); err != nil {
+	if err := reconciler.setTable(reconciler.Table(), next, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !reconciler.adopt() {

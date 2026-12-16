@@ -75,6 +75,9 @@ func RenderStatus(w io.Writer, s Status) {
 	if len(s.Disabled) > 0 {
 		rows = append(rows, []string{"Disabled", disabledLine(s.Disabled)})
 	}
+	if s.Reload != nil {
+		rows = slices.Insert(rows, 1, []string{"Reload", s.Reload.State})
+	}
 	if s.Down != nil {
 		rows = slices.Insert(rows, 1, []string{"Down", downLine(*s.Down)})
 	}
@@ -85,6 +88,9 @@ func RenderStatus(w io.Writer, s Status) {
 	}
 	if note := kernelNote(s.Kernel); note != "" {
 		fmt.Fprintln(w, "Kernel: "+note)
+	}
+	if s.Reload != nil && s.Reload.State != ReloadApplied {
+		fmt.Fprintln(w, "Reload: "+reloadNote(*s.Reload))
 	}
 	if omitted := len(s.BabelNeighborsDown) - statusNeighborNotes; omitted > 0 {
 		fmt.Fprintf(w, "Sessions: %d more Babel neighbors down (see status --json)\n", omitted)
@@ -190,10 +196,32 @@ func kernelNote(k KernelStatus) string {
 	}
 }
 
+// reloadNote is the line of a reload that outlasted its wait for the reconciler: its file, when it was asked, where it
+// stands and the reason of one refused
+// the row above it holds the state alone, and an applied reload wants no look, so the long view alone carries its line
+func reloadNote(r ReloadStatus) string {
+	note := r.Path + ", asked " + r.Since.UTC().Format(time.DateTime) + " UTC"
+	ended := r.At.UTC().Format(time.DateTime) + " UTC"
+	switch r.State {
+	case ReloadPending:
+		return note + ", waits for the reconciler to judge its cap.table"
+	case ReloadRestoring:
+		return note + ", refused, and the reconciler has yet to judge the cap.table before it: " + r.Error
+	case ReloadRefused:
+		return note + ", refused " + ended + ": " + r.Error
+	default:
+		return note + ", applied " + ended
+	}
+}
+
 // RenderStatusLong prints the same observation as the summary, followed by
-// the reconciler's last-pass detail and each distinct sourced answer.
+// the line of a reload applied past its wait, the reconciler's last-pass
+// detail and each distinct sourced answer.
 func RenderStatusLong(w io.Writer, s Status) {
 	RenderStatus(w, s)
+	if s.Reload != nil && s.Reload.State == ReloadApplied {
+		fmt.Fprintln(w, "Reload: "+reloadNote(*s.Reload))
+	}
 	k := s.Kernel
 	fmt.Fprintln(w, "Kernel: "+kernelDetailLine(k))
 	if k.Sourced == nil {

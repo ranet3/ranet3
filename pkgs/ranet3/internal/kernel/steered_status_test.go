@@ -78,7 +78,7 @@ func TestPathReportsItsStateAndEmitsOnEachChange(t *testing.T) {
 		t.Errorf("kernel.path went out as %q, want %q", got, want)
 	}
 
-	if err := reconciler.SetTable(Table{}.WithMode(&ExitMode{}), steeredOverlay, nil); err != nil {
+	if err := reconciler.setTable(Table{}.WithMode(&ExitMode{}), steeredOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !reconciler.adopt() {

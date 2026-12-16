@@ -87,12 +87,12 @@ func TestSourcedPassesStandBesideAnAddressTheReadingMissed(t *testing.T) {
 		sourced := *reload.Sourced
 		sourced.To = prefixes(prefix("2001:db8:81::/48"))
 		reload.Sourced = &sourced
-		stood("a reload", reconciler.SetTable(reload, exitPassOverlay, nil))
+		stood("a reload", reconciler.setTable(reload, exitPassOverlay, nil))
 		if got := reconciler.Table().Sourced.To; !slices.Equal(got, sourced.To) {
 			t.Errorf("after the reload the key names %v, want %v", got, sourced.To)
 		}
 
-		if err := reconciler.SetEnabled(false); err != nil {
+		if err := reconciler.setEnabled(false); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -100,6 +100,6 @@ func TestSourcedPassesStandBesideAnAddressTheReadingMissed(t *testing.T) {
 			t.Fatal("the reconciler did not stop, so its enable shows nothing")
 		}
 		time.Sleep(time.Second)
-		stood("an enable", reconciler.SetEnabled(true))
+		stood("an enable", reconciler.setEnabled(true))
 	})
 }

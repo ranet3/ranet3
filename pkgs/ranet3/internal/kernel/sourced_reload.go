@@ -144,8 +144,13 @@ func (r *Reconciler) restoreSourcedReload(previous error) error {
 	}
 	r.restoreReload()
 	r.trigger = "reload restore"
-	if r.enabled.Load() {
+	// a down or a disable may have come during the pass that failed, and the state before the reload was read with the
+	// reconciler running, so a withdrawal is not held to it
+	running := r.enabled.Load()
+	var readErr error
+	if running {
 		restoreErr = errors.Join(restoreErr, r.reconcile())
+		readErr = r.verifySourcedReloadState(*state)
 	} else {
 		withdrawErr := r.withdraw(errStopped)
 		if withdrawErr == nil {
@@ -153,7 +158,6 @@ func (r *Reconciler) restoreSourcedReload(previous error) error {
 		}
 		restoreErr = errors.Join(restoreErr, withdrawErr)
 	}
-	readErr := r.verifySourcedReloadState(*state)
 	r.reloadState = nil
 	if restoreErr != nil || readErr != nil {
 		// the restoration pass armed the old pairs ahead of this readback, and a restoration that does not verify admits none,

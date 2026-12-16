@@ -36,9 +36,21 @@ type sourcedTransactionPlatform struct {
 	failStatusOnce bool
 	// passes counts the passes begun under a key
 	passes atomic.Int64
+	// listing, where set, runs on the loop's goroutine ahead of each listing of the routes
+	listing atomic.Pointer[func()]
+	// failRemoval fails the removal of the key, and failOccupancy the check a table with the key meets before the loop takes it
+	failRemoval   atomic.Pointer[error]
+	failOccupancy atomic.Pointer[error]
+	// cancel ends the loop the harness runs without waiting for it
+	cancel context.CancelFunc
 }
 
-func (p *sourcedTransactionPlatform) Routes() ([]Route, error)       { return p.ordinary.Routes() }
+func (p *sourcedTransactionPlatform) Routes() ([]Route, error) {
+	if listing := p.listing.Load(); listing != nil {
+		(*listing)()
+	}
+	return p.ordinary.Routes()
+}
 func (p *sourcedTransactionPlatform) AddRoute(route Route) error     { return p.ordinary.AddRoute(route) }
 func (p *sourcedTransactionPlatform) DelRoute(route Route) error     { return p.ordinary.DelRoute(route) }
 func (p *sourcedTransactionPlatform) Addrs() ([]netip.Prefix, error) { return p.ordinary.Addrs() }
@@ -99,12 +111,18 @@ func (p *sourcedTransactionPlatform) SourcedRoutes(id schema.TableID) ([]Route, 
 	return p.source.SourcedRoutes(id)
 }
 func (p *sourcedTransactionPlatform) preflightSourcedOccupancy(table Table, tun string) error {
+	if failing := p.failOccupancy.Load(); failing != nil {
+		return *failing
+	}
 	return p.source.preflightSourcedOccupancy(table, tun)
 }
 func (p *sourcedTransactionPlatform) preflightSourcedRemoval() error {
 	return p.source.preflightSourcedRemoval()
 }
 func (p *sourcedTransactionPlatform) removeSourcedKey(r *Reconciler) error {
+	if failing := p.failRemoval.Load(); failing != nil {
+		return *failing
+	}
 	return p.source.removeSourcedKey(r)
 }
 func (p *sourcedTransactionPlatform) standSourced(r *Reconciler, network passNetwork) error {
@@ -187,6 +205,7 @@ func sourcedTransactionHarnessAnnouncing(t *testing.T, announced []netip.Prefix,
 	}
 	r := newReconciler(table, runtime, table.Assigned(nil), mesh, plat)
 	ctx, cancel := context.WithCancel(context.Background())
+	plat.cancel = cancel
 	ended := make(chan error, 1)
 	go func() { ended <- r.Run(ctx) }()
 	select {
@@ -233,7 +252,7 @@ func TestSourcedEventsFollowCommittedReloadAndWithdrawal(t *testing.T) {
 	next := previous
 	next.Sourced = &Sourced{To: []schema.Prefix{schema.MustPrefix("fd5e:db8:10:3::/96")}, ID: 201}
 	overlay := []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}
-	if err := r.SetTable(next, overlay, nil); err != nil {
+	if err := r.setTable(next, overlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	if current, ok := r.SourcedStatus(); !ok || len(current.Answers) == 0 || current.Answers[0].To != next.Sourced.To[0].Prefix {
@@ -242,7 +261,7 @@ func TestSourcedEventsFollowCommittedReloadAndWithdrawal(t *testing.T) {
 	if got := sourcedEventAttrs(bus); len(got) != 2 || !maps.Equal(got[1], wantActive) {
 		t.Fatalf("changed committed answer emitted %v, want %v", got, wantActive)
 	}
-	if err := r.SetTable(next, overlay, nil); err != nil {
+	if err := r.setTable(next, overlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := sourcedEventAttrs(bus); len(got) != 2 {
@@ -250,14 +269,14 @@ func TestSourcedEventsFollowCommittedReloadAndWithdrawal(t *testing.T) {
 	}
 	rejected := next
 	rejected.Sourced = &Sourced{To: next.Sourced.To, ID: 202}
-	if err := r.SetTable(rejected, overlay, nil); err == nil || err.Error() != "kernel: cap.table.sourced id changed, restart to apply" {
+	if err := r.setTable(rejected, overlay, nil); err == nil || err.Error() != "kernel: cap.table.sourced id changed, restart to apply" {
 		t.Fatalf("changed sourced id was not refused: %v", err)
 	}
 	if got := sourcedEventAttrs(bus); len(got) != 2 || r.Table().Sourced.ID != 201 {
 		t.Fatalf("rejected reload emitted an event or changed the policy: %v", got)
 	}
 	next.Sourced = nil
-	if err := r.SetTable(next, overlay, nil); err != nil {
+	if err := r.setTable(next, overlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	wantOff := map[string]string{"state": "off", "named": "0", "supported": "0",
@@ -287,7 +306,7 @@ func TestSourcedReloadRestoresOwnedKernelStateAfterFailedAddressWrite(t *testing
 	other := netip.MustParsePrefix("2001:db8:bb::1/128")
 	next.Addresses = []schema.Prefix{schema.PrefixFrom(other)}
 	ordinary.failAssign[other] = unix.EIO
-	if err := r.SetTable(next, []schema.Prefix{schema.MustPrefix("fd5e:db8:11::/48")}, nil); !errors.Is(err, unix.EIO) {
+	if err := r.setTable(next, []schema.Prefix{schema.MustPrefix("fd5e:db8:11::/48")}, nil); !errors.Is(err, unix.EIO) {
 		t.Fatalf("failed address write returned %v", err)
 	}
 	after, err := r.readSourcedReloadState(201)
@@ -321,7 +340,7 @@ func TestSourcedNotificationSurvivesRemovalAndFailedFirstKey(t *testing.T) {
 	keyless := keyed
 	keyless.Sourced = nil
 	overlay := []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}
-	if err := r.SetTable(keyless, overlay, nil); err != nil {
+	if err := r.setTable(keyless, overlay, nil); err != nil {
 		t.Fatalf("remove key: %v", err)
 	}
 	if _, present := r.SourcedStatus(); present || r.SourcedChanges() != changed {
@@ -339,7 +358,7 @@ func TestSourcedNotificationSurvivesRemovalAndFailedFirstKey(t *testing.T) {
 	other := netip.MustParsePrefix("2001:db8:cc::1/128")
 	keyed.Addresses = []schema.Prefix{schema.PrefixFrom(other)}
 	ordinary.failAssign[other] = unix.EIO
-	if err := r.SetTable(keyed, overlay, nil); !errors.Is(err, unix.EIO) {
+	if err := r.setTable(keyed, overlay, nil); !errors.Is(err, unix.EIO) {
 		t.Fatalf("failed first key answered %v", err)
 	}
 	after, err := r.readSourcedReloadState(201)
@@ -393,7 +412,7 @@ func TestSourcedReloadConfirmsKernelAfterLostAcknowledgmentOrMainRead(t *testing
 			next := previous
 			next.Sourced = &Sourced{To: []schema.Prefix{schema.MustPrefix("fd5e:db8:10:3::/96")}, ID: 201}
 			tc.inject(conn)
-			if err := r.SetTable(next, []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}, nil); !errors.Is(err, tc.wantErr) {
+			if err := r.setTable(next, []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}, nil); !errors.Is(err, tc.wantErr) {
 				t.Fatalf("uncertain kernel write or read returned %v", err)
 			}
 			after, err := r.readSourcedReloadState(201)
@@ -453,7 +472,7 @@ func TestSourcedVerifiedRestorationEndsFailingState(t *testing.T) {
 				before := platform.passes.Load()
 				test.leave(t, r, conn)
 				failing, _ := r.SourcedStatus()
-				err := r.SetTable(next, overlay, nil)
+				err := r.setTable(next, overlay, nil)
 				status, _ := r.SourcedStatus()
 				if platform.passes.Load() != before+test.passes+2 {
 					return false
@@ -491,7 +510,7 @@ func TestSourcedReloadReportsDegradedWhenMainReadCannotRecover(t *testing.T) {
 	next := previous
 	next.Sourced = &Sourced{To: []schema.Prefix{schema.MustPrefix("fd5e:db8:10:3::/96")}, ID: 201}
 	conn.failMain = true
-	err := r.SetTable(next, []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}, nil)
+	err := r.setTable(next, []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}, nil)
 	status, present := r.SourcedStatus()
 	if !errors.Is(err, unix.EIO) || err == nil ||
 		!strings.Contains(err.Error(), "could not be restored") ||
@@ -530,7 +549,7 @@ func TestSourcedReloadRejectsUnverifiedRestorationReadback(t *testing.T) {
 			platform.restorePrefix = previous.Sourced.To[0].Prefix
 			tc.inject(platform)
 			conn.failMainOnce = true
-			err := r.SetTable(next, []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}, nil)
+			err := r.setTable(next, []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}, nil)
 			status, present := r.SourcedStatus()
 			if !errors.Is(err, unix.EIO) || err == nil ||
 				!strings.Contains(err.Error(), "could not be restored") ||
@@ -605,7 +624,7 @@ func TestSourcedUnverifiedRestorationAdmitsNoPair(t *testing.T) {
 			platform.restorePrefix = previous.Sourced.To[0].Prefix
 			tc.inject(platform)
 			conn.failMainOnce = true
-			err := r.SetTable(next, []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}, nil)
+			err := r.setTable(next, []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}, nil)
 			status, present := r.SourcedStatus()
 			if err == nil || !strings.Contains(err.Error(), "could not be restored") || !present || status.State != "failing" {
 				t.Fatalf("the restoration did not fail as unverified: %v, %+v", err, status)
@@ -634,7 +653,7 @@ func refusedUnread(t *testing.T, r *Reconciler, conn *sourcedMirrorConn, overlay
 	platform.restorePrefix = previous.Sourced.To[0].Prefix
 	inject(platform)
 	conn.failMainOnce = true
-	if err := r.SetTable(next, overlay, nil); err == nil || !strings.Contains(err.Error(), "could not be restored") {
+	if err := r.setTable(next, overlay, nil); err == nil || !strings.Contains(err.Error(), "could not be restored") {
 		t.Fatalf("the restoration did not end unverified: %v", err)
 	}
 	platform.restorePrefix = netip.Prefix{}
@@ -701,16 +720,16 @@ func TestSourcedUnverifiedRestorationEndsAtAPassingPass(t *testing.T) {
 		{"a reload that assigns an address", func(t *testing.T, r *Reconciler) {
 			next := r.Table()
 			next.Addresses = append(slices.Clone(next.Addresses), schema.MustPrefix("2001:db8:cc::1/128"))
-			if err := r.SetTable(next, overlay, nil); err != nil {
+			if err := r.setTable(next, overlay, nil); err != nil {
 				t.Errorf("the reload is refused: %v", err)
 			}
 		}},
 		{"a disable and an enable", func(t *testing.T, r *Reconciler) {
-			if err := r.SetEnabled(false); err != nil {
+			if err := r.setEnabled(false); err != nil {
 				t.Errorf("the disable is refused: %v", err)
 			}
 			waitFor(t, func() bool { return r.Stats().Stopped })
-			if err := r.SetEnabled(true); err != nil {
+			if err := r.setEnabled(true); err != nil {
 				t.Errorf("the enable is refused: %v", err)
 			}
 		}},
@@ -734,7 +753,7 @@ func TestSourcedUnverifiedRestorationEndsAtAPassingPass(t *testing.T) {
 					t.Errorf("with an address another writer adds once the state has ended a pass reads %q", err)
 				}
 			}
-			if err := r.SetTable(accepted, overlay, nil); err != nil {
+			if err := r.setTable(accepted, overlay, nil); err != nil {
 				t.Errorf("a reload of the table in force is refused: %v", err)
 			}
 		})
@@ -795,14 +814,14 @@ func TestSourcedUnverifiedRestorationEndsWithTheStatusRead(t *testing.T) {
 	next := r.Table()
 	next.Addresses = append(slices.Clone(next.Addresses), schema.PrefixFrom(left))
 	r.plat.(*sourcedTransactionPlatform).failStatusOnce = true
-	if err := r.SetTable(next, overlay, nil); !errors.Is(err, unix.EIO) {
+	if err := r.setTable(next, overlay, nil); !errors.Is(err, unix.EIO) {
 		t.Fatalf("the reload whose status read fails returned %v", err)
 	}
 	passOnce(t, r)
 	if status, _ := r.SourcedStatus(); status.State != "failing" || !strings.Contains(r.Stats().Err, left.String()) || len(admittedSourcedPairs(conn)) != 0 {
 		t.Errorf("after the refused reload the state reads %q, the pass %q and %d pairs are admitted", status.State, r.Stats().Err, len(admittedSourcedPairs(conn)))
 	}
-	if err := r.SetTable(next, overlay, nil); err != nil {
+	if err := r.setTable(next, overlay, nil); err != nil {
 		t.Fatalf("the reload that lists %s is refused: %v", left, err)
 	}
 	// the address is a source of this node's own now
@@ -835,7 +854,7 @@ func TestSourcedUnverifiedPassRetiresTheRefusedTablesRules(t *testing.T) {
 	next := r.Table()
 	next.Sourced = &Sourced{To: append(slices.Clone(next.Sourced.To), schema.PrefixFrom(added)), ID: 201}
 	_, before := pairsAdded(conn, 0)
-	if err := r.SetTable(next, overlay, nil); err == nil || !strings.Contains(err.Error(), left.String()) {
+	if err := r.setTable(next, overlay, nil); err == nil || !strings.Contains(err.Error(), left.String()) {
 		t.Fatalf("the reload past %s returned %v", left, err)
 	}
 	conn.mu.Lock()
@@ -874,7 +893,7 @@ func TestSourcedRestorationThatFailedLosesTheRefusedTablesRules(t *testing.T) {
 	next := accepted
 	next.Sourced = &Sourced{To: []schema.Prefix{schema.PrefixFrom(refused)}, ID: 201}
 	fails(true)
-	if err := r.SetTable(next, overlay, nil); err == nil || !strings.Contains(err.Error(), "could not be restored") {
+	if err := r.setTable(next, overlay, nil); err == nil || !strings.Contains(err.Error(), "could not be restored") {
 		t.Fatalf("the restoration did not fail: %v", err)
 	}
 	if toRefused() == 0 {
@@ -934,7 +953,7 @@ func TestSourcedDegradedFirstKeyObservationPersistsUntilVerified(t *testing.T) {
 			keyless := keyed
 			keyless.Sourced = nil
 			overlay := []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}
-			if err := r.SetTable(keyless, overlay, nil); err != nil {
+			if err := r.setTable(keyless, overlay, nil); err != nil {
 				t.Fatal(err)
 			}
 			select {
@@ -950,7 +969,7 @@ func TestSourcedDegradedFirstKeyObservationPersistsUntilVerified(t *testing.T) {
 			other := netip.MustParsePrefix("2001:db8:cc::1/128")
 			keyed.Addresses = []schema.Prefix{schema.PrefixFrom(other)}
 			ordinary.failAssign[other] = unix.EIO
-			err := r.SetTable(keyed, overlay, nil)
+			err := r.setTable(keyed, overlay, nil)
 			status, present := r.SourcedStatus()
 			if !errors.Is(err, unix.EIO) || !strings.Contains(err.Error(), "could not be restored") ||
 				!present || status.State != "failing" || status.Error != err.Error() ||
@@ -1013,7 +1032,7 @@ func TestSourcedDegradedKeyedObservationPersistsUntilVerified(t *testing.T) {
 	platform.restorePrefix = previous.Sourced.To[0].Prefix
 	platform.failRestoreRead = true
 	conn.failMainOnce = true
-	err := r.SetTable(next, []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}, nil)
+	err := r.setTable(next, []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}, nil)
 	status, present := r.SourcedStatus()
 	if !errors.Is(err, unix.EIO) || !strings.Contains(err.Error(), "could not be restored") ||
 		!present || status.State != "failing" || !reflect.DeepEqual(r.Table(), previous) {

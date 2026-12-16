@@ -549,7 +549,7 @@ func TestRefusedUpStartsNoDiscovery(t *testing.T) {
 			}
 			admissions := 0
 			var during control.DiscoveryInfo
-			c.SetReconciler(Reconciler{Enable: func(on bool) error {
+			c.SetReconciler(Reconciler{Enable: func(_ context.Context, on bool) error {
 				if !on {
 					return nil
 				}

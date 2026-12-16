@@ -83,7 +83,7 @@ func TestNativeAcceptedTableDoesNotFollowWorkingAdoption(t *testing.T) {
 		first := r.Table()
 		candidate := first
 		candidate.Reconcile *= 2
-		if err := r.SetTable(candidate, nil, nil); err != nil {
+		if err := r.setTable(candidate, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		published := r.Table()
@@ -95,7 +95,7 @@ func TestNativeAcceptedTableDoesNotFollowWorkingAdoption(t *testing.T) {
 		t.Cleanup(released)
 		fault.hold <- release
 		adopted := make(chan error, 1)
-		adopting.Go(func() { adopted <- r.SetTable(later, nil, nil) })
+		adopting.Go(func() { adopted <- r.setTable(later, nil, nil) })
 		select {
 		case <-fault.held:
 		case <-time.After(nativeReloadWait):
@@ -297,7 +297,7 @@ func TestNativeFirstKeyFailedRemovalRetainsCleanupOwner(t *testing.T) {
 		runNativePolicy(t, r)
 		keyed := r.Table()
 		keyed.Sourced = config.table.Sourced
-		if err := r.SetTable(keyed, nil, nil); err == nil {
+		if err := r.setTable(keyed, nil, nil); err == nil {
 			t.Fatal("first-key failure injection was not reached")
 		}
 		if r.Table().Sourced != nil {
@@ -523,7 +523,7 @@ func TestNativeRefusedReloadRestoresPreviousSweepCadence(t *testing.T) {
 		previous := r.Table()
 		candidate := previous
 		candidate.Reconcile = 1e9
-		if err := r.SetTable(candidate, nil, nil); !errors.Is(err, syscall.EIO) {
+		if err := r.setTable(candidate, nil, nil); !errors.Is(err, syscall.EIO) {
 			t.Fatalf("tentative native reload was not refused: %v", err)
 		}
 		if r.Table().Reconcile != previous.Reconcile {
