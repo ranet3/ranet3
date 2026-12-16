@@ -1,0 +1,556 @@
+{
+  "config": {
+    "protocol_version": "v1.0.0",
+    "scanner_name": "govulncheck",
+    "scanner_version": "1.11.0",
+    "db": "https://vuln.go.dev",
+    "db_last_modified": "2026-12-16T21:59:06Z",
+    "go_version": "go1.27.4",
+    "scan_level": "symbol",
+    "scan_mode": "source"
+  }
+}
+{
+  "SBOM": {
+    "go_version": "go1.27.4",
+    "modules": [
+      {
+        "path": "ranet3.com/pkgs/ranet3"
+      },
+      {
+        "path": "github.com/BurntSushi/toml",
+        "version": "v1.6.0"
+      },
+      {
+        "path": "github.com/ebitengine/purego",
+        "version": "v0.12.0-alpha.2.0.20261212130616-656532334196"
+      },
+      {
+        "path": "github.com/fxamacker/cbor/v2",
+        "version": "v2.10.0"
+      },
+      {
+        "path": "github.com/google/btree",
+        "version": "v1.1.3"
+      },
+      {
+        "path": "github.com/spf13/cobra",
+        "version": "v1.10.2"
+      },
+      {
+        "path": "github.com/spf13/pflag",
+        "version": "v1.1.0"
+      },
+      {
+        "path": "github.com/x448/float16",
+        "version": "v0.8.4"
+      },
+      {
+        "path": "go.yaml.in/yaml/v3",
+        "version": "v3.0.6"
+      },
+      {
+        "path": "golang.org/x/crypto",
+        "version": "v0.61.0"
+      },
+      {
+        "path": "golang.org/x/exp",
+        "version": "v0.0.0-20261211212107-2c960c75c82f"
+      },
+      {
+        "path": "golang.org/x/net",
+        "version": "v0.65.0"
+      },
+      {
+        "path": "golang.org/x/sys",
+        "version": "v0.51.0"
+      },
+      {
+        "path": "golang.org/x/text",
+        "version": "v0.45.0"
+      },
+      {
+        "path": "golang.org/x/time",
+        "version": "v0.16.0"
+      },
+      {
+        "path": "gvisor.dev/gvisor",
+        "version": "v0.0.0-20261214005411-0cb39f0972f1"
+      },
+      {
+        "path": "hegel.dev/go/hegel",
+        "version": "v0.11.0"
+      },
+      {
+        "path": "ranet3.com/pkgs/wireguard",
+        "version": "v0.0.0-00010101000000-000000000000"
+      },
+      {
+        "path": "stdlib",
+        "version": "v1.27.4"
+      }
+    ],
+    "roots": [
+      "ranet3.com/pkgs/ranet3/internal/statefile",
+      "ranet3.com/pkgs/ranet3/schema",
+      "ranet3.com/pkgs/ranet3/identity",
+      "ranet3.com/pkgs/ranet3/trust",
+      "ranet3.com/pkgs/ranet3/control",
+      "ranet3.com/pkgs/ranet3/esp",
+      "ranet3.com/pkgs/ranet3/internal/packet",
+      "ranet3.com/pkgs/ranet3/internal/underlay",
+      "ranet3.com/pkgs/ranet3/transport",
+      "ranet3.com/pkgs/ranet3/ike",
+      "ranet3.com/pkgs/ranet3/internal/events",
+      "ranet3.com/pkgs/ranet3/internal/codel",
+      "ranet3.com/pkgs/ranet3/sadr",
+      "ranet3.com/pkgs/ranet3/srv6",
+      "ranet3.com/pkgs/ranet3/internal/netstack",
+      "ranet3.com/pkgs/ranet3/internal/babel",
+      "ranet3.com/pkgs/ranet3/internal/pf",
+      "ranet3.com/pkgs/ranet3/internal/egress",
+      "ranet3.com/pkgs/ranet3/internal/netlink",
+      "ranet3.com/pkgs/ranet3/internal/nftables",
+      "ranet3.com/pkgs/ranet3/internal/kernel",
+      "ranet3.com/pkgs/ranet3/internal/lan",
+      "ranet3.com/pkgs/ranet3/internal/config",
+      "ranet3.com/pkgs/ranet3/internal/egress/kernel",
+      "ranet3.com/pkgs/ranet3/internal/version",
+      "ranet3.com/pkgs/ranet3/internal/client",
+      "ranet3.com/pkgs/ranet3/internal/notices",
+      "ranet3.com/pkgs/ranet3/cmd/ranet3",
+      "ranet3.com/pkgs/ranet3/internal/bubble",
+      "ranet3.com/pkgs/ranet3/internal/cmd/notices",
+      "ranet3.com/pkgs/ranet3/internal/netnstest",
+      "ranet3.com/pkgs/ranet3/internal/dnstest",
+      "ranet3.com/pkgs/ranet3/internal/egress/egresstest",
+      "ranet3.com/pkgs/ranet3/internal/egress/userspace",
+      "ranet3.com/pkgs/ranet3/internal/egress/userspace/raw",
+      "ranet3.com/pkgs/ranet3/internal/goldentest",
+      "ranet3.com/pkgs/ranet3/internal/kernel/kerneltest",
+      "ranet3.com/pkgs/ranet3/internal/kubetest",
+      "ranet3.com/pkgs/ranet3/internal/logtest",
+      "ranet3.com/pkgs/ranet3/internal/pbt"
+    ]
+  }
+}
+{
+  "progress": {
+    "message": "Fetching vulnerabilities from the database..."
+  }
+}
+{
+  "osv": {
+    "schema_version": "1.3.1",
+    "id": "GO-2026-7039",
+    "modified": "2026-12-08T23:02:11Z",
+    "published": "2026-12-08T23:02:11Z",
+    "aliases": [
+      "CVE-2026-97049"
+    ],
+    "affected": [
+      {
+        "package": {
+          "name": "stdlib",
+          "ecosystem": "Go"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "0"
+              },
+              {
+                "fixed": "1.26.12"
+              },
+              {
+                "introduced": "1.27.0-0"
+              },
+              {
+                "fixed": "1.27.5"
+              }
+            ]
+          }
+        ],
+        "ecosystem_specific": {
+          "imports": [
+            {
+              "path": "mime/multipart",
+              "symbols": [
+                "Part.FileName",
+                "Part.FormName",
+                "Part.parseContentDisposition",
+                "Reader.ReadForm"
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "references": [
+      {
+        "type": "FIX",
+        "url": "https://go.dev/cl/870224"
+      },
+      {
+        "type": "REPORT",
+        "url": "https://go.dev/issue/83244"
+      },
+      {
+        "type": "WEB",
+        "url": "https://groups.google.com/g/golang-announce/c/m-SiZ8ZdQyI"
+      }
+    ],
+    "database_specific": {
+      "url": "https://pkg.go.dev/vuln/GO-2026-7039"
+    }
+  }
+}
+{
+  "osv": {
+    "schema_version": "1.3.1",
+    "id": "GO-2026-7049",
+    "modified": "2026-12-08T23:02:11Z",
+    "published": "2026-12-08T23:02:11Z",
+    "aliases": [
+      "CVE-2026-97053"
+    ],
+    "affected": [
+      {
+        "package": {
+          "name": "stdlib",
+          "ecosystem": "Go"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "0"
+              },
+              {
+                "fixed": "1.26.12"
+              },
+              {
+                "introduced": "1.27.0-0"
+              },
+              {
+                "fixed": "1.27.5"
+              }
+            ]
+          }
+        ],
+        "ecosystem_specific": {
+          "imports": [
+            {
+              "path": "net/http",
+              "symbols": [
+                "Client.CloseIdleConnections",
+                "Client.Do",
+                "Client.Get",
+                "Client.Head",
+                "Client.Post",
+                "Client.PostForm",
+                "ClientConn.Close",
+                "ClientConn.RoundTrip",
+                "Get",
+                "Head",
+                "Post",
+                "PostForm",
+                "Transport.CloseIdleConnections",
+                "Transport.NewClientConn",
+                "Transport.RoundTrip",
+                "Transport.dialConn",
+                "http1ClientConn.Close",
+                "http1ClientConn.RoundTrip",
+                "persistConn.addTLS"
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "references": [
+      {
+        "type": "FIX",
+        "url": "https://go.dev/cl/865947"
+      },
+      {
+        "type": "FIX",
+        "url": "https://go.dev/cl/867325"
+      },
+      {
+        "type": "FIX",
+        "url": "https://go.dev/cl/865664"
+      },
+      {
+        "type": "REPORT",
+        "url": "https://go.dev/issue/83349"
+      },
+      {
+        "type": "WEB",
+        "url": "https://groups.google.com/g/golang-announce/c/m-SiZ8ZdQyI"
+      }
+    ],
+    "database_specific": {
+      "url": "https://pkg.go.dev/vuln/GO-2026-7049"
+    }
+  }
+}
+{
+  "progress": {
+    "message": "Checking the code against the vulnerabilities..."
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7039",
+    "fixed_version": "v1.27.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.27.4"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7049",
+    "fixed_version": "v1.27.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.27.4"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7049",
+    "fixed_version": "v1.27.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.27.4",
+        "package": "net/http"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7039",
+    "fixed_version": "v1.27.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.27.4",
+        "package": "mime/multipart"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7049",
+    "fixed_version": "v1.27.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.27.4",
+        "package": "net/http",
+        "function": "Do",
+        "receiver": "*Client",
+        "position": {
+          "filename": "src/net/http/client.go",
+          "offset": 21278,
+          "line": 603,
+          "column": 18
+        }
+      },
+      {
+        "module": "ranet3.com/pkgs/ranet3",
+        "package": "ranet3.com/pkgs/ranet3/control",
+        "function": "Route",
+        "receiver": "*Client",
+        "position": {
+          "filename": "control/debug_route.go",
+          "offset": 12307,
+          "line": 289,
+          "column": 28
+        }
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7049",
+    "fixed_version": "v1.27.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.27.4",
+        "package": "net/http",
+        "function": "Get",
+        "receiver": "*Client",
+        "position": {
+          "filename": "src/net/http/client.go",
+          "offset": 16818,
+          "line": 486,
+          "column": 18
+        }
+      },
+      {
+        "module": "ranet3.com/pkgs/ranet3",
+        "package": "ranet3.com/pkgs/ranet3/control",
+        "function": "Metrics",
+        "receiver": "*Client",
+        "position": {
+          "filename": "control/client.go",
+          "offset": 5499,
+          "line": 162,
+          "column": 29
+        }
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7039",
+    "fixed_version": "v1.27.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.27.4",
+        "package": "mime/multipart",
+        "function": "ReadForm",
+        "receiver": "*Reader",
+        "position": {
+          "filename": "src/mime/multipart/formdata.go",
+          "offset": 958,
+          "line": 32,
+          "column": 18
+        }
+      },
+      {
+        "module": "stdlib",
+        "version": "v1.27.4",
+        "package": "net/http",
+        "function": "ParseMultipartForm",
+        "receiver": "*Request",
+        "position": {
+          "filename": "src/net/http/request.go",
+          "offset": 45711,
+          "line": 1412,
+          "column": 23
+        }
+      },
+      {
+        "module": "stdlib",
+        "version": "v1.27.4",
+        "package": "net/http",
+        "function": "FormValue",
+        "receiver": "*Request",
+        "position": {
+          "filename": "src/net/http/request.go",
+          "offset": 46693,
+          "line": 1444,
+          "column": 23
+        }
+      },
+      {
+        "module": "stdlib",
+        "version": "v1.27.4",
+        "package": "net/http/pprof",
+        "function": "Profile",
+        "position": {
+          "filename": "src/net/http/pprof/pprof.go",
+          "offset": 4733,
+          "line": 146,
+          "column": 42
+        }
+      },
+      {
+        "module": "stdlib",
+        "version": "v1.27.4",
+        "package": "net/http",
+        "function": "ServeHTTP",
+        "receiver": "HandlerFunc",
+        "position": {
+          "filename": "src/net/http/server.go",
+          "offset": 74479,
+          "line": 2362,
+          "column": 3
+        }
+      },
+      {
+        "module": "stdlib",
+        "version": "v1.27.4",
+        "package": "net/http",
+        "function": "ServeHTTP",
+        "receiver": "*ServeMux",
+        "position": {
+          "filename": "src/net/http/server.go",
+          "offset": 96303,
+          "line": 2927,
+          "column": 13
+        }
+      },
+      {
+        "module": "stdlib",
+        "version": "v1.27.4",
+        "package": "net/http",
+        "function": "ServeHTTP",
+        "receiver": "serverHandler",
+        "position": {
+          "filename": "src/net/http/server.go",
+          "offset": 114447,
+          "line": 3440,
+          "column": 19
+        }
+      },
+      {
+        "module": "stdlib",
+        "version": "v1.27.4",
+        "package": "net/http",
+        "function": "serve",
+        "receiver": "*conn",
+        "position": {
+          "filename": "src/net/http/server.go",
+          "offset": 68750,
+          "line": 2161,
+          "column": 36
+        }
+      },
+      {
+        "module": "stdlib",
+        "version": "v1.27.4",
+        "package": "net/http",
+        "function": "Serve",
+        "receiver": "*Server",
+        "position": {
+          "filename": "src/net/http/server.go",
+          "offset": 119943,
+          "line": 3608,
+          "column": 3
+        }
+      },
+      {
+        "module": "ranet3.com/pkgs/ranet3",
+        "package": "ranet3.com/pkgs/ranet3/control",
+        "function": "Serve",
+        "position": {
+          "filename": "control/server.go",
+          "offset": 15879,
+          "line": 439,
+          "column": 21
+        }
+      }
+    ]
+  }
+}

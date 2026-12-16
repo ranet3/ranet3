@@ -15,39 +15,191 @@ on:
       - checks/common.nu
       - checks/vulncheck.nu
       - flake.lock
+      - flake.nix
+      - lib/**
+      - modules/flake/devshells.nix
+      - modules/flake/overlays.nix
+      - pkgs/raweb3/default.nix
+      - pkgs/raweb3/shell.nix
   pull_request:
-    paths:
-      - "**/go.mod"
-      - "**/go.sum"
-      - .github/workflows/vulncheck.yaml
-      - checks/common.nu
-      - checks/vulncheck.nu
-      - flake.lock
   workflow_dispatch:
+    inputs:
+      revision:
+        description: Commit or tag to qualify for release (empty for the selected ref)
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 jobs:
   Vulncheck:
-    # a branch of this repository already runs on its push
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     runs-on: ubuntu-latest
-    # a job past its limit ends cancelled and a step past its own fails the run, so the limits of the steps add up to less than the job's
-    timeout-minutes: 60
+    timeout-minutes: 110
     steps:
       - name: Checkout
         timeout-minutes: 5
         uses: actions/checkout@v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - name: Install Nix
         timeout-minutes: 10
         uses: nixos/nix-installer-action@v1.1.0
+      - name: Fetch vulnerability database
+        timeout-minutes: 5
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/vulndb.zip" https://vuln.go.dev/vulndb.zip
+          unzip -q "$RUNNER_TEMP/vulndb.zip" -d "$RUNNER_TEMP/vulndb"
       - name: Scan
-        timeout-minutes: 40
-        # outside the build sandbox, since a pinned database misses what is published after the pin
-        run: >-
-          nix develop .#raweb3 --accept-flake-config --command
-          nix shell --inputs-from . nixpkgs#govulncheck nixpkgs#nushell --command
-          nu checks/vulncheck.nu
+        id: scan
+        timeout-minutes: 85
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          REVISION: ${{ inputs.revision }}
+        run: |
+          set -euo pipefail
+          if [[ $REVISION == -* ]]; then
+            echo "::error::the revision to qualify is shaped as an option, not a commit or tag"
+            exit 1
+          fi
+          compare=()
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            base=$(git merge-base "origin/$BASE_REF" HEAD)
+            compare=(--base "$base")
+          elif [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF != refs/heads/master ]]; then
+            base=$(git merge-base origin/master HEAD)
+            compare=(--base "$base")
+          fi
+          nix shell --inputs-from . nixpkgs#govulncheck nixpkgs#nushell nixpkgs#jq --command \
+            nu checks/vulncheck.nu --db "$RUNNER_TEMP/vulndb" --advisories "$RUNNER_TEMP/advisories" "${compare[@]}" "${REVISION:-HEAD}"
+      - name: Upload advisory summary
+        id: upload
+        if: >-
+          !cancelled() && github.ref == 'refs/heads/master' &&
+          (github.event_name == 'push' || github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && !inputs.revision)) &&
+          steps.scan.outputs.complete == 'true'
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: advisories-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/advisories
+          if-no-files-found: error
+
+  Report:
+    needs: Vulncheck
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/master' &&
+      (github.event_name == 'push' || github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && !inputs.revision)) &&
+      needs.Vulncheck.outputs.artifact != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    concurrency: vulncheck-master-report
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download advisory summary
+        timeout-minutes: 3
+        run: gh run download "$GITHUB_RUN_ID" --name "advisories-$GITHUB_RUN_ATTEMPT" --dir results
+      - name: Update tracking issue
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          # parse <line>: the commit, the database and the database in nanoseconds of a line that is a whole marker
+          pattern='^<!-- vulncheck commit=([0-9a-f]{40}) database=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})) -->$'
+          parse() {
+            [[ $1 =~ $pattern ]] || return 1
+            local commit=${BASH_REMATCH[1]} database=${BASH_REMATCH[2]} nanoseconds
+            nanoseconds=$(date -u -d "$database" +%s%N) || return 1
+            printf '%s %s %s\n' "$commit" "$database" "$nanoseconds"
+          }
+          database=$(cat results/database)
+          marker="<!-- vulncheck commit=$GITHUB_SHA database=$database -->"
+          if ! own=$(parse "$marker"); then
+            echo "::error::the marker of this report does not read back, its database time is not RFC 3339"
+            exit 1
+          fi
+          read -r _ _ scanned <<< "$own"
+          title='Vulncheck on master'
+          issues="repos/$GITHUB_REPOSITORY/issues"
+          issue=$(gh api --paginate --slurp "$issues?state=all&per_page=100" |
+            jq -c --arg title "$title" '[.[][] | select(.title == $title and .user.login == "github-actions[bot]" and (has("pull_request") | not))] | first // empty')
+          number=$(jq -r '.number // empty' <<< "$issue")
+          first=$(jq -r '.body // "" | split("\n") | .[0] // "" | rtrimstr("\r")' <<< "$issue")
+          # the issue reports the commit and database the marker on its first line records, and a report of an older
+          # pair leaves it be. A body that does not start with a marker orders nothing. A first line that starts like a
+          # marker but does not read as one stops the step, while a well-formed marker is taken as written, even one
+          # edited by hand
+          if [[ $first == '<!-- vulncheck'* ]]; then
+            if ! recorded=$(parse "$first"); then
+              echo "::error::issue $number starts with a marker this step cannot read, edited by hand"
+              exit 1
+            fi
+            read -r commit reported held <<< "$recorded"
+            if ! status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...$GITHUB_SHA" --jq .status); then
+              echo "::error::issue $number records commit $commit on line 1 of its body, and its comparison with $GITHUB_SHA failed. If the repository does not hold $commit, fix or remove that line"
+              exit 1
+            fi
+            case "$status" in
+              ahead) ;;
+              identical)
+                if ((scanned < held)); then
+                  echo "::notice::the issue reports $GITHUB_SHA with a newer database, $reported"
+                  exit 0
+                fi
+                ;;
+              diverged)
+                # master was rewritten past the issue's commit: a report writes when master's history holds its commit
+                master=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)
+                on=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$master" --jq .status)
+                case "$on" in
+                  ahead | identical) ;;
+                  behind | diverged)
+                    echo "::notice::the issue reports $commit, which $GITHUB_SHA does not descend from, and master at $master does not hold $GITHUB_SHA"
+                    exit 0
+                    ;;
+                  *)
+                    echo "the comparison of $GITHUB_SHA with master at $master answered $on" >&2
+                    exit 1
+                    ;;
+                esac
+                ;;
+              behind)
+                echo "::notice::the issue reports $commit, which descends from $GITHUB_SHA"
+                exit 0
+                ;;
+              *)
+                echo "the comparison of $commit with $GITHUB_SHA answered $status" >&2
+                exit 1
+                ;;
+            esac
+          fi
+          test -f results/advisories.md
+          if [[ -s results/advisories.md ]]; then
+            state=open
+            { echo "$marker"; cat results/advisories.md; } > body.md
+          else
+            state=closed
+            printf '%s\nNo reachable advisory at %s.\n' "$marker" "$GITHUB_SHA" > body.md
+          fi
+          if [[ -n "$number" ]]; then
+            gh api -X PATCH "$issues/$number" -f state="$state" -F body=@body.md --silent
+          else
+            # the first report creates the issue, and a clean one closes it at once, so that its marker orders the next
+            number=$(gh api -X POST "$issues" -f title="$title" -F body=@body.md --jq .number)
+            if [[ $state == closed ]]; then
+              gh api -X PATCH "$issues/$number" -f state=closed --silent
+            fi
+          fi
