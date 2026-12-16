@@ -4,7 +4,7 @@
 title: "Repository layout"
 description: "Where everything lives in the repository."
 created: 2026-10-03
-updated: 2026-12-15
+updated: 2026-12-16
 order: 10
 ---
 
@@ -27,7 +27,10 @@ readme.md               the front page of the repository
                         and vulncheck.yaml runs govulncheck, benchmark.yaml compares the
                         benchmarks of a pull request with its base and every night, in a sweep,
                         those of the default branch, and comment.yaml writes a pull request's
-                        comparison on it
+                        comparison on it. actions.lock, which gh actions-lock writes, holds the
+                        commit of each action they name and of the actions those use, with its
+                        license in actions.lock.license, and ci.yaml names the atelier workflow
+                        it calls by commit, which the lock does not cover
 .github/actionlint.yaml the one error actionlint skips, a key of GitHub's it does not know yet
 .github/labeler.yaml    the labels a pull request gets from the paths it changes
 .github/dependabot.yaml weekly updates of the actions and the flake inputs
