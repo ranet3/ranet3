@@ -21,7 +21,7 @@ import (
 
 const maxMessageID = ^uint32(0)
 
-var errMessageIDExhausted = errors.New("ike: Message ID space exhausted")
+var errMessageIDExhausted = errors.New("ike: the last Message ID is reserved")
 
 var errAnsweredInvalidSyntax = errors.New("ike: the peer answered INVALID_SYNTAX, which ends the IKE SA without a Delete")
 
@@ -1197,26 +1197,32 @@ func (s *Session) startRequest(req *localRequest) (*pendingRequest, error) {
 	}
 	context.localMIDMu.Lock()
 	defer context.localMIDMu.Unlock()
-	// the last 32-bit value stays unused so the next local ID never wraps
-	// RFC 7296 section 2.2: "In the unlikely event that Message IDs grow too large to fit in 32 bits, the IKE SA MUST be closed or rekeyed."
-	if context.nextLocalMID == maxMessageID {
-		return nil, errMessageIDExhausted
-	}
-	msgID := context.nextLocalMID
-	flags := uint8(0)
-	if !context.responder {
-		flags = FlagInitiator
-	}
-	hdr := Header{SPIInitiator: context.spiI, SPIResponder: context.spiR, ExchangeType: req.exchange, Flags: flags, MessageID: msgID}
-	sent, err := s.sealRequest(context, hdr, req.inner)
+	sent, err := s.sealNextRequestLocked(context, req.exchange, req.inner)
 	if err != nil {
 		return nil, err
 	}
-	// the request owns its Message ID even when this send fails, which spends an attempt as an unanswered one does
-	pending := &pendingRequest{localRequest: *req, transmission: *sent, context: context, msgID: msgID}
-	context.nextLocalMID++
+	pending := &pendingRequest{localRequest: *req, transmission: *sent, context: context, msgID: sent.message.header.MessageID}
 	s.sendPending(pending)
 	return pending, nil
+}
+
+// sealNextRequestLocked assigns the ID under localMIDMu, and a sealed request keeps it even if the send fails
+// RFC 7296 section 2.2: "In the unlikely event that Message IDs grow too large to fit in 32 bits, the IKE SA MUST be closed or rekeyed."
+func (s *Session) sealNextRequestLocked(ctx *ikeContext, exchange ExchangeType, inner []RawPayload) (*transmission, error) {
+	if ctx.nextLocalMID == maxMessageID {
+		return nil, errMessageIDExhausted
+	}
+	flags := uint8(0)
+	if !ctx.responder {
+		flags = FlagInitiator
+	}
+	hdr := Header{SPIInitiator: ctx.spiI, SPIResponder: ctx.spiR, ExchangeType: exchange, Flags: flags, MessageID: ctx.nextLocalMID}
+	sent, err := s.sealRequest(ctx, hdr, inner)
+	if err != nil {
+		return nil, err
+	}
+	ctx.nextLocalMID++
+	return sent, nil
 }
 
 // sendPending counts one attempt against the budget whether or not it goes out
@@ -1772,10 +1778,11 @@ func (s *Session) deleteIKE() error {
 		}
 		return nil
 	}
-	// before Run serves the session nothing drains the request queue, so a Delete sent through it would never go out
-	// a Run starting meanwhile finds the claim and closes the mux, so serveMu stays held until this Delete is out
+	// outside Run's serving interval nothing drains the request queue
+	// a starting Run would close the mux on seeing the claim, so serveMu covers the send
 	defer s.serveMu.Unlock()
-	return s.sendUnansweredRequestLocked(payloads)
+	// Run publishes answeredInvalidSyntax when it clears serving
+	return s.sendUnansweredRequestLocked(payloads, s.answeredInvalidSyntax)
 }
 
 // queuedDelete takes the Delete of the current IKE SA a caller queued, nil where the queue holds none
@@ -1833,31 +1840,25 @@ func (s *Session) startClosing() {
 func (s *Session) sendUnansweredRequest(inner []RawPayload) error {
 	s.requestMu.Lock()
 	defer s.requestMu.Unlock()
-	return s.sendUnansweredRequestLocked(inner)
+	return s.sendUnansweredRequestLocked(inner, false)
 }
 
-func (s *Session) sendUnansweredRequestLocked(inner []RawPayload) error {
+func (s *Session) sendUnansweredRequestLocked(inner []RawPayload, answeredInvalidSyntax bool) error {
 	if deletesIKE(inner) && s.oldDeleteBlocked.Load() {
 		return errOldDeleteBlocked
 	}
 	ctx := s.currentContext()
 	ctx.localMIDMu.Lock()
 	defer ctx.localMIDMu.Unlock()
-	flags := uint8(0)
-	if !ctx.responder {
-		flags = FlagInitiator
+	if answeredInvalidSyntax && ctx.nextLocalMID != maxMessageID {
+		return errAnsweredInvalidSyntax
 	}
-	header := Header{
-		SPIInitiator: ctx.spiI,
-		SPIResponder: ctx.spiR,
-		ExchangeType: INFORMATIONAL,
-		Flags:        flags,
-		MessageID:    ctx.nextLocalMID,
+	sent, err := s.sealNextRequestLocked(ctx, INFORMATIONAL, inner)
+	if errors.Is(err, errMessageIDExhausted) {
+		return fmt.Errorf("%w, so no Delete was sent", err)
 	}
-	sent, err := s.sealRequest(ctx, header, inner)
 	if err != nil {
 		return fmt.Errorf("ike: build IKE Delete: %w", err)
 	}
-	ctx.nextLocalMID++
 	return s.send(sent.datagrams)
 }
