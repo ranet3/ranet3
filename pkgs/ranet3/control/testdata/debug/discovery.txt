@@ -5,4 +5,4 @@ Queries            3
 Answers            2
 Refused            wrong ttl: 1
 Suppressed         1
-Peer example/peer  192.0.2.11:13000, heard 1970-01-01 00:00:00 UTC
+Peer example/peer  192.0.2.11:13000, heard 1 minute ago, at 1970-01-01 00:00:00 UTC
