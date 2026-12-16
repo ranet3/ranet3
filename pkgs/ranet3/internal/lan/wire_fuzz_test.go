@@ -6,6 +6,7 @@ package lan
 import (
 	"bytes"
 	"crypto/ed25519"
+	"slices"
 	"testing"
 )
 
@@ -25,6 +26,7 @@ func FuzzDecode(f *testing.F) {
 	f.Add(query[:DatagramSize-1])
 
 	f.Fuzz(func(t *testing.T, datagram []byte) {
+		datagram = slices.Clip(datagram)
 		message, err := Decode(datagram)
 		if err != nil {
 			if message != (Message{}) {

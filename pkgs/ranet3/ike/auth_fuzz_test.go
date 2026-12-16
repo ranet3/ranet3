@@ -102,24 +102,26 @@ func FuzzVerifyAuth(f *testing.F) {
 	signers := make([]trust.DeviceSigner, len(deviceAlgorithms))
 	for i, algorithm := range deviceAlgorithms {
 		signers[i] = fixedKey(f, algorithm, byte(i+1))
-		body, err := BuildAuth(signers[i], signed)
-		if err != nil {
-			f.Fatal(err)
-		}
-		f.Add(body)
-		f.Add(body[:len(body)-1])
-		// ML-DSA signs with fresh randomness, so the seeds above differ in each run and this one is the same in all of them
-		if key, ok := signers[i].Key.(*mldsa.PrivateKey); ok {
-			signature, err := key.SignDeterministic(signed, nil)
+		var signature []byte
+		switch key := signers[i].Key.(type) {
+		case ed25519.PrivateKey:
+			signature = ed25519.Sign(key, signed)
+		case *mldsa.PrivateKey:
+			var err error
+			signature, err = key.SignDeterministic(signed, nil)
 			if err != nil {
 				f.Fatal(err)
 			}
-			deterministic := slices.Concat(body[:len(body)-len(signature)], signature)
-			f.Add(deterministic)
-			reserved := bytes.Clone(deterministic)
-			copy(reserved[1:4], []byte{0x80, 0, 1})
-			f.Add(reserved)
+		default:
+			f.Fatalf("unknown signing key %T", key)
 		}
+		identifier := algorithmIdentifier(algorithm)
+		body := slices.Concat([]byte{AuthDigitalSignature, 0, 0, 0, byte(len(identifier))}, identifier, signature)
+		f.Add(body)
+		f.Add(body[:len(body)-1])
+		reserved := bytes.Clone(body)
+		copy(reserved[1:4], []byte{0x80, 0, 1})
+		f.Add(reserved)
 	}
 	f.Add([]byte{AuthDigitalSignature, 0, 0, 0})
 	f.Add([]byte{AuthDigitalSignature, 0, 0, 0, 0xff, 0x30})
