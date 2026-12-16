@@ -7,12 +7,46 @@ package userspace
 
 import (
 	"math/big"
+	"net/netip"
 	"testing"
 
+	"gvisor.dev/gvisor/pkg/buffer"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"hegel.dev/go/hegel"
 
 	"ranet3.com/pkgs/ranet3/internal/pbt"
 )
+
+func TestTimeWaitKeepsTheLastAckOfOneEndpoint(t *testing.T) {
+	leaf, server := netip.AddrPortFrom(leaf4, 41500), netip.AddrPortFrom(server4, 80)
+	id := stack.TransportEndpointID{Local: server, Remote: leaf}
+	pbt.Check(t, func(ht *hegel.T) {
+		w := newTimeWait(1)
+		ep := new(tcp.Endpoint)
+		w.record(id, ep)
+		ack := func(next uint32) {
+			raw := tcpSegment(server, leaf, 0, next, tcpACK, nil)
+			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(raw)})
+			defer pkt.DecRef()
+			pkt.NetworkHeader().Consume(20)
+			pkt.TransportHeader().Consume(20)
+			w.acknowledge(pkt)
+		}
+		last := hegel.Draw(ht, pbt.Spanning(uint32(0), ^uint32(0)))
+		ack(last - hegel.Draw(ht, pbt.Spanning(uint32(1), uint32(1<<31-1))))
+		w.record(id, ep)
+		ack(last)
+		w.record(id, ep)
+		if got := w.fins[id]; !got.acked || got.next != last || got.endpoint != ep {
+			ht.Fatalf("kept ACK %d, want the last ACK %d", got.next, last)
+		}
+		w.record(id, new(tcp.Endpoint))
+		if w.fins[id].acked {
+			ht.Fatal("a replacement endpoint inherited the previous ACK")
+		}
+	})
+}
 
 // after is the order of RFC 9293's sequence space, written over the integers:
 // syn comes after fin where it lies less than half the sequence space ahead
@@ -48,10 +82,10 @@ func TestTimeWaitAbortsExactlyWhereTheSynComesAfterRcvNxt(t *testing.T) {
 		default:
 			syn = fin + hegel.Draw(ht, pbt.Spanning(uint32(1<<31-8), uint32(1<<31+8)))
 		}
-		if got, want := reuses(fin, syn), after(fin+1, syn); got != want {
+		if got, want := reuses(fin+1, syn), after(fin+1, syn); got != want {
 			ht.Fatalf("FIN %d SYN %d: reused %t, want %t", fin, syn, got, want)
 		}
-		if reuses(fin, syn) && synSentAccepts(uint64(syn), uint64(fin)+1) {
+		if reuses(fin+1, syn) && synSentAccepts(uint64(syn), uint64(fin)+1) {
 			ht.Fatalf("FIN %d SYN %d: the abort's reset, ACK %d, is one SYN-SENT accepts", fin, syn, uint64(fin)+1)
 		}
 	})

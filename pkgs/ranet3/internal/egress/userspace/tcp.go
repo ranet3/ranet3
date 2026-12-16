@@ -302,29 +302,9 @@ func (r *tcpRelay) closeFlow(id stack.TransportEndpointID, source netip.Addr, f 
 	r.end(id, source, false, false, f)
 }
 
-// dial opens the host's connection from the outside endpoint of the leaf's
-// mapping on the address the connection leaves from (tcpMappings), and returns
-// the mapping, which the caller releases once the connection ends. The address
-// is the one the leaf's class names, or under auto the one the route to this
-// server picks, read through the platform's Prepare as the dial's socket
-// carries it, so on every platform a socket binds the address its connection
-// leaves from before its connect. Under auto a later server whose route picks
-// another address, by another interface or as a source of its own, gets the
-// leaf's mapping on that address, and no connection leaves under another
-// route's source. A dial for the leaf's mapping that fails with an error
-// portTaken reads is made once more from a port the host gives on that address,
-// for that connection alone. The host can end the connection at three places
-// during the dial. An end before Go's connect reads the socket's errno and its
-// peer fails that connect on every platform with the end's errno, which the
-// dial meets as any connect's error. On Linux the dial then closes its error
-// queue, which takes the socket's errno and, only where it took one, reads
-// the connection's state after it (errorQueue.close). An end before the last
-// of those, the take where it found no errno, else the state's read, fails the
-// dial with the errno the end wrote, with no second try from another port,
-// whatever that errno. An end after it on Linux, or after the connect
-// elsewhere, where the close returns nil, leaves the dial to succeed, and the connection is handed over for the relay to meet
-// its end. The protocol deviations page gives the second try's cases and the
-// answer to the leaf of an ended connection under The userspace exit.
+// Each connection binds its selected source address before connecting.
+// A failure after connect, while closing the error queue, ends the dial
+// even if the socket's errno alone would permit a second port.
 func (r *tcpRelay) dial(ctx context.Context, leaf, server netip.AddrPort) (*net.TCPConn, *tcpMapping, dialFailure) {
 	network := "tcp4"
 	if server.Addr().Is6() {
@@ -358,7 +338,7 @@ func (r *tcpRelay) dial(ctx context.Context, leaf, server netip.AddrPort) (*net.
 		if err == nil && ended == nil {
 			return conn.(*net.TCPConn), mapping, dialFailure{}
 		}
-		again := err != nil && portTaken(err)
+		again := retryDial(err)
 		if err == nil {
 			_ = conn.Close()
 			err, cause, caused = ended, icmpError{}, false
@@ -456,7 +436,7 @@ func (t *tcpMappings) bind(fd int, inside tcpInside) (*tcpMapping, error) {
 	defer t.mu.Unlock()
 	if m := t.byInside[inside]; m != nil {
 		if err := unix.Bind(fd, sockaddrOf(m.outside)); err != nil {
-			return nil, err
+			return nil, os.NewSyscallError("bind", err)
 		}
 		m.sockets++
 		return m, nil
@@ -473,7 +453,7 @@ func (t *tcpMappings) bind(fd int, inside tcpInside) (*tcpMapping, error) {
 	}
 	if taken {
 		if err := unix.Bind(fd, sockaddrOf(netip.AddrPortFrom(inside.address, 0))); err != nil {
-			return nil, err
+			return nil, os.NewSyscallError("bind", err)
 		}
 		bound, err := unix.Getsockname(fd)
 		if err != nil {
@@ -512,6 +492,16 @@ func sockaddrOf(at netip.AddrPort) unix.Sockaddr {
 		return &unix.SockaddrInet4{Port: int(at.Port()), Addr: at.Addr().As4()}
 	}
 	return &unix.SockaddrInet6{Port: int(at.Port()), Addr: at.Addr().As16()}
+}
+
+// A connect can report an ICMP prohibition as EACCES even if the socket
+// could not queue the error (RFC 1122 section 4.2.3.9, RFC 5927 section 5.2).
+func retryDial(err error) bool {
+	if errors.Is(err, syscall.EACCES) {
+		call, ok := errors.AsType[*os.SyscallError](err)
+		return ok && call.Syscall == "bind"
+	}
+	return portTaken(err)
 }
 
 // portTaken is a dial's or a mapping's failure that another port may not

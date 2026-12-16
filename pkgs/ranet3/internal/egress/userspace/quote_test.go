@@ -101,7 +101,7 @@ func TestQuotedErrorIsReadWhateverItsIPv4LengthClaims(t *testing.T) {
 		{"ipv4 echo reply", []byte{0, 0, 0, 0, 0, 1, 0, 1}, false, want{reason: reasonNotOurs}},
 		{"ipv4 quoting icmp", quotedMessage(3, 1, 0, echo, 20+8), false, want{reason: reasonNotOurs}},
 		{"ipv6 unreachable", quotedMessage(1, 4, 0, datagram6, 40+8+16), true, want{"", outside6, server6, 1, 4, 0, 16, protoUDP, udp6}},
-		{"ipv6 unreachable with an extension", extended(quotedMessage(1, 4, 128/8<<24, datagram6, len(datagram6))), true, want{"", outside6, server6, 1, 4, 0, 128 - 48, protoUDP, udp6}},
+		{"ipv6 unreachable with an extension", extended(quotedMessage(1, 4, 128/8<<24, datagram6, len(datagram6))), true, want{"", outside6, server6, 1, 4, 0, len(payload), protoUDP, udp6}},
 		{"ipv6 too big", quotedMessage(2, 0, 1280, datagram6, 40+8), true, want{"", outside6, server6, 2, 0, 1280, 0, protoUDP, udp6}},
 		{"ipv6 parameter problem", quotedMessage(4, 0, 42, datagram6, 40+8), true, want{"", outside6, server6, 4, 0, 42, 0, protoUDP, udp6}},
 		{"ipv6 echo reply", []byte{129, 0, 0, 0, 0, 1, 0, 1}, true, want{reason: reasonNotOurs}},
@@ -245,7 +245,7 @@ func TestQuotedErrorIsRelayedBeforeMappingRetires(t *testing.T) {
 	})
 	retired := make(chan struct{})
 	go func() {
-		h.x.udp.expire(h.now().Add(2 * mappingSweep))
+		h.x.udp.expire()
 		close(retired)
 	}()
 	retiredEarly := false
@@ -776,7 +776,7 @@ func TestExtensionLengthCoversTheMessageToItsEnd(t *testing.T) {
 		{"ipv6", true, 1, 8, 128},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			for _, size := range []int{8 + c.field, 8 + c.field - 1} {
+			for _, size := range []int{8 + c.field, 8 + c.field - 1, 8 + c.field + 8} {
 				message := make([]byte, size)
 				message[0] = c.kind
 				if c.ipv6 {
@@ -784,11 +784,8 @@ func TestExtensionLengthCoversTheMessageToItsEnd(t *testing.T) {
 				} else {
 					message[5] = byte(c.field / c.unit)
 				}
-				want := 0
-				if size == 8+c.field {
-					want = c.field
-				}
-				if got := original(message, c.ipv6); got != want {
+				want := min(c.field, size-8)
+				if got := len(original(message, c.ipv6)); got != want {
 					t.Errorf("a message of %d octets whose attribute names %d: original %d, want %d", size, c.field, got, want)
 				}
 			}

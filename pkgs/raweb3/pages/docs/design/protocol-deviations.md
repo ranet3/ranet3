@@ -3329,14 +3329,15 @@ It flags the offset invalid where the octets there read a version 2 extension
 whose checksum or objects fail, and reads octets of any other version as valid
 ([`ip_icmp_error_rfc4884_validate`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/ipv4/icmp.c?id=940de590b839f71d6dc846160534bf202401b8b7#n1561)).
 The exit takes no offset Linux flags invalid, and takes an unflagged one as
-given. So wherever no boundary is read, the extension is relayed as payload
-within the quote's UDP length. A Linux before 5.9 reads none, since it lacks the
-option, and [platforms](../platforms.md) admits it for an exit. And where an
-attribute lies over octets of no extension, the payload ends there, and the
-leaf's own octets past it are left out. Where the exit computes the UDP length
-from a payload it cut, it leaves out every zero octet at its end, the
-extension's padding and any of the datagram's own. The "RFC 1122 section 3.2.2,
-RFC 4884 section 4" row declares both.
+given. Wherever no boundary is read, extension bytes can reach the leaf within
+the quote's UDP length and, on macOS, the
+[IPv6 quote limit](../exit-nodes.md#the-exit-on-macos). A Linux before 5.9 reads
+none, since it lacks the option, and [platforms](../platforms.md) admits it for
+an exit. And where an attribute lies over octets of no extension, the payload
+ends there, and the leaf's own octets past it are left out. Where the exit
+computes the UDP length from a payload it cut, it leaves out every zero octet at
+its end, the extension's padding and any of the datagram's own. The "RFC 1122
+section 3.2.2, RFC 4884 section 4" row declares both.
 
 An ICMPv6 error of a type RFC 4443 does not name is relayed on Linux with the
 four octets past its checksum, and on macOS not, see its row.
@@ -3415,21 +3416,24 @@ apply its transitory idle-timeout to TIME_WAIT. The linger and cap depart from
 RFC 9293 section 3.6.1 and RFC 1122 section 4.2.2.13, see their row. A leaf's
 bare SYN whose sequence number is strictly less than half the sequence space
 ahead of the one past its acknowledged FIN closes the same endpoint at once, so
-the leaf can open the four-tuple again. An exact half-space difference is
-conservatively rejected, not a match for the stack's signed serial comparison.
-The stack hands a SYN in TIME_WAIT to no forwarder, and the conditions RFC 1122
-section 4.2.2.13 puts on reopening are not checked, see its row. A connection is
-freed at once after a reset, where RFC 7857 section 2.2 asks 4 minutes. A leaf's
-opening connection is held while the exit's dial to the server runs, and
-answered once the host's TCP gives the dial up. A connection the host's TCP ends
-during the dial, as one whose server sends bytes, a FIN and a reset at once, is
-answered by where the end lands. An end before Go's connect has read the
-socket's errno and its peer fails that connect on Linux and macOS alike, with
-the end's errno, so the dial fails and the leaf is reset at its SYN with none of
-those bytes. On macOS any later end leaves the dial to succeed, and the
-connection is handed over to the relay: the leaf's handshake completes, the leaf
-is passed the bytes the relay reads before it meets the reset, and then the leaf
-is reset. On Linux, where the exit runs in tests alone, the dial closes its
+the leaf can open the four-tuple again. Once the exit sees a FIN it keeps the
+stack's latest acknowledgment number for that endpoint, for at most `TimeWait`
+four-tuples, the oldest giving way first. A stray FIN cannot replace the
+acknowledgment. A new endpoint on the tuple inherits none. Without an
+acknowledgment for the endpoint, or at an exact half-space difference, the exit
+leaves it in TIME_WAIT. The stack hands a SYN in TIME_WAIT to no forwarder, and
+the conditions RFC 1122 section 4.2.2.13 puts on reopening are not checked, see
+its row. A connection is freed at once after a reset, where RFC 7857 section 2.2
+asks 4 minutes. A leaf's opening connection is held while the exit's dial to the
+server runs, and answered once the host's TCP gives the dial up. A connection
+the host's TCP ends during the dial, as one whose server sends bytes, a FIN and
+a reset at once, is answered by where the end lands. An end before Go's connect
+has read the socket's errno and its peer fails that connect on Linux and macOS
+alike, with the end's errno, so the dial fails and the leaf is reset at its SYN
+with none of those bytes. On macOS any later end leaves the dial to succeed, and
+the connection is handed over to the relay: the leaf's handshake completes, the
+leaf is passed the bytes the relay reads before it meets the reset, and then the
+leaf is reset. On Linux, where the exit runs in tests alone, the dial closes its
 error queue after the connect, and that close takes the socket's errno and, only
 where it took one, then reads the connection's state. An end before the last of
 those, the take where it found no errno, else the state's read, fails the dial

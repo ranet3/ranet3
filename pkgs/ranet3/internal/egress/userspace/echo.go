@@ -43,8 +43,9 @@ var errEchoTooLarge = errors.New("userspace: echo reply too large for its buffer
 // of expire after its sends ended, and every mapping at once at the exit's
 // stop. Every socket passes the platform's Prepare.
 type echoRelay struct {
-	x   *Exit
-	now func() time.Time
+	x     *Exit
+	now   func() time.Time
+	epoch time.Time
 
 	mu       sync.Mutex
 	mappings map[echoKey]*echoMapping
@@ -80,27 +81,29 @@ type echoMapping struct {
 	key     echoKey
 	socket  *echoSocket
 	outside echoOutside
-	// last is when the last request left on the mapping or the last reply came
-	// in, in unix nanoseconds, zero until one of them, and touch alone moves it
-	last atomic.Int64
+	// Nanoseconds past the relay's epoch, zero until a request leaves or a reply arrives.
+	deadline atomic.Int64
 	// sending counts the requests mapping handed send whose send has not
 	// ended, and expire ends no mapping while it is above zero
 	sending atomic.Int32
 }
 
-// touch moves m's time on to at, and leaves it where a request or reply that
-// read the clock later stored its time first
-func (m *echoMapping) touch(at time.Time) {
-	t := at.UnixNano()
-	for last := m.last.Load(); last < t; last = m.last.Load() {
-		if m.last.CompareAndSwap(last, t) {
+// A request and a reply can store their times in the opposite order.
+func (m *echoMapping) touch(at time.Duration) {
+	next := int64(at + echoIdle)
+	for old := m.deadline.Load(); old < next; old = m.deadline.Load() {
+		if m.deadline.CompareAndSwap(old, next) {
 			return
 		}
 	}
 }
 
 func newEchoRelay(x *Exit) *echoRelay {
-	return &echoRelay{x: x, now: time.Now, mappings: map[echoKey]*echoMapping{}, held: map[echoOutside]bool{}}
+	return &echoRelay{x: x, now: time.Now, epoch: time.Now(), mappings: map[echoKey]*echoMapping{}, held: map[echoOutside]bool{}}
+}
+
+func (e *echoRelay) elapsed() time.Duration {
+	return e.now().Sub(e.epoch)
 }
 
 // echoQuery is an echo request as take reads it from its packet: the leaf's
@@ -197,20 +200,15 @@ func (e *echoRelay) take(raw []byte) {
 	e.send(raw, request, m)
 }
 
-// send sends request, which raw holds, on m, and moves m's time on to when it
-// left. A request whose mapping the exit's stop closed meanwhile is refused as
-// withdrawn, and one the exit or the host refused to send is dropped and
-// counted. A refusal with ENETUNREACH or EHOSTUNREACH says no route or no way
-// leads to the destination's host, and is told to the leaf as no route
-// (RFC 4443 section 3.1, RFC 1812 section 4.3.3.1), since on macOS, where the
-// exit runs, the two errnos do not tell those causes apart. Any other refusal
-// is answered nothing.
+// On macOS neither errno reliably distinguishes a missing route from an
+// unreachable destination, so both mean no route (RFC 4443 section 3.1,
+// RFC 1812 section 4.3.3.1).
 func (e *echoRelay) send(raw []byte, request echoQuery, m *echoMapping) {
 	defer m.sending.Add(-1)
 	err := m.socket.send(request.message, request.to)
 	switch {
 	case err == nil:
-		m.touch(e.now())
+		m.touch(e.elapsed())
 		return
 	case errors.Is(err, errEchoClosed):
 		e.refuse(raw, reasonWithdrawn)
@@ -287,10 +285,22 @@ func (e *echoRelay) refuse(raw []byte, reason string) {
 	}
 }
 
-// read hands m's leaf each echo reply m's socket receives while m remains
-// open, with the leaf's identifier written back and the checksum computed
-// again, its sequence number and data untouched. A pooled buffer is held
-// only while a reply moves.
+// Each reader returns its buffer before waiting for memory.
+func readICMP(receive func() error) {
+	delay := icmpRetryMin
+	for {
+		switch err := receive(); {
+		case err == nil:
+			delay = icmpRetryMin
+		case errors.Is(err, syscall.ENOMEM), errors.Is(err, syscall.ENOBUFS):
+			time.Sleep(delay)
+			delay = min(2*delay, icmpRetryMax)
+		case !errors.Is(err, syscall.EINTR) && !icmpErrno(err):
+			return
+		}
+	}
+}
+
 func (e *echoRelay) read(m *echoMapping) {
 	defer e.readers.Done()
 	headroom, reply := 20, byte(0)
@@ -298,21 +308,18 @@ func (e *echoRelay) read(m *echoMapping) {
 		headroom, reply = 40, 129
 	}
 	b := replyBuffer{headroom: headroom, out: &e.out}
-	for {
+	readICMP(func() error {
 		n, from, err := m.socket.receive(&b)
+		defer b.give()
 		switch {
 		case errors.Is(err, errEchoTooLarge):
 			e.x.counts.drop(reasonEchoTooLarge)
 		case err != nil:
-			b.give()
-			if errors.Is(err, errEchoClosed) || !icmpErrno(err) && !errors.Is(err, syscall.EINTR) {
-				return
-			}
-			continue
+			return err
 		case n < 8 || (*b.buf)[:headroom+n][headroom] != reply:
 			e.x.counts.drop(reasonNotEcho)
 		default:
-			at := e.now()
+			at := e.elapsed()
 			e.mu.Lock()
 			if e.mappings[m.key] != m {
 				e.x.counts.drop(reasonWithdrawn)
@@ -323,8 +330,8 @@ func (e *echoRelay) read(m *echoMapping) {
 			}
 			e.mu.Unlock()
 		}
-		b.give()
-	}
+		return nil
+	})
 }
 
 // replyBuffer is the pooled buffer an echo reply is read into, taken once a
@@ -376,16 +383,13 @@ func echoPacket(buf []byte, from netip.Addr, key echoKey, ident uint16, hops uin
 	return buf
 }
 
-// expire ends each mapping that has no send in flight and has carried no
-// request out and no reply in within echoIdle before now, one that never
-// carried either among them. It reads sending before last, since send moves
-// last before it lowers sending.
-func (e *echoRelay) expire(now time.Time) {
-	idle := now.Add(-echoIdle).UnixNano()
+// Read sending first since send sets the deadline before lowering sending.
+func (e *echoRelay) expire() {
+	at := int64(e.elapsed())
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for key, m := range e.mappings {
-		if m.sending.Load() == 0 && m.last.Load() <= idle {
+		if m.sending.Load() == 0 && m.deadline.Load() <= at {
 			delete(e.mappings, key)
 			e.close(m)
 		}

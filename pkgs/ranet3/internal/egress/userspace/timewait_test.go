@@ -4,11 +4,13 @@
 package userspace
 
 import (
+	"fmt"
 	"net/netip"
 	"testing"
 	"time"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/faketime"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 )
@@ -92,6 +94,110 @@ func TestTimeWaitIsAbortedOnlyForANewSynAfterItsFin(t *testing.T) {
 	}
 }
 
+func TestTimeWaitKeepsTheClosingAckWhileStopped(t *testing.T) {
+	h := newStackHarnessOn(t, faketime.NewManualClock())
+	w := newTimeWait(1)
+	h.link.timeWait = w
+	dropped := 0
+	h.link.dropStopped = func(n int) { dropped += n }
+	leaf, server := netip.AddrPortFrom(leaf4, 41500), netip.AddrPortFrom(server4, 80)
+	ep := h.open(t, h.forward(), leaf, server).(*tcp.Endpoint)
+	w.see(h.stack, tcpSegment(leaf, server, leafFIN-100, 0, tcpACK|tcpFIN, nil))
+	if err := ep.Shutdown(tcpip.ShutdownWrite); err != nil {
+		t.Fatal(err)
+	}
+	fin := h.waitSent(t, "the endpoint's FIN", func(p sent) bool { return p.flags&tcpFIN != 0 })
+	id := stack.TransportEndpointID{Local: server, Remote: leaf}
+	w.mu.Lock()
+	before := w.fins[id]
+	w.mu.Unlock()
+	if !before.acked || before.next != leafFIN {
+		t.Fatal("missing the earlier cumulative ACK")
+	}
+	data := []byte("last bytes")
+	closing := tcpSegment(leaf, server, leafFIN, fin.seq+1, tcpACK|tcpFIN, data)
+	w.see(h.stack, closing)
+	h.link.stop()
+	h.inject(t, closing)
+	waitFor(t, "TIME_WAIT", func() bool { return inTimeWait(ep) })
+	h.link.resume()
+	if dropped != 1 || len(h.link.queue) != 0 {
+		t.Fatalf("stopped link dropped %d and queued %d, want only the closing ACK dropped", dropped, len(h.link.queue))
+	}
+	next := leafFIN + uint32(len(data)) + 1
+	for _, seq := range []uint32{next - 1, next} {
+		if w.see(h.stack, tcpSegment(leaf, server, seq, 0, tcpSYN, nil)) || !inTimeWait(ep) {
+			t.Fatalf("SYN at %d retired TIME_WAIT with receive next %d", seq, next)
+		}
+	}
+	if !w.see(h.stack, tcpSegment(leaf, server, next+1, 0, tcpSYN, nil)) || inTimeWait(ep) {
+		t.Fatal("SYN past the closing ACK did not retire TIME_WAIT")
+	}
+}
+
+func TestTimeWaitChecksStateBeforeReadingTheAck(t *testing.T) {
+	h := newStackHarness(t)
+	w := newTimeWait(1)
+	leaf, server := netip.AddrPortFrom(leaf4, 41500), netip.AddrPortFrom(server4, 80)
+	ep := h.open(t, h.forward(), leaf, server)
+	defer ep.Close()
+	w.see(h.stack, tcpSegment(leaf, server, leafFIN-100, 0, tcpACK|tcpFIN, nil))
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		w.see(h.stack, tcpSegment(leaf, server, leafFIN, 0, tcpSYN, nil))
+		close(done)
+	}()
+	waitFor(t, "the SYN decision", func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			if len(lockWaiters("(*timeWait).see(", "sync.Mutex.Lock")) != 0 {
+				t.Fatal("the SYN looked up an ACK before the endpoint entered TIME_WAIT")
+			}
+			return false
+		}
+	})
+}
+
+func TestTimeWaitKeepsTheAcknowledgedFin(t *testing.T) {
+	for _, c := range []struct{ before, between, after int }{
+		{0, 0, 0}, {1, 0, 0}, {2, 0, 0}, {3, 0, 0}, {0, 1, 0},
+		{0, 2, 0}, {0, 3, 0}, {0, 0, 1}, {0, 0, 3}, {1, 1, 1},
+	} {
+		t.Run(fmt.Sprintf("%d before FIN, %d before ACK, %d after", c.before, c.between, c.after), func(t *testing.T) {
+			h := newStackHarness(t)
+			w := newTimeWait(1)
+			leaf, server := netip.AddrPortFrom(leaf4, 41500), netip.AddrPortFrom(server4, 80)
+			ep := h.inTimeWait(t, h.forward(), leaf, server)
+			stray := uint32(leafFIN - 100)
+			strays := func(n int) {
+				for range n {
+					w.see(h.stack, tcpSegment(leaf, server, stray, 0, tcpACK|tcpFIN, nil))
+					stray--
+				}
+			}
+			strays(c.before)
+			w.see(h.stack, tcpSegment(leaf, server, leafFIN, 0, tcpACK|tcpFIN, nil))
+			strays(c.between)
+			// The stack queues its ACK before entering TIME_WAIT.
+			for pkt := h.link.poll(); pkt != nil; pkt = h.link.poll() {
+				w.acknowledge(pkt)
+				h.link.release(pkt)
+			}
+			strays(c.after)
+			if w.see(h.stack, tcpSegment(leaf, server, leafFIN, 0, tcpSYN, nil)) {
+				t.Fatal("an old SYN retired the endpoint")
+			}
+			if !w.see(h.stack, tcpSegment(leaf, server, leafFIN+2, 0, tcpSYN, nil)) || inTimeWait(ep) {
+				t.Fatal("a stray FIN prevented reuse after the acknowledged FIN")
+			}
+		})
+	}
+}
+
 // A FIN outside the stack's receive window cannot authorize an abort of its
 // TIME_WAIT endpoint, even if a later SYN is after that unconsumed FIN.
 func TestTimeWaitDoesNotTrustAnUnconsumedFin(t *testing.T) {
@@ -118,15 +224,15 @@ func TestTimeWaitDoesNotTrustAnUnconsumedFin(t *testing.T) {
 			netip.AddrPortFrom(p.src, p.srcPort) == server &&
 			netip.AddrPortFrom(p.dst, p.dstPort) == leaf && p.ack == leafFIN+1
 	})
-	id, _, _, _, fin, ok := segment(bogus)
-	if !ok || ack.ack == fin+1 {
-		t.Fatalf("the out-of-window FIN drew ACK %d, want the stack's receive next, not %d", ack.ack, fin+1)
+	id, _, _, seq, ok := segment(bogus)
+	if !ok || ack.ack == seq+1 {
+		t.Fatal("the stack acknowledged the stray FIN")
 	}
 	w.mu.Lock()
-	record, recorded := w.fins[id]
+	record := w.fins[id]
 	w.mu.Unlock()
-	if !recorded || record.confirmed {
-		t.Fatalf("the stack's ACK to an unconsumed FIN confirmed it: recorded %t, confirmed %t", recorded, record.confirmed)
+	if !record.acked || record.next != ack.ack {
+		t.Fatalf("recorded ACK %d, want the stack's receive next %d", record.next, ack.ack)
 	}
 	if w.see(h.stack, tcpSegment(leaf, server, leafFIN-50, 0, tcpSYN, nil)) || ep.EndpointState() != tcp.StateTimeWait {
 		t.Fatal("a SYN before the consumed FIN retired the endpoint on an unconsumed FIN")
@@ -138,7 +244,7 @@ func TestTimeWaitDoesNotTrustAnUnconsumedFin(t *testing.T) {
 func TestTimeWaitKeepsNoMoreFinsThanItsLimit(t *testing.T) {
 	w := newTimeWait(2)
 	for i := range 3 {
-		w.record(stack.TransportEndpointID{Local: netip.AddrPortFrom(server4, 80), Remote: netip.AddrPortFrom(leaf4, uint16(42000+i))}, leafFIN, nil)
+		w.record(stack.TransportEndpointID{Local: netip.AddrPortFrom(server4, 80), Remote: netip.AddrPortFrom(leaf4, uint16(42000+i))}, nil)
 	}
 	if len(w.fins) != 2 || len(w.order) != 2 {
 		t.Fatalf("recorded %d FINs in an order of %d, want 2", len(w.fins), len(w.order))

@@ -40,8 +40,7 @@ func (q *errorQueue) open(fd int, server netip.AddrPort) error {
 	return nil
 }
 
-// read is the first ICMP error the queue holds, false where it holds none.
-// Linux queues an error before the dial it ended returns, whatever failed it.
+// A failed connect can report an errno even if the queue ran out of memory.
 func (q *errorQueue) read(error) (icmpError, bool) {
 	if !q.held {
 		return icmpError{}, false
