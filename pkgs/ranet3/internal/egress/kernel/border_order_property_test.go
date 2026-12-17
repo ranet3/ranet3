@@ -176,7 +176,7 @@ func orderLAN(destination netip.Prefix, ranges []egress.Range, overlay []schema.
 		if last.Less(hi) {
 			hi = last
 		}
-		// the overlay's prefixes are apart, so the meeting lies inside it only inside one of them
+		// two of the overlay's prefixes are apart or one holds the other, so the meeting lies inside it only inside one of them
 		if !slices.ContainsFunc(overlay, func(p schema.Prefix) bool { return p.Contains(lo) && p.Contains(hi) }) {
 			return true
 		}
@@ -189,12 +189,25 @@ func orderSentinel(peer *netstack.Peer) bool {
 	return peer == netstack.Unreachable || peer == netstack.Local || peer == netstack.Assigned
 }
 
-// orderRoute is the kernel route a reconciler writes for entry, and whether it writes one
-func orderRoute(entry sadr.Route[*netstack.Peer]) (meshkernel.Route, bool) {
-	if entry.Value == netstack.Local || entry.Value == netstack.Assigned {
-		return meshkernel.Route{}, false
+// orderRoutes is the routes a reconciler of an exit writes for the entries it
+// read, those of the sourced table for the destinations sourced among them, as
+// internal/kernel's Promised names them. That package's
+// TestPromisedNamesWhatAPassWritesForEachEntry holds Promised to what the
+// reconciler's own pass writes, which no run here does. A hold goes where its
+// entry's route would.
+func orderRoutes(read []sadr.Route[*netstack.Peer], overlay, sourced []schema.Prefix) map[meshkernel.Route]bool {
+	routes := map[meshkernel.Route]bool{}
+	for _, entry := range read {
+		hold := entry.Value == netstack.Unreachable
+		if hold {
+			entry.Value = &netstack.Peer{}
+		}
+		for _, route := range meshkernel.Promised([]sadr.Route[*netstack.Peer]{entry}, overlay, sourced) {
+			route.Unreachable = hold
+			routes[route] = true
+		}
 	}
-	return meshkernel.Route{Destination: entry.Destination.Masked(), Source: entry.Source, Unreachable: entry.Value == netstack.Unreachable}, true
+	return routes
 }
 
 // orderShared is the addresses two prefixes both hold as a prefix, the
@@ -220,32 +233,34 @@ const (
 )
 
 // The run is an exit with any subset of orderClasses, the empty one among
-// them. Its steps are changes to the mesh's table, reloads that move the
-// overlay, passes of the antispoof filter, and the two halves of a model
-// reconciler's pass, which reads the route source and then writes the
-// kernel's routes and tells the source what it left. A filter pass reads or
-// writes with a failure, a write that lands and fails, or a clean write, and
-// the table may change while it reads, an entry routed again as the pass its
-// removal woke reads among those changes. One step draws outright a LAN whose
-// route the kernel holds, removed and learned again from another node, and
-// another a LAN inside a none class, gone with its route, held over a failed
-// read with its hold written, its route's add refused, then its route written
-// and its delete refused. The model
-// reconciler's deletes or adds may be refused, or its adds may land with an
-// error.
+// them, which writes cap.table.sourced over the IPv6 class or not. Its steps
+// are changes to the mesh's table, reloads that move the overlay, passes of
+// the antispoof filter, and the two halves of a model reconciler's pass,
+// which reads the route source and then writes the kernel's routes and tells
+// the source what it left. A filter pass reads or writes with a failure, a
+// write that lands and fails, or a clean write, and the table may change
+// while it reads, an entry routed again as the pass its removal woke reads
+// among those changes. One step draws outright a LAN whose route the kernel
+// holds, removed and learned again from another node, and another a LAN
+// inside a none class, gone with its route, held over a failed read with its
+// hold written, its route's add refused, then its route written and its
+// delete refused. A third draws a LAN inside a none class handed to a pass of
+// the reconciler, removed, the sets written, and learned again before that
+// pass writes. The model reconciler's deletes or adds may be refused, or its
+// adds may land with an error.
 //
 // After each step and the moment each write of the sets lands, no address
-// outside the overlay the sets were written under is at once admitted by the
-// host's none sets, taken into the tun by a route in the kernel and held by a
-// learned entry of the mesh's table. Each family's none set holds that
-// family's ranges alone. The source never hands the reconciler a learned
-// entry whose own destination has an address outside the overlay that the
-// host's none sets hold. It always hands an entry with no address outside the
-// overlay in a none class, and every hold and entry of this node's own. It
-// hands the whole table after a pass that wrote and read its sets with no
-// change since, and holds nothing back once the filter is withdrawn. No real
-// reconciler runs, so no settle orders anything, and the order holds at any
-// settle.
+// outside both the overlay the sets were written under and the overlay now is
+// at once admitted by the host's none sets, taken into the tun by a route in
+// the kernel and held by a learned entry of the mesh's table. Each family's
+// none set holds that family's ranges alone. The source never hands the
+// reconciler a learned entry whose own destination has an address outside
+// the overlay that the host's none sets hold. It always hands an entry with
+// no address outside the overlay in a none class, and every hold and entry of
+// this node's own. It hands the whole table after a pass that wrote and read
+// its sets with no change since, and holds nothing back once the filter is
+// withdrawn. No real reconciler runs, so no settle orders anything, and the
+// order holds at any settle.
 func TestRoutesNeverHandAnEntryTheHostsNoneSetsLetStrangersTo(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		table := netstack.NewRouteTable()
@@ -254,6 +269,10 @@ func TestRoutesNeverHandAnEntryTheHostsNoneSetsLetStrangersTo(t *testing.T) {
 		be := &orderFake{fakeBorder: &fakeBorder{}}
 		drawn := hegel.Draw(ht, pbt.Spanning(0, 1<<len(orderClasses)-1))
 		none := orderNone(drawn)
+		var sourced []schema.Prefix
+		if hegel.Draw(ht, pbt.Spanning(0, 1)) == 1 {
+			sourced = []schema.Prefix{orderClasses[3].From}
+		}
 		rt := borderRuntime(nil)
 		rt.Sets = orderSets(orderDrawn(drawn), table)
 		f := newBorderFilter(&egress.Border{Overlay: orderOverlay}, rt, be)
@@ -274,15 +293,21 @@ func TestRoutesNeverHandAnEntryTheHostsNoneSetsLetStrangersTo(t *testing.T) {
 				ht.Fatalf("%s: the host's IPv4 none set holds %v and its IPv6 one %v", when, v4, v6)
 			}
 			held := append(v4, v6...)
+			// an address counts as inside where the overlay the sets were
+			// written under or the overlay now holds it: a reload that takes in
+			// a none class leaves the class whole, as the sets written before it
+			// hold it, so its pass may write nothing or fail with no address let
+			// in that a written pass would keep out
+			inside := slices.Concat(written, overlay)
 			for route := range kernel {
-				if route.Unreachable || schema.CapturesTheMachine(route.Destination.Masked(), written) {
+				if route.Unreachable || schema.CapturesTheMachine(route.Destination.Masked(), inside) {
 					continue
 				}
 				for _, entry := range table.Snapshot() {
-					if orderSentinel(entry.Value) || schema.CapturesTheMachine(entry.Destination.Masked(), written) {
+					if orderSentinel(entry.Value) || schema.CapturesTheMachine(entry.Destination.Masked(), inside) {
 						continue
 					}
-					if shared, ok := orderShared(route.Destination, entry.Destination); ok && orderLAN(shared, held, written) {
+					if shared, ok := orderShared(route.Destination, entry.Destination); ok && orderLAN(shared, held, inside) {
 						ht.Fatalf("%s: the host's none sets %v admit an address of %s, which the kernel's route %s takes into the tun toward the learned %s", when, held, shared, route, entry.Destination)
 					}
 				}
@@ -309,18 +334,13 @@ func TestRoutesNeverHandAnEntryTheHostsNoneSetsLetStrangersTo(t *testing.T) {
 		}
 		// snapshot is a reconciler's read of the source at the start of its pass
 		snapshot := func() string {
-			read = src.Snapshot()
+			read = src.SnapshotSourced(sourced)
 			return fmt.Sprintf("the reconciler read %d entries", len(read))
 		}
 		// write is the reconciler's writes for the snapshot it read, as the
 		// kernel takes them, and its report of what they left
 		write := func(outcome orderPassOutcome) string {
-			desired := map[meshkernel.Route]bool{}
-			for _, entry := range read {
-				if route, ok := orderRoute(entry); ok {
-					desired[route] = true
-				}
-			}
+			desired := orderRoutes(read, overlay, sourced)
 			read = nil
 			// the pass's listing reads the kernel
 			left := maps.Clone(kernel)
@@ -402,23 +422,45 @@ func TestRoutesNeverHandAnEntryTheHostsNoneSetsLetStrangersTo(t *testing.T) {
 				ht.Fatalf("step %d: after a pass that wrote its sets the source handed %v of the table %v", step, handed, table.Snapshot())
 			}
 		}
+		// lan draws an entry of orderEntries that is a LAN inside a none class, -1 where none is
+		lan := func() int {
+			var lans []int
+			for i, e := range orderEntries {
+				if e.destination.Bits() > 0 && orderLAN(e.destination, none, overlay) {
+					lans = append(lans, i)
+				}
+			}
+			if len(lans) == 0 {
+				return -1
+			}
+			return lans[hegel.Draw(ht, pbt.Spanning(0, len(lans)-1))]
+		}
 		for step := range hegel.Draw(ht, pbt.Spanning(1, 16)) {
-			switch hegel.Draw(ht, pbt.Spanning(0, 8)) {
+			switch hegel.Draw(ht, pbt.Spanning(0, 9)) {
+			case 9:
+				// a LAN inside a none class handed to a pass of the reconciler that
+				// has not written yet, removed, the sets written, and learned again
+				// before that pass writes
+				i := lan()
+				if i < 0 {
+					break
+				}
+				check(fmt.Sprintf("step %d, %s", step, change(i, 0)))
+				pass(step, orderWrites, -1, 0)
+				check(fmt.Sprintf("step %d, %s", step, snapshot()))
+				check(fmt.Sprintf("step %d, %s", step, change(i, -1)))
+				pass(step, orderWrites, -1, 0)
+				check(fmt.Sprintf("step %d, %s", step, change(i, 0)))
+				check(fmt.Sprintf("step %d, %s", step, write(orderAnswersAll)))
 			case 8:
 				// a LAN inside a none class, gone with its route and the sets
 				// written again, learned while the filter's read fails, its hold
 				// written, then its route's add refused once the sets leave it
 				// out, and the route written and its delete refused once it goes
-				var lans []int
-				for i, e := range orderEntries {
-					if e.destination.Bits() > 0 && orderLAN(e.destination, none, overlay) {
-						lans = append(lans, i)
-					}
-				}
-				if len(lans) == 0 {
+				i := lan()
+				if i < 0 {
 					break
 				}
-				i := lans[hegel.Draw(ht, pbt.Spanning(0, len(lans)-1))]
 				check(fmt.Sprintf("step %d, %s", step, change(i, -1)))
 				pass(step, orderWrites, -1, 0)
 				check(fmt.Sprintf("step %d, %s", step, snapshot()))

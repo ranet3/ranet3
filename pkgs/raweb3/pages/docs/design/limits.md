@@ -156,10 +156,10 @@ that writes the none sets without the LAN, and the first reconciler pass after
 the learn that installs the hold the route source puts at the LAN's key, which
 ends a lookup in the mesh's table refused ahead of the default, as
 [the entry chain](../antispoof.md#the-entry-chain) gives. A reconciler pass
-whose listing fails writes nothing and installs no hold. An IPv4 LAN routed for
-one source gets no hold, since the reconciler installs no IPv4 route with a
-source, so only the filter's pass ends it there. While the filter's passes and
-the reconciler's both fail, it has no end. The order reaches the kernel's routes
+whose listing fails writes nothing and installs no hold. A LAN routed for one
+source gets no hold in the mesh's table, which holds no route for it either, so
+only the filter's pass ends it there. While the filter's passes and the
+reconciler's both fail, it has no end. The order reaches the kernel's routes
 alone, and the tun read routes by the mesh's table as it is.
 
 **An address of a carve-out that no node announces belongs to the interface.**

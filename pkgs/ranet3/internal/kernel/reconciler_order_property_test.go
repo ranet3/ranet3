@@ -59,6 +59,10 @@ func (s *passSource) Installed(routes []Route) {
 	s.installed = append(s.installed, slices.Clone(routes))
 }
 
+func (s *passSource) SnapshotSourced([]schema.Prefix) []sadr.Route[*netstack.Peer] {
+	return s.Snapshot()
+}
+
 type passFault struct {
 	used bool
 }

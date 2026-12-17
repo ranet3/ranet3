@@ -582,16 +582,20 @@ func (r *routeSource) notify() {
 
 func (r *routeSource) Changes() <-chan struct{} { return r.wake }
 
-// Snapshot is the entries split hands over, and promises the route the
-// reconciler may install for each that takes a packet into the tun, in the
-// hold of noneMu that read none
-func (r *routeSource) Snapshot() []sadr.Route[*netstack.Peer] {
+// Snapshot is SnapshotSourced for a pass that writes no sourced table
+func (r *routeSource) Snapshot() []sadr.Route[*netstack.Peer] { return r.SnapshotSourced(nil) }
+
+// SnapshotSourced is the entries split hands over, and promises the route the
+// reconciler may install for each that takes a packet into the tun, the
+// sourced table's for the destinations sourced among them, in the hold of
+// noneMu that read none
+func (r *routeSource) SnapshotSourced(sourced []schema.Prefix) []sadr.Route[*netstack.Peer] {
 	f := r.filter
 	snapshot, overlay := r.table.Snapshot(), f.overlay()
 	f.noneMu.Lock()
 	defer f.noneMu.Unlock()
 	handed, _ := meshkernel.Unentered(snapshot, f.none, overlay)
-	f.promised = append(f.promised, meshkernel.Promised(handed, overlay)...)
+	f.promised = append(f.promised, meshkernel.Promised(handed, overlay, sourced)...)
 	return handed
 }
 

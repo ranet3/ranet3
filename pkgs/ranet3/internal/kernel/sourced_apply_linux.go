@@ -146,6 +146,27 @@ func (p *netlinkPlatform) standSourced(r *Reconciler, network passNetwork) error
 	return nil
 }
 
+// listSourced lists the sourced table and has r.mirrored follow the listing.
+// One that fails leaves the record as it was. One that counts a route not
+// recognized as ours adds to the record and takes nothing from it, since that
+// route may be one the record names.
+func (p *netlinkPlatform) listSourced(r *Reconciler) (held []Route, foreign int, err error) {
+	held, foreign, err = p.SourcedRoutes(r.table.Sourced.ID)
+	if err != nil {
+		return held, foreign, err
+	}
+	if foreign == 0 {
+		r.mirrored = slices.Clone(held)
+		return held, foreign, nil
+	}
+	for _, route := range held {
+		if !slices.Contains(r.mirrored, route) {
+			r.mirrored = append(r.mirrored, route)
+		}
+	}
+	return held, foreign, nil
+}
+
 // a whole anchor precedes every sourced deletion. It leaves only after all
 // source siblings leave, before their replacements can form a fresh subtree.
 func (p *netlinkPlatform) mirrorSourced(r *Reconciler, desired []Route) (err error) {
@@ -159,7 +180,7 @@ func (p *netlinkPlatform) mirrorSourced(r *Reconciler, desired []Route) (err err
 		}
 	}()
 	wanted := r.sourcedProjection(desired)
-	held, foreign, err := p.SourcedRoutes(key.ID)
+	held, foreign, err := p.listSourced(r)
 	if err != nil {
 		return err
 	}
@@ -189,7 +210,7 @@ func (p *netlinkPlatform) mirrorSourced(r *Reconciler, desired []Route) (err err
 	}
 	read := func() error {
 		var readErr error
-		held, foreign, readErr = p.SourcedRoutes(key.ID)
+		held, foreign, readErr = p.listSourced(r)
 		if readErr != nil {
 			return readErr
 		}
@@ -198,8 +219,14 @@ func (p *netlinkPlatform) mirrorSourced(r *Reconciler, desired []Route) (err err
 		}
 		return nil
 	}
+	// an add answered with an error may have landed, so the record names its
+	// route until a listing says
+	add := func(route Route) error {
+		r.mirrored = append(r.mirrored, route)
+		return p.AddSourcedRoute(key.ID, route)
+	}
 	for _, anchor := range anchors {
-		writeErr := p.AddSourcedRoute(key.ID, anchor)
+		writeErr := add(anchor)
 		if err := errors.Join(writeErr, read()); err != nil {
 			return err
 		}
@@ -236,7 +263,7 @@ func (p *netlinkPlatform) mirrorSourced(r *Reconciler, desired []Route) (err err
 			if (route.Unreachable || route.Throw) != refusal {
 				continue
 			}
-			writeErr := p.AddSourcedRoute(key.ID, route)
+			writeErr := add(route)
 			if err := errors.Join(writeErr, read()); err != nil {
 				return err
 			}
@@ -327,7 +354,7 @@ func (p *netlinkPlatform) retireSourced(r *Reconciler, desired []Route, staged b
 			err = errors.Join(err, p.disarmSourcedPeers(r))
 		}
 	}()
-	held, foreign, err := p.SourcedRoutes(key.ID)
+	held, foreign, err := p.listSourced(r)
 	if err != nil {
 		return err
 	}
@@ -493,16 +520,29 @@ func (p *netlinkPlatform) withdrawSourcedAdmission(r *Reconciler) (safe bool, er
 	if err := v.remove(ingress); err != nil {
 		return false, err
 	}
-	routes, _, err := p.SourcedRoutes(key.ID)
+	routes, _, err := p.listSourced(r)
 	if err != nil {
 		return false, errors.Join(errors.Join(debts...), fmt.Errorf("read sourced mirror for withdrawal: %w", err))
 	}
+	var deleted []Route
 	for _, route := range routes {
 		if err := p.DelSourcedRoute(key.ID, route); err != nil {
 			debts = append(debts, fmt.Errorf("delete sourced mirror %s: %w", route, err))
+			continue
 		}
+		deleted = append(deleted, route)
 	}
-	remaining, _, readErr := p.SourcedRoutes(key.ID)
+	remaining, foreign, readErr := p.listSourced(r)
+	if readErr == nil && foreign != 0 {
+		// no later pass lists the table once its key is gone, so a route whose
+		// delete the kernel took leaves the record beside a foreign one once the
+		// listing no longer holds it. A route whose delete failed may still
+		// stand where the listing counts it as foreign, so it stays until a
+		// listing recognizes every route.
+		r.mirrored = slices.DeleteFunc(r.mirrored, func(route Route) bool {
+			return slices.Contains(deleted, route) && !slices.Contains(remaining, route)
+		})
+	}
 	if readErr != nil {
 		debts = append(debts, fmt.Errorf("read back sourced mirror withdrawal: %w", readErr))
 	} else if len(remaining) != 0 {
