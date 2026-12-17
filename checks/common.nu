@@ -8,6 +8,7 @@ export def --wrapped checked [command: string, ...arguments: string]: nothing ->
   let result = (^$command ...$arguments | complete)
   print --raw --stderr --no-newline $result.stderr
   if $result.exit_code != 0 {
+    print --raw --stderr --no-newline $result.stdout
     print --stderr $"($command) ($arguments | str join ' ') exited with ($result.exit_code)"
     exit $result.exit_code
   }

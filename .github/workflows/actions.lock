@@ -23,6 +23,7 @@ workflows:
         - 'nixos/nix-installer-action@v1.1.0'
     '.github/workflows/vulncheck.yaml':
         - 'actions/checkout@v7.0.1'
+        - 'actions/upload-artifact@v7.0.2'
         - 'nixos/nix-installer-action@v1.1.0'
 dependencies:
     'actions/checkout@v7.0.1':

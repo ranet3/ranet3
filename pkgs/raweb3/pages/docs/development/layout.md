@@ -4,7 +4,7 @@
 title: "Repository layout"
 description: "Where everything lives in the repository."
 created: 2026-10-03
-updated: 2026-12-16
+updated: 2026-12-17
 order: 10
 ---
 
@@ -23,8 +23,22 @@ readme.md               the front page of the repository
 .gitignore              build results, test binaries, root-level PEM files
                         and files named trust.cose
 .github/workflows/      ci.yaml runs the flake through atelier, label.yaml labels pull requests,
-                        pages.yaml deploys raweb3, every night fuzz.yaml runs the fuzz targets
-                        and vulncheck.yaml runs govulncheck, benchmark.yaml compares the
+                        pages.yaml deploys raweb3 and fuzz.yaml runs the fuzz targets nightly.
+                        vulncheck.yaml scans the head of a pull request or of a branch other
+                        than master and the commit it branches from, each in its own dev shell
+                        with one govulncheck and one database, and fails on a reachable call
+                        into an advisory that commit does not make. Every other run fails on
+                        any. On master, a push, the nightly run or a manual run tracks them in
+                        one issue, whose body records on its first line, in an HTML comment,
+                        the commit and database it reports. A run writes an issue that records
+                        them only when its commit descends from that one, is that one with a
+                        database no older, or, where neither descends from the other, is in
+                        master's current history. A first line that starts like that comment
+                        but does not read as one stops the run. The first run creates the
+                        issue, and closes it at once when nothing is reachable. A manual run
+                        given a commit or tag qualifies that revision for release, scanned in
+                        its own tree and dev shell by the script of the branch the run is on,
+                        and leaves the issue alone. benchmark.yaml compares the
                         benchmarks of a pull request with its base and every night, in a sweep,
                         those of the default branch, and comment.yaml writes a pull request's
                         comparison on it. actions.lock, which gh actions-lock writes, holds the
@@ -237,6 +251,7 @@ also a dev shell of the same name.
 | `checks.<system>.wireguard`                                         | the vet and the tests of `pkgs/wireguard`, on every system                                                                                                                                              |
 | `checks.<system>.raweb3`                                            | the vet and the tests of the generator in `pkgs/raweb3`, on every system                                                                                                                                |
 | `checks.<system>.rabench3`                                          | the vet, staticcheck and tests of the driver in `pkgs/rabench3`, on every system                                                                                                                        |
+| `checks.<system>.vulncheck`                                         | the vet, staticcheck and tests of `checks/vulncheck`, which run `checks/vulncheck.nu` against a stub scanner and a stub nix and the tracking issue step against a stub gh, on every system              |
 | `checks.<system>.modules`                                           | an evaluation of the NixOS module's networkd default and of the nix-darwin module with its activation steps, on Linux                                                                                   |
 | `checks.<system>.netlink`, `.integration-*`, `.walkthrough`         | the VM tests, on Linux                                                                                                                                                                                  |
 | `devShells.<system>.default`                                        | deno, git, nixfmt-tree and taplo                                                                                                                                                                        |
