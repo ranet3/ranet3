@@ -91,10 +91,11 @@ func bufferClass(size int) int {
 // handed over while the exit takes nothing, before Run and from each of the
 // exit's stops until it takes again, is dropped and counted as not taking,
 // all of a call's frames in one update. It reads no frame after it returns, so
-// it retains nothing of hold.
+// it retains nothing of hold. A stop waits for the calls in flight through
+// egressMu.
 func (x *Exit) Egress(frames [][]byte, _ netstack.Hold) {
-	x.pump.mu.RLock()
-	defer x.pump.mu.RUnlock()
+	x.egressMu.RLock()
+	defer x.egressMu.RUnlock()
 	if !x.taking.Load() {
 		x.counts.dropFrames(reasonNotTaking, len(frames))
 		return
@@ -376,6 +377,15 @@ type pump struct {
 	stopped int
 }
 
+// newPump is a pump over link with its channels made, so that run takes no
+// write lock as it starts. A worker holds mu's read lock while it answers, and
+// a write lock asked for then would hold back every reader of mu behind that
+// answer.
+func newPump(link *link, unlaid func()) *pump {
+	return &pump{link: link, unlaid: unlaid,
+		pause: make(chan struct{}), paused: make(chan struct{}), resumed: make(chan struct{}), done: make(chan struct{})}
+}
+
 // cutFrame is a frame cut into its segments in a slab of its own, segments
 // next to n still to be laid
 type cutFrame struct {
@@ -392,20 +402,6 @@ func (p *pump) run(lane Lane, stop <-chan struct{}) {
 		lane.Close()
 		p.mu.Unlock()
 	}()
-	p.mu.Lock()
-	if p.pause == nil {
-		p.pause = make(chan struct{})
-		p.paused = make(chan struct{})
-		p.resumed = make(chan struct{})
-		p.done = make(chan struct{})
-	} else {
-		select {
-		case <-p.done:
-			p.done = make(chan struct{})
-		default:
-		}
-	}
-	p.mu.Unlock()
 	defer close(p.done)
 	defer func() {
 		if p.held != nil {
@@ -471,12 +467,6 @@ func (p *pump) run(lane Lane, stop <-chan struct{}) {
 }
 
 func (p *pump) halt() {
-	if p.pause == nil {
-		p.pause = make(chan struct{})
-		p.paused = make(chan struct{})
-		p.resumed = make(chan struct{})
-		p.done = make(chan struct{})
-	}
 	select {
 	case <-p.pause:
 	default:
@@ -532,9 +522,6 @@ func (p *pump) wait() {
 func (p *pump) resume() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.pause == nil {
-		return
-	}
 	p.pause = make(chan struct{})
 	p.paused = make(chan struct{})
 	close(p.resumed)
