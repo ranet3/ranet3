@@ -1376,6 +1376,9 @@ A lookup bound to no device:
 | L11 | outside the overlay, where the mesh's longest match is a route of /7 or shorter for IPv4 or /15 or shorter for IPv6, such as a default | unmarked, from a source in this node's own prefixes | 5430, into the tun                                                                       |
 | L12 | outside the overlay, any other                                                                                                         | unmarked                                            | main at 32766                                                                            |
 
+- L1: the local table may hold a `local` route of more than one address, which
+  [sharing a host](coexistence.md#a-local-route-over-an-overlay-prefix)
+  describes with the ways to end it.
 - L3 and L5: every overlay prefix has a hold of its own, or where a carve-out
   equals it, in its place that carve-out's throw or the mesh's own route at it,
   the throw where the carve-out is an address `cap.table` assigns this node. So
@@ -1497,11 +1500,15 @@ pass.
   `cap.exit`, or whose `cap.route` announcements make this node an exit or stop
   making it one, `ranet3 enable reconciler` and `ranet3 disable reconciler`
   start a pass too.
-- A change of a default or an address the network watch reads starts a pass.
-  With `cap.exit` a change of links alone, a link coming, going or moving a
-  prefix or a far end, starts one too, which on Linux expands `forward` again
-  and derives 5405, 5435 and 5440 from the links as they are. A change of links
-  alone probes no session.
+- A change of a default, or of an address on a link that is up, starts a pass
+  once the network watch reads it. On Linux the watch also reads the addresses
+  of links that are down, which
+  [the overlay lookups](coexistence.md#another-programs-rules) pass over. A
+  change of those alone starts no pass, and the next one uses it. With
+  `cap.exit` a change of links alone, a link coming, going or moving a prefix or
+  a far end, starts one too, which on Linux expands `forward` again and derives
+  5405, 5435 and 5440 from the links as they are. A change of links alone probes
+  no session.
 - On macOS a read of the host's routes by
   [the selection](#the-underlays-interface-on-macos) that finds them changed
   starts a pass at once, and so does each change of the addresses the underlay
@@ -2487,10 +2494,11 @@ These commands show the routes. [Command line](cli.md) lists their flags.
   installed, skipped, refused while down and writes owed. `status --long` gives
   the reconciler's location, last pass and diagnostics, including each lookup
   the reconciler last found taken, an overlay prefix on Linux as
-  `overlay 192.0.2.0/24 taken by table 51820 dev wg0`, or
-  `a refusal (permission denied)` in place of the table, and on macOS by the
-  route it ends at, as `overlay 192.0.2.0/24 taken by 192.0.2.0/25 on utun7`,
-  and on Linux each live session's send whose lookup under the mark is taken as
+  `overlay 192.0.2.0/24 taken by 0.0.0.0/0 dev wg0 table 51820`, the route the
+  kernel matched, or `a refusal (permission denied)` in place of the route, and
+  on macOS by the route it ends at, as
+  `overlay 192.0.2.0/24 taken by 192.0.2.0/25 on utun7`, and on Linux each live
+  session's send whose lookup under the mark is taken as
   `the underlay's mark taken by table 200 dev ranet0 toward 203.0.113.70`, with
   the source and interface the send carries after it where it carries them, as
   `from 198.51.100.10 dev eth0`. With `cap.exit` it names the links the last
@@ -2565,6 +2573,7 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel found rules an earlier instance left to hold overlay prefixes, which refuse each prefix whose 32765 rule stands until they are deleted`                | warn  | a start with no `cap.table` found rules of the down set of its `overlay` under protocol 155, with `rules` and `fix`                                                                                                                                                                                             |
 | `kernel found a rule of its own that another writer deleted`                                                                                                   | warn  | a pass or a stopped pass found missing a rule that the pass or stop before it left standing, with `rule`. It is not warned of again until a listing has shown the rule standing, so another delete after a pass put it back and before such a listing goes untold. The hold routes are put back with no warning |
 | `kernel is leaving an address it does not own whose network reaches a none class outside overlay`                                                              | warn  | a pass found an address this process did not add, other than IPv6 link-local, whose network the load would refuse, with `interface`, `address`, `class` and `fix`, once while it stays                                                                                                                          |
+| `kernel reconcile failed, retrying`                                                                                                                            | warn  | a pass failed, with `err` and `retry_in`, but for one that failed at the same [taken lookups](coexistence.md#another-programs-rules) with the same answers as the pass before and at nothing else                                                                                                               |
 | `kernel finds an overlay prefix answered outside the mesh's table`                                                                                             | warn  | an overlay prefix's lookup became taken, or a taken one's answer changed                                                                                                                                                                                                                                        |
 | `kernel finds an overlay prefix answered through the tun or by a hold again`                                                                                   | info  | an overlay prefix's lookup stopped being taken                                                                                                                                                                                                                                                                  |
 | `kernel finds the underlay's mark answered through the tun`                                                                                                    | warn  | a send's lookup under the mark became taken, or a taken one's answer changed                                                                                                                                                                                                                                    |

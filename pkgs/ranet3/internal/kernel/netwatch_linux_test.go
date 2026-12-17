@@ -536,16 +536,23 @@ func linkMessage(index uint32, name string, flags uint32) netlink.Message {
 	return netlink.Message{Kind: unix.RTM_NEWLINK, Data: netlink.PutAttrString(body, unix.IFLA_IFNAME, name)}
 }
 
-// the reader keeps the links that are up and leaves out a down one and the mesh's
+// the reader takes the links that are up apart from those that are down, and
+// leaves out the mesh's whether it is up or not
 func TestReaderKeepsUpLinksOutsideTheMesh(t *testing.T) {
 	const mesh = 9
-	got := upLinks([]netlink.Message{
+	up, down := linkStates([]netlink.Message{
 		linkMessage(2, "eth0", unix.IFF_UP|unix.IFF_RUNNING),
 		linkMessage(3, "eth1", unix.IFF_RUNNING),
 		linkMessage(mesh, "ranet0", unix.IFF_UP|unix.IFF_RUNNING),
 	}, mesh)
-	if want := map[uint32]string{2: "eth0"}; !maps.Equal(got, want) {
-		t.Errorf("the reader takes %v as up, want %v", got, want)
+	if want := map[uint32]string{2: "eth0"}; !maps.Equal(up, want) {
+		t.Errorf("the reader takes %v as up, want %v", up, want)
+	}
+	if want := map[uint32]string{3: "eth1"}; !maps.Equal(down, want) {
+		t.Errorf("the reader takes %v as down, want %v", down, want)
+	}
+	if _, down := linkStates([]netlink.Message{linkMessage(mesh, "ranet0", unix.IFF_RUNNING)}, mesh); len(down) != 0 {
+		t.Errorf("the reader takes the mesh's device down as %v, want it left out", down)
 	}
 }
 

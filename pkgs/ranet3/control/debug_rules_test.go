@@ -47,7 +47,7 @@ func rulesFixture() RulesInfo {
 		},
 		Missing: []PolicyRule{wanted},
 		Lookups: []RuleLookup{
-			{Lookup: "overlay", Family: "ipv4", Prefix: netip.MustParsePrefix("192.0.2.0/24"), Address: netip.MustParseAddr("192.0.2.2"), Answer: "table 51820 dev wg0", Taken: true},
+			{Lookup: "overlay", Family: "ipv4", Prefix: netip.MustParsePrefix("192.0.2.0/24"), Address: netip.MustParseAddr("192.0.2.2"), Answer: "0.0.0.0/0 dev wg0 table 51820", Taken: true},
 			{Lookup: "overlay", Family: "ipv6", Prefix: netip.MustParsePrefix("3fff::/20"), Address: netip.MustParseAddr("3fff::2"), Answer: "a refusal (no route to host)"},
 			{Lookup: "underlay", Family: "ipv4", Address: netip.MustParseAddr("198.51.100.77"), Answer: "table 51820 dev wg0"},
 			{Lookup: "underlay", Family: "ipv4", Address: netip.MustParseAddr("203.0.113.70"), Answer: "table 51820 dev wg0"},

@@ -52,7 +52,8 @@ func preflightSourcedOn(conn netlinkConn, t Table, announced []netip.Prefix, tun
 	if err != nil {
 		return fmt.Errorf("kernel: dump sourced addresses before creating tun: %w", err)
 	}
-	network := NetworkState{IPv6: NetworkFamily{Links: upAddresses(addresses, unix.AF_INET6, upLinks(links, index))}}
+	up, _ := linkStates(links, index)
+	network := NetworkState{IPv6: NetworkFamily{Links: upAddresses(addresses, unix.AF_INET6, up)}}
 	if err := t.refuseSourcedCapacity(func() NetworkState { return network }, announced); err != nil {
 		return err
 	}

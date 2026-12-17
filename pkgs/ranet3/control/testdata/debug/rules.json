@@ -152,7 +152,7 @@
       "family": "ipv4",
       "prefix": "192.0.2.0/24",
       "address": "192.0.2.2",
-      "answer": "table 51820 dev wg0",
+      "answer": "0.0.0.0/0 dev wg0 table 51820",
       "taken": true
     },
     {

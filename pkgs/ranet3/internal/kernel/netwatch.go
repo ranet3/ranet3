@@ -24,10 +24,15 @@ type DefaultRoute struct {
 // family that are ready to send from, an IPv6 address still proving itself unique or found not to be left out
 // on Linux an IPv4 point-to-point address is a host and its far end's network a peer (upAddresses), and on darwin, where XNU routes an IPv4
 // address on a point-to-point or loopback link as a host and its far end as a host, both are hosts (hostLinks)
+// Down holds on Linux the addresses of the links outside the mesh that are not up, ready as those of Links are, which the
+// overlay lookups pass over: an IPv4 address keeps its local route while its link is down (fib_add_ifaddr), and an IPv6
+// address only where the local table held its route at the read, as on a dummy that was never up, whose addresses skip
+// duplicate address detection, and not past its link going down, where keep_addr_on_down keeps it without one (addrconf_ifdown)
 type NetworkFamily struct {
 	Default   DefaultRoute
 	Addresses []netip.Addr
 	Links     []Link
+	Down      []netip.Addr
 }
 
 // Link is one up interface outside the mesh, with the addresses of one family it carries

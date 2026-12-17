@@ -595,7 +595,7 @@ func TestKernelLineNamesWhatAnotherProgramsRuleTakes(t *testing.T) {
 	status := KernelStatus{
 		Enabled: true, Where: "table 200 protocol 155", Table: 200, Protocol: 155, Installed: 6,
 		Taken: []KernelTaken{
-			{Family: "ipv4", Prefix: "192.0.2.0/24", Address: "192.0.2.2", Answer: "table 51820 dev wg0"},
+			{Family: "ipv4", Prefix: "192.0.2.0/24", Address: "192.0.2.2", Answer: "local 192.0.2.0/24 dev lo table local"},
 			{Family: "ipv6", Prefix: "3fff::/20", Address: "3fff::2", Answer: "a refusal (permission denied)"},
 			{Family: "ipv4", Endpoint: "198.51.100.77", Answer: "table 200 dev ranet0"},
 			{Family: "ipv4", Endpoint: "203.0.113.70", Answer: "table 200 dev ranet0"},
@@ -786,10 +786,10 @@ func TestStatusLongKeepsKernelDiagnosticsOffTheShortRow(t *testing.T) {
 	}{
 		"taken": {
 			kernel: KernelStatus{Taken: []KernelTaken{
-				{Family: "ipv4", Prefix: "192.0.2.0/24", Answer: "table 51820 dev wg0"},
+				{Family: "ipv4", Prefix: "192.0.2.0/24", Answer: "local 192.0.2.0/24 dev lo table local"},
 				{Family: "ipv6", Endpoint: "2001:db8::7", Source: "2001:db8::10", Interface: "eth0", Answer: "table 300 dev ranet0"},
 			}},
-			want: []string{"overlay 192.0.2.0/24 taken by table 51820 dev wg0",
+			want: []string{"overlay 192.0.2.0/24 taken by local 192.0.2.0/24 dev lo table local",
 				"the underlay's mark taken by table 300 dev ranet0 toward 2001:db8::7 from 2001:db8::10 dev eth0"},
 		},
 		"darwin cover and holds": {
