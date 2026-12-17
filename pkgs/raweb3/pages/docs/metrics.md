@@ -130,6 +130,7 @@ The `peer` label is the path of the peer's session, such as
 | `ranet3_esp_inbound_ce_total`                  | counter   | none                 | ESP packets whose inner ECT packet left CE because a hop on the underlay marked their datagram CE, see [ECN](design/protocol-deviations.md#ecn)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | always                                                                                                                                                                           |
 | `ranet3_esp_inbound_ecn_unused_total`          | counter   | none                 | ESP packets whose inner and outer ECN fields were a combination RFC 6040 section 4.2 lists as currently unused, the dropped ones among them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | always                                                                                                                                                                           |
 | `ranet3_receive_dropped_total`                 | counter   | `cause`              | Inbound datagrams received for a session and dropped before decryption, by `cause` as [dropped on receive](#dropped-on-receive) lists                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | always                                                                                                                                                                           |
+| `ranet3_receive_socket_dropped_total`          | counter   | `socket`             | Drops Linux counted at the UDP sockets before the daemon read them, by `socket` as [dropped by the kernel](#dropped-by-the-kernel) describes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | on Linux                                                                                                                                                                         |
 | `ranet3_receive_refused_total`                 | counter   | `cause`              | Inbound datagrams nothing on this node wanted, by `cause` as [refused datagrams](#refused-datagrams) lists, such as one naming no SPI it holds, which a session may also tell its peer of when it came from the peer's address and port: at most 1 SPI from each look and 1 look every 10 seconds for the whole node, none while a request of the session's is outstanding, and none within 10 seconds of the SPI's retirement, as [protocol deviations](design/protocol-deviations.md#errors-outside-an-exchange) describes                                                                                                                                                                                          | always                                                                                                                                                                           |
 | `ranet3_receive_keepalives_total`              | counter   | none                 | NAT keepalives (RFC 3948) received and ignored                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | always                                                                                                                                                                           |
 | `ranet3_receive_held_bytes`                    | gauge     | none                 | Receive storage the sessions hold now, the batches queued for them or on their way to the tun, counted as [the design's limits](design/limits.md) count it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | always                                                                                                                                                                           |
@@ -335,6 +336,36 @@ that had to stay free beside it, where a whole buffer was refused as it was
 read. A warning of ESP datagrams ends with the last one dropped, its SPI in 8
 hex digits as `spi` and its sequence number as `seq`, 0 for a datagram too short
 to hold one, and an `ike_queue` warning names neither.
+
+## Dropped by the kernel
+
+`ranet3_receive_socket_dropped_total` counts the drops Linux made at the node's
+UDP sockets. The daemon never read those datagrams, so
+`ranet3_receive_dropped_total` does not count them. `socket` is `shared` for the
+sockets every peer shares and `pair` for those
+[connected to 1 peer](platforms.md#sockets-connected-to-1-peer), whose drops
+stay in the total once they close. Both series are written from startup.
+
+Each scrape reads the count Linux keeps of each open socket, which
+[`SO_MEMINFO`](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/net/core/sock.c#L4089-L4102)
+answers, so a drop shows at the next scrape that can read its socket. The count
+holds every drop Linux counted at the socket and no reason, and the reasons are
+in Linux's
+[UDP](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/net/ipv4/udp.c)
+and
+[UDP over IPv6](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/net/ipv6/udp.c)
+source.
+
+The total never goes back and counts no drop twice. Linux counts each socket in
+32 bits, and the total takes every drop that falls between 2 readings of a
+socket that succeed, while fewer than 4,294,967,296 fall between them. A socket
+that closes is read a last time first, and the drops that fall after its last
+reading that succeeded are lost, those after a last reading that fails among
+them. A socket whose count cannot be read adds nothing to the total until a
+reading of it succeeds, and the others still count. The node logs
+`transport could not read the kernel's count of drops at a socket, which adds nothing to the total until a reading of it succeeds`
+once. macOS keeps no such count of a socket, and the series are not written
+there.
 
 ## Dropped by a session
 
