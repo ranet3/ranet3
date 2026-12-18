@@ -8,6 +8,12 @@ import (
 	"time"
 )
 
+const (
+	childUnspent childLimit = iota
+	childSequenceLimit
+	childByteLimit
+)
+
 // the rekey timings the Crypto accessors fill in, which a node runs with when cap.crypto is absent
 const (
 	DefaultChildRekey  = time.Hour
