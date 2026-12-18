@@ -4,7 +4,7 @@
 title: "LAN discovery"
 description: "Signed IPv4 link discovery, what it shows, and its limits."
 created: 2026-11-30
-updated: 2026-12-14
+updated: 2026-12-17
 order: 42
 ---
 
@@ -41,17 +41,31 @@ link that drops broadcasts cannot carry this discovery.
 
 ## Schedule and entries
 
-At start, at `ranet3 up`, when turned on by a reload, or when a qualifying link
-or its address changes, each link sends a burst of 3 queries: the first within
-20 to 120 ms, the second about 1 second later, and the third about 2 seconds
-after that. While ordinary, the next query is 4 to 6 minutes later. A link turns
-sparse after 6 ordinary intervals without an accepted message, and the next
-accepted message makes it ordinary again. Every sparse interval uses a 10-minute
-base with 20% jitter. A reply is limited to 3 per 10 seconds for a source. A
-signed entry expires after 90 seconds without a fresh, accepted message. An
-exact duplicate neither refreshes it nor receives another answer. The
-`ranet3 debug discovery` command shows each link, its schedule, counters and
-live entries. The `ranet3 peers` command shows a live LAN address beside a
+When discovery starts at daemon startup, after `ranet3 up`, or when a reload
+turns it on, each eligible link begins a burst of 3 queries. After that, only a
+newly eligible link or one whose name, interface index, source address or
+ordered list of eligible IPv4 prefixes changes starts a new burst. Other links
+keep their schedules. The first query is due in 20 to 120 ms, the second 1
+second after the first attempt, and the third 2 seconds after the second
+attempt.
+
+Ordinary queries follow at intervals of 4 to 6 minutes. Each attempt counts even
+if the send fails. On its sixth ordinary attempt without a fresh, accepted
+message, the link turns sparse and asks every 8 to 12 minutes. A fresh, accepted
+query or answer resets the count on that link and makes a sparse link ordinary
+again, with its next query due in 4 to 6 minutes. Each link allows at most 3
+reply attempts per source address in 10 seconds. A new burst resets that limit.
+
+A fresh, accepted query or answer refreshes the peer's entry for 24 minutes.
+That covers two of the longest sparse intervals, so the entry survives one lost
+exchange. While the verification cache holds a datagram, an exact duplicate
+neither refreshes the entry nor receives another answer. A change of trust
+document replaces the cache, so the same datagram can verify again if it is
+still timely and the peer remains eligible.
+
+The `ranet3 debug discovery` command shows each link, its schedule, counters and
+live entries. Each entry gives the time and age of the last datagram that
+refreshed it. The LAN column of `ranet3 peers` shows the address beside a
 configured peer, including a row `dial.all` generated. Neither output says the
 address is a reachable IKE endpoint.
 

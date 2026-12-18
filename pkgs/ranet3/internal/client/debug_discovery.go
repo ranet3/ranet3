@@ -10,7 +10,13 @@ import (
 
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/identity"
+	"ranet3.com/pkgs/ranet3/internal/lan"
 )
+
+// discoveryEntry measures time since the last refresh at the instant used to check expiry.
+func discoveryEntry(now time.Time, id identity.Identity, link string, entry lan.Peer) control.DiscoveryEntry {
+	return control.DiscoveryEntry{Node: id.String(), Link: link, Address: entry.Address, Port: entry.Port, Last: entry.Last, Ago: control.Duration(now.Sub(entry.Last))}
+}
 
 func (c *Client) DebugDiscovery() control.DiscoveryInfo {
 	d := c.discovery
@@ -27,7 +33,7 @@ func (c *Client) DebugDiscovery() control.DiscoveryInfo {
 			row.Refused[string(reason)] = count
 		}
 		for id, entry := range link.link.Entries(now) {
-			row.Entries = append(row.Entries, control.DiscoveryEntry{Node: id.String(), Link: link.name, Address: entry.Address, Port: entry.Port, Last: entry.Last})
+			row.Entries = append(row.Entries, discoveryEntry(now, id, link.name, entry))
 		}
 		slices.SortFunc(row.Entries, func(a, b control.DiscoveryEntry) int { return cmp.Compare(a.Node, b.Node) })
 		info.Links = append(info.Links, row)
@@ -36,13 +42,14 @@ func (c *Client) DebugDiscovery() control.DiscoveryInfo {
 	return info
 }
 
-func (d *discovery) entries(id identity.Identity, now time.Time) []control.DiscoveryEntry {
+func (d *discovery) entries(id identity.Identity) []control.DiscoveryEntry {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	now := time.Now()
 	var out []control.DiscoveryEntry
 	for _, link := range d.links {
 		if entry, ok := link.link.Peer(now, id.Node()); ok {
-			out = append(out, control.DiscoveryEntry{Node: id.Node().String(), Link: link.name, Address: entry.Address, Port: entry.Port, Last: entry.Last})
+			out = append(out, discoveryEntry(now, id.Node(), link.name, entry))
 		}
 	}
 	slices.SortFunc(out, func(a, b control.DiscoveryEntry) int { return cmp.Compare(a.Link, b.Link) })
