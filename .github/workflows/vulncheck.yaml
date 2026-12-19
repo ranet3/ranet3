@@ -47,7 +47,7 @@ jobs:
           persist-credentials: false
       - name: Install Nix
         timeout-minutes: 10
-        uses: nixos/nix-installer-action@v1.1.0
+        uses: nixos/nix-installer-action@v1.1.1
       - name: Scan
         timeout-minutes: 40
         # outside the build sandbox, since a pinned database misses what is published after the pin

@@ -13,17 +13,17 @@ workflows:
         - 'stepbrobd/atelier@2026.1211.0'
     '.github/workflows/fuzz.yaml':
         - 'actions/checkout@v7.0.1'
-        - 'nixos/nix-installer-action@v1.1.0'
+        - 'nixos/nix-installer-action@v1.1.1'
     '.github/workflows/label.yaml':
         - 'actions/labeler@v7.0.0'
     '.github/workflows/pages.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/deploy-pages@v5.0.1'
         - 'actions/upload-pages-artifact@v5.0.0'
-        - 'nixos/nix-installer-action@v1.1.0'
+        - 'nixos/nix-installer-action@v1.1.1'
     '.github/workflows/vulncheck.yaml':
         - 'actions/checkout@v7.0.1'
-        - 'nixos/nix-installer-action@v1.1.0'
+        - 'nixos/nix-installer-action@v1.1.1'
 dependencies:
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'
@@ -60,6 +60,11 @@ dependencies:
     'nixos/nix-installer-action@v1.1.0':
         ref: 'v1.1.0'
         commit: 'sha1-525a109640dd0e2661aece85cabc342927c86c4e'
+        owner_id: 487568
+        repo_id: 1140751168
+    'nixos/nix-installer-action@v1.1.1':
+        ref: 'v1.1.1'
+        commit: 'sha1-a327cb1833c3e1477682d112e58a40b219d22b78'
         owner_id: 487568
         repo_id: 1140751168
     'srz-zumix/post-run-action@42756f7452b9439d0365b7e087b2c364f54209c6':
