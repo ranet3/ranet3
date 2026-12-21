@@ -80,7 +80,7 @@ func TestMuxOfAPairNeverLeavesItsSource(t *testing.T) {
 	}
 }
 
-// the shared socket's messages and those of the socket connected to the peer all leave from the pair's address, which linux would not choose for the peer
+// the octet that opens a firewall, the shared socket's messages and those of the socket connected to the peer all leave from the pair's address, which linux would not choose for the peer
 // the near end holds two addresses of each family on the peer's prefix, as a host with a temporary IPv6 address does
 // once the host loses the address a send answers ErrSourceRefused, and the far end reads nothing more
 func TestKernelKeepsAPairOnItsSource(t *testing.T) {
@@ -107,7 +107,19 @@ func TestKernelKeepsAPairOnItsSource(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		expected, err := hub.Expect(pair, readTag(1))
+		if err != nil {
+			t.Fatal(err)
+		}
 		want := netip.AddrPortFrom(pinned.Addr(), hub.port)
+		for range 2 {
+			if err := expected.Open(); err != nil {
+				t.Fatal(err)
+			}
+			if from := readFrom(t, peer, []byte{natKeepaliveByte}); from != want {
+				t.Errorf("the octet came from %s, want %s", from, want)
+			}
+		}
 		if err := mux.SendIKE([]byte("shared")); err != nil {
 			t.Fatal(err)
 		}
@@ -127,8 +139,10 @@ func TestKernelKeepsAPairOnItsSource(t *testing.T) {
 			t.Fatalf("remove %s: %v", pinned, err)
 		}
 		hub.NetworkChanged()
-		if err := mux.SendIKE([]byte("gone")); !errors.Is(err, ErrSourceRefused) {
-			t.Errorf("a message after %s went answered %v, want %v", pinned, err, ErrSourceRefused)
+		for name, err := range map[string]error{"a message": mux.SendIKE([]byte("gone")), "the octet": expected.Open()} {
+			if !errors.Is(err, ErrSourceRefused) {
+				t.Errorf("%s after %s went answered %v, want %v", name, pinned, err, ErrSourceRefused)
+			}
 		}
 		// linux delivers over a veth pair in order, so a datagram of the refused send would arrive ahead of this one
 		if err := hub.SendIKETo([]byte("last"), dialed(remote.String())); err != nil {
