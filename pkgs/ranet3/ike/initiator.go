@@ -278,6 +278,9 @@ type Session struct {
 	closed   chan struct{}
 	// initialContact is whether the peer's IKE_AUTH carried INITIAL_CONTACT, written before the session is handed out
 	initialContact bool
+	// nat and the hub count are fixed before the session is handed out
+	nat    NAT
+	natGen uint64
 	// contacted holds at most the one ending EndAtInitialContact asked for that Run has not acted on
 	contacted chan struct{}
 	// started fixes the origin lastActive is measured from. newSession writes
@@ -835,6 +838,8 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	if _, err := lists.signer(cfg.LocalPrivateKeys, cfg.RemotePublicKeys, nil, true); err != nil {
 		return nil, err
 	}
+	// read before IKE_SA_INIT so NAT reads report unknown if the hub count has changed since the handshake began
+	network := cfg.Hub.Network()
 	mux, err := cfg.Hub.NewMux(cfg.RemoteAddr, cfg.RemotePort)
 	if err != nil {
 		return nil, err
@@ -861,12 +866,13 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	group := lists.kexEntries()[0].group
 
 	var (
-		req     []byte
-		respRaw []byte
-		resp    *Message
-		dh      *DHKeyPair
-		ni      []byte
-		offer   []Proposal
+		req      []byte
+		respRaw  []byte
+		respFrom transport.Endpoint
+		resp     *Message
+		dh       *DHKeyPair
+		ni       []byte
+		offer    []Proposal
 	)
 
 	// RFC 7296 section 2.6.1: "if the responder includes the KEi payloads in cookie calculation, it will reject the request by sending a new cookie."
@@ -928,7 +934,7 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 
 		haveCookie, haveGroup := cookieForGroup, groupRetried
 		refused := false
-		respRaw, err = sendRecv(mux, req, func(raw []byte) bool {
+		respRaw, respFrom, err = sendRecv(mux, req, func(raw []byte) bool {
 			m, err := DecodeMessage(raw)
 			if err != nil {
 				return false
@@ -1045,6 +1051,8 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	sess.ownIKESPI(reservation)
 	reservation = nil
 	sess.events, sess.local, sess.remote = cfg.Events, cfg.Local, cfg.Remote
+	sess.nat = natOf(resp.Payloads, spiI, spiR, arrivedAt(mux, respFrom))
+	sess.natGen = network
 	certificates := resp.find(PayloadCERTREQ) != nil
 	announced := announcedMethods(resp.Payloads, certificates)
 	// a cancel during IKE_INTERMEDIATE closes the mux under it, as one during IKE_SA_INIT does, since the responder holds a half-open SA alone
