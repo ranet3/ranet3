@@ -587,11 +587,13 @@ func (r *routeSource) Changes() <-chan struct{} { return r.wake }
 // hold of noneMu that read none
 func (r *routeSource) Snapshot() []sadr.Route[*netstack.Peer] {
 	f := r.filter
-	snapshot, overlay := r.table.Snapshot(), f.overlay()
+	snapshot, overlays := r.table.Snapshot(), f.overlays()
 	f.noneMu.Lock()
 	defer f.noneMu.Unlock()
-	handed, _ := meshkernel.Unentered(snapshot, f.none, overlay)
-	f.promised = append(f.promised, meshkernel.Promised(handed, overlay)...)
+	handed, _ := f.unentered(snapshot, overlays)
+	for _, overlay := range overlays {
+		f.promised = append(f.promised, meshkernel.Promised(handed, overlay)...)
+	}
 	return handed
 }
 
@@ -607,7 +609,7 @@ func (r *routeSource) Installed(routes []meshkernel.Route) {
 	f := r.filter
 	var overlays [][]schema.Prefix
 	if cfg := f.config.Load(); cfg != nil {
-		overlays = append(overlays, cfg.Overlay)
+		overlays = cfg.Overlays()
 	}
 	f.noneMu.Lock()
 	f.reported, f.promised = routes, nil
@@ -626,18 +628,33 @@ func (r *routeSource) Installed(routes []meshkernel.Route) {
 // hold in place of each entry the source holds back, and held, those entries
 func (r *routeSource) split() (handed, held []sadr.Route[*netstack.Peer]) {
 	f := r.filter
-	snapshot, overlay := r.table.Snapshot(), f.overlay()
+	snapshot, overlays := r.table.Snapshot(), f.overlays()
 	f.noneMu.Lock()
 	defer f.noneMu.Unlock()
-	return meshkernel.Unentered(snapshot, f.none, overlay)
+	return f.unentered(snapshot, overlays)
 }
 
-// overlay is the overlay of the configuration now, nil where overlay is not written
-func (f *BorderFilter) overlay() []schema.Prefix {
-	if cfg := f.config.Load(); cfg != nil {
-		return cfg.Overlay
+// unentered is snapshot as internal/kernel's Unentered hands it under each of
+// overlays in turn, so an entry is held back where any of them leaves an
+// address of its destination outside that none holds, and the entries the
+// holds replaced. noneMu is held.
+func (f *BorderFilter) unentered(snapshot []sadr.Route[*netstack.Peer], overlays [][]schema.Prefix) (handed, held []sadr.Route[*netstack.Peer]) {
+	handed = snapshot
+	for _, overlay := range overlays {
+		var replaced []sadr.Route[*netstack.Peer]
+		handed, replaced = meshkernel.Unentered(handed, f.none, overlay)
+		held = append(held, replaced...)
 	}
-	return nil
+	return handed, held
+}
+
+// overlays is each overlay of the configuration now, as egress.Border.Overlays
+// gives them, and one empty overlay where overlay is not written
+func (f *BorderFilter) overlays() [][]schema.Prefix {
+	if cfg := f.config.Load(); cfg != nil {
+		return cfg.Overlays()
+	}
+	return [][]schema.Prefix{nil}
 }
 
 // everyAddress is each IPv4 and IPv6 address, the ranges the none sets may
@@ -817,7 +834,9 @@ func (f *BorderFilter) setConfig(cfg *egress.Border) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	f.reportInside(f.config.Load(), cfg)
+	was := f.config.Load()
+	f.reportInside(was, cfg)
+	f.reportToward(was, cfg)
 	f.config.Store(cfg)
 	select {
 	case f.wake <- struct{}{}:
@@ -1047,6 +1066,26 @@ func (f *BorderFilter) reportInside(was, cfg *egress.Border) {
 	}
 }
 
+// reportToward records each change of the overlays cfg holds beside its own,
+// egress.Border.Toward, against was: how many it holds now and which. The
+// event is of the request as the filter takes it, ahead of the pass that
+// reads it back.
+func (f *BorderFilter) reportToward(was, cfg *egress.Border) {
+	var before [][]schema.Prefix
+	if was != nil {
+		before = was.Normalized().Toward
+	}
+	after := cfg.Normalized().Toward
+	if slices.EqualFunc(before, after, func(a, b []schema.Prefix) bool { return slices.Equal(a, b) }) {
+		return
+	}
+	held := make([][]netip.Prefix, 0, len(after))
+	for _, overlay := range after {
+		held = append(held, meshkernel.SchemaPrefixes(overlay))
+	}
+	f.rt.Events.Emit("antispoof.toward", "", slog.Int("overlays", len(after)), slog.String("toward", fmt.Sprint(held)))
+}
+
 // reconcile makes the filter what the pass asks for, each rule by its comment
 // and by what it does, sending the sets' changed ranges alone where only they
 // moved, and reports ready only when the readback equals it. A pass woken
@@ -1072,10 +1111,10 @@ func (f *BorderFilter) reconcile() (err error) {
 	// a reload between the two reads leaves out what either overlay keeps out
 	var overlays [][]schema.Prefix
 	if before != nil {
-		overlays = append(overlays, before.Overlay)
+		overlays = append(overlays, before.Overlays()...)
 	}
 	if after := f.config.Load(); after != before && after != nil {
-		overlays = append(overlays, after.Overlay)
+		overlays = append(overlays, after.Overlays()...)
 	}
 	sets, none, kept := f.leaveOut(sets, overlays...)
 	carveOuts := reported.CarveOuts
