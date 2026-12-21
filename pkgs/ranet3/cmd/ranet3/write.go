@@ -30,25 +30,58 @@ func (r *reader) writeCommands() []*cobra.Command {
 		r.subsystemCommand("disable", "Disable a subsystem", `The subsystem stays stopped until it is enabled again or the node
 restarts, and a reload does not start it. A node refuses the command for
 a subsystem it does not run.`, false),
-		r.subsystemCommand("enable", "Enable a subsystem", `This starts a subsystem that somebody disabled. A node refuses the
-command for a subsystem it does not run.`, true),
+		r.subsystemCommand("enable", "Enable a subsystem", `This starts a disabled subsystem. The node must be up and configured
+to run that subsystem.
+
+Under cap.table.sourced, starting the reconciler requires a
+successful pass. If the pass fails or the start is withdrawn,
+enable fails. The daemon keeps the reconciler marked as disabled.
+An unfinished pass can still write to the kernel. Route withdrawal
+and cleanup can outlast the command.
+
+The daemon can drop the reply while work continues.
+
+See "A pending reload" on the reloading page for the pass wait.`, true),
 		r.redialCommand(),
 		r.rekeyCommand(),
 		r.reloadCommand(),
-		r.meshCommand("down", "Take this node off the mesh", `The node closes every session with an IKE Delete and stops dialing,
-answering and speaking Babel, and it withdraws the routes, rules and
-addresses it installed and the kill switch. On Linux with cap.table the
-node leaves the down set the routing page gives under "The overlay while
-a node is down", unless ranet3 disable reconciler stopped the reconciler
-first. A Linux exit keeps its translation chain and writes stopped rules
-in place of its own, whose drops the exit nodes page gives under
-"Reloads, down and up". The daemon, its tun, the control socket and the
-metrics stay. A flag in the state directory keeps the node down through
-a restart or a reboot until ranet3 up.`, false),
-		r.meshCommand("up", "Put this node back on the mesh", `This removes the flag ranet3 down left and starts Babel, the responder
-and every dialer at once. The addresses, rules and routes and the kill
-switch come back on the reconciler's next pass, which up does not wait
-for. A subsystem somebody disabled stays disabled.`, true),
+		r.meshCommand("down", "Take this node off the mesh", `The down flag keeps the node off the mesh through restarts and
+reboots until ranet3 up. If the node cannot write the flag before
+leaving the mesh, it stays up.
+
+The node stops dialing, answering and speaking Babel. The daemon,
+its tun, the control socket and the metrics stay. On the move from
+up to down, the node asks its reconciler, if any, to withdraw its
+routes, rules, addresses and kill switch. Withdrawal is asynchronous.
+The command does not report a later withdrawal failure.
+
+On Linux with cap.table, see "The overlay while a node is down" on
+the routing page for the down set the reconciler leaves unless
+ranet3 disable reconciler stopped it first. On leaving the mesh,
+down asks a Linux exit to keep its translation chain and replace
+its rules with stopped rules. See "Reloads, down and up" on the
+exit nodes page for what the stopped rules drop.
+
+The daemon can drop the reply while work continues.
+
+See "Taking a node off the mesh" on the control socket page for the
+flag and repeated requests, and "A pending reload" on the reloading
+page for pass waits.`, false),
+		r.meshCommand("up", "Put this node back on the mesh", `The node needs a state directory and must not be stopping.
+
+Disabled subsystems stay disabled. If up starts the reconciler, its
+next pass handles the addresses, rules, routes and kill switch. Under
+cap.table.sourced, up waits for that pass. If the pass fails or
+the start is withdrawn, up fails. The daemon marks the node down
+again and asks the reconciler to stop. An unfinished pass can still
+write to the kernel. Route withdrawal and cleanup may still be due.
+
+If up cannot remove the down flag after a committed start, the node
+stays down. On success the node resumes Babel, answering and dialing
+as configured. The daemon can drop the reply while work continues.
+
+See "Taking a node off the mesh" on the control socket page for the
+flag and "A pending reload" on the reloading page for the pass wait.`, true),
 	}
 	for _, cmd := range commands {
 		cmd.Long = verbHelp(cmd.Long)
@@ -177,12 +210,23 @@ func (r *reader) reloadCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reload",
 		Short: "Reload the config and trust document",
-		Long: `This does what SIGHUP does once the node runs. The node reads its config
-file and the trust document again without restarting, and a subsystem
-that was disabled stays disabled. While the start waits for the key or
-the trust document, the daemon reads the config file again and answers
-at once with its refusal or success, where a SIGHUP waits until the node
-dials.`,
+		Long: `Once the node runs, this rereads its config file and trust document
+without restarting, as SIGHUP does. Disabled subsystems stay disabled.
+While startup waits for the key or trust document, the daemon can
+answer the command by rereading the config file. A SIGHUP waits until
+the node may dial.
+
+The daemon can drop the reply while work continues.
+
+The command exits 1 on a pending reply, which lists the file in
+Missed. The daemon can still apply or refuse the reload.
+
+A restoring reload was refused. Restoration can fail.
+
+Use ranet3 status --long to check the last recorded state before
+the next reload reads the file.
+
+See the reloading page under "A pending reload".`,
 		Args: noArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			result, err := control.Dial(r.socket).Reload()
