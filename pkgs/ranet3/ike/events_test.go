@@ -23,10 +23,12 @@ const recordPoll = 10 * time.Millisecond
 // defaultSuite is the suite a completed rekey names under the default lists, by the SA it replaced
 var defaultSuite = map[string]string{"child": "aes256gcm", "ike": "aes256gcm/sha384/x25519"}
 
-// recorder keeps what a Recorder was handed, one line per event
+// recorder keeps what a Recorder was handed, one line per event, with ike.answer apart in answers
+// recorded leaves ike.answer out, since a rekey or a close can draw answers before and after its own events
 type recorder struct {
-	mu    sync.Mutex
-	lines []string
+	mu      sync.Mutex
+	lines   []string
+	answers []string
 }
 
 func (r *recorder) record(local, remote identity.Identity, kind string, attrs ...slog.Attr) {
@@ -38,7 +40,17 @@ func (r *recorder) record(local, remote identity.Identity, kind string, attrs ..
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if kind == "ike.answer" {
+		r.answers = append(r.answers, strings.Join(line, " "))
+		return
+	}
 	r.lines = append(r.lines, strings.Join(line, " "))
+}
+
+func (r *recorder) recordedAnswers() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.answers)
 }
 
 func (r *recorder) recorded() []string {
