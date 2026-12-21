@@ -161,7 +161,8 @@ func (r *reader) command(use, short, long string, run func(*control.Client, io.W
 func (r *reader) statusCommand() *cobra.Command {
 	var long bool
 	cmd := r.command("status", "Show state of this node", `The summary shows the node's identity, role and subsystem counts.
-Use --long for the reconciler's last pass and sourced policy answers.`, func(c *control.Client, w io.Writer, asJSON bool) error {
+Use --long for the reconciler's last pass, the sourced policy answers
+and the line of a reload applied past its wait for the reconciler.`, func(c *control.Client, w io.Writer, asJSON bool) error {
 		status, err := c.Status()
 		if err != nil {
 			return err
