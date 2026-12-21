@@ -4,7 +4,7 @@
 title: "Command line"
 description: "Every RANet3 command and flag, the signals the daemon takes and the exit status of each command."
 created: 2026-10-16
-updated: 2026-12-14
+updated: 2026-12-19
 order: 75
 ---
 
@@ -176,7 +176,18 @@ fields under `kernel`.
   peer about ESP on an SPI this node does not hold, as
   [protocol deviations](design/protocol-deviations.md#errors-outside-an-exchange)
   describes. Its End column is the `role` of
-  [the session answer](control-socket.md#requests-and-answers).
+  [the session answer](control-socket.md#requests-and-answers). Its NAT column
+  shows whether this node is behind a NAT. It cannot tell whether the peer is
+  behind one. The comparison uses the destination hash in the
+  [handshake](design/protocol-deviations.md#nat-traversal-and-ports) or the
+  address and port from
+  [an accepted observation](design/protocol-deviations.md#the-address-a-peer-sees).
+  A match means `none`, a mismatch means `behind` and an unavailable comparison
+  leaves `unknown`. A network change resets NAT to `unknown`. The Seen as column
+  shows the source address and port from the last observation the session
+  accepted through `debug nat`, or `-` before the first. Without a local
+  address, an accepted observation still updates Seen as and replaces any
+  previous NAT result with `unknown`.
 - `whois` takes 1 address. It prints the longest prefix that covers the address,
   then the shorter ones it falls back to.
 - `ip` prints the `mesh_addresses` of
@@ -284,10 +295,10 @@ takes.
 | `down`                                      | Take this node off the mesh          | `--control`, `--json`          |
 | `up`                                        | Put this node back on the mesh       | `--control`, `--json`          |
 
-`redial`, `rekey` and `debug probe` take 1 peer, or `--all` and no peer. The
-command refuses a peer given together with `--all`, and a call with neither,
-before it asks the daemon. [Naming a peer](control-socket.md#naming-a-peer)
-lists the names a peer takes.
+`redial`, `rekey`, `debug probe` and `debug nat` take 1 peer, or `--all` and no
+peer. The command refuses a peer given together with `--all`, and a call with
+neither, before it asks the daemon.
+[Naming a peer](control-socket.md#naming-a-peer) lists the names a peer takes.
 
 [Acting on a running node](control-socket.md#acting-on-a-running-node) describes
 each verb.
@@ -313,6 +324,7 @@ any revision. Every command under `debug` takes `--control` and `--json`.
 | `debug pmtu [peer]`                    | Show each session's path MTU                                           | none                                                                                                                  |
 | `debug sender [peer]`                  | Show each session's sender                                             | none                                                                                                                  |
 | `debug probe [peer]`                   | Probe sessions now                                                     | `--all`                                                                                                               |
+| `debug nat [peer]`                     | Check NAT and the source address and port observed by peers            | `--all`                                                                                                               |
 | `debug rules`                          | Show the host's policy rules, the antispoof filter and the kill switch | none                                                                                                                  |
 | `debug route <src> <dst>`              | Show where a packet goes                                               | `--iif`, `--peer`                                                                                                     |
 | `debug egress`                         | Show the exit's state and readiness                                    | none                                                                                                                  |
@@ -340,6 +352,13 @@ any revision. Every command under `debug` takes `--control` and `--json`.
 - `debug pmtu` shows every session, or the sessions of 1 peer.
 - `debug sender` shows the sender of every session, or of the sessions of 1
   peer.
+- `debug nat` asks the peer of every session, or of the sessions of 1 peer, the
+  address and port this node's packets come from. For each session it shows the
+  last accepted observation and the local address and port the answer reached,
+  when available. It also shows whether this node is behind a NAT. Both ends
+  announce the question only where both support IKE fragmentation, so a peer
+  that does not negotiate fragmentation is never asked. A session that does not
+  ask says why.
 - `debug route` follows this host's own packet from `src` to `dst`, with `--iif`
   one arriving on that link, or with `--peer` one arriving through a session
   from that node, named as `redial` names a peer. An unspecified `src` such as
@@ -425,9 +444,9 @@ These complete without a daemon:
 These ask the daemon at the socket the command line names, or at the default
 socket:
 
-- the peer of `redial`, `rekey` and `debug probe`, and `--peer` of `debug route`
-  and `debug trace`, from the peers the daemon dials and the nodes it holds a
-  session with
+- the peer of `redial`, `rekey`, `debug probe` and `debug nat`, and `--peer` of
+  `debug route` and `debug trace`, from the peers the daemon dials and the nodes
+  it holds a session with
 - the peer of `debug pmtu` and `debug sender`, from the nodes of its sessions
 - the kind of `debug wait`, and `--kind` of `debug events`, from the kinds of
   the recorded events
@@ -438,5 +457,5 @@ socket:
 
 When the daemon does not answer, completion offers nothing, and a completion
 that asks the daemon waits at most 1 second. A completion for `redial`, `rekey`,
-`debug probe` or `--peer` of `debug route` or `debug trace` makes 2 reads within
-that second.
+`debug probe`, `debug nat` or `--peer` of `debug route` or `debug trace` makes 2
+reads within that second.

@@ -4,7 +4,7 @@
 title: "Platforms"
 description: "What differs between Linux, macOS and other platforms: the tun, the route reconciler, the underlay socket, the sockets connected to 1 peer, moving hosts and path MTU."
 created: 2026-09-21
-updated: 2026-12-14
+updated: 2026-12-20
 order: 100
 ---
 
@@ -313,18 +313,20 @@ address it sends from.
 ## Moving hosts
 
 A node keeps its sessions when its own addresses change, as a laptop's do when
-it moves from Wi-Fi to a dock or a DHCP lease renews, and when its peer's do.
-Every session follows its peer as
-[endpoint updates](design/protocol-deviations.md#endpoint-updates) gives, and
-answers a request from the address it arrived on. A request or answer the
-session follows under that rule is a followed one. Beyond answering requests, a
-session this node dialed leaves the source address to the kernel. Its sends
-leave from whatever address the host holds at the time. A session a peer opened
-sends from the address the peer's latest followed request or answer arrived on,
-on Linux and macOS alike, and a followed request or answer that reaches another
-of this host's addresses moves it there. Once that address has gone and the
-kernel refuses a send from it, the session sends from the kernel's choice until
-a later followed request or answer moves it to the address that one arrived on.
+it moves from Wi-Fi to a dock or a DHCP lease renews, and when its peer's do. A
+followed request or answer is one whose source address and port the session
+accepts as the peer endpoint under the rules in
+[endpoint updates](design/protocol-deviations.md#endpoint-updates). In either
+role, the node selects the source of each reply as described in
+[answer addresses](design/protocol-deviations.md#answer-addresses). Beyond
+answering requests, a session this node dialed leaves the source address to the
+kernel. Its sends leave from whatever address the host holds at the time. A
+session a peer opened sends from the address the peer's latest followed request
+or answer arrived on, on Linux and macOS alike, and a followed request or answer
+that reaches another of this host's addresses moves it there. Once that address
+has gone and the kernel refuses a send from it, the session sends from the
+kernel's choice until a later followed request or answer moves it to the address
+that one arrived on.
 
 The session falls back to the kernel's choice whenever the kernel refuses a send
 from the address with `ENETUNREACH`, `EHOSTUNREACH`, `EINVAL`, `ENODEV`,
@@ -367,16 +369,21 @@ on a point-to-point link or the loopback, count as hosts
 The mesh's own device is left out of all three, so the reconciler's writes to
 its table and to the tun never count. When the default or an address differs
 from the reading last acted on, every session is asked to prove its path at
-once, as `ranet3 debug probe` asks it, and every dialer that is waiting out its
-reconnect delay, or the wait after a dial the host had no route for, dials
-again. A change of links alone probes no session and wakes no dialer. On Linux
-it wakes the reconciler when `cap.exit` or
-[`cap.table.sourced`](routing.md#sourced-routing-on-linux) is active. Either
-change is recorded as a `network.changed` event naming what moved. A dialer that
-finds its session healthy stands down as it does after any wake, and so does one
-behind a [`preferred`](control-socket.md#requests-and-answers) session its own
-dial would not replace. A change the host shows nowhere, such as a captive
-portal that lets nothing through, needs `ranet3 redial --all` instead.
+once, as `ranet3 debug probe` asks it, and resets its NAT status to `unknown`.
+If this node asks its peer which source address and port it sees, an
+[accepted observation](design/protocol-deviations.md#the-address-a-peer-sees)
+can tell this node whether it is behind a NAT. Incoming authenticated ESP
+traffic can keep the session alive even if the peer leaves the question
+unanswered. Every dialer that is waiting out its reconnect delay, or the wait
+after a dial the host had no route for, dials again. A change of links alone
+probes no session and wakes no dialer. On Linux it wakes the reconciler when
+`cap.exit` or [`cap.table.sourced`](routing.md#sourced-routing-on-linux) is
+active. Either change is recorded as a `network.changed` event naming what
+moved. A dialer that finds its session healthy stands down as it does after any
+wake, and so does one behind a
+[`preferred`](control-socket.md#requests-and-answers) session its own dial would
+not replace. A change the host shows nowhere, such as a captive portal that lets
+nothing through, needs `ranet3 redial --all` instead.
 
 The watch also reads the host every 30 seconds whether or not a notification
 came, and acts only where the reading moved, which finds a change whose

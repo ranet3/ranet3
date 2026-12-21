@@ -34,13 +34,13 @@ for.
 
 A debug path takes the callers every other path takes, as
 [who may use it](../control-socket.md#who-may-use-it) says. Every debug path of
-the control socket but `probe` and `trace` answers with a snapshot, `events`
-only when asked without `follow`. `events` with `follow` answers with the
-recorded events and then with each later event as the node records it. No answer
-of a debug path of the control socket but `probe` and `trace` carries key
+the control socket but `probe`, `nat` and `trace` answers with a snapshot,
+`events` only when asked without `follow`. `events` with `follow` answers with
+the recorded events and then with each later event as the node records it. No
+answer of a debug path of the control socket but `probe` and `trace` carries key
 material. `probe` and `trace` return live results and are outside that promise.
 
-The daemon serves 14 debug paths:
+The daemon serves 15 debug paths:
 
 | Path                  | Commands                     |
 | --------------------- | ---------------------------- |
@@ -53,6 +53,7 @@ The daemon serves 14 debug paths:
 | `/v0/debug/route`     | `debug route`                |
 | `/v0/debug/rules`     | `debug rules`                |
 | `/v0/debug/runtime`   | `debug runtime`              |
+| `/v0/debug/nat`       | `debug nat`                  |
 | `/v0/debug/segments`  | `debug segments`             |
 | `/v0/debug/sender`    | `debug sender`               |
 | `/v0/debug/trust`     | `debug trust`                |
@@ -96,6 +97,7 @@ These commands take flags of their own:
 | -------------- | ---------------- | -------------------- | --------------------------------------------------------------------------------------- |
 | `debug socket` | `--timeout`      | by method            | how long the exchange with the daemon may take, a stream included                       |
 | `debug probe`  | `--all`          | off                  | probe every session instead of one peer's                                               |
+| `debug nat`    | `--all`          | off                  | ask in every session instead of one peer's                                              |
 | `debug events` | `-f`, `--follow` | off                  | print later events as they come                                                         |
 | `debug events` | `--for`          | 30 seconds           | how long `-f` follows                                                                   |
 | `debug events` | `--kind`         | every kind           | a kind, or the part of one before a dot, given up to 16 times                           |
@@ -440,6 +442,43 @@ The duration flags take the
   other verbs. It completes to the peers the node dials and the nodes it holds a
   session with. The daemon refuses it while the node is down, and when no
   session matches.
+- `debug nat <peer>` and `debug nat --all` ask the sessions of one peer, or
+  every session, to ask their peers the address and port this node's packets
+  come from, as
+  [the address a peer sees](../design/protocol-deviations.md#the-address-a-peer-sees)
+  describes. Handing each session the question and waiting until every question
+  a session started is answered share one deadline, 3 seconds from the call. The
+  time the daemon takes to pick the sessions counts against it, but the deadline
+  cuts short neither that pick, which waits for the node's set of sessions, nor
+  the answer built after it, which looks up the path MTU of each session that
+  negotiated IKE fragmentation. The daemon then shows for each session matched
+  its path, its peer and its `NAT` status (`none`, `behind` or `unknown`, as in
+  `ranet3 sessions`). The status says whether this node is behind a NAT. It
+  gives no NAT status for the peer. `Seen as` shows the source address and port
+  from the last observation the session accepted. `From` shows the local address
+  and port that answer reached, if known. For a session that started a question,
+  the command shows that observation's age or `never`. A session asks only where
+  both ends sent the Vendor ID in `IKE_AUTH`, which they do only where both
+  support IKE fragmentation, so a peer that does not negotiate fragmentation is
+  never asked. [The IKE limits](../design/limits.md#ike) give the interval and
+  when the session holds a question back. A session that started no question
+  says `not asked` and why, with the age of that observation if any, and the
+  call waits for no answer from it. In JSON each session carries a `question`
+  whose `asked` says whether it started a question and whose `not_asked` gives
+  the reason otherwise. `unannounced` means the two ends did not negotiate the
+  ability in `IKE_AUTH`. `outstanding` means a request was outstanding, `held`
+  means liveness checks were held back, and `interval` means the last question
+  first went out less than one interval ago. `late` means the call was canceled
+  or reached its deadline before the session started a question. The session can
+  detect either condition after handoff. `ended` means the session ended. A
+  matched response without an
+  [accepted observation](../design/protocol-deviations.md#the-address-a-peer-sees)
+  leaves `seen` unchanged. The session can accept an observation after the wait.
+  Both `debug nat` and `ranet3 sessions` show the last accepted observation
+  until the session accepts another or ends. The command is an action, so it
+  takes a POST, and it is recorded as a `control.verb` like `debug probe`,
+  naming the sessions that started a question. It completes as `debug probe`
+  does, and the daemon refuses it in the same cases.
 - `debug updown` is whether the node is on the mesh and since when, the flag
   that keeps it off through a restart and whether the flag is there, and the
   last move between up and down with its cause, a request or the flag at start.
@@ -661,7 +700,9 @@ connections to the reads.
 | `ike.suite.unlisted`                      | an SA runs a transform the lists left out, and its rekey or replacement                                                                                                                                                                                                                                                                                                                                                                                           |
 | `ike.endpoint.moved`                      | a session moved to the addresses of its peer's latest fresh request or answer                                                                                                                                                                                                                                                                                                                                                                                     |
 | `ike.send.failed`, `.recovered`           | a session's sends to its peer began to fail, and one went out again                                                                                                                                                                                                                                                                                                                                                                                               |
+| `ike.answer`                              | a session in `Run` matched the peer's response to a request of its own, also where the peer refused the request or the response's payloads did not decode                                                                                                                                                                                                                                                                                                         |
 | `ike.probe`                               | asked to prove its path, a session started a check, reported its request outstanding or its budget spent, or sent it cut again                                                                                                                                                                                                                                                                                                                                    |
+| `ike.seen`                                | a session accepted the source address and port the peer saw and updated this node's NAT status                                                                                                                                                                                                                                                                                                                                                                    |
 | `ike.notify.invalid_spi`                  | a session told its peer of ESP on an SPI this node does not hold                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `ike.message.fragmented`                  | a session cut an IKE message into the fragments of RFC 7383                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `babel.neighbor.up`, `.down`              | a neighbor's Hellos started arriving, or stopped or its session ended                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -800,7 +841,9 @@ Each kind carries these attributes:
 | `ike.endpoint.moved`                          | `endpoint`, `packet`, which is `request` or `response`                                                                                                                                                                                                                                                     |
 | `ike.send.failed`                             | `err`                                                                                                                                                                                                                                                                                                      |
 | `ike.send.recovered`                          | `failed`                                                                                                                                                                                                                                                                                                   |
+| `ike.answer`                                  | `exchange`, `message_id`, `first_out`                                                                                                                                                                                                                                                                      |
 | `ike.probe`                                   | `action`, `message_id`                                                                                                                                                                                                                                                                                     |
+| `ike.seen`                                    | `address`, `local`, `nat`                                                                                                                                                                                                                                                                                  |
 | `ike.notify.invalid_spi`                      | `spi`                                                                                                                                                                                                                                                                                                      |
 | `ike.message.fragmented`                      | `exchange`, `message_id`, `fragments`, `threshold`                                                                                                                                                                                                                                                         |
 | `babel.neighbor.up`, `.down`                  | none                                                                                                                                                                                                                                                                                                       |
@@ -1058,6 +1101,31 @@ peer's `IKE_FOLLOWUP_KE` for a dropped rekey is answered `STATE_NOT_FOUND`, or
 `TEMPORARY_FAILURE` where that exchange is the one that found this node's own
 rekey had won.
 
+In `ike.answer`, `first_out` is the RFC 3339 time of the first attempt that sent
+at least one datagram of the request without a local error, taken as that
+attempt handed its first datagram to the transport, after any lookup of the
+path's MTU. If no attempt sent even one datagram without a local error,
+`first_out` is Go's zero time, `0001-01-01T00:00:00Z`. All copies of a request
+share its `message_id`, so the response does not tell which copy the peer
+answered.
+
+A session records `ike.seen` for each observation it accepts in reply to
+[the question of the address a peer sees](../design/protocol-deviations.md#the-address-a-peer-sees).
+Its `address` is the address and port the peer saw the question come from, its
+`local` this node's address and port the answer reached, empty where the
+transport does not tell, and its `nat` what the session now holds, `none` where
+the two are the same, `behind` where they differ and `unknown` where `local` is
+empty. When `local` is empty, an accepted observation updates `seen` and
+replaces any previous `nat` result with `unknown`. In `Run`, the session records
+`ike.answer` for every matched response. If it accepts no observation, it leaves
+`seen` unchanged and records no `ike.seen`. The daemon logs an invalid
+observation as
+`ike the peer's answer to where this end's packets come from does not read` at
+warning level. It logs a stale observation from a question first sent before the
+host's last network change as
+`ike dropped an answer to a question sent before the host's network changed` at
+debug level.
+
 An `ike.message.fragmented` is recorded each time a session cuts an IKE message
 into fragments, a request cut again for a smaller threshold included, as
 [limits](../design/limits.md#paths-under-1280-bytes) describes. Its `exchange`
@@ -1266,8 +1334,9 @@ A `control.verb` carries the caller's uid and pid where known. Its `peer`
 attribute gives the peer as the caller named it, when it named one. The event's
 peer is the path of the session or dialer it was recorded under, which `--peer`
 takes by any name of that peer. A verb is recorded under each such path its
-answer lists in `acted` or `missed`, and one that lists none, a refused one
-included, is recorded once without a peer.
+answer lists in `acted` or `missed`, and `debug nat` under each session that
+started a question. A verb with no such path, a refused one included, is
+recorded once without a peer.
 
 A socket `reload` that reaches the running node records one `control.verb`
 without a peer. A synchronous refusal sets `err` even when it records no
@@ -1366,21 +1435,22 @@ one path. It carries the `peer`, the endpoint the peer authenticated as, such as
 `the trust document holds another key for example/gateway` when the
 organization's key changed.
 
-An `ike.endpoint.moved` is recorded when an established session takes a fresh
-message, as
-[endpoint updates](../design/protocol-deviations.md#endpoint-updates) gives,
-that comes from another peer address or port, or, in a session the peer opened,
-reaches this node at an address other than the one the session's sends name. Its
-`packet` is `request` or `response`. In a session that names an interface, as it
-does on Linux and for an IPv6 link-local address on macOS, a fresh message
-arriving on another interface records it too, unless it came on a replaced IKE
-SA kept past this end's Delete, or is a request on a replaced IKE SA that kept
-an answer for the peer's resends 2 minutes or more after this end replaced it.
-Its `endpoint` names the peer's address and port, which in these two cases can
-be the same as before. A session whose sends fell back from an address that is
-gone names no address, and its next fresh message not of the 2 kinds that record
-nothing records an `ike.endpoint.moved` wherever it arrives. A session that fell
-back after the kernel refused its address with `EHOSTUNREACH` moves back to it,
+An `ike.endpoint.moved` is recorded only by a session that follows its peer's
+messages, which one this node dialed does only while its `NAT` is `none`, as
+[endpoint updates](../design/protocol-deviations.md#endpoint-updates) gives.
+Such a session records it when it takes a fresh message that comes from another
+peer address or port, or, if the peer opened the session, that reaches this node
+at an address other than the one the session's sends name. Its `packet` is
+`request` or `response`. In a session that names an interface, as it does on
+Linux and for an IPv6 link-local address on macOS, a fresh message arriving on
+another interface records it too, unless it came on a replaced IKE SA kept past
+this end's Delete, or is a request on a replaced IKE SA that kept an answer for
+the peer's resends 2 minutes or more after this end replaced it. Its `endpoint`
+names the peer's address and port, which in these two cases can be the same as
+before. A session whose sends fell back from an address that is gone names no
+address, and its next fresh message not of the 2 kinds that record nothing
+records an `ike.endpoint.moved` wherever it arrives. A session that fell back
+after the kernel refused its address with `EHOSTUNREACH` moves back to it,
 recording an `ike.endpoint.moved`, only at the first fresh message not of those
 2 kinds that comes 1 minute or more after the fallback, and one that fell back
 after any other refusal at its next such message that reaches the address, as
