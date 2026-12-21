@@ -1,0 +1,402 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+package handoff
+
+import (
+	"maps"
+	"net/netip"
+	"slices"
+	"time"
+
+	"ranet3.com/pkgs/ranet3/identity"
+)
+
+// Want classifies a demand.
+type Want int
+
+const (
+	// Asks is a demand Ask serves, at once or when Next says.
+	Asks Want = iota
+	// UnderWay is a demand for a node an attempt is held with, in either role.
+	UnderWay
+	// Delayed is a demand before the delay or another wait has passed.
+	Delayed
+	// Full is a demand for a node the table has no room for.
+	Full
+)
+
+// Answer classifies the reply to the question of an exchange that arrived.
+type Answer int
+
+const (
+	// Addresses is the answer Choose finds.
+	Addresses Answer = iota
+	ConfiguredSession
+	Busy
+)
+
+// Attempt is one attempt with another node, or an arrived exchange that gets a refusal.
+// Each gets one outcome, by Fail, Refused, Adopt or Cancel, and then Release once its exchange is closed.
+type Attempt struct {
+	Node identity.Identity
+	// Destination is the last one demanded before this end asked, and invalid where the other end did.
+	Destination netip.Addr
+	// Turn counts the attempts this end began with the node that failed.
+	// The attempt dials entry Turn, modulo their number, of the node's signed addresses with Destination put first.
+	Turn   int
+	Answer Answer
+
+	// entry is nil where a full table refuses the exchange
+	entry *node
+	asked bool
+	// questioned is whether the other end's question arrived
+	questioned bool
+	listed     []netip.Addr
+	// own is this end's address of the pair, once there is one
+	own local
+	// over is set by the first outcome, and no later one counts
+	over     bool
+	released bool
+	// until is the least time the place lasts
+	until time.Duration
+}
+
+// gone is when the place of a is free
+func (a *Attempt) gone() time.Duration {
+	if !a.released {
+		return never
+	}
+	return a.until
+}
+
+// Session is a direct session from Adopt to End, and keeps what is known of its node for as long.
+type Session struct {
+	entry *node
+	own   netip.Addr
+	began time.Duration
+}
+
+// Ending is how a direct session ended.
+type Ending int
+
+const (
+	// Dropped is an end by another session, a change of the network, a new trust document, a reload, a redial or the stop of this node.
+	Dropped Ending = iota
+	// Unused is an end by itself without payload, or without a route.
+	Unused
+	// Used is an end by itself after payload.
+	Used
+)
+
+// node holds the state this node keeps of another one
+type node struct {
+	holdoff Holdoff
+	// absent paces the attempts whose answer named an address this host had no longer
+	// they are no failures, and a change of the network ends the wait
+	absent Holdoff
+	// dialed is whether the last dial on the link was this end's and failed
+	dialed bool
+	// wait is a time before which this end asks nothing
+	// it follows a refusal, and the proof of an exchange whose place the other end can still hold
+	wait        time.Duration
+	destination netip.Addr
+	turn        int
+	// recent is how long the last demand counts
+	recent time.Duration
+	// demand and change are when a demand and a network change ask, or never
+	// both end with the last demand that counts
+	demand, change time.Duration
+	// changed is the least time of the next attempt for a network change
+	changed  time.Duration
+	failures failures
+	sessions int
+}
+
+func (n *node) hold(until time.Duration) { n.wait = max(n.wait, until) }
+
+// waits reports whether a demand at now comes too early
+func (n *node) waits(now time.Duration) bool {
+	delayed := now
+	if n.dialed {
+		delayed -= dialedDelay
+	}
+	return now < n.wait || n.holdoff.Remaining(delayed) > 0 || n.absent.Remaining(now) > 0
+}
+
+// due is when this end asks, or never
+func (n *node) due() time.Duration { return max(min(n.demand, n.change), n.wait) }
+
+// idle reports whether a node without an attempt can go from the table
+func (n *node) idle(now time.Duration) bool {
+	return n.sessions == 0 && now >= max(n.recent, n.wait, n.changed) && !n.holdoff.live(now) && !n.absent.live(now)
+}
+
+// Table holds the attempts of this node, one with each other node at most, and the state it keeps between them.
+type Table struct {
+	self   identity.Identity
+	nodes  map[identity.Identity]*node
+	places map[identity.Identity]*Attempt
+	// refusals counts the arrived exchanges that get a refusal and are not released
+	refusals int
+}
+
+func NewTable(self identity.Identity) *Table {
+	return &Table{self: self, nodes: make(map[identity.Identity]*node), places: make(map[identity.Identity]*Attempt)}
+}
+
+// node returns the entry of id, a new one where it has none, and nil where none of a full table can go for it
+func (t *Table) node(id identity.Identity, now time.Duration) *node {
+	if n := t.nodes[id]; n != nil {
+		return n
+	}
+	for other, n := range t.nodes {
+		if len(t.nodes) < maxNodes {
+			break
+		}
+		if t.places[other] == nil && n.idle(now) {
+			delete(t.nodes, other)
+		}
+	}
+	if len(t.nodes) >= maxNodes {
+		return nil
+	}
+	n := &node{demand: never, change: never}
+	t.nodes[id] = n
+	return n
+}
+
+func (t *Table) clear(now time.Duration) {
+	maps.DeleteFunc(t.places, func(_ identity.Identity, a *Attempt) bool { return a.gone() <= now })
+}
+
+// Demand records that traffic of this host wants destination, which id owns.
+// It is called without regard to a session with id or to this host's addresses, which ready of Ask looks at.
+// A change of the network would otherwise find no demand once the session is gone.
+func (t *Table) Demand(id identity.Identity, destination netip.Addr, now time.Duration) Want {
+	t.clear(now)
+	id = id.Node()
+	n := t.node(id, now)
+	if n == nil {
+		return Full
+	}
+	if now >= n.recent {
+		n.demand, n.change = never, never
+	}
+	n.destination, n.recent = destination, now+demandLife
+	switch {
+	case t.places[id] != nil:
+		return UnderWay
+	case n.waits(now):
+		return Delayed
+	case n.demand != never:
+	case n.dialed:
+		n.demand = now + dialedWait
+	default:
+		n.demand = now
+	}
+	return Asks
+}
+
+// next returns the node whose ask comes first and when, or never
+func (t *Table) next(now time.Duration) (identity.Identity, time.Duration) {
+	t.clear(now)
+	free := time.Duration(0)
+	if len(t.places) >= maxPlaces {
+		free = never
+		for _, a := range t.places {
+			free = min(free, a.gone())
+		}
+	}
+	var first identity.Identity
+	at := never
+	for id, n := range t.nodes {
+		due := max(n.due(), free)
+		if a := t.places[id]; a != nil {
+			due = max(due, a.gone())
+		}
+		if max(due, now) >= n.recent {
+			continue
+		}
+		if due < at || due == at && identity.Compare(id, first) < 0 {
+			first, at = id, due
+		}
+	}
+	return first, at
+}
+
+// Next returns when to call Ask again if no other call comes before, and false where nothing waits.
+func (t *Table) Next(now time.Duration) (time.Duration, bool) {
+	_, at := t.next(now)
+	return at, at != never
+}
+
+// Ask takes a place for the next attempt this end begins, and returns nil where none is to begin now.
+// ready reports whether this host has an address to list and holds no session with a node.
+func (t *Table) Ask(now time.Duration, ready func(identity.Identity) bool) *Attempt {
+	for {
+		id, at := t.next(now)
+		if at > now {
+			return nil
+		}
+		n := t.nodes[id]
+		change := n.change != never
+		n.demand, n.change = never, never
+		if !ready(id) {
+			continue
+		}
+		if change {
+			n.changed = now + changeInterval
+		}
+		a := &Attempt{Node: id, Destination: n.destination, Turn: n.turn, entry: n, asked: true}
+		t.places[id] = a
+		return a
+	}
+}
+
+// Admit takes the exchange of a requester that has proved to be id.
+// configured is whether a configured session with that node is held.
+// arrived is nil where the exchange has to be closed at once, and ended is this end's own attempt that gives way to it.
+func (t *Table) Admit(id identity.Identity, configured bool, now time.Duration) (arrived, ended *Attempt) {
+	t.clear(now)
+	id = id.Node()
+	n := t.node(id, now)
+	// where n is nil this proof is lost, and this end can ask later while the other one still has its place
+	// that exchange draws a Busy, or counts as a failure where the other end has no refusal free
+	// the demand can end in the wait after it, and a change of the network then asks nothing
+	if n != nil {
+		n.hold(now + answeredPlace)
+	}
+	held := t.places[id]
+	a := &Attempt{Node: id, entry: n}
+	switch {
+	case configured:
+		a.Answer = ConfiguredSession
+	case n == nil || held == nil && len(t.places) >= maxPlaces:
+		a.Answer = Busy
+	case held == nil:
+	case held.asked && identity.Compare(id, t.self) < 0:
+		if !held.over {
+			held.over, ended = true, held
+		}
+	default:
+		a.Answer = Busy
+	}
+	if a.Answer != Addresses {
+		if t.refusals >= maxRefusals {
+			return nil, nil
+		}
+		t.refusals++
+		a.over = true
+		return a, nil
+	}
+	n.demand = never
+	a.until = now + leastPlace
+	t.places[id] = a
+	return a, ended
+}
+
+// Refused ends an attempt the other end answered with ConfiguredSession or Busy.
+func (t *Table) Refused(a *Attempt, now time.Duration) {
+	if a.over {
+		return
+	}
+	a.over = true
+	a.entry.hold(now + refusedWait)
+}
+
+// Fail ends an attempt that made no session.
+func (t *Table) Fail(a *Attempt, now time.Duration) {
+	if a.over {
+		return
+	}
+	a.over = true
+	if !a.asked && !a.questioned {
+		return
+	}
+	a.entry.holdoff.Fail(now)
+	if a.asked {
+		a.entry.turn++
+	}
+	if a.own.prefix.IsValid() {
+		a.entry.dialed = a.asked
+		a.entry.failures.add(a.own.prefix.Addr())
+	}
+}
+
+// Adopt ends an attempt that made a session, and returns nil where that session may not be held.
+// The caller keeps the Session beside its own and calls End for it, whatever ends it.
+func (t *Table) Adopt(a *Attempt, configured bool, now time.Duration) *Session {
+	if a.over || !a.own.prefix.IsValid() {
+		return nil
+	}
+	a.over = true
+	if configured {
+		return nil
+	}
+	a.entry.dialed = false
+	a.entry.sessions++
+	return &Session{entry: a.entry, own: a.own.prefix.Addr(), began: now}
+}
+
+// End takes the end of s, and only the first one of each session counts.
+func (t *Table) End(s *Session, how Ending, now time.Duration) {
+	n := s.entry
+	if n == nil {
+		return
+	}
+	s.entry = nil
+	n.sessions--
+	if how == Dropped {
+		return
+	}
+	n.demand = never
+	if n.holdoff.End(now, now-s.began, how == Used) {
+		n.failures.forget(s.own)
+	} else {
+		n.failures.add(s.own)
+	}
+}
+
+// Cancel ends the attempt with id without a failure and returns it, or nil where none is under way.
+func (t *Table) Cancel(id identity.Identity) *Attempt {
+	a := t.places[id.Node()]
+	if a == nil || a.over {
+		return nil
+	}
+	a.over = true
+	return a
+}
+
+// Release frees the place or the refusal a holds, once its exchange is closed.
+// An attempt without an outcome ends here without a failure.
+func (t *Table) Release(a *Attempt) {
+	if !a.released && a.Answer != Addresses {
+		t.refusals--
+	}
+	a.over, a.released = true, true
+}
+
+// Change takes a change of the network.
+// It returns the attempts whose own address went, which end without a failure,
+// and has each node whose last demand counts asked once past its delay.
+// The caller ends the sessions on lost addresses first, since ready of Ask uses the ask up where one is held.
+func (t *Table) Change(h Host, now time.Duration) []*Attempt {
+	var ended []*Attempt
+	for _, a := range t.places {
+		if !a.over && a.own.prefix.IsValid() && !slices.Contains(h.at(a.own.prefix.Addr()), a.own) {
+			a.over = true
+			ended = append(ended, a)
+		}
+	}
+	for _, n := range t.nodes {
+		n.failures, n.absent = nil, Holdoff{}
+		n.change = max(now, n.changed)
+	}
+	return ended
+}
+
+// Retain drops the entry of every node member does not name.
+func (t *Table) Retain(member func(identity.Identity) bool) {
+	maps.DeleteFunc(t.nodes, func(id identity.Identity, _ *node) bool { return !member(id) })
+}
