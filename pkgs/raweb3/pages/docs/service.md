@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-12-15
+updated: 2026-12-21
 order: 40
 ---
 
@@ -150,7 +150,7 @@ Members of `group` run every subcommand, as
 | `ExecStart`                                    | `ranet3 daemon --config /etc/ranet3/config.<extension> --log-level <logLevel> --state-dir /var/lib/ranet3`, then `extraArgs` |
 | `ExecReload`                                   | `ranet3 reload`, with the last `--control` that `extraArgs` gives                                                            |
 | `Restart`, `RestartSec`                        | `on-failure`, `5s`                                                                                                           |
-| `TimeoutStopSec`                               | `30s`, the time a shutdown has to close every session and withdraw its routes, counted below                                 |
+| `TimeoutStopSec`                               | `30s`, the stop timeout, as `systemd.service(5)` describes                                                                   |
 | `RuntimeDirectory`                             | `ranet3` at mode 0750, the control socket's directory                                                                        |
 | `StateDirectory`                               | `ranet3` at mode 0700                                                                                                        |
 | `Group`                                        | `group`                                                                                                                      |
@@ -161,25 +161,51 @@ Members of `group` run every subcommand, as
 | `stopIfChanged`                                | `false`                                                                                                                      |
 | `StandardOutput`, `StandardError`              | `append:<logFile>`, when `logFile` is set                                                                                    |
 
-A shutdown withdraws the routes and waits for a command under way that changes
-the node, such as a `redial`, a reload or a `down`. It then closes every session
-at once, and waits beside them for a close already under way, 2 seconds at most.
-Each session waits 2 seconds for its Delete to be answered, and up to 5 seconds
-more where that can still bring the answer, as
-[IKE limits](design/limits.md#ike) gives. A shutdown that had to wait for a
-command takes the 2 seconds alone. A dial canceled while its `IKE_AUTH` request
-is unanswered then takes up to 2 seconds, and the loops stop. The userspace exit
-waits up to 2 seconds for the handshakes under way, from the signal on and so
-beside the rest. [The antispoof filter](antispoof.md#where-it-runs) goes last.
+The daemon watches for SIGTERM and SIGINT through startup and shutdown. The
+first stop signal it reads asks for a clean shutdown. If it reads a second, it
+logs an error and exits 1 without waiting for the shutdown to finish.
 
-Those waits come to 9 seconds at most, and to 6 behind a `redial`. A `down`
-under way closes the sessions itself, in the same 9 seconds. Behind a reload
-they come to 13: 5 for the antispoof filter to read back where the reload
-changes it, 2 for the sessions it no longer admits and those of the responder it
-stops, 2 for those of the dialers it stops, beside any dial it cancels, then 4
-for the shutdown's own. All stay inside the 30 seconds `TimeoutStopSec` and
-`ExitTimeOut` give, and the module check fails where either gives 9 seconds or
-less.
+The running daemon marks the node as stopping before it asks the reconciler and
+the exit to stop. From then on the node refuses a reload, an `up` or a `redial`
+when it gets the lock. Shutdown can interrupt a pass wait but still has to take
+the lock. It can wait behind a `down` requested even after the signal.
+
+On a normal stop request, the daemon waits until it has recorded the final event
+and status of a [pending reload](reloading.md#a-pending-reload), including one
+in `restoring`. It then emits `daemon.stopping` and closes the event stream.
+This order is not guaranteed if the mesh client closes independently, as it can
+after an antispoof readback failure, or if the daemon is forced to exit.
+
+A confirmed reload that resumes during shutdown can still apply the file or
+fail. It leaves the dialers to shutdown. If a pending reload ends without an
+answer, the reconciler can still have work to undo. A later failure to restore
+kernel policy can then reach the log alone.
+
+After closing the event stream on a normal stop, the daemon waits for the
+reconciler to return before asking the mesh to stop. A stalled pass or final
+withdrawal can delay shutdown's own session closes indefinitely. A reload can
+close sessions it no longer admits before then, and a `down` that takes the node
+off the mesh closes them all.
+
+The node closes live sessions in parallel and waits alongside them for closes
+already under way. It tries to send a Delete for each live session. Shutdown can
+interrupt the wait beyond the grace, including during `down` or when a confirmed
+reload resumes. An earlier request can prevent the send. See
+[IKE limits](design/limits.md#ike) for the timing.
+
+As the loops stop, a dial canceled while its `IKE_AUTH` request is unanswered
+can take up to 2 seconds more. The userspace exit waits up to 2 seconds for
+handshakes under way, beside the rest.
+[The antispoof filter](antispoof.md#where-it-runs) stops after the mesh, the
+reconciler and the exit.
+
+The modules set `TimeoutStopSec` and `ExitTimeOut` to 30 seconds. The module
+check requires each to exceed the sum of the Delete grace, its extension and the
+userspace exit's handshake wait. A reload under way can itself wait 5 seconds
+for the antispoof filter to read back a change. None of these times bounds the
+whole shutdown. A daemon killed partway through can leave routes behind. If the
+reconciler, the exit or the filter returns an error, the daemon logs which
+failed and exits 1 if it finishes shutting down.
 
 The unit sets no `User`, so the daemon runs as root with only those
 capabilities. A `configFile` set by hand gets no `CAP_NET_BIND_SERVICE`, so its
@@ -309,69 +335,95 @@ describes.
 The unit starts the daemon with `/etc/ranet3/config.toml`, which the module
 links to the file it generated from `settings`. A `configFile` is linked in its
 place, and the link keeps the file's extension, so a YAML file is at
-`/etc/ranet3/config.yaml`. A change to `settings` changes that link and the
-unit's reload triggers, so a switch requests a reload where it would otherwise
-restart the daemon. The selected signed distribution file is named by
+`/etc/ranet3/config.yaml`. The module names `configFile` as the unit's reload
+trigger. A change to `settings` changes the trigger only where it changes the
+generated file. The selected signed distribution file is named by
 `settings.auth.trust`. A changed path or authority list can trigger a reload,
 but the ordered loader still checks the new file and the store. The Nix store is
 readable by every user of the host.
 
-A change the daemon refuses to reload, such as a new port or key, fails the
-switch with status 4, and the daemon's reason is in the unit's log. An ordinary
-refusal leaves the old configuration serving until `systemctl restart ranet3`
-applies the new one, which drops every session. A border readback failure can
-stop the mesh despite leaving the old configuration selected, as
+Where a switch reloads the unit, `ExecReload` runs `ranet3 reload` through the
+control socket. A refusal before publication leaves the old configuration
+selected. A restart drops every session and reads the file then linked, which it
+can still refuse. A border readback failure can stop the mesh despite leaving
+the old configuration selected, as
 [prepublication failures](reloading.md#prepublication-failures) describes.
 
+A switch need not wait for kernel installation even when the command succeeds.
+If `ExecReload` receives a pending reply or loses the reply, match the file and
+request time in `ranet3 status --long` and check
+[`daemon.reload` events](development/debug.md#events). See
+[the control socket](control-socket.md#acting-on-a-running-node) for the
+command's replies and exit status, the `Reload` row and the risk of missing
+rules after a refusal with `restoring`. See
+[A pending reload](reloading.md#a-pending-reload) for when another reload can
+start. Leaving `configFile` unchanged gives the module no new trigger to ask
+again.
+
 A new build, or a change to `package`, `logLevel`, `extraArgs`, `group` or
-`logFile`, changes the unit itself. So does a `settings.link.port` that moves
-across 1024, a switch between `settings` with a port below 1024 and a
-`configFile` set by hand, or a `configFile` with another extension. The switch
-then restarts the daemon. With `stopIfChanged` off, the restart comes once the
-switch is done. A node switched over its own mesh then keeps the mesh while the
-switch runs.
+`logFile`, changes the unit itself. So does moving `settings.link.port` across
+1024 when the module generates the file, switching between `settings` with a
+port below 1024 and a `configFile` set by hand, or changing the extension of
+`configFile`. The module sets `stopIfChanged` to `false` so a switch over the
+mesh need not stop the daemon ahead of the switch. See the NixOS manual for how
+a switch handles changed units.
 
 ## Restarts and the network
 
-The unit starts the daemon again 5 seconds after it fails, and it does not stop
-trying. A port another IKE daemon still holds costs 5 seconds a try and nothing
-else.
+The unit asks systemd to restart the daemon on failure, with `RestartSec` set to
+5 seconds. See `systemd.service(5)` for the restart and `systemd.unit(5)` for
+the limits on starts. The nix-darwin job sets `KeepAlive`.
 
 A key or a trust document that a secrets tool has not installed yet costs no
 failure. Once the daemon has read the config file and bound the control socket,
-on every platform, it waits for the files `auth.keys` and `auth.trust` name to
+if any, it waits on every platform for the `auth.keys` and `auth.trust` files to
 exist before it builds anything else, however long they take, and looks again
 every 250 milliseconds. Each look reads the config file again, so the wait is
 for the files the file names now, and the daemon builds from the file as the
 last look read it, or refuses to start where the loader refuses that file. It
 logs `waiting for a file the config names to exist` at warn once for each file
 missing as the wait for it begins, and `a file the start waited for exists` at
-info once that file is there. A stop signal ends the wait at once, and the
-daemon exits 0. A path the daemon cannot stat for a reason other than its
-absence, such as one under a regular file, ends the wait for that file with a
-warning that holds the error, and the start then fails on it.
+info once that file is there. Where a stop ends the wait, the daemon closes what
+it has built and exits 0 if those closes succeed. A path the daemon cannot stat
+for a reason other than its absence, such as one under a regular file, ends the
+wait for that file with a warning that holds the error, and the start then fails
+on it.
 
-During the wait the control socket answers `ranet3 reload` by reading the file
-again: a file the loader refuses fails the reload with the loader's reason, and
-any other file succeeds. A switch or an activation during the wait reloads in
-that way. Every other command is refused with the file the daemon waits for. A
-reload of a running daemon never waits for either file.
+During the wait the daemon answers a `ranet3 reload` it gets over the control
+socket by reading the config file again. It reports the loader's refusal or
+success, even though the node has yet to start. It refuses every other command
+it gets there, naming the file it waits for. Without a working control socket a
+switch or an activation gets no such answer. A reload of a running daemon never
+waits for either file.
+
+The daemon begins reading SIGHUP once the node may dial. A SIGHUP it reads, even
+one queued during startup, asks for the running daemon's reload. See
+[Asking for a reload](reloading.md#asking-for-a-reload) for the warning on a
+returned error and [A pending reload](reloading.md#a-pending-reload) for the log
+of the eventual outcome.
 
 The mesh tun going away under a running node, such as one an operator deleted,
 is a failure the daemon cannot repair. It logs `netstack tun failed` with the
-interface and the error, records a `netstack.tun.failed` event, and stops as it
-does on SIGTERM: it closes every session with its grace period and withdraws its
-routes and rules and its translation rules, but on Linux with `cap.table` it
-first adds [the down set](routing.md#the-overlay-while-a-node-is-down) and
-leaves it, unless `ranet3 disable reconciler` stopped the reconciler. Its
-antispoof filter's chains follow
-[the filter's lifetime](antispoof.md#where-it-runs). Where
-`cap.exit.fallback = "none"`, or mode 3 with `fallback` unwritten, asks for
-[the kill switch](routing.md#the-kill-switch-on-linux), it leaves the switch's
-chains, or on macOS [its rejects](routing.md#the-kill-switch-on-macos), as the
-switch's lifetime gives. It then exits 1, and the unit starts it again 5 seconds
-later, which opens the tun anew. On macOS launchd starts it again through
-`KeepAlive`. A single frame the tun hands over that cannot be read as packets
+interface and the error and records a `netstack.tun.failed` event. Where that
+failure starts the [shutdown](#the-nixos-unit), the daemon marks the run as
+failed and exits 1 if the shutdown finishes. Where a stop came first, the
+failure does not replace its cause. A successful restart opens a new tun.
+
+The reconciler tries to withdraw its routes and rules. On Linux with `cap.table`
+it can leave [the down set](routing.md#the-overlay-while-a-node-is-down) and
+[sourced protection](routing.md#sourced-routing-on-linux) in place. The command
+[`ranet3 disable reconciler`](control-socket.md#acting-on-a-running-node) asks
+to withdraw both until the reconciler starts again.
+
+A Linux exit can leave its stopped rules. The antispoof filter's chains follow
+[the filter's lifetime](antispoof.md#where-it-runs). If the mesh failure starts
+the shutdown and the table in force asks for
+[the kill switch](routing.md#the-kill-switch-on-linux), the reconciler leaves
+any existing switch in place, its chains on Linux or
+[its rejects](routing.md#the-kill-switch-on-macos) on macOS. An earlier ordinary
+stop can remove the switch.
+
+If the tun hands over a frame the daemon cannot read as packets, the failure
 costs that frame alone, as [metrics](metrics.md#tun-reads) describes. An exit's
 egress segments have no device of their own to lose: on Linux they write to the
 same tun, and on macOS the userspace exit ends their TCP in a stack of its own
@@ -407,11 +459,11 @@ with stand-ins for `ranet3` and `launchctl`.
 | Key                                    | Value                                                                                                             |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `RunAtLoad`                            | `true`                                                                                                            |
-| `KeepAlive`                            | `true`, so launchd starts the daemon again whenever it exits                                                      |
+| `KeepAlive`                            | `true`                                                                                                            |
 | `UserName`                             | `root`                                                                                                            |
 | `GroupName`                            | `group`                                                                                                           |
 | `StandardOutPath`, `StandardErrorPath` | `logFile`                                                                                                         |
-| `ExitTimeOut`                          | `30`, the seconds launchd gives a shutdown to close every session and withdraw its routes before it sends SIGKILL |
+| `ExitTimeOut`                          | `30`, the stop timeout in seconds. See `launchd.plist(5)` and [the NixOS unit](#the-nixos-unit) for the shutdown. |
 
 The job runs
 `ranet3 daemon --config /etc/ranet3/config.<extension> --log-level <logLevel>`,
@@ -437,27 +489,28 @@ The daemon keeps the flag `ranet3 down` writes and `babel.json` in
 `/var/db/ranet3`, its default state directory on macOS, and makes the directory
 at mode 0700 the first time, which leaves the job no `--state-dir` to pass.
 
-launchd has no reload of its own, so the module adds 2 activation steps. The
-first runs ahead of nix-darwin's launchd step and compares the job's plist with
-the copy in `/Library/LaunchDaemons`, as that step does. Where the two differ,
-nix-darwin loads the job anew and the daemon reads the new files as it starts. A
-new build, or a change to `package`, `logLevel`, `extraArgs`, `group` or
-`logFile`, changes the plist, so it restarts the daemon. Where the two match and
-the job is loaded, the second step runs `ranet3 reload`, with the last
-`--control` that `extraArgs` gives. It runs in `postActivation` past `mkAfter`,
-after a key or trust document that a secrets tool installs there at `mkAfter`,
-and before nix-darwin links `/run/current-system`. On success, sessions follow
-the
+The module adds 2 activation steps. In `preActivation` it compares the job's
+plist with the copy in `/Library/LaunchDaemons`. A new build, or a change to
+`package`, `logLevel`, `extraArgs`, `group` or `logFile`, changes the plist.
+Where the copies match, the second step asks `launchctl print` for the job in
+the system domain. If the copies differ or either check fails, the step exits 0
+without asking for a reload. Otherwise it runs `ranet3 reload`, with the last
+`--control` that `extraArgs` gives.
+
+The second step runs in `postActivation` past `mkAfter`, after a key or trust
+document that a secrets tool installs there at `mkAfter`. Where the running
+daemon applies the file, sessions follow the
 [trust revocation](reloading.md#sessions-the-trust-document-no-longer-admits)
 and [`cap.crypto`](reloading.md#capcrypto) rules. A changed border whose
 [readback fails or times out](reloading.md#prepublication-failures) closes the
 client and drops every session. An unchanged border does not close the client
 for this reason.
 
-A reload the daemon refuses fails the activation with the reload's status before
-`/run/current-system` moves, so the link still names the previous system. The
-old configuration remains selected. If the daemon is still running, the next
-activation reloads it onto the files it installs, a rollback among them.
+The step that runs the command returns its status. A refusal leaves the previous
+configuration selected. The step does not put the old file back. A later
+activation, a rollback among them, can ask again even with the same files. An
+activation never meets a [pending reload](reloading.md#a-pending-reload): only
+`cap.table.sourced` brings one, and a node on macOS refuses that key.
 
 The module refuses 2 configurations at evaluation:
 

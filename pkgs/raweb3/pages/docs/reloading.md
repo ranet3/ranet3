@@ -4,7 +4,7 @@
 title: "Reloading"
 description: "What a reload applies, how it can drop sessions, and what needs a restart."
 created: 2026-09-12
-updated: 2026-12-15
+updated: 2026-12-21
 order: 70
 ---
 
@@ -22,17 +22,21 @@ drops all sessions. The document can change when a node joins.
 ## Asking for a reload
 
 The `ranet3 reload` command asks for the same reload over the
-[control socket](control-socket.md). Both re-read the file the daemon was
-started with. When the daemon refuses the reload, `ranet3 reload` prints the
-refusal and exits 1. After `SIGHUP`, a reload that fails goes to the log as the
-warning `reload failed`, with the reason in `err`, and to the `err` of the
-`daemon.reload` event. A `SIGHUP` that comes while the daemon starts is applied
-once the node dials. While the start waits for the key or the trust document,
-`ranet3 reload` reads the file again, as
-[restarts and the network](service.md#restarts-and-the-network) describes. Once
-the daemon has begun to stop, a `SIGHUP` applies nothing, at most logging the
-refusal, and `ranet3 reload` is refused, as
-[the control socket](control-socket.md#acting-on-a-running-node) says. On NixOS,
+[control socket](control-socket.md#acting-on-a-running-node). Both ask the
+daemon to read the file it started with. See
+[restarts and the network](service.md#restarts-and-the-network) for how the two
+requests differ during startup.
+
+If the reload returns an error to the `SIGHUP` handler, the daemon logs
+`reload failed` at `warn` with the reason in `err`. This includes a refusal for
+lack of time to start, a refusal because another reload is outstanding and a
+refusal returned with the reload already `restoring`. If the wait for the
+proposed table expires and leaves the [reload pending](#a-pending-reload), the
+handler gets no error. A pending reload skips that warning even if the reload
+later fails.
+
+Once the daemon has begun to stop, a new `SIGHUP` applies nothing and at most
+logs a refusal. The daemon refuses a new `ranet3 reload` too. On NixOS,
 `systemctl reload ranet3` runs `ranet3 reload`, and on nix-darwin an activation
 that leaves the job loaded as it was runs it, as
 [running it as a service](service.md) describes.
@@ -80,25 +84,17 @@ border readback failure, see
 | `cap.antispoof` and every key under it                         | applied                                  | [The antispoof filter](antispoof.md#reloads) takes it in place.                                                                                                                                                                                                                                                                                                                                                                                        |
 | `cap.exit`, written, removed, or `forward`                     | applied                                  | The reconciler's next pass adds or removes [exit mode's](routing.md#exit-mode-on-linux) rules, or on macOS moves the routes into [the zero-free cover](routing.md#the-zero-free-cover-on-macos) and back, with no restart. Refused on an exit, off Linux and macOS, on macOS for `forward` and `inbound`, and where `forward` names the tun or a default's link. A new order of `forward` is no change.                                                |
 | `cap.exit.fallback`, `cap.exit.inbound`, `cap.exit.lan`        | applied                                  | The reconciler's next pass writes or deletes [the kill switch's](routing.md#the-kill-switch-on-linux) rules and chains, or on macOS [its rejects](routing.md#the-kill-switch-on-macos), or on Linux rewrites the switch's sets, in one pass. A reload to `"uplink"` or without `cap.exit` withdraws the switch. A new order or spelling of `inbound` that lists the same ports, or a new order of `lan`, is no change. Refused on macOS for `inbound`. |
-| `cap.exit.via`, written, changed or removed                    | applied                                  | The dataplane swaps its steering table and moves the tun's MTU by the path's overhead, and the reconciler's next pass installs or withdraws [mode 3's](routing.md#mode-3-on-linux) steered defaults and, with `fallback` unwritten, the kill switch. Nothing restarts.                                                                                                                                                                                 |
+| `cap.exit.via`, written, changed or removed                    | applied                                  | The dataplane swaps its steering table. It sets the tun's MTU only if the [calculated MTU](#capsegment-and-linkmtu) changes. The next running pass with the new table installs or withdraws [mode 3's](routing.md#mode-3-on-linux) steered defaults and, with `fallback` unwritten, the kill switch. Nothing restarts.                                                                                                                                 |
 
-Adding `cap.table.sourced` is subject to
-[initial admission](routing.md#sourced-routing-on-linux). Key-only removal
-withdraws the policy after read-back. When both old and new keys exist, a
+See [sourced routing](routing.md#sourced-routing-on-linux) for initial admission
+and removal of `cap.table.sourced`. When both old and new keys exist, a
 different normalized sourced ID refuses the reload with
 `config: cap.table.sourced id changed, restart to apply`. An omitted ID and an
 equal explicit derived ID compare equal.
 
-A reload whose pass fails while the old or the new table has the key puts the
-old table back and compares what the kernel then holds with what it held before,
-but for mode 2's
-[route from `::/128`](routing.md#a-send-with-no-source-in-mode-2), which the
-next pass puts back. Where the two differ the answer says the state
-`could not be restored` and the sourced state reads `failing`. The next pass
-that succeeds ends that, whatever the mesh or another program changed meanwhile.
-Only an address on the tun that was not there before the reload keeps it, IPv6
-link-local ones aside. Each pass names that address until it is off the tun, an
-accepted reload lists it in `cap.table.addresses`, or the daemon restarts.
+After confirmed key removal, a refused return to the previous table can leave
+the old configuration without sourced rules or filter. See
+[restoration](routing.md#sourced-routing-on-linux).
 
 The answer names each failed delete of a peer rule and each failed write of a
 pair's [guard](design/limits.md#kernel-routes), including those of a pair that a
@@ -110,8 +106,177 @@ the error of an earlier such reload until a pass succeeds.
 
 The [sourced mirror budget](design/limits.md#kernel-routes) is reserved from
 configuration alone. An over-budget load or reload fails with
-`cap.table.sourced mirror expansion` before kernel changes. A refused reload
-keeps the previous configuration and running delivery, with no partial table.
+`cap.table.sourced mirror expansion` before kernel changes. A reload refused for
+that reason keeps the previous configuration and running delivery, with no
+partial table.
+
+### A pending reload
+
+The daemon serializes reloads. The reconciler can queue a table behind one it is
+still judging. See [`cap.table`](#captable) for the changes that make a reload
+offer a table to the reconciler.
+
+The reconciler can refuse the offer at once. It looks for `cap.table.sourced` in
+the offered table, the table in force and any table it is still judging. If any
+of them has the key, the reconciler refuses the offer until its first pass or
+withdrawal has ended. It owes an answer for each such offer it accepts,
+including removal of the key. If none has the key, acceptance queues the change
+for a later pass and the reload continues without waiting for an answer.
+
+Acceptance does not mean the reload has applied. If the reconciler owes an
+answer but neither the queued table nor the table in force has the key when it
+takes the offer, success confirms only that the reconciler adopted the table. In
+that case it answers without waiting for a pass or promising installation. See
+[sourced routing](routing.md#sourced-routing-on-linux) for the checks on a
+queued table. Shutdown can still prevent judgment.
+
+A reload, an `up` from down and an `enable reconciler` that starts a disabled
+reconciler each have 10 seconds for pass waits from the time of the request. The
+reload's wait for the proposed table and any wait to put the previous table back
+share that budget. Time waiting for the node lock counts. The budget cannot
+interrupt that wait, bound the whole command or guarantee a reply. The pass
+wait's timeout error reads
+`the wait of 10 seconds for the reconciler's pass expired`.
+
+A `down` or `disable reconciler`, even a repeat, can cut a pass wait short
+without gaining priority for the lock. The daemon's stop can also cut it short.
+Ending the wait alone leaves the table with the reconciler. On either wait a
+reload takes an answer already available when it starts waiting. An answer
+arriving as the wait ends can also win.
+
+On a running node a socket reload needs a configured path, and `up` and `down`
+need a state directory. The node makes the following checks under the lock.
+
+- For `reload` and `SIGHUP` it checks for shutdown, then for a reload still
+  `pending` or `restoring`, then for time left.
+- For `up` it checks for shutdown first. If the node is already up, the command
+  then succeeds. A node that is down checks for an outstanding reload and then
+  for time left, even if the reconciler is disabled.
+- For `enable` it checks that the subsystem is configured, then refuses if the
+  node is down, even for an enabled subsystem. On a node that is up, only a
+  request to start a disabled reconciler checks for an outstanding reload and
+  then for time left. Other subsystems skip both checks. An already enabled
+  subsystem reports success.
+
+If no time remains at the check, the node says earlier commands held it too long
+and starts nothing, even without a sourced key. A reload refused at any of these
+checks reads no file and leaves nothing new pending. One that passes can still
+offer a table after the budget expires.
+
+A reload becomes pending if its wait for the proposed table ends before the
+daemon takes the answer. By then the daemon has handed the reconciler its
+`cap.table` and run the ordered trust load. That load may already have changed
+the compromise list or written the snapshot the reload offers to the trust
+store, as [trust order](trust.md#order-and-refusals) gives.
+
+When the wait ends, the serving configuration and membership, the
+[antispoof filter](antispoof.md#reloads) and the steering have yet to change.
+The reconciler can already be changing the host's routes and rules.
+
+The daemon logs
+`reload of <path> is pending after its wait for the reconciler ended` at `info`.
+It records the pending reload, releases the lock and takes it again to finish.
+It needs no further command and can still apply the file if the reply is lost.
+
+| The reconciler                          | The reload                                                                                                                                                                                     |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| confirms the table                      | The remaining steps run, from the antispoof filter on. Where none fails the reload is applied. A later step can still refuse it, as [prepublication failures](#prepublication-failures) gives. |
+| refuses the table                       | The reload is refused with the reason the reconciler gave. A failed pass can leave [restoration](routing.md#sourced-routing-on-linux) unfinished.                                              |
+| gives no judgment before the node stops | The reload is refused as unjudged and the remaining steps do not run.                                                                                                                          |
+
+At shutdown, if the daemon still awaits the answer for a pending proposal, the
+node tries to leave the proposed table. If it cannot leave, the daemon waits for
+the answer, which can still be a refusal. If confirmation wins, even after
+shutdown begins, the remaining steps run. See
+[shutdown](service.md#the-nixos-unit) for what the daemon waits for.
+
+The reconciler cannot confirm a table the node has left. If the node leaves
+before the reconciler takes the table, the reconciler skips it. A pass already
+under way can finish, but the reconciler then tries to restore the previous
+policy as after a failed pass. The daemon takes any answer ready when it checks
+after leaving. Otherwise it ends the reload without one.
+
+A refusal already received keeps its reason. If the table goes unjudged, the
+refusal explains that the node stopped before judgment. That explanation stands
+alone if the daemon gets no answer or just a plain stop or withdrawal notice.
+The refusal preserves any extra context or error received with the notice,
+including a failure to restore the previous policy.
+
+If a step fails after confirmation but before publication, the daemon keeps the
+previous configuration selected and asks for its table back. The reconciler can
+refuse that request too. If the daemon ends this wait without taking the answer
+and records `restoring`, the reload is already refused. The refusal includes
+`config: the daemon has not recorded a result for restoring the previous cap.table`.
+The daemon keeps the original refusal even if restoration succeeds and adds any
+error it gets putting the table, filter or tun MTU back.
+
+At shutdown the request to put the previous table back stays with the
+reconciler. The daemon can end the reload without a restoration result. In that
+case the refusal also says the node stopped before the reconciler judged the
+previous table.
+
+On Linux a successful final withdrawal leaves
+[the down set](routing.md#the-overlay-while-a-node-is-down) of the `overlay` the
+reconciler holds. An explicit disable leaves none. A confirmed change gives the
+new `overlay` even where a later step failed, until the reconciler takes the old
+table back. A pass already putting it back can still succeed, which gives the
+old `overlay`. If it fails, or the reconciler stops before judging the old
+table, the new `overlay` stands. Where the node left the reload's own table, the
+previous `overlay` stands. It can predate even the last applied reload if that
+reload waited for no pass and its table was superseded before the reconciler
+took it. Nothing pending survives a restart. The next start reads the file as it
+is then.
+
+When a reload that outlasted either wait ends, the daemon logs
+`reload of <path> that outlasted its wait for the reconciler is applied` at
+`info` or `reload that outlasted its wait for the reconciler is refused` at
+`warn` with `path` and `err`. See
+[the control socket](control-socket.md#acting-on-a-running-node) for the reply,
+the `Reload` row of `ranet3 status` and the JSON. See also [events](#events).
+
+The check for an outstanding reload refuses the request, including another
+`ranet3 reload`, in both `pending` and `restoring`. The error names the file,
+the UTC request time and the blocked action and directs you to `ranet3 status`.
+For `pending` it says the daemon still has to record the reconciler's decision
+on the proposed table. For `restoring` it says the reload was refused and the
+daemon still has to record the decision on the previous table.
+
+For `up` and `enable`, only a start of the reconciler with `cap.table.sourced`
+in force waits for a pass. The reconciler refuses such a start until its first
+pass or withdrawal has ended. If the wait expires or is cut short, the command
+can fail before submitting the start or try to withdraw a submitted start. If
+shutdown wins before the loop takes the start or between taking it and starting
+the pass, the command reports that the reconciler is stopping.
+
+A start withdrawn before the loop takes it gets no pass of its own. The loop
+enables the reconciler provisionally when it takes the start. Withdrawal can
+still win until the loop claims the result, even after the pass returns. Once
+the loop claims the result, cancellation cannot change it, even if the pass
+failed.
+
+A failed pass or a withdrawn start fails the command. For `enable reconciler`
+the daemon still lists the reconciler as disabled. Once the start commits,
+`enable reconciler` succeeds.
+
+On a down node, `up` checks the down flag and restores it if missing. Only then
+does the daemon provisionally clear the down state. Earlier refusals leave the
+node down without asking the reconciler to stop. If admission fails or the
+daemon cannot remove the flag, `up` fails. The daemon marks the node down again
+with the original timestamp and asks the reconciler, if configured, to stop.
+This holds even if the start succeeded before flag removal failed. See
+[Taking a node off the mesh](control-socket.md#taking-a-node-off-the-mesh).
+
+After either command fails, an unfinished pass can still write to the kernel.
+Unless a stop intervenes, the reconciler can stay provisionally enabled after
+the start is withdrawn until the loop handles the result. The last stop decides
+whether to keep the down set and standing protection. Route withdrawal can
+outlast the command. Cleanup can still be due at the next start.
+
+A stalled pass can leave a reload `pending` or `restoring` until shutdown.
+Neither state bars `down` or `disable reconciler`. Both commands must take the
+lock. See [`down`](control-socket.md#taking-a-node-off-the-mesh) and
+[`disable reconciler`](control-socket.md#acting-on-a-running-node) for what each
+command waits for and what can delay withdrawal.
 
 ### LAN discovery
 
@@ -123,15 +288,16 @@ reasons and retry conditions.
 
 ## Sessions the trust document no longer admits
 
-A reload closes with a Delete every session whose authenticated peer the
-selected trust document no longer names, or whose node entry now holds another
-key than the one that verified the session. A keyless node is not an eligible
-peer. These sessions close in parallel, and the reload waits for their Deletes
-as long as [IKE limits](design/limits.md#ike) gives every close but a shutdown's
-and `down`'s. A session whose close was under way as the reload began, such as
-one a newer session replaced, is judged as well. One the reload refuses ends at
-once, whatever is left of that wait. The reload returns once each session it
-refused has handed on the last packet it received.
+A reload tries to send a Delete as it closes each session whose authenticated
+peer the selected trust document no longer names or whose node entry now holds a
+different key from the one that verified the session. A keyless node is not an
+eligible peer. These sessions close in parallel. The reload waits for their
+Deletes only for the grace [IKE limits](design/limits.md#ike) gives. A Delete
+still waiting behind an earlier request then never goes. A session whose close
+was under way as the reload began, such as one a newer session replaced, is
+judged as well. One the reload refuses ends at once, whatever is left of that
+wait. The reload waits for each session it refused to hand on the last packet it
+received. These waits can come after a [pending answer](#a-pending-reload).
 
 The log line `peer <path>: <reason>, closing the session` and an
 `ike.session.revoked` event say which and why. A refused or unverified offered
@@ -152,19 +318,23 @@ refusals, each with `AUTHENTICATION_FAILED`. The families the document lists
 therefore decide which handshakes are taken. Once a reload moves a peer's
 endpoint to the other family, its next handshake in the old family is refused.
 
-A session this node dialed also ends when its dialer does, and taking the peer
-out of `dial.to` stops that dialer. The session closes with a Delete and the
-wait of [a reload's close](design/limits.md#ike), and the reload returns once
-every such close has. A session the peer opened against this node is not closed
-just because `dial.to` stops, since nothing was dialing it. It still follows
+A session this node dialed also ends when its dialer does. Removing the peer
+from `dial.to` stops that dialer. The node tries to send a Delete within the
+wait for [a reload's close](design/limits.md#ike). The reload waits for every
+dialer it stops. If a confirmed [pending reload](#a-pending-reload) resumes
+during shutdown, it starts and stops no dialer. It still closes sessions it no
+longer admits and cuts short any wait beyond the Delete grace. The daemon stops
+the remaining dialers at shutdown and waits for them together. A session the
+peer opened against this node is not closed just because `dial.to` stops, since
+nothing was dialing it. It still follows
 [trust revocation](#sessions-the-trust-document-no-longer-admits) and
 [`cap.crypto`](#capcrypto), and closes if the reload turns `link.listen` off or
 a changed border's [readback fails or times out](#prepublication-failures).
 
-A dialer stopped while its `IKE_AUTH` request is unanswered waits up to 2
-seconds for the answer, and closes with a Delete the session that answer opened
-on the peer. When no answer comes in that time it sends nothing more, and the
-peer's session ends once its liveness check goes unanswered.
+A dialer stopped with `IKE_AUTH` outstanding waits up to 2 seconds for the
+answer. If it arrives, the dialer tries to send a Delete for the session the
+peer opened. Otherwise it sends nothing more and the peer's session ends once
+its liveness check goes unanswered.
 
 Revocation tests whether the document still names the peer node and still gives
 that node the key the session was verified under, not which endpoint the peer
@@ -180,27 +350,34 @@ describes.
 
 ## `cap.table`
 
-A reload hands a changed `cap.table` to the running reconciler. It takes new
-`addresses`, `localize` with the `cap.route` announcements it expands into,
-`reconcile` and `grace`. The reconciler checks the block as it would at startup
-and runs a pass at once. From then on the periodic pass runs every `reconcile`,
-and an announced default outlives the last live session by `grace`. A reload
-that moves `overlay` hands the reconciler the new overlay with its block too,
-and its pass judges again which routes
+A reload hands the reconciler `cap.table` when the normalized block changes or
+the addresses it assigns change. The latter include both `addresses` and what
+`localize` takes from `cap.route`. With `cap.table` present, the reload also
+hands it over for a change to `overlay`, the effective `cap.exit` or the path or
+outer source of `cap.exit.via`. It compares the old and new configurations under
+the new overlay and hands the block over if only one makes this node an
+[exit](exit-nodes.md#an-exits-own-traffic).
+
+With `cap.table.sourced` in the new block, the reload also compares the
+normalized table prepared for the reconciler and the prefixes `cap.route`
+announces, the latter in any order. A difference in either counts, even with
+`localize` off and no change of exit. Where a running pass judges the change, it
+must read back the sourced protection for an announced source before the reload
+can apply. See [a pending reload](#a-pending-reload) for when the daemon waits
+for the answer.
+
+The reconciler checks the block as it would at startup and wakes for a pass on
+acceptance. Once it takes the block, the periodic pass runs every `reconcile`
+and an announced default outlives the last live session by `grace`. With the new
+overlay the reconciler judges again which routes
 [count as a default](routing.md#routes-that-count-as-a-default).
 
-A reload also hands the reconciler changed `cap.route` announcements with its
-block when `cap.table.sourced` is set, even when `localize` is off and the
-announcements do not make this node an
-[exit](exit-nodes.md#an-exits-own-traffic). Sourced protection for an announced
-source is read back before the reload applies, or the reload is refused with the
-previous configuration kept. A change that starts or stops making the node an
-exit likewise updates the reconciler. On Linux, announcing a default makes the
-node an exit from the next pass, which withholds every route that counts as a
-default, including a learned one already installed. Once it stops making the
-node an exit, that pass can install them again while a session is live. Every
-other platform refuses a reload announcing a default, as
-[the configuration reference](configuration-reference.md#caproute) gives.
+On Linux, announcing a default makes the node an exit from the next pass, which
+withholds every route that counts as a default, including a learned one already
+installed. Once it stops making the node an exit, that pass can install them
+again while a session is live. Every other platform refuses a reload announcing
+a default, as [the configuration reference](configuration-reference.md#caproute)
+gives.
 
 On Linux that first pass derives the policy rules again, as
 [routing](routing.md#policy-rules-on-linux) lists them, from the new overlay and
@@ -224,9 +401,10 @@ On macOS the old prefix length of an address comes off before the new one goes
 on.
 
 A reconciler stopped with `ranet3 disable reconciler` takes the block as well,
-and installs it once it is started again. A running exit takes a new overlay or
-a renumbered tun without dropping a session or withdrawing the mesh table from
-the rest of the fleet. [Routing](routing.md) describes the reconciler.
+and waits until it starts again to install the running policy. A running exit
+takes a new overlay or a renumbered tun without dropping a session or
+withdrawing the mesh table from the rest of the fleet. [Routing](routing.md)
+describes the reconciler.
 
 A change to `cap.table.id` or `cap.table.proto` is refused by name, and so is
 writing the block where there was none or taking it out. The reconciler reads
@@ -266,8 +444,8 @@ and so is one naming this node.
 A reload builds the tables a changed `cap.segment` describes, as a startup does,
 and installs them: the segments this node answers for and its steering. A packet
 already in flight is acted on under the table it met. The tun runs at `link.mtu`
-less the header the longest steer list puts in front of a packet, and a reload
-whose steering has a longer or a shorter longest list moves the tun with it. A
+less the header the longest steer list puts in front of a packet. The tun keeps
+its MTU where that difference stays the same. Where the tun's MTU changes, a
 table whose longest list is longer than the one in force goes in after the tun
 moves. Any other table goes in before the tun moves. Either way, the tun's MTU
 plus the steering header in force stays within the larger of the old and the new
@@ -284,9 +462,10 @@ reload moving an egress segment to another SID, adding a second or editing an
 `allow` list applies, and the originated `/128` follows the SIDs. A reordered
 `allow` list is no change.
 
-A changed `link.mtu` moves the tun the same way. A read off the tun takes a
+Changing `link.mtu` alone moves the tun the same way. A read off the tun takes a
 packet of up to 65535 bytes whatever `link.mtu` the node started with, so the
-tun moves to any MTU its kernel takes. A running session whose budget is past a
+tun moves to any MTU its kernel takes where the platform supports changing it in
+place. Otherwise the change is refused. A running session whose budget is past a
 lower `link.mtu` drops to it at once, and one whose search has settled searches
 up toward a higher one, probing each size before its budget moves there. A
 session made after the reload searches within the new `link.mtu` from its start,
@@ -295,13 +474,14 @@ search.
 
 ## `link.listen`
 
-Turning `link.listen` on starts the responder. Turning it off stops it answering
-as the reload takes effect, before the reload waits for any session to close. It
-closes every session this node answered with a Delete and the wait of
+Turning `link.listen` on starts the responder only where the node is on the mesh
+and no responder runs. Turning it off stops it answering as the reload takes
+effect, before the reload waits for any session to close. The node closes each
+session the responder answered, trying to send a Delete within the wait of
 [a reload's close](design/limits.md#ike), and then wakes every dialer, so a peer
 this node also dials comes back at once rather than after the reconnect delay.
-The reload returns once every such close has. Turning `link.listen` off does not
-itself close the sessions this node dialed. A changed border whose
+The reload waits for every such close. Turning `link.listen` off does not itself
+close the sessions this node dialed. A changed border whose
 [readback fails or times out](#prepublication-failures) closes the client and
 drops all sessions. The daemon drops the handshakes it had queued for the
 responder and queues none while it is off, so a responder started again later
@@ -364,16 +544,17 @@ answered, with `peer unresponsive after 2 attempts`. A lost answer alone does
 that: the peer answers no resend of a Delete it took.
 
 A reload that turns `cap.crypto.ike.pq.kex` to `required` or narrows its
-hybrid-only `kex` list closes with a Delete, before it returns, every session
-holding an SA the new policy refuses. The log line
+hybrid-only `kex` list closes each session holding an SA the new policy refuses.
+Before the reload ends, it tries to send a Delete for each. The log line
 `peer <path>: <reason>, closing the session` and an `ike.session.revoked` event
 with `reason=reload` name each. The `daemon.reload` event lists
 `cap.crypto.ike.pq.kex` among what it applied when the policy changes. A
 handshake that ends after the sweep is checked again when its session is
 installed. A dialer whose session closed dials again under the new policy. A
-rejected reload keeps the old policy and its sessions. A reload may also turn
-`required` back to `preferred` and keeps sessions it still admits. See
-[the key exchange policy](configuration-reference.md#capcryptoike).
+rejected reload keeps the old policy. A failed
+[border readback](#prepublication-failures) can still close the sessions. A
+reload may also turn `required` back to `preferred` and keeps sessions it still
+admits. See [the key exchange policy](configuration-reference.md#capcryptoike).
 
 A reload that turns `cap.crypto.ike.pq.sig` to `required` or leaves out of
 `cap.crypto.ike.sig` the algorithm either AUTH of a session was signed under
@@ -393,29 +574,18 @@ this end's own rekey or replacement of it.
 
 ## Events
 
-A reload is recorded as a `daemon.reload` event that names the file in `path`.
-Its `applied` lists the blocks the reload changed among `auth.aliases.local`,
-`auth.aliases.remote`, `cap.antispoof`, `cap.babel`, `cap.crypto.esp.cipher`,
-`cap.crypto.ike.cipher`, `cap.crypto.ike.kex`, `cap.crypto.ike.pq.kex`,
-`cap.crypto.ike.pq.sig`, `cap.crypto.ike.prf`, `cap.crypto.ike.sig`, `cap.exit`,
-`cap.route`, `cap.segment`, `cap.table`, `link.listen`, `link.mtu` and
-`overlay`, comma separated, such as `applied=cap.table` for one that changed the
-table. A reload that changed only the trust document or the peers dialed carries
-no `applied`. A refused reload carries `err` instead. Where the device refused
-the new tun MTU, it also names `tun mtu` in `stage` and carries in `tun_mtu` the
-MTU the device reads back, the one in force, unless the device cannot answer.
-`cap.route` is listed when `announce` changed. `cap.transit` is never listed,
-since a reload that would change it is refused.
+See [debug events](development/debug.md#events) for when the daemon records a
+`daemon.reload`, which changes it lists in `applied`, what it carries on a
+refusal and the order of events for a [pending reload](#a-pending-reload).
 
 The speaker records a `babel.config.applied` with the intervals, the cost and
 the margin it took, and a `babel.neighbor.extra` for each neighbor whose amount
 the reload changed. Turning `link.listen` on or off records a
 `responder.changed` with `listen`, and its `closed` counts the answered sessions
-it closed. The reconciler's pass after it is a `kernel.pass` with
-`trigger=reload`, recorded whether or not it moved anything. A reconciler
-stopped with `ranet3 disable reconciler` runs its stopped pass when it takes the
-block, which installs nothing, and the pass that installs the block once the
-reconciler is started again is recorded with `trigger=enable`.
+it closed. A reload need not ask for a pass. Where a pass judges the new table
+it comes before the change of responder. A stopped pass can still have work to
+do. See [debug events](development/debug.md) for `kernel.pass`, including
+`trigger=reload` and `trigger=enable`.
 
 A reload reads the host's default TTL and hop limit again for the answers the
 node builds and the userspace exit's, and records a `daemon.ttl` where it cannot
@@ -429,16 +599,25 @@ applied all the same, logged, and recorded as a `daemon.memory` with `limit`,
 
 ## A node that is down
 
-A node `ranet3 down` took off the mesh applies a reload and stays down. Its
-dialers, its responder, its speaker and its LAN discovery start at `ranet3 up`
-as the new file describes them, the dialer of a peer the reload added included,
-and the reconciler takes a changed `cap.table` as a stopped one does and
-installs it at `ranet3 up`. The `ranet3 down` command withdraws the kill switch
-with the rest, as a clean stop does, so a node taken off the mesh sends its
-traffic by its own default until `ranet3 up`, but on Linux with `cap.table` its
-traffic to `overlay` meets the down set of
-[the overlay while a node is down](routing.md#the-overlay-while-a-node-is-down)
-unless `ranet3 disable reconciler` stopped the reconciler first.
+A node `ranet3 down` took off the mesh can apply a reload and stays down. Its
+dialers, responder, speaker and LAN discovery start at a successful `ranet3 up`
+as the new file describes them. This includes the dialer of a peer the reload
+added and LAN discovery the reload turned on with `link.discover`. A subsystem
+somebody disabled stays disabled. The reconciler takes a changed `cap.table` as
+a stopped one does.
+
+See [A pending reload](#a-pending-reload) for when the node can go up or start a
+disabled reconciler and what happens if the wait ends during a pass.
+
+See [Taking a node off the mesh](control-socket.md#taking-a-node-off-the-mesh)
+for the down flag, withdrawal and repeated `down` requests, and
+[Acting on a running node](control-socket.md#acting-on-a-running-node) for
+repeated `disable reconciler` requests.
+
+After successful withdrawal the node uses its own default until `ranet3 up`. On
+Linux with `cap.table`, traffic to `overlay` still meets the
+[down set](routing.md#the-overlay-while-a-node-is-down) unless the reconciler is
+explicitly disabled.
 
 ## What a reload refuses
 
@@ -498,24 +677,29 @@ them needs a restart.
 ### Prepublication failures
 
 A refusal before publication retains the prior serving membership and
-configuration. The later dialer, speaker, segment-table, tun and responder
+configuration. The later dialer, speaker, segment-table and responder
 reconciliation does not run. The trust loader may still have updated its
-in-memory compromise list or the store at step 9b. Retable and reborder act on
-policy before publication. If reborder accepts a new border but its host pass
-fails readback or exceeds 5 seconds, the filter keeps the requested policy for
-retries rather than restoring the prior border. The client closes, so the mesh
-stops serving and refuses packets instead of running under unverified policy. A
-failed reload is logged as the warning `reload failed`, and the `daemon.reload`
-event carries the error in `err` and `stage=reborder`. The `ranet3 reload`
-command prints the error and exits 1. If retable ran, the daemon tries to
-restore the prior table, and a failed restore is included in the error. An
-unchanged border, or a reborder error before the border changes, does not close
-the client for this reason. A prepublication refusal does not guarantee
-unchanged kernel policy or persistent state. A durable image can also be left
-unapplied by a later prepublication failure. A tun MTU the device refuses is a
-prepublication refusal as well, after which the daemon tries to restore the
-prior MTU, steering, border and table, and the same file reloaded again retries
-the write.
+in-memory compromise list or the store at step 9b. Retable, reborder and a write
+of the tun MTU act before publication. A prepublication refusal does not
+guarantee unchanged kernel policy or persistent state. A durable image can also
+be left unapplied by a later prepublication failure.
+
+If reborder accepts a new border but its host pass fails readback or exceeds 5
+seconds, the filter keeps the requested policy for retries. The client closes,
+so the mesh stops serving and refuses packets. The `daemon.reload` event carries
+the error in `err` and `stage=reborder`. An unchanged border, or a reborder
+error before the border changes, does not close the client for this reason.
+
+Where the device refuses the new tun MTU, the daemon tries to put the prior MTU
+back if it can read both the prior and the current MTU and they differ. It
+restores the prior steering and asks the filter to take the prior border back if
+it changed. A reload of the same file that reaches this step again retries the
+write.
+
+If the daemon handed the reconciler a table, see
+[restoration](routing.md#sourced-routing-on-linux) for the return to the prior
+table on either failure and [A pending reload](#a-pending-reload) for what the
+refusal includes if that return is still outstanding.
 
 ### Checks on the file
 
