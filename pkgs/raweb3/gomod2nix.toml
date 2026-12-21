@@ -10,8 +10,8 @@ version = 'v2.27.0'
 hash = 'sha256-nL8pyVmx45wouhzd1WSYqRu2IuuyiiBqC9f+aScgZXA='
 
 [mod.'github.com/dlclark/regexp2/v2']
-version = 'v2.14.0'
-hash = 'sha256-1FGYhoMC86BdRTGAiAS/FtmhB02zgTJWEgnxGscrI6g='
+version = 'v2.15.0'
+hash = 'sha256-HmNWwXhOVPwzhgmB1XRCq7ahkrpkli1haMq29YIXUqE='
 
 [mod.'github.com/inconshreveable/mousetrap']
 version = 'v1.1.0'
@@ -34,8 +34,8 @@ version = 'v2.25.0'
 hash = 'sha256-nAiTYGGDcNsMzCLTqK+nkgjGsHVNOEpgLFaiCnUpREQ='
 
 [mod.'github.com/yuin/goldmark']
-version = 'v1.8.7'
-hash = 'sha256-nK7Vu8+T9OoNQW0XmLWmypI7Mja1ql2oh/5kr/CNfI4='
+version = 'v1.8.8'
+hash = 'sha256-DqAq9KDPpv7j6/o3FEfCwv1K43R4zK3Inzp5wwct2f4='
 
 [mod.'go.yaml.in/yaml/v3']
 version = 'v3.0.6'
