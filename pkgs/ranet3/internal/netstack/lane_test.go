@@ -396,7 +396,7 @@ func TestLaneSameSessionIsTheSessionASteeredPacketLeavesBy(t *testing.T) {
 	}
 }
 
-// cap.exit via's path reaches its first segment only through the segment's
+// the exit path reaches its first segment only through the segment's
 // own /128, so where only a covering route leads there classify sends the
 // path's reads nowhere, and SameSession holds for no address the path takes.
 // Through the /128 the waypoint's peer holds.

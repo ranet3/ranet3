@@ -274,3 +274,159 @@ func TestPolicyEncapsulatesAsTheFunctionDoes(t *testing.T) {
 		}
 	}
 }
+
+func TestSteeringRefusalWithoutEntries(t *testing.T) {
+	checkRefusalTransitions(t, nil, 0, func(t *testing.T, table *SteerTable) {
+		lines, policies := table.Entries(), table.Policies()
+		if len(lines) != 0 || len(policies) != 0 {
+			t.Errorf("a table without entries lists %v and %v", lines, policies)
+		}
+		if (policies == nil) != (table == nil) {
+			t.Errorf("Policies() == nil is %t, want %t", policies == nil, table == nil)
+		}
+		if got := table.Lookup(addr("192.0.2.7"), addr("198.51.100.8")); got != nil {
+			t.Errorf("the empty IPv4 trie returned %v", got)
+		}
+		if got := table.Lookup(addr("3fff:a::203:0:113:10"), addr("3fff:a::1")); got != nil {
+			t.Errorf("the empty IPv6 trie returned %v", got)
+		}
+	})
+}
+
+func TestSteeringRefusalKeepsExplicitSelectors(t *testing.T) {
+	entries := []Steer{
+		steering("3fff:a::203:0:113:10/128", "", "3fff:b:0:100::1", "3fff:b:0:206::1"),
+		steering("192.0.2.0/24", "198.51.100.0/24", "3fff::2", "3fff:b:0:206::1", "3fff:b:0:406::1"),
+		steering("3fff:a::203:0:113:10/128", "3fff:a::1/128", "3fff::2", "3fff:b:0:306::3"),
+		steering("", "198.51.100.0/24", "3fff:b:0:100::1", "3fff:b:0:406::4"),
+	}
+	lines := []string{
+		"from 3fff:a::203:0:113:10/128 via 3fff:b:0:206::1",
+		"from 192.0.2.0/24 to 198.51.100.0/24 via 3fff:b:0:206::1,3fff:b:0:406::1",
+		"from 3fff:a::203:0:113:10/128 to 3fff:a::1/128 via 3fff:b:0:306::3",
+		"to 198.51.100.0/24 via 3fff:b:0:406::4",
+	}
+	want := make([]Policy, len(entries))
+	for i, entry := range entries {
+		want[i] = entry.policy(schema.Addr{})
+		want[i].name = lines[i]
+	}
+	table, err := NewSteerTable(entries, schema.Addr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRefusalTransitions(t, table, 48+16*2, func(t *testing.T, snapshot *SteerTable) {
+		if snapshot == nil || snapshot.table == nil {
+			t.Fatal("the explicit trie is missing")
+		}
+		checkCopies := func() ([]Policy, []string) {
+			t.Helper()
+			policies, names := snapshot.Policies(), snapshot.Entries()
+			if len(policies) != len(want) || !slices.Equal(names, lines) {
+				t.Fatalf("got %d policies and %v, want %d and %v", len(policies), names, len(want), lines)
+			}
+			for i := range policies {
+				checkSteeringPolicy(t, &policies[i], &want[i])
+			}
+			return policies, names
+		}
+		policies, names := checkCopies()
+		for i := range policies {
+			if len(policies[i].Path) != 0 {
+				policies[i].Path[0] = addr("3fff:ffff::1")
+			}
+			policies[i].Source = netip.Addr{}
+			names[i] = ""
+		}
+		checkCopies()
+
+		for _, lookup := range []struct {
+			from, to string
+			want     *Policy
+		}{
+			{"192.0.2.7", "198.51.100.8", &want[1]},
+			{"203.0.113.7", "198.51.100.8", &want[3]},
+			{"192.0.2.7", "203.0.113.8", nil},
+			{"3fff:a::203:0:113:10", "3fff:a::1", &want[2]},
+			{"3fff:a::203:0:113:10", "2001:4860:4860::8888", &want[0]},
+			{"3fff:a::203:0:113:11", "3fff:a::1", nil},
+		} {
+			t.Run(lookup.from+" to "+lookup.to, func(t *testing.T) {
+				checkSteeringPolicy(t, snapshot.Lookup(addr(lookup.from), addr(lookup.to)), lookup.want)
+			})
+		}
+	})
+}
+
+func checkRefusalTransitions(t *testing.T, base *SteerTable, explicit int, checkEntries func(*testing.T, *SteerTable)) {
+	t.Helper()
+	long := policy("3fff::2", "3fff:b:0:406::4", "3fff:b:0:406::1", "3fff:b:0:306::3")
+	long.name = "default via 3fff:b:0:406::4,3fff:b:0:406::1,3fff:b:0:306::3"
+	short := policy("3fff:b:0:100::1", "3fff:b:0:206::1")
+	short.name = "default via 3fff:b:0:206::1"
+	withPath := func(table *SteerTable, want *Policy) *SteerTable {
+		t.Helper()
+		path := slices.Clone(want.Path)
+		next, err := table.WithDefault(want.Source, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(path, want.Path) {
+			t.Fatalf("WithDefault changed the caller's path from %v to %v", want.Path, path)
+		}
+		path[0] = addr("3fff:ffff::1")
+		return next
+	}
+
+	direct := base.WithRefusal()
+	original := withPath(base, &long)
+	refused := original.WithRefusal()
+	if got := refused.Default(); got != nil || !refused.RefusesDefault() {
+		t.Fatalf("replacing the long path left default %v and refusal %t", got, refused.RefusesDefault())
+	}
+	for _, invalid := range []struct {
+		source netip.Addr
+		path   []netip.Addr
+	}{
+		{short.Source, nil},
+		{short.Source, []netip.Addr{addr("192.0.2.1")}},
+		{short.Source, []netip.Addr{addr("ff02::1")}},
+		{short.Source, slices.Repeat([]netip.Addr{addr("3fff:b:0:206::1")}, MaxSegments+1)},
+		{addr("192.0.2.2"), []netip.Addr{addr("3fff:b:0:206::1")}},
+	} {
+		if got, err := refused.WithDefault(invalid.source, invalid.path); err == nil || got != nil {
+			t.Errorf("invalid path %v from %s returned %v, %v", invalid.path, invalid.source, got, err)
+		}
+		if !refused.RefusesDefault() || refused.Default() != nil {
+			t.Fatalf("invalid path %v from %s changed the refusal", invalid.path, invalid.source)
+		}
+	}
+	repeated := refused.WithRefusal()
+	withShort := withPath(repeated, &short)
+	withLong := withPath(direct, &long)
+
+	for _, state := range []struct {
+		name     string
+		table    *SteerTable
+		refuses  bool
+		path     *Policy
+		overhead int
+	}{
+		{"no default", base, false, nil, explicit},
+		{"direct refusal", direct, true, nil, explicit},
+		{"original path", original, false, &long, 48 + 16*3},
+		{"removed path", refused, true, nil, explicit},
+		{"repeated refusal", repeated, true, nil, explicit},
+		{"short path after repetition", withShort, false, &short, max(explicit, 48+16)},
+		{"long path after refusal", withLong, false, &long, 48 + 16*3},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			if got := state.table.RefusesDefault(); got != state.refuses {
+				t.Errorf("RefusesDefault returned %t, want %t", got, state.refuses)
+			}
+			checkSteeringPolicy(t, state.table.Default(), state.path)
+			checkSteeringMTU(t, state.table, state.overhead, MinimumIPv6MTU+state.overhead)
+			checkEntries(t, state.table)
+		})
+	}
+}

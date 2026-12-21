@@ -33,7 +33,7 @@ const (
 	transitNoRoute
 	// transitHeld counts packets inside a prefix held unreachable, RFC 8966 section 3.5.4
 	transitHeld
-	// transitRefused counts packets for another node while cap.transit is off
+	// transitRefused counts packets a session delivers for another node while cap.transit is off
 	transitRefused
 	// transitInvalid counts a frame holding no whole IP packet, a read off the tun that is not exactly one, an IPv4 header failing RFC 1812 section 5.2.2's checks, IPv4 options RFC 791 cannot read
 	// and a read off the tun whose extension headers srv6.WalkEdge cannot finish, or the header of whose carried packet cannot be read
@@ -59,20 +59,22 @@ const (
 	transitRoutingHeader
 	// transitOwnSID counts reads off the tun to a SID of this node's, which acts only on what a session delivers
 	transitOwnSID
-	// transitUnownedSource counts reads off the tun from a source this node does not own through an entry counting as a default, or along cap.exit via's path toward no entry, which would leave the mesh through an exit
+	// transitUnownedSource counts reads off the tun from a source this node does not own through an entry counting as a default, or along the exit path toward no entry, which would leave the mesh through an exit
 	// and under the mesh's ownedOnly toward every destination, but for a read classify drops or answers as one no router forwards, whose carried packet still meets the check
 	transitUnownedSource
 	// transitNested counts IPv6 reads off the tun whose carried packet carries another, past the one level the checks open
 	transitNested
 	// transitLooped counts reads off the tun to a destination of this node's own that the tun does not hold, which the mesh could only hand back to the host
 	transitLooped
+	// transitExitDeclined counts reads off the tun that the active default declines, even when no answer is sent
+	transitExitDeclined
 	transitAnswered
 	// transitUnsent counts the answers due that no way back carries
 	transitUnsent
 	transitReasonCount
 )
 
-// transitReasonNames name each reason in the drop report, its event and a trace record, each drop from transitExpired to transitLooped as control.TransitDropReasons labels it
+// transitReasonNames name each reason in the drop report, its event and a trace record, each drop from transitExpired to transitExitDeclined as control.TransitDropReasons labels it
 var transitReasonNames = func() (names [transitReasonCount]string) {
 	names[transitForwarded], names[transitDelivered], names[transitAnswered], names[transitUnsent] = "forwarded", "delivered", "answered", "unsent"
 	for i, reason := range control.TransitDropReasons {
@@ -81,8 +83,8 @@ var transitReasonNames = func() (names [transitReasonCount]string) {
 	return names
 }()
 
-// the drops run from transitExpired to transitLooped in control.TransitDropReasons' order, so the two lists are one length
-var _ [len(control.TransitDropReasons)]struct{} = [transitLooped - transitExpired + 1]struct{}{}
+// the drops run from transitExpired to transitExitDeclined in control.TransitDropReasons' order, so the two lists are one length
+var _ [len(control.TransitDropReasons)]struct{} = [transitExitDeclined - transitExpired + 1]struct{}{}
 
 // transitState is the decision's state, embedded in Mesh
 type transitState struct {
@@ -164,9 +166,11 @@ type TransitCounters struct {
 	// SessionMulticast those from non-mapped sources to a multicast destination or the limited broadcast, an egress segment's inner packets among them
 	// NoRoute, Held, Invalid and TooBig count the reads off the tun dropped for them as well
 	Expired, NoRoute, Held, Refused, Invalid, Martian, SourceRoute, UnroutedSource, NotReady, TooBig, SessionMulticast uint64
-	// Multicast, Forged, RoutingHeader, SID, UnownedSource, Nested and Looped count the reads off the tun that were dropped, by reason, Multicast those to a multicast destination or the limited broadcast
-	// and Looped those to a destination of this node's own that the tun does not hold
-	Multicast, Forged, RoutingHeader, SID, UnownedSource, Nested, Looped uint64
+	// Multicast through ExitDeclined count reads off the tun dropped by reason
+	// Multicast counts reads to a multicast destination or the limited broadcast
+	// Looped counts reads to a destination of this node's own that the tun does not hold
+	// ExitDeclined counts reads the active default declines
+	Multicast, Forged, RoutingHeader, SID, UnownedSource, Nested, Looped, ExitDeclined uint64
 	// Answered, Unanswered and Unsent count the ICMP errors about dropped packets and reads, about an egress segment's inner packets of a family not ready and about the packets the userspace exit answers itself
 	// Answered counts the errors sent, and Unanswered the errors this node does not send for want of an address it may send them from
 	// one with no address of its family to come from, counted before the rules that keep an error from answering a packet and before the rate limits
@@ -197,6 +201,7 @@ func (m *Mesh) TransitCounters() TransitCounters {
 		UnownedSource:    count(transitUnownedSource),
 		Nested:           count(transitNested),
 		Looped:           count(transitLooped),
+		ExitDeclined:     count(transitExitDeclined),
 		Answered:         count(transitAnswered),
 		Unanswered:       m.unanswered.Load(),
 		Unsent:           count(transitUnsent),
