@@ -26,7 +26,7 @@ import (
 // reload hands r the capability and runs the pass the loop runs after taking it
 func reload(t *testing.T, r *Reconciler, next Table, announced ...netip.Prefix) {
 	t.Helper()
-	if err := r.SetTable(next, nil, announced); err != nil {
+	if err := r.setTable(next, nil, announced); err != nil {
 		t.Fatalf("the reload was refused: %v", err)
 	}
 	if !r.adopt() {
@@ -66,7 +66,7 @@ func TestReloadMovesTheRulesWithTheOverlay(t *testing.T) {
 	if err := r.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SetTable(Table{}, after, nil); err != nil {
+	if err := r.setTable(Table{}, after, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !r.adopt() {
@@ -174,7 +174,7 @@ func TestReloadSweepsAtTheNewInterval(t *testing.T) {
 	table.Set(netip.Prefix{}, ordinary.Destination, nil)
 	last := runToRecord(t, r, table, bus)
 	awaitPass(t, last, "the first pass", "start", func() bool { return fake.has(ordinary) })
-	if err := r.SetTable(Table{Reconcile: schema.Duration(schema.MinPassInterval)}, nil, nil); err != nil {
+	if err := r.setTable(Table{Reconcile: schema.Duration(schema.MinPassInterval)}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	// a route deleted before the reload pass reads the kernel is put back by that pass rather than by a sweep
@@ -197,7 +197,7 @@ func TestReloadWithdrawsTheCaptureOnTheNewGrace(t *testing.T) {
 	last := runToRecord(t, r, table, bus)
 	awaitPass(t, last, "the capture", "start", func() bool { return fake.has(capture) })
 	shorter := Table{Reconcile: schema.Duration(time.Hour), Grace: schema.Duration(MinGrace)}
-	if err := r.SetTable(shorter, nil, nil); err != nil {
+	if err := r.setTable(shorter, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	awaitPass(t, last, "the pass after the reload", "reload", func() bool { return true })
@@ -218,17 +218,17 @@ func TestStoppedReconcilerTakesAReloadAndInstallsItOnlyOnceStarted(t *testing.T)
 		<-done
 	})
 	waitFor(t, func() bool { return fake.has(Route{Destination: route}) })
-	r.SetEnabled(false)
+	r.setEnabled(false)
 	waitFor(t, func() bool { return len(fake.snapshot()) == 0 && len(fake.heldAddresses()) == 0 })
 
 	next := Table{Grace: schema.Duration(time.Minute), Addresses: prefixes(prefix("203.0.113.6/32"))}
-	if err := r.SetTable(next, nil, nil); err != nil {
+	if err := r.setTable(next, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return r.Table().Grace.Duration() == time.Minute })
 	later := next
 	later.Reconcile = schema.Duration(time.Minute)
-	if err := r.SetTable(later, nil, nil); err != nil {
+	if err := r.setTable(later, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return r.Table().Reconcile.Duration() == time.Minute })
@@ -236,7 +236,7 @@ func TestStoppedReconcilerTakesAReloadAndInstallsItOnlyOnceStarted(t *testing.T)
 		t.Fatalf("a stopped reconciler installed %v, %v and %v on a reload", routes, addresses, slices.Collect(maps.Keys(rules)))
 	}
 
-	r.SetEnabled(true)
+	r.setEnabled(true)
 	waitFor(t, func() bool {
 		return fake.has(Route{Destination: route}) && slices.Equal(fake.heldAddresses(), []netip.Prefix{prefix("203.0.113.6/32")}) &&
 			fake.holdsDerived(r)
@@ -264,7 +264,7 @@ func TestReloadRefusesWhatTheReconcilerCannotTake(t *testing.T) {
 				t.Fatal(err)
 			}
 			routes, addresses, rules := fake.snapshot(), fake.heldAddresses(), fake.heldRules()
-			err := r.SetTable(refused.next, nil, nil)
+			err := r.setTable(refused.next, nil, nil)
 			if err == nil || !strings.Contains(err.Error(), refused.naming) {
 				t.Fatalf("the reload was refused with %v, want it to say %q", err, refused.naming)
 			}
@@ -290,7 +290,7 @@ func TestSourcedIDChangeRefusedBeforeKernelWrites(t *testing.T) {
 	r, _, fake := harness(t, start)
 	before := fake.snapshot()
 	next := Table{Sourced: &Sourced{To: destination, ID: 203}}
-	if err := r.SetTable(next, nil, nil); err == nil || err.Error() != "kernel: cap.table.sourced id changed, restart to apply" {
+	if err := r.setTable(next, nil, nil); err == nil || err.Error() != "kernel: cap.table.sourced id changed, restart to apply" {
 		t.Fatalf("changed sourced id returned %v", err)
 	}
 	if got := r.Table(); !reflect.DeepEqual(got, start.Normalized()) || !slices.Equal(fake.snapshot(), before) {
@@ -329,12 +329,12 @@ func TestReloadPassIsRecordedAsAReload(t *testing.T) {
 		}
 		return out
 	}
-	if err := r.SetTable(Table{Reconcile: schema.Duration(time.Minute)}, nil, nil); err != nil {
+	if err := r.setTable(Table{Reconcile: schema.Duration(time.Minute)}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return len(reloadPasses()) == 1 })
 	// the overlay's hold is the one route the second pass adds
-	if err := r.SetTable(Table{Reconcile: schema.Duration(time.Minute)}, prefixes(prefix("203.0.113.0/24")), nil); err != nil {
+	if err := r.setTable(Table{Reconcile: schema.Duration(time.Minute)}, prefixes(prefix("203.0.113.0/24")), nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return len(reloadPasses()) == 2 })
@@ -351,7 +351,7 @@ func TestWhereIsReadWhileTheLoopTakesAReload(t *testing.T) {
 	table.Set(netip.Prefix{}, prefix("10.0.0.0/8"), nil)
 	last := runToRecord(t, r, table, bus)
 	awaitPass(t, last, "the first pass", "start", func() bool { return true })
-	if err := r.SetTable(Table{Reconcile: schema.Duration(time.Minute)}, nil, nil); err != nil {
+	if err := r.setTable(Table{Reconcile: schema.Duration(time.Minute)}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	awaitPass(t, last, "the pass after the reload", "reload", func() bool { return r.Where() == "table 200" })
@@ -368,11 +368,11 @@ func TestSecondReloadReadsTheTableTheLoopTook(t *testing.T) {
 	table.Set(netip.Prefix{}, prefix("10.0.0.0/8"), nil)
 	last := runToRecord(t, r, table, bus)
 	awaitPass(t, last, "the first pass", "start", func() bool { return true })
-	if err := r.SetTable(Table{Reconcile: schema.Duration(time.Minute)}, nil, nil); err != nil {
+	if err := r.setTable(Table{Reconcile: schema.Duration(time.Minute)}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(reloadsApart)
-	if err := r.SetTable(Table{Reconcile: schema.Duration(2 * time.Minute)}, nil, nil); err != nil {
+	if err := r.setTable(Table{Reconcile: schema.Duration(2 * time.Minute)}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	awaitPass(t, last, "the pass after the second reload", "reload", func() bool { return r.Table().Reconcile.Duration() == 2*time.Minute })
@@ -391,7 +391,7 @@ func TestReloadInsideTheSettleWindowIsTaken(t *testing.T) {
 	awaitPass(t, last, "the first pass", "start", func() bool { return true })
 	table.Set(netip.Prefix{}, prefix("10.1.0.0/16"), nil)
 	time.Sleep(insideSettle)
-	if err := r.SetTable(Table{Reconcile: schema.Duration(time.Minute)}, nil, nil); err != nil {
+	if err := r.setTable(Table{Reconcile: schema.Duration(time.Minute)}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	awaitPass(t, last, "the pass after the reload", "reload", func() bool { return r.Table().Reconcile.Duration() == time.Minute })
@@ -407,7 +407,7 @@ func TestPassTakingOffAnAddressAReloadDroppedIsRecorded(t *testing.T) {
 	if err := r.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SetTable(Table{}, nil, nil); err != nil {
+	if err := r.setTable(Table{}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !r.adopt() {
@@ -451,7 +451,7 @@ func TestReloadAnnouncingADefaultWithdrawsTheLearnedOne(t *testing.T) {
 	if !fake.has(learnedDefault) {
 		t.Fatal("a node that is no exit left out the learned default")
 	}
-	if err := reconciler.SetTable(Table{}, nil, []netip.Prefix{prefix("::/0")}); err != nil {
+	if err := reconciler.setTable(Table{}, nil, []netip.Prefix{prefix("::/0")}); err != nil {
 		t.Fatal(err)
 	}
 	if !reconciler.adopt() {

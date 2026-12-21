@@ -549,7 +549,7 @@ func TestSourcedPassRetiresObsoleteDestinationsAndSources(t *testing.T) {
 	}
 	r.table.Sourced = &Sourced{To: []schema.Prefix{next}, ID: 201}
 	plat.retable(r.table)
-	if err := plat.retireSourcedStanding(r); err != nil {
+	if _, err := plat.retireSourcedStanding(r); err != nil {
 		t.Fatal(err)
 	}
 	all, err := plat.SourcedRules()

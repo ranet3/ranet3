@@ -593,21 +593,27 @@ func (p *netlinkPlatform) dropSourcedForwardedMain() error {
 	return nil
 }
 
-// retireSourcedStanding removes obsolete D/source protection once the mirror
-// has converged, and admission with it, but in a pass an unverified
-// restoration stops ahead of arming, which admits no pair. A guard retains its
-// D's refusals until the foreign selector leaves and a later pass removes the
-// guard.
-func (p *netlinkPlatform) retireSourcedStanding(r *Reconciler) error {
+// retireSourcedStanding can remove obsolete D/source protection after the
+// mirror converges even if restoration verification fails. In that case the
+// pass neither arms new pairs nor releases guards. An earlier disarm failure
+// may have left a pair admitted.
+//
+// A guard keeps an obsolete refusal for its destination if the refusal names
+// no source or the same source. On success, kept reports such a refusal or an
+// owned guard whose destination the key does not name or
+// whose source the pass does not hold. Even without
+// a refusal, that guard keeps its pair's filter lines. A later pass or
+// withdrawal can retire the obsolete protection once no matching guard remains.
+func (p *netlinkPlatform) retireSourcedStanding(r *Reconciler) (kept bool, err error) {
 	installed, err := p.sourcedMain(r.table.Sourced.To)
 	if err != nil {
-		return errors.Join(err, p.dropSourcedForwardedMain())
+		return false, errors.Join(err, p.dropSourcedForwardedMain())
 	}
 	wanted := append(sourcedStandingRules(r.table.Sourced.To, r.sourcedSources),
 		sourcedForwardedMainRules(r.table.Sourced.To, r.sourcedSources, installed)...)
 	v := sourcedRuleView{p: p}
 	if err := v.read(); err != nil {
-		return err
+		return false, err
 	}
 	for _, priority := range []uint32{prioritySourcedMain, prioritySourcedRefused} {
 		for _, held := range v.rules {
@@ -623,18 +629,31 @@ func (p *netlinkPlatform) retireSourcedStanding(r *Reconciler) error {
 					other.Protocol == p.table.Proto && other.To == held.To &&
 					(!held.From.IsValid() || other.From == held.From)
 			}) {
+				kept = true
 				continue
 			}
 			if err := v.remove(rule); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
-	// each removal read the rules back, so v.rules holds what remains
+	// each removal read the rules back, so v.rules holds what remains. A guard keeps the filter lines of its pair even where
+	// the pass that failed wrote no refusal of it, so the withdrawal that takes the guard owes their retirement too.
+	to := SchemaPrefixes(r.table.Sourced.To)
+	kept = kept || slices.ContainsFunc(v.rules, func(held DumpedRule) bool {
+		_, named := r.sourcedSources[held.From]
+		return sourcedOwnedGuard(held, p.table.Proto) && (!slices.Contains(to, held.To) || !named)
+	})
 	if err := p.applySourcedFilter(r.rt.Interface, r.table.Sourced.To, r.sourcedSources, v.rules); err != nil {
-		return fmt.Errorf("retire sourced forward refusal: %w", err)
+		return false, fmt.Errorf("retire sourced forward refusal: %w", err)
 	}
-	return nil
+	return kept, nil
+}
+
+// sourcedOwnedGuard says rule is a guard of the exact shape the reconciler writes
+func sourcedOwnedGuard(rule DumpedRule, proto uint8) bool {
+	return rule.Priority == prioritySourcedGuard && rule.Family == FamilyIPv6 && rule.To.IsValid() && rule.From.IsValid() &&
+		sourcedExactShape(rule, sourcedGuardRule(schema.PrefixFrom(rule.To), rule.From), proto)
 }
 
 // applySourcedFilter stands the filter for the key's destinations and the
@@ -650,8 +669,7 @@ func (p *netlinkPlatform) applySourcedFilter(tun string, destinations []schema.P
 		case prioritySourcedRefused:
 			_, owned = sourcedStandingOwnedRule(rule, p.table.Proto)
 		case prioritySourcedGuard:
-			owned = rule.Family == FamilyIPv6 && rule.To.IsValid() && rule.From.IsValid() &&
-				sourcedExactShape(rule, sourcedGuardRule(schema.PrefixFrom(rule.To), rule.From), p.table.Proto)
+			owned = sourcedOwnedGuard(rule, p.table.Proto)
 		}
 		if !owned {
 			continue

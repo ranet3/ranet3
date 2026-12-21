@@ -4,7 +4,6 @@
 package kernel
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/netip"
 	"strings"
@@ -18,7 +17,7 @@ const unownedWarning = "kernel is leaving an address it does not own whose netwo
 
 // unownedWarnings is the class each warning of unownedWarning in logs names,
 // by the address it names, one entry a warning
-func unownedWarnings(t *testing.T, logs *bytes.Buffer) map[netip.Prefix][]string {
+func unownedWarnings(t *testing.T, logs *capturedLogs) map[netip.Prefix][]string {
 	t.Helper()
 	out := map[netip.Prefix][]string{}
 	for line := range strings.Lines(logs.String()) {

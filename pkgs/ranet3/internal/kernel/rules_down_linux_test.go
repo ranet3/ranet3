@@ -354,7 +354,7 @@ func TestDownPairWriteThatFailsSendsNoHeldAddressByAShorterRouteOfMain(t *testin
 						waitFor(t, func() bool { return !r.Stats().At.IsZero() })
 						at := r.Stats().At
 						arm()
-						if err := r.SetTable(r.Table(), s.overlay, nil); err != nil {
+						if err := r.setTable(r.Table(), s.overlay, nil); err != nil {
 							t.Fatal(err)
 						}
 						var err error
@@ -365,7 +365,7 @@ func TestDownPairWriteThatFailsSendsNoHeldAddressByAShorterRouteOfMain(t *testin
 						clear()
 						// a wake runs the next stopped pass at once, ahead of the retry's timer, and it finds no fault
 						at = r.Stats().At
-						r.SetEnabled(false)
+						r.setEnabled(false)
 						passAfter(t, r, at)
 						waitFor(t, func() bool { return k.holds(downRules(held)) && r.Stats().Err == "" })
 						end()

@@ -863,7 +863,7 @@ func TestDarwinReloadToNoneLeavesNoLookupToTheUplink(t *testing.T) {
 	table := rig.reconcile.Table()
 	reload := func(mode *ExitMode, step string) {
 		t.Helper()
-		if err := rig.reconcile.SetTable(table.WithMode(mode), killOverlay, nil); err != nil {
+		if err := rig.reconcile.setTable(table.WithMode(mode), killOverlay, nil); err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
 		if !rig.reconcile.adopt() {
@@ -886,7 +886,7 @@ func TestDarwinReloadToNoneLeavesNoLookupToTheUplink(t *testing.T) {
 				}
 			})
 		}
-		if err := rig.reconcile.SetTable(table.WithMode(&ExitMode{Fallback: FallbackNone}), killOverlay, nil); err != nil {
+		if err := rig.reconcile.setTable(table.WithMode(&ExitMode{Fallback: FallbackNone}), killOverlay, nil); err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
 		if fail.IsValid() || taken.IsValid() {
@@ -1033,7 +1033,7 @@ func TestDarwinSwitchWithholdsAHalfBeneathAHostRoute(t *testing.T) {
 	}
 	for _, switched := range []bool{true, false} {
 		if !switched {
-			if err := rig.reconcile.SetTable(rig.reconcile.Table().WithMode(&ExitMode{Fallback: FallbackUplink}), killOverlay, nil); err != nil {
+			if err := rig.reconcile.setTable(rig.reconcile.Table().WithMode(&ExitMode{Fallback: FallbackUplink}), killOverlay, nil); err != nil {
 				t.Fatal(err)
 			}
 			if !rig.reconcile.adopt() {

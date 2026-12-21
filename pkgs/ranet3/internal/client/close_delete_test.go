@@ -185,7 +185,7 @@ func TestCloseSendsItsDeleteAfterTheLostRequestsNextSend(t *testing.T) {
 	if sent := len(relay.taken()); !outstanding || sent != 2 {
 		t.Fatalf("as the close begins the session reports a next send %v after the relay took %d sends of the check, want the check outstanding after its second send", outstanding, sent)
 	}
-	leaveSession(sess)
+	leaveSession(sess, nil)
 	took := relay.taken()
 	// as the relay took them, the check went three times, the third answered, and the Delete after it, all before the close returned
 	if sent := count(took, took[0]); sent != 3 {
@@ -229,7 +229,7 @@ func TestCloseWaitsForItsOwnDeletesSecondSend(t *testing.T) {
 	if _, outstanding := sess.NextScheduledSend(time.Now().Add(convergeBudget)); !outstanding {
 		t.Fatal("as the close begins the session reports no next send of the check, want the check outstanding while the relay holds its answer")
 	}
-	leaveSession(sess)
+	leaveSession(sess, nil)
 	returned := time.Now()
 	took, at := relay.taken(), relay.tookAt()
 	var deletes []time.Time

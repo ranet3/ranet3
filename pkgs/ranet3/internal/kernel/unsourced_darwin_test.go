@@ -44,7 +44,7 @@ func readdress(t *testing.T, rig *killRig, step string, addresses []schema.Prefi
 	t.Helper()
 	next := rig.reconcile.Table()
 	next.Addresses = addresses
-	if err := rig.reconcile.SetTable(next, killOverlay, nil); err != nil {
+	if err := rig.reconcile.setTable(next, killOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !rig.reconcile.adopt() {

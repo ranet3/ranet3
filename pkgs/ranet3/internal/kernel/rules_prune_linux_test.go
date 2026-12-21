@@ -129,7 +129,7 @@ func TestStopLeavesAForeignLookalikeAheadOfARuleOfOurs(t *testing.T) {
 			if err := r.reconcile(); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.SetTable(modeThree(exitSID), steeredOverlay, nil); err != nil {
+			if err := r.setTable(modeThree(exitSID), steeredOverlay, nil); err != nil {
 				t.Fatal(err)
 			}
 			if !r.adopt() {

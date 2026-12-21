@@ -42,7 +42,7 @@ func writable(t *testing.T) *Client {
 	c := testClient(t)
 	c.Mesh.SetSteering(steering)
 	setServingConfig(c, &config.Config{Node: identity.MustParse("example/node"), Link: config.Link{Listen: true}})
-	c.SetReconciler(Reconciler{Enable: func(bool) error { return nil }})
+	c.SetReconciler(Reconciler{Enable: func(context.Context, bool) error { return nil }})
 	return c
 }
 
@@ -54,7 +54,7 @@ func TestSubsystemStopsAndStartsWhatItNames(t *testing.T) {
 	c := writable(t)
 	var reconciler []string
 	c.SetReconciler(Reconciler{
-		Enable: func(on bool) error {
+		Enable: func(_ context.Context, on bool) error {
 			reconciler = append(reconciler, map[bool]string{true: "start", false: "stop"}[on])
 			return nil
 		},
@@ -108,7 +108,7 @@ func TestSubsystemStopsAndStartsWhatItNames(t *testing.T) {
 func TestReconcilerEnableReturnsKernelFailureWithoutRecordingActive(t *testing.T) {
 	c := writable(t)
 	failure := errors.New("sourced refusal did not read back")
-	c.SetReconciler(Reconciler{Enable: func(on bool) error {
+	c.SetReconciler(Reconciler{Enable: func(_ context.Context, on bool) error {
 		if on {
 			return failure
 		}

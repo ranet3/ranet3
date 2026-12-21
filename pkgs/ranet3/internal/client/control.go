@@ -94,6 +94,7 @@ func (c *Client) Status() control.Status {
 		Transit:         control.TransitCounters(c.Mesh.TransitCounters()),
 		Disabled:        c.disabledSubsystems(),
 		Down:            c.downStatus(),
+		Reload:          c.lateReload.Load(),
 	}
 }
 

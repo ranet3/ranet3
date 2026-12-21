@@ -76,7 +76,7 @@ func TestFallbackTableFollowsTheMode(t *testing.T) {
 		t.Errorf("a second pass over the same inputs wrote the table again, %d writes in all", fake.fallbackWrites)
 	}
 
-	if err := reconciler.SetTable(reconciler.table.WithMode(&ExitMode{Forward: []string{"docker0"}, Fallback: FallbackUplink}), exitPassOverlay, nil); err != nil {
+	if err := reconciler.setTable(reconciler.table.WithMode(&ExitMode{Forward: []string{"docker0"}, Fallback: FallbackUplink}), exitPassOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	reconciler.adopt()
@@ -397,7 +397,7 @@ func TestFailedMeshsStopLeavesATableWhereTheSwitchIsAskedFor(t *testing.T) {
 						said := logged(t)
 						c.pass(reconciler, fake)
 						if !asked {
-							_ = reconciler.SetTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), exitPassOverlay, nil)
+							_ = reconciler.setTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), exitPassOverlay, nil)
 							reconciler.adopt()
 						}
 						if !listed {
@@ -802,7 +802,7 @@ func TestFallbackStatusNamesEachStateOnce(t *testing.T) {
 	fake.spoiled = ""
 	status(FallbackPassing)
 
-	if err := reconciler.SetTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), exitPassOverlay, nil); err != nil {
+	if err := reconciler.setTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), exitPassOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	reconciler.adopt()
@@ -851,7 +851,7 @@ func dropsReported(reconciler *Reconciler) string {
 // setFallback switches reconciler's mode to mode and runs a pass, which fails exactly where failing
 func setFallback(t *testing.T, reconciler *Reconciler, mode *ExitMode, failing bool) {
 	t.Helper()
-	if err := reconciler.SetTable(reconciler.table.WithMode(mode), exitPassOverlay, nil); err != nil {
+	if err := reconciler.setTable(reconciler.table.WithMode(mode), exitPassOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	reconciler.adopt()
