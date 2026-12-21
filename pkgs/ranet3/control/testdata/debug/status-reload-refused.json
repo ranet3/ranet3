@@ -1,0 +1,7 @@
+{
+  "path": "/etc/ranet3/config.yaml",
+  "since": "2026-10-12T21:04:05Z",
+  "state": "refused",
+  "at": "2026-10-12T21:04:47Z",
+  "error": "kernel: sourced reload failed and owned kernel state could not be restored:\r\nwrite the mirror: no buffer space available\n\nrestore routes:\rpermission denied"
+}

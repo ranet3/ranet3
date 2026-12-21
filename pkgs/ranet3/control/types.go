@@ -308,6 +308,22 @@ type Status struct {
 	Disabled []Subsystem `json:"disabled,omitempty"`
 	// Down is present while somebody has taken this node off the mesh
 	Down *Down `json:"down,omitempty"`
+	// Reload appears when a reload outlasts its wait for the reconciler and stays until the next reload starts.
+	Reload *ReloadStatus `json:"reload,omitempty"`
+}
+
+// ReloadStatus reports the last state the daemon recorded for a reload that outlasted its wait.
+type ReloadStatus struct {
+	// Path is the configuration file the reload read
+	Path string `json:"path"`
+	// Since is when the reload was requested.
+	Since time.Time `json:"since"`
+	// State is one of the Reload words
+	State string `json:"state"`
+	// At is when the reload ended. It is absent for pending and restoring.
+	At time.Time `json:"at,omitzero"`
+	// Error is why the reload was refused
+	Error string `json:"error,omitempty"`
 }
 
 // Down is a node off the mesh, since when its flag says and for how long
