@@ -4,7 +4,7 @@
 title: "Repository layout"
 description: "Where everything lives in the repository."
 created: 2026-10-03
-updated: 2026-12-16
+updated: 2026-12-21
 order: 10
 ---
 
@@ -51,6 +51,7 @@ pkgs/iperf3-benchmark/  the iperf3 build the benchmarks use
 pkgs/rabench3/          the driver that compares the Go benchmarks of 2 commits, ranet3.com/pkgs/rabench3
 pkgs/ranet3-benchmarks/ the test binary of each package of ranet3 with benchmarks, with its source
 pkgs/wireguard/         wireguard-go's tun, conn and rwcancel, ranet3.com/pkgs/wireguard
+pkgs/go_latest/         the newest release of Go, with the script that updates it
 pkgs/go-tools/          go-tools, built with go_latest
 pkgs/gomod2nix/         gomod2nix, built with go_latest
 pkgs/templ/             templ, built with go_latest
@@ -219,6 +220,11 @@ named after the directory, so `pkgs/ranet3` builds as
 for `nix run` with no attribute. A directory under `pkgs/` with a `shell.nix` is
 also a dev shell of the same name.
 
+The Go code here builds with `pkgs/go_latest`, the newest release of Go, which
+nixpkgs can carry some days later. nixpkgs' own `go` stays as it is.
+`nix run .#go_latest.updateScript`, run inside the repository, moves
+`pkgs/go_latest` to the release that is newest then.
+
 `<system>` is `x86_64-linux`, `aarch64-linux` or `aarch64-darwin`.
 
 | Output                                                              | What it is                                                                                                                                                                                              |
@@ -230,6 +236,7 @@ also a dev shell of the same name.
 | `legacyPackages.<system>.wireguard`                                 | the Go module in `pkgs/wireguard`, built without its tests                                                                                                                                              |
 | `legacyPackages.<system>.rabench3`                                  | the driver that compares the Go benchmarks of 2 commits, which [testing](testing.md) describes                                                                                                          |
 | `legacyPackages.x86_64-linux.ranet3-benchmarks`                     | the test binary of each package of `ranet3` with benchmarks, with the source it was compiled from, on `x86_64-linux` alone                                                                              |
+| `legacyPackages.<system>.go_latest`                                 | the Go that builds the Go code here                                                                                                                                                                     |
 | `legacyPackages.<system>.go-tools`, `.gomod2nix`, `.templ`          | the tools the checks, the formatter and the dev shells take                                                                                                                                             |
 | `legacyPackages.<system>.profile.integration`, `.profile.namespace` | the profiling runs [testing](testing.md) describes, which build only on Linux                                                                                                                           |
 | `checks.<system>.go-test`, `.go-lint`, `.tree`                      | the Go tests, the linters, and the format and licenses of the tree with its `atelier.toml` exclusions, on every system                                                                                  |
@@ -244,7 +251,7 @@ also a dev shell of the same name.
 | `devShells.<system>.raweb3`                                         | the default shell, the build inputs of the generator, go-tools, gomod2nix, gopls and Tailwind                                                                                                           |
 | `devShells.<system>.rabench3`                                       | the default shell, the build inputs of the driver, go-tools, goperf, which holds benchstat, and gopls                                                                                                   |
 | `formatter.<system>`                                                | what `nix fmt` runs, which [testing](testing.md) lists                                                                                                                                                  |
-| `overlays.default`                                                  | every package under `pkgs/`                                                                                                                                                                             |
+| `overlays.default`                                                  | every package under `pkgs/`, and nixpkgs' `buildGoLatestModule` with the Go of `pkgs/go_latest`                                                                                                         |
 | `nixosModules.ranet3`                                               | the NixOS module                                                                                                                                                                                        |
 | `darwinModules.ranet3`                                              | the nix-darwin module                                                                                                                                                                                   |
 

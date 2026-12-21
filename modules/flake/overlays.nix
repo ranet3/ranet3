@@ -22,5 +22,11 @@
         # an argument, so the set's own go, which libcap and through it qemu and the test VMs build with, stays nixpkgs'
         go = pkgsFinal.go_latest;
       };
+    }
+    // {
+      # nixpkgs builds with the release its go_latest names rather than with go_latest, so an overlay's never reaches it
+      buildGoLatestModule = pkgsPrev.buildGoLatestModule.override {
+        go = pkgsFinal.buildPackages.go_latest;
+      };
     };
 }
