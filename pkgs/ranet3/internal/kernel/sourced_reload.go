@@ -187,6 +187,10 @@ func (r *Reconciler) holdStopped(cause error) error {
 	return err
 }
 
+// ErrUnrestored is in SetTable's refusal where the table it refused may have
+// left routes or pairs of its own in the kernel beside the restored table's
+var ErrUnrestored = errors.New("kernel: sourced reload failed and owned kernel state could not be restored")
+
 func (r *Reconciler) restoreSourcedReload(previous error) error {
 	if r.reloadPrevious.table.Sourced == nil && r.table.Sourced != nil {
 		r.sourcedCleanup = r.table.Sourced
@@ -240,7 +244,7 @@ func (r *Reconciler) restoreSourcedReload(previous error) error {
 		if disarm, ok := r.plat.(interface{ disarmSourcedPeers(*Reconciler) error }); ok && r.table.Sourced != nil {
 			restoreErr = errors.Join(restoreErr, disarm.disarmSourcedPeers(r))
 		}
-		degraded := fmt.Errorf("kernel: sourced reload failed and owned kernel state could not be restored: %w", errors.Join(previous, restoreErr, readErr))
+		degraded := fmt.Errorf("%w: %w", ErrUnrestored, errors.Join(previous, restoreErr, readErr))
 		// The caller may have left before this error could reach it.
 		slog.Warn("kernel could not put back the cap.table before a refused reload", "err", degraded)
 		if r.sourcedUnverified == nil {
