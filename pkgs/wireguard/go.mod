@@ -8,6 +8,6 @@ require (
 )
 
 require (
-	golang.org/x/exp v0.0.0-20261211212107-2c960c75c82f // indirect
+	golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9 // indirect
 	golang.org/x/time v0.16.0 // indirect
 )

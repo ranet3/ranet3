@@ -2,8 +2,8 @@ schema = 3
 
 [mod]
 [mod.'golang.org/x/exp']
-version = 'v0.0.0-20261211212107-2c960c75c82f'
-hash = 'sha256-YUEG0BiZ6vxtX1rem/Pi/J2rWQi/MeoHSQVW/HsS8cQ='
+version = 'v0.0.0-20261218190411-d2ce13eaf1d9'
+hash = 'sha256-iSqX2ZgmQjXUjDmPYmFGslVRSxGaI72rP+88prl6rao='
 
 [mod.'golang.org/x/sys']
 version = 'v0.51.0'

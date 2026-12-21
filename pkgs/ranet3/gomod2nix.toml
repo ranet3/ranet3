@@ -38,12 +38,12 @@ version = 'v3.0.6'
 hash = 'sha256-4XBaZyVp0pU1FzRY+M/juXISzENKJ+v189aVvU0mvqM='
 
 [mod.'golang.org/x/crypto']
-version = 'v0.61.0'
-hash = 'sha256-VVBxzXw1XWn4/DnX40pFzu9nOnY02Kji77yJ8M73PQA='
+version = 'v0.62.0'
+hash = 'sha256-77NeNrSgUghzKlElXEpgjG0x0kmFu3jKMzvAUWUJOeo='
 
 [mod.'golang.org/x/exp']
-version = 'v0.0.0-20261211212107-2c960c75c82f'
-hash = 'sha256-YUEG0BiZ6vxtX1rem/Pi/J2rWQi/MeoHSQVW/HsS8cQ='
+version = 'v0.0.0-20261218190411-d2ce13eaf1d9'
+hash = 'sha256-iSqX2ZgmQjXUjDmPYmFGslVRSxGaI72rP+88prl6rao='
 
 [mod.'golang.org/x/net']
 version = 'v0.65.0'
@@ -67,5 +67,5 @@ hash = 'sha256-2AGDhS7pK1TCGo5G971FbTfrTJnI7ajzA5oprrjYHNw='
 replaced = 'github.com/stepbrobd/gvisor'
 
 [mod.'hegel.dev/go/hegel']
-version = 'v0.11.0'
-hash = 'sha256-RgErrUZDYFjAfxiy2CaZxzovT007qcNQTEBAiAOwOcE='
+version = 'v0.11.3'
+hash = 'sha256-jR2iiYKajhjH9dkLsXkYuTdi1uinZhXJHM+JVVDA1e4='

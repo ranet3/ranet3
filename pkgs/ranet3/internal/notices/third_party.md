@@ -730,7 +730,7 @@ limitations under the License.
 
 ## golang.org/x/crypto
 
-golang.org/x/crypto v0.61.0, from `LICENSE`.
+golang.org/x/crypto v0.62.0, from `LICENSE`.
 
 ```
 Copyright 2009 The Go Authors.
@@ -764,7 +764,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## golang.org/x/exp
 
-golang.org/x/exp v0.0.0-20261211212107-2c960c75c82f, from `LICENSE`.
+golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9, from `LICENSE`.
 
 ```
 Copyright 2009 The Go Authors.
