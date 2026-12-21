@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -23,8 +24,8 @@ const (
 	groSegments = 40
 	// groBenchSegments is the datagrams of each message the GRO benchmark sends, as many as an older kernel's UDP_SEGMENT takes
 	groBenchSegments = gsoMaxSegments
-	// groBenchWindow is how many of its messages the GRO benchmark lets the hub hold unread before it sends another, which keeps the socket's buffer from dropping any
-	groBenchWindow = 64
+	// only the drain's count frees space in the send window
+	groBenchWindow = 64 * groBenchSegments
 	// groBenchSize is the size of each datagram the GRO benchmark sends, so that groBenchSegments of them fit the 64 KiB of one UDP_SEGMENT message
 	groBenchSize = 1000
 	// groSPI is the SPI the GRO test and benchmark send on
@@ -128,9 +129,297 @@ func TestGROReadLeavesAHeldBlockAlone(t *testing.T) {
 	first.release()
 }
 
-// BenchmarkHubReceivesGRO is a hub's receive path from the socket to a batch released, over loopback, one message of groBenchSegments datagrams an op
-// a sender seals nothing and sends datagrams on a registered SPI with UDP_SEGMENT, which the hub's socket coalesces back, and a drain takes and releases each batch as the workers would
-// it reports the datagrams a second the hub took, what it allocated, and the collector's cycles for each million datagrams
+// countBatches sends the size of each batch of mux to taken, which it closes once the mux has ended
+func countBatches(mux *Mux, taken chan<- int) {
+	defer close(taken)
+	for {
+		batch, err := mux.RecvESPBatchConcurrent()
+		if err != nil {
+			return
+		}
+		n := len(batch.Packets())
+		batch.Release()
+		select {
+		case taken <- n:
+		case <-mux.Done():
+			return
+		}
+	}
+}
+
+type groDrain struct {
+	taken    <-chan int
+	timer    *time.Timer
+	received int
+}
+
+func (d *groDrain) wait(hub *Hub, sent int, final bool) error {
+wait:
+	for sent > d.received {
+		if !final && sent-d.received <= groBenchWindow-groBenchSegments {
+			return nil
+		}
+		var n int
+		select {
+		case n = <-d.taken:
+		default:
+			// the first stall at a full window ends the run before the sample timeout can hide it
+			d.timer.Reset(arrivalBudget)
+			select {
+			case n = <-d.taken:
+			case <-d.timer.C:
+				if !final || sent-d.received >= groBenchWindow {
+					return fmt.Errorf("receive stalled for %v with %d datagrams sent, %d received and %d dropped by the hub", arrivalBudget, sent, d.received, droppedTotal(hub))
+				}
+				break wait
+			}
+		}
+		if n == 0 {
+			return errors.New("the hub stopped receiving")
+		}
+		d.received += n
+	}
+	if dropped := droppedTotal(hub); dropped != 0 {
+		return fmt.Errorf("the hub dropped %d of %d datagrams", dropped, sent)
+	}
+	return nil
+}
+
+type groBenchmark interface {
+	Loop() bool
+	ReportMetric(float64, string)
+}
+
+func (d *groDrain) run(b groBenchmark, hub *Hub, send func() error) error {
+	start := time.Now()
+	sent := 0
+	for b.Loop() {
+		if err := d.wait(hub, sent, false); err != nil {
+			return err
+		}
+		if err := send(); err != nil {
+			return err
+		}
+		sent += groBenchSegments
+	}
+	if err := d.wait(hub, sent, true); err != nil {
+		return err
+	}
+	// throughput includes the final drain because its batches count, ns/op covers the send loop
+	seconds := time.Since(start).Seconds()
+	b.ReportMetric(float64(sent-d.received), "lost-datagrams")
+	b.ReportMetric(float64(d.received)/seconds, "datagrams/s")
+	return nil
+}
+
+type groClock struct {
+	left    int
+	metrics map[string]float64
+}
+
+func (b *groClock) Loop() bool {
+	b.left--
+	return b.left >= 0
+}
+
+func (b *groClock) ReportMetric(value float64, unit string) { b.metrics[unit] = value }
+
+func TestGROPartialLossCountsLateBatches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			sendTime = time.Millisecond
+			delay    = 3 * arrivalBudget / 4
+		)
+		taken := make(chan int, 2)
+		d := groDrain{taken: taken, timer: time.NewTimer(arrivalBudget)}
+		defer d.timer.Stop()
+		b := &groClock{left: 3, metrics: map[string]float64{}}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for range 2 {
+				time.Sleep(delay)
+				taken <- groBenchSegments
+			}
+		}()
+		defer func() { <-done }()
+		start := time.Now()
+		err := d.run(b, new(Hub), func() error { time.Sleep(sendTime); return nil })
+		wall := 2*delay + arrivalBudget
+		if err != nil || time.Since(start) != wall || d.received != 2*groBenchSegments || b.metrics["lost-datagrams"] != groBenchSegments ||
+			b.metrics["datagrams/s"] != float64(2*groBenchSegments)/wall.Seconds() {
+			t.Errorf("after %v the drain received %d and reported %v, %v", time.Since(start), d.received, b.metrics, err)
+		}
+	})
+}
+
+func TestGROHubDropFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub := new(Hub)
+		d := groDrain{taken: make(chan int), timer: time.NewTimer(arrivalBudget)}
+		defer d.timer.Stop()
+		b := &groClock{left: 1, metrics: map[string]float64{}}
+		err := d.run(b, hub, func() error { hub.dropped[dropQueueFull].Add(1); return nil })
+		if err == nil || err.Error() != fmt.Sprintf("the hub dropped 1 of %d datagrams", groBenchSegments) {
+			t.Errorf("the hub dropped a datagram, got %v", err)
+		}
+	})
+}
+
+func TestGROStoppedHubFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		taken := make(chan int, 1)
+		taken <- 0
+		d := groDrain{taken: taken, timer: time.NewTimer(arrivalBudget)}
+		defer d.timer.Stop()
+		b := &groClock{left: 1, metrics: map[string]float64{}}
+		err := d.run(b, new(Hub), func() error { return nil })
+		if err == nil || err.Error() != "the hub stopped receiving" || len(b.metrics) != 0 {
+			t.Errorf("the hub stopped, got %v and %v", err, b.metrics)
+		}
+	})
+}
+
+func TestGROReceiverReportsItsEnd(t *testing.T) {
+	for name, held := range map[string]bool{"between batches": false, "with a batch in hand": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				mux := &Mux{hub: new(Hub), espCh: make(chan *Received, 1), done: make(chan struct{})}
+				if held && !dispatched(mux, testBatch(new(blockPool), []byte("batch"))) {
+					t.Fatal("the mux dropped the batch")
+				}
+				// no count is read before the receiver has ended, so the end of the mux alone lets it go on
+				taken := make(chan int)
+				ended := make(chan struct{})
+				go func() {
+					defer close(ended)
+					countBatches(mux, taken)
+				}()
+				synctest.Wait()
+				mux.closeDone(ErrClosed)
+				<-ended
+				d := groDrain{taken: taken, timer: time.NewTimer(arrivalBudget)}
+				defer d.timer.Stop()
+				if err := d.wait(mux.hub, 1, true); err == nil || err.Error() != "the hub stopped receiving" {
+					t.Errorf("the receiver ended, got %v", err)
+				}
+			})
+		})
+	}
+}
+
+func TestGROStallStopsTheSendLoop(t *testing.T) {
+	testGROStall(t, groBenchWindow/groBenchSegments+1)
+}
+
+func TestGROStallAtTheLastSend(t *testing.T) {
+	testGROStall(t, groBenchWindow/groBenchSegments)
+}
+
+func testGROStall(t *testing.T, operations int) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		d := groDrain{taken: make(chan int), timer: time.NewTimer(arrivalBudget)}
+		defer d.timer.Stop()
+		b := &groClock{left: operations, metrics: map[string]float64{}}
+		start := time.Now()
+		sends := 0
+		hub := new(Hub)
+		err := d.run(b, hub, func() error { sends++; hub.dropped[dropQueueFull].Add(1); return nil })
+		want := fmt.Sprintf("receive stalled for %v with %d datagrams sent, 0 received and %d dropped by the hub", arrivalBudget, groBenchWindow, groBenchWindow/groBenchSegments)
+		if err == nil || err.Error() != want || time.Since(start) != arrivalBudget || sends*groBenchSegments != groBenchWindow || len(b.metrics) != 0 {
+			t.Errorf("after %d sends and %v got %v and %v, want %s", sends, time.Since(start), err, b.metrics, want)
+		}
+	})
+}
+
+func TestGROSlowDrainKeepsTheWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			operations = 3 * groBenchWindow / groBenchSegments
+			delay      = time.Millisecond
+		)
+		taken := make(chan int, operations)
+		d := groDrain{taken: taken, timer: time.NewTimer(arrivalBudget)}
+		defer d.timer.Stop()
+		b := &groClock{left: operations, metrics: map[string]float64{}}
+		go func() {
+			for range operations {
+				time.Sleep(delay)
+				taken <- groBenchSegments
+			}
+		}()
+		start := time.Now()
+		sent := 0
+		err := d.run(b, new(Hub), func() error {
+			sent += groBenchSegments
+			if sent-d.received > groBenchWindow {
+				t.Errorf("sent %d while the drain had taken only %d", sent, d.received)
+			}
+			return nil
+		})
+		if err != nil || sent != operations*groBenchSegments || d.received != sent || time.Since(start) != operations*delay {
+			t.Errorf("got %d of %d in %v, %v", d.received, sent, time.Since(start), err)
+		}
+	})
+}
+
+func TestGROSendWaitsForRoom(t *testing.T) {
+	for _, first := range []int{1, groBenchSegments - 1} {
+		synctest.Test(t, func(t *testing.T) {
+			const delay = arrivalBudget / 2
+			taken := make(chan int, 1)
+			taken <- first
+			d := groDrain{taken: taken, timer: time.NewTimer(arrivalBudget)}
+			defer d.timer.Stop()
+			start := time.Now()
+			rest := time.AfterFunc(delay, func() { taken <- groBenchSegments - first })
+			defer rest.Stop()
+			err := d.wait(new(Hub), groBenchWindow, false)
+			if err != nil || d.received != groBenchSegments || time.Since(start) != delay {
+				t.Errorf("first batch of %d, wait returned after %v with %d received and error %v", first, time.Since(start), d.received, err)
+			}
+		})
+	}
+}
+
+func TestGROPartialCreditStallsSender(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const delay = arrivalBudget / 2
+		taken := make(chan int, 1)
+		d := groDrain{taken: taken, timer: time.NewTimer(arrivalBudget)}
+		defer d.timer.Stop()
+		b := &groClock{left: groBenchWindow/groBenchSegments + 1, metrics: map[string]float64{}}
+		start := time.Now()
+		time.AfterFunc(delay, func() { taken <- 1 })
+		sends := 0
+		err := d.run(b, new(Hub), func() error { sends++; return nil })
+		want := fmt.Sprintf("receive stalled for %v with %d datagrams sent, 1 received and 0 dropped by the hub", arrivalBudget, groBenchWindow)
+		if sends*groBenchSegments != groBenchWindow || d.received != 1 || time.Since(start) != delay+arrivalBudget ||
+			err == nil || err.Error() != want || len(b.metrics) != 0 {
+			t.Errorf("after %d sends and %v got %d received, %v and %v, want %s", sends, time.Since(start), d.received, err, b.metrics, want)
+		}
+	})
+}
+
+func TestGROFinalPartialWindowReportsLoss(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const delay = arrivalBudget / 2
+		taken := make(chan int, 1)
+		d := groDrain{taken: taken, timer: time.NewTimer(arrivalBudget)}
+		defer d.timer.Stop()
+		b := &groClock{left: groBenchWindow / groBenchSegments, metrics: map[string]float64{}}
+		start := time.Now()
+		time.AfterFunc(delay, func() { taken <- 1 })
+		err := d.run(b, new(Hub), func() error { return nil })
+		if err != nil || d.received != 1 || time.Since(start) != delay+arrivalBudget ||
+			b.metrics["lost-datagrams"] != groBenchWindow-1 || b.metrics["datagrams/s"] != 1/(delay+arrivalBudget).Seconds() {
+			t.Errorf("after %v the drain received %d and reported %v, %v", time.Since(start), d.received, b.metrics, err)
+		}
+	})
+}
+
+// one operation sends groBenchSegments datagrams in one UDP_SEGMENT message
 func BenchmarkHubReceivesGRO(b *testing.B) {
 	hub, err := NewHub(0, Runtime{Prepare: testPrepare()})
 	if err != nil {
@@ -154,53 +443,22 @@ func BenchmarkHubReceivesGRO(b *testing.B) {
 		b.Fatal(err)
 	}
 	packets := tagged(groBenchSegments, groBenchSize, 'g')
-	// taken carries the datagrams of each batch the drain released
 	taken := make(chan int, espChanSize)
-	go func() {
-		for {
-			batch, err := mux.RecvESPBatchConcurrent()
-			if err != nil {
-				close(taken)
-				return
-			}
-			n := len(batch.Packets())
-			batch.Release()
-			select {
-			case taken <- n:
-			case <-mux.Done():
-				return
-			}
-		}
-	}()
+	drain := groDrain{taken: taken, timer: time.NewTimer(arrivalBudget)}
+	defer drain.timer.Stop()
+	go countBatches(mux, taken)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	b.SetBytes(groBenchSegments * groBenchSize)
 	b.ReportAllocs()
 	b.ResetTimer()
-	start := time.Now()
-	sent, received := 0, 0
-	for b.Loop() {
-		for sent-received >= groBenchWindow*groBenchSegments {
-			received += <-taken
-		}
-		if err := sender.Send(packets, endpoint); err != nil {
-			b.Fatal(err)
-		}
-		sent += groBenchSegments
+	if err := drain.run(b, hub, func() error { return sender.Send(packets, endpoint) }); err != nil {
+		b.Fatal(err)
 	}
-	for received < sent-int(droppedTotal(hub)) {
-		select {
-		case n := <-taken:
-			received += n
-		case <-time.After(arrivalBudget):
-			b.Fatalf("the hub took %d of %d datagrams, and dropped %d", received, sent, droppedTotal(hub))
-		}
-	}
-	elapsed := time.Since(start)
-	b.StopTimer()
 	runtime.ReadMemStats(&after)
-	b.ReportMetric(float64(received)/elapsed.Seconds(), "datagrams/s")
-	b.ReportMetric(float64(after.NumGC-before.NumGC)*1e6/float64(received), "gc/Mdatagram")
+	if drain.received != 0 {
+		b.ReportMetric(float64(after.NumGC-before.NumGC)*1e6/float64(drain.received), "gc/Mdatagram")
+	}
 }
 
 // UDP_SEGMENT sends over loopback of 40 datagrams and then twice 64, or twice 128 where the kernel takes that many in one send, reach a socket with UDP_GRO as one message each
