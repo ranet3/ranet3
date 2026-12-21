@@ -24,8 +24,8 @@
 //
 // A peer that moves keeps working because a received datagram carries the
 // [Endpoint] it came from. [Mux.AdoptEndpoint] repoints the channel at it once
-// IKE has authenticated the move, so this package never decides on its own
-// that a peer's address changed.
+// IKE has checked that the peer answers there, so this package never decides
+// on its own that a peer's address changed.
 //
 // # Keeping the sockets out of their own tunnel
 //
@@ -1350,14 +1350,25 @@ func (m *Mux) SendIKE(b []byte) error {
 	return m.send([][]byte{out}, m.Endpoint())
 }
 
-// AdoptEndpoint moves this mux to endpoint unless the two are the same destination, and reports whether it moved
-// IKE calls it with the source of a fresh request or of an answer to its own request, once either authenticated
+// SamePeer reports whether a and b name one address, port and zone of a peer, whatever address and interface of this host each arrived at
+func SamePeer(a, b Endpoint) bool {
+	return destination(a.AddrPort()) == destination(b.AddrPort()) && a.zone() == b.zone()
+}
+
+// EndpointFor is endpoint as this mux sends to it
 // a mux NewMux made takes the address and port alone and leaves the source to the kernel
 // so a session this node dialed sends from whatever address this host holds now
-func (m *Mux) AdoptEndpoint(endpoint Endpoint) bool {
+func (m *Mux) EndpointFor(endpoint Endpoint) Endpoint {
 	if m.dialed {
-		endpoint = endpoint.withoutSource()
+		return endpoint.withoutSource()
 	}
+	return endpoint
+}
+
+// AdoptEndpoint moves this mux to endpoint, as EndpointFor gives it, unless the two are the same destination, and reports whether it moved
+// IKE calls it with an address the peer answered a check at, and with the source of a fresh message that came from the peer's address and reached another of this host's
+func (m *Mux) AdoptEndpoint(endpoint Endpoint) bool {
+	endpoint = m.EndpointFor(endpoint)
 	m.endpointMu.Lock()
 	defer m.endpointMu.Unlock()
 	// the current endpoint keeps what its sends learned about the path

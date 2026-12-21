@@ -62,6 +62,15 @@ const (
 	// RFC 4555 section 4.2.5: "The data associated with this notification MUST be between 8 and 64 octets in length (inclusive)"
 	minCookie2Len = 8
 	maxCookie2Len = 64
+	// checkCookieLen is the octets of the COOKIE2 a check of the peer's new address carries
+	checkCookieLen = 16
+	// candidateSends is the sends of a check that go to the new address alone, after which an answer no longer says which address the check reached
+	candidateSends = 2
+	// candidateCopies bounds the copies one request sends at once to the addresses the peer names while it is outstanding
+	// a peer that names one more waits for the request's next scheduled send, the longest wait of which is 32 seconds
+	candidateCopies = 4
+	// failedCookie is the failure ike.sa.retired gives a replaced IKE SA whose check came back without its COOKIE2
+	failedCookie = "cookie"
 
 	// the peer's packets sent before it switched still arrive under the replaced Child SA
 	childRetireDelay = 5 * time.Second
@@ -148,6 +157,22 @@ const (
 	NATNone
 	// NATBehind means the peer sees a different address or port for this end
 	NATBehind
+)
+
+// how a check of the peer's new address ends
+const (
+	// checkUnanswered is a check whose IKE SA went before an answer came
+	checkUnanswered checkOutcome = iota
+	// checkAnswered is an answer that proves the peer took the check
+	checkAnswered
+	// checkRefused is an answer that reports an error, which ends no IKE SA
+	checkRefused
+	// checkForged is an answer whose COOKIE2 is not the check's
+	checkForged
+	// checkFatal is an answer that ends the IKE SA with no Delete
+	checkFatal
+	// checkElsewhere is an answer from another address than the one a check goes to, which ends nothing
+	checkElsewhere
 )
 
 const (
