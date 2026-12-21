@@ -73,10 +73,9 @@ import (
 	"time"
 )
 
-// Paths the handler serves, named so the client and the server cannot drift.
-// The reads in the first group answer a GET and the verbs in the second a
-// POST. See the package doc for why the method rather than the prefix
-// separates them.
+// Control paths, named so the client and the server cannot drift.
+// The client uses GET for reads in the first group and POST for verbs in
+// the second. See the package doc for why the method separates them.
 const (
 	PathStatus    = "/v0/status"
 	PathNeighbors = "/v0/neighbors"
@@ -85,13 +84,15 @@ const (
 	PathPeers     = "/v0/peers"
 	PathMetrics   = "/v0/metrics"
 
-	PathDisable = "/v0/disable"
-	PathEnable  = "/v0/enable"
-	PathRedial  = "/v0/redial"
-	PathRekey   = "/v0/rekey"
-	PathReload  = "/v0/reload"
-	PathDown    = "/v0/down"
-	PathUp      = "/v0/up"
+	PathDisable   = "/v0/disable"
+	PathEnable    = "/v0/enable"
+	PathRedial    = "/v0/redial"
+	PathRekey     = "/v0/rekey"
+	PathReload    = "/v0/reload"
+	PathDown      = "/v0/down"
+	PathUp        = "/v0/up"
+	PathExitUse   = "/v0/exit/use"
+	PathExitClear = "/v0/exit/clear"
 )
 
 // Source is everything the control surface reads. The runtime implements it.
@@ -148,7 +149,7 @@ func SubsystemNames() []string {
 	return out
 }
 
-// Request is the body of a write. One shape serves every verb, and each verb
+// Request is the body for all verbs except UseExit. Each verb that uses it
 // reads the fields it needs and ignores the others. A member no field names is
 // refused. An empty body decodes as the zero value.
 type Request struct {
@@ -165,8 +166,15 @@ type Result struct {
 	Acted []string `json:"acted,omitempty"`
 	// Missed names what the verb asked of and did not reach, each with why
 	// the subcommand exits 1 on a result with any
-	Missed []Missed `json:"missed,omitempty"`
-	Detail string   `json:"detail"`
+	Missed []Missed    `json:"missed,omitempty"`
+	Detail string      `json:"detail"`
+	Exit   *ExitResult `json:"exit,omitempty"`
+}
+
+// ExitResult separates the state of an exit change from the durability of its record.
+type ExitResult struct {
+	State  string `json:"state"`
+	Record string `json:"record"`
 }
 
 // Missed is one entry a verb asked of that did not do what it asked, and why

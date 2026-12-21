@@ -237,9 +237,7 @@ See the reloading page under "A pending reload".`,
 	return cmd
 }
 
-// report prints one verb's answer, as the wire form under --json and as the
-// sentence otherwise. The error goes back untouched, because the daemon's
-// refusals already name what this node does not run.
+// report returns refusals unchanged because the daemon already explains them.
 func (r *reader) report(cmd *cobra.Command, result control.Result, err error) error {
 	if err != nil {
 		return err
@@ -250,6 +248,13 @@ func (r *reader) report(cmd *cobra.Command, result control.Result, err error) er
 	}
 	if len(result.Missed) > 0 {
 		return writeMissed
+	}
+	if exit := result.Exit; exit != nil {
+		complete := exit.State == "applied" || exit.State == "saved"
+		durable := exit.Record == "saved" || exit.Record == "ended"
+		if !complete || !durable {
+			return writeMissed
+		}
 	}
 	return nil
 }
