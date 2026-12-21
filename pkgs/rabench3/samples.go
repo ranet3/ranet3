@@ -63,7 +63,8 @@ const (
 	stateCompared       = "compared"
 	stateSameBinary     = "same binary"
 	stateNew            = "new at head"
-	stateLeftOut        = "left out, needs root"
+	stateLeftOut        = "needs root"
+	stateFailedSame     = "failed with same binary"
 	stateMissing        = "missing"
 	stateMissingAtHead  = "missing at head"
 	stateSkipped        = "skipped"
@@ -77,7 +78,7 @@ const (
 var states = map[string]bool{
 	stateCompared: true, stateSameBinary: true, stateNew: true, stateLeftOut: true, stateMissing: true,
 	stateMissingAtHead: true, stateSkipped: true, stateFixtureChanged: true, stateNoTime: true,
-	stateFailedAtBase: true, stateFailedAtHead: true, stateFailedAtBoth: true,
+	stateFailedAtBase: true, stateFailedAtHead: true, stateFailedAtBoth: true, stateFailedSame: true,
 }
 
 var (
@@ -125,12 +126,20 @@ func decodeSamples(text []byte) (*Samples, error) {
 			}
 		}
 	}
+	if s.SamplesPerArm != samplesPerArm {
+		return nil, fmt.Errorf("the comparison asks for %d samples a revision, want %d", s.SamplesPerArm, samplesPerArm)
+	}
 	return &s, s.validate()
 }
 
 func packagePath(pkg string) bool {
+	if pkg == "." {
+		return true
+	}
 	return packageText.MatchString(pkg) && !strings.Contains(pkg, "..")
 }
+
+func takesName(name string) bool { return len(name) <= maxNameBytes && nameText.MatchString(name) }
 
 func (s *Samples) validate() error {
 	switch {
@@ -164,7 +173,7 @@ func (s *Samples) validate() error {
 		switch {
 		case !packagePath(c.Package):
 			return fmt.Errorf("the package %q is no path of the module", c.Package)
-		case len(c.Name) > maxNameBytes || !nameText.MatchString(c.Name):
+		case !takesName(c.Name):
 			return fmt.Errorf("the case name %q is none the comparison takes", c.Name)
 		case seen[c.caseName]:
 			return fmt.Errorf("%s %s comes twice", c.Package, c.Name)
@@ -174,14 +183,23 @@ func (s *Samples) validate() error {
 			return fmt.Errorf("%s %s: the selection %q is none a run writes", c.Package, c.Name, c.Selected)
 		}
 		seen[c.caseName] = true
-		if c.State != stateCompared {
-			if c.Iterations != 0 || len(c.Base) != 0 || len(c.Head) != 0 {
+		pairs := len(c.Base)
+		if len(c.Head) != pairs || pairs > s.SamplesPerArm || (c.Iterations > 0) != (pairs > 0) || c.Iterations < 0 {
+			return fmt.Errorf("%s %s has inconsistent sample pairs", c.Package, c.Name)
+		}
+		switch c.State {
+		case stateCompared:
+			if pairs != s.SamplesPerArm {
+				return fmt.Errorf("%s %s is compared without %d samples a revision", c.Package, c.Name, s.SamplesPerArm)
+			}
+		case stateFailedAtBase, stateFailedAtHead, stateFailedAtBoth, stateSkipped, stateMissing, stateNoTime:
+			if pairs == s.SamplesPerArm {
+				return fmt.Errorf("%s %s stopped with a full set of samples", c.Package, c.Name)
+			}
+		default:
+			if pairs != 0 {
 				return fmt.Errorf("%s %s is %s and holds samples", c.Package, c.Name, c.State)
 			}
-			continue
-		}
-		if c.Iterations < 1 || len(c.Base) != s.SamplesPerArm || len(c.Head) != s.SamplesPerArm {
-			return fmt.Errorf("%s %s is compared without %d samples a revision", c.Package, c.Name, s.SamplesPerArm)
 		}
 		for _, sample := range slices.Concat(c.Base, c.Head) {
 			if len(sample) > maxUnits {

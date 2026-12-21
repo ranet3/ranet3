@@ -47,12 +47,15 @@ type Verdict struct {
 	Alpha     float64    `json:"alpha"`
 	Benchstat string     `json:"benchstat"`
 	Cases     []Judgment `json:"cases"`
+	// only the publisher knows its own required set, independent of the artifact's selection
+	required []caseName
 }
 
 // Judgment is the judgment of one case
 type Judgment struct {
 	caseName
 	State    string   `json:"state"`
+	Pairs    int      `json:"pairs,omitempty"`
 	Selected string   `json:"selected"`
 	Findings []string `json:"findings,omitempty"`
 	Time     *Change  `json:"time,omitempty"`
@@ -84,20 +87,12 @@ func exitCode(verdict string) int {
 	return 2
 }
 
-var (
-	failingStates    = map[string]bool{stateFailedAtHead: true}
-	incompleteStates = map[string]bool{
-		stateMissing: true, stateMissingAtHead: true, stateSkipped: true, stateFixtureChanged: true,
-		stateNoTime: true, stateFailedAtBase: true, stateFailedAtBoth: true,
-	}
-)
+func excluded(state string) bool {
+	return state == stateSameBinary || state == stateNew || state == stateLeftOut
+}
 
-// judge judges every case of s
-// a new allocation on a path whose base allocates nothing, and a benchmark that fails at the head, fail the comparison
-// a case that could not be compared leaves it incomplete
-// a slower time, which benchstat finds significant at familyAlpha over the cases compared and at least minSlowdown, warns,
-// as do more allocations: the head's lower quartile above the base's upper, since a heavy case's count moves a little from
-// one run to the next
+// only cases with all their pairs count toward the comparisons that share familyAlpha
+// a heavy case's allocation count moves a little between runs, so a rise must separate the quartiles
 func judge(s *Samples) (*Verdict, error) {
 	if benchstat == "" || benchstatVersion == "" {
 		return nil, errors.New("the program was built without the path and version of benchstat")
@@ -118,19 +113,23 @@ func judge(s *Samples) (*Verdict, error) {
 	defer os.RemoveAll(dir)
 	failed, incomplete, warned := false, len(s.Cases) == 0, false
 	for _, c := range s.Cases {
-		j := Judgment{caseName: c.caseName, State: c.State, Selected: c.Selected}
-		failed = failed || failingStates[c.State]
-		incomplete = incomplete || incompleteStates[c.State]
-		if c.State == stateCompared {
+		j := Judgment{caseName: c.caseName, State: c.State, Selected: c.Selected, Pairs: len(c.Base)}
+		if allocates(c.Head) && !allocates(c.Base) {
+			j.Findings = append(j.Findings, findingNewAllocation)
+			failed = true
+		}
+		switch c.State {
+		case stateFailedAtHead, stateFailedAtBoth:
+			failed = true
+		case stateFailedAtBase, stateFailedSame, stateFixtureChanged:
+			warned = true
+		case stateCompared:
 			base, head := median(c.Base, "allocs/op"), median(c.Head, "allocs/op")
 			j.Allocs = &[2]float64{base, head}
 			baseLow, baseHigh := quartiles(c.Base, "allocs/op")
 			headLow, headHigh := quartiles(c.Head, "allocs/op")
 			switch {
-			case allocates(c.Head) && !allocates(c.Base):
-				j.Findings = append(j.Findings, findingNewAllocation)
-				failed = true
-			case headLow > baseHigh:
+			case headLow > baseHigh && len(j.Findings) == 0:
 				j.Findings = append(j.Findings, findingMoreAllocations)
 				warned = true
 			case headHigh < baseLow:
@@ -148,6 +147,8 @@ func judge(s *Samples) (*Verdict, error) {
 			case change.Significant && change.Delta <= -minSlowdown+deltaRounding:
 				j.Findings = append(j.Findings, findingFaster)
 			}
+		default:
+			incomplete = incomplete || !excluded(c.State)
 		}
 		v.Cases = append(v.Cases, j)
 	}
@@ -164,8 +165,8 @@ func judge(s *Samples) (*Verdict, error) {
 	return v, nil
 }
 
-// require adds each of cases the comparison does not hold as a missing one, which leaves it incomplete
 func (v *Verdict) require(cases []caseName) {
+	v.required = cases
 	for _, name := range cases {
 		if slices.ContainsFunc(v.Cases, func(j Judgment) bool { return j.caseName == name }) {
 			continue

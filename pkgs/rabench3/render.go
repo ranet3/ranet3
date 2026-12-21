@@ -5,26 +5,22 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 )
 
-// rank orders the cases of a table, what fails first and what found nothing last
 func rank(j Judgment) int {
 	switch {
-	case slices.Contains(j.Findings, findingNewAllocation) || failingStates[j.State]:
+	case slices.Contains(j.Findings, findingNewAllocation):
 		return 0
-	case incompleteStates[j.State]:
-		return 1
 	case slices.Contains(j.Findings, findingSlower) || slices.Contains(j.Findings, findingMoreAllocations):
-		return 2
+		return 1
 	case len(j.Findings) > 0:
-		return 3
-	case j.State == stateCompared:
-		return 4
+		return 2
 	}
-	return 5
+	return 3
 }
 
 // seconds writes a time in seconds with the unit that keeps it between 1 and 1000
@@ -61,60 +57,133 @@ func spread(s string) string {
 
 func short(commit string) string { return commit[:12] }
 
-// render writes the comparison as Markdown, for the run's summary and for the comment, each line of which comes from fixed text,
-// numbers the program formats, or names decodeSamples held to its patterns
-// link, when set, is the run's page and attempt the run's attempt that took the samples, and compact leaves out the rows that
-// found nothing
+func caseLine(s *Samples, j Judgment) string {
+	name := fmt.Sprintf("- `%s` `%s`", j.Package, j.Name)
+	switch j.State {
+	case stateFailedSame:
+		return fmt.Sprintf("%s fails with the same binary at both revisions (base `%s`, head `%s`).\n", name, short(s.Base.Commit), short(s.Head.Commit))
+	case stateFailedAtBase:
+		name += " failed at base `" + short(s.Base.Commit) + "`"
+	default:
+		name += " (" + j.State + ")"
+	}
+	if j.Pairs > 0 {
+		name += fmt.Sprintf(", %d completed pairs", j.Pairs)
+		if len(j.Findings) != 0 {
+			name += ", " + strings.Join(j.Findings, ", ")
+		}
+	}
+	return name + "\n"
+}
+
+// fields from the samples stay in code spans so they cannot make links or mentions
 func render(s *Samples, v *Verdict, link string, attempt int, compact bool) string {
-	var b strings.Builder
-	counts := map[string]int{}
-	for _, j := range v.Cases {
+	var b, notices, names strings.Builder
+	counts, reasons := map[string]int{}, map[string]int{}
+	var rows []Judgment
+	hidden, more := 0, 0
+	cases := v.Cases
+	if compact {
+		cases = slices.Clone(v.Cases)
+		noticeRank := func(j Judgment) int {
+			if (j.State == stateMissing || j.State == stateMissingAtHead) && slices.Contains(v.required, j.caseName) {
+				return -1
+			}
+			if j.State == stateFailedAtHead || j.State == stateFailedAtBoth || slices.Contains(j.Findings, findingNewAllocation) {
+				return 0
+			}
+			return 1
+		}
+		slices.SortStableFunc(cases, func(a, b Judgment) int { return noticeRank(a) - noticeRank(b) })
+	}
+	for _, j := range cases {
 		for _, f := range j.Findings {
 			counts[f]++
 		}
+		if j.State == stateCompared {
+			if compact && len(j.Findings) == 0 {
+				hidden++
+			} else {
+				rows = append(rows, j)
+			}
+			continue
+		}
+		reasons[j.State]++
+		list := &notices
+		if excluded(j.State) || j.State == stateFixtureChanged {
+			if compact {
+				hidden++
+				continue
+			}
+			list = &names
+		}
+		line := caseLine(s, j)
+		// a shorter line after the first left out could name a warning in place of a failure
+		if compact && (more > 0 || list.Len()+len(line) > compactListBytes) {
+			more++
+			continue
+		}
+		list.WriteString(line)
 	}
 	fmt.Fprintf(&b, "### Benchmarks: %s\n\n", v.Verdict)
-	fmt.Fprintf(&b, "%d of %d cases compared, %d slower, %d with a new allocation, %d with more allocations, %d faster. ",
-		v.Compared, len(v.Cases), counts[findingSlower], counts[findingNewAllocation], counts[findingMoreAllocations], counts[findingFaster])
-	fmt.Fprintf(&b, "Set `%s`, base `%s`, head `%s`.\n\n", s.Set, short(s.Base.Commit), short(s.Head.Commit))
-	fmt.Fprintf(&b, "- %d samples of each revision in alternated pairs, each sample one process at the iteration count the base reached in `%s`, GOMAXPROCS %d\n",
-		s.SamplesPerArm, s.SampleTime, s.Procs)
-	// the host's fields go in code spans, where GitHub links no address and mentions nobody
-	fmt.Fprintf(&b, "- `%s`, %d CPUs, kernel `%s`", s.Host.CPU, s.Host.CPUs, s.Host.Kernel)
-	if s.Host.Image != "" {
-		fmt.Fprintf(&b, ", runner image `%s`", s.Host.Image)
+	fmt.Fprintf(&b, "%d of %d cases compared", v.Compared, len(v.Cases))
+	if v.Compared > 0 || counts[findingNewAllocation] > 0 {
+		fmt.Fprintf(&b, ", %d slower, %d with a new allocation, %d with more allocations, %d faster",
+			counts[findingSlower], counts[findingNewAllocation], counts[findingMoreAllocations], counts[findingFaster])
 	}
-	fmt.Fprintf(&b, "\n- `%s` at the base, `%s` at the head, benchstat `%s`", s.Base.Go, s.Head.Go, v.Benchstat)
-	if v.Compared > 0 {
-		fmt.Fprintf(&b, ", each case tested at %s for %s over the %d compared", strconv.FormatFloat(v.Alpha, 'g', 3, 64), strconv.FormatFloat(familyAlpha, 'g', -1, 64), v.Compared)
+	fmt.Fprintf(&b, ". Set `%s`, base `%s`, head `%s`.\n\n", s.Set, short(s.Base.Commit), short(s.Head.Commit))
+	if n := reasons[stateFixtureChanged]; n > 0 {
+		fmt.Fprintf(&b, "For each case with a changed fixture (%d in all), the package's code went unmeasured in this run.\n\n", n)
+	}
+	if v.Verdict == verdictIncomplete {
+		b.WriteString("A missing case, unexpected skip or missing measurement leaves the comparison incomplete.\n\n")
+	}
+	if reasons[stateFailedAtHead]+reasons[stateFailedAtBoth]+reasons[stateFailedAtBase]+reasons[stateFailedSame] > 0 {
+		b.WriteString("A failure at the head fails the run. A failure at the base alone or in the one probe of an identical binary warns.\n\n")
+	}
+	if notices.Len() > 0 {
+		b.WriteString(notices.String())
+		if more > 0 {
+			fmt.Fprintf(&b, "- and %d more in the run's summary\n", more)
+		}
+		b.WriteByte('\n')
 	}
 	if len(s.Untimed) > 0 {
-		fmt.Fprintf(&b, "\n- the test binary of these packages changed, and none of their cases beyond the small set ran: `%s`", strings.Join(s.Untimed, "`, `"))
+		packages := strings.Join(s.Untimed, "`, `")
+		if compact && len(packages) > compactListBytes {
+			fmt.Fprintf(&b, "The run's summary names %d packages with changed binaries and no runs beyond the small set.\n\n", len(s.Untimed))
+		} else {
+			fmt.Fprintf(&b, "The test binary of these packages changed, and none of their cases beyond the small set ran: `%s`\n\n", packages)
+		}
 	}
-	b.WriteString("\n\n")
-	fmt.Fprintf(&b, "A new allocation on a path whose base allocates nothing fails. A time at least %d%% slower that benchstat finds significant warns, since a shared runner is noisy, and is measured again on a quiet machine before anybody acts on it. A case that is missing, skipped, failing at the base, without a time or with a changed fixture leaves the comparison incomplete. It replaces no test and no live run.\n\n",
-		int(minSlowdown*100))
+	if v.Compared > 0 {
+		fmt.Fprintf(&b, "- %d samples of each revision in alternating pairs at the iteration count the base reached in `%s`, GOMAXPROCS %d\n",
+			s.SamplesPerArm, s.SampleTime, s.Procs)
+		fmt.Fprintf(&b, "- `%s`, %d CPUs, kernel `%s`", s.Host.CPU, s.Host.CPUs, s.Host.Kernel)
+		if s.Host.Image != "" {
+			fmt.Fprintf(&b, ", runner image `%s`", s.Host.Image)
+		}
+		fmt.Fprintf(&b, "\n- `%s` at the base, `%s` at the head, benchstat `%s` at %s per case (%s overall)\n\n",
+			s.Base.Go, s.Head.Go, v.Benchstat, strconv.FormatFloat(v.Alpha, 'g', 3, 64), strconv.FormatFloat(familyAlpha, 'g', -1, 64))
+	}
+	if v.Compared > 0 || counts[findingNewAllocation] > 0 {
+		fmt.Fprintf(&b, "A new allocation on a path whose base allocates nothing fails. A significant slowdown of at least %d%% warns. Measure it again on a quiet machine.\n\n", int(minSlowdown*100))
+	}
+	b.WriteString("It replaces no test and no live run.\n\n")
 	if link != "" {
 		b.WriteString("The samples come from a job that ran the pull request's code, so for a change from outside they are a claim.\n\n")
 	}
-	cases := slices.Clone(v.Cases)
-	slices.SortStableFunc(cases, func(a, b Judgment) int { return rank(a) - rank(b) })
-	b.WriteString("| Finding | Case | Base | Head | Change | Allocations |\n| --- | --- | --- | --- | --- | --- |\n")
-	hidden := 0
-	for _, j := range cases {
-		if compact && rank(j) >= 4 {
-			hidden++
-			continue
+	slices.SortStableFunc(rows, func(a, b Judgment) int { return rank(a) - rank(b) })
+	if len(rows) > 0 {
+		b.WriteString("| Finding | Case | Base | Head | Change | Allocations |\n| --- | --- | --- | --- | --- | --- |\n")
+	}
+	start := b.Len()
+	for i, j := range rows {
+		if compact && b.Len()-start >= compactListBytes {
+			hidden += len(rows) - i
+			break
 		}
-		finding := strings.Join(j.Findings, ", ")
-		if j.State != stateCompared {
-			finding = j.State
-		}
-		fmt.Fprintf(&b, "| %s | `%s` `%s` |", finding, j.Package, j.Name)
-		if j.Time == nil {
-			fmt.Fprintf(&b, " | | | |\n")
-			continue
-		}
+		fmt.Fprintf(&b, "| %s | `%s` `%s` |", strings.Join(j.Findings, ", "), j.Package, j.Name)
 		change := "no difference found"
 		if j.Time.Significant {
 			change = fmt.Sprintf("%+.1f%%", j.Time.Delta*100)
@@ -123,8 +192,23 @@ func render(s *Samples, v *Verdict, link string, attempt int, compact bool) stri
 			seconds(j.Time.Base), spread(j.Time.BaseSpread), seconds(j.Time.Head), spread(j.Time.HeadSpread), change, j.Time.P,
 			strconv.FormatFloat(j.Allocs[0], 'g', -1, 64), strconv.FormatFloat(j.Allocs[1], 'g', -1, 64))
 	}
+	if len(reasons) > 0 {
+		if len(rows) > 0 {
+			b.WriteByte('\n')
+		}
+		var parts []string
+		for _, reason := range slices.Sorted(maps.Keys(reasons)) {
+			parts = append(parts, fmt.Sprintf("%d %s", reasons[reason], reason))
+		}
+		line := "Not compared (" + strings.Join(parts, ", ") + ")"
+		if names.Len() == 0 {
+			fmt.Fprintf(&b, "%s.\n\n", line)
+		} else {
+			fmt.Fprintf(&b, "<details>\n<summary>%s</summary>\n\n%s\n</details>\n\n", line, names.String())
+		}
+	}
 	if hidden > 0 {
-		fmt.Fprintf(&b, "\nThe run's summary holds %d more rows: cases compared with no finding, and cases with the same binary at both revisions, new at the head, or left out since they need root.\n", hidden)
+		fmt.Fprintf(&b, "\nThe run's summary lists %d more cases.\n", hidden)
 	}
 	if link != "" {
 		fmt.Fprintf(&b, "\nThe samples and the toolchain of each revision are in the artifact of %s.\n", ofRun(link, attempt))

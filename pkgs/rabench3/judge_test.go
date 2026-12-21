@@ -6,8 +6,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -195,13 +197,97 @@ func TestMedianIsHalfwayBetweenTheMiddleTwo(t *testing.T) {
 	}
 }
 
-func TestCaseNotComparedIsNeverAPass(t *testing.T) {
+func TestChangedFixtureWarnsWithCount(t *testing.T) {
+	s := samplesOf(steady(100, 100),
+		Case{caseName: caseName{"esp", "BenchmarkB"}, State: stateFixtureChanged, Selected: "affected"},
+		Case{caseName: caseName{"esp", "BenchmarkC"}, State: stateFixtureChanged, Selected: "affected"})
+	v := verdictOf(t, s)
+	body := render(s, v, "", 0, false)
+	if exitCode(v.Verdict) != 0 || v.Verdict != verdictWarning || v.Compared != 1 || v.Alpha != familyAlpha ||
+		!strings.Contains(body, "2 fixture changed") || !strings.Contains(body, "code went unmeasured") || strings.Count(body, "\n| ") != 3 || !strings.Contains(body, "`BenchmarkA` |") {
+		t.Errorf("got %s with alpha %v and summary\n%s", v.Verdict, v.Alpha, body)
+	}
+}
+
+func TestHeadFailureFailsEvenWhenBaseFails(t *testing.T) {
+	for _, state := range []string{stateFailedAtHead, stateFailedAtBoth} {
+		s := samplesOf(Case{caseName: caseName{"esp", "BenchmarkA"}, State: state, Selected: "small set"})
+		v := verdictOf(t, s)
+		if v.Verdict != verdictFail || exitCode(v.Verdict) != 1 {
+			t.Errorf("%s gave %s with exit %d", state, v.Verdict, exitCode(v.Verdict))
+		}
+	}
+}
+
+func TestBaseFailureWarnsWithCaseAndCommit(t *testing.T) {
+	s := samplesOf(Case{caseName: caseName{"esp", "BenchmarkA"}, State: stateFailedAtBase, Selected: "small set"})
+	v := verdictOf(t, s)
+	body := render(s, v, "", 0, false)
+	if v.Verdict != verdictWarning || exitCode(v.Verdict) != 0 || !strings.Contains(body, "### Benchmarks: warning") ||
+		!strings.Contains(body, "`esp` `BenchmarkA` failed at base `"+short(baseCommit)+"`") {
+		t.Errorf("got %s with summary\n%s", v.Verdict, body)
+	}
+}
+
+func TestCommentWithoutComparedCases(t *testing.T) {
+	s := samplesOf(
+		Case{caseName: caseName{"esp", "BenchmarkA"}, State: stateSameBinary, Selected: "small set"},
+		Case{caseName: caseName{"esp", "BenchmarkB"}, State: stateFixtureChanged, Selected: "affected"})
+	v := verdictOf(t, s)
+	body := render(s, v, testRun().HTMLURL, 1, false)
+	before, rest, opened := strings.Cut(body, "<details>\n<summary>")
+	counts, rest, summarized := strings.Cut(rest, "</summary>\n\n")
+	names, after, closed := strings.Cut(rest, "\n\n</details>\n")
+	if !opened || !summarized || !closed || !strings.Contains(before, "0 of 2 cases compared") ||
+		strings.Contains(body, "|") || strings.Contains(body, "samples of each revision") ||
+		!strings.Contains(counts, "1 fixture changed, 1 same binary") || strings.Contains(counts, "\n") ||
+		!strings.Contains(names, "`esp` `BenchmarkA`") || !strings.Contains(names, "`esp` `BenchmarkB`") ||
+		!strings.Contains(after, runLink(1)) {
+		t.Errorf("got comment\n%s", body)
+	}
+}
+
+func TestCommentExplainsVerdictBeforeCollapsedNames(t *testing.T) {
+	for _, c := range []struct{ state, rule string }{
+		{stateFailedAtBase, "failure at the base alone"},
+		{stateFailedAtHead, "failure at the head"},
+		{stateFailedAtBoth, "failure at the head"},
+		{stateMissing, "missing measurement leaves the comparison incomplete"},
+		{stateFixtureChanged, "code went unmeasured"},
+	} {
+		s := samplesOf(Case{caseName: caseName{"esp", "BenchmarkA"}, State: c.state, Selected: "affected"},
+			Case{caseName: caseName{"esp", "BenchmarkB"}, State: stateSameBinary, Selected: "small set"})
+		body := render(s, verdictOf(t, s), "", 0, false)
+		before, rest, ok := strings.Cut(body, "<details>")
+		if !ok || !strings.Contains(before, c.rule) || !strings.Contains(body, "It replaces no test and no live run.") ||
+			strings.Contains(body, "|") || !strings.Contains(rest, "`BenchmarkB`") {
+			t.Errorf("%s gave\n%s", c.state, body)
+		}
+		if strings.HasPrefix(c.state, "failed") && (!strings.Contains(before, "`BenchmarkA`") || strings.Contains(rest, "`BenchmarkA`")) {
+			t.Errorf("the name of %s is hidden or repeated", c.state)
+		}
+	}
+}
+
+func TestNewAllocationStandsAboveCollapsedNames(t *testing.T) {
+	s := samplesOf(compared("BenchmarkA", madeUp(100, 0), madeUp(100, 1)),
+		Case{caseName: caseName{"esp", "BenchmarkB"}, State: stateSameBinary, Selected: "small set"})
+	v := verdictOf(t, s)
+	for compact, counts := range map[bool]string{false: "\n\n<details>\n<summary>Not compared (1 same binary)", true: "\n\nNot compared (1 same binary)"} {
+		body := render(s, v, testRun().HTMLURL, 1, compact)
+		before, after, ok := strings.Cut(body, counts)
+		if !ok || !strings.Contains(before, "| new allocation | `esp` `BenchmarkA` |") || strings.Contains(after, "`BenchmarkA`") {
+			t.Errorf("compact %t gave\n%s", compact, body)
+		}
+	}
+}
+
+func TestUncomparedCaseBesideATimedCase(t *testing.T) {
 	for state, want := range map[string]string{
 		stateMissing: verdictIncomplete, stateMissingAtHead: verdictIncomplete, stateSkipped: verdictIncomplete,
-		stateFixtureChanged: verdictIncomplete, stateFailedAtBase: verdictIncomplete, stateFailedAtBoth: verdictIncomplete,
-		stateNoTime:       verdictIncomplete,
-		stateFailedAtHead: verdictFail,
-		stateSameBinary:   verdictPass, stateNew: verdictPass, stateLeftOut: verdictPass,
+		stateNoTime: verdictIncomplete, stateFailedAtBase: verdictWarning, stateFailedAtBoth: verdictFail,
+		stateFailedAtHead: verdictFail, stateFixtureChanged: verdictWarning,
+		stateSameBinary: verdictPass, stateNew: verdictPass, stateLeftOut: verdictPass,
 	} {
 		c := Case{caseName: caseName{"esp", "BenchmarkB"}, State: state, Selected: "small set"}
 		v := verdictOf(t, samplesOf(compared("BenchmarkA", madeUp(100, 0), madeUp(100, 0)), c))
@@ -211,6 +297,41 @@ func TestCaseNotComparedIsNeverAPass(t *testing.T) {
 	}
 	if v := verdictOf(t, samplesOf()); v.Verdict != verdictIncomplete || exitCode(v.Verdict) != 2 {
 		t.Errorf("no case: got %s", v.Verdict)
+	}
+}
+
+func TestStoppedSamplesMustBeWholePairs(t *testing.T) {
+	for _, c := range []struct {
+		state             string
+		base, head, count int
+	}{
+		{stateFailedAtBase, 9, 10, 100}, {stateFailedAtHead, 9, 9, 0}, {stateMissing, 10, 10, 100},
+		{stateFixtureChanged, 1, 1, 100}, {stateSameBinary, 1, 1, 100}, {stateNew, 1, 1, 100},
+		{stateFailedAtBase, 0, 0, 100}, {stateSkipped, 0, 0, -1},
+	} {
+		x := steady(100, 100)
+		x.State, x.Base, x.Head, x.Iterations = c.state, x.Base[:c.base], x.Head[:c.head], c.count
+		if err := samplesOf(x).validate(); err == nil {
+			t.Errorf("accepted %+v", c)
+		}
+	}
+}
+
+func TestSamplesAcceptOnlyDotForModuleRoot(t *testing.T) {
+	s := samplesOf(Case{caseName: caseName{".", "BenchmarkRoot"}, State: stateMissing, Selected: "small set"})
+	s.Untimed = []string{"."}
+	text, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeSamples(text)
+	if err != nil || got.Cases[0].Package != "." || !slices.Equal(got.Untimed, s.Untimed) {
+		t.Fatalf("module root gave %v and %v", got, err)
+	}
+	for _, pkg := range []string{"", "./", "./p", ".hidden", "..", "../p", "p/../q", "/p"} {
+		if packagePath(pkg) {
+			t.Errorf("accepted package %q", pkg)
+		}
 	}
 }
 
@@ -333,8 +454,41 @@ func TestCommentShowsARunsWordsInCodeSpans(t *testing.T) {
 	}
 }
 
-// the compact comment leaves out each row that found nothing, those of cases compared and of cases not timed, and its last
-// line says how many it left out and which kinds they are
+func TestCompactCommentBoundsRowsAndPackageNames(t *testing.T) {
+	s := samplesOf(steady(100, 100))
+	s.Cases[0].Head = madeUp(100, 1)
+	v := verdictOf(t, s)
+	for i := 1; i < maxCases; i++ {
+		j := v.Cases[0]
+		j.Package = strings.Repeat("a", 120) + strconv.Itoa(i)
+		v.Cases = append(v.Cases, j)
+		s.Untimed = append(s.Untimed, j.Package)
+	}
+	v.Compared = len(v.Cases)
+	body := render(s, v, testRun().HTMLURL, 1, true)
+	if len(body) > maxCommentBytes || !strings.Contains(body, strconv.Itoa(maxCases)+" with a new allocation") ||
+		!strings.Contains(body, "summary lists") || !strings.Contains(body, "summary names") || !strings.Contains(body, runLink(1)) {
+		t.Errorf("compact comment has %d bytes and opens with %q", len(body), body[:min(len(body), 300)])
+	}
+}
+
+// the last warning is short enough for the room the first failure left out did not fit in
+func TestCompactCommentNamesNoWarningBeforeAFailure(t *testing.T) {
+	const failures = 60
+	var cases []Case
+	for i := range failures {
+		name := fmt.Sprintf("BenchmarkA%s%d", strings.Repeat("a", 180), i)
+		cases = append(cases, Case{caseName: caseName{"esp", name}, State: stateFailedAtHead, Selected: "full set"})
+	}
+	s := samplesOf(append(cases, Case{caseName: caseName{"esp", "BenchmarkB"}, State: stateFailedAtBase, Selected: "full set"})...)
+	body := render(s, verdictOf(t, s), "", 0, true)
+	shown := strings.Count(body, "("+stateFailedAtHead+")")
+	if shown == 0 || shown == failures || strings.Contains(body, "`BenchmarkB`") ||
+		!strings.Contains(body, fmt.Sprintf("- and %d more in the run's summary\n", failures+1-shown)) {
+		t.Errorf("%d of %d failures come before\n%s", shown, failures, body)
+	}
+}
+
 func TestCompactCommentCountsTheRowsItLeavesOut(t *testing.T) {
 	s := samplesOf(
 		compared("BenchmarkA", madeUp(100, 0), madeUp(100, 3)),
@@ -345,22 +499,24 @@ func TestCompactCommentCountsTheRowsItLeavesOut(t *testing.T) {
 		Case{caseName: caseName{"esp", "BenchmarkF"}, State: stateLeftOut, Selected: "small set"},
 	)
 	v := verdictOf(t, s)
-	const closing = "\nThe run's summary holds 5 more rows: cases compared with no finding, and cases with the same binary at both " +
-		"revisions, new at the head, or left out since they need root.\n"
+	const closing = "\nThe run's summary lists 5 more cases.\n"
 	full, compact := render(s, v, "", 0, false), render(s, v, "", 0, true)
-	if strings.Contains(full, "summary holds") {
+	if strings.Contains(full, "summary lists") {
 		t.Errorf("the full comment says rows are left out:\n%s", full)
 	}
 	if !strings.HasSuffix(compact, closing) {
 		t.Errorf("the compact comment does not end with %q:\n%s", closing, compact)
 	}
 	for _, c := range s.Cases {
-		row := "`" + c.Name + "` |"
-		if !strings.Contains(full, row) {
-			t.Errorf("the full comment has no row of %s", c.Name)
+		name := "`" + c.Name + "`"
+		if !strings.Contains(full, name) || strings.Contains(full, name+" |") != (c.State == stateCompared) {
+			t.Errorf("the full comment misplaced %s", c.Name)
 		}
-		if strings.Contains(compact, row) != (c.Name == "BenchmarkA") {
-			t.Errorf("the compact comment shows the row of %s: %v", c.Name, strings.Contains(compact, row))
+		if strings.Contains(compact, name) != (c.Name == "BenchmarkA") {
+			t.Errorf("the compact comment shows %s: %v", c.Name, strings.Contains(compact, name))
+		}
+		if c.State != stateCompared && !strings.Contains(compact, "1 "+c.State) {
+			t.Errorf("the compact comment lost the count of %s", c.State)
 		}
 	}
 }

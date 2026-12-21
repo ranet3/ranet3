@@ -45,7 +45,7 @@ func TestSourceTakesTheBenchmarksItsToolchainBuilds(t *testing.T) {
 		"go1.99.1 X:nodwarf5": {"Benchmark", "BenchmarkNew", upper},
 		"go1.99rc2":           {"Benchmark", "BenchmarkNew", upper},
 	} {
-		s, err := newSource(dir, "", goVersion)
+		s, err := newSource(dir, "", goVersion, buildSettings{})
 		if err != nil {
 			t.Fatalf("%s: %v", goVersion, err)
 		}
@@ -58,7 +58,7 @@ func TestSourceTakesTheBenchmarksItsToolchainBuilds(t *testing.T) {
 		}
 	}
 	for _, goVersion := range []string{"", "devel go1.28-0123456789 +x", "go2.0.0"} {
-		if _, err := newSource(dir, "", goVersion); err == nil {
+		if _, err := newSource(dir, "", goVersion, buildSettings{}); err == nil {
 			t.Errorf("the toolchain %q was taken", goVersion)
 		}
 	}
@@ -77,7 +77,7 @@ func TestModuleLineIsTakenInItsPlainFormAlone(t *testing.T) {
 	} {
 		dir := t.TempDir()
 		writeTree(t, dir, map[string]string{"go.mod": text})
-		s, err := newSource(dir, "", "go1.27.4")
+		s, err := newSource(dir, "", "go1.27.4", buildSettings{})
 		if err != nil {
 			t.Fatalf("%q: %v", text, err)
 		}
@@ -106,7 +106,7 @@ func TestModuleLineIsTakenInItsPlainFormAlone(t *testing.T) {
 	for text, want := range refused {
 		dir := t.TempDir()
 		writeTree(t, dir, map[string]string{"go.mod": text})
-		if _, err := newSource(dir, "", "go1.27.4"); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := newSource(dir, "", "go1.27.4", buildSettings{}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: got %v, want an error that holds %s", text, err, want)
 		}
 	}
@@ -155,7 +155,7 @@ func TestFixtureHoldsEmbeddedFiles(t *testing.T) {
 	}
 	dir := t.TempDir()
 	writeTree(t, dir, tree(map[string]string{"p/e_test.go": embedding("gone.txt")}))
-	s, err := newSource(dir, "", "go1.27.4")
+	s, err := newSource(dir, "", "go1.27.4", buildSettings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func fixtureDigest(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	writeTree(t, dir, files)
-	s, err := newSource(dir, "", "go1.27.4")
+	s, err := newSource(dir, "", "go1.27.4", buildSettings{})
 	if err != nil {
 		t.Fatal(err)
 	}

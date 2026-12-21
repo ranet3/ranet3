@@ -44,8 +44,12 @@ var (
 	modulePath = regexp.MustCompile(`^module[ \t]+([A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*)$`)
 )
 
-// newSource is the tree at dir, whose binaries goVersion built, as debug/buildinfo names it
-func newSource(dir, wireguard, goVersion string) (*source, error) {
+type buildSettings struct {
+	cgo  bool
+	tags string
+}
+
+func newSource(dir, wireguard, goVersion string, settings buildSettings) (*source, error) {
 	text, err := os.ReadFile(filepath.Join(dir, "go.mod"))
 	if err != nil {
 		return nil, err
@@ -67,7 +71,10 @@ func newSource(dir, wireguard, goVersion string) (*source, error) {
 		return nil, fmt.Errorf("%s/go.mod names no module", dir)
 	}
 	context := build.Default
-	context.GOOS, context.GOARCH, context.CgoEnabled = "linux", "amd64", true
+	context.GOOS, context.GOARCH, context.CgoEnabled = "linux", "amd64", settings.cgo
+	if settings.tags != "" {
+		context.BuildTags = strings.Split(settings.tags, ",")
+	}
 	// a file's go1.N constraint holds where the toolchain that built the binaries is of release N or later, whatever the
 	// driver's own toolchain is
 	release, _, _ := strings.Cut(goVersion, " ")
@@ -156,6 +163,32 @@ func (s *source) files(pkg string, tests bool) ([]string, error) {
 		names[i] = filepath.Join(s.dir, pkg, name)
 	}
 	return names, nil
+}
+
+// a package can declare benchmarks even when neither revision supplies its binary
+func (s *source) addTestPackages(packages map[string]bool) error {
+	tree := os.DirFS(s.dir)
+	return fs.WalkDir(tree, ".", func(file string, d fs.DirEntry, err error) error {
+		if err != nil || file == "." {
+			return err
+		}
+		name := d.Name()
+		if !d.IsDir() {
+			if strings.HasSuffix(name, "_test.go") {
+				packages[path.Dir(file)] = true
+			}
+			return nil
+		}
+		if name == "testdata" || name == "vendor" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+			return fs.SkipDir
+		}
+		if _, err := fs.Stat(tree, file+"/go.mod"); err == nil {
+			return fs.SkipDir
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
 }
 
 // packageDigests is the digest of each package directory of the module, by every file it holds, its tests and testdata included

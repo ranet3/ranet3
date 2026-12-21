@@ -226,6 +226,142 @@ func TestPublisherWritesOneCommentAndUpdatesIt(t *testing.T) {
 	}
 }
 
+func TestPublisherListsOnlyComparedCasesInTheTable(t *testing.T) {
+	for _, n := range []int{0, 14} {
+		_, p := testPublisher(t, encodedSamples(t, func(s *Samples) {
+			s.Set = "pr"
+			s.Cases = nil
+			for i := range 100 {
+				c := Case{caseName: caseName{"esp", fmt.Sprintf("BenchmarkCase/%02d", i)}, State: stateSameBinary, Selected: "affected"}
+				if i < 14 {
+					if i < n {
+						c = compared(c.Name, madeUp(100, 0), madeUp(100, 0))
+					} else {
+						c.State = stateFixtureChanged
+					}
+				}
+				s.Cases = append(s.Cases, c)
+			}
+		}))
+		p.small = []caseName{{"esp", "BenchmarkCase/00"}}
+		body := published(t, p, testRun())
+		t.Log(body)
+		before, rest, ok := strings.Cut(body, "<details>")
+		names, after, closed := strings.Cut(rest, "</details>")
+		want := verdictPass
+		if n == 0 {
+			want = verdictWarning
+		}
+		if !ok || !closed || !strings.HasPrefix(body, "### Benchmarks: "+want) || !strings.Contains(body, fmt.Sprintf("%d of 100 cases compared", n)) ||
+			!strings.Contains(names, "86 same binary") || strings.Count(names, "`BenchmarkCase/") != 100-n ||
+			strings.Count(before+after, "`BenchmarkCase/") != n || strings.Contains(names, "|") {
+			t.Errorf("the comment misplaced cases with %d compared", n)
+		}
+	}
+}
+
+func TestPublisherRequiresProductionPairCount(t *testing.T) {
+	for _, c := range []struct {
+		target, pairs int
+		state         string
+	}{
+		{samplesPerArm - 1, samplesPerArm - 1, stateCompared},
+		{samplesPerArm + 1, samplesPerArm + 1, stateCompared},
+		{samplesPerArm, samplesPerArm + 1, stateFailedAtBase},
+	} {
+		_, p := testPublisher(t, encodedSamples(t, func(s *Samples) {
+			s.SamplesPerArm = c.target
+			x := &s.Cases[0]
+			x.State = c.state
+			x.Base = append(x.Base, x.Base[0])[:c.pairs]
+			x.Head = append(x.Head, x.Head[0])[:c.pairs]
+		}))
+		wantNoResult(t, 1, fmt.Sprint(c), published(t, p, testRun()), "samples were refused")
+	}
+}
+
+func longBaseWarnings(s *Samples) { longNotices(s, stateFailedAtBase) }
+
+func longNotices(s *Samples, state string) {
+	for i := range 250 {
+		name := fmt.Sprintf("BenchmarkX%03d%s", i, strings.Repeat("a", 237))
+		s.Cases = append(s.Cases, Case{caseName: caseName{"esp", name}, State: state, Selected: "affected"})
+	}
+}
+
+func TestCompactCommentNamesHeadFailureFirst(t *testing.T) {
+	name := "BenchmarkZ" + strings.Repeat("z", 240)
+	_, p := testPublisher(t, encodedSamples(t, func(s *Samples) {
+		longBaseWarnings(s)
+		s.Cases = append(s.Cases, Case{caseName: caseName{"esp", name}, State: stateFailedAtHead, Selected: "affected"})
+	}))
+	body := published(t, p, testRun())
+	i := strings.Index(body, "`"+name+"` (failed at head)")
+	omitted := 250 - strings.Count(body, "`BenchmarkX")
+	if i < 0 || i > strings.Index(body, "`BenchmarkX") || !strings.Contains(body, fmt.Sprintf("and %d more", omitted)) || len(body) > maxCommentBytes {
+		t.Errorf("the failure is at %d in a comment of %d bytes", i, len(body))
+	}
+}
+
+func TestCompactCommentNamesRequiredCase(t *testing.T) {
+	_, p := testPublisher(t, encodedSamples(t, longBaseWarnings))
+	name := "BenchmarkRequired" + strings.Repeat("z", 230)
+	p.small = append(p.small, caseName{"sadr", name})
+	body := published(t, p, testRun())
+	if !strings.Contains(body, "`sadr` `"+name+"` (missing)") || !strings.Contains(body, "250 failed at base") ||
+		!strings.Contains(body, "### Benchmarks: incomplete") || len(body) > maxCommentBytes {
+		t.Errorf("missing required case in %d bytes", len(body))
+	}
+}
+
+func TestCompactCommentNamesRecordedMissingRequiredCase(t *testing.T) {
+	name := caseName{"sadr", "BenchmarkRequired" + strings.Repeat("z", 230)}
+	for _, state := range []string{stateMissing, stateMissingAtHead} {
+		_, p := testPublisher(t, encodedSamples(t, func(s *Samples) {
+			longBaseWarnings(s)
+			s.Cases = append(s.Cases, Case{caseName: name, State: state, Selected: "small set"})
+		}))
+		p.small = append(p.small, name)
+		body := published(t, p, testRun())
+		i := strings.Index(body, "`sadr` `"+name.Name+"` ("+state+")")
+		if i < 0 || i > strings.Index(body, "`BenchmarkX") || len(body) > maxCommentBytes || !strings.Contains(body, "250 failed at base") {
+			t.Errorf("the required case marked %s is at %d in a comment of %d bytes", state, i, len(body))
+		}
+	}
+}
+
+func TestCompactCommentNamesRequiredCasesBeforeOtherMissingCases(t *testing.T) {
+	recorded := caseName{"sadr", "BenchmarkRecorded" + strings.Repeat("z", 235)}
+	added := caseName{"sadr", "BenchmarkAdded" + strings.Repeat("z", 235)}
+	_, p := testPublisher(t, encodedSamples(t, func(s *Samples) {
+		longNotices(s, stateMissing)
+		s.Cases = append(s.Cases, Case{caseName: recorded, State: stateMissing, Selected: "affected"})
+	}))
+	p.small = append(p.small, recorded, added)
+	body := published(t, p, testRun())
+	first := strings.Index(body, "`BenchmarkX")
+	for _, c := range []caseName{recorded, added} {
+		if i := strings.Index(body, "`sadr` `"+c.Name+"` (missing)"); i < 0 || i > first {
+			t.Errorf("%s is at %d, the first other missing case at %d", c.Name, i, first)
+		}
+	}
+	omitted := 250 - strings.Count(body, "`BenchmarkX")
+	if len(body) > maxCommentBytes || !strings.Contains(body, "252 missing") || !strings.Contains(body, fmt.Sprintf("and %d more", omitted)) {
+		t.Errorf("the comment has %d bytes and omits %d other cases", len(body), omitted)
+	}
+}
+
+func TestLargeCommentKeepsCounts(t *testing.T) {
+	_, p := testPublisher(t, encodedSamples(t, longBaseWarnings))
+	body := published(t, p, testRun())
+	n := strings.Count(body, "`BenchmarkX")
+	if len(body) > maxCommentBytes || !strings.Contains(body, "### Benchmarks: warning") ||
+		!strings.Contains(body, "250 failed at base") || n == 0 || n >= 250 ||
+		!strings.Contains(body, fmt.Sprintf("and %d more", 250-n)) || strings.Contains(body, "<details>") {
+		t.Errorf("got %d names in %d bytes, opening %q", n, len(body), body[:min(len(body), 300)])
+	}
+}
+
 func TestPublisherDropsResultNoLongerThePullRequests(t *testing.T) {
 	for name, edit := range map[string]func(*fakeGitHub){
 		"a newer head":              func(f *fakeGitHub) { f.head = strings.Repeat("3", 40) },
@@ -448,7 +584,7 @@ func TestPublisherWantsItsOwnSmallSet(t *testing.T) {
 	} {
 		_, p := testPublisher(t, encodedSamples(t, edit))
 		p.small = append(p.small, caseName{"sadr", "BenchmarkLookup"})
-		if body := published(t, p, testRun()); !strings.Contains(body, "### Benchmarks: incomplete") || !strings.Contains(body, "| missing | `sadr` `BenchmarkLookup` |") {
+		if body := published(t, p, testRun()); !strings.Contains(body, "### Benchmarks: incomplete") || !strings.Contains(body, "`sadr` `BenchmarkLookup` (missing)") {
 			t.Errorf("%s: wrote\n%s", name, body)
 		}
 	}

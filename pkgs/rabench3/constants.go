@@ -53,6 +53,8 @@ const (
 	maxUnits = 64
 	// maxCommentBytes stays under the 65536 characters GitHub takes in a comment
 	maxCommentBytes = 60000
+	// the notice, row and package lists leave room for the counts, rules and link
+	compactListBytes = maxCommentBytes / 5
 	// commentsPerPage comments of the largest size, escaped, stay under the maxAnswerBytes the publisher reads of one answer
 	commentsPerPage = 20
 	maxAnswerBytes  = 16 << 20

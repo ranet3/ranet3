@@ -5,8 +5,10 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"go/build"
 	"io"
 	"maps"
 	"os"
@@ -233,8 +235,12 @@ func leavesWith(pkg string, status int) string {
 }
 
 // buildSet writes the fixture module at one revision and builds its test binaries as pkgs/ranet3-benchmarks lays them out
-func buildSet(t *testing.T, dir string, files map[string]string) string {
+func buildSet(t *testing.T, dir string, settings buildSettings, files map[string]string) string {
 	t.Helper()
+	cgo := "0"
+	if settings.cgo {
+		cgo = "1"
+	}
 	src := filepath.Join(dir, "src")
 	packages := map[string]bool{}
 	for name, text := range files {
@@ -251,9 +257,9 @@ func buildSet(t *testing.T, dir string, files map[string]string) string {
 	}
 	for pkg := range packages {
 		out := filepath.Join(dir, "tests", pkg, binaryName)
-		cmd := exec.Command("go", "test", "-c", "-ldflags=-buildid=", "-o", out, "./"+pkg)
+		cmd := exec.Command("go", "test", "-c", "-tags="+settings.tags, "-ldflags=-buildid=", "-o", out, "./"+pkg)
 		cmd.Dir = src
-		cmd.Env = append(os.Environ(), "GOFLAGS=-trimpath", "GOTOOLCHAIN=local", "GOWORK=off", "CGO_ENABLED=0")
+		cmd.Env = append(os.Environ(), "GOFLAGS=-trimpath", "GOTOOLCHAIN=local", "GOWORK=off", "CGO_ENABLED="+cgo)
 		if text, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("go test -c ./%s: %v\n%s", pkg, err, text)
 		}
@@ -275,8 +281,8 @@ func fixturePlan(t *testing.T, name string, small []caseName, root map[caseName]
 			t.Fatal(err)
 		}
 		fixtureSets.root = dir
-		fixtureSets.base = buildSet(t, filepath.Join(dir, "base"), mapsUnion(fixtureCommon, alphaBase, epsilonBase, onlyBase))
-		fixtureSets.head = buildSet(t, filepath.Join(dir, "head"), mapsUnion(fixtureCommon, alphaHead, epsilonHead, onlyHead))
+		fixtureSets.base = buildSet(t, filepath.Join(dir, "base"), buildSettings{}, mapsUnion(fixtureCommon, alphaBase, epsilonBase, onlyBase))
+		fixtureSets.head = buildSet(t, filepath.Join(dir, "head"), buildSettings{}, mapsUnion(fixtureCommon, alphaHead, epsilonHead, onlyHead))
 	}
 	base, err := loadSet("base", fixtureSets.base, baseCommit)
 	if err != nil {
@@ -329,7 +335,7 @@ func TestFullSetGivesEachCaseItsState(t *testing.T) {
 		{"far", "BenchmarkFar"}:                             "compared, full set",
 		{"wire", "BenchmarkWire"}:                           "compared, full set",
 		{"data", "BenchmarkData"}:                           "fixture changed, full set",
-		{"zeta", "BenchmarkLeaves"}:                         "failed at both, full set",
+		{"zeta", "BenchmarkLeaves"}:                         "failed with same binary, full set",
 		{"eta", "BenchmarkLeaves"}:                          "failed at head, full set",
 		{"deleted", "BenchmarkDeleted"}:                     "missing at head, full set",
 		{"emptied", "BenchmarkEmptied"}:                     "missing at head, full set",
@@ -337,7 +343,7 @@ func TestFullSetGivesEachCaseItsState(t *testing.T) {
 		{"renamed", "BenchmarkMoved"}:                       "new at head, full set",
 		{"beta", "BenchmarkB"}:                              "same binary, full set",
 		{"gamma", "BenchmarkTwice"}:                         "compared, full set",
-		{"gamma", "BenchmarkLate"}:                          "failed at base, full set",
+		{"gamma", "BenchmarkLate"}:                          "failed at both, full set",
 		{"delta", "BenchmarkD"}:                             "same binary, full set",
 		{"epsilon", "BenchmarkExit"}:                        "failed at head, full set",
 	}
@@ -427,9 +433,28 @@ func TestFixtureHoldsTestdata(t *testing.T) {
 	}
 }
 
+// testing.M.Run closes a benchmark run with PASS or FAIL before returning its status
+func TestProbeClosingLines(t *testing.T) {
+	p := fixturePlan(t, "full", nil, nil)
+	for _, c := range []struct {
+		side *set
+		end  string
+		code int
+	}{{p.base, "PASS", 0}, {p.head, "FAIL", 1}} {
+		cmd := exec.Command(c.side.binaries["alpha"], "-test.run=^$", "-test.bench=^BenchmarkCheck$", "-test.benchtime=1x", "-test.benchmem", "-test.v")
+		cmd.Env = p.runner.env
+		cmd.Dir = filepath.Join(c.side.src.dir, "alpha")
+		text, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != c.code || !bytes.HasSuffix(text, []byte("\n"+c.end+"\n")) {
+			t.Fatalf("%s: expected %s and exit %d, got %v\n%s", c.side.label, c.end, c.code, err, lastLines(text))
+		}
+		t.Logf("%s ended with %s and exit %d", c.side.label, c.end, c.code)
+	}
+}
+
 // the failure line of one benchmark explains the status 1 the testing package ends with and no other end
 func TestFailureLineExplainsNoOtherEnd(t *testing.T) {
-	out := output{failed: []string{"BenchmarkA"}, results: []result{{name: "BenchmarkB"}}}
+	out := output{failed: []string{"BenchmarkA"}, results: []result{{name: "BenchmarkB"}}, processFailed: true}
 	for status, broken := range map[string]bool{"1": false, "3": true} {
 		err := exec.Command("sh", "-c", "exit "+status).Run()
 		if r := newReport(out, fmt.Errorf("the run: %w", err)); r.broken != broken || r.failedAt("BenchmarkB") != broken {
@@ -487,7 +512,7 @@ func TestRootOnlyCaseIsLeftOutOnlyWhereItStands(t *testing.T) {
 	}
 	got := statesOf(s)
 	for name, want := range map[caseName]string{
-		{"alpha", "BenchmarkSkips"}:  "left out, needs root, full set",
+		{"alpha", "BenchmarkSkips"}:  "needs root, full set",
 		{"alpha", "BenchmarkNoSuch"}: "missing, full set",
 		{"theta", "BenchmarkGone"}:   "missing at head, full set",
 		{"epsilon", "BenchmarkExit"}: "failed at head, full set",
@@ -495,6 +520,22 @@ func TestRootOnlyCaseIsLeftOutOnlyWhereItStands(t *testing.T) {
 		if got[name] != want {
 			t.Errorf("%v: got %q, want %q", name, got[name], want)
 		}
+	}
+}
+
+// the failure of R/bad keeps R/good from the discovery run of the head, and R/good skips as expected in the run of its own
+func TestRootOnlyCaseThatAFailureHidIsLeftOut(t *testing.T) {
+	const (
+		good = "echo '--- SKIP: BenchmarkR/good'"
+		base = "echo '--- SKIP: BenchmarkR/bad'\n" + good
+		head = "if [ \"$2\" = -test.bench=. ]; then\necho '--- FAIL: BenchmarkR/bad'\necho '--- FAIL: BenchmarkR'\necho FAIL\nexit 1\nfi\n" + good
+	)
+	p := scriptedRuns(t, base, head)
+	p.rootOnly = map[caseName]bool{{"p", "BenchmarkR"}: true}
+	got, v := groupOutcome(t, p)
+	want := map[caseName]string{{"p", "BenchmarkR/bad"}: "failed at head, affected", {"p", "BenchmarkR/good"}: "needs root, affected"}
+	if !maps.Equal(got, want) || v.Verdict != verdictFail {
+		t.Errorf("got %v and %s, want %v and %s", got, v.Verdict, want, verdictFail)
 	}
 }
 
@@ -623,10 +664,31 @@ func comparePackage(t *testing.T, base, head string, root map[caseName]bool) (*S
 // comparePackageLogging is comparePackage writing the runner's log to log
 func comparePackageLogging(t *testing.T, base, head string, root map[caseName]bool, log io.Writer) (*Samples, *Verdict) {
 	t.Helper()
+	p := packagePlan(t, base, head, log)
+	p.rootOnly = root
+	return comparison(t, p)
+}
+
+func comparison(t *testing.T, p plan) (*Samples, *Verdict) {
+	t.Helper()
+	s, err := collect(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := judge(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, v
+}
+
+// packagePlan is the plan comparePackage runs
+func packagePlan(t *testing.T, base, head string, log io.Writer) plan {
+	t.Helper()
 	dir := t.TempDir()
 	sets := map[string]*set{}
 	for label, side := range map[string]struct{ test, step, commit string }{"base": {base, "1", baseCommit}, "head": {head, "2", headCommit}} {
-		built := buildSet(t, filepath.Join(dir, label), map[string]string{
+		built := buildSet(t, filepath.Join(dir, label), buildSettings{}, map[string]string{
 			"go.mod":              "module example.org/fixture\n\ngo 1.27\n",
 			"../wireguard/go.mod": "module " + wireguardModule + "\n\ngo 1.27\n",
 			"p/p_test.go":         side.test,
@@ -638,16 +700,8 @@ func comparePackageLogging(t *testing.T, base, head string, root map[caseName]bo
 		}
 		sets[label] = s
 	}
-	s, err := collect(plan{set: "full", base: sets["base"], head: sets["head"], runner: newRunner(4, log), samples: 3,
-		sampleTime: time.Millisecond, rootOnly: root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	v, err := judge(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s, v
+	return plan{set: "full", base: sets["base"], head: sets["head"], runner: newRunner(4, log), samples: 3,
+		sampleTime: time.Millisecond}
 }
 
 // at 4 GOMAXPROCS, x-4 fails its first run at both commits, whose binaries differ while the fixtures are the same, beside each
@@ -671,8 +725,8 @@ func TestSiblingNamedWithTheSuffixFailsTheComparison(t *testing.T) {
 	if got := statesOf(s); !maps.Equal(got, want) {
 		t.Errorf("got %v\nwant %v", got, want)
 	}
-	if v.Verdict != verdictIncomplete {
-		t.Errorf("the verdict is %s, want %s", v.Verdict, verdictIncomplete)
+	if v.Verdict != verdictFail {
+		t.Errorf("the verdict is %s, want %s", v.Verdict, verdictFail)
 	}
 }
 
@@ -685,7 +739,7 @@ func TestParentThatFailsAfterItsCaseSkippedFailsTheComparison(t *testing.T) {
 		root map[caseName]bool
 		x    string
 	}{
-		"root only": {map[caseName]bool{{"p", "BenchmarkR"}: true}, "left out, needs root, full set"},
+		"root only": {map[caseName]bool{{"p", "BenchmarkR"}: true}, "needs root, full set"},
 		"plain":     {nil, "skipped, full set"},
 	} {
 		s, v := comparePackage(t, base, head, c.root)
@@ -723,19 +777,19 @@ func TestCaseFailsThroughItsParentOnlyWhereTheParentsOwnCodeFailed(t *testing.T)
 		"a parent failing after a failing case at the base": {
 			broken, sound,
 			map[caseName]string{{"p", "BenchmarkA/x"}: "failed at base, full set", {"p", "BenchmarkA/y"}: "failed at both, full set"},
-			verdictIncomplete,
+			verdictFail,
 		},
 		"a sibling gone beside a failing case": {
 			header + "func BenchmarkC(b *testing.B) {\n\tb.Run(\"x\", works)\n\tb.Run(\"y\", fails)\n}\n",
 			header + "func BenchmarkC(b *testing.B) {\n\tb.Run(\"y\", fails)\n}\n",
 			map[caseName]string{{"p", "BenchmarkC/x"}: "missing at head, full set", {"p", "BenchmarkC/y"}: "failed at both, full set"},
-			verdictIncomplete,
+			verdictFail,
 		},
 		"a case gone beside a failing case named under it": {
 			header + "func BenchmarkK(b *testing.B) {\n\tb.Run(\"x\", works)\n\tb.Run(\"x/y\", fails)\n}\n",
 			header + "func BenchmarkK(b *testing.B) {\n\tb.Run(\"x/y\", fails)\n}\n",
 			map[caseName]string{{"p", "BenchmarkK/x"}: "missing at head, full set", {"p", "BenchmarkK/x/y"}: "failed at both, full set"},
-			verdictIncomplete,
+			verdictFail,
 		},
 		"a parent failing before its case": {
 			header + "func BenchmarkP(b *testing.B) {\n\tb.Run(\"x\", works)\n}\n",
@@ -751,6 +805,69 @@ func TestCaseFailsThroughItsParentOnlyWhereTheParentsOwnCodeFailed(t *testing.T)
 		if v.Verdict != c.verdict {
 			t.Errorf("%s: the verdict is %s, want %s", name, v.Verdict, c.verdict)
 		}
+	}
+}
+
+// a group whose own code fails or panics at the base before its first case runs its cases at the head, so it failed at the
+// base alone unless the cases fail there when they run together past the first iteration
+func TestGroupWhoseSetupFailsAtTheBase(t *testing.T) {
+	const file = `package p
+
+import (
+	"flag"
+	"testing"
+)
+
+const together = %t
+
+func group(b *testing.B) {
+	if Work(0) == 1 {
+		%s("the setup fails")
+	}
+	ran := map[string]bool{}
+	for _, name := range []string{"x", "y"} {
+		b.Run(name, func(b *testing.B) {
+			ran[name] = true
+			for b.Loop() {
+				Work(1)
+			}
+		})
+	}
+	if together && len(ran) == 2 && flag.Lookup("test.benchtime").Value.String() != "1x" {
+		b.Fatal("both cases ran past the first iteration")
+	}
+}
+
+func BenchmarkP(b *testing.B) { %s }
+`
+	const top, nested = "group(b)", "b.Run(\"g\", group)"
+	for _, c := range []struct {
+		name, call, body, group string
+		together                bool
+		state, verdict          string
+	}{
+		{"failure", "b.Fatal", top, "BenchmarkP", false, stateFailedAtBase, verdictWarning},
+		{"panic", "panic", top, "BenchmarkP", false, stateFailedAtBase, verdictWarning},
+		{"failure below another", "b.Fatal", nested, "BenchmarkP/g", false, stateFailedAtBase, verdictWarning},
+		{"panic below another", "panic", nested, "BenchmarkP/g", false, stateFailedAtBase, verdictWarning},
+		{"failure, and one of both cases together at the head", "b.Fatal", top, "BenchmarkP", true, stateFailedAtBoth, verdictFail},
+		{"panic, and a failure of both cases together at the head", "panic", top, "BenchmarkP", true, stateFailedAtBoth, verdictFail},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			text := fmt.Sprintf(file, c.together, c.call, c.body)
+			s, v := comparePackage(t, text, text, nil)
+			want := map[caseName]string{
+				{"p", c.group}:        c.state + ", full set",
+				{"p", c.group + "/x"}: "failed at base, full set",
+				{"p", c.group + "/y"}: "failed at base, full set",
+			}
+			if got := statesOf(s); !maps.Equal(got, want) || v.Verdict != c.verdict {
+				t.Errorf("got %v and %s, want %v and %s", got, v.Verdict, want, c.verdict)
+			}
+			if named := "`p` `" + c.group + "` failed at base `" + short(baseCommit) + "`"; strings.Contains(render(s, v, "", 0, false), named) == c.together {
+				t.Errorf("the summary names the base's failure of %s: %t", c.group, c.together)
+			}
+		})
 	}
 }
 
@@ -827,16 +944,14 @@ func TestCaseWhoseParentSkipsInItsTimedRunReadsSkipped(t *testing.T) {
 	}
 }
 
-// b.Run("x") beside b.Run("x/y") makes A/x, which reports a result, a case of its own and not a benchmark x/y runs under.
-// A run of A/x alone runs A/x/y too, so it reads failed at the base, by a run that reported 2 results, and incomplete, while
-// A/x/y is timed
+// a run of A/x alone runs A/x/y too, so there is no isolated sample of A/x
 func TestCaseNamedAsTheParentOfAnotherIsKept(t *testing.T) {
 	file := "package p\n\nimport \"testing\"\n\nvar sink int\n\n" +
 		"func works(b *testing.B) {\n\tfor b.Loop() {\n\t\tsink = Work(8)\n\t}\n}\n\n" +
 		"func BenchmarkA(b *testing.B) {\n\tb.Run(\"x\", works)\n\tb.Run(\"x/y\", works)\n}\n"
 	var log bytes.Buffer
 	s, v := comparePackageLogging(t, file, file, nil, &log)
-	want := map[caseName]string{{"p", "BenchmarkA/x"}: "failed at base, full set", {"p", "BenchmarkA/x/y"}: "compared, full set"}
+	want := map[caseName]string{{"p", "BenchmarkA/x"}: "missing, full set", {"p", "BenchmarkA/x/y"}: "compared, full set"}
 	if got := statesOf(s); !maps.Equal(got, want) {
 		t.Errorf("got %v\nwant %v", got, want)
 	}
@@ -844,7 +959,7 @@ func TestCaseNamedAsTheParentOfAnotherIsKept(t *testing.T) {
 		t.Errorf("the verdict is %s, want %s", v.Verdict, verdictIncomplete)
 	}
 	if !strings.Contains(log.String(), "p BenchmarkA/x: calibration at base: the run reported 2 results") {
-		t.Errorf("the log does not say why A/x reads failed at the base:\n%s", log.String())
+		t.Errorf("the log does not say why A/x has no sample:\n%s", log.String())
 	}
 }
 
@@ -908,16 +1023,1332 @@ func BenchmarkZ(b *testing.B) {
 }
 `
 
-// the comparison reads failure lines from the probe alone, at 1x: the head's failure past the first run shows only in its
-// timed samples, as a failure of the case. A probe that ran past the first run would print the head's failure line as
-// BenchmarkZ-4, which is no case, and one that asks for anything but 1x fails BenchmarkZ at both commits
-func TestFailureLinesComeFromTheProbeOfOneIteration(t *testing.T) {
+// the 1x probe names the failed case, a timed run detects failure without taking BenchmarkZ-4 for another case
+func TestProbeNamesFailuresAndTimedRunsDetectThem(t *testing.T) {
 	s, v := comparePackage(t, onceBenchmark, onceBenchmark, nil)
 	if got, want := statesOf(s), map[caseName]string{{"p", "BenchmarkZ"}: "failed at head, full set"}; !maps.Equal(got, want) {
 		t.Errorf("got %v\nwant %v", got, want)
 	}
 	if v.Verdict != verdictFail {
 		t.Errorf("the verdict is %s, want %s", v.Verdict, verdictFail)
+	}
+}
+
+func TestBaseFailureDoesNotHideMissingOrSkippedHead(t *testing.T) {
+	base := `package p
+
+import "testing"
+
+func BenchmarkA(b *testing.B) { b.Fatal("broken") }
+`
+	for _, c := range []struct{ head, state string }{
+		{oneBenchmark("p", "BenchmarkB", "Work(1)"), stateMissingAtHead},
+		{strings.Replace(base, "b.Fatal", "b.Skip", 1), stateSkipped},
+	} {
+		s, v := comparePackage(t, base, c.head, nil)
+		if s.Cases[0].State != c.state || exitCode(v.Verdict) != 2 {
+			t.Errorf("want %s and incomplete, got %v and %s", c.state, statesOf(s), v.Verdict)
+		}
+	}
+}
+
+func TestBaseFailureDuringTimingChecksTheHead(t *testing.T) {
+	for _, c := range []struct{ when, state, verdict string }{
+		{"Work(0) == 1", stateFailedAtBase, verdictWarning},
+		{"true", stateFailedAtBoth, verdictFail},
+		{"sample() && Work(0) == 1", stateFailedAtBase, verdictWarning},
+		{"sample()", stateFailedAtBoth, verdictFail},
+	} {
+		file := `package p
+
+import (
+	"flag"
+	"strings"
+	"testing"
+)
+
+func BenchmarkA(b *testing.B) {
+	if flag.Lookup("test.bench").Value.String() != "." && (` + c.when + `) {
+		b.Fatal("broken")
+	}
+	for b.Loop() {
+		Work(1)
+	}
+}
+
+func sample() bool { return strings.HasSuffix(flag.Lookup("test.benchtime").Value.String(), "x") }
+`
+		s, v := comparePackage(t, file, file, nil)
+		if s.Cases[0].State != c.state || v.Verdict != c.verdict {
+			t.Errorf("%s: want %s and %s, got %v and %s", c.when, c.state, c.verdict, statesOf(s), v.Verdict)
+		}
+	}
+}
+
+const (
+	goodResult = `printf 'BenchmarkX\t10\t100 ns/op\t0 allocs/op\n'`
+	badResult  = `printf 'BenchmarkX\t10\tNaN ns/op\n'`
+	skipResult = `echo '--- SKIP: BenchmarkX'`
+)
+
+func scriptedRuns(t *testing.T, base, head string) plan {
+	t.Helper()
+	binary := func(label, script string) *set {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "p"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "p", "p.go"), []byte("package p\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, binaryName)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\necho PASS\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return &set{label: label, src: &source{dir: dir, context: build.Default}, binaries: map[string]string{"p": path}, digests: map[string]string{"p": label}}
+	}
+	return plan{base: binary("base", base), head: binary("head", head), runner: newRunner(1, io.Discard), sampleTime: sampleTime, samples: samplesPerArm}
+}
+
+func TestDeclarationsFollowBinarySettings(t *testing.T) {
+	dir := t.TempDir()
+	load := func(label, commit, constraint string) *set {
+		built := buildSet(t, filepath.Join(dir, label), buildSettings{tags: "first,second"}, map[string]string{
+			"go.mod":              "module fixture\n\ngo 1.27\n",
+			"../wireguard/go.mod": "module " + wireguardModule + "\n\ngo 1.27\n",
+			"p/p.go":              "package p\n\nfunc Work(n int) int { return n }\n",
+			"p/p_test.go":         oneBenchmark("p", "BenchmarkA", "Work(1)"),
+			"p/c_test.go":         constraint + strings.ReplaceAll(oneBenchmark("p", "BenchmarkX", "Work(1)"), "sink", "x"),
+			"p/tag_test.go":       "//go:build first && second\n\n" + strings.ReplaceAll(oneBenchmark("p", "BenchmarkY", "Work(1)"), "sink", "y"),
+		})
+		s, err := loadSet(label, built, commit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	base := load("base", baseCommit, "//go:build cgo\n\n")
+	head := load("head", headCommit, "")
+	got, err := base.src.benchmarks("p")
+	if err != nil || !slices.Equal(got, []string{"BenchmarkA", "BenchmarkY"}) {
+		t.Errorf("the base declares %v, %v", got, err)
+	}
+	p := plan{base: base, head: head, runner: newRunner(1, io.Discard), sampleTime: time.Millisecond, samples: 3}
+	cases, err := p.collectPackage("p", nil, "affected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := statesOf(samplesOf(cases...))[caseName{"p", "BenchmarkX"}]; got != "new at head, affected" {
+		t.Errorf("BenchmarkX is %s", got)
+	}
+}
+
+func TestDeclarationsWithCgoEnabled(t *testing.T) {
+	dir := buildSet(t, t.TempDir(), buildSettings{cgo: true}, map[string]string{
+		"go.mod":              "module fixture\n\ngo 1.27\n",
+		"../wireguard/go.mod": "module " + wireguardModule + "\n\ngo 1.27\n",
+		"p/p_test.go":         oneBenchmark("p", "BenchmarkA", "1"),
+		"p/pure_test.go":      "//go:build !cgo\n\n" + strings.ReplaceAll(oneBenchmark("p", "BenchmarkX", "1"), "sink", "x"),
+	})
+	s, err := loadSet("base", dir, baseCommit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.src.benchmarks("p"); err != nil || !slices.Equal(got, []string{"BenchmarkA"}) {
+		t.Errorf("the base built with cgo declares %v, %v", got, err)
+	}
+}
+
+func TestSetRefusesDifferentBuildTags(t *testing.T) {
+	dir := t.TempDir()
+	for _, pkg := range []string{"a", "b"} {
+		buildSet(t, dir, buildSettings{tags: pkg}, map[string]string{
+			"go.mod":              "module fixture\n\ngo 1.27\n",
+			"../wireguard/go.mod": "module " + wireguardModule + "\n\ngo 1.27\n",
+			pkg + "/p_test.go":    oneBenchmark(pkg, "BenchmarkX", "1"),
+		})
+	}
+	if _, err := loadSet("base", dir, baseCommit); err == nil || !strings.Contains(err.Error(), "build tags") {
+		t.Errorf("different build tags gave %v", err)
+	}
+}
+
+func TestRefusedCaseKeepsItsOwnEvidence(t *testing.T) {
+	p := scriptedRuns(t, `printf 'BenchmarkA/x\t10\tNaN ns/op\n'
+echo '--- FAIL: BenchmarkA'
+echo FAIL
+exit 1`, `printf 'BenchmarkA/x\t10\t100 ns/op\t0 allocs/op\n'`)
+	cases, err := p.collectPackage("p", []string{"BenchmarkA/x"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := statesOf(samplesOf(cases...))[caseName{"p", "BenchmarkA/x"}]; got != "missing, small set" {
+		t.Errorf("the refused case reads %s", got)
+	}
+}
+
+func TestWholeProbeKeepsRefusedSubcase(t *testing.T) {
+	const base = `if [ "$2" != -test.bench=. ]; then echo PASS; exit 0; fi
+printf 'BenchmarkA/x\t10\tNaN ns/op\t0 allocs/op\n'
+echo '--- FAIL: BenchmarkA/y'
+echo '--- FAIL: BenchmarkA'
+echo FAIL
+exit 1`
+	const head = `printf 'BenchmarkA/y\t10\t100 ns/op\t0 allocs/op\n'`
+	p := scriptedRuns(t, base, head)
+	for _, side := range []*set{p.base, p.head} {
+		if err := os.WriteFile(filepath.Join(side.src.dir, "p", "p_test.go"), []byte(oneBenchmark("p", "BenchmarkA", "Work(1)")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases, err := p.collectPackage("p", nil, "affected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := samplesOf(cases...)
+	want := map[caseName]string{{"p", "BenchmarkA/x"}: "missing, affected", {"p", "BenchmarkA/y"}: "failed at base, affected"}
+	if v := verdictOf(t, s); !maps.Equal(statesOf(s), want) || exitCode(v.Verdict) != 2 {
+		t.Errorf("got %v and %s", statesOf(s), v.Verdict)
+	}
+}
+
+func TestUnreadableProbeCannotBeReplacedByIsolatedRun(t *testing.T) {
+	const base = `if [ "$2" = -test.bench=. ]; then
+    printf 'BenchmarkA/x\t10\tNaN ns/op\t0 allocs/op\n'
+    echo '--- FAIL: BenchmarkA/y'
+    echo '--- FAIL: BenchmarkA'
+    echo FAIL
+    exit 1
+fi
+echo ran > isolated`
+	const head = `case "$2" in
+    -test.bench=.) printf 'BenchmarkA/x\t10\t100 ns/op\t0 allocs/op\nBenchmarkA/y\t10\t100 ns/op\t0 allocs/op\n' ;;
+    *'/^x$') printf 'BenchmarkA/x\t10\t100 ns/op\t0 allocs/op\n' ;;
+    *'/^y$') printf 'BenchmarkA/y\t10\t100 ns/op\t0 allocs/op\n' ;;
+esac`
+	p := scriptedRuns(t, base, head)
+	cases, err := p.collectPackage("p", nil, "affected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(p.base.src.dir, "p", "isolated")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("an isolated run replaced the unreadable result")
+	}
+	if got := statesOf(samplesOf(cases...))[caseName{"p", "BenchmarkA/x"}]; got != "missing, affected" {
+		t.Errorf("BenchmarkA/x is %s", got)
+	}
+}
+
+func TestProbeWithoutClosingLineIsMissing(t *testing.T) {
+	const first = `printf 'BenchmarkA/a\t10\t100 ns/op\t0 allocs/op\n'`
+	const head = `case "$2" in
+    -test.bench=.) printf 'BenchmarkA/a\t10\t100 ns/op\t0 allocs/op\nBenchmarkA/b\t10\t100 ns/op\t0 allocs/op\n' ;;
+    *'/^a$') printf 'BenchmarkA/a\t10\t100 ns/op\t0 allocs/op\n' ;;
+    *'/^b$') printf 'BenchmarkA/b\t10\t100 ns/op\t0 allocs/op\n' ;;
+esac`
+	for _, base := range []string{first + "\nexit 0", "echo '--- FAIL: BenchmarkA/a'\nexit 1"} {
+		p := scriptedRuns(t, base, head)
+		cases, err := p.collectPackage("p", nil, "affected")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := samplesOf(cases...)
+		if v := verdictOf(t, s); statesOf(s)[caseName{"p", "BenchmarkA/b"}] != "missing, affected" || exitCode(v.Verdict) != 2 {
+			t.Errorf("%q gave %v and %s", base, statesOf(s), v.Verdict)
+		}
+	}
+}
+
+func TestCompletedProbeKeepsIndependentFailures(t *testing.T) {
+	const base = `package p
+
+import "testing"
+
+func fails(b *testing.B) { b.Fatal("broken") }
+
+func BenchmarkA(b *testing.B) {
+	b.Run("x", fails)
+	b.Run("x/y", fails)
+}
+
+func BenchmarkB(b *testing.B) {
+	b.Run("x", func(b *testing.B) { b.Run("y", fails) })
+}
+`
+	const head = `package p
+
+import "testing"
+
+func works(b *testing.B) {
+	for b.Loop() {
+		Work(1)
+	}
+}
+
+func BenchmarkA(b *testing.B) { b.Run("x/y", works) }
+func BenchmarkB(b *testing.B) { b.Run("x/y", works) }
+`
+	s, v := comparePackage(t, base, head, nil)
+	want := map[caseName]string{
+		{"p", "BenchmarkA/x"}:   "missing at head, full set",
+		{"p", "BenchmarkA/x/y"}: "failed at base, full set",
+		{"p", "BenchmarkB/x/y"}: "failed at base, full set",
+	}
+	if got := statesOf(s); !maps.Equal(got, want) || exitCode(v.Verdict) != 2 {
+		t.Errorf("got %v and %s", got, v.Verdict)
+	}
+}
+
+func TestBrokenProbeKeepsInterruptedChild(t *testing.T) {
+	const head = `package p
+
+import "testing"
+
+func BenchmarkA(b *testing.B) {
+	b.Run("a", func(b *testing.B) { for b.Loop() { Work(1) } })
+}
+`
+	const base = `package p
+
+import (
+	"os"
+	"testing"
+)
+
+func BenchmarkA(b *testing.B) {
+	b.Run("a", func(b *testing.B) { for b.Loop() { Work(1) } })
+	b.Run("b", func(b *testing.B) { os.Exit(3) })
+}
+`
+	s, v := comparePackage(t, base, head, nil)
+	want := map[caseName]string{
+		{"p", "BenchmarkA/a"}: "failed at base, full set",
+		{"p", "BenchmarkA/b"}: "missing at head, full set",
+	}
+	if got := statesOf(s); !maps.Equal(got, want) || exitCode(v.Verdict) != 2 {
+		t.Errorf("got %v and %s", got, v.Verdict)
+	}
+}
+
+func TestInterruptedChildAbsentAtHead(t *testing.T) {
+	const head = `package p
+
+import "testing"
+
+func BenchmarkA(b *testing.B) {
+	b.Run("a", func(b *testing.B) { for b.Loop() { Work(1) } })
+}
+`
+	want := map[caseName]string{
+		{"p", "BenchmarkA/a"}:   "failed at base, full set",
+		{"p", "BenchmarkA/b-4"}: "missing, full set",
+	}
+	for _, status := range []int{0, 1} {
+		base := fmt.Sprintf(`package p
+
+import (
+	"os"
+	"testing"
+)
+
+func BenchmarkA(b *testing.B) {
+	b.Run("a", func(b *testing.B) { b.Fatal("broken") })
+	b.Run("b-4", func(b *testing.B) { os.Exit(%d) })
+}
+`, status)
+		s, v := comparePackage(t, base, head, nil)
+		if got := statesOf(s); !maps.Equal(got, want) || exitCode(v.Verdict) != 2 {
+			t.Errorf("base exit %d gave %v and %s", status, got, v.Verdict)
+		}
+	}
+}
+
+func TestUnreadableProbeDistinguishesLaterPrefixFromParent(t *testing.T) {
+	const head = `package p
+
+import "testing"
+
+func BenchmarkA(b *testing.B) {
+	b.Run("x/y", func(b *testing.B) { for b.Loop() { Work(1) } })
+}
+`
+	const header = `package p
+
+import (
+	"os"
+	"testing"
+)
+
+func fails(b *testing.B) { b.Fatal("broken") }
+
+`
+	want := map[caseName]string{
+		{"p", "BenchmarkA/x/y"}: "failed at base, full set",
+		{"p", "BenchmarkA/x"}:   "missing, full set",
+	}
+	for _, status := range []int{0, 1} {
+		base := header + fmt.Sprintf(`func BenchmarkA(b *testing.B) {
+	b.Run("x/y", fails)
+	b.Run("x", func(b *testing.B) { os.Exit(%d) })
+}
+`, status)
+		s, v := comparePackage(t, base, head, nil)
+		if got := statesOf(s); !maps.Equal(got, want) || exitCode(v.Verdict) != 2 {
+			t.Errorf("base exit %d gave %v and %s", status, got, v.Verdict)
+		}
+	}
+	const nested = header + `func BenchmarkA(b *testing.B) {
+	b.Run("x", func(b *testing.B) {
+		b.Run("y", fails)
+		os.Exit(1)
+	})
+}
+`
+	s, v := comparePackage(t, nested, head, nil)
+	want = map[caseName]string{{"p", "BenchmarkA/x/y"}: "failed at base, full set"}
+	if got := statesOf(s); !maps.Equal(got, want) || v.Verdict != verdictWarning {
+		t.Errorf("nested case gave %v and %s", got, v.Verdict)
+	}
+}
+
+func TestNoBuildableBasePackage(t *testing.T) {
+	for name, text := range map[string]string{
+		"p/sub/sub.go": "package sub\n",
+		"p/p_test.go":  "//go:build !linux\n\n" + oneBenchmark("p", "BenchmarkX", "1"),
+	} {
+		p := scriptedRuns(t, goodResult, goodResult)
+		p.base.binaries = nil
+		p.base.src.dir = t.TempDir()
+		p.base.src.context.GOOS = "linux"
+		writeTree(t, p.base.src.dir, map[string]string{name: text})
+		writeTree(t, p.head.src.dir, map[string]string{"p/p_test.go": oneBenchmark("p", "BenchmarkX", "1")})
+		cases, err := p.collectPackage("p", nil, "affected")
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		s := samplesOf(cases...)
+		if v := verdictOf(t, s); len(cases) != 1 || cases[0].State != stateNew || v.Verdict != verdictPass {
+			t.Errorf("%s: got %v and %s", name, statesOf(s), v.Verdict)
+		}
+	}
+}
+
+func TestBaseDeclarationError(t *testing.T) {
+	p := scriptedRuns(t, goodResult, goodResult)
+	p.base.binaries = nil
+	writeTree(t, p.base.src.dir, map[string]string{"p/other.go": "package other\n"})
+	_, err := p.collectPackage("p", nil, "affected")
+	if _, ok := errors.AsType[*build.MultiplePackageError](err); !ok {
+		t.Errorf("two packages in the base directory gave %v", err)
+	}
+}
+
+func TestBasePackageWithoutEitherBinary(t *testing.T) {
+	load := func(label, commit string) *set {
+		const mod = "module fixture\n\ngo 1.27\n"
+		built := buildSet(t, t.TempDir(), buildSettings{tags: "chosen"}, map[string]string{
+			"go.mod":              mod,
+			"../wireguard/go.mod": "module " + wireguardModule + "\n\ngo 1.27\n",
+			"other/other.go":      "package other\n",
+			"other/o_test.go":     oneBenchmark("other", "BenchmarkOther", "1"),
+		})
+		if label == "base" {
+			file := oneBenchmark("p", "BenchmarkMissing", "1")
+			writeTree(t, filepath.Join(built, "src"), map[string]string{
+				"go.mod":             mod,
+				"p_test.go":          file,
+				"p/p_test.go":        "//go:build chosen && !cgo\n\n" + file,
+				"off/p_test.go":      "//go:build !chosen || cgo\n\n" + file,
+				"testdata/p_test.go": file,
+				".hidden/p_test.go":  file,
+				"_hidden/p_test.go":  file,
+				"vendor/p/p_test.go": file,
+				"nested/go.mod":      "module nested\n",
+				"nested/p_test.go":   file,
+			})
+		}
+		s, err := loadSet(label, built, commit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	other := caseName{"other", "BenchmarkOther"}
+	p := plan{base: load("base", baseCommit), head: load("head", headCommit), small: []caseName{other},
+		runner: newRunner(1, io.Discard), samples: 3, sampleTime: time.Millisecond}
+	for _, c := range []struct {
+		set, selection, missing string
+		exit                    int
+	}{
+		{"full", "full set", "missing, full set", 2},
+		{"pr", "small set", "missing, affected", 2},
+		{"small", "small set", "", 0},
+	} {
+		p.set = c.set
+		s, err := collect(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[caseName]string{other: "same binary, " + c.selection}
+		if c.missing != "" {
+			want[caseName{".", "BenchmarkMissing"}] = c.missing
+			want[caseName{"p", "BenchmarkMissing"}] = c.missing
+		}
+		v := verdictOf(t, s)
+		if got := statesOf(s); !maps.Equal(got, want) || exitCode(v.Verdict) != c.exit {
+			t.Errorf("%s gave %v and %s", c.set, got, v.Verdict)
+		}
+	}
+}
+
+func TestBaseDeclarationWithoutBinary(t *testing.T) {
+	for _, selected := range []string{"", "affected"} {
+		for _, declared := range []bool{false, true} {
+			p := scriptedRuns(t, goodResult, goodResult)
+			p.base.binaries = map[string]string{"other": p.base.binaries["p"]}
+			state, verdict := stateNew, verdictPass
+			if declared {
+				if err := os.WriteFile(filepath.Join(p.base.src.dir, "p", "p_test.go"), []byte(oneBenchmark("p", "BenchmarkX", "Work(1)")), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				state, verdict = stateMissing, verdictIncomplete
+			} else {
+				p.base.src.dir = t.TempDir()
+			}
+			var names []string
+			if selected == "" {
+				names = []string{"BenchmarkX"}
+			}
+			cases, err := p.collectPackage("p", names, selected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := samplesOf(cases...)
+			if v := verdictOf(t, s); cases[0].State != state || v.Verdict != verdict {
+				t.Errorf("%q declared %v: got %v and %s", selected, declared, statesOf(s), v.Verdict)
+			}
+		}
+	}
+}
+
+func TestFailureCannotHideUnreadableSibling(t *testing.T) {
+	p := scriptedRuns(t, "echo '--- FAIL: BenchmarkY'\n"+badResult+"\necho FAIL\nexit 1", `case "$2" in *BenchmarkX*) `+goodResult+` ;; esac
+case "$2" in *BenchmarkY*) printf 'BenchmarkY\t10\t100 ns/op\t0 allocs/op\n' ;; esac`)
+	cases, err := p.collectPackage("p", []string{"BenchmarkX", "BenchmarkY"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := samplesOf(cases...)
+	if v := verdictOf(t, s); cases[0].State != stateMissing || cases[1].State != stateFailedAtBase || exitCode(v.Verdict) != 2 {
+		t.Errorf("got %v and %s", statesOf(s), v.Verdict)
+	}
+}
+
+func TestUnreadableResultCannotHideUnexplainedExit(t *testing.T) {
+	p := scriptedRuns(t, goodResult, badResult+"\nexit 3")
+	cases, err := p.collectPackage("p", []string{"BenchmarkX"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cases[0].State != stateFailedAtHead {
+		t.Errorf("the failed probe gave %s", cases[0].State)
+	}
+	x := Case{caseName: caseName{"p", "BenchmarkX"}, Selected: "affected"}
+	p.measure(&x)
+	if x.State != stateFailedAtHead {
+		t.Errorf("the failed sample gave %s", x.State)
+	}
+}
+
+func TestUnstartedBaseIsMissing(t *testing.T) {
+	p := scriptedRuns(t, goodResult, goodResult)
+	if err := os.Chmod(p.base.binaries["p"], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases, err := p.collectPackage("p", []string{"BenchmarkX"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := verdictOf(t, samplesOf(cases...)); cases[0].State != stateMissing || exitCode(v.Verdict) != 2 {
+		t.Errorf("got %s and %s", cases[0].State, v.Verdict)
+	}
+}
+
+func TestDeclaredBenchmarkMissingAtBase(t *testing.T) {
+	base := `package p
+
+import (
+	"flag"
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	_ = flag.Set("test.bench", "^$")
+	os.Exit(m.Run())
+}
+
+func BenchmarkX(b *testing.B) {}
+`
+	head := oneBenchmark("p", "BenchmarkX", "Work(1)")
+	for _, c := range []struct{ base, head, state string }{
+		{base, head, stateMissing}, {head, base, stateMissingAtHead},
+	} {
+		s, v := comparePackage(t, c.base, c.head, nil)
+		if s.Cases[0].State != c.state || exitCode(v.Verdict) != 2 {
+			t.Errorf("got %v and %s, want %s and incomplete", statesOf(s), v.Verdict, c.state)
+		}
+	}
+}
+
+func TestExplicitCasesKeepParentFailure(t *testing.T) {
+	const file = `package p
+
+import "testing"
+
+var sink int
+
+func BenchmarkBoth(b *testing.B) {
+	var x, y bool
+	b.Run("x", func(b *testing.B) {
+		x = true
+		for b.Loop() { sink++ }
+	})
+	b.Run("y", func(b *testing.B) {
+		y = true
+		for b.Loop() { sink++ }
+	})
+	b.Run("other", func(b *testing.B) { b.Fatal("unselected") })
+	if x && y && invalid {
+		b.Fatal("joint check")
+	}
+}
+`
+	load := func(label, commit, tags string) *set {
+		built := buildSet(t, t.TempDir(), buildSettings{tags: tags}, map[string]string{
+			"go.mod":              "module fixture\n\ngo 1.27\n",
+			"../wireguard/go.mod": "module " + wireguardModule + "\n\ngo 1.27\n",
+			"p/valid.go":          "//go:build !broken\n\npackage p\n\nconst invalid = false\n",
+			"p/invalid.go":        "//go:build broken\n\npackage p\n\nconst invalid = true\n",
+			"p/p_test.go":         file,
+		})
+		s, err := loadSet(label, built, commit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	p := plan{base: load("base", baseCommit, ""), head: load("head", headCommit, "broken"),
+		runner: newRunner(1, io.Discard), samples: 3, sampleTime: time.Millisecond,
+		small: []caseName{{"p", "BenchmarkBoth/x"}, {"p", "BenchmarkBoth/y"}}}
+	for _, c := range []struct {
+		parent, verdict string
+		exit            int
+	}{
+		{"failed at head, small set", verdictFail, 1},
+		{"failed at base, small set", verdictWarning, 0},
+	} {
+		want := map[caseName]string{
+			{"p", "BenchmarkBoth"}:   c.parent,
+			{"p", "BenchmarkBoth/x"}: "compared, small set",
+			{"p", "BenchmarkBoth/y"}: "compared, small set",
+		}
+		for _, selection := range []string{"small", "pr"} {
+			p.set = selection
+			s, err := collect(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := verdictOf(t, s)
+			if got := statesOf(s); !maps.Equal(got, want) || v.Verdict != c.verdict || exitCode(v.Verdict) != c.exit {
+				t.Errorf("%s gave %v and %s, want %v and %s", selection, got, v.Verdict, want, c.verdict)
+			}
+		}
+		p.base, p.head = p.head, p.base
+	}
+}
+
+func TestWholeProbeKeepsParentFailureAtBase(t *testing.T) {
+	const file = `package p
+
+import "testing"
+
+func BenchmarkA(b *testing.B) {
+	b.Run("x", func(b *testing.B) {
+		var ran int
+		for _, name := range []string{"y", "z"} {
+			b.Run(name, func(b *testing.B) {
+				ran++
+				for b.Loop() { Work(1) }
+			})
+		}
+		if ran == 2 && Work(0) == 1 {
+			b.Fatal("joint check")
+		}
+	})
+}
+`
+	s, v := comparePackage(t, file, file, nil)
+	want := map[caseName]string{
+		{"p", "BenchmarkA/x"}:   "failed at base, full set",
+		{"p", "BenchmarkA/x/y"}: "compared, full set",
+		{"p", "BenchmarkA/x/z"}: "compared, full set",
+	}
+	if got := statesOf(s); !maps.Equal(got, want) || v.Verdict != verdictWarning || exitCode(v.Verdict) != 0 {
+		t.Errorf("got %v and %s", got, v.Verdict)
+	}
+}
+
+func TestJointFailureFollowsVisibleGroup(t *testing.T) {
+	const file = `package p
+
+import (
+	"flag"
+	"testing"
+)
+
+func BenchmarkNested(b *testing.B) { group(b, false, false) }
+func BenchmarkFlat(b *testing.B)   { group(b, true, false) }
+func BenchmarkGap(b *testing.B)    { group(b, true, true) }
+
+func group(b *testing.B, flat, gap bool) {
+	head := Work(0) == 2
+	var ran int
+	leaf := func(b *testing.B) {
+		ran++
+		for b.Loop() { Work(1) }
+	}
+	b.Run("x", func(b *testing.B) {
+		b.Run("y", leaf)
+		if !head || !flat {
+			b.Run("z", leaf)
+		}
+		if !head && ran == 2 {
+			b.Fatal("both ran at base")
+		}
+	})
+	if gap {
+		b.Run("side", func(b *testing.B) { for b.Loop() { Work(1) } })
+	}
+	if head && flat {
+		b.Run("x/z", leaf)
+	}
+	if head && ran == 2 && flag.Lookup("test.benchtime").Value.String() != "1x" {
+		b.Fatal("both ran together past discovery")
+	}
+}
+`
+	s, v := comparePackage(t, file, file, nil)
+	want := map[caseName]string{
+		{"p", "BenchmarkNested/x"}: "failed at both, full set",
+		{"p", "BenchmarkFlat/x"}:   "failed at both, full set",
+		{"p", "BenchmarkGap/x"}:    "failed at base, full set",
+		{"p", "BenchmarkGap/side"}: "compared, full set",
+	}
+	for _, top := range []string{"BenchmarkNested", "BenchmarkFlat", "BenchmarkGap"} {
+		for _, leaf := range []string{"/x/y", "/x/z"} {
+			want[caseName{"p", top + leaf}] = "compared, full set"
+		}
+	}
+	if got := statesOf(s); !maps.Equal(got, want) || v.Compared != 7 || exitCode(v.Verdict) != 1 {
+		t.Errorf("got %v and %s with %d comparisons", got, v.Verdict, v.Compared)
+	}
+}
+
+func TestGroupUsesOriginalProbe(t *testing.T) {
+	const (
+		start = "echo BenchmarkA/x\n"
+		child = "printf 'BenchmarkA/x/y\\t1\\t100 ns/op\\t0 allocs/op\\n'\n"
+		end   = "echo '--- FAIL: BenchmarkA/bad'\necho '--- FAIL: BenchmarkA'\necho FAIL\nexit 1\n"
+		base  = start + child + "echo '--- FAIL: BenchmarkA/x'\n" + end
+	)
+	for _, c := range []struct{ name, between, alone, want string }{
+		{"outside start", "echo BenchmarkA/xx\n", start + child, stateMissing},
+		{"outside terminal", "echo '--- SKIP: BenchmarkA/xx'\n", start + child, stateMissing},
+		{"original member", "", child, stateFailedAtBase},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			head := "if [ \"$2\" = -test.bench=. ]; then\n" + start + c.between + child + end + "fi\n" + c.alone
+			p := scriptedRuns(t, base, head)
+			p.rootOnly = map[caseName]bool{{"p", "BenchmarkA"}: true}
+			cases, err := p.collectPackage("p", nil, "affected")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := statesOf(samplesOf(cases...))
+			if got[caseName{"p", "BenchmarkA/x"}] != c.want+", affected" || got[caseName{"p", "BenchmarkA/bad"}] != "failed at both, affected" {
+				t.Errorf("got %v, want parent %s", got, c.want)
+			}
+		})
+	}
+}
+
+func TestFailedParentNeedsNestedResults(t *testing.T) {
+	const (
+		start = "echo BenchmarkA/x\n"
+		child = "printf 'BenchmarkA/x/y\\t1\\t100 ns/op\\t0 allocs/op\\n'\n"
+		other = "printf 'BenchmarkA/xx/y\\t1\\t100 ns/op\\t0 allocs/op\\n'\n"
+		leaf  = "printf 'BenchmarkA/x\\t1\\t100 ns/op\\t0 allocs/op\\n'\n"
+		fail  = "echo '--- FAIL: BenchmarkA/x'\n"
+		end   = "echo '--- FAIL: BenchmarkA'\necho FAIL\nexit 1"
+		base  = start + child + fail + end
+		head  = start + child
+	)
+	for _, c := range []struct{ base, head, want string }{
+		{base, "", stateMissingAtHead},
+		{base, start, stateMissing},
+		{base, child, stateMissingAtHead},
+		{base, child + start, stateMissing},
+		{child + fail + end, head, stateMissing},
+		{start + fail + child + end, head, stateMissing},
+		{start + other + fail + end, start + other, stateMissing},
+		{start + child + fail + "exit 1", head, stateMissing},
+		{start + child + fail + "exit 3", head, stateFailedAtBase},
+		{start + fail + end, head, stateFailedAtBase},
+		{start + fail + end, start, stateMissing},
+		{start + fail + end, child, stateMissingAtHead},
+		{start + fail + "exit 3", head, stateFailedAtBase},
+		{start + "exit 3", head, stateFailedAtBase},
+		{start + "exit 3", "", stateMissingAtHead},
+		{start + leaf + start + "exit 3", head, stateMissingAtHead},
+		{start + leaf + start + child + "exit 3", "echo '--- SKIP: BenchmarkA/x'\n", stateFailedAtBase},
+		{start + "echo '--- SKIP: BenchmarkA/x'\nexit 3", head, stateMissing},
+		{start + leaf + start + fail + end, head, stateMissingAtHead},
+		{start + "echo '--- SKIP: BenchmarkA/x'\n" + start + fail + end, head, stateMissing},
+		{start + "echo '--- SKIP: BenchmarkA/x'\n" + start + "exit 3", head, stateMissing},
+		{start + start + fail + end, head, stateMissing},
+		{start + "echo BenchmarkA/xx\n" + fail + end, head, stateMissing},
+		{start + "echo Benchmarking\n" + fail + end, head, stateFailedAtBase},
+		{start + other + fail + end, head, stateMissing},
+		{start + "echo BenchmarkA/xx\nexit 3", head, stateMissing},
+		{"echo BenchmarkZ\n" + start + "printf 'BenchmarkZ\\t1\\t100 ns/op\\t0 allocs/op\\n'\necho BenchmarkCrash\nexit 3", head, stateMissing},
+		{base, head + "exit 0", stateMissing},
+		{base, head + "exit 3", stateFailedAtBoth},
+	} {
+		p := scriptedRuns(t, c.base, c.head)
+		p.rootOnly = map[caseName]bool{{"p", "BenchmarkA"}: true}
+		cases, err := p.collectPackage("p", nil, "affected")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := statesOf(samplesOf(cases...))[caseName{"p", "BenchmarkA/x"}]; got != c.want+", affected" {
+			t.Errorf("%q and %q gave %s, want %s", c.base, c.head, got, c.want)
+		}
+	}
+}
+
+func TestJointCheckCannotWidenPastBoundary(t *testing.T) {
+	const late = "printf 'BenchmarkA/x/y/late\\t1\\t100 ns/op\\t0 allocs/op\\n'\n"
+	const leaf = "printf 'BenchmarkA/x/y\\t1\\t100 ns/op\\t0 allocs/op\\n'\n"
+	const start = "echo BenchmarkA/x\n"
+	base := groupLog + start + leaf + "echo '--- FAIL: BenchmarkA/x'\necho FAIL\nexit 1"
+	head := groupLog + `case "$2" in
+    -test.bench=.) ` + start + leaf + "echo BenchmarkA/side\n" + late + `;;
+    '-test.bench=^BenchmarkA$/^x$/^y$') ` + leaf + `;;
+    '-test.bench=^BenchmarkA$/^x$/^y$/^late$') ` + late + `;;
+    *) exit 3 ;;
+esac`
+	p := scriptedRuns(t, base, head)
+	p.sampleTime = groupTime
+	if err := os.WriteFile(filepath.Join(p.head.src.dir, "p", "extra_test.go"), []byte("package p\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases, err := p.collectPackage("p", nil, "affected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := samplesOf(cases...)
+	if v := verdictOf(t, s); v.Verdict != verdictIncomplete {
+		t.Errorf("got %v and %s", statesOf(s), v.Verdict)
+	}
+	checkGroupCalls(t, p.base, ". 1x 1")
+	checkGroupCalls(t, p.head, ". 1x 1", "^BenchmarkA$/^x$/^y$ 37ms 1", "^BenchmarkA$/^x$/^y$/^late$ 37ms 1")
+}
+
+func TestSmallSetDoesNotTimeImplicitParent(t *testing.T) {
+	const base = `echo '--- SKIP: BenchmarkA/x/y'
+echo '--- FAIL: BenchmarkA/x'
+echo '--- FAIL: BenchmarkA'
+echo FAIL
+exit 1`
+	const head = `if [ "$3" != -test.benchtime=1x ]; then exit 3; fi
+printf 'BenchmarkA/x\t1\t100 ns/op\t0 allocs/op\n'
+echo '--- SKIP: BenchmarkA/x/y'`
+	p := scriptedRuns(t, base, head)
+	cases, err := p.collectPackage("p", []string{"BenchmarkA/x/y"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[caseName]string{
+		{"p", "BenchmarkA/x"}:   "failed at base, small set",
+		{"p", "BenchmarkA/x/y"}: "skipped, small set",
+	}
+	if got := statesOf(samplesOf(cases...)); !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+const (
+	groupLog = `printf '%s %s %s\n' "${2#-test.bench=}" "${3#-test.benchtime=}" "${5#-test.count=}" >> calls
+`
+	groupStart = "echo BenchmarkA/x.1\n"
+	groupFail  = "echo '--- FAIL: BenchmarkA/x.1'\necho FAIL\nexit 1\n"
+	groupY     = "printf 'BenchmarkA/x.1/y+1\\t10\\t100 ns/op\\t0 allocs/op\\n'\n"
+	groupZ     = "printf 'BenchmarkA/x.1/z(2)\\t10\\t100 ns/op\\t0 allocs/op\\n'\n"
+	groupOther = "printf 'BenchmarkB\\t10\\t100 ns/op\\t0 allocs/op\\n'\n"
+	patternY   = `^BenchmarkA$/^x\.1$/^y\+1$`
+	patternZ   = `^BenchmarkA$/^x\.1$/^z\(2\)$`
+	patternYZ  = patternY + "|" + patternZ
+	groupTime  = 37 * time.Millisecond
+)
+
+func checkGroupCalls(t *testing.T, side *set, want ...string) {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join(side.src.dir, "p", "calls"))
+	if len(want) == 0 && errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSuffix(string(text), "\n"), "\n")
+	for i, call := range got {
+		pattern, rest, _ := strings.Cut(call, " ")
+		parts := strings.Split(pattern, "|")
+		slices.Sort(parts)
+		got[i] = strings.Join(parts, "|") + " " + rest
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("%s calls %q, want %q", side.label, got, want)
+	}
+}
+
+func TestGroupDiscoveryEvidence(t *testing.T) {
+	const (
+		started = "echo BenchmarkA/x.1/y+1\n"
+		cut     = "echo BenchmarkA/x.10\n"
+		skip    = "echo '--- SKIP: BenchmarkA/x.1/sub/y'\n"
+		seen    = groupStart + groupY
+	)
+	for _, c := range []struct {
+		name, base, head string
+		root             bool
+		verdict          string
+	}{
+		{"observed result", seen, seen, true, verdictWarning},
+		{"observed skip", groupStart + skip, groupStart + skip, true, verdictWarning},
+		{"ordinary skip", groupStart + skip, groupStart + skip, false, verdictIncomplete},
+		{"inherited skip", groupStart + skip, groupStart + "echo '--- SKIP: BenchmarkA/x.1/sub'\n", true, verdictIncomplete},
+		{"outside base start", groupStart + cut + groupY, seen, true, verdictIncomplete},
+		{"split child", seen, groupStart + started + cut + groupY, true, verdictIncomplete},
+		{"fresh group", seen, groupStart + seen, true, verdictIncomplete},
+		{"repeated start", seen, groupStart + started + started + groupY, true, verdictIncomplete},
+		{"repeated result", seen + groupY, seen, true, verdictIncomplete},
+		{"repeated skip", groupStart + skip, groupStart + skip + skip, true, verdictIncomplete},
+		{"contradictory leaf", seen, seen + "echo '--- SKIP: BenchmarkA/x.1/y+1'\n", true, verdictIncomplete},
+		{"unfinished member", seen, seen + "echo BenchmarkA/x.1/later\n", true, verdictIncomplete},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := scriptedRuns(t, groupLog+c.base+groupFail, groupLog+c.head)
+			p.rootOnly = map[caseName]bool{{"p", "BenchmarkA"}: c.root}
+			cases, err := p.collectPackage("p", nil, "affected")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := samplesOf(cases...)
+			got := statesOf(s)
+			if v := verdictOf(t, s); v.Verdict != c.verdict || got[caseName{"p", "BenchmarkA/x.1"}] == "" {
+				t.Errorf("got %v and %s, want %s", got, v.Verdict, c.verdict)
+			}
+			if !c.root && got[caseName{"p", "BenchmarkA/x.1/sub/y"}] != "skipped, affected" {
+				t.Errorf("lost ordinary skip in %v", got)
+			}
+			checkGroupCalls(t, p.base, ". 1x 1")
+			checkGroupCalls(t, p.head, ". 1x 1")
+		})
+	}
+}
+
+func TestIdenticalGroupUsesOneProbe(t *testing.T) {
+	p := scriptedRuns(t, groupLog+groupStart+groupY+groupFail, groupLog+"exit 3")
+	p.head.digests = p.base.digests
+	cases, err := p.collectPackage("p", nil, "full set")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := samplesOf(cases...)
+	want := map[caseName]string{
+		{"p", "BenchmarkA/x.1"}:     "failed with same binary, full set",
+		{"p", "BenchmarkA/x.1/y+1"}: "same binary, full set",
+	}
+	if got := statesOf(s); !maps.Equal(got, want) || verdictOf(t, s).Verdict != verdictWarning {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	checkGroupCalls(t, p.base, ". 1x 1")
+	checkGroupCalls(t, p.head)
+}
+
+func jointRuns(t *testing.T, base, head, joint string) plan {
+	t.Helper()
+	script := func(probe, together string) string {
+		return groupLog + `if [ "$3" = -test.benchtime=1x ]; then
+` + strings.ReplaceAll(probe, `\t10\t`, `\t1\t`) + `
+else
+    case "$2" in
+        '-test.bench=` + patternY + `') ` + groupY + `;;
+        '-test.bench=` + patternZ + `') ` + groupZ + `;;
+        '-test.bench=^BenchmarkB$') ` + groupOther + `;;
+        *'|'*) ` + together + `
+            ;;
+        *) exit 3 ;;
+    esac
+fi`
+	}
+	p := scriptedRuns(t, script(base, "exit 3"), script(head, joint))
+	p.sampleTime, p.samples = groupTime, 3
+	return p
+}
+
+func TestJointCheckCalls(t *testing.T) {
+	const (
+		members = groupStart + groupY + groupZ
+		all     = patternYZ + "|^BenchmarkB$"
+	)
+	for _, c := range []struct {
+		selection, pattern string
+		names              []string
+	}{
+		{"full set", ".", nil},
+		{"", all, []string{"BenchmarkA/x.1/y+1", "BenchmarkA/x.1/z(2)", "BenchmarkB"}},
+	} {
+		p := jointRuns(t, groupOther+members+groupFail, groupOther+members, groupZ+groupY)
+		cases, err := p.collectPackage("p", c.names, c.selection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := samplesOf(cases...)
+		s.SamplesPerArm = p.samples
+		v := verdictOf(t, s)
+		if len(cases) != 4 || v.Verdict != verdictWarning || v.Compared != 3 {
+			t.Errorf("%s gave %v and %s, compared %d", c.pattern, statesOf(s), v.Verdict, v.Compared)
+		}
+		for _, row := range cases {
+			if row.Name == "BenchmarkA/x.1" && (row.State != stateFailedAtBase || row.Iterations != 0 || len(row.Base)+len(row.Head) != 0) {
+				t.Errorf("parent got %+v", row)
+			}
+		}
+		base := []string{c.pattern + " 1x 1"}
+		head := []string{c.pattern + " 1x 1", patternYZ + " 37ms 1"}
+		for _, leaf := range []string{patternY, patternZ, "^BenchmarkB$"} {
+			base = append(base, leaf+" 37ms 1")
+			for range p.samples {
+				base = append(base, leaf+" 10x 1")
+				head = append(head, leaf+" 10x 1")
+			}
+		}
+		checkGroupCalls(t, p.base, base...)
+		checkGroupCalls(t, p.head, head...)
+	}
+}
+
+func TestJointCheckResults(t *testing.T) {
+	const (
+		members = groupStart + groupY + groupZ
+		good    = groupY + groupZ
+		bad     = "printf 'BenchmarkA/x.1/z(2)\\t10\\tNaN ns/op\\n'\n"
+		skip    = "echo '--- SKIP: BenchmarkA/x.1/z(2)'\n"
+	)
+	for _, c := range []struct{ name, joint, verdict string }{
+		{"complete", good, verdictWarning},
+		{"missing", groupY, verdictIncomplete},
+		{"duplicate", good + groupY, verdictIncomplete},
+		{"duplicate replaces member", groupY + groupY, verdictIncomplete},
+		{"extra", good + groupOther, verdictIncomplete},
+		{"wrong member", groupY + groupOther, verdictIncomplete},
+		{"no time", strings.Replace(good, "100 ns/op", "0 ns/op", 1), verdictIncomplete},
+		{"no allocations", strings.Replace(good, `\t0 allocs/op`, "", 1), verdictIncomplete},
+		{"bad count", strings.Replace(good, `\t10\t`, `\tbad\t`, 1), verdictIncomplete},
+		{"refused beside results", good + bad, verdictIncomplete},
+		{"skipped", groupY + skip, verdictIncomplete},
+		{"skip beside results", good + skip, verdictIncomplete},
+		{"zero iterations", strings.Replace(good, `\t10\t`, `\t0\t`, 1), verdictIncomplete},
+		{"unfinished", good + "echo BenchmarkA/x.1/late", verdictIncomplete},
+		{"no closing line", good + "exit 0", verdictIncomplete},
+		{"reported failure", good + "echo '--- FAIL: BenchmarkA/x.1'", verdictFail},
+		{"process failure", good + "exit 3", verdictFail},
+		{"failure after refusal", bad + groupFail, verdictFail},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := jointRuns(t, members+groupFail, members, c.joint)
+			if err := os.WriteFile(filepath.Join(p.head.src.dir, "p", "extra_test.go"), []byte("package p\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cases, err := p.collectPackage("p", nil, "affected")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := samplesOf(cases...)
+			v, got := verdictOf(t, s), statesOf(s)
+			parent := got[caseName{"p", "BenchmarkA/x.1"}]
+			if v.Verdict != c.verdict || v.Compared != 0 || len(cases) != 3 || parent == "" ||
+				c.verdict == verdictFail && parent != "failed at both, affected" ||
+				c.verdict == verdictWarning && parent != "failed at base, affected" ||
+				got[caseName{"p", "BenchmarkA/x.1/y+1"}] != "fixture changed, affected" ||
+				got[caseName{"p", "BenchmarkA/x.1/z(2)"}] != "fixture changed, affected" {
+				t.Errorf("got %v and %s, want %s", got, v.Verdict, c.verdict)
+			}
+			checkGroupCalls(t, p.base, ". 1x 1")
+			checkGroupCalls(t, p.head, ". 1x 1", patternY+" 37ms 1", patternZ+" 37ms 1", patternYZ+" 37ms 1")
+		})
+	}
+}
+
+func TestJointCheckIncludesNewHeadMember(t *testing.T) {
+	p := jointRuns(t, groupStart+groupY+groupFail, groupStart+groupY+groupZ+groupOther, groupY+groupZ)
+	if err := os.WriteFile(filepath.Join(p.head.src.dir, "p", "extra_test.go"), []byte("package p\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases, err := p.collectPackage("p", nil, "affected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := samplesOf(cases...)
+	got := statesOf(s)
+	if v := verdictOf(t, s); v.Verdict != verdictWarning || got[caseName{"p", "BenchmarkB"}] != "new at head, affected" ||
+		got[caseName{"p", "BenchmarkA/x.1"}] != "failed at base, affected" || got[caseName{"p", "BenchmarkA/x.1/z(2)"}] == "" {
+		t.Errorf("got %v and %s", got, v.Verdict)
+	}
+	checkGroupCalls(t, p.base, ". 1x 1")
+	checkGroupCalls(t, p.head, ". 1x 1", patternY+" 37ms 1", patternZ+" 37ms 1", patternYZ+" 37ms 1", "^BenchmarkB$ 37ms 1")
+}
+
+func TestJointCheckKeepsMissingChild(t *testing.T) {
+	p := jointRuns(t, groupStart+groupY+groupZ+groupFail, groupStart+groupY, groupY)
+	cases, err := p.collectPackage("p", nil, "affected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := samplesOf(cases...)
+	s.SamplesPerArm = p.samples
+	got := statesOf(s)
+	if v := verdictOf(t, s); v.Verdict != verdictIncomplete || got[caseName{"p", "BenchmarkA/x.1/z(2)"}] != "missing at head, affected" ||
+		got[caseName{"p", "BenchmarkA/x.1/y+1"}] != "compared, affected" {
+		t.Errorf("got %v and %s", got, v.Verdict)
+	}
+}
+
+// a run of BenchmarkX/y alone starts BenchmarkX and reports no other case of it
+func TestSmallSetChecksBaseDeclaration(t *testing.T) {
+	const started = "echo BenchmarkX"
+	for _, c := range []struct {
+		declared         bool
+		base, name, want string
+	}{
+		{false, ":", "BenchmarkX", stateNew},
+		{true, ":", "BenchmarkX", stateMissing},
+		{true, started, "BenchmarkX", stateMissing},
+		{true, ":", "BenchmarkX/y", stateMissing},
+		{true, started, "BenchmarkX/y", stateNew},
+		{true, started + "\nexit 0", "BenchmarkX/y", stateMissing},
+	} {
+		p := scriptedRuns(t, c.base, strings.Replace(goodResult, "BenchmarkX", c.name, 1))
+		if c.declared {
+			if err := os.WriteFile(filepath.Join(p.base.src.dir, "p", "p_test.go"), []byte(oneBenchmark("p", "BenchmarkX", "Work(1)")), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cases, err := p.collectPackage("p", []string{c.name}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cases) != 1 || cases[0].State != c.want {
+			t.Errorf("%+v: got %v", c, statesOf(samplesOf(cases...)))
+		}
+	}
+}
+
+func TestSmallSetKeepsGroupWhoseSetupFailsAtTheBase(t *testing.T) {
+	p := jointRuns(t, groupStart+groupFail, groupStart+groupY+groupZ, groupY+groupZ)
+	cases, err := p.collectPackage("p", []string{"BenchmarkA/x.1/y+1", "BenchmarkA/x.1/z(2)"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := samplesOf(cases...)
+	want := map[caseName]string{
+		{"p", "BenchmarkA/x.1"}:      "failed at base, small set",
+		{"p", "BenchmarkA/x.1/y+1"}:  "failed at base, small set",
+		{"p", "BenchmarkA/x.1/z(2)"}: "failed at base, small set",
+	}
+	if got, v := statesOf(s), verdictOf(t, s); !maps.Equal(got, want) || v.Verdict != verdictWarning {
+		t.Errorf("got %v and %s, want %v and %s", got, v.Verdict, want, verdictWarning)
+	}
+	checkGroupCalls(t, p.base, patternYZ+" 1x 1")
+	checkGroupCalls(t, p.head, patternYZ+" 1x 1", patternYZ+" 37ms 1", patternY+" 37ms 1", patternZ+" 37ms 1")
+}
+
+func TestNewSubcaseUnderReportedBenchmark(t *testing.T) {
+	base := `package p
+
+import "testing"
+
+func work(b *testing.B) {
+	for b.Loop() {
+		Work(1)
+	}
+}
+
+func BenchmarkX(b *testing.B) {
+	b.Run("old", work)
+}
+`
+	head := strings.Replace(base, `b.Run("old", work)`, `b.Run("old", work)
+	b.Run("new", work)`, 1)
+	p := packagePlan(t, base, head, io.Discard)
+	added := caseName{"p", "BenchmarkX/new"}
+	p.small = []caseName{added}
+	for set, want := range map[string]string{"full": "new at head, full set", "small": "new at head, small set"} {
+		p.set = set
+		if s, v := comparison(t, p); statesOf(s)[added] != want || exitCode(v.Verdict) != 0 {
+			t.Errorf("%s: got %v and %s, want %s", set, statesOf(s), v.Verdict, want)
+		}
+	}
+}
+
+func TestUnreadableOutputIsMissingEvidence(t *testing.T) {
+	for _, c := range []struct{ base, head, state string }{
+		{badResult, goodResult, stateMissing},
+		{goodResult, badResult, stateMissing},
+		{"exit 1", "exit 0", stateMissing},
+		{"exit 1", skipResult, stateSkipped},
+		{"exit 1", badResult, stateMissing},
+		{"exit 1", `printf 'BenchmarkX\t10\t0 ns/op\n'`, stateNoTime},
+		{goodResult, strings.Replace(goodResult, "10", "11", 1), stateMissing},
+		{goodResult, `echo '--- FAIL: BenchmarkX'`, stateFailedAtHead},
+		{goodResult, badResult + "\necho '--- FAIL: BenchmarkX'", stateFailedAtHead},
+		{goodResult, `printf 'BenchmarkX\t10\t100 ns/op\n'`, stateMissing},
+		{`if [ "$3" = -test.benchtime=10x ]; then printf 'BenchmarkX\t11\t100 ns/op\t0 allocs/op\n'; else ` + goodResult + `; fi`, goodResult, stateMissing},
+	} {
+		p := scriptedRuns(t, c.base, c.head)
+		x := Case{caseName: caseName{"p", "BenchmarkX"}, Selected: "affected"}
+		p.measure(&x)
+		v := verdictOf(t, samplesOf(x))
+		want := 2
+		if c.state == stateFailedAtHead {
+			want = 1
+		}
+		if x.State != c.state || exitCode(v.Verdict) != want {
+			t.Errorf("%q and %q gave %s and %s, want %s and exit %d", c.base, c.head, x.State, v.Verdict, c.state, want)
+		}
+	}
+}
+
+func TestProbeFailureBeforeExclusions(t *testing.T) {
+	for _, c := range []struct{ base, head, state, verdict string }{
+		{"exit 1", skipResult, stateFailedAtBase, verdictWarning},
+		{skipResult, "exit 1", stateFailedAtHead, verdictFail},
+		{badResult, goodResult, stateMissing, verdictIncomplete},
+		{goodResult, badResult, stateMissing, verdictIncomplete},
+	} {
+		p := scriptedRuns(t, c.base, c.head)
+		p.rootOnly = map[caseName]bool{{"p", "BenchmarkX"}: true}
+		cases, err := p.collectPackage("p", []string{"BenchmarkX"}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := verdictOf(t, samplesOf(cases...)); cases[0].State != c.state || v.Verdict != c.verdict {
+			t.Errorf("%q and %q gave %s and %s, want %s and %s", c.base, c.head, cases[0].State, v.Verdict, c.state, c.verdict)
+		}
+	}
+}
+
+func TestSameBinaryFailureWarnsWithoutHeadProbe(t *testing.T) {
+	p := scriptedRuns(t, "exit 1", "echo ran > probe")
+	p.head.digests = p.base.digests
+	cases, err := p.collectPackage("p", []string{"BenchmarkX"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(p.head.src.dir, "p", "probe")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the head probe ran or could not be checked: %v", err)
+	}
+	s := samplesOf(cases...)
+	v := verdictOf(t, s)
+	body := render(s, v, "", 0, false)
+	if v.Verdict != verdictWarning || exitCode(v.Verdict) != 0 || !strings.Contains(body,
+		"`p` `BenchmarkX` fails with the same binary at both revisions (base `"+short(baseCommit)+"`, head `"+short(headCommit)+"`)") {
+		t.Errorf("got %s\n%s", v.Verdict, body)
+	}
+}
+
+func TestHeadRunsPastProbeWithoutComparison(t *testing.T) {
+	const late = `package p
+
+import "testing"
+
+func BenchmarkLate(b *testing.B) {
+	if b.N > 1 {
+		b.Fatal("past the probe")
+	}
+}
+`
+	for _, c := range []struct{ base, state string }{
+		{oneBenchmark("p", "BenchmarkLate", "Work(1)"), stateFailedAtHead},
+		{oneBenchmark("p", "BenchmarkOther", "Work(1)"), stateFailedAtHead},
+		{strings.Replace(late, "b.N > 1", "b.N >= 1", 1), stateFailedAtBoth},
+	} {
+		s, v := comparePackage(t, c.base, late, nil)
+		if got := statesOf(s)[caseName{"p", "BenchmarkLate"}]; got != c.state+", full set" || exitCode(v.Verdict) != 1 {
+			t.Errorf("got %s and %s, want %s and failure", got, v.Verdict, c.state)
+		}
+	}
+}
+
+func TestHeadCheckNeedsAValidSample(t *testing.T) {
+	for _, c := range []struct{ script, state string }{
+		{badResult, stateMissing}, {"exit 0", stateMissing}, {skipResult, stateSkipped}, {goodResult, stateFailedAtBase},
+		{`printf 'BenchmarkX\t10\t100 ns/op\n'`, stateMissing},
+	} {
+		p := scriptedRuns(t, "exit 1", `if [ "$3" = -test.benchtime=1x ]; then `+goodResult+`; else `+c.script+`; fi`)
+		cases, err := p.collectPackage("p", []string{"BenchmarkX"}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cases[0].State != c.state {
+			t.Errorf("%q gave %s, want %s", c.script, cases[0].State, c.state)
+		}
+	}
+}
+
+func TestStoppedCaseKeepsCompletePairs(t *testing.T) {
+	base := `if [ "$3" = -test.benchtime=10x ]; then
+    echo x >> samples
+    if [ "$(wc -l < samples)" -eq 10 ]; then exit 1; fi
+fi
+` + goodResult
+	for _, allocs := range []int{0, 1} {
+		p := scriptedRuns(t, base, fmt.Sprintf(`printf 'BenchmarkX\t10\t200 ns/op\t%d allocs/op\n'`, allocs))
+		x := Case{caseName: caseName{"p", "BenchmarkX"}, Selected: "affected"}
+		p.measure(&x)
+		text, err := json.Marshal(samplesOf(x))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := decodeSamples(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := verdictOf(t, s)
+		body := render(s, v, "", 0, false)
+		if x.State != stateFailedAtBase || len(x.Base) != 9 || len(x.Head) != 9 || x.Iterations != 10 ||
+			v.Compared != 0 || v.Cases[0].Time != nil || exitCode(v.Verdict) != allocs ||
+			!strings.Contains(body, "9 completed pairs") || strings.Contains(body, "1 with a new allocation") != (allocs == 1) ||
+			strings.Contains(body, "A new allocation on a path whose base allocates nothing fails.") != (allocs == 1) {
+			t.Errorf("%d allocs/op, %d base and %d head samples, %s\n%s", allocs, len(x.Base), len(x.Head), x.State, body)
+		}
 	}
 }
 
