@@ -816,6 +816,11 @@ type Reconciler struct {
 	ending  sync.Mutex
 	ended   bool
 	judging bool
+	// failed is made as Run begins its last withdrawal for a failed mesh and closed as it ends, nil in any other Run, and left
+	// is then what a disable too late for that withdrawal answers with, nil where it left no switch and failed nothing
+	// ending guards failed, and its close publishes left
+	failed chan struct{}
+	left   error
 
 	// liveness holds back the routes that would carry this machine's own
 	// traffic until the mesh has proved it can carry them. Only the reconcile
@@ -1191,8 +1196,10 @@ func (r *Reconciler) DerivedRules() []DumpedRule {
 	return out
 }
 
-// SetEnabled waits only for a sourced enable, which preserves the previous
-// stop's hold policy unless the loop claims success.
+// SetEnabled waits for a sourced enable, which preserves the previous
+// stop's hold policy unless the loop claims success, and for the last
+// withdrawal of a failed mesh, where a disable answers with an error unless
+// that withdrawal took the kill switch and failed nothing (leftBehind).
 // The client serializes SetEnabled and DropHold under one lock.
 func (r *Reconciler) SetEnabled(ctx context.Context, on bool) error {
 	if !on || r.Table().Sourced == nil {
@@ -1201,7 +1208,10 @@ func (r *Reconciler) SetEnabled(ctx context.Context, on bool) error {
 		}
 		r.enabled.Store(on)
 		r.wakeLoop()
-		return nil
+		if on {
+			return nil
+		}
+		return r.leftBehind(ctx)
 	}
 	select {
 	case <-r.firstPass:
@@ -1236,6 +1246,27 @@ func (r *Reconciler) SetEnabled(ctx context.Context, on bool) error {
 		default:
 			return ErrStopping
 		}
+	}
+}
+
+// leftBehind is nil unless a failed mesh ended Run, whose last withdrawal it
+// then waits for. The caller has stored its disable, which that withdrawal
+// either read and followed or read too late, and left says which.
+func (r *Reconciler) leftBehind(ctx context.Context) error {
+	r.ending.Lock()
+	failed := r.failed
+	r.ending.Unlock()
+	if failed == nil {
+		return nil
+	}
+	select {
+	case <-failed:
+		if r.left == nil {
+			return nil
+		}
+		return fmt.Errorf("kernel: this node is stopping after a failure: %w", r.left)
+	case <-ctx.Done():
+		return fmt.Errorf("kernel: this node is stopping after a failure and its kill switch may still stand: %w", context.Cause(ctx))
 	}
 }
 
@@ -1809,8 +1840,12 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	// cannot be restored before withdrawal. Until an enable succeeds,
 	// DropHold requires stops to withdraw the down set without restoring
 	// or retiring standing protection.
+	cause := context.Cause(ctx)
 	r.ending.Lock()
 	r.ended = true
+	if errors.Is(cause, ErrMeshFailed) {
+		r.failed = make(chan struct{})
+	}
 	r.ending.Unlock()
 	close(r.finished)
 	if r.activeReload != nil {
@@ -1825,14 +1860,18 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	} else {
 		r.adopt()
 	}
-	cause := context.Cause(ctx)
 	var withdrawErr error
 	if r.holdOwed {
 		withdrawErr = r.holdStopped(cause)
 	} else {
 		withdrawErr = r.withdraw(cause)
 	}
-	return errors.Join(withdrawErr, r.mendDownSet(cause), r.plat.Close())
+	err := errors.Join(withdrawErr, r.mendDownSet(cause), r.plat.Close())
+	if r.failed != nil {
+		r.left = errors.Join(r.left, err)
+		close(r.failed)
+	}
+	return err
 }
 
 // Close closes the netlink sockets and the monitors of a reconciler whose Run
@@ -3246,9 +3285,10 @@ var errStopped = errors.New("stopped over the control socket")
 
 // withdraw removes what this reconciler holds for a stop of cause: every route
 // still carrying its marker, every address it added itself, and the kill
-// switch, whoever wrote it, but where cause is ErrMeshFailed and the
-// capability in force asks for the switch, which it leaves, listing it only
-// to say in a warning whether one is there.
+// switch, whoever wrote it, but where cause is ErrMeshFailed, the capability
+// in force asks for the switch and nobody disabled the reconciler, which a down
+// does too. That switch it leaves, listing it only to say in a warning, and in
+// left, whether one is there.
 // Routes are read back rather than remembered, so routes an earlier crashed
 // instance left behind go with them.
 //
@@ -3337,13 +3377,15 @@ func (r *Reconciler) withdraw(cause error) error {
 	// the switch goes after the rules and the routes, so it holds the host's traffic while they go
 	if sw := r.sw; sw != nil && !r.fallbackClear {
 		where := sw.form().where
-		if errors.Is(cause, ErrMeshFailed) && r.table.writesFallback() {
+		if errors.Is(cause, ErrMeshFailed) && r.table.writesFallback() && r.enabled.Load() {
 			// the listing words the warning alone, so one that fails deletes nothing
 			switch held, err := sw.holdsFallback(); {
 			case err != nil:
 				slog.Warn("kernel is leaving any kill switch there after the mesh failed, which it could not list", "where", where, "state", r.fallbackState, "err", err)
+				r.left = fmt.Errorf("its kill switch may still stand, %s, which could not be listed: %w", where, err)
 			case held:
 				slog.Warn("kernel is leaving its kill switch after the mesh failed", "where", where, "state", r.fallbackState)
+				r.left = fmt.Errorf("its kill switch still stands, %s", where)
 			default:
 				slog.Warn("kernel found no kill switch to leave after the mesh failed, so the host's traffic leaves by its routes", "where", where, "state", r.fallbackState)
 			}

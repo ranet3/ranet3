@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-12-21
+updated: 2026-12-22
 order: 40
 ---
 
@@ -430,7 +430,9 @@ A Linux exit can leave its stopped rules. The antispoof filter's chains follow
 the shutdown and the table in force asks for
 [the kill switch](routing.md#the-kill-switch-on-linux), the reconciler leaves
 any existing switch in place, its chains on Linux or
-[its rejects](routing.md#the-kill-switch-on-macos) on macOS. An earlier ordinary
+[its rejects](routing.md#the-kill-switch-on-macos) on macOS, unless a
+`ranet3 down` or `ranet3 disable reconciler` was accepted before it withdraws,
+as [routing](routing.md#the-kill-switch-on-linux) gives. An earlier ordinary
 stop can remove the switch.
 
 If the tun hands over a frame the daemon cannot read as packets, the failure

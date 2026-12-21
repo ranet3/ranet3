@@ -21,6 +21,8 @@ type Reconciler struct {
 	Status func() control.KernelStatus
 	// Enable starts or stops the reconciler. Cancellation can withdraw a
 	// pending or taken sourced start. A claimed answer wins over cancellation.
+	// A stop too late for the last withdrawal of a failed mesh answers with
+	// what that left.
 	Enable func(context.Context, bool) error
 	// DropHold has its next stop, the operator's, take the down set a down leaves
 	DropHold func()

@@ -892,6 +892,26 @@ func TestRunDialsNothingOnceTheStopHasBegun(t *testing.T) {
 	}
 }
 
+// a down that comes too late for the stop of a failed mesh answers with what the reconciler says that stop left, keeps its
+// flag, and says so again when repeated, and so does a disable
+func TestDownBehindAFailedMeshAnswersWithWhatItsStopLeft(t *testing.T) {
+	c, _, _ := downable(t, t.TempDir())
+	left := errors.New("the kill switch still stands")
+	c.SetReconciler(Reconciler{Enable: func(context.Context, bool) error { return left }, DropHold: func() {}})
+	c.MarkStopping()
+	for _, which := range []string{"a down", "a second down"} {
+		if result, err := c.Down(context.Background()); !errors.Is(err, left) || result.Detail != "" {
+			t.Errorf("%s answered %+v and %v, want %v", which, result, err, left)
+		}
+		if _, err := os.Stat(flagOf(c)); err != nil {
+			t.Errorf("%s left no flag for the next start: %v", which, err)
+		}
+	}
+	if _, err := c.SetSubsystem(context.Background(), control.SubsystemReconciler, false); !errors.Is(err, left) {
+		t.Errorf("a disable answered %v, want %v", err, left)
+	}
+}
+
 // a disable of a reconciler already stopped hands it the stop again, which wakes it for a pass at once, so a withdrawal it
 // still owes need not wait out its retry
 func TestRepeatedDisableHandsTheReconcilerItsStopAgain(t *testing.T) {
