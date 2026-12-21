@@ -95,7 +95,8 @@ const (
 var ErrUnsupported = errors.New("kernel: unsupported on this platform")
 
 // ErrMeshFailed is the cause a daemon cancels Run's context with once the
-// mesh's tun is gone, for which withdraw can leave the kill switch
+// mesh's tun is gone or the node stopped itself, for which withdraw can leave
+// the kill switch
 var ErrMeshFailed = errors.New("kernel: the mesh failed")
 
 // errRouteSkipped distinguishes a route that was deliberately not installed
