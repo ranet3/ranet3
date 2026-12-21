@@ -1357,14 +1357,17 @@ func TestRollbackThatFailedStaysInTheOutcomeOnceTheTableBeforeIsBack(t *testing.
 		old.Overlay = overlayOf("192.0.2.0/24")
 		border = &borderRecord{border: *old.Border()}
 		c.SetBorder(border)
-		// the device refuses the reload's MTU, and from then on the filter refuses the configuration before
-		c.Mesh = netstack.NewOnDeviceWithMTU(&routeTun{}, func(string, int) error {
-			border.mu.Lock()
-			border.refusal = stuck
-			border.mu.Unlock()
-			return refused
-		})
+		// the device refuses the reload's MTU, and the filter refuses each request from the table before on
+		c.Mesh = netstack.NewOnDeviceWithMTU(&routeTun{}, func(string, int) error { return refused })
 		t.Cleanup(c.Mesh.Close)
+		c.SetReconciler(Reconciler{Table: func(table kernel.Table, overlay []schema.Prefix, announced []netip.Prefix) (<-chan error, error) {
+			if reconciler.handed() == 1 {
+				border.mu.Lock()
+				border.refusal = stuck
+				border.mu.Unlock()
+			}
+			return reconciler.setTable(table, overlay, announced)
+		}, Enable: func(context.Context, bool) error { return nil }, DropHold: func() {}})
 		next.Overlay = overlayOf("192.0.2.0/24", "198.51.100.0/24")
 		next.Link.MTU = 2000
 		reconciler.answers = append(reconciler.answers, back)
@@ -1464,7 +1467,7 @@ func TestReloadsWaitForTheTableBeforeHasWhatItsFirstWaitLeft(t *testing.T) {
 	c, path, reconciler, _ := reloadOf(t, func(old *config.Config) { old.Cap.Table = &kernel.Table{} })
 	old := c.config()
 	old.Overlay = overlayOf("192.0.2.0/24")
-	border := &borderRecord{border: *old.Border(), refusal: filter}
+	border := &borderRecord{border: *old.Border()}
 	c.SetBorder(border)
 	next := *old
 	next.Cap.Table = &kernel.Table{Reconcile: schema.Duration(time.Minute)}
@@ -1480,6 +1483,12 @@ func TestReloadsWaitForTheTableBeforeHasWhatItsFirstWaitLeft(t *testing.T) {
 		return budget, func() {}
 	}
 	c.SetReconciler(Reconciler{Table: func(table kernel.Table, overlay []schema.Prefix, announced []netip.Prefix) (<-chan error, error) {
+		if reconciler.handed() == 0 {
+			// the filter refuses from the reload's table on
+			border.mu.Lock()
+			border.refusal = filter
+			border.mu.Unlock()
+		}
 		if reconciler.handed() == 1 {
 			// the budget ends as the table before is handed back
 			end(errPassWait)

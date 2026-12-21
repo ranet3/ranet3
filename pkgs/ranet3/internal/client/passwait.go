@@ -130,6 +130,12 @@ type reloadRun struct {
 	tun        tunPlan
 	// retabled says the reconciler took the reload's cap.table, which a later refusal hands back
 	retabled bool
+	// judged says the reconciler owed the reload's cap.table an answer and accepted it, behind which the antispoof filter
+	// lets go of every overlay but its own and Client.tableApart ends
+	judged bool
+	// border keeps the filter state between the request ahead of the table
+	// and the one behind it
+	border borderLeg
 	// behindStop says what is left of the reload began once the daemon's stop had, so it leaves the dialers to the stop
 	behindStop bool
 	// back carries the reconciler's answer to the cap.table before, which a refusal handed back and the reload's wait did not see
@@ -164,12 +170,27 @@ func (run *reloadRun) emit(bus *events.Bus, err error) {
 	bus.Emit("daemon.reload", "", attrs...)
 }
 
-// refuseTable ends run at a cap.table the reconciler refused
-func (c *Client) refuseTable(run *reloadRun) {
+// refuseTable ends run at a cap.table the reconciler refused with err, and puts the antispoof filter back as the reload
+// found it. Where the reconciler could not restore from the refusal, the filter stays inside every overlay. That and a
+// filter that does not go back each set Client.tableApart and keep the reload in the status.
+// c.reloadMu is held
+func (c *Client) refuseTable(run *reloadRun, err error) error {
+	switch {
+	case errors.Is(err, kernel.ErrUnrestored):
+		c.tableApart = true
+		c.keepRefused(run, err)
+	case run.border.across:
+		if borderErr := c.applyBorder(run.border.back); borderErr != nil {
+			err = c.stopUnread(errors.Join(err, fmt.Errorf("config: restore after reload failure: %w", borderErr)))
+			c.tableApart = true
+			c.keepRefused(run, err)
+		}
+	}
 	run.stage = "retable"
 	run.result.ApplyFailure(run.stage)
 	c.refusedTrust(run.result)
 	emitTrustEvents(c.events, run.result)
+	return err
 }
 
 // hold leaves the proposed table pending when the wait ends without taking the answer.
@@ -239,14 +260,14 @@ func (c *Client) conclude(held *pendingReload, judged bool, err error) {
 			err = errors.Join(err, answer)
 		}
 	case err != nil:
-		c.refuseTable(run)
+		err = c.refuseTable(run, err)
 	default:
 		// Shutdown cannot cancel the remaining reload steps after confirmation.
 		if c.stopBegun.Load() {
 			c.sessions.hurry()
 			run.behindStop = true
 		}
-		run.retabled = true
+		run.retabled, run.judged = true, true
 		err = c.finish(run)
 	}
 	run.emit(c.events, err)
@@ -279,16 +300,17 @@ func (c *Client) endPending() <-chan struct{} {
 
 // retableBack requires reloadMu. Restoration shares the original wait
 // budget. If the answer is unread, run.back passes the channel to owed.
-func (c *Client) retableBack(run *reloadRun) error {
+// judged says the reconciler owed the table an answer and accepted it.
+func (c *Client) retableBack(run *reloadRun) (judged bool, err error) {
 	answer, err := c.retable(run.cfg, run.oldView.cfg)
 	if err != nil || answer == nil {
-		return err
+		return false, err
 	}
 	left, err := awaitPass(run.wait, answer)
 	if left {
 		run.back = answer
 	}
-	return err
+	return !left && err == nil, err
 }
 
 // owed returns the refusal immediately even when restoration is pending.
@@ -305,7 +327,20 @@ func (c *Client) owed(run *reloadRun, refusal error) error {
 	return errors.Join(refusal, errors.New("config: the daemon has not recorded a result for restoring the previous cap.table"))
 }
 
-// settle ends the pending reload run with err as its outcome, which the status keeps until the next reload starts
+// keepRefused has the status show run as refused with err, for a reload whose
+// way back failed: the node then serves a file that the reconciler's table,
+// the antispoof filter or the tun may not be of. It records nothing where that
+// is no end yet: owed shows a way back left pending next, and the worker of a
+// pending reload records the end itself.
+// c.reloadMu is held
+func (c *Client) keepRefused(run *reloadRun, err error) {
+	if c.pending != nil || run.back != nil {
+		return
+	}
+	c.lateReload.Store(&control.ReloadStatus{Path: run.path, Since: run.asked, State: control.ReloadRefused, At: time.Now().UTC(), Error: err.Error()})
+}
+
+// settle ends the pending reload run with err as its outcome, which the status keeps as Client.lateReload gives
 // c.reloadMu is held
 func (c *Client) settle(run *reloadRun, err error) {
 	c.pending = nil

@@ -591,7 +591,8 @@ func TestWaitForYieldOutwaitsALateCaller(t *testing.T) {
 	})(t)
 }
 
-// a stop waits for the verb it finds under way, closes the sessions left and waits for a dial canceled in its IKE_AUTH, all inside the 15 seconds the service units gave before they gave 30
+// these cases cover at most one filter request per reload
+// the stop waits for the verb it finds under way, closes the sessions left and waits for a dial canceled in its IKE_AUTH, all inside earlierStop
 // behind a verb it closes them at the grace alone, and with nobody before it, it waits for a next send the cap holds
 // each session has a liveness check its quiet peer leaves unanswered, the first's next send the latest the cap holds as the verb begins, and the second's check starts up to 14 seconds after the first's, so its next send falls at any point of the stop
 // the userspace exit's wait for its handshakes begins at the signal, beside all of it

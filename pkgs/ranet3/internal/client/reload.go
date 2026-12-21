@@ -100,7 +100,9 @@ func (c *Client) reloadFrom(path string, origin TrustOrigin, asked time.Time) (e
 	}
 	defer done()
 	run.wait = wait
-	c.lateReload.Store(nil)
+	if !c.tableApart {
+		c.lateReload.Store(nil)
+	}
 	oldView := c.serving.Load()
 	old := oldView.cfg
 	cfg, err := config.Load(path)
@@ -151,8 +153,21 @@ func (c *Client) reloadFrom(path string, origin TrustOrigin, asked time.Time) (e
 		return fmt.Errorf("trust: reload refused: %s: %s", result.Row, result.Failure)
 	}
 	run.oldView, run.cfg, run.result, run.validation, run.tun = oldView, cfg, result, validation, tun
+	moved := !sameTable(old, cfg) || cfg.Cap.Table != nil && (!sameOverlay(old, cfg) || !sameExit(old, cfg) || !sameExitMode(old, cfg) || !sameExitPath(old, cfg) || cfg.Cap.Table.Sourced != nil && !sameSourcedInputs(old, cfg))
+	// The filter takes its request ahead of the table here and the one behind
+	// it in finish, which a reload left pending reaches only with the
+	// reconciler's answer.
+	leg, moved, err := c.borderAhead(old, cfg, moved)
+	run.border = leg
+	if err != nil {
+		run.stage = "reborder"
+		result.ApplyFailure(run.stage)
+		c.refusedTrust(result)
+		emitTrustEvents(c.events, result)
+		return c.stopUnread(err)
+	}
 	// Ordinary acceptance can leave the table queued for adoption.
-	if !sameTable(old, cfg) || cfg.Cap.Table != nil && (!sameOverlay(old, cfg) || !sameExit(old, cfg) || !sameExitMode(old, cfg) || !sameExitPath(old, cfg) || cfg.Cap.Table.Sourced != nil && !sameSourcedInputs(old, cfg)) {
+	if moved {
 		answer, err := c.retable(old, cfg)
 		if err == nil && answer != nil {
 			var left bool
@@ -160,10 +175,10 @@ func (c *Client) reloadFrom(path string, origin TrustOrigin, asked time.Time) (e
 				c.hold(run, answer)
 				return fmt.Errorf("config: %w, since %w", errReloadPending, context.Cause(wait))
 			}
+			run.judged = err == nil
 		}
 		if err != nil {
-			c.refuseTable(run)
-			return err
+			return c.refuseTable(run, err)
 		}
 		run.retabled = true
 	}
@@ -179,24 +194,20 @@ func (c *Client) finish(run *reloadRun) error {
 	if held == nil {
 		held = result.Held
 	}
-	border := c.border.Load()
-	var beforeBorder egress.Border
-	if border != nil {
-		beforeBorder = (*border).Capability()
-	}
-	if err := c.reborder(old, cfg); err != nil {
+	if err := c.borderBehind(run.border, old, cfg, run.judged); err != nil {
+		// A request the filter refused before it took it puts the table back
+		// and, once the reconciler has answered for that, the filter. One it
+		// took and the host did not read back moves the table no further.
 		var restoreErr error
-		if run.retabled {
-			restoreErr = c.retableBack(run)
+		if run.retabled && !errors.Is(err, errUnread) {
+			if restoreErr = c.putBack(run.border, run); restoreErr != nil {
+				err = errors.Join(err, fmt.Errorf("config: restore after reload failure: %w", restoreErr))
+			}
+			c.tableApart = c.tableApart || restoreErr != nil || run.back != nil
 		}
-		if border != nil && !reflect.DeepEqual((*border).Capability(), beforeBorder) {
-			// A failed readback can leave the old, wider host rules in effect.
-			// Keep the new request for retries, but stop serving the mesh.
-			err = fmt.Errorf("config: antispoof readback failed, node stopped: %w", err)
-			restoreErr = errors.Join(restoreErr, c.Close())
-		}
+		err = c.stopUnread(err)
 		if restoreErr != nil {
-			err = errors.Join(err, fmt.Errorf("config: restore after reload failure: %w", restoreErr))
+			c.keepRefused(run, err)
 		}
 		run.stage = "reborder"
 		result.ApplyFailure(run.stage)
@@ -204,6 +215,7 @@ func (c *Client) finish(run *reloadRun) error {
 		emitTrustEvents(c.events, result)
 		return c.owed(run, err)
 	}
+	c.rejoin(run.judged)
 	// a peer the trust document cannot support is skipped rather than refused
 	// or one stale entry would block every later reload
 	peers := effectivePeers(cfg, x)
@@ -223,16 +235,11 @@ func (c *Client) finish(run *reloadRun) error {
 				}
 			}
 			c.Mesh.SetSteering(previousSteering)
-			if border != nil && !reflect.DeepEqual((*border).Capability(), beforeBorder) {
-				borderErr := (*border).SetConfig(beforeBorder)
-				if borderErr == nil && !reflect.DeepEqual((*border).Capability(), beforeBorder) {
-					borderErr = errors.New("the old antispoof configuration did not read back")
-				}
-				restoreErr = errors.Join(restoreErr, borderErr)
+			back := c.wayBack(run)
+			if back != nil {
+				restoreErr = errors.Join(restoreErr, c.stopUnread(back))
 			}
-			if run.retabled {
-				restoreErr = errors.Join(restoreErr, c.retableBack(run))
-			}
+			c.tableApart = c.tableApart || run.retabled && (back != nil || run.back != nil)
 			run.tunMTU = c.Mesh.MTU()
 			run.stage = "tun mtu"
 			result.ApplyFailure(run.stage)
@@ -240,6 +247,7 @@ func (c *Client) finish(run *reloadRun) error {
 			emitTrustEvents(c.events, result)
 			if restoreErr != nil {
 				mtuErr = fmt.Errorf("config: reload failed and the old policy could not be restored: %w", errors.Join(mtuErr, restoreErr))
+				c.keepRefused(run, mtuErr)
 			}
 			return c.owed(run, mtuErr)
 		}
@@ -581,17 +589,189 @@ func reloadable(old, next *config.Config) error {
 	return sameMeshSources(old, next)
 }
 
-// reborder hands the running antispoof filter the overlay, the exemptions and
-// this node's own prefixes next carries, where any of them moved, before
-// anything is stored. The loader ran every check SetConfig runs.
-func (c *Client) reborder(old, next *config.Config) error {
+// errUnread is in the failure of a request the antispoof filter took and the
+// host did not read back, which stops the node
+var errUnread = errors.New("config: antispoof readback failed, node stopped")
+
+// stopUnread stops the node where err holds errUnread, since the mesh would
+// serve under a host policy nothing read back. The filter keeps the request
+// for retries.
+func (c *Client) stopUnread(err error) error {
+	if !errors.Is(err, errUnread) {
+		return err
+	}
+	if closeErr := c.Close(); closeErr != nil {
+		return errors.Join(err, fmt.Errorf("config: restore after reload failure: %w", closeErr))
+	}
+	return err
+}
+
+// borderLeg keeps the antispoof filter's state across a table change.
+// The reconciler may answer between the filter request ahead of the
+// table and the request behind it
+type borderLeg struct {
+	// back is the filter's configuration as the move found it, which a table
+	// the reconciler refused and restored from puts back
+	back egress.Border
+	// held is each overlay the filter was found holding where the
+	// reconciler's table was apart from the served file's (Client.tableApart)
+	held [][]schema.Prefix
+	// across says the host read back a request the filter took ahead of the
+	// table
+	across bool
+}
+
+// borderAhead is the antispoof filter's request ahead of a table that moves
+// from one configuration to another, where moved says the files move it.
+//
+// Where the overlay moves with the table, the filter holds both overlays
+// (egress.Border.Toward) from before the reconciler is handed the table until
+// it has confirmed it, so neither table routes a destination the none sets hold
+// as another node's. A table the reconciler owes no answer has the filter hold
+// both until the hand-over alone, which the pass that adopts the table can
+// follow. Where an earlier reload left the reconciler's table apart from the
+// served file's (Client.tableApart), the reconciler is handed to's table
+// whatever the files say, which hand reports, the filter keeps every overlay it
+// was found holding, and borderBehind lets go of them only behind a table the
+// reconciler judged and accepted.
+func (c *Client) borderAhead(from, to *config.Config, moved bool) (leg borderLeg, hand bool, err error) {
+	var found egress.Border
+	if f := c.border.Load(); f != nil {
+		found = (*f).Capability()
+	}
+	leg.back = found
+	if c.tableApart {
+		leg.held = found.Overlays()
+		moved = moved || c.reconcilerNow().Table != nil
+	} else if from.Border() != nil {
+		leg.back = *from.Border()
+	}
+	if !moved || c.reconcilerNow().Table == nil || from.Border() == nil {
+		return leg, moved, nil
+	}
+	both := from.Border().Across(slices.Concat(leg.held, [][]schema.Prefix{to.Overlay})...)
+	if len(both.Toward) == 0 || sameBorder(found, both) {
+		return leg, moved, nil
+	}
+	err = c.applyBorder(both)
+	leg.across = err == nil
+	return leg, moved, err
+}
+
+// borderBehind is the filter's request behind the table: to's policy, with
+// every overlay leg found held as well unless judged says the reconciler
+// judged to's table and accepted it. It asks nothing where the filter holds
+// what the request would ask for, nor where the files leave the filter as it
+// is and leg found the reconciler's table the served file's.
+func (c *Client) borderBehind(leg borderLeg, from, to *config.Config, judged bool) error {
 	f := c.border.Load()
-	if f == nil || next.Border() == nil || sameOverlay(old, next) && sameAntispoof(old, next) && sameOwnPrefixes(old, next) {
+	if f == nil || from.Border() == nil || to.Border() == nil {
+		return nil
+	}
+	last := *to.Border()
+	if len(leg.held) != 0 && !judged {
+		last = last.Across(slices.Concat(leg.held, [][]schema.Prefix{from.Overlay})...)
+	}
+	if sameBorder((*f).Capability(), last) || len(leg.held) == 0 && sameBorder(*from.Border(), *to.Border()) {
+		return nil
+	}
+	return c.applyBorder(last)
+}
+
+// wayBack starts restoring the served configuration. If the filter
+// request ahead of the old table fails, the reconciler keeps the new
+// table. Refusal before acceptance leaves the filter request unchanged.
+// If the host fails to confirm an accepted request, that request still
+// describes the desired policy and the node stops. When a table must
+// go back, putBack handles it and the following filter request.
+func (c *Client) wayBack(run *reloadRun) error {
+	served, left := run.oldView.cfg, run.cfg
+	leg, moved, err := c.borderAhead(left, served, run.retabled)
+	if err != nil {
+		return err
+	}
+	if !moved {
+		return c.borderBehind(leg, left, served, false)
+	}
+	return c.putBack(leg, run)
+}
+
+// putBack hands the reconciler the table of the file the node serves again and
+// has the filter follow, where leg says what the filter was found holding.
+// Behind a table the reconciler owed an answer and accepted inside the
+// reload's wait, the filter ends under the served file's policy alone, and
+// what an earlier reload left apart ends with it (rejoin). Behind one it owed
+// no answer, the filter keeps the overlays an earlier reload left it on. Where
+// the reconciler refused the table, could not restore from the refusal or has
+// yet to answer, the filter ends under the served file's rules inside every
+// overlay it held (holdUnder), whichever of the three it was.
+func (c *Client) putBack(leg borderLeg, run *reloadRun) error {
+	served := run.oldView.cfg
+	judged, err := c.retableBack(run)
+	if err != nil || run.back != nil {
+		return errors.Join(err, c.holdUnder(served))
+	}
+	if err := c.borderBehind(leg, run.cfg, served, judged); err != nil {
+		return err
+	}
+	c.rejoin(judged)
+	return nil
+}
+
+// rejoin ends what an earlier reload left apart (Client.tableApart) and its
+// record in the status, where judged says the reconciler owed the table last
+// handed to it an answer and accepted it. Its caller has had the filter let go
+// of every other overlay behind that table first. A reload still pending keeps
+// the record, which is its own.
+func (c *Client) rejoin(judged bool) {
+	if !judged || !c.tableApart {
+		return
+	}
+	c.tableApart = false
+	if c.pending == nil {
+		c.lateReload.Store(nil)
+	}
+}
+
+// holdUnder has the filter run the rules of served, the file the node serves,
+// with the none sets inside every overlay the filter holds, where a way back
+// that failed left it under the rules of the file a reload did not publish.
+func (c *Client) holdUnder(served *config.Config) error {
+	f := c.border.Load()
+	if f == nil || served.Border() == nil {
+		return nil
+	}
+	found := (*f).Capability()
+	held := served.Border().Across(found.Overlays()...)
+	if sameBorder(found, held) {
+		return nil
+	}
+	return c.applyBorder(held)
+}
+
+// applyBorder waits borderReloadTimeout at most for the running antispoof
+// filter to read border back, and does nothing where none runs. The loader ran
+// every check the filter runs, so a failure that leaves border in the filter
+// is the host not reading it back, which the error then holds as errUnread.
+func (c *Client) applyBorder(border egress.Border) error {
+	f := c.border.Load()
+	if f == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, borderReloadTimeout)
 	defer cancel()
-	return (*f).Apply(ctx, *next.Border())
+	err := (*f).Apply(ctx, border)
+	if err != nil && reflect.DeepEqual((*f).Capability(), border) {
+		return fmt.Errorf("%w: %w", errUnread, err)
+	}
+	return err
+}
+
+// sameBorder compares two configurations of the filter as it runs them, each list in any order
+func sameBorder(a, b egress.Border) bool {
+	return slices.EqualFunc(a.Normalized().Overlays(), b.Normalized().Overlays(), func(x, y []schema.Prefix) bool { return slices.Equal(x, y) }) &&
+		slices.Equal(a.Exemptions(), b.Exemptions()) &&
+		slices.Equal(sortedPrefixes(a.Own), sortedPrefixes(b.Own)) && slices.Equal(sortedPrefixes(a.Addresses), sortedPrefixes(b.Addresses))
 }
 
 // sameAntispoof compares cap.antispoof's exemptions as the filter runs them, in any order
@@ -603,17 +783,6 @@ func sameAntispoof(old, next *config.Config) bool {
 		return nil
 	}
 	return slices.Equal(exemptions(old), exemptions(next))
-}
-
-// sameOwnPrefixes compares what the exemptions take as this node's own, the ranges cap.route announces and the node's addresses, in any order
-func sameOwnPrefixes(old, next *config.Config) bool {
-	sorted := func(cfg *config.Config) ([]netip.Prefix, []netip.Prefix) {
-		ranges, addresses := cfg.OwnPrefixes()
-		return slices.SortedFunc(slices.Values(ranges), netip.Prefix.Compare), slices.SortedFunc(slices.Values(addresses), netip.Prefix.Compare)
-	}
-	oldRanges, oldAddresses := sorted(old)
-	nextRanges, nextAddresses := sorted(next)
-	return slices.Equal(oldRanges, nextRanges) && slices.Equal(oldAddresses, nextAddresses)
 }
 
 // sameOverlay compares the overlay as the filter runs it, in any order

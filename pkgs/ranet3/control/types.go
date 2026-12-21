@@ -308,8 +308,11 @@ type Status struct {
 	Disabled []Subsystem `json:"disabled,omitempty"`
 	// Down is present while somebody has taken this node off the mesh
 	Down *Down `json:"down,omitempty"`
-	// Reload is the reload the daemon keeps a record of past its answer, absent where it keeps none. It stays until the
-	// next reload starts.
+	// Reload is the reload the daemon keeps a record of past its answer, absent where it keeps none. The next reload ends
+	// it as it starts, unless a reload has left the reconciler's table or the antispoof filter apart from the file the
+	// node serves. It then stays until the reconciler confirms a later reload's table, or within that reload's wait the
+	// previous table it hands back, and the filter's request behind that table, where it needs one, has read back, or
+	// until a later reload records a state of its own in its place.
 	Reload *ReloadStatus `json:"reload,omitempty"`
 }
 
