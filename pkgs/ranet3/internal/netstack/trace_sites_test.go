@@ -187,6 +187,17 @@ var outcomeCases = func() []outcomeCase {
 		{"a read with an SRH", transitRoutingHeader, classified(withRouting(udp(6, transitOwn, transitFar, 100, false), 4)), read(TraceDrop, "routing_header")},
 		{"a read to this node's SID", transitOwnSID, classified(udpPacket(transitOwn[6], edgeOwnSID, 100, false)), read(TraceDrop, "sid")},
 		{"a read from the LAN to the internet", transitUnownedSource, classified(udp(4, edgeLAN, edgeInternet, 100, false)), read(TraceDrop, "unowned_source")},
+		{"read declined by the default exit", transitExitDeclined, func(t *testing.T) []TraceRecord {
+			m, feed := tracedLeaf(t)
+			src, dst := edgeAssigned[4], edgeInternet[4]
+			exit, verdict, match := m.Routes.Resolve(src, dst)
+			if verdict != RoutePeer || !match.Counted || exit == nil {
+				t.Fatalf("IPv4 default resolved to %p, verdict %v, match %+v", exit, verdict, match)
+			}
+			exit.SetMTU(tracedMTU)
+			m.SetSteering(m.Steering().WithRefusal())
+			return readTraced(m, feed, udpPacket(src, dst, 100, false))
+		}, with(read(TraceAnswer, "exit_declined"), func(r *TraceRecord) { r.Answer, r.Outcome = "prohibited", TraceSent })},
 		{"a read carrying a carried packet", transitNested, classified(encapsulated(transitOwn[6], edgeOtherSID, encapsulated(transitOwn[4], transitFar[4], udp(6, transitOwn, transitFar, 100, false)))), read(TraceDrop, "nested")},
 		{"a read to this node", transitLooped, classified(udp(4, transitOwn, edgeAssigned, 100, false)), with(read(TraceAnswer, "looped"), func(r *TraceRecord) { r.Answer, r.Outcome = "address_unreachable", TraceSent })},
 		{"a read to the base of a prefix of this node's own", transitLooped, func(t *testing.T) []TraceRecord {

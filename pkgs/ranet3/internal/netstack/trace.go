@@ -619,6 +619,15 @@ func (t *tracer) unroutedRead(m *Mesh, raw []byte, verdict Verdict, match Match,
 	t.record(site, raw)
 }
 
+// declinedRead records the refusal even when no error may answer raw
+//
+//go:noinline
+func (t *tracer) declinedRead(m *Mesh, raw []byte, verdict Verdict, match Match, src, dst netip.Addr) {
+	var draw answerDraw
+	fate := draw.met(m.answerDeclinedRead(raw, verdict, match, src, dst, draw.take))
+	t.record(readSite(TraceAnswer, transitExitDeclined).answered(answerProhibited, fate), raw)
+}
+
 // beyondScopeRead answers raw, a packet read off the tun from src, an IPv6 link-local address, to dst, as m.answerBeyondScopeRead does, and records it with the answer's fate
 //
 //go:noinline
