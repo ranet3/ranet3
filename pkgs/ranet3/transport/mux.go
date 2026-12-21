@@ -1373,9 +1373,17 @@ func SamePeer(a, b Endpoint) bool {
 // EndpointFor is endpoint as this mux sends to it
 // a mux NewMux made takes the address and port alone and leaves the source to the kernel
 // so a session this node dialed sends from whatever address this host holds now
+// one whose endpoint keeps its source keeps it toward every address of the peer, and stays at its endpoint for one of the other family
 func (m *Mux) EndpointFor(endpoint Endpoint) Endpoint {
 	if m.dialed {
 		return endpoint.withoutSource()
+	}
+	if p, kept := m.keeps(); kept {
+		held, err := m.hub.heldTo(p, endpoint)
+		if err != nil {
+			return m.Endpoint()
+		}
+		return held
 	}
 	return endpoint
 }
@@ -1403,11 +1411,19 @@ func (m *Mux) Endpoint() Endpoint {
 }
 
 // SendIKETo writes one IKE message to endpoint, which a closed mux refuses as it refuses every send
+// a mux that keeps its source answers from the address of this host the endpoint's message reached or not at all, as RFC 7296 section 2.11 has it for every answer
 func (m *Mux) SendIKETo(b []byte, endpoint Endpoint) error {
 	select {
 	case <-m.done:
 		return m.doneError()
 	default:
+	}
+	if _, kept := m.keeps(); kept {
+		held, err := m.hub.answerFrom(endpoint)
+		if err != nil {
+			return err
+		}
+		endpoint = held
 	}
 	out := make([]byte, nonESPMarkerLen+len(b))
 	copy(out[nonESPMarkerLen:], b)

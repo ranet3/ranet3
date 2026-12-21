@@ -223,3 +223,77 @@ func TestDarwinSendOfAPairLooksItsInterfaceUpOnce(t *testing.T) {
 		})
 	}
 }
+
+// an answer of a pair's mux to a message that reached another address of this host leaves from there or not at all, once the host lost that address too
+func TestDarwinAnswerOfAPairFallsBackToNoThirdSource(t *testing.T) {
+	for _, family := range loopbackFamilies {
+		t.Run(family.network, func(t *testing.T) {
+			hub, peer, dialed := pairHub(t, family.network, family.loopback)
+			remote := peer.LocalAddr().(*net.UDPAddr).AddrPort()
+			remote = netip.AddrPortFrom(remote.Addr().Unmap(), remote.Port())
+			mux, err := hub.NewMuxFrom(Pair{Local: netip.MustParseAddr(family.loopback), Remote: remote})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := mux.SendIKETo([]byte("gone"), pinnedEndpoint(remote, family.gone, 0)); !errors.Is(err, ErrSourceRefused) {
+				t.Errorf("an answer from %s, which no interface holds, answered %v, want %v", family.gone, err, ErrSourceRefused)
+			}
+			if err := dialed.SendIKE([]byte("dialed")); err != nil {
+				t.Fatal(err)
+			}
+			readFrom(t, peer, withMarker([]byte("dialed")))
+		})
+	}
+}
+
+// an answer of a pair's mux goes by the interface its request came in on, and is refused once another one holds the address the request reached, though the host still has it
+func TestDarwinAnswerOfAPairKeepsTheInterfaceItsRequestReached(t *testing.T) {
+	lo, err := net.InterfaceByName("lo0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range loopbackFamilies {
+		t.Run(family.network, func(t *testing.T) {
+			at, selection, holder := netip.MustParseAddr(family.loopback), newTestSelection(lo.Index), lo.Index
+			hub, remote, next := heldOn(t, family.network, at, selection, func() []int { return []int{holder} })
+			mux, err := hub.NewMuxFrom(Pair{Local: at, Interface: lo.Index, Remote: remote})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request, err := (&darwinSocket{ipv6: at.Is6()}).replyEndpoint(remote, receivedControl(at.Is6(), at, lo.Index))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := mux.SendIKETo([]byte("held"), request); err != nil {
+				t.Fatal(err)
+			}
+			next("held")
+			holder = lo.Index + 1
+			selection.move(lo.Index)
+			if err := mux.SendIKETo([]byte("moved"), request); !errors.Is(err, ErrSourceRefused) {
+				t.Errorf("an answer from %s to a request that came in on lo0, once another interface held it, answered %v, want %v", at, err, ErrSourceRefused)
+			}
+			if err := hub.SendIKETo([]byte("last"), &darwinEndpoint{addr: remote}); err != nil {
+				t.Fatal(err)
+			}
+			next("last")
+		})
+	}
+}
+
+// a mux of a pair keeps the interface it names toward every address of its peer
+func TestDarwinPairKeepsItsInterfaceWhereverThePeerMoves(t *testing.T) {
+	const named = 7
+	for _, addresses := range [][3]string{{"192.0.2.10", "192.0.2.20:4500", "192.0.2.21:4500"}, {"2001:db8::10", "[2001:db8::20]:4500", "[2001:db8::21]:4500"}} {
+		local, moved := netip.MustParseAddr(addresses[0]), netip.MustParseAddrPort(addresses[2])
+		bind := &darwinBind{selection: newTestSelection(named), readHeld: func() (map[netip.Addr][]int, error) { return map[netip.Addr][]int{local: {named + 1}}, nil }}
+		hub := &Hub{bind: bind}
+		mux := &Mux{hub: hub, endpoint: bind.keep(Pair{Local: local, Interface: named, Remote: netip.MustParseAddrPort(addresses[1])})}
+		if !mux.AdoptEndpoint(pinnedEndpoint(moved, local, named+1)) || mux.Endpoint().AddrPort() != moved {
+			t.Fatalf("the mux sends to %s, want %s", mux.Endpoint(), moved)
+		}
+		if _, err := bind.pinFor(mux.Endpoint().(*darwinEndpoint)); !errors.Is(err, ErrSourceRefused) {
+			t.Errorf("a send from %s, held by interface %d alone, to the moved peer of a pair on %d answered %v, want %v", local, named+1, named, err, ErrSourceRefused)
+		}
+	}
+}

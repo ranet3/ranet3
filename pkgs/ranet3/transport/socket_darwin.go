@@ -8,6 +8,7 @@ package transport
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -59,6 +60,10 @@ type darwinEndpoint struct {
 	index  int
 	// named is the interface the endpoint's Pair names, zero for none
 	named int
+	// reached is the interface the datagram this endpoint answers came in on, zero for none
+	// no send of the endpoint's names it, and an answer of a mux that keeps its source is held to it
+	// such an answer is refused as well where that interface never held the address the datagram reached, since no lookup tells this from an address that moved
+	reached int
 	// control names source, and fragmentingControl names it beside fragmentControl, both immutable and nil without a source
 	control, fragmentingControl []byte
 	pinFallback
@@ -135,6 +140,10 @@ func (b *darwinBind) keep(p Pair) Endpoint {
 	ep := pinnedEndpoint(p.Remote, p.Local, p.Interface)
 	ep.kept, ep.named = true, p.Interface
 	return ep
+}
+
+func (e *darwinEndpoint) keeps() (Pair, bool) {
+	return Pair{Local: e.source, Interface: cmp.Or(e.named, e.reached)}, e.kept
 }
 
 // pinControls are the control messages naming source and interface index, the second beside fragmentControl and nil for IPv4
@@ -960,7 +969,9 @@ func (s *darwinSocket) replyEndpoint(from netip.AddrPort, control []byte) (*darw
 	if !ok {
 		return nil, errors.New("transport: a datagram arrived without its destination address")
 	}
-	return pinnedEndpoint(from, source.Unmap(), index), nil
+	ep := pinnedEndpoint(from, source.Unmap(), index)
+	ep.reached = index
+	return ep, nil
 }
 
 // openPacketBind takes the one socket this node's IKE and ESP share, whose
