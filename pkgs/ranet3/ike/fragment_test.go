@@ -1393,6 +1393,21 @@ func TestProbesCountNoSendTowardTheStepToTheFloor(t *testing.T) {
 	}
 }
 
+func TestFloorRequestThatDoesNotFitTheFloorIsReadiedForThePath(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		s, _ := fragmentingSession(t, &recorder{})
+		s.pathMTU = pathMTUOf(1500)
+		_, key := modelKEM(t, ML_KEM_768)
+		pending, err := s.startRequest(&localRequest{exchange: IKE_FOLLOWUP_KE, inner: []RawPayload{{Type: PayloadKE, Body: EncodeKE(ML_KEM_768, key)}, linkPayload([]byte("link1"))}, floor: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pending.message.whole) <= floorRoom || pending.total != 0 || pending.threshold != 1500 {
+			t.Errorf("the request of %d octets went in %d fragments under %d, want it whole under 1500 and larger than the floor's room of %d", len(pending.message.whole), pending.total, pending.threshold, floorRoom)
+		}
+	})(t)
+}
+
 // a request sent stepDownSends times under a path MTU above its family's floor goes under the floor at its next send, and an answer resent as often goes under the path's threshold still
 // RFC 7383 section 2.5.2: "It is the initiator of the exchange who performs PMTU discovery."
 func TestOnlyARequestStepsDownToTheFloor(t *testing.T) {

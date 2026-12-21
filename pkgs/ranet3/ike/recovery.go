@@ -176,7 +176,7 @@ func (s *Session) requestPastRetention(ctx *ikeContext, hdr *Header, outer *Mess
 		dropPastRetention(ctx, hdr.MessageID, "it is not the SA's Delete")
 		return
 	}
-	response, err := s.handleRequest(ctx, hdr, outer.Payloads, inner)
+	response, err := s.handleRequest(ctx, hdr, outer.Payloads, inner, source)
 	if err != nil {
 		if response != nil {
 			s.answer(response, message.form, source)

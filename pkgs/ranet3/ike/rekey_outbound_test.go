@@ -1882,7 +1882,7 @@ func TestDeletePayloadsOfOneMessageCloseBothChildSAsAsOne(t *testing.T) {
 				request = append(request, RawPayload{Type: PayloadD, Body: EncodeDelete(deleted)})
 			}
 			generation := s.currentChildGeneration()
-			response, err := s.handleRequest(s.current, &Header{ExchangeType: INFORMATIONAL, MessageID: 4}, nil, request)
+			response, err := s.handleRequest(s.current, &Header{ExchangeType: INFORMATIONAL, MessageID: 4}, nil, request, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1939,7 +1939,7 @@ func TestLivenessCheckIsAnsweredWhileTheChildSALockIsHeld(t *testing.T) {
 	answered := make(chan answer, 1)
 	s.childMu.Lock()
 	go func() {
-		response, err := s.handleRequest(s.current, &Header{ExchangeType: INFORMATIONAL, MessageID: 4}, nil, nil)
+		response, err := s.handleRequest(s.current, &Header{ExchangeType: INFORMATIONAL, MessageID: 4}, nil, nil, nil)
 		answered <- answer{response, err}
 	}()
 	var got answer

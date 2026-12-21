@@ -98,7 +98,7 @@ func (c *ikeCrossing) answer(t *testing.T, from, to *ikeCrossingEnd) []RawPayloa
 	if ctx == nil {
 		return nil
 	}
-	answer, err := to.s.handleRequest(ctx, &header, nil, request.inner)
+	answer, err := to.s.handleRequest(ctx, &header, nil, request.inner, nil)
 	if err != nil {
 		t.Fatalf("a request of exchange %d ended the session that took it: %v", request.exchange, err)
 	}
@@ -845,7 +845,7 @@ func testStateNotFoundTakesNoClassicalCandidateThePeerGaveWayOn(t *testing.T) {
 	}
 	header := Header{SPIInitiator: deletion.context.spiI, SPIResponder: deletion.context.spiR, ExchangeType: deletion.exchange, MessageID: 1}
 	if ctx := late.s.contextForHeader(&header); ctx != nil {
-		if _, err := late.s.handleRequest(ctx, &header, nil, deletion.inner); err != nil {
+		if _, err := late.s.handleRequest(ctx, &header, nil, deletion.inner, nil); err != nil {
 			t.Fatalf("the peer's late Delete of its candidate ended the late end's session: %v", err)
 		}
 	}

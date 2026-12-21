@@ -117,11 +117,7 @@ type ikeContext struct {
 	authMID uint32
 	sendIV  atomic.Uint64
 
-	// localMIDMu guards nextLocalMID across the whole allocate-send-consume
-	// step. Run allocates there on its own goroutine while a caller tearing
-	// the session down can be sending a Delete directly, and requestMu does
-	// not serialize the two: it orders callers queueing work for Run, not Run
-	// itself.
+	// localMIDMu serializes Message ID allocation through consumption between Run and a direct Delete
 	localMIDMu         sync.Mutex
 	nextLocalMID       uint32 // next Message ID we allocate for a local request
 	nextPeerMID        uint32 // next Message ID expected from a peer request
@@ -278,9 +274,19 @@ type Session struct {
 	closed   chan struct{}
 	// initialContact is whether the peer's IKE_AUTH carried INITIAL_CONTACT, written before the session is handed out
 	initialContact bool
-	// nat and the hub count are fixed before the session is handed out
+	// announced is whether both ends announced seenAddressVendor in IKE_AUTH, which they do only with IKE fragmentation, written before the session is handed out
+	announced bool
+	// seenMu guards nat and natGen, the hub's count when the handshake began or the question first went out
 	nat    NAT
 	natGen uint64
+	// Run owes a reply to every ask it takes, even if the caller cancels.
+	seenAsks chan seenAsk
+	// seenMu guards the last accepted observation, the channel closed on the next one, the first send time of the last question and the session's network generation
+	seenMu    sync.Mutex
+	seen      SeenAddress
+	seenNext  chan struct{}
+	seenAsked time.Time
+	seenGen   uint64
 	// contacted holds at most the one ending EndAtInitialContact asked for that Run has not acted on
 	contacted chan struct{}
 	// started fixes the origin lastActive is measured from. newSession writes
@@ -652,6 +658,8 @@ func newSession(mux *transport.Mux, hub *transport.Hub, current *ikeContext, tim
 		requests:          make(chan *localRequest, 1),
 		probes:            make(chan struct{}, 1),
 		answers:           make(chan struct{}, 1),
+		seenAsks:          make(chan seenAsk),
+		seenNext:          make(chan struct{}),
 		asked:             make(chan struct{}, 1),
 		childRekeyEnded:   make(chan struct{}, 1),
 		childSpent:        make(chan struct{}, 1),
@@ -1425,6 +1433,7 @@ func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods [
 		RawPayload{Type: PayloadTSi, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
 		RawPayload{Type: PayloadTSr, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
 	)
+	inner = append(inner, s.announcement()...)
 	hdr := Header{SPIInitiator: s.current.spiI, SPIResponder: s.current.spiR, ExchangeType: IKE_AUTH, Flags: FlagInitiator, MessageID: s.current.authMID}
 	req, err := s.authRequest(hdr, inner, at, methods)
 	if err != nil {
@@ -1489,6 +1498,7 @@ func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods [
 	s.emit("ike.id.resolved", responder.attrs(idiBody)...)
 	s.authLocal, s.peerKey = signer.Algorithm, peerKey
 	_, s.initialContact = findNotify(respInner, N_INITIAL_CONTACT)
+	s.announced = s.announcedIn(respInner)
 
 	// RFC 7296 section 2.21.2: "a responder may include all the payloads associated with authentication (IDr, CERT, and AUTH) while sending error notifications for the piggybacked exchanges (FAILED_CP_REQUIRED, NO_PROPOSAL_CHOSEN, and so on), and the initiator MUST NOT fail the authentication because of this."
 	// section 3.10.1: "An implementation receiving a Notify payload with one of these types that it does not recognize in a response MUST assume that the corresponding request has failed entirely."

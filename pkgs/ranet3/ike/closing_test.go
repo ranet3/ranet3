@@ -724,7 +724,7 @@ func runAnswer(t *testing.T, header Header, cleartext, inner []RawPayload) []Raw
 	t.Helper()
 	_, s := closingAfterAuth(t)
 	header.SPIInitiator, header.SPIResponder = s.current.spiI, s.current.spiR
-	response, _ := s.handleRequest(s.current, &header, cleartext, inner)
+	response, _ := s.handleRequest(s.current, &header, cleartext, inner, nil)
 	if response == nil {
 		t.Fatal("Run answers nothing")
 	}
