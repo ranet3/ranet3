@@ -212,7 +212,7 @@ func TestNativeLinkMaskChangeWakesModeOffCarve(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.rt.Network = func() NetworkState { return before }
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.execute(syscall.RTM_DELADDR, syscall.NLM_F_ACK, body); err != nil {
@@ -243,7 +243,7 @@ func TestNativeEarlySourcedFailureDoesNotRepeatRouteWrites(t *testing.T) {
 	key := r.table.Sourced
 	r.table.Sourced = nil
 	r.rt.Overlay = append(r.rt.Overlay, key.To[0])
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	r.table.Sourced = key
@@ -253,7 +253,7 @@ func TestNativeEarlySourcedFailureDoesNotRepeatRouteWrites(t *testing.T) {
 		t.Fatal("first native pass installed no route")
 	}
 	r.use(&nativeSourcedFault{netlinkPlatform: p, failStanding: true})
-	if err := r.reconcile(); !errors.Is(err, syscall.EIO) {
+	if _, err := r.reconcileTurn(); !errors.Is(err, syscall.EIO) {
 		t.Fatalf("early sourced refusal returned %v", err)
 	}
 	if got := r.Stats(); got.Added != 0 || got.Removed != 0 || got.At.Equal(before.At) || got.Err == "" {
@@ -266,7 +266,7 @@ func TestNativeOutstandingRuleWriteSurvivesEarlySourcedFailure(t *testing.T) {
 	r.rt.Overlay = append(r.rt.Overlay, r.table.Sourced.To[0])
 	fault := &nativeSourcedFault{netlinkPlatform: p, failOrdinary: true}
 	r.use(fault)
-	if err := r.reconcile(); !errors.Is(err, syscall.EIO) {
+	if _, err := r.reconcileTurn(); !errors.Is(err, syscall.EIO) {
 		t.Fatalf("ordinary rule failure did not create an outstanding write: %v", err)
 	}
 	owed := slices.Clone(r.Stats().Owed)
@@ -274,7 +274,7 @@ func TestNativeOutstandingRuleWriteSurvivesEarlySourcedFailure(t *testing.T) {
 		t.Fatal("failed native ordinary rule wrote no pending obligation")
 	}
 	fault.failOrdinary, fault.failStanding = false, true
-	if err := r.reconcile(); !errors.Is(err, syscall.EIO) {
+	if _, err := r.reconcileTurn(); !errors.Is(err, syscall.EIO) {
 		t.Fatalf("sourced early failure was not reported: %v", err)
 	}
 	if got := r.Stats().Owed; !slices.Equal(got, owed) {
@@ -319,7 +319,7 @@ func TestNativeFirstKeyFailedRemovalRetainsCleanupOwner(t *testing.T) {
 
 func TestNativeReenableRefusesExpandedSourceTopology(t *testing.T) {
 	r, p := nativePolicy(t, true)
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.withdraw(errStopped); err != nil {
@@ -363,7 +363,7 @@ func TestNativeReenableRefusesExpandedSourceTopology(t *testing.T) {
 	}
 	r.rt.Network = func() NetworkState { return network }
 	r.trigger = "enable"
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Fatal("re-enable admitted native sources beyond the initial standing limit")
 	}
 }
@@ -379,14 +379,14 @@ func TestNativeExclusiveCaptureCollisionDoesNotReportPassing(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = foreign.DelRoute(capture) })
 	r.capture = true
-	if err := r.applyRoutes([]Route{capture}, nil, nil, nil); err != nil {
+	if _, err := r.applyRoutes([]Route{capture}, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	installed, err := p.Routes()
 	if err != nil || slices.Contains(installed, capture) {
 		t.Fatalf("exclusive collision installed an owned capture: %v, %v", installed, err)
 	}
-	status, err := r.applyFallback(sets, true)
+	status, err := r.applyFallback(sets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +414,7 @@ func TestNativeEarlierPolicySelectorsCannotReportPassing(t *testing.T) {
 			r, p := nativePolicy(t, true)
 			r.table.ownAnnounced = []netip.Prefix{from}
 			r.src.(*netstack.RouteTable).Set(netip.Prefix{}, destination, &netstack.Peer{ID: "synthetic"})
-			if err := r.reconcile(); err != nil {
+			if _, err := r.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			if held, err := p.Routes(); err != nil || !slices.Contains(held, Route{Destination: destination, Metric: defaultIPv6Metric}) {
@@ -464,7 +464,7 @@ func TestNativeEarlierEmptyLookupFallsThrough(t *testing.T) {
 			source, target := from.Addr().Next(), destination.Addr().Next()
 			r.table.ownAnnounced = []netip.Prefix{from}
 			r.src.(*netstack.RouteTable).Set(netip.Prefix{}, destination, &netstack.Peer{ID: "synthetic"})
-			if err := r.reconcile(); err != nil {
+			if _, err := r.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			before, ok := r.SourcedStatus()

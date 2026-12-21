@@ -20,11 +20,8 @@ import (
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
-// ExitMode is cap.exit, which makes the mesh's default this host's default,
-// for its own traffic and for what it forwards from the links Forward names:
-// the default of lowest metric, mode 2, or with Via the path it names, mode 3.
-// Writing the block turns it on, and the reconciler runs it as part of
-// cap.table (see Table.WithMode).
+// ExitMode holds the policy for a selected or held exit. A cap.exit block
+// alone does not enable the mode.
 type ExitMode struct {
 	// Forward is the links whose forwarded traffic follows the mode as the
 	// host's own does, each a link's name or a shell pattern as path.Match reads
@@ -33,9 +30,7 @@ type ExitMode struct {
 	// there in a family the mode covers follows the mode as the host's own
 	// does.
 	Forward []string `yaml:"forward,omitempty" json:"forward,omitempty" toml:"forward,omitempty"`
-	// Fallback is where the host's traffic leaves while no default of the
-	// mesh's carries it, unwritten FallbackUplink in mode 2 and FallbackNone
-	// in mode 3, whose path names the one exit that traffic may leave by
+	// Fallback defaults to FallbackNone with or without a selected path.
 	Fallback Fallback `yaml:"fallback,omitempty" json:"fallback,omitempty" toml:"fallback,omitempty"`
 	// Inbound is the services on the uplink's addresses whose replies the
 	// switch's reply lines pass while fallback is "none", on flows conntrack saw
@@ -50,11 +45,6 @@ type ExitMode struct {
 	// darwin every connected network is longer than the switch's rejects and
 	// passes them, so it widens nothing there.
 	LAN []schema.Prefix `yaml:"lan,omitempty" json:"lan,omitempty" toml:"lan,omitempty"`
-	// Via is the path the host's traffic for the internet takes, the SIDs in
-	// the order a packet visits them, the waypoints and then an exit's egress
-	// segment. Written, the host's packets the mesh would send to a default go
-	// along it instead, to the exit it names and no other.
-	Via []schema.Addr `yaml:"via,omitempty" json:"via,omitempty" toml:"via,omitempty"`
 }
 
 // Fallback is cap.exit fallback
@@ -70,10 +60,10 @@ const (
 	FallbackNone Fallback = "none"
 )
 
-// Refuses reports that the mode asks for the kill switch, FallbackNone,
-// written or unwritten in mode 3
+// Refuses reports whether the mode requires the kill switch. An invalid
+// fallback cannot disable the switch before validation rejects it.
 func (m ExitMode) Refuses() bool {
-	return m.Fallback == FallbackNone || m.Fallback == "" && len(m.Via) > 0
+	return m.Fallback != FallbackUplink
 }
 
 // Service is a range of ports of one transport protocol, as inbound lists one
@@ -146,12 +136,8 @@ func (m ExitMode) Services() []Service {
 	return out
 }
 
-// Validate refuses a forward entry that can name no link, an empty one or a
-// malformed pattern, and the loopback link by name, whose traffic is the host's own. It
-// refuses a fallback other than "uplink" and "none", inbound unless fallback
-// is "none", and an inbound entry that is malformed, names port 0 or another
-// protocol, runs downward or is written twice. It refuses lan unless fallback
-// is "none", and an entry of it as schema.CheckPrefixes does.
+// Validate must run before Normalized can discard malformed inbound entries
+// or merge duplicate services.
 func (m ExitMode) Validate() error {
 	if m.Fallback != "" && m.Fallback != FallbackUplink && m.Fallback != FallbackNone {
 		return fmt.Errorf("kernel: cap.exit fallback %q is neither \"uplink\" nor \"none\"", m.Fallback)
@@ -188,30 +174,12 @@ func (m ExitMode) Validate() error {
 			return fmt.Errorf("kernel: cap.exit forward %s is the loopback link, whose traffic is the host's own and follows the mode already", Loopback)
 		}
 	}
-	return m.refuseViaLoop()
-}
-
-// refuseViaLoop refuses a SID written twice in via, a loop no exit needs
-// a path's length and each SID's use are srv6.CheckPath's, which the steering table runs as it takes the path
-func (m ExitMode) refuseViaLoop() error {
-	seen := make(map[netip.Addr]bool, len(m.Via))
-	for _, sid := range m.Via {
-		if seen[sid.Addr] {
-			return fmt.Errorf("kernel: cap.exit via names %s twice, which sends the packet around a loop", sid)
-		}
-		seen[sid.Addr] = true
-	}
 	return nil
 }
 
-// Normalized is the capability as the reconciler runs it, forward and lan in
-// one order and each entry once, and inbound as Services spells it, so a
-// reload over a list written in another order or split another way is no
-// change. Via keeps its order, which is the path's.
+// Normalized makes reload comparisons independent of list order and how
+// inbound port ranges are split.
 func (m ExitMode) Normalized() ExitMode {
-	if len(m.Via) == 0 {
-		m.Via = nil
-	}
 	m.Forward = slices.Compact(slices.Sorted(slices.Values(m.Forward)))
 	m.LAN = slices.Compact(slices.SortedFunc(slices.Values(m.LAN), schema.ComparePrefix))
 	inbound := m.Services()
@@ -287,17 +255,15 @@ type ExitStatus struct {
 	// Unaddressed is each family without an overlay address usable by exit mode,
 	// which the mode leaves out.
 	Unaddressed []Family
-	// Fallback is the switch fallback = "none" asks for, nil under "uplink"
+	// Fallback reports the kill switch for implicit or explicit "none" and is nil under "uplink".
 	Fallback *FallbackStatus
 }
 
 // hostScoper excludes Linux's host-scoped addresses without removing them from ownership reconciliation.
 type hostScoper interface{ hostScoped(netip.Prefix) bool }
 
-// exitPass is mode 2 or 3 as the pass under way derives it, from read, the
-// pass's reading of the network, the tun's addresses as the pass holds them
-// and the mesh's table, and its status, nil in mode off. A family counts as
-// addressed by an address inside an overlay entry alone, whoever wrote it, except scope host on Linux.
+// exitPass returns no status without a mode. Only addresses inside the
+// overlay count, whoever assigned them, except host-scoped addresses on Linux.
 func (r *Reconciler) exitPass(held []netip.Prefix, snapshot []sadr.Route[*netstack.Peer], read passNetwork) (exitView, *ExitStatus) {
 	mode := r.table.Mode()
 	if mode == nil {

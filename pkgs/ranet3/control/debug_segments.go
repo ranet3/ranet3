@@ -10,9 +10,8 @@ import (
 	"strings"
 )
 
-// PathDebugSegments is cap.segment: each local segment, each cap.segment
-// steer policy, cap.exit via's path, the overhead the longest list takes,
-// and the node's segment counters
+// PathDebugSegments reports local segments, cap.segment steer entries, the
+// current exit path if any, steering overhead and segment counters.
 const PathDebugSegments = PathDebug + "segments"
 
 func init() {
@@ -24,9 +23,9 @@ type SegmentsSource interface {
 	DebugSegments() SegmentsInfo
 }
 
-// SegmentsInfo is cap.segment as a debug read finds it: Segments in SID
-// order, Steering absent on a node that steers nothing, and Counters always,
-// as SegmentCounters is in Status
+// SegmentsInfo lists local segments in SID order and always includes the
+// counters. Steering is absent when the table has neither an explicit entry
+// nor an exit path.
 type SegmentsInfo struct {
 	Segments []LocalSegment  `json:"segments,omitempty"`
 	Steering *Steering       `json:"steering,omitempty"`
@@ -50,22 +49,19 @@ type SegmentEgress struct {
 	Ready  []string `json:"ready,omitempty"`
 }
 
-// Steering is the policies deciding which of this node's own packets go
-// through a segment list: Enabled false while they are stopped, Overhead the
-// most any adds, cap.exit via's path among them, which the tun's MTU leaves
-// room for, each cap.segment steer policy in the order it was written, and
-// Via, cap.exit via's path, which a stop of steering leaves on, absent where
-// the node has none
+// Steering describes the mesh's current steering table. The cap.segment steer
+// entries appear in Policies in configuration order. Enabled applies only to
+// those entries. A stop leaves ExitPath, the table's optional default, in
+// effect. Overhead is the number of bytes the longest list adds to a packet.
 type Steering struct {
 	Enabled  bool          `json:"enabled"`
 	Overhead int           `json:"overhead"`
 	Policies []SteerPolicy `json:"policies"`
-	Via      *SteerPolicy  `json:"via,omitempty"`
+	ExitPath *SteerPolicy  `json:"exit_path,omitempty"`
 }
 
-// SteerPolicy is one steering policy: its selector, a half absent where the
-// entry left it out and both for cap.exit via's path, the outer source, the
-// segments in the order visited and the bytes it adds in front of a packet
+// SteerPolicy gives the outer source, the SIDs in packet order and the bytes
+// added to a packet. An entry can omit From or To. The exit path omits both.
 type SteerPolicy struct {
 	From     netip.Prefix `json:"from,omitzero"`
 	To       netip.Prefix `json:"to,omitzero"`
@@ -90,9 +86,9 @@ func RenderSegments(w io.Writer, info SegmentsInfo) {
 		if !s.Enabled {
 			state = "stopped"
 		}
-		rows = append(rows, []string{"Steering", fmt.Sprintf("%s, the tun's MTU leaving %d B for the longest segment list", state, s.Overhead)})
-		if v := s.Via; v != nil {
-			rows = append(rows, []string{"Exit path", fmt.Sprintf("%s from %s, %d B, on whether or not steering is stopped", pathText(*v), v.Source, v.Overhead)})
+		rows = append(rows, []string{"Steering", fmt.Sprintf("%s, %d B of overhead for the longest segment list", state, s.Overhead)})
+		if p := s.ExitPath; p != nil {
+			rows = append(rows, []string{"Exit path", fmt.Sprintf("%s from %s, %d B, on whether or not steering is stopped", pathText(*p), p.Source, p.Overhead)})
 		}
 	}
 	c := info.Counters
@@ -160,7 +156,6 @@ func selectorText(p SteerPolicy) string {
 	return strings.Join(parts, " ")
 }
 
-// pathText is a policy's segment list as the file spells it
 func pathText(p SteerPolicy) string {
 	path := make([]string, 0, len(p.Path))
 	for _, segment := range p.Path {

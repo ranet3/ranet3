@@ -39,26 +39,25 @@ const (
 	stagedPoll    = 2 * time.Millisecond
 )
 
-// stagedBlock is one of the lab's blocks: mode off, or mode 2 under fallback uplink or none, with a live exit default in the mesh's
-// table or without one
 type stagedBlock struct {
 	name             string
-	mode, none, live bool
-	// via is mode 3, its path a SID of the mesh's that resolves through its own /128, so the pass installs its steered defaults
-	via bool
+	mode, live, path bool
+	fallback         Fallback
+	none             bool // The expected restrictive order is independent of the fallback spelling.
+	omitSIDRoute     bool
 }
 
 var (
 	stagedOff     = stagedBlock{name: "off"}
-	stagedUpLive  = stagedBlock{name: "2u-live", mode: true, live: true}
-	stagedUpNone  = stagedBlock{name: "2u-nodef", mode: true}
-	stagedNoLive  = stagedBlock{name: "2n-live", mode: true, none: true, live: true}
-	stagedNoNodef = stagedBlock{name: "2n-nodef", mode: true, none: true}
-	stagedVia     = stagedBlock{name: "3n-live", mode: true, none: true, live: true, via: true}
-)
+	stagedUpLive  = stagedBlock{name: "2u-live", mode: true, live: true, fallback: FallbackUplink}
+	stagedUpNone  = stagedBlock{name: "2u-nodef", mode: true, fallback: FallbackUplink}
+	stagedNoLive  = stagedBlock{name: "2n-live", mode: true, none: true, live: true, fallback: FallbackNone}
+	stagedNoNodef = stagedBlock{name: "2n-nodef", mode: true, none: true, fallback: FallbackNone}
+	stagedPath    = stagedBlock{name: "3n-live", mode: true, none: true, live: true, path: true}
 
-// stagedSID is the mode 3 block's path
-var stagedSID = netip.MustParseAddr("fd20:0:5::1")
+	stagedSID    = netip.MustParseAddr("fd20:0:5::1")
+	stagedSource = netip.MustParseAddr("fd20:0:1::1")
+)
 
 // stagedOverlay is the lab's overlay, and stagedNew a prefix a reload adds that no pair of the earlier stop covers
 var (
@@ -420,20 +419,16 @@ func newStagedLab(t *testing.T, block stagedBlock) *stagedLab {
 	held := &network
 	rt.Network = func() NetworkState { return *held }
 	tbl.Addresses = prefixes(prefix("10.20.1.1/32"), prefix("fd20:0:1::1/128"))
+	var mode *ExitMode
 	if block.mode {
-		mode := &ExitMode{Forward: []string{"lanp"}, Fallback: FallbackUplink}
-		if block.none {
-			mode.Fallback = FallbackNone
-		}
-		if block.via {
-			mode.Fallback, mode.Via = "", []schema.Addr{schema.AddrFrom(stagedSID)}
-		}
-		tbl = tbl.WithMode(mode)
-		if block.via {
-			tbl = tbl.WithPathSource(netip.MustParseAddr("fd20:0:1::1"))
-		}
+		mode = &ExitMode{Forward: []string{"lanp"}, Fallback: block.fallback}
 	}
-	tbl = tbl.Normalized()
+	var source netip.Addr
+	var sids []netip.Addr
+	if block.path {
+		source, sids = stagedSource, []netip.Addr{stagedSID}
+	}
+	tbl = tbl.WithExit(mode, source, sids, false, 1).Normalized()
 	routes := netstack.NewRouteTable()
 	for _, mesh := range []string{"10.20.5.0/24", "fd20:0:5::/48", "10.20.96.0/22", "fd20:0:98::/47", "45.0.0.0/16", "2a01:e0::/44", "46.0.0.0/16", "2a02:c0::/48"} {
 		routes.Set(netip.Prefix{}, prefix(mesh), nil)
@@ -441,7 +436,7 @@ func newStagedLab(t *testing.T, block stagedBlock) *stagedLab {
 	for _, own := range []string{"10.20.1.0/24", "fd20:0:1::/48"} {
 		routes.Set(netip.Prefix{}, prefix(own), netstack.Local)
 	}
-	if block.via {
+	if block.path && !block.omitSIDRoute {
 		routes.Set(netip.Prefix{}, netip.PrefixFrom(stagedSID, 128), nil)
 	}
 	if block.live && block.mode {
@@ -699,16 +694,67 @@ func holding(held []DumpedRule, rule Rule) bool {
 	return slices.Contains(held, rule.dumped(DefaultProtocol))
 }
 
-// references runs a pass to the running node and a stop to the completed down, reads both, and checks them with the lab's
+func (l *stagedLab) checkExit(t *testing.T, down netip.Addr) {
+	t.Helper()
+	tbl := l.r.table
+	if (tbl.Mode() != nil) != l.block.mode || tbl.decline || tbl.change != 1 {
+		t.Fatalf("%s has mode present %v, decline %v and change %d, want %v, false and 1", l.block.name, tbl.Mode() != nil, tbl.decline, tbl.change, l.block.mode)
+	}
+	if got := tbl.writesFallback(); got != l.block.none {
+		t.Fatalf("%s requests the kill switch %v, want %v", l.block.name, got, l.block.none)
+	}
+	var want []Family
+	if l.block.path && !down.IsValid() || !l.block.path && l.block.live {
+		want = []Family{FamilyIPv4, FamilyIPv6}
+	}
+	stats := l.r.routePass
+	if stats.Held != 0 || stats.HeldUnknown || len(stats.Owed) != 0 {
+		t.Errorf("%s holds %d prefixes (unknown %v) and owes %v, want none", l.block.name, stats.Held, stats.HeldUnknown, stats.Owed)
+	}
+	path := stats.Path
+	if l.block.path {
+		if path == nil {
+			t.Fatal("the running pass lost the selected path")
+		}
+		if path.Source != stagedSource || !slices.Equal(path.SIDs, []netip.Addr{stagedSID}) {
+			t.Errorf("path from %s through %v, want %s through %s", path.Source, path.SIDs, stagedSource, stagedSID)
+		}
+		if path.Down != down || (path.Verdict != "") != down.IsValid() || !slices.Equal(path.Installed, want) {
+			t.Errorf("path down at %s (%s) with families %v, want %s and %v", path.Down, path.Verdict, path.Installed, down, want)
+		}
+	} else if tbl.path.source.IsValid() || len(tbl.path.sids) != 0 || path != nil {
+		t.Errorf("%s has source %s, SIDs %v and status %+v, want no path", l.block.name, tbl.path.source, tbl.path.sids, path)
+	}
+	routes, err := l.plat.Routes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []Family
+	for _, route := range routes {
+		if route.Destination.Bits() != 0 {
+			continue
+		}
+		if route.Unreachable || route.Throw || route.Source.IsValid() {
+			t.Errorf("%s holds an unexpected default %s", l.block.name, route)
+		}
+		got = append(got, familyOf(route.Destination.Addr()))
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("%s has mesh defaults for %v, want %v", l.block.name, got, want)
+	}
+}
+
 func (l *stagedLab) references(t *testing.T) {
 	t.Helper()
-	if err := l.r.reconcile(); err != nil {
+	if _, err := l.r.reconcileTurn(); err != nil {
 		t.Fatalf("the running pass: %v", err)
 	}
 	l.set = slices.Clone(l.ruleSet())
-	if l.block.via && l.r.pathDown.IsValid() {
+	if l.block.path && l.r.pathDown.IsValid() {
 		t.Fatalf("mode 3's path is down at %s (%s), so the pass installs no steered default", l.r.pathDown, l.r.pathVerdict)
 	}
+	l.checkExit(t, netip.Addr{})
 	l.run = l.cells()
 	l.same(t, "the running node", l.run, l.want["REF run"])
 	l.stop(t)
@@ -735,7 +781,7 @@ func (l *stagedLab) heal(t *testing.T, what string, passes int) {
 	defer l.plat.set(func(p *stagedPlatform) { p.after = nil })
 	var err error
 	for range passes {
-		if err = l.r.reconcile(); err == nil {
+		if _, err = l.r.reconcileTurn(); err == nil {
 			break
 		}
 	}
@@ -754,7 +800,7 @@ func (l *stagedLab) failing(t *testing.T, state string, fault func(*stagedPlatfo
 	t.Helper()
 	l.plat.set(fault)
 	l.plat.taken()
-	if err := l.r.reconcile(); err == nil {
+	if _, err := l.r.reconcileTurn(); err == nil {
 		t.Errorf("%s: the pass reported no error", state)
 	}
 	l.same(t, state, l.cells(), l.want["GB "+state])
@@ -815,7 +861,7 @@ func stagedStates(t *testing.T, block stagedBlock) {
 		// writes
 		if l.block.mode {
 			l.plat.set(func(p *stagedPlatform) { p.failAdd, p.failDel, p.armList, p.failAddrs = nil, nil, nil, true })
-			_ = l.r.reconcile()
+			_, _ = l.r.reconcileTurn()
 			l.plat.set(func(p *stagedPlatform) { p.failAddrs = false })
 			if held := rulesNow(t); slices.ContainsFunc(held, func(rule DumpedRule) bool { return rule.Priority == priorityMain }) || l.r.routePass.Held != 2 {
 				t.Errorf("LU-5410: after a pass whose address listing failed the kernel holds a 5410 %v and the record %d prefixes, want none and 2",
@@ -849,7 +895,7 @@ func stagedStates(t *testing.T, block stagedBlock) {
 			}
 		})
 		l.plat.taken()
-		_ = l.r.reconcile()
+		_, _ = l.r.reconcileTurn()
 		l.plat.set(func(p *stagedPlatform) { p.routeAfter = nil })
 		*l.network = before
 		if !thrown {
@@ -862,7 +908,7 @@ func stagedStates(t *testing.T, block stagedBlock) {
 		// back to the state for heal to start from
 		l.stop(t)
 		l.plat.set(func(p *stagedPlatform) { p.listing = true })
-		_ = l.r.reconcile()
+		_, _ = l.r.reconcileTurn()
 	})
 	// a down rule's delete fails after the running rules went in: the running node's answers, a delete owed
 	l.failing(t, "DD-down", func(p *stagedPlatform) { p.failDel = isDownRule }, func(t *testing.T) {
@@ -873,7 +919,7 @@ func stagedStates(t *testing.T, block stagedBlock) {
 		}
 		l.plat.set(func(p *stagedPlatform) { p.failDel = nil })
 		l.plat.taken()
-		if err := l.r.reconcile(); err != nil {
+		if _, err := l.r.reconcileTurn(); err != nil {
 			t.Errorf("DD-down: the pass that owes the deletes: %v", err)
 		}
 		for _, write := range l.plat.taken() {
@@ -883,7 +929,7 @@ func stagedStates(t *testing.T, block stagedBlock) {
 		}
 		l.stop(t)
 		l.plat.set(func(p *stagedPlatform) { p.failDel = isDownRule })
-		_ = l.r.reconcile()
+		_, _ = l.r.reconcileTurn()
 	})
 	stagedB1(t, l)
 	stagedNewPrefix(t, l)
@@ -921,7 +967,7 @@ func stagedAddresses(t *testing.T, l *stagedLab) {
 			}
 		}
 	})
-	if err := l.r.reconcile(); err == nil {
+	if _, err := l.r.reconcileTurn(); err == nil {
 		t.Error("addresses: the pass whose address listing failed reported no error")
 	}
 	l.plat.set(func(p *stagedPlatform) { p.after = nil })
@@ -954,7 +1000,7 @@ func stagedAddresses(t *testing.T, l *stagedLab) {
 			l.closed(t, "at the start's route write "+write)
 		}
 	})
-	_ = l.r.reconcile()
+	_, _ = l.r.reconcileTurn()
 	l.plat.set(func(p *stagedPlatform) { p.routeAfter = nil })
 	if writes == 0 {
 		t.Error("addresses: the start from the completed down wrote no route")
@@ -987,7 +1033,7 @@ func stagedTeardown(t *testing.T, l *stagedLab) {
 	l.r = l.reconciler()
 	l.deleted = true
 	l.plat.set(func(p *stagedPlatform) { p.after = func(write string) { l.sample(t, "teardown: "+write) } })
-	if err := l.r.reconcile(); err != nil {
+	if _, err := l.r.reconcileTurn(); err != nil {
 		t.Errorf("teardown: the pass: %v", err)
 	}
 	l.plat.set(func(p *stagedPlatform) { p.after = nil })
@@ -1007,7 +1053,7 @@ func stagedHoldStolen(t *testing.T, l *stagedLab) {
 		return slices.ContainsFunc(rulesNow(t), func(rule DumpedRule) bool { return rule.Priority == priorityOverlay && rule.To == to })
 	}
 	l.plat.set(func(p *stagedPlatform) { p.failAdd = priorityIs(priorityOverlay) })
-	_ = l.r.reconcile()
+	_, _ = l.r.reconcileTurn()
 	first := l.releaseOrder()[0]
 	listings := 0
 	l.plat.set(func(p *stagedPlatform) {
@@ -1021,7 +1067,7 @@ func stagedHoldStolen(t *testing.T, l *stagedLab) {
 			}
 		}
 	})
-	_ = l.r.reconcile()
+	_, _ = l.r.reconcileTurn()
 	l.plat.set(func(p *stagedPlatform) { p.onRoutes = nil })
 	if listings < 2 {
 		t.Errorf("hold stolen: the pass listed the routes %d times, want a reread for the overlay's lookups", listings)
@@ -1049,7 +1095,7 @@ func stagedB1(t *testing.T, l *stagedLab) {
 		p.failDel = func(rule Rule) bool { return rule == refusal }
 		p.after = func(write string) { l.sample(t, "B1: "+write) }
 	})
-	if err := l.r.reconcile(); err == nil {
+	if _, err := l.r.reconcileTurn(); err == nil {
 		t.Error("B1: the pass whose delete of the IPv4 refusal failed reported no error")
 	}
 	held := rulesNow(t)
@@ -1069,7 +1115,7 @@ func stagedNewPrefix(t *testing.T, l *stagedLab) {
 	l.r.rt.Overlay = append(slices.Clone(stagedOverlay), schema.PrefixFrom(stagedNew))
 	defer func() { l.r.rt.Overlay = stagedOverlay }()
 	l.plat.set(func(p *stagedPlatform) { p.listing = true })
-	_ = l.r.reconcile()
+	_, _ = l.r.reconcileTurn()
 	// under none 5450 refuses the host's own send ahead of the pair
 	refused := "F"
 	if l.block.none {
@@ -1084,7 +1130,7 @@ func stagedNewPrefix(t *testing.T, l *stagedLab) {
 		t.Error("new prefix: the start whose listing failed added no pair for it")
 	}
 	l.plat.set(func(p *stagedPlatform) { p.listing = false })
-	if err := l.r.reconcile(); err != nil {
+	if _, err := l.r.reconcileTurn(); err != nil {
 		t.Fatalf("new prefix: the pass after it: %v", err)
 	}
 	for _, c := range stagedNewCells {
@@ -1101,8 +1147,29 @@ func TestNetlinkStagedStartUplinkNoDefault(t *testing.T)   { stagedStates(t, sta
 func TestNetlinkStagedStartNoneLiveDefault(t *testing.T)   { stagedStates(t, stagedNoLive) }
 func TestNetlinkStagedStartNoneNoDefault(t *testing.T)     { stagedStates(t, stagedNoNodef) }
 
-// mode 3 with its steered defaults installed, which the lab's 3n-live block stands for
-func TestNetlinkStagedStartModeThree(t *testing.T) { stagedStates(t, stagedVia) }
+func TestNetlinkStagedStartModeThree(t *testing.T) { stagedStates(t, stagedPath) }
+
+func TestNetlinkStagedPathNeedsItsOwnRoute(t *testing.T) {
+	block := stagedPath
+	block.omitSIDRoute = true
+	l := newStagedLab(t, block)
+	var candidates []Family
+	for _, entry := range l.routes.Snapshot() {
+		if entry.Destination.Bits() == 0 && !entry.Source.IsValid() {
+			candidates = append(candidates, familyOf(entry.Destination.Addr()))
+		}
+	}
+	if !slices.Contains(candidates, FamilyIPv4) || !slices.Contains(candidates, FamilyIPv6) {
+		t.Fatalf("the mesh has competing defaults for %v, want both families", candidates)
+	}
+	if _, err := l.r.reconcileTurn(); err != nil {
+		t.Fatal(err)
+	}
+	l.checkExit(t, stagedSID)
+	l.same(t, "without the SID's /128", l.cells(), stagedWant(t, stagedNoNodef.name)["REF run"])
+	l.routes.Set(netip.Prefix{}, netip.PrefixFrom(stagedSID, 128), nil)
+	l.references(t)
+}
 
 // stagedRun drives block through the real Run: a process starting anew finds every derived rule and the down set, as one stopped
 // after its last adds leaves them, and takes the down set alone, then a down and an up, every write of the release checked against
@@ -1110,7 +1177,7 @@ func TestNetlinkStagedStartModeThree(t *testing.T) { stagedStates(t, stagedVia) 
 func stagedRun(t *testing.T, block stagedBlock) {
 	l := newStagedLab(t, block)
 	l.references(t)
-	if err := l.r.reconcile(); err != nil {
+	if _, err := l.r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	for _, rule := range downRules(stagedOverlay) {
@@ -1222,7 +1289,7 @@ func stagedHoldMoved(t *testing.T, l *stagedLab) {
 		return slices.ContainsFunc(rulesNow(t), func(rule DumpedRule) bool { return rule.Priority == priorityOverlay && rule.To == whole })
 	}
 	l.plat.set(func(p *stagedPlatform) { p.failAdd = func(rule Rule) bool { return rule == first } })
-	_ = l.r.reconcile()
+	_, _ = l.r.reconcileTurn()
 	if !overlayLookup() {
 		t.Fatal("hold moved: the start that cannot release staged no 5110 for 10.20.0.0/16")
 	}
@@ -1253,7 +1320,7 @@ func stagedHoldMoved(t *testing.T, l *stagedLab) {
 				}
 			}
 		})
-		_ = l.r.reconcile()
+		_, _ = l.r.reconcileTurn()
 		l.plat.set(func(p *stagedPlatform) { p.routeAfter = nil })
 		if !touched {
 			t.Errorf("hold moved, %s: the pass wrote no route at 10.20.0.0/16", step.what)
@@ -1286,7 +1353,7 @@ func stagedReload(t *testing.T, q netip.Prefix, probe string, always bool) {
 	reloaded := []schema.Prefix{schema.PrefixFrom(q), stagedOverlay[1]}
 	refusalOfQ := "add " + downRules(reloaded)[0].String()
 	for _, old := range []string{"pair", "staged"} {
-		if err := l.r.reconcile(); err != nil {
+		if _, err := l.r.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		l.set = slices.Clone(l.ruleSet())
@@ -1294,7 +1361,7 @@ func stagedReload(t *testing.T, q netip.Prefix, probe string, always bool) {
 		first := l.releaseOrder()[0]
 		if old == "staged" {
 			l.plat.set(func(p *stagedPlatform) { p.failAdd = func(rule Rule) bool { return rule == first } })
-			_ = l.r.reconcile()
+			_, _ = l.r.reconcileTurn()
 		}
 		l.r.rt.Overlay = reloaded
 		refusing := always
@@ -1309,7 +1376,7 @@ func stagedReload(t *testing.T, q netip.Prefix, probe string, always bool) {
 				}
 			}
 		})
-		_ = l.r.reconcile()
+		_, _ = l.r.reconcileTurn()
 		l.plat.set(func(p *stagedPlatform) { p.after, p.failAdd = nil, nil })
 		if !refusing {
 			t.Errorf("reload to %s from the old %s: the pass added no 32765 for it", q, old)
@@ -1323,12 +1390,12 @@ func stagedReload(t *testing.T, q netip.Prefix, probe string, always bool) {
 		if got := stagedAnswer(stagedCell{dst: probe}); !strings.HasPrefix(got, "F") {
 			t.Errorf("reload to %s from the old %s: after the pass the host's send to %s goes %s", q, old, probe, got)
 		}
-		if err := l.r.reconcile(); err != nil {
+		if _, err := l.r.reconcileTurn(); err != nil {
 			t.Fatalf("reload to %s from the old %s: the pass after it: %v", q, old, err)
 		}
 		l.stop(t)
 		l.r.rt.Overlay = stagedOverlay
-		if err := l.r.reconcile(); err != nil {
+		if _, err := l.r.reconcileTurn(); err != nil {
 			t.Fatalf("reload back from %s: %v", q, err)
 		}
 	}
@@ -1353,7 +1420,7 @@ func TestNetlinkStagedReloadContaining(t *testing.T) {
 // stands throughout
 func stagedDebt(t *testing.T, block stagedBlock) {
 	l := newStagedLab(t, block)
-	if err := l.r.reconcile(); err != nil {
+	if _, err := l.r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	running := slices.Clone(l.ruleSet())
@@ -1362,7 +1429,7 @@ func stagedDebt(t *testing.T, block stagedBlock) {
 	listed := l.plat.ruleLists
 	l.plat.mu.Unlock()
 	l.plat.taken()
-	if err := l.r.reconcile(); err != nil {
+	if _, err := l.r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	l.plat.mu.Lock()
@@ -1391,7 +1458,7 @@ func stagedDebt(t *testing.T, block stagedBlock) {
 		}
 		l.r = l.reconciler()
 		l.plat.set(func(p *stagedPlatform) { p.failDel = isDownRule })
-		if err := l.r.reconcile(); err == nil {
+		if _, err := l.r.reconcileTurn(); err == nil {
 			t.Errorf("%s: the pass whose deletes fail reported no error", debt.name)
 		}
 		stats := l.r.routePass
@@ -1405,7 +1472,7 @@ func stagedDebt(t *testing.T, block stagedBlock) {
 			}
 		}
 		l.plat.set(func(p *stagedPlatform) { p.failDel = nil })
-		if err := l.r.reconcile(); err != nil {
+		if _, err := l.r.reconcileTurn(); err != nil {
 			t.Errorf("%s: the pass after it: %v", debt.name, err)
 		}
 		if stats := l.r.routePass; len(stats.Owed) != 0 || slices.ContainsFunc(rulesNow(t), func(rule DumpedRule) bool { return rule.Priority >= priorityDownMain }) {
@@ -1424,7 +1491,7 @@ func stagedDebt(t *testing.T, block stagedBlock) {
 	}
 	l.plat.set(func(p *stagedPlatform) { p.failAdd = late })
 	for pass := range 2 {
-		if err := l.r.reconcile(); err == nil {
+		if _, err := l.r.reconcileTurn(); err == nil {
 			t.Errorf("late adds: pass %d reported no error", pass)
 		}
 		if owed := l.r.routePass.Owed; !slices.Equal(owed, installs) {
@@ -1433,13 +1500,13 @@ func stagedDebt(t *testing.T, block stagedBlock) {
 	}
 	if block.mode {
 		l.plat.set(func(p *stagedPlatform) { p.failAddrs = true })
-		_ = l.r.reconcile()
+		_, _ = l.r.reconcileTurn()
 		if owed := l.r.routePass.Owed; !slices.Equal(owed, installs) {
 			t.Errorf("late adds: after a pass whose address listing failed the record owes %q, want %q", owed, installs)
 		}
 	}
 	l.plat.set(func(p *stagedPlatform) { p.failAdd, p.failAddrs = nil, false })
-	if err := l.r.reconcile(); err != nil || len(l.r.routePass.Owed) != 0 {
+	if _, err := l.r.reconcileTurn(); err != nil || len(l.r.routePass.Owed) != 0 {
 		t.Errorf("late adds: the pass that installs them reported %v and owes %q", err, l.r.routePass.Owed)
 	}
 }
@@ -1546,7 +1613,7 @@ func TestNetlinkStagedReleaseAtTheUplinksFarEnd(t *testing.T) {
 	routes.Set(netip.Prefix{}, prefix("192.0.2.7/32"), nil)
 	routes.Set(netip.Prefix{}, prefix("3fff::7/128"), nil)
 	r := newReconciler(tbl, rt, tbl.Assigned(nil), routes, plat)
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatalf("the running pass: %v", err)
 	}
 	order := inStep(*r.derived.Load(), stepFirst, false)
@@ -1570,11 +1637,11 @@ func TestNetlinkStagedReleaseAtTheUplinksFarEnd(t *testing.T) {
 			}
 		}
 	})
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Error("the start whose last release add failed reported no error")
 	}
 	plat.set(func(p *stagedPlatform) { p.failAdd = nil })
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatalf("the pass that releases: %v", err)
 	}
 	plat.set(func(p *stagedPlatform) { p.after = nil })
@@ -1587,6 +1654,15 @@ func TestNetlinkStagedReleaseAtTheUplinksFarEnd(t *testing.T) {
 }
 
 func TestNetlinkStagedNoneReleaseRefusesOutsideAtEachWrite(t *testing.T) {
+	stagedProtectedRelease(t, FallbackNone)
+}
+
+func TestNetlinkStagedImplicitFallbackRefusesOutsideAtEachWrite(t *testing.T) {
+	stagedProtectedRelease(t, "")
+}
+
+func stagedProtectedRelease(t *testing.T, fallback Fallback) {
+	t.Helper()
 	if os.Getuid() != 0 {
 		t.Skip("the real netlink path needs root on linux")
 	}
@@ -1620,9 +1696,15 @@ func TestNetlinkStagedNoneReleaseRefusesOutsideAtEachWrite(t *testing.T) {
 		}}
 	}
 	tbl = tbl.WithMode(&ExitMode{
-		Fallback: FallbackNone,
+		Fallback: fallback,
 		LAN:      []schema.Prefix{schema.PrefixFrom(prefix("198.51.100.10/25").Masked())},
 	}).Normalized()
+	if tbl.path.source.IsValid() || len(tbl.path.sids) != 0 {
+		t.Fatal("auto has an unexpected path")
+	}
+	if !tbl.writesFallback() {
+		t.Fatal("pathless auto did not request the kill switch")
+	}
 	opened, err := newPlatform(tbl, rt)
 	if err != nil {
 		t.Fatalf("open the netlink platform: %v", err)
@@ -1632,7 +1714,7 @@ func TestNetlinkStagedNoneReleaseRefusesOutsideAtEachWrite(t *testing.T) {
 	routes := netstack.NewRouteTable()
 	routes.Set(netip.Prefix{}, prefix("192.0.2.7/32"), nil)
 	r := newReconciler(tbl, rt, tbl.Assigned(nil), routes, plat)
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatalf("the running pass: %v", err)
 	}
 	first := inStep(*r.derived.Load(), stepFirst, true)[0]
@@ -1640,7 +1722,7 @@ func TestNetlinkStagedNoneReleaseRefusesOutsideAtEachWrite(t *testing.T) {
 		t.Fatalf("the stop: %v", err)
 	}
 	plat.set(func(p *stagedPlatform) { p.failAdd = func(rule Rule) bool { return rule == first } })
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Fatal("the staged pass whose first release add failed reported no error")
 	}
 	plat.set(func(p *stagedPlatform) { p.failAdd = nil })
@@ -1678,7 +1760,7 @@ func TestNetlinkStagedNoneReleaseRefusesOutsideAtEachWrite(t *testing.T) {
 			sendOutside(write)
 		}
 	})
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatalf("the pass that releases: %v", err)
 	}
 	plat.set(func(p *stagedPlatform) { p.after = nil })
@@ -1711,7 +1793,7 @@ func stagedBothListingsFail(t *testing.T, block stagedBlock) {
 	l.references(t)
 	l.plat.taken()
 	l.plat.set(func(p *stagedPlatform) { p.listFails, p.failAddrs = true, true })
-	if err := l.r.reconcile(); err == nil {
+	if _, err := l.r.reconcileTurn(); err == nil {
 		t.Error("the pass whose listings failed reported no error")
 	}
 	l.plat.set(func(p *stagedPlatform) { p.failAddrs = false })
@@ -1755,7 +1837,7 @@ func stagedFirstRuleListingFails(t *testing.T, block stagedBlock) {
 			l.closed(t, "after "+write)
 		}
 	})
-	_ = l.r.reconcile()
+	_, _ = l.r.reconcileTurn()
 	l.plat.set(func(p *stagedPlatform) { p.routeAfter = nil })
 	if writes == 0 {
 		t.Fatal("the pass whose first rule listing failed wrote no route")
@@ -1770,7 +1852,7 @@ func TestNetlinkStagedBlindRefusalFailureIsThePassesError(t *testing.T) {
 	failing := func(rule Rule) bool { return rule.Priority == priorityMeshEnd || rule.Priority == priorityRefused }
 	refusing := stagedRefusing(l.set)
 	l.plat.set(func(p *stagedPlatform) { p.listFails, p.failAddrs, p.failAdd = true, true, failing })
-	err := l.r.reconcile()
+	_, err := l.r.reconcileTurn()
 	l.plat.set(func(p *stagedPlatform) { p.failAddrs, p.failAdd = false, nil })
 	if err == nil {
 		t.Fatal("the pass whose listings and adds failed reported no error")
@@ -1801,13 +1883,13 @@ func TestNetlinkStagedBlindRefusalFailureIsThePassesError(t *testing.T) {
 func TestNetlinkStagedBlindRefusalTakesNoSecondCopy(t *testing.T) {
 	l := newStagedLab(t, stagedNoLive)
 	l.references(t)
-	if err := l.r.reconcile(); err != nil {
+	if _, err := l.r.reconcileTurn(); err != nil {
 		t.Fatalf("the running pass: %v", err)
 	}
 	refusing := stagedRefusing(l.set)
 	l.plat.taken()
 	l.plat.set(func(p *stagedPlatform) { p.listFails = true })
-	_ = l.r.reconcile()
+	_, _ = l.r.reconcileTurn()
 	adds := 0
 	for _, write := range l.plat.taken() {
 		if slices.ContainsFunc(refusing, func(rule Rule) bool { return write == "add "+rule.String() }) {
@@ -1975,7 +2057,7 @@ func TestNetlinkStagedFailingReleaseWakesNoPassByItsOwnDeletes(t *testing.T) {
 	own := 0
 	failing := func(pass int) {
 		t.Helper()
-		if err := l.r.reconcile(); err == nil {
+		if _, err := l.r.reconcileTurn(); err == nil {
 			t.Fatalf("failing release %d reported no error", pass)
 		}
 		writes := l.plat.taken()
@@ -2029,7 +2111,7 @@ func TestNetlinkStagedAnotherWritersDeleteBesideItsOwnWakesAPass(t *testing.T) {
 	l := newStagedLab(t, stagedOff)
 	l.tbl.Reconcile = schema.Duration(time.Hour)
 	l.r = l.reconciler()
-	if err := l.r.reconcile(); err != nil {
+	if _, err := l.r.reconcileTurn(); err != nil {
 		t.Fatalf("the running pass: %v", err)
 	}
 	var hold Rule

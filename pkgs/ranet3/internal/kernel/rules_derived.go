@@ -42,9 +42,9 @@ import (
 // inside that carve-out holds is not left out for the overlay, since the link's
 // neighbors hold its addresses.
 //
-// Under fallback = "none" (exit.fallback) mode 2 adds two more to both
-// families, so a family the tun holds no overlay address of runs mode off's
-// rules and these two:
+// Unless fallback is explicitly "uplink", the mode adds two more rules in
+// both families (exit.fallback), even in a family without an overlay address
+// on the tun.
 //   - 5445 looks main up to each of this node's own prefixes and each
 //     carve-out the mesh's table throws, which its lookups pass on, so the host
 //     reaches its own prefix beyond the gateway and a carved link's neighbors
@@ -261,11 +261,10 @@ func warnOfDownSet(dumped []DumpedRule, overlay []schema.Prefix) {
 // outside the mesh as the network watch reads them, the names forward expands
 // to among them (see expandForward), the carve-outs of those links, the
 // destinations of the mesh's table, and each family the tun holds no overlay
-// address of. The zero value is mode off, whatever it holds beside. fallback
-// is cap.exit fallback = "none", written or unwritten in mode 3, own is the
-// prefixes the mesh's table throws (see thrown), which a pass reads only under
-// it, lan is the prefixes cap.exit lan lists, and unheld is the kill switch
-// not holding, which a pass reads only under fallback.
+// address of. The zero value is mode off. A selected or held exit sets
+// fallback unless the mode specifies "uplink". Only when fallback is set
+// does a pass read own (the prefixes the mesh's table throws) and unheld
+// (the kill switch does not hold). lan lists the additional LAN prefixes.
 type exitView struct {
 	on          bool
 	network     NetworkState

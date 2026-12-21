@@ -32,6 +32,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/egress"
 	kernelexit "ranet3.com/pkgs/ranet3/internal/egress/kernel"
 	"ranet3.com/pkgs/ranet3/internal/events"
+	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/internal/statefile"
@@ -176,6 +177,16 @@ type Client struct {
 	discovery  *discovery
 	// reloadMu runs one reload at a time, so the reconciler takes each cap.table in the order the node stores the files
 	reloadMu sync.Mutex
+	// reloadMu protects the requested selection, replacement signal and counter
+	requested  exitSelection
+	replaced   chan struct{} // closed on replacement, nil until the first read
+	exitChange uint64        // last issued, including abandoned proposals
+	// reloadMu protects the last committed device MTU and any publication
+	// still owed for requested, including deferred MTU growth.
+	tunBudget       int
+	steeringPending bool
+	// reloadMu protects record, whose directory is fixed by New
+	record exitRecord
 	// pending is guarded by reloadMu through publication of the proposal
 	// or restoration outcome. It blocks reloads. Up and reconciler enable
 	// can still succeed if they change no state.
@@ -195,6 +206,8 @@ type Client struct {
 	waitMu  sync.Mutex
 	waitCut func()
 	yields  int
+	// waitMu guards tableWriters, shared by writers waiting for a switch deletion.
+	tableWriters chan struct{}
 	// passes replaces the wait one call gives the reconciler's passes, which only a test does
 	passes func() (context.Context, context.CancelFunc)
 	// stopBegun is set once the daemon's stop has begun, ahead of reloadMu, and up, reload, redial and Run's first dial each
@@ -289,7 +302,15 @@ func (c *Client) Underlay() []netip.Addr {
 // readsOwnedOnly is the mesh's ownedOnly for this build
 const readsOwnedOnly = !kernelexit.EntryRuns
 
-// New builds the node from its configuration and selected state directory, recording what it does on bus
+// even a table without an exit needs a nonzero change on its first request
+func initialExitChange(cfg *config.Config) uint64 {
+	if cfg.Cap.Table == nil {
+		return 0
+	}
+	return 1
+}
+
+// New builds the node with one exit selection for the tun and the route reconciler.
 func New(cfg *config.Config, dir string, bus *events.Bus) (_ *Client, err error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -317,21 +338,14 @@ func New(cfg *config.Config, dir string, bus *events.Bus) (_ *Client, err error)
 	if !result.Applies || result.Index == nil {
 		return nil, fmt.Errorf("trust: start refused: %s: %s", result.Row, result.Failure)
 	}
-	warnStart(cfg, &result, bus)
-	// Before the tun exists, so a segment this node could not answer for
-	// refuses the startup without a device to clean up.
-	segments, steering, err := cfg.SegmentTables()
+	warnSkipped(&result)
+	requested, record, err := prepareStartup(cfg, dir)
 	if err != nil {
 		return nil, err
 	}
-	// Every steered packet carries its segment list inside the tunnel, so the
-	// device has to hand over packets small enough to still fit once it is
-	// there. Taking it off the MTU is ordinary tunnel behavior, and the
-	// alternative is a large packet arriving that cannot be encapsulated and
-	// going out unsteered, which is a silent hole in the steering rather than
-	// a smaller MSS.
-	largest := cfg.Link.SessionMTU()
-	mtu, err := steeredMTU(largest, steering)
+	warnStart(cfg, requested, record, bus)
+	// the tun must leave room for the longest explicit or selected path
+	mtu, err := steeredMTU(cfg.Link.SessionMTU(), requested.steering)
 	if err != nil {
 		return nil, err
 	}
@@ -339,9 +353,9 @@ func New(cfg *config.Config, dir string, bus *events.Bus) (_ *Client, err error)
 	if err != nil {
 		return nil, err
 	}
-	mesh.SetSegments(segments)
-	mesh.SetSteering(steering)
-	c, err := newClient(cfg, privateKeys[0], result.Index, mesh, nil, bus)
+	mesh.SetSegments(requested.local)
+	mesh.SetSteering(requested.steering)
+	c, err := newClient(cfg, requested, privateKeys[0], result.Index, mesh, nil, bus)
 	if err != nil {
 		return nil, err
 	}
@@ -350,19 +364,56 @@ func New(cfg *config.Config, dir string, bus *events.Bus) (_ *Client, err error)
 	c.setInitialTrust(cfg, dir, result)
 	warnKeyless(cfg, result.Index)
 	emitTrustEvents(bus, result)
+	c.record = record
+	c.record.finishStart(requested, exitchoice.End)
 	return c, nil
 }
 
-// warnStart reports the selected trust's skipped peers and the platform's
-// startup warnings after validation and trust loading, before opening a device.
-func warnStart(cfg *config.Config, result *TrustResult, bus *events.Bus) {
+// StartupTable returns the read-only table requested for the reconciler.
+// Call it after construction and before serving or reloading.
+func (c *Client) StartupTable() (*kernel.Table, error) {
+	if c.requested.resolution.State == "" {
+		return nil, errors.New("client: exit selection was not prepared at startup")
+	}
+	if (c.requested.table == nil) != (c.config().Cap.Table == nil) {
+		return nil, errors.New("client: startup selection and configuration disagree on the presence of cap.table")
+	}
+	return c.requested.table, nil
+}
+
+// report skipped peers even if exit preparation fails
+func warnSkipped(result *TrustResult) {
 	for _, problem := range result.skippedPeers {
 		slog.Warn(problem.Error())
 	}
 	result.skippedPeers = nil
+}
+
+func warnStart(cfg *config.Config, requested exitSelection, record exitRecord, bus *events.Bus) {
+	var mode *kernel.ExitMode
+	if requested.table != nil {
+		mode = requested.table.Mode()
+	}
+	if record.readErr != nil {
+		slog.Error("cannot read exit choice", "err", record.readErr)
+	}
+	warnExit(cfg, requested, record)
 	warnUnbordered(cfg.Border(), hostForwarding)
-	warnForwardedUnderExit(cfg, hostForwarding, bus)
+	warnForwardedUnderExit(mode, hostForwarding, bus)
 	warnCountedAdvertisements(cfg)
+}
+
+// warnExit says at each start and each reload where the host's traffic does not
+// go by an exit the node was told to use.
+func warnExit(cfg *config.Config, requested exitSelection, record exitRecord) {
+	if requested.resolution.State == "held" {
+		slog.Warn("exit choice held", "reason", requested.resolution.Reason)
+	} else if exit := cfg.Cap.Exit; exit != nil && exit.Default == nil &&
+		record.saved == nil && record.readErr == nil &&
+		(exit.Fallback == nil || *exit.Fallback != string(kernel.FallbackUplink)) {
+		// the tun still refuses traffic that needs a default
+		slog.Warn(`no exit is chosen, host traffic leaves by its uplink and fallback holds nothing until an exit is chosen (set default to choose an exit or fallback = "uplink" to allow direct egress without this warning)`)
+	}
 }
 
 func (c *Client) setInitialTrust(cfg *config.Config, dir string, result TrustResult) {
@@ -388,20 +439,22 @@ func steeredMTU(largest int, steering *srv6.SteerTable) (int, error) {
 	return steering.CheckMTU(largest)
 }
 
-// newClient is New with the loading done, so a test can stand up a client
-// around a mesh it built itself rather than a privileged TUN. host is the
-// machine the underlay reads and writes, nil for the one this process is
-// running on, as New passes and as a deployment gets.
-func newClient(cfg *config.Config, privateKey trustdoc.DeviceSigner, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus) (*Client, error) {
-	return newClientWith(cfg, privateKey, x, mesh, host, bus, underlayRuntime, openNetwork, refuseForwardedHere, (*transport.Hub).Close)
+// newClient keeps the caller's steering, which sessions capture during construction.
+// A nil host selects the machine running the client.
+func newClient(cfg *config.Config, requested exitSelection, privateKey trustdoc.DeviceSigner, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus) (*Client, error) {
+	return newClientWith(cfg, requested, privateKey, x, mesh, host, bus, underlayRuntime, openNetwork, refuseForwardedHere, (*transport.Hub).Close)
 }
 
-func newClientWith(cfg *config.Config, privateKey trustdoc.DeviceSigner, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus, openUnderlay func(string, kernel.Host) (transport.Runtime, kernel.Watcher, func() error, error), watch func(kernel.Host, string, kernel.Watcher) (networkSource, error), refuse func(*config.Config, string, networkSource) error, closeHub func(*transport.Hub) error) (_ *Client, err error) {
+func newClientWith(cfg *config.Config, requested exitSelection, privateKey trustdoc.DeviceSigner, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus, openUnderlay func(string, kernel.Host) (transport.Runtime, kernel.Watcher, func() error, error), watch func(kernel.Host, string, kernel.Watcher) (networkSource, error), refuse func(*config.Config, string, networkSource) error, closeHub func(*transport.Hub) error) (_ *Client, err error) {
 	defer func() {
 		if err != nil {
 			mesh.Close()
 		}
 	}()
+	tunBudget, err := steeredMTU(cfg.Link.SessionMTU(), requested.steering)
+	if err != nil {
+		return nil, err
+	}
 	ttl, err := defaultTTL()
 	if err != nil {
 		return nil, err
@@ -464,6 +517,10 @@ func newClientWith(cfg *config.Config, privateKey trustdoc.DeviceSigner, x *trus
 		started: time.Now(),
 		events:  bus,
 		network: network,
+
+		requested:  requested,
+		tunBudget:  tunBudget,
+		exitChange: initialExitChange(cfg),
 
 		borderNetwork: make(chan struct{}, 1),
 		borderRefusal: kernelexit.RefuseBorder,
@@ -552,6 +609,10 @@ func (c *Client) BeginStop() {
 		// A down holding reloadMu may already be waiting past the grace period.
 		c.sessions.hurry()
 		c.lockAhead()
+	} else {
+		c.waitMu.Lock()
+		c.wakeTableWriters()
+		c.waitMu.Unlock()
 	}
 	ended := c.endPending()
 	c.reloadMu.Unlock()

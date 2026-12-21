@@ -191,7 +191,7 @@ func interfaceIndex(t *testing.T, name string) int {
 func testTUNPlatform(t *testing.T, name string) *routePlatform {
 	t.Helper()
 	opened, err := newPlatform(
-		Table{ID: DefaultTable, Proto: DefaultProtocol}.WithMode(&ExitMode{}),
+		Table{ID: DefaultTable, Proto: DefaultProtocol}.WithMode(&ExitMode{Fallback: FallbackUplink}),
 		Runtime{Interface: name, OwnsDevice: true})
 	if err != nil {
 		t.Fatal(err)

@@ -4,14 +4,14 @@
 package client
 
 import (
+	"slices"
+
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/srv6"
 )
 
-// DebugSegments is cap.segment as the mesh holds it now: each local segment,
-// an egress segment with whether its SID is served and the families the mesh
-// hands to the exit, each cap.segment steer policy, cap.exit via's path, the
-// overhead the longest list takes, and the counters ranet3 status reports
+// DebugSegments reports the mesh's local segments, steering policies and
+// counters. A stop leaves explicit policies visible and the exit path unchanged.
 func (c *Client) DebugSegments() control.SegmentsInfo {
 	info := control.SegmentsInfo{Counters: control.SegmentCounters(c.Mesh.SegmentCounters())}
 	egress := c.segmentEgress()
@@ -19,14 +19,16 @@ func (c *Client) DebugSegments() control.SegmentsInfo {
 		info.Segments = append(info.Segments, localSegment(segment, egress))
 	}
 	table := c.Mesh.Steering()
-	if policies := table.Policies(); policies != nil {
+	policies, path := table.Policies(), table.Default()
+	if len(policies) != 0 || path != nil {
 		steering := &control.Steering{Enabled: c.Mesh.SteeringEnabled(), Overhead: table.Overhead()}
 		for _, policy := range policies {
 			steering.Policies = append(steering.Policies, steerPolicyOf(policy))
 		}
-		if via := table.Default(); via != nil {
-			policy := steerPolicyOf(*via)
-			steering.Via = &policy
+		if path != nil {
+			policy := steerPolicyOf(*path)
+			policy.Path = slices.Clone(path.Path)
+			steering.ExitPath = &policy
 		}
 		info.Steering = steering
 	}

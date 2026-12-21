@@ -498,7 +498,7 @@ func stageTable(t *testing.T) (*Reconciler, *stagedKernel, Table, <-chan error) 
 	k := &stagedKernel{rejectingKernel: rejects}
 	r.use(k)
 	r.rules = nil
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	close(r.firstPass)
@@ -556,7 +556,7 @@ func stageCleanup(t *testing.T, r *Reconciler, k *stagedKernel, dirty []netip.Pr
 	var err error
 	switch after {
 	case "pass":
-		err = r.reconcile()
+		_, err = r.reconcileTurn()
 	case "stop":
 		err = r.withdraw(context.Canceled)
 	case "mesh failure":

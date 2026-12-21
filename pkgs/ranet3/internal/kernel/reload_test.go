@@ -32,7 +32,7 @@ func reload(t *testing.T, r *Reconciler, next Table, announced ...netip.Prefix) 
 	if !r.adopt() {
 		t.Fatal("an accepted reload handed the loop nothing")
 	}
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatalf("the pass after the reload: %v", err)
 	}
 }
@@ -46,7 +46,7 @@ func (f *fakeKernel) heldRules() map[Rule]bool {
 // the loop hands the platform the capability it took, and reports it as its own
 func TestReloadHandsThePlatformTheCapability(t *testing.T) {
 	r, _, fake := harness(t, Table{})
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	next := Table{Reconcile: schema.Duration(time.Minute)}
@@ -63,7 +63,7 @@ func TestReloadHandsThePlatformTheCapability(t *testing.T) {
 func TestReloadMovesTheRulesWithTheOverlay(t *testing.T) {
 	before, after := prefixes(prefix("192.0.2.0/24")), prefixes(prefix("3fff::/20"))
 	r, _, fake := harness(t, Table{}, Runtime{Overlay: before})
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.setTable(Table{}, after, nil); err != nil {
@@ -72,7 +72,7 @@ func TestReloadMovesTheRulesWithTheOverlay(t *testing.T) {
 	if !r.adopt() {
 		t.Fatal("the reload was not adopted")
 	}
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	want := map[Rule]bool{}
@@ -94,7 +94,7 @@ func TestReloadRemovesOnlyTheAddressesItAdded(t *testing.T) {
 	short, long := prefix("203.0.113.7/32"), prefix("203.0.113.7/24")
 	r, _, fake := harness(t, Table{Addresses: prefixes(ours, theirs, rewritten, short)})
 	fake.addrs[theirs] = true
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	fake.mu.Lock()
@@ -113,7 +113,7 @@ func TestReloadRemovesOnlyTheAddressesItAdded(t *testing.T) {
 	delete(fake.addrs, rewrittenAs)
 	fake.addrs[ours], fake.addrs[rewritten] = true, true
 	fake.mu.Unlock()
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	for _, address := range []netip.Prefix{ours, rewritten} {
@@ -145,7 +145,7 @@ func TestReloadGivingAnAddressAnotherLengthOnAPlatformKeyingByAddressKeepsIt(t *
 	if _, ok := r.plat.(lengthKeyer); ok {
 		t.Fatal("the platform still keys addresses by length")
 	}
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	reload(t, r, Table{Addresses: prefixes(long)})
@@ -158,7 +158,7 @@ func TestReloadGivingAnAddressAnotherLengthOnAPlatformKeyingByAddressKeepsIt(t *
 func TestReloadAssignsWhatTheNewAnnouncementsExpandInto(t *testing.T) {
 	first, second := prefix("2001:db8:1::1/64"), prefix("2001:db8:2::1/64")
 	r, _, fake := harness(t, Table{Localize: true}, Runtime{Announced: []netip.Prefix{first}})
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	reload(t, r, Table{Localize: true}, second, prefix("::/0"))
@@ -260,7 +260,7 @@ func TestReloadRefusesWhatTheReconcilerCannotTake(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r, table, fake := harness(t, start)
 			table.Set(netip.Prefix{}, prefix("10.0.0.0/8"), nil)
-			if err := r.reconcile(); err != nil {
+			if _, err := r.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			routes, addresses, rules := fake.snapshot(), fake.heldAddresses(), fake.heldRules()
@@ -271,7 +271,7 @@ func TestReloadRefusesWhatTheReconcilerCannotTake(t *testing.T) {
 			if r.adopt() {
 				t.Fatal("a refused reload handed the loop a capability")
 			}
-			if err := r.reconcile(); err != nil {
+			if _, err := r.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			if !slices.Equal(fake.snapshot(), routes) || !slices.Equal(fake.heldAddresses(), addresses) || !maps.Equal(fake.heldRules(), rules) {
@@ -404,7 +404,7 @@ func TestPassTakingOffAnAddressAReloadDroppedIsRecorded(t *testing.T) {
 	bus := events.New()
 	ours := prefix("203.0.113.5/32")
 	r, _, fake := harness(t, Table{Addresses: prefixes(ours)}, Runtime{Events: bus})
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.setTable(Table{}, nil, nil); err != nil {
@@ -414,7 +414,7 @@ func TestPassTakingOffAnAddressAReloadDroppedIsRecorded(t *testing.T) {
 		t.Fatal("an accepted reload handed the loop nothing")
 	}
 	fake.failDelAddr = errors.New("the link would not let the address go")
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Fatal("the pass after the reload succeeded on a link that would not let the address go")
 	}
 	fake.failDelAddr = nil
@@ -422,7 +422,7 @@ func TestPassTakingOffAnAddressAReloadDroppedIsRecorded(t *testing.T) {
 		return len(bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "kernel.pass" }, 0))
 	}
 	before := passes()
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if got := fake.heldAddresses(); len(got) != 0 {
@@ -431,7 +431,7 @@ func TestPassTakingOffAnAddressAReloadDroppedIsRecorded(t *testing.T) {
 	if got := passes(); got != before+1 {
 		t.Errorf("the pass that took %s off the link was not recorded, %d passes recorded before it and %d after", ours, before, got)
 	}
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if got := passes(); got != before+1 {
@@ -445,7 +445,7 @@ func TestReloadAnnouncingADefaultWithdrawsTheLearnedOne(t *testing.T) {
 	reconciler, table, fake := harness(t, Table{})
 	learnedDefault := Route{Destination: prefix("::/0"), Metric: defaultIPv6Metric}
 	table.Set(netip.Prefix{}, learnedDefault.Destination, learned)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if !fake.has(learnedDefault) {
@@ -457,7 +457,7 @@ func TestReloadAnnouncingADefaultWithdrawsTheLearnedOne(t *testing.T) {
 	if !reconciler.adopt() {
 		t.Fatal("the reload was not adopted")
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if fake.has(learnedDefault) {

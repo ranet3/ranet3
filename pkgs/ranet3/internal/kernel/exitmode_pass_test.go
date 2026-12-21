@@ -84,11 +84,11 @@ func forwardEvents(bus *events.Bus) [][]string {
 func TestExitModeExpandsForwardOnEachPass(t *testing.T) {
 	bus := events.New()
 	network := &hostNetwork{state: exitPassHost()}
-	mode := &ExitMode{Forward: []string{"br-*", "eth*"}}
+	mode := &ExitMode{Forward: []string{"br-*", "eth*"}, Fallback: FallbackUplink}
 	tbl := Table{Addresses: prefixes(prefix("192.0.2.1/32"), prefix("3fff::1/128"))}.WithMode(mode)
 	reconciler, _, fake := harness(t, tbl, Runtime{Overlay: exitPassOverlay, Network: network.read, Events: bus})
 
-	reconciler.reconcile()
+	reconciler.reconcileTurn()
 	if got, want := catchAll(fake), []string{"ipv4 iif lo", "ipv6 iif lo"}; !slices.Equal(got, want) {
 		t.Errorf("at the start the catch-all reads %v, want %v", got, want)
 	}
@@ -98,7 +98,7 @@ func TestExitModeExpandsForwardOnEachPass(t *testing.T) {
 	}
 
 	network.set(exitPassHost("br-1", "br-2"))
-	reconciler.reconcile()
+	reconciler.reconcileTurn()
 	if got, want := catchAll(fake), []string{"ipv4 iif br-1", "ipv4 iif br-2", "ipv4 iif lo", "ipv6 iif br-1", "ipv6 iif br-2", "ipv6 iif lo"}; !slices.Equal(got, want) {
 		t.Errorf("with two bridges up the catch-all reads %v, want %v", got, want)
 	}
@@ -109,7 +109,7 @@ func TestExitModeExpandsForwardOnEachPass(t *testing.T) {
 	gone := exitPassHost("br-2")
 	gone.IPv4.Default, gone.IPv6.Default = DefaultRoute{}, DefaultRoute{}
 	network.set(gone)
-	reconciler.reconcile()
+	reconciler.reconcileTurn()
 	if got, want := catchAll(fake), []string{"ipv4 iif br-2", "ipv4 iif eth0", "ipv4 iif lo", "ipv6 iif br-2", "ipv6 iif eth0", "ipv6 iif lo"}; !slices.Equal(got, want) {
 		t.Errorf("with br-1 gone and no default the catch-all reads %v, want %v", got, want)
 	}
@@ -133,8 +133,9 @@ func exitEvents(bus *events.Bus) [][]string {
 func TestExitModeCatchesAFamilysHostTrafficWhileTheTunHoldsItsAddress(t *testing.T) {
 	bus := events.New()
 	network := &hostNetwork{state: exitPassHost()}
-	without := Table{Addresses: prefixes(prefix("192.0.2.1/32"))}.WithMode(&ExitMode{})
-	with := Table{Addresses: prefixes(prefix("192.0.2.1/32"), prefix("3fff::1/128"))}.WithMode(&ExitMode{})
+	mode := &ExitMode{Fallback: FallbackUplink}
+	without := Table{Addresses: prefixes(prefix("192.0.2.1/32"))}.WithMode(mode)
+	with := Table{Addresses: prefixes(prefix("192.0.2.1/32"), prefix("3fff::1/128"))}.WithMode(mode)
 	reconciler, table, fake := harness(t, without, Runtime{Overlay: exitPassOverlay, Network: network.read, Events: bus, Sessions: func() int { return 1 }})
 	table.Set(netip.Prefix{}, prefix("2001:db8:5::/48"), nil)
 	last := runToRecord(t, reconciler, table, bus)
@@ -195,14 +196,15 @@ func TestExitModeReadsTheFamiliesFromTheTun(t *testing.T) {
 			[]string{"ipv4 iif lo"}, []Family{FamilyIPv6}},
 	} {
 		network := &hostNetwork{state: exitPassHost()}
-		reconciler, _, fake := harness(t, Table{Addresses: c.assigned}.WithMode(&ExitMode{}), Runtime{Overlay: exitPassOverlay, Network: network.read})
+		tbl := Table{Addresses: c.assigned}.WithMode(&ExitMode{Fallback: FallbackUplink})
+		reconciler, _, fake := harness(t, tbl, Runtime{Overlay: exitPassOverlay, Network: network.read})
 		for _, address := range c.byHand {
 			fake.addrs[address] = true
 		}
 		for _, address := range c.refused {
 			fake.failAssign[address] = errors.New("the link refuses the address")
 		}
-		reconciler.reconcile()
+		reconciler.reconcileTurn()
 		if got := catchAll(fake); !slices.Equal(got, c.catchAll) {
 			t.Errorf("%s: the catch-all reads %v, want %v", c.what, got, c.catchAll)
 		}
@@ -226,12 +228,13 @@ func TestExitModeLeavesTheRulesWhileTheTunWillNotList(t *testing.T) {
 		{"IPv6 unaddressed", prefixes(prefix("192.0.2.1/32")), []string{"ipv4 iif lo"}, []Family{FamilyIPv6}},
 	} {
 		network := &hostNetwork{state: exitPassHost()}
-		reconciler, _, fake := harness(t, Table{Addresses: c.assigned}.WithMode(&ExitMode{}), Runtime{Overlay: exitPassOverlay, Network: network.read})
-		if err := reconciler.reconcile(); err != nil {
+		tbl := Table{Addresses: c.assigned}.WithMode(&ExitMode{Fallback: FallbackUplink})
+		reconciler, _, fake := harness(t, tbl, Runtime{Overlay: exitPassOverlay, Network: network.read})
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		fake.failAddrs = errors.New("the link will not list")
-		if err := reconciler.reconcile(); err == nil {
+		if _, err := reconciler.reconcileTurn(); err == nil {
 			t.Errorf("%s: a pass that could not list the tun's addresses succeeded", c.what)
 		}
 		if got := catchAll(fake); !slices.Equal(got, c.catchAll) {
@@ -242,16 +245,16 @@ func TestExitModeLeavesTheRulesWhileTheTunWillNotList(t *testing.T) {
 		}
 	}
 
-	t.Run("fallback none", func(t *testing.T) {
+	protected := func(t *testing.T, value Fallback) {
 		network := &hostNetwork{state: exitPassHost("docker0")}
 		tbl := Table{Addresses: prefixes(prefix("192.0.2.1/32"), prefix("3fff::1/128"))}
-		none := tbl.WithMode(&ExitMode{Forward: []string{"docker0"}, Fallback: FallbackNone})
-		reconciler, routes, fake := harness(t, none, Runtime{Overlay: exitPassOverlay, Network: network.read, Sessions: func() int { return 1 }})
+		mode := &ExitMode{Forward: []string{"docker0"}, Fallback: value}
+		reconciler, routes, fake := harness(t, tbl.WithMode(mode), Runtime{Overlay: exitPassOverlay, Network: network.read, Sessions: func() int { return 1 }})
 		for _, own := range []string{"203.0.113.0/24", "2001:db8:5::/48", "3fff:1::/48"} {
 			routes.Set(netip.Prefix{}, netip.MustParsePrefix(own), netstack.Local)
 		}
 		routes.Set(netip.MustParsePrefix("2001:db8:a::/48"), netip.MustParsePrefix("2001:db8:6::/48"), netstack.Local)
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		wantRules := []string{
@@ -274,7 +277,7 @@ func TestExitModeLeavesTheRulesWhileTheTunWillNotList(t *testing.T) {
 		wantStatus.Fallback = &fallback
 
 		fake.failAddrs = errors.New("the link will not list")
-		if err := reconciler.reconcile(); err == nil {
+		if _, err := reconciler.reconcileTurn(); err == nil {
 			t.Error("a pass that could not list the tun's addresses succeeded")
 		}
 		if got := fallbackRules(fake); !slices.Equal(got, wantRules) {
@@ -283,14 +286,17 @@ func TestExitModeLeavesTheRulesWhileTheTunWillNotList(t *testing.T) {
 		if got := reconciler.Stats().Exit; !reflect.DeepEqual(got, &wantStatus) {
 			t.Errorf("after a pass that could not list the tun's addresses the status reads %+v, want %+v", got, &wantStatus)
 		}
-	})
+	}
+	t.Run("fallback none", func(t *testing.T) { protected(t, FallbackNone) })
+	t.Run("fallback unwritten", func(t *testing.T) { protected(t, "") })
 }
 
 // another writer adding an overlay address to the tun, or taking one off, wakes a pass that reads the tun again
 func TestExitModeFollowsAnotherWritersAddressOnTheTun(t *testing.T) {
 	bus := events.New()
 	network := &hostNetwork{state: exitPassHost()}
-	reconciler, table, fake := harness(t, Table{}.WithMode(&ExitMode{}), Runtime{Overlay: exitPassOverlay, Network: network.read, Events: bus})
+	tbl := Table{}.WithMode(&ExitMode{Fallback: FallbackUplink})
+	reconciler, table, fake := harness(t, tbl, Runtime{Overlay: exitPassOverlay, Network: network.read, Events: bus})
 	fake.addressNotes = true
 	table.Set(netip.Prefix{}, prefix("2001:db8:5::/48"), nil)
 	last := runToRecord(t, reconciler, table, bus)
@@ -315,7 +321,7 @@ const quietAfter = 4 * settleDelay
 func TestExitModeSettlesAfterAddingItsOwnAddresses(t *testing.T) {
 	bus := events.New()
 	network := &hostNetwork{state: exitPassHost()}
-	tbl := Table{Addresses: prefixes(prefix("192.0.2.1/32"), prefix("3fff::1/128"))}.WithMode(&ExitMode{})
+	tbl := Table{Addresses: prefixes(prefix("192.0.2.1/32"), prefix("3fff::1/128"))}.WithMode(&ExitMode{Fallback: FallbackUplink})
 	reconciler, table, fake := harness(t, tbl, Runtime{Overlay: exitPassOverlay, Network: network.read, Events: bus})
 	fake.addressNotes = true
 	table.Set(netip.Prefix{}, prefix("2001:db8:5::/48"), nil)
@@ -363,7 +369,7 @@ func TestFallbackNoneAddsTheThrownPrefixesAndTheUnreachableRules(t *testing.T) {
 		routes.Set(netip.Prefix{}, netip.MustParsePrefix(own), netstack.Local)
 	}
 	routes.Set(netip.MustParsePrefix("2001:db8:a::/48"), netip.MustParsePrefix("2001:db8:6::/48"), netstack.Local)
-	reconciler.reconcile()
+	reconciler.reconcileTurn()
 	want := []string{
 		"priority 5445 to 2001:db8:5::/48 family ipv6 lookup main",
 		"priority 5445 to 203.0.113.0/24 family ipv4 lookup main",
@@ -382,7 +388,7 @@ func TestFallbackNoneAddsTheThrownPrefixesAndTheUnreachableRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconciler.adopt()
-	reconciler.reconcile()
+	reconciler.reconcileTurn()
 	if got := fallbackRules(fake); !slices.Equal(got, want) {
 		t.Errorf("with the tun holding no IPv4 overlay address the reconciler holds\n%v\nwant\n%v", got, want)
 	}
@@ -394,7 +400,7 @@ func TestFallbackNoneAddsTheThrownPrefixesAndTheUnreachableRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconciler.adopt()
-	reconciler.reconcile()
+	reconciler.reconcileTurn()
 	if got := fallbackRules(fake); len(got) != 0 {
 		t.Errorf("after a reload to \"uplink\" the reconciler holds %v", got)
 	}
@@ -409,19 +415,19 @@ func TestReloadAddingAndRemovingTheModeChangesTheRules(t *testing.T) {
 	network := &hostNetwork{state: exitPassHost("docker0")}
 	tbl := Table{Addresses: prefixes(prefix("192.0.2.1/32"), prefix("3fff::1/128"))}
 	reconciler, _, fake := harness(t, tbl, Runtime{Overlay: exitPassOverlay, Network: network.read, Sessions: func() int { return 1 }})
-	reconciler.reconcile()
+	reconciler.reconcileTurn()
 	off := maps.Clone(fake.rules)
 	if len(catchAll(fake)) != 0 || reconciler.Stats().Exit != nil {
 		t.Fatalf("in mode off the reconciler holds %v and reports %+v", catchAll(fake), reconciler.Stats().Exit)
 	}
 
-	if err := reconciler.setTable(tbl.WithMode(&ExitMode{Forward: []string{"docker0"}}), exitPassOverlay, nil); err != nil {
+	if err := reconciler.setTable(tbl.WithMode(&ExitMode{Forward: []string{"docker0"}, Fallback: FallbackUplink}), exitPassOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !reconciler.adopt() {
 		t.Fatal("the reconciler took no table")
 	}
-	reconciler.reconcile()
+	reconciler.reconcileTurn()
 	if got, want := catchAll(fake), []string{"ipv4 iif docker0", "ipv4 iif lo", "ipv6 iif docker0", "ipv6 iif lo"}; !slices.Equal(got, want) {
 		t.Errorf("after adding cap.exit the catch-all reads %v, want %v", got, want)
 	}
@@ -434,7 +440,7 @@ func TestReloadAddingAndRemovingTheModeChangesTheRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconciler.adopt()
-	reconciler.reconcile()
+	reconciler.reconcileTurn()
 	if !maps.Equal(fake.rules, off) {
 		t.Errorf("after removing cap.exit the reconciler holds %v, want mode off's %v", fake.rules, off)
 	}

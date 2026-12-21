@@ -120,9 +120,13 @@ func (c beneathCase) pass(t *testing.T, ht *hegel.T, selection bool) (*Reconcile
 		rt.Selection = newFakeSelection(c.table.routes...)
 	}
 	if c.exit {
-		tbl, rt.Sessions = Table{}.WithMode(&ExitMode{}), func() int { return 1 }
+		tbl = tbl.WithMode(&ExitMode{Fallback: FallbackUplink})
+		rt.Sessions = func() int { return 1 }
 	}
 	reconciler, table, fake := harness(t, tbl, rt)
+	if reconciler.table.writesFallback() {
+		ht.Fatalf("the covering pass requested a kill switch with exit %v and selection %v", c.exit, selection)
+	}
 	reconciler.now = func() time.Time { return start }
 	kernel := onCovering(reconciler, fake, coverAddresses...)
 	for _, destination := range c.mesh {
@@ -132,7 +136,7 @@ func (c beneathCase) pass(t *testing.T, ht *hegel.T, selection bool) (*Reconcile
 		table.Set(netip.Prefix{}, zero4.Destination, nil)
 		table.Set(netip.Prefix{}, zero6.Destination, nil)
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		ht.Fatalf("the pass failed: %v", err)
 	}
 	return reconciler, kernel

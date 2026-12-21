@@ -97,7 +97,14 @@ func tryPQTrio(t *testing.T, crypto [3]*ike.Crypto) ([]*loopbackNode, error) {
 		if err != nil || !loaded.Applies {
 			t.Fatalf("%s: signed initial trust: %+v, %v", node.name, loaded, err)
 		}
-		client, err := newClient(node.cfg, testSigner(keys[i]), loaded.Index, netstack.NewRoutesOnly(), nil, node.events)
+		requested, _, err := prepareStartup(node.cfg, "")
+		if err != nil {
+			for _, built := range nodes[:i] {
+				built.client.Close()
+			}
+			t.Fatalf("%s: prepare startup: %v", node.name, err)
+		}
+		client, err := newClient(node.cfg, requested, testSigner(keys[i]), loaded.Index, netstack.NewRoutesOnly(), nil, node.events)
 		if err != nil {
 			for _, built := range nodes[:i] {
 				built.client.Close()

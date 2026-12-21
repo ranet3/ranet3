@@ -296,12 +296,10 @@ type interpreted struct {
 	kernel                 fib
 	desired                []Route
 	mode                   exitView
-	// via is mode 3, and pathUp its path resolving while capture is allowed, which installs the steered defaults
-	via, pathUp bool
+	selection              exitDraw
+	pathUp                 bool
 }
 
-// interpretedSID is the exit's segment a drawn node in mode 3 names in via, and
-// interpretedSource the path's outer source it is resolved from
 var (
 	interpretedSID    = netip.MustParseAddr("3fff:8::46")
 	interpretedSource = netip.MustParseAddr("3fff::1")
@@ -388,20 +386,37 @@ func drawInterpretedIn(t *testing.T, ht *hegel.T, mode func(*hegel.T, []schema.P
 	}
 	capture := hegel.Draw(ht, hegel.WeightedBooleans(0.75))
 	host, drawn := drawHost(ht), mode(ht, overlay)
-	// mode 3 three times in four that mode 2's rules are drawn, its exit's segment's /128 learned most of the time and its
-	// path down otherwise, the segment then most of the time under a learned subnet alone, which is no route of its own
-	var via []netip.Addr
-	if drawn.on && hegel.Draw(ht, hegel.WeightedBooleans(0.75)) {
-		via = []netip.Addr{interpretedSID}
-		if hegel.Draw(ht, hegel.WeightedBooleans(0.8)) {
-			entries = append(entries, mirrorEntry{destination: netip.PrefixFrom(interpretedSID, interpretedSID.BitLen()), value: learned})
-		} else if hegel.Draw(ht, hegel.WeightedBooleans(0.8)) {
-			entries = append(entries, mirrorEntry{destination: netip.PrefixFrom(interpretedSID, 48).Masked(), value: learned})
+	d := exitDraw{change: hegel.Draw(ht, edges[uint64](1, math.MaxUint64))}
+	if drawn.on {
+		d.state = hegel.Draw(ht, pbt.Spanning(sampleAuto, sampleList))
+		d.fallback = FallbackUplink
+		if drawn.fallback {
+			d.fallback = fallbackSpellings[hegel.Draw(ht, pbt.Spanning(0, 1))]
 		}
+	} else {
+		d.state = hegel.Draw(ht, pbt.Spanning(sampleOff, sampleNone))
 	}
-	// a learned IPv6 default from a source cap.table assigns the tun an address
-	// inside or outside of, outright where no path is drawn
-	if len(via) == 0 {
+	if d.hasPath() {
+		d.source, d.sids = interpretedSource, []netip.Addr{interpretedSID}
+		if d.state == sampleList {
+			d.sids = []netip.Addr{reloadSID, interpretedSID}
+			entries = append(entries, mirrorEntry{destination: netip.PrefixFrom(reloadSID, 128), value: learned})
+		}
+		hop := mirrorEntry{destination: netip.PrefixFrom(interpretedSID, 128), value: learned}
+		switch hegel.Draw(ht, pbt.Spanning(0, 4)) {
+		case 0:
+			entries = append(entries, hop)
+		case 1:
+			hop.source = netip.PrefixFrom(d.source, 128)
+			entries = append(entries, hop)
+		case 2:
+			hop.destination = netip.PrefixFrom(interpretedSID, 48).Masked()
+			entries = append(entries, hop)
+		case 3:
+			hop.source = netip.PrefixFrom(reloadSource, 128)
+			entries = append(entries, hop)
+		}
+	} else {
 		source := prefix("3fff:100::/40")
 		within := []netip.Prefix{prefix("3fff:200::/40"), source}[hegel.Draw(ht, pbt.Spanning(0, 1))]
 		address := addressIn(ht, within)
@@ -411,7 +426,7 @@ func drawInterpretedIn(t *testing.T, ht *hegel.T, mode func(*hegel.T, []schema.P
 	return func(unaddressed []Family) interpreted {
 		m := drawn
 		m.unaddressed = unaddressed
-		return interpret(t, overlay, entries, advertised, egressSegment, capture, host, m, via)
+		return interpretExit(t, ht, overlay, entries, advertised, egressSegment, capture, host, m, d)
 	}
 }
 
@@ -419,15 +434,15 @@ func drawInterpretedIn(t *testing.T, ht *hegel.T, mode func(*hegel.T, []schema.P
 // its address in each family
 type exitLink struct{ name, v4, v6 string }
 
-// drawExitMode draws mode 2 half the time, under fallback = "none" half of
-// that, and mode off otherwise, over links drawn whatever the mode: eth0
-// holding the uplink's address, now and then a bridge, a LAN through eth1 and
-// a point-to-point ppp0 with its far end, and now and then an address of the
-// overlay on the loopback or on dummy0 with a network about it. forward names
-// any of the bridge, the LAN, ppp0 and docker0, a bridge holding no address.
 func drawExitMode(ht *hegel.T, overlay []schema.Prefix) exitView {
-	mode := exitView{on: hegel.Draw(ht, hegel.Booleans())}
+	mode := drawExitLinks(ht, overlay)
+	mode.on = hegel.Draw(ht, hegel.Booleans())
 	mode.fallback = mode.on && hegel.Draw(ht, hegel.Booleans())
+	return mode
+}
+
+func drawExitLinks(ht *hegel.T, overlay []schema.Prefix) exitView {
+	var mode exitView
 	for _, v6 := range []bool{false, true} {
 		bits := map[bool]int{false: 24, true: 64}[v6]
 		links := []Link{{Name: "eth0", Prefixes: []netip.Prefix{netip.PrefixFrom(uplink[v6], bits)}}}
@@ -474,15 +489,21 @@ func drawExitMode(ht *hegel.T, overlay []schema.Prefix) exitView {
 	return mode
 }
 
-// interpret builds the kernel of a host holding host's rules and tables, whose
-// ranet3 holds entries under overlay, advertises the prefixes of its own
-// advertised names through cap.egress and announces the rest through
-// cap.route, holds an egress segment where egressSegment says, whose
-// capture is allowed where capture says, and which runs mode, whose links but the
-// loopback hold their connected networks in main, under fallback = "none" with
-// the own prefixes the mirror throws as a pass reads them, and mode 3 along via
-// where it names a SID
-func interpret(t *testing.T, overlay []schema.Prefix, entries []mirrorEntry, advertised map[netip.Prefix]bool, egressSegment, capture bool, host fib, mode exitView, via []netip.Addr) interpreted {
+func interpret(t *testing.T, overlay []schema.Prefix, entries []mirrorEntry, advertised map[netip.Prefix]bool, egressSegment, capture bool, host fib, mode exitView, sids []netip.Addr) interpreted {
+	d := exitDraw{state: sampleOff, change: 1}
+	if mode.on {
+		d.state, d.fallback = sampleAuto, FallbackUplink
+		if mode.fallback {
+			d.fallback = FallbackNone
+		}
+		if len(sids) != 0 {
+			d.state, d.source, d.sids = samplePath, interpretedSource, sids
+		}
+	}
+	return interpretExit(t, t, overlay, entries, advertised, egressSegment, capture, host, mode, d)
+}
+
+func interpretExit(t *testing.T, ht testing.TB, overlay []schema.Prefix, entries []mirrorEntry, advertised map[netip.Prefix]bool, egressSegment, capture bool, host fib, mode exitView, d exitDraw) interpreted {
 	routes := netstack.NewRouteTable()
 	routes.SetOverlay(overlay)
 	for _, entry := range entries {
@@ -519,20 +540,22 @@ func interpret(t *testing.T, overlay []schema.Prefix, entries []mirrorEntry, adv
 		}
 	}
 	exit := rt.EgressSegment || slices.ContainsFunc(rt.Advertised, counts) || slices.ContainsFunc(rt.Announced, counts)
-	table := Table{}.Normalized()
+	mode.on, mode.fallback = d.enabled(), d.protects()
+	table := d.apply(Table{}, mode.forwarded).Normalized()
+	d.check(ht, table)
 	if mode.on {
-		table = Table{}.WithMode(&ExitMode{}).Normalized()
-	}
-	// the path is up while every SID resolves to a peer from the path's source through its own /128, and capture is allowed
-	pathUp := len(via) > 0 && capture
-	if len(via) > 0 {
-		mode := &ExitMode{}
-		for _, sid := range via {
-			mode.Via = append(mode.Via, schema.AddrFrom(sid))
-			_, verdict, match := routes.Resolve(interpretedSource, sid)
-			pathUp = pathUp && verdict == netstack.RoutePeer && match.Bits == 128
+		forward := slices.Clone(mode.forwarded)
+		slices.Sort(forward)
+		if !slices.Equal(table.Mode().Forward, slices.Compact(forward)) {
+			ht.Fatalf("exit forwards %v, rule view forwards %v", table.Mode().Forward, mode.forwarded)
 		}
-		table = Table{}.WithMode(mode).WithPathSource(interpretedSource).Normalized()
+	}
+	pathUp := d.hasPath() && capture
+	for _, sid := range d.sids {
+		_, verdict, match := routes.Resolve(d.source, sid)
+		if verdict != netstack.RoutePeer || match.Bits != 128 {
+			pathUp = false
+		}
 	}
 	slices.SortFunc(assigned, comparePrefixes)
 	reconciler := newReconciler(table, rt, assigned, routes, &sourcingKernel{fakeKernel: newFakeKernel(t)})
@@ -548,6 +571,12 @@ func interpret(t *testing.T, overlay []schema.Prefix, entries []mirrorEntry, adv
 		ordinary.Set(entry.Source, entry.Destination, entry.Value)
 	}
 	desired := reconciler.desired(snapshot, reconciler.readNetwork())
+	switch {
+	case pathUp:
+		checkCountedRoutes(ht, desired, overlay, prefix("0.0.0.0/0"), prefix("::/0"))
+	case d.hasPath() || d.declines() || !capture || exit:
+		checkCountedRoutes(ht, desired, overlay)
+	}
 	if mode.fallback {
 		mode.own = thrown(desired)
 	}
@@ -575,7 +604,7 @@ func interpret(t *testing.T, overlay []schema.Prefix, entries []mirrorEntry, adv
 	kernel := fib{rules: slices.Concat(host.rules, derivedRules(DefaultTable, overlay, reconciler.ownPrefixes(snapshot), mode)), tables: tables}
 	slices.SortStableFunc(kernel.rules, func(a, b Rule) int { return cmp.Compare(a.Priority, b.Priority) })
 	return interpreted{routes: routes, ordinary: ordinary, rt: rt, capture: capture, exit: exit, own: own, sources: sources, assigned: assigned, host: host, kernel: kernel, desired: desired, mode: mode,
-		via: len(via) > 0, pathUp: pathUp}
+		selection: d, pathUp: pathUp}
 }
 
 // leftOut is a learned ::/0 whose source, longer than ::/0, holds the
@@ -924,8 +953,7 @@ func (h interpreted) expected(p fibPacket) string {
 		}
 		return h.pastOwn(p, landing, past)
 	}
-	// mode 3 installs no route that counts, the steered defaults standing in their place while its path is up
-	installed := h.capture && !h.exit && !h.via
+	installed := h.capture && !h.exit && !h.selection.hasPath() && !h.selection.declines()
 	switch {
 	case verdict == netstack.RoutePeer && (mesh && !match.Counted || own && (!match.Counted || installed)):
 		return tunDevice
@@ -983,22 +1011,113 @@ func TestRuleWalkSendsEveryPacketWhereTheRulesSay(t *testing.T) {
 					ht.Fatalf("5430 selects %s, which another of its selectors holds, from own prefixes %v", rule.From, h.own)
 				}
 			}
-			if h.via {
-				for _, route := range h.desired {
-					steered := h.pathUp && route.Destination.Bits() == 0 && !route.Source.IsValid() && !route.Throw && !route.Unreachable
-					if schema.CapturesTheMachine(route.Destination, h.rt.Overlay) && !steered {
-						ht.Fatalf("mode 3's mirror holds %+v, which counts as a default, with the path up %v\nthe mirror:\n%v", route, h.pathUp, h.desired)
-					}
-				}
-			}
 			for _, p := range packets {
 				if got, want := h.kernel.walk(p), h.expected(p); got != want {
 					ht.Fatalf("%s went to %s, want %s\nranet3's table:\n%s\nexit %v, capture allowed %v, own %v, mode 2 %v forwarding %v over %v, unaddressed %v, mode 3 %v with the path up %v\nthe mirror:\n%v\nthe rules:\n%s",
-						p, got, want, strings.Join(h.routes.Debug(), "\n"), h.exit, h.capture, h.own, h.mode.on, h.mode.forwarded, h.mode.links(), h.mode.unaddressed, h.via, h.pathUp, h.desired, rulesText(h.kernel.rules))
+						p, got, want, strings.Join(h.routes.Debug(), "\n"), h.exit, h.capture, h.own, h.mode.on, h.mode.forwarded, h.mode.links(), h.mode.unaddressed, h.selection.hasPath(), h.pathUp, h.desired, rulesText(h.kernel.rules))
 				}
 			}
 		}
 	})
+}
+
+func TestRuleWalkUsesOnlyTheSelectedDefaults(t *testing.T) {
+	pbt.Check(t, func(ht *hegel.T) {
+		spelling := fallbackSpellings[hegel.Draw(ht, pbt.Spanning(0, len(fallbackSpellings)-1))]
+		local := []mirrorEntry{at(netstack.Local, "192.0.2.0/26"), at(netstack.Local, "203.0.113.192/27"), at(netstack.Local, "2001:db8:c::/48")}
+		root := prefix("0.0.0.0/0")
+		learnedRoot := []mirrorEntry{{destination: root, value: learned}, at(netstack.Unreachable, "0.0.0.0/1"), at(netstack.Unreachable, "128.0.0.0/1")}
+		first := mirrorEntry{destination: netip.PrefixFrom(reloadSID, 128), value: learned}
+		last := mirrorEntry{source: netip.PrefixFrom(interpretedSource, 128), destination: netip.PrefixFrom(interpretedSID, 128), value: learned}
+		wrong := last
+		wrong.source = netip.PrefixFrom(reloadSource, 128)
+		broader := mirrorEntry{destination: netip.PrefixFrom(interpretedSID, 48).Masked(), value: learned}
+		splits := []mirrorEntry{learnedAt("0.0.0.0/1"), learnedAt("128.0.0.0/1"), {source: shapeS, destination: prefix("::/0"), value: learned}}
+		for _, unaddressed := range [][]Family{nil, {FamilyIPv4}, {FamilyIPv6}} {
+			mode := namedForwarding
+			mode.unaddressed = unaddressed
+			build := func(d exitDraw, capture bool, entries []mirrorEntry) interpreted {
+				return interpretExit(t, ht, namedOverlay, slices.Concat(local, entries), nil, false, capture, plainHost(false), mode, d)
+			}
+			for _, state := range []int{sampleOff, sampleNone, sampleAuto, sampleHeld} {
+				d := exitDraw{state: state, fallback: spelling, change: 1}
+				h := build(d, true, learnedRoot)
+				learns := state == sampleOff || state == sampleAuto
+				if learns {
+					checkCountedRoutes(ht, h.desired, namedOverlay, root)
+				} else {
+					checkCountedRoutes(ht, h.desired, namedOverlay)
+				}
+				h.checkOwnDefault(ht, learns)
+				build(d, true, nil).checkExitMiss(ht)
+			}
+			d := exitDraw{state: sampleList, fallback: spelling, change: 1, source: interpretedSource, sids: []netip.Addr{reloadSID, interpretedSID}}
+			for _, test := range []struct {
+				entries []mirrorEntry
+				capture bool
+				up      bool
+			}{
+				{[]mirrorEntry{first, last}, true, true},
+				{append(slices.Clone(splits), first, last), true, true},
+				{[]mirrorEntry{first, broader}, true, false},
+				{[]mirrorEntry{first}, true, false},
+				{[]mirrorEntry{first, wrong}, true, false},
+				{append(slices.Clone(splits), first), true, false},
+				{[]mirrorEntry{first, last}, false, false},
+			} {
+				h := build(d, test.capture, test.entries)
+				if h.pathUp != test.up {
+					ht.Fatalf("path from %s along %v is up %v, want %v with capture %v over %v", d.source, d.sids, h.pathUp, test.up, test.capture, test.entries)
+				}
+				h.checkOwnDefault(ht, test.up)
+				if !test.up {
+					h.checkExitMiss(ht)
+				}
+			}
+		}
+	})
+}
+
+func (h interpreted) checkOwnDefault(ht *hegel.T, carries bool) {
+	p := from("192.0.2.5", "198.18.0.9")
+	p.iif = "eth1"
+	want, end := "none", "eth0"
+	if carries {
+		want, end = tunDevice, tunDevice
+	}
+	if got := h.kernel.only(func(r Rule) bool { return r.Priority == priorityOwn }).walk(p); got != want {
+		ht.Fatalf("5430 sent %s to %s, want %s for %+v", p, got, want, h.selection)
+	}
+	if got, model := h.kernel.walk(p), h.expected(p); got != end || model != end {
+		ht.Fatalf("own source %s went to %s, model %s, want %s for %+v", p, got, model, end, h.selection)
+	}
+}
+
+func (h interpreted) checkExitMiss(ht *hegel.T) {
+	want := "eth0"
+	if h.selection.protects() {
+		want = "unreachable"
+	}
+	for _, iif := range []string{"", "br-1a"} {
+		for _, p := range []fibPacket{from("0.0.0.0", "198.18.0.9"), from("::", "2001:db8:d::1")} {
+			p.iif = iif
+			if got, model := h.kernel.walk(p), h.expected(p); got != want || model != want {
+				ht.Fatalf("miss %s went to %s, model %s, want %s for %+v", p, got, model, want, h.selection)
+			}
+			if h.selection.protects() && h.kernel.only(func(r Rule) bool { return r.Priority == priorityRefused }).walk(p) != "unreachable" {
+				ht.Fatalf("5450 did not refuse %s for %+v", p, h.selection)
+			}
+		}
+		for _, p := range []fibPacket{from("0.0.0.0", "203.0.113.200"), from("::", "2001:db8:c::1")} {
+			p.iif = iif
+			if got, model := h.kernel.walk(p), h.expected(p); got != "eth0" || model != "eth0" {
+				ht.Fatalf("thrown prefix %s went to %s, model %s, want main for %+v", p, got, model, h.selection)
+			}
+			if h.selection.protects() && h.kernel.only(func(r Rule) bool { return r.Priority == priorityOwnPastMesh }).walk(p) != "eth0" {
+				ht.Fatalf("5445 did not send %s to main for %+v", p, h.selection)
+			}
+		}
+	}
 }
 
 // sourcingKernel is the fake holding routes as linux's table does: one route a
@@ -1229,43 +1348,59 @@ func TestSendWithNoSourceGoesWhereTheMeshRoutesIt(t *testing.T) {
 			address := addressIn(ht, hegel.Draw(ht, hegel.SampledFrom([]netip.Prefix{shapeS, shapeOutside, shapeInside})))
 			entries = append(entries, mirrorEntry{destination: netip.PrefixFrom(address, address.BitLen()), value: netstack.Assigned})
 		}
-		mode := drawExitMode(ht, overlay)
-		mode.on = true
+		mode := drawExitLinks(ht, overlay)
 		capture := hegel.Draw(ht, hegel.WeightedBooleans(0.75))
-		h := interpret(t, overlay, entries, map[netip.Prefix]bool{}, false, capture, plainHost(false), mode, nil)
-		rooted := slices.ContainsFunc(entries, func(entry mirrorEntry) bool {
-			return entry.value != netstack.Assigned && entry.destination == prefix("::/0") && (!entry.source.IsValid() ||
-				slices.ContainsFunc(h.assigned, func(address netip.Prefix) bool { return entry.source.Contains(address.Addr()) }))
-		})
 		var destinations []netip.Prefix
 		for _, entry := range entries {
 			if entry.value != netstack.Assigned && !slices.Contains(destinations, entry.destination) {
 				destinations = append(destinations, entry.destination)
 			}
 		}
+		var probes []netip.Addr
 		for _, within := range destinations {
-			destination := addressIn(ht, within)
-			if h.inOverlay(destination) || !h.lookedUp(fibPacket{destination: destination}) || slices.ContainsFunc(h.mode.network.IPv6.Links, func(link Link) bool {
-				return slices.ContainsFunc(slices.Concat(link.Prefixes, link.Peers), func(network netip.Prefix) bool { return network.Masked().Contains(destination) })
-			}) {
-				continue
-			}
-			var routed []netip.Addr
-			for _, address := range h.assigned {
-				if _, verdict, match := h.routes.Resolve(address.Addr(), destination); address.Addr().Is6() && verdict == netstack.RoutePeer && match.Counted {
-					routed = append(routed, address.Addr())
+			probes = append(probes, addressIn(ht, within))
+		}
+		d := exitDraw{state: sampleAuto, change: 1}
+		for _, spelling := range fallbackSpellings {
+			d.fallback = spelling
+			h := interpretExit(t, ht, overlay, entries, nil, false, capture, plainHost(false), mode, d)
+			rooted := slices.ContainsFunc(entries, func(entry mirrorEntry) bool {
+				return entry.value != netstack.Assigned && entry.destination == prefix("::/0") && (!entry.source.IsValid() ||
+					slices.ContainsFunc(h.assigned, func(address netip.Prefix) bool { return entry.source.Contains(address.Addr()) }))
+			})
+			for _, destination := range probes {
+				if h.inOverlay(destination) || !h.lookedUp(fibPacket{destination: destination}) || slices.ContainsFunc(h.mode.network.IPv6.Links, func(link Link) bool {
+					return slices.ContainsFunc(slices.Concat(link.Prefixes, link.Peers), func(network netip.Prefix) bool { return network.Masked().Contains(destination) })
+				}) {
+					continue
 				}
-			}
-			carried := capture && len(routed) > 0 && rooted
-			for _, way := range h.unsourced(destination) {
-				into := way.device == tunDevice
-				if !into && carried || into && (!capture || !slices.Contains(routed, way.source)) || into && !carried && !mode.fallback {
-					ht.Fatalf("a send with no source to %s goes to %s from %s, the mesh routing it from %v, capture allowed %v\nranet3's table:\n%s\nthe mirror:\n%v\nthe rules:\n%s",
-						destination, way.device, way.source, routed, capture, strings.Join(h.routes.Debug(), "\n"), h.desired, rulesText(h.kernel.rules))
-				}
+				h.checkUnsourced(ht, destination, rooted)
 			}
 		}
 	})
+}
+
+func (h interpreted) checkUnsourced(ht *hegel.T, destination netip.Addr, rooted bool) {
+	var routed []netip.Addr
+	for _, address := range h.assigned {
+		if _, verdict, match := h.routes.Resolve(address.Addr(), destination); address.Addr().Is6() && verdict == netstack.RoutePeer && match.Counted {
+			routed = append(routed, address.Addr())
+		}
+	}
+	carried := h.capture && len(routed) > 0 && rooted
+	first := h.kernel.walk(fibPacket{source: netip.IPv6Unspecified(), destination: destination})
+	retry := h.selection.protects() && (first == "unreachable" || first == "none")
+	ways := h.unsourced(destination)
+	if len(ways) == 0 {
+		ht.Fatalf("no source candidates for %s", destination)
+	}
+	for _, way := range ways {
+		into := way.device == tunDevice
+		if !into && carried || into && (!h.capture || !slices.Contains(routed, way.source)) || into && !carried && !retry {
+			ht.Fatalf("a send with no source to %s goes to %s from %s, the mesh routing it from %v, capture allowed %v, fallback %q, first lookup %s\nranet3's table:\n%s\nthe mirror:\n%v\nthe rules:\n%s",
+				destination, way.device, way.source, routed, h.capture, h.selection.fallback, first, strings.Join(h.routes.Debug(), "\n"), h.desired, rulesText(h.kernel.rules))
+		}
+	}
 }
 
 // Beside a learned default from a source holding the tun's address, a send with
@@ -1412,26 +1547,25 @@ func TestRuleWalkNamedCases(t *testing.T) {
 		overlay       []schema.Prefix
 		mode          exitView
 		egressSegment bool
-		// via runs mode 3 along it where it is set
-		via     []netip.Addr
-		packets map[fibPacket]string
+		sids          []netip.Addr
+		packets       map[fibPacket]string
 	}{
 		"mode 3 under fallback = \"uplink\" with its path up, the exits' learned defaults withheld and the steered defaults in their place": {
 			entries: append(slices.Clone(defaultsAndSubnets), learnedAt("3fff:8::46/128"), at(netstack.Local, "192.0.2.0/26")),
 			mode:    forwarding,
-			via:     []netip.Addr{interpretedSID},
+			sids:    []netip.Addr{interpretedSID},
 			packets: modeThreeUp,
 		},
 		"mode 3 under fallback = \"none\" with its path up, the exits' learned defaults withheld and the steered defaults in their place": {
 			entries: append(slices.Clone(defaultsAndSubnets), learnedAt("3fff:8::46/128"), at(netstack.Local, "192.0.2.0/26")),
 			mode:    refusing,
-			via:     []netip.Addr{interpretedSID},
+			sids:    []netip.Addr{interpretedSID},
 			packets: modeThreeUp,
 		},
 		"mode 3 under fallback = \"uplink\" with its path up and the tun holding no IPv4 overlay address, which runs mode off's IPv4 rules": {
 			entries: append(slices.Clone(defaultsAndSubnets), learnedAt("3fff:8::46/128"), at(netstack.Local, "192.0.2.0/26")),
 			mode:    exitView{on: true, network: forwarding.network, forwarded: forwarding.forwarded, unaddressed: []Family{FamilyIPv4}},
-			via:     []netip.Addr{interpretedSID},
+			sids:    []netip.Addr{interpretedSID},
 			packets: map[fibPacket]string{
 				// the host's own and the bridge's IPv4 to the internet by main, and toward a mesh subnet from the uplink's address into the tun at 5420
 				from("0.0.0.0", "203.0.113.40"): "eth0", from("198.51.100.10", "203.0.113.40"): "eth0",
@@ -1446,7 +1580,7 @@ func TestRuleWalkNamedCases(t *testing.T) {
 		"mode 3 under fallback = \"none\" with its path up and the tun holding no IPv4 overlay address, which runs mode off's IPv4 rules with 5445 and 5450": {
 			entries: append(slices.Clone(defaultsAndSubnets), learnedAt("3fff:8::46/128"), at(netstack.Local, "192.0.2.0/26")),
 			mode:    exitView{on: true, network: forwarding.network, forwarded: forwarding.forwarded, unaddressed: []Family{FamilyIPv4}, fallback: true},
-			via:     []netip.Addr{interpretedSID},
+			sids:    []netip.Addr{interpretedSID},
 			packets: map[fibPacket]string{
 				// 5450 for the host's own and the bridge's IPv4 to the internet, with no 5440 to take them to the steered default
 				from("0.0.0.0", "203.0.113.40"): "unreachable", from("198.51.100.10", "203.0.113.40"): "unreachable",
@@ -1461,7 +1595,7 @@ func TestRuleWalkNamedCases(t *testing.T) {
 		"mode 3 under fallback = \"uplink\" with its path down, the steered defaults withheld as every route that counts is": {
 			entries: append(slices.Clone(defaultsAndSubnets), at(netstack.Local, "192.0.2.0/26")),
 			mode:    forwarding,
-			via:     []netip.Addr{interpretedSID},
+			sids:    []netip.Addr{interpretedSID},
 			packets: map[fibPacket]string{
 				from("192.0.2.77", "203.0.113.40"): "eth0", from("3fff::77", "2001:db8:c::1"): "eth0",
 				arriving("eth1", from("192.0.2.5", "203.0.113.40")): "eth0",
@@ -1471,7 +1605,7 @@ func TestRuleWalkNamedCases(t *testing.T) {
 		"mode 3 under fallback = \"none\" with its path down, the steered defaults withheld and the host's own refused at 5450": {
 			entries: append(slices.Clone(defaultsAndSubnets), at(netstack.Local, "192.0.2.0/26")),
 			mode:    refusing,
-			via:     []netip.Addr{interpretedSID},
+			sids:    []netip.Addr{interpretedSID},
 			packets: map[fibPacket]string{
 				from("192.0.2.77", "203.0.113.40"): "unreachable", from("3fff::77", "2001:db8:c::1"): "unreachable",
 				arriving("br-1a", from("203.0.113.130", "203.0.113.40")): "unreachable",
@@ -1666,12 +1800,7 @@ func TestRuleWalkNamedCases(t *testing.T) {
 		if c.overlay != nil {
 			border = c.overlay
 		}
-		h := interpret(t, border, c.entries, c.advertised, c.egressSegment, true, plainHost(c.tailnet), c.mode, c.via)
-		if counted := slices.DeleteFunc(slices.Clone(h.desired), func(route Route) bool {
-			return !schema.CapturesTheMachine(route.Destination, border) || h.pathUp && route.Destination.Bits() == 0
-		}); h.via && len(counted) > 0 {
-			t.Errorf("%s: mode 3's mirror holds %v, which count as defaults", name, counted)
-		}
+		h := interpret(t, border, c.entries, c.advertised, c.egressSegment, true, plainHost(c.tailnet), c.mode, c.sids)
 		for p, want := range c.packets {
 			if got := h.kernel.walk(p); got != want {
 				t.Errorf("%s: %s went to %s, want %s\nthe mirror:\n%v", name, p, got, want, h.desired)

@@ -51,7 +51,11 @@ func TestTUNSourcedReloadProtectsNewAnnouncedForwardedSource(t *testing.T) {
 	}
 	var routes *kernel.Reconciler
 	if err := node.ns.Do(func() (err error) {
-		routes, err = kernel.New(*node.client.config().ReconcilerTable(), node.client.KernelRuntime(), node.client.Mesh.Routes)
+		initialTable, err := labStartupTable(node.client)
+		if err != nil {
+			return err
+		}
+		routes, err = kernel.New(initialTable, node.client.KernelRuntime(), node.client.Mesh.Routes)
 		return err
 	}); err != nil {
 		t.Fatalf("start sourced reconciliation: %v", err)

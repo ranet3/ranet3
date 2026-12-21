@@ -92,7 +92,7 @@ func TestUnownedAddressOnRealTunIsWarnedOnceAndLeft(t *testing.T) {
 	logs := captureKernelLogs(t)
 	r := newReconciler(tbl, rt, tbl.Assigned(nil), netstack.NewRouteTable(), opened)
 	for pass := range 2 {
-		if err := r.reconcile(); err != nil {
+		if _, err := r.reconcileTurn(); err != nil {
 			t.Fatalf("pass %d: %v", pass, err)
 		}
 	}
@@ -168,7 +168,7 @@ func TestNetlinkScopeHostLeavesFamilyUnaddressed(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if err := r.reconcile(); err != nil {
+				if _, err := r.reconcileTurn(); err != nil {
 					t.Fatal(err)
 				}
 				var want []Family

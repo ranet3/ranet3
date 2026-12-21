@@ -46,7 +46,7 @@ func TestHoldCarvedWholeStillFindsAnotherProgramsRule(t *testing.T) {
 				},
 			})
 			look.answer = test.answer
-			err := reconciler.reconcile()
+			_, err := reconciler.reconcileTurn()
 			want := []RouteRead{{Destination: addr("198.51.100.2")}, {Destination: addr("198.51.100.130")}}
 			if len(look.asked) != 1 || !slices.Equal(look.asked[0], want) {
 				t.Errorf("the pass asked %v, want %v", look.asked, want)
@@ -99,7 +99,7 @@ func TestCarveOutAnsweredByAnotherRouteIsTaken(t *testing.T) {
 				}
 				return refused(syscall.EHOSTUNREACH)
 			}
-			err := reconciler.reconcile()
+			_, err := reconciler.reconcileTurn()
 			lookups := reconciler.Stats().Lookups
 			if (err != nil) != test.taken || len(lookups) != 2 || lookups[0].Taken || lookups[1].Prefix != lan.Masked() || lookups[1].Taken != test.taken {
 				t.Errorf("the pass returned %v and published %+v, want the hold not taken and the carve-out taken %v", err, lookups, test.taken)
@@ -137,7 +137,7 @@ func TestCarveOutOfHeldAddressesTakesOnlyItsOwnLocalRoute(t *testing.T) {
 				}
 				return refused(syscall.EHOSTUNREACH)
 			}
-			err := reconciler.reconcile()
+			_, err := reconciler.reconcileTurn()
 			want := []RouteRead{{Destination: addr("198.51.100.2")}, {Destination: held.Addr()}}
 			if len(look.asked) != 1 || !slices.Equal(look.asked[0], want) {
 				t.Errorf("the pass asked %v, want %v", look.asked, want)

@@ -229,7 +229,7 @@ func TestNetlinkSourcedPassEstablishesStandingBeforeOrdinaryRules(t *testing.T) 
 	table.Sourced = &Sourced{To: []schema.Prefix{destination}, ID: 201}
 	plat.retable(table)
 	reconciler := newReconciler(table, runtime, nil, netstack.NewRouteTable(), plat)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatalf("the first pass could not establish protection: %v", err)
 	}
 	if len(recorder.writes) < 2 {
@@ -279,7 +279,7 @@ func TestNetlinkSourcedPassMirrorsWholeEntriesAndRefusalsFirst(t *testing.T) {
 	routes.Set(source, child, netstack.Unreachable)
 	routes.Set(otherSource, broad, netstack.Local)
 	reconciler := newReconciler(table, runtime, nil, routes, plat)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatalf("the pass did not mirror the desired routes: %v", err)
 	}
 	held, foreign, err := plat.SourcedRoutes(201)
@@ -410,7 +410,7 @@ func TestNetlinkSourcedEffectiveMainRouteReportsKernelProtocol(t *testing.T) {
 			t.Fatalf("%s did not change the kernel answer", what)
 		}
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	readChange("initial refusal")
@@ -420,7 +420,7 @@ func TestNetlinkSourcedEffectiveMainRouteReportsKernelProtocol(t *testing.T) {
 	if _, err := plat.conn.execute(unix.RTM_NEWROUTE, unix.NLM_F_ACK|unix.NLM_F_CREATE|unix.NLM_F_EXCL, body); err != nil {
 		t.Fatalf("add a main-table foreign-protocol route: %v", err)
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	status, ok := reconciler.SourcedStatus()
@@ -468,7 +468,7 @@ func TestNetlinkSourcedEffectiveMainRouteReportsKernelProtocol(t *testing.T) {
 	if _, err := plat.conn.execute(unix.RTM_DELROUTE, unix.NLM_F_ACK, body); err != nil {
 		t.Fatalf("delete the main route this test installed: %v", err)
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	status, _ = reconciler.SourcedStatus()
@@ -537,7 +537,7 @@ func TestNetlinkPassConvergesOnTheDerivedRules(t *testing.T) {
 	routes.Set(netip.Prefix{}, prefix("192.0.2.0/24"), netstack.Local)
 	routes.Set(netip.Prefix{}, prefix("203.0.113.5/32"), netstack.Assigned)
 	reconciler := newReconciler(tbl.Normalized(), rt, nil, routes, plat)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	want := derivedRules(DefaultTable, rt.Overlay, []netip.Prefix{prefix("3fff:1::/48"), prefix("192.0.2.0/24"), prefix("203.0.113.5/32")}, exitView{})
@@ -549,7 +549,7 @@ func TestNetlinkPassConvergesOnTheDerivedRules(t *testing.T) {
 		t.Fatalf("the kernel holds\n%v\nwant\n%v", sortedByText(got), sortedByText(want))
 	}
 	writes := plat.writes
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if plat.writes != writes {
@@ -576,7 +576,7 @@ func TestNetlinkMirrorReadsBackTheThrowAndTheOverlayHolds(t *testing.T) {
 	routes.Set(netip.Prefix{}, prefix("192.0.2.0/24"), netstack.Local)
 	routes.Set(netip.Prefix{}, prefix("2001:db8:1::/48"), netstack.Local)
 	reconciler := newReconciler(tbl.Normalized(), rt, nil, routes, plat)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	want := []Route{
@@ -595,7 +595,7 @@ func TestNetlinkMirrorReadsBackTheThrowAndTheOverlayHolds(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("the table holds\n%v\nwant\n%v", got, want)
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if stats := reconciler.Stats(); stats.Added != 0 || stats.Removed != 0 {
@@ -724,7 +724,7 @@ func TestNetlinkLookupsReportAnotherProgramsRuleAhead(t *testing.T) {
 
 	pass := func(arm string) []string {
 		t.Helper()
-		err := reconciler.reconcile()
+		_, err := reconciler.reconcileTurn()
 		stats := reconciler.Stats()
 		lookups := stats.Lookups
 		t.Logf("%s: %+v", arm, lookups)

@@ -550,7 +550,8 @@ func TestAssignedAddressesAreThisNodesOwnFromTheStart(t *testing.T) {
 		Localize:  true,
 	}
 	cfg.Cap.Route = &babel.Routes{Announce: announce("fd00:1::1/64")}
-	c, err := newClient(cfg, testSigner(privateKey), trust(t, reg), netstack.NewRoutesOnly(), nil, events.New())
+	requested := mustPrepareStartup(t, cfg)
+	c, err := newClient(cfg, requested, testSigner(privateKey), trust(t, reg), netstack.NewRoutesOnly(), nil, events.New())
 	if err != nil {
 		t.Fatal(err)
 	}

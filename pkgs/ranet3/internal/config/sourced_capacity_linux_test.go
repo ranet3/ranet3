@@ -37,7 +37,7 @@ func TestSourcedCapacityFromAcceptedAnnouncements(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = kernel.New(*cfg.ReconcilerTable(), kernel.Runtime{Interface: "interface-name-too-long"}, netstack.NewRouteTable())
+		_, err = kernel.New(*cfg.WrittenTable(), kernel.Runtime{Interface: "interface-name-too-long"}, netstack.NewRouteTable())
 		if err == nil || strings.Contains(err.Error(), "destination-source pairs") {
 			t.Fatalf("a source-specific ninth announcement consumed a sourced pair: %v", err)
 		}

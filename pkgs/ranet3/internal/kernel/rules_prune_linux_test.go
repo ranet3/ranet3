@@ -126,7 +126,7 @@ func TestStopLeavesAForeignLookalikeAheadOfARuleOfOurs(t *testing.T) {
 			for _, entry := range learnedDefaults() {
 				table.Set(entry.source, entry.destination, entry.value)
 			}
-			if err := r.reconcile(); err != nil {
+			if _, err := r.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			if err := r.setTable(modeThree(exitSID), steeredOverlay, nil); err != nil {
@@ -135,7 +135,7 @@ func TestStopLeavesAForeignLookalikeAheadOfARuleOfOurs(t *testing.T) {
 			if !r.adopt() {
 				t.Fatal("the reload was not adopted")
 			}
-			if err := r.reconcile(); err != nil {
+			if _, err := r.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			held, err := plat.Rules()

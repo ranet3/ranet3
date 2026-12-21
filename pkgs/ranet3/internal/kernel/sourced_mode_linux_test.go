@@ -47,12 +47,13 @@ func TestSourcedDeliveryModeFallbackMatrix(t *testing.T) {
 					if keyed {
 						table.Sourced = &Sourced{To: []schema.Prefix{destination}, ID: 201}
 					}
-					if mode != 0 {
-						exit := &ExitMode{Fallback: fallback}
-						if mode == 3 {
-							exit.Via = []schema.Addr{{Addr: host.Addr().Next()}}
-						}
-						table = table.WithMode(exit).WithPathSource(host.Addr())
+					exit := &ExitMode{Fallback: fallback}
+					sid := host.Addr().Next()
+					switch mode {
+					case 2:
+						table = table.WithMode(exit)
+					case 3:
+						table = table.WithExit(exit, host.Addr(), []netip.Addr{sid}, false, 0)
 					}
 					table = table.Normalized()
 					runtime.Overlay = []schema.Prefix{schema.PrefixFrom(source)}
@@ -65,6 +66,10 @@ func TestSourcedDeliveryModeFallbackMatrix(t *testing.T) {
 					t.Cleanup(func() { _ = opened.Close() })
 					p := opened.(*netlinkPlatform)
 					setLinkFlags(t, p.conn.(*nlConn), p.index, unix.IFF_UP)
+					wantWatch := mode != 0 && fallback == FallbackNone
+					if open := p.fallback != nil; open != wantWatch {
+						t.Fatalf("fallback socket open %t, want %t", open, wantWatch)
+					}
 					mesh := netstack.NewRouteTable()
 					mesh.Set(source, destination.Prefix, &netstack.Peer{ID: "gateway"})
 					r := newReconciler(table, runtime, table.Assigned(runtime.Announced), mesh, p)
@@ -74,9 +79,16 @@ func TestSourcedDeliveryModeFallbackMatrix(t *testing.T) {
 							t.Errorf("withdraw mode policy: %v", err)
 						}
 					})
-					for range 2 {
-						if err := r.reconcile(); err != nil {
+					for pass := range 2 {
+						if _, err := r.reconcileTurn(); err != nil {
 							t.Fatal(err)
+						}
+						path := r.Stats().Path
+						if (path != nil) != (mode == 3) {
+							t.Fatalf("pass %d reports a path %t, want %t", pass+1, path != nil, mode == 3)
+						}
+						if path != nil && (path.Source != host.Addr() || !slices.Equal(path.SIDs, []netip.Addr{sid}) || path.Down != sid) {
+							t.Fatalf("pass %d reports %+v, want source %s and sole SID %s down", pass+1, path, host.Addr(), sid)
 						}
 					}
 					socket, err := unix.Socket(unix.AF_INET6, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
@@ -142,7 +154,7 @@ func TestSourcedFailureStillRepairsNativeFallback(t *testing.T) {
 	if !asked {
 		t.Fatal("the mode does not ask for the switch")
 	}
-	if err := r.reconcile(); !errors.Is(err, unix.ENOBUFS) {
+	if _, err := r.reconcileTurn(); !errors.Is(err, unix.ENOBUFS) {
 		t.Fatalf("the sourced failure was lost: %v", err)
 	}
 	if read, err := plat.readFallback(sets); err != nil || read.fault != "" {

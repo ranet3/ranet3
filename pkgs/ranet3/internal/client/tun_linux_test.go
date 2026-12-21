@@ -66,7 +66,7 @@ func TestTUNClampsTheMSSOfASYNArrivingThroughASession(t *testing.T) {
 		cfg.Cap.Segment = &srv6.Segments{Local: []srv6.Segment{{SID: schema.AddrFrom(exit), Behavior: srv6.BehaviorEndDT46}}}
 		// holding the headend's outer source below
 		cfg.Overlay = overlayOf(alpha.prefix.Masked().String())
-		segments, _, err := cfg.SegmentTables()
+		segments, _, err := cfg.Segments().Tables(cfg.Overlay)
 		if err != nil {
 			t.Fatalf("build bravo's segment table: %v", err)
 		}
@@ -234,7 +234,7 @@ func TestReloadReportsTUNMTUInForceWhenSetterFails(t *testing.T) {
 	}
 }
 
-// status carries the counts of the reads cap.exit via's path took off the tun, in place of the reconciler's stand-in
+// status carries the counts of the reads the exit path took off the tun, in place of the reconciler's stand-in
 // and apart from the totals, which count a read a cap.segment steer entry took as well
 // one read toward the internet goes along the path and one toward the entry's prefix by the entry, each steered and finding no route to its first segment
 func TestTUNStatusCountsTheReadsThePathAloneTook(t *testing.T) {
@@ -273,7 +273,7 @@ func TestTUNStatusCountsTheReadsThePathAloneTook(t *testing.T) {
 	c, _ := reloadFixture(t)
 	c.Mesh = mesh
 	c.SetReconciler(Reconciler{Status: func() control.KernelStatus {
-		return control.KernelStatus{Enabled: true, Table: 200, ExitPath: &control.KernelExitPath{Via: []string{"3fff:b:0:306::3"}, State: "up", Steered: 7, Unrouted: 5}}
+		return control.KernelStatus{Enabled: true, Table: 200, ExitPath: &control.KernelExitPath{SIDs: []string{"3fff:b:0:306::3"}, Source: source.String(), State: "up", Steered: 7, Unrouted: 5}}
 	}})
 	for _, to := range []netip.Prefix{internet, entry} {
 		conn, err := net.Dial("udp4", netip.AddrPortFrom(to.Addr().Next(), 9).String())
