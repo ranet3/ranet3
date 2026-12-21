@@ -27,7 +27,8 @@ readme.md               the front page of the repository
                         and vulncheck.yaml runs govulncheck, benchmark.yaml compares the
                         benchmarks of a pull request with its base and every night, in a sweep,
                         those of the default branch, and comment.yaml writes a pull request's
-                        comparison on it. actions.lock, which gh actions-lock writes, holds the
+                        comparison on it, and every night bump.yaml opens a pull request for a
+                        new release of Go. actions.lock, which gh actions-lock writes, holds the
                         commit of each action they name and of the actions those use, with its
                         license in actions.lock.license, and ci.yaml names the atelier workflow
                         it calls by commit, which the lock does not cover
@@ -223,7 +224,9 @@ also a dev shell of the same name.
 The Go code here builds with `pkgs/go_latest`, the newest release of Go, which
 nixpkgs can carry some days later. nixpkgs' own `go` stays as it is.
 `nix run .#go_latest.updateScript`, run inside the repository, moves
-`pkgs/go_latest` to the release that is newest then.
+`pkgs/go_latest` to the release that is newest then. Every night
+`.github/workflows/bump.yaml` runs it and opens a pull request for a release
+that has none yet.
 
 `<system>` is `x86_64-linux`, `aarch64-linux` or `aarch64-darwin`.
 

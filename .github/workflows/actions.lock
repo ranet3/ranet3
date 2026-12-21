@@ -7,6 +7,9 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
         - 'stepbrobd/atelier@2026.1211.0'
+    '.github/workflows/bump.yaml':
+        - 'actions/checkout@v7.0.1'
+        - 'nixos/nix-installer-action@v1.1.1'
     '.github/workflows/ci.yaml': []
     '.github/workflows/comment.yaml':
         - 'actions/checkout@v7.0.1'

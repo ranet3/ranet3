@@ -32,6 +32,7 @@
           - flake.nix
           - lib/**
           - modules/flake/**
+          - pkgs/go_latest/**
           - pkgs/rabench3/**
           - pkgs/ranet3-benchmarks/**
 

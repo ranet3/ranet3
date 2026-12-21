@@ -1,0 +1,102 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# moves pkgs/go_latest to a new release of Go in a pull request, which lands like any other. A release has one pull
+# request, so closing it unmerged skips that release
+name: Bump
+
+on:
+  schedule:
+    - cron: "29 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    # named, so a step runs with pipefail
+    shell: bash
+
+concurrency:
+  group: bump
+  cancel-in-progress: false
+
+jobs:
+  Go:
+    runs-on: ubuntu-latest
+    # a job past its limit ends cancelled and a step past its own fails the run, so the limits of the steps add up to less than the job's
+    timeout-minutes: 40
+    permissions:
+      # the runs of ci.yaml and vulncheck.yaml
+      actions: write
+      # the branch and its commit
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        timeout-minutes: 5
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Install Nix
+        timeout-minutes: 10
+        uses: nixos/nix-installer-action@v1.1.1
+      - name: Update
+        id: update
+        timeout-minutes: 15
+        run: |
+          old="$(nix eval --raw .#go_latest.version --accept-flake-config)"
+          nix run .#go_latest.updateScript --accept-flake-config
+          new="$(nix eval --raw .#go_latest.version --accept-flake-config)"
+          if [[ "$old" == "$new" ]]; then
+            # a published release keeps its source, so another digest for it fails here
+            git diff --exit-code
+          fi
+          printf '%s\n' "old=$old" "new=$new" >> "$GITHUB_OUTPUT"
+      - name: Open Pull Request
+        if: steps.update.outputs.old != steps.update.outputs.new
+        timeout-minutes: 5
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+          OLD: ${{ steps.update.outputs.old }}
+          NEW: ${{ steps.update.outputs.new }}
+        run: |
+          branch="bump-go-$NEW"
+          file=pkgs/go_latest/default.nix
+          title="pkgs/go_latest: bump go from \`$OLD\` to \`$NEW\`"
+          # a fork can name its branch the same
+          opened="$(gh pr list --base "$BASE" --head "$branch" --state all --json isCrossRepository --jq 'map(select(.isCrossRepository | not)) | length')"
+          if [[ "$opened" != 0 ]]; then
+            echo "Go $NEW has a pull request already"
+            exit 0
+          fi
+
+          # the branch is written once, with its commit, so one a run that failed below left behind holds this very file
+          exists="$(gh api "repos/$GH_REPO/git/matching-refs/heads/$branch" --jq "map(select(.ref == \"refs/heads/$branch\")) | length")"
+          if [[ "$exists" == 0 ]]; then
+            head="$(git rev-parse HEAD)"
+            old_tree="$(git rev-parse "HEAD^{tree}")"
+            tree="$(gh api "repos/$GH_REPO/git/trees" --raw-field base_tree="$old_tree" \
+              --raw-field "tree[][path]=$file" --raw-field "tree[][mode]=100644" --raw-field "tree[][type]=blob" \
+              --field "tree[][content]=@$file" --jq .sha)"
+            # GitHub signs a commit made through its api, and none pushed with this token
+            commit="$(gh api "repos/$GH_REPO/git/commits" --raw-field message="$title" --raw-field tree="$tree" \
+              --raw-field "parents[]=$head" --jq .sha)"
+            gh api --silent "repos/$GH_REPO/git/refs" --raw-field ref="refs/heads/$branch" --raw-field sha="$commit"
+          else
+            there="$(gh api "repos/$GH_REPO/contents/$file?ref=$branch" --jq .sha)"
+            here="$(git hash-object "$file")"
+            if [[ "$there" != "$here" ]]; then
+              echo "the branch $branch holds another change"
+              exit 1
+            fi
+          fi
+          # a branch written with this token starts no workflow, and a dispatch does
+          gh workflow run ci.yaml --ref "$branch"
+          gh workflow run vulncheck.yaml --ref "$branch"
+          # last, so the next night tries again whatever failed before it
+          gh pr create --base "$BASE" --head "$branch" --title "$title" --label "scope: ci" \
+            --body "Moves \`pkgs/go_latest\` to [Go $NEW](https://go.dev/doc/devel/release#go$NEW), the newest release go.dev lists."
