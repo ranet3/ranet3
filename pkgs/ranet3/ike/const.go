@@ -195,6 +195,8 @@ const (
 	N_INITIAL_CONTACT NotifyType = 16384
 	N_SET_WINDOW_SIZE NotifyType = 16385
 	N_COOKIE          NotifyType = 16390
+	// RFC 4555 section 4.2.5 of COOKIE2: "The Notify Message Type for this message is 16401."
+	N_COOKIE2 NotifyType = 16401
 
 	// N_SIGNATURE_HASH_ALGORITHMS, RFC 7427 section 4: without this in IKE_SA_INIT,
 	// strongSwan assumes the peer only understands the classic RSA/ECDSA
@@ -211,7 +213,7 @@ const (
 	// RFC 9370 section 2.2.4 of ADDITIONAL_KEY_EXCHANGE: "Its Notify Message Type value is 16441, and the Protocol ID and SPI Size are both set to 0."
 	N_ADDITIONAL_KEY_EXCHANGE NotifyType = 16441
 	// N_SEEN_ADDRESS is a status type of the private range in the IANA registry of IKEv2 Notify Message Status Types, 40960 to 65535, away from the range's start where other implementations number theirs
-	// only a peer whose IKE_AUTH carried seenAddressVendor is asked with it, and its meaning is read from such a peer alone
+	// only a peer whose IKE_AUTH carried peerAddressVendor is asked with it, and its meaning is read from such a peer alone
 	N_SEEN_ADDRESS NotifyType = 49152
 )
 
