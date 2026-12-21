@@ -4,7 +4,7 @@
 title: "The antispoof filter"
 description: "Dropping a mesh source that arrives from outside the mesh, carving an interface's own network out of the overlay, exempting what the operator names, and letting into the mesh only what this node owns."
 created: 2026-10-19
-updated: 2026-12-14
+updated: 2026-12-21
 order: 55
 ---
 
@@ -462,13 +462,18 @@ follow, whether a pass fails, a write lands late or the kernel refuses a route:
 A reload that takes addresses out of the overlay wakes the reconciler, and the
 source then hands a hold in place of each route it holds back. The sets keep an
 address the reload takes out of the overlay as the old overlay had it until the
-reload's first pass that writes them and reads them back. While the filter's
-passes fail, the routes to the LANs learned inside a `none` class since its last
-good pass wait, and the filter reads not ready. Every other route, every removal
-and every route of a node with no `none` class reach the kernel as before. A
-route the kernel makes itself lies outside both orders: the connected route of
-an address `cap.table` assigns under a shorter length than its own. The load
-refuses such an address in the cases
+reload's first pass that writes them and reads them back. Under `cap.table` that
+pass comes before the reconciler is handed the new overlay, and an address the
+reload brings into the overlay counts as inside it only after the hand-over:
+after the reconciler's confirmation where it owes the table an answer, and after
+the hand-over alone where it owes none, as
+[reloading](reloading.md#an-overlay-that-moves-under-captable) describes. While
+the filter's passes fail, the routes to the LANs learned inside a `none` class
+since its last good pass wait, and the filter reads not ready. Every other
+route, every removal and every route of a node with no `none` class reach the
+kernel as before. A route the kernel makes itself lies outside both orders: the
+connected route of an address `cap.table` assigns under a shorter length than
+its own. The load refuses such an address in the cases
 [`cap.table`](configuration-reference.md#captable) lists, so `none4` and `none6`
 hold no address outside the overlay that such a route covers. An address that an
 earlier instance left on a tun the operator created, such as one left by an
@@ -750,7 +755,7 @@ The anchor's and the reference's lifetime:
   also where its readback fails, then gives the reference back and empties the
   record, which stops pf where no other program holds a reference. Each pfctl
   run is ended after 10 seconds, and a stop where every run hangs makes up to 6,
-  so it can outlast the 20 seconds launchd gives a stopping daemon under
+  so it can outlast the 30 seconds launchd gives a stopping daemon under
   [the nix-darwin module](service.md#nix-darwin) before it kills it, which
   leaves the anchor and the reference as a crash does, below.
 - The stop a failed tun causes leaves the anchor, the reference and its record,
@@ -937,7 +942,19 @@ carved sets from what the filter was handed, not the file the reload stores
 after, with the mesh's table and the host's links as they are then. A reload
 that moves only those ranges or addresses hands them on too. With `cap.table`,
 the reconciler's pass moves the policy rules and holds it derives from the
-overlay too, as [routing](routing.md#policy-rules-on-linux) lists them.
+overlay too, as [routing](routing.md#policy-rules-on-linux) lists them. A moved
+overlay then reaches the filter in 2 requests, where no earlier reload left the
+reconciler's table
+[apart from the served file](reloading.md#an-overlay-that-moves-under-captable).
+The first comes before the reconciler is handed the table and holds the none
+sets inside both overlays. The second lets go of the old overlay, behind the
+reconciler's confirmation where it owes the table an answer and behind the
+hand-over alone where it owes none. A table the reconciler could not put back,
+refused on the way back or has yet to answer for leaves the filter on both. From
+then on, and after a way back with the overlay unmoved that failed at the table
+or at the filter or went unanswered, the filter lets go of an overlay only
+behind a table the reconciler confirmed, as
+[reloading](reloading.md#an-overlay-that-moves-under-captable) describes.
 Reordering a list is no change.
 
 ## Watching it
@@ -950,7 +967,11 @@ A node with no `overlay` prints the table, chain `entry` and its drops alone,
 and a Mac prints no drops entering the mesh, since its anchor holds no entry
 chain. A filter whose chains are not read back reads `not installed`, with the
 reason, also where they are there and hold another writer's rule or sit in a
-dormant table.
+dormant table. While the filter is asked to hold its none sets inside another
+overlay beside its own, `status` adds the note
+`Antispoof: the filter was last asked to hold its none sets inside 2 overlays`
+and `ranet3 debug rules` a line for each, as
+[reloading](reloading.md#an-overlay-that-moves-under-captable) gives.
 
 `ranet3 debug rules` reads its chains' rules now, through a socket of its own,
 so an operator who sends a test packet reads the counters of that moment rather
