@@ -5,6 +5,7 @@ package client
 
 import (
 	"encoding/hex"
+	"net/netip"
 	"runtime"
 	"slices"
 	"strings"
@@ -302,7 +303,8 @@ func (c *Client) borderStatus() *control.BorderStatus {
 	}
 	border := *f
 	stats := border.Stats()
-	prefixes := kernel.SchemaPrefixes(border.Capability().Normalized().Overlay)
+	held := border.Capability().Normalized()
+	prefixes := kernel.SchemaPrefixes(held.Overlay)
 	var carved []control.BorderCarveOut
 	for _, carveOut := range stats.CarveOuts {
 		carved = append(carved, control.BorderCarveOut{Link: carveOut.Link, Prefix: carveOut.Prefix})
@@ -318,6 +320,7 @@ func (c *Client) borderStatus() *control.BorderStatus {
 		PF:        borderPF(stats.PF),
 		Inside:    border.Inside(),
 		Overlay:   prefixes,
+		Toward:    towardPrefixes(held),
 		Carved:    carved,
 		Ready:     stats.Ready,
 		Unready:   stats.Unready,
@@ -326,6 +329,16 @@ func (c *Client) borderStatus() *control.BorderStatus {
 		Dropped:   dropped,
 		Err:       stats.Err,
 	}
+}
+
+// towardPrefixes is egress.Border.Toward as the wire carries it, nil where
+// the filter holds its own overlay alone
+func towardPrefixes(held egress.Border) [][]netip.Prefix {
+	var toward [][]netip.Prefix
+	for _, overlay := range held.Normalized().Toward {
+		toward = append(toward, kernel.SchemaPrefixes(overlay))
+	}
+	return toward
 }
 
 // borderPF is pf's state for the filter as the wire carries it, nil where
