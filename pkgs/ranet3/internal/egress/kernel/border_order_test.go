@@ -235,6 +235,109 @@ func TestRoutesWakeTheirReaderOnAReloadThatMovesTheOverlay(t *testing.T) {
 	}
 }
 
+// Across a reload's move of the route table the source holds back a LAN that
+// an overlay the table moves toward leaves outside while the none sets may
+// hold it, a pass leaves its addresses out for the route the kernel holds to
+// it, and the source hands it once that pass has read the sets back. An event
+// records the filter taking the second overlay and letting go of it.
+func TestRoutesHoldALANTheOverlayMovedTowardLeavesOutside(t *testing.T) {
+	table := netstack.NewRouteTable()
+	lan := netip.MustParsePrefix("203.0.113.16/28")
+	orderLearn(table, lan)
+	be := &fakeBorder{}
+	bus := events.New()
+	t.Cleanup(func() { bus.Close() })
+	f := orderFilter(t, table, be, bus)
+	src := f.Routes(table)
+	if !hands(src.Snapshot(), lan, false) {
+		t.Fatalf("inside the overlay the source holds %s back", lan)
+	}
+	src.(meshkernel.InstalledSink).Installed([]meshkernel.Route{{Destination: lan}})
+	toward := []schema.Prefix{schema.MustPrefix("3fff::/20"), schema.MustPrefix("203.0.113.128/25")}
+	held := func() []string {
+		var overlays []string
+		for _, event := range bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "antispoof.toward" }, 0) {
+			overlays = append(overlays, event.Attrs["overlays"]+" "+event.Attrs["toward"])
+		}
+		return overlays
+	}
+	if err := f.SetConfig(egress.Border{Overlay: orderOverlay, Toward: [][]schema.Prefix{toward, orderOverlay}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := held(), []string{"1 [[203.0.113.128/25 3fff::/20]]"}; !slices.Equal(got, want) {
+		t.Fatalf("taking the second overlay recorded %q, want %q", got, want)
+	}
+	if got := src.Snapshot(); !hands(got, lan, true) {
+		t.Fatalf("ahead of the pass the source hands %v, want a hold at %s, which the overlay moved toward leaves outside", got, lan)
+	}
+	orderPass(t, f, "reload")
+	if noneHolds(be, lan.Addr().Next()) {
+		t.Fatalf("the pass left %s in the none set beside the route the kernel holds to it", lan.Addr().Next())
+	}
+	if got := src.Snapshot(); !hands(got, lan, false) {
+		t.Fatalf("after the pass the source hands %v, want %s, which the none sets read back without", got, lan)
+	}
+	if err := f.SetConfig(egress.Border{Overlay: orderOverlay}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := held(), []string{"1 [[203.0.113.128/25 3fff::/20]]", "0 []"}; !slices.Equal(got, want) {
+		t.Fatalf("letting go of the second overlay recorded %q, want %q", got, want)
+	}
+}
+
+// A filter that holds an overlay beside its own counts a route as outside the
+// overlay where either leaves it outside. The report of a route to a LAN
+// inside its own overlay and outside the other wakes a pass, which takes the
+// LAN's addresses out of the none sets, and a pass that a reload to such a
+// configuration lands in leaves them out as well.
+func TestReportAndPassCountEachOverlayTheFilterHolds(t *testing.T) {
+	lan := netip.MustParsePrefix("203.0.113.16/28")
+	host := lan.Addr().Next()
+	across := egress.Border{Overlay: orderOverlay, Toward: [][]schema.Prefix{{schema.MustPrefix("203.0.113.128/25"), schema.MustPrefix("3fff::/20")}}}
+	t.Run("report", func(t *testing.T) {
+		table := netstack.NewRouteTable()
+		be := &fakeBorder{}
+		f := orderFilter(t, table, be, nil)
+		sink := f.Routes(table).(meshkernel.InstalledSink)
+		if err := f.setConfig(&across); err != nil {
+			t.Fatal(err)
+		}
+		orderPass(t, f, "reload")
+		if !noneHolds(be, host) {
+			t.Fatalf("setup: the none set leaves %s out with no route to it", host)
+		}
+		select {
+		case <-f.kernel:
+		default:
+		}
+		sink.Installed([]meshkernel.Route{{Destination: lan}})
+		select {
+		case <-f.kernel:
+		default:
+			t.Fatalf("the report of a route to %s, which the overlay held beside leaves outside, woke no pass", lan)
+		}
+		orderPass(t, f, "kernel")
+		if noneHolds(be, host) {
+			t.Fatalf("the pass left %s in the none set beside the route the kernel holds to it", host)
+		}
+	})
+	t.Run("pass across a reload", func(t *testing.T) {
+		table := netstack.NewRouteTable()
+		be := &fakeBorder{}
+		f, during := duringFilter(t, table, be)
+		f.Routes(table).(meshkernel.InstalledSink).Installed([]meshkernel.Route{{Destination: lan}})
+		*during = func() {
+			if err := f.setConfig(&across); err != nil {
+				t.Error(err)
+			}
+		}
+		orderPass(t, f, "reload")
+		if noneHolds(be, host) {
+			t.Fatalf("across the reload the none set holds %s, which the overlay the reload has the filter hold beside leaves outside", host)
+		}
+	})
+}
+
 // The none sets leave a LAN's addresses out while the reconciler says the
 // kernel may hold its route, though the mesh's table no longer holds the LAN.
 // The report that the route went wakes the filter, whose pass takes them
@@ -277,6 +380,70 @@ func TestSetsLeaveOutALANWhileTheKernelHoldsItsRoute(t *testing.T) {
 	orderPass(t, f, "kernel")
 	if !noneHolds(be, host) {
 		t.Fatalf("once the route went the none set leaves %s out", host)
+	}
+}
+
+// A LAN the mesh's table holds unreachable stays out of the none sets for its
+// entry alone, with no route to it reported or promised: where no route to it
+// ever was, and after the report that its route went. The LAN lies outside the
+// filter's own overlay, or inside that one and outside another the filter
+// holds. The pass after the entry went takes its addresses back.
+func TestSetsLeaveOutAnUnreachableLANWithNoRouteToIt(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		lan    netip.Prefix
+		toward [][]schema.Prefix
+	}{
+		{"outside its own overlay", netip.MustParsePrefix("198.51.100.32/27"), nil},
+		{"outside an overlay held beside", netip.MustParsePrefix("203.0.113.16/28"), [][]schema.Prefix{{schema.MustPrefix("203.0.113.128/25"), schema.MustPrefix("3fff::/20")}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			table := netstack.NewRouteTable()
+			be := &fakeBorder{}
+			rt := borderRuntime(nil)
+			rt.Sets = orderAcross(orderClasses, table)
+			f := newBorderFilter(&egress.Border{Overlay: orderOverlay, Toward: test.toward}, rt, be)
+			orderPass(t, f, "start")
+			t.Cleanup(func() { _ = f.Close() })
+			src := f.Routes(table)
+			sink := src.(meshkernel.InstalledSink)
+			host := test.lan.Addr().Next()
+			// unrouted runs a pass with no route reported or promised, which leaves host in the none set or out of it
+			unrouted := func(when, trigger string, in bool) {
+				t.Helper()
+				orderPass(t, f, trigger)
+				f.noneMu.Lock()
+				routes := slices.Concat(f.reported, f.promised)
+				f.noneMu.Unlock()
+				if len(routes) != 0 {
+					t.Fatalf("setup: %s the routes %v are reported or promised, want none", when, routes)
+				}
+				if got := noneHolds(be, host); got != in {
+					t.Fatalf("%s, with no route reported or promised, the none set holds %s %v, want %v", when, host, got, in)
+				}
+			}
+			hold := func() { table.Set(netip.Prefix{}, test.lan, netstack.Unreachable) }
+			unrouted("before the LAN was learned", "sweep", true)
+			hold()
+			unrouted("with the LAN unreachable and never routed", "routes", false)
+			table.Remove(netip.Prefix{}, test.lan)
+			unrouted("once its entry went", "routes", true)
+			orderLearn(table, test.lan)
+			orderPass(t, f, "routes")
+			if !hands(src.Snapshot(), test.lan, false) {
+				t.Fatalf("setup: after the pass that wrote the sets without %s the source holds it back", test.lan)
+			}
+			sink.Installed([]meshkernel.Route{{Destination: test.lan}})
+			hold()
+			orderPass(t, f, "routes")
+			sink.Installed(nil)
+			if !hands(src.Snapshot(), test.lan, true) {
+				t.Fatalf("setup: the source hands no hold at the unreachable %s", test.lan)
+			}
+			unrouted("once the route of the unreachable LAN went", "sweep", false)
+			table.Remove(netip.Prefix{}, test.lan)
+			unrouted("once the entry went behind its route", "routes", true)
+		})
 	}
 }
 
