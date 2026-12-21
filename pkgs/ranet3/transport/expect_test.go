@@ -93,3 +93,78 @@ func TestPairOfTwoFamiliesIsRefused(t *testing.T) {
 		t.Errorf("an IPv4 address in its IPv6 form: %v", err)
 	}
 }
+
+// the end that expects a message sends one octet, which the other end's hub counts and leaves unanswered
+// its tagged message then reaches the attempt on a hub that does not listen, and the answer comes back to the mux that dialed
+// a message without a tag from the same address and port is refused, as it is once the attempt ended
+func TestAttemptMeetsOverTheSocket(t *testing.T) {
+	for _, loopback := range []string{"127.0.0.1", "::1"} {
+		t.Run(loopback, func(t *testing.T) {
+			at := netip.MustParseAddr(loopback)
+			var hubs [2]*Hub
+			for i := range hubs {
+				hub, err := NewHub(0, Runtime{Prepare: testPrepare()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = hub.Close() })
+				hubs[i] = hub
+			}
+			dialing, answering := hubs[0], hubs[1]
+			expected, err := answering.Expect(Pair{Local: at, Remote: netip.AddrPortFrom(at, dialing.port)}, readTag(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			counts := func(what string, count func() uint64, want uint64) {
+				t.Helper()
+				for deadline := time.Now().Add(arrivalBudget); count() != want; time.Sleep(pollInterval) {
+					if time.Now().After(deadline) {
+						t.Fatalf("%s counts %d, want %d", what, count(), want)
+					}
+				}
+			}
+			if err := expected.Open(); err != nil {
+				t.Fatal(err)
+			}
+			counts("the dialing hub's keepalives", dialing.Keepalives, 1)
+			mux, err := dialing.NewMuxFrom(Pair{Local: at, Remote: netip.AddrPortFrom(at, answering.port)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := mux.RegisterIKE(7); err != nil {
+				t.Fatal(err)
+			}
+			request := taggedMessage(7, 1)
+			if err := mux.SendIKE(request); err != nil {
+				t.Fatal(err)
+			}
+			first := firstUnclaimed(t, expected.Unclaimed(), netip.AddrPortFrom(at, answering.port))
+			if string(first.Raw) != string(request) || first.Endpoint.Local() != at || first.Endpoint.AddrPort() != netip.AddrPortFrom(at, dialing.port) {
+				t.Errorf("the attempt got %x at %s from %s", first.Raw, first.Endpoint.Local(), first.Endpoint)
+			}
+			answer := []byte("answer")
+			if err := answering.SendIKETo(append(ikeMessage(7, 8), answer...), first.Endpoint); err != nil {
+				t.Fatal(err)
+			}
+			if raw, _, err := mux.RecvIKEFromUntil(time.Now().Add(arrivalBudget)); err != nil || string(raw[8:]) != string(answer) {
+				t.Errorf("the mux that dialed got %q, %v", raw, err)
+			}
+			if err := mux.SendIKE(taggedMessage(7, 0)); err != nil {
+				t.Fatal(err)
+			}
+			counts("the answering hub's refusals", answering.Refused, 1)
+			expected.Close()
+			if err := expected.Open(); !errors.Is(err, net.ErrClosed) {
+				t.Errorf("an octet once the attempt ended answered %v, want %v", err, net.ErrClosed)
+			}
+			if err := mux.SendIKE(request); err != nil {
+				t.Fatal(err)
+			}
+			counts("the answering hub's refusals", answering.Refused, 2)
+			if got := refusedByLabel(answering)["unknown_ike"]; got != 2 || len(expected.Unclaimed()) != 0 || answering.Keepalives() != 0 || dialing.Refused() != 0 {
+				t.Errorf("the answering hub refused %d as unknown, holds %d and counts %d keepalives, the dialing one refused %d",
+					got, len(expected.Unclaimed()), answering.Keepalives(), dialing.Refused())
+			}
+		})
+	}
+}
