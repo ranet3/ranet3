@@ -164,3 +164,134 @@ func TestKernelKeepsAPairOnItsSource(t *testing.T) {
 		t.Errorf("the hub recorded %q, want no fallback", got)
 	}
 }
+
+// arrivals of a pair's peer, from each of its addresses to each of this host's, and where the pair's mux sends after it adopted one
+// an address of the other family leaves the mux where it is, since the source it keeps reaches none there
+var pairArrivals = []struct {
+	name     string
+	from, at int
+	to       int
+}{
+	{"the peer at the pair's address", 0, 0, 0},
+	{"the peer at another address of this host", 0, 1, 0},
+	{"the peer from another port", 1, 0, 1},
+	{"the peer from another port at another address of this host", 1, 1, 1},
+	{"the peer from another address", 2, 0, 2},
+	{"the peer from another address at another address of this host", 2, 1, 2},
+	{"the peer from an address of the other family", 3, 2, 0},
+}
+
+// a mux of a pair follows its peer to another address and port and sends there from the pair's source alone, whichever address of this host the peer reached
+// it answers a message at the address the message reached, as RFC 7296 section 2.11 has it: "MUST respond to the address and port from which the request was received"
+// once the host loses the pair's address, a send and an answer to a message that reached it leave from no other
+func TestMuxOfAPairKeepsItsSourceWhereverThePeerMoves(t *testing.T) {
+	for family, places := range map[string]struct {
+		here  [3]string
+		peers [4]string
+	}{
+		"IPv4": {[3]string{"192.0.2.10", "192.0.2.11", "2001:db8::10"}, [4]string{"192.0.2.20:4500", "192.0.2.20:4600", "192.0.2.21:4500", "[2001:db8::20]:4500"}},
+		"IPv6": {[3]string{"2001:db8::10", "2001:db8::11", "192.0.2.10"}, [4]string{"[2001:db8::20]:4500", "[2001:db8::20]:4600", "[2001:db8::21]:4500", "192.0.2.20:4500"}},
+	} {
+		for _, arrival := range pairArrivals {
+			for _, index := range []int{0, 2} {
+				t.Run(family+", "+arrival.name+map[bool]string{true: ", no interface named"}[index == 0], func(t *testing.T) {
+					kernel := newFakeKernel()
+					for _, address := range places.here {
+						kernel.hold(address, 2)
+					}
+					hub := kernelHub(kernel, &eventLog{})
+					local, reached := netip.MustParseAddr(places.here[0]), netip.MustParseAddr(places.here[arrival.at])
+					mux, err := hub.NewMuxFrom(Pair{Local: local, Interface: index, Remote: netip.MustParseAddrPort(places.peers[0])})
+					if err != nil {
+						t.Fatal(err)
+					}
+					arrived := arrivedFrom(places.peers[arrival.from], places.here[arrival.at], 2)
+					if moved := mux.AdoptEndpoint(arrived); moved != (arrival.to != 0) {
+						t.Errorf("the adoption reported moved %v", moved)
+					}
+					if _, at, _, _ := parseSendControl(mux.Endpoint().(*udpEndpoint).control); at != index {
+						t.Errorf("the sends name interface %d, want %d", at, index)
+					}
+					sends := func(what string, send func([]byte, Endpoint) error, to string, from netip.Addr) {
+						t.Helper()
+						before := len(kernel.datagrams())
+						if err := send([]byte(what), arrived); err != nil {
+							t.Fatalf("%s: %v", what, err)
+						}
+						sent := kernel.datagrams()[before:]
+						if len(sent) != 1 || sent[0].to != netip.MustParseAddrPort(to) || sent[0].from != from {
+							t.Errorf("%s left as %v, want one from %s to %s", what, sent, from, to)
+						}
+					}
+					message := func(raw []byte, _ Endpoint) error { return mux.SendIKE(raw) }
+					sends("a message", message, places.peers[arrival.to], local)
+					sends("an answer", mux.SendIKETo, places.peers[arrival.from], reached)
+					kernel.release(places.here[0])
+					before := len(kernel.datagrams())
+					if err := mux.SendIKE([]byte("gone")); !errors.Is(err, ErrSourceRefused) {
+						t.Errorf("a message after %s went answered %v, want %v", local, err, ErrSourceRefused)
+					}
+					if err := mux.SendIKETo([]byte("gone"), arrived); reached == local && !errors.Is(err, ErrSourceRefused) {
+						t.Errorf("an answer after %s went answered %v, want %v", local, err, ErrSourceRefused)
+					}
+					for _, sent := range kernel.datagrams()[before:] {
+						if reached == local || sent.from != reached {
+							t.Errorf("a datagram left from %s after %s went", sent.from, local)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// an answer of a pair's mux to a message that reached another address of this host leaves from there or not at all
+// once the host lost that address, neither the pair's own nor the source the kernel would choose stands in for it
+func TestAnswerOfAPairFallsBackToNoThirdSource(t *testing.T) {
+	for family, places := range map[string]struct{ local, reached, chosen, peer, moved string }{
+		"IPv4": {"192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.20:4500", "192.0.2.21:4500"},
+		"IPv6": {"2001:db8::10", "2001:db8::11", "2001:db8::12", "[2001:db8::20]:4500", "[2001:db8::21]:4500"},
+	} {
+		for _, from := range []string{places.peer, places.moved} {
+			t.Run(family+" from "+from, func(t *testing.T) {
+				kernel := newFakeKernel()
+				for _, address := range []string{places.local, places.reached, places.chosen} {
+					kernel.hold(address, 2)
+				}
+				events := &eventLog{}
+				mux, err := kernelHub(kernel, events).NewMuxFrom(Pair{Local: netip.MustParseAddr(places.local), Interface: 2, Remote: netip.MustParseAddrPort(places.peer)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				arrived := arrivedFrom(from, places.reached, 2)
+				kernel.release(places.reached)
+				if err := mux.SendIKETo([]byte("answer"), arrived); !errors.Is(err, ErrSourceRefused) {
+					t.Errorf("an answer from %s, which the host lost, answered %v, want %v", places.reached, err, ErrSourceRefused)
+				}
+				for _, sent := range kernel.datagrams() {
+					t.Errorf("an answer to a message that reached %s left from %s", places.reached, sent.from)
+				}
+				if err := mux.SendIKE([]byte("next")); err != nil {
+					t.Errorf("the mux's own send after the refused answer: %v", err)
+				}
+				if got := events.recorded(); len(got) != 0 {
+					t.Errorf("the hub recorded %q, want no fallback", got)
+				}
+			})
+		}
+	}
+}
+
+// a link-local peer keeps its zone where the mux of a pair follows it
+func TestMuxOfAPairFollowsALinkLocalPeer(t *testing.T) {
+	kernel := newFakeKernel()
+	kernel.hold("fe80::10", 2)
+	mux, err := kernelHub(kernel, &eventLog{}).NewMuxFrom(Pair{Local: netip.MustParseAddr("fe80::10"), Interface: 2, Remote: netip.MustParseAddrPort("[fe80::20%2]:4500")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := arrivedFrom("[fe80::21%2]:4500", "fe80::10", 2)
+	if !mux.AdoptEndpoint(moved) || !SamePeer(mux.Endpoint(), moved) {
+		t.Errorf("the mux sends to %s, want %s", mux.Endpoint(), moved)
+	}
+}
