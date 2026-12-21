@@ -35,7 +35,7 @@ const (
 	seenShutdownTimeout      = time.Minute
 )
 
-var vendorPayload = RawPayload{Type: PayloadV, Body: []byte("ranet3.com seen address")}
+var vendorPayload = RawPayload{Type: PayloadV, Body: []byte("ranet3.com peer address")}
 
 func carriesVendor(t *testing.T, payloads []RawPayload) bool {
 	t.Helper()

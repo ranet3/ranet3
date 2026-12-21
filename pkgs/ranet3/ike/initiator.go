@@ -274,7 +274,7 @@ type Session struct {
 	closed   chan struct{}
 	// initialContact is whether the peer's IKE_AUTH carried INITIAL_CONTACT, written before the session is handed out
 	initialContact bool
-	// announced is whether both ends announced seenAddressVendor in IKE_AUTH, which they do only with IKE fragmentation, written before the session is handed out
+	// announced is whether both ends announced peerAddressVendor in IKE_AUTH, which they do only with IKE fragmentation, written before the session is handed out
 	announced bool
 	// dialed is whether this end dialed the session, whatever end of its IKE SA a rekey made it since, written before the session is handed out
 	dialed bool
@@ -1301,7 +1301,7 @@ func (s *Session) answerAfterAuth(ctx *ikeContext, raw []byte, source transport.
 	return ends
 }
 
-// the IKE SA going carries no Child SA, so an INFORMATIONAL request whose Delete payloads decode is answered empty
+// the IKE SA going carries no Child SA, so an INFORMATIONAL request whose Delete payloads decode is answered empty but for the COOKIE2 it copies
 // RFC 7296 section 2.25.1: "If a peer receives a request to close a Child SA that does not exist, it SHOULD reply without a Delete payload."
 func (s *Session) answerInWait(ctx *ikeContext, hdr *Header, cleartext []RawPayload, first PayloadType, plain []byte) (*outbound, bool, error) {
 	inner, err := decodeMessagePlaintext(first, plain)
@@ -1316,18 +1316,24 @@ func (s *Session) answerInWait(ctx *ikeContext, hdr *Header, cleartext []RawPayl
 	}
 	switch hdr.ExchangeType {
 	case INFORMATIONAL:
+		copied := copiedCookies(inner)
 		for _, payload := range inner {
 			if payload.Type != PayloadD {
 				continue
 			}
 			if _, err := DecodeDelete(payload.Body); err != nil {
 				// as Run answers a Delete payload that does not decode, which ends the IKE SA
-				response, err := s.responseNotify(ctx, hdr.MessageID, INFORMATIONAL, N_INVALID_SYNTAX)
+				response, err := s.responseNotifyData(ctx, hdr.MessageID, INFORMATIONAL, N_INVALID_SYNTAX, nil, copied...)
 				return response, true, err
 			}
 		}
-		response, err := s.response(ctx, hdr.MessageID, INFORMATIONAL, nil)
-		return response, deletesIKE(inner), err
+		deletes := deletesIKE(inner)
+		// RFC 7296 section 1.4.1: "The response to a request that deletes the IKE SA is an empty INFORMATIONAL response."
+		if deletes {
+			copied = nil
+		}
+		response, err := s.response(ctx, hdr.MessageID, INFORMATIONAL, copied)
+		return response, deletes, err
 	case CREATE_CHILD_SA:
 		// RFC 7296 section 2.25.2: "If a peer receives a request to rekey an IKE SA that it is currently trying to close, it SHOULD reply with TEMPORARY_FAILURE."
 		// the IKE SA going takes no new Child SA either
