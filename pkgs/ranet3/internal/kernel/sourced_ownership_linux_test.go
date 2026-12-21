@@ -255,7 +255,7 @@ func TestSourcedReloadRefusesForeignRouteAtNamedDestination(t *testing.T) {
 		{{Destination: keyed.Sourced.To[0].Prefix, Metric: defaultIPv6Metric}},
 	} {
 		conn.stand(foreign...)
-		if err := r.SetTable(next, overlay, nil); err == nil || !reflect.DeepEqual(r.Table(), keyed) ||
+		if err := r.setTable(next, overlay, nil); err == nil || !reflect.DeepEqual(r.Table(), keyed) ||
 			!slices.Equal(conn.routes(), append(slices.Clone(owned), foreign...)) {
 			t.Fatalf("reload adopted foreign routes %v: error %v table %v", foreign, err, conn.routes())
 		}
@@ -263,13 +263,13 @@ func TestSourcedReloadRefusesForeignRouteAtNamedDestination(t *testing.T) {
 		conn.mirror = conn.mirror[:len(owned)]
 		conn.mu.Unlock()
 	}
-	if err := r.SetTable(keyless, overlay, nil); err != nil || len(conn.routes()) != 0 {
+	if err := r.setTable(keyless, overlay, nil); err != nil || len(conn.routes()) != 0 {
 		t.Fatalf("key removal: error %v table %v", err, conn.routes())
 	}
 	// a destination the removal withdrew is no longer named
 	removed := sourcedEntry(keyed.Sourced.To[0].Prefix)
 	conn.stand(removed)
-	if err := r.SetTable(keyed, overlay, nil); err == nil || !reflect.DeepEqual(r.Table(), keyless) ||
+	if err := r.setTable(keyed, overlay, nil); err == nil || !reflect.DeepEqual(r.Table(), keyless) ||
 		!slices.Equal(conn.routes(), []Route{removed}) {
 		t.Fatalf("enable adopted a route at a withdrawn destination: error %v table %v", err, conn.routes())
 	}
@@ -321,7 +321,7 @@ func TestSourcedNoOpKeySwitchRetiresOldDestination(t *testing.T) {
 	// neither destination has a mesh route, so the second switch leaves the mirror as it is
 	for _, destination := range []string{"fd5e:db8:10:4::/96", "fd5e:db8:10:5::/96"} {
 		table.Sourced = &Sourced{To: []schema.Prefix{schema.MustPrefix(destination)}, ID: 201}
-		if err := r.SetTable(table, overlay, nil); err != nil {
+		if err := r.setTable(table, overlay, nil); err != nil {
 			t.Fatalf("switch to %s: %v", destination, err)
 		}
 		if routes := conn.routes(); mirror != nil && !slices.Equal(routes, mirror) {

@@ -810,8 +810,11 @@ type Reconciler struct {
 	warnedDeleted warnOnce[Rule]
 	// ending guards ended, which Run sets as it takes the last capability SetTable accepted, so a SetTable after it refuses
 	// rather than hand a capability no withdrawal reads
-	ending sync.Mutex
-	ended  bool
+	// it guards judging too, which says the capability the loop took last carries a sourced key and is not yet confirmed or
+	// refused, so a capability SetTable accepts meanwhile is judged against that key as against the one in force
+	ending  sync.Mutex
+	ended   bool
+	judging bool
 
 	// liveness holds back the routes that would carry this machine's own
 	// traffic until the mesh has proved it can carry them. Only the reconcile
@@ -825,38 +828,40 @@ type Reconciler struct {
 	// clock is the sleep-inclusive clock now reads by default, see sleepClock
 	clock *sleepClock
 
-	// enabled is whether this reconciler is writing to the kernel at all, and
-	// wake carries a change of it to the loop. Both are touched from outside
-	// the reconcile goroutine, while stopped says the last pass ran stopped and
-	// succeeded, and belongs to that goroutine like every field above. It skips
-	// no pass: it is kept for the logs, one line when a stop completes and one
-	// when the reconciler starts again, which no write of a pass tells, since
-	// a stopped pass that puts back another writer's delete writes too.
+	// enabled and wake are shared with callers. The loop alone owns stopped
+	// and uses it only for logging. A stopped pass can still repair the down set.
 	enabled atomic.Bool
-	wake    chan chan error
+	wake    chan *enabling
 	stopped bool
-	// dropHold is set by the operator's stop (DropHold) and cleared by a start,
-	// and touched from outside the reconcile goroutine
+	// dropHold survives a failed or withdrawn enable.
 	dropHold atomic.Bool
-	// next is the capability SetTable accepted last, which reload wakes the loop to take
+	// next can hold a successor while the loop judges an earlier change.
 	next atomic.Pointer[accepted]
-	// unstood is why the switch the capability in next asks for did not stand
-	// ahead of its adoption, which has the loop take that capability again at
-	// the retry, nil once one stands or asks for none (adopt)
+	// owed is the only target for a new LeaveTable call.
+	owed atomic.Pointer[accepted]
+	// unstood records a switch failure only for an answerless change.
+	// A retry may find a newer change in next.
 	unstood error
-	// A keyed reload keeps the last confirmed table visible until its pass
-	// completes, and retains its kernel snapshot until rollback is verified.
+	// activeReload leaves the confirmed table visible during judgment.
+	// Rollback needs its kernel snapshot until verification succeeds.
 	activeReload     chan error
+	judgedReload     *accepted
 	reloadPrevious   *accepted
 	reloadState      *sourcedReloadState
 	sourcedTentative *SourcedStatus
 	// A failed restoration retains the confirmed snapshot until a later pass
 	// succeeds and verifies it (verifySourcedRestoration), even when that table
-	// has no sourced key.
+	// has no sourced key, and through the pass of a capability under judgment,
+	// until it is confirmed.
 	sourcedUnverified *sourcedReloadState
 	// A refused first key keeps its cleanup owner after the accepted table is restored.
 	sourcedCleanup *Sourced
-	reload         chan struct{}
+	// holdOwed says a withdrawal still owes the key in force its protection, or the retirement of what that key does not
+	// name: holdStopped failed last, the pass of a running reconciler that put a capability back failed, the stop found
+	// a removal the loop took and ran no pass for, or a guard of a pair the key does not name kept refusals or filter lines
+	// past the last retirement. It belongs to the reconcile goroutine.
+	holdOwed bool
+	reload   chan struct{}
 	// network carries NetworkChanged to the loop, and gained carries EndpointsChanged
 	network, gained chan struct{}
 	// firstPass closes once the loop's first pass or withdrawal has ended
@@ -1125,7 +1130,7 @@ func newReconciler(t Table, rt Runtime, addresses []netip.Prefix, src RouteSourc
 		owned:     make(map[netip.Prefix]bool),
 		liveness:  captureLiveness{grace: t.Grace.Duration()},
 		clock:     newSleepClock(),
-		wake:      make(chan chan error, 1),
+		wake:      make(chan *enabling, 1),
 		reload:    make(chan struct{}, 1),
 		network:   make(chan struct{}, 1),
 		gained:    make(chan struct{}, 1),
@@ -1185,28 +1190,16 @@ func (r *Reconciler) DerivedRules() []DumpedRule {
 	return out
 }
 
-// SetEnabled stops or starts this reconciler while it runs. Stopping withdraws
-// every route, address and rule it installed and the kill switch, and leaves
-// the down set in their place unless DropHold came first. Starting puts back on
-// the next pass what that pass asks for, which is idempotent like every other
-// pass, and takes the down set once that pass holds the overlay. A table left
-// holding routes nobody maintains is the state a stop exists to avoid, so the
-// withdrawal is part of it rather than a separate ask.
-//
-// The withdrawal runs on the reconcile goroutine, because every field it
-// touches belongs to that goroutine alone. A sourced enable waits for the pass
-// that accepted its wake and returns its actual kernel error. Other toggles
-// retain the asynchronous ordinary behavior.
-func (r *Reconciler) SetEnabled(on bool) error {
+// SetEnabled waits only for a sourced enable, which preserves the previous
+// stop's hold policy unless the loop claims success.
+// The client serializes SetEnabled and DropHold under one lock.
+func (r *Reconciler) SetEnabled(ctx context.Context, on bool) error {
 	if !on || r.Table().Sourced == nil {
 		if on {
 			r.dropHold.Store(false)
 		}
 		r.enabled.Store(on)
-		select {
-		case r.wake <- nil:
-		default:
-		}
+		r.wakeLoop()
 		return nil
 	}
 	select {
@@ -1214,18 +1207,63 @@ func (r *Reconciler) SetEnabled(on bool) error {
 	default:
 		return fmt.Errorf("kernel: sourced reconciler has not finished starting")
 	}
-	done := make(chan error, 1)
+	if err := context.Cause(ctx); err != nil {
+		return fmt.Errorf("kernel: the reconciler did not take the enable: %w", err)
+	}
+	request := &enabling{done: make(chan error, 1)}
 	select {
-	case r.wake <- done:
+	case r.wake <- request:
+	case <-ctx.Done():
+		return fmt.Errorf("kernel: the reconciler did not take the enable: %w", context.Cause(ctx))
 	case <-r.finished:
 		return ErrStopping
 	}
 	select {
-	case err := <-done:
+	case err := <-request.done:
 		return err
+	case <-ctx.Done():
+		if request.outcome.CompareAndSwap(enablePending, enableWithdrawn) || request.outcome.CompareAndSwap(enableTaken, enableWithdrawn) {
+			return fmt.Errorf("kernel: the enable was withdrawn: %w", context.Cause(ctx))
+		}
+		return <-request.done
 	case <-r.finished:
-		return ErrStopping
+		// Run answers every taken enable before closing finished.
+		// A queued or late request can go untaken.
+		select {
+		case err := <-request.done:
+			return err
+		default:
+			return ErrStopping
+		}
 	}
+}
+
+// wakeLoop can rely on a queued wake because the loop reads current state.
+func (r *Reconciler) wakeLoop() {
+	select {
+	case r.wake <- nil:
+	default:
+	}
+}
+
+// enabling permits withdrawal of a sourced enable from submission until
+// the loop claims the result, even after the pass returns.
+type enabling struct {
+	done    chan error
+	outcome atomic.Int32
+}
+
+func (r *Reconciler) finishEnable(replied *enabling, firstErr error) {
+	if replied.outcome.CompareAndSwap(enableTaken, enableAnswered) && firstErr == nil {
+		r.dropHold.Store(false)
+	} else {
+		r.enabled.Store(false)
+		if firstErr == nil {
+			// A successful pass can leave writes to withdraw with no retry due.
+			r.wakeLoop()
+		}
+	}
+	replied.done <- firstErr
 }
 
 // DropHold has the stop that follows it, the operator's, withdraw the down set
@@ -1248,58 +1286,87 @@ func (r *Reconciler) FirstPassError() error {
 	return nil
 }
 
-// Enabled reports whether this reconciler is writing to the kernel.
+// Enabled can stay true until finishEnable runs even if the caller
+// withdraws a sourced enable during its pass.
 func (r *Reconciler) Enabled() bool { return r.enabled.Load() }
 
-// accepted is a capability SetTable took, resolved as New resolves one
+// accepted keeps done unchanged so LeaveTable can identify the change
+// throughout adoption.
 type accepted struct {
 	table     Table
 	overlay   []schema.Prefix
 	announced []netip.Prefix
 	addresses []netip.Prefix
 	done      chan error
+	// outcome makes withdrawal and confirmation mutually exclusive.
+	outcome atomic.Int32
 }
 
-// SetTable hands the loop the capability a reload read, with the overlay and the prefixes cap.route announces, for a pass at once
-// it refuses what New refuses and a change of id or proto
-// a refusal changes nothing
-func (r *Reconciler) SetTable(t Table, overlay []schema.Prefix, announced []netip.Prefix) error {
+// ErrTableLeft reports that withdrawal prevented confirmation.
+var ErrTableLeft = errors.New("kernel: the node left this cap.table before the reconciler had confirmed it")
+
+// LeaveTable tries to withdraw the last accepted change by its reply channel.
+// A new acceptance or retirement just before the reply bars fresh attempts.
+// A leave in progress can still win until confirmation. On false, wait for
+// any outstanding answer, which may be a refusal.
+func (r *Reconciler) LeaveTable(answer <-chan error) bool {
+	owed := r.owed.Load()
+	if owed == nil || answer == nil || owed.done != answer {
+		return false
+	}
+	return owed.outcome.CompareAndSwap(tableHanded, tableLeft) || owed.outcome.CompareAndSwap(tableTaken, tableLeft)
+}
+
+func tableRestartError(setting string) error {
+	if setting == "sourced id" {
+		return fmt.Errorf("kernel: cap.table.sourced id changed, restart to apply")
+	}
+	return fmt.Errorf("kernel: cap.table %s changed, restart to apply", setting)
+}
+
+// SetTable owes one reply for an accepted change if, at handoff, the
+// offered table, the table in force or the table under judgment has a
+// sourced key. If neither the old nor the new table has a key at adoption,
+// a successful reply confirms adoption alone.
+func (r *Reconciler) SetTable(t Table, overlay []schema.Prefix, announced []netip.Prefix) (<-chan error, error) {
 	if err := t.Validate(); err != nil {
-		return err
+		return nil, err
 	}
 	t = t.Normalized()
 	if setting := r.Table().Unreloadable(t); setting != "" {
-		if setting == "sourced id" {
-			return fmt.Errorf("kernel: cap.table.sourced id changed, restart to apply")
-		}
-		return fmt.Errorf("kernel: cap.table %s changed, restart to apply", setting)
+		return nil, tableRestartError(setting)
 	}
 	if err := refuseWithoutSessions(t, r.rt.Sessions); err != nil {
-		return err
+		return nil, err
 	}
 	addresses, err := resolveAddresses(t, announced)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := t.refuseSourcedCapacity(r.rt.Network, announced); err != nil {
-		return err
+		return nil, err
 	}
 	r.ending.Lock()
+	defer r.ending.Unlock()
 	if r.ended {
-		r.ending.Unlock()
-		return ErrStopping
+		return nil, ErrStopping
 	}
 	var done chan error
-	if t.Sourced != nil || r.Table().Sourced != nil {
+	if t.Sourced != nil || r.Table().Sourced != nil || r.judging {
 		select {
 		case <-r.firstPass:
 			done = make(chan error, 1)
 		default:
-			r.ending.Unlock()
-			return fmt.Errorf("kernel: sourced reconciler has not finished starting")
+			return nil, fmt.Errorf("kernel: sourced reconciler has not finished starting")
 		}
 	}
-	previous := r.next.Swap(&accepted{table: t, overlay: overlay, announced: announced, addresses: addresses, done: done})
+	handed := &accepted{table: t, overlay: overlay, announced: announced, addresses: addresses, done: done}
+	if done != nil {
+		r.owed.Store(handed)
+	} else {
+		r.owed.Store(nil)
+	}
+	previous := r.next.Swap(handed)
 	if previous != nil && previous.done != nil {
 		previous.done <- fmt.Errorf("kernel: a newer cap.table superseded this reload")
 	}
@@ -1307,21 +1374,7 @@ func (r *Reconciler) SetTable(t Table, overlay []schema.Prefix, announced []neti
 	case r.reload <- struct{}{}:
 	default:
 	}
-	r.ending.Unlock()
-	if done != nil {
-		select {
-		case err := <-done:
-			return err
-		case <-r.finished:
-			select {
-			case err := <-done:
-				return err
-			default:
-				return ErrStopping
-			}
-		}
-	}
-	return nil
+	return done, nil
 }
 
 // ErrStopping is SetTable's refusal once Run has begun its last withdrawal, which reads the capability it took before then
@@ -1366,13 +1419,35 @@ func (r *Reconciler) EndpointsChanged() {
 	}
 }
 
-// adopt installs the capability SetTable accepted last, and reports whether there was one
 func (r *Reconciler) adopt() bool {
+	// SetTable must see a sourced key under judgment as soon as it leaves the queue.
+	r.ending.Lock()
 	next := r.next.Swap(nil)
+	r.judging = next != nil && next.table.Sourced != nil
+	r.ending.Unlock()
 	if next == nil {
 		return false
 	}
+	r.unstood = nil
 	if next.done != nil {
+		if !next.outcome.CompareAndSwap(tableHanded, tableTaken) {
+			r.notTaken(next, ErrTableLeft)
+			return false
+		}
+		// A first key may have been confirmed since SetTable checked the ID.
+		if setting := r.table.Unreloadable(next.table); setting != "" {
+			r.notTaken(next, tableRestartError(setting))
+			return false
+		}
+	}
+	// A removal can succeed or a first key can fail while this change waits.
+	adoptionOnly := next.done != nil && r.table.Sourced == nil && next.table.Sourced == nil
+	if adoptionOnly {
+		if next.outcome.Load() == tableLeft {
+			r.notTaken(next, ErrTableLeft)
+			return false
+		}
+	} else if next.done != nil {
 		var id schema.TableID
 		if r.table.Sourced != nil {
 			id = r.table.Sourced.ID
@@ -1381,7 +1456,7 @@ func (r *Reconciler) adopt() bool {
 		}
 		state, err := r.readSourcedReloadState(id)
 		if err != nil {
-			next.done <- err
+			r.notTaken(next, err)
 			return false
 		}
 		r.reloadState = &state
@@ -1413,34 +1488,24 @@ func (r *Reconciler) adopt() bool {
 		}
 	}
 	if preflightErr != nil {
-		r.reloadState = nil
-		r.reloadPrevious = nil
-		if next.done != nil {
-			next.done <- preflightErr
-		} else {
+		if !r.notTaken(next, preflightErr) {
 			slog.Warn("kernel refused a reloaded cap.table before adoption", "err", preflightErr)
 		}
 		return false
 	}
-	// A table asking for the switch where the pass in force asks for none takes
-	// effect only once the switch stands, read back from a listing, so the
-	// table in force never asks for the switch while a write of the reload
-	// leaves a destination under one of its keys to the host's routes. Where
-	// the switch does not stand, the table in force stays, and the loop takes
-	// the capability again at the retry.
+	// A new kill switch must stand before its table takes effect.
 	if err := r.standSwitch(next.table); err != nil {
-		r.reloadState = nil
-		r.reloadPrevious = nil
-		if next.done != nil {
-			next.done <- err
-		} else {
+		if !r.notTaken(next, err) {
 			r.unstood = err
 			r.next.CompareAndSwap(nil, next)
 			slog.Warn("kernel keeps the cap.table in force until the kill switch of the reloaded one stands", "err", err)
 		}
 		return false
 	}
-	r.unstood = nil
+	if adoptionOnly && !next.outcome.CompareAndSwap(tableTaken, tableConfirmed) {
+		r.notTaken(next, ErrTableLeft)
+		return false
+	}
 	if next.table.Sourced != nil && r.sourcedChanged.Load() == nil {
 		changed := make(chan struct{}, 1)
 		r.sourcedChanged.Store(&changed)
@@ -1451,11 +1516,15 @@ func (r *Reconciler) adopt() bool {
 	}
 	r.liveness.grace = next.table.Grace.Duration()
 	r.plat.retable(next.table)
-	if next.done == nil {
-		r.inForce.Store(&next.table)
-	}
-	r.activeReload = next.done
 	r.reloaded = true
+	if next.done == nil || adoptionOnly {
+		r.inForce.Store(&next.table)
+		if adoptionOnly {
+			r.answerTable(next, nil)
+		}
+	} else {
+		r.activeReload, r.judgedReload = next.done, next
+	}
 	slog.Info("kernel reconciler took a reloaded cap.table", "where", r.Where())
 	return true
 }
@@ -1495,6 +1564,31 @@ func unguarded(keys []netip.Prefix, routes []Route) []netip.Prefix {
 	return slices.DeleteFunc(slices.Clone(keys), func(key netip.Prefix) bool {
 		return slices.ContainsFunc(routes, func(route Route) bool { return !route.Scoped && route.Destination == key })
 	})
+}
+
+// judged must follow publication of a new key so SetTable cannot miss it.
+func (r *Reconciler) judged() {
+	r.ending.Lock()
+	r.judging = false
+	r.ending.Unlock()
+}
+
+// answerTable must retire its own target before replying and leave any
+// newer withdrawal target in place.
+func (r *Reconciler) answerTable(change *accepted, err error) {
+	r.owed.CompareAndSwap(change, nil)
+	change.done <- err
+}
+
+// notTaken must end judgment before the caller can retry SetTable on refusal.
+func (r *Reconciler) notTaken(next *accepted, err error) bool {
+	r.reloadState, r.reloadPrevious = nil, nil
+	r.judged()
+	if next.done == nil {
+		return false
+	}
+	r.answerTable(next, err)
+	return true
 }
 
 func (r *Reconciler) restoreReload() {
@@ -1547,26 +1641,23 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	r.audit()
 
 	r.trigger = "start"
-	var replied chan error
-	var keptHold bool
+	var replied *enabling
 	for ctx.Err() == nil {
 		var firstErr error
-		// reconciled says this turn ran a pass, not the withdrawal of a stopped reconciler
 		reconciled := false
 		switch {
 		case !r.enabled.Load():
-			// Stopped over the control socket. Every pass converges as a
-			// running one does: the withdrawal lists the rules and the routes
-			// and writes what the stop asks now, the down set of the overlay
-			// in force unless DropHold came first, so a verb, a reload or
-			// another writer's change since the last pass meets this one, and
-			// a failure meets the retry. Where nothing differs it writes
-			// nothing. The pass recorded reads zero installed, so a diagnostic
-			// does not go on reporting the routes of the last pass that ran,
-			// and says it ran stopped.
+			// Even while stopped, the down set can change on reload or need repair
+			// after another writer removes a route.
 			started := time.Now()
 			r.routePass = Stats{Stopped: true}
-			err := r.withdraw(errStopped)
+			var err error
+			if r.activeReload != nil || r.holdOwed {
+				// A reload while stopped gets no running pass to protect its key.
+				err = r.holdStopped(errStopped)
+			} else {
+				err = r.withdraw(errStopped)
+			}
 			if err == nil {
 				err = r.observeSourced(nil)
 			}
@@ -1588,8 +1679,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				firstErr = err
 				slog.Warn("kernel reconcile failed, retrying", "err", err, "retry_in", retry.Failed(r.table.Reconcile.Duration()))
 			} else {
-				// a capability whose switch did not stand is retried as a
-				// failed pass is (adopt)
+				// Success on the current table does not settle a pending switch.
 				if r.unstood != nil {
 					retry.Failed(r.table.Reconcile.Duration())
 				} else {
@@ -1621,14 +1711,21 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			close(r.firstPass)
 		}
 		if replied != nil {
-			if firstErr != nil {
-				r.dropHold.Store(keptHold)
-				r.enabled.Store(false)
-			}
-			replied <- firstErr
+			r.finishEnable(replied, firstErr)
 			replied = nil
 		}
 		if r.activeReload != nil {
+			// Withdrawal can still win after a successful pass.
+			if firstErr == nil && !r.judgedReload.outcome.CompareAndSwap(tableTaken, tableConfirmed) {
+				firstErr = ErrTableLeft
+				// Only the withdrawn table's key names every pair this pass
+				// may have armed.
+				if disarm, ok := r.plat.(interface{ disarmSourcedPeers(*Reconciler) error }); ok && r.table.Sourced != nil {
+					if err := disarm.disarmSourcedPeers(r); err != nil {
+						firstErr = errors.Join(firstErr, err)
+					}
+				}
+			}
 			if firstErr != nil {
 				firstErr = r.restoreSourcedReload(firstErr)
 				ticker.Reset(r.table.Reconcile.Duration())
@@ -1638,6 +1735,8 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			} else {
 				r.reloadPrevious = nil
 				r.reloadState = nil
+				// This pass also verified any outstanding restoration.
+				r.sourcedUnverified = nil
 				confirmed := r.table
 				r.inForce.Store(&confirmed)
 				if r.table.Sourced == nil {
@@ -1647,8 +1746,9 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				}
 			}
 			r.sourcedTentative = nil
-			r.activeReload <- firstErr
-			r.activeReload = nil
+			r.judged()
+			r.answerTable(r.judgedReload, firstErr)
+			r.activeReload, r.judgedReload = nil, nil
 		}
 
 		select {
@@ -1657,22 +1757,22 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			r.trigger = "sweep"
 		case <-retry.C:
 			r.trigger = "retry"
-			// a capability whose switch did not stand is taken again (adopt)
 			if r.unstood != nil && r.adopt() {
 				ticker.Reset(r.table.Reconcile.Duration())
 			}
 		case <-grace.C:
 			r.trigger = "grace"
 		case replied = <-r.wake:
-			// SetEnabled wakes the loop whichever way it went
 			r.trigger = "disable"
-			if replied != nil {
-				// A disabled pass cannot observe an enable's hold change
-				// before this loop has finished its withdrawal.
-				keptHold = r.dropHold.Swap(false)
+			switch {
+			case replied == nil:
+			case replied.outcome.CompareAndSwap(enablePending, enableTaken):
 				r.enabled.Store(true)
-				r.trigger = "enable"
-			} else if r.enabled.Load() {
+			default:
+				// A later wake may have coalesced with the withdrawn request.
+				replied = nil
+			}
+			if r.enabled.Load() {
 				r.trigger = "enable"
 			}
 		case <-r.reload:
@@ -1695,31 +1795,43 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		}
 	}
 
-	// A reconciler stopped over the socket has already withdrawn, and this
-	// second pass then lists an empty table and removes nothing. Running it
-	// anyway rather than skipping it on the flag keeps one exit path: what the
-	// kernel holds is read back rather than remembered, so anything installed
-	// between the stop and here still leaves.
-	// A capability SetTable accepted that the loop has not taken yet is the
-	// one this stop is for, so its overlay's down set is the one left, and
-	// one it accepts later is refused.
+	// The loop can stop between taking an enable and starting its pass.
+	if replied != nil {
+		r.finishEnable(replied, ErrStopping)
+	}
+
+	// Shutdown must recheck kernel state even after a successful stop.
+	// An adopted reload awaiting judgment must give way to the confirmed
+	// table. Only an answerless queued change can replace its overlay for
+	// the final down set.
+	// The stop fails if standing protection lost on adoption or still owed
+	// cannot be restored before withdrawal. Until an enable succeeds,
+	// DropHold requires stops to withdraw the down set without restoring
+	// or retiring standing protection.
 	r.ending.Lock()
 	r.ended = true
 	r.ending.Unlock()
 	close(r.finished)
 	if r.activeReload != nil {
+		r.holdOwed = r.holdOwed || r.table.Sourced == nil
 		r.restoreReload()
-		r.activeReload <- ErrStopping
-		r.activeReload = nil
+		r.answerTable(r.judgedReload, ErrStopping)
+		r.activeReload, r.judgedReload = nil, nil
 	}
 	if pending := r.next.Load(); pending != nil && pending.done != nil {
 		r.next.Store(nil)
-		pending.done <- ErrStopping
+		r.answerTable(pending, ErrStopping)
 	} else {
 		r.adopt()
 	}
 	cause := context.Cause(ctx)
-	return errors.Join(r.withdraw(cause), r.mendDownSet(cause), r.plat.Close())
+	var withdrawErr error
+	if r.holdOwed {
+		withdrawErr = r.holdStopped(cause)
+	} else {
+		withdrawErr = r.withdraw(cause)
+	}
+	return errors.Join(withdrawErr, r.mendDownSet(cause), r.plat.Close())
 }
 
 // Close closes the netlink sockets and the monitors of a reconciler whose Run
@@ -1946,14 +2058,15 @@ func (r *Reconciler) reconcile() (err error) {
 			mirrorSourced(*Reconciler, []Route) error
 			armSourced(*Reconciler, []Route) error
 			releaseSourcedGuards(*Reconciler) error
-			retireSourcedStanding(*Reconciler) error
+			retireSourcedStanding(*Reconciler) (bool, error)
 		})
 		if !ok {
 			err = fmt.Errorf("kernel: sourced mirror is unavailable on %s", r.Where())
 		} else {
 			err = mirror.mirrorSourced(r, sourcedDesired)
-			// a pass that names an address admits no pair at any moment of it, and
-			// still retires the refusals of a destination the table no longer names
+			// An earlier disarm may have failed. Until the check for stranded
+			// addresses passes, the reconciler must neither arm new pairs nor
+			// release guards. It can still retire obsolete refusals.
 			var unverified error
 			if err == nil {
 				unverified = r.verifySourcedRestoration()
@@ -1965,7 +2078,11 @@ func (r *Reconciler) reconcile() (err error) {
 				err = mirror.releaseSourcedGuards(r)
 			}
 			if err == nil {
-				err = mirror.retireSourcedStanding(r)
+				var kept bool
+				if kept, err = mirror.retireSourcedStanding(r); err == nil {
+					// A guard can delay retirement until a stopped pass withdraws it.
+					r.holdOwed = kept
+				}
 			}
 			err = errors.Join(unverified, err)
 		}
@@ -1986,8 +2103,10 @@ func (r *Reconciler) observeSourced(desired []Route) error {
 	if err := r.verifySourcedRestoration(); err != nil {
 		return err
 	}
+	// a capability under judgment ends the unverified state only once confirmed, since one its node leaves is put back against it
+	unconfirmed := r.reloadPrevious != nil
 	if r.table.Sourced == nil {
-		if r.sourcedUnverified != nil {
+		if r.sourcedUnverified != nil && !unconfirmed {
 			r.sourcedUnverified = nil
 			r.withdrawSourcedStatus()
 		}
@@ -2002,7 +2121,9 @@ func (r *Reconciler) observeSourced(desired []Route) error {
 	status, err := observer.sourcedObserved(r, desired)
 	if err == nil {
 		// a reload whose pass fails at that read is followed by one of the old table, which has the address to judge again
-		r.sourcedUnverified = nil
+		if !unconfirmed {
+			r.sourcedUnverified = nil
+		}
 		if r.activeReload != nil {
 			r.sourcedTentative = &status
 		} else {

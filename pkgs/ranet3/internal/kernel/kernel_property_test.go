@@ -409,7 +409,7 @@ func TestReloadConvergesOnWhatAFreshReconcilerHolds(t *testing.T) {
 				}
 			}
 			before, running := heldBy(kernel), r.Table()
-			err := r.SetTable(next, overlay, announced)
+			err := r.setTable(next, overlay, announced)
 			keeps := next.Normalized().ID == first.Normalized().ID && next.Normalized().Proto == first.Normalized().Proto
 			takes := keeps && next.Validate() == nil && meaningfulHere(next)
 			if (err == nil) != takes {

@@ -4,6 +4,7 @@
 package client
 
 import (
+	"context"
 	"net/netip"
 
 	"ranet3.com/pkgs/ranet3/control"
@@ -18,12 +19,21 @@ import (
 type Reconciler struct {
 	// Status is its own view of its last pass, the status's and the metrics'
 	Status func() control.KernelStatus
-	// Enable stops and starts it, for the write path and for down and up
-	Enable func(bool) error
+	// Enable starts or stops the reconciler. Cancellation can withdraw a
+	// pending or taken sourced start. A claimed answer wins over cancellation.
+	Enable func(context.Context, bool) error
 	// DropHold has its next stop, the operator's, take the down set a down leaves
 	DropHold func()
-	// Table hands it a reloaded cap.table with the overlay and the prefixes cap.route announces
-	Table func(kernel.Table, []schema.Prefix, []netip.Prefix) error
+	// On acceptance Table returns a channel for one answer if the offered table,
+	// the table in force or the one under judgment carries a sourced key.
+	// Otherwise the channel is nil. If both tables lack a key at adoption,
+	// success on the channel confirms adoption alone, without a pass.
+	Table func(kernel.Table, []schema.Prefix, []netip.Prefix) (<-chan error, error)
+	// Leave matches the last accepted offer by its outstanding answer channel.
+	// Even an answerless acceptance rules out a fresh match for an older offer.
+	// Withdrawal can win while the offer is handed or taken, until confirmation
+	// or retirement for reply. On false, wait for the answer. It can be a refusal.
+	Leave func(<-chan error) bool
 	// SegmentsChanged wakes mode 3 after the local SID table changes
 	SegmentsChanged func()
 	// Network wakes it for a change of the host's network
@@ -51,6 +61,7 @@ func ReconcilerOf(routes *kernel.Reconciler) Reconciler {
 		Enable:          routes.SetEnabled,
 		DropHold:        routes.DropHold,
 		Table:           routes.SetTable,
+		Leave:           routes.LeaveTable,
 		SegmentsChanged: routes.SegmentsChanged,
 		Network:         routes.NetworkChanged,
 		Endpoints:       routes.EndpointsChanged,
@@ -71,7 +82,7 @@ func (c *Client) SetReconciler(r Reconciler) {
 	defer c.runningMu.Unlock()
 	c.reconciler.Store(&r)
 	if r.Enable != nil && c.downSince.Load() != nil {
-		r.Enable(false)
+		r.Enable(context.Background(), false)
 	}
 }
 

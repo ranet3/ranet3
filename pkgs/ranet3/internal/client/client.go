@@ -174,6 +174,19 @@ type Client struct {
 	discovery  *discovery
 	// reloadMu runs one reload at a time, so the reconciler takes each cap.table in the order the node stores the files
 	reloadMu sync.Mutex
+	// pending is guarded by reloadMu through publication of the proposal
+	// or restoration outcome. It blocks reloads. Up and reconciler enable
+	// can still succeed if they change no state.
+	pending *pendingReload
+	// lateReload is that reload as the status shows it, from its answer until the next reload starts
+	lateReload atomic.Pointer[control.ReloadStatus]
+	// waitMu guards waitCut and yields. A request to interrupt a pass wait
+	// counts in yields until the caller acquires reloadMu.
+	waitMu  sync.Mutex
+	waitCut func()
+	yields  int
+	// passes replaces the wait one call gives the reconciler's passes, which only a test does
+	passes func() (context.Context, context.CancelFunc)
 	// stopBegun is set once the daemon's stop has begun, ahead of reloadMu, and up, reload, redial and Run's first dial each
 	// read it once they hold reloadMu
 	stopBegun atomic.Bool
@@ -515,18 +528,21 @@ func (c *Client) firstDial() {
 // verb
 func (c *Client) MarkStopping() { c.stopBegun.Store(true) }
 
-// BeginStop refuses up, reload and redial from here on, then returns once one
-// that held reloadMu as the stop began has returned
-// a stop that waited for one closes its sessions at the grace alone, so the two together stay inside the time a service manager gives a stop
+// BeginStop interrupts a pass wait on contention and waits for a pending
+// reload's status and event. Shutdown alone cannot undo confirmation.
 func (c *Client) BeginStop() {
 	c.stopBegun.Store(true)
-	// a verb that takes the lock after this one reads the flag set above
 	if !c.reloadMu.TryLock() {
-		c.reloadMu.Lock()
-		// the verb has returned, so a down that was it closed its own sessions with the longer wait
+		// A down holding reloadMu may already be waiting past the grace period.
 		c.sessions.hurry()
+		c.lockAhead()
 	}
-	defer c.reloadMu.Unlock()
+	ended := c.endPending()
+	c.reloadMu.Unlock()
+	// The pending reload needs reloadMu to finish.
+	if ended != nil {
+		<-ended
+	}
 }
 
 // refuseWhileStopping is the answer up, reload and redial get once the daemon's stop has begun, and nil before

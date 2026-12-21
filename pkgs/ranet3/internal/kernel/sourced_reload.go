@@ -6,6 +6,7 @@ package kernel
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/netip"
 	"slices"
@@ -92,7 +93,9 @@ func (r *Reconciler) verifySourcedReloadState(state sourcedReloadState) error {
 		!sameSourcedMembers(state.rules, actual.rules) ||
 		!sameSourcedMembers(state.mirror, actual.mirror) ||
 		!sameSourcedMembers(state.admission, actual.admission) || !maps.Equal(state.owned, actual.owned) {
-		return errors.New("owned routes, rules, mirror or tun addresses differ from the old policy")
+		// an address the tun gained keeps the restoration unverified past the passes that mend the rest, and the operator's
+		// remedy needs it, so the answer and the sourced state's error, which keeps it, name it
+		return errors.Join(errors.New("owned routes, rules, mirror or tun addresses differ from the old policy"), r.addedSince(&state))
 	}
 	return nil
 }
@@ -104,10 +107,23 @@ func (r *Reconciler) verifySourcedReloadState(state sourcedReloadState) error {
 // has moved one. An address the reconciler holds no claim on outlasts every
 // pass.
 func (r *Reconciler) verifySourcedRestoration() error {
-	state := r.sourcedUnverified
-	if state == nil {
+	if r.sourcedUnverified == nil {
 		return nil
 	}
+	return r.addedSince(r.sourcedUnverified)
+}
+
+// strandedError names an address on the tun that was not there before a refused reload and that the capability in force does
+// not list
+type strandedError struct{ address netip.Prefix }
+
+func (e *strandedError) Error() string {
+	return fmt.Sprintf("kernel: sourced restoration remains unverified: the tun holds %s, which it did not before the refused reload", e.address)
+}
+
+// addedSince names an address on the tun that was not there when state was read and that the capability in force does not
+// list, if one is
+func (r *Reconciler) addedSince(state *sourcedReloadState) error {
 	actual, err := r.plat.Addrs()
 	if err != nil {
 		return fmt.Errorf("kernel: sourced restoration remains unverified: read tun addresses: %w", err)
@@ -118,21 +134,69 @@ func (r *Reconciler) verifySourcedRestoration() error {
 			prefix.Addr().Is6() && prefix.Addr().IsLinkLocalUnicast() {
 			continue
 		}
-		return fmt.Errorf("kernel: sourced restoration remains unverified: the tun holds %s, which it did not before the refused reload", prefix)
+		return &strandedError{address: prefix}
 	}
 	return nil
+}
+
+// restand stands the refusals, the filter and the main rules of the key in force for a reconciler that runs no pass, since
+// no pass of it stood them: adoption takes them where it removes the key, and a capability taken or put back with the
+// reconciler stopped names destinations no pass has stood. A stop holds them as it holds the down set, and DropHold's stop
+// takes them with the rest, so under it none is stood.
+func (r *Reconciler) restand() error {
+	if r.table.Sourced == nil || r.dropHold.Load() {
+		return nil
+	}
+	stand, ok := r.plat.(interface {
+		standSourced(*Reconciler, passNetwork) error
+	})
+	if !ok {
+		return fmt.Errorf("kernel: sourced protection is unavailable on %s", r.Where())
+	}
+	return stand.standSourced(r, r.readNetwork())
+}
+
+// retireStanding removes obsolete D/source protection after restand and withdrawal succeed. As after mirror convergence,
+// a true result means a guard keeps obsolete refusals or just its pair's filter lines. A later pass or withdrawal can
+// retire them once no matching guard remains.
+func (r *Reconciler) retireStanding() (bool, error) {
+	if r.table.Sourced == nil || r.dropHold.Load() {
+		return false, nil
+	}
+	retire, ok := r.plat.(interface {
+		retireSourcedStanding(*Reconciler) (bool, error)
+	})
+	if !ok {
+		return false, fmt.Errorf("kernel: sourced protection is unavailable on %s", r.Where())
+	}
+	return retire.retireSourcedStanding(r)
+}
+
+// holdStopped can succeed with holdOwed still set. A guard may keep
+// obsolete refusals or filter entries past withdrawal.
+func (r *Reconciler) holdStopped(cause error) error {
+	standErr := r.restand()
+	withdrawErr := r.withdraw(cause)
+	var kept bool
+	var retireErr error
+	if standErr == nil && withdrawErr == nil {
+		kept, retireErr = r.retireStanding()
+	}
+	err := errors.Join(standErr, withdrawErr, retireErr)
+	r.holdOwed = err != nil || kept
+	return err
 }
 
 func (r *Reconciler) restoreSourcedReload(previous error) error {
 	if r.reloadPrevious.table.Sourced == nil && r.table.Sourced != nil {
 		r.sourcedCleanup = r.table.Sourced
 	}
+	// A withdrawn pass may have succeeded. Only the restoration's status counts.
+	r.sourcedTentative = nil
 	state := r.reloadState
 	var restoreErr error
 	if r.reloadPrevious.table.Sourced == nil && r.table.Sourced != nil {
-		// A rejected first key may have installed standing protection and
-		// mirrors. Unknown ownership leaves protection in place instead of
-		// deleting a foreign lookalike.
+		// Cleanup of a refused first key requires proof of ownership.
 		if remove, ok := r.plat.(interface{ removeSourcedKey(*Reconciler) error }); ok {
 			restoreErr = remove.removeSourcedKey(r)
 		} else {
@@ -144,24 +208,41 @@ func (r *Reconciler) restoreSourcedReload(previous error) error {
 	}
 	r.restoreReload()
 	r.trigger = "reload restore"
-	if r.enabled.Load() {
-		restoreErr = errors.Join(restoreErr, r.reconcile())
-	} else {
-		withdrawErr := r.withdraw(errStopped)
-		if withdrawErr == nil {
-			withdrawErr = r.observeSourced(nil)
+	// After a stop, only unexpected addresses still need checking against the snapshot.
+	running := r.enabled.Load()
+	var readErr error
+	if running {
+		passErr := r.reconcile()
+		if passErr != nil {
+			// The last withdrawal may be the next chance to protect the restored key.
+			r.holdOwed = true
 		}
-		restoreErr = errors.Join(restoreErr, withdrawErr)
+		restoreErr = errors.Join(restoreErr, passErr)
+		readErr = r.verifySourcedReloadState(*state)
+	} else {
+		heldErr := r.holdStopped(errStopped)
+		if heldErr == nil {
+			heldErr = r.observeSourced(nil)
+		}
+		restoreErr = errors.Join(restoreErr, heldErr)
+		readErr = r.addedSince(state)
 	}
-	readErr := r.verifySourcedReloadState(*state)
+	// An early failure must still name a previously stranded address.
+	var named *strandedError
+	if restoreErr != nil && !errors.As(restoreErr, &named) {
+		if stranded := r.verifySourcedRestoration(); stranded != nil {
+			restoreErr = errors.Join(restoreErr, stranded)
+		}
+	}
 	r.reloadState = nil
 	if restoreErr != nil || readErr != nil {
-		// the restoration pass armed the old pairs ahead of this readback, and a restoration that does not verify admits none,
-		// as a failed pass admits none (reconcile)
+		// An unverified restoration must not admit peers.
 		if disarm, ok := r.plat.(interface{ disarmSourcedPeers(*Reconciler) error }); ok && r.table.Sourced != nil {
 			restoreErr = errors.Join(restoreErr, disarm.disarmSourcedPeers(r))
 		}
 		degraded := fmt.Errorf("kernel: sourced reload failed and owned kernel state could not be restored: %w", errors.Join(previous, restoreErr, readErr))
+		// The caller may have left before this error could reach it.
+		slog.Warn("kernel could not put back the cap.table before a refused reload", "err", degraded)
 		if r.sourcedUnverified == nil {
 			if r.table.Sourced == nil {
 				r.publishSourced(SourcedStatus{State: "failing", Error: degraded.Error()})
@@ -172,7 +253,6 @@ func (r *Reconciler) restoreSourcedReload(previous error) error {
 		}
 		return degraded
 	}
-	// a pass that fails leaves no tentative answer, so this one is the restoration's
 	if r.sourcedTentative != nil {
 		r.publishSourced(*r.sourcedTentative)
 	}
