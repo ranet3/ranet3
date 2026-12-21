@@ -791,7 +791,7 @@ func TestSmoothTakesTheShortcutOnlyWhereItAgrees(t *testing.T) {
 // a bound that refuses a neighbor's updates says so at most once per refusalLogInterval, each line with the refusals since the one before
 // a bound still refusing after its first line is said again
 func TestRefusalsAreSaidOncePerIntervalWithTheirCount(t *testing.T) {
-	var said strings.Builder
+	var said logBuffer
 	logtest.SetDefault(t, slog.New(slog.NewTextHandler(&said, nil)))
 	n := &neighborState{peer: &netstack.Peer{ID: "peer"}}
 	makeNeighborReachable(n)

@@ -98,7 +98,7 @@ func saidCounts(said, msg, key string) []string {
 // an Update that does not decode is said at most once per refusalLogInterval, however many a neighbor packs into a packet or sends in packets after it
 // each line counts the Updates ignored since the one before
 func TestBadUpdatesAreSaidOncePerIntervalWithTheirCount(t *testing.T) {
-	var said strings.Builder
+	var said logBuffer
 	logtest.SetDefault(t, slog.New(slog.NewTextHandler(&said, nil)))
 	speaker, neighbor, _ := captureSpeaker(t, Config{})
 	bad := RawTLV{Type: TLVUpdate, Body: []byte{1}}
@@ -134,7 +134,7 @@ func TestMalformedPacketsAreSaidOncePerIntervalWithTheirCount(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			var said strings.Builder
+			var said logBuffer
 			logtest.SetDefault(t, slog.New(slog.NewTextHandler(&said, nil)))
 			speaker, neighbor, _ := captureSpeaker(t, Config{})
 			raw := test.packet(neighbor.addr)
