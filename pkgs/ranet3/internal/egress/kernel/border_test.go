@@ -356,6 +356,61 @@ func TestBorderApplyStopsWaitingWhenCanceled(t *testing.T) {
 	}
 }
 
+// A request that waits for its configuration is answered by a pass that read
+// the host back, also where a wake of the routes runs the pass and finds the
+// rules and the sets as the last pass read them, which reads nothing where no
+// request waits. A host whose read then fails has the request answered with
+// the failure.
+func TestBorderApplyIsAnsweredOnlyByAPassThatReadTheHostBack(t *testing.T) {
+	be := &fakeBorder{}
+	cfg := overlay(t, "192.0.2.0/24")
+	f, err := startBorderFilter(cfg, borderRuntime(nil), be)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		be.mu.Lock()
+		be.failRules = false
+		be.mu.Unlock()
+		_ = f.Close()
+	})
+	f.trigger = "routes"
+	reads := len(be.entries())
+	if err := f.reconcile(); err != nil || len(be.entries()) != reads {
+		t.Fatalf("a pass the routes woke with nothing changed and no request waiting answered %v and logged %v, want no read", err, be.entries()[reads:])
+	}
+	answered := make(chan error, 1)
+	go func() { answered <- f.Apply(context.Background(), *cfg) }()
+	for deadline := time.Now().Add(PassWait); ; time.Sleep(passPoll) {
+		f.waitMu.Lock()
+		waits := f.pending != nil
+		f.waitMu.Unlock()
+		if waits {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the request did not come to wait within %v", PassWait)
+		}
+	}
+	be.mu.Lock()
+	be.failRules = true
+	be.mu.Unlock()
+	// the wake of the routes runs ahead of the request's own
+	f.trigger = "routes"
+	passErr := f.reconcile()
+	select {
+	case err = <-answered:
+	case <-time.After(PassWait):
+		t.Fatalf("the pass answered %v and left the request waiting", passErr)
+	}
+	if err == nil || passErr == nil || !slices.Equal(be.entries()[reads:], []string{"rules"}) {
+		t.Fatalf("the request was answered %v by a pass that answered %v and logged %v, want the failure of the one read", err, passErr, be.entries()[reads:])
+	}
+	if f.Stats().Ready {
+		t.Error("the filter reads ready behind a read that failed")
+	}
+}
+
 // waitForPass waits for an antispoof.pass event woken by trigger
 func waitForPass(t *testing.T, bus *events.Bus, trigger string) {
 	t.Helper()

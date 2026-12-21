@@ -1051,9 +1051,9 @@ func (f *BorderFilter) reportInside(was, cfg *egress.Border) {
 // and by what it does, sending the sets' changed ranges alone where only they
 // moved, and reports ready only when the readback equals it. A pass woken
 // by the mesh's table or the host's links that asks for what the last good
-// pass read back reads nothing. One that fills reads only after the fill where
-// no transaction has committed since the last read that found the filter as
-// written.
+// pass read back reads nothing, unless an Apply waits for the configuration it
+// runs. One that fills reads only after the fill where no transaction has
+// committed since the last read that found the filter as written.
 func (f *BorderFilter) reconcile() (err error) {
 	started := time.Now()
 	before := f.config.Load()
@@ -1081,7 +1081,11 @@ func (f *BorderFilter) reconcile() (err error) {
 	carveOuts := reported.CarveOuts
 	f.reportCarveOuts(carveOuts)
 	f.reportConflicts(reported.Conflicts)
-	if (f.trigger == "routes" || f.trigger == "network" || f.trigger == "kernel") && f.ready && slices.Equal(rules, f.last) && sets.changed(f.written) == nil {
+	// a request that waits for this configuration is answered by a read alone
+	f.waitMu.Lock()
+	asked := f.pending != nil && f.pending.cfg == before
+	f.waitMu.Unlock()
+	if !asked && (f.trigger == "routes" || f.trigger == "network" || f.trigger == "kernel") && f.ready && slices.Equal(rules, f.last) && sets.changed(f.written) == nil {
 		return nil
 	}
 	want := f.written
