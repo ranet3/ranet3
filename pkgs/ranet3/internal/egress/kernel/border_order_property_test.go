@@ -189,12 +189,14 @@ func orderSentinel(peer *netstack.Peer) bool {
 	return peer == netstack.Unreachable || peer == netstack.Local || peer == netstack.Assigned
 }
 
-// orderRoute is the kernel route a reconciler writes for entry, and whether it writes one
+// orderRoute is the kernel route a reconciler writes for entry, and whether it
+// writes one. The entry of orderEntries with a source counts as no default, and
+// on Linux the reconciler leaves such an entry out of the mesh's table.
 func orderRoute(entry sadr.Route[*netstack.Peer]) (meshkernel.Route, bool) {
-	if entry.Value == netstack.Local || entry.Value == netstack.Assigned {
+	if entry.Value == netstack.Local || entry.Value == netstack.Assigned || entry.Source.IsValid() {
 		return meshkernel.Route{}, false
 	}
-	return meshkernel.Route{Destination: entry.Destination.Masked(), Source: entry.Source, Unreachable: entry.Value == netstack.Unreachable}, true
+	return meshkernel.Route{Destination: entry.Destination.Masked(), Unreachable: entry.Value == netstack.Unreachable}, true
 }
 
 // orderShared is the addresses two prefixes both hold as a prefix, the
