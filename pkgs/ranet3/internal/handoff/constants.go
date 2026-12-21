@@ -11,3 +11,10 @@ const (
 	forgetAfter = time.Hour
 	stableAfter = 10 * time.Minute
 )
+
+const (
+	requesterExchanges = 3
+	requesterWindow    = 10 * time.Second
+	allExchanges       = 32
+	allWindow          = time.Second
+)
