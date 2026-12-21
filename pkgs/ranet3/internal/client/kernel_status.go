@@ -19,6 +19,9 @@ import (
 type Reconciler struct {
 	// Status is its own view of its last pass, the status's and the metrics'
 	Status func() control.KernelStatus
+	// Reports reads the latest report and last applied change together.
+	// The channels close on the next report and on completion, respectively.
+	Reports func() (kernel.ExitReport, uint64, <-chan struct{}, <-chan struct{})
 	// Enable starts or stops the reconciler. Cancellation can withdraw a
 	// pending or taken sourced start. A claimed answer wins over cancellation.
 	// A stop too late for the last withdrawal of a failed mesh answers with
@@ -26,11 +29,17 @@ type Reconciler struct {
 	Enable func(context.Context, bool) error
 	// DropHold has its next stop, the operator's, take the down set a down leaves
 	DropHold func()
+	// Reserve excludes switch deletion by a running pass while active.
+	// If wait is nonnil, unlock reloadMu and retry after wait closes.
+	Reserve func() (release func(), wait <-chan struct{}, err error)
 	// On acceptance Table returns a channel for one answer if the offered table,
 	// the table in force or the one under judgment carries a sourced key.
 	// Otherwise the channel is nil. If both tables lack a key at adoption,
 	// success on the channel confirms adoption alone, without a pass.
 	Table func(kernel.Table, []schema.Prefix, []netip.Prefix) (<-chan error, error)
+	// PrepareFinal returns a single-use handoff with Table's reply rules.
+	// The same reservation must be active at handoff.
+	PrepareFinal func(kernel.Table, []schema.Prefix, []netip.Prefix) (func() (<-chan error, error), error)
 	// Leave matches the last accepted offer by its outstanding answer channel.
 	// Even an answerless acceptance rules out a fresh match for an older offer.
 	// Withdrawal can win while the offer is handed or taken, until confirmation
@@ -60,9 +69,12 @@ type Reconciler struct {
 func ReconcilerOf(routes *kernel.Reconciler) Reconciler {
 	return Reconciler{
 		Status:          func() control.KernelStatus { return kernelStatus(routes) },
+		Reports:         routes.ExitReports,
 		Enable:          routes.SetEnabled,
 		DropHold:        routes.DropHold,
+		Reserve:         routes.ReserveTable,
 		Table:           routes.SetTable,
+		PrepareFinal:    routes.PrepareFinalTable,
 		Leave:           routes.LeaveTable,
 		SegmentsChanged: routes.SegmentsChanged,
 		Network:         routes.NetworkChanged,
@@ -187,15 +199,15 @@ func kernelExit(exit *kernel.ExitStatus) *control.KernelExit {
 	return out
 }
 
-// kernelExitPath is cap.exit via's path as the control surface reports it,
-// nil outside mode 3, its counts left for kernel, which reads the dataplane
+// kernelExitPath reports the selected path in packet order, or nil if none
+// is selected. The dataplane supplies the packet counts.
 func kernelExitPath(path *kernel.PathStatus) *control.KernelExitPath {
 	if path == nil {
 		return nil
 	}
 	out := &control.KernelExitPath{Source: path.Source.String(), State: "up", Installed: familyNames(path.Installed)}
-	for _, sid := range path.Via {
-		out.Via = append(out.Via, sid.String())
+	for _, sid := range path.SIDs {
+		out.SIDs = append(out.SIDs, sid.String())
 	}
 	if path.Down.IsValid() {
 		out.State, out.Down, out.Verdict = "down", path.Down.String(), path.Verdict

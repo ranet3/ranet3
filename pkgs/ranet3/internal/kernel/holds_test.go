@@ -30,7 +30,7 @@ var holdModes = map[string]*ExitMode{"off": nil, "uplink": {Fallback: FallbackUp
 func TestOverlayHoldsGoInUnscopedInEveryMode(t *testing.T) {
 	for name, mode := range holdModes {
 		reconciler, _, k := rejectingHarness(t, mode, prefix("192.0.2.1/24"))
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		for _, hold := range []Route{overlayHold("192.0.2.0/24"), overlayHold("3fff:c::/32")} {
@@ -47,7 +47,7 @@ func TestOverlayHoldGivesWayToAnEqualCarveOut(t *testing.T) {
 	reconciler, _, k := rejectingHarness(t, nil, coverAddresses...)
 	network := NetworkState{IPv4: NetworkFamily{Links: []Link{{Name: "en0", Prefixes: []netip.Prefix{prefix("192.0.2.10/24")}}}}}
 	reconciler.rt.Network = func() NetworkState { return network }
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if got := routesAt(k.fakeKernel, "192.0.2.0/24"); len(got) != 0 || !k.has(overlayHold("3fff:c::/32")) {
@@ -62,7 +62,7 @@ func TestOverlayHoldKeepsItsKeyUnderAMeshRouteThere(t *testing.T) {
 		reconciler, table, k := rejectingHarness(t, mode, coverAddresses...)
 		table.Set(netip.Prefix{}, prefix("192.0.2.0/24"), nil)
 		table.Set(netip.Prefix{}, prefix("3fff:c::/32"), nil)
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		want := []Route{
@@ -88,7 +88,7 @@ func TestOverlayHoldStaysBeneathAMeshRouteAtAFullLengthPrefix(t *testing.T) {
 		reconciler.rt.Overlay = append(slices.Clone(coverOverlay), prefixes(prefix("192.0.2.53/32"), prefix("3fff:c::53/128"))...)
 		pass := func(step string, want ...Route) {
 			t.Helper()
-			if err := reconciler.reconcile(); err != nil {
+			if _, err := reconciler.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			got := routesAt(k.fakeKernel, "192.0.2.53/32", "3fff:c::53/128")
@@ -118,7 +118,7 @@ func TestOverlayHoldAloneHoldsItsPrefixUnderARouteRowL6Cuts(t *testing.T) {
 	reconciler, table, k := rejectingHarness(t, nil, coverAddresses...)
 	reconciler.rt.Selection = newFakeSelection(hostRoute{destination: prefix("192.0.0.0/15"), index: 2})
 	table.Set(netip.Prefix{}, prefix("192.0.0.0/16"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	want := []Route{overlayHold("192.0.2.0/24")}
@@ -159,7 +159,7 @@ func TestOverlayHoldAloneHoldsItsPrefixBesideASourceRouteThere(t *testing.T) {
 		reconciler.rt.Selection = newFakeSelection(hostRoute{destination: prefix("3fff::/15"), index: 2})
 		table.Set(netip.Prefix{}, prefix("3fff::/16"), nil)
 		table.Set(source.Source, source.Destination, nil)
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		t.Run(name, func(t *testing.T) { heldAlone(t, k, overlayHold("3fff:c::/32"), source) })
@@ -177,7 +177,7 @@ func TestOverlayHoldAloneHoldsItsPrefixBesideAMeshHoldAroundAnEndpoint(t *testin
 		reconciler.rt.Underlay = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.0.2.77")} }
 		table.Set(netip.Prefix{}, prefix("192.0.0.0/16"), nil)
 		table.Set(netip.Prefix{}, held.Destination, netstack.Unreachable)
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		t.Run(name, func(t *testing.T) { heldAlone(t, k, overlayHold("192.0.2.0/24"), held) })
@@ -194,7 +194,7 @@ func TestOverlayHoldAloneHoldsItsPrefixAroundAnEndpointInsideIt(t *testing.T) {
 		reconciler.rt.Selection = newFakeSelection(hostRoute{destination: prefix("192.0.0.0/15"), index: 2})
 		reconciler.rt.Underlay = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.0.2.77")} }
 		table.Set(netip.Prefix{}, prefix("192.0.0.0/16"), nil)
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		t.Run(name, func(t *testing.T) { heldAlone(t, k, overlayHold("192.0.2.0/24")) })
@@ -208,7 +208,7 @@ func TestOverlayHoldAloneHoldsAHalfOfAKey(t *testing.T) {
 	reconciler, table, k := rejectingHarness(t, &ExitMode{Fallback: FallbackNone}, coverAddresses...)
 	reconciler.rt.Overlay = append(slices.Clone(coverOverlay), prefixes(prefix("64:ff9b::/97"))...)
 	table.Set(netip.Prefix{}, prefix("64:ff9b::/64"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	heldAlone(t, k, overlayHold("64:ff9b::/97"))
@@ -229,7 +229,7 @@ func TestOverlayHoldAloneHoldsNAT64sKeysInsideIt(t *testing.T) {
 			reconciler, table, k := rejectingHarness(t, mode, coverAddresses...)
 			reconciler.rt.Overlay = append(slices.Clone(coverOverlay), prefixes(prefix("64:ff9b::/32"))...)
 			table.Set(netip.Prefix{}, prefix(mesh), nil)
-			if err := reconciler.reconcile(); err != nil {
+			if _, err := reconciler.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			t.Run(name+" "+mesh, func(t *testing.T) { heldAlone(t, k, overlayHold("64:ff9b::/32")) })

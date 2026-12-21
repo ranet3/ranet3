@@ -153,7 +153,7 @@ func TestDarwinMemberAtAKeyFreedAfterARefusalReadsBackAsOurs(t *testing.T) {
 // the key beside the rest of the IPv4 cover, with nothing skipped and every
 // desired route installed.
 func TestDarwinRealRouteTakesItsKeyAfterARace(t *testing.T) {
-	reconciler, table, _ := harness(t, Table{}.WithMode(&ExitMode{}), Runtime{Overlay: coverOverlay, Sessions: func() int { return 1 }})
+	reconciler, table, _ := harness(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), Runtime{Overlay: coverOverlay, Sessions: func() int { return 1 }})
 	plat, _ := testPlatform(t, reconciler.Table(), Runtime{})
 	plat.addrs = func() ([]netip.Prefix, error) { return coverAddresses, nil }
 	upper := prefix("128.0.0.0/1")
@@ -166,7 +166,7 @@ func TestDarwinRealRouteTakesItsKeyAfterARace(t *testing.T) {
 	table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), nil)
 	table.Set(netip.Prefix{}, upper, nil)
 	for pass := range 4 {
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("pass %d: %v", pass, err)
 		}
 		if pass == 0 {

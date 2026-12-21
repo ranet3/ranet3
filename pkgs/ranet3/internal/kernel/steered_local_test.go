@@ -33,7 +33,7 @@ func TestSteeredDefaultsRequireExactLocalWaypoint(t *testing.T) {
 
 	pass := func(step string, up bool) {
 		t.Helper()
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
 		var want []Route

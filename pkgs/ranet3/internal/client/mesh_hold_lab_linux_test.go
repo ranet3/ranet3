@@ -231,9 +231,13 @@ func startHoldDaemon(t *testing.T, leaf *netnstest.Thread, dir string, live bool
 	}
 	d.live(live)
 	if err := leaf.Do(func() (err error) {
+		initialTable, err := labStartupTable(d.node)
+		if err != nil {
+			return err
+		}
 		rt := d.node.KernelRuntime()
 		rt.Sessions = func() int { return 1 }
-		d.routes, err = kernel.New(*cfg.ReconcilerTable(), rt, d.node.Mesh.Routes)
+		d.routes, err = kernel.New(initialTable, rt, d.node.Mesh.Routes)
 		return err
 	}); err != nil {
 		d.node.Close()

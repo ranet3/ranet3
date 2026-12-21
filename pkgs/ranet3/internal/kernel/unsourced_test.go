@@ -78,7 +78,7 @@ func sourcingHarness(t *testing.T, tbl Table, addresses ...netip.Prefix) (*Recon
 func ownedHarness(t *testing.T, tbl Table, addresses ...netip.Prefix) (*Reconciler, *netstack.RouteTable, *sourcingKernel) {
 	t.Helper()
 	reconciler, table, kernel := sourcingHarness(t, tbl, addresses...)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	return reconciler, table, kernel
@@ -114,7 +114,7 @@ func (f *fakeKernel) failLists(err error) {
 // pass runs one pass, which fails exactly where failing
 func pass(t *testing.T, reconciler *Reconciler, step string, failing bool) error {
 	t.Helper()
-	err := reconciler.reconcile()
+	_, err := reconciler.reconcileTurn()
 	if (err != nil) != failing {
 		t.Fatalf("%s: the pass returned %v, want an error %v", step, err, failing)
 	}
@@ -143,6 +143,13 @@ func wantSwitch(t *testing.T, reconciler *Reconciler, step string, state Fallbac
 	}
 	if got, note := exit.Fallback, strings.Join(notes, ", "); got.State != state || got.Fault != note {
 		t.Errorf("%s: the switch reads %s with %q, want %s with %q", step, got.State, got.Fault, state, note)
+	}
+}
+
+func wantUplink(t *testing.T, reconciler *Reconciler, step string) {
+	t.Helper()
+	if exit := reconciler.Stats().Exit; exit == nil || exit.Fallback != nil || reconciler.Table().writesFallback() {
+		t.Fatalf("%s expected an active exit without a kill switch for explicit uplink", step)
 	}
 }
 
@@ -186,6 +193,17 @@ func TestModeTwoAddsUnsourcedDefaultBesideLearnedOnes(t *testing.T) {
 				table.Set(entry.source, entry.destination, learned)
 			}
 			pass(t, reconciler, test.name, false)
+			if !reconciler.Table().writesFallback() {
+				t.Fatal("auto without an explicit fallback did not request the kill switch")
+			}
+			if slices.Equal(test.addresses, ownedAddresses) && len(test.entries) == 1 && test.entries[0].destination == ipv6Zero {
+				switch test.entries[0].source {
+				case sourceS:
+					wantSwitch(t, reconciler, test.name, FallbackPassing, noteNo4)
+				case sourceOther:
+					wantSwitch(t, reconciler, test.name, FallbackHolding, noteSources)
+				}
+			}
 			for _, entry := range test.entries {
 				source := entry.source
 				if source.Bits() == 0 {
@@ -215,12 +233,17 @@ func TestModeTwoAddsUnsourcedDefaultBesideLearnedOnes(t *testing.T) {
 // Mode off keeps the learned defaults with their sources and mode 3 its steered ones, and neither adds a route from
 // ::/128
 func TestModesOffAndThreeAddNoUnsourcedDefault(t *testing.T) {
+	sids := []netip.Addr{waypointSID, exitSID}
+	uplink := Table{}.WithExit(&ExitMode{Fallback: FallbackUplink}, steeredSource, sids, false, 0)
+	slices.Reverse(sids)
 	for name, test := range map[string]struct {
-		table Table
-		want  []Route
+		table  Table
+		want   []Route
+		uplink bool
 	}{
-		"mode off": {Table{}, []Route{learnedRoute(sourceS, ipv6Zero)}},
-		"mode 3":   {modeThree(waypointSID, exitSID), steered()},
+		"mode off":           {Table{}, []Route{learnedRoute(sourceS, ipv6Zero)}, false},
+		"mode 3":             {modeThree(waypointSID, exitSID), steered(), false},
+		"mode 3 with uplink": {uplink, steered(), true},
 	} {
 		reconciler, table, kernel := ownedHarness(t, test.table, ownedAddresses...)
 		for _, entry := range []mirrorEntry{host(waypointSID, learned), host(exitSID, learned), {source: sourceS, destination: ipv6Zero}} {
@@ -233,6 +256,21 @@ func TestModesOffAndThreeAddNoUnsourcedDefault(t *testing.T) {
 		if _, armed := reconciler.captureDeadline(); !armed {
 			t.Errorf("%s: the wake of the capture's grace is not armed", name)
 		}
+		stats := reconciler.Stats()
+		if test.table.Mode() == nil {
+			if stats.Exit != nil || stats.Path != nil {
+				t.Error("mode off reported an exit or path")
+			}
+			continue
+		}
+		if path := stats.Path; path == nil || path.Source != steeredSource || !slices.Equal(path.SIDs, []netip.Addr{waypointSID, exitSID}) {
+			t.Errorf("%s reported path %+v, want %s then %s from %s", name, path, waypointSID, exitSID, steeredSource)
+		}
+		if test.uplink {
+			wantUplink(t, reconciler, name)
+		} else {
+			wantSwitch(t, reconciler, name, FallbackPassing)
+		}
 	}
 }
 
@@ -240,16 +278,26 @@ func TestModesOffAndThreeAddNoUnsourcedDefault(t *testing.T) {
 // outside, the pass leaves it out, warning once, and the route is back once that address leaves. From ::/128 it never
 // stands, so it takes neither the key of the reconciler's own route nor a place among the skipped ones.
 func TestDefaultWhoseSourceMissesTunAddressIsLeftOut(t *testing.T) {
-	for name, tbl := range map[string]Table{"mode off": {}, "fallback uplink": Table{}.WithMode(&ExitMode{}), "fallback none": switchedTable()} {
+	for name, test := range map[string]struct {
+		table  Table
+		uplink bool
+	}{
+		"mode off":        {Table{}, false},
+		"fallback uplink": {Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), true},
+		"fallback none":   {switchedTable(), false},
+	} {
 		t.Run(name, func(t *testing.T) {
 			said := logged(t)
-			reconciler, table, kernel := ownedHarness(t, tbl, ownedAddresses...)
+			reconciler, table, kernel := ownedHarness(t, test.table, ownedAddresses...)
 			route := learnedRoute(sourceHalf, ipv6Zero)
 			table.Set(route.Source, route.Destination, learned)
 			table.Set(unspecifiedSource, ipv6Zero, learned)
 			for i, outside := range []bool{false, true, true, false} {
 				kernel.byHand(outsideS, outside)
 				pass(t, reconciler, name, false)
+				if test.uplink {
+					wantUplink(t, reconciler, name)
+				}
 				if kernel.has(route) == outside {
 					t.Errorf("pass %d: the kernel holds %s %v", i, route, !outside)
 				}
@@ -813,7 +861,8 @@ func TestWithdrawalLineGoesWithARouteMeetingOwnTraffic(t *testing.T) {
 		want   int
 	}{{sourceS, 1}, {sourceOther, 0}} {
 		said := logged(t)
-		reconciler, table, kernel := ownedHarness(t, Table{Grace: schema.Duration(10 * time.Second)}.WithMode(&ExitMode{}), ownedAddresses...)
+		tbl := Table{Grace: schema.Duration(10 * time.Second)}.WithMode(&ExitMode{Fallback: FallbackUplink})
+		reconciler, table, kernel := ownedHarness(t, tbl, ownedAddresses...)
 		live, clock := 1, reconciler.now()
 		reconciler.rt.Sessions = func() int { return live }
 		reconciler.now = func() time.Time { return clock }
@@ -936,7 +985,8 @@ func TestPlatformHoldingNoSourceJudgesEveryDestination(t *testing.T) {
 // cap.table's into its source, and back out for the default from the source, scoped, once one moves it out
 func TestCoveredOwnedDefaultGoesInAsCover(t *testing.T) {
 	source := prefix("3fff:c:2::/48")
-	reconciler, table, kernel := coveredHarness(t, Table{Addresses: prefixes(coverAddresses...)}.WithMode(&ExitMode{}), Runtime{Sessions: func() int { return 1 }}, coverAddresses...)
+	tbl := Table{Addresses: prefixes(coverAddresses...)}.WithMode(&ExitMode{Fallback: FallbackUplink})
+	reconciler, table, kernel := coveredHarness(t, tbl, Runtime{Sessions: func() int { return 1 }}, coverAddresses...)
 	table.Set(source, ipv6Zero, learned)
 	sourced := learnedRoute(source, ipv6Zero)
 	sourced.Scoped = true

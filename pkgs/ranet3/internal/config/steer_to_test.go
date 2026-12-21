@@ -41,7 +41,7 @@ func TestSteerToCountingAsADefaultIsRefused(t *testing.T) {
 			{"192.0.2.2/32", "0.0.0.0/0"}, {"3fff::2/128", "::/0"}, {"3fff::2/128", "8000::/1"},
 		} {
 			extension, text := body(format, c.from, c.to)
-			want := fmt.Sprintf("config: cap.segment steer to %s counts as a default, which is cap.exit via: write the path there", c.to)
+			want := fmt.Sprintf("config: cap.segment steer to %s counts as a default, so name the path in cap.exit.paths", c.to)
 			if _, err := load(t, extension, text); err == nil || err.Error() != want {
 				t.Errorf("in %s a steer from %q to %s was refused with %v, want %q", format, c.from, c.to, err, want)
 			}

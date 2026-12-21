@@ -18,5 +18,5 @@ Rule     5430 from 3fff::2/128 lookup 100, ranet3
 Route    ::/0 in table 100, unicast, dev ranet0
 Leaves   into the mesh's tun
 Mesh     forward to example/exit:1@0
-Steered  along cap.exit via's path, source 3fff::2, path 3fff:b:0:306::3
+Steered  along the exit path, source 3fff::2, path 3fff:b:0:306::3
 Session  example/exit:1@0 carries 1280 B, 64 B of them the steering's header, so a larger packet is answered too big

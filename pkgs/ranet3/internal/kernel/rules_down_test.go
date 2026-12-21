@@ -367,7 +367,7 @@ func TestStartTakesTheDownSetOnceItsRulesStand(t *testing.T) {
 			for _, rule := range left {
 				k.rules[rule] = true
 			}
-			if err := r.reconcile(); err != nil {
+			if _, err := r.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			writes := k.taken()
@@ -420,7 +420,7 @@ func TestStartWhoseWritesFailKeepsTheDownSet(t *testing.T) {
 				k.rules[rule] = true
 			}
 			c.fail(k.fakeKernel)
-			if err := r.reconcile(); err == nil {
+			if _, err := r.reconcileTurn(); err == nil {
 				t.Fatal("the pass reported no error")
 			}
 			staged := slices.DeleteFunc(derivedRules(r.table.ID, r.rt.Overlay, r.ownPrefixes(r.src.Snapshot()), exitView{}), func(rule Rule) bool {
@@ -433,7 +433,7 @@ func TestStartWhoseWritesFailKeepsTheDownSet(t *testing.T) {
 				t.Errorf("the failed pass's record counts %d overlay prefixes held, want 2", held)
 			}
 			c.heal(k.fakeKernel)
-			if err := r.reconcile(); err != nil {
+			if _, err := r.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			if !k.holdsDerived(r) || k.holdsAny(down) {
@@ -778,7 +778,7 @@ func TestNestedOverlayGetsEachPrefixsOwnPair(t *testing.T) {
 	})
 	t.Run("a stop whose listing of the rules fails", func(t *testing.T) {
 		r, k := harness(t, nestedOverlay)
-		if err := r.reconcile(); err != nil {
+		if _, err := r.reconcileTurn(); err != nil {
 			t.Fatalf("the running pass: %v", err)
 		}
 		k.failing(nil, busy, nil)
@@ -794,7 +794,7 @@ func TestNestedOverlayGetsEachPrefixsOwnPair(t *testing.T) {
 	})
 	t.Run("a stop whose add of the inner refusal fails", func(t *testing.T) {
 		r, k := harness(t, nestedOverlay)
-		if err := r.reconcile(); err != nil {
+		if _, err := r.reconcileTurn(); err != nil {
 			t.Fatalf("the running pass: %v", err)
 		}
 		inner, _ := pairOf(nestedOverlay[1])
@@ -822,11 +822,11 @@ func TestPassThatCannotListTheRulesSaysTheCountIsNotKnown(t *testing.T) {
 			k.rules[rule] = true
 		}
 		k.failAddRule[downOverlayRule] = busy
-		if err := r.reconcile(); err == nil || r.routePass.Held != 2 || r.routePass.HeldUnknown {
+		if _, err := r.reconcileTurn(); err == nil || r.routePass.Held != 2 || r.routePass.HeldUnknown {
 			t.Fatalf("setup: the pass reported %v and counted %d held, unknown %v", err, r.routePass.Held, r.routePass.HeldUnknown)
 		}
 		k.failRules = busy
-		if err := r.reconcile(); err == nil {
+		if _, err := r.reconcileTurn(); err == nil {
 			t.Fatal("the pass that could not list the rules reported no error")
 		}
 		if r.routePass.Held != 0 || !r.routePass.HeldUnknown {
@@ -834,14 +834,14 @@ func TestPassThatCannotListTheRulesSaysTheCountIsNotKnown(t *testing.T) {
 		}
 		k.failRules = nil
 		delete(k.failAddRule, downOverlayRule)
-		if err := r.reconcile(); err != nil || r.routePass.HeldUnknown {
+		if _, err := r.reconcileTurn(); err != nil || r.routePass.HeldUnknown {
 			t.Errorf("the pass after it reported %v, the count unknown %v", err, r.routePass.HeldUnknown)
 		}
 	})
 	t.Run("a stop whose listing after a failed add fails", func(t *testing.T) {
 		_, k := downHarness(t)
 		r := newReconciler(Table{Reconcile: schema.Duration(time.Minute)}.Normalized(), Runtime{Interface: "ranet0", Overlay: downOverlay}, nil, downTable(), &faultBlind{k})
-		if err := r.reconcile(); err != nil {
+		if _, err := r.reconcileTurn(); err != nil {
 			t.Fatalf("the running pass: %v", err)
 		}
 		refusal, _ := pairOf(downOverlay[0])
@@ -1245,7 +1245,7 @@ func TestStartThatCannotReleaseLeavesNoRuleThatLooksMainUp(t *testing.T) {
 			k.mu.Lock()
 			c.fail(k)
 			k.mu.Unlock()
-			if err := r.reconcile(); err == nil {
+			if _, err := r.reconcileTurn(); err == nil {
 				t.Fatal("the pass reported no error")
 			}
 			if got := k.mainLookups(); len(got) != 0 || !k.holdsAll(down) {
@@ -1254,7 +1254,7 @@ func TestStartThatCannotReleaseLeavesNoRuleThatLooksMainUp(t *testing.T) {
 			k.mu.Lock()
 			c.heal(k)
 			k.mu.Unlock()
-			if err := r.reconcile(); err != nil {
+			if _, err := r.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			if !k.holdsDerived(r) || k.holdsAny(down) {
@@ -1272,14 +1272,14 @@ func TestReleaseWhoseMainLookupAddFailsKeepsTheDownSetAlone(t *testing.T) {
 		k.rules[rule] = true
 	}
 	k.failAddRule[main5410(FamilyIPv6)] = errors.New("netlink says no")
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Fatal("the pass reported no error")
 	}
 	if got := k.mainLookups(); len(got) != 0 || !k.holdsAll(down) || r.Stats().Held != 2 {
 		t.Errorf("the release whose IPv6 5410 failed left %v beside the down set, whole %v, counted %d", got, k.holdsAll(down), r.Stats().Held)
 	}
 	delete(k.failAddRule, main5410(FamilyIPv6))
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if !k.holdsDerived(r) || k.holdsAny(down) {
@@ -1323,7 +1323,7 @@ func TestShutdownSkipsDownLookupWhenRefusalFails(t *testing.T) {
 				}
 				t.Run(name, func(t *testing.T) {
 					r, k := downHarness(t)
-					if err := r.reconcile(); err != nil {
+					if _, err := r.reconcileTurn(); err != nil {
 						t.Fatalf("the running pass: %v", err)
 					}
 					refusal, lookup := pairOf(downOverlay[0])
@@ -1464,7 +1464,7 @@ func TestReleaseWhoseRefusalDeleteFailsOwesThePair(t *testing.T) {
 		k.rules[rule] = true
 	}
 	k.failing(nil, nil, map[Rule]error{down[0]: errors.New("netlink says no")})
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Fatal("the pass whose delete of the IPv4 refusal failed reported no error")
 	}
 	mains := len(k.mainLookups())
@@ -1478,7 +1478,7 @@ func TestReleaseWhoseRefusalDeleteFailsOwesThePair(t *testing.T) {
 	k.failing(nil, nil, nil)
 	for pass := range 2 {
 		before := len(k.taken())
-		if err := r.reconcile(); err != nil {
+		if _, err := r.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		if !k.holdsDerived(r) || k.holdsAny(down) || len(k.mainLookups()) != mains || len(r.Stats().Owed) != 0 {
@@ -1496,7 +1496,7 @@ func TestReleaseWhoseRefusalDeleteFailsOwesThePair(t *testing.T) {
 // its last adds leaves them, runs, and deletes the down set alone, each refusal ahead of its lookup
 func TestStartFindingTheRunningRulesAndTheDownSetDeletesTheDownSetAlone(t *testing.T) {
 	r, k := downHarness(t)
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	down := downRules(downOverlay)
@@ -1505,7 +1505,7 @@ func TestStartFindingTheRunningRulesAndTheDownSetDeletesTheDownSetAlone(t *testi
 	}
 	r = newReconciler(r.table, r.rt, nil, downTable(), k)
 	before := len(k.taken())
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	var deleted []Rule
@@ -1527,7 +1527,7 @@ func TestStartOverAnUncoveredPrefixAddsItsPairRefusalFirst(t *testing.T) {
 	down := downRules(downOverlay)
 	k.rules[down[0]], k.rules[down[1]] = true, true
 	k.failing(errors.New("the route dump fails"), nil, nil)
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Fatal("the pass reported no error")
 	}
 	var added []Rule
@@ -1549,7 +1549,7 @@ func TestReleaseAddsTheMeshsLookupsOnlyAfterTheDownSet(t *testing.T) {
 	for _, rule := range down {
 		k.rules[rule] = true
 	}
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	var order []string
@@ -1581,7 +1581,7 @@ func TestReleaseTakesBackInTheReverseOrderAndOwesWhatStays(t *testing.T) {
 	k.failAddRule[main5410(FamilyIPv6)] = busy
 	k.failing(nil, nil, map[Rule]error{main5410(FamilyIPv4): busy})
 	before := len(k.taken())
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Fatal("the pass reported no error")
 	}
 	var put, back []Rule
@@ -1605,7 +1605,7 @@ func TestReleaseTakesBackInTheReverseOrderAndOwesWhatStays(t *testing.T) {
 	delete(k.failAddRule, main5410(FamilyIPv6))
 	k.failing(nil, nil, nil)
 	before = len(k.taken())
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if next := k.taken()[before:]; len(next) == 0 || next[0].op != "delete rule" || next[0].rule != main5410(FamilyIPv4) {
@@ -1624,7 +1624,7 @@ func TestReloadWhileStagedTakesOutTheRemovedPairLookupFirst(t *testing.T) {
 	inside := prefixes(prefix("192.0.2.0/26"), downOverlay[1].Prefix)
 	r.rt.Overlay = inside
 	k.failing(errors.New("the route dump fails"), nil, nil)
-	_ = r.reconcile()
+	_, _ = r.reconcileTurn()
 	var got []Rule
 	for _, w := range k.taken() {
 		if isDownRule(w.rule) {
@@ -1662,7 +1662,7 @@ func TestPassBlindAfterAFailedWriteWritesNothingMoreAndSaysNotKnown(t *testing.T
 	k.failAddRule[downOverlayRule] = errors.New("netlink says no")
 	blind := &faultBlind{k}
 	r := newReconciler(Table{Reconcile: schema.Duration(time.Minute)}.Normalized(), Runtime{Interface: "ranet0", Overlay: downOverlay}, nil, downTable(), blind)
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Fatal("the pass reported no error")
 	}
 	writes := k.taken()
@@ -1705,14 +1705,14 @@ func TestReleaseWhoseRereadLacksAnAddKeepsTheDownSet(t *testing.T) {
 		}
 	})
 	r := newReconciler(Table{Reconcile: schema.Duration(time.Minute)}.Normalized(), Runtime{Interface: "ranet0", Overlay: downOverlay}, nil, downTable(), lost)
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Fatal("the pass reported no error")
 	}
 	if !k.holdsAll(down) || len(k.mainLookups()) != 0 || r.Stats().Held != 2 {
 		t.Errorf("after the release whose reread lacked the IPv6 5410 the down set is whole %v beside %d lookups of main, counted %d, want whole, none and 2", k.holdsAll(down), len(k.mainLookups()), r.Stats().Held)
 	}
 	lost.lose = nil
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if !k.holdsDerived(r) || k.holdsAny(down) {
@@ -1757,12 +1757,12 @@ func TestUpWhoseRouteListingFailsOnceKeepsTheDownSet(t *testing.T) {
 	r := newReconciler(Table{Reconcile: schema.Duration(time.Minute)}.Normalized(), Runtime{Interface: "ranet0", Overlay: downOverlay}, nil, downTable(), once)
 	busy := errors.New("netlink says no")
 	k.failAddRule[main5410(FamilyIPv4)] = busy
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Fatal("the pass whose 5410 failed reported no error")
 	}
 	delete(k.failAddRule, main5410(FamilyIPv4))
 	once.fails = 1
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Fatal("the pass whose route listing failed reported no error")
 	}
 	if !k.holdsAll(down) || len(k.mainLookups()) != 0 {
@@ -1782,7 +1782,7 @@ func TestStrayStaysOwedUntilAPassDeletesIt(t *testing.T) {
 	k.failing(nil, nil, map[Rule]error{main5410(FamilyIPv4): busy})
 	owed := []string{"delete " + main5410(FamilyIPv4).String()}
 	for pass := range 3 {
-		if err := r.reconcile(); err == nil {
+		if _, err := r.reconcileTurn(); err == nil {
 			t.Fatalf("pass %d reported no error", pass)
 		}
 		if stats := r.Stats(); !slices.Equal(stats.Owed, owed) {
@@ -1791,7 +1791,7 @@ func TestStrayStaysOwedUntilAPassDeletesIt(t *testing.T) {
 	}
 	// a pass that cannot list the rules keeps the debt it last knew
 	k.failing(nil, errors.New("the rule dump fails"), map[Rule]error{main5410(FamilyIPv4): busy})
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Fatal("the pass whose rule listing failed reported no error")
 	}
 	if stats := r.Stats(); !stats.HeldUnknown || !slices.Equal(stats.Owed, owed) {
@@ -1799,7 +1799,7 @@ func TestStrayStaysOwedUntilAPassDeletesIt(t *testing.T) {
 	}
 	delete(k.failAddRule, main5410(FamilyIPv6))
 	k.failing(nil, nil, nil)
-	if err := r.reconcile(); err != nil || len(r.Stats().Owed) != 0 {
+	if _, err := r.reconcileTurn(); err != nil || len(r.Stats().Owed) != 0 {
 		t.Errorf("the pass that deletes it reported %v and owes %q", err, r.Stats().Owed)
 	}
 }
@@ -1812,11 +1812,11 @@ func TestIdlePassListsTheRulesOnce(t *testing.T) {
 		"none":     {Forward: []string{"docker0"}, Fallback: FallbackNone},
 	} {
 		r, k := fallbackHarness(t, mode)
-		if err := r.reconcile(); err != nil {
+		if _, err := r.reconcileTurn(); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		listed, added := k.ruleLists, k.ruleAdds
-		if err := r.reconcile(); err != nil {
+		if _, err := r.reconcileTurn(); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if k.ruleLists-listed != 1 || k.ruleAdds != added {
@@ -1906,7 +1906,7 @@ func TestReleaseRestsOnThePassesOwnRouteListing(t *testing.T) {
 		}
 	})
 	r := newReconciler(Table{Reconcile: schema.Duration(time.Minute)}.Normalized(), Runtime{Interface: "ranet0", Overlay: downOverlay}, nil, downTable(), p)
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Fatal("the pass whose commit reread failed reported no error")
 	}
 	overlay := 0
@@ -1919,7 +1919,7 @@ func TestReleaseRestsOnThePassesOwnRouteListing(t *testing.T) {
 		t.Fatalf("setup: after the taken back release the fake holds %d 5110, the down set whole %v, %d lookups of main, want 2, whole and none", overlay, k.holdsAll(down), len(k.mainLookups()))
 	}
 	p.routeFails = 1
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Fatal("the pass whose route listing failed reported no error")
 	}
 	if !k.holdsAll(down) || len(k.mainLookups()) != 0 {
@@ -1931,14 +1931,14 @@ func TestReleaseRestsOnThePassesOwnRouteListing(t *testing.T) {
 // and the forwarded LAN's traffic: its entry adds 5490, 5400 and 5450 for lo and each link forward expands to, beside the down set
 func TestNoneStartWhoseAddressListingFailsRefusesFromTheEntry(t *testing.T) {
 	r, fake := fallbackHarness(t, &ExitMode{Forward: []string{"docker0"}, Fallback: FallbackNone})
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.withdraw(errStopped); err != nil {
 		t.Fatal(err)
 	}
 	fake.failAddrs = errors.New("the address dump fails")
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Fatal("the pass whose address listing failed reported no error")
 	}
 	want := downRules(exitPassOverlay)
@@ -1960,7 +1960,7 @@ func TestNoneStartWhoseAddressListingFailsRefusesFromTheEntry(t *testing.T) {
 // uplink
 func TestNoneStartWhoseRefusalFailsStillWritesItsRoutes(t *testing.T) {
 	r, fake := fallbackHarness(t, &ExitMode{Forward: []string{"docker0"}, Fallback: FallbackNone})
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.withdraw(errStopped); err != nil {
@@ -1973,7 +1973,7 @@ func TestNoneStartWhoseRefusalFailsStillWritesItsRoutes(t *testing.T) {
 	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
 		fake.failAddRule[Rule{Family: family, Priority: priorityRefused, IIF: linuxLoopback, action: actionUnreachable}] = failure
 	}
-	if err := r.reconcile(); !errors.Is(err, failure) {
+	if _, err := r.reconcileTurn(); !errors.Is(err, failure) {
 		t.Fatalf("the start whose 5450 add failed reported %v, want %v", err, failure)
 	}
 	if len(fake.routes) == 0 {
@@ -2038,11 +2038,11 @@ func TestEntryListingFailureIsReportedWhenTheSecondAnswers(t *testing.T) {
 		}
 	})
 	r := newReconciler(Table{Reconcile: schema.Duration(time.Minute)}.Normalized(), Runtime{Interface: "ranet0", Overlay: downOverlay}, nil, downTable(), p)
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	p.fails = 1
-	err := r.reconcile()
+	_, err := r.reconcileTurn()
 	if err == nil || !strings.Contains(err.Error(), "list rules") {
 		t.Errorf("the pass whose first listing of the rules failed reported %v, want that failure", err)
 	}
@@ -2067,7 +2067,7 @@ func TestReleasePastItsCommitWhoseLaterWritesFailStillOwes(t *testing.T) {
 			late++
 		}
 	}
-	if err := r.reconcile(); err == nil {
+	if _, err := r.reconcileTurn(); err == nil {
 		t.Fatal("the pass whose writes after the commit failed reported no error")
 	}
 	if late == 0 || !k.holdsAll(down[:2]) || len(k.mainLookups()) == 0 {
@@ -2076,7 +2076,7 @@ func TestReleasePastItsCommitWhoseLaterWritesFailStillOwes(t *testing.T) {
 	k.failing(nil, nil, nil)
 	clear(k.failAddRule)
 	before := len(k.taken())
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if !k.holdsDerived(r) || k.holdsAny(down) {
@@ -2103,7 +2103,7 @@ func TestInstallsStayOwedUntilTheyLand(t *testing.T) {
 		}
 	}
 	for pass := range 3 {
-		if err := r.reconcile(); err == nil {
+		if _, err := r.reconcileTurn(); err == nil {
 			t.Fatalf("pass %d reported no error", pass)
 		}
 		if got := r.Stats().Owed; !slices.Equal(got, owed) {
@@ -2111,7 +2111,7 @@ func TestInstallsStayOwedUntilTheyLand(t *testing.T) {
 		}
 	}
 	clear(k.failAddRule)
-	if err := r.reconcile(); err != nil || len(r.Stats().Owed) != 0 {
+	if _, err := r.reconcileTurn(); err != nil || len(r.Stats().Owed) != 0 {
 		t.Errorf("the pass that installs them reported %v and owes %q", err, r.Stats().Owed)
 	}
 }
@@ -2125,7 +2125,7 @@ func TestAnotherWritersDeleteOfARuleIsWarnedOf(t *testing.T) {
 	warned := func() int { return strings.Count(said.String(), line) }
 	pass := func(what string) {
 		t.Helper()
-		if err := r.reconcile(); err != nil {
+		if _, err := r.reconcileTurn(); err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
@@ -2208,7 +2208,7 @@ func TestStartOrderMissingAPriorityFailsTheRelease(t *testing.T) {
 		k.rules[rule] = true
 	}
 	for pass := range 2 {
-		err := r.reconcile()
+		_, err := r.reconcileTurn()
 		if err == nil || !strings.Contains(err.Error(), "lack") || !strings.Contains(err.Error(), "priority 5420") {
 			t.Errorf("pass %d answered %v, want the reread lacking the mesh's lookup", pass, err)
 		}
@@ -2322,7 +2322,7 @@ func TestStartTakesOutThePairOfAPrefixACarveOutEquals(t *testing.T) {
 	for _, rule := range downRules(carvedOverlay) {
 		k.rules[rule] = true
 	}
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	writes := k.taken()
@@ -2361,7 +2361,7 @@ func TestStartFinishesWhereTheMeshHoldsACarvedPrefixWhole(t *testing.T) {
 	for _, rule := range downRules(carvedHeld) {
 		k.rules[rule] = true
 	}
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if !k.holdsDerived(r) || k.holdsAny(downRules(carvedOverlay)) || r.Stats().Held != 0 {
@@ -2432,7 +2432,7 @@ func TestStagedStartKeepsA5110OnlyOnARouteForEverySourceThatStands(t *testing.T)
 			if c.failMesh {
 				k.failAdd[mesh] = busy
 			}
-			_ = r.reconcile()
+			_, _ = r.reconcileTurn()
 			if c.sourced && k.has(Route{Destination: c.at, Source: source, Metric: routeMetric(c.at, false)}) {
 				t.Fatalf("the excluded source-specific route at %s entered the ordinary table", c.at)
 			}
@@ -2462,7 +2462,7 @@ func TestStartFinishesWhereCapTableAssignsAHostPrefixACarveOutEquals(t *testing.
 	for _, rule := range downRules(carvedHeld) {
 		k.rules[rule] = true
 	}
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if !k.holdsDerived(r) || k.holdsAny(downRules(overlay)) || r.Stats().Held != 0 {

@@ -297,9 +297,8 @@ type Status struct {
 	// segment its delivery and its allow list. It is absent on a
 	// node that configures no segment routing, which is most of them.
 	Segments []string `json:"segments,omitempty"`
-	// Steering is the cap.segment steer policies deciding which of this node's
-	// own packets go through a segment list, in the order they were written,
-	// cap.exit via's path not among them.
+	// Steering lists the cap.segment steer policies for this node's own
+	// packets in configuration order. It excludes the selected exit path.
 	Steering []string `json:"steering,omitempty"`
 	// SegmentCounters is always present, zeroes included. Omitting it while
 	// nothing had happened yet would read the same as a node with no segment
@@ -357,7 +356,7 @@ type SegmentCounters struct {
 	// Steered counts this node's own packets a policy encapsulated, Unsteered
 	// the ones a policy claimed and could not, and Unrouted the ones it
 	// encapsulated toward a first segment the mesh had no route to, or,
-	// along cap.exit via's path, a first segment that has no route of its
+	// on the selected exit path, a first segment that has no route of its
 	// own. Both failures drop the packet, because a policy here selects an
 	// exit and the route it overrides puts the packet out of another node
 	// under a source that node does not announce.
@@ -511,8 +510,8 @@ type KernelStatus struct {
 	Taken []KernelTaken `json:"taken,omitempty"`
 	// Exit is cap.exit's mode as the last pass ran it, absent in mode off
 	Exit *KernelExit `json:"exit,omitempty"`
-	// ExitPath is cap.exit via's path as the last pass judged it, absent
-	// outside mode 3
+	// ExitPath reports how the last pass judged the selected exit path.
+	// It is absent when no path was selected.
 	ExitPath *KernelExitPath `json:"exit_path,omitempty"`
 	Sourced  *KernelSourced  `json:"sourced,omitempty"`
 	Err      string          `json:"err,omitempty"`
@@ -618,12 +617,11 @@ type KernelSkip struct {
 	Reason string `json:"reason"`
 }
 
-// KernelExitPath is cap.exit via's path: the SIDs in the order a packet visits
-// them, the outer source, whether every SID resolves to a peer through its own
-// /128, or for a SID after the first to this node, and the families whose
-// steered default the last pass left installed
+// KernelExitPath describes the selected exit path. The SIDs appear in
+// packet order. Source is the outer source address. Installed lists the
+// families with a steered default in place after the last pass.
 type KernelExitPath struct {
-	Via    []string `json:"via"`
+	SIDs   []string `json:"sids"`
 	Source string   `json:"source"`
 	// State is up while every SID resolves to a peer through its own /128, or
 	// for a SID after the first to this node, and down with the first SID that

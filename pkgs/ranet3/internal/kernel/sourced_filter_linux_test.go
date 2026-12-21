@@ -23,7 +23,7 @@ import (
 func TestSourcedFilterFailurePreventsPolicyAdmission(t *testing.T) {
 	r, p, conn := sourcedStandingHarness(t)
 	p.sourcedFilterApply = func(string, []netip.Prefix, []netip.Prefix) error { return unix.EIO }
-	if err := r.reconcile(); !errors.Is(err, unix.EIO) {
+	if _, err := r.reconcileTurn(); !errors.Is(err, unix.EIO) {
 		t.Fatalf("failed forward refusal was not returned: %v", err)
 	}
 	for _, sent := range conn.sent {
@@ -45,7 +45,7 @@ func TestSourcedFilterFailureKeepsNewSourceRefused(t *testing.T) {
 		{Name: "lan0", Prefixes: []netip.Prefix{prefix("2001:db8:2::1/64")}},
 	}}}
 	r.rt.Network = func() NetworkState { return network }
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -54,7 +54,7 @@ func TestSourcedFilterFailureKeepsNewSourceRefused(t *testing.T) {
 		Name: "lan1", Prefixes: []netip.Prefix{newSource},
 	})
 	p.sourcedFilterApply = func(string, []netip.Prefix, []netip.Prefix) error { return unix.EIO }
-	if err := r.reconcile(); !errors.Is(err, unix.EIO) {
+	if _, err := r.reconcileTurn(); !errors.Is(err, unix.EIO) {
 		t.Fatalf("failed forward refusal was not returned: %v", err)
 	}
 	rules, err := p.SourcedRules()

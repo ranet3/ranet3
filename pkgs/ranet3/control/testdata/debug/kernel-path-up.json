@@ -9,7 +9,7 @@
   "removed": 0,
   "held": 0,
   "exit_path": {
-    "via": [
+    "sids": [
       "3fff:b:0:206::1",
       "3fff:b:0:306::3"
     ],

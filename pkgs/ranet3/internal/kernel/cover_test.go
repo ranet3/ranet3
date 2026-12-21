@@ -244,9 +244,31 @@ func onCovering(reconciler *Reconciler, fake *fakeKernel, addresses ...netip.Pre
 	return kernel
 }
 
+func wantCoverFallback(t *testing.T, r *Reconciler, fallback Fallback, protect bool) {
+	t.Helper()
+	tbl := r.table.Normalized()
+	mode := tbl.Mode()
+	if mode == nil || mode.Fallback != fallback {
+		t.Fatalf("cover mode is %+v, want auto with fallback %q", mode, fallback)
+	}
+	if r.rt.Sessions == nil || tbl.decline || tbl.path.source.IsValid() || len(tbl.path.sids) != 0 {
+		t.Fatalf("want auto with a session source, got sessions %t, decline %t and path %+v", r.rt.Sessions != nil, tbl.decline, tbl.path)
+	}
+	if refuses, writes := mode.Refuses(), tbl.writesFallback(); refuses != protect || writes != protect {
+		t.Fatalf("auto fallback %q gives Refuses() = %t and writesFallback() = %t, want both %t", fallback, refuses, writes, protect)
+	}
+}
+
 func coveringHarness(t *testing.T, tbl Table, rt Runtime) (*Reconciler, *fakeKernel, func(netip.Prefix)) {
 	t.Helper()
-	reconciler, table, kernel := coveredHarness(t, tbl.WithMode(&ExitMode{}), rt, coverAddresses...)
+	useUplink := tbl.Mode() == nil
+	if useUplink {
+		tbl = tbl.WithMode(&ExitMode{Fallback: FallbackUplink})
+	}
+	reconciler, table, kernel := coveredHarness(t, tbl, rt, coverAddresses...)
+	if useUplink {
+		wantCoverFallback(t, reconciler, FallbackUplink, false)
+	}
 	return reconciler, kernel.fakeKernel, func(destination netip.Prefix) { table.Set(netip.Prefix{}, destination, nil) }
 }
 
@@ -275,15 +297,23 @@ func coverMembers(fake *fakeKernel) (v4, v6 int) {
 	return v4, v6
 }
 
-// The cover is held back as the default is: nothing before a session is live,
-// every member once one is, all of them through the grace, and none after
-// it. Each change of a family's cover is one event.
+func runCoverFallbacks(t *testing.T, check func(*testing.T, Fallback, bool)) {
+	t.Helper()
+	t.Run("uplink", func(t *testing.T) { check(t, FallbackUplink, false) })
+	t.Run("default", func(t *testing.T) { check(t, "", true) })
+	t.Run("none", func(t *testing.T) { check(t, FallbackNone, true) })
+}
+
+// The cover follows session liveness and grace. Switch demand depends only on fallback.
 func TestCoverIsInstalledAndWithdrawnWholeAcrossTheGrace(t *testing.T) {
+	runCoverFallbacks(t, checkCoverGrace)
+}
+
+func checkCoverGrace(t *testing.T, fallback Fallback, protect bool) {
 	live := 0
 	bus := events.New()
-	reconciler, fake, set := coveringHarness(t,
-		Table{Grace: schema.Duration(10 * time.Second)},
-		Runtime{Sessions: func() int { return live }, Events: bus})
+	tbl := Table{Grace: schema.Duration(10 * time.Second)}.WithMode(&ExitMode{Fallback: fallback})
+	reconciler, fake, set := coveringHarness(t, tbl, Runtime{Sessions: func() int { return live }, Events: bus})
 	clock := start
 	reconciler.now = func() time.Time { return clock }
 	set(prefix("0.0.0.0/0"))
@@ -303,9 +333,10 @@ func TestCoverIsInstalledAndWithdrawnWholeAcrossTheGrace(t *testing.T) {
 		{12 * time.Second, 1, len(rejectKeys)},
 	} {
 		clock, live = start.Add(step.at), step.live
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
+		wantCoverFallback(t, reconciler, fallback, protect)
 		members, defaults := coverHeld(fake)
 		if members != step.members || defaults != 0 {
 			t.Errorf("at %s with %d live the kernel holds %d members and %d defaults, want %d and none",
@@ -338,8 +369,13 @@ func TestCoverIsInstalledAndWithdrawnWholeAcrossTheGrace(t *testing.T) {
 // nothing of that family, and once the kernel takes it the family goes in
 // whole.
 func TestRefusedMemberLeavesNoPartialCover(t *testing.T) {
+	runCoverFallbacks(t, checkRefusedCoverMember)
+}
+
+func checkRefusedCoverMember(t *testing.T, fallback Fallback, protect bool) {
 	bus := events.New()
-	reconciler, fake, set := coveringHarness(t, Table{}, Runtime{Sessions: func() int { return 1 }, Events: bus})
+	tbl := Table{}.WithMode(&ExitMode{Fallback: fallback})
+	reconciler, fake, set := coveringHarness(t, tbl, Runtime{Sessions: func() int { return 1 }, Events: bus})
 	reconciler.now = func() time.Time { return start }
 	refused := Route{Destination: prefix("128.0.0.0/1"), Cover: true}
 	fake.failAdd[refused] = errRouteSkipped
@@ -347,9 +383,10 @@ func TestRefusedMemberLeavesNoPartialCover(t *testing.T) {
 	set(prefix("::/0"))
 	for pass := range 2 {
 		adds, dels := fake.counts()
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
+		wantCoverFallback(t, reconciler, fallback, protect)
 		if v4, v6 := coverMembers(fake); v4 != 0 || v6 != len(zeroFreeCover[false]) {
 			t.Errorf("pass %d leaves %d IPv4 and %d IPv6 members, want none and %d", pass, v4, v6, len(zeroFreeCover[false]))
 		}
@@ -362,9 +399,10 @@ func TestRefusedMemberLeavesNoPartialCover(t *testing.T) {
 		}
 	}
 	delete(fake.failAdd, refused)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
+	wantCoverFallback(t, reconciler, fallback, protect)
 	if v4, _ := coverMembers(fake); v4 != 8 {
 		t.Errorf("the IPv4 cover is %d members once the refusal ends, want 8", v4)
 	}
@@ -380,13 +418,14 @@ func TestRefusedMemberLeavesNoPartialCover(t *testing.T) {
 // A refusal takes out the members of its family that earlier passes
 // installed as well as the ones its own pass added.
 func TestRefusedMemberWithdrawsWhatEarlierPassesInstalled(t *testing.T) {
-	reconciler, table, kernel := coveredHarness(t, Table{}.WithMode(&ExitMode{}), Runtime{Sessions: func() int { return 1 }}, coverAddresses...)
+	reconciler, table, kernel := coveredHarness(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), Runtime{Sessions: func() int { return 1 }}, coverAddresses...)
+	wantCoverFallback(t, reconciler, FallbackUplink, false)
 	fake := kernel.fakeKernel
 	reconciler.now = func() time.Time { return start }
 	withholding := prefix("16.0.0.0/4")
 	table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), nil)
 	table.Set(netip.Prefix{}, withholding, nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if v4, _ := coverMembers(fake); v4 != 7 {
@@ -394,7 +433,7 @@ func TestRefusedMemberWithdrawsWhatEarlierPassesInstalled(t *testing.T) {
 	}
 	table.Remove(netip.Prefix{}, withholding)
 	fake.failAdd[Route{Destination: withholding, Cover: true}] = errRouteSkipped
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if v4, _ := coverMembers(fake); v4 != 0 {
@@ -412,7 +451,7 @@ func TestFailedMemberLeavesNoPartialCover(t *testing.T) {
 	reconciler.now = func() time.Time { return start }
 	fake.failAdd[Route{Destination: prefix("128.0.0.0/1"), Cover: true}] = errors.New("no buffer space available")
 	set(prefix("0.0.0.0/0"))
-	if err := reconciler.reconcile(); err == nil {
+	if _, err := reconciler.reconcileTurn(); err == nil {
 		t.Fatal("a pass that could not install a member reported success")
 	}
 	if v4, _ := coverMembers(fake); v4 != 0 {
@@ -435,7 +474,7 @@ func TestCoverRefusalStaysWithinTheCover(t *testing.T) {
 	for _, destination := range []string{"0.0.0.0/0", "::/0", "198.51.100.0/24", "2001:db8::/32"} {
 		set(prefix(destination))
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if v4, v6 := coverMembers(fake); v4 != 0 || v6 != len(zeroFreeCover[false]) {
@@ -457,7 +496,7 @@ func TestRefusedIPv6MemberLeavesNoPartialCover(t *testing.T) {
 	set(prefix("::/0"))
 	for pass := range 2 {
 		adds, dels := fake.counts()
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		if v4, v6 := coverMembers(fake); v4 != 8 || v6 != 0 {
@@ -516,7 +555,8 @@ func (k *keyKernel) DelRoute(r Route) error {
 
 func keyHarness(t *testing.T) (*Reconciler, *keyKernel, *netstack.RouteTable) {
 	t.Helper()
-	reconciler, table, covering := coveredHarness(t, Table{}.WithMode(&ExitMode{}), Runtime{Sessions: func() int { return 1 }}, coverAddresses...)
+	reconciler, table, covering := coveredHarness(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), Runtime{Sessions: func() int { return 1 }}, coverAddresses...)
+	wantCoverFallback(t, reconciler, FallbackUplink, false)
 	kernel := &keyKernel{coveringKernel: covering, taken: map[netip.Prefix]error{}, flaky: map[netip.Prefix]error{}, stuck: map[netip.Prefix]error{}, kept: map[netip.Prefix]bool{}}
 	reconciler.use(kernel)
 	reconciler.rules = nil
@@ -585,7 +625,7 @@ func TestRefusedRouteAtAMemberKeyLeavesNoPartialCover(t *testing.T) {
 			}
 			for pass := range 2 {
 				adds, dels := kernel.counts()
-				if err := reconciler.reconcile(); err != nil {
+				if _, err := reconciler.reconcileTurn(); err != nil {
 					t.Fatal(err)
 				}
 				v4, v6 := coverMembers(kernel.fakeKernel)
@@ -615,7 +655,7 @@ func TestRefusedRouteAtAMemberKeyLeavesNoPartialCover(t *testing.T) {
 				}
 			}
 			delete(kernel.taken, test.upper)
-			if err := reconciler.reconcile(); err != nil {
+			if _, err := reconciler.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			v4, v6 := coverMembers(kernel.fakeKernel)
@@ -642,7 +682,7 @@ func TestFailedWithholdingRouteHandsItsMembersBack(t *testing.T) {
 	kernel.flaky[withholding] = errors.New("no buffer space available")
 	table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), nil)
 	table.Set(netip.Prefix{}, withholding, nil)
-	if err := reconciler.reconcile(); err == nil {
+	if _, err := reconciler.reconcileTurn(); err == nil {
 		t.Fatal("a pass that could not install a route reported success")
 	}
 	if got, ok := longestHeld(kernel.fakeKernel, addr("100.64.0.1")); !ok || got.Destination != withholding || !got.Cover {
@@ -659,7 +699,7 @@ func TestFailedWithholdingRouteHandsItsMembersBack(t *testing.T) {
 		t.Errorf("the pass reports %d desired and %d installed, want every member and the failed route against the members", stats.Desired, stats.Installed)
 	}
 	delete(kernel.flaky, withholding)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if held, member := heldAt(kernel.fakeKernel, withholding); !held || member {
@@ -680,12 +720,12 @@ func TestRefusedRouteThatGoesInCountsNoMemberItWithholds(t *testing.T) {
 	withholding := prefix("64.0.0.0/2")
 	kernel.taken[withholding] = errRouteSkipped
 	table.Set(netip.Prefix{}, withholding, nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	delete(kernel.taken, withholding)
 	table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if held, member := heldAt(kernel.fakeKernel, withholding); !held || member {
@@ -706,7 +746,7 @@ func TestRealRouteTakesItsKeyOnceTheMembersDeleteWorks(t *testing.T) {
 	reconciler, kernel, table := keyHarness(t)
 	upper := prefix("128.0.0.0/1")
 	table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	var member Route
@@ -721,7 +761,7 @@ func TestRealRouteTakesItsKeyOnceTheMembersDeleteWorks(t *testing.T) {
 	kernel.stuck[upper] = errors.New("no buffer space available")
 	table.Set(netip.Prefix{}, upper, nil)
 	for pass := range 2 {
-		if err := reconciler.reconcile(); err == nil {
+		if _, err := reconciler.reconcileTurn(); err == nil {
 			t.Errorf("pass %d that could not delete %s reported success", pass, member)
 		}
 		if v4, _ := coverMembers(kernel.fakeKernel); v4 != 8 {
@@ -733,7 +773,7 @@ func TestRealRouteTakesItsKeyOnceTheMembersDeleteWorks(t *testing.T) {
 	}
 	delete(kernel.stuck, upper)
 	adds, dels := kernel.counts()
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if nowAdds, nowDels := kernel.counts(); nowAdds-adds != 1 || nowDels-dels != 1 {
@@ -772,14 +812,14 @@ func TestRealRouteTakesItsKeyAfterARaceWithAnotherWriter(t *testing.T) {
 	reconciler.rules = nil
 	table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), nil)
 	table.Set(netip.Prefix{}, upper, nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if held, member := heldAt(kernel.fakeKernel, upper); !held || !member {
 		t.Fatalf("the race leaves %s held %v as a member %v, want the member handed back", upper, held, member)
 	}
 	for pass := range 2 {
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		if held, member := heldAt(kernel.fakeKernel, upper); !held || member {
@@ -876,7 +916,7 @@ func TestWithheldMemberIsNotSkippedWithItsFamily(t *testing.T) {
 				for _, destination := range step.taken {
 					kernel.taken[prefix(destination)] = errRouteSkipped
 				}
-				if err := reconciler.reconcile(); err != nil {
+				if _, err := reconciler.reconcileTurn(); err != nil {
 					t.Fatalf("pass %d: %v", pass, err)
 				}
 				last = step.routes
@@ -910,7 +950,7 @@ func TestZeroRouteInsideTheHoleIsSkippedAndLoggedOnce(t *testing.T) {
 		set(prefix(destination))
 	}
 	for pass := range 2 {
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		if fake.has(Route{Destination: prefix("::/12"), Metric: defaultIPv6Metric}) || fake.has(Route{Destination: prefix("::/16"), Metric: defaultIPv6Metric}) {
@@ -940,13 +980,14 @@ func TestZeroRouteInsideTheHoleIsSkippedAndLoggedOnce(t *testing.T) {
 // it withholds no member, neither in the pass that installs both nor in a
 // later one that finds both held.
 func TestScopedRouteWithholdsNoMember(t *testing.T) {
-	reconciler, table, kernel := coveredHarness(t, Table{}.WithMode(&ExitMode{}), Runtime{Sessions: func() int { return 1 }}, coverAddresses...)
+	reconciler, table, kernel := coveredHarness(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), Runtime{Sessions: func() int { return 1 }}, coverAddresses...)
+	wantCoverFallback(t, reconciler, FallbackUplink, false)
 	fake := kernel.fakeKernel
 	reconciler.now = func() time.Time { return start }
 	table.Set(netip.Prefix{}, prefix("::/0"), nil)
 	table.Set(prefix("2001:db8:bb::/48"), prefix("2000::/3"), nil)
 	for pass := range 2 {
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		if _, v6 := coverMembers(fake); v6 != len(zeroFreeCover[false]) {
@@ -959,13 +1000,14 @@ func TestScopedRouteWithholdsNoMember(t *testing.T) {
 // so it carries their traffic as linux's table does, and the rest of the
 // family's members go in beside it
 func TestShorterRouteWithholdsNAT64sMembers(t *testing.T) {
-	reconciler, table, kernel := coveredHarness(t, Table{}.WithMode(&ExitMode{}), Runtime{Sessions: func() int { return 1 }}, coverAddresses...)
+	reconciler, table, kernel := coveredHarness(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), Runtime{Sessions: func() int { return 1 }}, coverAddresses...)
+	wantCoverFallback(t, reconciler, FallbackUplink, false)
 	fake := kernel.fakeKernel
 	reconciler.now = func() time.Time { return start }
 	nat64 := prefix("64:ff9b::/32")
 	table.Set(netip.Prefix{}, prefix("::/0"), nil)
 	table.Set(netip.Prefix{}, nat64, nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	var members []Route
@@ -986,12 +1028,13 @@ func TestShorterRouteWithholdsNAT64sMembers(t *testing.T) {
 // in whole. The hold Babel keeps
 // at a retracted default stays out of the kernel, scoped or not.
 func TestSourcedDefaultGoesInWholeAndAHeldDefaultStaysOut(t *testing.T) {
-	reconciler, table, kernel := coveredHarness(t, Table{}.WithMode(&ExitMode{}), Runtime{Sessions: func() int { return 1 }}, coverAddresses...)
+	reconciler, table, kernel := coveredHarness(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), Runtime{Sessions: func() int { return 1 }}, coverAddresses...)
+	wantCoverFallback(t, reconciler, FallbackUplink, false)
 	fake := kernel.fakeKernel
 	reconciler.now = func() time.Time { return start }
 	table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), netstack.Unreachable)
 	table.Set(prefix("2001:db8:bb::/48"), prefix("::/0"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	sourced := Route{Destination: prefix("::/0"), Source: prefix("2001:db8:bb::/48"), Metric: defaultIPv6Metric, Scoped: true}

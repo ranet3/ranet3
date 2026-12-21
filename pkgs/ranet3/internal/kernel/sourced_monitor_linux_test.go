@@ -249,7 +249,7 @@ func newSourcedLoop(t *testing.T, killSwitch bool) (*Reconciler, *netstack.Route
 	table.Sourced = &Sourced{To: []schema.Prefix{destination}, ID: 201}
 	table.Reconcile = schema.Duration(DefaultReconcileInterval)
 	if killSwitch {
-		table = table.WithMode(&ExitMode{Fallback: FallbackNone}).WithPathSource(host.Addr())
+		table = table.WithMode(&ExitMode{Fallback: FallbackNone})
 	}
 	table = table.Normalized()
 	if sourcedRestoreBudget >= DefaultReconcileInterval || releasedBudget >= DefaultReconcileInterval {

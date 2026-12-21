@@ -7,8 +7,6 @@ import (
 	"errors"
 	"net/netip"
 	"testing"
-
-	"ranet3.com/pkgs/ranet3/internal/netstack"
 )
 
 // watchedKernel is the fake with a monitor watching its switch: rec is the
@@ -52,13 +50,10 @@ var (
 	}()
 )
 
-// recordReconciler is a reconciler under fallback none on network, on a fake
 func recordReconciler(t *testing.T, network *hostNetwork) (*Reconciler, *fakeKernel) {
 	t.Helper()
-	tbl := Table{Addresses: prefixes(prefix("192.0.2.1/32"), prefix("3fff::1/128"))}.WithMode(&ExitMode{Fallback: FallbackNone, LAN: exitPassLAN})
-	reconciler, routes, fake := harness(t, tbl, Runtime{Interface: "ranet3", Overlay: exitPassOverlay, Network: network.read, Sessions: func() int { return 1 }})
-	routes.Set(netip.Prefix{}, prefix("203.0.113.0/24"), netstack.Local)
-	return reconciler, fake
+	tbl := fallbackTestTable().WithMode(&ExitMode{Fallback: FallbackNone, LAN: exitPassLAN})
+	return fallbackTableHarness(t, tbl, network)
 }
 
 // watchedHarness is a reconciler on recordHost whose switch a monitor
@@ -81,7 +76,7 @@ func unwatchedHarness(t *testing.T, network *hostNetwork) (*Reconciler, *fakeKer
 	t.Helper()
 	reconciler, fake := recordReconciler(t, network)
 	reconciler.trigger = "start"
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	return reconciler, fake
@@ -91,7 +86,7 @@ func unwatchedHarness(t *testing.T, network *hostNetwork) (*Reconciler, *fakeKer
 func (k *watchedKernel) pass(r *Reconciler, trigger string) (int, error) {
 	before := k.reads
 	r.trigger = trigger
-	err := r.reconcile()
+	_, err := r.reconcileTurn()
 	return k.reads - before, err
 }
 

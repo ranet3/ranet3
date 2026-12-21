@@ -24,15 +24,13 @@ func RefuseSourced(t Table) error {
 	return nil
 }
 
-// RefuseFallback refuses fallback = "none", written or unwritten in mode 3,
-// where this build has no filter to hold the host's traffic to the switch's
-// lines with
+// RefuseFallback rejects modes that require a kill switch on builds without a filter.
 func RefuseFallback(mode ExitMode) error {
 	if !mode.Refuses() {
 		return nil
 	}
 	if mode.Fallback == "" {
-		return fmt.Errorf("kernel: cap.exit via is refused on %s with fallback unwritten, which is %q in mode 3, where this build has no filter to keep the host's traffic off the uplink", runtime.GOOS, FallbackNone)
+		return fmt.Errorf("kernel: cap.exit fallback is unwritten and defaults to %q, which is refused on %s because this build has no filter to keep the host's traffic off the uplink", FallbackNone, runtime.GOOS)
 	}
 	return fmt.Errorf("kernel: cap.exit fallback = %q is refused on %s, where this build has no filter to keep the host's traffic off the uplink", mode.Fallback, runtime.GOOS)
 }

@@ -25,6 +25,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/egress"
 	kernelexit "ranet3.com/pkgs/ranet3/internal/egress/kernel"
+	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
@@ -102,7 +103,18 @@ type pathLab struct {
 	exits      map[int]*kernelexit.Translator
 }
 
-// pathSpecs is the lab's four nodes: the leaf in mode 3 along via, forwarding the link to one neighbor and the LAN it announces
+func labExitPath(file exitchoice.File, sids ...netip.Addr) *exitchoice.File {
+	name := "route"
+	path := make([]schema.Addr, len(sids))
+	for i, sid := range sids {
+		path[i] = schema.AddrFrom(sid)
+	}
+	file.Paths = map[string][]schema.Addr{name: path}
+	file.Default = &name
+	return &file
+}
+
+// pathSpecs describes the leaf that uses its default exit path and forwards the link to one neighbor and the LAN it announces,
 // a and b exits advertising a default of each family, each with an egress segment whose allow holds the leaf's own addresses and its LAN, a with a second outside the overlay
 // and the waypoint carrying transit, with an End segment of its own
 func pathSpecs(via ...netip.Addr) []labSpec {
@@ -132,10 +144,7 @@ func pathSpecs(via ...netip.Addr) []labSpec {
 	leaf := labSpec{announce: append(hosts(pathLeaf), pathLANPrefixes...), dial: []int{pathExitB, pathWaypoint}, forwards: true, change: func(cfg *config.Config) {
 		cfg.Cap.Table = &kernel.Table{ID: kernel.DefaultTable, Addresses: []schema.Prefix{schema.PrefixFrom(rulesHost[4].own), schema.PrefixFrom(rulesHost[6].own)}}
 		cfg.Overlay = overlay()
-		cfg.Cap.Exit = &kernel.ExitMode{Forward: []string{pathForwarded, pathLAN}}
-		for _, sid := range via {
-			cfg.Cap.Exit.Via = append(cfg.Cap.Exit.Via, schema.AddrFrom(sid))
-		}
+		cfg.Cap.Exit = labExitPath(exitchoice.File{Forward: []string{pathForwarded, pathLAN}}, via...)
 	}}
 	a := labSpec{announce: hosts(pathExitA), hosts: tunHosts(pathExitA), forwards: true, change: exit(pathSIDA, pathSIDAOutside)}
 	b := labSpec{announce: hosts(pathExitB), hosts: tunHosts(pathExitB), forwards: true, change: exit(pathSIDB)}
@@ -151,13 +160,20 @@ func pathSpecs(via ...netip.Addr) []labSpec {
 	return []labSpec{leaf, a, b, w}
 }
 
-// startPathLab builds the lab with the leaf's path along via, starts every node, each node's border, each exit's translator and the leaf's
+// startPathLab builds the lab with the leaf's named exit path, starts every node, each node's border, each exit's translator and the leaf's
 // reconciler, and waits for the leaf to resolve each SID and hold the steered defaults
 func startPathLab(t *testing.T, via ...netip.Addr) *pathLab {
 	t.Helper()
 	lab := &pathLab{captures: map[int]int{}, neighbors: map[string]*netnstest.Thread{}, borders: map[int]*kernelexit.BorderFilter{}, exits: map[int]*kernelexit.Translator{}}
 	lab.nodes = startLab(t, pathSpecs(via...), pathLinks)
 	leaf := lab.nodes[pathLeaf]
+	table, err := labStartupTable(leaf.client)
+	if err != nil {
+		for _, node := range lab.nodes {
+			node.client.Close()
+		}
+		t.Fatalf("get the leaf's startup table: %v", err)
+	}
 	if err := leaf.ns.Do(func() error {
 		for path, value := range map[string]string{"/proc/sys/net/ipv4/conf/all/rp_filter": "0", "/proc/sys/net/ipv4/conf/default/rp_filter": "0"} {
 			if err := os.WriteFile(path, []byte(value+"\n"), 0o644); err != nil {
@@ -185,25 +201,23 @@ func startPathLab(t *testing.T, via ...netip.Addr) *pathLab {
 
 	_, lab.stopW = run(t, lab.nodes[pathWaypoint].loopbackNode)
 	run(t, leaf.loopbackNode, lab.nodes[pathExitA].loopbackNode, lab.nodes[pathExitB].loopbackNode)
-	lab.startRoutes(t)
+	lab.startRoutes(t, table)
 	labRoutes(t, leaf, append([]netip.Addr{pathSIDA, pathSIDB, pathSIDW}, pathRouter[pathExitB][4], pathRouter[pathExitB][6])...)
 	lab.settle(t, true)
 	return lab
 }
 
-// startRoutes builds the leaf's reconciler and hands the node its status, its rules, its reload and its network's wake, as the command does
-func (lab *pathLab) startRoutes(t *testing.T) {
+func (lab *pathLab) startRoutes(t *testing.T, table kernel.Table) {
 	t.Helper()
 	leaf := lab.nodes[pathLeaf]
 	if err := leaf.ns.Do(func() (err error) {
-		lab.routes, err = kernel.New(*leaf.client.config().ReconcilerTable(), leaf.client.KernelRuntime(), leaf.client.Mesh.Routes)
+		lab.routes, err = kernel.New(table, leaf.client.KernelRuntime(), leaf.client.Mesh.Routes)
 		return err
 	}); err != nil {
 		t.Fatalf("build the leaf's reconciler: %v", err)
 	}
 	routes := lab.routes
-	leaf.client.SetReconciler(Reconciler{Status: func() control.KernelStatus { return kernelStatus(routes) }, Rules: routes.DerivedRules,
-		Lookups: func() []kernel.Lookup { return routes.Stats().Lookups }, Table: routes.SetTable, Network: routes.NetworkChanged})
+	leaf.client.SetReconciler(ReconcilerOf(routes))
 	ctx, cancel := context.WithCancel(context.Background())
 	var runs sync.WaitGroup
 	lab.stopRoutes = sync.OnceFunc(func() {
@@ -441,9 +455,14 @@ func (lab *pathLab) reloadFallback(t *testing.T, fallback kernel.Fallback, want 
 	t.Helper()
 	leaf := lab.nodes[pathLeaf]
 	cfg := *leaf.client.config()
-	mode := *cfg.Cap.Exit
-	mode.Fallback = fallback
-	cfg.Cap.Exit = &mode
+	file := *cfg.Cap.Exit
+	if fallback == "" {
+		file.Fallback = nil
+	} else {
+		value := string(fallback)
+		file.Fallback = &value
+	}
+	cfg.Cap.Exit = &file
 	writeConfig(t, leaf.configPath, &cfg)
 	if err := leaf.ns.Do(func() error { return leaf.client.ReloadFrom(leaf.configPath) }); err != nil {
 		t.Fatalf("reload the leaf with fallback %q: %v", fallback, err)
@@ -461,26 +480,23 @@ func (lab *pathLab) path(t *testing.T) control.KernelExitPath {
 	return *path
 }
 
-// reload writes via into the leaf's cap.exit and reloads it, and waits for status to read the path up along it
+// reload replaces the leaf's default exit path and waits for status to report it up
 func (lab *pathLab) reload(t *testing.T, via ...netip.Addr) {
 	t.Helper()
 	leaf := lab.nodes[pathLeaf]
 	cfg := *leaf.client.config()
-	mode := *cfg.Cap.Exit
-	mode.Via = nil
+	cfg.Cap.Exit = labExitPath(*cfg.Cap.Exit, via...)
 	var want []string
 	for _, sid := range via {
-		mode.Via = append(mode.Via, schema.AddrFrom(sid))
 		want = append(want, sid.String())
 	}
-	cfg.Cap.Exit = &mode
 	writeConfig(t, leaf.configPath, &cfg)
 	if err := leaf.ns.Do(func() error { return leaf.client.ReloadFrom(leaf.configPath) }); err != nil {
 		t.Fatalf("reload the leaf onto the path %v: %v", want, err)
 	}
 	waitFor(t, convergeBudget, fmt.Sprintf("status to read the path %v up", want), func() bool {
 		path := lab.path(t)
-		return slices.Equal(path.Via, want) && path.State == "up"
+		return slices.Equal(path.SIDs, want) && path.State == "up"
 	})
 }
 
@@ -521,7 +537,7 @@ func (lab *pathLab) lastPathEvent() string {
 	return last.Attrs["state"] + " " + last.Attrs["segment"] + " " + last.Attrs["installed"]
 }
 
-// the two-exit lab: a leaf in mode 3 with via naming exit a's End.DT46 egress segment, a and b each such an exit advertising a default of each family,
+// in the two-exit lab the leaf's default path names exit a's End.DT46 egress segment, with exits a and b each advertising a default of each family,
 // b one hop from the leaf and a two, through a waypoint carrying transit, each node in a network namespace of its own with an uplink of the exits' and the leaf's to a far host
 // and the table inet ranet3 written at each, as the command writes it
 // the leaf's reconciler installs the steered defaults, and echo, UDP and TCP of both families from its unbound sockets and from the ones bound to its overlay address
@@ -537,7 +553,7 @@ func (lab *pathLab) lastPathEvent() string {
 // a path through the waypoint's End to a, reloaded in, carries the sockets out of a's uplink through the waypoint
 // a path of the waypoint's End alone leaves by no uplink, its packets dropped at the waypoint
 // with a's egress turned off behind the waypoint, which still resolves, the defaults go, down at a's SID, and the sockets leave by no uplink
-// and with via naming a's SID outside the overlay and the waypoint gone, b's default the leaf's one route to that SID,
+// and with the path naming a's SID outside the overlay and the waypoint gone, b's default the leaf's one route to that SID,
 // a datagram sent before the steered defaults go is answered at the leaf and nothing toward the SID leaves b's uplink, then the defaults go, down at that SID, and the sockets leave by no uplink
 // and with b announcing a subnet over that SID, a route counting as no default, the path stays down at the SID with no route of its own,
 // and the sockets leave by no uplink and nothing toward the SID leaves b's uplink
@@ -571,8 +587,8 @@ func TestTUNExitPathLeavesByTheNamedExitAndNoOther(t *testing.T) {
 			t.Errorf("a counted %d egressed, as before the probes", got)
 		}
 		path := lab.path(t)
-		want := control.KernelExitPath{Via: []string{pathSIDA.String()}, Source: rulesHost[6].own.Addr().String(), State: "up", Installed: []string{"ipv4", "ipv6"}}
-		if path.State != want.State || path.Source != want.Source || !slices.Equal(path.Via, want.Via) || !slices.Equal(path.Installed, want.Installed) || path.Steered <= steered {
+		want := control.KernelExitPath{SIDs: []string{pathSIDA.String()}, Source: rulesHost[6].own.Addr().String(), State: "up", Installed: []string{"ipv4", "ipv6"}}
+		if path.State != want.State || path.Source != want.Source || !slices.Equal(path.SIDs, want.SIDs) || !slices.Equal(path.Installed, want.Installed) || path.Steered <= steered {
 			t.Errorf("status reads the path %+v, want %+v with more than %d steered", path, want, steered)
 		}
 		lab.awaitEvent(t, "up  ipv4 ipv6")
@@ -835,13 +851,11 @@ func TestReloadWithdrawsSteeredDefaultAfterLocalSIDChanges(t *testing.T) {
 	reload := func(segment netip.Addr, via netip.Addr) {
 		t.Helper()
 		next := *leaf.client.config()
-		mode := *next.Cap.Exit
 		table := *next.Cap.Table
 		table.Reconcile = schema.Duration(pathReloadSweep)
 		table.Grace = schema.Duration(pathReloadSweep)
 		next.Cap.Table = &table
-		mode.Via = []schema.Addr{schema.AddrFrom(pathSIDW), schema.AddrFrom(via), schema.AddrFrom(pathSIDA)}
-		next.Cap.Exit = &mode
+		next.Cap.Exit = labExitPath(*next.Cap.Exit, pathSIDW, via, pathSIDA)
 		if segment.IsValid() {
 			next.Cap.Segment = &srv6.Segments{Local: []srv6.Segment{{SID: schema.AddrFrom(segment), Behavior: srv6.BehaviorEnd}}}
 		} else {
@@ -856,7 +870,7 @@ func TestReloadWithdrawsSteeredDefaultAfterLocalSIDChanges(t *testing.T) {
 	lab.routes.NetworkChanged(kernel.NetworkChange{})
 	waitFor(t, convergeBudget, "the reconciler to adopt the new exit path", func() bool {
 		path := lab.path(t)
-		return slices.Equal(path.Via, []string{pathSIDW.String(), old.String(), pathSIDA.String()}) && path.State == "up"
+		return slices.Equal(path.SIDs, []string{pathSIDW.String(), old.String(), pathSIDA.String()}) && path.State == "up"
 	})
 	lab.settle(t, true)
 	before, wakes := lastSeq(), segmentWakes.Load()

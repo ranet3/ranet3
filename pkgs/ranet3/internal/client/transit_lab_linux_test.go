@@ -37,6 +37,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/egress/egresstest"
 	kernelexit "ranet3.com/pkgs/ranet3/internal/egress/kernel"
 	"ranet3.com/pkgs/ranet3/internal/events"
+	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
@@ -328,6 +329,13 @@ func TestSourcedOfficePacketUsesInstalledMirrorAndRefusesOtherSource(t *testing.
 	if err := far.ns.Do(func() error { return far.client.SetStateDir(peerState) }); err != nil {
 		t.Fatalf("open the peer's durable state for its withdrawal: %v", err)
 	}
+	initialTable, startupErr := labStartupTable(here.client)
+	if startupErr != nil {
+		for _, node := range nodes {
+			node.client.Close()
+		}
+		t.Fatal(startupErr)
+	}
 	run(t, here.loopbackNode, far.loopbackNode)
 	waitFor(t, convergeBudget, "the eligible Babel peer for the office source", func() bool {
 		_, verdict, _ := here.client.Mesh.Routes.Resolve(officeHost.Addr(), receiverHost.Addr())
@@ -346,7 +354,7 @@ func TestSourcedOfficePacketUsesInstalledMirrorAndRefusesOtherSource(t *testing.
 	})
 	var reconciler *kernel.Reconciler
 	if err := here.ns.Do(func() (err error) {
-		reconciler, err = kernel.New(*here.cfg.ReconcilerTable(), here.client.KernelRuntime(), here.client.Mesh.Routes)
+		reconciler, err = kernel.New(initialTable, here.client.KernelRuntime(), here.client.Mesh.Routes)
 		return err
 	}); err != nil {
 		t.Fatalf("open the actual sourced reconciler: %v", err)
@@ -749,16 +757,26 @@ func TestTUNTransitCarriesThroughASwitchedMiddleNode(t *testing.T) {
 		cfg.Cap.Table = &kernel.Table{Addresses: []schema.Prefix{
 			schema.PrefixFrom(specs[1].hosts[0]), schema.PrefixFrom(specs[1].hosts[1]),
 		}}
-		cfg.Cap.Exit = &kernel.ExitMode{Fallback: kernel.FallbackNone}
+		cfg.Cap.Exit = &exitchoice.File{Default: new("auto"), Fallback: new("none")}
 	}
 	nodes := startLab(t, specs, lineLinks)
 	l, e, far := nodes[0], nodes[1], nodes[2]
 	_, capture := labExitUplink(t, e)
 	var routes *kernel.Reconciler
 	if err := e.ns.Do(func() (err error) {
-		routes, err = kernel.New(*e.cfg.ReconcilerTable(), e.client.KernelRuntime(), e.client.Mesh.Routes)
+		initialTable, err := labStartupTable(e.client)
+		if err != nil {
+			return err
+		}
+		if mode := initialTable.Mode(); mode == nil || !mode.Refuses() {
+			return errors.New("switched transit requires an exit mode that refuses uplink fallback")
+		}
+		routes, err = kernel.New(initialTable, e.client.KernelRuntime(), e.client.Mesh.Routes)
 		return err
 	}); err != nil {
+		for _, node := range nodes {
+			node.client.Close()
+		}
 		t.Fatal(err)
 	}
 	e.client.SetReconciler(Reconciler{Network: routes.NetworkChanged})
@@ -1431,14 +1449,16 @@ func startLab(t *testing.T, specs []labSpec, links []labLink) []*labNode {
 		}
 	}
 
-	// as New opens the tun and hands the mesh the tables of cap.segment
+	requested := make([]exitSelection, len(nodes))
+	for i, node := range nodes {
+		if requested[i], _, err = prepareStartup(node.cfg, ""); err != nil {
+			t.Fatalf("prepare %s: %v", node.name, err)
+		}
+	}
+
 	meshes := make([]*netstack.Mesh, len(nodes))
 	for i, node := range nodes {
-		segments, steering, err := node.cfg.SegmentTables()
-		if err != nil {
-			t.Fatalf("%s: %v", node.name, err)
-		}
-		mtu, err := steeredMTU(node.cfg.Link.SessionMTU(), steering)
+		mtu, err := steeredMTU(node.cfg.Link.SessionMTU(), requested[i].steering)
 		if err != nil {
 			t.Fatalf("%s: %v", node.name, err)
 		}
@@ -1449,8 +1469,8 @@ func startLab(t *testing.T, specs []labSpec, links []labLink) []*labNode {
 			t.Fatalf("open %s's tun: %v", node.name, err)
 		}
 		t.Cleanup(meshes[i].Close)
-		meshes[i].SetSegments(segments)
-		meshes[i].SetSteering(steering)
+		meshes[i].SetSegments(requested[i].local)
+		meshes[i].SetSteering(requested[i].steering)
 	}
 	for _, link := range links {
 		labPair(t, nodes[link.places[0]], nodes[link.places[1]], link)
@@ -1490,7 +1510,7 @@ func startLab(t *testing.T, specs []labSpec, links []labLink) []*labNode {
 			t.Fatalf("%s: signed initial trust: %+v, %v", node.name, loaded, err)
 		}
 		if err := node.ns.Do(func() (err error) {
-			node.client, err = newClient(node.cfg, testSigner(private), loaded.Index, meshes[i], nil, node.events)
+			node.client, err = newClient(node.cfg, requested[i], testSigner(private), loaded.Index, meshes[i], nil, node.events)
 			return err
 		}); err != nil {
 			for _, built := range nodes[:i] {
@@ -1502,6 +1522,17 @@ func startLab(t *testing.T, specs []labSpec, links []labLink) []*labNode {
 		node.client.probeTimeout, node.client.confirmEvery = holeProbeTimeout, holeConfirm
 	}
 	return nodes
+}
+
+func labStartupTable(c *Client) (kernel.Table, error) {
+	table, err := c.StartupTable()
+	if err != nil {
+		return kernel.Table{}, err
+	}
+	if table == nil {
+		return kernel.Table{}, errors.New("lab client has no startup table")
+	}
+	return *table, nil
 }
 
 // labPair makes link's veth pair from here's namespace to there's and addresses each end, named for the places it joins

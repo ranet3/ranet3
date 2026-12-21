@@ -66,7 +66,7 @@ func TestReconcilerCrashHelper(t *testing.T) {
 		awaitSourced(t, r, time.Now(), waitBudget, "no healthy status over an enforced filter", func(s sourcedSample) bool { return s.healthy() && s.enforcing })
 	case exit:
 		r, plat := scopeExitStart(t, Fallback(fallback), unix.RT_SCOPE_UNIVERSE)
-		if err := r.reconcile(); err != nil {
+		if _, err := r.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		rules, err := plat.Rules()
@@ -270,7 +270,7 @@ func TestNetlinkScopeHostFamilyLosesTheCatchAllAKilledNodeLeft(t *testing.T) {
 					t.Fatal(err)
 				}
 				checkScopeHostRules(t, rules, nil, fallback)
-				if err := r.reconcile(); err != nil {
+				if _, err := r.reconcileTurn(); err != nil {
 					t.Fatal(err)
 				}
 				want := []Family{FamilyIPv4}
@@ -313,7 +313,7 @@ func TestNetlinkKillSwitchAKilledNodeLeftIsWokenByTheNextStart(t *testing.T) {
 			t.Fatalf("another writer left the table with %v (%v), want it dormant", tables, err)
 		}
 		r, _ := scopeExitStart(t, FallbackNone, unix.RT_SCOPE_UNIVERSE)
-		if err := r.reconcile(); err != nil {
+		if _, err := r.reconcileTurn(); err != nil {
 			t.Fatalf("the next start's first pass over the dormant table: %v", err)
 		}
 		if tables, err := nftables.Tables(another, nftables.Table); err != nil || nftables.Dormant(tables, unix.NFPROTO_INET) {

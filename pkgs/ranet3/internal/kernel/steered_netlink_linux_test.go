@@ -52,7 +52,7 @@ func TestNetlinkSteeredDefaultsComeAndGoWithTheSegments(t *testing.T) {
 	plat := r.plat.(*netlinkPlatform)
 	pass := func(step string, want []Route) {
 		t.Helper()
-		if err := r.reconcile(); err != nil {
+		if _, err := r.reconcileTurn(); err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
 		routes, err := plat.Routes()

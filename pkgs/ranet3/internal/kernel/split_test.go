@@ -234,7 +234,7 @@ func TestHoldIsNotCutAroundPartsOfAShorterRoute(t *testing.T) {
 	hosts := hostTable{mesh: 9, routes: []hostRoute{{destination: prefix("::/0"), index: 2}, {destination: prefix("2001:db8::/36"), index: 2}}}
 	hold := holdRoute("2001:db8::/48")
 	table := []Route{meshRoute("2001:db8::/40"), hold}
-	parts, _ := cutHoles(table, scopesHolds, []netip.Addr{netip.MustParseAddr("2001:db8::5")}, hosts, nil)
+	parts, _ := cutHoles(table, scopesHolds, []netip.Addr{netip.MustParseAddr("2001:db8::5")}, hosts, nil, nil)
 	if !slices.ContainsFunc(parts, func(r Route) bool {
 		return !r.Unreachable && hold.Destination.Bits() < r.Destination.Bits() && hold.Destination.Contains(r.Destination.Addr())
 	}) {
@@ -293,7 +293,7 @@ func TestLinuxWritesAHoldAroundALiveRouteWhole(t *testing.T) {
 	reconciler, table, fake := harness(t, Table{}, Runtime{Events: bus})
 	table.Set(netip.Prefix{}, prefix("2001:db8::/32"), netstack.Unreachable)
 	table.Set(netip.Prefix{}, prefix("2001:db8::/34"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	var got []Route
@@ -377,7 +377,7 @@ func TestNoPassEndsWithALiveRouteUnderAPieceOrAnAddressOfTheHoldUnheld(t *testin
 		if step.remove != "" {
 			table.Remove(netip.Prefix{}, prefix(step.remove))
 		}
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		routes, ok := insideOf(k.fakeKernel, hold)
@@ -430,7 +430,7 @@ func TestOneRouteMovesAtMostTwiceTheBudgetEachWay(t *testing.T) {
 		table.Set(netip.Prefix{}, benchPrefix(small, j, 63), netstack.Unreachable)
 		table.Set(netip.Prefix{}, benchPrefix(small, 2*j, 64), nil)
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if whole := reconciler.Stats().HoldsWhole; whole != pieces-1 {
@@ -450,7 +450,7 @@ func TestOneRouteMovesAtMostTwiceTheBudgetEachWay(t *testing.T) {
 		} else {
 			table.Remove(netip.Prefix{}, moved)
 		}
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		added, deleted := k.counts()
@@ -509,7 +509,7 @@ func TestPassCutsByTheTunsAddressesAndFamilies(t *testing.T) {
 	table.Set(netip.Prefix{}, prefix("2001:db8::/34"), nil)
 	table.Set(netip.Prefix{}, v4.Destination, netstack.Unreachable)
 	table.Set(netip.Prefix{}, prefix("198.51.100.0/26"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	v4.Scoped = true
@@ -538,7 +538,7 @@ func TestPassCutsAHoldAfterTheOtherCuts(t *testing.T) {
 	table.Set(netip.Prefix{}, prefix("3fff::/16"), nil)
 	table.Set(netip.Prefix{}, held.Destination, netstack.Unreachable)
 	table.Set(netip.Prefix{}, prefix("3fff:c::/34"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	scopedPart := func(destination string) Route {
@@ -576,7 +576,7 @@ func TestPassCountsTheHoldsItLeftWhole(t *testing.T) {
 	}
 	table.Set(netip.Prefix{}, prefix("3fff::/32"), netstack.Unreachable)
 	table.Set(netip.Prefix{}, prefix("3fff::/34"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	stats := reconciler.Stats()
@@ -586,7 +586,7 @@ func TestPassCountsTheHoldsItLeftWhole(t *testing.T) {
 	// the cut hold's live route gone, the pass holds no piece beside the hold
 	// left whole
 	table.Remove(netip.Prefix{}, prefix("3fff::/34"))
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if stats := reconciler.Stats(); stats.HoldPieces != 0 || stats.HoldsWhole != 1 {

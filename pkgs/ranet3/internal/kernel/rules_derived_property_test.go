@@ -298,6 +298,60 @@ func TestDerivedRulesAreModeTwoWithTheLinksAndModeOffWithout(t *testing.T) {
 	})
 }
 
+func TestExitPassDerivesFallbackRulesInAutoAndHeld(t *testing.T) {
+	overlay := []netip.Prefix{prefix("192.0.2.0/24"), prefix("3fff::/20")}
+	network := NetworkState{IPv4: NetworkFamily{Links: []Link{
+		{Name: "eth0", Prefixes: []netip.Prefix{prefix("198.51.100.10/24")}},
+	}}}
+	rt := Runtime{
+		Overlay:  prefixes(overlay...),
+		Network:  func() NetworkState { return network },
+		Sessions: func() int { return 1 },
+	}
+	for _, tun := range []struct {
+		addresses   []netip.Prefix
+		unaddressed []Family
+	}{
+		{nil, []Family{FamilyIPv4, FamilyIPv6}},
+		{[]netip.Prefix{prefix("192.0.2.1/32"), prefix("3fff::1/128")}, nil},
+	} {
+		uplink := modeTwo(DefaultTable, overlay, nil, network, nil, tun.unaddressed, nil, nil)
+		protected := modeTwoNone(DefaultTable, overlay, nil, network, nil, tun.unaddressed, nil, nil, nil, false)
+		for _, c := range []struct {
+			fallback Fallback
+			protect  bool
+			want     map[Rule]bool
+		}{
+			{"", true, protected},
+			{FallbackNone, true, protected},
+			{FallbackUplink, false, uplink},
+		} {
+			for _, decline := range []bool{false, true} {
+				table := Table{}.WithExit(&ExitMode{Fallback: c.fallback}, netip.Addr{}, nil, decline, 0)
+				r, _, _ := harness(t, table, rt)
+				if r.table.decline != decline {
+					t.Fatalf("fallback %q gave decline %v, want %v", c.fallback, r.table.decline, decline)
+				}
+				if got := r.table.writesFallback(); got != c.protect {
+					t.Errorf("fallback %q held %v requests protection %v, want %v", c.fallback, decline, got, c.protect)
+				}
+				view, _ := r.exitPass(tun.addresses, nil, r.readNetwork())
+				if view.fallback != c.protect {
+					t.Errorf("fallback %q held %v gave exitView.fallback %v, want %v", c.fallback, decline, view.fallback, c.protect)
+				}
+				derived := derivedRules(DefaultTable, rt.Overlay, nil, view)
+				got := map[Rule]bool{}
+				for _, rule := range derived {
+					got[rule] = true
+				}
+				if len(derived) != len(got) || !maps.Equal(got, c.want) {
+					t.Errorf("fallback %q held %v with tun addresses %v derived\n%v\nwant each once\n%v", c.fallback, decline, tun.addresses, derived, slices.Collect(maps.Keys(c.want)))
+				}
+			}
+		}
+	}
+}
+
 // modeTwoRules is the rules at 5405, 5435 and 5440 the derivation gives for
 // view, each as its family, its priority, its source and its input link, once
 // and sorted, and fails t where one looks up another table than its priority's
@@ -462,7 +516,15 @@ func TestModeTwoSelectsACarvedLeaseForMain(t *testing.T) {
 		{Name: "eth0", Prefixes: []netip.Prefix{p("192.0.2.10/24")}},
 		{Name: Loopback, Prefixes: []netip.Prefix{p("192.0.2.200/32"), p("192.0.2.1/32")}},
 	}}}
-	reconciler, routes, _ := harness(t, Table{}.WithMode(&ExitMode{}), Runtime{Overlay: overlay, Network: func() NetworkState { return network }})
+	table := Table{}.WithMode(&ExitMode{Fallback: FallbackUplink})
+	reconciler, routes, _ := harness(t, table, Runtime{
+		Overlay:  overlay,
+		Network:  func() NetworkState { return network },
+		Sessions: func() int { return 1 },
+	})
+	if reconciler.table.writesFallback() {
+		t.Fatal("the carved lease requested a kill switch with uplink fallback")
+	}
 	routes.Set(netip.Prefix{}, p("192.0.2.200/32"), netstack.Assigned)
 	routes.Set(netip.Prefix{}, p("192.0.2.1/32"), netstack.Local)
 	routes.Set(netip.Prefix{}, p("0.0.0.0/0"), learned)
@@ -599,7 +661,7 @@ func TestRulePassInstallsTheDerivedRulesInOrderOnce(t *testing.T) {
 	overlay := netip.MustParsePrefix("3fff::/20")
 	reconciler, routes, fake := harness(t, Table{}, Runtime{Overlay: prefixes(overlay)})
 	routes.Set(netip.Prefix{}, netip.MustParsePrefix("3fff:1::/48"), netstack.Local)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	want := derivedRules(DefaultTable, prefixes(overlay), []netip.Prefix{netip.MustParsePrefix("3fff:1::/48")}, exitView{})
@@ -607,7 +669,7 @@ func TestRulePassInstallsTheDerivedRulesInOrderOnce(t *testing.T) {
 		t.Fatalf("the pass added\n%v\nwant\n%v", fake.ruleAdded, want)
 	}
 	adds, dels := fake.ruleAdds, fake.ruleDels
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if fake.ruleAdds != adds || fake.ruleDels != dels {
