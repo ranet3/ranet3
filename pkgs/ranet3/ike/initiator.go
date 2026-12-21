@@ -110,6 +110,8 @@ type ikeContext struct {
 	// unconfirmed marks an SA a peer's rekey made that no fresh authenticated request of the peer's has reached while it was current, and stateMu guards it
 	// the handshake's SA and one this end's own rekey made start confirmed, since the handshake and the peer's answer to that rekey prove the peer holds them
 	unconfirmed bool
+	// answered marks an SA on which the peer answered a request of this end's, so it holds the SA, and only Run's goroutine touches it
+	answered bool
 	// answeredAuth marks the SA whose IKE_AUTH this end answered, where the peer's request at authMID+1 is the INFORMATIONAL exchange immediately following it
 	answeredAuth bool
 	// authMID is the Message ID of the IKE_AUTH that made the SA, one past its IKE_INTERMEDIATE exchange where it ran one, and zero for an SA a rekey made
@@ -208,6 +210,15 @@ type Session struct {
 	sendFailures int
 	// answeredInvalidSyntax is set once the peer answers a request on the current IKE SA with INVALID_SYNTAX, after which Run returns, and only Run's goroutine touches it
 	answeredInvalidSyntax bool
+	// candidate is the address of the peer's that waits for a check or has one out, nil for none, and only Run's goroutine touches it and the fields through forged
+	candidate *candidate
+	// checkOpens is when the wait after the peer's last refusal of a check ends, and checkRefusals counts the refusals in a row
+	checkOpens    time.Time
+	checkRefusals uint
+	// checkYields leaves the next turn to a queued request, after a check that moved nothing
+	checkYields bool
+	// forged is why the current IKE SA ends for an answer without its check's COOKIE2, until Run takes it
+	forged error
 	// endedBy is the first reason the session ended for, an ending of Run's own or a message of the peer's that closed the mux, which Run returns in place of the mux's own error, and only Run's goroutine touches it
 	endedBy error
 	// fragments tells whether both ends sent IKEV2_FRAGMENTATION_SUPPORTED in the IKE_SA_INIT that opened the session, which each IKE SA a rekey makes inherits

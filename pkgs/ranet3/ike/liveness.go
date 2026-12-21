@@ -52,6 +52,8 @@ type localRequest struct {
 	floor bool
 	// lateFrom, where set, is when the peer may have dropped the state the request needs, so a send from then on may reach a peer without it
 	lateFrom time.Time
+	// check, where set, makes the request the check of the peer's new address
+	check *addressCheck
 }
 
 func (r *localRequest) handled() {
@@ -69,6 +71,7 @@ type requestResult struct {
 
 // Answer pairs the first send of a request of this end's with the arrival of its authenticated response
 // copies of a request share its Message ID, so the response does not tell which copy reached the peer
+// and where the peer names a new address some copies go there, so the response does not tell that the peer is at the endpoint the session sends to
 type Answer struct {
 	FirstOut time.Time // the first attempt of which at least one datagram went out without a local error, as it handed its first datagram to the transport
 	Arrived  time.Time // when Run matched the response
@@ -92,6 +95,9 @@ type pendingRequest struct {
 	deadline time.Time
 	// reasked marks the send a spent liveness check took for a peer heard after its last send
 	reasked bool
+	// copies counts the copies sent at once to addresses the peer named meanwhile, which sent leaves out, and lastCopied is when the last went
+	copies     int
+	lastCopied time.Time
 }
 
 type rekeySchedule struct {
@@ -672,6 +678,24 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 	// while this end's rekey may run an additional key exchange, or waits for the peer's, the requests on the IKE SA are the rekey's alone
 	// and a closing IKE SA keeps its window for its Delete
 	livenessHeld := func() bool { return expired() || deleted || s.quiet.Load() || s.closing.Load() }
+	// a check of the peer's new address goes between two rekeys of this end's and never between the exchanges of one
+	// amidRekey is set from the start of such an exchange to that of the next queued request, since the rekey may queue its next exchange only after a pass looked
+	amidRekey := false
+	checkCandidate := func(now time.Time) error {
+		if pending != nil || livenessHeld() || amidRekey && s.rekeyRuns() || !s.checkDue(now) {
+			return nil
+		}
+		check, err := s.startCheck()
+		if err != nil {
+			s.mux.Close()
+			if s.endedBy != nil {
+				return s.endedBy
+			}
+			return err
+		}
+		pending = check
+		return nil
+	}
 	// NoteTraffic only sets an edge and never wakes the loop, so lastAuthenticated is stale until a reader folds it
 	foldTraffic := func() {
 		if proof := s.trafficSeen.Swap(nil); proof != nil {
@@ -714,6 +738,14 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			rekeys.Go(func() { s.deleteOverdueChild(child) })
 		}
 		s.expireRetainedContexts(now)
+		// an exchange whose IKE SA has gone is never answered, and while it is pending no later local request starts
+		if pending != nil && s.contextRetired(pending.context) {
+			s.abandonCheck(pending)
+			pending.result <- requestResult{err: fmt.Errorf("ike: the IKE SA carrying this exchange was replaced")}
+			pending = nil
+			continue
+		}
+		s.sweepCandidate(pending)
 		s.expireChain(now)
 		fragmentsExpire, fragmentsHeld := s.expireFragments(now)
 		// the slot holder publishes its outcome before releasing the slot
@@ -816,6 +848,12 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			deleted = true
 			pending, ender = started, started
 		}
+		// a check goes ahead of a queued request, except right after one that moved nothing, so a peer that answers every check too late holds back no rekey
+		if !s.checkYields {
+			if err := checkCandidate(now); err != nil {
+				return err
+			}
+		}
 		if pending == nil {
 			select {
 			case req := <-s.requests:
@@ -838,6 +876,9 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 					pending, err = s.startRequest(req)
 					deleted = err == nil && deletes && pending.context == s.currentContext()
 				}
+				if err == nil {
+					amidRekey, s.checkYields = req.exchange != INFORMATIONAL, false
+				}
 				if err != nil {
 					if req.exchange == CREATE_CHILD_SA {
 						err = childUnsentError{err}
@@ -854,10 +895,15 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			default:
 			}
 		}
+		if err := checkCandidate(now); err != nil {
+			return err
+		}
 
 		deadline := livenessDue()
 		if pending != nil {
 			deadline = pending.deadline
+		} else if opens := s.checkOpens; s.candidate != nil && now.Before(opens) && opens.Before(deadline) {
+			deadline = opens
 		}
 		for _, schedule := range schedules {
 			deadline = schedule.wake(deadline, now)
@@ -898,6 +944,10 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 				}
 				// an authenticated exchange proves the peer alive as ESP does, and on a link that carries nothing else it is the only proof
 				s.noteActive()
+			}
+			if forged := s.forged; forged != nil {
+				s.forged = nil
+				fail(ikeSchedule, forged)
 			}
 			if s.answeredInvalidSyntax {
 				if s.endedBy != nil {
@@ -1008,12 +1058,6 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			return fmt.Errorf("%w, so the session deleted the IKE SA for a new handshake", replacedFor)
 		case <-timer.C:
 		}
-		// an exchange whose IKE SA has gone is never answered, and while it is pending no later local request starts
-		if pending != nil && s.contextRetired(pending.context) {
-			pending.result <- requestResult{err: fmt.Errorf("ike: the IKE SA carrying this exchange was replaced")}
-			pending = nil
-			continue
-		}
 		if pending != nil && !time.Now().Before(pending.deadline) {
 			// RFC 7296 section 2.1: "the initiator MUST retransmit a request until it either receives a corresponding response or deems the IKE SA to have failed."
 			if pendingRetransmitsExhausted(pending, peerAlive(pending)) {
@@ -1034,6 +1078,7 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 					continue
 				}
 				if s.retire(pending.context, retiredUnanswered, "") {
+					s.abandonCheck(pending)
 					pending.result <- requestResult{err: fmt.Errorf("ike: IKE SA %d deemed failed after %d unanswered attempts", pending.context.spiI, pending.sent)}
 					pending = nil
 					continue
@@ -1179,6 +1224,8 @@ func (s *Session) probe(pending *pendingRequest, peerAlive bool) (*pendingReques
 		s.emit("ike.probe", slog.String("action", "budget spent"), slog.Uint64("message_id", uint64(pending.msgID)))
 		return pending, nil
 	}
+	// a change of the network that asked for the probe drops the candidate ahead of the cut, which would fit its address too
+	s.sweepCandidate(pending)
 	// a request the path's threshold leaves as it stands, or that cannot be cut again, is reported and not sent
 	threshold, size := s.cutFor(&pending.transmission, 0)
 	if size == 0 || s.cut(&pending.transmission, threshold, size) != nil {
@@ -1186,9 +1233,11 @@ func (s *Session) probe(pending *pendingRequest, peerAlive bool) (*pendingReques
 		return pending, nil
 	}
 	pending.lastSent = time.Now()
-	err := sendEach(pending.beginSend(s, s.mux.SendIKE), pending.datagrams)
+	stored, err := s.sendOut(pending, func(send func([]byte) error) error { return sendEach(send, pending.datagrams) })
 	s.counted(pending, true, true)
-	s.noteSend(err)
+	if stored {
+		s.noteSend(err)
+	}
 	s.emit("ike.probe", slog.String("action", "cut again"), slog.Uint64("message_id", uint64(pending.msgID)))
 	return pending, nil
 }
@@ -1278,6 +1327,11 @@ func (s *Session) startRequest(req *localRequest) (*pendingRequest, error) {
 	return pending, nil
 }
 
+// late reports whether a send of p, a copy included, went at or past lateFrom
+func (p *pendingRequest) late() bool {
+	return !p.lateFrom.IsZero() && (!p.lastSent.Before(p.lateFrom) || !p.lastCopied.Before(p.lateFrom))
+}
+
 func (p *pendingRequest) beginSend(s *Session, send func([]byte) error) func([]byte) error {
 	var sentAt time.Time
 	return func(datagram []byte) error {
@@ -1306,11 +1360,22 @@ func (p *pendingRequest) beginSend(s *Session, send func([]byte) error) func([]b
 }
 
 // sendPending counts one attempt against the budget whether or not it goes out
+// a check of the peer's new address loses its right to move the session here, before the first send that goes to the stored address too
 func (s *Session) sendPending(pending *pendingRequest) {
+	s.sweepCandidate(pending)
+	if pending.sent >= candidateSends {
+		s.endRight(pending.check, "unanswered")
+	}
 	pending.lastSent = time.Now()
-	again, err := s.retransmit(&pending.transmission, pending.beginSend(s, s.mux.SendIKE))
+	var again bool
+	stored, err := s.sendOut(pending, func(send func([]byte) error) (err error) {
+		again, err = s.retransmit(&pending.transmission, send)
+		return err
+	})
 	s.counted(pending, again, true)
-	s.noteSend(err)
+	if stored {
+		s.noteSend(err)
+	}
 }
 
 // counted charges one send of pending and restarts the timer for a scheduled send or a new cut
@@ -1385,9 +1450,10 @@ func retransmitDelay(first time.Duration, attempt int) time.Duration {
 }
 
 // dispatch reports whether raw is a fresh authenticated message on an IKE SA other than one keepReplaced kept, which Run takes as the peer alive
-// an authenticated repeat may draw the kept response but neither refreshes dead peer detection nor moves the endpoint, and neither does any message on a kept IKE SA, which the session no longer runs on
+// a fresh request from a new address of the peer's has that address checked, and only the answer to the check moves the endpoint there
+// an authenticated repeat may draw the kept response but neither refreshes dead peer detection nor has its source checked, and neither does any message on a kept IKE SA, which the session no longer runs on
 // a request on a kept IKE SA that dispatch fails ends that SA alone and never the session, while a Child SA a Delete on it names that the dataplane refuses to close fails the session as one named on the current IKE SA does
-// a request on a replaced IKE SA that a record held, past retainedContextDeadline from that SA's retention, is taken by requestPastRetention, and neither it nor a repeat on that SA moves the endpoint or counts as the peer alive
+// a request on a replaced IKE SA that a record held, past retainedContextDeadline from that SA's retention, is taken by requestPastRetention, and neither it nor a repeat on that SA has its source checked or counts as the peer alive
 func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pendingRequest) bool {
 	// a peer's rekey placed here displaces a retained IKE SA under stateMu, whose end is told once the lock is released
 	defer s.tellRetired()
@@ -1476,21 +1542,36 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 	if matching == nil {
 		s.confirm(ctx)
 	}
-	// RFC 7296 section 2.23: "SHOULD send all packets (including retransmission packets) to the IP address and port in the validated packet, and SHOULD store this as the new address and port combination for the SA"
-	// and: "dynamic address update should only be done in response to a new packet"
-	// and: "otherwise, an attacker can revert the addresses with old replayed packets."
+	// a change of the network or a rekey since the last send counts before the message does
+	s.sweepCandidate(*pending)
+	arrived := time.Now()
+	check, outcome := matching.checking(), checkFatal
+	if check != nil && err == nil {
+		outcome = check.judge(outer.Payloads, inner, source)
+	}
+	// RFC 4555 section 3.7: "receiving the INFORMATIONAL response does not tell which address is the working one."
+	// an answer from elsewhere says nothing of the address the check went to, whose own answer may yet come, so the check stays outstanding
+	// a copy of the ignored answer matches again, so it proves no life and is recorded nowhere
+	if outcome == checkElsewhere {
+		slog.Debug("ike ignored an answer to a check of the peer's new address that came from another", "peer", check.endpoint, "from", source)
+		return false
+	}
+	// RFC 7296 section 2.23: "otherwise, an attacker can revert the addresses with old replayed packets."
 	// a request is new at the Message ID the window expects, and an answer is new because it matched the one request outstanding, which the match consumes
 	// only an end that follows moves, and an end that stays still answers each request at its source
-	packet := "request"
-	var arrived time.Time
-	if matching != nil {
-		arrived = time.Now()
-		packet = "response"
+	switch {
+	case kept:
+	case matching == nil:
+		s.followRequest(ctx, source, *pending)
+	default:
+		s.followAnswer(source, check)
 	}
-	if !kept && s.follows() && s.mux.AdoptEndpoint(source) {
-		s.emit("ike.endpoint.moved", slog.String("endpoint", source.String()), slog.String("packet", packet))
+	if check != nil {
+		s.endCheck(check, outcome, inner)
 	}
 	if matching != nil {
+		// the peer that answered on ctx holds it
+		ctx.answered = true
 		// stored before the wake, since a reader woken first would read the answer before and may get no later wake
 		s.lastAnswer.Store(&Answer{FirstOut: matching.firstOut, Arrived: arrived})
 		select {
@@ -1518,6 +1599,12 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 		// section 2.21.3 on a response with errors: "Because sending such error messages as an INFORMATIONAL exchange might lead to further errors that could cause loops, such errors SHOULD NOT be sent."
 		// and: "If errors are seen that indicate that the peers do not have the same state, it might be good to delete the IKE SA to clean up state and start over."
 		s.closeFor(fmt.Errorf("ike: the peer's message at Message ID %d does not decode: %w", hdr.MessageID, err))
+		return true
+	}
+	if outcome == checkForged {
+		matching.handled()
+		*pending = nil
+		s.closeForged(ctx, matching)
 		return true
 	}
 	if matching != nil {
@@ -1550,7 +1637,7 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 			s.noteSeen(matching, inner, source, arrived)
 		}
 		matching.handled()
-		matching.result <- requestResult{inner: inner, late: !matching.lateFrom.IsZero() && !matching.lastSent.Before(matching.lateFrom)}
+		matching.result <- requestResult{inner: inner, late: matching.late()}
 		*pending = nil
 		return true
 	}
@@ -1581,9 +1668,9 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 	}
 	s.answeredOn(ctx)
 	// a failed reply keeps the session, since the peer retransmits and is answered from the reply kept above
-	// a kept IKE SA's reply goes to the request's source, which need not be the endpoint the record of sends is about, so it neither ends an outage of sends there nor starts one
+	// the record of sends is about the stored address, so a reply that went to another neither ends an outage of sends there nor starts one, and a kept IKE SA's reply, whose peer the session follows nowhere, counts for neither
 	err = s.sendTo(sent.datagrams, source)
-	if !kept {
+	if !kept && transport.SamePeer(source, s.mux.Endpoint()) {
 		s.noteSend(err)
 	}
 	return !kept

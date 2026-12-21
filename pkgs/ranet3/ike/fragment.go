@@ -262,6 +262,7 @@ func (s *Session) sendCut(t *transmission, threshold, size int, send func([]byte
 // RFC 7383 section 2.5.2: "While doing probes, it MUST start from larger values and refragment the original message, using the next smaller value of the threshold if it did not receive a response in a reasonable time after several retransmissions."
 // RFC 7383 section 2.5.2: "PMTU discovery in IKE is supposed to be coarse-grained, i.e., it is expected that a node will try only a few fragmentation thresholds in order to minimize delays caused by unsuccessful probes."
 // so the values are the path's and then the floor, and a message whose fragments cannot shrink again is at the smallest
+// a request goes to an address waiting for a check as well, whose path may be narrower, so its floor is the smaller one of the two addresses while one waits
 // RFC 7383 section 2.5.1: "The responder in the exchange may use the maximum size of the received IKE Fragment message IP datagrams as a threshold when constructing a fragmented response."
 // so an answer follows the initiator's probe down and probes nothing of its own, and one whose datagrams fit the repeat's stays as it is
 // RFC 7383 section 2.5.2: "When selecting the next smaller value for the fragmentation threshold, the sender MUST ensure that the value in the Total Fragments field is really increased."
@@ -270,8 +271,17 @@ func (s *Session) cutFor(t *transmission, fit int) (threshold, size int) {
 		return t.threshold, 0
 	}
 	threshold, room := s.path()
-	if floor, floorRoom := s.floor(); !t.message.header.IsResponse() && t.sends >= stepDownSends && floor < min(threshold, t.threshold) {
-		threshold, room = floor, floorRoom
+	if !t.message.header.IsResponse() && t.sends >= stepDownSends {
+		floor, floorRoom := s.floor()
+		// serving is false for the requests of a handshake, whose goroutine may not read the candidate
+		if s.serving.Load() && s.candidate != nil {
+			if lower, lowerRoom := floorOf(s.candidate.endpoint.AddrPort()); lower < floor {
+				floor, floorRoom = lower, lowerRoom
+			}
+		}
+		if floor < min(threshold, t.threshold) {
+			threshold, room = floor, floorRoom
+		}
 	}
 	switch lower, inside := s.within(threshold, room, fit, t.to); {
 	case inside < room && largest(t.datagrams) > inside:
