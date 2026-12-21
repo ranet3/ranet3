@@ -6,6 +6,7 @@ package client
 import (
 	"net/netip"
 	"reflect"
+	"slices"
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/control"
@@ -15,7 +16,7 @@ import (
 
 // The segments view reads each local segment, an egress one with whether its
 // SID is served and the families the mesh egresses, each steering policy with
-// its selector, stopped or not, cap.exit via's path, which a stop leaves on,
+// its selector, stopped or not, the exit path, which a stop leaves on,
 // and the counters ranet3 status reports
 func TestDebugSegmentsReadsTheSegmentsAndSteeringTheMeshHolds(t *testing.T) {
 	c := writable(t)
@@ -46,8 +47,9 @@ func TestDebugSegmentsReadsTheSegmentsAndSteeringTheMeshHolds(t *testing.T) {
 	}
 	c.Mesh.SetSteeringEnabled(false)
 	c.SetEgressReady(false, true, false)
-	if got := c.DebugSegments(); got.Steering.Enabled || got.Segments[1].Egress.Served {
-		t.Errorf("stopped steering and SIDs the translator does not serve read %+v and %+v", got.Steering, got.Segments[1].Egress)
+	if got := c.DebugSegments(); got.Steering == nil || got.Steering.Enabled ||
+		len(got.Segments) < 2 || got.Segments[1].Egress == nil || got.Segments[1].Egress.Served {
+		t.Errorf("with steering stopped and egress SIDs unserved, got steering %+v and segments %+v", got.Steering, got.Segments)
 	}
 	steered := c.Mesh.Steering()
 	c.Mesh.SetSegments(nil)
@@ -56,25 +58,54 @@ func TestDebugSegmentsReadsTheSegmentsAndSteeringTheMeshHolds(t *testing.T) {
 		t.Errorf("a node with no segment and no policy reads %+v", got)
 	}
 
-	// cap.exit via's path reads beside the policy, alone where it is the only one, and on or stopped
+	// A refusal replaces the exit path without removing explicit entries.
 	path := []netip.Addr{sid("3fff:b:0:406::1"), sid("3fff:b:0:206::1")}
-	via := &control.SteerPolicy{Source: sid("3fff:b:0:100::1"), Path: path, Overhead: srv6.Overhead(2)}
-	for _, under := range []struct {
-		name     string
-		table    *srv6.SteerTable
-		policies int
-	}{{"beside a policy", steered, 1}, {"alone", nil, 0}} {
-		table, err := under.table.WithDefault(via.Source, path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		node := writable(t)
-		node.Mesh.SetSteering(table)
-		for _, enabled := range []bool{true, false} {
-			node.Mesh.SetSteeringEnabled(enabled)
-			got := node.DebugSegments().Steering
-			if got == nil || got.Enabled != enabled || len(got.Policies) != under.policies || got.Overhead != via.Overhead || !reflect.DeepEqual(got.Via, via) {
-				t.Errorf("cap.exit via's path %s, steering on %v, reads %+v, want via %+v", under.name, enabled, got, via)
+	exitPath := &control.SteerPolicy{Source: sid("3fff:b:0:100::1"), Path: path, Overhead: srv6.Overhead(2)}
+	exitPath.Path = slices.Clone(path)
+	pathOnly, err := (*srv6.SteerTable)(nil).WithDefault(exitPath.Source, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	combined, err := steered.WithDefault(exitPath.Source, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{true, false} {
+		entries := *want.Steering
+		entries.Enabled = enabled
+		exit := control.Steering{Enabled: enabled, Overhead: exitPath.Overhead, ExitPath: exitPath}
+		both := exit
+		both.Policies = entries.Policies
+
+		for _, tc := range []struct {
+			name  string
+			table *srv6.SteerTable
+			want  *control.Steering
+		}{
+			{"no policy", nil, nil},
+			{"explicit policy", steered, &entries},
+			{"exit path alone", pathOnly, &exit},
+			{"exit path beside a policy", combined, &both},
+			{"refusal alone", pathOnly.WithRefusal(), nil},
+			{"refusal beside a policy", combined.WithRefusal(), &entries},
+		} {
+			c.Mesh.SetSteering(tc.table)
+			c.Mesh.SetSteeringEnabled(enabled)
+			got := c.DebugSegments().Steering
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s with steering enabled %v reads %+v, want %+v", tc.name, enabled, got, tc.want)
+				continue
+			}
+			if got == nil || got.ExitPath == nil {
+				continue
+			}
+
+			clear(got.ExitPath.Path)
+			if live := tc.table.Default(); live == nil || !slices.Equal(live.Path, exitPath.Path) {
+				t.Errorf("clearing the reported %s changed the mesh path to %+v", tc.name, live)
+			}
+			if again := c.DebugSegments().Steering; !reflect.DeepEqual(again, tc.want) {
+				t.Errorf("after clearing the reported %s, steering reads %+v, want %+v", tc.name, again, tc.want)
 			}
 		}
 	}

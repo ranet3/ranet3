@@ -95,7 +95,7 @@ func TestFallbackKeepsTheLastReadOnlyWhereNothingItReadsMoved(t *testing.T) {
 				reported = false
 				reads, _ := watched.pass(recorded, trigger)
 				plain.r.trigger = trigger
-				_ = plain.r.reconcile()
+				_, _ = plain.r.reconcileTurn()
 				if (reads == 0) != skips {
 					ht.Fatalf("step %d, a pass woken by %s read the switch %d times, where the model skips %t (stopped %t, reported since the last read, host %d against %d, last read clean %t)",
 						step, trigger, reads, skips, stopped, host, readHost, readClean)

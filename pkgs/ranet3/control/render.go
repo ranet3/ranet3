@@ -346,7 +346,7 @@ func kernelDetailLine(k KernelStatus) string {
 		}
 	}
 	if p := k.ExitPath; p != nil {
-		fmt.Fprintf(&line, ", exit path via %s from %s", strings.Join(p.Via, " "), p.Source)
+		fmt.Fprintf(&line, ", exit path %s from %s", strings.Join(p.SIDs, " "), p.Source)
 		if p.State == "down" {
 			fmt.Fprintf(&line, " down at %s, %s", p.Down, p.Verdict)
 		} else {
@@ -653,10 +653,9 @@ func transitLine(c TransitCounters) string {
 	return line
 }
 
-// steeringLine says "off" on a node with no cap.segment steer entry, which is
-// most of them, rather than two zeroes a reader has to interpret as an
-// absence. A node whose one policy is cap.exit via's path reads "off" too,
-// its Kernel line carrying the path's counts.
+// steeringLine says "off" when there are no cap.segment steer policies,
+// even if an exit path is selected. The long Kernel line shows the path's
+// own counts.
 func steeringLine(s Status) string {
 	if len(s.Steering) == 0 {
 		return "off"

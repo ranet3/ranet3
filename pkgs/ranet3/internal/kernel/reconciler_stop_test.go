@@ -58,7 +58,7 @@ func TestStopLeavesAnAddressWhoseAddWasNotAcknowledged(t *testing.T) {
 		t.Run(profile, func(t *testing.T) {
 			t.Run("lost acknowledgment", func(t *testing.T) {
 				r, pass, fake := stopAddressHarness(t, profile, true)
-				if err := r.reconcile(); err == nil {
+				if _, err := r.reconcileTurn(); err == nil {
 					t.Fatal("reconcile succeeded after a lost add acknowledgment")
 				}
 				if err := r.withdraw(nil); err != nil {
@@ -79,7 +79,7 @@ func TestStopLeavesAnAddressWhoseAddWasNotAcknowledged(t *testing.T) {
 
 			t.Run("acknowledged add", func(t *testing.T) {
 				r, pass, fake := stopAddressHarness(t, profile, false)
-				if err := r.reconcile(); err != nil {
+				if _, err := r.reconcileTurn(); err != nil {
 					t.Fatalf("reconcile: %v", err)
 				}
 				if !fake.addrs[passAddress] || !r.owned[passAddress] {

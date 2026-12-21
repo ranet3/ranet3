@@ -58,7 +58,7 @@ func TestSteerSourceMustLieInsideOverlayAtLoad(t *testing.T) {
 			if err != nil {
 				t.Fatalf("valid steering source was refused: %v", err)
 			}
-			_, steering, err := cfg.SegmentTables()
+			_, steering, err := cfg.Segments().Tables(cfg.Overlay)
 			if err != nil {
 				t.Fatal(err)
 			}

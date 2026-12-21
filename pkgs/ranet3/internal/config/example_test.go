@@ -5,6 +5,7 @@ package config
 
 import (
 	"encoding/json"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -141,8 +142,28 @@ func TestShippedExamplesParse(t *testing.T) {
 						t.Fatalf("offering profile has egress %v and exit mode %v", cfg.Cap.Egress, cfg.Cap.Exit)
 					}
 				case "using an exit":
-					if cfg.Cap.Exit == nil || cfg.Cap.Egress != nil || cfg.Cap.Exit.Fallback != kernel.FallbackNone || len(cfg.Cap.Exit.Via) == 0 {
-						t.Fatalf("using profile has egress %v and exit mode %+v", cfg.Cap.Egress, cfg.Cap.Exit)
+					file := cfg.Cap.Exit
+					if file == nil || cfg.Cap.Egress != nil {
+						t.Fatalf("using profile has egress %v and exit file %+v", cfg.Cap.Egress, file)
+					}
+					if file.Fallback == nil || *file.Fallback != string(kernel.FallbackNone) {
+						t.Fatal("using profile must explicitly set fallback to none")
+					}
+					if file.Default == nil || *file.Default != "Main" {
+						t.Fatal("using profile must name Main as the default exit path")
+					}
+					sid := netip.MustParseAddr("3fff:b:0:206::3")
+					path := file.Paths["Main"]
+					if len(file.Paths) != 1 || len(path) != 1 || path[0].Addr != sid {
+						t.Fatalf("using profile has paths %v, want only Main with SID %s", file.Paths, sid)
+					}
+					got, err := cfg.ResolveExit(cfg.Cap.Exit, nil, nil)
+					if err != nil {
+						t.Fatalf("resolve using profile: %v", err)
+					}
+					if got.State != "path" || got.Name != "Main" || got.Reason != "" ||
+						len(got.SIDs) != 1 || got.SIDs[0] != sid {
+						t.Fatalf("using profile resolved to %+v, want path Main with SID %s", got, sid)
 					}
 				}
 				if which == "shipped" && (len(cfg.Auth.Authority) != 1 || cfg.Auth.Authority[0] != testAuthority ||

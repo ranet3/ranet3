@@ -71,6 +71,14 @@ func TestStopBehindAReloadThatMovesItsOverlayEndsInsideTheUnitsStopTime(t *testi
 	old.Cap.Table = &kernel.Table{}
 	next := *old
 	next.Overlay = after
+	requested, err := prepareExit(old, nil, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, err := prepareExit(&next, nil, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		name string
 		// mtu has the device refuse the tun MTU behind the reload's last request
@@ -90,19 +98,12 @@ func TestStopBehindAReloadThatMovesItsOverlayEndsInsideTheUnitsStopTime(t *testi
 			c.SetReconciler(Reconciler{Table: func(kernel.Table, []schema.Prefix, []netip.Prefix) (<-chan error, error) {
 				return answerOf(nil), nil
 			}})
+			c.requested, c.exitChange = requested, 1
 			run := &reloadRun{oldView: &servingState{cfg: old}, cfg: &next, wait: c.ctx, behindStop: c.stopBegun.Load()}
 			began := time.Now()
-			leg, _, err := c.borderAhead(old, &next, true)
-			run.border = leg
+			err := c.beginTable(run, selected)
 			if err == nil {
-				var answer <-chan error
-				if answer, err = c.retable(old, &next); err == nil {
-					_, err = awaitPass(run.wait, answer)
-				}
-			}
-			if err == nil {
-				run.retabled, run.judged = true, true
-				err = c.borderBehind(leg, old, &next, run.judged)
+				err = c.borderBehind(run.border, old, &next, run.judged)
 			}
 			want := *next.Border()
 			if err == nil && test.mtu {

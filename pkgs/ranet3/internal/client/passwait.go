@@ -64,6 +64,7 @@ func (c *Client) passBudget(asked time.Time) (wait context.Context, done func(),
 func (c *Client) lockAhead() {
 	c.waitMu.Lock()
 	c.yields++
+	c.wakeTableWriters()
 	if c.waitCut != nil {
 		c.waitCut()
 	}
@@ -95,6 +96,7 @@ type pendingReload struct {
 	run *reloadRun
 	// answer is for the proposed cap.table when refusal is nil and for the previous one otherwise.
 	answer <-chan error
+	final  bool
 	// refusal includes any rollback failures known when restoration went pending.
 	refusal error
 	// Shutdown can end this record without a restoration result.
@@ -123,11 +125,14 @@ type reloadRun struct {
 	path string
 	// asked is when the reload was asked
 	asked      time.Time
+	release    func()
 	oldView    *servingState
 	cfg        *config.Config
 	result     TrustResult
 	validation membershipProblems
+	device     deviceBefore
 	tun        tunPlan
+	table      reloadTable
 	// retabled says the reconciler took the reload's cap.table, which a later refusal hands back
 	retabled bool
 	// judged says the reconciler owed the reload's cap.table an answer and accepted it, behind which the antispoof filter
@@ -147,6 +152,17 @@ type reloadRun struct {
 	stage   string
 	// tunMTU is the MTU the device reads back after it refused a write, zero where it cannot answer
 	tunMTU int
+}
+
+// releaseReload requires reloadMu.
+func (c *Client) releaseReload(run *reloadRun) {
+	if c.pending != nil && c.pending.run == run {
+		return
+	}
+	if release := run.release; release != nil {
+		run.release = nil
+		release()
+	}
 }
 
 // emit records how the reload ended, or that it is pending
@@ -200,6 +216,43 @@ func (c *Client) hold(run *reloadRun, answer <-chan error) {
 	c.keep(&pendingReload{run: run, answer: answer})
 }
 
+// awaitFinal requires reloadMu. The first and final proposals share one
+// worker so a stop already waiting on done also joins the final decision.
+func (c *Client) awaitFinal(run *reloadRun, answer <-chan error) error {
+	if answer == nil {
+		return nil
+	}
+	left, err := awaitPass(run.wait, answer)
+	if left {
+		next := &pendingReload{run: run, answer: answer, final: true}
+		if held := c.pending; held != nil {
+			next.stop, next.done, next.stopped = held.stop, held.done, held.stopped
+			c.pending = next
+		} else {
+			c.keep(next)
+		}
+		return fmt.Errorf("config: %w, since %w", errReloadPending, context.Cause(run.wait))
+	}
+	if stopped := unjudgedReload(true, err); stopped != nil {
+		return stopped
+	}
+	if err != nil {
+		return c.refuseFinal(run, err)
+	}
+	return nil
+}
+
+func unjudgedReload(received bool, answer error) error {
+	if received && !errors.Is(answer, kernel.ErrStopping) && !errors.Is(answer, kernel.ErrTableLeft) {
+		return nil
+	}
+	err := errors.New("config: this node stopped before the reconciler had judged the reload's cap.table")
+	if answer != nil && answer != kernel.ErrStopping && answer != kernel.ErrTableLeft {
+		return errors.Join(err, answer)
+	}
+	return err
+}
+
 // keep requires reloadMu. After receipt the reload stays pending until
 // conclude publishes the outcome or hands restoration to another worker
 // under reloadMu.
@@ -213,33 +266,38 @@ func (c *Client) keep(held *pendingReload) {
 	c.lateReload.Store(status)
 	go func() {
 		defer close(held.done)
-		var err error
-		judged := true
-		select {
-		case err = <-held.answer:
-		case <-held.stop:
-			if c.leaves(held) {
-				// A ready answer still counts even when shutdown can proceed without it.
-				select {
-				case err = <-held.answer:
-				default:
-					judged = false
-				}
-			} else {
-				// The required answer can still be a refusal.
-				err = <-held.answer
-			}
+		for current := held; current != nil; {
+			judged, err := c.waitPending(current)
+			c.reloadMu.Lock()
+			current = c.conclude(current, judged, err)
+			c.reloadMu.Unlock()
 		}
-		c.reloadMu.Lock()
-		defer c.reloadMu.Unlock()
-		c.conclude(held, judged, err)
 	}()
 }
 
-// conclude requires reloadMu.
-func (c *Client) conclude(held *pendingReload, judged bool, err error) {
+// waitPending runs without reloadMu, including during withdrawal.
+func (c *Client) waitPending(held *pendingReload) (judged bool, err error) {
+	select {
+	case err := <-held.answer:
+		return true, err
+	case <-held.stop:
+	}
+	if !c.leaves(held) {
+		return true, <-held.answer
+	}
+	// A ready answer still counts even when shutdown can proceed without it.
+	select {
+	case err := <-held.answer:
+		return true, err
+	default:
+		return false, nil
+	}
+}
+
+// conclude requires reloadMu and returns only a successor owned by the same worker.
+func (c *Client) conclude(held *pendingReload, judged bool, err error) *pendingReload {
 	run := held.run
-	unjudged := !judged || errors.Is(err, kernel.ErrStopping) || errors.Is(err, kernel.ErrTableLeft)
+	defer c.releaseReload(run)
 	if held.refusal != nil {
 		outcome := held.refusal
 		switch {
@@ -250,15 +308,14 @@ func (c *Client) conclude(held *pendingReload, judged bool, err error) {
 		}
 		c.events.Emit("daemon.reload", "", slog.String("path", run.path), slog.String("err", outcome.Error()), slog.String("stage", "retable back"))
 		c.settle(run, outcome)
-		return
+		return nil
 	}
+	stopped := unjudgedReload(judged, err)
 	switch {
-	case unjudged:
-		answer := err
-		err = errors.New("config: this node stopped before the reconciler had judged the reload's cap.table")
-		if answer != nil && answer != kernel.ErrStopping && answer != kernel.ErrTableLeft {
-			err = errors.Join(err, answer)
-		}
+	case stopped != nil:
+		err = stopped
+	case err != nil && held.final:
+		err = c.refuseFinal(run, err)
 	case err != nil:
 		err = c.refuseTable(run, err)
 	default:
@@ -267,14 +324,22 @@ func (c *Client) conclude(held *pendingReload, judged bool, err error) {
 			c.sessions.hurry()
 			run.behindStop = true
 		}
-		run.retabled, run.judged = true, true
-		err = c.finish(run)
+		if held.final {
+			err = c.publishReload(run, true)
+		} else {
+			run.retabled, run.judged = true, true
+			err = c.finish(run)
+			if next := c.pending; next != nil && next.final && next.done == held.done {
+				return next
+			}
+		}
 	}
 	run.emit(c.events, err)
 	// A refusal can leave the same reload pending on the previous table.
 	if c.pending == held {
 		c.settle(run, err)
 	}
+	return nil
 }
 
 // leaves reports whether shutdown can proceed without the answer.
@@ -298,11 +363,27 @@ func (c *Client) endPending() <-chan struct{} {
 	return held.done
 }
 
-// retableBack requires reloadMu. Restoration shares the original wait
-// budget. If the answer is unread, run.back passes the channel to owed.
-// judged says the reconciler owed the table an answer and accepted it.
+// retableBack requires reloadMu and the reload's writer reservation.
+// The proposal has not replaced c.requested, and a pending reload excludes
+// other writers. The served file alone cannot recover the choice or stamp.
+// judged requires an answer accepting the table. If the original wait
+// leaves the answer unread, run.back passes its channel to owed.
 func (c *Client) retableBack(run *reloadRun) (judged bool, err error) {
-	answer, err := c.retable(run.cfg, run.oldView.cfg)
+	served := run.oldView.cfg
+	table := c.requested.table
+	switch {
+	case served.Cap.Table == nil:
+		return false, errors.New("client: cannot restore cap.table because the served configuration lacks it")
+	case table == nil:
+		return false, errors.New("client: cannot restore cap.table without the previously requested table")
+	case table.ExitChange() == 0:
+		return false, errors.New("client: cannot restore cap.table with a zero exit change")
+	}
+	set := c.reconcilerNow().Table
+	if set == nil {
+		return false, errors.New("client: no reconciler can take the previous cap.table")
+	}
+	answer, err := set(*table, served.Overlay, served.Routes().Announced())
 	if err != nil || answer == nil {
 		return false, err
 	}

@@ -78,12 +78,18 @@ func tryDownable(t *testing.T, host *recordedKernel, stateDir string) (*daemon, 
 	if err != nil || !loaded.Applies {
 		t.Fatalf("signed initial trust: %+v, %v", loaded, err)
 	}
+	requested, _, err := prepareStartup(cfg, "")
+	if err != nil {
+		t.Fatalf("could not prepare the downable daemon's exit selection: %v", err)
+	}
 	mesh := netstack.NewRoutesOnly()
 	mesh.Name = "mesh0"
 	// a darwin daemon's mesh is a utun it made and holds open
 	mesh.Created = true
 	t.Cleanup(mesh.Close)
-	node, err := newClient(cfg, testSigner(key), loaded.Index, mesh, host, events.New())
+	mesh.SetSegments(requested.local)
+	mesh.SetSteering(requested.steering)
+	node, err := newClient(cfg, requested, testSigner(key), loaded.Index, mesh, host, events.New())
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +98,8 @@ func tryDownable(t *testing.T, host *recordedKernel, stateDir string) (*daemon, 
 	if err := node.SetStateDir(stateDir); err != nil {
 		t.Fatal(err)
 	}
-	routes, err := kernel.New(*cfg.ReconcilerTable(), standInRuntime(node), mesh.Routes)
+	table := recordedStartupTable(t, node, requested.table)
+	routes, err := kernel.New(*table, standInRuntime(node), mesh.Routes)
 	if err != nil {
 		t.Fatalf("the reconciler this node described was refused: %v", err)
 	}

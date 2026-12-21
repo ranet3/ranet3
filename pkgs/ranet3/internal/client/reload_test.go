@@ -233,7 +233,8 @@ func TestReloadHandsAChangedTableToTheReconciler(t *testing.T) {
 	if err := c.ReloadFrom(path); err != nil {
 		t.Fatalf("a reload changing every field of cap.table a reload applies was refused: %v", err)
 	}
-	if len(reconciler.tables) != 1 || !reflect.DeepEqual(reconciler.tables[0], *c.config().Cap.Table) {
+	if len(reconciler.tables) != 1 || reconciler.tables[0].ExitChange() == 0 ||
+		!reflect.DeepEqual(reconciler.tables[0].WithExitChange(0), *c.config().Cap.Table) {
 		t.Fatalf("the reconciler was handed %+v, want the cap.table the reload read once", reconciler.tables)
 	}
 	if want := next.Routes().Announced(); !slices.Equal(reconciler.announced[0], want) {
@@ -1025,13 +1026,10 @@ func steering(via ...string) *srv6.Segments {
 // segmentsOf gives c a mesh holding the tables of its cap.segment, as New installs them
 func segmentsOf(t *testing.T, c *Client) {
 	t.Helper()
-	segments, steering, err := c.config().SegmentTables()
-	if err != nil {
-		t.Fatal(err)
-	}
+	selected := mustPrepareStartup(t, c.config())
 	c.Mesh = netstack.NewRoutesOnly()
-	c.Mesh.SetSegments(segments)
-	c.Mesh.SetSteering(steering)
+	c.Mesh.SetSegments(selected.local)
+	c.Mesh.SetSteering(selected.steering)
 }
 
 func TestReloadHandsTheSpeakerAChangedCapBabel(t *testing.T) {
@@ -1066,7 +1064,7 @@ func TestReloadInstallsTheSegmentTablesItBuilds(t *testing.T) {
 	if err := c.ReloadFrom(path); err != nil {
 		t.Fatalf("a steering of the same length was refused: %v", err)
 	}
-	segments, steered, err := next.SegmentTables()
+	segments, steered, err := next.Segments().Tables(next.Overlay)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1101,7 +1099,7 @@ func TestReloadAppliesASteeringThatNeedsAnotherMTU(t *testing.T) {
 		if err := c.ReloadFrom(path); err != nil {
 			t.Fatalf("a steering through %d segments was refused: %v", len(via), err)
 		}
-		_, steered, err := next.SegmentTables()
+		_, steered, err := next.Segments().Tables(next.Overlay)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1163,7 +1161,12 @@ func TestReloadPlansTheTUNAtLinkMTULessTheLongestList(t *testing.T) {
 			segmentsOf(t, c)
 			next := *c.config()
 			move.next(&next)
-			plan, err := c.planTUN(c.config(), &next)
+			selected := mustPrepareStartup(t, &next)
+			from, err := steeredMTU(c.config().Link.SessionMTU(), c.Mesh.Steering())
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := planTUN(c.config(), &next, selected, c.Mesh.Steering(), from, false, c.Mesh.CheckMTU)
 			if err != nil {
 				t.Fatalf("the plan was refused: %v", err)
 			}
@@ -1311,7 +1314,14 @@ func tryListenMesh(t *testing.T, nodes []*listenNode) error {
 		if err != nil || !loaded.Applies {
 			t.Fatalf("%s: signed initial trust: %+v, %v", node.name, loaded, err)
 		}
-		client, err := newClient(cfg, testSigner(keys[node.org]), loaded.Index, netstack.NewRoutesOnly(), nil, node.events)
+		requested, _, err := prepareStartup(cfg, "")
+		if err != nil {
+			for _, built := range nodes[:i] {
+				built.client.Close()
+			}
+			t.Fatalf("%s: prepare startup: %v", node.name, err)
+		}
+		client, err := newClient(cfg, requested, testSigner(keys[node.org]), loaded.Index, netstack.NewRoutesOnly(), nil, node.events)
 		if err != nil {
 			for _, built := range nodes[:i] {
 				built.client.Close()

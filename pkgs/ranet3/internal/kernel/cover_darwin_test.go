@@ -92,7 +92,7 @@ func newCoverRig(t *testing.T, options coverRigOptions) *coverRig {
 		table: netstack.NewRouteTable()}
 	tbl := Table{ID: DefaultTable, Proto: DefaultProtocol}
 	if !options.off {
-		tbl = tbl.WithMode(&ExitMode{})
+		tbl = tbl.WithMode(&ExitMode{Fallback: FallbackUplink})
 	}
 	reconciler, err := New(tbl, Runtime{
 		Interface:  mesh,
@@ -134,7 +134,7 @@ func TestDarwinReconcilerInstallsTheCoverAndReadsItBack(t *testing.T) {
 	before := defaultRoutesOnHost(t)
 	rig.table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), nil)
 	rig.table.Set(netip.Prefix{}, prefix("::/0"), nil)
-	if err := rig.reconcile.reconcile(); err != nil {
+	if _, err := rig.reconcile.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -178,7 +178,7 @@ func TestDarwinReconcilerInstallsTheCoverAndReadsItBack(t *testing.T) {
 
 	rig.table.Remove(netip.Prefix{}, prefix("0.0.0.0/0"))
 	rig.table.Remove(netip.Prefix{}, prefix("::/0"))
-	if err := rig.reconcile.reconcile(); err != nil {
+	if _, err := rig.reconcile.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	held = heldOn(t, rig.meshIndex)
@@ -213,7 +213,7 @@ func TestDarwinRealZeroRouteGoesInAsItsMembers(t *testing.T) {
 	}
 	rig.table.Set(netip.Prefix{}, half, nil)
 	rig.table.Set(netip.Prefix{}, beside, nil)
-	if err := rig.reconcile.reconcile(); err != nil {
+	if _, err := rig.reconcile.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	held := heldOn(t, rig.meshIndex)
@@ -245,7 +245,7 @@ func TestDarwinRealZeroRouteGoesInAsItsMembers(t *testing.T) {
 	}
 
 	rig.table.Remove(netip.Prefix{}, half)
-	if err := rig.reconcile.reconcile(); err != nil {
+	if _, err := rig.reconcile.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	held = heldOn(t, rig.meshIndex)
@@ -281,7 +281,7 @@ func TestDarwinRefusedMemberKeepsItsWholeFamilyOut(t *testing.T) {
 	}
 	rig.table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), nil)
 	rig.table.Set(netip.Prefix{}, prefix("::/0"), nil)
-	if err := rig.reconcile.reconcile(); err != nil {
+	if _, err := rig.reconcile.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	held := heldOn(t, rig.meshIndex)
@@ -308,7 +308,7 @@ func TestDarwinRefusedMemberKeepsItsWholeFamilyOut(t *testing.T) {
 	if err := blocker.DelRoute(upper); err != nil {
 		t.Fatal(err)
 	}
-	if err := rig.reconcile.reconcile(); err != nil {
+	if _, err := rig.reconcile.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	held = heldOn(t, rig.meshIndex)
@@ -342,7 +342,7 @@ func TestDarwinRefusedRouteAtAMemberKeyKeepsItsWholeFamilyOut(t *testing.T) {
 	for _, destination := range []netip.Prefix{prefix("0.0.0.0/0"), prefix("::/0"), upper.Destination} {
 		rig.table.Set(netip.Prefix{}, destination, nil)
 	}
-	if err := rig.reconcile.reconcile(); err != nil {
+	if _, err := rig.reconcile.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	held := heldOn(t, rig.meshIndex)
@@ -366,7 +366,7 @@ func TestDarwinRefusedRouteAtAMemberKeyKeepsItsWholeFamilyOut(t *testing.T) {
 	if err := blocker.DelRoute(upper); err != nil {
 		t.Fatal(err)
 	}
-	if err := rig.reconcile.reconcile(); err != nil {
+	if _, err := rig.reconcile.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	routes, err := rig.reconcile.plat.Routes()
@@ -396,7 +396,7 @@ func TestDarwinScopedCaptureGoesInScopedAndAHeldDefaultStaysOut(t *testing.T) {
 	rig.passByHand(t)
 	rig.table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), netstack.Unreachable)
 	rig.table.Set(prefix("2001:db8:bb::/48"), prefix("::/0"), nil)
-	if err := rig.reconcile.reconcile(); err != nil {
+	if _, err := rig.reconcile.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	held := heldOn(t, rig.meshIndex)
@@ -428,7 +428,7 @@ func TestDarwinUpperHalvesGoInUnscoped(t *testing.T) {
 	for _, half := range halves {
 		rig.table.Set(netip.Prefix{}, half.destination, nil)
 	}
-	if err := rig.reconcile.reconcile(); err != nil {
+	if _, err := rig.reconcile.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	held := heldOn(t, rig.meshIndex)

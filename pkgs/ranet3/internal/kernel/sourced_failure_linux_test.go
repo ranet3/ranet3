@@ -36,14 +36,14 @@ func TestSourcedDeliveryAddressReadFailureWithdrawsRunningPair(t *testing.T) {
 	mesh := netstack.NewRouteTable()
 	mesh.Set(source, r.table.Sourced.To[0].Prefix, &netstack.Peer{ID: "gateway"})
 	r.src = mesh
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	sourcedDeliveryLookup(t, r, source)
 	base := p.conn
 	p.conn = &sourcedAddressFailureConn{netlinkConn: base}
 	defer func() { p.conn = base }()
-	if err := r.reconcile(); !errors.Is(err, unix.EIO) {
+	if _, err := r.reconcileTurn(); !errors.Is(err, unix.EIO) {
 		t.Fatalf("address read failure was not reported: %v", err)
 	}
 	rules, err := p.SourcedRules()
@@ -122,7 +122,7 @@ func TestSourcedDeliveryUnreadableRulesGuardRunningAndUnconfirmedPairs(t *testin
 			mesh.Set(source, r.table.Sourced.To[0].Prefix, &netstack.Peer{ID: "gateway"})
 			r.src = mesh
 			if failure != "admission-readback" {
-				if err := r.reconcile(); err != nil {
+				if _, err := r.reconcileTurn(); err != nil {
 					t.Fatal(err)
 				}
 				sourcedDeliveryLookup(t, r, source)
@@ -155,7 +155,8 @@ func TestSourcedDeliveryUnreadableRulesGuardRunningAndUnconfirmedPairs(t *testin
 				if failure == "withdrawal" {
 					return r.withdraw(errStopped)
 				}
-				return r.reconcile()
+				_, err := r.reconcileTurn()
+				return err
 			}
 			if err := attempt(); !errors.Is(err, unix.EIO) {
 				t.Fatalf("rule read failure was not reported: %v", err)
@@ -199,7 +200,7 @@ func TestSourcedDeliveryUnreadableRulesGuardRunningAndUnconfirmedPairs(t *testin
 			if !view.has(peer) || !view.has(sourcedGuardRule(peer.To, source)) {
 				t.Fatal("the recorded peer was not kept inert behind its exact guard")
 			}
-			if err := r.reconcile(); err != nil {
+			if _, err := r.reconcileTurn(); err != nil {
 				t.Fatalf("read recovery did not restore admission: %v", err)
 			}
 			sourcedDeliveryLookup(t, r, source)
@@ -222,7 +223,7 @@ func TestSourcedDeliveryDefaultSourceCollisionKeepsVerdict(t *testing.T) {
 			mesh.Set(netip.Prefix{}, destination, plain)
 			mesh.Set(netip.PrefixFrom(netip.IPv6Unspecified(), 0), destination, explicit)
 			r.src = mesh
-			if err := r.reconcile(); err != nil {
+			if _, err := r.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			want := Route{Destination: destination, Metric: routeMetric(destination, held), Unreachable: held}

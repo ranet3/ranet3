@@ -131,9 +131,10 @@ func signDaemonTrust(t *testing.T, path string, signer ed25519.PrivateKey, docum
 	}
 }
 
-// leafCaps is a node under cap.exit fallback = "none", whose start waits for the reconciler's first pass
+// With auto selected, fallback none makes the leaf wait for the first pass before dialing.
 const leafCaps = `
   exit:
+    default: auto
     fallback: none
 `
 
@@ -753,15 +754,19 @@ func exited(t *testing.T, code <-chan int) int {
 	}
 }
 
-// A stop while the start waits for the reconciler's first pass under fallback = "none" ends the wait: the start answers nothing
-// on the control socket in the wait, dials nothing, records no start, and exits 0 once the reconciler has withdrawn, leaving
-// nothing running or bound
 func TestDaemonStoppedInTheFirstPassWaitDialsNothing(t *testing.T) {
 	claimNamespace(t)
 	f := writeDaemon(t, leafCaps)
 	was := before(t)
 	var bus atomic.Pointer[events.Bus]
 	s, asked, release := held(t, &bus)
+	build := s.kernel
+	s.kernel = func(table kernel.Table, rt kernel.Runtime, src kernel.RouteSource) (*kernel.Reconciler, error) {
+		if mode := table.Mode(); table.Sourced != nil || mode == nil || mode.Fallback != kernel.FallbackNone {
+			t.Errorf("the leaf needs an unsourced table with active fallback none, got sourced %v and mode %v", table.Sourced, mode)
+		}
+		return build(table, rt, src)
+	}
 	code := runAsync(f, s)
 	select {
 	case <-asked:
@@ -786,33 +791,47 @@ func TestDaemonStoppedInTheFirstPassWaitDialsNothing(t *testing.T) {
 	}
 }
 
-// A node with an exit stopped in the first pass's wait, which never dials, closes its mesh in the stop, so the exit's
-// withdrawal, which waits for the mesh to close, ends and the daemon returns 0 leaving nothing
+// The exit waits for the mesh to close even when the daemon stops before its first dial.
 func TestDaemonExitStoppedInTheFirstPassWaitReturns(t *testing.T) {
 	claimNamespace(t)
-	leaf := writeDaemon(t, leafCaps)
-	f := writeDaemon(t, exitCaps)
+	f := writeDaemon(t, leafCaps+exitCaps)
 	was := before(t)
 	var bus atomic.Pointer[events.Bus]
 	s, asked, release := held(t, &bus)
-	// the exit's file under cap.exit's fallback = "none", which the loader refuses beside cap.egress, so the start waits
-	s.load = func(path string) (*config.Config, error) {
-		cfg, err := config.Load(path)
-		if err != nil {
-			return nil, err
+	var built atomic.Int32
+	s.exit = func(cfg *config.Config, node *client.Client, b *events.Bus) (egress.Exit, error) {
+		want := netip.MustParsePrefix("198.51.100.0/24")
+		if got := cfg.Advertised(); len(got) != 1 || got[0] != want {
+			t.Errorf("the exit received advertisements %v, want only %v", got, want)
 		}
-		mode, err := config.Load(leaf.opts.configPath)
-		if err != nil {
-			return nil, err
+		if !want.Addr().Is4() || want.Bits() < schema.MinSubnetBits4 || want.Contains(netip.AddrFrom4([4]byte{})) {
+			t.Errorf("%v must be an IPv4 subnet that excludes the unspecified address", want)
 		}
-		cfg.Cap.Exit = mode.Cap.Exit
-		return cfg, nil
+		if schema.CapturesTheMachine(want, cfg.Overlay) || cfg.ExitReason(cfg.Overlay).Is() {
+			t.Errorf("advertising %v made the leaf an exit", want)
+		}
+		exit, err := production.exit(cfg, node, b)
+		if err == nil && exit != nil {
+			built.Add(1)
+		}
+		return exit, err
 	}
 	code := runAsync(f, s)
 	select {
 	case <-asked:
+		if n := built.Load(); n != 1 {
+			t.Errorf("the daemon built %d exits before the first pass, want one", n)
+		}
+	case got := <-code:
+		leftNothing(t, f, was)
+		t.Fatalf("the daemon with egress exited %d before the first pass", got)
 	case <-time.After(daemonSettle):
 		t.Fatal("the reconciler's first pass did not start")
+	}
+	within, cancel := context.WithTimeout(context.Background(), daemonQuiet)
+	defer cancel()
+	if _, err := control.Dial(f.opts.controlPath).StatusWithin(within); err == nil {
+		t.Error("the daemon with egress answered while the first pass was held")
 	}
 	signalSelf(t, syscall.SIGTERM)
 	waitWithin(t, "the stop", daemonPrompt, func() bool { return recorded(&bus, "daemon.stopping") != 0 })
@@ -821,8 +840,8 @@ func TestDaemonExitStoppedInTheFirstPassWaitReturns(t *testing.T) {
 		t.Errorf("the exit stopped in its wait exited %d", got)
 	}
 	leftNothing(t, f, was)
-	if dials := f.dials.Load(); dials != 0 {
-		t.Errorf("the exit stopped in its wait sent its peer %d datagrams", dials)
+	if dials, started := f.dials.Load(), recorded(&bus, "daemon.started"); dials != 0 || started != 0 {
+		t.Errorf("the exit stopped in its wait sent its peer %d datagrams and recorded %d starts", dials, started)
 	}
 }
 

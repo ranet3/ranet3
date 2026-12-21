@@ -234,13 +234,17 @@ func TestTUNExitTranslatesEachClassUnderTheDerivedRules(t *testing.T) {
 	var routes *kernel.Reconciler
 	var border *kernelexit.BorderFilter
 	if err := exit.Do(func() (err error) {
+		initialTable, err := labStartupTable(node)
+		if err != nil {
+			return err
+		}
 		if border, err = kernelexit.NewBorderFilter(cfg.Border(), node.BorderRuntime()); err != nil {
 			return err
 		}
 		rt := node.KernelRuntime()
 		// a session counts as live throughout, so capturing routes install, and only the exit's own rule keeps another exit's halves out of the mesh's table
 		rt.Sessions = func() int { return 1 }
-		routes, err = kernel.New(*cfg.ReconcilerTable(), rt, node.Mesh.Routes)
+		routes, err = kernel.New(initialTable, rt, node.Mesh.Routes)
 		return err
 	}); err != nil {
 		t.Fatalf("build the antispoof filter and the reconciler: %v", err)

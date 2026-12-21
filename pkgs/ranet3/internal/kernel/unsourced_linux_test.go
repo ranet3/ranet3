@@ -421,6 +421,16 @@ func askKernel(t *testing.T, step string, args ...string) string {
 	return string(out)
 }
 
+var unsourcedFallbacks = [...]struct {
+	name     string
+	fallback Fallback
+	outside  string
+}{
+	{"implicit", "", outNeither},
+	{"uplink", FallbackUplink, outUplink},
+	{"none", FallbackNone, outNeither},
+}
+
 // On a host whose uplink holds an IPv6 address and default of its own, mode 2 carries a send with no source yet into
 // the tun from the tun's address in a learned ::/0 default's source: an unbound datagram, an unbound connect and the
 // time exceeded the host sends of its own, under either fallback, past another source's default and past an owned
@@ -439,9 +449,9 @@ func TestModeTwoCarriesSendWithNoSourcePastDualStackUplink(t *testing.T) {
 		{"::/0 from S and from another", []netip.Prefix{unsourcedTun4, unsourcedTun6}, []mirrorEntry{fromS, {source: prefix("3fff:500::/48"), destination: ipv6Zero, value: exitOther}}, beyond},
 		{"::/0 from S past an owned address outside it", []netip.Prefix{unsourcedTun4, unsourcedTun6, outside}, []mirrorEntry{fromS}, addr("3fff:e00::10")},
 	} {
-		for _, fallback := range []Fallback{FallbackUplink, FallbackNone} {
-			t.Run(test.name+"/"+string(fallback), func(t *testing.T) {
-				h := newUnsourcedHost(t, unsourcedShape{fallback: fallback, addresses: test.addresses, entries: test.entries})
+		for _, policy := range unsourcedFallbacks {
+			t.Run(test.name+"/"+policy.name, func(t *testing.T) {
+				h := newUnsourcedHost(t, unsourcedShape{fallback: policy.fallback, addresses: test.addresses, entries: test.entries})
 				h.settle(t, "the first pass")
 				if route, ok := h.unsourced(t); !ok || route.Prefsrc != unsourcedTun6.Addr() {
 					t.Errorf("the kernel holds %v (%v) from ::/128, want it preferring %s", route, ok, unsourcedTun6.Addr())
@@ -473,11 +483,10 @@ func TestModeTwoCarriesSendWithNoSourcePastDualStackUplink(t *testing.T) {
 				if out := h.forwarded(t, insideS, test.target); out != outTun {
 					t.Errorf("a LAN host inside the source came out of %s, want the tun", out)
 				}
-				want := map[Fallback]string{FallbackUplink: outUplink, FallbackNone: outNeither}[fallback]
-				if out := h.forwarded(t, lanHost, test.target); out != want {
-					t.Errorf("a LAN host outside the source came out of %s, want %s", out, want)
+				if out := h.forwarded(t, lanHost, test.target); out != policy.outside {
+					t.Errorf("a LAN host outside the source came out of %s, want %s", out, policy.outside)
 				}
-				if fallback == FallbackUplink {
+				if policy.fallback == FallbackUplink {
 					if out, _, err := h.datagram(t, unsourcedUp6.Addr(), test.target); out != outUplink {
 						t.Errorf("a datagram bound to the uplink's address came out of %s (%v), want the uplink", out, err)
 					}
@@ -566,24 +575,21 @@ func TestNoPassWritesAtSplitDefaultForTunAddress(t *testing.T) {
 	}
 }
 
-// A learned ::/0 from ::/2 is left out while the tun holds an address outside ::/2, so a send bound inside the source
-// and a LAN host inside it go where the fallback sends them: by the uplink, or nowhere under "none". The route is back
-// once the address is gone, and both enter the tun again.
+// While an address outside ::/2 keeps the learned default out, only explicit uplink lets traffic leave.
 func TestLeftOutDefaultSendsItsSourcesWhereTheFallbackDoes(t *testing.T) {
 	source := prefix("::/2")
-	for _, fallback := range []Fallback{FallbackUplink, FallbackNone} {
-		t.Run(string(fallback), func(t *testing.T) {
+	for _, policy := range unsourcedFallbacks {
+		t.Run(policy.name, func(t *testing.T) {
 			said := logged(t)
-			h := newUnsourcedHost(t, unsourcedShape{fallback: fallback, addresses: []netip.Prefix{unsourcedTun4, unsourcedTun6}, entries: []mirrorEntry{{source: source, destination: ipv6Zero}}})
+			h := newUnsourcedHost(t, unsourcedShape{fallback: policy.fallback, addresses: []netip.Prefix{unsourcedTun4, unsourcedTun6}, entries: []mirrorEntry{{source: source, destination: ipv6Zero}}})
 			h.settle(t, "the first pass")
-			off := map[Fallback]string{FallbackUplink: outUplink, FallbackNone: outNeither}[fallback]
 			for _, step := range []struct {
 				name      string
 				addresses []netip.Prefix
 				want      string
 			}{
 				{"every address inside", []netip.Prefix{unsourcedTun4, unsourcedTun6}, outTun},
-				{"one outside", []netip.Prefix{unsourcedTun4, unsourcedTun6, prefix("fd00::1/128")}, off},
+				{"one outside", []netip.Prefix{unsourcedTun4, unsourcedTun6, prefix("fd00::1/128")}, policy.outside},
 				{"every address inside again", []netip.Prefix{unsourcedTun4, unsourcedTun6}, outTun},
 			} {
 				h.reload(t, step.name, step.addresses...)
@@ -834,7 +840,7 @@ func TestUnsourcedDefaultWaitsForTentativeAddress(t *testing.T) {
 	if bindable(t, unsourcedTun6.Addr()) {
 		t.Fatal("the address was valid after the first pass, so no pass met it tentative")
 	}
-	err := h.reconciler.reconcile()
+	_, err := h.reconciler.reconcileTurn()
 	if err == nil && bindable(t, unsourcedTun6.Addr()) {
 		t.Skip("the address was valid before the pass after, so no pass met it tentative")
 	}
