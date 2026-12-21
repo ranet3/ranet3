@@ -60,6 +60,10 @@ func (b *udpBind) keep(p Pair) Endpoint {
 	return ep
 }
 
+func (e *udpEndpoint) keeps() (Pair, bool) {
+	return Pair{Local: e.Local(), Interface: e.index}, e.kept
+}
+
 func (e *udpEndpoint) pin() []byte {
 	if e.unpinned.Load() {
 		return nil
