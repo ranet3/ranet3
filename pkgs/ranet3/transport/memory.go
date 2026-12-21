@@ -49,6 +49,8 @@ type memoryQueue struct {
 type memoryDatagram struct {
 	data   []byte
 	source netip.AddrPort
+	// The sender's destination becomes the local address on receipt.
+	to netip.Addr
 }
 
 func memoryFamily(addr netip.Addr) int {
@@ -97,7 +99,7 @@ func (n *MemoryNetwork) send(p *memoryPort, data []byte, to netip.AddrPort) erro
 			source = netip.AddrFrom4([4]byte{127, 0, 0, 1})
 		}
 	}
-	datagram := memoryDatagram{data: append([]byte(nil), data...), source: netip.AddrPortFrom(source, p.port)}
+	datagram := memoryDatagram{data: append([]byte(nil), data...), source: netip.AddrPortFrom(source, p.port), to: to.Addr()}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.ports[p.port] != p {
@@ -132,14 +134,19 @@ func (n *MemoryNetwork) take(p *memoryPort, q *memoryQueue, limit int) ([]memory
 	return taken, true
 }
 
-// memoryEndpoint carries no source of its own
-type memoryEndpoint struct{ addr netip.AddrPort }
+// Only received endpoints record the sender's destination as local.
+// withoutSource returns a copy without it.
+type memoryEndpoint struct {
+	addr  netip.AddrPort
+	local netip.Addr
+}
 
 func (*memoryEndpoint) transportEndpoint()         {}
 func (e *memoryEndpoint) String() string           { return net.UDPAddrFromAddrPort(e.addr).String() }
 func (e *memoryEndpoint) AddrPort() netip.AddrPort { return e.addr }
+func (e *memoryEndpoint) Local() netip.Addr        { return e.local }
 func (e *memoryEndpoint) zone() string             { return e.addr.Addr().Zone() }
-func (e *memoryEndpoint) withoutSource() Endpoint  { return e }
+func (e *memoryEndpoint) withoutSource() Endpoint  { return &memoryEndpoint{addr: e.addr} }
 
 func (e *memoryEndpoint) sameDestination(other Endpoint) bool {
 	o, ok := other.(*memoryEndpoint)
@@ -147,7 +154,7 @@ func (e *memoryEndpoint) sameDestination(other Endpoint) bool {
 }
 
 func newMemoryEndpoint(addr netip.AddrPort) *memoryEndpoint {
-	return &memoryEndpoint{netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port())}
+	return &memoryEndpoint{addr: netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port())}
 }
 
 // memoryBind answers the path MTU and DF a mux on linux's loopback reads, and sends a datagram of any size whole
@@ -217,7 +224,9 @@ func (b *memoryBind) receiver(q *memoryQueue) receiveFunc {
 					refused.add(refusedTruncated, 1)
 					continue
 				}
-				bufs[n], sizes[n], endpoints[n], records[n] = raw, len(raw), newMemoryEndpoint(d.source), receiveRecord{source: d.source, block: block}
+				endpoint := newMemoryEndpoint(d.source)
+				endpoint.local = d.to
+				bufs[n], sizes[n], endpoints[n], records[n] = raw, len(raw), endpoint, receiveRecord{source: d.source, block: block}
 				n++
 			}
 			if len(taken) > 0 {
