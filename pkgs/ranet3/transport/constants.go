@@ -41,6 +41,16 @@ const (
 	// unclaimedQueueSize is the IKE datagrams no mux claimed that wait for the responder
 	// a full queue refuses the next one, which costs its sender a retransmission
 	unclaimedQueueSize = 64
+	// OverlayPort is the UDP port of both ends of IKE in the mesh
+	// IANA's registry assigns it to nothing, and it lies below the ports hosts draw for their own sockets
+	OverlayPort = 29584
+	// overlayMTU is the largest IP packet IKE sends into the mesh, the IPv6 minimum MTU, which every path of it carries
+	overlayMTU = 1280
+	// overlayHopLimit is the default RFC 1700 gives, of which each node on the way takes one
+	overlayHopLimit = 64
+	// overlayQueueSize is the IKE datagrams from the mesh that wait for the hub's receive loop, which itself waits for nothing else
+	// a burst of the fragments of several handshakes fits, and as none is past overlayMTU they hold at most 160,256 octets
+	overlayQueueSize = 128
 	// dropReportInterval is the least time between two log lines about datagrams received for a session and dropped for one cause, each cause timed on its own
 	// the counter keeps the exact count, and the line only has to point at it
 	dropReportInterval = 10 * time.Second

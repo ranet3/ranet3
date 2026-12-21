@@ -278,9 +278,9 @@ const (
 	refusedShortIKE
 	// refusedUnknownIKE is an IKE datagram of an SA no mux holds, on a hub that does not listen or with no endpoint to answer
 	refusedUnknownIKE
-	// refusedUnknownESP is an ESP datagram of an SPI no mux holds
+	// refusedUnknownESP is an ESP datagram of an SPI no mux holds, or of any on an OverlayHub
 	refusedUnknownESP
-	// refusedUnclaimedFull is an IKE datagram of an SA no mux holds, for a listening hub's queue of them that is full
+	// refusedUnclaimedFull is an IKE datagram no mux has claimed yet, for a full queue of a listening hub or of an OverlayHub
 	refusedUnclaimedFull
 	// refusedTruncated is a datagram the kernel cut, or whose control message it cut, or one of zero length
 	refusedTruncated
@@ -288,6 +288,8 @@ const (
 	refusedControl
 	// refusedEndpoint is an IKE datagram whose source or the address it arrived at would not read into an endpoint to answer
 	refusedEndpoint
+	// refusedOversize is an IKE packet of the mesh past the size this end sends into it
+	refusedOversize
 	refusalCount
 )
 
@@ -301,6 +303,7 @@ var RefusalCauses = [refusalCount]string{
 	refusedTruncated:     "truncated",
 	refusedControl:       "control",
 	refusedEndpoint:      "endpoint",
+	refusedOversize:      "oversize",
 }
 
 // refusals holds a read's refusals by cause until addRefusals counts them and zeroes it, so a receiver may add to it across retries
