@@ -561,6 +561,7 @@ func captureSpeaker(t *testing.T, cfg Config, runtime ...Runtime) (*Speaker, *ne
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(speaker.log.settle)
 	c := &capture{t: t, peer: newHeldPeer(t, "peer", nil)}
 	speaker.AddPeer(c.peer.Peer, identity.Identity{})
 	neighbor := speaker.neighbors[c.peer.ID]
@@ -2594,7 +2595,7 @@ func TestSelectionChangesAreNotOneLogLineEach(t *testing.T) {
 	// The other half of the bound: the interval passes and the next change is
 	// said out loud, carrying how many it stands for. A line that never comes
 	// back, or one that does not count, is a selection log that says nothing.
-	var said strings.Builder
+	var said logBuffer
 	slog.SetDefault(slog.New(slog.NewTextHandler(&said, nil)))
 	speaker.routeLog.said = now.Add(-routeLogInterval - time.Second)
 	suppressed := speaker.routeLog.count

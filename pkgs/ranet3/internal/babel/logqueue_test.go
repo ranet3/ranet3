@@ -18,6 +18,29 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 )
 
+type logBuffer struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text.String()
+}
+
+func (b *logBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.text.Reset()
+}
+
 // stalledLog is a log whose writes all wait for release, as a full disk behind the journal has them wait
 // it says once on held that a write waits, and keeps each line it then wrote as its message and attributes
 type stalledLog struct {
@@ -71,18 +94,22 @@ const (
 // the line that met the stall comes out once the log takes lines again
 func TestHellosGoOnWhileTheLogStalls(t *testing.T) {
 	log := stallLog(t)
-	release := sync.OnceFunc(func() { close(log.release) })
+	var receives sync.WaitGroup
+	releaseAndWait := sync.OnceFunc(func() {
+		close(log.release)
+		receives.Wait()
+	})
+	defer releaseAndWait()
 	speaker, neighbor, packets := captureSpeaker(t, Config{Hello: dur(20 * time.Millisecond), Update: dur(time.Minute)})
 	runSpeaker(t, speaker)
-	// ahead of the run's cleanup, which waits for the speaker
-	defer release()
 
 	malformed := buildPacket(neighbor.addr, multicastGroup, EncodePacket([]RawTLV{EncodeHello(Hello{Seqno: 1, Interval: 100})}))
 	malformed[46] ^= 0xff
-	go speaker.Receive(neighbor.peer, malformed)
+	receives.Go(func() { speaker.Receive(neighbor.peer, malformed) })
 	<-log.held
 	packets.reset()
-	go speaker.Receive(neighbor.peer, buildPacket(neighbor.addr, multicastGroup, EncodePacket([]RawTLV{EncodeAckReq(7, 100)})))
+	ack := buildPacket(neighbor.addr, multicastGroup, EncodePacket([]RawTLV{EncodeAckReq(7, 100)}))
+	receives.Go(func() { speaker.Receive(neighbor.peer, ack) })
 
 	waitFor(t, stalledLogWait, "a stalled log held the speaker's Hellos or its Ack", func() bool {
 		hellos, acks := 0, 0
@@ -105,7 +132,7 @@ func TestHellosGoOnWhileTheLogStalls(t *testing.T) {
 	if lines := log.written(); len(lines) != 0 {
 		t.Errorf("the stalled log took %q, so this proves nothing", lines)
 	}
-	release()
+	releaseAndWait()
 	speaker.log.settle()
 	if !slices.ContainsFunc(log.written(), func(line string) bool { return strings.HasPrefix(line, "babel dropped a malformed packet") }) {
 		t.Errorf("once the log took lines again it held %q, want the malformed packet's", log.written())
@@ -147,6 +174,8 @@ func TestRefusalsAreCountedWhileTheLogStalls(t *testing.T) {
 	speaker, _, _ := captureSpeaker(t, Config{})
 	speaker.log.settle()
 	log := stallLog(t)
+	release := sync.OnceFunc(func() { close(log.release) })
+	defer release()
 	speaker.log.say(slog.LevelInfo, "first")
 	<-log.held
 	for range maxWaitingLines {
@@ -173,7 +202,7 @@ func TestRefusalsAreCountedWhileTheLogStalls(t *testing.T) {
 	if lines := log.written(); len(lines) != 0 {
 		t.Errorf("the stalled log took %q, so this proves nothing", lines)
 	}
-	close(log.release)
+	release()
 	speaker.log.settle()
 }
 
