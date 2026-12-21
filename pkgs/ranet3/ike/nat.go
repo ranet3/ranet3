@@ -70,3 +70,7 @@ func (s *Session) natLocked() NAT {
 	}
 	return s.nat
 }
+
+// The dialing end follows a validated source only with local NATNone, checked before accepting an observation in the answer.
+// The responder follows even behind a NAT, an exception to the SHOULD NOT in RFC 7296 section 2.23.
+func (s *Session) follows() bool { return !s.dialed || s.NAT() == NATNone }

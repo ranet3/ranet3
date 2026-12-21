@@ -1479,13 +1479,14 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 	// and: "dynamic address update should only be done in response to a new packet"
 	// and: "otherwise, an attacker can revert the addresses with old replayed packets."
 	// a request is new at the Message ID the window expects, and an answer is new because it matched the one request outstanding, which the match consumes
+	// only an end that follows moves, and an end that stays still answers each request at its source
 	packet := "request"
 	var arrived time.Time
 	if matching != nil {
 		arrived = time.Now()
 		packet = "response"
 	}
-	if !kept && s.mux.AdoptEndpoint(source) {
+	if !kept && s.follows() && s.mux.AdoptEndpoint(source) {
 		s.emit("ike.endpoint.moved", slog.String("endpoint", source.String()), slog.String("packet", packet))
 	}
 	if matching != nil {
