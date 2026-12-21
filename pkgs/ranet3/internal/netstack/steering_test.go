@@ -4,6 +4,7 @@
 package netstack
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
 	"sync"
@@ -126,21 +127,175 @@ const unencapsulable = 0xffff - 8 - 16 + 1
 
 // a read a policy claims and cannot encapsulate is counted unsteered and too_big, and sent nowhere
 func TestReadTooLargeToSteerIsCountedTooBig(t *testing.T) {
+	waypoint := schema.MustAddr("3fff:b:0:206::1")
 	table, err := srv6.NewSteerTable([]srv6.Steer{{
 		From: schema.PrefixFrom(segPrefix("3fff:a::17/128")),
-		Via:  []schema.Addr{schema.MustAddr("3fff:b:0:206::1")},
+		Via:  []schema.Addr{waypoint},
 	}}, schema.MustAddr("3fff:b:0:100::1"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	m, dev := recordingMesh(t)
 	m.SetSteering(table)
-	b, written := classifyOne(m, dev, udpPacket(segAddr("3fff:a::17"), segAddr("2001:db8:c::9"), unencapsulable, false))
+	raw := udpPacket(segAddr("3fff:a::17"), segAddr("2001:db8:c::9"), unencapsulable, false)
+	b, written := classifyOne(m, dev, raw)
 	if len(written) != 0 || b.peers[0] != nil {
 		t.Errorf("a read too large to steer put %d packets into the tun and went to %v", len(written), b.peers[0])
 	}
 	if counters, transit := m.SegmentCounters(), m.TransitCounters(); counters.Unsteered != 1 || transit != (TransitCounters{TooBig: 1}) {
 		t.Errorf("the read was counted %+v and %+v, want unsteered and too_big", counters, transit)
+	}
+
+	t.Run("refusal", func(t *testing.T) {
+		m, dev := recordingMesh(t)
+		m.SetOverlay(nil)
+		ownSources(m, raw)
+		m.SetSteering(table.WithRefusal())
+		got := readOn(t, func(t testing.TB, peers namedPeers) (*Mesh, *recordingDevice) {
+			m.Routes.Set(netip.Prefix{}, segPrefix("::/0"), peers.peer(t, "exit"))
+			m.Routes.Set(netip.Prefix{}, hostPrefix(waypoint.Addr), peers.peer(t, "waypoint"))
+			return m, dev
+		}, slices.Clone(raw), true)
+		if got.to != "" || len(got.sent) != 0 || len(got.written) != 0 {
+			t.Errorf("the oversized read sent %d packets to %q and wrote %d into the tun", len(got.sent), got.to, len(got.written))
+		}
+		if got.counted != (TransitCounters{TooBig: 1}) || m.SegmentCounters() != (SegmentCounters{Unsteered: 1}) || m.PathCounters() != (PathCounters{}) {
+			t.Errorf("the oversized read counted %+v, %+v and %+v, want only too_big and unsteered", got.counted, m.SegmentCounters(), m.PathCounters())
+		}
+		if len(got.records) != 1 || got.records[0].Decision != TraceDrop || got.records[0].Reason != "too_big" || got.records[0].Segment != waypoint.Addr {
+			t.Errorf("the oversized read recorded %+v, want one too_big drop at %s", got.records, waypoint.Addr)
+		}
+	})
+}
+
+func TestExplicitSteeringWithRefusal(t *testing.T) {
+	type outcome struct {
+		peer     string
+		decision TraceDecision
+		reason   string
+		answer   string
+		segments SegmentCounters
+		transit  TransitCounters
+		code4    byte
+		code6    byte
+	}
+	forward := outcome{peer: "waypoint", decision: TraceForward, segments: SegmentCounters{Steered: 1}}
+	decline := outcome{
+		decision: TraceAnswer, reason: "exit_declined", answer: "prohibited",
+		transit: TransitCounters{ExitDeclined: 1, Answered: 1}, code4: 13, code6: 1,
+	}
+	unrouted := outcome{
+		decision: TraceAnswer, reason: "no_route", answer: "no_route",
+		segments: SegmentCounters{Steered: 1, Unrouted: 1}, transit: TransitCounters{NoRoute: 1, Answered: 1},
+	}
+
+	host := hostPrefix(pathVia[0])
+	cover := netip.PrefixFrom(pathVia[0], 64).Masked()
+	for _, family := range []int{4, 6} {
+		src, dst := ownSource[family], edgeInternet[family]
+		table := pathSteering(t, srv6.Steer{
+			From: schema.PrefixFrom(hostPrefix(src)),
+			Via:  []schema.Addr{schema.AddrFrom(pathVia[0]), schema.AddrFrom(pathVia[1])},
+		}).WithRefusal()
+
+		for _, tc := range []struct {
+			name    string
+			from    netip.Addr
+			enabled []bool
+			inner   Verdict
+			first   netip.Prefix
+			via     Verdict
+			want    outcome
+		}{
+			{"match", src, nil, RoutePeer, host, RoutePeer, forward},
+			{"no inner route", src, nil, RouteNone, host, RoutePeer, forward},
+			{"miss", transitOwn[family], nil, RoutePeer, host, RoutePeer, decline},
+			{"stop", src, []bool{false}, RoutePeer, host, RoutePeer, decline},
+			{"restart", src, []bool{false, true}, RoutePeer, host, RoutePeer, forward},
+			{"missing", src, nil, RoutePeer, netip.Prefix{}, RouteNone, unrouted},
+			{"held cover", src, nil, RoutePeer, cover, RouteHeld, unrouted},
+			{"local", src, nil, RoutePeer, host, RouteLocal, unrouted},
+			// Only a default path requires a /128 to its first segment.
+			{"peer cover", src, nil, RoutePeer, cover, RoutePeer, forward},
+			{"counted cover", src, nil, RoutePeer, netip.PrefixFrom(pathVia[0], 0).Masked(), RoutePeer, forward},
+		} {
+			t.Run(fmt.Sprintf("IPv%d/%s", family, tc.name), func(t *testing.T) {
+				m, dev := heldMesh(t, 1, nil)
+				ownHosts(m, transitOwn)
+				m.SetSteering(table)
+				raw := udpPacket(tc.from, dst, 100, false)
+				inner := Match{Counted: tc.inner == RoutePeer}
+				got := readOn(t, func(t testing.TB, peers namedPeers) (*Mesh, *recordingDevice) {
+					// The inner default must not catch an otherwise missing first segment.
+					var exit, firstPeer *Peer
+					if tc.inner == RoutePeer {
+						exit = peers.peer(t, "exit")
+						m.Routes.Set(hostPrefix(tc.from), netip.PrefixFrom(dst, 0).Masked(), exit)
+					}
+					waypoint := peers.peer(t, "waypoint")
+					switch tc.via {
+					case RoutePeer:
+						firstPeer = waypoint
+						m.Routes.Set(netip.Prefix{}, tc.first, waypoint)
+					case RouteHeld:
+						m.Routes.Set(netip.Prefix{}, tc.first, Unreachable)
+					case RouteLocal:
+						m.Routes.Set(netip.Prefix{}, tc.first, Local)
+					}
+					if peer, v, match := m.Routes.Resolve(tc.from, dst); peer != exit || v != tc.inner || match != inner {
+						t.Fatalf("the read resolved to %v via %s through %+v, want %v via %s through %+v", v, peerID(peer), match, tc.inner, peerID(exit), inner)
+					}
+					var first Match
+					if tc.first.IsValid() {
+						first = Match{Bits: tc.first.Bits(), Counted: tc.first.Bits() == 0}
+					}
+					if peer, v, match := m.Routes.Resolve(pathSource, pathVia[0]); peer != firstPeer || v != tc.via || match.Counted != first.Counted || match.Bits != first.Bits {
+						t.Fatalf("the first segment resolved to %v via %s through %+v, want %v via %s through %+v", v, peerID(peer), match, tc.via, peerID(firstPeer), first)
+					}
+					for _, on := range tc.enabled {
+						m.SetSteeringEnabled(on)
+					}
+					return m, dev
+				}, slices.Clone(raw), false)
+
+				want := tc.want
+				if got.counted != want.transit || m.SegmentCounters() != want.segments || m.PathCounters() != (PathCounters{}) {
+					t.Errorf("the read counted %+v, %+v and %+v, want %+v, %+v and no path counts", got.counted, m.SegmentCounters(), m.PathCounters(), want.transit, want.segments)
+				}
+				if got.to != want.peer || got.toward != want.peer || got.explained.Next != want.peer {
+					t.Errorf("the read went to %q, its session was %q and ExplainRead named %q, want %q", got.to, got.toward, got.explained.Next, want.peer)
+				}
+				e := got.explained
+				if e.Decision != want.decision || e.Reason != want.reason || e.Answer != want.answer {
+					t.Errorf("ExplainRead names %v %q answering %q, want %v %q answering %q", e.Decision, e.Reason, e.Answer, want.decision, want.reason, want.answer)
+				}
+				if e.Match != inner || e.Path || (e.Policy != nil) != (want.segments.Steered == 1) {
+					t.Errorf("ExplainRead gave %+v for the original match %+v with an explicit rule", e, inner)
+				}
+				if want.peer != "" {
+					if len(got.sent) != 1 || len(got.written) != 0 {
+						t.Fatalf("the read sent %d packets and wrote %d into the tun, want one send only", len(got.sent), len(got.written))
+					}
+					checkAlongPath(t, got.sent[0], raw)
+					packet, err := srv6.AppendEncapsulated(nil, raw, pathSource, pathVia)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(got.sent[0], packet) {
+						t.Error("the waypoint received different bytes from the explicit encapsulation")
+					}
+					return
+				}
+				if len(got.sent) != 0 || len(got.written) != 1 {
+					t.Fatalf("the read sent %d packets and wrote %d into the tun, want one local answer only", len(got.sent), len(got.written))
+				}
+				if family == 4 {
+					checkICMPv4(t, got.written[0], raw, dst, 3, want.code4, 0)
+				} else {
+					checkICMPv6(t, got.written[0], raw, dst, 1, want.code6, 0)
+				}
+			})
+		}
 	}
 }
 
@@ -189,7 +344,7 @@ func TestStoppedSteeringPassesTheClaimedPacket(t *testing.T) {
 // so readers classifying reads of one mesh at once leave every counter at the
 // sum of their reads' own: a read steered along a cap.segment steer entry to a
 // routed segment, one to an unrouted segment, one too large to steer, two along
-// cap.exit via's path and one no steering claims.
+// the exit path and one no steering claims.
 func TestSteeringCountsAddUpAcrossReaders(t *testing.T) {
 	const readers, reads = 8, 64
 	m, _, _, waypoint := pathMesh(t)
