@@ -50,6 +50,13 @@ type requestResult struct {
 	late bool
 }
 
+// Answer pairs the first send of a request of this end's with the arrival of its authenticated response
+// copies of a request share its Message ID, so the response does not tell which copy reached the peer
+type Answer struct {
+	FirstOut time.Time // the first attempt of which at least one datagram went out without a local error, as it handed its first datagram to the transport
+	Arrived  time.Time // when Run matched the response
+}
+
 type pendingRequest struct {
 	localRequest
 	transmission
@@ -58,8 +65,9 @@ type pendingRequest struct {
 	attempts int
 	// sent counts transmissions. attempts drives the backoff and stops
 	// growing at maxRetransmits, so it cannot also bound the exchange.
-	sent int
-	// lastSent is when the request last went out, a probe's send of it cut again among the sends
+	sent     int
+	firstOut time.Time
+	// lastSent marks the latest attempt before retransmit looks up the path or after a probe cuts the request again, even if the send fails locally
 	lastSent time.Time
 	deadline time.Time
 	// reasked marks the send a spent liveness check took for a peer heard after its last send
@@ -1134,7 +1142,7 @@ func (s *Session) probe(pending *pendingRequest, peerAlive bool) (*pendingReques
 		return pending, nil
 	}
 	pending.lastSent = time.Now()
-	err := sendEach(s.mux.SendIKE, pending.datagrams)
+	err := sendEach(pending.beginSend(s.mux.SendIKE), pending.datagrams)
 	s.counted(pending, true, true)
 	s.noteSend(err)
 	s.emit("ike.probe", slog.String("action", "cut again"), slog.Uint64("message_id", uint64(pending.msgID)))
@@ -1219,10 +1227,24 @@ func (s *Session) startRequest(req *localRequest) (*pendingRequest, error) {
 	return pending, nil
 }
 
+func (p *pendingRequest) beginSend(send func([]byte) error) func([]byte) error {
+	var sentAt time.Time
+	return func(datagram []byte) error {
+		if sentAt.IsZero() {
+			sentAt = time.Now()
+		}
+		err := send(datagram)
+		if err == nil && p.firstOut.IsZero() {
+			p.firstOut = sentAt
+		}
+		return err
+	}
+}
+
 // sendPending counts one attempt against the budget whether or not it goes out
 func (s *Session) sendPending(pending *pendingRequest) {
 	pending.lastSent = time.Now()
-	again, err := s.retransmit(&pending.transmission, s.mux.SendIKE)
+	again, err := s.retransmit(&pending.transmission, pending.beginSend(s.mux.SendIKE))
 	s.counted(pending, again, true)
 	s.noteSend(err)
 }
@@ -1394,11 +1416,23 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 	// and: "otherwise, an attacker can revert the addresses with old replayed packets."
 	// a request is new at the Message ID the window expects, and an answer is new because it matched the one request outstanding, which the match consumes
 	packet := "request"
+	var arrived time.Time
 	if matching != nil {
+		arrived = time.Now()
 		packet = "response"
 	}
 	if !kept && s.mux.AdoptEndpoint(source) {
 		s.emit("ike.endpoint.moved", slog.String("endpoint", source.String()), slog.String("packet", packet))
+	}
+	if matching != nil {
+		// stored before the wake, since a reader woken first would read the answer before and may get no later wake
+		s.lastAnswer.Store(&Answer{FirstOut: matching.firstOut, Arrived: arrived})
+		select {
+		case s.answers <- struct{}{}:
+		default:
+		}
+		s.emit("ike.answer", slog.String("exchange", exchangeName(matching.exchange)), slog.Uint64("message_id", uint64(matching.msgID)),
+			slog.String("first_out", matching.firstOut.Format(time.RFC3339Nano)))
 	}
 	if err != nil {
 		// section 2.21.3's "the IKE SA is deleted" names the IKE SA the message came on, so a retained one ends alone, as when the peer answers INVALID_SYNTAX on it
