@@ -431,6 +431,9 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	session.ownIKESPI(reservation)
 	reservation = nil
 	session.started = started
+	// the request's header carries no responder SPI yet
+	session.nat = natOf(request.Payloads, spiI, 0, arrivedAt(mux, datagram.Endpoint))
+	session.natGen = datagram.Network
 	if r.createdHalfOpen != nil {
 		r.createdHalfOpen(session, keys)
 	}

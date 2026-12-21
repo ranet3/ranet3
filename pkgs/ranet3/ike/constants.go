@@ -131,3 +131,12 @@ const (
 	handshakeFailureSources = 256
 	handshakeFloor          = time.Second
 )
+
+const (
+	// NATUnknown means no current comparison is available
+	NATUnknown NAT = iota
+	// NATNone means the peer sees this end's own address and port
+	NATNone
+	// NATBehind means the peer sees a different address or port for this end
+	NATBehind
+)

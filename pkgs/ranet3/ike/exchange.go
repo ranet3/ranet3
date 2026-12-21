@@ -31,7 +31,7 @@ func (s *Session) encryptedExchange(ctx *ikeContext, req *transmission, attempts
 	var answer *opened
 	var limit error
 	resend := func(t *transmission) (bool, error) { return s.retransmit(t, s.mux.SendIKE) }
-	_, err = sendRecvWithin(s.mux, req, attempts, requestTimeout, resend, func(raw []byte) bool {
+	_, _, err = sendRecvWithin(s.mux, req, attempts, requestTimeout, resend, func(raw []byte) bool {
 		m, err := DecodeMessage(raw)
 		if err != nil {
 			return false
@@ -52,22 +52,22 @@ func (s *Session) encryptedExchange(ctx *ikeContext, req *transmission, attempts
 	return answer.raw, answer.outer, inner, plaintext, err
 }
 
-// sendRecv sends req until a correlated response accept takes arrives, and a nil accept takes any
+// sendRecv sends req until a correlated response accept takes arrives, and a nil accept takes any, and returns it with where it came from
 // RFC 7815 section 2.1: "A minimal implementation can simply ignore those errors and retransmit its request until it times out, and if that happens, then the IKE SA (and Child SA) creation failed."
-func sendRecv(mux *transport.Mux, req []byte, accept func([]byte) bool) ([]byte, error) {
+func sendRecv(mux *transport.Mux, req []byte, accept func([]byte) bool) ([]byte, transport.Endpoint, error) {
 	return sendRecvWithin(mux, &transmission{datagrams: [][]byte{req}}, maxRetransmits, requestTimeout, nil, accept, nil)
 }
 
 // sendRecvWithin is sendRecv within attempts sends whose backoff starts at timeout, and request, where it is set, takes each request the peer sends meanwhile with the address it came from and reports whether it settles the exchange
 // resend, where it is set, sends each attempt and reports whether it cut the request again, and the request otherwise goes as it is
-func sendRecvWithin(mux *transport.Mux, req *transmission, attempts int, timeout time.Duration, resend func(*transmission) (bool, error), accept func([]byte) bool, request func([]byte, transport.Endpoint) bool) ([]byte, error) {
+func sendRecvWithin(mux *transport.Mux, req *transmission, attempts int, timeout time.Duration, resend func(*transmission) (bool, error), accept func([]byte) bool, request func([]byte, transport.Endpoint) bool) ([]byte, transport.Endpoint, error) {
 	reqHdr, err := decodeHeader(req.datagrams[0])
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// registered before the first send, so a response cannot race the receive loop on a shared hub
 	if err := mux.RegisterIKE(reqHdr.SPIInitiator); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if resend == nil {
 		resend = func(t *transmission) (bool, error) { return false, sendEach(mux.SendIKE, t.datagrams) }
@@ -81,7 +81,7 @@ func sendRecvWithin(mux *transport.Mux, req *transmission, attempts int, timeout
 			!errors.Is(err, syscall.EHOSTUNREACH) &&
 				!errors.Is(err, syscall.ENETUNREACH) &&
 				!errors.Is(err, syscall.ENOBUFS)) {
-			return nil, err
+			return nil, nil, err
 		}
 		// RFC 7383 section 2.5.2: "When starting a new probe, the node MUST reset its retransmission timers so that if it employs exponential back-off the timers will start over."
 		if again {
@@ -94,7 +94,7 @@ func sendRecvWithin(mux *transport.Mux, req *transmission, attempts int, timeout
 			if err != nil {
 				// a closed mux sends nothing, so its exchange ends here instead of retransmitting
 				if mux.IsClosed() {
-					return nil, err
+					return nil, nil, err
 				}
 				break
 			}
@@ -104,18 +104,18 @@ func sendRecvWithin(mux *transport.Mux, req *transmission, attempts int, timeout
 			}
 			if validResponseHeader(reqHdr, h, len(raw)) {
 				if accept == nil || accept(raw) {
-					return raw, nil
+					return raw, source, nil
 				}
 				// a correlated response accept refuses, such as an unauthenticated error notify, may be forged
 				continue
 			}
 			// RFC 7296 section 2.3: "An IKE endpoint MUST be prepared to accept and process a request while it has a request outstanding in order to avoid a deadlock in this situation."
 			if request != nil && !h.IsResponse() && request(raw, source) {
-				return nil, errOvertaken
+				return nil, nil, errOvertaken
 			}
 		}
 	}
-	return nil, fmt.Errorf("ike: no response after %d attempts", sends)
+	return nil, nil, fmt.Errorf("ike: no response after %d attempts", sends)
 }
 
 func validResponseHeader(request, response *Header, rawLen int) bool {
