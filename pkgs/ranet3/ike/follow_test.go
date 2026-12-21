@@ -36,6 +36,17 @@ func movedRequest(p *collisionPeer, moved *transport.MemoryConn, mid uint32) {
 	p.next("the answer at the request's source", INFORMATIONAL, true)
 }
 
+// answerCheck answers, from moved, the check of it the session sends there
+func answerCheck(p *collisionPeer, moved *transport.MemoryConn) {
+	p.t.Helper()
+	stored := p.conn
+	defer func() { p.conn = stored }()
+	p.conn = moved
+	check, inner := p.next("the check of the new address", INFORMATIONAL, false)
+	p.reply(INFORMATIONAL, check.MessageID, copiedCookies(inner))
+	synctest.Wait()
+}
+
 func sendsTo(p *collisionPeer, at, other *transport.MemoryConn) bool {
 	p.t.Helper()
 	const silenceWindow = time.Nanosecond
@@ -87,6 +98,7 @@ func TestOnlyAnEndThatFollowsMovesToAPeersNewAddress(t *testing.T) {
 			movedRequest(p, moved, 0)
 			at, other := p.conn, moved
 			if test.follows {
+				answerCheck(p, moved)
 				at, other = moved, p.conn
 			}
 			if !sendsTo(p, at, other) {
@@ -142,6 +154,7 @@ func TestDialerFollowsAgainOnlyOnceAnAnswerSaysNoNAT(t *testing.T) {
 			movedRequest(p, moved, 1)
 			at, other := p.conn, moved
 			if announced {
+				answerCheck(p, moved)
 				at, other = moved, p.conn
 			}
 			if !sendsTo(p, at, other) {
@@ -155,7 +168,6 @@ func TestSeenAnswerArrivalPrecedesRecording(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		const (
 			transit     = time.Millisecond
-			moveDelay   = 2 * time.Millisecond
 			answerDelay = 3 * time.Millisecond
 		)
 		p, _ := chainPeer(t, time.Now())
@@ -163,16 +175,13 @@ func TestSeenAnswerArrivalPrecedesRecording(t *testing.T) {
 		s := p.session
 		s.dialed, s.announced = true, true
 		s.nat = NATNone
-		wantEvents := []string{"ike.endpoint.moved", "ike.answer", "ike.seen"}
+		wantEvents := []string{"ike.answer", "ike.seen"}
 		var events []string
 		s.events = func(_, _ identity.Identity, kind string, _ ...slog.Attr) {
 			if slices.Contains(wantEvents, kind) {
 				events = append(events, kind)
 			}
-			switch kind {
-			case "ike.endpoint.moved":
-				time.Sleep(moveDelay)
-			case "ike.answer":
+			if kind == "ike.answer" {
 				time.Sleep(answerDelay)
 			}
 		}
@@ -205,8 +214,8 @@ func TestSeenAnswerArrivalPrecedesRecording(t *testing.T) {
 		if nat, got := s.SeenState(); nat != NATNone || got != want {
 			t.Errorf("SeenState() = %v, %+v, want %v, %+v", nat, got, NATNone, want)
 		}
-		if got := s.Mux().Endpoint().AddrPort(); got == old {
-			t.Errorf("the endpoint stayed at %v", old)
+		if got := s.Mux().Endpoint().AddrPort(); got != old {
+			t.Errorf("the answer moved the endpoint from %v to %v", old, got)
 		}
 		if !slices.Equal(events, wantEvents) {
 			t.Errorf("events %q, want %q", events, wantEvents)
@@ -222,24 +231,20 @@ func TestSeenAnswerArrivalPrecedesRecording(t *testing.T) {
 	})(t)
 }
 
-func TestDialerFollowsAnAnswerUsingThePriorNAT(t *testing.T) {
+// the answer that tells this end of a NAT moves nothing itself, wherever it comes from, and decides whether the peer's next request has a new address checked
+func TestDialerChecksANewAddressByTheNATOfItsLastAnswer(t *testing.T) {
 	for _, test := range []struct {
 		before, after NAT
 		follows       bool
 	}{
-		{NATNone, NATBehind, true},
-		{NATBehind, NATNone, false},
+		{NATNone, NATBehind, false},
+		{NATBehind, NATNone, true},
 	} {
 		t.Run(test.before.String()+" to "+test.after.String(), bubble.Run(func(t *testing.T) {
 			p := followPeer(t, true, test.before, true)
 			s := p.session
 			old, moved := p.conn, listenPeer(t)
-			at, other := old, moved
 			want := s.Mux().Endpoint().AddrPort()
-			if test.follows {
-				at, other = moved, old
-				want = addrOf(moved.LocalAddr().(*net.UDPAddr))
-			}
 			reported := *p.addr
 			if test.after == NATBehind {
 				reported.IP = net.IPv4(192, 0, 2, 1)
@@ -260,9 +265,13 @@ func TestDialerFollowsAnAnswerUsingThePriorNAT(t *testing.T) {
 			if got := s.NAT(); got != test.after {
 				t.Errorf("after the answer the NAT is %s, want %s", got, test.after)
 			}
-			if !sendsTo(p, at, other) {
-				t.Errorf("the session sent its next probe to %s, want %s", other.LocalAddr(), want)
+			movedRequest(p, moved, 0)
+			at, other := old, moved
+			if test.follows {
+				answerCheck(p, moved)
+				at, other = moved, old
 			}
+			checkFollowDestination(p, at, other)
 		}))
 	}
 }
@@ -318,6 +327,9 @@ func TestMovedRequestBeforeSessionSweep(t *testing.T) {
 			s.hub.NetworkChanged()
 			movedRequest(p, moved, 0)
 			synctest.Wait()
+			if !tc.dialed {
+				answerCheck(p, moved)
+			}
 			if got := s.NAT(); got != NATUnknown {
 				t.Errorf("NAT before the sweep = %v, want unknown", got)
 			}
@@ -435,8 +447,8 @@ func TestDialerUsesFreshAnswerOnlyForLaterMoves(t *testing.T) {
 
 		events = nil
 		movedRequest(p, moved, 0)
-		synctest.Wait()
-		if want := []string{"ike.endpoint.moved"}; !slices.Equal(events, want) {
+		answerCheck(p, moved)
+		if want := []string{"ike.endpoint.moved", "ike.answer"}; !slices.Equal(events, want) {
 			t.Errorf("after the later request got events %q, want %q", events, want)
 		}
 		checkFollowDestination(p, moved, old)

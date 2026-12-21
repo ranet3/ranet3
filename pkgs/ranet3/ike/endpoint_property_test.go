@@ -10,6 +10,7 @@ import (
 	"net"
 	"slices"
 	"testing"
+	"time"
 
 	"hegel.dev/go/hegel"
 
@@ -18,23 +19,140 @@ import (
 	"ranet3.com/pkgs/ranet3/transport"
 )
 
-// endpointKinds are the datagrams the endpoint property hands dispatch, each drawn outright
-var endpointKinds = []string{
-	"a fresh request", "a replayed request", "a matching answer", "an answer after its request cleared",
+// endpointSteps are the events the endpoint property draws from, each outright
+var endpointSteps = []string{
+	"a fresh request", "a replayed request", "an answer", "an answer after its request cleared",
 	"an answer at another Message ID", "a datagram failing its ICV", "a fragment short of its message",
+	"the check of the waiting address", "another send", "a network change",
 }
 
-// requests, replays, answers and stale datagrams from a peer that moves among four places reach dispatch, and the session sends where the model says
-// the model: a session that follows sends to the place the last fresh request or matching answer came from, or to the first place where none came, and records a move for exactly each of those that changed it, naming the packet
+const (
+	checkedCookie = "its COOKIE2"
+	noCookie      = "no COOKIE2"
+	otherCookie   = "another COOKIE2"
+	failedCheck   = "an error"
+)
+
+// followModel is a session as the endpoint property expects it
+type followModel struct {
+	// follows says whether the end follows its peer, and announced whether the peer copies COOKIE2
+	follows, announced bool
+	// at is the place the session sends to, and waiting the one that waits for a check or has one out, -1 for none
+	at, waiting int
+	// changed marks a change of the network since a request named waiting
+	changed bool
+	// check is the check outstanding, nil where there is none
+	check  *modelCheck
+	places []transport.Endpoint
+	events []string
+}
+
+// modelCheck is a check of place, which moves the session where moves says so and drops its own place as it ends
+type modelCheck struct {
+	place, sends int
+	moves, own   bool
+}
+
+func (m *followModel) record(kind string, place int, how string) {
+	m.events = append(m.events, fmt.Sprintf("%s %s %s", kind, m.places[place], how))
+}
+
+// loses takes the right to move the session from the check
+func (m *followModel) loses(how string) {
+	if m.check != nil && m.check.moves {
+		m.check.moves = false
+		m.record("check", m.check.place, how)
+	}
+}
+
+func (m *followModel) drop() {
+	m.waiting = -1
+	if m.check != nil {
+		m.check.own = false
+	}
+	m.loses("dropped")
+}
+
+// sweep is the look at the network each message taken and each send begins with
+func (m *followModel) sweep() {
+	if m.waiting >= 0 && (m.changed || !m.follows) {
+		m.drop()
+	}
+}
+
+func (m *followModel) request(from int) {
+	m.sweep()
+	switch {
+	case !m.follows:
+	case from == m.at:
+		m.drop()
+	case from == m.waiting && m.check != nil && m.check.moves:
+	default:
+		again := from == m.waiting
+		m.waiting, m.changed = from, false
+		if m.check != nil {
+			m.check.own = false
+		}
+		if !again {
+			m.loses("dropped")
+		}
+	}
+}
+
+func (m *followModel) starts() {
+	m.check = &modelCheck{place: m.waiting, sends: 1, moves: true, own: true}
+	m.record("check", m.waiting, "sent")
+}
+
+func (m *followModel) sends() {
+	m.sweep()
+	if m.check != nil {
+		if m.check.sends >= candidateSends {
+			m.loses("unanswered")
+		}
+		m.check.sends++
+	}
+}
+
+// answer is the answer to the request outstanding, and reports whether the session takes it and whether its COOKIE2 ends the IKE SA
+func (m *followModel) answer(from int, holds string) (taken, forged bool) {
+	m.sweep()
+	check := m.check
+	if check == nil {
+		if m.follows && from == m.at {
+			m.waiting = -1
+		}
+		return true, false
+	}
+	forged = m.announced && (holds == noCookie || holds == otherCookie)
+	answered := !forged && holds != failedCheck
+	if answered && check.moves && from != check.place {
+		return false, false
+	}
+	if answered && check.moves {
+		check.moves = false
+		m.at = check.place
+		m.record("moved", check.place, "check")
+	}
+	m.loses("dropped")
+	if check.own {
+		m.waiting = -1
+	}
+	m.check = nil
+	return true, forged
+}
+
+// requests, replays, answers and stale datagrams from a peer that moves among four places reach dispatch, with checks, sends and network changes between them, and the session sends where the model says
+// the model: a fresh request from a new place names it, one from the place the session sends to drops the name, and only an answer from the named place to a check that went nowhere else moves the session
 // the dialing end follows only if it found no NAT and the network has not changed since, and the answering end always follows
-// RFC 7296 section 2.23: "SHOULD send all packets (including retransmission packets) to the IP address and port in the validated packet"
-// and: "dynamic address update should only be done in response to a new packet"
+// RFC 7296 section 2.23: "dynamic address update should only be done in response to a new packet"
 // and: "A host behind a NAT SHOULD NOT do this type of dynamic address update"
-func TestSessionFollowsTheLastFreshMessageAsTheModelDoes(t *testing.T) {
-	bubble.Run(testSessionFollowsTheLastFreshMessageAsTheModelDoes)(t)
+// RFC 4555 section 3.7: "By default, the return routability check SHOULD be done before updating the IPsec SAs"
+func TestSessionFollowsItsPeerAsTheModelDoes(t *testing.T) {
+	bubble.Run(testSessionFollowsItsPeerAsTheModelDoes)(t)
 }
 
-func testSessionFollowsTheLastFreshMessageAsTheModelDoes(t *testing.T) {
+func testSessionFollowsItsPeerAsTheModelDoes(t *testing.T) {
 	hub := listenHub(t)
 	var places []transport.Endpoint
 	for _, spi := range []uint64{0x81, 0x82, 0x83, 0x84} {
@@ -51,24 +169,20 @@ func testSessionFollowsTheLastFreshMessageAsTheModelDoes(t *testing.T) {
 		if err := mux.RegisterIKE(ctx.spiI); err != nil {
 			ht.Fatal(err)
 		}
-		moves := &recorder{}
+		events := &recorder{}
 		dialed, nat := hegel.Draw(ht, hegel.Booleans()), NAT(hegel.Draw(ht, pbt.Spanning(0, 2)))
-		changed := hegel.Draw(ht, hegel.Booleans())
-		follows := !dialed || nat == NATNone && !changed
+		model := &followModel{follows: !dialed || nat == NATNone, announced: hegel.Draw(ht, hegel.Booleans()), waiting: -1, places: places}
 		counter := &transport.Hub{}
 		counter.NetworkChanged()
 		s := seamed(&Session{
-			mux: mux, hub: counter, current: ctx, fragments: true, events: moves.record,
-			dialed: dialed,
+			mux: mux, hub: counter, current: ctx, fragments: true, events: events.record,
+			dialed: dialed, announced: model.announced,
 		})
 		s.seenMu.Lock()
 		s.nat, s.natGen = nat, counter.Network()
 		s.seenMu.Unlock()
-		if changed {
-			counter.NetworkChanged()
-		}
-		seal := func(flags uint8, mid uint32) []byte {
-			raw, err := EncryptMessage(ctx.suite, ctx.sker, Header{SPIInitiator: ctx.spiI, SPIResponder: ctx.spiR, ExchangeType: INFORMATIONAL, Flags: flags, MessageID: mid}, nil, nil)
+		seal := func(flags uint8, mid uint32, inner ...RawPayload) []byte {
+			raw, err := EncryptMessage(ctx.suite, ctx.sker, Header{SPIInitiator: ctx.spiI, SPIResponder: ctx.spiR, ExchangeType: INFORMATIONAL, Flags: flags, MessageID: mid}, nil, inner)
 			if err != nil {
 				ht.Fatal(err)
 			}
@@ -79,35 +193,48 @@ func testSessionFollowsTheLastFreshMessageAsTheModelDoes(t *testing.T) {
 			if pending != nil {
 				return
 			}
+			model.sweep()
 			if pending, err = s.startRequest(&localRequest{exchange: INFORMATIONAL, context: ctx, dpd: true, result: make(chan requestResult, 1)}); err != nil {
 				ht.Fatal(err)
 			}
 		}
 
-		// the model's state: the place the session sends to, the moves it records, the peer's next Message ID, and the last request and answer that came
-		at, nextPeer := 0, uint32(0)
-		var want []string
+		// the peer's next Message ID, and its last request and answer that came
+		nextPeer := uint32(0)
 		var lastRequest, lastAnswer []byte
-		for step := range hegel.Draw(ht, pbt.Spanning(1, 16)) {
-			kind := endpointKinds[hegel.Draw(ht, pbt.Spanning(0, len(endpointKinds)-1))]
+		for step := range hegel.Draw(ht, pbt.Spanning(1, 24)) {
+			kind := endpointSteps[hegel.Draw(ht, pbt.Spanning(0, len(endpointSteps)-1))]
 			from := hegel.Draw(ht, pbt.Spanning(0, len(places)-1))
-			fresh, packet := false, ""
+			fresh, forged, holds := false, false, ""
 			var raw []byte
 			switch kind {
 			case "a fresh request":
-				raw, fresh, packet = seal(0, nextPeer), true, "request"
+				raw, fresh = seal(0, nextPeer), true
 				lastRequest = raw
 				nextPeer++
+				model.request(from)
 			case "a replayed request":
 				// before any request came, a request at the Message ID before the window's
 				raw = lastRequest
 				if raw == nil {
 					raw = seal(0, nextPeer-1)
 				}
-			case "a matching answer":
+			case "an answer":
 				ask()
-				raw, fresh, packet = seal(FlagResponse, pending.msgID), true, "response"
-				lastAnswer = raw
+				holds = hegel.Draw(ht, hegel.SampledFrom([]string{checkedCookie, noCookie, otherCookie, failedCheck}))
+				var inner []RawPayload
+				switch check := pending.check; {
+				case holds == checkedCookie && check != nil && check.cookie != nil:
+					inner = []RawPayload{cookie2(check.cookie)}
+				case holds == otherCookie:
+					inner = []RawPayload{cookieOf(1, checkCookieLen)}
+				case holds == failedCheck:
+					inner = []RawPayload{notifyOf(N_NO_ADDITIONAL_SAS, nil)}
+				}
+				raw = seal(FlagResponse, pending.msgID, inner...)
+				if fresh, forged = model.answer(from, holds); fresh {
+					lastAnswer = raw
+				}
 			case "an answer after its request cleared":
 				// before any answer came, an answer at the Message ID this end uses next, which no request of its has
 				raw = lastAnswer
@@ -140,26 +267,53 @@ func testSessionFollowsTheLastFreshMessageAsTheModelDoes(t *testing.T) {
 				if raw, err = sealedFragment(ctx.suite, ctx.sker, Header{SPIInitiator: ctx.spiI, SPIResponder: ctx.spiR, ExchangeType: INFORMATIONAL, Flags: flags, MessageID: mid}, nil, next, 0, number, uint16(total), make([]byte, 32)); err != nil {
 					ht.Fatal(err)
 				}
+			case "the check of the waiting address":
+				model.sweep()
+				s.sweepCandidate(pending)
+				if pending != nil || !s.checkDue(time.Now()) {
+					break
+				}
+				if model.waiting < 0 {
+					ht.Fatalf("step %d, a check of %s is due with no place waiting", step, s.candidate.endpoint)
+				}
+				model.starts()
+				if pending, err = s.startCheck(); err != nil {
+					ht.Fatal(err)
+				}
+			case "another send":
+				ask()
+				model.sends()
+				s.sendPending(pending)
+			case "a network change":
+				counter.NetworkChanged()
+				model.changed, model.follows = true, !dialed
 			default:
-				ht.Fatalf("no datagram is built for %s", kind)
-			}
-			if fresh && follows && from != at {
-				at = from
-				want = append(want, fmt.Sprintf("endpoint=%s packet=%s", places[from], packet))
+				ht.Fatalf("no step is built for %s", kind)
 			}
 
-			what := fmt.Sprintf("step %d (dialed %v, initial NAT %s, network changed %v), %s from place %d", step, dialed, nat, changed, kind, from)
-			if taken := s.dispatch(raw, places[from], &pending); taken != fresh {
-				ht.Fatalf("%s was taken as fresh %v, want %v", what, taken, fresh)
+			what := fmt.Sprintf("step %d (dialed %v, initial NAT %s, announced %v), %s with %q from place %d", step, dialed, nat, model.announced, kind, holds, from)
+			if raw != nil {
+				if taken := s.dispatch(raw, places[from], &pending); taken != fresh {
+					ht.Fatalf("%s was taken as fresh %v, want %v", what, taken, fresh)
+				}
 			}
-			if kind == "a matching answer" && pending != nil {
-				ht.Fatalf("%s left its request outstanding", what)
+			if kind == "an answer" && (pending == nil) != fresh {
+				ht.Fatalf("%s left its request outstanding %v", what, pending != nil)
 			}
-			if got := mux.Endpoint().AddrPort(); got != places[at].AddrPort() {
-				ht.Fatalf("after %s the session sends to %s, want place %d at %s", what, got, at, places[at])
+			if got := mux.Endpoint().AddrPort(); got != places[model.at].AddrPort() {
+				ht.Fatalf("after %s the session sends to %s, want place %d at %s", what, got, model.at, places[model.at])
 			}
-			if got := recordedMoves(moves); !slices.Equal(got, want) {
-				ht.Fatalf("after %s the session recorded the moves %q, want %q", what, got, want)
+			if (s.candidate != nil) != (model.waiting >= 0) || model.waiting >= 0 && !transport.SamePeer(s.candidate.endpoint, places[model.waiting]) {
+				ht.Fatalf("after %s %v waits for a check, want place %d", what, s.candidate, model.waiting)
+			}
+			if got := endpointEvents(events.recorded(), func(endpoint string) string { return endpoint }); !slices.Equal(got, model.events) {
+				ht.Fatalf("after %s the session recorded %q, want %q", what, got, model.events)
+			}
+			if (s.forged != nil) != forged {
+				ht.Fatalf("after %s the IKE SA ends for %v, want an end %v", what, s.forged, forged)
+			}
+			if forged {
+				return
 			}
 		}
 	})
