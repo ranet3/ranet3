@@ -3,4 +3,9 @@
 
 package exitchoice
 
-const maxNameBytes = 64
+const (
+	maxNameBytes     = 64
+	recordFile       = "exit"
+	maxRecordRead    = 4096
+	recordWriteLimit = 1024
+)
