@@ -287,7 +287,7 @@ func TestNewAllocationStandsAboveCollapsedNames(t *testing.T) {
 
 func TestUncomparedCaseBesideATimedCase(t *testing.T) {
 	for state, want := range map[string]string{
-		stateMissing: verdictIncomplete, stateMissingAtHead: verdictIncomplete, stateSkipped: verdictIncomplete,
+		stateMissing: verdictIncomplete, stateMissingAtHead: verdictIncomplete, stateNotAlone: verdictIncomplete, stateSkipped: verdictIncomplete,
 		stateNoTime: verdictIncomplete, stateFailedAtBase: verdictWarning, stateFailedAtBoth: verdictFail,
 		stateFailedAtHead: verdictFail, stateFixtureChanged: verdictWarning,
 		stateSameBinary: verdictPass, stateNew: verdictPass, stateLeftOut: verdictPass,
@@ -317,6 +317,11 @@ func TestStoppedSamplesMustBeWholePairs(t *testing.T) {
 		if err := samplesOf(x).validate(); err == nil {
 			t.Errorf("accepted %+v", c)
 		}
+	}
+	x := steady(100, 100)
+	x.State, x.Base, x.Head = stateNotAlone, x.Base[:9], x.Head[:9]
+	if err := samplesOf(x).validate(); err != nil {
+		t.Errorf("a case that could not run alone past 9 pairs: %v", err)
 	}
 }
 

@@ -218,16 +218,14 @@ func lastLines(text []byte) string {
 	return "    " + strings.Join(lines, "\n    ")
 }
 
-type probeInterval struct{ first, last int }
-
 // report holds the results, failures and skips of one revision's probe of a package
 type report struct {
 	results         map[string]result
 	failed, skipped map[string]bool
 	lines           map[string]probeLines
 	spans           map[string][]probeEvent
-	occurrences     map[string][]probeInterval
-	failedGroups    map[string][]probeInterval
+	occurrences     map[string]int
+	failedGroups    map[string]bool
 	groupStarts     map[string]bool
 	openStarts      map[string]int
 	// last is the last line that starts or ends a benchmark
@@ -248,8 +246,8 @@ func newReport(out output, err error) *report {
 		broken: out.processFailed && !explained, unreadable: out.unreadable, refused: out.refused}
 	r.lines = out.lines
 	r.spans = map[string][]probeEvent{}
-	r.occurrences = map[string][]probeInterval{}
-	r.failedGroups = map[string][]probeInterval{}
+	r.occurrences = map[string]int{}
+	r.failedGroups = map[string]bool{}
 	r.groupStarts = map[string]bool{}
 	// Only the first terminal of each name lacks its kind in the event list.
 	firstFailures := map[string]int{}
@@ -281,11 +279,8 @@ func newReport(out output, err error) *report {
 			r.spans[e.name] = events[left:right]
 		}
 		start := starts[e.name]
-		seen := r.occurrences[e.name]
 		if e.kind == "start" || start == 0 {
-			r.occurrences[e.name] = append(seen, probeInterval{e.line, e.line})
-		} else {
-			seen[len(seen)-1].last = e.line
+			r.occurrences[e.name]++
 		}
 		if e.kind == "start" {
 			starts[e.name] = e.line
@@ -306,8 +301,7 @@ func newReport(out output, err error) *report {
 				!slices.ContainsFunc(failureStarts[left:i], func(first int) bool { return first > boundary }) {
 				r.ownFailures[e.name] = true
 				if left < i && (start == 0 || start == boundary) {
-					children := probeInterval{events[left].line, events[i-1].line}
-					r.failedGroups[e.name] = append(r.failedGroups[e.name], children)
+					r.failedGroups[e.name] = true
 				}
 			}
 		}
@@ -340,21 +334,6 @@ func (out output) events() []probeEvent {
 	return events
 }
 
-// Repeated evidence can establish a failure even when it cannot prove a successful group.
-func (r *report) failedParent(parent, name string) bool {
-	if len(r.occurrences[name]) == 0 {
-		return r.ownFailures[parent]
-	}
-	for _, group := range r.failedGroups[parent] {
-		for _, child := range r.occurrences[name] {
-			if group.first <= child.first && child.last <= group.last {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (r *report) mayParent(prefix, name string) bool {
 	parent, child := r.lines[prefix], r.lines[name]
 	first := cmp.Or(child.start, child.end)
@@ -364,7 +343,7 @@ func (r *report) mayParent(prefix, name string) bool {
 		return true
 	}
 	end := span[len(span)-1].line
-	return len(r.occurrences[prefix]) == 1 && parent.start < first && (parent.end == 0 || last < parent.end) &&
+	return r.occurrences[prefix] == 1 && parent.start < first && (parent.end == 0 || last < parent.end) &&
 		span[0].line <= first && last <= end && parent.end <= end
 }
 
@@ -395,7 +374,7 @@ func unfinished(events []probeEvent, i int, lines map[string]probeLines) bool {
 }
 
 func (r *report) members(name string, root bool) map[string]bool {
-	if len(r.occurrences[name]) > 1 && (len(r.failedGroups[name]) != 0 || root && r.groupStarts[name]) {
+	if r.occurrences[name] > 1 && (r.failedGroups[name] || root && r.groupStarts[name]) {
 		return nil
 	}
 	span := r.spans[name]
@@ -411,7 +390,7 @@ func (r *report) members(name string, root bool) map[string]bool {
 			}
 			continue
 		}
-		if len(r.occurrences[e.name]) > 1 || unfinished(span, i, r.lines) {
+		if r.occurrences[e.name] > 1 || unfinished(span, i, r.lines) {
 			return nil
 		}
 		if e.kind == "start" {
@@ -428,7 +407,7 @@ func (r *report) members(name string, root bool) map[string]bool {
 // childless is whether the run started name once, with no line of a benchmark between that start and its failure, or after a
 // start that a broken run left open, and with none named under it
 func (r *report) childless(name string) bool {
-	if len(r.occurrences[name]) != 1 || r.openStarts[name] == 0 && len(r.spans[name]) != 2 {
+	if r.occurrences[name] != 1 || r.openStarts[name] == 0 && len(r.spans[name]) != 2 {
 		return false
 	}
 	if open := r.openStarts[name]; open != 0 && open != r.last {
@@ -649,16 +628,12 @@ func (p plan) collectPackage(pkg string, names []string, selected string) ([]Cas
 	why := map[string]string{}
 	for _, name := range names {
 		why[name] = "small set"
-		if selected != "" {
-			continue
-		}
-		for i, c := range name {
-			if c != '/' {
-				continue
-			}
-			parent := name[:i]
-			if base.failedParent(parent, name) || head.failedParent(parent, name) {
-				why[parent] = "small set"
+	}
+	if selected == "" {
+		// an exact pattern runs the benchmarks above and below its case too, and no selected case holds their failures
+		for _, r := range []*report{base, head} {
+			for name := range r.ownFailures {
+				why[name] = "small set"
 			}
 		}
 	}
@@ -875,6 +850,7 @@ func (p plan) sample(c *Case, s *set, phase string) (result, string) {
 		benchtime = strconv.Itoa(c.Iterations) + "x"
 	}
 	out, err := p.runner.run(s, c.Package, exactPattern(c.Name), benchtime, sampleTimeout)
+	r := newReport(out, nil)
 	var state string
 	switch {
 	case out.unreadable && !out.processFailed && len(out.failed) == 0:
@@ -887,9 +863,11 @@ func (p plan) sample(c *Case, s *set, phase string) (result, string) {
 		if err == nil {
 			err = fmt.Errorf("the run reported a failure of %s", out.failed[0])
 		}
-	case len(out.results) == 0 && under(newReport(out, nil).skipped, c.Name):
+	case r.skippedAt(c.Name):
 		state, err = stateSkipped, errors.New("the case skipped")
-	case len(out.results) != 1 || out.results[0].name != c.Name:
+	case r.has(c.Name) && slices.ContainsFunc(out.results, func(r result) bool { return strings.HasPrefix(r.name, c.Name+"/") }):
+		state, err = stateNotAlone, fmt.Errorf("the run reported %d results, those of the benchmarks named under %s too", len(out.results), c.Name)
+	case len(out.results) != 1 || !r.has(c.Name):
 		state, err = stateMissing, fmt.Errorf("the run reported %d results, want the one of %s", len(out.results), c.Name)
 	case c.Iterations != 0 && out.results[0].iterations != c.Iterations:
 		state, err = stateMissing, fmt.Errorf("ran %d iterations, want %d", out.results[0].iterations, c.Iterations)

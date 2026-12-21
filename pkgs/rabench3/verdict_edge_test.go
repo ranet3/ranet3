@@ -65,16 +65,13 @@ func TestExplicitChildrenKeepRepeatedHeadFailure(t *testing.T) {
 		x     = "^BenchmarkBoth$/^x$"
 		y     = "^BenchmarkBoth$/^y$"
 	)
-	for _, c := range []struct {
-		name, head, verdict string
-		status              int
-	}{
-		{"single failure", both + fail, verdictFail, 1},
-		{"repeated failures", both + fail + fail, verdictFail, 1},
-		{"fresh occurrence", both + fail + start + fail, verdictFail, 1},
-		{"children in second occurrence", start + both + fail, verdictFail, 1},
-		{"disjoint sibling explains parent", both + "echo '--- FAIL: BenchmarkBoth/other'\n" + fail, verdictPass, 0},
-		{"disjoint name", both + "echo '--- FAIL: BenchmarkBothElse'\n", verdictPass, 0},
+	for _, c := range []struct{ name, head, failed string }{
+		{"single failure", both + fail, "BenchmarkBoth"},
+		{"repeated failures", both + fail + fail, "BenchmarkBoth"},
+		{"fresh occurrence", both + fail + start + fail, "BenchmarkBoth"},
+		{"children in second occurrence", start + both + fail, "BenchmarkBoth"},
+		{"disjoint sibling explains parent", both + "echo '--- FAIL: BenchmarkBoth/other'\n" + fail, "BenchmarkBoth/other"},
+		{"disjoint name", both + "echo '--- FAIL: BenchmarkBothElse'\n", "BenchmarkBothElse"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			names := []string{"BenchmarkBoth/x", "BenchmarkBoth/y"}
@@ -89,12 +86,10 @@ func TestExplicitChildrenKeepRepeatedHeadFailure(t *testing.T) {
 			want := map[caseName]string{
 				{"p", "BenchmarkBoth/x"}: "compared, small set",
 				{"p", "BenchmarkBoth/y"}: "compared, small set",
+				{"p", c.failed}:          "failed at head, small set",
 			}
-			if c.verdict == verdictFail {
-				want[caseName{"p", "BenchmarkBoth"}] = "failed at head, small set"
-			}
-			if !maps.Equal(got, want) || v.Verdict != c.verdict || exitCode(v.Verdict) != c.status {
-				t.Errorf("got %v and %s, want %v and %s with exit %d", got, v.Verdict, want, c.verdict, c.status)
+			if !maps.Equal(got, want) || v.Verdict != verdictFail || exitCode(v.Verdict) != 1 {
+				t.Errorf("got %v and %s, want %v and %s with exit 1", got, v.Verdict, want, verdictFail)
 			}
 			checkEdgeCalls(t, p, v, x+"|"+y, []string{x, y})
 		})

@@ -951,7 +951,7 @@ func TestCaseNamedAsTheParentOfAnotherIsKept(t *testing.T) {
 		"func BenchmarkA(b *testing.B) {\n\tb.Run(\"x\", works)\n\tb.Run(\"x/y\", works)\n}\n"
 	var log bytes.Buffer
 	s, v := comparePackageLogging(t, file, file, nil, &log)
-	want := map[caseName]string{{"p", "BenchmarkA/x"}: "missing, full set", {"p", "BenchmarkA/x/y"}: "compared, full set"}
+	want := map[caseName]string{{"p", "BenchmarkA/x"}: "cannot run alone, full set", {"p", "BenchmarkA/x/y"}: "compared, full set"}
 	if got := statesOf(s); !maps.Equal(got, want) {
 		t.Errorf("got %v\nwant %v", got, want)
 	}
@@ -960,6 +960,24 @@ func TestCaseNamedAsTheParentOfAnotherIsKept(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), "p BenchmarkA/x: calibration at base: the run reported 2 results") {
 		t.Errorf("the log does not say why A/x has no sample:\n%s", log.String())
+	}
+}
+
+// a run of A/x alone runs A/x/y too and may hold no result of A/x itself, which then says why it has no sample
+func TestCaseWithoutItsOwnResultBesideOneNamedUnderIt(t *testing.T) {
+	for _, c := range []struct{ alone, state string }{
+		{`b.Skip("not alone")`, stateSkipped},
+		{"b.Run(\"z\", works)\n\t\t\treturn", stateMissing},
+	} {
+		file := "package p\n\nimport (\n\t\"flag\"\n\t\"testing\"\n)\n\nvar sink int\n\n" +
+			"func works(b *testing.B) {\n\tfor b.Loop() {\n\t\tsink = Work(8)\n\t}\n}\n\n" +
+			"func BenchmarkA(b *testing.B) {\n\tb.Run(\"x\", func(b *testing.B) {\n" +
+			"\t\tif flag.Lookup(\"test.bench\").Value.String() != \".\" {\n\t\t\t" + c.alone + "\n\t\t}\n\t\tworks(b)\n\t})\n\tb.Run(\"x/y\", works)\n}\n"
+		s, v := comparePackage(t, file, file, nil)
+		want := map[caseName]string{{"p", "BenchmarkA/x"}: c.state + ", full set", {"p", "BenchmarkA/x/y"}: "compared, full set"}
+		if got := statesOf(s); !maps.Equal(got, want) || v.Verdict != verdictIncomplete {
+			t.Errorf("got %v and %s, want %v and %s", got, v.Verdict, want, verdictIncomplete)
+		}
 	}
 }
 
@@ -2237,6 +2255,7 @@ func TestUnreadableOutputIsMissingEvidence(t *testing.T) {
 		{goodResult, `echo '--- FAIL: BenchmarkX'`, stateFailedAtHead},
 		{goodResult, badResult + "\necho '--- FAIL: BenchmarkX'", stateFailedAtHead},
 		{goodResult, `printf 'BenchmarkX\t10\t100 ns/op\n'`, stateMissing},
+		{goodResult, goodResult + "\n" + goodResult, stateMissing},
 		{`if [ "$3" = -test.benchtime=10x ]; then printf 'BenchmarkX\t11\t100 ns/op\t0 allocs/op\n'; else ` + goodResult + `; fi`, goodResult, stateMissing},
 	} {
 		p := scriptedRuns(t, c.base, c.head)

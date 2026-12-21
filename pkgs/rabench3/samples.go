@@ -67,6 +67,7 @@ const (
 	stateFailedSame     = "failed with same binary"
 	stateMissing        = "missing"
 	stateMissingAtHead  = "missing at head"
+	stateNotAlone       = "cannot run alone"
 	stateSkipped        = "skipped"
 	stateFixtureChanged = "fixture changed"
 	stateNoTime         = "no time measured"
@@ -77,7 +78,7 @@ const (
 
 var states = map[string]bool{
 	stateCompared: true, stateSameBinary: true, stateNew: true, stateLeftOut: true, stateMissing: true,
-	stateMissingAtHead: true, stateSkipped: true, stateFixtureChanged: true, stateNoTime: true,
+	stateMissingAtHead: true, stateNotAlone: true, stateSkipped: true, stateFixtureChanged: true, stateNoTime: true,
 	stateFailedAtBase: true, stateFailedAtHead: true, stateFailedAtBoth: true, stateFailedSame: true,
 }
 
@@ -192,7 +193,7 @@ func (s *Samples) validate() error {
 			if pairs != s.SamplesPerArm {
 				return fmt.Errorf("%s %s is compared without %d samples a revision", c.Package, c.Name, s.SamplesPerArm)
 			}
-		case stateFailedAtBase, stateFailedAtHead, stateFailedAtBoth, stateSkipped, stateMissing, stateNoTime:
+		case stateFailedAtBase, stateFailedAtHead, stateFailedAtBoth, stateSkipped, stateMissing, stateNotAlone, stateNoTime:
 			if pairs == s.SamplesPerArm {
 				return fmt.Errorf("%s %s stopped with a full set of samples", c.Package, c.Name)
 			}
