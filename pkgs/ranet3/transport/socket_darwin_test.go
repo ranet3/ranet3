@@ -965,8 +965,8 @@ func TestDarwinReceiveRecordCarriesEachDatagramsSource(t *testing.T) {
 func TestDarwinPinNamesTheInterfaceHoldingItForIPv6Alone(t *testing.T) {
 	from := netip.MustParseAddrPort("198.51.100.1:4500")
 	const arrival, holder = 7, 9
-	bind := &darwinBind{selection: newTestSelection(holder), readHeld: func() (map[netip.Addr]int, error) {
-		return map[netip.Addr]int{netip.MustParseAddr("192.0.2.7"): holder, netip.MustParseAddr("2001:db8::7"): holder}, nil
+	bind := &darwinBind{selection: newTestSelection(holder), readHeld: func() (map[netip.Addr][]int, error) {
+		return map[netip.Addr][]int{netip.MustParseAddr("192.0.2.7"): {holder}, netip.MustParseAddr("2001:db8::7"): {holder}}, nil
 	}}
 	for _, test := range []struct {
 		reached string

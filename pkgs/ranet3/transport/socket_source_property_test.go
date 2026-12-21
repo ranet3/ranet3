@@ -53,7 +53,7 @@ func TestDarwinRepliesNameTheAddressTheRequestReached(t *testing.T) {
 		otherIndex := hegel.Draw(ht, hegel.Filter(pbt.Spanning(1, math.MaxUint16), func(i int) bool { return i != index }))
 		// holder is the interface holding reached, zero for none
 		holder := hegel.Draw(ht, pbt.Spanning(0, math.MaxUint16))
-		holding := &darwinBind{selection: newTestSelection(1), readHeld: func() (map[netip.Addr]int, error) { return map[netip.Addr]int{reached: holder}, nil }}
+		holding := &darwinBind{selection: newTestSelection(1), readHeld: func() (map[netip.Addr][]int, error) { return map[netip.Addr][]int{reached: {holder}}, nil }}
 		fragments := ipv6 && hegel.Draw(ht, hegel.Booleans())
 		socket := &darwinSocket{ipv6: ipv6}
 		arrived := func(at netip.Addr, on int) *darwinEndpoint {

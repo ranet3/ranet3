@@ -57,6 +57,8 @@ type darwinEndpoint struct {
 	// source is the pin, invalid where the kernel chooses, and index the interface it was reached on, zero but for an IPv6 link-local pin
 	source netip.Addr
 	index  int
+	// named is the interface the endpoint's Pair names, zero for none
+	named int
 	// control names source, and fragmentingControl names it beside fragmentControl, both immutable and nil without a source
 	control, fragmentingControl []byte
 	pinFallback
@@ -73,8 +75,10 @@ type darwinEndpoint struct {
 // an IPv6 one names that interface, so in6_selectsrc in bsd/netinet6/in6_src.c looks the route up scoped to it rather than with no scope,
 // which finds none where only the interface's own routes hold the peer, as on every uplink but the primary one
 type pinHolder struct {
-	generation                  uint64
-	index                       int
+	generation uint64
+	index      int
+	// ambiguous is whether another interface holds the pin too and a send on the shared socket cannot say which, as an IPv4 one names none
+	ambiguous                   bool
 	control, fragmentingControl []byte
 }
 
@@ -86,7 +90,7 @@ func (h *pinHolder) key() int64 {
 }
 
 // heldPin is how sends from address, which interface index holds, go under generation
-// an IPv4 one names no interface, for the reason replyEndpoint gives
+// an IPv4 one names no interface, for the reason pinnedEndpoint gives
 func heldPin(generation uint64, address netip.Addr, index int) *pinHolder {
 	named := index
 	if address.Is4() {
@@ -97,10 +101,10 @@ func heldPin(generation uint64, address netip.Addr, index int) *pinHolder {
 	return pin
 }
 
-// heldAddresses is how sends from each address of the host go, as one read under one Selection generation found them, immutable
+// heldAddresses is how sends from each address of the host go, by each interface that holds it in the order the host lists them, as one read under one Selection generation found them, immutable
 type heldAddresses struct {
 	generation uint64
-	pins       map[netip.Addr]*pinHolder
+	pins       map[netip.Addr][]*pinHolder
 }
 
 // selected is the interface a Selection named for one endpoint under one generation, zero for no route,
@@ -115,10 +119,21 @@ type selected struct {
 	fragmentingControl []byte
 }
 
-// pinnedEndpoint is addr answered from source, which a request reached on interface index, zero but for an IPv6 link-local source
+// pinnedEndpoint is addr answered from source, which a request reached on interface index
+// an IPv4 source names no interface, since udp_output in bsd/netinet/udp_usrreq.c takes a nonzero ipi_ifindex over both ipi_spec_dst and IP_BOUND_IF
+// an IPv6 link-local source keeps the interface it arrived on, which its zone needs, and pinned names the interface holding any other
 func pinnedEndpoint(addr netip.AddrPort, source netip.Addr, index int) *darwinEndpoint {
+	if !source.Is6() || !source.IsLinkLocalUnicast() {
+		index = 0
+	}
 	ep := &darwinEndpoint{addr: addr, source: source, index: index}
 	ep.control, ep.fragmentingControl = pinControls(source, index)
+	return ep
+}
+
+func (b *darwinBind) keep(p Pair) Endpoint {
+	ep := pinnedEndpoint(p.Remote, p.Local, p.Interface)
+	ep.kept, ep.named = true, p.Interface
 	return ep
 }
 
@@ -258,8 +273,8 @@ type darwinBind struct {
 	held atomic.Pointer[heldAddresses]
 	// reading holds one read of the host's addresses at a time, so the senders that found held stale take the one read
 	reading sync.Mutex
-	// readHeld reads the interface holding each address of the host, which a test counts or answers in place of darwin
-	readHeld func() (map[netip.Addr]int, error)
+	// readHeld reads the interfaces holding each address of the host, which a test counts or answers in place of darwin
+	readHeld func() (map[netip.Addr][]int, error)
 	// port is the listener's, which a socket connected to one peer binds too
 	port uint16
 	// prepare readies the listeners and each pair, and boundSource and routedInterface go without it, as the package doc gives
@@ -382,6 +397,8 @@ var icmpErrnos = []unix.Errno{unix.ECONNREFUSED, unix.EHOSTDOWN, unix.EHOSTUNREA
 
 // pairOf takes the local address and an IPv6 link-local source's interface from the pin, and otherwise leaves the address to the route
 // and takes the interface the selection names, so a changed selection is a changed pair
+// a pin whose Pair names an interface keeps that one whatever a read of the host's addresses answers, so its socket is bound to it or does not open,
+// and pinFor checks before each send that the interface holds the pin
 func (b *darwinBind) pairOf(endpoint Endpoint) pairKey {
 	return b.keyOf(endpoint.(*darwinEndpoint), true)
 }
@@ -396,6 +413,8 @@ func (b *darwinBind) sendKey(endpoint Endpoint) (pairKey, int) {
 func (b *darwinBind) keyOf(ep *darwinEndpoint, kept bool) pairKey {
 	k := pairKey{remote: ep.addr}
 	switch {
+	case ep.pin() != nil && ep.named != 0:
+		k.local, k.index = ep.source, ep.named
 	case ep.pin() != nil:
 		k.local, k.index = ep.source, b.pinned(ep).index
 	case b.selection != nil && kept:
@@ -459,7 +478,11 @@ type darwinPair struct {
 
 // transmit writes one packet a call to the peer the socket holds, as one darwin may fragment while ep's IPv6 sends fragment
 func (p *darwinPair) transmit(packets [][]byte, endpoint Endpoint) (int, bool, error) {
-	fragments := endpoint.(*darwinEndpoint).fragments.Load()
+	ep := endpoint.(*darwinEndpoint)
+	if _, err := p.bind.pinFor(ep); err != nil {
+		return 0, true, err
+	}
+	fragments := ep.fragments.Load()
 	return pastICMP(func(packets [][]byte) (int, error) {
 		for i, packet := range packets {
 			var err error
@@ -535,13 +558,22 @@ func (b *darwinBind) sendFrom(socket *darwinSocket, packet []byte, ep *darwinEnd
 	if ep.pin() == nil {
 		return b.sendSelected(socket, packet, ep)
 	}
-	pin := b.pinned(ep)
+	pin, err := b.pinFor(ep)
+	if err != nil {
+		return err
+	}
+	if pin.ambiguous && ep.named != 0 {
+		return fmt.Errorf("%w: other interfaces than %d hold %s too, and this socket names none", ErrSourceRefused, ep.named, ep.source)
+	}
 	control := ep.carried(pin.control, pin.fragmentingControl)
 	refused := b.writeNaming(socket, packet, ep, control, pin.key())
 	if refused == nil || !unpinnable(refused) {
 		return refused
 	}
-	err := b.sendSelected(socket, packet, ep)
+	if ep.kept {
+		return fmt.Errorf("%w: %v", ErrSourceRefused, refused)
+	}
+	err = b.sendSelected(socket, packet, ep)
 	// darwin refuses a datagram as too large only once it has routed it from the source it chose
 	if (err == nil || errors.Is(err, unix.EMSGSIZE)) && ep.unpin(refused) {
 		unpinned(b.events, ep, refused)
@@ -668,14 +700,16 @@ func (b *darwinBind) pinInterface(ep *darwinEndpoint) int {
 }
 
 // pinned is how sends from ep's pin go under the current Selection generation, found at the first ask of each, generation 0 on a hub with no selection
-// an IPv6 link-local pin's interface is the one its datagram arrived on, and any other's the one holding its address
+// an IPv6 link-local pin's interface is the one its datagram arrived on, and any other's the one holding its address, the one its Pair names or else the first the host lists
 // a read of the host's addresses that fails keys the send apart, which leaves the pin to the kernel's own check, and is not kept, so the next send reads them again
+// a pin whose Pair names an interface that does not hold it goes as one no interface holds, and pinFor refuses its sends
+// on a hub with no selection such a pin is looked up at each ask, since no generation tells when it moved
 func (b *darwinBind) pinned(ep *darwinEndpoint) *pinHolder {
 	var generation uint64
 	if b.selection != nil {
 		generation = b.selection.Generation()
 	}
-	if last := ep.holder.Load(); last != nil && last.generation == generation {
+	if last := ep.holder.Load(); last != nil && last.generation == generation && (ep.named == 0 || b.selection != nil) {
 		return last
 	}
 	if ep.index == 0 {
@@ -683,14 +717,26 @@ func (b *darwinBind) pinned(ep *darwinEndpoint) *pinHolder {
 		if err != nil {
 			return &pinHolder{generation: generation, control: ep.control, fragmentingControl: ep.fragmentingControl}
 		}
-		if pin := held.pins[ep.source]; pin != nil {
-			ep.holder.Store(pin)
-			return pin
+		for _, pin := range held.pins[ep.source] {
+			if ep.named == 0 || pin.index == ep.named {
+				ep.holder.Store(pin)
+				return pin
+			}
 		}
 	}
 	pin := &pinHolder{generation: generation, index: ep.index, control: ep.control, fragmentingControl: ep.fragmentingControl}
 	ep.holder.Store(pin)
 	return pin
+}
+
+// pinFor is pinned for one send, which goes by the pin it answers without another look, or an error where the interface ep's Pair names does not hold its source
+// darwin would send such a one by the interface that does, since an IPv4 pin names none
+func (b *darwinBind) pinFor(ep *darwinEndpoint) (*pinHolder, error) {
+	pin := b.pinned(ep)
+	if ep.named != 0 && pin.index != ep.named {
+		return nil, fmt.Errorf("%w: interface %d does not hold %s", ErrSourceRefused, ep.named, ep.source)
+	}
+	return pin, nil
 }
 
 // heldUnder is how sends from each address of the host go under generation, from one read of the host's addresses a generation,
@@ -715,9 +761,13 @@ func (b *darwinBind) heldUnder(generation uint64) (*heldAddresses, error) {
 	if err != nil {
 		return nil, err
 	}
-	held := &heldAddresses{generation: generation, pins: make(map[netip.Addr]*pinHolder, len(read))}
-	for address, index := range read {
-		held.pins[address] = heldPin(generation, address, index)
+	held := &heldAddresses{generation: generation, pins: make(map[netip.Addr][]*pinHolder, len(read))}
+	for address, indexes := range read {
+		for _, index := range indexes {
+			pin := heldPin(generation, address, index)
+			pin.ambiguous = address.Is4() && len(indexes) > 1
+			held.pins[address] = append(held.pins[address], pin)
+		}
 	}
 	b.held.Store(held)
 	return held, nil
@@ -745,15 +795,14 @@ func routedInterface(addr netip.AddrPort) (int, error) {
 		return 0, err
 	}
 	address := local.AddrPort().Addr().Unmap()
-	if index, ok := held[address]; ok {
-		return index, nil
+	if indexes := held[address]; len(indexes) != 0 {
+		return indexes[0], nil
 	}
 	return 0, fmt.Errorf("transport: no interface holds %s", address)
 }
 
-// readHeldAddresses is the interface holding each address of the host, from one dump of the interfaces' addresses,
-// the first one the dump lists where two hold an address
-func readHeldAddresses() (map[netip.Addr]int, error) {
+// readHeldAddresses is the interfaces holding each address of the host, from one dump of the interfaces' addresses and in its order
+func readHeldAddresses() (map[netip.Addr][]int, error) {
 	rib, err := route.FetchRIB(unix.AF_UNSPEC, route.RIBTypeInterface, 0)
 	if err != nil {
 		return nil, err
@@ -762,7 +811,7 @@ func readHeldAddresses() (map[netip.Addr]int, error) {
 	if err != nil {
 		return nil, err
 	}
-	held := make(map[netip.Addr]int)
+	held := make(map[netip.Addr][]int)
 	for _, message := range messages {
 		m, ok := message.(*route.InterfaceAddrMessage)
 		if !ok || len(m.Addrs) <= unix.RTAX_IFA {
@@ -777,8 +826,8 @@ func readHeldAddresses() (map[netip.Addr]int, error) {
 		default:
 			continue
 		}
-		if _, ok := held[address]; !ok {
-			held[address] = m.Index
+		if !slices.Contains(held[address], m.Index) {
+			held[address] = append(held[address], m.Index)
 		}
 	}
 	return held, nil
@@ -911,13 +960,7 @@ func (s *darwinSocket) replyEndpoint(from netip.AddrPort, control []byte) (*darw
 	if !ok {
 		return nil, errors.New("transport: a datagram arrived without its destination address")
 	}
-	source = source.Unmap()
-	// an IPv4 source names no interface, since udp_output in bsd/netinet/udp_usrreq.c takes a nonzero ipi_ifindex over both ipi_spec_dst and IP_BOUND_IF
-	// an IPv6 link-local source keeps the interface it arrived on, which its zone needs, and pinned names the interface holding any other
-	if !source.Is6() || !source.IsLinkLocalUnicast() {
-		index = 0
-	}
-	return pinnedEndpoint(from, source, index), nil
+	return pinnedEndpoint(from, source.Unmap(), index), nil
 }
 
 // openPacketBind takes the one socket this node's IKE and ESP share, whose

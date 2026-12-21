@@ -303,9 +303,9 @@ func TestDarwinHostAddressesAreReadOncePerGeneration(t *testing.T) {
 			l := overLoopback(t, family.network, family.loopback, selection)
 			source := netip.MustParseAddr(family.loopback)
 			holder, reads := loopback.Index, 0
-			l.bind.readHeld = func() (map[netip.Addr]int, error) {
+			l.bind.readHeld = func() (map[netip.Addr][]int, error) {
 				reads++
-				return map[netip.Addr]int{source: holder}, nil
+				return map[netip.Addr][]int{source: {holder}}, nil
 			}
 			pinned := pinnedEndpoint(l.to, source, 0)
 			l.send(t, pinned, "an answer", source)
@@ -385,12 +385,12 @@ var heldPeer, heldSource = netip.MustParseAddrPort("[2001:db8::1]:4500"), netip.
 func TestDarwinFailedReadOfTheHostAddressesIsReadAgain(t *testing.T) {
 	const holder = 7
 	reads := 0
-	bind := &darwinBind{selection: newTestSelection(holder), readHeld: func() (map[netip.Addr]int, error) {
+	bind := &darwinBind{selection: newTestSelection(holder), readHeld: func() (map[netip.Addr][]int, error) {
 		reads++
 		if reads == 1 {
 			return nil, errors.New("the dump failed")
 		}
-		return map[netip.Addr]int{heldSource: holder}, nil
+		return map[netip.Addr][]int{heldSource: {holder}}, nil
 	}}
 	ep := pinnedEndpoint(heldPeer, heldSource, 0)
 	if key := bind.pinned(ep).key(); key != unheldPin {
@@ -406,12 +406,12 @@ func TestDarwinFailedReadOfTheHostAddressesIsReadAgain(t *testing.T) {
 func TestDarwinSendersThatFindTheHostAddressesStaleTakeOneRead(t *testing.T) {
 	var reads atomic.Int64
 	inside, release := make(chan struct{}), make(chan struct{})
-	bind := &darwinBind{selection: newTestSelection(7), readHeld: func() (map[netip.Addr]int, error) {
+	bind := &darwinBind{selection: newTestSelection(7), readHeld: func() (map[netip.Addr][]int, error) {
 		if reads.Add(1) == 1 {
 			close(inside)
 			<-release
 		}
-		return map[netip.Addr]int{heldSource: 7}, nil
+		return map[netip.Addr][]int{heldSource: {7}}, nil
 	}}
 	first, second := make(chan *pinHolder), make(chan *pinHolder)
 	go func() { first <- bind.pinned(pinnedEndpoint(heldPeer, heldSource, 0)) }()
@@ -431,9 +431,9 @@ func TestDarwinSendersThatFindTheHostAddressesStaleTakeOneRead(t *testing.T) {
 // a hub with no selection reads the host's addresses at each fresh endpoint's first send, so a pin whose address moved is keyed on its new interface
 func TestDarwinHubWithNoSelectionReadsTheHostAddressesAtEachAsk(t *testing.T) {
 	holder, reads := 7, 0
-	bind := &darwinBind{readHeld: func() (map[netip.Addr]int, error) {
+	bind := &darwinBind{readHeld: func() (map[netip.Addr][]int, error) {
 		reads++
-		return map[netip.Addr]int{heldSource: holder}, nil
+		return map[netip.Addr][]int{heldSource: {holder}}, nil
 	}}
 	for _, moved := range []int{7, 8} {
 		holder = moved
