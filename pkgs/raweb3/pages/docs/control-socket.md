@@ -533,11 +533,18 @@ command's failure alone leaves the outcome open. See
 [A pending reload](reloading.md#a-pending-reload) for the pass waits, what can
 interrupt them and when another reload can start.
 
-The daemon clears the previous `reload` status just before reading the file. A
-refusal at the [initial checks](reloading.md#a-pending-reload) leaves the
-previous status intact. A reload that reads the file and finishes within its
-waits leaves no `Reload` row. See [debug events](development/debug.md#events)
-for when the daemon records a `daemon.reload` and the order of events.
+The daemon clears the previous `reload` status just before reading the file. It
+keeps the status of a reload that left the reconciler's table
+[apart from the served file](reloading.md#an-overlay-that-moves-under-captable),
+until a later reload ends that state, which takes the reconciler's confirmation
+and the readback of the filter's request behind it, where it needs one, or
+records a state of its own. A refusal at the
+[initial checks](reloading.md#a-pending-reload) leaves the previous status
+intact. A reload that reads the file and finishes within its waits leaves no
+`Reload` row of its own, unless it is refused and its
+[way back failed](reloading.md#prepublication-failures). See
+[debug events](development/debug.md#events) for when the daemon records a
+`daemon.reload` and the order of events.
 
 A pending reply omits `acted` and lists one entry in `missed`. Its `entry` is
 the file's path and its `reason` is
@@ -555,12 +562,13 @@ old configuration with both its sourced rules and its forward refusal filter
 missing. Then `kernel.sourced` can be absent or its `state` can read `failing`
 after a failed [restoration](routing.md#sourced-routing-on-linux).
 
-Status JSON includes `reload` once a reload outlasts either pass wait. When
-there is no such record, the member is absent, never `null`. The object holds
-the file in `path`, the request time in `since` and the state in `state`. Only
-`applied` and `refused` have `at`, the end time. Only `restoring` and `refused`
-have `error`, the refusal with any restoration errors received. The socket data
-and JSON preserve the path, state and error, including line breaks.
+Status JSON includes `reload` once a reload outlasts either pass wait, or is
+refused inside them with its way back failed. When there is no such record, the
+member is absent, never `null`. The object holds the file in `path`, the request
+time in `since` and the state in `state`. Only `applied` and `refused` have
+`at`, the end time. Only `restoring` and `refused` have `error`, the refusal
+with any restoration errors received. The socket data and JSON preserve the
+path, state and error, including line breaks.
 
 The `Reload` row and the JSON object show the last state the daemon recorded.
 Both can still show `pending` or `restoring` after the reconciler has answered,

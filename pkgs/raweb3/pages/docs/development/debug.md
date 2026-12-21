@@ -201,34 +201,38 @@ The duration flags take the
   at the first segment that does not resolve and the mesh's answer, and each
   family's steered default `installed`, on macOS in a family the mode covers as
   its zero-free cover, or `not installed`. Then, on Linux, the
-  [antispoof filter's](../antispoof.md) chains and sets: when its last pass read
-  them and whether it is ready, then each chain, `antispoof` with `overlay` and
-  `entry`, with their requested hooks and priorities, each desired rule or
-  `not held` where it is absent, and each drop row's packet and byte counters
-  read now. A desired row takes the first held rule matching its chain and
-  comment or label, and every remaining held rule is listed separately, with
-  unnamed rules shown as `a rule with no comment`. Each set shows the elements
-  the last pass asked for. On macOS with `overlay` written it prints the pf
-  anchor's instead, chain `antispoof` by its direction, `in`, with no priority
-  and each rule read now, wildcard exemptions expanded over matching interfaces
-  the filter does not treat as inside, and shortened labels matching desired
-  rules expanded to their full spellings, the carved table, then the daemon's
-  reference status and the main ruleset's call into `com.apple/*` as the last
-  pass read them, and every reference `pfctl -s References` lists now by pid and
-  process name, as [the antispoof filter](../antispoof.md#watching-it) shows.
-  Android and iOS with `overlay` written print
-  `Antispoof filter, not enforced on android` there, naming the platform. Then,
-  under `cap.exit.fallback = "none"`, the kill switch's chains and sets in
-  `inet ranet3` as `Fallback` with its three chains, their hooks and priority
-  and the switch's state, each line with packets and bytes on its counted
-  accepts and drops, and each named set with what a lookup in it finds, or
-  `not held` where the kernel holds none of its chains. On macOS it is
-  `Fallback, rejects on lo0, holding`, or another state of the switch, and each
-  of [the rejects](../routing.md#the-kill-switch-on-macos) `lo0` holds, with no
-  count. The dump and the chains are each read now through a socket of their
-  own, so an operator who sends a test packet reads the counters of that moment,
-  and neither the reconciler's socket nor the filter's serves a reader. A
-  platform with no policy rules says so. A rule carrying a selector the view
+  [antispoof filter's](../antispoof.md) chains and sets. The age in
+  `read ... ago` is the age of the last published pass statistics. A pass can
+  fail before reading the host. Readiness reports whether the filter verified
+  its rules and sets and can change before the pass publishes its statistics.
+  Each additional overlay shows where the filter was asked to keep its none
+  sets, even while verification is pending. The command then lists each chain,
+  `antispoof` with `overlay` and `entry`, with their requested hooks and
+  priorities, each desired rule or `not held` where it is absent, and each drop
+  row's packet and byte counters read now. A desired row takes the first held
+  rule matching its chain and comment or label, and every remaining held rule is
+  listed separately, with unnamed rules shown as `a rule with no comment`. Each
+  set shows the elements the last pass asked for. On macOS with `overlay`
+  written it prints the pf anchor's instead, chain `antispoof` by its direction,
+  `in`, with no priority and each rule read now, wildcard exemptions expanded
+  over matching interfaces the filter does not treat as inside, and shortened
+  labels matching desired rules expanded to their full spellings, the carved
+  table, then the daemon's reference status and the main ruleset's call into
+  `com.apple/*` as the last pass read them, and every reference
+  `pfctl -s References` lists now by pid and process name, as
+  [the antispoof filter](../antispoof.md#watching-it) shows. Android and iOS
+  with `overlay` written print `Antispoof filter, not enforced on android`
+  there, naming the platform. Then, under `cap.exit.fallback = "none"`, the kill
+  switch's chains and sets in `inet ranet3` as `Fallback` with its three chains,
+  their hooks and priority and the switch's state, each line with packets and
+  bytes on its counted accepts and drops, and each named set with what a lookup
+  in it finds, or `not held` where the kernel holds none of its chains. On macOS
+  it is `Fallback, rejects on lo0, holding`, or another state of the switch, and
+  each of [the rejects](../routing.md#the-kill-switch-on-macos) `lo0` holds,
+  with no count. The dump and the chains are each read now through a socket of
+  their own, so an operator who sends a test packet reads the counters of that
+  moment, and neither the reconciler's socket nor the filter's serves a reader.
+  A platform with no policy rules says so. A rule carrying a selector the view
   keeps no value of, `uidrange`, `ipproto`, `sport`, `dport`, `dscp`,
   `flowlabel` or `tun_id`, or carrying `suppress_ifgroup`, shows that name among
   its selectors.
@@ -691,6 +695,7 @@ connections to the reads.
 | `antispoof.conflict`                      | another node's prefix or a copy of an own range came to overlap an exemption                                                                                                                                                                                                                                                                                                                                                                                      |
 | `antispoof.held`                          | the route source held a learned route back, a hold in its place, as two passes in a row ended, or released it                                                                                                                                                                                                                                                                                                                                                     |
 | `antispoof.kept`                          | the sets left out the addresses of a route no learned entry asks for as two passes ended, or no longer left them out for it                                                                                                                                                                                                                                                                                                                                       |
+| `antispoof.toward`                        | a request changed the overlays the filter is asked to hold its none sets inside beside its own, as a reload moved the overlay around the reconciler's table or released it, recorded ahead of the pass that reads the request back                                                                                                                                                                                                                                |
 | `antispoof.pf`                            | on macOS, a pass took a new reference on pf where pf no longer listed the daemon's, turning pf back on where it was off                                                                                                                                                                                                                                                                                                                                           |
 | `discovery.changed`                       | discovery's enabled state or closed reason changed, as at `ranet3 down` and `ranet3 up` where `link.discover` is on, and at a reload that changes `link.discover` while the node is down                                                                                                                                                                                                                                                                          |
 | `discovery.learned`, `.expired`           | a live entry appeared or changed its address or port, or was removed by expiry, link change, trust change, disabling discovery or `ranet3 down`                                                                                                                                                                                                                                                                                                                   |
@@ -830,6 +835,7 @@ Each kind carries these attributes:
 | `antispoof.conflict`                          | `exemption`, `interface`, `prefix`, `own` (true for an own range), `carved` and `routed_via` where it is false, `router_id` (of the selected route, or of the offer where `own` is true)                                                                                                                   |
 | `antispoof.held`                              | `route` (the destination, then `from` and the source where it has one), `held` (true where held back, false at its release)                                                                                                                                                                                |
 | `antispoof.kept`                              | `route` (the route as the reconciler writes it), `kept` (true where its addresses are left out, false where the route keeps none out any more, in each case [the entry chain](../antispoof.md#the-entry-chain) gives)                                                                                      |
+| `antispoof.toward`                            | `overlays` (how many overlays the filter is asked to hold beside its own, 0 for its own alone), `toward` (the prefixes of each), of the request ahead of the pass that reads it back                                                                                                                       |
 | `antispoof.pf`                                | `token`, `pid`, of the reference the pass took, `pf_off` (true where pf was off, which the new reference turned back on, and false where another holder kept pf running, absent where `pfctl -s info` failed)                                                                                              |
 | `discovery.changed`                           | `enabled`, and `reason` when off                                                                                                                                                                                                                                                                           |
 | `discovery.learned`                           | `link`, `address`, `port`, with the node in `peer`                                                                                                                                                                                                                                                         |
