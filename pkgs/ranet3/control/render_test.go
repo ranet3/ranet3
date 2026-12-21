@@ -916,3 +916,24 @@ func TestEgressLineNamesTheWithheldPrefixes(t *testing.T) {
 		})
 	}
 }
+
+// a filter a reload left holding the none sets inside a second overlay is a
+// note under the table and a field in --json, and a filter on its own overlay
+// alone is neither
+func TestStatusNotesTheOverlaysTheFilterHoldsTheNoneSetsInside(t *testing.T) {
+	const note = "\nAntispoof: the filter was last asked to hold its none sets inside 2 overlays\n"
+	status := Status{Border: &BorderStatus{Ready: true, Overlay: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}}}
+	for _, toward := range [][][]netip.Prefix{nil, {{netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24")}}} {
+		status.Border.Toward = toward
+		var out strings.Builder
+		RenderStatus(&out, status)
+		body, err := json.Marshal(status.Border)
+		if err != nil {
+			t.Fatal(err)
+		}
+		field := strings.Contains(string(body), `"toward":[["198.51.100.0/24","203.0.113.0/24"]]`)
+		if noted := strings.Contains(out.String(), note); noted != (toward != nil) || field != (toward != nil) || strings.Contains(string(body), "toward") != field {
+			t.Errorf("a filter holding %v beside its overlay is noted %v and marshals as %s:\n%s", toward, noted, body, out.String())
+		}
+	}
+}
