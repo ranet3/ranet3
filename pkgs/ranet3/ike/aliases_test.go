@@ -180,7 +180,7 @@ func TestLongestAliasesFitAnIKEAuthRequestAtTheIPv4Floor(t *testing.T) {
 		{Type: PayloadSA, Body: EncodeSA([]Proposal{espProposal([]byte{0, 0, 0, 1})})},
 		{Type: PayloadTSi, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
 		{Type: PayloadTSr, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
-		{Type: PayloadV, Body: []byte(seenAddressVendor)},
+		{Type: PayloadV, Body: []byte(peerAddressVendor)},
 	}
 	out, err := (&ikeContext{suite: suite}).seal(key, Header{ExchangeType: IKE_AUTH, MessageID: 1}, inner)
 	if err != nil {
