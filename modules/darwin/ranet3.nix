@@ -79,9 +79,9 @@ in
         # telling the peers, which time them out. A session whose Delete waits
         # behind a lost request takes a stop or a down, and no other close, up
         # to 2 + 5 seconds, and a stop that had to wait for a verb 2 alone. A
-        # dial it cancels takes up to 2 more. The longest is 13, behind a reload
-        # that changes the antispoof filter, and the rest is the loops' and the
-        # routes'.
+        # dial it cancels takes up to 2 more. A reload under way adds 5 for each
+        # request it makes to the antispoof filter. The rest is the loops' and
+        # the routes'.
         ExitTimeOut = 30;
       };
     };
