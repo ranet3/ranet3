@@ -178,8 +178,16 @@ type Client struct {
 	// or restoration outcome. It blocks reloads. Up and reconciler enable
 	// can still succeed if they change no state.
 	pending *pendingReload
-	// lateReload is that reload as the status shows it, from its answer until the next reload starts
+	// lateReload is the reload the status shows: one from the end of its wait on, or one refused inside its wait whose way
+	// back failed. The next reload ends it as it starts, unless tableApart holds.
 	lateReload atomic.Pointer[control.ReloadStatus]
+	// tableApart says a reload left the reconciler's table apart from the one of the file the node serves, or the
+	// antispoof filter on the overlays of such a table: its way back failed or is unanswered, the reconciler could not
+	// restore from a table it refused, or the filter did not go back behind one it refused. While it holds, each reload
+	// hands the reconciler its table whatever its file changes and lateReload stays. A table the reconciler judges and
+	// accepts ends both once the filter has let go behind it: a reload's own, or the served file's where the reload hands
+	// that back. One handed back and accepted past the reload's wait ends neither. reloadMu guards it.
+	tableApart bool
 	// waitMu guards waitCut and yields. A request to interrupt a pass wait
 	// counts in yields until the caller acquires reloadMu.
 	waitMu  sync.Mutex
@@ -727,7 +735,6 @@ func (c *Client) moveMeshEgressLocked() {
 // command builds it, since it owns a table in the host's packet filter and
 // this owns the mesh.
 type borderFilter interface {
-	SetConfig(egress.Border) error
 	Apply(context.Context, egress.Border) error
 	Capability() egress.Border
 	Inside() []string
@@ -785,6 +792,9 @@ func (c *Client) borderSets(border *egress.Border) egress.BorderSets {
 		None:  kernel.NoneDestinations(classes, snapshot, overlay),
 	}
 	if border != nil {
+		for _, toward := range border.Toward {
+			sets.None = kernel.Without(sets.None, kernel.Without(sets.None, kernel.NoneDestinations(classes, snapshot, toward)))
+		}
 		network := c.networkState()
 		for _, family := range []kernel.NetworkFamily{network.IPv4, network.IPv6} {
 			for _, link := range family.Links {

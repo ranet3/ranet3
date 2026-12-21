@@ -31,12 +31,18 @@ type ecnSession struct {
 	remote *esp.OutboundSA
 }
 
-// ecnNode is a writable node with its hub and underlay closed and no network watch, which a status reads whole
-// a bubble's clock moves only while every goroutine in it waits on the bubble, which the readers of the hub's sockets, of darwin's
-// routing and kernel event sockets under the underlay's selection, and of the watch's never do
+// ecnNode is a writable node off its host's sockets, which a status reads whole
 func ecnNode(t *testing.T) *Client {
 	t.Helper()
 	c := writable(t)
+	offSockets(c)
+	return c
+}
+
+// offSockets leaves c, made in a bubble, with its hub and underlay closed and no network watch
+// a bubble's clock moves only while every goroutine in it waits on the bubble, which the readers of the hub's sockets, of darwin's
+// routing and kernel event sockets under the underlay's selection, and of the watch's never do
+func offSockets(c *Client) {
 	_ = c.hub.Close()
 	// the watch first, as Close does, so darwin's shared watcher closes with no reader left on it
 	if c.network != nil {
@@ -44,7 +50,6 @@ func ecnNode(t *testing.T) *Client {
 		c.network = nil
 	}
 	c.closeUnderlay()
-	return c
 }
 
 // espCounts is c's ESP counters as ranet3 status reads them, each checked against the metric that carries it, the dropped count against the sum of its causes and each cause against its own
