@@ -411,6 +411,14 @@ failure starts the [shutdown](#the-nixos-unit), the daemon marks the run as
 failed and exits 1 if the shutdown finishes. Where a stop came first, the
 failure does not replace its cause. A successful restart opens a new tun.
 
+A node that closed itself over
+[an antispoof readback failure](reloading.md#prepublication-failures) shuts down
+as for this failure and exits 1. A stop asked for behind either failure still
+releases the kill switch until the daemon has begun to stop for the failure. If
+every restart is refused, the operator removes the switch by hand as
+[routing](routing.md#the-kill-switch-on-linux) gives, on macOS as
+[its section](routing.md#the-kill-switch-on-macos) gives.
+
 The reconciler tries to withdraw its routes and rules. On Linux with `cap.table`
 it can leave [the down set](routing.md#the-overlay-while-a-node-is-down) and
 [sourced protection](routing.md#sourced-routing-on-linux) in place. The command

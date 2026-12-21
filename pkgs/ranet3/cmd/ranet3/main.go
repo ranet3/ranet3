@@ -616,6 +616,8 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 		// Run dials nothing where the stop began since the wait ended
 		if err := d.node.Run(meshCtx); err != nil {
 			fail("client", err)
+			// a node that stopped itself keeps the kill switch, unless a stop somebody asked for ended ctx before this
+			stop(kernel.ErrMeshFailed)
 		}
 	}
 	// Whichever side stopped first, stop the other. A start that never dialed

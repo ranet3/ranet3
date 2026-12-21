@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"runtime/pprof"
@@ -250,6 +251,36 @@ func watched(bus *atomic.Pointer[events.Bus]) stages {
 	s.node = func(cfg *config.Config, dir string, b *events.Bus) (*client.Client, error) {
 		bus.Store(b)
 		return client.New(cfg, dir, b)
+	}
+	return s
+}
+
+// daemonParts is the bus, the node, the reconciler and the antispoof filter of one start, kept as the start builds them
+type daemonParts struct {
+	bus    atomic.Pointer[events.Bus]
+	node   atomic.Pointer[client.Client]
+	routes atomic.Pointer[kernel.Reconciler]
+	border atomic.Pointer[kernelexit.BorderFilter]
+}
+
+// stages is watched with the parts the start builds kept in p
+func (p *daemonParts) stages() stages {
+	s := watched(&p.bus)
+	node, border := s.node, s.border
+	s.node = func(cfg *config.Config, dir string, b *events.Bus) (*client.Client, error) {
+		c, err := node(cfg, dir, b)
+		p.node.Store(c)
+		return c, err
+	}
+	s.border = func(cfg *egress.Border, rt egress.BorderRuntime) (*kernelexit.BorderFilter, error) {
+		f, err := border(cfg, rt)
+		p.border.Store(f)
+		return f, err
+	}
+	s.kernel = func(table kernel.Table, rt kernel.Runtime, src kernel.RouteSource) (*kernel.Reconciler, error) {
+		r, err := kernel.New(table, rt, src)
+		p.routes.Store(r)
+		return r, err
 	}
 	return s
 }
@@ -2345,6 +2376,278 @@ func TestDaemonStoppedForTheMeshsFailureLeavesTheAntispoofChains(t *testing.T) {
 		t.Errorf("the next start exited %d after SIGTERM", got)
 	}
 	leftNothing(t, f, was)
+}
+
+// holdFilterSet has another writer empty the antispoof filter's chains and make the filter's set owned4 again as one the filter
+// does not write, which a rule of the chain other then holds, so no write of the filter's reads back until heal deletes that
+// chain. The kill switch's chains stay as they were.
+func holdFilterSet() (heal func() error, err error) {
+	run := func(script string) error {
+		if out, err := exec.Command("nft", script).CombinedOutput(); err != nil {
+			return fmt.Errorf("nft %s: %w\n%s", script, err, out)
+		}
+		return nil
+	}
+	return func() error { return run(fmt.Sprintf("delete chain inet %s other", nftables.Table)) },
+		run(fmt.Sprintf("flush chain inet %[1]s %[2]s; flush chain inet %[1]s %[3]s; delete set inet %[1]s owned4; add set inet %[1]s owned4 { type ipv4_addr; }; "+
+			"add chain inet %[1]s other; add rule inet %[1]s other ip saddr @owned4 counter", nftables.Table, kernelexit.BorderChain, kernelexit.EntryChain))
+}
+
+// switchChains lists each chain of the kill switch in the table with the handle the kernel gave it, which a chain deleted and
+// made again does not keep
+func switchChains(t *testing.T) []string {
+	t.Helper()
+	listing, err := exec.Command("nft", "-a", "list", "table", "inet", nftables.Table).CombinedOutput()
+	if err != nil {
+		t.Errorf("list the table %s: %v\n%s", nftables.Table, err, listing)
+	}
+	return regexp.MustCompile(`chain (?:fallback|output|routed) \{ # handle \d+`).FindAllString(string(listing), -1)
+}
+
+// exempt is a cap.antispoof block for the end of leafCaps' cap, whose change a reload hands the antispoof filter alone
+const exempt = "  antispoof:\n    exempt: [203.0.113.192/26]\n"
+
+// A request of a reload that the antispoof filter took and its host did not read back stops the daemon with 1 and a line that
+// says why, whether or not cap.table moves with it, and the kill switch stays. While the host still reads nothing back each
+// start is refused with 1 and leaves the switch. The start after that takes the switch over, and its SIGTERM leaves nothing.
+func TestDaemonStoppedOnAnUnreadFilterRequestKeepsTheKillSwitch(t *testing.T) {
+	wide := strings.NewReplacer("overlay: [", "overlay: [198.51.100.0/24, ")
+	for _, test := range []struct {
+		name string
+		// starts makes the file the daemon starts on of the one it reloads
+		starts func(file string) string
+		// tables is how many the reload hands the reconciler. The fault comes with the first, or ahead of a reload that hands none
+		tables int
+		// refusal is the reconciler's answer to a table, none where it takes it
+		refusal error
+	}{
+		{name: "no table moving", starts: func(file string) string { return file + exempt }},
+		{name: "ahead of the table", starts: wide.Replace},
+		{name: "behind the table", tables: 1, starts: func(file string) string {
+			return strings.Replace(file, "addresses: [", "addresses: [203.0.113.11/32, ", 1) + exempt
+		}},
+		{name: "back behind a refused table", tables: 1, refusal: errors.New("kernel: retable refused"), starts: wide.Replace},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ownNamespace(t, func(t *testing.T) {
+				logged := warnLog(t)
+				f := writeDaemon(t, leafCaps)
+				file, err := os.ReadFile(f.opts.configPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				write := func(text string) {
+					t.Helper()
+					if err := os.WriteFile(f.opts.configPath, []byte(text), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				write(test.starts(string(file)))
+				was := before(t)
+				var parts daemonParts
+				code := admitted(t, f, parts.stages(), &parts.bus, kernel.FallbackHolding)
+				held := switchChains(t)
+				if len(held) != 3 {
+					t.Fatalf("the running daemon's kill switch holds the chains %q, want three", held)
+				}
+				var heal func() error
+				fault := func() {
+					var err error
+					if heal, err = holdFilterSet(); err != nil {
+						t.Error(err)
+					}
+				}
+				tables := 0
+				reconciler := client.ReconcilerOf(parts.routes.Load())
+				hand := reconciler.Table
+				reconciler.Table = func(table kernel.Table, overlay []schema.Prefix, announced []netip.Prefix) (<-chan error, error) {
+					if tables++; tables == test.tables {
+						fault()
+					}
+					if test.refusal != nil {
+						return nil, test.refusal
+					}
+					return hand(table, overlay, announced)
+				}
+				parts.node.Load().SetReconciler(reconciler)
+				if test.tables == 0 {
+					fault()
+				}
+				write(string(file))
+				signalSelf(t, syscall.SIGHUP)
+				if got := exited(t, code); got != 1 {
+					t.Errorf("the daemon whose filter request went unread exited %d, want 1", got)
+				}
+				failed := slices.Collect(strings.Lines(logged.String()))
+				failed = slices.DeleteFunc(failed, func(line string) bool {
+					return !strings.Contains(line, `level=ERROR msg="daemon part failed, so the exit status is 1" part=client `)
+				})
+				if len(failed) != 1 || !strings.Contains(failed[0], "config: antispoof readback failed, node stopped: ") || test.refusal != nil && !strings.Contains(failed[0], test.refusal.Error()) {
+					t.Errorf("the stop logged the node's failure as %q, want one line that names the unread request:\n%s", failed, logged.String())
+				}
+				if !strings.Contains(logged.String(), `level=WARN msg="kernel is leaving its kill switch after the mesh failed"`) {
+					t.Errorf("the stop logged no warning of the kill switch it leaves:\n%s", logged.String())
+				}
+				if got := switchChains(t); !slices.Equal(got, held) {
+					t.Errorf("the stop left the kill switch's chains %q, want %q kept", got, held)
+				}
+				if tables != test.tables || heal == nil {
+					t.Fatalf("the reload handed the reconciler %d tables, want %d", tables, test.tables)
+				}
+
+				var faulted atomic.Pointer[events.Bus]
+				logs := len(logged.String())
+				if got := exited(t, runAsync(f, watched(&faulted))); got != 1 || recorded(&faulted, "daemon.started") != 0 {
+					t.Errorf("a start while the fault stands exited %d after %d starts, want 1 and none", got, recorded(&faulted, "daemon.started"))
+				}
+				if text := logged.String()[logs:]; !strings.Contains(text, "level=ERROR") || !strings.Contains(text, "antispoof") {
+					t.Errorf("the refused start logged no error that names the antispoof filter:\n%s", text)
+				}
+				if got := switchChains(t); !slices.Equal(got, held) {
+					t.Errorf("the refused start left the kill switch's chains %q, want %q kept", got, held)
+				}
+
+				if err := heal(); err != nil {
+					t.Fatal(err)
+				}
+				var again atomic.Pointer[events.Bus]
+				code = admitted(t, f, watched(&again), &again, kernel.FallbackHolding)
+				if got := switchChains(t); !slices.Equal(got, held) {
+					t.Errorf("the next start runs the kill switch's chains %q, want %q taken over", got, held)
+				}
+				signalSelf(t, syscall.SIGTERM)
+				if got := exited(t, code); got != 0 {
+					t.Errorf("the next start exited %d after SIGTERM", got)
+				}
+				leftNothing(t, f, was)
+			})
+		})
+	}
+}
+
+// unreadFilter is the running antispoof filter whose host reads back no request a reload makes of it, answered once held returns
+type unreadFilter struct {
+	*kernelexit.BorderFilter
+	held func()
+}
+
+func (f unreadFilter) Apply(ctx context.Context, cfg egress.Border) error {
+	f.held()
+	return errors.Join(f.BorderFilter.Apply(ctx, cfg), errors.New("the host read nothing back"))
+}
+
+// heldLog runs held behind the first write that holds line
+type heldLog struct {
+	*lockedLog
+	line string
+	held func()
+}
+
+func (l heldLog) Write(p []byte) (int, error) {
+	n, err := l.lockedLog.Write(p)
+	if l.line != "" && strings.Contains(string(p), l.line) {
+		l.held()
+	}
+	return n, err
+}
+
+// A SIGTERM beside a filter request its host did not read back takes the kill switch as the stop somebody asked for, whichever
+// of the two came first, until the daemon has begun to stop for the failure, behind which the switch stays. The exit status is
+// 0 only where the signal came first.
+func TestDaemonAskedToStopBesideAnUnreadFilterRequest(t *testing.T) {
+	const (
+		request = "with the request outstanding"
+		running = "behind the failure, the client yet to return"
+		stop    = "behind the stop for the failure"
+	)
+	for _, test := range []struct {
+		held string
+		exit int
+		// stays says the switch outlives the daemon
+		stays bool
+	}{
+		{held: request},
+		{held: running, exit: 1},
+		{held: stop, exit: 1, stays: true},
+	} {
+		t.Run(test.held, func(t *testing.T) {
+			ownNamespace(t, func(t *testing.T) {
+				reached, release := make(chan struct{}), make(chan struct{})
+				var once sync.Once
+				hold := func() { once.Do(func() { close(reached); <-release }) }
+				logged := heldLog{lockedLog: &lockedLog{}, held: hold}
+				if test.held == stop {
+					logged.line = "kernel is leaving its kill switch after the mesh failed"
+				}
+				defer slog.SetDefault(slog.Default())
+				slog.SetDefault(slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn})))
+				f := writeDaemon(t, leafCaps)
+				file, err := os.ReadFile(f.opts.configPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				was := before(t)
+				var parts daemonParts
+				code := admitted(t, f, parts.stages(), &parts.bus, kernel.FallbackHolding)
+				chains := switchChains(t)
+				filter := unreadFilter{BorderFilter: parts.border.Load(), held: func() {}}
+				if test.held == request {
+					filter.held = hold
+				}
+				parts.node.Load().SetBorder(filter)
+				if test.held == running {
+					// the client returns once its reader of the network has, which waits here for the reconciler to take a change
+					reconciler := client.ReconcilerOf(parts.routes.Load())
+					reconciler.Network = func(kernel.NetworkChange) { hold() }
+					parts.node.Load().SetReconciler(reconciler)
+					persistentTUN(t, "other0")
+					if err := netnstest.BringUp("other0"); err != nil {
+						t.Fatal(err)
+					}
+					waitClosed(t, "a change of the network", reached)
+				}
+				if err := os.WriteFile(f.opts.configPath, append(file, exempt...), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				signalSelf(t, syscall.SIGHUP)
+				if test.held == running {
+					waitTill(t, "the failure", func() bool { return strings.Contains(logged.String(), "node stopped: the host read nothing back") })
+				} else {
+					waitClosed(t, test.held, reached)
+				}
+				signalSelf(t, syscall.SIGTERM)
+				if !test.stays {
+					waitTill(t, "the signal's withdrawal of the kill switch", func() bool { return len(switchChains(t)) == 0 })
+				}
+				close(release)
+				if got := exited(t, code); got != test.exit {
+					t.Errorf("the daemon exited %d, want %d:\n%s", got, test.exit, logged.String())
+				}
+				if test.stays {
+					if got := switchChains(t); len(got) != 3 || !slices.Equal(got, chains) {
+						t.Errorf("the stop left the kill switch's chains %q, want %q kept", got, chains)
+					}
+					var again atomic.Pointer[events.Bus]
+					code = admitted(t, f, watched(&again), &again, kernel.FallbackHolding)
+					signalSelf(t, syscall.SIGTERM)
+					if got := exited(t, code); got != 0 {
+						t.Errorf("the next start exited %d after SIGTERM", got)
+					}
+				}
+				leftNothing(t, f, was)
+			})
+		})
+	}
+}
+
+// waitClosed waits for reached to close, failing t after daemonSettle
+func waitClosed(t *testing.T, what string, reached <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-reached:
+	case <-time.After(daemonSettle):
+		t.Fatalf("%s did not come within %s", what, daemonSettle)
+	}
 }
 
 // A node with an exit over a tun made before its start, left persistent with its maker's descriptor closed as

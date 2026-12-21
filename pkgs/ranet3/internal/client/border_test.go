@@ -951,7 +951,8 @@ func TestReloadPutsTheFilterUnderTheServedFileAfterARefusedWayBack(t *testing.T)
 // filter take the new overlay alone, also where the reload found the filter on
 // both, one it refuses puts the policy before back, and one it could not
 // restore from asks nothing, as a stop that comes first does. A request the
-// host does not read back stops the node there as in a reload that waited.
+// host does not read back stops the node there as in a reload that waited, and
+// Run returns it unless the daemon's stop began first.
 func TestPendingReloadHoldsTheFilterOnBothOverlaysUntilItsAnswer(t *testing.T) {
 	before, after := overlayOf("192.0.2.0/24"), overlayOf("192.0.2.0/24", "198.51.100.0/24")
 	both := filterStep(before, after)
@@ -1019,6 +1020,8 @@ func TestPendingReloadHoldsTheFilterOnBothOverlaysUntilItsAnswer(t *testing.T) {
 		answer error
 		// unread is the filter's request from which the host reads nothing back, none where it is 0
 		unread int
+		// asked has the daemon's stop begin ahead of the answer
+		asked  bool
 		want   []string
 		state  string
 		toward int
@@ -1028,11 +1031,15 @@ func TestPendingReloadHoldsTheFilterOnBothOverlaysUntilItsAnswer(t *testing.T) {
 		"confirmed on a filter found on both":  {narrow: true, want: []string{filterStep(before)}, state: control.ReloadApplied},
 		"confirmed, the request behind unread": {unread: 2, want: []string{both, filterStep(after)}, state: control.ReloadRefused},
 		"refused, the request back unread":     {answer: refusal, unread: 2, want: []string{both, filterStep(before)}, state: control.ReloadRefused},
+		"confirmed, unread behind a stop":      {unread: 2, asked: true, want: []string{both, filterStep(after)}, state: control.ReloadRefused},
 	} {
 		t.Run(name, func(t *testing.T) {
 			held, filter := pending(t, test.narrow)
 			shows(t, held.c, control.ReloadPending, 1)
 			filter.unreadFrom(test.unread)
+			if test.asked {
+				held.c.MarkStopping()
+			}
 			answerReload(t, held.c, held.answer, test.answer)
 			attrs, left := nextReload(t, held.c, held.following)
 			if left {
@@ -1048,6 +1055,9 @@ func TestPendingReloadHoldsTheFilterOnBothOverlaysUntilItsAnswer(t *testing.T) {
 				held.refused(t, errUnread.Error())
 				if got := held.reconciler.handed(); got != 1 {
 					t.Errorf("the reconciler was handed %d tables, want the reload's alone behind an unread request", got)
+				}
+				if err := held.c.Run(t.Context()); errors.Is(err, errUnread) == test.asked || test.asked && err != nil {
+					t.Errorf("Run answered %v, want the unread request unless the stop was asked for ahead of it, here %t", err, test.asked)
 				}
 				return
 			}
@@ -1067,7 +1077,8 @@ func TestPendingReloadHoldsTheFilterOnBothOverlaysUntilItsAnswer(t *testing.T) {
 // reconciler is then never handed, after it, after a table the reconciler
 // refused, at either step back from a refused tun MTU, the last of which
 // asks for the very policy the reload began with, and at the request that
-// follows a table the reconciler could not restore from on that way back
+// follows a table the reconciler could not restore from on that way back.
+// Run returns it, for the daemon to exit by.
 func TestReloadStopsTheNodeOnAFilterRequestItsHostDidNotReadBack(t *testing.T) {
 	before, after := overlayOf("198.51.100.0/24"), overlayOf("198.51.100.0/24", "203.0.113.0/24")
 	both, moved := filterStep(before, after), tableStep(after)
@@ -1105,6 +1116,8 @@ func TestReloadStopsTheNodeOnAFilterRequestItsHostDidNotReadBack(t *testing.T) {
 			}
 			if c.ctx.Err() == nil {
 				t.Error("the node still serves under a filter request its host did not read back")
+			} else if err := c.Run(t.Context()); !errors.Is(err, errUnread) {
+				t.Errorf("Run answered %v, want the failure the daemon exits for", err)
 			}
 			if c.config() != old {
 				t.Error("the reload published the new file")
