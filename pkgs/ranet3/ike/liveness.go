@@ -1659,10 +1659,11 @@ func (s *Session) handleRequest(ctx *ikeContext, hdr *Header, cleartext, inner [
 		return response, err
 	}
 	if hdr.ExchangeType == INFORMATIONAL {
+		copied := copiedCookies(inner)
 		// RFC 7296 section 2.21.2: "In an IKE_AUTH exchange, or in the INFORMATIONAL exchange immediately following it (in case an error happened when processing a response to IKE_AUTH), the UNSUPPORTED_CRITICAL_PAYLOAD, INVALID_SYNTAX, and AUTHENTICATION_FAILED notifications are the only ones to cause the IKE SA to be deleted or not created, without a Delete payload."
 		if ctx.answeredAuth && hdr.MessageID == ctx.authMID+1 {
 			if notify, ok := authFailure(inner); ok {
-				response, err := s.response(ctx, hdr.MessageID, INFORMATIONAL, nil)
+				response, err := s.response(ctx, hdr.MessageID, INFORMATIONAL, copied)
 				if err != nil {
 					return nil, err
 				}
@@ -1683,9 +1684,11 @@ func (s *Session) handleRequest(ctx *ikeContext, hdr *Header, cleartext, inner [
 			}
 			d, err := DecodeDelete(p.Body)
 			if err != nil {
-				return s.refuseRequest(ctx, hdr.MessageID, INFORMATIONAL, err)
+				return s.refuseRequest(ctx, hdr.MessageID, INFORMATIONAL, err, copied...)
 			}
 			if d.Protocol == ProtoIKE {
+				// RFC 7296 section 1.4.1: "The response to a request that deletes the IKE SA is an empty INFORMATIONAL response."
+				// so this answer copies no COOKIE2
 				response, err := s.response(ctx, hdr.MessageID, INFORMATIONAL, nil)
 				if err != nil {
 					return nil, err
@@ -1704,7 +1707,7 @@ func (s *Session) handleRequest(ctx *ikeContext, hdr *Header, cleartext, inner [
 		}
 		// a message that deletes no Child SA, a liveness check and a question among them, is answered without the Child SA lock an install holds across its dataplane callback
 		if len(remoteSPIs) == 0 {
-			return s.response(ctx, hdr.MessageID, INFORMATIONAL, s.seenAnswer(inner, source))
+			return s.response(ctx, hdr.MessageID, INFORMATIONAL, append(s.seenAnswer(inner, source), copied...))
 		}
 		// RFC 7296 section 1.4.1: "Deleting an IKE SA implicitly closes any remaining Child SAs negotiated under it."
 		// a Child SA the dataplane refuses to close is left out of the answer, and the IKE SA's Delete that follows it closes every Child SA
@@ -1722,7 +1725,7 @@ func (s *Session) handleRequest(ctx *ikeContext, hdr *Header, cleartext, inner [
 		if len(responseSPIs) > 0 {
 			responsePayloads = []RawPayload{{Type: PayloadD, Body: EncodeDelete(Delete{Protocol: ProtoESP, SPIs: responseSPIs})}}
 		}
-		return s.response(ctx, hdr.MessageID, INFORMATIONAL, responsePayloads)
+		return s.response(ctx, hdr.MessageID, INFORMATIONAL, append(responsePayloads, copied...))
 	}
 	if hdr.ExchangeType == CREATE_CHILD_SA {
 		if sa := findType(inner, PayloadSA); sa != nil {
@@ -1739,11 +1742,11 @@ func (s *Session) handleRequest(ctx *ikeContext, hdr *Header, cleartext, inner [
 	return s.refuseRequest(ctx, hdr.MessageID, hdr.ExchangeType, fmt.Errorf("ike: unsupported exchange type %d", hdr.ExchangeType))
 }
 
-// refuseRequest answers a request with INVALID_SYNTAX, and the error it returns, why, ends the IKE SA
+// refuseRequest answers a request with INVALID_SYNTAX and copied, the COOKIE2 of an INFORMATIONAL one, and the error it returns, why, ends the IKE SA
 // RFC 7296 section 2.21.3: "If a peer parsing a request notices that it is badly formatted (after it has passed the message authentication code checks and window checks) and it returns an INVALID_SYNTAX notification, then this error notification is considered fatal in both peers, meaning that the IKE SA is deleted without needing an explicit Delete payload."
 // section 3.10.1 on INVALID_SYNTAX: "To aid debugging, more detailed error information should be written to a console or log."
-func (s *Session) refuseRequest(ctx *ikeContext, msgID uint32, exchange ExchangeType, why error) (*outbound, error) {
-	response, err := s.responseNotify(ctx, msgID, exchange, N_INVALID_SYNTAX)
+func (s *Session) refuseRequest(ctx *ikeContext, msgID uint32, exchange ExchangeType, why error, copied ...RawPayload) (*outbound, error) {
+	response, err := s.responseNotifyData(ctx, msgID, exchange, N_INVALID_SYNTAX, nil, copied...)
 	if err != nil {
 		return nil, err
 	}
@@ -1803,7 +1806,11 @@ func (s *Session) rejectUnsupportedCritical(ctx *ikeContext, hdr *Header, cleart
 	if !found {
 		return nil, false, nil
 	}
-	response, err := s.responseNotifyData(ctx, hdr.MessageID, hdr.ExchangeType, N_UNSUPPORTED_CRITICAL_PAYLOAD, []byte{byte(unsupported)})
+	var copied []RawPayload
+	if hdr.ExchangeType == INFORMATIONAL {
+		copied = copiedCookies(inner)
+	}
+	response, err := s.responseNotifyData(ctx, hdr.MessageID, hdr.ExchangeType, N_UNSUPPORTED_CRITICAL_PAYLOAD, []byte{byte(unsupported)}, copied...)
 	return response, true, err
 }
 
@@ -1838,8 +1845,8 @@ func (s *Session) responseNotify(ctx *ikeContext, msgID uint32, exchange Exchang
 	return s.responseNotifyData(ctx, msgID, exchange, notifyType, nil)
 }
 
-func (s *Session) responseNotifyData(ctx *ikeContext, msgID uint32, exchange ExchangeType, notifyType NotifyType, data []byte) (*outbound, error) {
-	return s.response(ctx, msgID, exchange, []RawPayload{{Type: PayloadN, Body: EncodeNotify(Notify{Type: notifyType, Data: data})}})
+func (s *Session) responseNotifyData(ctx *ikeContext, msgID uint32, exchange ExchangeType, notifyType NotifyType, data []byte, copied ...RawPayload) (*outbound, error) {
+	return s.response(ctx, msgID, exchange, append([]RawPayload{{Type: PayloadN, Body: EncodeNotify(Notify{Type: notifyType, Data: data})}}, copied...))
 }
 
 func (s *Session) responseNotifySA(ctx *ikeContext, msgID uint32, exchange ExchangeType, notifyType NotifyType, protocol ProtocolID, spi []byte) (*outbound, error) {
