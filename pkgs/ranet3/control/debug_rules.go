@@ -162,15 +162,20 @@ type BorderTable struct {
 	// every reference pf lists now, where the filter runs on pf
 	PF       *BorderPF       `json:"pf,omitempty"`
 	Enablers []BorderEnabler `json:"enablers,omitempty"`
-	// ReadAt is the last pass, whose readback Ready and Unready report, and
-	// ReadAgo how long before the answer it ran
-	ReadAt  time.Time     `json:"read_at,omitzero"`
-	ReadAgo Duration      `json:"read_ago"`
-	Ready   bool          `json:"ready"`
-	Unready string        `json:"unready,omitempty"`
-	Chains  []BorderChain `json:"chains"`
-	Sets    []BorderSet   `json:"sets"`
-	Err     string        `json:"err,omitempty"`
+	// ReadAt dates the last published pass statistics. ReadAgo is their
+	// age at the time of the answer. A pass can fail before reading the host.
+	ReadAt  time.Time `json:"read_at,omitzero"`
+	ReadAgo Duration  `json:"read_ago"`
+	Ready   bool      `json:"ready"`
+	Unready string    `json:"unready,omitempty"`
+	// Toward lists the additional overlays the filter was asked to keep
+	// its none sets inside. The request can precede the pass that checks it.
+	// Ready and Unready can change before that pass publishes statistics.
+	// Sets lists the elements requested by the pass dated by ReadAt.
+	Toward [][]netip.Prefix `json:"toward,omitempty"`
+	Chains []BorderChain    `json:"chains"`
+	Sets   []BorderSet      `json:"sets"`
+	Err    string           `json:"err,omitempty"`
 }
 
 // BorderEnabler is one reference pf lists, by the process that took it. pf
@@ -358,6 +363,9 @@ func renderBorder(w io.Writer, border *BorderTable) {
 	fmt.Fprintf(w, "\nAntispoof filter, %s, %s, %s\n", border.Where, read, state)
 	if border.Err != "" {
 		fmt.Fprintf(w, "  read now: %s\n", border.Err)
+	}
+	for _, toward := range border.Toward {
+		fmt.Fprintf(w, "  none sets last asked to be held inside this overlay as well: %s\n", prefixText(toward))
 	}
 	for _, chain := range border.Chains {
 		switch {

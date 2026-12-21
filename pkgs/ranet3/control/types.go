@@ -308,11 +308,12 @@ type Status struct {
 	Disabled []Subsystem `json:"disabled,omitempty"`
 	// Down is present while somebody has taken this node off the mesh
 	Down *Down `json:"down,omitempty"`
-	// Reload appears when a reload outlasts its wait for the reconciler and stays until the next reload starts.
+	// Reload is the reload the daemon keeps a record of past its answer, absent where it keeps none. It stays until the
+	// next reload starts.
 	Reload *ReloadStatus `json:"reload,omitempty"`
 }
 
-// ReloadStatus reports the last state the daemon recorded for a reload that outlasted its wait.
+// ReloadStatus reports the last state the daemon recorded for a reload it keeps a record of.
 type ReloadStatus struct {
 	// Path is the configuration file the reload read
 	Path string `json:"path"`
@@ -830,13 +831,18 @@ type BorderStatus struct {
 	// its drop of an IPv4-mapped source where it holds one
 	Inside  []string       `json:"inside"`
 	Overlay []netip.Prefix `json:"overlay"`
+	// Toward lists the additional overlays the filter was asked to keep
+	// its none sets inside. The request can precede the
+	// pass that checks it. Readiness can change before the pass publishes
+	// its statistics. A pass can fail before reading the host.
+	Toward [][]netip.Prefix `json:"toward,omitempty"`
 	// Carved is each carve-out the antispoof chain accepts from its own link
 	Carved []BorderCarveOut `json:"carved,omitempty"`
-	// Ready is whether the last pass read the filter back as written, and
-	// Unready why it did not
+	// Ready reports whether the filter verified its rules and sets.
+	// Unready gives the reason when verification failed.
 	Ready   bool   `json:"ready"`
 	Unready string `json:"unready,omitempty"`
-	// PassAt is zero until the first pass has run
+	// PassAt dates the last published pass statistics, zero until then
 	PassAt    time.Time   `json:"pass_at,omitzero"`
 	Installed int         `json:"installed"`
 	Dropped   BorderDrops `json:"dropped"`

@@ -92,6 +92,9 @@ func RenderStatus(w io.Writer, s Status) {
 	if s.Reload != nil && s.Reload.State != ReloadApplied {
 		fmt.Fprintln(w, "Reload: "+reloadNote(*s.Reload))
 	}
+	if s.Border != nil && len(s.Border.Toward) != 0 {
+		fmt.Fprintf(w, "Antispoof: the filter was last asked to hold its none sets inside %d overlays\n", len(s.Border.Toward)+1)
+	}
 	if omitted := len(s.BabelNeighborsDown) - statusNeighborNotes; omitted > 0 {
 		fmt.Fprintf(w, "Sessions: %d more Babel neighbors down (see status --json)\n", omitted)
 	}
