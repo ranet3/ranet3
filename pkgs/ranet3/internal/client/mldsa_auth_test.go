@@ -327,7 +327,7 @@ func TestReloadRefusesASigListWithoutAKeyAndAliasesPastTheBudget(t *testing.T) {
 		Local:  map[string]ike.LocalAlias{peer.String(): {KeyID: strings.Repeat("ab", 4096)}},
 	}
 	withSig(t, alpha, aliased, "required", "mldsa87")
-	if err := alpha.client.ReloadFrom(alpha.configPath); err == nil || !strings.Contains(err.Error(), "pass the 11383 octets an IKE_AUTH request carries at the IPv4 floor of 576") {
+	if err := alpha.client.ReloadFrom(alpha.configPath); err == nil || !strings.Contains(err.Error(), "pass the 11356 octets an IKE_AUTH request carries at the IPv4 floor of 576") {
 		t.Errorf("aliases past the budget of ML-DSA-87 reloaded with %v", err)
 	}
 	withSig(t, alpha, aliased, "preferred", "ed25519")

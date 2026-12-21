@@ -2442,7 +2442,7 @@ func TestSessionAnswersAMalformedCreateChildSAWithInvalidSyntax(t *testing.T) {
 			mux, _ := lifecycleMuxes(t)
 			ctx := testContext()
 			s := &Session{mux: mux, current: ctx, child: child}
-			raw, err := s.handleRequest(ctx, &Header{ExchangeType: CREATE_CHILD_SA, MessageID: 5}, nil, test.inner)
+			raw, err := s.handleRequest(ctx, &Header{ExchangeType: CREATE_CHILD_SA, MessageID: 5}, nil, test.inner, nil)
 			notify := answered(t, s, ctx, raw, err, test.want)
 			// section 2.25: "The SA that the initiator attempted to rekey is indicated by the SPI field in the Notify payload, which is copied from the SPI field in the REKEY_SA notification."
 			if test.want == N_CHILD_SA_NOT_FOUND && (notify.Protocol != ProtoAH || !bytes.Equal(notify.SPI, binary.BigEndian.AppendUint32(nil, child.RemoteSPI))) {
@@ -2467,7 +2467,7 @@ func TestSessionAnswersAMalformedCreateChildSAWithInvalidSyntax(t *testing.T) {
 			ctx := testContext()
 			ctx.suite.PRFID = PRF_HMAC_SHA2_384
 			s := &Session{mux: mux, current: ctx, child: child}
-			raw, err := s.handleRequest(ctx, &Header{ExchangeType: CREATE_CHILD_SA, MessageID: 5}, nil, replaced(replaced(ikeRekey, otherPRF), RawPayload{Type: PayloadNonce, Body: make([]byte, size)}))
+			raw, err := s.handleRequest(ctx, &Header{ExchangeType: CREATE_CHILD_SA, MessageID: 5}, nil, replaced(replaced(ikeRekey, otherPRF), RawPayload{Type: PayloadNonce, Body: make([]byte, size)}), nil)
 			answered(t, s, ctx, raw, err, N_INVALID_SYNTAX)
 		}))
 	}
@@ -3145,7 +3145,7 @@ func testInformationalDeletesEveryDesignatedChildSA(t *testing.T) {
 	response, err := s.handleRequest(ikeCtx, &Header{ExchangeType: INFORMATIONAL, MessageID: 4}, nil, []RawPayload{
 		{Type: PayloadD, Body: EncodeDelete(Delete{Protocol: ProtoESP, SPIs: [][]byte{spi(current.RemoteSPI), spi(0xdeadbeef)}})},
 		{Type: PayloadD, Body: EncodeDelete(Delete{Protocol: ProtoESP, SPIs: [][]byte{spi(retiring.RemoteSPI)}})},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3210,7 +3210,7 @@ func TestAuthenticationFailureEndsOnlyTheSAWhoseIKEAuthItFollows(t *testing.T) {
 			ikeCtx := testContext()
 			ikeCtx.responder, ikeCtx.answeredAuth, ikeCtx.authMID = true, test.answeredAuth, test.authMID
 			s := &Session{current: ikeCtx}
-			response, err := s.handleRequest(ikeCtx, &Header{ExchangeType: INFORMATIONAL, MessageID: test.messageID}, nil, test.inner)
+			response, err := s.handleRequest(ikeCtx, &Header{ExchangeType: INFORMATIONAL, MessageID: test.messageID}, nil, test.inner, nil)
 			if ended := err != nil; ended != test.ends {
 				t.Errorf("the session ended %v (%v), want %v", ended, err, test.ends)
 			}

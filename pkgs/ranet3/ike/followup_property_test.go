@@ -305,7 +305,7 @@ func testPeerChainsAreAnsweredAsTheModelOfTheChain(t *testing.T) {
 				ht.Fatalf("the session is current on an SA in %+v and retains the old one is %v, want the SA of %+v the peer's rekey made", now.suite, retained == old, entries[at])
 			}
 			header := Header{SPIInitiator: old.spiI, SPIResponder: old.spiR, ExchangeType: INFORMATIONAL}
-			if _, err := s.handleRequest(old, &header, nil, deleteIKEPayloads()); err != nil {
+			if _, err := s.handleRequest(old, &header, nil, deleteIKEPayloads(), nil); err != nil {
 				ht.Fatalf("the peer's Delete of the replaced SA ended the session: %v", err)
 			}
 			current = at
@@ -324,7 +324,7 @@ func testPeerChainsAreAnsweredAsTheModelOfTheChain(t *testing.T) {
 			if held {
 				header := Header{SPIInitiator: ctx.spiI, SPIResponder: ctx.spiR, ExchangeType: INFORMATIONAL}
 				deleted := Delete{Protocol: ProtoESP, SPIs: [][]byte{binary.BigEndian.AppendUint32(nil, s.retiringChild().RemoteSPI)}}
-				if _, err := s.handleRequest(ctx, &header, nil, []RawPayload{{Type: PayloadD, Body: EncodeDelete(deleted)}}); err != nil || s.retiringChild().LocalSPI != 0 {
+				if _, err := s.handleRequest(ctx, &header, nil, []RawPayload{{Type: PayloadD, Body: EncodeDelete(deleted)}}, nil); err != nil || s.retiringChild().LocalSPI != 0 {
 					ht.Fatalf("the peer's Delete of the replaced Child SA ended the session with %v or left it retiring", err)
 				}
 			}
@@ -399,7 +399,7 @@ func testPeerChainsAreAnsweredAsTheModelOfTheChain(t *testing.T) {
 				}
 			case 3:
 				header := Header{SPIInitiator: ctx.spiI, SPIResponder: ctx.spiR, ExchangeType: INFORMATIONAL}
-				raw, err := s.handleRequest(ctx, &header, nil, nil)
+				raw, err := s.handleRequest(ctx, &header, nil, nil, nil)
 				if err != nil || len(sealedAnswer(ht, ctx, raw.whole)) != 0 {
 					ht.Fatalf("an empty INFORMATIONAL drew an error %v or a payload", err)
 				}
@@ -447,7 +447,7 @@ func testPeerChainsAreAnsweredAsTheModelOfTheChain(t *testing.T) {
 				deleting := s.Child()
 				header := Header{SPIInitiator: ctx.spiI, SPIResponder: ctx.spiR, ExchangeType: INFORMATIONAL}
 				deleted := Delete{Protocol: ProtoESP, SPIs: [][]byte{binary.BigEndian.AppendUint32(nil, deleting.RemoteSPI)}}
-				raw, err := s.handleRequest(ctx, &header, nil, []RawPayload{{Type: PayloadD, Body: EncodeDelete(deleted)}})
+				raw, err := s.handleRequest(ctx, &header, nil, []RawPayload{{Type: PayloadD, Body: EncodeDelete(deleted)}}, nil)
 				if err != nil {
 					ht.Fatalf("the peer's Delete of the Child SA ended the session: %v", err)
 				}

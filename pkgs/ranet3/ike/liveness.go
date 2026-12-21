@@ -39,8 +39,25 @@ type localRequest struct {
 	result   chan requestResult
 	dpd      bool
 	teardown bool
+	// Only a matching response to a seen request can refresh the peer observation.
+	seen bool
+	// answered, where set, closes once Run took the authenticated response that ends the request, whatever it holds, and stays open where the request ends with no response
+	answered chan struct{}
+	// If set, wentOut receives the attempt's first handoff time when a datagram first succeeds locally.
+	wentOut func(time.Time)
+	// claimed, where set, runs once the request holds its Message ID and before its first send, which may block on the socket, and never where the request does not start
+	claimed func()
+	// The floor shortcut needs negotiated fragmentation and a sealed request that fits the family floor.
+	// The fallback can block on a path lookup before claimed runs.
+	floor bool
 	// lateFrom, where set, is when the peer may have dropped the state the request needs, so a send from then on may reach a peer without it
 	lateFrom time.Time
+}
+
+func (r *localRequest) handled() {
+	if r.answered != nil {
+		close(r.answered)
+	}
 }
 
 type requestResult struct {
@@ -67,6 +84,9 @@ type pendingRequest struct {
 	// growing at maxRetransmits, so it cannot also bound the exchange.
 	sent     int
 	firstOut time.Time
+	// retransmissions keep the session and hub generations read before the first successful send
+	seenGen uint64
+	hubGen  uint64
 	// lastSent marks the latest attempt before retransmit looks up the path or after a probe cuts the request again, even if the send fails locally
 	lastSent time.Time
 	deadline time.Time
@@ -948,6 +968,30 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			s.emit("ike.notify.invalid_spi", slog.String("spi", fmt.Sprintf("%08x", spi)))
 			pending = reported
 			continue
+		// Questions share the liveness hold and never queue behind an outstanding request.
+		// All callers share seenAskInterval measured from the last question's firstOut.
+		case ask := <-s.seenAsks:
+			if ask.late() {
+				ask.reply <- SeenAsk{NotAsked: SeenLate}
+				continue
+			}
+			if held := s.questionHeld(pending != nil, livenessHeld()); held != "" {
+				ask.reply <- SeenAsk{NotAsked: held}
+				continue
+			}
+			asked, err := s.startQuestion(func(started SeenAsk) { ask.reply <- started })
+			// the ask hears before Run ends, and the mux closes before Run unwinds, as on every other way Run ends on a spent Message ID space
+			// endNextSends then marks the session no longer served, and a teardown that finds it so takes the direct Delete onto a closed mux, sending nothing on a spent Message ID
+			if err != nil {
+				ask.reply <- SeenAsk{NotAsked: SeenEnded}
+				s.mux.Close()
+				if s.endedBy != nil {
+					return s.endedBy
+				}
+				return err
+			}
+			pending = asked
+			continue
 		case <-s.rechecks:
 			resuiteDue = true
 			continue
@@ -1142,7 +1186,7 @@ func (s *Session) probe(pending *pendingRequest, peerAlive bool) (*pendingReques
 		return pending, nil
 	}
 	pending.lastSent = time.Now()
-	err := sendEach(pending.beginSend(s.mux.SendIKE), pending.datagrams)
+	err := sendEach(pending.beginSend(s, s.mux.SendIKE), pending.datagrams)
 	s.counted(pending, true, true)
 	s.noteSend(err)
 	s.emit("ike.probe", slog.String("action", "cut again"), slog.Uint64("message_id", uint64(pending.msgID)))
@@ -1216,26 +1260,46 @@ func (s *Session) startRequest(req *localRequest) (*pendingRequest, error) {
 		flags = FlagInitiator
 	}
 	hdr := Header{SPIInitiator: context.spiI, SPIResponder: context.spiR, ExchangeType: req.exchange, Flags: flags, MessageID: msgID}
-	sent, err := s.sealRequest(context, hdr, req.inner)
+	seal := s.sealRequest
+	if req.floor {
+		seal = s.sealFloorRequest
+	}
+	sent, err := seal(context, hdr, req.inner)
 	if err != nil {
 		return nil, err
 	}
 	// the request owns its Message ID even when this send fails, which spends an attempt as an unanswered one does
 	pending := &pendingRequest{localRequest: *req, transmission: *sent, context: context, msgID: msgID}
 	context.nextLocalMID++
+	if req.claimed != nil {
+		req.claimed()
+	}
 	s.sendPending(pending)
 	return pending, nil
 }
 
-func (p *pendingRequest) beginSend(send func([]byte) error) func([]byte) error {
+func (p *pendingRequest) beginSend(s *Session, send func([]byte) error) func([]byte) error {
 	var sentAt time.Time
 	return func(datagram []byte) error {
+		first := p.firstOut.IsZero()
+		var seenGen, hubGen uint64
+		if first && p.seen {
+			s.seenMu.Lock()
+			seenGen, hubGen = s.seenGen, s.hub.Network()
+			s.seenMu.Unlock()
+		}
 		if sentAt.IsZero() {
 			sentAt = time.Now()
 		}
 		err := send(datagram)
-		if err == nil && p.firstOut.IsZero() {
+		if err == nil && first {
 			p.firstOut = sentAt
+			if p.seen {
+				p.seenGen, p.hubGen = seenGen, hubGen
+			}
+			if p.wentOut != nil {
+				p.wentOut(p.firstOut)
+			}
 		}
 		return err
 	}
@@ -1244,7 +1308,7 @@ func (p *pendingRequest) beginSend(send func([]byte) error) func([]byte) error {
 // sendPending counts one attempt against the budget whether or not it goes out
 func (s *Session) sendPending(pending *pendingRequest) {
 	pending.lastSent = time.Now()
-	again, err := s.retransmit(&pending.transmission, pending.beginSend(s.mux.SendIKE))
+	again, err := s.retransmit(&pending.transmission, pending.beginSend(s, s.mux.SendIKE))
 	s.counted(pending, again, true)
 	s.noteSend(err)
 }
@@ -1439,6 +1503,7 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 		// an answer's SA goes before its request ends, since the rekey waiting on that request releases the SA once it ends, and the SA would then not read as retained here
 		lives := s.retire(ctx, retiredFailed, failedSyntax)
 		if matching != nil {
+			matching.handled()
 			matching.result <- requestResult{err: fmt.Errorf("ike: malformed authenticated response: %w", err)}
 			*pending = nil
 		} else if response, _ := s.refuseRequest(ctx, hdr.MessageID, hdr.ExchangeType, err); response != nil {
@@ -1455,11 +1520,13 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 	}
 	if matching != nil {
 		if unsupported, found := firstUnsupportedCritical(outer.Payloads, inner); found {
+			matching.handled()
 			matching.result <- requestResult{err: fmt.Errorf("ike: response marks unsupported payload type %d critical", unsupported)}
 			*pending = nil
 			return true
 		}
 		if _, found := findNotify(inner, N_INVALID_SYNTAX); found {
+			matching.handled()
 			*pending = nil
 			s.endAtInvalidSyntax(ctx, matching, inner)
 			return true
@@ -1467,18 +1534,25 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 		// RFC 7296 section 2.4: "Receipt of a fresh cryptographically protected message on an IKE SA or any of its Child SAs ensures liveness of the IKE SA and all of its Child SAs."
 		// so a liveness check refused with any other error proves the peer is there and changes nothing, and the IKE SA a refused Delete ends is gone here all the same
 		// nothing reads the answers to these two requests of Run's own, so a refusal is told here
+		var refused error
 		if matching.dpd || matching.teardown {
-			if refused := refusal("INFORMATIONAL", inner); refused != nil && matching.dpd {
+			if refused = refusal("INFORMATIONAL", inner); refused != nil && matching.dpd {
 				slog.Warn("ike the peer refused a liveness check", "err", refused)
 			} else if refused != nil {
 				slog.Warn("ike the peer refused the Delete that ends the IKE SA", "err", refused)
 			}
 		}
+		// An unrecognized error notification fails the entire request (RFC 7296 section 3.10.1).
+		// A matching refusal completes the question without updating the observation.
+		if matching.seen && refused == nil {
+			s.noteSeen(matching, inner, source, arrived)
+		}
+		matching.handled()
 		matching.result <- requestResult{inner: inner, late: !matching.lateFrom.IsZero() && !matching.lastSent.Before(matching.lateFrom)}
 		*pending = nil
 		return true
 	}
-	response, err := s.handleRequest(ctx, hdr, outer.Payloads, inner)
+	response, err := s.handleRequest(ctx, hdr, outer.Payloads, inner, source)
 	if err != nil {
 		if response != nil {
 			s.answer(response, message.form, source)
@@ -1578,7 +1652,8 @@ func (s *Session) keptContext(ctx *ikeContext) bool {
 	return ctx.kept
 }
 
-func (s *Session) handleRequest(ctx *ikeContext, hdr *Header, cleartext, inner []RawPayload) (*outbound, error) {
+// source is where the datagram that carried the request came from, which an answer to a question in it names
+func (s *Session) handleRequest(ctx *ikeContext, hdr *Header, cleartext, inner []RawPayload, source transport.Endpoint) (*outbound, error) {
 	if response, rejected, err := s.rejectUnsupportedCritical(ctx, hdr, cleartext, inner); rejected {
 		return response, err
 	}
@@ -1626,9 +1701,9 @@ func (s *Session) handleRequest(ctx *ikeContext, hdr *Header, cleartext, inner [
 				remoteSPIs = append(remoteSPIs, binary.BigEndian.Uint32(spi))
 			}
 		}
-		// a message that deletes no Child SA, a liveness check among them, is answered without the Child SA lock an install holds across its dataplane callback
+		// a message that deletes no Child SA, a liveness check and a question among them, is answered without the Child SA lock an install holds across its dataplane callback
 		if len(remoteSPIs) == 0 {
-			return s.response(ctx, hdr.MessageID, INFORMATIONAL, nil)
+			return s.response(ctx, hdr.MessageID, INFORMATIONAL, s.seenAnswer(inner, source))
 		}
 		// RFC 7296 section 1.4.1: "Deleting an IKE SA implicitly closes any remaining Child SAs negotiated under it."
 		// a Child SA the dataplane refuses to close is left out of the answer, and the IKE SA's Delete that follows it closes every Child SA
