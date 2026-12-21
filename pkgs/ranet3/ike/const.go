@@ -210,6 +210,9 @@ const (
 	N_SUPPORTED_AUTH_METHODS NotifyType = 16443
 	// RFC 9370 section 2.2.4 of ADDITIONAL_KEY_EXCHANGE: "Its Notify Message Type value is 16441, and the Protocol ID and SPI Size are both set to 0."
 	N_ADDITIONAL_KEY_EXCHANGE NotifyType = 16441
+	// N_SEEN_ADDRESS is a status type of the private range in the IANA registry of IKEv2 Notify Message Status Types, 40960 to 65535, away from the range's start where other implementations number theirs
+	// only a peer whose IKE_AUTH carried seenAddressVendor is asked with it, and its meaning is read from such a peer alone
+	N_SEEN_ADDRESS NotifyType = 49152
 )
 
 // HashIdentity is RFC 8420's hash algorithm ID for the SIGNATURE_HASH_ALGORITHMS

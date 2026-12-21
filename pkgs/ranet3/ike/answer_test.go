@@ -334,11 +334,11 @@ func TestAnswerAfterPartialSend(t *testing.T) {
 				return nil
 			}
 			first := time.Now()
-			if err := sendEach(a.pending.beginSend(send), [][]byte{{1}, {2}}); err != refused {
+			if err := sendEach(a.pending.beginSend(a.s, send), [][]byte{{1}, {2}}); err != refused {
 				t.Fatalf("partial send returned %v", err)
 			}
 			time.Sleep(requestTimeout)
-			if err := a.pending.beginSend(send)([]byte{3}); err != nil {
+			if err := a.pending.beginSend(a.s, send)([]byte{3}); err != nil {
 				t.Fatal(err)
 			}
 			a.arrive(t, a.configured, a.answer(t, 0))

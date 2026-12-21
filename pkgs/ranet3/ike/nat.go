@@ -59,6 +59,12 @@ func natOf(payloads []RawPayload, spiI, spiR uint64, local netip.AddrPort) NAT {
 
 // NAT returns NATUnknown as soon as the hub counts a change
 func (s *Session) NAT() NAT {
+	s.seenMu.Lock()
+	defer s.seenMu.Unlock()
+	return s.natLocked()
+}
+
+func (s *Session) natLocked() NAT {
 	if s.natGen != s.hub.Network() {
 		return NATUnknown
 	}

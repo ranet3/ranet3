@@ -15,7 +15,7 @@ import (
 )
 
 // authRequestFits reports whether a peer reassembles, at room octets of IKE message for each datagram, the largest IKE_AUTH request this node sends with IDi and IDr data of the lengths given, an AUTH under algorithm and the SUPPORTED_AUTH_METHODS notification of methods
-// the request holds INITIAL_CONTACT and the default ESP offer of every cipher, the largest that cap.crypto lists make
+// the request holds INITIAL_CONTACT and the default ESP offer of every cipher, the largest that cap.crypto lists make, and the Vendor ID every request in fragments carries
 func authRequestFits(t *testing.T, room, presented, asked int, algorithm trust.DeviceAlgorithm, methods []trust.DeviceAlgorithm) bool {
 	t.Helper()
 	auth, err := BuildAuth(fixedKey(t, algorithm, 1), []byte("signed"))
@@ -38,6 +38,7 @@ func authRequestFits(t *testing.T, room, presented, asked int, algorithm trust.D
 		{Type: PayloadSA, Body: EncodeSA([]Proposal{espProposal([]byte{0, 0, 0, 1})})},
 		{Type: PayloadTSi, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
 		{Type: PayloadTSr, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
+		{Type: PayloadV, Body: []byte(seenAddressVendor)},
 	}
 	out, err := (&ikeContext{suite: suite}).seal(key, Header{ExchangeType: IKE_AUTH, MessageID: 1}, inner)
 	if err != nil {
@@ -126,22 +127,21 @@ func TestAuthBudgetRefusesAliasesTheLargestAuthLeavesNoRoomFor(t *testing.T) {
 		}
 	}
 	err := longest.CheckAuthBudget(sigLists(false, trust.MLDSA87), keys, true)
-	if want := "ike: auth.aliases present testorg/server:1 with 4096 octets of IDi data and ask it for 4096 of IDr data, which with the 4649-octet AUTH payload of mldsa87 and the 24-octet SUPPORTED_AUTH_METHODS notification pass the 11383 octets an IKE_AUTH request carries at the IPv4 floor of 576 within the reassembly limit of 16384"; err == nil || err.Error() != want {
+	if want := "ike: auth.aliases present testorg/server:1 with 4096 octets of IDi data and ask it for 4096 of IDr data, which with the 4649-octet AUTH payload of mldsa87 and the 24-octet SUPPORTED_AUTH_METHODS notification pass the 11356 octets an IKE_AUTH request carries at the IPv4 floor of 576 within the reassembly limit of 16384"; err == nil || err.Error() != want {
 		t.Errorf("the refusal reads %v, want %q", err, want)
 	}
-	// 11383 octets less the AUTH of mldsa87 and the 66-octet notification of all four sets leave 6668 of alias data
 	all := sigLists(false, trust.MLDSA87, trust.MLDSA65, trust.MLDSA44, trust.Ed25519)
-	for _, asked := range []int{3334, 3335} {
-		fits := authRequestFits(t, 576-20-8-NonESPMarkerLen, 3334, asked, trust.MLDSA87, all.Sig())
+	for _, asked := range []int{3320, 3321} {
+		fits := authRequestFits(t, 576-20-8-NonESPMarkerLen, 3321, asked, trust.MLDSA87, all.Sig())
 		edge := Aliases{
 			Remote: RemoteAliases{FQDN: map[string]identity.Identity{strings.Repeat("s", asked): server}},
-			Local:  map[string]LocalAlias{server.String(): {KeyID: strings.Repeat("ab", 3334)}},
+			Local:  map[string]LocalAlias{server.String(): {KeyID: strings.Repeat("ab", 3321)}},
 		}
 		err := edge.CheckAuthBudget(all, keys, true)
-		if (err == nil) != fits || fits != (asked == 3334) {
-			t.Errorf("aliases of 3334 and %d octets of data: the request is reassembled %v, and the budget refuses with %v", asked, fits, err)
+		if (err == nil) != fits || fits != (asked == 3320) {
+			t.Errorf("aliases of 3321 and %d octets of data: the request is reassembled %v, and the budget refuses with %v", asked, fits, err)
 		}
-		if want := "with 3334 octets of IDi data and ask it for 3335 of IDr data, which with the 4649-octet AUTH payload of mldsa87 and the 66-octet SUPPORTED_AUTH_METHODS notification pass the 11383 octets"; asked == 3335 && (err == nil || !strings.Contains(err.Error(), want)) {
+		if want := "with 3321 octets of IDi data and ask it for 3321 of IDr data, which with the 4649-octet AUTH payload of mldsa87 and the 66-octet SUPPORTED_AUTH_METHODS notification pass the 11356 octets"; asked == 3321 && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("the refusal reads %v, want it to hold %q", err, want)
 		}
 	}
