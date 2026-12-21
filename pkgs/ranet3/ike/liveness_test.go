@@ -1671,8 +1671,7 @@ func TestMessageIDExhaustionCannotWrap(t *testing.T) {
 			suite: suite, spiI: 1, spiR: 2, sker: make([]byte, 20),
 			nextPeerMID: maxMessageID,
 		}
-		moves := &recorder{}
-		s := &Session{mux: mux, current: ctx, events: moves.record}
+		s := &Session{mux: mux, current: ctx}
 		request, err := EncryptMessage(suite, ctx.sker, Header{
 			SPIInitiator: 1, SPIResponder: 2, ExchangeType: INFORMATIONAL,
 			MessageID: maxMessageID,
@@ -1690,8 +1689,8 @@ func TestMessageIDExhaustionCannotWrap(t *testing.T) {
 		if !mux.IsClosed() {
 			t.Fatal("IKE SA remained open at peer Message ID exhaustion")
 		}
-		if got := recordedMoves(moves); len(got) != 0 || mux.Endpoint().String() != configured {
-			t.Errorf("the closing request moved the session to %s and recorded the moves %q, want %s and none", mux.Endpoint(), got, configured)
+		if got := s.candidate; got != nil || mux.Endpoint().String() != configured {
+			t.Errorf("the closing request left the session sending to %s with %v to check, want %s and none", mux.Endpoint(), got, configured)
 		}
 	}))
 }
@@ -1800,18 +1799,24 @@ func testReplayedRequestDoesNotRefreshOrAdoptEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if s.candidate != nil {
+		t.Errorf("the replayed request named %s for a check", s.candidate.endpoint)
+	}
 	if !dispatchFrom(rebound, freshRequest) {
 		t.Fatal("fresh request from rebound endpoint was not reported as peer activity")
 	}
 	_ = readFrom(t, rebound)
+	if got, want := s.candidate, rebound.LocalAddr().String(); got == nil || got.endpoint.String() != want {
+		t.Errorf("the fresh request named %v for a check, want %s", got, want)
+	}
 	if err := mux.SendIKE([]byte("future")); err != nil {
 		t.Fatal(err)
 	}
-	if got := readFrom(t, rebound); string(got) != "future" {
-		t.Fatalf("packet after fresh request = %q, want rebound endpoint", got)
+	if got := readFrom(t, configured); string(got) != "future" {
+		t.Fatalf("packet after fresh request = %q, want configured endpoint", got)
 	}
-	if got, want := recordedMoves(moves), []string{movedTo(rebound, "request")}; !slices.Equal(got, want) {
-		t.Errorf("the session recorded the moves %q, want %q, the one a fresh request from a new endpoint made", got, want)
+	if got := recordedMoves(moves); len(got) != 0 {
+		t.Errorf("the session recorded the moves %q before it checked an address", got)
 	}
 }
 
@@ -1824,11 +1829,6 @@ func recordedMoves(r *recorder) []string {
 		}
 	}
 	return moves
-}
-
-// movedTo is the attributes of a move to peer that a packet of the kind made
-func movedTo(peer *transport.MemoryConn, packet string) string {
-	return "endpoint=" + peer.LocalAddr().String() + " packet=" + packet
 }
 
 // answeredSession is a session on the network in memory that sends to configured and asks its peer, who answers from wherever a test says
@@ -1916,27 +1916,8 @@ func readFrom(t *testing.T, peer *transport.MemoryConn) []byte {
 	return slices.Clone(buf[NonESPMarkerLen:n])
 }
 
-// RFC 7296 section 2.23: "SHOULD send all packets (including retransmission packets) to the IP address and port in the validated packet"
-// the authenticated answer to this end's own request is such a packet, and moves the session as a fresh request does
-func TestAnswerFromANewAddressMovesTheSession(t *testing.T) {
-	bubble.Run(testAnswerFromANewAddressMovesTheSession)(t)
-}
-
-func testAnswerFromANewAddressMovesTheSession(t *testing.T) {
-	a := newAnsweredSession(t)
-	rebound := listenPeer(t)
-	a.ask(t)
-	if !a.arrive(t, rebound, a.answer(t, a.pending.msgID)) || a.pending != nil {
-		t.Fatal("the answer to the liveness check was not taken")
-	}
-	a.sendsTo(t, rebound)
-	if got, want := recordedMoves(a.moves), []string{movedTo(rebound, "response")}; !slices.Equal(got, want) {
-		t.Errorf("the session recorded the moves %q, want %q", got, want)
-	}
-}
-
-// a retained or colliding IKE SA shares the session's mux with the current one, so the authenticated answer to this end's own request on it moves the session as one on the current IKE SA does
-func TestAnswerOnARetainedIKESAMovesTheSession(t *testing.T) {
+// a retained or colliding IKE SA shares the session's mux with the current one, and the authenticated answer to this end's own request on it is taken from anywhere and moves the session no more than one on the current IKE SA does
+func TestAnswerOnARetainedIKESAMovesNothing(t *testing.T) {
 	for name, retain := range map[string]func(*Session, *ikeContext){
 		"old":       func(s *Session, ctx *ikeContext) { s.old = ctx },
 		"collision": func(s *Session, ctx *ikeContext) { s.collision = ctx },
@@ -1955,9 +1936,9 @@ func TestAnswerOnARetainedIKESAMovesTheSession(t *testing.T) {
 			if !a.arrive(t, rebound, a.answer(t, a.pending.msgID)) || a.pending != nil {
 				t.Fatal("the answer on the retained IKE SA was not taken")
 			}
-			a.sendsTo(t, rebound)
-			if got, want := recordedMoves(a.moves), []string{movedTo(rebound, "response")}; !slices.Equal(got, want) {
-				t.Errorf("the session recorded the moves %q, want %q", got, want)
+			a.sendsTo(t, a.configured)
+			if got := recordedMoves(a.moves); len(got) != 0 || a.s.candidate != nil {
+				t.Errorf("the session recorded the moves %q and has %v to check, want none", got, a.s.candidate)
 			}
 		}))
 	}
@@ -1998,7 +1979,7 @@ func TestAnswerToNothingMovesNothing(t *testing.T) {
 	}
 }
 
-// a fragmented answer authenticates only whole, so it moves the session once it completes, to where the fragment that completed it came from
+// a fragmented answer authenticates only whole, so one to a check moves the session once it completes, where the fragment that completed it came from the address checked
 func TestFragmentedAnswerMovesOnceWhole(t *testing.T) {
 	bubble.Run(testFragmentedAnswerMovesOnceWhole)(t)
 }
@@ -2006,7 +1987,18 @@ func TestFragmentedAnswerMovesOnceWhole(t *testing.T) {
 func testFragmentedAnswerMovesOnceWhole(t *testing.T) {
 	a := newAnsweredSession(t)
 	between, rebound := listenPeer(t), listenPeer(t)
-	a.ask(t)
+	request, err := EncryptMessage(a.ctx.suite, a.ctx.sker, Header{SPIInitiator: a.ctx.spiI, SPIResponder: a.ctx.spiR, ExchangeType: INFORMATIONAL}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.arrive(t, rebound, request) {
+		t.Fatal("the request that names the new address was not taken")
+	}
+	readFrom(t, rebound)
+	if a.pending, err = a.s.startCheck(); err != nil {
+		t.Fatal(err)
+	}
+	readFrom(t, rebound)
 	cut := cutInto(t, a.ctx.suite, a.ctx.sker, a.answerHeader(a.pending.msgID), []RawPayload{bulkyStatus(2000)}, 839)
 	if len(cut) != 3 {
 		t.Fatalf("the answer went in %d fragments, want 3", len(cut))
@@ -2021,7 +2013,7 @@ func testFragmentedAnswerMovesOnceWhole(t *testing.T) {
 		t.Fatal("the last fragment did not complete the answer")
 	}
 	a.sendsTo(t, rebound)
-	if got, want := recordedMoves(a.moves), []string{movedTo(rebound, "response")}; !slices.Equal(got, want) {
+	if got, want := recordedMoves(a.moves), []string{"endpoint=" + rebound.LocalAddr().String() + " packet=check"}; !slices.Equal(got, want) {
 		t.Errorf("the session recorded the moves %q, want %q", got, want)
 	}
 }
@@ -2073,7 +2065,7 @@ func testRequestAheadOfTheWindowIsNotAcknowledged(t *testing.T) {
 	}
 }
 
-// a dialed session follows its peer to where a fresh request that passed its integrity check came from, RFC 7296 section 2.23,
+// a dialed session checks its peer where a fresh request that passed its integrity check came from and follows it there once it answered, RFC 7296 section 2.23,
 // and leaves by the kernel's choice of source rather than the address the request arrived on
 // linux holds all of 127.0.0.0/8 and chooses 127.0.0.1 to reach any of it, which tells the two apart
 // so it runs on loopback, whose endpoints keep the address a datagram arrived on where the network in memory keeps none
@@ -2113,6 +2105,7 @@ func TestDialedSessionFollowsItsPeerFromTheKernelsSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var pending *pendingRequest
 	arrive := func(raw []byte) bool {
 		t.Helper()
 		if _, err := moved.WriteToUDP(withNonESPMarker(raw), &net.UDPAddr{IP: arrival, Port: muxLoopback(mux).Port}); err != nil {
@@ -2122,14 +2115,12 @@ func TestDialedSessionFollowsItsPeerFromTheKernelsSource(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var pending *pendingRequest
 		return s.dispatch(received, source, &pending)
 	}
-	dialedTo := mux.Endpoint().String()
 	forged := append([]byte(nil), request...)
 	forged[len(forged)-1] ^= 1
-	if arrive(forged) || mux.Endpoint().String() != dialedTo {
-		t.Fatalf("a request that failed its integrity check moved the session to %s", mux.Endpoint())
+	if arrive(forged) || s.candidate != nil {
+		t.Fatalf("a request that failed its integrity check named %v for a check", s.candidate)
 	}
 	if !arrive(request) {
 		t.Fatal("a fresh request was not taken")
@@ -2148,6 +2139,20 @@ func TestDialedSessionFollowsItsPeerFromTheKernelsSource(t *testing.T) {
 	}
 	if _, from := read(); !from.IP.Equal(arrival) {
 		t.Errorf("the reply came from %s, want the address the request arrived on", from)
+	}
+	if pending, err = s.startCheck(); err != nil {
+		t.Fatal(err)
+	}
+	if _, from := read(); !from.IP.Equal(net.IPv4(127, 0, 0, 1)) {
+		t.Errorf("the check came from %s, want the kernel's choice of 127.0.0.1", from)
+	}
+	answer, err := EncryptMessage(ikeCtx.suite, ikeCtx.sker, Header{SPIInitiator: ikeCtx.spiI, SPIResponder: ikeCtx.spiR,
+		ExchangeType: INFORMATIONAL, Flags: FlagResponse, MessageID: pending.msgID}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !arrive(answer) {
+		t.Fatal("the answer to the check was not taken")
 	}
 	if err := mux.SendIKE([]byte("next")); err != nil {
 		t.Fatal(err)
@@ -4105,7 +4110,7 @@ func testSessionThatCannotSendEndsAfterItsBudget(t *testing.T) {
 	}
 }
 
-// an outage of replies is said once and ended by a reply that goes out
+// an outage of replies is said once and ended by a reply that goes out to the address the session sends its data to
 // a cached reply goes to the address a replay came from, so it neither adds to an outage nor ends one, and one that cannot go out ends nothing
 func TestFailedReplyKeepsTheSession(t *testing.T) { bubble.Run(testFailedReplyKeepsTheSession)(t) }
 
@@ -4124,7 +4129,8 @@ func testFailedReplyKeepsTheSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	// sends to it are refused as to an arrival address that went away
-	unreachable := unsendableMux(t).Endpoint()
+	unreachable, reachable := unsendableMux(t).Endpoint(), mux.Endpoint()
+	mux.AdoptEndpoint(unreachable)
 	request := func(id uint32) []byte {
 		t.Helper()
 		raw, err := EncryptMessage(ikeCtx.suite, ikeCtx.sker, Header{SPIInitiator: ikeCtx.spiI, SPIResponder: ikeCtx.spiR,
@@ -4174,7 +4180,7 @@ func testFailedReplyKeepsTheSession(t *testing.T) {
 	if s.dispatch(first, unreachable, &pending) || mux.IsClosed() || ikeCtx.lastPeer.answers != 1 {
 		t.Fatalf("a replay whose reply could not go out was taken as fresh or ended the session, after %d answers, want 1", ikeCtx.lastPeer.answers)
 	}
-	// the session's endpoint moved to the address the fresh request came from, so the peer's own replay draws the reply within the octets it sent
+	// the session sends to the address that refuses, so the peer's own replay draws the reply within the octets it sent
 	if fromPeer(first) {
 		t.Fatal("a replay was taken as fresh")
 	}
@@ -4182,8 +4188,18 @@ func testFailedReplyKeepsTheSession(t *testing.T) {
 	if !fromPeer(request(1)) {
 		t.Fatal("a fresh request from the peer was not taken")
 	}
+	outage("a reply that went out to another address", 1, 1, 1, 0)
+	mux.AdoptEndpoint(reachable)
+	if !fromPeer(request(2)) {
+		t.Fatal("a fresh request from the peer was not taken")
+	}
 	outage("a reply that went out", 0, 1, 1, 1)
-	if !s.dispatch(request(2), unreachable, &pending) {
+	if !s.dispatch(request(3), unreachable, &pending) {
+		t.Fatal("a fresh request was not taken")
+	}
+	outage("a reply another address refused", 0, 1, 1, 1)
+	mux.AdoptEndpoint(unreachable)
+	if !s.dispatch(request(4), unreachable, &pending) {
 		t.Fatal("a fresh request was not taken")
 	}
 	outage("a second outage", 1, 2, 2, 1)
