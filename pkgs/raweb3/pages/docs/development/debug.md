@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-15
+updated: 2026-12-21
 order: 30
 ---
 
@@ -625,7 +625,7 @@ connections to the reads.
 | Kind                                      | When                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `daemon.started`, `daemon.stopping`       | the node is up, and its shutdown has begun                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `daemon.reload`                           | the file and trust document were read again, with what applied or the error                                                                                                                                                                                                                                                                                                                                                                                       |
+| `daemon.reload`                           | a reload reported success, refusal or a wait for the reconciler, or the wait to put the previous `cap.table` back ended                                                                                                                                                                                                                                                                                                                                           |
 | `trust.accepted`, `trust.refused`         | a verified snapshot was published, or an offered snapshot was refused                                                                                                                                                                                                                                                                                                                                                                                             |
 | `trust.persistence_failed`                | a store update failed at a named stage, independently of whether membership changed                                                                                                                                                                                                                                                                                                                                                                               |
 | `trust.evidence`, `trust.evidence_failed` | [Conflict evidence](../trust.md#order-and-refusals) was saved, or its persistence failed                                                                                                                                                                                                                                                                                                                                                                          |
@@ -633,7 +633,7 @@ connections to the reads.
 | `daemon.memory`                           | a reload weighed the node's heap past what a given Go memory limit leaves the userspace exit                                                                                                                                                                                                                                                                                                                                                                      |
 | `node.down`, `node.up`                    | the node went off the mesh or came back, by a request or from its flag                                                                                                                                                                                                                                                                                                                                                                                            |
 | `responder.changed`                       | a reload turned `link.listen` on or off, with the answered sessions closed                                                                                                                                                                                                                                                                                                                                                                                        |
-| `control.verb`                            | a verb over the socket, under each session or dialer it acted on or missed                                                                                                                                                                                                                                                                                                                                                                                        |
+| `control.verb`                            | a verb reached the node over the socket, recorded under each session or dialer it acted on or missed, or once without a peer, as for `reload`                                                                                                                                                                                                                                                                                                                     |
 | `control.trace.started`, `.ended`         | a trace of the forwarding decision opened, and closed                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `dial.attempt`, `dial.failed`             | a dialer sent a handshake, or ended short of a session                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `dial.woken`                              | a dialer was set going before its delay, as `redial` does                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -645,7 +645,7 @@ connections to the reads.
 | `ike.id.resolved`                         | a handshake took the peer's ID as naming the endpoint it authenticated as                                                                                                                                                                                                                                                                                                                                                                                         |
 | `ike.session.established`, `.ended`       | a session started serving, and stopped                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `ike.session.resolved`                    | the preferred rule resolved 2 sessions for 1 path to 1                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `ike.session.revoked`                     | the trust in force refused a session's peer and closed it with a Delete                                                                                                                                                                                                                                                                                                                                                                                           |
+| `ike.session.revoked`                     | the trust in force refused a session's peer and the node tried to send a Delete as it closed the session                                                                                                                                                                                                                                                                                                                                                          |
 | `ike.rekey.started`, `.completed`         | a local rekey started, or installed its replacement SA                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `ike.rekey.failed`                        | the replacement SA could not be installed                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `ike.rekey.retire_failed`                 | the replacement Child SA was installed, but retiring the old SA failed, and `err` says how                                                                                                                                                                                                                                                                                                                                                                        |
@@ -671,8 +671,8 @@ connections to the reads.
 | `babel.seqno.requested`                   | a seqno request naming this node's own router id arrived                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `babel.seqno.raised`                      | this node's own seqno rose, at a start of the speaker or for a request                                                                                                                                                                                                                                                                                                                                                                                            |
 | `babel.state.unsaved`, `.unreadable`      | a seqno limit could not be saved, or the state file not read at start                                                                                                                                                                                                                                                                                                                                                                                             |
-| `kernel.pass`                             | a reconciler pass that took a reload, changed, skipped anew or failed                                                                                                                                                                                                                                                                                                                                                                                             |
-| `kernel.sourced`                          | a committed sourced answer, count, protection or failure state changed, or the keyed policy was withdrawn, with state, named, supported, pairs, rules and limited                                                                                                                                                                                                                                                                                                 |
+| `kernel.pass`                             | a reconciler pass took a reloaded table, added or removed routes, made another change, skipped a route anew or failed                                                                                                                                                                                                                                                                                                                                             |
+| `kernel.sourced`                          | a sourced status appeared, changed or was withdrawn. Changes include an answer or its protection, the counts, `limited`, the state or error and the filter's state, error or line count. A change to the filter's count of packets refused alone records none                                                                                                                                                                                                     |
 | `kernel.cover`                            | a family's zero-free cover went into the kernel or came out, on macOS                                                                                                                                                                                                                                                                                                                                                                                             |
 | `kernel.underlay`                         | a cut endpoint or a route scoped beneath the host's came or went, on macOS                                                                                                                                                                                                                                                                                                                                                                                        |
 | `kernel.taken`                            | a reconciler lookup became taken or not, or a taken one changed its answer, on macOS the overlay's alone                                                                                                                                                                                                                                                                                                                                                          |
@@ -760,13 +760,13 @@ Each kind carries these attributes:
 | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `daemon.started`                              | `version`, `config`                                                                                                                                                                                                                                                                                        |
 | `daemon.stopping`                             | none                                                                                                                                                                                                                                                                                                       |
-| `daemon.reload`                               | `path`, `applied`, `err`                                                                                                                                                                                                                                                                                   |
+| `daemon.reload`                               | `path`, with `applied` for changes named on success, `state` reading `pending` on [a pending reload](../reloading.md#a-pending-reload), or `err` on refusal, with `stage` and `tun_mtu` where they apply                                                                                                   |
 | `daemon.ttl`                                  | `ttl`, the TTL the answers keep, or `hop_limit`, the hop limit the exit's IPv6 replies keep, and `err`                                                                                                                                                                                                     |
 | `daemon.memory`                               | `limit`, Go's memory limit as given, `node`, the node's own heap as weighed, and `room`, what the limit leaves the node beside the exit's budget                                                                                                                                                           |
 | `node.down`                                   | `cause`, `since`, `closed`                                                                                                                                                                                                                                                                                 |
 | `node.up`                                     | `cause`                                                                                                                                                                                                                                                                                                    |
 | `responder.changed`                           | `listen`, `closed`                                                                                                                                                                                                                                                                                         |
-| `control.verb`                                | `verb`, `peer`, `uid`, `pid`, `err`, and `all` or `subsystem` for a verb that takes one                                                                                                                                                                                                                    |
+| `control.verb`                                | `verb`, `all` or `subsystem` for a verb that takes one, `peer` where named, `uid` and `pid` where the caller is known, `err` on failure or for a session missed                                                                                                                                            |
 | `control.trace.started`                       | `filter`, `rate`, `payload`, `uid`, `pid`                                                                                                                                                                                                                                                                  |
 | `control.trace.ended`                         | `reason`, `recorded`, `refused_rate`, `refused_queue`                                                                                                                                                                                                                                                      |
 | `dial.attempt`                                | `remote`                                                                                                                                                                                                                                                                                                   |
@@ -811,6 +811,7 @@ Each kind carries these attributes:
 | `babel.state.unsaved`                         | `limit`, `seqno`, `err`                                                                                                                                                                                                                                                                                    |
 | `babel.state.unreadable`                      | `file`, `err`                                                                                                                                                                                                                                                                                              |
 | `kernel.pass`                                 | `trigger`, `took`, `added`, `removed`, `skipped`, `installed`, on macOS `hold_pieces` and `holds_whole`, the pieces the pass's routes put in place of the holds it cut, a refused one among them, and the holds it left whole past what was left of [the budget](../design/limits.md#kernel-routes), `err` |
+| `kernel.sourced`                              | `state`, `named`, `supported`, `pairs`, `rules`, `limited` and `filter`, the filter's state (`held`, `absent`, `unknown` or empty). Withdrawal of the status gives `state=off`, all 4 counts 0, `limited=false` and no `filter`                                                                            |
 | `kernel.cover`                                | `family`, `installed`                                                                                                                                                                                                                                                                                      |
 | `kernel.underlay`                             | `cut` and `restored`, the addresses a pass began and stopped cutting out, `scoped` and `unscoped`, the routes it began and stopped scoping beneath the host's, `none` for none                                                                                                                             |
 | `kernel.taken`                                | `family`, `lookup` (`overlay` or `underlay`), `prefix` and `address` for an overlay lookup or `endpoint` with `source` and `interface` where the send carries them, `answer`, `taken`                                                                                                                      |
@@ -858,7 +859,7 @@ Each kind carries these attributes:
 and `antispoof.pass` only when the step failed, and on a `control.verb` under a
 session the verb missed it is the reason the answer gives. The `trigger` of a
 `kernel.pass` is `start`, `sweep`, `retry`, `grace`, `disable`, `enable`,
-`reload`, `network` when the network watch delivered a change, `underlay` on
+`reload`, `reload restore`, `network` on a change from the watch, `underlay` on
 macOS when the selection found the host's routes changed or the addresses the
 underlay sends to changed, as [when a pass runs](../routing.md#when-a-pass-runs)
 lists, `mesh` or `kernel`. The `trigger` of an `egress.pass` is `start`,
@@ -1105,31 +1106,130 @@ hold the IPv4 addresses that came and went. `ipv4_links_added` and
 `probed` counts the sessions asked to probe, and `woken` counts the dialers
 woken.
 
-A `daemon.reload` names in `applied` the capabilities the reload changed in
-place, and carries none when it changed only the trust document or the peers
-dialed. A `babel.config.applied` carries the `hello` and `update` intervals, the
+A `daemon.reload` names the configuration file in `path`. A socket request
+without a configured path records none. Neither does a reload refused because
+the node is stopping or another reload is outstanding. A refusal for lack of
+time to start records `path` and `err`. See [Reloading](../reloading.md) for
+what the daemon can apply and
+[A pending reload](../reloading.md#a-pending-reload) for the request checks.
+
+For a pending reload the node sets the status first, then emits the deferred
+`daemon.reload` before releasing the lock. The initial event names the file in
+`path` and reports `state=pending`. It carries neither `err` nor `applied`. Only
+this event carries `state`. For this request only a later successful completion
+can supply `applied`.
+
+If shutdown leaves the proposed table unjudged, the outcome records the stop in
+`err` without a `stage` or a `trust.refused` event for the stop. Both `err` and
+the refusal in status carry the same
+[stop reason and any accompanying errors](../reloading.md#a-pending-reload).
+
+On success, `applied` lists the blocks the reload changed in place, separated by
+commas without spaces. The names are `auth.aliases.local`,
+`auth.aliases.remote`, `cap.antispoof`, `cap.babel`, `cap.crypto.esp.cipher`,
+`cap.crypto.ike.cipher`, `cap.crypto.ike.kex`, `cap.crypto.ike.pq.kex`,
+`cap.crypto.ike.pq.sig`, `cap.crypto.ike.prf`, `cap.crypto.ike.sig`, `cap.exit`,
+`cap.route`, `cap.segment`, `cap.table`, `link.discover`, `link.listen`,
+`link.mtu` and `overlay`. A reload that changes only the trust document or the
+peers dialed omits `applied`.
+
+The reload compares the effective Babel settings and extra costs, the resolved
+crypto lists, the overlay prefixes in any order and the antispoof exemptions.
+For `cap.route` it compares the route block, including `announce`. For
+`cap.segment` and `cap.exit` it compares the normalized blocks, and for
+`link.mtu` the session MTU. It lists `cap.table` only for a change to the
+normalized block or the addresses it assigns, with `applied=cap.table` if that
+is the only change. Handing the reconciler the table for a change of overlay
+alone therefore leaves `cap.table` out. `cap.transit` is never listed, since a
+reload that would change it is refused.
+
+A failure to load the configuration or a step-1 refusal records `err` without a
+`trust.refused` or `trust.accepted` row event. Any trust events of the reload
+precede the `daemon.reload` that reports its outcome. A table change refused in
+the configuration checks has no `stage`. A failed handover of the new table or a
+negative judgment, early or late, gives `stage=retable`. A failure to apply the
+antispoof filter gives `stage=reborder` and a refused write of the tun's MTU
+`stage=tun mtu`. Only the last adds `tun_mtu`, and only where the MTU read back
+is positive. None of the 3 publishes the new membership or records
+`trust.accepted`. An error after publication leaves the accepted membership live
+and adds no prepublication stage.
+
+Where the node hands the previous table back, the refusal keeps `stage=reborder`
+or `stage=tun mtu`. Its `err` includes any error the node receives on handover
+or during the wait. If the wait ends without the daemon taking the answer and
+the node records `restoring`, `err` says the daemon has yet to record a result
+for the previous table. The status can start at `restoring` without a `pending`
+event.
+
+At the end of `restoring`, a `daemon.reload` carries `path`, `err` and
+`stage=retable back`. It keeps the original refusal even if restoration succeeds
+and adds any failure received or a stop without the answer. If shutdown has
+already marked the pending reload to end when the daemon would record
+`restoring`, the refusal itself reports the missing answer and no `retable back`
+follows.
+
+The node sets `restoring` before the event reporting a refusal with restoration
+outstanding. For a reload that outlasts either wait, it sets `applied` or
+`refused` after the last `daemon.reload`. See
+[shutdown](../service.md#the-nixos-unit) for when the event stream closes and
+[reload status](../control-socket.md#acting-on-a-running-node) for how the two
+text views fold line breaks in the path and refusal and how the socket and JSON
+preserve them.
+
+A `babel.config.applied` carries the `hello` and `update` intervals, the
 `quality`, the `rx` and `rtt_weight`, `rtt_min` and `rtt_max` cost and the
 switching `margin` the speaker now runs, and a `responder.changed` carries
-`listen` and, in `closed`, how many sessions this node had answered and closed
-with a Delete. A `kernel.pass` names what woke the reconciler in `trigger`, and
-the pass a reload causes reads `trigger=reload` and is recorded whether or not
-it moved anything. A reconciler stopped with `disable` runs its stopped pass
-when it takes a reload, which installs no running route or rule and reads
-`trigger=reload`, and the pass that installs the block once it is enabled again
-reads `trigger=enable`. The same holds for a reconciler `ranet3 down` stopped,
-until `ranet3 up`, whose stopped pass can also add rules of the down set, a
-reload's new pairs among them. Every other withdrawal such a stop runs records a
-`kernel.pass` only when it fails, and none records a `kernel.cover` or
-`kernel.underlay` for what it takes out. Such a stop records a `kernel.taken`
-with `taken=false` for each lookup the reconciler last found taken. The pass
-that puts the routes back records a `kernel.cover` or `kernel.underlay` only for
-what differs from the last pass before the stop.
+`listen` and, in `closed`, how many sessions this node had answered and closed.
+The node tries to send a Delete for each. The wait can end before it is sent.
 
-A step-1 refused reload records `daemon.reload` with its error, without
-fabricating a `trust.refused` or `trust.accepted` row event. A prepublication
-failure at `retable` or `reborder` gives that stage on `daemon.reload` and no
-accepted event. An error after publication leaves the accepted membership live
-and adds no prepublication stage.
+A `kernel.pass` names its `trigger`. A change to the overlay alone can wake a
+pass with `cap.table` set even if `applied` omits `cap.table`. An immediate
+refusal wakes none. A `daemon.reload` can report success before a pass runs or
+without a pass judging that table. See
+[sourced routing](../routing.md#sourced-routing-on-linux) for queued changes.
+
+A failed pass emits `kernel.pass` with `err`. Even without an error, a pass
+emits the event if it records a route addition or removal, marks a change,
+refuses a route anew or has the `reloaded` flag set. The reconciler sets
+`reloaded` when it takes a table, even if nothing moved. An offer alone does not
+set it.
+
+A wake for a reload sets `trigger=reload`. A pass can take the table on a retry
+with `trigger=retry`. Where the reconciler itself puts the previous table back,
+a running pass recorded for that work reads `trigger=reload restore`. A stopped
+restoration runs a withdrawal with no separate `kernel.pass`. A table handed
+back after `reborder` or `tun mtu` can wake another `reload` pass.
+
+[A pending reload](../reloading.md#a-pending-reload) describes when `up` and
+`enable` ask the reconciler to start. A wake to stop or start sets
+`trigger=disable` or `trigger=enable` as the reconciler finds itself disabled or
+enabled. A start withdrawn before the reconciler takes it gets no `enable` pass
+of its own. If the reconciler stays disabled, it can still run and record a
+stopped pass on that wake.
+
+A reconciler stopped with `disable` takes a reload in a stopped pass, which
+installs no running route or rule. Where `ranet3 down` stopped it, the pass can
+also add rules of the down set, a reload's new pairs among them.
+
+The reconciler records every stopped pass. The same conditions govern its
+`kernel.pass` event. A failed withdrawal in the stopped loop emits `kernel.pass`
+with `err`. The withdrawal's local count of deleted routes does not go into the
+pass's `removed` count. A successful withdrawal alone need not emit
+`kernel.pass`. The final withdrawal at shutdown runs outside the loop and
+records no pass.
+
+A withdrawal for `disable reconciler` or `down` records no `kernel.cover` or
+`kernel.underlay` for what it takes out. The stop records a `kernel.taken` with
+`taken=false` for each lookup the reconciler last found taken. The pass that
+puts the routes back records a `kernel.cover` or `kernel.underlay` only for what
+differs from the last pass before the stop.
+
+The pass that judges a table ends before confirmation. On confirmation the
+reconciler publishes the sourced status or withdraws it before answering the
+reload, which can still fail. Where the reconciler puts the previous table back,
+it discards the tentative answers. A `kernel.sourced` can then mark a change on
+restoration or a failure to restore. The event leaves out the answers, errors
+and filter line count, so 2 events can carry the same attributes.
 
 A `daemon.ttl` is recorded when a reload cannot read the host's default TTL,
 `net.ipv4.ip_default_ttl` on Linux or `net.inet.ip.ttl` on macOS. Its `ttl` is
@@ -1141,17 +1241,36 @@ starts and at each reload, and a read that fails records a `daemon.ttl` whose
 `hop_limit` is the hop limit the exit's IPv6 packets keep, 64 until a read
 succeeds.
 
-A `node.down` carries its `cause`, `request` for `ranet3 down` and `flag` for a
-daemon that found the flag when it started, and in `since` the moment the flag
-holds. One a request caused carries in `closed` how many sessions it closed with
-a Delete, and a `node.up` carries `cause=request`.
+A `node.down` carries `cause=request` when `ranet3 down` takes the node off the
+mesh and `cause=flag` when the daemon starts down. Its `since` gives the time in
+the flag. At startup, if the flag is empty or its timestamp is malformed,
+`since` gives the flag's modification time in UTC. Only a transition by request
+adds `closed`, the number of sessions closed. It says nothing about Delete
+delivery. A `node.up` carries `cause=request`. A repeated `down` or `up` records
+no move.
 
-A `control.verb` carries the caller's uid and pid, and in its `peer` attribute
-the peer as the verb named it, when it named one. The event's peer is the path
-of the session or dialer it was recorded under, which `--peer` takes by any name
-of that peer. A verb is recorded under each path its answer lists in `acted` or
-`missed`, and one that lists none, a refused one included, is recorded once
-without a peer.
+A failed flag write, check or repair puts `err` on `control.verb`. A directory
+sync warning goes to the log. The `down` command requests withdrawal only on a
+transition with a reconciler. For both `down` and `disable reconciler`, neither
+the command nor its `control.verb` reports a later withdrawal failure. Check the
+`Kernel:` note for the last pass's error and `ranet3 status --long` or
+`kernel.err` in status JSON for details.
+
+A `control.verb` carries the caller's uid and pid where known. Its `peer`
+attribute gives the peer as the caller named it, when it named one. The event's
+peer is the path of the session or dialer it was recorded under, which `--peer`
+takes by any name of that peer. A verb is recorded under each such path its
+answer lists in `acted` or `missed`, and one that lists none, a refused one
+included, is recorded once without a peer.
+
+A socket `reload` that reaches the running node records one `control.verb`
+without a peer. A synchronous refusal sets `err` even when it records no
+`daemon.reload`. A successful reply lists the file in `acted`. A pending reply
+lists it in `missed` even if the daemon has already applied or refused the
+reload by the time it records `control.verb`. Neither puts `err` on the event.
+The first `daemon.reload` for the request, where present, precedes the
+`control.verb`. A later one can come before or after it. A SIGHUP records no
+`control.verb`.
 
 A `control.trace.started` and a `control.trace.ended` record who read the
 packets the node handles. The first carries the trace's `filter` as one line,
