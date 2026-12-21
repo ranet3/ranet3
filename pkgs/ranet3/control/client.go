@@ -202,6 +202,11 @@ func call[T any](c *Client, path string, request Request) (T, error) {
 	if err != nil {
 		return out, err
 	}
+	return postVerb[T](c, path, body)
+}
+
+func postVerb[T any](c *Client, path string, body []byte) (T, error) {
+	var out T
 	ctx, cancel := context.WithTimeout(context.Background(), VerbTimeout)
 	defer cancel()
 	response, err := c.exchange(ctx, http.MethodPost, path, "application/json", bytes.NewReader(body))
