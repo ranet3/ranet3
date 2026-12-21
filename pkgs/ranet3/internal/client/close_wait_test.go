@@ -198,6 +198,8 @@ func quietSession(t testing.TB) *ike.Session {
 		_ = hub.Close()
 		running.Wait()
 	})
+	// the first request must be queued even if Serve has not been scheduled yet, since sending it again takes the bubble's clock
+	peerHub.Listen()
 	running.Go(func() { _ = responder.Serve(ctx, func(*ike.Session, ike.Accepted) {}) })
 	sess, err := ike.InitiateContext(ctx, ike.PeerConfig{
 		Local: local, LocalPrivateKeys: signers, Remote: remote, RemotePublicKeys: []trustdoc.DeviceVerifier{testVerifier(public)},
@@ -316,6 +318,8 @@ func cancelInAuth(t *testing.T, c *Client) {
 		_ = hub.Close()
 		peer.Wait()
 	})
+	// the first request must be queued even if Serve has not been scheduled yet, since sending it again takes the bubble's clock
+	peerHub.Listen()
 	peer.Go(func() { _ = responder.Serve(serving, func(*ike.Session, ike.Accepted) {}) })
 	go func() {
 		defer close(running.done)
@@ -340,6 +344,23 @@ func (u undecidedTrust) Keys(id identity.Identity) ([]trustdoc.DeviceVerifier, i
 	}
 	<-u.decide
 	return u.quietTrust.Keys(id)
+}
+
+func TestHandshakeTakesNoneOfTheBubblesClock(t *testing.T) {
+	// one P is where the first request most often comes before the responder's goroutine has run
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	for range 100 {
+		bubble.Run(func(t *testing.T) {
+			c := closingClient(t)
+			start := time.Now()
+			quietSession(t)
+			quiet := time.Since(start)
+			cancelInAuth(t, c)
+			if canceled := time.Since(start) - quiet; quiet != 0 || canceled != 0 {
+				t.Fatalf("the quiet session's handshake took %s and the canceled dial's %s of the bubble's clock, want none", quiet, canceled)
+			}
+		})(t)
+	}
 }
 
 // stopParked reports whether a BeginStop waits for the lock a verb holds
