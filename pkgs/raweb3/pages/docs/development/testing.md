@@ -5,7 +5,7 @@
 title: "Testing"
 description: "The unit and property tests, the fuzz targets, the root-only tests, the Nix checks and CI, the VM tests and the benchmarks."
 created: 2026-08-17
-updated: 2026-12-15
+updated: 2026-12-22
 order: 20
 ---
 
@@ -868,6 +868,27 @@ network namespace of their own:
 RANET3_EXIT_BENCH=1 unshare -rn go test ./internal/egress/userspace -run '^TestBench' -timeout 0
 ```
 
+In `transport`, `BenchmarkHubReceivesGRO` sends 64 datagrams per operation over
+loopback. The sender waits if the next send would leave more than 4,096
+datagrams outstanding. It resumes only when the drain has counted enough
+datagrams to make room for the whole send. If 5 seconds pass without a batch
+while the sender waits, the benchmark fails and reports the stall and the
+numbers sent, received and dropped by the hub. Both `ns/op` and `MB/s` cover the
+send loop, including its waits.
+
+After the last send, the drain waits until its count reaches the number sent or
+5 seconds pass without another batch. If a full window remains outstanding when
+that wait expires, the benchmark fails with the same stall report. Receives can
+overlap sends. The final drain wait falls outside `ns/op` and `MB/s`. The rate
+in `datagrams/s` divides the number received by the elapsed time through the end
+of the drain.
+
+Even with less than a window outstanding, the benchmark fails if the hub records
+a drop or the drain detects a stopped receiver. A zero batch count, including
+one read from a closed channel, signals a stopped receiver. If the final drain
+times out with a partial window outstanding and no recorded drop, the benchmark
+reports the number still missing as `lost-datagrams` without failing.
+
 ### Comparison of two commits
 
 `pkgs/ranet3-benchmarks` builds the test binary of each package of `pkgs/ranet3`
@@ -896,43 +917,121 @@ change of a dependency or of the build alone runs the small set, and the summary
 names each package whose test binary changed and of which no other case ran.
 `-set full` runs every case. Neither `-set pr` nor `-set full` times the
 benchmarks `rootOnly` names, which need root in a network namespace of their own
-and time the kernel's path. Their one run at each commit still counts, so one
-that fails or is missing there reads so.
+and time the kernel's path. A failure or a missing case in the initial run still
+counts, even when the head skips a case that needs root as expected. A run of
+the small set also runs the benchmarks above and below its cases. A failure
+there that no failed case under it accounts for becomes a case of its own.
 
 Each run of a binary is a process of its own, with GOMAXPROCS 1 for the small
-and `pr` sets and the host's CPU count for the full set. A case first runs once
-at the base for 200 milliseconds, and its 10 samples of each commit then run at
-the iteration count that run reached, in pairs that alternate which commit goes
-first. A case is not timed where its binary and its package's `testdata` are the
-same at both commits, nor where its fixture changed. The fixture of a package's
-benchmarks is every test file of the package that the build for `linux` on
-`amd64` takes, byte for byte and by name, its `testdata`, the files its test
-files embed, and every package of the module whose own files import `testing`
-that its test files import, or that such a package imports, whole with the files
-it embeds. So a change to any test file of a package, a unit test that no
-benchmark runs included, leaves every benchmark of the package untimed. Files a
-benchmark reads as it runs from outside its `testdata` and its embeds are not in
-the fixture.
+and `pr` sets and the host's CPU count for the full set. The driver discovers
+cases with one iteration per case at each commit. When the binary and the
+package's `testdata` are identical, it runs only the base. A failure there warns
+and names both revisions.
 
-The verdict comes from the samples alone. A comparison that holds no case is
-`incomplete`, and any other gets the first row that applies:
+The driver groups cases by the paths it sees in each original discovery run. A
+case under `x/` belongs to `x` if it follows the start of `x` and finishes
+before `x` ends, starts again or a case outside the group starts or ends. A
+narrower run cannot undo a break or supply a missing start. Without a break, the
+driver cannot tell whether `x` ran `y` then `z`, or ran only `y` before a
+sibling named `x/z` ran.
 
-| Verdict      | When                                                                                                                                                                                                                         | Exit status |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| `fail`       | a sample of the head allocates where none of the base does, or a case fails at the head and not at the base                                                                                                                  | 1           |
-| `incomplete` | a case is missing, missing at the head, skipped, has a changed fixture, takes a time too short to read, or fails at the base, whether or not it fails at the head too                                                        | 2           |
-| `warning`    | a case's median time is at least 5% slower and benchstat finds it significant at 0.05 divided by the cases compared, or the lower quartile of the head's allocations per operation is above the upper quartile of the base's | 0           |
-| `pass`       | none of the above                                                                                                                                                                                                            | 0           |
+A failing child can account for a parent's failure, even when only failure lines
+appear. The driver counts a separate failure of the parent only when the output
+distinguishes it. A parent that also calls `Fail` without changing those lines
+looks the same as one that only reports its child's failure.
 
-The exit status is 3 where the run reaches no verdict. Each package's binary
-first runs its cases once at each commit, to learn which it holds. Where that
-run ends in an error none of its benchmarks reports, also after the last result,
-every case of the package fails. A run that times one case and ends in an error
-fails that case alone. A run whose output a process the binary left running
-holds open 5 seconds past the binary's end ends in an error too. The results
-directory holds `samples.json`, every sample with the commits, the toolchains
-and the host, `verdict.json` and `summary.md`. A run of a binary that fails
-writes the last 12 lines of its output to the driver's standard error.
+For a group that failed independently at the base to match one that passed at
+the head, both discovery runs must show the group's start and at least one
+member in common. If the base failed or crashed in the group before any member
+ran, the group's start and a member at the head are enough. A skip of the same
+child in both counts when `rootOnly` names its top-level benchmark. A parent's
+skip does not show that an unseen child ran. The driver never times a group that
+needs root.
+
+For a comparison the driver calibrates the base for 200 milliseconds. Its 10
+samples of each commit then run at the iteration count that run reached, in
+pairs that alternate which commit goes first. A new case, a case marked
+`fixture changed` or a selected case that failed discovery at the base still
+gets one run at the head for 200 milliseconds if it passed discovery there with
+a result of its own and needs no root. A failure in that run fails the
+comparison.
+
+When a group failed independently at the base and the matching group at the head
+needs no root and has no result of its own, the driver checks the group in one
+extra run at the head. It runs together the cases that the original selection
+measured in that group at the head, new ones included, for the calibration time
+apiece. The whole run has 5 minutes. It adds no sample and leaves each case's
+own checks and verdict in place.
+
+A failure in the joint run, a nonzero exit or a timeout counts as failure at
+both commits, even if every case passes alone. To warn of failure at the base
+alone, the driver needs exactly one valid result per selected member, with
+positive `ns/op` and an `allocs/op` value, and no other results. If membership
+is unclear, the driver cannot select just those cases, a case skips unexpectedly
+or the output is incomplete or unreadable, the comparison is `incomplete` unless
+a failure takes precedence.
+
+The fixture of a package's benchmarks is every test file of the package that the
+build for `linux` on `amd64` takes, byte for byte and by name, its `testdata`,
+the files its test files embed, and every package of the module whose own files
+import `testing` that its test files import, or that such a package imports,
+whole with the files it embeds. Files a benchmark reads as it runs from outside
+its `testdata` and its embeds are not in the fixture.
+
+The driver checks the fixture only for cases it would otherwise compare. It
+leaves out cases that need root and skips the comparison when the binary and
+`testdata` are identical. A comment edit in a test file can leave both unchanged
+and pass. If the fixtures differ, the driver marks each remaining case of that
+package `fixture changed` and compares neither time nor allocations. Even an
+edit to a unit test that no benchmark runs can leave a code change in that
+package unmeasured.
+
+The verdict comes from the samples alone. The first matching row decides it.
+
+| Verdict      | When                                                                                                                                                                                                                                                                                                                                      | Exit status |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `fail`       | a sample of the head allocates where none of the base does, or a case fails at the head, even if it also fails at the base                                                                                                                                                                                                                | 1           |
+| `incomplete` | the comparison holds no cases, a case or its sample is missing, a case cannot run alone, a case skips unexpectedly, or its time is too short to read                                                                                                                                                                                      | 2           |
+| `warning`    | a case is marked `fixture changed`, a case fails only at the base or in the one run of an identical binary, its median time rises by at least 5% and benchstat finds the change significant at 0.05 divided by the cases compared, or the lower quartile of the head's allocations per operation exceeds the upper quartile of the base's | 0           |
+| `pass`       | none of the above                                                                                                                                                                                                                                                                                                                         | 0           |
+
+An identical binary with unchanged `testdata`, a case new at the head and a case
+left out because it needs root carry no penalty by themselves. The driver checks
+the base's source with the build settings of its binaries. A benchmark that the
+base declares but never reports is missing, even if its package's binary is
+absent. A subcase can be new when the base reported another case of the same
+benchmark. A run of the small set asks for its own cases alone, so there a
+subcase can be new when the base started its benchmark. A case marked
+`fixture changed` gives at least a warning, even when no case was compared.
+
+If the base fails during calibration, the driver runs the head for the same
+duration. If the base fails first in a pair, the head still runs for that pair's
+iteration count. A warning names the case and the base commit when the head
+succeeds. The driver discards the unfinished pair and keeps every completed
+pair. A new allocation in those pairs still fails the comparison. Only cases
+with all 10 pairs enter the timing comparison. Unreadable output, a missing or
+ambiguous result or a different iteration count leaves the sample missing. A run
+of `x` alone also runs a benchmark named `x/y`. If both report a result, `x` is
+marked `cannot run alone`. If only `x/y` does, `x` is `skipped` where it skipped
+and `missing` otherwise.
+
+The exit status is 3 where the run reaches no verdict. Where a discovery run
+exits with a failure none of its benchmarks reports, even after the last result,
+every case of the package fails. A process failure while timing one case fails
+that case alone. An exit with status 1 counts as reported only if the output
+ends in the line `FAIL`. The output of a run with status 0 is unreadable unless
+its last line is `PASS`. A run whose output a process the binary left running
+holds open 5 seconds past the binary's end ends in an error too, as does a run
+that prints more than 16 MiB, of which the driver then reads no result and no
+name. A run past its time limit or stopped by a signal is killed with its
+process group, and what any other run left in its group is killed when the run
+returns. A termination signal ends the comparison with status 3, and so does an
+interrupt or a hangup that was not ignored when the driver started. Until the
+verdict and its summary are written, such a signal or any other error leaves the
+results directory empty. After a verdict the directory holds `samples.json`,
+every sample with the commits, the toolchains and the host, `verdict.json` and
+`summary.md`. A run of a binary that fails writes the last 12 lines of its
+output to the driver's standard error.
 
 A pass is no proof that nothing got slower:
 
@@ -942,6 +1041,10 @@ A pass is no proof that nothing got slower:
 - A warning leaves the check green, so somebody has to read the comment. One on
   a shared runner is measured again on a quiet machine before anybody acts on
   it.
+- Where the base's discovery run ends early with an error or prints more than 16
+  MiB, each case of the package that works at the head reads `failed at base`. A
+  new allocation there ends in a warning, which says that it was not judged. A
+  subcase not seen at the base may be lost at the head and not named.
 - Go drops the fraction of the allocations per operation, so a path that
   allocates less than once an operation reads 0.
 - Unchanged code can warn of more allocations, as 1 of 1481 compared cases did.
@@ -973,15 +1076,28 @@ artifact of the attempt that ended, refuses an artifact over 8 MiB and samples
 over 16 MiB or not in the form a run writes, judges the samples again, and
 writes the summary as one comment on the pull request, updated in place, while
 the pull request's head is still that of the run and the run has no later
-attempt. A run that was canceled, ran past its time limit, failed before it had
+attempt. A run that was canceled, ran past its time limit, failed and left no
 samples, or left samples that cannot be judged gets a comment that says so, and
 so does a run whose samples have another base than the pull request, where no
 other open pull request has its head. Where one does, a run without a result
 writes on none of them, since nothing tells whose it was, and a run with one
 writes only on the pull request whose base its samples carry. A run that did not
-succeed never reads as a pass, and a result without every case of the default
-branch's small set is incomplete. Either comment names the attempt it comes from
-beside its link to the run, whose page shows the run's latest attempt.
+succeed never reads as a pass. The publisher requires a target of 10 pairs and
+names any missing case of the default branch's small set. A missing required
+case makes the comment incomplete unless it already reports a failure. The
+publisher cannot change the run's exit status. Either comment names the attempt
+it comes from beside its link to the run, whose page shows the run's latest
+attempt.
+
+The table lists only compared cases. With none, the comment has no table. One
+line counts the other cases by reason. The collapsed list holds only cases with
+the same binary, cases new at the head, cases that need root and cases with a
+changed fixture. The table, failures, base warnings, missing cases, cases that
+cannot run alone, unexpected skips and cases without a time appear above it. If
+the comment would be too long, the shorter form keeps the counts, names the
+missing required cases first and failures before warnings, and once a list is
+full counts the rest of it. The run's summary holds the names and rows left out.
+Only a line with a list of names expands.
 
 The samples come from a job that ran the pull request's code, so for a change
 from outside they are a claim. A pull request that removes or renames the
