@@ -41,5 +41,5 @@ func serveProbe(d *debugServer, w http.ResponseWriter, r *http.Request) {
 
 // Probe asks the sessions of one peer, or every session, to prove their path now
 func (c *Client) Probe(peer string, all bool) (Result, error) {
-	return c.call(PathDebugProbe, Request{Peer: peer, All: all})
+	return call[Result](c, PathDebugProbe, Request{Peer: peer, All: all})
 }

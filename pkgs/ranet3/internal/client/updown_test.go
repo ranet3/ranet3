@@ -361,7 +361,7 @@ func TestRepeatedDownAndUpSayNothingMoved(t *testing.T) {
 	}
 }
 
-// redial, rekey, enable and the probe need the mesh, and while the node is off it each says why
+// redial, rekey, enable, the probe and the nat question need the mesh, and while the node is off it each says why
 // a disable is still taken, and up leaves the subsystem it stopped stopped
 func TestVerbsNeedingTheMeshAreRefusedWhileDown(t *testing.T) {
 	c, reconciler, _ := downable(t, t.TempDir())
@@ -375,6 +375,10 @@ func TestVerbsNeedingTheMeshAreRefusedWhileDown(t *testing.T) {
 		"rekey all":     func() (control.Result, error) { return c.Rekey(ctx, "", true) },
 		"probe all":     func() (control.Result, error) { return c.DebugProbe(ctx, "", true) },
 		"enable":        func() (control.Result, error) { return c.SetSubsystem(ctx, control.SubsystemSteering, true) },
+		"nat all": func() (control.Result, error) {
+			_, err := c.DebugNAT(ctx, "", true)
+			return control.Result{}, err
+		},
 	} {
 		if _, err := ask(); err == nil || !strings.Contains(err.Error(), "this node is down since") {
 			t.Errorf("%s while down answered %v, want a refusal saying the node is down", name, err)

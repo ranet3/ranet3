@@ -418,43 +418,58 @@ func routerID(route babel.RouteStat) string {
 }
 
 func (c *Client) Sessions() []control.Session {
-	live := c.sessions.snapshot()
+	return sessionEntries(c.sessions.snapshot())
+}
+
+// sessionEntries is the sessions view of live, sorted by path
+func sessionEntries(live []liveSessionView) []control.Session {
 	out := make([]control.Session, 0, len(live))
 	for _, session := range live {
-		child := session.session.Child()
-		started := session.session.StartedAt()
-		suite := session.session.Suite()
-		fragments, threshold := session.session.Fragments()
-		local, remote := session.session.Auth()
-		entry := control.Session{
-			Path:                 session.path,
-			Peer:                 session.peer.Node().String(),
-			Preferred:            session.preferred,
-			Role:                 ikeRole(session.dialed),
-			Active:               session.session.Active(),
-			LocalSPI:             child.LocalSPI,
-			RemoteSPI:            child.RemoteSPI,
-			IKECipher:            suite.IKECipher,
-			IKEPRF:               suite.IKEPRF,
-			IKEKex:               suite.IKEKex,
-			IKEAuth:              sigName(local),
-			IKEPeerAuth:          sigName(remote),
-			IKEFragments:         fragments,
-			IKEFragmentThreshold: threshold,
-			ESPCipher:            suite.ESPCipher,
-			ESPKex:               suite.ESPKex,
-			StartedAt:            started,
-			Age:                  control.Duration(time.Since(started)),
-			Idle:                 control.Duration(session.session.Idle()),
-			InvalidSPIReports:    session.session.InvalidSPIReports(),
-		}
-		if endpoint := session.session.Mux().Endpoint(); endpoint != nil {
-			entry.Remote = endpoint.AddrPort().String()
-		}
-		out = append(out, entry)
+		out = append(out, sessionEntry(session))
 	}
 	slices.SortFunc(out, func(a, b control.Session) int { return strings.Compare(a.Path, b.Path) })
 	return out
+}
+
+func sessionEntry(session liveSessionView) control.Session {
+	child := session.session.Child()
+	started := session.session.StartedAt()
+	suite := session.session.Suite()
+	fragments, threshold := session.session.Fragments()
+	local, remote := session.session.Auth()
+	// one reading, so the row never pairs a NAT with an answer other than the one it came from
+	nat, seen := session.session.SeenState()
+	entry := control.Session{
+		Path:                 session.path,
+		Peer:                 session.peer.Node().String(),
+		Preferred:            session.preferred,
+		Role:                 ikeRole(session.dialed),
+		Active:               session.session.Active(),
+		LocalSPI:             child.LocalSPI,
+		RemoteSPI:            child.RemoteSPI,
+		IKECipher:            suite.IKECipher,
+		IKEPRF:               suite.IKEPRF,
+		IKEKex:               suite.IKEKex,
+		IKEAuth:              sigName(local),
+		IKEPeerAuth:          sigName(remote),
+		IKEFragments:         fragments,
+		IKEFragmentThreshold: threshold,
+		ESPCipher:            suite.ESPCipher,
+		ESPKex:               suite.ESPKex,
+		StartedAt:            started,
+		Age:                  control.Duration(time.Since(started)),
+		Idle:                 control.Duration(session.session.Idle()),
+		InvalidSPIReports:    session.session.InvalidSPIReports(),
+		NAT:                  nat.String(),
+		Announced:            session.session.Announced(),
+	}
+	if endpoint := session.session.Mux().Endpoint(); endpoint != nil {
+		entry.Remote = endpoint.AddrPort().String()
+	}
+	if seen.Address.IsValid() {
+		entry.Seen = &control.SeenAddress{Address: seen.Address, Local: seen.Local, Ago: control.Duration(time.Since(seen.At))}
+	}
+	return entry
 }
 
 // sigName is how cap.crypto.ike.sig spells algorithm, empty for a session no AUTH authenticated

@@ -9,6 +9,8 @@ import "time"
 // darwin has /var/run alone and linux resolves it to /run, so one path serves both
 const DefaultSocket = "/var/run/ranet3/control.sock"
 
+const PathDebugNAT = PathDebug + "nat"
+
 const (
 	// socketMode lets the daemon's group use the socket as well as its owner
 	// so an operator in the group needs no root, and the unit names that group
