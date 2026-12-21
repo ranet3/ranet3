@@ -511,7 +511,7 @@ func TestPublisherJudgesNoOlderAttempt(t *testing.T) {
 	second := testRun()
 	second.Attempt, second.Conclusion = 2, "failure"
 	f.attempt = 2
-	wantNoResult(t, 2, "the second attempt", published(t, p, second), "it failed before it had samples")
+	wantNoResult(t, 2, "the second attempt", published(t, p, second), "it failed and left no samples")
 	if comments := f.comments[5]; len(comments) != 1 || strings.Contains(comments[0].Body, "pass") {
 		t.Errorf("the comment after the second attempt: %+v", comments)
 	}
@@ -551,7 +551,7 @@ func TestPublisherLeavesNoOlderPass(t *testing.T) {
 		reason string
 	}{
 		"canceled or out of time":    {func(f *fakeGitHub, r *workflowRun) { f.artifact, r.Conclusion = "", "cancelled" }, "it was canceled or ran past its time limit"},
-		"failed before its samples":  {func(f *fakeGitHub, r *workflowRun) { f.artifact, r.Conclusion = "", "failure" }, "it failed before it had samples"},
+		"failed before its samples":  {func(f *fakeGitHub, r *workflowRun) { f.artifact, r.Conclusion = "", "failure" }, "it failed and left no samples"},
 		"succeeded and uploads none": {func(f *fakeGitHub, _ *workflowRun) { f.artifact = "" }, "it uploaded no samples"},
 		"another base":               {func(f *fakeGitHub, _ *workflowRun) { f.mergeBase = strings.Repeat("4", 40) }, "have another base"},
 		"a download that fails":      {func(f *fakeGitHub, _ *workflowRun) { f.noDownload = true }, "could not be downloaded"},

@@ -141,6 +141,9 @@ func render(s *Samples, v *Verdict, link string, attempt int, compact bool) stri
 	if reasons[stateFailedAtHead]+reasons[stateFailedAtBoth]+reasons[stateFailedAtBase]+reasons[stateFailedSame] > 0 {
 		b.WriteString("A failure at the head fails the run. A failure at the base alone or in the one probe of an identical binary warns.\n\n")
 	}
+	if reasons[stateFailedAtBase] > 0 {
+		b.WriteString("For a case that failed at the base, allocations outside its completed pairs were not judged. A subcase not seen at the base may be lost at the head without a line here.\n\n")
+	}
 	if notices.Len() > 0 {
 		b.WriteString(notices.String())
 		if more > 0 {

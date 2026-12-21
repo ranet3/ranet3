@@ -45,7 +45,7 @@ func verdictOf(t *testing.T, s *Samples) *Verdict {
 	if err := s.validate(); err != nil {
 		t.Fatal(err)
 	}
-	v, err := judge(s)
+	v, err := judge(t.Context(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestSlowdownAtTheBoundaryWarns(t *testing.T) {
 
 // a change that is not finite is refused, so the comparison reaches no verdict, rather than one its record cannot hold
 func TestChangeThatIsNotFiniteIsRefused(t *testing.T) {
-	if _, err := judge(samplesOf(steady(1e-300, 1e300))); err == nil || !strings.Contains(err.Error(), "no finite change") {
+	if _, err := judge(t.Context(), samplesOf(steady(1e-300, 1e300))); err == nil || !strings.Contains(err.Error(), "no finite change") {
 		t.Errorf("1e300 against 1e-300 ns/op: %v", err)
 	}
 }
@@ -265,6 +265,9 @@ func TestCommentExplainsVerdictBeforeCollapsedNames(t *testing.T) {
 		}
 		if strings.HasPrefix(c.state, "failed") && (!strings.Contains(before, "`BenchmarkA`") || strings.Contains(rest, "`BenchmarkA`")) {
 			t.Errorf("the name of %s is hidden or repeated", c.state)
+		}
+		if strings.Contains(before, "A subcase not seen at the base may be lost at the head without a line here.") != (c.state == stateFailedAtBase) {
+			t.Errorf("%s gave\n%s", c.state, body)
 		}
 	}
 }
@@ -428,7 +431,7 @@ func TestCommentShowsARunsWordsInCodeSpans(t *testing.T) {
 			if s.validate() != nil {
 				continue
 			}
-			v, err := judge(s)
+			v, err := judge(t.Context(), s)
 			if err != nil {
 				t.Fatalf("%s %q: %v", field, words, err)
 			}

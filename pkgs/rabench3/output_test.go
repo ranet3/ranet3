@@ -305,11 +305,11 @@ func BenchmarkA(b *testing.B) {
 	b.Run("x/y", func(b *testing.B) { for b.Loop() { Work(1) } })
 }
 `
-	want := map[caseName]string{
-		{"p", "BenchmarkA/x/y"}: "failed at base, full set",
-		{"p", "BenchmarkA/x"}:   "missing, full set",
-	}
-	for _, status := range []int{0, 1} {
+	for status, state := range []string{stateMissing, stateMissingAtHead} {
+		want := map[caseName]string{
+			{"p", "BenchmarkA/x/y"}: "failed at base, full set",
+			{"p", "BenchmarkA/x"}:   state + ", full set",
+		}
 		base := failingProbe + fmt.Sprintf(`	os.Stdout.WriteString("setup ")
 	b.Run("x/y", fails)
 	b.Run("x", func(b *testing.B) { os.Exit(%d) })
@@ -347,7 +347,7 @@ func TestUnreadableProbeAttributesPrefixFailures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := collect(plan{set: "full", base: base, head: head, runner: newRunner(4, io.Discard), samples: 3, sampleTime: time.Millisecond})
+		s, err := collect(plan{set: "full", base: base, head: head, runner: newRunner(t.Context(), 4, io.Discard), samples: 3, sampleTime: time.Millisecond})
 		if err != nil {
 			t.Fatal(err)
 		}

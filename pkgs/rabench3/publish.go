@@ -6,6 +6,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -165,7 +166,7 @@ func (p *publisher) comparison(run workflowRun) (*Samples, string, string) {
 	if samples.Head.Commit != run.HeadSHA {
 		return nil, "", "its samples name another head"
 	}
-	verdict, err := judge(samples)
+	verdict, err := judge(context.Background(), samples)
 	if err != nil {
 		fmt.Fprintf(p.log, "the samples could not be judged: %v\n", err)
 		return nil, "", "its samples could not be judged"
@@ -232,7 +233,7 @@ func (p *publisher) artifact(run workflowRun) ([]byte, string) {
 	case id == 0 && run.Conclusion == "success":
 		return nil, "it uploaded no samples"
 	case id == 0:
-		return nil, "it failed before it had samples"
+		return nil, "it failed and left no samples"
 	}
 	archive, err := p.request(http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", p.repo, id), nil, maxArtifactBytes)
 	if err != nil {

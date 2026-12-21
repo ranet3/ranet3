@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -110,6 +111,8 @@ func loadSet(label, dir, commit string) (*set, error) {
 
 // runner runs test binaries, each in its package's source directory with an environment of its own
 type runner struct {
+	// ctx ends the run under way and every later one
+	ctx   context.Context
 	procs int
 	env   []string
 	log   io.Writer
@@ -117,21 +120,36 @@ type runner struct {
 	outputDelay time.Duration
 }
 
-func newRunner(procs int, log io.Writer) *runner {
+func newRunner(ctx context.Context, procs int, log io.Writer) *runner {
 	env := []string{"GOMAXPROCS=" + strconv.Itoa(procs), "TMPDIR=" + os.TempDir()}
 	for _, key := range []string{"PATH", "HOME"} {
 		if value, ok := os.LookupEnv(key); ok {
 			env = append(env, key+"="+value)
 		}
 	}
-	return &runner{procs: procs, env: env, log: log, outputDelay: outputDelay}
+	return &runner{ctx: ctx, procs: procs, env: env, log: log, outputDelay: outputDelay}
+}
+
+// tail keeps at least the last maxOutputBytes of what is written to it
+type tail struct {
+	text    []byte
+	written int
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.written += len(p)
+	t.text = append(t.text, p...)
+	if len(t.text) > 2*maxOutputBytes {
+		t.text = t.text[:copy(t.text, t.text[len(t.text)-maxOutputBytes:])]
+	}
+	return len(p), nil
 }
 
 // run runs the test binary of pkg in s once over the benchmarks pattern matches, for benchtime each
 // it returns the output it could read, and an error for a run that did not end with status 0 or an output it cannot read
 // the error of a run that did not end with status 0 quotes the end of its output
 func (r *runner) run(s *set, pkg, pattern, benchtime string, timeout time.Duration) (output, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeoutCause(r.ctx, timeout, fmt.Errorf("stopped after %v", timeout))
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.binaries[pkg], "-test.run=^$", "-test.bench="+pattern, "-test.benchtime="+benchtime,
 		"-test.benchmem", "-test.count=1", "-test.timeout=0", "-test.v")
@@ -139,11 +157,32 @@ func (r *runner) run(s *set, pkg, pattern, benchtime string, timeout time.Durati
 	cmd.Env = r.env
 	// the output's end, which a process the binary started and left running would otherwise hold back past any time limit
 	cmd.WaitDelay = r.outputDelay
-	text, err := cmd.CombinedOutput()
-	out, parseErr := parseOutput(text, r.procs)
-	if ctx.Err() != nil {
-		err = fmt.Errorf("stopped after %v", timeout)
+	// a group of its own, which a terminal's interrupt and hangup do not reach
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return killGroup(cmd.Process.Pid) }
+	var printed tail
+	cmd.Stdout, cmd.Stderr = &printed, &printed
+	err := cmd.Run()
+	switch {
+	case ctx.Err() != nil:
+		err = context.Cause(ctx)
+	case printed.written > maxOutputBytes:
+		err = fmt.Errorf("the run printed %d bytes, more than %d", printed.written, maxOutputBytes)
 	}
+	if cmd.Process != nil {
+		// a process the binary left running would load the host during later runs. Where none is left, the binary's number is
+		// free by now, and Linux and macOS share no simple way to kill the group before that
+		if killErr := killGroup(cmd.Process.Pid); killErr != nil {
+			err = errors.Join(err, fmt.Errorf("kill the binary's group: %w", killErr))
+		}
+	}
+	text := printed.text
+	read := text
+	if printed.written > maxOutputBytes {
+		// the kept end lacks what came before it and can start within a line, so no result and no name in it counts
+		read = nil
+	}
+	out, parseErr := parseOutput(read, r.procs)
 	if err != nil {
 		err = fmt.Errorf("%w, its output ending in\n%s", err, lastLines(text))
 	}
@@ -155,11 +194,17 @@ func (r *runner) run(s *set, pkg, pattern, benchtime string, timeout time.Durati
 	if err == nil && last != "PASS" {
 		parseErr = errors.Join(parseErr, errors.New("the run ended without PASS"))
 	}
-	if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1 && len(out.failed) > 0 && last != "FAIL" {
-		parseErr = errors.Join(parseErr, errors.New("the run ended without FAIL"))
-	}
+	out.closed = last == "FAIL"
 	out.unreadable = parseErr != nil || startFailed
 	return out, errors.Join(err, parseErr)
+}
+
+// killGroup kills every process of the group that pid leads or led, and takes a group with none left as killed
+func killGroup(pid int) error {
+	if err := syscall.Kill(-pid, syscall.SIGKILL); !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	return nil
 }
 
 // lastLines is the end of text, at most failureLines lines and failureBytes bytes, each line indented
@@ -196,9 +241,9 @@ type report struct {
 }
 
 func newReport(out output, err error) *report {
-	// the testing package ends a run one of whose benchmarks failed with status 1
+	// the testing package ends a run one of whose benchmarks failed with the line FAIL and status 1
 	var exit *exec.ExitError
-	explained := len(out.failed) > 0 && errors.As(err, &exit) && exit.ExitCode() == 1
+	explained := len(out.failed) > 0 && out.closed && errors.As(err, &exit) && exit.ExitCode() == 1
 	r := &report{results: map[string]result{}, failed: map[string]bool{}, skipped: map[string]bool{}, ownFailures: map[string]bool{},
 		broken: out.processFailed && !explained, unreadable: out.unreadable, refused: out.refused}
 	r.lines = out.lines
@@ -776,9 +821,12 @@ func (p plan) collectPackage(pkg string, names []string, selected string) ([]Cas
 		if c.State == stateMissingAtHead && !b.has(name) && h.lines[name].start != 0 {
 			c.State = stateMissing
 		}
+		if p.runner.ctx.Err() != nil {
+			return nil, context.Cause(p.runner.ctx)
+		}
 		cases = append(cases, c)
 	}
-	return cases, nil
+	return cases, context.Cause(p.runner.ctx)
 }
 
 func (p plan) checkGroup(c Case, head *report, members map[string]bool, selected map[string]string) string {

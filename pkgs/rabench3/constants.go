@@ -17,6 +17,8 @@ const (
 	// outputDelay bounds the wait for a binary's output once it has ended or been stopped, which a process it started and
 	// left running holds open
 	outputDelay = 5 * time.Second
+	// maxOutputBytes bounds what one run may print, and a run past it is refused
+	maxOutputBytes = 16 << 20
 	// failureLines and failureBytes bound the end of a failed run's output that its error quotes, so the log says why it failed
 	failureLines = 12
 	failureBytes = 4096

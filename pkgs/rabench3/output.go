@@ -41,6 +41,8 @@ type output struct {
 	refused         []string
 	unreadable      bool
 	processFailed   bool
+	// closed is whether the last line is the FAIL the testing package ends a failed run with
+	closed bool
 }
 
 // parseOutput reads the output of a test binary run with -test.bench and -test.v at procs GOMAXPROCS

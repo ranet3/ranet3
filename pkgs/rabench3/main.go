@@ -15,14 +15,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"time"
 )
 
@@ -66,6 +69,15 @@ func runCommand(args []string) (int, error) {
 	if *setName == "full" {
 		procs = runtime.NumCPU()
 	}
+	signals := []os.Signal{syscall.SIGTERM}
+	// a comparison started by nohup outlives its terminal, and one in the background of a script outlives an interrupt
+	for _, s := range []os.Signal{os.Interrupt, syscall.SIGHUP} {
+		if !signal.Ignored(s) {
+			signals = append(signals, s)
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), signals...)
+	defer stop()
 	base, err := loadSet("base", *baseDir, *baseCommit)
 	if err != nil {
 		return 0, err
@@ -80,7 +92,7 @@ func runCommand(args []string) (int, error) {
 	start := time.Now()
 	samples, err := collect(plan{
 		set: *setName, base: base, head: head,
-		runner:  newRunner(procs, os.Stderr),
+		runner:  newRunner(ctx, procs, os.Stderr),
 		samples: samplesPerArm, sampleTime: sampleTime,
 		small: smallSet, rootOnly: rootOnly,
 	})
@@ -88,22 +100,39 @@ func runCommand(args []string) (int, error) {
 		return 0, err
 	}
 	fmt.Fprintf(os.Stderr, "the cases took %v\n", time.Since(start).Round(time.Second))
-	if err := writeJSON(filepath.Join(*out, samplesFile), samples); err != nil {
-		return 0, err
+	verdict, summary, err := writeResults(ctx, *out, samples)
+	if ctx.Err() != nil {
+		err = context.Cause(ctx)
 	}
-	verdict, err := judge(samples)
 	if err != nil {
+		// what a run without a verdict left would pass for the results of one
+		for _, name := range []string{samplesFile, verdictFile, summaryFile} {
+			err = errors.Join(err, os.RemoveAll(filepath.Join(*out, name)))
+		}
 		return 0, err
 	}
-	if err := writeJSON(filepath.Join(*out, verdictFile), verdict); err != nil {
-		return 0, err
+	stop()
+	fmt.Print(summary)
+	return exitCode(verdict), nil
+}
+
+// writeResults writes the samples, their verdict and its summary under out, and returns the last two
+func writeResults(ctx context.Context, out string, samples *Samples) (string, string, error) {
+	verdict, err := judge(ctx, samples)
+	if err == nil {
+		err = context.Cause(ctx)
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if err := writeJSON(filepath.Join(out, samplesFile), samples); err != nil {
+		return "", "", err
+	}
+	if err := writeJSON(filepath.Join(out, verdictFile), verdict); err != nil {
+		return "", "", err
 	}
 	summary := render(samples, verdict, "", 0, false)
-	if err := os.WriteFile(filepath.Join(*out, summaryFile), []byte(summary), 0o644); err != nil {
-		return 0, err
-	}
-	fmt.Print(summary)
-	return exitCode(verdict.Verdict), nil
+	return verdict.Verdict, summary, os.WriteFile(filepath.Join(out, summaryFile), []byte(summary), 0o644)
 }
 
 func writeJSON(path string, v any) error {

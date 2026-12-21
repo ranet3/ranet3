@@ -293,7 +293,7 @@ func fixturePlan(t *testing.T, name string, small []caseName, root map[caseName]
 		t.Fatal(err)
 	}
 	return plan{
-		set: name, base: base, head: head, runner: newRunner(1, io.Discard),
+		set: name, base: base, head: head, runner: newRunner(t.Context(), 1, io.Discard),
 		samples: 3, sampleTime: time.Millisecond, small: small, rootOnly: root,
 	}
 }
@@ -353,7 +353,7 @@ func TestFullSetGivesEachCaseItsState(t *testing.T) {
 	if len(s.Untimed) != 0 {
 		t.Errorf("the full set left %v untimed", s.Untimed)
 	}
-	v, err := judge(s)
+	v, err := judge(t.Context(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +408,7 @@ func TestPullRequestSetTakesAffectedPackages(t *testing.T) {
 	if want := []string{"far"}; !slices.Equal(s.Untimed, want) {
 		t.Errorf("untimed %v, want %v", s.Untimed, want)
 	}
-	v, err := judge(s)
+	v, err := judge(t.Context(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,9 +452,9 @@ func TestProbeClosingLines(t *testing.T) {
 	}
 }
 
-// the failure line of one benchmark explains the status 1 the testing package ends with and no other end
+// the failure line of one benchmark explains the status 1 the testing package ends with after its line FAIL and no other end
 func TestFailureLineExplainsNoOtherEnd(t *testing.T) {
-	out := output{failed: []string{"BenchmarkA"}, results: []result{{name: "BenchmarkB"}}, processFailed: true}
+	out := output{failed: []string{"BenchmarkA"}, results: []result{{name: "BenchmarkB"}}, processFailed: true, closed: true}
 	for status, broken := range map[string]bool{"1": false, "3": true} {
 		err := exec.Command("sh", "-c", "exit "+status).Run()
 		if r := newReport(out, fmt.Errorf("the run: %w", err)); r.broken != broken || r.failedAt("BenchmarkB") != broken {
@@ -470,7 +470,7 @@ func TestFailureLineExplainsNoOtherEnd(t *testing.T) {
 func TestFailedRunSaysWhy(t *testing.T) {
 	p := fixturePlan(t, "full", nil, nil)
 	var log strings.Builder
-	p.runner = newRunner(1, &log)
+	p.runner = newRunner(t.Context(), 1, &log)
 	if _, err := collect(p); err != nil {
 		t.Fatal(err)
 	}
@@ -590,7 +590,7 @@ func TestRunEndsThoughAProcessHoldsItsOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &set{binaries: map[string]string{"p": binary}, src: &source{dir: dir}}
-	r := newRunner(1, io.Discard)
+	r := newRunner(t.Context(), 1, io.Discard)
 	r.outputDelay = testOutputDelay
 	start := time.Now()
 	out, err := r.run(s, "p", ".", "1x", time.Minute)
@@ -675,7 +675,7 @@ func comparison(t *testing.T, p plan) (*Samples, *Verdict) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := judge(s)
+	v, err := judge(t.Context(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -700,7 +700,7 @@ func packagePlan(t *testing.T, base, head string, log io.Writer) plan {
 		}
 		sets[label] = s
 	}
-	return plan{set: "full", base: sets["base"], head: sets["head"], runner: newRunner(4, log), samples: 3,
+	return plan{set: "full", base: sets["base"], head: sets["head"], runner: newRunner(t.Context(), 4, log), samples: 3,
 		sampleTime: time.Millisecond}
 }
 
@@ -1107,7 +1107,7 @@ func scriptedRuns(t *testing.T, base, head string) plan {
 		}
 		return &set{label: label, src: &source{dir: dir, context: build.Default}, binaries: map[string]string{"p": path}, digests: map[string]string{"p": label}}
 	}
-	return plan{base: binary("base", base), head: binary("head", head), runner: newRunner(1, io.Discard), sampleTime: sampleTime, samples: samplesPerArm}
+	return plan{base: binary("base", base), head: binary("head", head), runner: newRunner(t.Context(), 1, io.Discard), sampleTime: sampleTime, samples: samplesPerArm}
 }
 
 func TestDeclarationsFollowBinarySettings(t *testing.T) {
@@ -1133,7 +1133,7 @@ func TestDeclarationsFollowBinarySettings(t *testing.T) {
 	if err != nil || !slices.Equal(got, []string{"BenchmarkA", "BenchmarkY"}) {
 		t.Errorf("the base declares %v, %v", got, err)
 	}
-	p := plan{base: base, head: head, runner: newRunner(1, io.Discard), sampleTime: time.Millisecond, samples: 3}
+	p := plan{base: base, head: head, runner: newRunner(t.Context(), 1, io.Discard), sampleTime: time.Millisecond, samples: 3}
 	cases, err := p.collectPackage("p", nil, "affected")
 	if err != nil {
 		t.Fatal(err)
@@ -1239,22 +1239,28 @@ esac`
 	}
 }
 
-func TestProbeWithoutClosingLineIsMissing(t *testing.T) {
+func TestProbeWithoutClosingLine(t *testing.T) {
 	const first = `printf 'BenchmarkA/a\t10\t100 ns/op\t0 allocs/op\n'`
 	const head = `case "$2" in
     -test.bench=.) printf 'BenchmarkA/a\t10\t100 ns/op\t0 allocs/op\nBenchmarkA/b\t10\t100 ns/op\t0 allocs/op\n' ;;
     *'/^a$') printf 'BenchmarkA/a\t10\t100 ns/op\t0 allocs/op\n' ;;
     *'/^b$') printf 'BenchmarkA/b\t10\t100 ns/op\t0 allocs/op\n' ;;
 esac`
-	for _, base := range []string{first + "\nexit 0", "echo '--- FAIL: BenchmarkA/a'\nexit 1"} {
-		p := scriptedRuns(t, base, head)
+	for _, c := range []struct {
+		base, state string
+		exit        int
+	}{
+		{first + "\nexit 0", stateMissing, 2},
+		{"echo '--- FAIL: BenchmarkA/a'\nexit 1", stateFailedAtBase, 0},
+	} {
+		p := scriptedRuns(t, c.base, head)
 		cases, err := p.collectPackage("p", nil, "affected")
 		if err != nil {
 			t.Fatal(err)
 		}
 		s := samplesOf(cases...)
-		if v := verdictOf(t, s); statesOf(s)[caseName{"p", "BenchmarkA/b"}] != "missing, affected" || exitCode(v.Verdict) != 2 {
-			t.Errorf("%q gave %v and %s", base, statesOf(s), v.Verdict)
+		if v := verdictOf(t, s); statesOf(s)[caseName{"p", "BenchmarkA/b"}] != c.state+", affected" || exitCode(v.Verdict) != c.exit {
+			t.Errorf("%q gave %v and %s, want %s and exit %d", c.base, statesOf(s), v.Verdict, c.state, c.exit)
 		}
 	}
 }
@@ -1339,11 +1345,11 @@ func BenchmarkA(b *testing.B) {
 	b.Run("a", func(b *testing.B) { for b.Loop() { Work(1) } })
 }
 `
-	want := map[caseName]string{
-		{"p", "BenchmarkA/a"}:   "failed at base, full set",
-		{"p", "BenchmarkA/b-4"}: "missing, full set",
-	}
-	for _, status := range []int{0, 1} {
+	for status, state := range []string{stateMissing, stateMissingAtHead} {
+		want := map[caseName]string{
+			{"p", "BenchmarkA/a"}:   "failed at base, full set",
+			{"p", "BenchmarkA/b-4"}: state + ", full set",
+		}
 		base := fmt.Sprintf(`package p
 
 import (
@@ -1382,11 +1388,11 @@ import (
 func fails(b *testing.B) { b.Fatal("broken") }
 
 `
-	want := map[caseName]string{
-		{"p", "BenchmarkA/x/y"}: "failed at base, full set",
-		{"p", "BenchmarkA/x"}:   "missing, full set",
-	}
-	for _, status := range []int{0, 1} {
+	for status, state := range []string{stateMissing, stateMissingAtHead} {
+		want := map[caseName]string{
+			{"p", "BenchmarkA/x/y"}: "failed at base, full set",
+			{"p", "BenchmarkA/x"}:   state + ", full set",
+		}
 		base := header + fmt.Sprintf(`func BenchmarkA(b *testing.B) {
 	b.Run("x/y", fails)
 	b.Run("x", func(b *testing.B) { os.Exit(%d) })
@@ -1405,7 +1411,7 @@ func fails(b *testing.B) { b.Fatal("broken") }
 }
 `
 	s, v := comparePackage(t, nested, head, nil)
-	want = map[caseName]string{{"p", "BenchmarkA/x/y"}: "failed at base, full set"}
+	want := map[caseName]string{{"p", "BenchmarkA/x/y"}: "failed at base, full set"}
 	if got := statesOf(s); !maps.Equal(got, want) || v.Verdict != verdictWarning {
 		t.Errorf("nested case gave %v and %s", got, v.Verdict)
 	}
@@ -1476,7 +1482,7 @@ func TestBasePackageWithoutEitherBinary(t *testing.T) {
 	}
 	other := caseName{"other", "BenchmarkOther"}
 	p := plan{base: load("base", baseCommit), head: load("head", headCommit), small: []caseName{other},
-		runner: newRunner(1, io.Discard), samples: 3, sampleTime: time.Millisecond}
+		runner: newRunner(t.Context(), 1, io.Discard), samples: 3, sampleTime: time.Millisecond}
 	for _, c := range []struct {
 		set, selection, missing string
 		exit                    int
@@ -1641,7 +1647,7 @@ func BenchmarkBoth(b *testing.B) {
 		return s
 	}
 	p := plan{base: load("base", baseCommit, ""), head: load("head", headCommit, "broken"),
-		runner: newRunner(1, io.Discard), samples: 3, sampleTime: time.Millisecond,
+		runner: newRunner(t.Context(), 1, io.Discard), samples: 3, sampleTime: time.Millisecond,
 		small: []caseName{{"p", "BenchmarkBoth/x"}, {"p", "BenchmarkBoth/y"}}}
 	for _, c := range []struct {
 		parent, verdict string
@@ -1804,7 +1810,8 @@ func TestFailedParentNeedsNestedResults(t *testing.T) {
 		{child + fail + end, head, stateMissing},
 		{start + fail + child + end, head, stateMissing},
 		{start + other + fail + end, start + other, stateMissing},
-		{start + child + fail + "exit 1", head, stateMissing},
+		{start + child + fail + "exit 1", head, stateFailedAtBase},
+		{start + child + fail + badResult + "\n" + end, head, stateMissing},
 		{start + child + fail + "exit 3", head, stateFailedAtBase},
 		{start + fail + end, head, stateFailedAtBase},
 		{start + fail + end, start, stateMissing},

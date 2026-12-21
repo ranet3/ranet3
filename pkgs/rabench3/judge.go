@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // benchstat and benchstatVersion are the path and the version of the pinned benchstat, which the package's build sets
@@ -93,7 +95,7 @@ func excluded(state string) bool {
 
 // only cases with all their pairs count toward the comparisons that share familyAlpha
 // a heavy case's allocation count moves a little between runs, so a rise must separate the quartiles
-func judge(s *Samples) (*Verdict, error) {
+func judge(ctx context.Context, s *Samples) (*Verdict, error) {
 	if benchstat == "" || benchstatVersion == "" {
 		return nil, errors.New("the program was built without the path and version of benchstat")
 	}
@@ -135,7 +137,7 @@ func judge(s *Samples) (*Verdict, error) {
 			case headHigh < baseLow:
 				j.Findings = append(j.Findings, findingFewerAllocations)
 			}
-			change, err := compareTime(dir, c, v.Alpha)
+			change, err := compareTime(ctx, dir, c, v.Alpha)
 			if err != nil {
 				return nil, fmt.Errorf("%s %s: %w", c.Package, c.Name, err)
 			}
@@ -224,7 +226,7 @@ var (
 )
 
 // compareTime runs benchstat over the time an operation of c takes at the two revisions, testing at alpha
-func compareTime(dir string, c Case, alpha float64) (*Change, error) {
+func compareTime(ctx context.Context, dir string, c Case, alpha float64) (*Change, error) {
 	base, head := filepath.Join(dir, "base"), filepath.Join(dir, "head")
 	if err := os.WriteFile(base, benchFile(c, c.Base), 0o600); err != nil {
 		return nil, err
@@ -232,8 +234,10 @@ func compareTime(dir string, c Case, alpha float64) (*Change, error) {
 	if err := os.WriteFile(head, benchFile(c, c.Head), 0o600); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(benchstat, "-format", "csv", "-alpha", strconv.FormatFloat(alpha, 'g', -1, 64), "base", "head")
+	cmd := exec.CommandContext(ctx, benchstat, "-format", "csv", "-alpha", strconv.FormatFloat(alpha, 'g', -1, 64), "base", "head")
 	cmd.Dir = dir
+	// a group of its own, so a terminal's interrupt never ends it before ctx has ended
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

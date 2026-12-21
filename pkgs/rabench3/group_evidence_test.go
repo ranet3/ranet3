@@ -64,7 +64,7 @@ func TestInterruptedStartAfterPropagatedFailure(t *testing.T) {
 		status                      int
 	}{
 		{"propagated only", "", "", verdictWarning, 0},
-		{"interrupted second start", start, "missing, affected", verdictIncomplete, 2},
+		{"interrupted second start", start, "missing at head, affected", verdictIncomplete, 2},
 		{"both failures explained", propagated, "", verdictWarning, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
