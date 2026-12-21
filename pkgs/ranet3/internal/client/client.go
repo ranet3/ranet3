@@ -142,7 +142,7 @@ type Client struct {
 	border atomic.Pointer[borderFilter]
 	// borderNetwork carries one coalesced wake to the antispoof filter per change
 	// of the host's network, which moves the carve-outs. A reload wakes the
-	// filter through its SetConfig.
+	// filter through its Apply.
 	borderNetwork chan struct{}
 	// borderRefusal refuses an exemption's interface name that the antispoof
 	// filter's backend cannot write
