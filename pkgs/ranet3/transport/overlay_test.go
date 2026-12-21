@@ -402,3 +402,40 @@ func TestDeliverRefusesPacketsPastTheMTU(t *testing.T) {
 		}
 	}
 }
+
+// a mux over the mesh keeps the address of this node it dialed from, whichever other one a message of the peer reached and wherever the peer moved
+func TestMuxOverTheMeshKeepsItsSource(t *testing.T) {
+	var from, to netip.Addr
+	h := NewOverlayHub(Overlay{Own: func(netip.Addr) bool { return true }, Send: func(_ netip.Addr, raw []byte) error {
+		from, to, _ = packet.Addrs(raw)
+		return nil
+	}})
+	t.Cleanup(func() { _ = h.Close() })
+	mux := overlayMux(t, h, overlayNear[0], overlayFar[0])
+	other, elsewhere := netip.MustParseAddr("192.0.2.3"), netip.MustParseAddr("192.0.2.4")
+	for _, test := range []struct {
+		name  string
+		peer  netip.Addr
+		moved bool
+	}{
+		{"the peer at another address of this node", overlayFar[0], false},
+		{"the peer from another address there", elsewhere, true},
+	} {
+		arrived := &overlayEndpoint{local: other, remote: netip.AddrPortFrom(test.peer, OverlayPort)}
+		if moved := mux.AdoptEndpoint(arrived); moved != test.moved {
+			t.Errorf("%s: the adoption reported moved %v, want %v", test.name, moved, test.moved)
+		}
+		if err := mux.SendIKE(ikeMessage(1, 28)); err != nil {
+			t.Fatal(err)
+		}
+		if from != overlayNear[0] || to != test.peer {
+			t.Errorf("%s: a message left from %s to %s, want %s to %s", test.name, from, to, overlayNear[0], test.peer)
+		}
+		if err := mux.SendIKETo(ikeMessage(1, 28), arrived); err != nil {
+			t.Fatal(err)
+		}
+		if from != other || to != test.peer {
+			t.Errorf("%s: an answer left from %s to %s, want %s to %s", test.name, from, to, other, test.peer)
+		}
+	}
+}
