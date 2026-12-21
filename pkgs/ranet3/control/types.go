@@ -1102,6 +1102,32 @@ type Session struct {
 	Idle Duration `json:"idle"`
 	// InvalidSPIReports counts the INVALID_SPI notifies the session sent its peer about ESP on an SPI this node does not hold
 	InvalidSPIReports uint64 `json:"invalid_spi_reports"`
+	// NAT says whether this node is behind a NAT. At the handshake or on an accepted observation, a match means none, a mismatch means behind and no comparison means unknown.
+	// A network change or an accepted observation without a local address resets NAT to unknown.
+	NAT string `json:"nat"`
+	// Announced requires bilateral advertisement in IKE_AUTH and negotiated fragmentation.
+	Announced bool `json:"announced"`
+	// Seen is the last observation the session accepted from the peer, absent until the first
+	Seen *SeenAddress `json:"seen,omitempty"`
+	// Question describes this call alone and is absent outside debug nat.
+	Question *SeenQuestion `json:"question,omitempty"`
+}
+
+type SeenQuestion struct {
+	// Asked means the session started a question, even if its first send failed.
+	Asked bool `json:"asked"`
+	// NotAsked gives the reason code from development/debug.md when Asked is false
+	NotAsked string `json:"not_asked,omitempty"`
+}
+
+// SeenAddress is an accepted observation of the source address and port the peer saw on the question
+type SeenAddress struct {
+	// Address is the address and port the peer saw the question come from
+	Address netip.AddrPort `json:"address"`
+	// Local is the address and port the answer reached on this node, absent if the transport did not report them
+	Local netip.AddrPort `json:"local,omitzero"`
+	// Ago measures the time from receipt of the answer to this read.
+	Ago Duration `json:"ago"`
 }
 
 // Peer is one node this one dials, with its dialer's state. A responder-only

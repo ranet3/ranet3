@@ -446,7 +446,12 @@ func TestDebugViewsCarryNoKeyOfALiveSession(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s's route view of a packet from %s: %v", node.name, peer[0].path, err)
 			}
+			nat, err := c.DebugNAT(t.Context(), "", true)
+			if err != nil {
+				t.Fatalf("%s's nat view: %v", node.name, err)
+			}
 			views := map[string]any{
+				control.PathDebugNAT:      nat,
 				control.PathDebugEgress:   c.DebugEgress(),
 				control.PathDebugEvents:   c.DebugEvents(control.EventQuery{}),
 				control.PathDebugNetmon:   c.DebugNetmon(),

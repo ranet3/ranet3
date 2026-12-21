@@ -1,0 +1,198 @@
+[
+  {
+    "path": "example/gateway:0@0",
+    "peer": "example/gateway",
+    "remote": "192.0.2.7:13000",
+    "preferred": true,
+    "role": "responder",
+    "active": true,
+    "local_spi": 3237998081,
+    "remote_spi": 195948557,
+    "ike_cipher": "aes256gcm",
+    "ike_prf": "sha384",
+    "ike_kex": "x25519",
+    "ike_auth": "ed25519",
+    "ike_peer_auth": "ed25519",
+    "ike_fragments": true,
+    "ike_fragment_threshold": 1500,
+    "esp_cipher": "aes128gcm",
+    "started_at": "2026-10-04T12:20:01Z",
+    "age": "1h30m0s",
+    "idle": "1.2s",
+    "invalid_spi_reports": 2,
+    "nat": "none",
+    "announced": true,
+    "seen": {
+      "address": "192.0.2.20:13000",
+      "local": "192.0.2.20:13000",
+      "ago": "4s"
+    },
+    "question": {
+      "asked": true
+    }
+  },
+  {
+    "path": "example/exit:1@0",
+    "peer": "example/exit",
+    "remote": "[2001:db8::1]:13000",
+    "preferred": false,
+    "role": "initiator",
+    "active": false,
+    "local_spi": 1,
+    "remote_spi": 2,
+    "ike_fragments": false,
+    "started_at": "2026-10-04T13:50:01Z",
+    "age": "1s",
+    "idle": "1s",
+    "invalid_spi_reports": 0,
+    "nat": "unknown",
+    "announced": false,
+    "question": {
+      "asked": false,
+      "not_asked": "unannounced"
+    }
+  },
+  {
+    "path": "example/relay:0@0",
+    "peer": "example/relay",
+    "remote": "198.51.100.4:13000",
+    "preferred": false,
+    "role": "responder",
+    "active": true,
+    "local_spi": 1592590337,
+    "remote_spi": 1592590338,
+    "ike_cipher": "aes256gcm",
+    "ike_prf": "sha384",
+    "ike_kex": "x25519+mlkem768",
+    "ike_auth": "mldsa87",
+    "ike_peer_auth": "mldsa65",
+    "ike_fragments": true,
+    "ike_fragment_threshold": 1280,
+    "esp_cipher": "aes256gcm",
+    "esp_kex": "x25519+mlkem768",
+    "started_at": "2026-10-04T13:40:01Z",
+    "age": "10m0s",
+    "idle": "300ms",
+    "invalid_spi_reports": 0,
+    "nat": "behind",
+    "announced": true,
+    "seen": {
+      "address": "203.0.113.9:40112",
+      "local": "192.0.2.33:13000",
+      "ago": "25s"
+    },
+    "question": {
+      "asked": false,
+      "not_asked": "interval"
+    }
+  },
+  {
+    "path": "example/router:0@0",
+    "peer": "example/router",
+    "remote": "192.0.2.40:13000",
+    "preferred": false,
+    "role": "initiator",
+    "active": false,
+    "local_spi": 3,
+    "remote_spi": 4,
+    "ike_fragments": true,
+    "ike_fragment_threshold": 1280,
+    "started_at": "2026-10-04T13:59:01Z",
+    "age": "1m0s",
+    "idle": "1s",
+    "invalid_spi_reports": 0,
+    "nat": "unknown",
+    "announced": true,
+    "question": {
+      "asked": false,
+      "not_asked": "outstanding"
+    }
+  },
+  {
+    "path": "example/hub:0@0",
+    "peer": "example/hub",
+    "remote": "192.0.2.42:13000",
+    "preferred": false,
+    "role": "initiator",
+    "active": false,
+    "local_spi": 5,
+    "remote_spi": 6,
+    "ike_fragments": true,
+    "ike_fragment_threshold": 1280,
+    "started_at": "2026-10-04T13:59:01Z",
+    "age": "1m0s",
+    "idle": "1s",
+    "invalid_spi_reports": 0,
+    "nat": "behind",
+    "announced": true,
+    "question": {
+      "asked": true
+    }
+  },
+  {
+    "path": "example/edge:0@0",
+    "peer": "example/edge",
+    "remote": "192.0.2.44:13000",
+    "preferred": false,
+    "role": "initiator",
+    "active": false,
+    "local_spi": 7,
+    "remote_spi": 8,
+    "ike_fragments": true,
+    "ike_fragment_threshold": 1280,
+    "started_at": "2026-10-04T13:59:01Z",
+    "age": "1m0s",
+    "idle": "1s",
+    "invalid_spi_reports": 0,
+    "nat": "none",
+    "announced": true,
+    "question": {
+      "asked": false,
+      "not_asked": "held"
+    }
+  },
+  {
+    "path": "example/spoke:0@0",
+    "peer": "example/spoke",
+    "remote": "192.0.2.46:13000",
+    "preferred": false,
+    "role": "initiator",
+    "active": false,
+    "local_spi": 9,
+    "remote_spi": 10,
+    "ike_fragments": true,
+    "ike_fragment_threshold": 1280,
+    "started_at": "2026-10-04T13:59:01Z",
+    "age": "1m0s",
+    "idle": "1s",
+    "invalid_spi_reports": 0,
+    "nat": "behind",
+    "announced": true,
+    "question": {
+      "asked": false,
+      "not_asked": "late"
+    }
+  },
+  {
+    "path": "example/border:0@0",
+    "peer": "example/border",
+    "remote": "192.0.2.48:13000",
+    "preferred": false,
+    "role": "initiator",
+    "active": false,
+    "local_spi": 11,
+    "remote_spi": 12,
+    "ike_fragments": true,
+    "ike_fragment_threshold": 1280,
+    "started_at": "2026-10-04T13:59:01Z",
+    "age": "1m0s",
+    "idle": "1s",
+    "invalid_spi_reports": 0,
+    "nat": "unknown",
+    "announced": true,
+    "question": {
+      "asked": false,
+      "not_asked": "ended"
+    }
+  }
+]

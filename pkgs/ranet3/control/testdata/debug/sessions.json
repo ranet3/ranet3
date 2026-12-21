@@ -13,12 +13,20 @@
     "ike_kex": "x25519",
     "ike_auth": "ed25519",
     "ike_peer_auth": "ed25519",
-    "ike_fragments": false,
+    "ike_fragments": true,
+    "ike_fragment_threshold": 1500,
     "esp_cipher": "aes128gcm",
     "started_at": "2026-10-04T12:20:01Z",
     "age": "1h30m0s",
     "idle": "1.2s",
-    "invalid_spi_reports": 2
+    "invalid_spi_reports": 2,
+    "nat": "none",
+    "announced": true,
+    "seen": {
+      "address": "192.0.2.20:13000",
+      "local": "192.0.2.20:13000",
+      "ago": "4s"
+    }
   },
   {
     "path": "example/exit:1@0",
@@ -33,7 +41,9 @@
     "started_at": "2026-10-04T13:50:01Z",
     "age": "1s",
     "idle": "1s",
-    "invalid_spi_reports": 0
+    "invalid_spi_reports": 0,
+    "nat": "unknown",
+    "announced": false
   },
   {
     "path": "example/relay:0@0",
@@ -56,6 +66,13 @@
     "started_at": "2026-10-04T13:40:01Z",
     "age": "10m0s",
     "idle": "300ms",
-    "invalid_spi_reports": 0
+    "invalid_spi_reports": 0,
+    "nat": "behind",
+    "announced": true,
+    "seen": {
+      "address": "203.0.113.9:40112",
+      "local": "192.0.2.33:13000",
+      "ago": "25s"
+    }
   }
 ]

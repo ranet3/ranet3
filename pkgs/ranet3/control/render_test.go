@@ -31,7 +31,11 @@ func TestRenderersKeepTheirColumns(t *testing.T) {
 		},
 		"sessions": {
 			render: func(b *strings.Builder) { RenderSessions(b, nil) },
-			want:   []string{"Path", "Peer", "Remote", "End", "State", "SPI in/out", "IKE", "Auth", "Fragments", "ESP", "Age", "Idle", "Invalid SPI"},
+			want:   []string{"Path", "Peer", "Remote", "End", "State", "SPI in/out", "IKE", "Auth", "Fragments", "ESP", "Age", "Idle", "Invalid SPI", "NAT", "Seen as"},
+		},
+		"nat": {
+			render: func(b *strings.Builder) { RenderNAT(b, nil) },
+			want:   []string{"Path", "Peer", "NAT", "Seen as", "From", "Answered"},
 		},
 		"peers": {
 			render: func(b *strings.Builder) { RenderPeers(b, nil) },
@@ -51,26 +55,36 @@ func TestRenderersKeepTheirColumns(t *testing.T) {
 	}
 }
 
+// sessionsFixture is a gateway that answered where this node is seen and finds no NAT, an exit that never announced the ability, and a relay that sees this node behind one
+func sessionsFixture() []Session {
+	return []Session{
+		{Path: "example/gateway:0@0", Peer: "example/gateway", Remote: "192.0.2.7:13000", Preferred: true, Role: "responder", Active: true,
+			LocalSPI: 0xc0ffee01, RemoteSPI: 0x0badf00d, IKECipher: "aes256gcm", IKEPRF: "sha384", IKEKex: "x25519", IKEAuth: "ed25519", IKEPeerAuth: "ed25519", IKEFragments: true, IKEFragmentThreshold: 1500, ESPCipher: "aes128gcm",
+			StartedAt: time.Date(2026, 10, 4, 12, 20, 1, 0, time.UTC), Age: Duration(90 * time.Minute), Idle: Duration(1200 * time.Millisecond),
+			InvalidSPIReports: 2, NAT: "none", Announced: true,
+			Seen: &SeenAddress{Address: netip.MustParseAddrPort("192.0.2.20:13000"), Local: netip.MustParseAddrPort("192.0.2.20:13000"), Ago: Duration(4 * time.Second)}},
+		{Path: "example/exit:1@0", Peer: "example/exit", Remote: "[2001:db8::1]:13000", Role: "initiator", LocalSPI: 1, RemoteSPI: 2,
+			StartedAt: time.Date(2026, 10, 4, 13, 50, 1, 0, time.UTC), Age: Duration(time.Second), Idle: Duration(time.Second), NAT: "unknown"},
+		{Path: "example/relay:0@0", Peer: "example/relay", Remote: "198.51.100.4:13000", Role: "responder", Active: true,
+			LocalSPI: 0x5eed0001, RemoteSPI: 0x5eed0002, IKECipher: "aes256gcm", IKEPRF: "sha384", IKEKex: "x25519+mlkem768",
+			IKEAuth: "mldsa87", IKEPeerAuth: "mldsa65", IKEFragments: true, IKEFragmentThreshold: 1280, ESPCipher: "aes256gcm", ESPKex: "x25519+mlkem768",
+			StartedAt: time.Date(2026, 10, 4, 13, 40, 1, 0, time.UTC), Age: Duration(10 * time.Minute), Idle: Duration(300 * time.Millisecond),
+			NAT: "behind", Announced: true,
+			Seen: &SeenAddress{Address: netip.MustParseAddrPort("203.0.113.9:40112"), Local: netip.MustParseAddrPort("192.0.2.33:13000"), Ago: Duration(25 * time.Second)}},
+	}
+}
+
 // the session table names each SA's transforms by their cap.crypto names, an entry's key exchanges joined with +
 // a Child SA keyed by key exchanges of its own has their kex entry after its cipher
 // a session the daemon reported no transforms for reads as a dash
 // the algorithms this end's AUTH and the peer's were signed under stand beside the IKE SA's transforms
 // the path's threshold, the largest IP datagram this end cuts a new IKE message to fit, stands beside its transforms, and no where its ends did not both say they support RFC 7383 fragmentation
-// the INVALID_SPI notifies a session sent its peer are counted last
+// the Invalid SPI column counts the INVALID_SPI notifies a session sent its peer
 // the End column is the role this node took in the session's IKE_SA_INIT, whichever direction both ends prefer
+// the NAT column says whether this node is behind a NAT
+// Seen as shows the source address and port from the last accepted observation, or a dash before the first
 func TestSessionsRenderAsTheGoldenFiles(t *testing.T) {
-	sessions := []Session{
-		{Path: "example/gateway:0@0", Peer: "example/gateway", Remote: "192.0.2.7:13000", Preferred: true, Role: "responder", Active: true,
-			LocalSPI: 0xc0ffee01, RemoteSPI: 0x0badf00d, IKECipher: "aes256gcm", IKEPRF: "sha384", IKEKex: "x25519", IKEAuth: "ed25519", IKEPeerAuth: "ed25519", ESPCipher: "aes128gcm",
-			StartedAt: time.Date(2026, 10, 4, 12, 20, 1, 0, time.UTC), Age: Duration(90 * time.Minute), Idle: Duration(1200 * time.Millisecond),
-			InvalidSPIReports: 2},
-		{Path: "example/exit:1@0", Peer: "example/exit", Remote: "[2001:db8::1]:13000", Role: "initiator", LocalSPI: 1, RemoteSPI: 2,
-			StartedAt: time.Date(2026, 10, 4, 13, 50, 1, 0, time.UTC), Age: Duration(time.Second), Idle: Duration(time.Second)},
-		{Path: "example/relay:0@0", Peer: "example/relay", Remote: "198.51.100.4:13000", Role: "responder", Active: true,
-			LocalSPI: 0x5eed0001, RemoteSPI: 0x5eed0002, IKECipher: "aes256gcm", IKEPRF: "sha384", IKEKex: "x25519+mlkem768",
-			IKEAuth: "mldsa87", IKEPeerAuth: "mldsa65", IKEFragments: true, IKEFragmentThreshold: 1280, ESPCipher: "aes256gcm", ESPKex: "x25519+mlkem768",
-			StartedAt: time.Date(2026, 10, 4, 13, 40, 1, 0, time.UTC), Age: Duration(10 * time.Minute), Idle: Duration(300 * time.Millisecond)},
-	}
+	sessions := sessionsFixture()
 	var out strings.Builder
 	RenderSessions(&out, sessions)
 	golden(t, "sessions.txt", []byte(out.String()))

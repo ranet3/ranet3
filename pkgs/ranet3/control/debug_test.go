@@ -106,6 +106,7 @@ func TestEveryDebugPathAnswersACallerOtherThanRoot(t *testing.T) {
 		PathDebugRoute:    {src: &routeSource{}, query: "src=0.0.0.0&dst=203.0.113.1&iif=lan0"},
 		PathDebugRules:    {src: &rulesSource{}},
 		PathDebugRuntime:  {src: plainRuntime{}},
+		PathDebugNAT:      {src: &natSource{}, method: http.MethodPost, body: `{"all":true}`},
 		PathDebugSegments: {src: segmentsSource{}},
 		PathDebugSender:   {src: senderSource{asked: make(chan string, 1)}, query: "peer=example%2Fbravo"},
 		PathDebugTrace:    {src: newTraceSource()},

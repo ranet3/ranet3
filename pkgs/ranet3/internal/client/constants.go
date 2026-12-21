@@ -17,6 +17,9 @@ const discoveryEventInterval = 10 * time.Second
 // discoveryBindRetryInterval schedules the next attempt after a failed bind.
 const discoveryBindRetryInterval = 10 * time.Second
 
+// seenWait allows for an ordinary retry if selection and handoff leave enough time.
+const seenWait = 3 * time.Second
+
 // the closed reasons of discovery that somebody asked for, which no log line warns of
 const (
 	discoveryOff     = "off"
