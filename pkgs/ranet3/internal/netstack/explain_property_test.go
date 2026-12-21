@@ -7,6 +7,7 @@ package netstack
 
 import (
 	"bytes"
+	"log/slog"
 	"net/netip"
 	"testing"
 
@@ -129,8 +130,10 @@ func explainMesh(ht *propertyCase) (*Mesh, *Peer, *TraceFeed) {
 		m.SetSteering(steering)
 		m.SetSteeringEnabled(hegel.Draw(ht, hegel.Booleans()))
 	}
-	// cap.exit via's path, beside the entries or alone, sent from this node's own IPv6 address
-	if hegel.Draw(ht, hegel.Booleans()) {
+	switch hegel.Draw(ht, pbt.Spanning(0, 2)) {
+	case 1:
+		m.SetSteering(m.Steering().WithRefusal())
+	case 2:
 		steering, err := m.Steering().WithDefault(transitOwn[6], []netip.Addr{explainSegment})
 		if err != nil {
 			ht.Fatal(err)
@@ -139,7 +142,7 @@ func explainMesh(ht *propertyCase) (*Mesh, *Peer, *TraceFeed) {
 	}
 	// the steering's segment's /128 routed to a peer, the segment covered by another exit's ::/0 alone or by its /64 alone, neither of which the path reaches it through,
 	// or left to the drawn table
-	// where it is covered alone the entries stop and the internet's covers go, so the read from this node's own address explainOwnRead draws is the path's
+	// where it is covered alone the entries stop and the internet's covers go, so the default decides explainOwnRead if one is set
 	if m.Steering() != nil {
 		switch kind := hegel.Draw(ht, pbt.Spanning(0, 3)); kind {
 		case 0:
@@ -346,10 +349,139 @@ func TestExplainReadNamesWhatTheChecksRecord(t *testing.T) {
 				raw = explainPacket(ht, []int{from.MTU(), from.MTU() - m.Steering().Overhead()}, [2]map[int]netip.Addr{transitOwn, edgeLAN}, [2]map[int]netip.Addr{transitNowhere, transitFar}, func(netip.Addr) bool { return true })
 			}
 			explained := m.ExplainRead(raw)
+			if records := queued(feed); len(records) != 0 {
+				ht.Fatalf("ExplainRead of %x recorded %+v", raw, records)
+			}
 			classifiedTo(m, bytes.Clone(raw))
 			if got, want := walked(explained), recorded(decisionRecord(ht, queued(feed))); got != want {
 				ht.Fatalf("ExplainRead of %x is %+v, the record %+v", raw, got, want)
 			}
 		}
 	})
+}
+
+func TestExplainReadDeclinedExit(t *testing.T) {
+	// The second quarter of each family has a unicast base outside the overlay.
+	quarters := countedShapes[2].prefixes
+	for _, prefix := range []string{quarters[1], quarters[5]} {
+		cover := segPrefix(prefix)
+		base := cover.Addr()
+		host := base.Next()
+		counted := Match{Bits: 2, Counted: true}
+		local := Match{Bits: 2, Counted: true, Egress: true}
+		for _, tc := range []struct {
+			name    string
+			dst     netip.Addr
+			verdict Verdict
+			match   Match
+			outcome TraceOutcome
+		}{
+			{"miss", host, RouteNone, Match{}, TraceSent},
+			{"peer", host, RoutePeer, counted, TraceSent},
+			{"held", host, RouteHeld, counted, TraceSent},
+			{"local", host, RouteLocal, local, TraceSent},
+			{"peer base", base, RoutePeer, counted, TraceSent},
+			{"held base", base, RouteHeld, counted, TraceSent},
+			{"local base", base, RouteLocal, local, TraceNotAnswerable},
+		} {
+			t.Run(base.String()+"/"+tc.name, func(t *testing.T) {
+				checkExitPrediction(t, cover, tc.dst, tc.verdict, tc.match, tc.outcome)
+			})
+		}
+	}
+}
+
+func checkExitPrediction(t *testing.T, cover netip.Prefix, dst netip.Addr, verdict Verdict, match Match, fate TraceOutcome) {
+	t.Helper()
+	src := transitOwn[familyOf(dst)]
+	var reports int
+	n := newRecordingTransitNode(t, 1500, func(kind, peer string, attrs ...slog.Attr) {
+		if kind == "netstack.transit.dropped" {
+			reports++
+		}
+	})
+	m := n.m
+	m.SetAnswerSources(AnswerSources{})
+	m.transitReport.next.Store(0)
+	var peer *Peer
+	switch verdict {
+	case RoutePeer:
+		peer = n.outPeer
+		m.Routes.Set(hostPrefix(src), cover, peer)
+	case RouteHeld:
+		m.Routes.Set(netip.Prefix{}, cover, Unreachable)
+	case RouteLocal:
+		m.Routes.Set(netip.Prefix{}, cover, Local)
+		m.SetEgressPrefixes([]netip.Prefix{cover})
+	}
+	if p, v, got := m.Routes.Resolve(src, dst); p != peer || v != verdict || got != match {
+		t.Fatalf("route to %s has peer %p, verdict %v and match %+v, want %p, %v and %+v", dst, p, v, got, peer, verdict, match)
+	}
+	feed := openTrace(t, m, TraceFilter{}, 0, control.TraceRateMax)
+	raw := udpPacket(src, dst, 100, false)
+	check := func(want Explanation, next *Peer, outcome TraceOutcome) {
+		t.Helper()
+		packet := bytes.Clone(raw)
+		got := m.ExplainRead(packet)
+		if got != want || !bytes.Equal(packet, raw) {
+			t.Fatalf("ExplainRead gave %+v and left %x, want %+v and %x", got, packet, want, raw)
+		}
+		for reason := range m.transitCounts {
+			if count := m.transitCounts[reason].Load(); count != 0 {
+				t.Fatalf("ExplainRead counted %d for reason %d", count, reason)
+			}
+		}
+		if writes, records := len(n.tun.writes), queued(feed); writes != 0 || len(records) != 0 || reports != 0 || m.transitReport.next.Load() != 0 {
+			t.Fatalf("ExplainRead left %d writes, records %+v, %d reports and next report %d", writes, records, reports, m.transitReport.next.Load())
+		}
+		if peers := classifiedTo(m, bytes.Clone(raw)); len(peers) != 1 || peers[0] != next {
+			t.Fatalf("classified to %v, want one packet to %p", peers, next)
+		}
+		records := queued(feed)
+		if len(records) != 1 {
+			t.Fatalf("read drew %d records, want one, got %+v", len(records), records)
+		}
+		r := records[0]
+		if recorded(r) != walked(got) || r.Outcome != outcome || r.Next != want.Next || r.Fragments != 0 ||
+			r.Arrival != TraceArrivedTUN || r.From != "" || r.Source != src || r.Destination != dst {
+			t.Fatalf("record %+v disagrees with %+v from %s to %s, want outcome %v", r, want, src, dst, outcome)
+		}
+	}
+	if peer != nil {
+		check(Explanation{Decision: TraceForward, Match: match, Next: peer.ID, MTU: 1500}, peer, TraceNoAnswer)
+	}
+	if peer != nil && dst == cover.Addr() {
+		entry := srv6.Steer{To: schema.PrefixFrom(hostPrefix(dst)), Via: []schema.Addr{schema.AddrFrom(explainSegment)}}
+		table, err := srv6.NewSteerTable([]srv6.Steer{entry}, schema.AddrFrom(transitOwn[6]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.fromPeer.SetMTU(1500)
+		m.Routes.Set(netip.Prefix{}, hostPrefix(explainSegment), n.fromPeer)
+		m.SetSteering(table.WithRefusal())
+		check(Explanation{Decision: TraceForward, Match: match, Policy: table.Lookup(src, dst), Next: n.fromPeer.ID, MTU: 1500}, n.fromPeer, TraceNoAnswer)
+		m.SetSteeringEnabled(false)
+	} else {
+		m.SetSteering(m.Steering().WithRefusal())
+	}
+	check(Explanation{Decision: TraceAnswer, Reason: "exit_declined", Answer: "prohibited", Match: match}, nil, fate)
+	if reports != 1 || m.transitCounts[transitExitDeclined].Load() != 1 {
+		t.Fatalf("read drew %d reports and %d exit declines", reports, m.transitCounts[transitExitDeclined].Load())
+	}
+
+	// Only the actual reply can have spent any of the fresh mesh's two bursts.
+	spent := 0
+	if fate == TraceSent {
+		spent = 1
+	}
+	for i := spent; i < int(icmpSourceBurst); i++ {
+		if !m.takeICMPToken(src) {
+			t.Fatalf("source draw %d of %d was withheld", i+1, icmpSourceBurst)
+		}
+	}
+	for i := int(icmpSourceBurst); i < int(icmpNodeBurst); i++ {
+		if !m.takeICMPToken(netip.Addr{}) {
+			t.Fatalf("node draw %d of %d was withheld", i+1, icmpNodeBurst)
+		}
+	}
 }

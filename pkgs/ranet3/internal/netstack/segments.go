@@ -39,21 +39,19 @@ func (m *Mesh) SetSteering(table *srv6.SteerTable) { m.steerTable.Store(table) }
 // Steering is the table currently installed.
 func (m *Mesh) Steering() *srv6.SteerTable { return m.steerTable.Load() }
 
-// SetSteeringEnabled stops or starts cap.segment steer's entries without
-// taking the table away, so a diagnostic still reports the policies that would
-// apply and an operator can see what was stopped. cap.exit via's path is not
-// stopped, since a stop would send its packets to whichever exit the mesh
-// prefers, which mode 3 exists to rule out. A packet already encapsulated is
-// not unwound: the flag decides the packets looked at after it is stored,
-// exactly as the table pointer does.
+// SetSteeringEnabled stops or starts only cap.segment steer entries.
+// Diagnostics still see the whole table. A stop leaves the exit path or
+// refusal in force so the mesh cannot fall back to its preferred exit.
+// Like a table change, the flag affects only packets checked after the store.
 func (m *Mesh) SetSteeringEnabled(on bool) { m.steerStopped.Store(!on) }
 
 // SteeringEnabled reports whether cap.segment steer's entries are being acted
 // on.
 func (m *Mesh) SteeringEnabled() bool { return !m.steerStopped.Load() }
 
-// steerPolicy is the policy of table that claims a read off the tun from source to destination, nil for one none claims, and whether it is cap.exit via's path
-// a cap.segment steer entry claims it first, then cap.exit via's path where alongPath, classify's test, says the path takes it
+// steerPolicy returns the policy that claims a read off the tun, or nil if
+// none does. The second result marks the exit path, which applies only when
+// alongPath is true and no enabled cap.segment steer entry claims the read.
 func (m *Mesh) steerPolicy(table *srv6.SteerTable, source, destination netip.Addr, alongPath bool) (*srv6.Policy, bool) {
 	if table == nil {
 		return nil, false
@@ -69,51 +67,67 @@ func (m *Mesh) steerPolicy(table *srv6.SteerTable, source, destination netip.Add
 	return nil, false
 }
 
-// sessionToward is the peer whose session classify sends a read off the tun from source to destination by under table, a steered read's first segment's, nil where it routes the read to no peer
-// it is classify's choice of route alone, every drop classify makes before that choice left out, its multicast and limited broadcast drop and edgeCheck's drops among them,
-// and it names a peer for a read classify drops there
-// Lane.SameSession asks it toward an ICMP error's source as well as toward the leaf, and on the source's side that shows, among other cases,
-// toward a source the exit reaches through an entry counting as a default or along cap.exit via's path, where it names that entry's peer or the path's first segment's and classify drops a read from a source this node does not own as leaving the mesh,
-// and toward a multicast or limited broadcast source that an entry covering it routes to a peer, where it names that peer
-// it takes classify's steps in classify's order through the functions classify calls, so classify's hot path stays its own, and TestLaneSendsByTheSessionSameSessionNames holds the two to one answer:
-// classify's nil test before takesPath only spares the call, since takesPath gives the same for a table with no path,
-// and classify resolves the first segment from the outer header it parsed, which writeOuter builds from the policy's source and first segment
+func (m *Mesh) selectReadPolicy(table *srv6.SteerTable, source, destination netip.Addr, verdict Verdict, match Match, alongPath bool) (policy *srv6.Policy, path, declined bool) {
+	if table == nil {
+		return nil, false, false
+	}
+	policy, path = m.steerPolicy(table, source, destination, alongPath)
+	declined = policy == nil && table.RefusesDefault() && m.usesExitDefault(verdict, match, destination)
+	return policy, path, declined
+}
+
 func (m *Mesh) sessionToward(table *srv6.SteerTable, source, destination netip.Addr) *Peer {
-	peer, verdict, match := m.Routes.Resolve(source, destination)
-	// classify writes back a read to an address the tun holds where martian refuses either of its addresses, whatever steer claims it
-	if verdict == RouteLocal && martian(source, destination) && m.holdsAddress(destination) {
-		return nil
-	}
-	alongPath, _ := m.takesPath(table, verdict, match, destination)
-	if policy, path := m.steerPolicy(table, source, destination, alongPath); policy != nil {
-		var firstMatch Match
-		if peer, verdict, firstMatch = m.Routes.Resolve(policy.Source, policy.Path[0]); firstUnrouted(path, verdict, firstMatch) {
-			return nil
-		}
-	}
-	if verdict != RoutePeer {
-		return nil
-	}
+	peer, _ := m.readSession(table, source, destination)
 	return peer
 }
 
-// takesPath is whether cap.exit via's path of table takes a read off the tun toward destination that resolves to verdict through match, and whether the read leaves the mesh
-// the path takes a read that resolves through an entry counting as a default or through none, toward a destination outside the overlay, since an exit refuses one inside as an inner destination
-// and a read the path takes leaves the mesh through its exit as one through an entry counting as a default does
+// A lane needs the route even for a packet the edge would drop.
+func (m *Mesh) readSession(table *srv6.SteerTable, source, destination netip.Addr) (*Peer, *srv6.Policy) {
+	peer, verdict, match := m.Routes.Resolve(source, destination)
+	if verdict == RouteLocal && martian(source, destination) && m.holdsAddress(destination) {
+		return nil, nil
+	}
+	if table == nil {
+		return peer, nil
+	}
+	alongPath, _ := m.takesPath(table, verdict, match, destination)
+	policy, path, declined := m.selectReadPolicy(table, source, destination, verdict, match, alongPath)
+	if declined {
+		return nil, nil
+	}
+	if policy == nil {
+		return peer, nil
+	}
+	peer, verdict, match = m.Routes.Resolve(policy.Source, policy.Path[0])
+	if firstUnrouted(path, verdict, match) {
+		return nil, nil
+	}
+	return peer, policy
+}
+
+// An exit refuses an inner destination inside the overlay.
+func (m *Mesh) usesExitDefault(verdict Verdict, match Match, destination netip.Addr) bool {
+	return (match.Counted || verdict == RouteNone) && !m.inOverlay(destination)
+}
+
+// Only a real path makes an unmatched read leave the mesh.
 func (m *Mesh) takesPath(table *srv6.SteerTable, verdict Verdict, match Match, destination netip.Addr) (alongPath, leaves bool) {
-	alongPath = table.Default() != nil && (match.Counted || verdict == RouteNone) && !m.inOverlay(destination)
+	alongPath = table.Default() != nil && m.usesExitDefault(verdict, match, destination)
 	return alongPath, match.Counted || alongPath
 }
 
-// firstUnrouted is whether a steered read whose first segment resolves to verdict through match is answered as one with no route to that segment, path saying cap.exit via's path steered it
-// a first segment of this node's own is its steering's failure rather than a loop
-// and the path reaches its first segment only through the segment's own /128, since through a shorter entry a node via does not name takes the read:
-// an exit behind an entry counting as a default egresses it where the segment lies outside the overlay and answers it inside, and a node behind a subnet may hand it to its own host
+// firstUnrouted reports whether to treat a steered read as having no route
+// to its first segment. A local first segment counts as a steering failure.
+// When path is true, the exit path requires the first segment's own /128.
+// A shorter match could send the packet to a node the exit path does not
+// name. A default exit could forward it outside the overlay or answer it
+// inside, and a node behind a subnet could hand it to its own host.
 func firstUnrouted(path bool, verdict Verdict, match Match) bool {
 	return verdict != RoutePeer || path && match.Bits != 128
 }
 
-// PathCounters is the part of SegmentCounters' Steered and Unrouted cap.exit via's path took
+// PathCounters holds the exit path's share of the Steered and Unrouted
+// counts in SegmentCounters.
 type PathCounters struct {
 	Steered, Unrouted uint64
 }
@@ -163,7 +177,7 @@ type SegmentCounters struct {
 	// Steered counts this node's own packets that a policy encapsulated,
 	// Unsteered the ones a policy claimed and this node could not, and
 	// Unrouted the ones it encapsulated toward a first segment the mesh had
-	// no route to, or, along cap.exit via's path, a first segment that has no
+	// no route to, or, on the exit path, a first segment that has no
 	// route of its own. Both failures drop the packet rather than send it by
 	// the route the policy exists to override, and both are this node's own
 	// steering rather than anything a peer did, so neither is counted in
@@ -1047,7 +1061,7 @@ type segmentCounters struct {
 	segmentsEgressed  atomic.Uint64
 	segmentsRefused   atomic.Uint64
 	segmentsNotReady  atomic.Uint64
-	// pathSteered and pathUnrouted are the part of segmentsSteered and segmentsUnrouted cap.exit via's path took
+	// pathSteered and pathUnrouted are the exit path's share of segmentsSteered and segmentsUnrouted
 	pathSteered, pathUnrouted atomic.Uint64
 	// icmpLimit holds back the ICMP errors past their limits, its clock nanoseconds since segmentsStarted
 	icmpLimit icmpLimit

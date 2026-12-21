@@ -265,26 +265,11 @@ func ipHeaderLen(version byte) int {
 // routes it to no peer
 func (l *Lane) MTU(source, destination netip.Addr) int {
 	m := l.m
-	peer, verdict, match := m.Routes.Resolve(source, destination)
-	if verdict == RouteLocal && martian(source, destination) && m.holdsAddress(destination) {
+	peer, policy := m.readSession(m.steerTable.Load(), source, destination)
+	if peer == nil {
 		return 0
 	}
-	steering := m.steerTable.Load()
-	overhead := 0
-	if steering != nil {
-		alongPath, _ := m.takesPath(steering, verdict, match, destination)
-		if policy, path := m.steerPolicy(steering, source, destination, alongPath); policy != nil {
-			peer, verdict, match = m.Routes.Resolve(policy.Source, policy.Path[0])
-			if firstUnrouted(path, verdict, match) {
-				return 0
-			}
-			overhead = policy.Overhead()
-		}
-	}
-	if verdict != RoutePeer {
-		return 0
-	}
-	return max(0, peer.MTU()-overhead)
+	return max(0, peer.MTU()-policy.Overhead())
 }
 
 // SameSession is whether the mesh sends a packet from source to a and one

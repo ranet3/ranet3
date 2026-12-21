@@ -23,13 +23,13 @@ const (
 	classifySteered
 	// classifyCarried is a read of IPv6 packets to another node's SID each carrying a packet of the read's family, which classify resolves and checks as well
 	classifyCarried
-	// classifyPath is a read to the internet that no entry covers in mode 3, which cap.exit via's path takes and classify resolves again by its first segment
+	// classifyPath is a read to the internet that no entry covers in mode 3, which the exit path takes and classify resolves again by its first segment
 	classifyPath
 	// classifyPathPassed is classifyPlain's read in mode 3, which the path passes over for the peer's route
 	classifyPathPassed
 	// classifyDefault is a read to the internet through another exit's learned 0.0.0.0/0 and ::/0 with no steering table, mode 2's
 	classifyDefault
-	// classifyDefaultPath is classifyDefault's read in mode 3, which cap.exit via's path takes over the learned default, a leaf's common read
+	// classifyDefaultPath is classifyDefault's read in mode 3, which the exit path takes over the learned default, a leaf's common read
 	classifyDefaultPath
 	// classifyUnowned is classifyPlain's read from sources outside the overlay this node does not own, a neighbor's, which a mesh not ownedOnly passes toward another node
 	classifyUnowned
@@ -62,7 +62,7 @@ func encapsulated(source, destination netip.Addr, inner []byte) []byte {
 }
 
 // classifyArm is a read the classify benchmark times, count packets of family and shape from sources of this node's
-// along a cap.exit via path of segments where the shape is mode 3's
+// along an exit path of segments where the shape is mode 3's
 type classifyArm struct {
 	name                   string
 	family, count, sources int
@@ -101,13 +101,13 @@ var classifyArms = []classifyArm{
 	{"IPv6 one packet from one unowned source", 6, 1, 1, classifyUnowned, 0},
 }
 
-// oneSteeredRead is a read of one IPv6 packet a cap.segment steer policy claims, and onePathRead one cap.exit via's path of one segment takes
+// oneSteeredRead is a read of one IPv6 packet a cap.segment steer policy claims, and onePathRead one the exit path of one segment takes
 var (
 	oneSteeredRead = classifyArm{name: "IPv6 steered one packet from one source", family: 6, count: 1, sources: 1, shape: classifySteered}
 	onePathRead    = classifyArm{name: "IPv6 along the exit path one packet from one source", family: 6, count: 1, sources: 1, shape: classifyPath, segments: 1}
 )
 
-// classifyPathSIDs are the segments of the benchmark's cap.exit via path, a waypoint whose /128 the peer routes and then an exit, of which a path of n takes the first n
+// classifyPathSIDs are the segments of the benchmark's exit path, a waypoint whose /128 the peer routes and then an exit, of which a path of n takes the first n
 var classifyPathSIDs = []netip.Addr{segAddr("3fff:1::1"), segAddr("3fff:2::46")}
 
 // classifyRead is the read of the classify benchmark, arm's packets to one peer's destination, and the packets it holds
@@ -219,7 +219,7 @@ func TestClassifyBenchmarkReadPassesEveryCheck(t *testing.T) {
 	}
 }
 
-// a read cap.exit via's path steers allocates nothing, along a path of 1 segment or 2, since its header is written from the path as it stands
+// a read the exit path steers allocates nothing, along a path of 1 segment or 2, since its header is written from the path as it stands
 // and nor does one it answers, with no route to the path's first segment or only another exit's default to it, beyond the interval's one report
 func TestClassifyAlongThePathAllocatesNothing(t *testing.T) {
 	allocsOf := func(m *Mesh, read *outboundBatch, count int) float64 {

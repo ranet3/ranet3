@@ -55,7 +55,7 @@ func ownEverything(m *Mesh) *Mesh {
 
 // each drop reason is named as control.TransitDropReasons labels the one counter its count lands in, so a reorder of either list fails
 func TestEachDropReasonIsNamedAsItsCounterIsLabeled(t *testing.T) {
-	for reason := transitExpired; reason <= transitLooped; reason++ {
+	for reason := transitExpired; reason <= transitExitDeclined; reason++ {
 		var m Mesh
 		m.transitCounts[reason].Store(1)
 		var labels []string

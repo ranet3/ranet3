@@ -15,13 +15,13 @@ import (
 	"ranet3.com/pkgs/ranet3/srv6"
 )
 
-// pathVia is cap.exit via as the tests write it, a waypoint whose /128 a peer routes and then an exit's egress segment, and pathSource the outer source, this node's IPv6 overlay address
+// pathVia is an exit path as the tests write it, a waypoint whose /128 a peer routes and then an exit's egress segment, and pathSource the outer source, this node's IPv6 overlay address
 var (
 	pathVia    = []netip.Addr{segAddr("3fff:7::1"), segAddr("3fff:8::46")}
 	pathSource = transitOwn[6]
 )
 
-// pathSteering is a steering table holding cap.exit via's path alone, or beside entries where some are given
+// pathSteering is a steering table holding the exit path alone, or beside entries where some are given
 func pathSteering(tb testing.TB, entries ...srv6.Steer) *srv6.SteerTable {
 	tb.Helper()
 	trie, err := srv6.NewSteerTable(entries, schema.AddrFrom(pathSource))
@@ -289,6 +289,128 @@ func TestDefaultSteerKeepsThePathAReadBeganWith(t *testing.T) {
 	}
 }
 
+func TestDefaultSteerSwapsRefusalBetweenBatches(t *testing.T) {
+	path := pathSteering(t)
+	refusal := (*srv6.SteerTable)(nil).WithRefusal()
+	for _, c := range []struct {
+		name          string
+		before, after *srv6.SteerTable
+	}{
+		{"nil to refusal", nil, refusal},
+		{"refusal to nil", refusal, nil},
+		{"path to refusal", path, refusal},
+		{"refusal to path", refusal, path},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m, dev := recordingMesh(t)
+			m.SetOverlay(transitOverlay)
+			peers := namedPeers{}
+			exit, waypoint := peers.peer(t, "exit"), peers.peer(t, "waypoint")
+			m.Routes.Set(netip.Prefix{}, hostPrefix(transitSender[6]), exit)
+			m.Routes.Set(netip.Prefix{}, hostPrefix(pathVia[0]), waypoint)
+			m.Routes.Set(netip.Prefix{}, hostPrefix(transitOwn[6]), Local)
+			m.Routes.Set(netip.Prefix{}, hostPrefix(edgeAssigned[6]), Assigned)
+			m.Routes.Set(hostPrefix(edgeAssigned[6]), segPrefix("::/0"), exit)
+			m.SetSteering(c.before)
+			swapped := false
+			m.events = func(kind, _ string, attrs ...slog.Attr) {
+				if kind != "netstack.transit.dropped" || swapped {
+					return
+				}
+				if !slices.ContainsFunc(attrs, slog.String("src", transitSender[6].String()).Equal) || m.Steering() != c.before {
+					t.Fatal("the first drop was not the forged read under the initial table")
+				}
+				m.SetSteering(c.after)
+				swapped = true
+			}
+
+			var counts TransitCounters
+			var paths PathCounters
+			var direct, via [][]byte
+			for i, table := range []*srv6.SteerTable{c.before, c.after} {
+				// The hop limit identifies the batch in the peers' recordings.
+				read := func(src netip.Addr) []byte {
+					return withTTL(udpPacket(src, edgeInternet[6], 100, false), byte(64-i))
+				}
+				assigned, own, lan := read(edgeAssigned[6]), read(transitOwn[6]), read(edgeLAN[6])
+				reads := [][]byte{read(transitSender[6]), assigned, own, lan}
+				dev.writes = make(chan recordedWrite, 2*len(reads))
+				b := classifiedBatch(m, reads...)
+				if !swapped || m.Steering() != c.after {
+					t.Fatal("the first drop did not install the next table")
+				}
+
+				counts.Forged++
+				var want []*Peer
+				var quotes [][]byte
+				var code byte
+				switch table {
+				case nil:
+					want = []*Peer{nil, exit, nil, nil}
+					direct = [][]byte{assigned}
+					quotes, code = [][]byte{own, lan}, 0
+					counts.NoRoute += 2
+					counts.Answered += 2
+				case path:
+					want = []*Peer{nil, waypoint, waypoint, nil}
+					via = [][]byte{assigned, own}
+					counts.UnownedSource++
+					paths.Steered += 2
+				case refusal:
+					want = []*Peer{nil, nil, nil, nil}
+					quotes, code = [][]byte{assigned, own, lan}, 1
+					counts.ExitDeclined += 3
+					counts.Answered += 3
+				}
+				for j, peer := range want {
+					r := b.reads[j]
+					if !bytes.Equal(b.slab[r.Offset:r.Offset+r.Size], reads[j]) {
+						t.Errorf("batch %d read %d changed during classification", i+1, j+1)
+					}
+					if b.peers[j] != peer {
+						t.Fatalf("batch %d read %d went to %s, want %s", i+1, j+1, peerID(b.peers[j]), peerID(peer))
+					}
+				}
+				m.outboundJobs, m.outboundFree = make(chan *outboundBatch, 1), make(chan *outboundBatch, 1)
+				m.dispatchOutbound(b)
+				close(m.outboundJobs)
+				m.outboundWorkerWG.Add(1)
+				m.outboundWorker()
+
+				if got := m.TransitCounters(); got != counts {
+					t.Errorf("after batch %d transit counted %+v, want %+v", i+1, got, counts)
+				}
+				if got := m.PathCounters(); got != paths {
+					t.Errorf("after batch %d the path counted %+v, want %+v", i+1, got, paths)
+				}
+				if got := m.SegmentCounters(); got.Steered != paths.Steered || got.Unrouted != 0 {
+					t.Errorf("after batch %d segments counted %+v, want %d steered and none unrouted", i+1, got, paths.Steered)
+				}
+				var written [][]byte
+				for len(dev.writes) != 0 {
+					written = append(written, (<-dev.writes).packets...)
+				}
+				if len(written) != len(quotes) {
+					t.Fatalf("batch %d wrote %d packets into the tun, want %d", i+1, len(written), len(quotes))
+				}
+				for j, raw := range quotes {
+					checkICMPv6(t, written[j], raw, edgeInternet[6], 1, code, 0)
+				}
+			}
+			if got := peers["exit"].packets(t); !slices.EqualFunc(got, direct, bytes.Equal) {
+				t.Errorf("the exit received %x, want %x", got, direct)
+			}
+			sent := peers["waypoint"].packets(t)
+			if len(sent) != len(via) {
+				t.Fatalf("the waypoint received %d packets, want %d", len(sent), len(via))
+			}
+			for i, raw := range via {
+				checkAlongPath(t, sent[i], raw)
+			}
+		})
+	}
+}
+
 // a cap.segment steer entry claims a packet ahead of the path, and ranet3 disable steering stops the entries and leaves the path, so the packet goes along the path then
 // the path's own count takes the packet the path steered and not the one the entry did, which the total counts both of
 func TestDefaultSteerComesAfterTheEntriesAndOutlastsTheirStop(t *testing.T) {
@@ -425,7 +547,7 @@ func reportedAs(t *testing.T, reports *bytes.Buffer, segment netip.Addr, verdict
 }
 
 // a host packet the path takes whose first segment only another node's subnet covers, a route counting as no default, beside another exit's default,
-// is answered and counted unrouted as one with no route to it, since the node behind the subnet and not the exit via names would take the read,
+// is answered and counted unrouted as one with no route to it, since the node behind the subnet and not the exit the path names would take the read,
 // for a segment outside the overlay and one inside it, in both families
 func TestDefaultSteerWithOnlyAnotherNodesSubnetToTheFirstSegmentIsAnswered(t *testing.T) {
 	reports := unroutedReports(t)
