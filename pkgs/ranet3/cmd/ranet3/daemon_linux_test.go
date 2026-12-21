@@ -2640,6 +2640,117 @@ func TestDaemonAskedToStopBesideAnUnreadFilterRequest(t *testing.T) {
 	}
 }
 
+// A down beside a failure of the mesh releases the kill switch or says it stands. One taken while a pass runs has the stop for
+// the failure delete the switch, though the pass that owed it never ran. One behind that stop answers with an error that names
+// the switch left. Its flag outlives both, and the next start deletes the switch ahead of the antispoof filter, which a fault
+// still standing has it refuse, and otherwise comes up down.
+func TestDaemonDownBesideAFailedMeshReleasesTheKillSwitchOrSaysItStands(t *testing.T) {
+	for _, failure := range []string{"an unread filter request", "a lost tun"} {
+		for _, when := range []string{"during a pass", "behind the stop"} {
+			t.Run(failure+", "+when, func(t *testing.T) {
+				ownNamespace(t, func(t *testing.T) {
+					logged := warnLog(t)
+					f := writeDaemon(t, leafCaps)
+					was := before(t)
+					var armed atomic.Bool
+					var once sync.Once
+					reached, release := make(chan struct{}), make(chan struct{})
+					var parts daemonParts
+					s := parts.stages()
+					reconciler := s.kernel
+					s.kernel = func(table kernel.Table, rt kernel.Runtime, src kernel.RouteSource) (*kernel.Reconciler, error) {
+						sessions := rt.Sessions
+						rt.Sessions = func() int {
+							if armed.Load() {
+								once.Do(func() { close(reached); <-release })
+							}
+							return sessions()
+						}
+						return reconciler(table, rt, src)
+					}
+					code := admitted(t, f, s, &parts.bus, kernel.FallbackHolding)
+					chains := switchChains(t)
+					heal := func() error { return nil }
+					fail := func() {
+						if failure == "a lost tun" {
+							if err := netnstest.DelLink(daemonTUN); err != nil {
+								t.Fatalf("delete the tun: %v", err)
+							}
+							return
+						}
+						file, err := os.ReadFile(f.opts.configPath)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if heal, err = holdFilterSet(); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(f.opts.configPath, append(file, exempt...), 0o600); err != nil {
+							t.Fatal(err)
+						}
+						signalSelf(t, syscall.SIGHUP)
+					}
+					if when == "during a pass" {
+						armed.Store(true)
+						parts.routes.Load().NetworkChanged(kernel.NetworkChange{})
+						waitClosed(t, "a pass", reached)
+						if status, answer := ask(t, f.opts.controlPath, http.MethodPost, control.PathDown, &control.Request{}); status != http.StatusOK {
+							t.Errorf("a down during a pass answered %d %q", status, answer)
+						}
+						fail()
+						waitTill(t, "the stop for the failure", func() bool { return recorded(&parts.bus, "daemon.stopping") != 0 })
+						close(release)
+					} else {
+						fail()
+					}
+					if got := exited(t, code); got != 1 {
+						t.Errorf("the daemon whose mesh failed exited %d, want 1", got)
+					}
+					if when == "during a pass" {
+						if got := switchChains(t); len(got) != 0 {
+							t.Errorf("the stop left the kill switch's chains %q behind a down that answered success:\n%s", got, logged.String())
+						}
+					} else {
+						for range 2 {
+							if result, err := parts.node.Load().Down(context.Background()); err == nil || !strings.Contains(err.Error(), "stopping after a failure: its kill switch still stands, nftables table inet ranet3") {
+								t.Errorf("a down behind the stop answered %+v and %v, want an error that names the switch left", result, err)
+							}
+						}
+						if got := switchChains(t); !slices.Equal(got, chains) {
+							t.Errorf("the stop left the kill switch's chains %q, want %q kept", got, chains)
+						}
+					}
+					var again atomic.Pointer[events.Bus]
+					if failure != "a lost tun" {
+						if got := exited(t, runAsync(f, watched(&again))); got != 1 || recorded(&again, "daemon.started") != 0 {
+							t.Errorf("a start while the fault stands exited %d after %d starts, want 1 and none", got, recorded(&again, "daemon.started"))
+						}
+						if got := switchChains(t); len(got) != 0 {
+							t.Errorf("the refused start of a node taken down left the kill switch's chains %q", got)
+						}
+					}
+					if err := heal(); err != nil {
+						t.Fatal(err)
+					}
+					code = runAsync(f, watched(&again))
+					waitTill(t, "the next start", func() bool { return recorded(&again, "daemon.started") != 0 })
+					if downs := recorded(&again, "node.down"); downs != 1 {
+						t.Errorf("the next start recorded %d downs, want the flag's", downs)
+					}
+					if got := switchChains(t); len(got) != 0 {
+						t.Errorf("the next start of a node taken down runs the kill switch's chains %q", got)
+					}
+					signalSelf(t, syscall.SIGTERM)
+					if got := exited(t, code); got != 0 {
+						t.Errorf("the next start exited %d after SIGTERM", got)
+					}
+					leftNothing(t, f, was)
+				})
+			})
+		}
+	}
+}
+
 // waitClosed waits for reached to close, failing t after daemonSettle
 func waitClosed(t *testing.T, what string, reached <-chan struct{}) {
 	t.Helper()

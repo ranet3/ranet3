@@ -4,7 +4,7 @@
 title: "Control socket"
 description: "Asking a running node questions, and the verbs that act on one."
 created: 2026-09-21
-updated: 2026-12-21
+updated: 2026-12-22
 order: 80
 ---
 
@@ -501,7 +501,9 @@ Each verb acts as follows:
   kill switch's chains and sets in `inet ranet3` too, or on macOS
   [the rejects](routing.md#the-kill-switch-on-macos). Once withdrawn the switch
   no longer keeps the host's traffic off the uplink. The command waits for no
-  pass. It asks the reconciler to remove the standing protection of
+  pass, but behind a failure of the mesh it answers as
+  [`down`](#taking-a-node-off-the-mesh) does. It asks the reconciler to remove
+  the standing protection of
   [sourced routing](routing.md#sourced-routing-on-linux) too. See that section
   for guards that can block removal. A failed withdrawal is retried on the
   backoff of a failed pass. `Kernel` reads `not ready` while disabled. See
@@ -616,8 +618,11 @@ reset. Once a daemon that serves the socket has begun to stop, on a signal or
 the mesh's failure, `up`, `reload` and `redial` are refused with an error saying
 the node is stopping, and the reads answer until the socket closes as the daemon
 exits. A refusal rather than a closed socket keeps `status` and the debug views
-answering through a slow withdrawal. No verb sent once the stop has begun starts
-a dialer.
+answering through a slow withdrawal. After the mesh's failure, `status` and the
+other commands that read the status can still wait, for as long as a `down` or
+`disable reconciler`
+[waits for the last withdrawal](#taking-a-node-off-the-mesh). No verb sent once
+the stop has begun starts a dialer.
 
 On a [normal stop request](service.md#the-nixos-unit), the daemon emits
 `daemon.stopping`, closes the event stream and waits for the reconciler to
@@ -668,11 +673,21 @@ indefinitely. The command waits for no pass. See
 [events](development/debug.md#events) for where to find later withdrawal
 failures.
 
+Where the daemon stops after
+[a failure of the mesh](service.md#restarts-and-the-network), a `down` that
+finds the reconciler's last withdrawal begun waits for it to end. If that left
+the kill switch, or failed, the command returns an error that says what stands.
+The daemon can end before it has sent that reply. A `down` that comes before the
+last withdrawal has begun waits for no pass, as at any other time. If that
+withdrawal then fails to delete the switch, only the log says so. The node is
+down all the same, and its next start tries again to delete the switch.
+
 On an already down node, `down` checks the flag and restores it with the
 recorded time if missing. If the check or repair fails, the command returns an
 error. The node stays down, but without the flag a restart can bring it up. A
-successful repeat reports the recorded time. Repeating `down` requests no new
-withdrawal and runs no session sweep. See
+successful repeat reports the recorded time. Repeating `down` runs no session
+sweep. It asks for the withdrawal again only once the daemon has begun to stop,
+where it waits and fails as a first `down` does. See
 [A pending reload](reloading.md#a-pending-reload) for the effect on pass waits.
 
 Only `down` leaves a flag that outlives the process. A daemon that finds it at

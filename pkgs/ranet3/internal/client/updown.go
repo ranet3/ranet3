@@ -72,6 +72,12 @@ func (c *Client) Down(ctx context.Context) (result control.Result, err error) {
 		case flagErr != nil:
 			return control.Result{}, fmt.Errorf("control: the down flag could not be checked: %w", flagErr)
 		}
+		// the down before can have come too late for the stop of a failed mesh, which leaves the kill switch
+		if c.stopBegun.Load() {
+			if err := c.stopInstalled(ctx); err != nil {
+				return control.Result{}, err
+			}
+		}
 		return control.Result{Detail: "This node was already down, since " + stamp(*since)}, nil
 	}
 	since := time.Now().UTC()
@@ -80,13 +86,11 @@ func (c *Client) Down(ctx context.Context) (result control.Result, err error) {
 	}
 	c.syncStateDir()
 	c.downSince.Store(&since)
-	c.runningMu.Lock()
-	applyErr := c.applyInstalledLocked(ctx)
-	c.runningMu.Unlock()
+	stopErr := c.stopInstalled(ctx)
 	closed := c.leave()
 	c.noteMove(true, control.CauseRequest, since, len(closed))
-	if applyErr != nil {
-		return control.Result{}, fmt.Errorf("control: this node is down but its reconciler did not finish stopping: %w", applyErr)
+	if stopErr != nil {
+		return control.Result{}, stopErr
 	}
 	slog.Info(fmt.Sprintf("control: this node is down, %d session(s) closed", len(closed)))
 	return control.Result{Acted: closed,
@@ -158,6 +162,19 @@ func (c *Client) up(ctx context.Context, asked time.Time) (result control.Result
 	slog.Info("control: this node is back on the mesh")
 	return control.Result{Detail: "This node is back on the mesh"}, nil
 }
+
+// stopInstalled hands a down node's reconciler and exit their stop
+func (c *Client) stopInstalled(ctx context.Context) error {
+	c.runningMu.Lock()
+	defer c.runningMu.Unlock()
+	if err := c.applyInstalledLocked(ctx); err != nil {
+		return fmt.Errorf("control: this node is down but its reconciler did not finish stopping: %w", err)
+	}
+	return nil
+}
+
+// IsDown reports whether the node is off the mesh, as one that starts from the flag is
+func (c *Client) IsDown() bool { return c.downSince.Load() != nil }
 
 // applyInstalledLocked hands the reconciler and the exit what the node's place on the mesh asks of them
 // a down node keeps the antispoof filter and can retain sourced protection
