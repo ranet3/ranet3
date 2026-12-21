@@ -93,20 +93,16 @@ func (s Steer) policy(fallback schema.Addr) Policy {
 	return Policy{From: s.From.Prefix, To: s.To.Prefix, Source: source.Addr, Path: path}
 }
 
-// SteerTable answers which policy applies to one packet. A nil table steers
-// nothing, which is every node that configures none, and Lookup works on one.
+// SteerTable is an immutable snapshot. A nil table has no entries or default.
+// Callers must leave the policies returned by Lookup and Default unchanged.
 type SteerTable struct {
-	table *sadr.Table[*Policy]
-	// policies is every entry in the order it was configured, for a
-	// diagnostic: each carries the line that describes it.
-	policies []*Policy
-	// path is cap.exit via's path, which the dataplane steers a packet along
-	// that the trie leaves and the mesh would send to a default, nil for none
-	path *Policy
-	// overhead is the largest any policy here adds, which a tunnel takes off
-	// its MTU so the dataplane is never handed a packet that will not fit
-	// once encapsulated.
-	overhead int
+	table         *sadr.Table[*Policy]
+	policies      []*Policy // in configuration order
+	entryOverhead int
+
+	// The default is a checked path, a refusal, or neither.
+	path          *Policy
+	refuseDefault bool
 }
 
 // NewSteerTable builds the table, refusing an entry that cannot mean what it
@@ -189,7 +185,7 @@ func NewSteerTable(entries []Steer, source schema.Addr) (*SteerTable, error) {
 		policy.checked = true
 		stored := &policy
 		out.policies = append(out.policies, stored)
-		out.overhead = max(out.overhead, stored.Overhead())
+		out.entryOverhead = max(out.entryOverhead, stored.Overhead())
 		out.table.Set(from, destination, stored)
 	}
 	return out, nil
@@ -242,25 +238,41 @@ func (t *SteerTable) Lookup(source, destination netip.Addr) *Policy {
 	return policy
 }
 
-// WithDefault is t with path, sent from source, as its default policy, which
-// the trie never returns: the dataplane takes it for a packet the trie leaves
-// and the mesh would send to a default. t itself is left as it is, and a nil t
-// is a table holding the default alone.
+func (t *SteerTable) withoutDefault() *SteerTable {
+	if t == nil {
+		return &SteerTable{table: new(sadr.Table[*Policy])}
+	}
+	return &SteerTable{
+		table:         t.table,
+		policies:      t.policies,
+		entryOverhead: t.entryOverhead,
+	}
+}
+
+// WithDefault returns a new snapshot with its own copy of path as the default.
 func (t *SteerTable) WithDefault(source netip.Addr, path []netip.Addr) (*SteerTable, error) {
 	if err := CheckPath(source, path); err != nil {
 		return nil, fmt.Errorf("cap.exit via: %w", err)
 	}
-	out := &SteerTable{table: new(sadr.Table[*Policy])}
-	if t != nil {
-		out.table, out.policies, out.overhead = t.table, t.policies, t.overhead
-	}
+	out := t.withoutDefault()
 	out.path = &Policy{Source: source, Path: slices.Clone(path), checked: true}
 	out.path.name = "default via " + joinPath(out.path.Path)
-	out.overhead = max(out.overhead, out.path.Overhead())
 	return out, nil
 }
 
-// Default is the path WithDefault set, nil for none
+// WithRefusal replaces the default with a refusal in a new snapshot.
+func (t *SteerTable) WithRefusal() *SteerTable {
+	out := t.withoutDefault()
+	out.refuseDefault = true
+	return out
+}
+
+// RefusesDefault distinguishes a refusal from an absent default.
+func (t *SteerTable) RefusesDefault() bool {
+	return t != nil && t.refuseDefault
+}
+
+// Default returns the checked path, or nil for a refusal or no default.
 func (t *SteerTable) Default() *Policy {
 	if t == nil {
 		return nil
@@ -274,7 +286,7 @@ func (t *SteerTable) Overhead() int {
 	if t == nil {
 		return 0
 	}
-	return t.overhead
+	return max(t.entryOverhead, t.path.Overhead())
 }
 
 // CheckMTU is the MTU a device of this size runs at once the longest segment

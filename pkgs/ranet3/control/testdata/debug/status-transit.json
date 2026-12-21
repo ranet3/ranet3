@@ -19,6 +19,7 @@
   "unowned_source": 17,
   "nested": 18,
   "looped": 19,
+  "exit_declined": 22,
   "answered": 10,
   "unanswered": 11,
   "unsent": 20

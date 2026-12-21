@@ -380,7 +380,8 @@ type SegmentCounters struct {
 // TransitCounters counts the forwarding decision's outcomes since startup, those of the checks of a read off the tun, and an egress segment's drops of an inner packet to a multicast destination or the limited broadcast that its allow list let through, but a Not-ECT one that arrived under an outer CE
 // Forwarded counts the packets the decision handed to the next peer's send, and Delivered the ones written to the tun or handed to the exit,
 // and the reads off the tun written back into it to an address the tun holds
-// the fields from Expired to SessionMulticast count the packets a session delivered that were dropped, by reason, and Multicast to Looped the reads off the tun, which NoRoute, Held, Invalid and TooBig count as well
+// the fields from Expired to SessionMulticast count the packets a session delivered that were dropped, by reason, and Multicast to ExitDeclined the reads off the tun, which NoRoute, Held, Invalid and TooBig count as well
+// ExitDeclined counts reads the active default declines, even when no answer is sent
 // Answered, Unanswered and Unsent count the ICMP errors about dropped packets and reads, about an egress segment's inner packets of a family not ready and about the packets the userspace exit answers itself
 // Answered counts the errors sent, and Unanswered the packets whose error finds no address of its family to come from
 // counted before the rules that keep an error from answering a packet and before the rate limits
@@ -406,6 +407,7 @@ type TransitCounters struct {
 	UnownedSource    uint64 `json:"unowned_source"`
 	Nested           uint64 `json:"nested"`
 	Looped           uint64 `json:"looped"`
+	ExitDeclined     uint64 `json:"exit_declined"`
 	Answered         uint64 `json:"answered"`
 	Unanswered       uint64 `json:"unanswered"`
 	Unsent           uint64 `json:"unsent"`
@@ -417,7 +419,7 @@ type TransitDropReason struct {
 	count        func(TransitCounters) uint64
 }
 
-// TransitDropReasons are the reasons a packet is dropped, in the order of TransitCounters' fields from Expired to Looped
+// TransitDropReasons are the reasons a packet is dropped, in the order of TransitCounters' fields from Expired to ExitDeclined
 var TransitDropReasons = [...]TransitDropReason{
 	{"expired", "expired", func(c TransitCounters) uint64 { return c.Expired }},
 	{"no_route", "no route", func(c TransitCounters) uint64 { return c.NoRoute }},
@@ -437,6 +439,7 @@ var TransitDropReasons = [...]TransitDropReason{
 	{"unowned_source", "unowned source", func(c TransitCounters) uint64 { return c.UnownedSource }},
 	{"nested", "nested", func(c TransitCounters) uint64 { return c.Nested }},
 	{"looped", "looped", func(c TransitCounters) uint64 { return c.Looped }},
+	{"exit_declined", "exit declined", func(c TransitCounters) uint64 { return c.ExitDeclined }},
 }
 
 // Drops are TransitDropReasons with their counts in c

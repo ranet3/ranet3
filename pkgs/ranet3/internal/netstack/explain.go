@@ -24,7 +24,7 @@ type Explanation struct {
 	MTU  int
 	// Policy is the policy that steers a read to the first segment of its path, the steering table's own, which a caller reads and never writes, nil for a packet none steers
 	Policy *srv6.Policy
-	// Path is Policy being cap.exit via's path rather than a cap.segment steer entry
+	// Path reports whether Policy is the steering table's exit path.
 	Path bool
 	// Match is the entry the table matched for the packet's destination as it arrived, the zero Match where the walk ended before the table
 	Match Match
@@ -162,12 +162,15 @@ func (m *Mesh) ExplainRead(raw []byte) Explanation {
 	if fromLink {
 		return e.decided(readSite(TraceAnswer, transitMartian).answered(answerBeyondScope, TraceNoAnswer))
 	}
-	site, header := readSite(TraceForward, transitForwarded), []byte(nil)
-	// as in classify, no steer claims a refused read
 	if refused {
 		steering = nil
 	}
-	if policy, path := m.steerPolicy(steering, src, dst, alongPath); policy != nil {
+	policy, path, declined := m.selectReadPolicy(steering, src, dst, verdict, match, alongPath)
+	if declined {
+		return e.decided(readSite(TraceAnswer, transitExitDeclined).answered(answerProhibited, TraceNoAnswer))
+	}
+	site, header := readSite(TraceForward, transitForwarded), []byte(nil)
+	if policy != nil {
 		e.Policy, e.Path = policy, path
 		steered, err := srv6.AppendEncapsulated(nil, raw, policy.Source, policy.Path)
 		if err != nil {

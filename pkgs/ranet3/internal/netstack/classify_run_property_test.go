@@ -44,7 +44,7 @@ type pairLeaf struct {
 }
 
 // newPairLeaf is a pairLeaf whose batch holds size packets
-// with path, its steering also holds cap.exit via's path, whose first segment's /128 the second peer routes
+// with path, its steering also holds the exit path, whose first segment's /128 the second peer routes
 // with exitless, the exit's defaults are withdrawn before the first read
 func newPairLeaf(tb testing.TB, size int, path, exitless bool) *pairLeaf {
 	m, dev, peer := hookedLeaf(tb)
@@ -74,7 +74,7 @@ func newPairLeaf(tb testing.TB, size int, path, exitless bool) *pairLeaf {
 
 // pairOutcomes are readOutcomes and reads of the second peer's routes, the one from pairOwn to transitFar among them
 // which shares its destination with most of readOutcomes and goes to another peer, the reads of a host on a LAN the mesh routes nothing to toward transitFar
-// and reads of this node's own toward the internet, which cap.exit via's path steers where it is set
+// and reads of this node's own toward the internet, which the exit path steers where it is set
 var pairOutcomes = append(slices.Clone(readOutcomes),
 	readOutcome{"queued to the second", both, func(f int) []byte { return udpPacket(transitOwn[f], pairFar[f], 100, false) }, ""},
 	readOutcome{"cut for the second", v4, func(f int) []byte { return udpPacket(transitOwn[f], pairFar[f], pairSecondMTU+100, false) }, ""},
@@ -249,7 +249,7 @@ func (l *pairLeaf) readApart(packets [][]byte, changes []pairWrite) readState {
 // a read classified whole gives what its packets give classified one read each, which looks every packet up, with the table changed between any two packets a write to the host parts
 // the same peer, view and next header for each packet, the same shares, order of peers and fragments, counters and writes to the host
 // over drawn reads of runs of one pair of every outcome classify gives, pairs repeated and alternating, both families, two peers and a route chosen by source and destination
-// a write of pairWrites to a target of pairTargets, at any write to the host, under steering with cap.exit via's path or without it, with the exit's defaults or without them
+// a write of pairWrites to a target of pairTargets, at any write to the host, under steering with the exit path or without it, with the exit's defaults or without them
 // and reads of one run of one pair as long as a read holds
 func TestClassifyReadEqualsEachPacketLookedUp(t *testing.T) {
 	checkCases(t, func(ht *propertyCase) {

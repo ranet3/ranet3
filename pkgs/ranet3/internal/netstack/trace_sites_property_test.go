@@ -7,6 +7,7 @@ package netstack
 
 import (
 	"net/netip"
+	"reflect"
 	"testing"
 
 	"hegel.dev/go/hegel"
@@ -107,6 +108,7 @@ func counted(records []TraceRecord) (counters TransitCounters, budget int) {
 		"session_multicast": &counters.SessionMulticast,
 		"multicast":         &counters.Multicast, "forged": &counters.Forged, "routing_header": &counters.RoutingHeader, "sid": &counters.SID,
 		"unowned_source": &counters.UnownedSource, "nested": &counters.Nested, "looped": &counters.Looped,
+		"exit_declined": &counters.ExitDeclined,
 	}
 	for _, r := range records {
 		switch r.Decision {
@@ -196,6 +198,10 @@ func TestTraceRecordsTheChecksCountersOnePerRead(t *testing.T) {
 			if r.Decision != kind.decision || r.Reason != kind.reason {
 				ht.Fatalf("read %d, %s, drew %v %q, want %v %q", i, kind.name, r.Decision, r.Reason, kind.decision, kind.reason)
 			}
+			wantQueued := kind.decision == TraceForward && len(packets[i]) <= tracedMTU
+			if (went[i] != nil) != wantQueued || (r.Decision == TraceForward && r.Fragments == 0) != wantQueued {
+				ht.Fatalf("read %d, %s, queued for %p with %d fragments, want queued %v", i, kind.name, went[i], r.Fragments, wantQueued)
+			}
 			if went[i] != nil {
 				queuedReads++
 			}
@@ -217,5 +223,90 @@ func TestTraceRecordsTheChecksCountersOnePerRead(t *testing.T) {
 		if got := m.TooBigAnswered(); got != uint64(sizes) {
 			ht.Fatalf("the reads answered %d about their size, the records say %d", got, sizes)
 		}
+		checkDeclinedReadTrace(ht)
 	})
+}
+
+func checkDeclinedReadTrace(ht *propertyCase) {
+	m, feed := tracedLeaf(ht)
+	type read struct {
+		raw  []byte
+		site TraceRecord
+		peer *Peer
+	}
+	var controls, reads []read
+	// at most one family misses, so every batch declines a usable counted route
+	miss := hegel.Draw(ht, pbt.Spanning(0, len(both)))
+	for i, f := range both {
+		src, dst := edgeAssigned[f], edgeInternet[f]
+		size := hegel.Draw(ht, pbt.Spanning(100, tracedMTU-100))
+		udp := func(from, to netip.Addr, site TraceRecord, peer *Peer) read {
+			site.Source, site.Destination = from, to
+			return read{udpPacket(from, to, size, false), site, peer}
+		}
+		if i == miss {
+			m.Routes.Remove(netip.Prefix{}, netip.PrefixFrom(dst, 0).Masked())
+			if _, verdict, _ := m.Routes.Resolve(src, dst); verdict != RouteNone {
+				ht.Fatalf("IPv%d resolved to %v, want no route", f, verdict)
+			}
+		} else {
+			exit, verdict, match := m.Routes.Resolve(src, dst)
+			if verdict != RoutePeer || !match.Counted || exit == nil {
+				ht.Fatalf("IPv%d default resolved to %p, verdict %v, match %+v", f, exit, verdict, match)
+			}
+			exit.SetMTU(tracedMTU)
+			controls = append(controls, udp(src, dst, TraceRecord{Decision: TraceForward, Next: "exit"}, exit))
+			reads = append(reads, udp(edgeLAN[f], dst, TraceRecord{Decision: TraceDrop, Reason: "unowned_source"}, nil))
+		}
+		peer, _, _ := m.Routes.Resolve(transitOwn[f], transitFar[f])
+		if peer == nil {
+			ht.Fatalf("IPv%d has no peer for an ordinary read", f)
+		}
+		reads = append(reads,
+			udp(src, dst, TraceRecord{Decision: TraceAnswer, Reason: "exit_declined", Answer: "prohibited", Outcome: TraceSent}, nil),
+			udp(transitOwn[f], transitFar[f], TraceRecord{Decision: TraceForward, Next: "peer"}, peer),
+			udp(transitOwn[f], edgeHeld[f], TraceRecord{Decision: TraceDeliver}, nil),
+			udp(transitOwn[f], src, TraceRecord{Decision: TraceAnswer, Reason: "looped", Answer: "address_unreachable", Outcome: TraceSent}, nil),
+		)
+	}
+	for i := range hegel.Draw(ht, pbt.Spanning(1, 3)) {
+		reads = append(reads, read{icmpv6Error(edgeAssigned[6], edgeInternet[6], tracedMTU+100+i), TraceRecord{
+			Source: edgeAssigned[6], Destination: edgeInternet[6],
+			Decision: TraceAnswer, Reason: "exit_declined", Answer: "prohibited", Outcome: TraceNotAnswerable,
+		}, nil})
+	}
+	for i := len(reads) - 1; i > 0; i-- {
+		j := hegel.Draw(ht, pbt.Spanning(0, i))
+		reads[i], reads[j] = reads[j], reads[i]
+	}
+
+	check := func(batch []read) {
+		packets := make([][]byte, len(batch))
+		sites := make([]TraceRecord, len(batch))
+		for i, item := range batch {
+			packets[i], sites[i] = item.raw, item.site
+			sites[i].Arrival = TraceArrivedTUN
+			sites[i].Length = len(item.raw)
+		}
+		want, _ := counted(sites)
+		want.Forwarded = 0
+		went := classifiedTo(m, packets...)
+		records := queued(feed)
+		if len(records) != len(batch) {
+			ht.Fatalf("%d reads drew %d records, want one each: %+v", len(batch), len(records), records)
+		}
+		for i, r := range records {
+			got := decisionOf(r)
+			got.Source, got.Destination, got.Length = r.Source, r.Destination, r.Length
+			if went[i] != batch[i].peer || !reflect.DeepEqual(got, sites[i]) {
+				ht.Fatalf("read %d queued for %p and drew %+v, want %p and %+v", i, went[i], got, batch[i].peer, sites[i])
+			}
+		}
+		if got := m.TransitCounters(); got != want || m.TooBigAnswered() != 0 {
+			ht.Fatalf("the checks counted %+v and %d size answers, want %+v and none", got, m.TooBigAnswered(), want)
+		}
+	}
+	check(controls)
+	m.SetSteering(m.Steering().WithRefusal())
+	check(reads)
 }

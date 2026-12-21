@@ -364,7 +364,7 @@ func TestMetricsCountTheLookupsTakenInEachFamilyAsked(t *testing.T) {
 // a node that forwarded nothing writes every series at 0
 func TestMetricsExposeTheTransitCountersAsTheGoldenFile(t *testing.T) {
 	var out strings.Builder
-	writeTransitCounters(&out, control.TransitCounters{Forwarded: 1200, Delivered: 340, Expired: 1, NoRoute: 2, Held: 3, Refused: 4, Invalid: 5, Martian: 6, SourceRoute: 7, UnroutedSource: 12, NotReady: 13, TooBig: 8, SessionMulticast: 21, Multicast: 9, Forged: 14, RoutingHeader: 15, SID: 16, UnownedSource: 17, Nested: 18, Looped: 19, Answered: 10, Unanswered: 11, Unsent: 20})
+	writeTransitCounters(&out, control.TransitCounters{Forwarded: 1200, Delivered: 340, Expired: 1, NoRoute: 2, Held: 3, Refused: 4, Invalid: 5, Martian: 6, SourceRoute: 7, UnroutedSource: 12, NotReady: 13, TooBig: 8, SessionMulticast: 21, Multicast: 9, Forged: 14, RoutingHeader: 15, SID: 16, UnownedSource: 17, Nested: 18, Looped: 19, ExitDeclined: 22, Answered: 10, Unanswered: 11, Unsent: 20})
 	verbGolden(t, "metrics-transit.txt", []byte(out.String()))
 	c := testClient(t)
 	var zero strings.Builder
@@ -372,6 +372,19 @@ func TestMetricsExposeTheTransitCountersAsTheGoldenFile(t *testing.T) {
 	if want := `ranet3_transit_packets_total{decision="dropped",reason="no_route"} 0`; !strings.Contains(zero.String(), want) {
 		t.Errorf("the scrape does not carry %q:\n%s", want, zero.String())
 	}
+	checkExitDeclined := func(scrape string, looped, declined, answered int) {
+		t.Helper()
+		want := fmt.Sprintf(`
+ranet3_transit_packets_total{decision="dropped",reason="looped"} %d
+ranet3_transit_packets_total{decision="dropped",reason="exit_declined"} %d
+ranet3_transit_packets_total{decision="answered",reason=""} %d
+`, looped, declined, answered)
+		if n := strings.Count(scrape, `reason="exit_declined"`); n != 1 || !strings.Contains(scrape, want) {
+			t.Errorf("the scrape has %d exit_declined series, want one between looped and answered\nwant%sgot\n%s", n, want, scrape)
+		}
+	}
+	checkExitDeclined(out.String(), 19, 22, 10)
+	checkExitDeclined(zero.String(), 0, 0, 0)
 }
 
 // The advertised and announced prefix counts are separate series, because

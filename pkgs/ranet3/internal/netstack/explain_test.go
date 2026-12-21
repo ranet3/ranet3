@@ -91,7 +91,7 @@ func explainSteered(t *testing.T) *Mesh {
 // explainStranded is explainBare steering the same with no route to explainSegment
 func explainStranded(t *testing.T) *Mesh { return steerOwn(t, explainBare(t)) }
 
-// pathOwn has m hold cap.exit via's path through explainSegment alone
+// pathOwn has m hold the exit path through explainSegment alone
 func pathOwn(t *testing.T, m *Mesh) *Mesh {
 	t.Helper()
 	steering, err := (*srv6.SteerTable)(nil).WithDefault(segAddr("3fff:b:0:100::1"), []netip.Addr{explainSegment})
@@ -102,7 +102,7 @@ func pathOwn(t *testing.T, m *Mesh) *Mesh {
 	return m
 }
 
-// explainPath is explainSteered's leaf along cap.exit via's path through explainSegment in place of the steer entry, the segment's /128 routed in place of its /64
+// explainPath is explainSteered's leaf along the exit path through explainSegment in place of the steer entry, the segment's /128 routed in place of its /64
 func explainPath(t *testing.T) *Mesh {
 	m := explainLeaf(t)
 	segment := (&recordingPeer{}).peer(t, "segment")
@@ -256,7 +256,7 @@ func TestExplainNamesEachArmOfTheDecision(t *testing.T) {
 }
 
 // steeredBy stands in a read case's want for the policy of the steering table its mesh holds, which steers the case's packet
-// and pathBy for that table's cap.exit via path
+// and pathBy for that table's exit path
 var steeredBy, pathBy = &srv6.Policy{}, &srv6.Policy{}
 
 // each arm of classify is explained with its decision, reason, answer, the session it is held to and the table's match

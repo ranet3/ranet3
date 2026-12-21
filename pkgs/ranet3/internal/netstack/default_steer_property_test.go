@@ -55,7 +55,7 @@ func modelSteered(entries []steerEntry, overlay []schema.Prefix, source, destina
 	return !found || schema.CapturesTheMachine(e.destination, overlay)
 }
 
-// modelUnowned is the owned-source rule for a source outside the overlay that no entry of this node's own covers, while cap.exit via is set
+// modelUnowned is the owned-source rule for a source outside the overlay that no entry of this node's own covers, while an exit path is set
 // forged where the entry a reply from destination to source prefers routes it elsewhere and counts as no default, RFC 3704 section 2.2's strict check
 // else unowned where the packet would leave the mesh through an exit: the entry it prefers counts as a default, inside the overlay or not,
 // or no entry covers a destination outside the overlay, which the path takes
@@ -69,12 +69,130 @@ func modelUnowned(entries []steerEntry, overlay []schema.Prefix, source, destina
 	return false, !slices.ContainsFunc(overlay, func(prefix schema.Prefix) bool { return prefix.Contains(destination) })
 }
 
-// over drawn tables holding defaults, /1 halves, /2 quarters, defaults from a source prefix, mesh subnets and overlay hosts, each held or not
-// and drawn host packets to the internet, a mesh subnet and overlay addresses, in both families
-// each from this node's overlay address, an address cap.table assigns it, a host on its LAN and a neighbor, the last two no entry of its own covers
-// a packet from its own address the model has the path take leaves to the waypoint encapsulated along the path from its source, and no other packet is encapsulated
-// a packet from another source is never encapsulated, and is counted unowned_source exactly where the model says it would leave through an exit and is not forged
-// the /1 pair and the four /2s, where a split exit would take one half only, are drawn as often as a plain default
+type defaultSteerRoute struct {
+	steerEntry
+	via *Peer
+}
+
+type defaultSteerRead struct{ source, destination netip.Addr }
+
+type defaultSteerState string
+
+const (
+	modelExitOff     defaultSteerState = "off"
+	modelExitPath    defaultSteerState = "path"
+	modelExitRefusal defaultSteerState = "refusal"
+)
+
+// A counted winner requires an owned source even inside the overlay.
+// On a miss only a real path can take a read out of the mesh.
+func (r defaultSteerRead) selectPeer(entries []steerEntry, next map[steerEntry]*Peer, state defaultSteerState, waypoint *Peer, counts *TransitCounters) *Peer {
+	source, destination := r.source, r.destination
+	e, found := modelMatch(entries, source, destination)
+	if source == edgeLAN[4] || source == edgeLAN[6] || source == edgeNeighbor[4] || source == edgeNeighbor[6] {
+		forged, leavesWithPath := modelUnowned(entries, transitOverlay, source, destination)
+		if forged {
+			return nil
+		}
+		if leavesWithPath && (found || state == modelExitPath) {
+			counts.UnownedSource++
+			return nil
+		}
+	}
+	if modelSteered(entries, transitOverlay, source, destination) {
+		switch state {
+		case modelExitPath:
+			return waypoint
+		case modelExitRefusal:
+			counts.ExitDeclined++
+			return nil
+		}
+	}
+	via := next[e]
+	if via == Local || via == Assigned || via == Unreachable {
+		return nil
+	}
+	return via
+}
+
+func checkDefaultSteerReads(t *testing.T, fatalf func(string, ...any), routes []defaultSteerRoute, reads []defaultSteerRead) {
+	t.Helper()
+	m, peer, _, waypoint := pathMesh(t)
+	var entries []steerEntry
+	next := make(map[steerEntry]*Peer)
+	record := func(e steerEntry, via *Peer) {
+		entries = append(entries, e)
+		next[e] = via
+	}
+	record(steerEntry{destination: hostPrefix(pathVia[0])}, waypoint)
+	for _, family := range []int{4, 6} {
+		for _, host := range []netip.Addr{transitSender[family], transitFar[family]} {
+			record(steerEntry{destination: hostPrefix(host)}, peer)
+		}
+		record(steerEntry{destination: hostPrefix(transitOwn[family])}, Local)
+		record(steerEntry{destination: hostPrefix(edgeAssigned[family])}, Assigned)
+		record(steerEntry{destination: hostPrefix(transitHeldHost[family])}, Unreachable)
+		record(steerEntry{destination: edgeSubnet[family]}, peer)
+	}
+	for _, r := range routes {
+		record(r.steerEntry, r.via)
+		m.Routes.Set(r.source, r.destination, r.via)
+	}
+	packets := make([][]byte, len(reads))
+	for i, r := range reads {
+		packets[i] = udpPacket(r.source, r.destination, 100, false)
+	}
+
+	path := m.Steering()
+	var steered uint64
+	var counts TransitCounters
+	for _, state := range []defaultSteerState{modelExitOff, modelExitRefusal, modelExitPath} {
+		switch state {
+		case modelExitOff:
+			m.SetSteering(nil)
+		case modelExitPath:
+			m.SetSteering(path)
+		case modelExitRefusal:
+			m.SetSteering(path.WithRefusal())
+		}
+		b := classifiedBatch(m, packets...)
+		for i, r := range reads {
+			want := r.selectPeer(entries, next, state, waypoint, &counts)
+			if b.peers[i] != want {
+				fatalf("%s sent a read from %s to %s to %v, want %v under %v", state, r.source, r.destination, b.peers[i], want, routes)
+			}
+			raw, sent := packets[i], b.packets[i]
+			switch want {
+			case nil:
+				if sent != nil {
+					fatalf("%s queued %x for a read from %s to %s the model drops", state, sent, r.source, r.destination)
+				}
+			case waypoint:
+				steered++
+				overhead := srv6.Overhead(len(pathVia))
+				if len(sent) != overhead+len(raw) ||
+					netip.AddrFrom16([16]byte(sent[8:24])) != pathSource || netip.AddrFrom16([16]byte(sent[24:40])) != pathVia[0] ||
+					!slices.Equal(steeredPath(sent), pathVia) || !bytes.Equal(sent[overhead:], raw) {
+					fatalf("a read from %s to %s the model steers left as %x", r.source, r.destination, sent)
+				}
+			default:
+				if !bytes.Equal(sent, raw) {
+					fatalf("%s changed a read from %s to %s to %x under %v", state, r.source, r.destination, sent, routes)
+				}
+			}
+		}
+		if got := m.SegmentCounters(); got.Steered != steered || got.Unrouted != 0 {
+			fatalf("%s counted %d packets steered and %d unrouted, the model steers %d and routes them all", state, got.Steered, got.Unrouted, steered)
+		}
+		if got := m.PathCounters(); got != (PathCounters{Steered: steered}) {
+			fatalf("%s counted the path %+v, the model steers %d along it and routes them all", state, got, steered)
+		}
+		if got := m.TransitCounters(); got.UnownedSource != counts.UnownedSource || got.ExitDeclined != counts.ExitDeclined {
+			fatalf("%s counted %+v, want %d unowned and %d declined for %v under %v", state, got, counts.UnownedSource, counts.ExitDeclined, reads, routes)
+		}
+	}
+}
+
 func TestDefaultSteerTakesExactlyWhatTheModelSends(t *testing.T) {
 	learned := [][]string{
 		{"0.0.0.0/0", "::/0"},
@@ -96,17 +214,34 @@ func TestDefaultSteerTakesExactlyWhatTheModelSends(t *testing.T) {
 		segAddr("203.0.113.9"), segAddr("203.0.113.130"), segAddr("198.51.100.9"), segAddr("192.0.2.3"), segAddr("192.0.2.5"),
 		segAddr("2001:db8::9"), segAddr("2001:db8:5::1"), segAddr("3fff::3"), segAddr("3fff::5"),
 	}
-	pbt.Check(t, func(ht *hegel.T) {
-		m, _, _, waypoint := pathMesh(t)
-		// the fixed entries pathMesh holds, as the model reads them
-		entries := []steerEntry{{destination: netip.PrefixFrom(pathVia[0], 128)}}
-		for _, family := range []int{4, 6} {
-			for _, host := range []netip.Addr{transitSender[family], transitFar[family], transitOwn[family], edgeAssigned[family], transitHeldHost[family]} {
-				entries = append(entries, steerEntry{destination: hostPrefix(host)})
+	exit := (&recordingPeer{}).peer(t, "exit")
+	for _, family := range []int{4, 6} {
+		outside, inside := edgeInternet[family], transitUnrouted[family]
+		all := netip.PrefixFrom(outside, 0).Masked()
+		quarter := netip.PrefixFrom(outside, 2).Masked()
+		for _, via := range []*Peer{exit, Unreachable, Local} {
+			routes := []defaultSteerRoute{
+				{steerEntry{hostPrefix(transitOwn[family]), all}, exit},
+				{steerEntry{hostPrefix(transitOwn[family]), quarter}, via},
+				{steerEntry{hostPrefix(edgeLAN[family]), all}, via},
+				{steerEntry{hostPrefix(edgeAssigned[family]), hostPrefix(outside)}, exit},
+				{steerEntry{hostPrefix(edgeAssigned[family]), all}, via},
 			}
-			entries = append(entries, steerEntry{destination: edgeSubnet[family]})
+			for _, dst := range []netip.Addr{outside, inside} {
+				for _, src := range []netip.Addr{transitOwn[family], edgeAssigned[family], edgeLAN[family], edgeNeighbor[family]} {
+					checkDefaultSteerReads(t, t.Fatalf, routes, []defaultSteerRead{{src, dst}})
+				}
+			}
 		}
-		exit := (&recordingPeer{}).peer(t, "exit")
+		for _, dst := range []netip.Addr{outside, inside} {
+			for _, src := range []netip.Addr{transitOwn[family], edgeLAN[family]} {
+				checkDefaultSteerReads(t, t.Fatalf, nil, []defaultSteerRead{{src, dst}})
+			}
+		}
+	}
+
+	pbt.Check(t, func(ht *hegel.T) {
+		var routes []defaultSteerRoute
 		value := func() *Peer {
 			if hegel.Draw(ht, hegel.WeightedBooleans(1.0/4)) {
 				return Unreachable
@@ -115,67 +250,22 @@ func TestDefaultSteerTakesExactlyWhatTheModelSends(t *testing.T) {
 		}
 		for _, group := range pbt.Subset(ht, learned, 0, 4) {
 			for _, prefix := range group {
-				m.Routes.Set(netip.Prefix{}, segPrefix(prefix), value())
-				entries = append(entries, steerEntry{destination: segPrefix(prefix)})
+				routes = append(routes, defaultSteerRoute{steerEntry{destination: segPrefix(prefix)}, value()})
 			}
 		}
 		for _, e := range pbt.Subset(ht, sourced, 0, len(sourced)) {
-			m.Routes.Set(e.source, e.destination, value())
-			entries = append(entries, e)
+			routes = append(routes, defaultSteerRoute{e, value()})
 		}
-		var packets [][]byte
+		var reads []defaultSteerRead
 		for _, destination := range pbt.Subset(ht, destinations, 1, len(destinations)) {
 			family := 6
 			if destination.Is4() {
 				family = 4
 			}
 			for _, source := range []map[int]netip.Addr{transitOwn, edgeAssigned, edgeLAN, edgeNeighbor} {
-				packets = append(packets, udpPacket(source[family], destination, 100, false))
+				reads = append(reads, defaultSteerRead{source[family], destination})
 			}
 		}
-		b := classifiedBatch(m, packets...)
-		steered, unowned := uint64(0), uint64(0)
-		for i, raw := range packets {
-			source, destination, _, _ := addrsOf(raw)
-			if source == edgeLAN[4] || source == edgeLAN[6] || source == edgeNeighbor[4] || source == edgeNeighbor[6] {
-				forged, dropped := modelUnowned(entries, transitOverlay, source, destination)
-				if dropped {
-					unowned++
-				}
-				if (forged || dropped) && b.peers[i] != nil {
-					ht.Fatalf("a packet from %s to %s the model drops went to %v under %v", source, destination, b.peers[i], m.Routes.Debug())
-				}
-				if b.peers[i] == waypoint || b.packets[i] != nil && !bytes.Equal(b.packets[i], raw) {
-					ht.Fatalf("a packet from %s to %s, a source this node does not own, was steered under %v", source, destination, m.Routes.Debug())
-				}
-				continue
-			}
-			if modelSteered(entries, transitOverlay, source, destination) {
-				steered++
-				if b.peers[i] != waypoint {
-					ht.Fatalf("a packet to %s the model steers went to %v under %v", destination, b.peers[i], m.Routes.Debug())
-				}
-				if netip.AddrFrom16([16]byte(b.packets[i][8:24])) != pathSource || !slices.Equal(steeredPath(b.packets[i]), pathVia) || !bytes.Equal(b.packets[i][srv6.Overhead(len(pathVia)):], raw) {
-					ht.Fatalf("a packet to %s the model steers left as %x", destination, b.packets[i])
-				}
-				continue
-			}
-			if b.packets[i] != nil && !bytes.Equal(b.packets[i], raw) {
-				ht.Fatalf("a packet to %s the model leaves alone was sent as %x under %v", destination, b.packets[i], m.Routes.Debug())
-			}
-			if b.peers[i] == waypoint {
-				ht.Fatalf("a packet to %s the model leaves alone went to the waypoint", destination)
-			}
-		}
-		// every steer drawn is the path's, and pathMesh routes its first segment
-		if got := m.SegmentCounters(); got.Steered != steered || got.Unrouted != 0 {
-			ht.Fatalf("%d packets were counted steered and %d unrouted, the model steers %d and routes them all", got.Steered, got.Unrouted, steered)
-		}
-		if got := m.PathCounters(); got != (PathCounters{Steered: steered}) {
-			ht.Fatalf("the path was counted %+v, the model steers %d along it and routes them all", got, steered)
-		}
-		if got := m.TransitCounters().UnownedSource; got != unowned {
-			ht.Fatalf("%d packets were counted unowned_source, the model drops %d", got, unowned)
-		}
+		checkDefaultSteerReads(t, ht.Fatalf, routes, reads)
 	})
 }
