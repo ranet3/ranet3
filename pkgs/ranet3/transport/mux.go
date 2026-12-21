@@ -126,6 +126,8 @@ type Hub struct {
 	// refused: an operator watching that number for a flood should not see it
 	// move because a peer is holding its mapping open.
 	keepalives atomic.Uint64
+	// network counts the NetworkChanged calls, so a handshake that read it as it began tells whether the host's network moved before it ended
+	network atomic.Uint64
 	// reported is nanoseconds since started for each cause, which is read through time.Since
 	// so it comes from the monotonic clock: on the wall clock a step backwards
 	// silences the report for the length of the step. It starts one interval
@@ -368,6 +370,8 @@ func espHeader(raw []byte) (spi, seq uint32) {
 type Unclaimed struct {
 	Raw      []byte
 	Endpoint Endpoint
+	// Network is the hub's Network as the datagram arrived
+	Network uint64
 }
 
 // Endpoint is the authenticated datagram source retained by IKE so replies
@@ -380,6 +384,8 @@ type Endpoint interface {
 	// AddrPort is the peer's address as this socket observed it, which NAT
 	// detection has to hash (RFC 7296 section 2.23).
 	AddrPort() netip.AddrPort
+	// Local is the address of this host the datagram that brought the endpoint arrived at, which NAT detection compares, and the zero Addr for an endpoint no datagram brought
+	Local() netip.Addr
 	// zone names the interface a link-local address is on, as the bind's receive records name it, and is empty where the endpoint names none
 	zone() string
 	// sameDestination reports whether other names the same address and port and arrived with the same pin
@@ -823,6 +829,7 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 			datagram := Unclaimed{
 				Raw:      append([]byte(nil), raw[nonESPMarkerLen:]...),
 				Endpoint: eps[i],
+				Network:  h.network.Load(),
 			}
 			select {
 			case tables.listen <- datagram:
