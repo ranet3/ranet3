@@ -83,6 +83,9 @@ func TestKernelHostUnreachableFromThePinFallsBack(t *testing.T) {
 			t.Errorf("the far end read the answer from %s, want the kernel's choice %s", from, chosen)
 		}
 		for request := range 3 {
+			if !SamePeer(arrived(), mux.Endpoint()) {
+				t.Errorf("fresh request %d from %s to %s, which holds no route back, reads as one from another peer", request, to, pin)
+			}
 			if mux.AdoptEndpoint(arrived()) {
 				t.Errorf("fresh request %d from %s to %s, which holds no route back, moved the session", request, to, pin)
 			}
@@ -133,6 +136,9 @@ func TestKernelSessionReturnsToAnAddressTheHostHoldsAgain(t *testing.T) {
 		}
 		if err := netlink.configure(link.Index, []netip.Prefix{lost}); err != nil {
 			t.Fatalf("add %s back: %v", lost, err)
+		}
+		if !SamePeer(arrived(), mux.Endpoint()) {
+			t.Errorf("a fresh request to %s, which the host lost, reads as one from another peer", lost)
 		}
 		if !mux.AdoptEndpoint(arrived()) {
 			t.Errorf("a fresh request to %s, which the host holds again, left the session on the kernel's choice", lost)
