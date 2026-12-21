@@ -49,7 +49,7 @@ type borderRecord struct {
 	pf *egress.BorderPF
 }
 
-func (b *borderRecord) SetConfig(cfg egress.Border) error {
+func (b *borderRecord) take(cfg egress.Border) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.handed++
@@ -61,7 +61,7 @@ func (b *borderRecord) SetConfig(cfg egress.Border) error {
 }
 
 func (b *borderRecord) Apply(ctx context.Context, cfg egress.Border) error {
-	if err := b.SetConfig(cfg); err != nil {
+	if err := b.take(cfg); err != nil {
 		return err
 	}
 	if !b.Stats().Ready {
@@ -108,8 +108,8 @@ func (b *borderRecord) Stats() egress.BorderStats {
 func (b *borderRecord) Debug() egress.BorderDebug { return b.debug }
 
 // passProbe is the antispoof filter as a reload drives it, deriving at each
-// SetConfig the sets a pass derives from the configuration handed, as the
-// pass the filter's SetConfig wakes may run before the reload stores the file
+// request the sets a pass derives from the configuration handed, as the
+// pass the filter's Apply wakes may run before the reload stores the file
 type passProbe struct {
 	*borderRecord
 	sets func(*egress.Border) egress.BorderSets
@@ -117,8 +117,8 @@ type passProbe struct {
 	seen []egress.BorderSets
 }
 
-func (p *passProbe) SetConfig(cfg egress.Border) error {
-	if err := p.borderRecord.SetConfig(cfg); err != nil {
+func (p *passProbe) take(cfg egress.Border) error {
+	if err := p.borderRecord.take(cfg); err != nil {
 		return err
 	}
 	p.mu.Lock()
@@ -128,13 +128,13 @@ func (p *passProbe) SetConfig(cfg egress.Border) error {
 }
 
 func (p *passProbe) Apply(ctx context.Context, cfg egress.Border) error {
-	if err := p.SetConfig(cfg); err != nil {
+	if err := p.take(cfg); err != nil {
 		return err
 	}
 	return ctx.Err()
 }
 
-// passes is the sets each pass a SetConfig woke derived, in order
+// passes is the sets each pass a request woke derived, in order
 func (p *passProbe) passes() []egress.BorderSets {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -286,7 +286,7 @@ func TestReloadMovesTheBorderInPlace(t *testing.T) {
 }
 
 // a reload growing the overlay onto a lease the host holds hands the filter
-// the overlay it carves from, so the pass its SetConfig wakes, which may run
+// the overlay it carves from, so the pass its Apply wakes, which may run
 // before the reload stores the file, carves the lease
 func TestReloadOntoACarvedLeaseHandsTheFilterTheOverlayItCarvesFrom(t *testing.T) {
 	c, path, _, _ := reloadOf(t, func(cfg *config.Config) { egressNode(cfg, egressSegment("3fff:b:0:106::3", "3fff:a::/32")) })
@@ -310,7 +310,7 @@ func TestReloadOntoACarvedLeaseHandsTheFilterTheOverlayItCarvesFrom(t *testing.T
 	}
 	for i, pass := range passes {
 		if !slices.Equal(pass.CarveOuts, want) {
-			t.Errorf("the pass SetConfig %d woke carves %v, want %v", i, pass.CarveOuts, want)
+			t.Errorf("the pass request %d woke carves %v, want %v", i, pass.CarveOuts, want)
 		}
 	}
 }
@@ -342,7 +342,7 @@ func TestReloadOfAnExemptionHandsTheFilterWhatItCarvesFrom(t *testing.T) {
 	}
 	for i, pass := range passes {
 		if !slices.Equal(pass.Carved, want) {
-			t.Errorf("the pass SetConfig %d woke carves %v, want %v", i, pass.Carved, want)
+			t.Errorf("the pass request %d woke carves %v, want %v", i, pass.Carved, want)
 		}
 	}
 }
@@ -428,7 +428,7 @@ func TestBorderSetsNameEveryLinkTheWatchReports(t *testing.T) {
 }
 
 // a reload that moves only what cap.route announces hands the filter this
-// node's own prefixes, so the pass its SetConfig wakes, which may run before
+// node's own prefixes, so the pass its Apply wakes, which may run before
 // the reload stores the file, carves a node address it announces inside an
 // exemption
 func TestReloadOfAnAnnouncementHandsTheFilterWhatItCarvesFrom(t *testing.T) {
@@ -454,7 +454,7 @@ func TestReloadOfAnAnnouncementHandsTheFilterWhatItCarvesFrom(t *testing.T) {
 	}
 	for i, pass := range passes {
 		if !slices.Equal(pass.Carved, want) {
-			t.Errorf("the pass SetConfig %d woke carves %v, want %v", i, pass.Carved, want)
+			t.Errorf("the pass request %d woke carves %v, want %v", i, pass.Carved, want)
 		}
 	}
 }
@@ -462,7 +462,7 @@ func TestReloadOfAnAnnouncementHandsTheFilterWhatItCarvesFrom(t *testing.T) {
 // a gateway announcing 203.0.113.64/26 and exempting it under eth1 carves
 // nothing of another node's 203.0.113.0/24 covering it. A reload that stops
 // announcing the range, and moves nothing else the filter holds, hands the
-// filter this node's own ranges, so the pass its SetConfig wakes carves the
+// filter this node's own ranges, so the pass its Apply wakes carves the
 // exemption as the other node's.
 func TestReloadDroppingAnOwnRangeHandsTheFilterWhatItCarvesFrom(t *testing.T) {
 	c, path, _, _ := reloadOf(t, func(cfg *config.Config) {
@@ -489,7 +489,7 @@ func TestReloadDroppingAnOwnRangeHandsTheFilterWhatItCarvesFrom(t *testing.T) {
 	}
 	for i, pass := range passes {
 		if !slices.Equal(pass.Carved, want) {
-			t.Errorf("the pass SetConfig %d woke carves %v, want %v", i, pass.Carved, want)
+			t.Errorf("the pass request %d woke carves %v, want %v", i, pass.Carved, want)
 		}
 	}
 }
@@ -635,7 +635,7 @@ type stepFilter struct {
 }
 
 func (f *stepFilter) Apply(ctx context.Context, cfg egress.Border) error {
-	if err := f.borderRecord.SetConfig(cfg); err != nil {
+	if err := f.borderRecord.take(cfg); err != nil {
 		return err
 	}
 	f.stepMu.Lock()

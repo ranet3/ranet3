@@ -540,7 +540,7 @@ func TestRoutesNeverHandAnEntryTheHostsNoneSetsLetStrangersTo(t *testing.T) {
 			case 7:
 				// a reload that moves the overlay, and the pass it wakes
 				overlay = orderOverlays[hegel.Draw(ht, pbt.Spanning(0, len(orderOverlays)-1))]
-				if err := f.SetConfig(egress.Border{Overlay: overlay}); err != nil {
+				if err := f.setConfig(&egress.Border{Overlay: overlay}); err != nil {
 					ht.Fatalf("step %d: reload: %v", step, err)
 				}
 				toward = nil
