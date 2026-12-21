@@ -53,6 +53,13 @@ func pinnedEndpoint(addr *net.UDPAddr, source net.IP, index int, ipv6Socket bool
 	return ep
 }
 
+// keep holds an IPv6 send to p's interface only among the routes of the lowest metric, as leaveBy gives
+func (b *udpBind) keep(p Pair) Endpoint {
+	ep := pinnedEndpoint(net.UDPAddrFromAddrPort(p.Remote), p.Local.AsSlice(), p.Interface, p.Local.Is6())
+	ep.kept = true
+	return ep
+}
+
 func (e *udpEndpoint) pin() []byte {
 	if e.unpinned.Load() {
 		return nil
@@ -707,6 +714,9 @@ func (b *udpBind) sendFrom(socket *udpSocket, batch *udpSendBatch, packets [][]b
 	sent, refused := b.sendWithSegmentFallback(socket, batch, packets, ep, ep.addr, control)
 	if refused == nil || control == nil || !unpinnable(refused) {
 		return sent, refused
+	}
+	if ep.kept {
+		return sent, fmt.Errorf("%w: %v", ErrSourceRefused, refused)
 	}
 	more, err := b.sendWithSegmentFallback(socket, batch, packets[sent:], ep, ep.addr, nil)
 	// linux refuses a datagram as too large only once it has routed it from the source it chose
