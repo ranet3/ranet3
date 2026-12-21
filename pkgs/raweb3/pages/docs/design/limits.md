@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-20
+updated: 2026-12-21
 order: 10
 ---
 
@@ -161,6 +161,53 @@ one source gets no hold, since the reconciler installs no IPv4 route with a
 source, so only the filter's pass ends it there. While the filter's passes and
 the reconciler's both fail, it has no end. The order reaches the kernel's routes
 alone, and the tun read routes by the mesh's table as it is.
+
+**A filter left on 2 overlays lets go only behind a table the reconciler
+confirms.** A reload whose old table
+[could not be restored](../reloading.md#an-overlay-that-moves-under-captable),
+or whose way back failed at the table or went unanswered, leaves the filter
+holding its none sets inside both overlays and its `Reload` row in the status.
+One that left the overlay as it was leaves the filter on that overlay alone, and
+the filter then keeps that one the same way. A later reload lets go of what is
+held once the reconciler has confirmed that reload's table, or the previous
+table where the reload hands it back and the answer comes within its wait. The
+state ends once the filter's request behind that table, where it needs one, has
+read back. The reconciler owes that answer only where the offered table, the
+table in force or one it is still judging carries `cap.table.sourced`. It takes
+every other table before any pass ran, so the reload of a node with no key in
+either table cannot tell which routes the kernel still holds. The filter then
+stays on every overlay it held, and an address outside any one of them counts as
+outside the overlay for the none sets.
+[The entry chain](../antispoof.md#the-entry-chain) gives which of those
+addresses the sets leave out, another node's LAN held unreachable among them. A
+first `cap.table.sourced` that the reconciler refused and could not restore from
+ends there as well: the node serves the file without the key, so a reload that
+leaves the key out is owed no answer and releases nothing. So does a previous
+table without the key that the reconciler put back after the daemon had ended
+its wait. A reload whose table carries the key and which the reconciler confirms
+clears the state, the refused file offered again among them, and so does a
+restart. Until then each reload to another overlay adds that overlay to those
+the filter holds, with no bound on their number, unless the reconciler refuses
+its table and has the one before in place again, which puts the filter back on
+what it held. This reopens once the reconciler answers a table without the key
+as well, within a bound, and the reload waits for that answer.
+
+**An overlay moved with no key is let go of at the hand-over.** A reload that
+[moves `overlay` under `cap.table`](../reloading.md#an-overlay-that-moves-under-captable)
+holds the filter on both overlays until the reconciler has answered for the
+table. With no `cap.table.sourced` in either table the reconciler owes no
+answer, so the filter takes the new overlay alone once the table is handed over.
+The reconciler adopts that table later. One that brings the kill switch in waits
+until the switch stands, and a newer table handed over first takes its place.
+This goes for every such move and for the way back from one, unless an earlier
+reload left the reconciler's table apart from the served file. Then the limit
+above applies: the filter lets go of no overlay and keeps the one the move
+leaves as well. Until the reconciler adopts it, the none sets count an address
+the move brought into the overlay as inside it while the kernel's routes are
+still the earlier table's. The sets admit nothing the file moved to does not
+admit. Holding both overlays there would hold them for good, since no answer
+comes. This reopens with the limit above, once the reconciler answers a table
+without the key within a bound.
 
 **An address of a carve-out that no node announces belongs to the interface.**
 Inside a [carve-out](../antispoof.md#carve-outs) the mesh keeps only the

@@ -202,10 +202,12 @@ reconciler and the exit.
 The modules set `TimeoutStopSec` and `ExitTimeOut` to 30 seconds. The module
 check requires each to exceed the sum of the Delete grace, its extension and the
 userspace exit's handshake wait. A reload under way can itself wait 5 seconds
-for the antispoof filter to read back a change. None of these times bounds the
-whole shutdown. A daemon killed partway through can leave routes behind. If the
-reconciler, the exit or the filter returns an error, the daemon logs which
-failed and exits 1 if it finishes shutting down.
+for each request it makes to the antispoof filter, up to 2 on its way forward
+and 2 more where the device refuses the tun MTU, as
+[reloading](reloading.md#how-long-it-takes) counts them. None of these times
+bounds the whole shutdown. A daemon killed partway through can leave routes
+behind. If the reconciler, the exit or the filter returns an error, the daemon
+logs which failed and exits 1 if it finishes shutting down.
 
 The unit sets no `User`, so the daemon runs as root with only those
 capabilities. A `configFile` set by hand gets no `CAP_NET_BIND_SERVICE`, so its

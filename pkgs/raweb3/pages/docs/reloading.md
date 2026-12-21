@@ -80,7 +80,7 @@ border readback failure, see
 | `cap.crypto.replay`, `cap.crypto.rekey` and every key under it | refused when its effective value changes |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `cap.egress`, written, removed, or any key under it            | refused when its effective value changes | A new order of `advertise` or `translate`, a class of `auto` from `0.0.0.0/0` or `::/0`, and `share` or `sweep` written as its default are no change.                                                                                                                                                                                                                                                                                                  |
 | `overlay`, written or removed                                  | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `overlay`, changed                                             | applied                                  | [The filter](antispoof.md#reloads) takes it in place, and the forwarding decision answers by the new overlay at once, every route judged again for whether it counts as a default. With `cap.table`, the reconciler's pass moves its rules at 5110 and its holds of the overlay. A new order is no change.                                                                                                                                             |
+| `overlay`, changed                                             | applied                                  | [The filter](antispoof.md#reloads) takes it in place, and the forwarding decision answers by the new overlay at once, every route judged again for whether it counts as a default. With `cap.table`, the reconciler's pass moves its rules at 5110 and its holds of the overlay, and the filter takes [up to 2 requests around the table's hand-over](#an-overlay-that-moves-under-captable). A new order is no change.                                |
 | `cap.antispoof` and every key under it                         | applied                                  | [The antispoof filter](antispoof.md#reloads) takes it in place.                                                                                                                                                                                                                                                                                                                                                                                        |
 | `cap.exit`, written, removed, or `forward`                     | applied                                  | The reconciler's next pass adds or removes [exit mode's](routing.md#exit-mode-on-linux) rules, or on macOS moves the routes into [the zero-free cover](routing.md#the-zero-free-cover-on-macos) and back, with no restart. Refused on an exit, off Linux and macOS, on macOS for `forward` and `inbound`, and where `forward` names the tun or a default's link. A new order of `forward` is no change.                                                |
 | `cap.exit.fallback`, `cap.exit.inbound`, `cap.exit.lan`        | applied                                  | The reconciler's next pass writes or deletes [the kill switch's](routing.md#the-kill-switch-on-linux) rules and chains, or on macOS [its rejects](routing.md#the-kill-switch-on-macos), or on Linux rewrites the switch's sets, in one pass. A reload to `"uplink"` or without `cap.exit` withdraws the switch. A new order or spelling of `inbound` that lists the same ports, or a new order of `lan`, is no change. Refused on macOS for `inbound`. |
@@ -102,7 +102,10 @@ later write guarded. Where the old table `could not be restored`, no peer pair
 is admitted unless the last write of its guard failed and a rule still admits
 it: its peer rule, or another program's lookalike, which the daemon never
 deletes. The sourced state's error names those failures only there, and keeps
-the error of an earlier such reload until a pass succeeds.
+the error of an earlier such reload until a pass succeeds. Where that reload
+moved `overlay` as well, the antispoof filter stays on both overlays, as
+[an overlay that moves under `cap.table`](#an-overlay-that-moves-under-captable)
+describes.
 
 The [sourced mirror budget](design/limits.md#kernel-routes) is reserved from
 configuration alone. An over-budget load or reload fails with
@@ -169,9 +172,12 @@ daemon takes the answer. By then the daemon has handed the reconciler its
 the compromise list or written the snapshot the reload offers to the trust
 store, as [trust order](trust.md#order-and-refusals) gives.
 
-When the wait ends, the serving configuration and membership, the
-[antispoof filter](antispoof.md#reloads) and the steering have yet to change.
-The reconciler can already be changing the host's routes and rules.
+When the wait ends, the serving configuration and membership, the steering and
+the rules of the [antispoof filter](antispoof.md#reloads) have yet to change.
+Where the reload moves `overlay`, the filter already holds its none sets inside
+both overlays, as
+[an overlay that moves under `cap.table`](#an-overlay-that-moves-under-captable)
+describes. The reconciler can already be changing the host's routes and rules.
 
 The daemon logs
 `reload of <path> is pending after its wait for the reconciler ended` at `info`.
@@ -411,6 +417,184 @@ writing the block where there was none or taking it out. The reconciler reads
 and writes its routes and rules in the table and under the protocol it started
 with, so a restart applies them.
 
+### An overlay that moves under `cap.table`
+
+On a node with `cap.table` that runs the [antispoof filter](antispoof.md), the
+filter's [none sets](antispoof.md#the-entry-chain) and the reconciler's routes
+each read the overlay. A reload that moves `overlay` there moves the two in 3
+steps:
+
+1. The filter takes both overlays. For `none4`, `none6` and the routes its route
+   source holds back, an address then counts as inside the overlay only where
+   the old overlay and the new one both hold it. Every rule and every other set
+   stay the old overlay's. The reload waits for the pass that reads this back.
+2. The reconciler takes the new table with the new overlay. Where it owes the
+   table an answer, the reload waits for it inside the
+   [budget for pass waits](#a-pending-reload).
+3. The filter takes the new overlay alone, and the reload waits for that
+   readback.
+
+An address the reload takes out of the overlay is outside it for the sets before
+the reconciler is handed the new overlay. An address the reload brings in stays
+outside it for them until step 3. Where the reconciler owes the table an answer,
+step 3 follows its confirmation, so it no longer routes by the old overlay then.
+Where it owes none, step 3 follows the hand-over alone, and the reconciler still
+routes by the old overlay until it adopts the table, as
+[the limits](design/limits.md#the-antispoof-filter) give. A reload that leaves
+the overlay as it was asks the filter at most once on its way forward, after the
+table, and one that moves no table asks the reconciler nothing. These are the
+steps where no earlier reload left the reconciler's table apart from the file
+the node serves. Where one did, the end of this section gives what changes, also
+for a filter that holds its own overlay alone.
+
+A reload left [pending](#a-pending-reload) stops between steps 2 and 3. The
+filter stays on both overlays until the daemon has the reconciler's answer, and
+`ranet3 status` shows the `Reload` row reading `pending` and the note below
+together. Step 3 runs once the reconciler confirms the table. Another reload, an
+`up`, a `down` and a start or stop of the reconciler in between ask the filter
+nothing.
+
+A table the reconciler refuses puts the filter back as the reload found it, and
+the reload is refused with `stage=retable`. The filter stays on both overlays
+instead in 3 cases, since the kernel may then hold routes of either table:
+
+- the answer says the old table `could not be restored`
+- the node stops before the reconciler has judged the table of a pending reload
+- a later step fails and the way back does not end with the previous table in
+  place: the reconciler refuses it, says it `could not be restored`, or has not
+  answered when the daemon ends its wait, which the `Reload` row shows as
+  `restoring`, or as `refused` at once where the daemon's stop has already ended
+  a pending reload's wait
+
+In the last case, if the filter runs the new file's rules, the daemon asks it
+once more for the old file's rules with both overlays held. The node still
+serves the old file. A refusal inside the wait and one after it leave the filter
+in the same state. The filter stays there once the reconciler has put the
+previous table back late too, since the daemon asks the filter nothing at that
+answer.
+
+From the first or the last case on, the daemon counts the reconciler's table as
+apart from the file the node serves. A way back that fails at the table or at
+the filter, or whose table goes unanswered, counts the same where the overlay
+did not move, with no second overlay for the filter to hold, and so does a
+filter that refuses to go back behind a table the reconciler refused. So does a
+way back that ends at its first request because the filter refused it: the
+reconciler then keeps the reload's table, and the filter stays as the reload
+left it. A way back that fails at the tun MTU alone does not count, as
+[prepublication failures](#prepublication-failures) gives. The node keeps
+serving. The state ends once the reconciler has confirmed a later reload's
+table, or within that reload's wait the previous table it hands back, and the
+filter's request behind that table, where it needs one, has read back. A request
+that does not read back [stops the node](#prepublication-failures) with the
+state as it was. The `Reload` row shows the state in each of these, and the 4
+places below it show it where the filter holds a second overlay:
+
+- the `Reload` row of `ranet3 status` reads `refused`, with the refusal in its
+  note, and stays until the state ends or a later reload records a state of its
+  own
+- the output of `ranet3 status` includes the note
+  `Antispoof: the filter was last asked to hold its none sets inside 2 overlays`,
+  with the count of those overlays, the filter's own among them
+- the status's `antispoof` object lists each of them but the filter's own under
+  `toward`
+- the output of `ranet3 debug rules` includes
+  `none sets last asked to be held inside this overlay as well: <prefixes>` for
+  each of them, and its JSON carries the same `toward`
+- an `antispoof.toward` event records each change of them, as [events](#events)
+  gives
+
+The note, `toward` and the line of `ranet3 debug rules` show the requested
+overlays, even while the host check is pending. `ready` says whether the filter
+verified its rules and sets. It can change before the pass publishes its
+statistics. On error, `ranet3 status` keeps the previous drop counters. The sets
+in `ranet3 debug rules` show what the last completed pass requested. The command
+reads the counters as it runs.
+
+While the state lasts, every later reload hands the reconciler its table,
+whatever the file changed, and the filter keeps every overlay it holds, its own
+among them where it holds no other. It is asked nothing ahead of the table where
+it already holds every overlay that request would name. It lets go of them only
+behind a table the reconciler owed an answer and confirmed: the reload's own, or
+the previous one where a step behind the table refuses the reload and the
+reconciler confirms the return within the reload's wait. The row of the earlier
+reload ends once the filter's request behind that table, where it needs one, has
+read back. A reload whose previous table came back that way is refused all the
+same, and leaves a row of its own only where the old tun MTU did not go back. A
+return confirmed after the wait ends nothing. A reload left pending has put its
+own states in place of the earlier row, and the row then keeps its end.
+
+The reconciler owes an answer where the offered table, the table in force or one
+it is still judging carries `cap.table.sourced`, as
+[a pending reload](#a-pending-reload) gives. This goes for the old file put
+back, for the refused file offered again, for a file that changes
+`cap.antispoof` alone and for one that takes the key out. A reload to another
+overlay adds it to the overlays held from step 1 on, so a filter that held its
+own overlay alone then holds 2. It stays among them where the reload is applied
+on a table the reconciler owes no answer, and where its way back fails or is
+owed no answer. A table the reconciler refuses, with the one before in place
+again, puts the filter back as the reload found it. A reload that hands over no
+table leaves the row and the filter as they are: one whose file does not load,
+one the checks or the trust document refuse, and one refused at the
+[initial checks](#a-pending-reload). A reload whose table the reconciler owes no
+answer moves the table and releases nothing, as
+[the limits](design/limits.md#the-antispoof-filter) give, and a restart ends the
+state.
+
+#### How long it takes
+
+Each request to the filter waits up to 5 seconds for its readback. That wait is
+no part of the [budget for pass waits](#a-pending-reload), which ends 10 seconds
+after the request whatever the filter took. The table adds up those 2 kinds of
+wait alone, the filter's and the passes', from the request on.
+
+| The reload                                               | waits for the filter and the passes |
+| -------------------------------------------------------- | ----------------------------------- |
+| got the node at once                                     | up to about 15 seconds              |
+| got the node at once, and the device refuses the tun MTU | up to about 25 seconds              |
+| waited for the node                                      | up to about 20 seconds              |
+| waited for the node, and the device refuses the tun MTU  | up to about 30 seconds              |
+
+A reload that got the node at once makes its first request and waits for the
+reconciler inside the same 10 seconds, and its last request follows, so it waits
+no longer than a reload that leaves the overlay as it was. A refused tun MTU
+adds the 2 requests of the way back, whose wait for the previous table has what
+the budget left. A reload can wait up to 10 seconds for the node and still
+start. Its requests to the filter then begin where the budget is about to end.
+
+These waits are not the whole reload. It also reads the files and the trust
+store and writes the device. One that publishes then closes the
+[sessions the trust document no longer admits](#sessions-the-trust-document-no-longer-admits),
+waits for each dialer it stopped and stops a responder it no longer runs, all
+while it holds the node.
+
+The daemon bounds a socket request at 30 seconds, as
+[the control socket's limits](control-socket.md#limits) give. The last row
+reaches that bound with the waits alone, and any row can pass it with the work
+above, so the reply to a reload can be lost. The `daemon.reload` event tells how
+it ended, and so does the `Reload` row where the way back failed.
+
+A `down`, a `disable reconciler` and the daemon's stop end the reload's wait for
+the reconciler and still wait for its requests to the filter, up to about 10
+seconds of them, and about 20 where the device refuses the tun MTU, and for the
+work above. Where they end the wait for the reload's own table, the reload is
+left `pending` behind its first request. Where they end the wait for the
+previous table on the way back, the reload has failed already: the filter is
+still asked for the old file's rules where it runs the new one's, the reload is
+refused, and its row reads `restoring` until the daemon has recorded the
+reconciler's answer or has stopped waiting for it. The way back of a pending
+reload whose wait the stop has already ended skips `restoring`, as
+[prepublication failures](#prepublication-failures) gives.
+
+An `up`, an `enable reconciler` and the next reload end nothing and wait for the
+node. A reload, an `up` from down and a start of a disabled reconciler each
+count 10 seconds from their own request, as
+[a pending reload](#a-pending-reload) gives. One that gets the node later than
+that is refused for lack of time and has to be asked again. A reload brings that
+about where it holds the node for longer, which the waits alone allow for about
+15 seconds, or 25 where the device refuses the tun MTU. On a node that is up,
+`up` answers that it is whenever it gets the node. While a reload is pending,
+the next reload and an `up` from down are refused at once.
+
 ## `cap.babel`
 
 A reload hands a changed `cap.babel` to the running speaker, every field of it:
@@ -587,6 +771,26 @@ it comes before the change of responder. A stopped pass can still have work to
 do. See [debug events](development/debug.md) for `kernel.pass`, including
 `trigger=reload` and `trigger=enable`.
 
+The antispoof filter records an `antispoof.toward` each time a request changes
+the overlays it is asked to hold beside its own, with their count in `overlays`
+and their prefixes in `toward`. The event is of the request as the filter takes
+it, ahead of the pass that reads it back. Where no earlier reload left the
+reconciler's table
+[apart from the served file](#an-overlay-that-moves-under-captable), a reload
+that moves the overlay under `cap.table` and is applied records one with
+`overlays=1` before the table moves and one with `overlays=0` after it. A reload
+left pending records the second once the reconciler confirms its table. One
+whose table [could not be restored](#an-overlay-that-moves-under-captable)
+records the first alone. A way back records its own requests the same way. One
+that failed at the table with the overlay moved ends on an event whose
+`overlays` is not 0, and one whose first request the filter refused records
+none. Where an earlier reload did leave it apart, the counts start from what the
+filter holds, and a request that names the same overlays records nothing. A
+reload that then moves the overlay on a table the reconciler owes no answer ends
+on a count that is not 0: from a filter on its own overlay alone it records
+`overlays=1` twice, for the new overlay ahead of the table and for the old one
+behind it.
+
 A reload reads the host's default TTL and hop limit again for the answers the
 node builds and the userspace exit's, and records a `daemon.ttl` where it cannot
 read one, keeping the last. On a node whose userspace exit was sized within a
@@ -684,17 +888,72 @@ of the tun MTU act before publication. A prepublication refusal does not
 guarantee unchanged kernel policy or persistent state. A durable image can also
 be left unapplied by a later prepublication failure.
 
-If reborder accepts a new border but its host pass fails readback or exceeds 5
-seconds, the filter keeps the requested policy for retries. The client closes,
-so the mesh stops serving and refuses packets. The `daemon.reload` event carries
-the error in `err` and `stage=reborder`. An unchanged border, or a reborder
-error before the border changes, does not close the client for this reason.
+One rule holds for every request a reload makes to the antispoof filter: on the
+way forward, on the way back and in what is left of a
+[pending reload](#a-pending-reload). If the filter accepts the request but its
+host pass fails readback or exceeds 5 seconds, the filter keeps the requested
+policy for retries. The client closes, so the mesh stops serving and refuses
+packets, and the error reads `config: antispoof readback failed, node stopped`.
+The rule covers both requests of
+[an overlay that moves under `cap.table`](#an-overlay-that-moves-under-captable),
+the border put back after a refused table, and each request of the way back
+after a refused tun MTU, the one that follows a table that
+`could not be restored` among them. The last request of a way back that restores
+the table can ask for the very border the filter held before the reload, and a
+failed readback of it stops the node all the same, since the host proved none of
+it. After such a request the daemon moves the table no further, so the table
+stays where the filter's kept request expects it.
+
+The `daemon.reload` event carries the error in `err` and the step that failed in
+`stage`, `retable`, `reborder` or `tun mtu`. A request the filter refuses before
+it takes it does not close the client. Ahead of the table it ends the reload
+with nothing handed to the reconciler. Behind the table, the daemon asks for the
+previous table back and, once the reconciler has taken it, has the filter follow
+under the old file's border. Overlays an earlier reload left the filter on go
+only where the reconciler confirmed that table. Where the reconciler does not
+take the table, the filter stays as its last request left it, on both overlays
+under the old file's rules. A border the reload leaves unchanged asks the filter
+nothing, unless an earlier reload left the reconciler's table
+[apart from the served file](#an-overlay-that-moves-under-captable).
 
 Where the device refuses the new tun MTU, the daemon tries to put the prior MTU
 back if it can read both the prior and the current MTU and they differ. It
-restores the prior steering and asks the filter to take the prior border back if
-it changed. A reload of the same file that reaches this step again retries the
-write.
+restores the prior steering and takes the table and the border back by the steps
+that brought them. A reload of the same file that reaches this step again
+retries the write. Where the reconciler refuses the old table on that way back
+or says it `could not be restored`, the error says the old policy could not be
+restored. Where it has not answered when the wait ends, the return is
+outstanding and has not failed: the error adds that the daemon has recorded no
+result for restoring the previous `cap.table`, and the `Reload` row reads
+`restoring` until the answer comes, then `refused`, with the reconciler's
+refusal added where the answer is one. Where the daemon's stop has already ended
+a pending reload's wait, nothing waits for that answer any longer: the error
+adds that the node stopped before the reconciler had judged the previous table,
+and the row goes from `pending` to `refused`. In each of the 3 the filter then
+runs the old file's rules, which the node still serves, with both overlays held
+where the overlay moved, as
+[an overlay that moves under `cap.table`](#an-overlay-that-moves-under-captable)
+gives. Where the filter refuses the first request of the way back before it
+takes it, the way back ends there, as a reload does ahead of its table. The
+daemon does not ask for the previous table, the reconciler keeps the reload's,
+the filter stays as the reload left it, and the error says the old policy could
+not be restored. A node the way back stopped starts again from the file on disk.
+A start sets the tun MTU as it opens the device. Where the device refuses it
+there too, the start fails, and the service manager keeps trying until the file
+or the host changes.
+
+A reload refused inside its waits whose way back failed stays in `ranet3 status`
+as a `Reload` row reading `refused`, with the refusal in its note. The node then
+serves a file that the kernel's table, the filter or the tun may not be of.
+Where the reload handed the reconciler a table and its way back failed at the
+table or at the filter, the row stays until a later reload ends that state or
+records one of its own, as
+[an overlay that moves under `cap.table`](#an-overlay-that-moves-under-captable)
+gives. A reload whose table the reconciler refused keeps its row the same way
+where the old table `could not be restored` or the filter did not go back. Where
+the way back failed at the tun MTU alone, or the reload handed over no table,
+the row stays until the next reload starts, and past that start too while an
+earlier reload's table is still apart from the served file's.
 
 If the daemon handed the reconciler a table, see
 [restoration](routing.md#sourced-routing-on-linux) for the return to the prior
