@@ -130,7 +130,9 @@ func (lab *antispoofLab) exempt(t *testing.T, antispoof *egress.Antispoof) {
 	if lab.border == nil {
 		return
 	}
-	if err := lab.border.SetConfig(*cfg.Border()); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), convergeBudget)
+	defer cancel()
+	if err := lab.border.Apply(ctx, *cfg.Border()); err != nil {
 		t.Fatalf("hand the filter the exemptions: %v", err)
 	}
 }
@@ -276,12 +278,14 @@ func (lab *antispoofLab) passes() int {
 }
 
 // pass hands the filter the configuration it holds, which moves nothing, and
-// waits for the pass that wakes, which a pass that writes nothing records no
-// event for
+// waits for the pass that wakes to read back, which a pass that writes nothing
+// records no event for
 func (lab *antispoofLab) pass(t *testing.T) {
 	t.Helper()
 	at := lab.border.Stats().At
-	if err := lab.border.SetConfig(lab.border.Capability()); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), convergeBudget)
+	defer cancel()
+	if err := lab.border.Apply(ctx, lab.border.Capability()); err != nil {
 		t.Fatalf("wake the antispoof filter: %v", err)
 	}
 	waitFor(t, convergeBudget, "the antispoof filter to run another pass", func() bool { return lab.border.Stats().At.After(at) })

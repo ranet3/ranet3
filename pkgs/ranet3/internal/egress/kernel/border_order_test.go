@@ -222,7 +222,7 @@ func TestRoutesWakeTheirReaderOnAReloadThatMovesTheOverlay(t *testing.T) {
 	}
 	sourceDrained(src)
 	be.failRules = true
-	if err := f.SetConfig(egress.Border{Overlay: []schema.Prefix{schema.MustPrefix("203.0.113.128/25"), schema.MustPrefix("3fff::/20")}}); err != nil {
+	if err := f.setConfig(&egress.Border{Overlay: []schema.Prefix{schema.MustPrefix("203.0.113.128/25"), schema.MustPrefix("3fff::/20")}}); err != nil {
 		t.Fatal(err)
 	}
 	f.trigger = "reload"
@@ -261,7 +261,7 @@ func TestRoutesHoldALANTheOverlayMovedTowardLeavesOutside(t *testing.T) {
 		}
 		return overlays
 	}
-	if err := f.SetConfig(egress.Border{Overlay: orderOverlay, Toward: [][]schema.Prefix{toward, orderOverlay}}); err != nil {
+	if err := f.setConfig(&egress.Border{Overlay: orderOverlay, Toward: [][]schema.Prefix{toward, orderOverlay}}); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := held(), []string{"1 [[203.0.113.128/25 3fff::/20]]"}; !slices.Equal(got, want) {
@@ -277,7 +277,7 @@ func TestRoutesHoldALANTheOverlayMovedTowardLeavesOutside(t *testing.T) {
 	if got := src.Snapshot(); !hands(got, lan, false) {
 		t.Fatalf("after the pass the source hands %v, want %s, which the none sets read back without", got, lan)
 	}
-	if err := f.SetConfig(egress.Border{Overlay: orderOverlay}); err != nil {
+	if err := f.setConfig(&egress.Border{Overlay: orderOverlay}); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := held(), []string{"1 [[203.0.113.128/25 3fff::/20]]", "0 []"}; !slices.Equal(got, want) {
@@ -547,7 +547,7 @@ func TestPassAcrossAReloadLeavesOutWhatEitherOverlayKeepsOut(t *testing.T) {
 	overlaid, outside := netip.MustParsePrefix("203.0.113.64/28"), netip.MustParsePrefix("2001:db8:76:5::/64")
 	sink.Installed([]meshkernel.Route{{Destination: overlaid}, {Destination: outside}})
 	*during = func() {
-		if err := f.SetConfig(egress.Border{Overlay: []schema.Prefix{schema.MustPrefix("203.0.113.128/25"), schema.MustPrefix("3fff::/20")}}); err != nil {
+		if err := f.setConfig(&egress.Border{Overlay: []schema.Prefix{schema.MustPrefix("203.0.113.128/25"), schema.MustPrefix("3fff::/20")}}); err != nil {
 			t.Error(err)
 		}
 	}
@@ -731,7 +731,7 @@ func TestKeptRouteEndsAtAReloadThatBringsItInsideTheOverlay(t *testing.T) {
 	if got, want := reportMoves(bus, "kept"), []string{route.String() + " true"}; !slices.Equal(got, want) {
 		t.Fatalf("setup: before the reload the reports read %q, want %q", got, want)
 	}
-	if err := f.SetConfig(egress.Border{Overlay: orderOverlay}); err != nil {
+	if err := f.setConfig(&egress.Border{Overlay: orderOverlay}); err != nil {
 		t.Fatal(err)
 	}
 	lines.Reset()

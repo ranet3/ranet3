@@ -353,12 +353,12 @@ type BorderFilter struct {
 	rt    egress.BorderRuntime
 	be    borderBackend
 	sweep time.Duration
-	// config is replaced whole by SetConfig and read by the run goroutine, nil
+	// config is replaced whole by Apply and read by the run goroutine, nil
 	// where overlay is not written
 	config atomic.Pointer[egress.Border]
 	// stats is the last pass, published whole as Translator.stats is
 	stats atomic.Pointer[egress.BorderStats]
-	// wake carries a SetConfig to the run goroutine
+	// wake carries a new configuration to the run goroutine
 	wake chan struct{}
 	// applyMu serializes reload requests, while waitMu protects a pending
 	// request from the run goroutine and from a timed-out caller
@@ -824,12 +824,8 @@ func reportedRoutes(routes map[string]bool) string {
 	return strings.Join(names, ", ")
 }
 
-// SetConfig hands the filter the configuration a reload carries and wakes its
-// run goroutine for a pass.
-func (f *BorderFilter) SetConfig(cfg egress.Border) error {
-	return f.setConfig(&cfg)
-}
-
+// setConfig hands the filter the configuration a reload carries and wakes its
+// run goroutine for a pass
 func (f *BorderFilter) setConfig(cfg *egress.Border) error {
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -880,7 +876,7 @@ func (f *BorderFilter) Apply(ctx context.Context, cfg egress.Border) error {
 	return err
 }
 
-// Capability is the configuration as the last SetConfig gave it, the zero
+// Capability is the configuration as the last Apply gave it, the zero
 // configuration where overlay is not written
 func (f *BorderFilter) Capability() egress.Border {
 	if cfg := f.config.Load(); cfg != nil {

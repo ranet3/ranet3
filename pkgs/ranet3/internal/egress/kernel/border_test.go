@@ -578,7 +578,7 @@ func TestBorderSetsReadAsNftablesSets(t *testing.T) {
 }
 
 // Each pass derives its sets from the configuration it writes the rules
-// from, the one the last SetConfig handed the filter, nil where overlay is
+// from, the one the last reload handed the filter, nil where overlay is
 // not written
 func TestBorderDerivesTheSetsFromTheConfigurationItRuns(t *testing.T) {
 	var read []*egress.Border
@@ -598,14 +598,14 @@ func TestBorderDerivesTheSetsFromTheConfigurationItRuns(t *testing.T) {
 	next := *overlay(t)
 	next.Antispoof = egress.Antispoof{Interface: map[string]egress.AntispoofInterface{"eth1": {Exempt: prefixes(t, "198.18.1.0/24")}}}
 	next.Own, next.Addresses = []netip.Prefix{netip.MustParsePrefix("198.18.1.0/25")}, []netip.Prefix{netip.MustParsePrefix("198.18.1.200/32")}
-	if err := f.SetConfig(next); err != nil {
+	if err := f.setConfig(&next); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.reconcile(); err != nil {
 		t.Fatal(err)
 	}
 	if len(read) != 2 || read[1] == nil || !reflect.DeepEqual(*read[1], next) {
-		t.Errorf("the pass after SetConfig derived the sets from %+v, want %+v", read, next)
+		t.Errorf("the pass after the reload derived the sets from %+v, want %+v", read, next)
 	}
 }
 
@@ -930,7 +930,7 @@ func TestBorderRefusesWhatWouldNotFilter(t *testing.T) {
 	} {
 		t.Run(one.name, func(t *testing.T) {
 			f := newBorderFilter(overlay(t), borderRuntime(nil), &fakeBorder{})
-			err := f.SetConfig(*one.cfg)
+			err := f.setConfig(one.cfg)
 			if err == nil || !strings.Contains(err.Error(), one.want) {
 				t.Fatalf("refused with %v, want a message containing %q", err, one.want)
 			}
@@ -1422,7 +1422,7 @@ func TestBorderReloadRewritesTheChainInPlace(t *testing.T) {
 	}
 	f.sweep = lateSweep
 	runBorder(t, f)
-	if err := f.SetConfig(*overlay(t, "192.0.2.0/24")); err != nil {
+	if err := f.setConfig(overlay(t, "192.0.2.0/24")); err != nil {
 		t.Fatal(err)
 	}
 	waitForPass(t, bus, "reload")
@@ -2323,7 +2323,7 @@ func TestExemptionNamingADeviceInsideWritesNoRule(t *testing.T) {
 	reloaded := *cfg
 	reloaded.Antispoof.Interface = maps.Clone(cfg.Antispoof.Interface)
 	reloaded.Antispoof.Interface["lo0"] = egress.AntispoofInterface{Exempt: prefixes(t, "192.0.2.112/28", "192.0.2.16/28")}
-	if err := f.SetConfig(reloaded); err != nil || said() != 3 || !strings.Contains(lines.String(), "interface=lo0 prefix=192.0.2.16/28") {
+	if err := f.setConfig(&reloaded); err != nil || said() != 3 || !strings.Contains(lines.String(), "interface=lo0 prefix=192.0.2.16/28") {
 		t.Errorf("a reload bringing in lo0's 192.0.2.16/28 warned %d times in all (%v), want once more:\n%s", said(), err, lines.String())
 	}
 
