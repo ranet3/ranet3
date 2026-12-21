@@ -1348,8 +1348,10 @@ before it reaches the switch.
 - A start that a refusal or `SIGINT` or `SIGTERM` ends before its build
   completes runs no pass, so it writes no chain and leaves those an earlier
   instance left, with the rules and routes of its protocol.
-- The stop a failed tun causes withdraws the rules, routes and addresses, 5445
-  and mode 3's steered defaults among them, but it first adds
+- The stop a failed tun or
+  [an unread antispoof request](reloading.md#prepublication-failures) causes
+  withdraws the rules, routes and addresses, 5445 and mode 3's steered defaults
+  among them, but it first adds
   [the down set](#the-overlay-while-a-node-is-down) and leaves it, unless
   `ranet3 disable reconciler` stopped the reconciler. The antispoof filter's
   chains follow [its lifetime](antispoof.md#where-it-runs). Where
@@ -2606,8 +2608,9 @@ The switch's lifetime:
   [the dump of the routing table they read](design/limits.md#dataplane-and-sockets)
   fails, `ranet3 down`, `ranet3 disable reconciler` and the reload try again
   later, and a stop leaves the rejects and the holds as `SIGKILL` does below.
-- The stop a failed tun causes leaves the rejects, as Linux's leaves its chains,
-  and the daemon exits 1 for
+- The stop a failed tun or
+  [an unread antispoof request](reloading.md#prepublication-failures) causes
+  leaves the rejects, as Linux's leaves its chains, and the daemon exits 1 for
   [the supervisor's restart](service.md#restarts-and-the-network).
 - After `SIGKILL`, or another stop that withdraws nothing, the rejects and the
   holds stay, a hold beneath a route of the mesh's at a `/32` or `/128` prefix
@@ -2786,9 +2789,9 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel's kill switch holds the host's traffic that no route of the mesh takes`                                                                                | info  | the switch came to [hold](#the-kill-switchs-state), or holds again once it reads back, with `where`, the chains or the rejects on `lo0`, and `note`                                                                                                                                                             |
 | `kernel's kill switch passes the host's traffic that a route of the mesh takes into the tun`                                                                   | info  | the switch came to [pass](#the-kill-switchs-state), with `where` and `note`                                                                                                                                                                                                                                     |
 | `kernel's kill switch is no longer asked for`                                                                                                                  | info  | a reload or a withdrawal ended the switch, with `where`                                                                                                                                                                                                                                                         |
-| `kernel is leaving its kill switch after the mesh failed`                                                                                                      | warn  | under `fallback = "none"` a failed tun's stop left the switch it found, with `where` and the last pass's `state`, empty before one                                                                                                                                                                              |
-| `kernel found no kill switch to leave after the mesh failed, so the host's traffic leaves by its routes`                                                       | warn  | under `fallback = "none"` a failed tun's stop found no switch, with `where` and the last pass's `state`, empty before one                                                                                                                                                                                       |
-| `kernel is leaving any kill switch there after the mesh failed, which it could not list`                                                                       | warn  | under `fallback = "none"` a failed tun's stop could not list the switch and deleted none, with `where`, `state` and `err`                                                                                                                                                                                       |
+| `kernel is leaving its kill switch after the mesh failed`                                                                                                      | warn  | under `fallback = "none"` the stop of a failed tun or an unread request left the switch it found, with `where` and the last pass's `state`, empty before one                                                                                                                                                    |
+| `kernel found no kill switch to leave after the mesh failed, so the host's traffic leaves by its routes`                                                       | warn  | under `fallback = "none"` the stop of a failed tun or an unread request found no switch, with `where` and the last pass's `state`, empty before one                                                                                                                                                             |
+| `kernel is leaving any kill switch there after the mesh failed, which it could not list`                                                                       | warn  | under `fallback = "none"` the stop of a failed tun or an unread request could not list the switch and deleted none, with `where`, `state` and `err`                                                                                                                                                             |
 | `kernel's kill switch does not read back as written`                                                                                                           | warn  | the switch stopped reading back, with `where`, `fault` and `detail`, where the host's traffic goes meanwhile, once for each fault until it does                                                                                                                                                                 |
 | `kernel's kill switch table was deleted during its read, and the pass writes the switch again`                                                                 | warn  | on Linux a pass's read found the switch's table gone, as [the kill switch on Linux](#the-kill-switch-on-linux) gives, with `where` and `err`, once for each pass that finds it                                                                                                                                  |
 | `kernel could not delete a kill switch an earlier instance may have left, which keeps the host's traffic off the uplink until it is deleted`                   | warn  | a start or reload asking for no switch, or a start with no `cap.table`, failed to delete the switch, on macOS or the holds at its configuration's prefixes, with `where`, `err` and `fix`                                                                                                                       |

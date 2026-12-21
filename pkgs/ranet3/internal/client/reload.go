@@ -594,11 +594,14 @@ func reloadable(old, next *config.Config) error {
 var errUnread = errors.New("config: antispoof readback failed, node stopped")
 
 // stopUnread stops the node where err holds errUnread, since the mesh would
-// serve under a host policy nothing read back. The filter keeps the request
-// for retries.
+// serve under a host policy nothing read back. Run then returns err, unless the
+// daemon's own stop began first. The filter keeps the request for retries.
 func (c *Client) stopUnread(err error) error {
 	if !errors.Is(err, errUnread) {
 		return err
+	}
+	if !c.stopBegun.Load() {
+		c.fail(err)
 	}
 	if closeErr := c.Close(); closeErr != nil {
 		return errors.Join(err, fmt.Errorf("config: restore after reload failure: %w", closeErr))

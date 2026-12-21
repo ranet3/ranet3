@@ -81,6 +81,8 @@ type Client struct {
 	workers  int
 	ctx      context.Context
 	cancel   context.CancelFunc
+	// fail cancels ctx for the failure Run returns, where nothing canceled it before
+	fail context.CancelCauseFunc
 
 	// dialers is one cancel per running peer loop, keyed by the same path name
 	// sessions uses, so a reload can start and stop them individually.
@@ -449,14 +451,14 @@ func newClientWith(cfg *config.Config, privateKey trustdoc.DeviceSigner, x *trus
 	}
 	routes, _ := hubRuntime.Selection.(underlayRoutes)
 	selection, _ := hubRuntime.Selection.(kernel.UnderlaySelection)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
 	c := &Client{
 		Mesh: mesh, privateKeys: []trustdoc.DeviceSigner{privateKey},
 		speaker: speaker, hub: hub, closeHub: closeHub, closeUnderlay: closeUnderlay, underlayRoutes: routes, selection: selection, underlaySelection: hubRuntime.Selection, prepare: hubRuntime.Prepare,
 		host:     host,
 		sessions: sessions,
 		workers:  max(1, runtime.GOMAXPROCS(0)),
-		ctx:      ctx, cancel: cancel,
+		ctx:      ctx, cancel: func() { cancel(nil) }, fail: cancel,
 		dialers: make(map[string]*dialer),
 		running: startedSubsystems(),
 		started: time.Now(),
@@ -492,7 +494,8 @@ func startDecision(mesh *netstack.Mesh, cfg *config.Config) {
 
 // Run is called once, and runs until ctx ends or Close is called. It returns
 // only after peer handshakes, IKE sessions, ESP workers and Babel timers have
-// stopped, including cancellation during dialing, and reports shutdown failures.
+// stopped, including cancellation during dialing, and reports shutdown failures
+// and the unread filter request the node stopped itself on (stopUnread).
 func (c *Client) Run(ctx context.Context) (err error) {
 	// Tell every peer before the sessions go, rather than leaving each of them
 	// sending ESP into an SPI we no longer accept until its own dead peer
@@ -504,7 +507,12 @@ func (c *Client) Run(ctx context.Context) (err error) {
 		c.cancel()
 	})
 	defer stop()
-	defer func() { err = c.Close() }()
+	defer func() {
+		err = c.Close()
+		if cause := context.Cause(c.ctx); errors.Is(cause, errUnread) {
+			err = errors.Join(cause, err)
+		}
+	}()
 	if ctx.Err() != nil {
 		c.cancel()
 	}

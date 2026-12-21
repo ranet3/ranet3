@@ -464,6 +464,11 @@ func TestWayBackTheReconcilerAcceptsEndsWhatAnEarlierReloadLeftApart(t *testing.
 					if stopped := b.c.ctx.Err() != nil; stopped != (answer == unread) {
 						t.Errorf("the node is stopped %t, want that only behind a request its host did not read back", stopped)
 					}
+					if answer == unread {
+						if err := b.c.Run(t.Context()); !errors.Is(err, errUnread) {
+							t.Errorf("Run answered %v, want the failure the daemon exits for", err)
+						}
+					}
 					if answer == late {
 						answerReload(t, b.c, back, nil)
 						if got := b.filter.took(); !slices.Equal(got, want) {
