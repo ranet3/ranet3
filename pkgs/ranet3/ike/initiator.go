@@ -276,6 +276,8 @@ type Session struct {
 	initialContact bool
 	// announced is whether both ends announced seenAddressVendor in IKE_AUTH, which they do only with IKE fragmentation, written before the session is handed out
 	announced bool
+	// dialed is whether this end dialed the session, whatever end of its IKE SA a rekey made it since, written before the session is handed out
+	dialed bool
 	// seenMu guards nat and natGen, the hub's count when the handshake began or the question first went out
 	nat    NAT
 	natGen uint64
@@ -1058,7 +1060,7 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	sess := newSession(mux, cfg.Hub, current, cfg.RekeyTiming, cfg.Suites, carriesNotify(resp, N_IKEV2_FRAGMENTATION_SUPPORTED), cfg.pathMTU)
 	sess.ownIKESPI(reservation)
 	reservation = nil
-	sess.events, sess.local, sess.remote = cfg.Events, cfg.Local, cfg.Remote
+	sess.events, sess.local, sess.remote, sess.dialed = cfg.Events, cfg.Local, cfg.Remote, true
 	sess.nat = natOf(resp.Payloads, spiI, spiR, arrivedAt(mux, respFrom))
 	sess.natGen = network
 	certificates := resp.find(PayloadCERTREQ) != nil

@@ -25,9 +25,11 @@ var endpointKinds = []string{
 }
 
 // requests, replays, answers and stale datagrams from a peer that moves among four places reach dispatch, and the session sends where the model says
-// the model: the session sends to the place the last fresh request or matching answer came from, or to the first place where none came, and records a move for exactly each of those that changed it, naming the packet
+// the model: a session that follows sends to the place the last fresh request or matching answer came from, or to the first place where none came, and records a move for exactly each of those that changed it, naming the packet
+// the dialing end follows only if it found no NAT and the network has not changed since, and the answering end always follows
 // RFC 7296 section 2.23: "SHOULD send all packets (including retransmission packets) to the IP address and port in the validated packet"
 // and: "dynamic address update should only be done in response to a new packet"
+// and: "A host behind a NAT SHOULD NOT do this type of dynamic address update"
 func TestSessionFollowsTheLastFreshMessageAsTheModelDoes(t *testing.T) {
 	bubble.Run(testSessionFollowsTheLastFreshMessageAsTheModelDoes)(t)
 }
@@ -50,7 +52,21 @@ func testSessionFollowsTheLastFreshMessageAsTheModelDoes(t *testing.T) {
 			ht.Fatal(err)
 		}
 		moves := &recorder{}
-		s := seamed(&Session{mux: mux, current: ctx, fragments: true, events: moves.record})
+		dialed, nat := hegel.Draw(ht, hegel.Booleans()), NAT(hegel.Draw(ht, pbt.Spanning(0, 2)))
+		changed := hegel.Draw(ht, hegel.Booleans())
+		follows := !dialed || nat == NATNone && !changed
+		counter := &transport.Hub{}
+		counter.NetworkChanged()
+		s := seamed(&Session{
+			mux: mux, hub: counter, current: ctx, fragments: true, events: moves.record,
+			dialed: dialed,
+		})
+		s.seenMu.Lock()
+		s.nat, s.natGen = nat, counter.Network()
+		s.seenMu.Unlock()
+		if changed {
+			counter.NetworkChanged()
+		}
 		seal := func(flags uint8, mid uint32) []byte {
 			raw, err := EncryptMessage(ctx.suite, ctx.sker, Header{SPIInitiator: ctx.spiI, SPIResponder: ctx.spiR, ExchangeType: INFORMATIONAL, Flags: flags, MessageID: mid}, nil, nil)
 			if err != nil {
@@ -127,12 +143,12 @@ func testSessionFollowsTheLastFreshMessageAsTheModelDoes(t *testing.T) {
 			default:
 				ht.Fatalf("no datagram is built for %s", kind)
 			}
-			if fresh && from != at {
+			if fresh && follows && from != at {
 				at = from
 				want = append(want, fmt.Sprintf("endpoint=%s packet=%s", places[from], packet))
 			}
 
-			what := fmt.Sprintf("step %d, %s from place %d", step, kind, from)
+			what := fmt.Sprintf("step %d (dialed %v, initial NAT %s, network changed %v), %s from place %d", step, dialed, nat, changed, kind, from)
 			if taken := s.dispatch(raw, places[from], &pending); taken != fresh {
 				ht.Fatalf("%s was taken as fresh %v, want %v", what, taken, fresh)
 			}
