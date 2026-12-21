@@ -112,6 +112,7 @@ type overlayEndpoint struct {
 	remote netip.AddrPort
 }
 
+func (e *overlayEndpoint) keeps() (Pair, bool)      { return Pair{Local: e.local}, true }
 func (*overlayEndpoint) transportEndpoint()         {}
 func (e *overlayEndpoint) String() string           { return e.remote.String() }
 func (e *overlayEndpoint) AddrPort() netip.AddrPort { return e.remote }

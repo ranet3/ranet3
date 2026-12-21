@@ -52,6 +52,42 @@ func (h *Hub) keep(p Pair) (Endpoint, error) {
 	return bind.keep(p), nil
 }
 
+// keptEndpoint is an endpoint of a pairBind
+type keptEndpoint interface {
+	// keeps is the source this endpoint names, as a Pair without its remote end, and false where its sends may leave it
+	keeps() (Pair, bool)
+}
+
+// keeps is the source m's endpoint keeps, and false where its sends may leave it
+func (m *Mux) keeps() (Pair, bool) {
+	e, ok := m.Endpoint().(keptEndpoint)
+	if !ok {
+		return Pair{}, false
+	}
+	return e.keeps()
+}
+
+// heldTo is an endpoint of to's peer whose sends are held to the source of p, and an error where no datagram goes between the two
+func (h *Hub) heldTo(p Pair, to Endpoint) (Endpoint, error) {
+	remote := to.AddrPort()
+	p.Remote = netip.AddrPortFrom(remote.Addr().WithZone(to.zone()), remote.Port())
+	return h.keep(p)
+}
+
+// answerFrom is the endpoint of an answer to a message that brought arrived, held to the address and interface the message reached
+func (h *Hub) answerFrom(arrived Endpoint) (Endpoint, error) {
+	e, ok := arrived.(keptEndpoint)
+	if !ok {
+		return nil, ErrSourceRefused
+	}
+	p, _ := e.keeps()
+	held, err := h.heldTo(p, arrived)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrSourceRefused, err)
+	}
+	return held, nil
+}
+
 // Tag says how an IKE message from an expected source reads to the owner of the expectation
 type Tag int
 
