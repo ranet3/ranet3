@@ -16,6 +16,23 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 )
 
+func TestReconcilerPreparesTheFinalTable(t *testing.T) {
+	var routes kernel.Reconciler
+	r := ReconcilerOf(&routes)
+	if r.PrepareFinal == nil {
+		t.Fatal("missing final table preparation")
+	}
+	table := kernel.Table{Proto: 4}
+	want := table.Validate()
+	if want == nil {
+		t.Fatal("expected a reserved protocol")
+	}
+	accept, err := r.PrepareFinal(table, nil, nil)
+	if accept != nil || err == nil || err.Error() != want.Error() {
+		t.Fatalf("final table preparation returned an offer %t and error %v, want no offer and %v", accept != nil, err, want)
+	}
+}
+
 // kernelRendered is the Kernel row of status and the Kernel: note below the table, as RenderStatus prints them
 func kernelRendered(status control.Status) (row, note string) {
 	var out strings.Builder
@@ -74,27 +91,94 @@ func TestExitStatusCarriesTheSwitchsDropsOnceRead(t *testing.T) {
 	}
 }
 
-// the control surface carries the reconciler's path as each state reads it, up with the families installed and down with the SID and the table's answer, and none outside mode 3
+// SID resolution is independent of which defaults the last pass installed.
 func TestExitPathStatusCarriesEachState(t *testing.T) {
-	via := []netip.Addr{netip.MustParseAddr("3fff:b:0:206::1"), netip.MustParseAddr("3fff:b:0:306::3")}
+	sids := []netip.Addr{netip.MustParseAddr("3fff:b:0:206::1"), netip.MustParseAddr("3fff:b:0:306::3")}
+	wantSIDs := []string{"3fff:b:0:206::1", "3fff:b:0:306::3"}
 	source := netip.MustParseAddr("3fff::2")
 	for name, c := range map[string]struct {
 		path *kernel.PathStatus
 		want *control.KernelExitPath
 	}{
-		"outside mode 3": {},
+		"no selected path": {},
 		"up": {
-			&kernel.PathStatus{Via: via, Source: source, Installed: []kernel.Family{kernel.FamilyIPv4, kernel.FamilyIPv6}},
-			&control.KernelExitPath{Via: []string{"3fff:b:0:206::1", "3fff:b:0:306::3"}, Source: "3fff::2", State: "up", Installed: []string{"ipv4", "ipv6"}},
+			&kernel.PathStatus{SIDs: sids, Source: source, Installed: []kernel.Family{kernel.FamilyIPv4, kernel.FamilyIPv6}},
+			&control.KernelExitPath{SIDs: wantSIDs, Source: "3fff::2", State: "up", Installed: []string{"ipv4", "ipv6"}},
+		},
+		"up without installed defaults": {
+			&kernel.PathStatus{SIDs: sids, Source: source},
+			&control.KernelExitPath{SIDs: wantSIDs, Source: "3fff::2", State: "up"},
 		},
 		"down": {
-			&kernel.PathStatus{Via: via, Source: source, Down: via[1], Verdict: "held"},
-			&control.KernelExitPath{Via: []string{"3fff:b:0:206::1", "3fff:b:0:306::3"}, Source: "3fff::2", State: "down", Down: "3fff:b:0:306::3", Verdict: "held"},
+			&kernel.PathStatus{SIDs: sids, Source: source, Down: sids[1], Verdict: "held"},
+			&control.KernelExitPath{SIDs: wantSIDs, Source: "3fff::2", State: "down", Down: "3fff:b:0:306::3", Verdict: "held"},
+		},
+		"down with one installed default": {
+			&kernel.PathStatus{SIDs: sids, Source: source, Down: sids[0], Verdict: "held", Installed: []kernel.Family{kernel.FamilyIPv6}},
+			&control.KernelExitPath{SIDs: wantSIDs, Source: "3fff::2", State: "down", Down: "3fff:b:0:206::1", Verdict: "held", Installed: []string{"ipv6"}},
 		},
 	} {
 		if got := kernelExitPath(c.path); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: the path reads %+v, want %+v", name, got, c.want)
 		}
+	}
+}
+
+func TestKernelExitPathKeepsPacketOrderAndDownSID(t *testing.T) {
+	waypoint := netip.MustParseAddr("3fff::1")
+	down := netip.MustParseAddr("3fff::4")
+	path := &kernel.PathStatus{
+		SIDs:    []netip.Addr{netip.MustParseAddr("3fff::3"), waypoint, down, waypoint},
+		Source:  netip.MustParseAddr("3fff::2"),
+		Down:    down,
+		Verdict: "held",
+	}
+	want := &control.KernelExitPath{
+		SIDs:    []string{"3fff::3", "3fff::1", "3fff::4", "3fff::1"},
+		Source:  "3fff::2",
+		State:   "down",
+		Down:    "3fff::4",
+		Verdict: "held",
+	}
+	if got := kernelExitPath(path); !reflect.DeepEqual(got, want) {
+		t.Errorf("the path reads %+v, want %+v", got, want)
+	}
+}
+
+func TestKernelExitPathOwnsEachResult(t *testing.T) {
+	sid := netip.MustParseAddr("3fff::1")
+	path := &kernel.PathStatus{
+		SIDs: []netip.Addr{sid}, Source: netip.MustParseAddr("3fff::2"),
+		Down: sid, Verdict: "held", Installed: []kernel.Family{kernel.FamilyIPv4},
+	}
+	wantFirst := &control.KernelExitPath{
+		SIDs: []string{"3fff::1"}, Source: "3fff::2", State: "down",
+		Down: "3fff::1", Verdict: "held", Installed: []string{"ipv4"},
+	}
+	first := kernelExitPath(path)
+	path.SIDs[0] = netip.MustParseAddr("3fff::3")
+	path.Source = netip.MustParseAddr("3fff::4")
+	path.Down, path.Verdict = path.SIDs[0], "unreachable"
+	path.Installed[0] = kernel.FamilyIPv6
+	if !reflect.DeepEqual(first, wantFirst) {
+		t.Fatalf("after the input changed, the first path reads %+v, want %+v", first, wantFirst)
+	}
+
+	second := kernelExitPath(path)
+	wantSecond := &control.KernelExitPath{
+		SIDs: []string{"3fff::3"}, Source: "3fff::4", State: "down",
+		Down: "3fff::3", Verdict: "unreachable", Installed: []string{"ipv6"},
+	}
+	if !reflect.DeepEqual(second, wantSecond) {
+		t.Fatalf("the second path reads %+v, want %+v", second, wantSecond)
+	}
+	if !reflect.DeepEqual(first, wantFirst) {
+		t.Fatalf("after the second conversion, the first path reads %+v, want %+v", first, wantFirst)
+	}
+
+	second.SIDs[0], second.Installed[0] = "", ""
+	if !reflect.DeepEqual(first, wantFirst) {
+		t.Errorf("after the second result changed, the first path reads %+v, want %+v", first, wantFirst)
 	}
 }
 

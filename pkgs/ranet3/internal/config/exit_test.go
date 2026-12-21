@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/schema"
 )
@@ -33,8 +35,102 @@ func exitLeaf(format, exit string) (string, string) {
 }`, exit)
 }
 
-// cap.exit written with no key turns the mode on, and forward reads alike in each format
-// the reconciler's table carries the block as written, and without cap.exit it carries none
+type pathlessExit struct {
+	fallback              *string
+	forward, inbound, lan []string
+}
+
+func (p pathlessExit) block(format, def string) string {
+	var fields []string
+	add := func(key, value string) {
+		if format == "toml" {
+			fields = append(fields, key+" = "+value+"\n")
+		} else {
+			fields = append(fields, fmt.Sprintf("%q: %s", key, value))
+		}
+	}
+	if def != "" {
+		add("default", fmt.Sprintf("%q", def))
+	}
+	if p.fallback != nil {
+		add("fallback", fmt.Sprintf("%q", *p.fallback))
+	}
+	list := func(key string, entries []string) {
+		if len(entries) == 0 {
+			return
+		}
+		quoted := make([]string, len(entries))
+		for i, entry := range entries {
+			quoted[i] = fmt.Sprintf("%q", entry)
+		}
+		add(key, "["+strings.Join(quoted, ", ")+"]")
+	}
+	list("forward", p.forward)
+	list("inbound", p.inbound)
+	list("lan", p.lan)
+	if format == "toml" {
+		return strings.Join(fields, "")
+	}
+	return "{" + strings.Join(fields, ", ") + "}"
+}
+
+func (p pathlessExit) check(t *testing.T, fallback kernel.Fallback) {
+	t.Helper()
+	var lan []schema.Prefix
+	for _, prefix := range p.lan {
+		lan = append(lan, schema.MustPrefix(prefix))
+	}
+	want := &kernel.ExitMode{Fallback: fallback, Forward: p.forward, Inbound: p.inbound, LAN: lan}
+	for _, format := range formats {
+		for _, choice := range []struct{ def, state string }{{"", "none"}, {"auto", "auto"}} {
+			block := p.block(format, choice.def)
+			extension, text := exitLeaf(format, block)
+			cfg, err := load(t, extension, text)
+			if err != nil {
+				t.Fatalf("%s cap.exit %q: %v", format, block, err)
+			}
+			file := &exitchoice.File{Fallback: p.fallback, Forward: p.forward, Inbound: p.inbound, LAN: lan}
+			if choice.def != "" {
+				file.Default = &choice.def
+			}
+			if !reflect.DeepEqual(cfg.Cap.Exit, file) {
+				t.Fatalf("%s cap.exit %q read as %+v, want %+v", format, block, cfg.Cap.Exit, file)
+			}
+			mode, err := cfg.ExitPolicy()
+			if err != nil || !reflect.DeepEqual(mode, want) || mode.Refuses() != (fallback == kernel.FallbackNone) {
+				t.Fatalf("%s cap.exit %q: written policy %+v, %v, want %+v", format, block, mode, err, want)
+			}
+			if table := cfg.WrittenTable(); table == nil || table == cfg.Cap.Table || table.Mode() != nil {
+				t.Errorf("%s cap.exit %q: want a table copy without a selection, got %+v", format, block, table)
+			}
+			got, err := cfg.ResolveExit(cfg.Cap.Exit, nil, nil)
+			if err != nil || !reflect.DeepEqual(got, exitchoice.Resolution{State: choice.state}) {
+				t.Errorf("%s cap.exit %q: got %+v, %v, want %s", format, block, got, err, choice.state)
+			}
+			if !reflect.DeepEqual(cfg.Cap.Exit, file) {
+				t.Errorf("%s cap.exit %q changed to %+v", format, block, cfg.Cap.Exit)
+			}
+		}
+	}
+}
+
+func (p pathlessExit) refused(t *testing.T, name, want string) {
+	t.Helper()
+	for _, format := range formats {
+		for _, def := range []string{"", "auto"} {
+			block := p.block(format, def)
+			extension, text := exitLeaf(format, block)
+			_, err := load(t, extension, text)
+			if err == nil || err.Error() != want {
+				t.Errorf("%s in %s cap.exit %q was refused with %v, want %q", name, format, block, err, want)
+			}
+			if strings.Contains(want, "syntax error in pattern") && !errors.Is(err, path.ErrBadPattern) {
+				t.Errorf("%s cap.exit %q: %v does not wrap path.ErrBadPattern", format, block, err)
+			}
+		}
+	}
+}
+
 func TestExitReadsAlikeInEveryFormat(t *testing.T) {
 	for _, c := range []struct {
 		format, bare, forwarding string
@@ -53,18 +149,36 @@ func TestExitReadsAlikeInEveryFormat(t *testing.T) {
 				if cfg.Cap.Exit == nil || !slices.Equal(cfg.Cap.Exit.Forward, want) {
 					t.Errorf("cap.exit %q read as %+v, want forward %v", body, cfg.Cap.Exit, want)
 				}
-				if mode := cfg.ReconcilerTable().Mode(); mode == nil || !slices.Equal(mode.Forward, want) {
-					t.Errorf("cap.exit %q reaches the reconciler as %+v", body, mode)
+				mode, err := cfg.ExitPolicy()
+				if err != nil || mode == nil || !slices.Equal(mode.Forward, want) || mode.Fallback != kernel.FallbackNone || !mode.Refuses() || mode.Inbound != nil || mode.LAN != nil {
+					t.Errorf("cap.exit %q: written policy %+v, %v", body, mode, err)
+				}
+				if got, err := cfg.ResolveExit(cfg.Cap.Exit, nil, nil); err != nil || got.State != "none" {
+					t.Errorf("cap.exit %q: got %+v, %v, want none", body, got, err)
+				}
+			}
+			extension, text := exitLeaf(c.format, c.bare)
+			remove := map[string]string{"toml": "[cap.exit]\n", "yaml": "  exit: {}\n", "json": `, "exit": {}`}
+			cfg, err := load(t, extension, strings.Replace(text, remove[c.format], "", 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode, err := cfg.ExitPolicy(); err != nil || mode != nil || cfg.Cap.Exit != nil {
+				t.Errorf("absent cap.exit: file %+v, policy %+v, %v", cfg.Cap.Exit, mode, err)
+			}
+			if table := cfg.WrittenTable(); table == nil || table.Mode() != nil {
+				t.Errorf("absent cap.exit: want a table without a mode, got %+v", table)
+			}
+			auto := exitchoice.Choice{Kind: "auto"}
+			if err := cfg.CheckExitRequest(cfg.Cap.Exit, auto, false); err == nil || err.Error() != "missing exit block" {
+				t.Errorf("auto without cap.exit: got %v, want missing exit block", err)
+			}
+			for _, saved := range []*exitchoice.Choice{nil, &auto} {
+				if got, err := cfg.ResolveExit(cfg.Cap.Exit, saved, nil); err != nil || got.State != "off" {
+					t.Errorf("absent cap.exit with saved %+v: got %+v, %v, want off", saved, got, err)
 				}
 			}
 		})
-	}
-	cfg, err := loadTOML(t, nodeTOML+"[cap.table]\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if mode := cfg.ReconcilerTable().Mode(); mode != nil {
-		t.Errorf("a node with no cap.exit runs the mode %+v", mode)
 	}
 }
 
@@ -74,35 +188,31 @@ func exitLeafBody(format, exit string) string {
 	return body
 }
 
-// cap.exit is refused with no cap.table, whose reconciler makes the mode, and
-// with no overlay, by which the mode tells the mesh's addresses from the
-// uplink's, in each format, and fallback by its value when it is neither
-// "uplink" nor "none".
 func TestExitRefusalsReachTheLoader(t *testing.T) {
 	const (
 		noTable   = "config: cap.exit is written and cap.table is absent, so no reconciler makes the mode"
 		noOverlay = "config: cap.exit is written and overlay is absent, so the mode cannot tell the mesh's addresses from the uplink's: write overlay with the prefixes the mesh numbers its nodes from"
 	)
 	for _, c := range []struct {
-		format, fallback       string
+		format                 string
 		dropTable, dropOverlay func(string) string
 	}{
 		{
-			"toml", "fallback = \"lan\"\n",
+			"toml",
 			func(body string) string { return strings.Replace(body, "[cap.table]\n", "", 1) },
 			func(body string) string {
 				return strings.Replace(body, "overlay = [\"192.0.2.0/24\", \"3fff::/20\"]\n", "", 1)
 			},
 		},
 		{
-			"yaml", "{fallback: lan}",
+			"yaml",
 			func(body string) string { return strings.Replace(body, "  table: {}\n", "", 1) },
 			func(body string) string {
 				return strings.Replace(body, "overlay: [192.0.2.0/24, 3fff::/20]\n", "", 1)
 			},
 		},
 		{
-			"json", `{"fallback": "lan"}`,
+			"json",
 			func(body string) string { return strings.Replace(body, `"table": {}, `, "", 1) },
 			func(body string) string {
 				return strings.Replace(body, `"overlay": ["192.0.2.0/24", "3fff::/20"],`, "", 1)
@@ -110,25 +220,35 @@ func TestExitRefusalsReachTheLoader(t *testing.T) {
 		},
 	} {
 		t.Run(c.format, func(t *testing.T) {
-			bare := map[string]string{"toml": "", "yaml": "{}", "json": "{}"}[c.format]
-			extension, body := exitLeaf(c.format, bare)
-			for name, refused := range map[string]struct{ body, says string }{
-				"no cap.table": {c.dropTable(body), noTable},
-				"no overlay":   {c.dropOverlay(body), noOverlay},
-				"fallback":     {exitLeafBody(c.format, c.fallback), `kernel: cap.exit fallback "lan" is neither "uplink" nor "none"`},
+			path := `{"paths": {"west": ["3fff:b:0:306::3"]}}`
+			if c.format == "toml" {
+				path = "paths.west = [\"3fff:b:0:306::3\"]\n"
+			}
+			for def, block := range map[string]string{
+				"": pathlessExit{}.block(c.format, ""), "auto": pathlessExit{}.block(c.format, "auto"), "none beside a path": path,
 			} {
-				if _, err := load(t, extension, refused.body); err == nil || !strings.Contains(err.Error(), refused.says) {
-					t.Errorf("%s was refused with %v, want %q", name, err, refused.says)
+				extension, body := exitLeaf(c.format, block)
+				if _, err := load(t, extension, body); err != nil && block != path {
+					t.Fatalf("default %q with table and overlay: %v", def, err)
+				} else if block == path && (err == nil || !strings.Contains(err.Error(), "needs cap.segment source")) {
+					t.Fatalf("a path with table and overlay and no source was refused with %v", err)
+				}
+				for name, refused := range map[string]struct{ body, says string }{
+					"no cap.table": {c.dropTable(body), noTable},
+					"no overlay":   {c.dropOverlay(body), noOverlay},
+					"neither":      {c.dropOverlay(c.dropTable(body)), noTable},
+				} {
+					if _, err := load(t, extension, refused.body); err == nil || err.Error() != refused.says {
+						t.Errorf("%s with default %q was refused with %v, want %q", name, def, err, refused.says)
+					}
 				}
 			}
 		})
 	}
 }
 
-// cap.exit is refused on an exit in each format, each reason a node is one by
-// its own clause of the refusal's message
 func TestExitIsRefusedOnAnExit(t *testing.T) {
-	const refusal = "config: cap.exit sends this node's own traffic out through another exit, and this node is an exit (%s), whose own traffic and whose egress leave by its own uplink: remove cap.exit, or stop offering the exit"
+	const refusal = "config: cap.exit permits this node to use another exit, and this node is an exit (%s), whose own traffic and whose egress leave by its own uplink: remove cap.exit, or stop offering the exit"
 	for _, c := range []struct {
 		reason, clause      string
 		toml, yaml, jsonish string
@@ -153,21 +273,21 @@ func TestExitIsRefusedOnAnExit(t *testing.T) {
 		},
 	} {
 		for format, body := range map[string]string{"toml": c.toml, "yaml": c.yaml, "json": c.jsonish} {
-			extension, text := exitLeaf(format, body)
 			want := fmt.Sprintf(refusal, c.clause)
-			if _, err := load(t, extension, text); err == nil || err.Error() != want {
-				t.Errorf("cap.exit beside %s in %s was refused with %v, want %q", c.reason, format, err, want)
+			for _, def := range []string{"", "auto"} {
+				block := pathlessExit{}.block(format, def)
+				extension, text := exitLeaf(format, block+strings.TrimPrefix(body, "{}"))
+				if _, err := load(t, extension, text); err == nil || err.Error() != want {
+					t.Errorf("cap.exit with default %q beside %s in %s was refused with %v, want %q", def, c.reason, format, err, want)
+				}
 			}
 		}
 	}
 }
 
-// forward refuses an entry that can name no link, a malformed pattern with
-// path.ErrBadPattern among them, and the loopback by its name on this platform,
-// and takes every other pattern and name, a pattern matching lo among them
 func TestExitForwardRefusesWhatNamesNoLink(t *testing.T) {
-	forward := func(entry string) string {
-		return exitLeafBody("toml", "forward = ['docker0', '"+entry+"']\n")
+	forward := func(entry string) pathlessExit {
+		return pathlessExit{forward: []string{"docker0", entry}}
 	}
 	for entry, says := range map[string]string{
 		"":              "kernel: cap.exit forward holds an empty entry, which names no link",
@@ -177,24 +297,26 @@ func TestExitForwardRefusesWhatNamesNoLink(t *testing.T) {
 		"[a-]":          `kernel: cap.exit forward "[a-]": syntax error in pattern`,
 		kernel.Loopback: "kernel: cap.exit forward " + kernel.Loopback + " is the loopback link, whose traffic is the host's own and follows the mode already",
 	} {
-		_, err := loadTOML(t, forward(entry))
-		if err == nil || err.Error() != says {
-			t.Errorf("forward %q was refused with %v, want %q", entry, err, says)
-		}
-		if strings.Contains(says, "syntax error") && !errors.Is(err, path.ErrBadPattern) {
-			t.Errorf("forward %q was refused with %v, which is not path.ErrBadPattern", entry, err)
-		}
+		forward(entry).refused(t, "forward", says)
 	}
 	for _, entry := range []string{"abcdefghijklmno", "docker*", "br-?", "[a-c]x", "[^a]*", "lo*", `eth\0`, "veth.1"} {
-		if _, err := loadTOML(t, forward(entry)); err != nil {
-			t.Errorf("forward %q was refused: %v", entry, err)
-		}
+		forward(entry).check(t, kernel.FallbackNone)
 	}
 }
 
-// fallback, inbound and lan read alike in each format, and the reconciler's
-// mode carries them. fallback unwritten is "uplink" and refuses nothing.
 func TestFallbackAndInboundReadAlikeInEveryFormat(t *testing.T) {
+	none, uplink := "none", "uplink"
+	pathlessExit{}.check(t, kernel.FallbackNone)
+	pathlessExit{fallback: &none}.check(t, kernel.FallbackNone)
+	pathlessExit{fallback: &uplink}.check(t, kernel.FallbackUplink)
+	for _, fallback := range []*string{nil, &none} {
+		pathlessExit{
+			fallback: fallback,
+			forward:  []string{"docker0", "br-*"},
+			inbound:  []string{"60000-61000/udp", "22/tcp"},
+			lan:      []string{"2001:db8:a::/64", "198.51.100.0/24"},
+		}.check(t, kernel.FallbackNone)
+	}
 	for format, body := range map[string]string{
 		"toml": "fallback = \"none\"\ninbound = [\"60000-61000/udp\", \"22/tcp\"]\nlan = [\"2001:db8:a::/64\", \"198.51.100.0/24\"]\n",
 		"yaml": `{fallback: none, inbound: [60000-61000/udp, 22/tcp], lan: ["2001:db8:a::/64", 198.51.100.0/24]}`,
@@ -205,10 +327,13 @@ func TestFallbackAndInboundReadAlikeInEveryFormat(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", format, err)
 		}
-		mode := cfg.ReconcilerTable().Mode()
-		if mode == nil || mode.Fallback != kernel.FallbackNone || !mode.Refuses() || !slices.Equal(mode.Inbound, []string{"60000-61000/udp", "22/tcp"}) ||
+		mode, err := cfg.ExitPolicy()
+		if err != nil || mode == nil || mode.Fallback != kernel.FallbackNone || !mode.Refuses() || !slices.Equal(mode.Inbound, []string{"60000-61000/udp", "22/tcp"}) ||
 			!slices.Equal(mode.LAN, []schema.Prefix{schema.MustPrefix("2001:db8:a::/64"), schema.MustPrefix("198.51.100.0/24")}) {
-			t.Errorf("%s: cap.exit %s reaches the reconciler as %+v", format, body, mode)
+			t.Fatalf("%s: cap.exit %s: written policy %+v, %v", format, body, mode, err)
+		}
+		if got, err := cfg.ResolveExit(cfg.Cap.Exit, nil, nil); err != nil || got.State != "none" {
+			t.Errorf("%s: cap.exit %s: got %+v, %v, want none", format, body, got, err)
 		}
 		if normal := mode.Normalized().Inbound; !slices.Equal(normal, []string{"22/tcp", "60000-61000/udp"}) {
 			t.Errorf("%s: inbound normalized to %q", format, normal)
@@ -217,38 +342,68 @@ func TestFallbackAndInboundReadAlikeInEveryFormat(t *testing.T) {
 			t.Errorf("%s: lan normalized to %v", format, normal)
 		}
 	}
-	cfg, err := loadTOML(t, exitLeafBody("toml", ""))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if mode := cfg.ReconcilerTable().Mode(); mode == nil || mode.Fallback != "" || mode.Refuses() || mode.Inbound != nil || mode.LAN != nil {
-		t.Errorf("cap.exit with neither key reaches the reconciler as %+v", mode)
-	}
-	cfg, err = loadTOML(t, exitLeafBody("toml", "fallback = \"uplink\"\n"))
-	if err != nil || cfg.Cap.Exit.Refuses() {
-		t.Errorf("fallback = \"uplink\" read as %+v, %v", cfg, err)
+}
+
+func TestExitChoiceLeavesPolicyIntact(t *testing.T) {
+	none := "none"
+	policy := pathlessExit{fallback: &none, inbound: []string{"22/tcp"}}
+	for _, format := range formats {
+		for _, c := range []struct{ def, state, refusal string }{
+			{"", "none", "no exit default configured"},
+			{"auto", "auto", ""},
+		} {
+			extension, text := exitLeaf(format, policy.block(format, c.def))
+			cfg, err := load(t, extension, text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(saved *exitchoice.Choice, state, reason string) {
+				t.Helper()
+				got, err := cfg.ResolveExit(cfg.Cap.Exit, saved, nil)
+				if err != nil || got.State != state || got.Reason != reason || got.Name != "" || len(got.SIDs) != 0 {
+					t.Errorf("%s default %q, saved %+v: got %+v, %v, want %s %q", format, c.def, saved, got, err, state, reason)
+				}
+			}
+			check(nil, c.state, "")
+			for _, choice := range []exitchoice.Choice{{Kind: "auto"}, {Kind: "clear"}} {
+				if err := cfg.CheckExitRequest(cfg.Cap.Exit, choice, false); err != nil {
+					t.Fatalf("%s default %q: %s refused: %v", format, c.def, choice.Kind, err)
+				}
+			}
+			check(&exitchoice.Choice{Kind: "auto"}, "auto", "")
+			missing := exitchoice.Choice{Kind: "path", Name: "Main"}
+			if err := cfg.CheckExitRequest(cfg.Cap.Exit, missing, false); err == nil || err.Error() != `path "Main": undefined path` {
+				t.Errorf("%s default %q: undefined path request returned %v", format, c.def, err)
+			}
+			check(&missing, "held", "path no longer defined")
+			check(&exitchoice.Choice{Kind: "clear"}, "none", "")
+			err = cfg.CheckExitRequest(cfg.Cap.Exit, exitchoice.Choice{}, true)
+			if (err == nil) != (c.refusal == "") || err != nil && err.Error() != c.refusal {
+				t.Errorf("%s default %q: use default returned %v, want %q", format, c.def, err, c.refusal)
+			}
+			check(nil, c.state, "")
+			mode, err := cfg.ExitPolicy()
+			if err != nil || mode == nil || mode.Fallback != kernel.FallbackNone || !slices.Equal(mode.Inbound, []string{"22/tcp"}) {
+				t.Errorf("%s default %q: written policy after choices %+v, %v", format, c.def, mode, err)
+			}
+		}
 	}
 }
 
-// fallback takes "uplink" and "none" alone. inbound is refused unless
-// fallback is "none", and an entry is refused when it is malformed, names
-// port 0, a port past 65535 or a protocol other than tcp and udp, runs
-// downward, or names the ports of an earlier entry again. Ranges that overlap
-// or touch are taken, and normalization joins them.
 func TestFallbackAndInboundRefusals(t *testing.T) {
-	inbound := func(fallback string, entries ...string) string {
-		body := "inbound = ['" + strings.Join(entries, "', '") + "']\n"
-		if fallback != "" {
-			body = "fallback = \"" + fallback + "\"\n" + body
-		}
-		return exitLeafBody("toml", body)
+	inbound := func(fallback string, entries ...string) pathlessExit {
+		return pathlessExit{fallback: &fallback, inbound: entries}
 	}
 	const notNone = `kernel: cap.exit inbound lists the services that answer beyond the LAN while fallback = "none" refuses the rest, and fallback is not "none": write fallback = "none" or remove inbound`
-	for name, refused := range map[string]struct{ body, says string }{
-		"fallback off its values": {exitLeafBody("toml", "fallback = \"None\"\n"), `kernel: cap.exit fallback "None" is neither "uplink" nor "none"`},
-		"fallback empty":          {exitLeafBody("toml", "fallback = \"\"\ninbound = ['22/tcp']\n"), notNone},
+	for name, refused := range map[string]struct {
+		body pathlessExit
+		says string
+	}{
+		"fallback lan":            {inbound("lan"), `kernel: cap.exit fallback "lan" is neither "uplink" nor "none"`},
+		"fallback off its values": {inbound("None"), `kernel: cap.exit fallback "None" is neither "uplink" nor "none"`},
+		"fallback empty":          {inbound(""), "cap.exit: fallback is empty"},
+		"empty with inbound":      {inbound("", "22/tcp"), "cap.exit: fallback is empty"},
 		"under uplink":            {inbound("uplink", "22/tcp"), notNone},
-		"under no fallback":       {inbound("", "22/tcp"), notNone},
 		"no protocol":             {inbound("none", "22"), `kernel: cap.exit inbound "22" is not <port>/<protocol> or <first>-<last>/<protocol>`},
 		"icmp":                    {inbound("none", "8/icmp"), `kernel: cap.exit inbound "8/icmp" names the protocol "icmp", where inbound takes tcp or udp`},
 		"protocol in capitals":    {inbound("none", "22/TCP"), `kernel: cap.exit inbound "22/TCP" names the protocol "TCP", where inbound takes tcp or udp`},
@@ -265,39 +420,67 @@ func TestFallbackAndInboundRefusals(t *testing.T) {
 		"twice":                   {inbound("none", "22/tcp", "53/udp", "22/tcp"), `kernel: cap.exit inbound "22/tcp" is written twice, the second time as "22/tcp"`},
 		"twice as a range":        {inbound("none", "22/tcp", "22-22/tcp"), `kernel: cap.exit inbound "22/tcp" is written twice, the second time as "22-22/tcp"`},
 	} {
-		if _, err := loadTOML(t, refused.body); err == nil || err.Error() != refused.says {
-			t.Errorf("%s was refused with %v, want %q", name, err, refused.says)
-		}
+		refused.body.refused(t, name, refused.says)
 	}
 	for _, entries := range [][]string{
+		{"22/tcp"},
 		{"1/tcp", "65535/udp", "1-65535/udp"},
 		{"22/tcp", "22/udp"},
 		{"20-30/tcp", "25/tcp", "31-40/tcp"},
 	} {
-		if _, err := loadTOML(t, inbound("none", entries...)); err != nil {
-			t.Errorf("inbound %q was refused: %v", entries, err)
+		pathlessExit{inbound: entries}.check(t, kernel.FallbackNone)
+		inbound("none", entries...).check(t, kernel.FallbackNone)
+	}
+}
+
+func TestExitPolicyReturnsNoPartialMode(t *testing.T) {
+	cfg, err := loadTOML(t, exitLeafBody("toml", "inbound = ['22/tcp']\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Cap.Exit == nil || cfg.Cap.Exit.Fallback != nil {
+		t.Fatalf("want cap.exit with fallback omitted, got %+v", cfg.Cap.Exit)
+	}
+	for _, c := range []struct{ fallback, want string }{
+		{"", "cap.exit: fallback is empty"},
+		{"None", `kernel: cap.exit fallback "None" is neither "uplink" nor "none"`},
+	} {
+		cfg.Cap.Exit.Fallback = &c.fallback
+		if err := cfg.Validate(); err == nil || err.Error() != c.want {
+			t.Errorf("Validate with fallback %q: got %v, want %q", c.fallback, err, c.want)
+		}
+		if mode, err := cfg.ExitPolicy(); mode != nil || err == nil || err.Error() != c.want {
+			t.Errorf("ExitPolicy with fallback %q: got %+v, %v, want nil, %q", c.fallback, mode, err, c.want)
+		}
+		cfg.Cap.Exit.Fallback = nil
+		if err := cfg.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if mode, err := cfg.ExitPolicy(); err != nil || mode == nil || mode.Fallback != kernel.FallbackNone || !slices.Equal(mode.Inbound, []string{"22/tcp"}) {
+			t.Fatalf("restored policy: got %+v, %v", mode, err)
 		}
 	}
 }
 
-// lan is refused unless fallback is "none", and an entry is refused when it is
-// not a prefix, has host bits, spells IPv4 as IPv6, is written twice, overlaps
-// overlay or counts as capturing the machine. A prefix one bit past
-// the capturing floor and one beside the overlay are taken.
 func TestLANRefusals(t *testing.T) {
-	lan := func(fallback string, entries ...string) string {
-		body := "lan = ['" + strings.Join(entries, "', '") + "']\n"
-		if fallback != "" {
-			body = "fallback = \"" + fallback + "\"\n" + body
-		}
-		return exitLeafBody("toml", body)
+	lan := func(fallback string, entries ...string) pathlessExit {
+		return pathlessExit{fallback: &fallback, lan: entries}
 	}
 	const notNone = `kernel: cap.exit lan lists the connected networks that count as the LAN while fallback = "none" refuses the rest, and fallback is not "none": write fallback = "none" or remove lan`
 	const captures = "counts as capturing the machine, so it would let the host's traffic leave by the uplink as a default does"
-	for name, refused := range map[string]struct{ body, says string }{
-		"under uplink":         {lan("uplink", "198.51.100.0/24"), notNone},
-		"under no fallback":    {lan("", "198.51.100.0/24"), notNone},
-		"not a prefix":         {lan("none", "198.51.100.0"), `ParsePrefix("198.51.100.0")`},
+	lan("uplink", "198.51.100.0/24").refused(t, "under uplink", notNone)
+	for _, format := range formats {
+		for _, def := range []string{"", "auto"} {
+			extension, text := exitLeaf(format, lan("none", "198.51.100.0").block(format, def))
+			if _, err := load(t, extension, text); err == nil || !strings.Contains(err.Error(), `ParsePrefix("198.51.100.0")`) {
+				t.Errorf("%s default %q: malformed LAN prefix was refused with %v", format, def, err)
+			}
+		}
+	}
+	for name, refused := range map[string]struct {
+		body pathlessExit
+		says string
+	}{
 		"host bits":            {lan("none", "198.51.100.1/24"), "kernel: cap.exit lan 198.51.100.1/24 has bits set below its prefix length"},
 		"IPv4 as IPv6":         {lan("none", "::ffff:198.51.100.0/120"), "kernel: cap.exit lan ::ffff:198.51.100.0/120 is an IPv4 prefix written as IPv6, so write it as 198.51.100.0/24"},
 		"twice":                {lan("none", "198.51.100.0/24", "2001:db8:a::/64", "198.51.100.0/24"), "kernel: cap.exit lan 198.51.100.0/24 is written twice"},
@@ -308,17 +491,16 @@ func TestLANRefusals(t *testing.T) {
 		"IPv6 short of floor":  {lan("none", "2000::/15"), "config: cap.exit lan 2000::/15 " + captures},
 		"the unspecified /24":  {lan("none", "0.0.0.0/24"), "config: cap.exit lan 0.0.0.0/24 " + captures},
 	} {
-		if _, err := loadTOML(t, refused.body); err == nil || !strings.Contains(err.Error(), refused.says) {
-			t.Errorf("%s was refused with %v, want %q", name, err, refused.says)
-		}
+		refused.body.refused(t, name, refused.says)
+		pathlessExit{lan: refused.body.lan}.refused(t, name, refused.says)
 	}
 	for _, entries := range [][]string{
+		{"198.51.100.0/24"},
 		{"198.0.0.0/8", "2001::/16"},
 		{"192.0.3.0/24", "3fff:1000::/20"},
 		{"198.51.100.0/24", "198.51.100.0/25", "2001:db8:a::/64"},
 	} {
-		if _, err := loadTOML(t, lan("none", entries...)); err != nil {
-			t.Errorf("lan %q was refused: %v", entries, err)
-		}
+		pathlessExit{lan: entries}.check(t, kernel.FallbackNone)
+		lan("none", entries...).check(t, kernel.FallbackNone)
 	}
 }

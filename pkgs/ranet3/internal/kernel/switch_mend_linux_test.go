@@ -78,7 +78,7 @@ func TestNetlinkEndedPassKeepsTheHostOffTheUplink(t *testing.T) {
 			table, runtime := fallbackNoneOverUplink(t, device, uplink)
 			plat.retable(table)
 			r := newReconciler(table, runtime, table.Assigned(nil), netstack.NewRouteTable(), plat)
-			if err := r.reconcile(); err != nil {
+			if err := passOf(r); err != nil {
 				t.Fatal(err)
 			}
 			if err := sendBetween(t, netip.Addr{}, beyond); !errors.Is(err, unix.ENETUNREACH) {
@@ -94,7 +94,7 @@ func TestNetlinkEndedPassKeepsTheHostOffTheUplink(t *testing.T) {
 			if err := c.turn(ended); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.reconcile(); !errors.Is(err, unix.EIO) {
+			if err := passOf(r); !errors.Is(err, unix.EIO) {
 				t.Fatalf("the pass returned %v, want %v", err, unix.EIO)
 			}
 			if err := sendBetween(t, c.from, beyond); !errors.Is(err, c.want) {

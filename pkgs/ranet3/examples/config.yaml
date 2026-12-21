@@ -7,8 +7,8 @@
 # deployment that prefers YAML writes this and one that prefers TOML writes
 # examples/config.toml.
 #
-# Every key is documented there. This file is the short form: what a node
-# that joins a mesh has to say about itself, with capabilities left off.
+# Every key is documented there. This short form leaves capabilities off.
+# The optional cap.exit block lets this node choose a mesh exit.
 #
 # An optional YAML line starts with "# " followed by a lowercase key or a list
 # item, possibly indented. Enable one by removing only "# ", keeping the
@@ -54,9 +54,11 @@ link:
   # required for a full mesh, where every node both dials and answers.
   # listen: true
   # tun: ranet0
-  # The largest packet a session carries inside ESP, 1400 when omitted. The
-  # device runs at this less the longest cap.segment steer list or cap.exit via
-  # path.
+  # The largest packet a session carries inside ESP, 1400 when omitted.
+  # The device MTU is link.mtu less the greatest segment overhead among
+  # the cap.segment steer lists and the selected exit path, if any. Every
+  # list and every configured exit path, even an unused one, must leave
+  # at least 1280 bytes.
   # mtu: 1400
 
 # Who this node dials, each as organization/name or organization/name:serial.
@@ -97,24 +99,30 @@ dial:
 #   Linux-only sourced routing refuses start and reload on other platforms.
 #   Its to destination is paired with each eligible source network.
 #     sourced: { to: ["2001:db8:ffff::/48"], id: 300 }
-#   To use a mesh exit for this node's own traffic, enable overlay above,
-#   table above and this block together. Do not enable it on a node offering
-#   an exit through cap.egress, a default under cap.route or an egress segment.
-#   Linux and macOS only. Without via, an unwritten fallback means uplink:
-#   traffic no default of the mesh's carries takes the host's own. Explicit
-#   none keeps the kill switch in place whether the mesh has such a default or
-#   not.
+#   This block needs overlay and cap.table above. Do not enable it on a node
+#   offering an exit through cap.egress, a default under cap.route or an
+#   egress segment. Linux and macOS only.
+#   While an exit is chosen or a saved choice is held, none keeps the kill
+#   switch in place even if the exit is down. Omitting fallback means none.
+#   Only uplink allows fallback to the host's own default. Leave out inbound
+#   and lan with uplink.
 #   exit: # use-only
 #     fallback: none
 #     forward: [docker0]                # linux only, forwarded traffic from these links follows exit mode
 #     inbound: ["22/tcp"]              # linux only, with fallback none, allows service replies on the uplink
 #     lan: ["198.51.100.0/24"]        # with fallback none, connected LAN beyond the usual private ranges
-#     via: ["3fff:b:0:206::3"]        # optional mode 3, SIDs in visit order ending at another node's egress segment
-#   With via, unwritten fallback means none. Write fallback: uplink to use
-#   the host's default while the path is down. Via needs an IPv6 overlay and
-#   an outer source from cap.segment source or an IPv6 cap.table address inside
-#   overlay, and reachable SIDs ending at an exit that admits the outer and
-#   inner sources. Without via, the mesh default of lowest metric is selected.
+#     paths: {Main: ["3fff:b:0:206::3"]}
+#     default: Main
+#   Name a path in default or write auto for the mesh default of lowest
+#   metric. A saved choice overrides the default. With neither, no exit is
+#   chosen, and traffic leaves directly without a kill switch, whatever
+#   fallback says. A saved clear has the same effect. An invalid or
+#   unreadable saved choice is held.
+#   Each path needs an IPv6 overlay and a usable IPv6 outer source inside it.
+#   The node uses cap.segment source if set. Otherwise it takes the first
+#   IPv6 address inside overlay from cap.table addresses, in file order.
+#   List reachable SIDs in visit order, ending at another node's egress
+#   segment that admits the outer and inner sources.
 #   macOS refuses forward and inbound. Mobile and BSD refuse the whole block.
 #   The configuration reference's cap.exit section covers the kill switch.
 #   segment:

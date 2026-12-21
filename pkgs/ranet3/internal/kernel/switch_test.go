@@ -283,7 +283,7 @@ func TestSwitchWithoutRulesWritesTheRejectsOfBothFamilies(t *testing.T) {
 		IPv6: NetworkFamily{Links: []Link{{Name: "en0", Prefixes: []netip.Prefix{prefix("2001:db8:a::/64")}}}},
 	}
 	reconciler.rt.Network = func() NetworkState { return network }
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if got := bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "kernel.fallback" }, 0); len(got) != 1 || got[0].Attrs["state"] != string(FallbackHolding) {
@@ -314,7 +314,7 @@ func opsFrom(ops []string, n int) []string { return ops[min(n, len(ops)):] }
 func TestSwitchIsWrittenBeforeTheRoutesAndDeletedBeforeThem(t *testing.T) {
 	reconciler, table, k := rejectingHarness(t, &ExitMode{Fallback: FallbackNone}, coverAddresses...)
 	table.Set(netip.Prefix{}, prefix("198.51.100.0/24"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	_, ops := k.held()
@@ -327,7 +327,7 @@ func TestSwitchIsWrittenBeforeTheRoutesAndDeletedBeforeThem(t *testing.T) {
 	reconciler.adopt()
 	table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), nil)
 	before := len(ops)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	held, ops := k.held()
@@ -453,7 +453,7 @@ func steppedHarness(t *testing.T, mode *ExitMode) (*Reconciler, *netstack.RouteT
 	reconciler, table, k := rejectingHarness(t, mode, coverAddresses...)
 	table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), nil)
 	table.Set(netip.Prefix{}, prefix("::/0"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	stepped := stepping(k, keyProbes(), nil, strictInForce(reconciler))
@@ -474,6 +474,10 @@ func openKey(t *testing.T) netip.Prefix {
 	return netip.Prefix{}
 }
 
+func keysBut(key netip.Prefix) []netip.Prefix {
+	return slices.DeleteFunc(slices.Clone(rejectKeys), func(k netip.Prefix) bool { return k == key })
+}
+
 // toNone reloads reconciler into fallback = "none" and runs the pass that
 // takes the reload, returning the ops of that pass and its error
 func toNone(t *testing.T, reconciler *Reconciler, k *steppedRejects) ([]string, error) {
@@ -483,7 +487,7 @@ func toNone(t *testing.T, reconciler *Reconciler, k *steppedRejects) ([]string, 
 		t.Fatal(err)
 	}
 	reconciler.adopt()
-	err := reconciler.reconcile()
+	_, err := reconciler.reconcileTurn()
 	_, ops := k.held()
 	return opsFrom(ops, len(before)), err
 }
@@ -603,7 +607,7 @@ func TestSwitchReloadFromUplinkKeepsTheMembersOfABrokenFamily(t *testing.T) {
 	delete(k.failAdd, half)
 	k.fakeKernel.mu.Unlock()
 	k.bare = nil
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if len(k.bare) > 0 {
@@ -650,9 +654,10 @@ func TestSwitchReloadFromModeOffTakesEffectOnceEachRejectStands(t *testing.T) {
 }
 
 // A reload from mode off into fallback = "none" whose reject at a key fails
-// is not taken: mode off stays in force, its pass deleting the rejects that
-// went in. Once the reject can go in the reload is taken, and no step leaves an
-// address to the host's routes while the table in force asks for the switch.
+// is not taken: mode off stays in force, its pass keeping the rejects that went
+// in for the queued table. Once the reject can go in the reload is taken, and no
+// step leaves an address to the host's routes while the table in force asks for
+// the switch.
 func TestSwitchReloadFromModeOffWaitsForAFailedReject(t *testing.T) {
 	reconciler, _, k := steppedHarness(t, nil)
 	key := openKey(t)
@@ -668,11 +673,11 @@ func TestSwitchReloadFromModeOffWaitsForAFailedReject(t *testing.T) {
 	if mode := reconciler.Table().Mode(); mode != nil {
 		t.Errorf("with the reject at %s failed the table in force reads mode %+v, want mode off", key, *mode)
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
-	if held, _ := k.held(); len(held) != 0 {
-		t.Errorf("the pass in mode off left rejects at %v, want none", held)
+	if held, _ := k.held(); !slices.Equal(held, keysBut(key)) {
+		t.Errorf("the pass in mode off left rejects at %v, want one at each key but %s", held, key)
 	}
 	k.smu.Lock()
 	k.failReject = nil
@@ -680,7 +685,7 @@ func TestSwitchReloadFromModeOffWaitsForAFailedReject(t *testing.T) {
 	if !reconciler.adopt() {
 		t.Fatalf("the reload was not taken once the reject at %s could go in", key)
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if len(k.bare) > 0 {
@@ -732,7 +737,7 @@ func TestSwitchKeepsTheHalvesUnderAKeyWhoseRejectFailed(t *testing.T) {
 	k.failReject = map[netip.Prefix]error{key: errors.New("route socket: no buffer space available")}
 	k.smu.Unlock()
 	table.Remove(netip.Prefix{}, netip.PrefixFrom(netip.IPv4Unspecified(), 0))
-	if err := reconciler.reconcile(); err == nil {
+	if _, err := reconciler.reconcileTurn(); err == nil {
 		t.Errorf("the pass whose write of the reject at %s failed reported no error", key)
 	}
 	if len(k.bare) > 0 {
@@ -750,7 +755,7 @@ func TestSwitchKeepsTheHalvesUnderAKeyWhoseRejectFailed(t *testing.T) {
 	k.failReject = nil
 	k.smu.Unlock()
 	k.bare = nil
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if len(k.bare) > 0 {
@@ -775,7 +780,7 @@ func TestSwitchReloadFromUplinkKeepsARouteAtAKeyWhoseHalfFailed(t *testing.T) {
 	reconciler, table, plain := rejectingHarness(t, &ExitMode{Fallback: FallbackUplink}, coverAddresses...)
 	key := openKey(t)
 	table.Set(netip.Prefix{}, key, nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	at := func(destination netip.Prefix) bool {
@@ -810,7 +815,7 @@ func TestSwitchReloadFromUplinkKeepsARouteAtAKeyWhoseHalfFailed(t *testing.T) {
 	delete(plain.failAdd, half)
 	plain.fakeKernel.mu.Unlock()
 	k.bare = nil
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if len(k.bare) > 0 {
@@ -829,8 +834,9 @@ func TestSwitchReloadFromUplinkKeepsARouteAtAKeyWhoseHalfFailed(t *testing.T) {
 // a route that is neither a reject of the switch's shape nor one of ours,
 // another program's route or a loopback route of another shape, since a send
 // under that key would leave by that route while the table in force asks for
-// the switch. Mode off stays in force, its pass deleting the rejects that went
-// in, and once the route leaves the reload is taken, its pass passing.
+// the switch. Mode off stays in force, its pass keeping the rejects that went in
+// for the queued table, and once the route leaves the reload is taken, its pass
+// passing.
 func TestSwitchReloadWaitsWhileAnotherRouteHoldsAKey(t *testing.T) {
 	for name, take := range map[string]func(k *rejectingKernel, key netip.Prefix, on bool){
 		"another program's route": func(k *rejectingKernel, key netip.Prefix, on bool) {
@@ -863,11 +869,11 @@ func TestSwitchReloadWaitsWhileAnotherRouteHoldsAKey(t *testing.T) {
 			if mode := reconciler.Table().Mode(); mode != nil {
 				t.Errorf("with %s at %s the table in force reads mode %+v, want mode off", name, key, *mode)
 			}
-			if err := reconciler.reconcile(); err != nil {
+			if _, err := reconciler.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
-			if held, _ := k.held(); len(held) != 0 {
-				t.Errorf("the pass in mode off left rejects at %v, want none", held)
+			if held, _ := k.held(); !slices.Equal(held, keysBut(key)) {
+				t.Errorf("the pass in mode off left rejects at %v, want one at each key but %s", held, key)
 			}
 			k.smu.Lock()
 			take(k.rejectingKernel, key, false)
@@ -875,7 +881,7 @@ func TestSwitchReloadWaitsWhileAnotherRouteHoldsAKey(t *testing.T) {
 			if !reconciler.adopt() {
 				t.Fatalf("the reload was not taken once %s left %s", name, key)
 			}
-			if err := reconciler.reconcile(); err != nil {
+			if _, err := reconciler.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			if len(k.bare) > 0 {
@@ -1012,7 +1018,7 @@ func TestSwitchKeepsTheHalvesUnderAKeyAnotherRouteTook(t *testing.T) {
 	k.others[key] = key.String() + " on utun5"
 	k.smu.Unlock()
 	table.Remove(netip.Prefix{}, netip.PrefixFrom(netip.IPv4Unspecified(), 0))
-	_ = reconciler.reconcile()
+	_, _ = reconciler.reconcileTurn()
 	if len(k.bare) > 0 {
 		t.Errorf("the pass left an address to the host's routes at %d steps, the first %s", len(k.bare), k.bare[0])
 	}
@@ -1032,7 +1038,7 @@ func TestSwitchKeepsTheHalvesUnderAKeyAnotherRouteTook(t *testing.T) {
 	delete(k.others, key)
 	k.smu.Unlock()
 	k.bare = nil
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if len(k.bare) > 0 {
@@ -1054,7 +1060,7 @@ func TestSwitchKeepsTheHalvesUnderAKeyAnotherRouteTook(t *testing.T) {
 // holding their rejects
 func TestSwitchFaultIsRewritten(t *testing.T) {
 	reconciler, _, k := rejectingHarness(t, &ExitMode{Fallback: FallbackNone}, coverAddresses...)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	gone := prefix("128.0.0.0/1")
@@ -1062,7 +1068,7 @@ func TestSwitchFaultIsRewritten(t *testing.T) {
 	delete(k.rejects, gone)
 	k.smu.Unlock()
 	_, before := k.held()
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	held, ops := k.held()
@@ -1080,7 +1086,7 @@ func TestSwitchFaultIsRewritten(t *testing.T) {
 	k.smu.Unlock()
 	for range 2 {
 		_, before := k.held()
-		_ = reconciler.reconcile()
+		_, _ = reconciler.reconcileTurn()
 		if _, ops := k.held(); !slices.Contains(opsFrom(ops, len(before)), "write") {
 			t.Errorf("a pass meeting another program's route at %s did not write the switch again: %v", taken, opsFrom(ops, len(before)))
 		}
@@ -1123,7 +1129,7 @@ func (k lateRoute) writeFallback(sets fallbackSets, rewrite bool) error {
 // missing reject
 func TestSwitchNamesARouteThatTookAKeyAfterTheListing(t *testing.T) {
 	reconciler, _, k := rejectingHarness(t, &ExitMode{Fallback: FallbackNone}, coverAddresses...)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	taken := prefix("2000::/3")
@@ -1132,7 +1138,7 @@ func TestSwitchNamesARouteThatTookAKeyAfterTheListing(t *testing.T) {
 	k.smu.Unlock()
 	reconciler.use(lateRoute{k, taken})
 	reconciler.rules = nil
-	_ = reconciler.reconcile()
+	_, _ = reconciler.reconcileTurn()
 	want := string(FallbackNotHolding) + ": another program's route 2000::/3 on utun5 holds a key of the switch's"
 	if got := switchReads(reconciler); got != want {
 		t.Errorf("the switch reads %q, want %q", got, want)
@@ -1155,7 +1161,7 @@ func TestSwitchLeftInKeepsTheMembersSplit(t *testing.T) {
 	reconciler, table, k := rejectingHarness(t, &ExitMode{Fallback: FallbackNone}, coverAddresses...)
 	reconciler.use(stuckRejects{k})
 	reconciler.rules = nil
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconciler.setTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), coverOverlay, nil); err != nil {
@@ -1164,7 +1170,7 @@ func TestSwitchLeftInKeepsTheMembersSplit(t *testing.T) {
 	reconciler.adopt()
 	table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), nil)
 	_, before := k.held()
-	_ = reconciler.reconcile()
+	_, _ = reconciler.reconcileTurn()
 	held, ops := k.held()
 	turned := opsFrom(ops, len(before))
 	if len(held) != len(rejectKeys) || !slices.Contains(turned, "delete failed") {
@@ -1232,7 +1238,7 @@ func routesAt(fake *fakeKernel, destinations ...string) []Route {
 func TestSwitchSplitsARouteAtAKey(t *testing.T) {
 	reconciler, table, k := rejectingHarness(t, &ExitMode{Fallback: FallbackNone}, coverAddresses...)
 	table.Set(netip.Prefix{}, prefix("128.0.0.0/1"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	want := []Route{{Destination: prefix("128.0.0.0/2")}, {Destination: prefix("192.0.0.0/2")}}
@@ -1243,7 +1249,7 @@ func TestSwitchSplitsARouteAtAKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconciler.adopt()
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	want = []Route{{Destination: prefix("128.0.0.0/1")}}
@@ -1270,7 +1276,7 @@ func TestSwitchHoldsNAT64sPrefixesAsKeys(t *testing.T) {
 		}
 		reconciler, table, k := rejectingHarness(t, mode, coverAddresses...)
 		table.Set(netip.Prefix{}, prefix("::/0"), nil)
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		var got []string
@@ -1303,7 +1309,7 @@ func TestSwitchHalvesNoKeyARouteOfTheHostsAsLongHolds(t *testing.T) {
 		reconciler.rt.Overlay = append(slices.Clone(coverOverlay), prefixes(prefix(c.overlay))...)
 		reconciler.rt.Selection = newFakeSelection(hostRoute{destination: prefix(host), index: 2})
 		table.Set(netip.Prefix{}, prefix(c.mesh), nil)
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		key := prefix("64:ff9b::/96")
@@ -1330,7 +1336,7 @@ func TestSwitchHalvesAHalfAtAKeyAgain(t *testing.T) {
 			reconciler.rt.Selection = newFakeSelection(hostRoute{destination: prefix("::/1"), index: 2})
 			table.Set(netip.Prefix{}, prefix("::/1"), nil)
 		}
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		got := routesAt(k.fakeKernel, "64:ff9b:1::/48")
@@ -1349,7 +1355,7 @@ func TestSwitchHalvesAKeyAShorterRouteHolds(t *testing.T) {
 	holder := prefix("64:ff9b::/32")
 	table.Set(netip.Prefix{}, prefix("::/0"), nil)
 	table.Set(netip.Prefix{}, holder, nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	ours := k.snapshot()
@@ -1387,7 +1393,7 @@ func TestSwitchKeepsAScopedMemberWhole(t *testing.T) {
 		reconciler, table, k := rejectingHarness(t, mode, coverAddresses...)
 		reconciler.rt.Selection = newFakeSelection(hostRoute{destination: prefix("64.0.0.0/2"), index: 2})
 		table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), nil)
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		member := Route{Destination: prefix("64.0.0.0/2"), Cover: true, Scoped: true}
@@ -1408,7 +1414,7 @@ func TestSwitchWithholdsAHalfUnderAScopedRouteAtItsKey(t *testing.T) {
 	reconciler.rt.Selection = newFakeSelection(hostRoute{destination: prefix("128.0.0.0/2"), index: 2})
 	table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), nil)
 	table.Set(netip.Prefix{}, prefix("128.0.0.0/2"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	want := []Route{{Destination: prefix("128.0.0.0/2"), Scoped: true}, {Destination: prefix("192.0.0.0/2"), Cover: true}}
@@ -1422,7 +1428,7 @@ func TestSwitchWithholdsAHalfUnderAScopedRouteAtItsKey(t *testing.T) {
 func TestSplitHalfGivesWayToARouteOfOursAtItsKey(t *testing.T) {
 	member := Route{Destination: prefix("128.0.0.0/1"), Cover: true}
 	announced := Route{Destination: prefix("128.0.0.0/2"), Metric: 7}
-	got := splitAtKeys([]Route{member, announced}, rejectKeys, func(Route) bool { return false })
+	got := splitAtKeys([]Route{member, announced}, rejectKeys, func(Route) bool { return false }, nil)
 	want := []Route{announced, {Destination: prefix("192.0.0.0/2"), Cover: true}}
 	if !slices.Equal(got, want) {
 		t.Errorf("the split of %v beside %v is %v, want %v", member, announced, got, want)
@@ -1439,7 +1445,7 @@ func TestSwitchHalvesAPieceAnEndpointCutLeavesAtAKey(t *testing.T) {
 	reconciler.rt.Selection = newFakeSelection(hostRoute{destination: prefix("64::/16"), index: 2})
 	reconciler.rt.Underlay = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("64:ff9b::1:0:5")} }
 	table.Set(netip.Prefix{}, prefix("64:ff9b::/64"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	key := prefix("64:ff9b::/96")
@@ -1461,7 +1467,7 @@ func TestSwitchCutsAnEndpointOutOfAHalf(t *testing.T) {
 	reconciler.rt.Selection = newFakeSelection(hostRoute{destination: prefix("128.0.0.0/1"), index: 2})
 	reconciler.rt.Underlay = func() []netip.Addr { return []netip.Addr{endpoint} }
 	table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	half := prefix("192.0.0.0/2")

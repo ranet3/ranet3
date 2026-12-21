@@ -3,7 +3,7 @@
     "enabled": true,
     "overhead": 64,
     "policies": null,
-    "via": {
+    "exit_path": {
       "source": "3fff:b:0:100::1",
       "path": [
         "3fff:b:0:406::1"

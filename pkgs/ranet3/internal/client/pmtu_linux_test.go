@@ -179,27 +179,48 @@ func newHoleMesh(t *testing.T, far *netnstest.Thread) (alpha, bravo *loopbackNod
 	alpha, bravo = nodes[0], nodes[1]
 	alpha.cfg.Link.MTU = holeLink
 
-	alphaMesh, err := netstack.NewNamed(holeLink, "bhalpha", false, nil)
+	alphaRequested, _, err := prepareStartup(alpha.cfg, "")
+	if err != nil {
+		t.Fatalf("prepare alpha: %v", err)
+	}
+	alphaMTU, err := steeredMTU(alpha.cfg.Link.SessionMTU(), alphaRequested.steering)
+	if err != nil {
+		t.Fatalf("size alpha's tun: %v", err)
+	}
+	bravoRequested, _, err := prepareStartup(bravo.cfg, "")
+	if err != nil {
+		t.Fatalf("prepare bravo: %v", err)
+	}
+	bravoMTU, err := steeredMTU(bravo.cfg.Link.SessionMTU(), bravoRequested.steering)
+	if err != nil {
+		t.Fatalf("size bravo's tun: %v", err)
+	}
+
+	alphaMesh, err := netstack.NewNamed(alphaMTU, "bhalpha", false, nil)
 	if err != nil {
 		t.Fatalf("open alpha's tun: %v", err)
 	}
 	t.Cleanup(alphaMesh.Close)
+	alphaMesh.SetSegments(alphaRequested.local)
+	alphaMesh.SetSteering(alphaRequested.steering)
 	var bravoMesh *netstack.Mesh
 	if err := far.Do(func() (err error) {
-		bravoMesh, err = netstack.NewNamed(0, "bhbravo", false, nil)
+		bravoMesh, err = netstack.NewNamed(bravoMTU, "bhbravo", false, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("open bravo's tun: %v", err)
 	}
 	t.Cleanup(bravoMesh.Close)
+	bravoMesh.SetSegments(bravoRequested.local)
+	bravoMesh.SetSteering(bravoRequested.steering)
 	farLink = holePair(t, far, alphaMesh.Name, bravoMesh.Name)
 
 	x := trust(t, reg)
-	if alpha.client, err = newClient(alpha.cfg, testSigner(private), x, alphaMesh, nil, alpha.events); err != nil {
+	if alpha.client, err = newClient(alpha.cfg, alphaRequested, testSigner(private), x, alphaMesh, nil, alpha.events); err != nil {
 		t.Fatalf("build alpha: %v", err)
 	}
 	if err := far.Do(func() (err error) {
-		bravo.client, err = newClient(bravo.cfg, testSigner(private), x, bravoMesh, nil, bravo.events)
+		bravo.client, err = newClient(bravo.cfg, bravoRequested, testSigner(private), x, bravoMesh, nil, bravo.events)
 		return err
 	}); err != nil {
 		alpha.client.Close()

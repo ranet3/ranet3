@@ -14,58 +14,83 @@ import (
 
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
-	"ranet3.com/pkgs/ranet3/schema"
 )
 
-// Each pass reports the path: its SIDs and outer source, the first SID that
-// does not resolve with the table's answer, and the families whose steered
-// default it left installed. kernel.path goes out when the defaults go in and
-// when they come out, naming the state and the SID that moved it, once for a
-// change and never for a pass that changes nothing. Outside mode 3 there is no
-// path to report.
+func checkSteeredSnapshot(t *testing.T, step string, path *PathStatus, want PathStatus) {
+	t.Helper()
+	if path == nil {
+		t.Fatalf("%s: no path reported", step)
+	}
+	if !slices.Equal(path.SIDs, want.SIDs) {
+		t.Fatalf("%s: SIDs %v, want %v", step, path.SIDs, want.SIDs)
+	}
+	if path.Source != want.Source || path.Down != want.Down || path.Verdict != want.Verdict || !slices.Equal(path.Installed, want.Installed) {
+		t.Fatalf("%s: path %+v, want %+v", step, *path, want)
+	}
+}
+
+func TestPathPassCopiesTheSelectedSIDs(t *testing.T) {
+	r, _, _ := harness(t, modeThree(waypointSID, exitSID), Runtime{Overlay: steeredOverlay, Events: events.New()})
+	want := PathStatus{SIDs: []netip.Addr{waypointSID, exitSID}, Source: steeredSource}
+	path := r.pathPass(nil)
+	checkSteeredSnapshot(t, "first path pass", path, want)
+	path.SIDs[1] = ownSID
+	checkSteeredSnapshot(t, "second path pass", r.pathPass(nil), want)
+}
+
 func TestPathReportsItsStateAndEmitsOnEachChange(t *testing.T) {
 	bus := events.New()
 	live := 1
 	reconciler, table, _ := harness(t, modeThree(waypointSID, exitSID), Runtime{Overlay: steeredOverlay, Sessions: func() int { return live }, Events: bus})
 	reconciler.now = func() time.Time { return start }
-	both := []Family{FamilyIPv4, FamilyIPv6}
-	pass := func(step string, down netip.Addr, verdict string, installed []Family) {
+	pass := func(step string, want PathStatus) *PathStatus {
 		t.Helper()
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
 		path := reconciler.Stats().Path
-		if path == nil {
-			t.Fatalf("%s: mode 3 reports no path", step)
-		}
-		if !slices.Equal(path.Via, []netip.Addr{waypointSID, exitSID}) || path.Source != steeredSource {
-			t.Errorf("%s: the path reads via %v from %s", step, path.Via, path.Source)
-		}
-		if path.Down != down || path.Verdict != verdict || !slices.Equal(path.Installed, installed) {
-			t.Errorf("%s: the path reads down at %s (%q) with %v installed, want %s (%q) and %v", step, path.Down, path.Verdict, path.Installed, down, verdict, installed)
-		}
+		checkSteeredSnapshot(t, step, path, want)
+		return path
 	}
-	pass("no segment routed", waypointSID, "no route", nil)
-	pass("no segment routed again", waypointSID, "no route", nil)
+	sids := []netip.Addr{waypointSID, exitSID}
+	missing := PathStatus{SIDs: sids, Source: steeredSource, Down: waypointSID, Verdict: "no route"}
+	up := PathStatus{SIDs: sids, Source: steeredSource, Installed: []Family{FamilyIPv4, FamilyIPv6}}
+	held := PathStatus{SIDs: sids, Source: steeredSource, Down: exitSID, Verdict: "held"}
+	pass("no segment routed", missing)
+	pass("no segment routed again", missing)
 	table.Set(netip.Prefix{}, netip.PrefixFrom(waypointSID, 128), learned)
 	table.Set(netip.Prefix{}, netip.PrefixFrom(exitSID, 128), learned)
-	pass("both segments routed", netip.Addr{}, "", both)
-	pass("both segments routed again", netip.Addr{}, "", both)
+	path := pass("both segments routed", up)
+	path.SIDs[1] = ownSID
+	fresh := reconciler.Stats().Path
+	checkSteeredSnapshot(t, "after changing returned SIDs", fresh, up)
+	fresh.Installed[0] = FamilyIPv6
+	checkSteeredSnapshot(t, "after changing returned families", reconciler.Stats().Path, up)
+	beforeLoss := pass("both segments routed again", up)
 	table.Set(netip.Prefix{}, netip.PrefixFrom(exitSID, 128), netstack.Unreachable)
-	pass("the exit's segment held", exitSID, "held", nil)
+	duringLoss := pass("the exit's segment held", held)
+	checkSteeredSnapshot(t, "up snapshot during loss", beforeLoss, up)
 	table.Set(netip.Prefix{}, prefix("::/0"), learned)
 	table.Remove(netip.Prefix{}, netip.PrefixFrom(exitSID, 128))
-	pass("the exit's segment under another exit's default alone", exitSID, "only through a route that counts as a default", nil)
+	pass("the exit's segment under another exit's default alone", PathStatus{
+		SIDs: sids, Source: steeredSource, Down: exitSID, Verdict: "only through a route that counts as a default",
+	})
 	table.Set(netip.Prefix{}, netip.PrefixFrom(exitSID, 128), learned)
-	pass("the exit's segment back", netip.Addr{}, "", both)
+	pass("the exit's segment back", up)
+	checkSteeredSnapshot(t, "held snapshot after recovery", duringLoss, held)
 	live = 0
 	reconciler.now = func() time.Time { return start.Add(time.Hour) }
-	pass("no live session", netip.Addr{}, "", nil)
+	idle := PathStatus{SIDs: sids, Source: steeredSource}
+	pass("no live session", idle)
 
-	var got []string
-	for _, event := range bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "kernel.path" }, 0) {
-		got = append(got, event.Attrs["state"]+" "+event.Attrs["segment"]+" "+event.Attrs["verdict"]+" "+event.Attrs["installed"])
+	pathEvents := func() []string {
+		var got []string
+		for _, event := range bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "kernel.path" }, 0) {
+			got = append(got, event.Attrs["state"]+" "+event.Attrs["segment"]+" "+event.Attrs["verdict"]+" "+event.Attrs["installed"])
+		}
+		return got
 	}
+	got := pathEvents()
 	want := []string{
 		"down 3fff:7::1 no route none",
 		"up   ipv4 ipv6",
@@ -78,29 +103,95 @@ func TestPathReportsItsStateAndEmitsOnEachChange(t *testing.T) {
 		t.Errorf("kernel.path went out as %q, want %q", got, want)
 	}
 
-	if err := reconciler.setTable(Table{}.WithMode(&ExitMode{}), steeredOverlay, nil); err != nil {
-		t.Fatal(err)
-	}
-	if !reconciler.adopt() {
-		t.Fatal("the reload to mode 2 was not adopted")
-	}
-	if err := reconciler.reconcile(); err != nil {
+	adoptStatusTable(t, reconciler, Table{}.WithMode(&ExitMode{}))
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if path := reconciler.Stats().Path; path != nil {
 		t.Errorf("mode 2 reports the path %+v", path)
 	}
+	if !slices.Equal(pathEvents(), got) {
+		t.Error("switching to auto emitted kernel.path")
+	}
+	adoptStatusTable(t, reconciler, modeThree(waypointSID, exitSID))
+	pass("same path after auto", idle)
+	if !slices.Equal(pathEvents(), append(want, "up   none")) {
+		t.Error("returning from auto did not report the same path exactly once")
+	}
 }
 
-// kernel.forward and kernel.exit go out after the pass's route writes, so a
-// pass that moves the path, skips a link and finds both families unaddressed
-// records kernel.path first
+func adoptStatusTable(t *testing.T, r *Reconciler, next Table) {
+	t.Helper()
+	if err := r.setTable(next, steeredOverlay, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !r.adopt() {
+		t.Fatal("the table was not adopted")
+	}
+}
+
+func TestPathEventsFollowResolutionAcrossChanges(t *testing.T) {
+	bus := events.New()
+	r, table, _ := harness(t, Table{}.WithMode(&ExitMode{}), Runtime{Overlay: steeredOverlay, Sessions: func() int { return 1 }, Events: bus})
+	other := steeredSource.Next()
+	exit := netip.PrefixFrom(exitSID, 128)
+	table.Set(netip.Prefix{}, netip.PrefixFrom(waypointSID, 128), learned)
+	table.Set(netip.PrefixFrom(steeredSource, 128), exit, learned)
+	table.Set(netip.PrefixFrom(other, 128), exit, learned)
+
+	seen := 0
+	adopt := func(step string, want PathStatus, wantEvents ...string) *PathStatus {
+		t.Helper()
+		next := Table{}.WithExit(&ExitMode{}, want.Source, slices.Clone(want.SIDs), false, 0)
+		adoptStatusTable(t, r, next)
+		if _, err := r.reconcileTurn(); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		path := r.Stats().Path
+		checkSteeredSnapshot(t, step, path, want)
+		recorded := bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "kernel.path" }, 0)
+		var got []string
+		for _, event := range recorded[seen:] {
+			got = append(got, event.Attrs["state"]+" "+event.Attrs["segment"]+" "+event.Attrs["verdict"]+" "+event.Attrs["installed"])
+		}
+		seen = len(recorded)
+		if !slices.Equal(got, wantEvents) {
+			t.Fatalf("%s: kernel.path went out as %q, want %q", step, got, wantEvents)
+		}
+		return path
+	}
+
+	sids := []netip.Addr{waypointSID, exitSID}
+	up := PathStatus{SIDs: sids, Source: steeredSource, Installed: []Family{FamilyIPv4, FamilyIPv6}}
+	first := adopt("selected source", up, "up   ipv4 ipv6")
+	second := up
+	second.Source = other
+	adopt("another matching source", second)
+	checkSteeredSnapshot(t, "original source after replacement", first, up)
+	missing := PathStatus{SIDs: sids, Source: other.Next(), Down: exitSID, Verdict: "no route"}
+	down := adopt("unmatched source", missing, "down "+exitSID.String()+" no route none")
+	adopt("original source restored", up, "up   ipv4 ipv6")
+	checkSteeredSnapshot(t, "unmatched source after recovery", down, missing)
+
+	short := up
+	short.SIDs = []netip.Addr{exitSID}
+	adopt("same state on a shorter path", short)
+	checkSteeredSnapshot(t, "original path after shortening", first, up)
+	table.Remove(netip.Prefix{}, netip.PrefixFrom(waypointSID, 128))
+	ordered := PathStatus{SIDs: []netip.Addr{waypointSID, ownSID, exitSID}, Source: steeredSource, Down: waypointSID, Verdict: "no route"}
+	previous := adopt("two missing waypoints", ordered, "down "+waypointSID.String()+" no route none")
+	swapped := PathStatus{SIDs: []netip.Addr{ownSID, waypointSID, exitSID}, Source: steeredSource, Down: ownSID, Verdict: "no route"}
+	adopt("different first failure", swapped, "down "+ownSID.String()+" no route none")
+	checkSteeredSnapshot(t, "original waypoint order", previous, ordered)
+}
+
 func TestExitEventsFollowThePassesRouteWrites(t *testing.T) {
 	bus := events.New()
 	network := &hostNetwork{state: exitPassHost()}
-	mode := &ExitMode{Via: []schema.Addr{schema.AddrFrom(waypointSID)}, Forward: []string{"eth*"}}
-	reconciler, _, _ := harness(t, Table{}.WithMode(mode).WithPathSource(steeredSource), Runtime{Overlay: steeredOverlay, Network: network.read, Events: bus})
-	if err := reconciler.reconcile(); err != nil {
+	mode := &ExitMode{Forward: []string{"eth*"}}
+	selected := Table{}.WithExit(mode, steeredSource, []netip.Addr{waypointSID}, false, 0)
+	reconciler, _, _ := harness(t, selected, Runtime{Overlay: steeredOverlay, Network: network.read, Events: bus})
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	var got []string
@@ -119,13 +210,14 @@ func TestUnresolvedPathPublishesAfterRouteDeletesBeforeExitEvents(t *testing.T) 
 	network := &hostNetwork{state: exitPassHost()}
 	network.state.IPv4.Default = DefaultRoute{}
 	network.state.IPv6.Default = DefaultRoute{}
-	mode := &ExitMode{Via: []schema.Addr{schema.AddrFrom(waypointSID)}, Forward: []string{"eth*"}}
+	mode := &ExitMode{Forward: []string{"eth*"}}
+	selected := Table{}.WithExit(mode, steeredSource, []netip.Addr{waypointSID}, false, 0)
 	table := netstack.NewRouteTable()
 	table.Set(netip.Prefix{}, netip.PrefixFrom(waypointSID, 128), learned)
 	k := newRecording(t)
-	r := newReconciler(Table{}.WithMode(mode).WithPathSource(steeredSource).Normalized(),
+	r := newReconciler(selected.Normalized(),
 		Runtime{Interface: "ranet0", Overlay: steeredOverlay, Network: network.read, Events: bus}, nil, table, k)
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if got := countedHeld(k.fakeKernel, steeredOverlay); !sameRules(got, steered()) {
@@ -153,7 +245,7 @@ func TestUnresolvedPathPublishesAfterRouteDeletesBeforeExitEvents(t *testing.T) 
 	watch = true
 	table.Remove(netip.Prefix{}, netip.PrefixFrom(waypointSID, 128))
 	network.set(exitPassHost())
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"delete route 0.0.0.0/0", "delete route ::/0", "delete route " + netip.PrefixFrom(waypointSID, 128).String(), "kernel.path", "kernel.forward"}

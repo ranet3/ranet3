@@ -366,7 +366,7 @@ func TestCoverGoesInWholeOrNotAtAll(t *testing.T) {
 			kernel.failed, kernel.kept = nil, map[netip.Prefix]bool{}
 			adds, dels := kernel.counts()
 			onlyRefused := step.onlyRefuses()
-			err := reconciler.reconcile()
+			_, err := reconciler.reconcileTurn()
 			if err != nil && onlyRefused {
 				ht.Fatalf("pass %d that only refuses failed: %v", pass, err)
 			}

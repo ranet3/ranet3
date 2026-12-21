@@ -92,7 +92,7 @@ func sourcedStandingHarness(t *testing.T) (*Reconciler, *netlinkPlatform, *sourc
 
 func TestSourcedStandingRefusesBeforeOrdinaryWritesAndReadsBack(t *testing.T) {
 	r, plat, conn := sourcedStandingHarness(t)
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	var writes []netlink.Message
@@ -125,7 +125,7 @@ func TestSourcedStandingRefusesBeforeOrdinaryWritesAndReadsBack(t *testing.T) {
 func TestSourcedStandingFailurePreventsOrdinaryKernelWrites(t *testing.T) {
 	r, _, conn := sourcedStandingHarness(t)
 	conn.failNew = true
-	if err := r.reconcile(); !errors.Is(err, unix.ENOBUFS) {
+	if _, err := r.reconcileTurn(); !errors.Is(err, unix.ENOBUFS) {
 		t.Fatalf("failed refusal write was not returned: %v", err)
 	}
 	for _, sent := range conn.sent {
@@ -269,7 +269,7 @@ func TestSourcedEnablePreflightsForeignOccupancyBeforeWrites(t *testing.T) {
 	conn.rules = []netlink.Message{{Kind: unix.RTM_NEWRULE,
 		Data: netlink.PutAttr(plat.ruleMessage(refusal), unix.FRA_IP_PROTO, []byte{unix.IPPROTO_UDP})}}
 	r.trigger = "enable"
-	if err := r.reconcile(); err == nil || conn.writes.Load() != 0 {
+	if _, err := r.reconcileTurn(); err == nil || conn.writes.Load() != 0 {
 		t.Fatalf("enable wrote before refusing foreign occupancy: %v, writes %d", err, conn.writes.Load())
 	}
 }

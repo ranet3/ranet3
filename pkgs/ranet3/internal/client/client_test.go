@@ -198,6 +198,15 @@ func testClientOf(tb testing.TB, cfg *config.Config, privateKey ed25519.PrivateK
 	return buildTestClient(tb, cfg, privateKey, document, netstack.NewRoutesOnly(), events.New())
 }
 
+func mustPrepareStartup(tb testing.TB, cfg *config.Config) exitSelection {
+	tb.Helper()
+	requested, _, err := prepareStartup(cfg, "")
+	if err != nil {
+		tb.Fatalf("prepare startup: %v", err)
+	}
+	return requested
+}
+
 // buildTestClient is newClient around mesh recording on bus, closed and its loops waited for when the test ends
 // its hub listens on a port of the host's choosing whatever cfg's link.port, which the client still holds, since a reload refuses a
 // change of the port and two tests listening on one would collide
@@ -205,7 +214,12 @@ func buildTestClient(tb testing.TB, cfg *config.Config, privateKey ed25519.Priva
 	tb.Helper()
 	ephemeral := *cfg
 	ephemeral.Link.Port = 0
-	c, err := newClient(&ephemeral, testSigner(privateKey), trust(tb, document), mesh, nil, bus)
+	requested, _, err := prepareStartup(&ephemeral, "")
+	if err != nil {
+		mesh.Close()
+		tb.Fatalf("prepare startup: %v", err)
+	}
+	c, err := newClient(&ephemeral, requested, testSigner(privateKey), trust(tb, document), mesh, nil, bus)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -2572,11 +2586,19 @@ func TestAnsweredSessionWakesTheReconciler(t *testing.T) {
 		// alpha only answers, so no dialer of its own records the address
 		nodes[0].cfg.Dial.To = nil
 		for i, node := range nodes {
-			client, err := newClient(node.cfg, testSigner(private), trust(t, reg), netstack.NewRoutesOnly(), nil, node.events)
-			if err != nil {
+			closeBuilt := func() {
 				for _, built := range nodes[:i] {
 					built.client.Close()
 				}
+			}
+			requested, _, err := prepareStartup(node.cfg, "")
+			if err != nil {
+				closeBuilt()
+				t.Fatalf("%s: prepare startup: %v", node.name, err)
+			}
+			client, err := newClient(node.cfg, requested, testSigner(private), trust(t, reg), netstack.NewRoutesOnly(), nil, node.events)
+			if err != nil {
+				closeBuilt()
 				return fmt.Errorf("%s: %w", node.name, err)
 			}
 			node.client = client

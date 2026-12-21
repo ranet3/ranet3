@@ -91,7 +91,7 @@ func TestSwitchTakenWithoutTheRightNamesIt(t *testing.T) {
 	}
 	o := OpenSwitch()
 	t.Cleanup(func() { _ = o.Close() })
-	if withoutNFTables(o.unopened) {
+	if lacksNFTables(o.unopened) {
 		t.Skipf("this kernel has no nf_tables: %v", o.unopened)
 	}
 	err := o.Take()

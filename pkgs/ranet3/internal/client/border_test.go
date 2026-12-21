@@ -612,12 +612,16 @@ func TestReloadRestoresTableAfterBorderRejectsHandoff(t *testing.T) {
 	next.Cap.Table = &kernel.Table{Reconcile: schema.Duration(time.Minute)}
 	next.Cap.Antispoof = &egress.Antispoof{Exempt: overlayOf("203.0.113.128/25")}
 	writeConfig(t, path, &next)
+	c.reloadMu.Lock()
+	accepted := *c.requested.table
+	c.reloadMu.Unlock()
+	proposed := next.WrittenTable().WithExitChange(accepted.ExitChange() + 1)
 	if err := c.ReloadFrom(path); !errors.Is(err, refusal) {
 		t.Fatalf("failed filter handoff answered %v", err)
 	}
 	if c.config() != old || !reflect.DeepEqual(border.Capability(), *old.Border()) ||
-		len(reconciler.tables) != 2 || !reflect.DeepEqual(reconciler.tables[0], *next.ReconcilerTable()) ||
-		!reflect.DeepEqual(reconciler.tables[1], *old.ReconcilerTable()) {
+		len(reconciler.tables) != 2 || !reflect.DeepEqual(reconciler.tables[0], proposed) ||
+		!reflect.DeepEqual(reconciler.tables[1], accepted) {
 		t.Fatalf("failed filter handoff left new policy: tables %+v, config changed %v", reconciler.tables, c.config() != old)
 	}
 }

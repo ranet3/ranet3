@@ -6,7 +6,56 @@ package kernel
 import (
 	"reflect"
 	"testing"
+
+	"ranet3.com/pkgs/ranet3/schema"
 )
+
+func TestExitModeFallback(t *testing.T) {
+	for _, c := range []struct {
+		fallback Fallback
+		refuses  bool
+		valid    bool
+	}{
+		{"", true, true},
+		{FallbackNone, true, true},
+		{FallbackUplink, false, true},
+		{"UPLINK", true, false},
+	} {
+		mode := ExitMode{Fallback: c.fallback}
+		if got := mode.Refuses(); got != c.refuses {
+			t.Errorf("Refuses() for fallback %q returned %t, want %t", c.fallback, got, c.refuses)
+		}
+		if err := mode.Validate(); (err == nil) != c.valid {
+			t.Errorf("Validate() for fallback %q returned %v, want valid = %t", c.fallback, err, c.valid)
+		}
+	}
+}
+
+func TestExitModeValidatesFallbackPolicy(t *testing.T) {
+	inbound := []string{"443/tcp"}
+	lan := []schema.Prefix{schema.MustPrefix("203.0.113.0/24")}
+	for _, fallback := range []Fallback{"", FallbackNone} {
+		mode := ExitMode{Fallback: fallback, Inbound: inbound, LAN: lan}
+		if err := mode.Validate(); err != nil {
+			t.Errorf("fallback %q refused valid inbound and lan entries with %v", fallback, err)
+		}
+		if err := (ExitMode{Fallback: fallback, Forward: []string{"["}}).Validate(); err == nil {
+			t.Errorf("fallback %q accepted a malformed forward pattern", fallback)
+		}
+		if err := (ExitMode{Fallback: fallback, Inbound: []string{"0/tcp"}}).Validate(); err == nil {
+			t.Errorf("fallback %q accepted inbound port 0", fallback)
+		}
+		if err := (ExitMode{Fallback: fallback, LAN: []schema.Prefix{{}}}).Validate(); err == nil {
+			t.Errorf("fallback %q accepted an invalid lan prefix", fallback)
+		}
+	}
+	if err := (ExitMode{Fallback: FallbackUplink, Inbound: inbound}).Validate(); err == nil {
+		t.Error("uplink accepted inbound services")
+	}
+	if err := (ExitMode{Fallback: FallbackUplink, LAN: lan}).Validate(); err == nil {
+		t.Error("uplink accepted lan prefixes")
+	}
+}
 
 // defaultsBy is a host whose IPv4 default leaves by v4 and whose IPv6 default leaves by v6, each holding the links named
 func defaultsBy(v4, v6 string, links ...string) NetworkState {

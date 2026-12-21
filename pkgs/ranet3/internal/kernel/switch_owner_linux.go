@@ -42,7 +42,7 @@ func (c *switchConflict) warn() {
 var (
 	errOwned = &switchConflict{
 		why: "another instance owns the kill switch, by " + lockWhere,
-		fix: "stop the other instance, whose stop deletes its switch, or run this one on a file that asks for none",
+		fix: "stop the other instance, whose stop deletes its switch, or where this one is refused for it, run it with cap.exit fallback = \"uplink\" or without cap.exit",
 	}
 	errOwnerless = &switchConflict{
 		why: lockWhere + " stands with no owner, which no instance leaves, so whether one manages the kill switch is not known",
@@ -97,7 +97,7 @@ func markOf(chains []string, rules []nftables.Installed) switchMark {
 func readMark(conn *nftables.Conn) (mark switchMark, err error) {
 	for range 2 {
 		chains, err := nftables.TableChains(conn, unix.NFPROTO_INET, nftables.Table)
-		if withoutNFTables(err) {
+		if err != nil && withoutNFTables(nftables.Dial, (*nftables.Conn).Generation) {
 			return switchAbsent, nil
 		}
 		if err != nil {
@@ -117,9 +117,10 @@ func readMark(conn *nftables.Conn) (mark switchMark, err error) {
 // SwitchOwner is a process's part in the kill switch of the network namespace
 // it was opened in. One process at a time manages the switch: it holds
 // switchTable, and it alone writes and deletes the switch's chains and the
-// rules at 5445 and 5450. A process whose file asks for the switch takes it
-// ahead of its first write and holds it to its end. Any other takes it only to
-// delete a switch that stands, and lets it go once nothing of one is left.
+// rules at 5445 and 5450. A process whose exit asks for the switch takes it
+// ahead of its first write and holds it until a pass whose exit asks for none
+// has deleted it, or to its end. Any other takes it only to delete a switch
+// that stands, and lets it go once nothing of one is left.
 //
 // The start, a reload's caller and the reconciler share one, each from a
 // goroutine of its own.
@@ -137,7 +138,7 @@ type SwitchOwner struct {
 	// barred says a process that holds the lock takes nothing of the switch away, since its last read found an unmarked one or it has read
 	// none since it took the lock (mark)
 	barred bool
-	// left says this process has warned of a switch it leaves alone. Where its file asks for none it looks for one no more, or it
+	// left says this process has warned of a switch it leaves alone. Where its exit asks for none it looks for one no more, or it
 	// would delete another instance's between that one's crash and its restart.
 	left bool
 }
@@ -153,7 +154,7 @@ func OpenSwitch() *SwitchOwner {
 // descriptor, in the calling thread's network namespace, the daemon's own. One
 // that is closed stays so, and a kernel without nf_tables is not asked again.
 func (o *SwitchOwner) reopen() {
-	if o.unopened == nil || errors.Is(o.unopened, net.ErrClosed) || withoutNFTables(o.unopened) {
+	if o.unopened == nil || errors.Is(o.unopened, net.ErrClosed) || lacksNFTables(o.unopened) {
 		return
 	}
 	o.conn, o.unopened = nftables.Dial()
@@ -208,7 +209,7 @@ func (o *SwitchOwner) sees(mark switchMark) {
 	o.barred = o.barred || o.held
 }
 
-// Take has this process manage the switch, for a file that asks for it, and
+// Take has this process manage the switch, for an exit that asks for it, and
 // refuses where another process does, where a switch stands that no process
 // with an owner wrote, and where the kernel has no owned table. It writes and
 // deletes nothing of the switch, and one that holds it already keeps it. Where
@@ -246,7 +247,7 @@ func (o *SwitchOwner) take() error {
 // reserve is Take for a reload the reconciler has yet to adopt. The switch that
 // stands stays the one of the process that ended until a pass that asks for it
 // begins, and settle lets it go as it stands where none does, after a reload
-// that is refused or superseded. asked says that the file in force asks for the
+// that is refused or superseded. asked says that the exit in force asks for the
 // switch already. One that begins to is refused beside unmarked chains, also
 // where this process has yet to let the lock go.
 func (o *SwitchOwner) reserve(asked bool) error {
@@ -321,7 +322,7 @@ func (o *SwitchOwner) claim(alone func() (*switchConflict, error)) (bool, error)
 		if mark, err = o.mark(); err != nil {
 			return false, err
 		}
-	case !withoutNFTables(o.unopened):
+	case !lacksNFTables(o.unopened):
 		return false, o.unopened
 	}
 	var rules *switchConflict
@@ -479,7 +480,7 @@ func (o *SwitchOwner) release(alone *switchConflict) (gone bool, err error) {
 		return false, nil
 	}
 	if !stood && err == nil && alone != nil {
-		// a claim takes no switch without chains, so this process held it already, for a file that asks for it
+		// a claim takes no switch without chains, so this process held it already, for an exit that asks for it
 		(&switchConflict{why: alone.why, fix: "the reconciler's first pass deletes them, and where none comes, " + alone.fix}).warn()
 	}
 	return stood && err == nil, err
@@ -494,7 +495,7 @@ func refuseUnmarked(chains []string, rules []nftables.Installed) error {
 }
 
 // settle lets the switch go where none of its chains stands, for a process
-// whose file asks for none, or where it leaves alone an unmarked one or one it
+// whose exit asks for none, or where it leaves alone an unmarked one or one it
 // took for a reload alone
 func (o *SwitchOwner) settle() error {
 	o.mu.Lock()
@@ -565,10 +566,18 @@ func (o *SwitchOwner) lock() error {
 	return refuseOwnership(err)
 }
 
+// lacksNFTables reports err as the refusal of a kernel without nf_tables, or of
+// one too old for the request, by the error alone. It is for a socket that did
+// not open and for a request that stays refused either way. Where the answer
+// decides that no switch stands, withoutNFTables asks the kernel.
+func lacksNFTables(err error) bool {
+	return errors.Is(err, unix.EPROTONOSUPPORT) || errors.Is(err, unix.EINVAL)
+}
+
 // refuseOwnership words why switchTable cannot be made, naming the kernel and
 // what it lacks where it has no owned table, or no nf_tables at all
 func refuseOwnership(err error) error {
-	if !withoutNFTables(err) && !errors.Is(err, unix.EOPNOTSUPP) {
+	if !lacksNFTables(err) && !errors.Is(err, unix.EOPNOTSUPP) {
 		return fmt.Errorf("kernel: make %s, which one instance holds to manage the kill switch: %w", lockWhere, err)
 	}
 	var name unix.Utsname

@@ -18,8 +18,7 @@ import (
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
-// otherSIDs are the SIDs a drawn via names beside this node's own, two inside
-// the overlay the property draws most often and one outside it
+// Two SIDs lie inside the usual overlay and one outside it.
 var otherSIDs = []netip.Addr{waypointSID, exitSID, addr("2001:db8:5::1")}
 
 // countingShapes are the routes that count a drawn table holds: a default, a
@@ -32,13 +31,7 @@ var countingShapes = [][]mirrorEntry{
 	{{source: prefix("3fff::/20"), destination: prefix("::/0")}},
 }
 
-// steeredEntries draws a table for mode 3: the mirror's entries of every kind,
-// and some of the shapes that count, each learned or held
-// this node's own SID is a /128 of this node's three times in four and swept
-// through sidEntry's kinds otherwise, and each other SID's /128 is routed seven
-// times in ten, the SID under a subnet alone one time in ten, under a learned
-// 2000::/3, which counts, one time in ten, and swept otherwise, so most paths
-// are up or down by where via names the own SID
+// Favor routed peers so the position of this node's SID can decide reachability.
 func steeredEntries(ht *hegel.T) []mirrorEntry {
 	entries := hegel.Draw(ht, mirrorEntries())
 	for _, shape := range pbt.Subset(ht, countingShapes, 0, len(countingShapes)) {
@@ -125,10 +118,9 @@ func modelResolve(entries []mirrorEntry, source, destination netip.Addr) (mirror
 	return best, found
 }
 
-// modelPathUp is every SID of via resolving to a peer through its own /128, or
-// a later SID served locally through its exact Local /128
-func modelPathUp(entries []mirrorEntry, via []netip.Addr, localSID bool) bool {
-	for i, sid := range via {
+// A later local SID needs both its originating /128 and local service.
+func modelPathUp(entries []mirrorEntry, sids []netip.Addr, localSID bool) bool {
+	for i, sid := range sids {
 		entry, ok := modelResolve(entries, steeredSource, sid)
 		switch {
 		case ok && i > 0 && sid == ownSID && localSID && entry.value == netstack.Local && entry.destination == netip.PrefixFrom(sid, 128):
@@ -173,17 +165,17 @@ func TestMirrorInModeThreeHoldsTheSteeredDefaultsAndNoRouteThatCounts(t *testing
 			mode = hegel.Draw(ht, hegel.SampledFrom([]string{"off", "2"}))
 		}
 		var table Table
-		var via []netip.Addr
+		var sids []netip.Addr
 		switch mode {
 		case "2":
 			table = Table{}.WithMode(&ExitMode{})
 		case "3":
-			via = pbt.Subset(ht, otherSIDs, 1, 2)
-			// this node's own SID, where via names it, takes each place, first and last drawn outright
+			sids = pbt.Subset(ht, otherSIDs, 1, 2)
 			if hegel.Draw(ht, hegel.WeightedBooleans(3.0/4)) {
-				via = slices.Insert(via, hegel.Draw(ht, pbt.Spanning(0, len(via))), ownSID)
+				sids = slices.Insert(sids, hegel.Draw(ht, pbt.Spanning(0, len(sids))), ownSID)
 			}
-			table = modeThree(via...)
+			// The model keeps the drawn order even if the table changes its input.
+			table = modeThree(slices.Clone(sids)...)
 		}
 		policy := hegel.Draw(ht, hegel.Booleans())
 		var plat platform = newFakeKernel(t)
@@ -206,7 +198,7 @@ func TestMirrorInModeThreeHoldsTheSteeredDefaultsAndNoRouteThatCounts(t *testing
 		want := sectionOneThree(held, overlay, carved, rt.EgressSegment, r.capture, policy)
 		if mode == "3" {
 			maps.DeleteFunc(want, func(route Route, _ bool) bool { return schema.CapturesTheMachine(route.Destination, overlay) })
-			if r.capture && modelPathUp(held, via, localSID) {
+			if r.capture && modelPathUp(held, sids, localSID) {
 				for _, route := range steered() {
 					want[route] = true
 				}
@@ -220,7 +212,7 @@ func TestMirrorInModeThreeHoldsTheSteeredDefaultsAndNoRouteThatCounts(t *testing
 			set[route] = true
 		}
 		if !maps.Equal(set, want) {
-			ht.Fatalf("mode %s along %v: the mirror wants\n%v\nthe model has\n%v", mode, via, sortedRoutes(set), sortedRoutes(want))
+			ht.Fatalf("mode %s along %v: the mirror wants\n%v\nthe model has\n%v", mode, sids, sortedRoutes(set), sortedRoutes(want))
 		}
 	})
 }

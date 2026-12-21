@@ -69,7 +69,7 @@ func endedHarness(t *testing.T, end string) (*Reconciler, *managedKernel) {
 // endPass runs a pass the sourced part ends, and returns the switch as the status has it then
 func endPass(t *testing.T, r *Reconciler) FallbackStatus {
 	t.Helper()
-	if err := r.reconcile(); !errors.Is(err, errSourcedEnds) {
+	if err := passOf(r); !errors.Is(err, errSourcedEnds) {
 		t.Fatalf("the pass returned %v, want %v", err, errSourcedEnds)
 	}
 	exit := r.Stats().Exit
@@ -84,7 +84,7 @@ func wholePass(t *testing.T, r *Reconciler, k *managedKernel) {
 	t.Helper()
 	r.table.Sourced, r.sourcedCleanup = nil, nil
 	r.use(k)
-	if err := r.reconcile(); err != nil {
+	if err := passOf(r); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -292,7 +292,7 @@ func TestEndedPassTakesTheSwitchOfARefusedReloadAway(t *testing.T) {
 		for name, mode := range map[string]*ExitMode{"fallback uplink": {Fallback: FallbackUplink}, "no exit mode": nil} {
 			t.Run(end+"/"+name, func(t *testing.T) {
 				r, k := managedHarness(t, mode, false)
-				if err := r.reconcile(); err != nil {
+				if err := passOf(r); err != nil {
 					t.Fatal(err)
 				}
 				before, old := maps.Clone(k.rules), r.table
@@ -308,7 +308,7 @@ func TestEndedPassTakesTheSwitchOfARefusedReloadAway(t *testing.T) {
 					r.table.Sourced = key
 				}
 				r.use(&endingKernel{managedKernel: k, end: end})
-				if err := r.reconcile(); !errors.Is(err, errSourcedEnds) {
+				if err := passOf(r); !errors.Is(err, errSourcedEnds) {
 					t.Fatalf("the pass that puts the table back returned %v, want %v", err, errSourcedEnds)
 				}
 				if k.fallback != nil || !maps.Equal(k.rules, before) {
@@ -361,7 +361,7 @@ func TestEndedPassOnTrialLeavesTheUplinkSourcesOfATableWithoutTheSwitch(t *testi
 		for name, mode := range map[string]*ExitMode{"behind fallback uplink": {Fallback: FallbackUplink}, "behind fallback none": none} {
 			t.Run(end+"/"+name, func(t *testing.T) {
 				r, k := managedHarness(t, mode, false)
-				if err := r.reconcile(); err != nil {
+				if err := passOf(r); err != nil {
 					t.Fatal(err)
 				}
 				before, stay := maps.Clone(k.rules), mode != none
@@ -381,7 +381,7 @@ func TestEndedPassOnTrialLeavesTheUplinkSourcesOfATableWithoutTheSwitch(t *testi
 					t.Errorf("the log says that 5405 and 5435 are out %v and that one stands %v, want %v and %v:\n%s", out, stand, !stay, stay, said)
 				}
 				r.restoreReload()
-				if err := r.reconcile(); !errors.Is(err, errSourcedEnds) {
+				if err := passOf(r); !errors.Is(err, errSourcedEnds) {
 					t.Fatalf("the pass that puts the table back returned %v, want %v", err, errSourcedEnds)
 				}
 				if stay && !maps.Equal(k.rules, before) {
@@ -402,7 +402,7 @@ func TestEndedPassPublishesASwitchItWritesAgain(t *testing.T) {
 			r.table, r.sourcedCleanup = asks.WithMode(nil), nil
 			r.table.Sourced = nil
 			r.use(k)
-			if err := r.reconcile(); err != nil || k.fallback != nil || len(k.switchRulesHeld()) != 0 || r.Stats().Exit != nil {
+			if err := passOf(r); err != nil || k.fallback != nil || len(k.switchRulesHeld()) != 0 || r.Stats().Exit != nil {
 				t.Fatalf("setup: the pass without cap.exit returned %v and left the chains %v, the switch's rules %v and the status %+v, want none",
 					err, k.fallback != nil, k.switchRulesHeld(), r.Stats().Exit)
 			}
@@ -436,7 +436,7 @@ func TestPassLeavesTheChainsOfRulesItCannotList(t *testing.T) {
 					r.use(k)
 				}
 				k.failRules = unlisted
-				if err := r.reconcile(); !errors.Is(err, unlisted) {
+				if err := passOf(r); !errors.Is(err, unlisted) {
 					t.Fatalf("the pass returned %v, want %v", err, unlisted)
 				}
 				if got := k.switchRulesHeld(); k.fallback == nil || !slices.Equal(got, held) {
@@ -445,7 +445,7 @@ func TestPassLeavesTheChainsOfRulesItCannotList(t *testing.T) {
 				k.failRules, k.managed = nil, false
 				table := r.table
 				table.Sourced = nil
-				if err := newReconciler(table, r.rt, r.addresses, r.src, k).reconcile(); err != nil {
+				if err := passOf(newReconciler(table, r.rt, r.addresses, r.src, k)); err != nil {
 					t.Fatal(err)
 				}
 				if got := k.switchRulesHeld(); k.fallback != nil || len(got) != 0 {
@@ -477,7 +477,7 @@ func TestFirstPassPublishesTheSwitchItWrites(t *testing.T) {
 			clear(k.rules)
 			want := fail(r, k)
 			for n := 1; n <= 2; n++ {
-				if err := r.reconcile(); !errors.Is(err, want) {
+				if err := passOf(r); !errors.Is(err, want) {
 					t.Fatalf("pass %d returned %v, want %v", n, err, want)
 				}
 				exit := r.Stats().Exit
@@ -567,7 +567,7 @@ func TestPassThatCannotListTheTunMendsTheSwitch(t *testing.T) {
 	k.failAddrs = unlisted
 	unjudged := func() FallbackStatus {
 		t.Helper()
-		if err := r.reconcile(); !errors.Is(err, unlisted) {
+		if err := passOf(r); !errors.Is(err, unlisted) {
 			t.Fatalf("the pass returned %v, want %v", err, unlisted)
 		}
 		return *r.Stats().Exit.Fallback

@@ -75,3 +75,19 @@ func TestSourcedReadbackReachesProductionStatusAdapter(t *testing.T) {
 	}
 	assertStatus("first failure", 0, "failing", readError)
 }
+
+func TestNodeReadsExitReportsFromItsReconciler(t *testing.T) {
+	routes, _ := kernel.SourcedReadbackForTest(t)
+	read := client.ReconcilerOf(routes).Reports
+	if read == nil {
+		t.Fatal("ReconcilerOf leaves the report reader unset")
+	}
+	want, last, changed, finished := routes.ExitReports()
+	if changed == nil || finished == nil || changed == finished {
+		t.Fatal("the reconciler needs distinct report and completion signals")
+	}
+	got, applied, update, done := read()
+	if got != want || applied != last || update != changed || done != finished {
+		t.Fatal("the adapter lost the report or its signals")
+	}
+}

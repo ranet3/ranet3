@@ -14,6 +14,7 @@ import (
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/egress"
+	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/pbt"
 	"ranet3.com/pkgs/ranet3/schema"
@@ -32,10 +33,6 @@ type exitPrefix struct {
 // exitOverlay is the overlay every drawn node writes
 var exitOverlay = []schema.Prefix{schema.MustPrefix("192.0.2.0/24"), schema.MustPrefix("3fff::/20")}
 
-// the loader refuses cap.exit exactly where the model finds the node an exit,
-// over drawn cap.egress advertisements, cap.route announcements and an egress
-// segment, and refuses it with the refusal's message, while every other drawn
-// node loads
 func TestExitIsRefusedExactlyOnAnExit(t *testing.T) {
 	advertised := []exitPrefix{
 		{schema.MustPrefix("0.0.0.0/0"), true}, {schema.MustPrefix("::/0"), true},
@@ -66,10 +63,7 @@ func TestExitIsRefusedExactlyOnAnExit(t *testing.T) {
 			Link:    Link{Port: 13000, Endpoints: []Endpoint{{Serial: "0", Family: "ip6"}}},
 			Dial:    Dial{All: true},
 			Overlay: exitOverlay,
-			Cap: Caps{
-				Table: &kernel.Table{},
-				Exit:  &kernel.ExitMode{},
-			},
+			Cap:     Caps{Table: &kernel.Table{}},
 		}
 		for _, prefix := range announce {
 			if c.Cap.Route == nil {
@@ -86,12 +80,19 @@ func TestExitIsRefusedExactlyOnAnExit(t *testing.T) {
 		if segment || len(advertise) > 0 {
 			c.Cap.Egress = &egress.Egress{Advertise: advertise}
 		}
-		err := c.Validate()
-		switch {
-		case exit && (err == nil || !strings.Contains(err.Error(), "and this node is an exit (")):
-			ht.Fatalf("advertising %v, announcing %v and an egress segment %v, an exit, loaded with %v, want cap.exit refused", advertise, announce, segment, err)
-		case !exit && err != nil:
-			ht.Fatalf("advertising %v, announcing %v and an egress segment %v, no exit, was refused: %v", advertise, announce, segment, err)
+		if err := c.Validate(); err != nil {
+			ht.Fatalf("advertising %v, announcing %v and an egress segment %v without cap.exit: %v", advertise, announce, segment, err)
+		}
+		auto := "auto"
+		for _, file := range []*exitchoice.File{{}, {Default: &auto}} {
+			c.Cap.Exit = file
+			err := c.Validate()
+			switch {
+			case exit && (err == nil || !strings.Contains(err.Error(), "and this node is an exit (")):
+				ht.Fatalf("advertising %v, announcing %v and an egress segment %v with auto %v: got %v, want cap.exit refused on an exit", advertise, announce, segment, file.Default != nil, err)
+			case !exit && err != nil:
+				ht.Fatalf("advertising %v, announcing %v and an egress segment %v with auto %v: %v", advertise, announce, segment, file.Default != nil, err)
+			}
 		}
 	})
 }

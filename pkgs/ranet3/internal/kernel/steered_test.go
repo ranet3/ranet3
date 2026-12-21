@@ -28,13 +28,8 @@ var (
 	meshSubnet     = Route{Destination: prefix("198.51.100.0/24")}
 )
 
-// modeThree is cap.table in mode 3 along via, sent from steeredSource
-func modeThree(via ...netip.Addr) Table {
-	mode := &ExitMode{}
-	for _, sid := range via {
-		mode.Via = append(mode.Via, schema.AddrFrom(sid))
-	}
-	return Table{}.WithMode(mode).WithPathSource(steeredSource)
+func modeThree(sids ...netip.Addr) Table {
+	return Table{}.WithExit(&ExitMode{}, steeredSource, sids, false, 0)
 }
 
 // steered is mode 3's two defaults as the kernel holds them
@@ -62,13 +57,11 @@ func host(sid netip.Addr, value *netstack.Peer) mirrorEntry {
 	return mirrorEntry{destination: netip.PrefixFrom(sid, 128), value: value}
 }
 
-// Mode 3 installs its two defaults, and no route that counts, exactly while
-// every SID of via resolves to a peer through its own /128, or for a SID after
-// the first to this node, and capture is allowed
+// Only a segment after the first can resolve to this node.
 func TestSteeredDefaultsStandWhileEverySegmentResolves(t *testing.T) {
 	both := []mirrorEntry{host(waypointSID, learned), host(exitSID, learned)}
 	for name, c := range map[string]struct {
-		via     []netip.Addr
+		sids    []netip.Addr
 		entries []mirrorEntry
 		shut    bool
 		up      bool
@@ -91,21 +84,21 @@ func TestSteeredDefaultsStandWhileEverySegmentResolves(t *testing.T) {
 			entries: []mirrorEntry{host(waypointSID, learned), {source: prefix("3fff:1::/48"), destination: netip.PrefixFrom(exitSID, 128), value: learned}},
 		},
 		"a later segment this node's own": {
-			via: []netip.Addr{waypointSID, ownSID, exitSID}, entries: append(both, host(ownSID, netstack.Local)), up: true,
+			sids: []netip.Addr{waypointSID, ownSID, exitSID}, entries: append(both, host(ownSID, netstack.Local)), up: true,
 		},
 		"the first segment this node's own": {
-			via: []netip.Addr{ownSID, exitSID}, entries: []mirrorEntry{host(ownSID, netstack.Local), host(exitSID, learned)},
+			sids: []netip.Addr{ownSID, exitSID}, entries: []mirrorEntry{host(ownSID, netstack.Local), host(exitSID, learned)},
 		},
 	} {
-		via := c.via
-		if via == nil {
-			via = []netip.Addr{waypointSID, exitSID}
+		sids := c.sids
+		if sids == nil {
+			sids = []netip.Addr{waypointSID, exitSID}
 		}
 		live := 1
 		if c.shut {
 			live = 0
 		}
-		reconciler, table, fake := harness(t, modeThree(via...), Runtime{
+		reconciler, table, fake := harness(t, modeThree(sids...), Runtime{
 			Overlay: steeredOverlay, Sessions: func() int { return live },
 			LocalSID: func(sid netip.Addr) bool { return sid == ownSID },
 		})
@@ -114,7 +107,7 @@ func TestSteeredDefaultsStandWhileEverySegmentResolves(t *testing.T) {
 		for _, entry := range c.entries {
 			table.Set(entry.source, entry.destination, entry.value)
 		}
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		var want []Route
@@ -130,24 +123,20 @@ func TestSteeredDefaultsStandWhileEverySegmentResolves(t *testing.T) {
 	}
 }
 
-// A SID of via that only another node's subnet covers, a route counting as no
-// default, keeps the steered defaults out, the path down at it with no route of
-// its own, since the subnet's node and not the exit via names would take the
-// host's traffic, for a SID outside the overlay and one inside, first or later.
-// The SID's /128 beside the subnet brings them in.
+// A subnet covering a SID can lead to a different node.
 func TestSteeredDefaultsStayOutWhileASegmentHasNoRouteOfItsOwn(t *testing.T) {
 	outside := addr("2001:db8:0:6::3")
 	for _, c := range []struct {
-		via    []netip.Addr
+		sids   []netip.Addr
 		subnet netip.Prefix
 	}{
 		{[]netip.Addr{outside}, prefix("2001:db8:0:6::/64")},
 		{[]netip.Addr{exitSID}, prefix("3fff:8::/48")},
 		{[]netip.Addr{waypointSID, outside}, prefix("2001:db8:0:6::/64")},
 	} {
-		sid := c.via[len(c.via)-1]
+		sid := c.sids[len(c.sids)-1]
 		for _, own := range []bool{false, true} {
-			reconciler, table, fake := harness(t, modeThree(c.via...), Runtime{Overlay: steeredOverlay})
+			reconciler, table, fake := harness(t, modeThree(c.sids...), Runtime{Overlay: steeredOverlay})
 			reconciler.now = func() time.Time { return start }
 			for _, entry := range append(learnedDefaults(), host(waypointSID, learned)) {
 				table.Set(entry.source, entry.destination, entry.value)
@@ -156,7 +145,7 @@ func TestSteeredDefaultsStayOutWhileASegmentHasNoRouteOfItsOwn(t *testing.T) {
 			if own {
 				table.Set(netip.Prefix{}, netip.PrefixFrom(sid, 128), learned)
 			}
-			if err := reconciler.reconcile(); err != nil {
+			if _, err := reconciler.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			var want []Route
@@ -164,13 +153,98 @@ func TestSteeredDefaultsStayOutWhileASegmentHasNoRouteOfItsOwn(t *testing.T) {
 				want = steered()
 			}
 			if got := countedHeld(fake, steeredOverlay); !slices.Equal(got, want) {
-				t.Errorf("along %v under %s, the SID's own route %v: the routes that count are %v, want %v", c.via, c.subnet, own, got, want)
+				t.Errorf("along %v under %s, the SID's own route %v: the routes that count are %v, want %v", c.sids, c.subnet, own, got, want)
 			}
 			path := reconciler.Stats().Path
+			if path == nil {
+				t.Fatalf("along %v under %s, the SID's own route %v: the pass reported no path", c.sids, c.subnet, own)
+			}
 			if !own && (path.Down != sid || path.Verdict != "no route of its own") || own && path.Down.IsValid() {
-				t.Errorf("along %v under %s, the SID's own route %v: the path reads down at %v, %q", c.via, c.subnet, own, path.Down, path.Verdict)
+				t.Errorf("along %v under %s, the SID's own route %v: the path reads down at %v, %q", c.sids, c.subnet, own, path.Down, path.Verdict)
 			}
 		}
+	}
+}
+
+// Named paths and raw lists reach the kernel as the same ordered SIDs.
+func TestSteeredDefaultsFollowTheSelectedSIDsAndSource(t *testing.T) {
+	other := addr("2001:db8:0:6::3")
+	waypoint := netip.PrefixFrom(waypointSID, 128)
+	exit := netip.PrefixFrom(exitSID, 128)
+	replacement := netip.PrefixFrom(other, 128)
+	for _, c := range []struct {
+		name     string
+		fallback Fallback
+	}{
+		{"implicit fallback", ""},
+		{"uplink", FallbackUplink},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			mode := &ExitMode{Fallback: c.fallback}
+			input := []netip.Addr{waypointSID, exitSID}
+			initial := Table{}.WithExit(mode, steeredSource, input, false, 0)
+			input[1] = other
+			r, routes, fake := harness(t, initial, Runtime{Overlay: steeredOverlay, Sessions: func() int { return 1 }})
+			pass := func(step string, source netip.Addr, sids []netip.Addr, down netip.Addr) {
+				t.Helper()
+				if _, err := r.reconcileTurn(); err != nil {
+					t.Fatalf("%s: %v", step, err)
+				}
+				path := r.Stats().Path
+				if path == nil {
+					t.Fatalf("%s: the pass reported no path", step)
+				}
+				if !slices.Equal(path.SIDs, sids) {
+					t.Fatalf("%s: the reported SIDs differ from the selected sequence", step)
+				}
+				if path.Source != source {
+					t.Fatalf("%s: the pass reported source %s, want %s", step, path.Source, source)
+				}
+				var want []Route
+				var verdict string
+				if down.IsValid() {
+					verdict = "no route"
+				} else {
+					want = steered()
+				}
+				if path.Down != down || path.Verdict != verdict {
+					t.Errorf("%s: path down at %s (%q), want %s (%q)", step, path.Down, path.Verdict, down, verdict)
+				}
+				if got := countedHeld(fake, steeredOverlay); !slices.Equal(got, want) {
+					t.Errorf("%s: the routes that count are %v, want %v", step, got, want)
+				}
+			}
+			reload := func(step string, source netip.Addr, sids []netip.Addr, down netip.Addr) {
+				t.Helper()
+				next := Table{}.WithExit(mode, source, slices.Clone(sids), false, 0)
+				if err := r.setTable(next, steeredOverlay, nil); err != nil {
+					t.Fatalf("%s: %v", step, err)
+				}
+				if !r.adopt() {
+					t.Fatalf("%s: the reload was not adopted", step)
+				}
+				pass(step, source, sids, down)
+			}
+
+			original := []netip.Addr{waypointSID, exitSID}
+			routes.Set(netip.Prefix{}, waypoint, learned)
+			routes.Set(netip.Prefix{}, exit, learned)
+			pass("caller changed its slice", steeredSource, original, netip.Addr{})
+			routes.Remove(netip.Prefix{}, exit)
+			routes.Set(netip.Prefix{}, replacement, learned)
+			pass("only the replacement exit is reachable", steeredSource, original, exitSID)
+			reload("replacement selected", steeredSource, []netip.Addr{waypointSID, other}, netip.Addr{})
+
+			routes.Remove(netip.Prefix{}, replacement)
+			routes.Set(netip.PrefixFrom(steeredSource, 128), exit, learned)
+			reload("matching source", steeredSource, original, netip.Addr{})
+			reload("unmatched source", steeredSource.Next(), original, exitSID)
+			reload("source restored", steeredSource, original, netip.Addr{})
+
+			routes.Remove(netip.Prefix{}, waypoint)
+			reload("two missing waypoints", steeredSource, []netip.Addr{waypointSID, other, exitSID}, waypointSID)
+			reload("waypoints swapped", steeredSource, []netip.Addr{other, waypointSID, exitSID}, other)
+		})
 	}
 }
 
@@ -183,7 +257,7 @@ func TestSteeredDefaultsFollowTheSegmentsFromPassToPass(t *testing.T) {
 	}
 	pass := func(step string, want []Route) {
 		t.Helper()
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
 		if got := countedHeld(fake, steeredOverlay); !slices.Equal(got, want) {
@@ -289,7 +363,7 @@ func TestReloadBetweenModesTwoAndThreeTakesOnePass(t *testing.T) {
 		{Destination: prefix("::/0"), Source: prefix("3fff::/20"), Metric: defaultIPv6Metric},
 	}
 	slices.SortFunc(learnedRoutes, compareRoutes)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if got := countedHeld(fake, steeredOverlay); !slices.Equal(got, learnedRoutes) {
@@ -313,7 +387,7 @@ func TestReloadBetweenModesTwoAndThreeTakesOnePass(t *testing.T) {
 		if !reconciler.adopt() {
 			t.Fatalf("%s: the reload was not adopted", step.name)
 		}
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
 		if got := countedHeld(fake, steeredOverlay); !slices.Equal(got, step.want) {
@@ -353,14 +427,14 @@ func TestReloadProtectsCapturingDefaultsBeforeWithdrawal(t *testing.T) {
 		{name: "rules unlisted, blind refusal refused", fail: "rule", unlisted: true},
 	} {
 		t.Run(step.name, func(t *testing.T) {
-			two := Table{}.WithMode(&ExitMode{})
+			two := Table{}.WithMode(&ExitMode{Fallback: FallbackUplink})
 			table := netstack.NewRouteTable()
 			k := &reloadProtectionKernel{newRecording(t)}
 			r := newReconciler(two.Normalized(), Runtime{Interface: "ranet0", Overlay: steeredOverlay, Sessions: func() int { return 1 }}, nil, table, k)
 			for _, entry := range learnedDefaults() {
 				table.Set(entry.source, entry.destination, entry.value)
 			}
-			if err := r.reconcile(); err != nil {
+			if _, err := r.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			old := countedHeld(k.fakeKernel, steeredOverlay)
@@ -385,7 +459,7 @@ func TestReloadProtectsCapturingDefaultsBeforeWithdrawal(t *testing.T) {
 			if !r.adopt() {
 				t.Fatal("the reload was not adopted")
 			}
-			err := r.reconcile()
+			_, err := r.reconcileTurn()
 			writes := k.taken()[before:]
 			if step.fail != "" {
 				if !errors.Is(err, failure) {
@@ -430,11 +504,7 @@ func TestReloadProtectsCapturingDefaultsBeforeWithdrawal(t *testing.T) {
 	}
 }
 
-// Mode 3 with fallback unwritten holds the switch, mode 2 with it unwritten
-// does not: its chains written and 5450 refusing the host's own lookups, holding
-// while the path is down and passing while the steered defaults stand, the tun
-// holding an overlay address of each family. Under fallback = "uplink" written,
-// mode 3 writes neither and deletes the switch.
+// Both modes protect the host unless fallback explicitly permits the uplink.
 func TestModeThreeRefusesUnlessFallbackSaysUplink(t *testing.T) {
 	refused := func(fake *fakeKernel) bool {
 		return slices.ContainsFunc(slices.Collect(maps.Keys(fake.heldRules())), func(rule Rule) bool { return rule.Priority == priorityRefused })
@@ -443,6 +513,7 @@ func TestModeThreeRefusesUnlessFallbackSaysUplink(t *testing.T) {
 	for _, entry := range learnedDefaults() {
 		table.Set(entry.source, entry.destination, entry.value)
 	}
+	table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), learned)
 	for _, step := range []struct {
 		name    string
 		table   Table
@@ -453,8 +524,10 @@ func TestModeThreeRefusesUnlessFallbackSaysUplink(t *testing.T) {
 		{"mode 3, the path down", modeThree(exitSID), false, true, FallbackHolding},
 		{"mode 3, the path up", modeThree(exitSID), true, true, FallbackPassing},
 		{"mode 3, the path down again", modeThree(exitSID), false, true, FallbackHolding},
-		{"mode 3 under fallback = \"uplink\"", Table{}.WithMode(&ExitMode{Via: []schema.Addr{schema.AddrFrom(exitSID)}, Fallback: FallbackUplink}).WithPathSource(steeredSource), true, false, ""},
-		{"mode 2 with fallback unwritten", Table{}.WithMode(&ExitMode{}), true, false, ""},
+		{"mode 3 under fallback = \"uplink\"", Table{}.WithExit(&ExitMode{Fallback: FallbackUplink}, steeredSource, []netip.Addr{exitSID}, false, 0), true, false, ""},
+		{"mode 2 with fallback unwritten", Table{}.WithMode(&ExitMode{}), true, true, FallbackPassing},
+		{"mode 2 under fallback = \"none\"", Table{}.WithMode(&ExitMode{Fallback: FallbackNone}), true, true, FallbackPassing},
+		{"mode 2 under fallback = \"uplink\"", Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), true, false, ""},
 		{"mode 3 again, the path down", modeThree(exitSID), false, true, FallbackHolding},
 	} {
 		if step.sid {
@@ -466,8 +539,10 @@ func TestModeThreeRefusesUnlessFallbackSaysUplink(t *testing.T) {
 		if err := reconciler.setTable(step.table, steeredOverlay, nil); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
-		reconciler.adopt()
-		if err := reconciler.reconcile(); err != nil {
+		if !reconciler.adopt() {
+			t.Fatalf("%s: the reload was not adopted", step.name)
+		}
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
 		if held, unreachable := fake.fallback != nil, refused(fake); held != step.refuses || unreachable != step.refuses {
@@ -476,10 +551,14 @@ func TestModeThreeRefusesUnlessFallbackSaysUplink(t *testing.T) {
 		if got := reconciler.fallbackState; got != step.state {
 			t.Errorf("%s: the switch reads %q, want %q", step.name, got, step.state)
 		}
-		if step.refuses {
-			if got := reconciler.Stats().Exit.Fallback.State; got != step.state {
-				t.Errorf("%s: the fallback status is %q, want %q", step.name, got, step.state)
-			}
+		exit := reconciler.Stats().Exit
+		if exit == nil {
+			t.Fatalf("%s: the pass reported no exit mode", step.name)
+		}
+		if present := exit.Fallback != nil; present != step.refuses {
+			t.Errorf("%s: fallback status present %v, want %v", step.name, present, step.refuses)
+		} else if present && exit.Fallback.State != step.state {
+			t.Errorf("%s: the fallback status is %q, want %q", step.name, exit.Fallback.State, step.state)
 		}
 	}
 }

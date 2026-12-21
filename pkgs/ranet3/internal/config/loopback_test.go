@@ -5,9 +5,6 @@ package config
 
 import "testing"
 
-// ::1 in each role cap.segment and cap.exit via give an outer header is refused at load in each format, with the loader's message whole
-// a block source no entry uses, a steering entry's own source, a local SID no packet reaches, a segment of an entry and a segment of cap.exit via
-// yaml quotes the address, since a plain scalar may not open with a colon
 func TestLoopbackInAnOuterHeaderIsRefusedAtLoad(t *testing.T) {
 	overlayTOML, overlayYAML, overlayJSON := "overlay = [\"192.0.2.0/24\", \"3fff::/20\"]\n", "overlay: [192.0.2.0/24, 3fff::/20]\n", `"overlay": ["192.0.2.0/24", "3fff::/20"]`
 	for _, c := range []struct {
@@ -59,14 +56,23 @@ func TestLoopbackInAnOuterHeaderIsRefusedAtLoad(t *testing.T) {
 		}
 	}
 	for _, format := range formats {
-		t.Run("a segment of cap.exit via in "+format, func(t *testing.T) {
-			via := "::1"
-			if format == "yaml" {
-				via = `"::1"`
+		t.Run("a segment of cap.exit.paths in "+format, func(t *testing.T) {
+			node := namedPathFixture("3fff:b:0:306::3")
+			if _, err := loadNode(t, node, format); err != nil {
+				t.Fatal(err)
 			}
-			_, err := loadNode(t, viaFixture(via), format)
-			if want := "cap.exit via: srv6: segment ::1 cannot address a segment routed packet"; err == nil || err.Error() != want {
+			node.path[0] = "::1"
+			// A plain YAML scalar may not start with a colon here.
+			if format == "yaml" {
+				node.path[0] = `"::1"`
+			}
+			_, err := loadNode(t, node, format)
+			if want := `cap.exit.paths["Main"]: srv6: segment ::1 cannot address a segment routed packet`; err == nil || err.Error() != want {
 				t.Errorf("the load says %v, want %q", err, want)
+			}
+			node.path[0] = "3fff:b:0:306::3"
+			if _, err := loadNode(t, node, format); err != nil {
+				t.Fatalf("restored exit path refused: %v", err)
 			}
 		})
 	}

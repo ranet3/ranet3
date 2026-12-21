@@ -26,6 +26,7 @@ import (
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/egress"
+	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/srv6"
@@ -1469,10 +1470,18 @@ func leafConfig() Config {
 	leaf.Cap.Egress = nil
 	leaf.Cap.Segment.Local = slices.DeleteFunc(leaf.Cap.Segment.Local, func(segment srv6.Segment) bool { return segment.Deliver == srv6.DeliverEgress })
 	leaf.Cap.Route.Announce = slices.DeleteFunc(leaf.Cap.Route.Announce, func(announce schema.Announce) bool { return announce.Prefix.Bits() == 0 })
-	leaf.Cap.Exit = &kernel.ExitMode{Forward: []string{"docker0", "br-*"}, Fallback: kernel.FallbackNone, Inbound: []string{"22/tcp", "60000-61000/udp"},
-		LAN: []schema.Prefix{schema.MustPrefix("198.51.100.0/24"), schema.MustPrefix("2001:db8:a::/64")},
-		// out of order, which a path keeps
-		Via: []schema.Addr{schema.MustAddr("3fff:b:0:306::3"), schema.MustAddr("3fff:b:0:206::1")},
+	primary, fallback := "Main", "none"
+	leaf.Cap.Exit = &exitchoice.File{
+		Forward:  []string{"docker0", "br-*"},
+		Fallback: &fallback,
+		Inbound:  []string{"22/tcp", "60000-61000/udp"},
+		LAN:      []schema.Prefix{schema.MustPrefix("198.51.100.0/24"), schema.MustPrefix("2001:db8:a::/64")},
+		Paths: map[string][]schema.Addr{
+			// out of order, which a path keeps
+			primary:  {schema.MustAddr("3fff:b:0:306::3"), schema.MustAddr("3fff:b:0:206::1")},
+			"Backup": {schema.MustAddr("3fff:b:0:206::1")},
+		},
+		Default: &primary,
 	}
 	return leaf
 }

@@ -26,23 +26,23 @@ func TestReconcilerRecordsThePassesThatDidSomething(t *testing.T) {
 	reconciler, table, fake := harness(t, Table{}, Runtime{Events: bus})
 	reconciler.trigger = "mesh"
 	table.Set(netip.Prefix{}, prefix("198.51.100.0/24"), nil)
-	reconciler.reconcile()
-	reconciler.reconcile()
+	reconciler.reconcileTurn()
+	reconciler.reconcileTurn()
 	skipped := Route{Destination: prefix("::/0"), Source: prefix("2001:db8::/48"), Metric: defaultIPv6Metric}
 	fake.failAdd[skipped] = errRouteSkipped
 	table.Set(skipped.Source, skipped.Destination, nil)
-	reconciler.reconcile()
-	reconciler.reconcile()
+	reconciler.reconcileTurn()
+	reconciler.reconcileTurn()
 	other := Route{Destination: prefix("::/0"), Source: prefix("2001:db8:1::/48"), Metric: defaultIPv6Metric}
 	fake.failAdd[other] = errRouteSkipped
 	table.Remove(skipped.Source, skipped.Destination)
 	table.Set(other.Source, other.Destination, nil)
-	reconciler.reconcile()
+	reconciler.reconcileTurn()
 	// a route refused already is tried before one refused anew, and the pass is one to record though its first refusal is no news
 	table.Set(skipped.Source, skipped.Destination, nil)
-	reconciler.reconcile()
+	reconciler.reconcileTurn()
 	fake.failList = errors.New("netlink is busy")
-	reconciler.reconcile()
+	reconciler.reconcileTurn()
 
 	var got [][]string
 	for _, event := range bus.Recorded(func(string, string, []slog.Attr) bool { return true }, 0) {
@@ -71,8 +71,8 @@ func TestReconcilerRecordsAPassThatMovedNoRoute(t *testing.T) {
 	passes := func() int {
 		return len(bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "kernel.pass" }, 0))
 	}
-	reconciler.reconcile()
-	reconciler.reconcile()
+	reconciler.reconcileTurn()
+	reconciler.reconcileTurn()
 	if got := passes(); got != 1 {
 		t.Fatalf("the first pass and a steady one recorded %d passes, want the first alone", got)
 	}
@@ -86,7 +86,7 @@ func TestReconcilerRecordsAPassThatMovedNoRoute(t *testing.T) {
 	} {
 		before := passes()
 		undo.change()
-		reconciler.reconcile()
+		reconciler.reconcileTurn()
 		if passes() != before+1 {
 			t.Errorf("the pass that put back %s was not recorded", undo.what)
 		}
@@ -193,22 +193,33 @@ func TestReconcilerRunsAPassWhenTheNetworkChanges(t *testing.T) {
 func TestReconcilerWakesForLinksWhenPolicyDependsOnThem(t *testing.T) {
 	bridged := NetworkState{IPv4: NetworkFamily{Links: []Link{{Name: "docker0"}}}}
 	moved := NetworkState{IPv4: NetworkFamily{Default: DefaultRoute{Interface: "eth0"}}}
+	auto := Table{}.WithMode(&ExitMode{})
+	uplink := Table{}.WithMode(&ExitMode{Fallback: FallbackUplink})
 	for _, c := range []struct {
-		what  string
-		table Table
-		after NetworkState
-		wakes bool
+		what    string
+		table   Table
+		after   NetworkState
+		protect bool
 	}{
-		{"a link alone in mode off", Table{}, bridged, true},
-		{"a link alone with sourced", Table{Sourced: &Sourced{To: []schema.Prefix{schema.MustPrefix("2001:db8:80::/48")}}}, bridged, true},
-		{"a link alone in mode 2", Table{}.WithMode(&ExitMode{}), bridged, true},
-		{"a default in mode off", Table{}, moved, true},
-		{"a default in mode 2", Table{}.WithMode(&ExitMode{}), moved, true},
+		{"a link alone in mode off", Table{}, bridged, false},
+		{"a link alone with sourced", Table{Sourced: &Sourced{To: []schema.Prefix{schema.MustPrefix("2001:db8:80::/48")}}}, bridged, false},
+		{"a link alone in auto", auto, bridged, true},
+		{"a link alone in auto with uplink fallback", uplink, bridged, false},
+		{"a default in mode off", Table{}, moved, false},
+		{"a default in auto", auto, moved, true},
+		{"a default in auto with uplink fallback", uplink, moved, false},
 	} {
-		reconciler, _, _ := harness(t, c.table, Runtime{})
+		rt := Runtime{}
+		if c.table.Mode() != nil {
+			rt.Sessions = func() int { return 1 }
+		}
+		reconciler, _, _ := harness(t, c.table, rt)
+		if got := reconciler.table.writesFallback(); got != c.protect {
+			t.Errorf("%s requests protection %v, want %v", c.what, got, c.protect)
+		}
 		reconciler.NetworkChanged(NetworkChange{After: c.after})
-		if woke := len(reconciler.network) == 1; woke != c.wakes {
-			t.Errorf("%s woke a pass %v, want %v", c.what, woke, c.wakes)
+		if got := len(reconciler.network); got != 1 {
+			t.Errorf("%s queued %d network wakes, want 1", c.what, got)
 		}
 	}
 }

@@ -98,7 +98,7 @@ func TestDaemonReloadStepOneRetainsSignedServingAndStore(t *testing.T) {
 	t.Cleanup(func() { cancel(); hub.Close(); mesh.Close() })
 	c := &Client{Mesh: mesh, stateDir: dir, trustDir: dir, privateKeys: []trustdoc.DeviceSigner{testSigner(device)}, loader: initial.Record, events: bus,
 		speaker: speaker, hub: hub, sessions: newSessionSet(), dialers: make(map[string]*dialer),
-		ctx: ctx, cancel: cancel, started: time.Now(), stopped: true,
+		ctx: ctx, cancel: cancel, started: time.Now(), stopped: true, tunBudget: cfg.Link.SessionMTU(),
 		borderRefusal: func(*egress.Border) error { return nil }}
 	c.discovery = newDiscovery(c)
 	c.sessions.trust, c.sessions.events = liveTrust{c}, bus
@@ -384,7 +384,7 @@ func TestDaemonPublicationKeepsPublicTrustCoherentAndFencesAdoption(t *testing.T
 	t.Cleanup(func() { cancel(); hub.Close(); mesh.Close() })
 	c := &Client{Mesh: mesh, privateKeys: []trustdoc.DeviceSigner{testSigner(local)}, stateDir: dir, loader: first.Record, speaker: speaker, hub: hub,
 		sessions: newSessionSet(), dialers: make(map[string]*dialer), events: bus, ctx: ctx, cancel: cancel,
-		started: time.Now(), stopped: true, borderRefusal: func(*egress.Border) error { return nil }}
+		started: time.Now(), stopped: true, tunBudget: cfg.Link.SessionMTU(), borderRefusal: func(*egress.Border) error { return nil }}
 	c.discovery = newDiscovery(c)
 	setSignedServing(c, cfg, dir, first)
 	c.sessions.trust, c.sessions.events = liveTrust{c}, bus

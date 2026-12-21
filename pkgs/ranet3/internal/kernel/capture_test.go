@@ -156,7 +156,7 @@ func TestReconcileInstallsAnAnnouncedDefaultOnlyWhileASessionIsLive(t *testing.T
 
 	// The mesh announces a default before anything has connected, which is
 	// what a node reading a peer's stale announcement at startup would see.
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if fake.has(def) {
@@ -167,7 +167,7 @@ func TestReconcileInstallsAnAnnouncedDefaultOnlyWhileASessionIsLive(t *testing.T
 	}
 
 	live = 1
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if !fake.has(def) {
@@ -178,7 +178,7 @@ func TestReconcileInstallsAnAnnouncedDefaultOnlyWhileASessionIsLive(t *testing.T
 	// inside it must not cost the machine its route.
 	live = 0
 	clock = start.Add(9 * time.Second)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if !fake.has(def) {
@@ -186,7 +186,7 @@ func TestReconcileInstallsAnAnnouncedDefaultOnlyWhileASessionIsLive(t *testing.T
 	}
 
 	clock = start.Add(11 * time.Second)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if fake.has(def) {
@@ -200,7 +200,7 @@ func TestReconcileInstallsAnAnnouncedDefaultOnlyWhileASessionIsLive(t *testing.T
 	// withdrawal a fallback rather than an outage.
 	live = 2
 	clock = start.Add(12 * time.Second)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if !fake.has(def) {
@@ -238,7 +238,7 @@ func TestCaptureIsLoggedOnlyWhereARouteCarriesTheMachine(t *testing.T) {
 				live int
 			}{{0, 0}, {time.Second, 1}, {2 * time.Second, 1}, {13 * time.Second, 0}, {14 * time.Second, 0}} {
 				clock, live = start.Add(pass.at), pass.live
-				if err := reconciler.reconcile(); err != nil {
+				if _, err := reconciler.reconcileTurn(); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -273,7 +273,7 @@ func TestCaptureIsLoggedFromWhatAPassInstalled(t *testing.T) {
 	pass := func(at time.Duration, sessions int) {
 		t.Helper()
 		clock, live = start.Add(at), sessions
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -331,7 +331,7 @@ func TestCaptureWithdrawalIsLoggedForWhatAFailedStopLeft(t *testing.T) {
 			reconciler.now = func() time.Time { return clock }
 			table.Set(netip.Prefix{}, defaultRoute, nil)
 			table.Set(netip.Prefix{}, other, nil)
-			if err := reconciler.reconcile(); err != nil {
+			if _, err := reconciler.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			routes := fake.snapshot()
@@ -352,7 +352,7 @@ func TestCaptureWithdrawalIsLoggedForWhatAFailedStopLeft(t *testing.T) {
 			fake.failList = nil
 			clear(fake.failDel)
 			clock, live = start.Add(12*time.Second), 0
-			if err := reconciler.reconcile(); err != nil {
+			if _, err := reconciler.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			if left := fake.snapshot(); slices.ContainsFunc(left, reconciler.captures) {
@@ -371,7 +371,7 @@ func TestReconcileHoldsBackARetractedDefaultToo(t *testing.T) {
 	reconciler, table, fake := harness(t, Table{}, Runtime{Sessions: func() int { return 0 }})
 	reconciler.now = func() time.Time { return start }
 	table.Set(netip.Prefix{}, prefix("::/0"), netstack.Unreachable)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if got := fake.snapshot(); len(got) != 0 {
@@ -395,7 +395,7 @@ func TestReconcileNeverInstallsThisNodesOwnCountedPrefix(t *testing.T) {
 	table.Set(netip.Prefix{}, prefix("2001:db8:a::/48"), netstack.Local)
 	want := []Route{{Destination: prefix("2001:db8:a::/48"), Metric: holdMetric, Throw: true}}
 	for _, live = range []int{0, 1} {
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		if got := fake.snapshot(); !slices.Equal(got, want) {
@@ -415,7 +415,7 @@ func TestReconcileReadsTheOverlayItIsHanded(t *testing.T) {
 	reconciler.now = func() time.Time { return start }
 	wide := Route{Destination: prefix("3ff0::/14"), Metric: defaultIPv6Metric}
 	table.Set(netip.Prefix{}, wide.Destination, nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if fake.has(wide) {
@@ -427,7 +427,7 @@ func TestReconcileReadsTheOverlayItIsHanded(t *testing.T) {
 	if !reconciler.adopt() {
 		t.Fatal("an accepted reload handed the loop nothing")
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if !fake.has(wide) {
@@ -449,14 +449,14 @@ func TestReconcileLeavesNoHoldOfARetractedSplitInternet(t *testing.T) {
 	}
 	subnet := Route{Destination: prefix("3fff:a::/36"), Metric: defaultIPv6Metric}
 	table.Set(netip.Prefix{}, subnet.Destination, nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if got := fake.snapshot(); !slices.Equal(got, []Route{subnet}) {
 		t.Fatalf("installed %v with nothing live, want only %v", got, subnet)
 	}
 	live = 1
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	for _, destination := range split {
@@ -471,7 +471,7 @@ func TestReconcileLeavesNoHoldOfARetractedSplitInternet(t *testing.T) {
 	for _, destination := range split {
 		table.Set(netip.Prefix{}, prefix(destination), netstack.Unreachable)
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if got := fake.snapshot(); !slices.Equal(got, []Route{subnet}) {
@@ -484,7 +484,7 @@ func TestReconcileLeavesNoHoldOfARetractedSplitInternet(t *testing.T) {
 func TestReconcileInstallsADefaultWhenNothingReportsSessions(t *testing.T) {
 	reconciler, table, fake := harness(t, Table{})
 	table.Set(netip.Prefix{}, prefix("::/0"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if !fake.has(Route{Destination: prefix("::/0"), Metric: defaultIPv6Metric}) {
@@ -502,7 +502,7 @@ func TestReconcilerAsksToBeWokenWhenTheGraceExpires(t *testing.T) {
 	clock := start
 	reconciler.now = func() time.Time { return clock }
 	table.Set(netip.Prefix{}, prefix("::/0"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := reconciler.captureDeadline(); !ok {
@@ -510,7 +510,7 @@ func TestReconcilerAsksToBeWokenWhenTheGraceExpires(t *testing.T) {
 	}
 	live = 0
 	clock = start.Add(time.Second)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	at, ok := reconciler.captureDeadline()
@@ -522,30 +522,44 @@ func TestReconcilerAsksToBeWokenWhenTheGraceExpires(t *testing.T) {
 	}
 }
 
-// cap.exit with nothing to ask about liveness is refused at startup and at a
-// reload, on every platform. captureLiveness is the only thing keeping the
-// mode's default out of the kernel until the mesh has carried traffic. The
-// same runtime with a session source starts, and mode off needs none.
 func TestModeNeedsASessionSource(t *testing.T) {
-	table := netstack.NewRouteTable()
-	moded := Table{}.WithMode(&ExitMode{})
 	onFake := func(Table, Runtime) (platform, error) { return newFakeKernel(t), nil }
-	for _, sessions := range []func() int{nil, func() int { return 0 }} {
-		_, err := newOn(moded, Runtime{Interface: "ranet0", Sessions: sessions}, table, onFake)
-		if refused := err != nil && strings.Contains(err.Error(), "session source"); refused != (sessions == nil) || sessions != nil && err != nil {
-			t.Errorf("New of the mode with a session source %v gave %v", sessions != nil, err)
+	for _, c := range []struct {
+		fallback Fallback
+		protect  bool
+	}{{"", true}, {FallbackUplink, false}} {
+		table := Table{}.WithMode(&ExitMode{Fallback: c.fallback})
+		if got := table.writesFallback(); got != c.protect {
+			t.Errorf("auto with fallback %q requests protection %v, want %v", c.fallback, got, c.protect)
 		}
-		reconciler, _, _ := harness(t, Table{}, Runtime{Sessions: sessions})
-		err = reconciler.setTable(moded, nil, nil)
-		if refused := err != nil && strings.Contains(err.Error(), "session source"); refused != (sessions == nil) {
-			t.Errorf("a reload into the mode with a session source %v gave %v", sessions != nil, err)
+		for _, sessions := range []func() int{nil, func() int { return 0 }} {
+			check := func(where string, err error) {
+				t.Helper()
+				if sessions == nil {
+					if err == nil || !strings.Contains(err.Error(), "session source") {
+						t.Errorf("%s with fallback %q and no session source gave %v, want a session source error", where, c.fallback, err)
+					}
+				} else if err != nil {
+					t.Errorf("%s with fallback %q and zero live sessions gave %v", where, c.fallback, err)
+				}
+			}
+			rt := Runtime{Interface: "ranet0", Sessions: sessions}
+			active, err := newOn(table, rt, netstack.NewRouteTable(), onFake)
+			check("startup", err)
+			if err == nil && sessions != nil {
+				if allowed, _ := active.liveness.sample(start, active.rt.Sessions()); allowed {
+					t.Errorf("auto with fallback %q allowed capture on a first sample of zero", c.fallback)
+				}
+			}
+			off, err := newOn(Table{}, rt, netstack.NewRouteTable(), onFake)
+			if err != nil {
+				t.Fatalf("startup in mode off with a session source %v gave %v", sessions != nil, err)
+			}
+			check("reload", off.setTable(table, nil, nil))
+			if err := off.setTable(Table{}, nil, nil); err != nil {
+				t.Errorf("a reload into mode off with a session source %v gave %v", sessions != nil, err)
+			}
 		}
-		if err := reconciler.setTable(Table{}, nil, nil); err != nil {
-			t.Errorf("a reload into mode off with a session source %v gave %v", sessions != nil, err)
-		}
-	}
-	if _, err := newOn(Table{}, Runtime{Interface: "ranet0"}, table, onFake); err != nil {
-		t.Errorf("New in mode off with no session source gave %v", err)
 	}
 }
 
@@ -601,7 +615,7 @@ func TestGraceWakesOnlyWhileACaptureIsInPlay(t *testing.T) {
 				Runtime{Sessions: func() int { return 1 }})
 			reconciler.now = func() time.Time { return start }
 			table.Set(netip.Prefix{}, test.announce, nil)
-			if err := reconciler.reconcile(); err != nil {
+			if _, err := reconciler.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			if _, armed := reconciler.captureDeadline(); armed != test.armed {

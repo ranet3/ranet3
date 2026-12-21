@@ -76,7 +76,14 @@ func trySignedMesh(t *testing.T, set trustdoc.DeviceAlgorithm, enrolled [2]bool)
 		if err != nil || !loaded.Applies {
 			t.Fatalf("%s: signed initial trust: %+v, %v", node.name, loaded, err)
 		}
-		client, err := newClient(node.cfg, signers[i][0], loaded.Index, netstack.NewRoutesOnly(), nil, node.events)
+		requested, _, err := prepareStartup(node.cfg, "")
+		if err != nil {
+			for _, built := range nodes[:i] {
+				built.client.Close()
+			}
+			t.Fatalf("%s: prepare startup: %v", node.name, err)
+		}
+		client, err := newClient(node.cfg, requested, signers[i][0], loaded.Index, netstack.NewRoutesOnly(), nil, node.events)
 		if err != nil {
 			for _, built := range nodes[:i] {
 				built.client.Close()

@@ -372,7 +372,7 @@ func TestCutAroundKeepsTheFinalTunRouteUnion(t *testing.T) {
 			}
 			got, _ := cutAround(routes, keys, nil, nil, func(Route) bool { return false }, hostTable{}, func(rs []Route) ([]Route, []Hole) {
 				return rs, nil
-			})
+			}, nil)
 			if !sameRouteUnion(got, routes) {
 				ht.Fatalf("the final tun routes %v cover %v, want %v from %v at keys %v", got, routeUnion(got), routeUnion(routes), routes, keys)
 			}

@@ -252,7 +252,7 @@ func (t *SteerTable) withoutDefault() *SteerTable {
 // WithDefault returns a new snapshot with its own copy of path as the default.
 func (t *SteerTable) WithDefault(source netip.Addr, path []netip.Addr) (*SteerTable, error) {
 	if err := CheckPath(source, path); err != nil {
-		return nil, fmt.Errorf("cap.exit via: %w", err)
+		return nil, fmt.Errorf("exit path: %w", err)
 	}
 	out := t.withoutDefault()
 	out.path = &Policy{Source: source, Path: slices.Clone(path), checked: true}
@@ -308,7 +308,7 @@ func (t *SteerTable) CheckMTU(device int) (int, error) {
 		return 0, nil
 	}
 	if device < t.LeastMTU() {
-		return 0, fmt.Errorf("srv6: the longest segment list of cap.segment steer and cap.exit via takes %d bytes, leaving a %d byte device under the %d byte minimum IPv6 requires",
+		return 0, fmt.Errorf("srv6: the longest segment list for cap.segment steer or the exit path takes %d bytes, leaving a %d byte device under the %d byte minimum IPv6 requires",
 			overhead, device-overhead, MinimumIPv6MTU)
 	}
 	return device - overhead, nil

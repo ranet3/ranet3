@@ -157,6 +157,10 @@ func tryDaemon(t *testing.T, cfg *config.Config, host *recordedKernel) (*daemon,
 	if err != nil || !loaded.Applies {
 		t.Fatalf("signed initial trust: %+v, %v", loaded, err)
 	}
+	requested, _, err := prepareStartup(cfg, "")
+	if err != nil {
+		t.Fatalf("could not prepare the recorded daemon's exit selection: %v", err)
+	}
 	mesh := netstack.NewRoutesOnly()
 	// The device the mesh actually got, which the file cannot say and which
 	// the reconciler is handed rather than told.
@@ -164,8 +168,10 @@ func tryDaemon(t *testing.T, cfg *config.Config, host *recordedKernel) (*daemon,
 	// a darwin daemon's mesh is a utun it made and holds open
 	mesh.Created = true
 	t.Cleanup(mesh.Close)
+	mesh.SetSegments(requested.local)
+	mesh.SetSteering(requested.steering)
 
-	node, err := newClient(cfg, testSigner(privateKey), loaded.Index, mesh, host, nil)
+	node, err := newClient(cfg, requested, testSigner(privateKey), loaded.Index, mesh, host, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +181,8 @@ func tryDaemon(t *testing.T, cfg *config.Config, host *recordedKernel) (*daemon,
 	// real SAs measures something else.
 	node.sessions.active = func(*ike.Session) bool { return true }
 
-	routes, err := kernel.New(*cfg.ReconcilerTable(), standInRuntime(node), mesh.Routes)
+	table := recordedStartupTable(t, node, requested.table)
+	routes, err := kernel.New(*table, standInRuntime(node), mesh.Routes)
 	if err != nil {
 		t.Fatalf("the reconciler this node described was refused: %v", err)
 	}
@@ -191,6 +198,21 @@ func tryDaemon(t *testing.T, cfg *config.Config, host *recordedKernel) (*daemon,
 	stop := func() { end(nil) }
 	t.Cleanup(stop)
 	return &daemon{node: node, routes: routes, host: host, uplink: host.uplink, stop: stop, end: end}, nil
+}
+
+func recordedStartupTable(t *testing.T, node *Client, want *kernel.Table) *kernel.Table {
+	t.Helper()
+	table, err := node.StartupTable()
+	if err != nil {
+		t.Fatalf("could not read the recorded daemon's startup table: %v", err)
+	}
+	if table == nil {
+		t.Fatal("the recorded daemon loaded cap.table but has no startup table")
+	}
+	if table != want {
+		t.Fatal("the recorded daemon did not retain the table prepared for its mesh")
+	}
+	return table
 }
 
 // standInRuntime is node's KernelRuntime with no live sends, since a session
@@ -737,7 +759,7 @@ func loopSorted(sets ...[]netip.Prefix) []netip.Prefix {
 	})
 }
 
-// A file writing fallback = "none" starts on macOS, and its daemon writes a
+// With default = "auto" and fallback = "none", the daemon writes a
 // reject on lo0 at each of the switch's keys, both families though the
 // session that opens the capture is not live, which it reads back as holding,
 // and a hold at each overlay prefix in their shape. A failed mesh's stop
@@ -749,7 +771,10 @@ func TestKillSwitchOnTheRecordedHost(t *testing.T) {
 	host := recordedHost(t)
 	host.hold(recordedRoute{destination: anotherReject, index: host.loopback, gateway: netip.MustParseAddr("127.0.0.1"), reject: true})
 	left := loopSorted(switchKeys, []netip.Prefix{anotherReject})
-	d := startDaemonWith(t, "{fallback: none}", host)
+	d := startDaemonWith(t, "{default: auto, fallback: none}", host)
+	if mode := d.routes.Table().Mode(); mode == nil || mode.Fallback != kernel.FallbackNone {
+		t.Fatalf("first daemon started with exit mode %+v, want an active mode with fallback none", mode)
+	}
 	waitForKernel(t, "the rejects and the holds reach lo0", func() bool { return slices.Equal(host.loopRejects(), loopSorted(left, daemonOverlay)) })
 	waitForKernel(t, "the switch reads back", func() bool {
 		exit := d.routes.Stats().Exit
@@ -760,7 +785,10 @@ func TestKillSwitchOnTheRecordedHost(t *testing.T) {
 		t.Errorf("the failed mesh's stop left lo0's rejects at %v, want %v", got, left)
 	}
 
-	second := startDaemonWith(t, "{fallback: uplink}", host)
+	second := startDaemonWith(t, "{default: auto, fallback: uplink}", host)
+	if mode := second.routes.Table().Mode(); mode == nil || mode.Fallback != kernel.FallbackUplink {
+		t.Fatalf("second daemon started with exit mode %+v, want an active mode with fallback uplink", mode)
+	}
 	waitForKernel(t, "the daemon under \"uplink\" deletes the rejects and writes the holds", func() bool {
 		return slices.Equal(host.loopRejects(), loopSorted([]netip.Prefix{anotherReject}, daemonOverlay))
 	})
@@ -805,7 +833,8 @@ func TestNetmonCarriesTheHostsLinks(t *testing.T) {
 type daemonFile struct {
 	path, keyPath, trustPath string
 	port                     uint16
-	// exit is cap.exit's block where it is written, {} where empty
+	// exit is the cap.exit the file writes. Empty writes the automatic default
+	// without the kill switch, beside which a cover goes in as halves.
 	exit string
 }
 
@@ -821,12 +850,11 @@ func newDaemonFile(t *testing.T) *daemonFile {
 	return f
 }
 
-// write writes the file, with cap.exit in mode 2 where exit is true
 func (f *daemonFile) write(t *testing.T, exit bool) {
 	t.Helper()
 	mode := ""
 	if exit {
-		mode = "  exit: " + cmp.Or(f.exit, "{}") + "\n"
+		mode = "  exit: " + cmp.Or(f.exit, "{default: auto, fallback: uplink}") + "\n"
 	}
 	body := fmt.Sprintf(`node: example/laptop
 overlay:

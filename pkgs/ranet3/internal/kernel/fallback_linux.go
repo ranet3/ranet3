@@ -695,7 +695,7 @@ func ReadFallback() (FallbackDebug, error) {
 
 // readRefusal is err, behind ErrUnsupported where the kernel has no nf_tables
 func readRefusal(err error) error {
-	if withoutNFTables(err) {
+	if withoutNFTables(nftables.Dial, (*nftables.Conn).Generation) {
 		return fmt.Errorf("%w: %w", ErrUnsupported, err)
 	}
 	return err
@@ -733,15 +733,41 @@ func (p *netlinkPlatform) deleteFallback() error {
 		return errors.Join(err, p.unwatchFallback())
 	}
 	conn, err := p.watchFallback()
-	if err != nil {
-		return err
+	if err == nil {
+		_, err = p.fallbackHeld.WithdrawIf(conn, fallbackScope, refuseUnmarked)
 	}
-	_, err = p.fallbackHeld.WithdrawIf(conn, fallbackScope, refuseUnmarked)
 	if conflict, unmarked := errors.AsType[*switchConflict](err); unmarked {
 		p.switched.giveUp(conflict)
 		err = nil
 	}
-	return errors.Join(err, p.unwatchFallback())
+	return errors.Join(deleteFailure(err), p.unwatchFallback())
+}
+
+// deleteFailure is err, a delete's, as errNoNFTables where the kernel has no
+// nf_tables
+func deleteFailure(err error) error {
+	if err == nil || !withoutNFTables(nftables.Dial, (*nftables.Conn).Generation) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", errNoNFTables, err)
+}
+
+// withoutNFTables asks the kernel whether it has nf_tables, which no error of
+// a delete tells, since nf_tables answers dumps and transactions with EINVAL
+// too. Without a netfilter netlink for nf_tables to register with, the socket
+// is refused with EPROTONOSUPPORT (netlink_create in net/netlink/af_netlink.c).
+// Without nf_tables registered there, nfnetlink answers GETGEN with EINVAL
+// (nfnetlink_rcv_msg in net/netfilter/nfnetlink.c), which nf_tables itself
+// never does (nf_tables_getgen in net/netfilter/nf_tables_api.c). Any other
+// answer leaves it open and reads as a kernel with nf_tables.
+func withoutNFTables(dial func() (*nftables.Conn, error), generation func(*nftables.Conn) (uint32, error)) bool {
+	conn, err := dial()
+	if err != nil {
+		return errors.Is(err, unix.EPROTONOSUPPORT)
+	}
+	defer func() { _ = conn.Close() }()
+	_, err = generation(conn)
+	return errors.Is(err, unix.EINVAL)
 }
 
 // holdsFallback lists the table's chains through the watch's socket
@@ -781,7 +807,7 @@ func DeleteFallback(owner *SwitchOwner, proto uint8, _ []schema.Prefix) {
 		plat = nil
 	}
 	gone, err := owner.release(alone)
-	if err != nil && !withoutNFTables(err) {
+	if err = deleteFailure(err); err != nil && !errors.Is(err, errNoNFTables) {
 		warnFallbackLeft(tableForm, err)
 	}
 	if gone && plat != nil {

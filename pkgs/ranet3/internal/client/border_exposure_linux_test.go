@@ -148,7 +148,7 @@ func TestReloadRoutesNoDestinationTheNoneSetsHold(t *testing.T) {
 							}})
 							// a start reads the filter back, then hands the reconciler its table
 							trace.filter(filter.sets(c.config().Border()).None)
-							trace.table(*c.config().ReconcilerTable())
+							trace.table(*c.config().WrittenTable())
 							if trace.none != none(move[0]) || trace.armed != routed(move[0]) || trace.exposed != [2]bool{} {
 								t.Fatalf("the start holds none %v, routes %v and exposes %v, want %v, %v and neither", trace.none, trace.armed, trace.exposed, none(move[0]), routed(move[0]))
 							}

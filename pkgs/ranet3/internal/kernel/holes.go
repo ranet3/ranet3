@@ -90,7 +90,7 @@ type routeKey struct {
 //
 // A piece keeps every other field of its route, Cover among them, and gives
 // way to a route not cut, or a piece of a longer route, at its own key.
-func cutHoles(desired []Route, scoped func(Route) bool, endpoints []netip.Addr, table hostTable, overlay []schema.Prefix) ([]Route, []Hole) {
+func cutHoles(desired []Route, scoped func(Route) bool, endpoints []netip.Addr, table hostTable, overlay []schema.Prefix, displaced func(Route)) ([]Route, []Hole) {
 	parts := make([]part, len(desired))
 	for i, r := range desired {
 		parts[i] = part{route: r, of: r.Destination}
@@ -98,7 +98,7 @@ func cutHoles(desired []Route, scoped func(Route) bool, endpoints []netip.Addr, 
 	parts = splitParts(parts, scoped, func(p part) ([]netip.Prefix, bool) {
 		inside := table.overlaid(p.route, overlay)
 		return append(without(p.route.Destination, inside), inside...), len(inside) > 0
-	})
+	}, displaced)
 	var holes []Hole
 	at := make(map[netip.Prefix]int)
 	hole := func(of netip.Prefix) *Hole {
@@ -120,7 +120,7 @@ func cutHoles(desired []Route, scoped func(Route) bool, endpoints []netip.Addr, 
 	}
 	parts = splitParts(parts, scoped, func(p part) ([]netip.Prefix, bool) {
 		return without(p.route.Destination, hostPrefixes(p.around...)), len(p.around) > 0
-	})
+	}, displaced)
 	out := make([]Route, len(parts))
 	for i, p := range parts {
 		out[i] = p.route
@@ -140,7 +140,7 @@ func cutHoles(desired []Route, scoped func(Route) bool, endpoints []netip.Addr, 
 // splitParts is parts with each part pieces names pieces for in its place as
 // those pieces. A piece keeps every other field of its part, Cover among them,
 // and gives way to a part not cut, or a piece of a longer part, at its own key.
-func splitParts(parts []part, scoped func(Route) bool, pieces func(part) ([]netip.Prefix, bool)) []part {
+func splitParts(parts []part, scoped func(Route) bool, pieces func(part) ([]netip.Prefix, bool), displaced func(Route)) []part {
 	var out []part
 	var cuts []int
 	split := make(map[int][]netip.Prefix)
@@ -168,10 +168,14 @@ func splitParts(parts []part, scoped func(Route) bool, pieces func(part) ([]neti
 		for _, piece := range split[i] {
 			p := parts[i]
 			p.route.Destination = piece
-			if taken[key(p.route)] {
+			k := key(p.route)
+			if taken[k] {
+				if k.scoped && displaced != nil {
+					displaced(p.route)
+				}
 				continue
 			}
-			taken[key(p.route)] = true
+			taken[k] = true
 			out = append(out, p)
 		}
 	}

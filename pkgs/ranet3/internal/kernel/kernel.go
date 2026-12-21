@@ -125,14 +125,31 @@ func StopLeaves(cause error) (failure string, leaves bool) {
 // would report the opposite of what the kernel holds, and backing off would
 // stand down over something no retry can fix. The install is still attempted
 // on the next pass, because the route stays in the diff until it is there.
+// Retried with backoff are a route the exit in force needs (exitNeeds), since a
+// change of exit waits for it, a member of the cover, and a route skipped for
+// what the tun holds while the listings of the pass do not bear that out.
 var errRouteSkipped = errors.New("kernel: route was not installed")
 
-// Table is the cap.table capability, parsed straight out of the file: the
-// routing table this reconciler owns and everything it writes into it.
-// Writing the block turns the reconciler on, so a deployment configuring its
-// routes externally writes no cap.table and gets no reconciler. Every field is
-// checked by Validate, which the loader calls, and again by New and by
-// SetTable on a reload.
+type routeOmission uint8
+
+const (
+	omitBare routeOmission = iota + 1
+	omitNonlocal
+	omitEquivalent
+	omitConflict
+)
+
+func (routeOmission) Error() string { return errRouteSkipped.Error() }
+func (routeOmission) Unwrap() error { return errRouteSkipped }
+
+type routeInput struct {
+	bare    []Family
+	listed  bool
+	pending string
+}
+
+// Table holds the settings from cap.table, whose presence enables the
+// reconciler. The client supplies the effective exit separately with WithExit.
 type Table struct {
 	// ID is the routing table the reconciler owns. Zero uses DefaultTable.
 	ID schema.TableID `yaml:"id,omitempty" json:"id,omitempty" toml:"id,omitempty"`
@@ -155,38 +172,72 @@ type Table struct {
 	// Grace is how long a route that would carry this machine's own
 	// traffic, an announced default above all, stays installed after the last
 	// live session went away. Such a route is never installed before one has
-	// been live and comes back on the next one, so this only sets how long a
-	// node waits before falling back to its own uplink. Zero uses
-	// DefaultGrace.
+	// been live and comes back on the next one. Zero uses DefaultGrace.
 	Grace schema.Duration `yaml:"grace,omitempty" json:"grace,omitempty" toml:"grace,omitempty"`
 	// Sourced names the IPv6 destinations with a separate table id
 	Sourced *Sourced `yaml:"sourced,omitempty" json:"sourced,omitempty" toml:"sourced,omitempty"`
 
-	// mode is cap.exit, which the file writes beside cap.table and the
-	// reconciler runs with it, nil in mode off. It is unexported so the file
-	// never spells it under cap.table.
 	mode *ExitMode
-	// pathSource is the outer source cap.exit via's path is sent from, which
-	// the pass resolves each SID from as the dataplane does, invalid outside
-	// mode 3
-	pathSource netip.Addr
+	path exitPath
+	// decline keeps learned defaults out for direct egress and held exits.
+	decline bool
+	// change identifies the client's request even when the exit stays the same.
+	// Zero means the table is unstamped.
+	change uint64
 	// ownAnnounced is the accepted file's unsourced own announcements, less
 	// unroutable and egress-advertised prefixes, for sourced admission.
 	ownAnnounced []netip.Prefix
 }
 
-// WithMode is t running cap.exit's mode, mode off where m is nil
-func (t Table) WithMode(m *ExitMode) Table {
-	t.mode = nil
-	if m != nil {
-		mode := *m
-		t.mode = &mode
+type exitPath struct {
+	source netip.Addr
+	sids   []netip.Addr
+}
+
+// WithExit returns a copy of t with the client's complete exit selection.
+// The client validates the SIDs in packet order and supplies an outer source
+// only for a nonempty path. Policy lists must reach Validate as written.
+func (t Table) WithExit(mode *ExitMode, source netip.Addr, sids []netip.Addr, decline bool, change uint64) Table {
+	if mode != nil {
+		m := *mode
+		m.Forward = slices.Clone(m.Forward)
+		m.Inbound = slices.Clone(m.Inbound)
+		m.LAN = slices.Clone(m.LAN)
+		mode = &m
 	}
+	t.mode = mode
+	t.path = exitPath{source: source, sids: slices.Clone(sids)}
+	t.decline = decline
+	t.change = change
 	return t
 }
 
-// Mode is cap.exit as t runs it, nil in mode off
+// FirstForReload returns an unstamped table with the last requested exit
+// when the reload removes cap.exit or stops requesting the kill switch.
+func (t Table) FirstForReload(requested Table, removed bool) (first Table, delayed bool) {
+	if removed || requested.writesFallback() && !t.writesFallback() {
+		return t.WithExit(requested.mode, requested.path.source, requested.path.sids, requested.decline, 0), true
+	}
+	return t, false
+}
+
+// WithMode returns a copy of t with the given mode and the rest of the exit selection cleared.
+func (t Table) WithMode(m *ExitMode) Table {
+	return t.WithExit(m, netip.Addr{}, nil, false, 0)
+}
+
+// Mode returns the read-only exit policy, nil for off and none.
 func (t Table) Mode() *ExitMode { return t.mode }
+
+// WithExitChange stamps a copy of t while sharing the immutable selection.
+func (t Table) WithExitChange(change uint64) Table {
+	t.change = change
+	return t
+}
+
+// ExitChange identifies the client's request. Zero means unstamped.
+// A stamped table can reach the reconciler without being applied.
+func (t Table) ExitChange() uint64 { return t.change }
 
 // writesFallback is whether t's mode writes the kill switch
 func (t Table) writesFallback() bool { return t.mode != nil && t.mode.Refuses() }
@@ -272,7 +323,7 @@ type Runtime struct {
 	// beyond the LAN, and nil reads none
 	Resolvers func() ([]LinkResolver, error)
 	// Switch is this process's part in the kill switch, which a start whose
-	// file asks for one takes before it makes anything. Its opener closes it
+	// exit asks for one takes before it makes anything. Its opener closes it
 	// behind the reconciler's end. Nil has New open one of the reconciler's own.
 	Switch *SwitchOwner
 	// Selection is the underlay's selection, which darwin opens and linux and
@@ -402,8 +453,8 @@ func (t Table) Validate() error {
 // batch of changes on a channel of the reconciler's own, and one consistent
 // view per reconcile pass. Reconciling from snapshots rather than from an event
 // stream lets a missed wake-up, a restart and outside interference all converge
-// on the same state. Resolve answers a lookup as the dataplane makes it, which
-// mode 3 reads each SID of cap.exit via by.
+// on the same state. The reconciler calls Resolve for each SID from the
+// same outer source the dataplane uses for the selected path.
 type RouteSource interface {
 	Changes() <-chan struct{}
 	Snapshot() []sadr.Route[*netstack.Peer]
@@ -782,10 +833,9 @@ type Reconciler struct {
 	// memberless is the zero routes reported as a cover installing nothing of
 	// them, a window ending with each covering pass whose dump parsed
 	memberless warnOnce[Route]
-	// pathDown is the SID of cap.exit via the pass under way found unresolved,
-	// invalid while the path stands, and pathVerdict how the table answered it.
-	// pathReported is the path as the last pass reported it, so a change is
-	// reported once, nil outside mode 3
+	// pathDown is the first unresolved SID in the selected path, invalid
+	// while all resolve. pathVerdict is the answer for that SID.
+	// pathReported suppresses repeat events until the path state changes.
 	pathDown     netip.Addr
 	pathVerdict  string
 	pathReported *PathStatus
@@ -844,6 +894,14 @@ type Reconciler struct {
 	// ending guards failed, and its close publishes left
 	failed chan struct{}
 	left   error
+	// Under ending, a reservation is active (tableReserved) or parked on
+	// one change. Only an active reservation excludes a nonnil clearDone
+	// and can owe a retry. Under the client reload lock, the writer passes
+	// the duty to release to any pending worker, even with a reply outstanding.
+	tableReserved bool
+	parked        *accepted
+	retryClear    bool
+	clearDone     chan struct{}
 
 	// liveness holds back the routes that would carry this machine's own
 	// traffic until the mesh has proved it can carry them. Only the reconcile
@@ -870,7 +928,8 @@ type Reconciler struct {
 	owed atomic.Pointer[accepted]
 	// unstood records a switch failure only for an answerless change.
 	// A retry may find a newer change in next.
-	unstood error
+	unstood       error
+	unstoodChange uint64
 	// activeReload leaves the confirmed table visible during judgment.
 	// Rollback needs its kernel snapshot until verification succeeds.
 	activeReload     chan error
@@ -900,6 +959,8 @@ type Reconciler struct {
 	firstPassErr atomic.Pointer[error]
 	// inForce is the last confirmed table as another goroutine reads it.
 	inForce atomic.Pointer[Table]
+	// The route pass in stats can still roll back before the turn settles.
+	exitReports atomic.Pointer[exitSnapshot]
 	// reloaded says the pass under way follows a capability the loop took, and belongs to that goroutine
 	reloaded bool
 
@@ -927,8 +988,9 @@ type Reconciler struct {
 	// fallbackFault is why the switch did not read back as written at the
 	// last pass that asked for it, empty where it did, fallbackClear says a
 	// pass deleted the switch, or found none, since the last that asked for
-	// it, and switchAsked says the last pass that judged the mode asked for
-	// it. Each belongs to the pass's goroutine.
+	// it, and switchAsked says the table of the last pass that came as far as
+	// its route writes, or of a sourced pass's repair, asks for it. Each belongs
+	// to the pass's goroutine.
 	fallbackFault string
 	fallbackClear bool
 	switchAsked   bool
@@ -942,8 +1004,8 @@ type Reconciler struct {
 	// this one let its own go and claims none, so no line of this one calls it
 	// its own and no pass changes its rules, the pass's goroutine's
 	switchElsewhere bool
-	// sourcesLeft says a pass without cap.exit has found 5405 or 5435 beside
-	// rules of a switch it leaves alone, and leaves them too to its end
+	// sourcesLeft says a pass in mode off has found 5405 or 5435 beside rules
+	// of a switch it leaves alone, and leaves them too to its end
 	sourcesLeft bool
 	// fallbackDropped and fallbackBytes are the switch's drops as the last read that succeeded found them, zero once a pass deletes or rewrites its chains,
 	// and fallbackDropsRead says a read of this process has succeeded, the pass's goroutine's
@@ -998,7 +1060,7 @@ type Stats struct {
 	Lookups []Lookup
 	// Exit is cap.exit's mode as the last pass that judged it ran it, nil in mode off
 	Exit *ExitStatus
-	// Path is cap.exit via's path as this pass judged it, nil outside mode 3
+	// Path is the selected path as this pass judged it, nil without steering.
 	Path *PathStatus
 	// Held is the distinct overlay prefixes whose pair of down rules the last
 	// pass or withdrawal found in the kernel by its listing and its writes, 0
@@ -1021,7 +1083,19 @@ type Stats struct {
 
 // Stats reports the last route pass, and the zero value before the first one
 // has run. A caller that wants to tell those apart reads At.
+// The caller owns Path and its slices. Other referenced data is read-only.
 func (r *Reconciler) Stats() Stats {
+	s := r.publishedStats()
+	if s.Path != nil {
+		path := *s.Path
+		path.SIDs = slices.Clone(path.SIDs)
+		path.Installed = slices.Clone(path.Installed)
+		s.Path = &path
+	}
+	return s
+}
+
+func (r *Reconciler) publishedStats() Stats {
 	if s := r.stats.Load(); s != nil {
 		return *s
 	}
@@ -1031,12 +1105,12 @@ func (r *Reconciler) Stats() Stats {
 // CoverInstalled reports a member of the cover at destination among the
 // routes the last pass that listed them left installed
 func (r *Reconciler) CoverInstalled(destination netip.Prefix) bool {
-	return slices.Contains(r.Stats().Members, destination)
+	return slices.Contains(r.publishedStats().Members, destination)
 }
 
 // HoleAt reports the hole the last pass cut a piece at destination from
 func (r *Reconciler) HoleAt(destination netip.Prefix) (Hole, bool) {
-	for _, hole := range r.Stats().Holes {
+	for _, hole := range r.publishedStats().Holes {
 		if slices.Contains(hole.Pieces, destination) {
 			return hole, true
 		}
@@ -1048,7 +1122,7 @@ func (r *Reconciler) HoleAt(destination netip.Prefix) (Hole, bool) {
 // the host's, as row L6, holding destination
 func (r *Reconciler) BeneathAt(destination netip.Addr) (Beneath, bool) {
 	var best Beneath
-	for _, b := range r.Stats().Beneath {
+	for _, b := range r.publishedStats().Beneath {
 		if b.Route.Contains(destination) && (!best.Route.IsValid() || b.Route.Bits() > best.Route.Bits()) {
 			best = b
 		}
@@ -1096,9 +1170,8 @@ func newOn(t Table, rt Runtime, src RouteSource, open func(Table, Runtime) (plat
 	return newReconciler(t, rt, addresses, src, plat), nil
 }
 
-// refuseWithoutSessions refuses modes 2 and 3 with no session source
-// captureLiveness is the only thing that keeps the mode's default out of the kernel until the mesh has proved it can carry traffic, and with no source the reconciler allows capture from the first pass
-// so the mode would put this host's traffic in a tun nothing has ever answered on
+// Without a session source, an exit mode could capture this host's traffic
+// on the first pass, before the mesh has carried any.
 func refuseWithoutSessions(t Table, sessions func() int) error {
 	if t.Mode() != nil && sessions == nil {
 		return errors.New("kernel: cap.exit needs a session source, or the mode would take this host's traffic before the mesh has carried anything")
@@ -1119,14 +1192,8 @@ func resolveAddresses(t Table, announced []netip.Prefix) ([]netip.Prefix, error)
 	return addresses, nil
 }
 
-// Normalized is the capability as the reconciler runs it: every field the file
-// left out filled in with the default it stands for, and the addresses, which
-// are assigned to one device and read as a set, in one order. A reload
-// compares two capabilities through it rather than as they were written, so
-// neither a field written out as its own default nor a second order of the
-// addresses is a change. Leaving either out refuses a reload over nothing
-// where the field is the id or the proto, or where no reconciler runs to take
-// the block, and a restart drops every SA on the node.
+// Normalized applies defaults after validation. A reload ignores address
+// order but preserves the order of the SIDs in the selected path.
 func (t Table) Normalized() Table {
 	if t.ID == 0 {
 		t.ID = DefaultTable
@@ -1150,6 +1217,7 @@ func (t Table) Normalized() Table {
 		mode := t.mode.Normalized()
 		t.mode = &mode
 	}
+	t.path.sids = append([]netip.Addr(nil), t.path.sids...)
 	return t
 }
 
@@ -1189,6 +1257,7 @@ func newReconciler(t Table, rt Runtime, addresses []netip.Prefix, src RouteSourc
 	}
 	r.enabled.Store(true)
 	r.inForce.Store(&t)
+	r.exitReports.Store(&exitSnapshot{changed: make(chan struct{})})
 	r.use(plat)
 	if rt.Selection != nil {
 		rt.Selection.holdOverlay(rt.Overlay)
@@ -1374,6 +1443,7 @@ type accepted struct {
 	announced []netip.Prefix
 	addresses []netip.Prefix
 	done      chan error
+	final     bool
 	// first is the change this one, owed an answer, superseded in the queue
 	// while that one was owed none. The loop takes it ahead of this one, since
 	// the node already serves it. ending guards it.
@@ -1404,12 +1474,85 @@ func tableRestartError(setting string) error {
 	return fmt.Errorf("kernel: cap.table %s changed, restart to apply", setting)
 }
 
+// ReserveTable keeps a running pass from deleting the kill switch while
+// the reservation is active. Each offer still needs acceptance. Accepting
+// a change that needs a reply parks the reservation. Only the answer
+// still owed for that change can reactivate the reservation, on success
+// or when a refusal of the final table permits restoration.
+//
+// The client holds its reload lock to reserve and serialize all offers.
+// A nonnil release follows the reload and any restoration. Before
+// unlocking, pass it to the worker taking over or call it exactly once,
+// even on failure or with a reply outstanding. If wait is nonnil, unlock
+// before waiting and retry admission from the start.
+func (r *Reconciler) ReserveTable() (release func(), wait <-chan struct{}, err error) {
+	r.ending.Lock()
+	defer r.ending.Unlock()
+	if r.ended {
+		return nil, nil, ErrStopping
+	}
+	if r.clearDone != nil {
+		return nil, r.clearDone, nil
+	}
+	if r.tableReserved || r.parked != nil {
+		return nil, nil, fmt.Errorf("kernel: cap.table writer already holds a reservation")
+	}
+	r.tableReserved = true
+	released := false
+	release = func() {
+		r.ending.Lock()
+		defer r.ending.Unlock()
+		if released {
+			return
+		}
+		released = true
+		r.tableReserved = false
+		r.parked = nil
+		if r.retryClear && !r.ended {
+			r.wakeReload()
+		}
+		r.retryClear = false
+	}
+	return release, nil, nil
+}
+
 // SetTable owes one reply for an accepted change if, at handoff, the
 // offered table, the table in force or the table under judgment has a
 // sourced key. If neither the old nor the new table has a key at adoption,
 // a successful reply confirms adoption alone. It refuses a table that asks for
 // the kill switch where this process cannot come to manage it.
 func (r *Reconciler) SetTable(t Table, overlay []schema.Prefix, announced []netip.Prefix) (<-chan error, error) {
+	handed, err := r.prepareTable(t, overlay, announced)
+	if err != nil {
+		return nil, err
+	}
+	return r.acceptTable(handed)
+}
+
+// PrepareFinalTable checks the final table without handing it off, and has
+// this process manage the kill switch where the table asks for it, so what its
+// writer saves ahead of the handoff is not refused for another process's.
+// The writer and any continuation must keep the inputs immutable and
+// hold the same reservation throughout. Serialize preparation and handoff
+// under the client reload lock. Discard the offer or call the returned
+// function once, when the reservation is active.
+func (r *Reconciler) PrepareFinalTable(t Table, overlay []schema.Prefix, announced []netip.Prefix) (func() (<-chan error, error), error) {
+	handed, err := r.prepareTable(t, overlay, announced)
+	if err != nil {
+		return nil, err
+	}
+	handed.final = true
+	r.ending.Lock()
+	defer r.ending.Unlock()
+	if err := r.takeSwitchFor(handed.table); err != nil {
+		return nil, err
+	}
+	return func() (<-chan error, error) {
+		return r.acceptTable(handed)
+	}, nil
+}
+
+func (r *Reconciler) prepareTable(t Table, overlay []schema.Prefix, announced []netip.Prefix) (*accepted, error) {
 	if err := t.Validate(); err != nil {
 		return nil, err
 	}
@@ -1427,28 +1570,53 @@ func (r *Reconciler) SetTable(t Table, overlay []schema.Prefix, announced []neti
 	if err := t.refuseSourcedCapacity(r.rt.Network, announced); err != nil {
 		return nil, err
 	}
+	return &accepted{table: t, overlay: overlay, announced: announced, addresses: addresses}, nil
+}
+
+// takeSwitchFor has this process manage the kill switch where t asks for it.
+// The caller holds ending, under which letSwitchGo lets it go for no pass while
+// a reservation or a change in the queue still needs it.
+func (r *Reconciler) takeSwitchFor(t Table) error {
+	if manager, ok := r.sw.(switchManager); ok && t.writesFallback() {
+		return manager.takeSwitch(r.Table().writesFallback())
+	}
+	return nil
+}
+
+// The caller owns handed exclusively until publication. Discard it or
+// pass it to acceptTable once on the same reconciler with unchanged inputs.
+func (r *Reconciler) acceptTable(handed *accepted) (<-chan error, error) {
 	r.ending.Lock()
 	defer r.ending.Unlock()
 	if r.ended {
 		return nil, ErrStopping
 	}
-	var done chan error
-	if t.Sourced != nil || r.Table().Sourced != nil || r.judging {
+	needsReply := handed.table.Sourced != nil || r.Table().Sourced != nil || r.judging
+	if needsReply {
 		select {
 		case <-r.firstPass:
-			done = make(chan error, 1)
 		default:
 			return nil, fmt.Errorf("kernel: sourced reconciler has not finished starting")
 		}
 	}
-	// under ending, so no pass that asks for none lets the switch go between this and the handoff
-	if manager, ok := r.sw.(switchManager); ok && t.writesFallback() {
-		if err := manager.takeSwitch(r.Table().writesFallback()); err != nil {
-			return nil, err
-		}
+	if r.clearDone != nil {
+		return nil, fmt.Errorf("kernel: cannot accept cap.table during kill switch deletion")
 	}
-	handed := &accepted{table: t, overlay: overlay, announced: announced, addresses: addresses, done: done}
-	if done != nil {
+	if handed.final && !r.tableReserved {
+		return nil, fmt.Errorf("kernel: final cap.table requires an active writer reservation")
+	}
+	if err := r.takeSwitchFor(handed.table); err != nil {
+		return nil, err
+	}
+	var done chan error
+	if needsReply {
+		done = make(chan error, 1)
+		handed.done = done
+		if r.tableReserved {
+			r.tableReserved = false
+			r.parked = handed
+			r.retryClear = false
+		}
 		r.owed.Store(handed)
 	} else {
 		r.owed.Store(nil)
@@ -1505,7 +1673,8 @@ func (r *Reconciler) NetworkChanged(change NetworkChange) {
 	}
 }
 
-// SegmentsChanged wakes mode 3 after its local SID table is replaced
+// SegmentsChanged wakes the reconciler after a local SID table change
+// that may affect the selected path.
 func (r *Reconciler) SegmentsChanged() {
 	if !r.Table().steers() {
 		return
@@ -1542,7 +1711,7 @@ func (r *Reconciler) adopt() bool {
 	if next == nil {
 		return false
 	}
-	r.unstood = nil
+	r.unstood, r.unstoodChange = nil, 0
 	if next.done != nil {
 		if !next.outcome.CompareAndSwap(tableHanded, tableTaken) {
 			r.notTaken(next, ErrTableLeft)
@@ -1597,7 +1766,7 @@ func (r *Reconciler) adopt() bool {
 		} else if preflightErr = remove.preflightSourcedRemoval(); preflightErr == nil {
 			preflightErr = remove.removeSourcedKey(r)
 			if preflightErr != nil {
-				preflightErr = r.restoreSourcedReload(preflightErr)
+				_, preflightErr = r.restoreSourcedReload(preflightErr)
 			}
 		}
 	}
@@ -1613,7 +1782,7 @@ func (r *Reconciler) adopt() bool {
 	// is queued behind this one either, since only linux takes a key.
 	if err := r.standSwitch(next.table); err != nil {
 		if !r.notTaken(next, err) {
-			r.unstood = err
+			r.unstood, r.unstoodChange = err, next.table.change
 			r.next.CompareAndSwap(nil, next)
 			slog.Warn("kernel keeps the cap.table in force until the kill switch of the reloaded one stands", "err", err)
 		}
@@ -1660,9 +1829,7 @@ func (r *Reconciler) standSwitch(next Table) error {
 	if _, err := r.plat.Routes(); err != nil {
 		return fmt.Errorf("list routes ahead of the kill switch: %w", err)
 	}
-	// a pass that no longer asks for the switch deletes what this writes
-	r.fallbackClear = false
-	if err := stager.stageFallback(); err != nil {
+	if err := r.stageRejects(stager); err != nil {
 		return fmt.Errorf("write the kill switch: %w", err)
 	}
 	routes, err := r.plat.Routes()
@@ -1673,6 +1840,13 @@ func (r *Reconciler) standSwitch(next Table) error {
 		return fmt.Errorf("the kill switch read back holds neither a reject nor a route of ours at %v", open)
 	}
 	return nil
+}
+
+// stageRejects writes the switch through stager. A stage that fails can leave
+// rejects as well, so the next clear or withdrawal has them to delete.
+func (r *Reconciler) stageRejects(stager fallbackStager) error {
+	r.fallbackClear = false
+	return stager.stageFallback()
 }
 
 // unguarded is each of keys at which no unscoped route of routes, the
@@ -1693,7 +1867,14 @@ func (r *Reconciler) judged() {
 // answerTable must retire its own target before replying and leave any
 // newer withdrawal target in place.
 func (r *Reconciler) answerTable(change *accepted, err error) {
-	r.owed.CompareAndSwap(change, nil)
+	// A failed pass can still require restoration after withdrawal wins.
+	rearm := err == nil || change.final && !errors.Is(err, ErrStopping) && !errors.Is(err, ErrTableLeft)
+	r.ending.Lock()
+	if r.owed.CompareAndSwap(change, nil) && rearm && r.parked == change && !r.ended {
+		r.parked = nil
+		r.tableReserved = true
+	}
+	r.ending.Unlock()
 	change.done <- err
 }
 
@@ -1723,6 +1904,18 @@ func (r *Reconciler) restoreReload() {
 	r.reloadPrevious = nil
 }
 
+func passNeedsRetry(report ExitReport) bool {
+	if report.RouteError != "" || report.RuleError != "" || report.SwitchError != "" || report.OtherError != "" {
+		return true
+	}
+	return !report.Stopped && (passIncomplete(report) ||
+		report.AskedKnown && report.Asked && report.Switch != ExitSwitchHolding && report.Switch != ExitSwitchPassing)
+}
+
+func passIncomplete(report ExitReport) bool {
+	return !report.Judged || !report.RoutesJudged || !report.RulesJudged || report.RoutePending != ""
+}
+
 // Run reconciles until ctx is canceled, then withdraws everything this
 // reconciler installed, as withdraw gives for ctx's cause, leaving the down set
 // unless DropHold stopped it, and closes its netlink sockets. It is called once.
@@ -1743,6 +1936,13 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	defer ticker.Stop()
 	retry := NewRetryTimer()
 	defer retry.Stop()
+	retryPass := func(report ExitReport) {
+		if passNeedsRetry(report) {
+			retry.Failed(r.table.Reconcile.Duration())
+		} else {
+			retry.Passed()
+		}
+	}
 	// Nothing else wakes at the moment the capture grace expires: the mesh has
 	// stopped changing, which is why the grace is running at all. Without this
 	// the machine's own traffic stays in a dead tun until the periodic sweep.
@@ -1773,8 +1973,10 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	r.trigger = "start"
 	var replied *enabling
 	for ctx.Err() == nil {
+		var report ExitReport
 		var firstErr error
 		reconciled := false
+		retryAfterReload := false
 		switch {
 		case !r.enabled.Load():
 			// Even while stopped, the down set can change on reload or need repair
@@ -1809,13 +2011,18 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				}
 				r.stopped = true
 			}
+			report = ExitReport{Stopped: true, OtherError: exitFailure(err)}
 		default:
 			reconciled = true
-			if err := r.reconcile(); err != nil {
-				firstErr = err
-				slog.Warn("kernel reconcile failed, retrying", "err", err, "retry_in", retry.Failed(r.table.Reconcile.Duration()))
+			report, firstErr = r.reconcileTurn()
+			if firstErr != nil {
+				slog.Warn("kernel reconcile failed, retrying", "err", firstErr, "retry_in", retry.Failed(r.table.Reconcile.Duration()))
 			} else {
-				retry.Passed()
+				// Incomplete work survives withdrawal, but only the settled switch counts.
+				retryAfterReload = r.activeReload != nil && !passIncomplete(report)
+				if !retryAfterReload {
+					retryPass(report)
+				}
 				if r.stopped {
 					r.stopped = false
 					slog.Info("kernel reconciler started again", "where", r.Where())
@@ -1846,23 +2053,22 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			replied = nil
 		}
 		if r.activeReload != nil {
+			var disarmErr error
 			// Withdrawal can still win after a successful pass.
 			if firstErr == nil && !r.judgedReload.outcome.CompareAndSwap(tableTaken, tableConfirmed) {
 				firstErr = ErrTableLeft
 				// Only the withdrawn table's key names every pair this pass
 				// may have armed.
 				if disarm, ok := r.plat.(interface{ disarmSourcedPeers(*Reconciler) error }); ok && r.table.Sourced != nil {
-					if err := disarm.disarmSourcedPeers(r); err != nil {
-						firstErr = errors.Join(firstErr, err)
+					if disarmErr = disarm.disarmSourcedPeers(r); disarmErr != nil {
+						firstErr = errors.Join(firstErr, disarmErr)
 					}
 				}
 			}
 			if firstErr != nil {
-				firstErr = r.restoreSourcedReload(firstErr)
+				report, firstErr = r.restoreSourcedReload(firstErr)
+				report.OtherError = appendFailure(report.OtherError, disarmErr)
 				ticker.Reset(r.table.Reconcile.Duration())
-				if retry.backoff != 0 {
-					retry.Reset(min(retry.backoff, r.table.Reconcile.Duration()))
-				}
 			} else {
 				r.reloadPrevious = nil
 				r.reloadState = nil
@@ -1880,9 +2086,25 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			r.judged()
 			r.answerTable(r.judgedReload, firstErr)
 			r.activeReload, r.judgedReload = nil, nil
+			// The reply can reactivate a reservation or let the caller offer another table.
+			r.settleSwitch(&report)
+			if firstErr != nil && !retryAfterReload && retry.backoff != 0 {
+				retry.Reset(min(retry.backoff, r.table.Reconcile.Duration()))
+			} else if firstErr != nil || retryAfterReload {
+				retryPass(report)
+			}
 		}
 		r.letSwitchGo()
 
+		if report.Switch == "" {
+			report.Switch = ExitSwitchNotAttempted
+		}
+		report.Change = r.table.change
+		if r.unstoodChange != 0 {
+			report.Blocked = r.unstoodChange
+			report.AdoptionError = exitFailure(r.unstood)
+		}
+		r.publishExit(report)
 		select {
 		case <-ctx.Done():
 		case <-ticker.C:
@@ -2006,15 +2228,74 @@ func (r *Reconciler) settle(ctx context.Context, changed, notify <-chan struct{}
 	}
 }
 
-// reconcile brings the kernel to one snapshot. Ordinary steps collect their
-// errors independently after sourced protection is installed, and a sourced
-// failure still repairs the kill switch, its chains with its rules.
-//
-// The pass is recorded here rather than inside applyRoutes, so that what a
-// diagnostic reports is the error Run logged rather than part of it: a
-// node whose rules fail on every pass would otherwise answer `ranet3 status`
-// with a clean route count and no error at all.
-func (r *Reconciler) reconcile() (err error) {
+func appendFailure(text string, failure error) string {
+	if failure == nil {
+		return text
+	}
+	if text == "" {
+		return exitFailure(failure)
+	}
+	return text + "\n" + exitFailure(failure)
+}
+
+func requestedSwitch(status *FallbackStatus, err error) (ExitSwitch, string) {
+	failure := exitFailure(err)
+	if status == nil {
+		return ExitSwitchNotAttempted, failure
+	}
+	switch status.State {
+	case FallbackHolding:
+		return ExitSwitchHolding, failure
+	case FallbackPassing:
+		return ExitSwitchPassing, failure
+	case FallbackNotHolding:
+		if err == nil {
+			failure = strings.Clone(status.Fault)
+		}
+		return ExitSwitchNotHolding, failure
+	}
+	return ExitSwitchNotAttempted, failure
+}
+
+// A tentative pass can still lose to withdrawal after observation and cleanup.
+func (r *Reconciler) reconcileTurn() (ExitReport, error) {
+	report, err := r.reconcilePass()
+	if r.activeReload == nil {
+		r.settleSwitch(&report)
+	}
+	return report, err
+}
+
+func (r *Reconciler) settleSwitch(report *ExitReport) {
+	// Reject routes already have a result from before the route split.
+	if !report.AskedKnown || report.Asked || r.sw == nil || report.Switch != "" {
+		return
+	}
+	// A pass that came to no rule keeps the chains beside one that stands, since without them no later start knows that rule for this
+	// version's and it stays.
+	if !report.RulesJudged && r.mayLeaveSwitchRules() {
+		return
+	}
+	report.Switch, report.SwitchError = r.guardedClear()
+
+	// With no mode an early error can leave the last judged exit in Stats.
+	// Even a failed deletion can remove the switch. Update only a fresh copy.
+	if r.exitStatus != nil && r.exitStatus.Fallback != nil &&
+		(report.Switch == ExitSwitchDeleted || report.Switch == ExitSwitchDeletionFailed) {
+		exit := *r.exitStatus
+		exit.Fallback = nil
+		r.exitStatus = &exit
+		stats := *r.stats.Load()
+		stats.Exit = &exit
+		r.stats.Store(&stats)
+	}
+}
+
+// reconcilePass brings the kernel to one snapshot. Only the normal pass can
+// establish the switch request, even where a pass that ended early mends the
+// switch, its chains with its rules.
+// The recorded error must match the one Run logs, including cleanup failures.
+func (r *Reconciler) reconcilePass() (report ExitReport, err error) {
 	started := time.Now()
 	r.switchNamed, r.rulesNamed = false, false
 	r.forgetSourced()
@@ -2031,7 +2312,9 @@ func (r *Reconciler) reconcile() (err error) {
 	defer func() {
 		if err != nil && r.table.Sourced != nil {
 			if disarm, ok := r.plat.(interface{ disarmSourcedPeers(*Reconciler) error }); ok {
-				err = errors.Join(err, disarm.disarmSourcedPeers(r))
+				disarmErr := disarm.disarmSourcedPeers(r)
+				report.OtherError = appendFailure(report.OtherError, disarmErr)
+				err = errors.Join(err, disarmErr)
 			}
 		}
 		// the sourced part may have ended the pass ahead of the switch, which its table may ask for or have to take away, and a pass under
@@ -2039,12 +2322,17 @@ func (r *Reconciler) reconcile() (err error) {
 		// that asks for no switch leaves the switch to the table it goes back to
 		sourced := r.table.Sourced != nil || r.sourcedCleanup != nil
 		if err != nil && !fallbackAttempted && (r.refuses() || r.reloadPrevious == nil) && (sourced || r.refuses() && r.rules != nil) {
-			err = errors.Join(err, r.mendSwitch(rules, snapshot, network))
+			err = errors.Join(err, r.mendSwitch(&report, rules, snapshot, network))
+		}
+		// A table that can never ask for the switch makes the request known even
+		// where the pass failed before judgment.
+		if !r.table.writesFallback() {
+			report.AskedKnown = true
 		}
 		r.recordPass(err, time.Since(started))
 	}()
 	if err := r.cleanupSourcedKey(); err != nil {
-		return err
+		return ExitReport{OtherError: exitFailure(err)}, err
 	}
 	if r.table.Sourced != nil && r.trigger == "enable" {
 		preflight, ok := r.plat.(interface {
@@ -2052,13 +2340,13 @@ func (r *Reconciler) reconcile() (err error) {
 		})
 		if !ok {
 			err := fmt.Errorf("kernel: sourced occupancy preflight is unavailable on %s", r.Where())
-			return err
+			return ExitReport{OtherError: exitFailure(err)}, err
 		}
 		if err := preflight.preflightSourcedOccupancy(r.table, r.rt.Interface); err != nil {
-			return err
+			return ExitReport{OtherError: exitFailure(err)}, err
 		}
 		if err := r.table.refuseSourcedCapacity(r.rt.Network, r.rt.Announced); err != nil {
-			return err
+			return ExitReport{OtherError: exitFailure(err)}, err
 		}
 	}
 	// Sampled once for the whole pass, before any of the steps: a route
@@ -2074,10 +2362,10 @@ func (r *Reconciler) reconcile() (err error) {
 		})
 		if !ok {
 			err := fmt.Errorf("kernel: sourced protection is unavailable on %s", r.Where())
-			return err
+			return ExitReport{OtherError: exitFailure(err)}, err
 		}
 		if err := stand.standSourced(r, network); err != nil {
-			return err
+			return ExitReport{OtherError: exitFailure(err)}, err
 		}
 	}
 	// ahead of the address and route writes, and whether the address listing fails or not
@@ -2085,8 +2373,16 @@ func (r *Reconciler) reconcile() (err error) {
 	// under fallback = "none" a pass that cannot list the rules puts the refusing ones in all the same, ahead of those writes
 	r.refuseBlind(rules)
 	held, listed, addressErr := r.applyAddresses()
-	if !listed && addressErr == nil && r.snapshotReadsTun(snapshot) {
-		held, listed = r.listTun()
+	report.OtherError = appendFailure(exitFailure(switchErr), addressErr)
+	missingTun := false
+	if !listed {
+		_, covering := r.plat.(coverer)
+		// Only a route in the snapshot can trigger another read, even on a covering platform.
+		readsTun := (addressErr == nil || !covering) && r.snapshotReadsTun(snapshot)
+		if addressErr == nil && readsTun {
+			held, listed = r.listTun()
+		}
+		missingTun = !listed && (covering || readsTun)
 	}
 	// a pass that cannot list the tun keeps the last listing's, as the cover's families stand
 	if listed {
@@ -2095,6 +2391,7 @@ func (r *Reconciler) reconcile() (err error) {
 	// modes 2 and 3 cannot tell which families the tun holds an overlay address of without the listing, so the last pass's mode stands
 	// the address step's error has the pass retried
 	judged := r.table.Mode() == nil || listed
+	report.Judged = judged
 	exit, status := exitView{}, r.exitStatus
 	if judged {
 		exit, status = r.exitPass(held, snapshot, network)
@@ -2112,35 +2409,32 @@ func (r *Reconciler) reconcile() (err error) {
 		})
 		if !ok {
 			err := fmt.Errorf("kernel: sourced admission withdrawal is unavailable on %s", r.Where())
-			return err
+			report.OtherError = appendFailure(report.OtherError, err)
+			return report, err
 		}
 		if err := retire.retireSourced(r, sourcedDesired, rules != nil && (rules.staging || slices.ContainsFunc(rules.rules, isDownRule))); err != nil {
-			return err
+			report.OtherError = appendFailure(report.OtherError, err)
+			return report, err
 		}
 	}
 	if exit.fallback {
 		exit.own = thrown(desired)
 	}
-	// the switch goes before the routes where the pass no longer asks for it
-	// and after them where it does, but for the rejects applyRoutes writes at
-	// the keys its listing finds free ahead of its own writes, so on darwin
-	// the rejects and the routes out of the tun never contend for a key (see
-	// splitAtKeys)
 	sets, asked := r.fallbackFor(exit, own)
 	var fallback *FallbackStatus
 	var fallbackErr error
 	if judged {
-		r.switchAsked = asked
+		report.AskedKnown, report.Asked = true, asked
 	}
+	// A pass that judges no mode writes routes too, and without the table's own
+	// request they would leave a key of the switch open or a reject behind.
+	r.switchAsked = r.table.writesFallback()
 	if judged && !asked {
+		// A later failure must not reopen repair on a different snapshot.
 		fallbackAttempted = true
-		// to a later start a rule of the switch without its chains is nobody's, so the chains stay while the rules do not list
-		if rules == nil || !rules.broken {
-			fallback, fallbackErr = r.applyFallback(sets, asked)
-		}
-		if manager, ok := r.sw.(switchManager); ok && rules != nil && !manager.managesSwitch() {
-			// a delete that finds the switch without its mark since the claim leaves it, and its rules, listed behind that claim, stay with it
-			rules.rules = slices.DeleteFunc(rules.rules, isSwitchRule)
+		// splitKeys needs to know whether rejects can still occupy route keys.
+		if r.activeReload == nil && r.switchForm().keys != nil {
+			report.Switch, report.SwitchError = r.guardedClear()
 		}
 	}
 	// on linux the refusal must stand before a pass can remove a capturing default. A staged pass needs no such order: no rule it
@@ -2167,7 +2461,7 @@ func (r *Reconciler) reconcile() (err error) {
 	canWriteRoutes := judged || !r.refuses() || r.rules == nil || r.switchForm().keys != nil
 	if protect {
 		fallbackAttempted = true
-		fallback, fallbackErr = r.standFallback(sets, asked)
+		fallback, fallbackErr = r.standFallback(sets)
 		canWriteRoutes = fallbackErr == nil && fallback != nil && fallback.chained
 		if canWriteRoutes {
 			ruleSet := r.changeable(rules, derivedRules(r.table.ID, r.rt.Overlay, own, exit))
@@ -2183,10 +2477,19 @@ func (r *Reconciler) reconcile() (err error) {
 	}
 	var routesErr error
 	if canWriteRoutes {
-		routesErr = r.applyRoutes(desired, r.coverFamilies(status), r.bare, rules)
+		input := routeInput{bare: r.bare, listed: listed}
+		report.RoutesJudged, routesErr = r.applyRoutes(desired, r.coverFamilies(status), &input, rules)
+		report.RoutePending = input.pending
+		if missingTun {
+			report.RoutesJudged = false
+			if report.RoutePending == "" {
+				report.RoutePending = "tun addresses were not listed"
+			}
+		}
 	} else {
 		routesErr = errors.New("kernel: leave routes unchanged until exit refusal is installed")
 	}
+	report.RouteError = exitFailure(routesErr)
 	// a pass whose listing failed wrote nothing and tells the record the last pass
 	// or withdrawal that listed the routes left.
 	if sink, ok := r.src.(InstalledSink); ok {
@@ -2199,7 +2502,7 @@ func (r *Reconciler) reconcile() (err error) {
 	if judged && asked {
 		if !protect {
 			fallbackAttempted = true
-			fallback, fallbackErr = r.standFallback(sets, asked)
+			fallback, fallbackErr = r.standFallback(sets)
 		}
 		r.wordFallback(fallback)
 	}
@@ -2207,10 +2510,13 @@ func (r *Reconciler) reconcile() (err error) {
 		r.exitStatus.Fallback = fallback
 	}
 	exit.unheld = fallback == nil || !fallback.chained
-	rulesErr := r.applyRules(rules, own, exit, judged)
+	var rulesErr error
+	report.RulesJudged, rulesErr = r.applyRules(rules, own, exit, judged)
+	report.RuleError = exitFailure(rulesErr)
 	if judged && asked {
 		r.wordRules(fallback, rules, own, exit)
 		r.reportFallbackState(fallback)
+		report.Switch, report.SwitchError = requestedSwitch(fallback, fallbackErr)
 	}
 	err = errors.Join(switchErr, addressErr, routesErr, rulesErr, fallbackErr)
 	if err == nil && r.table.Sourced != nil {
@@ -2222,6 +2528,7 @@ func (r *Reconciler) reconcile() (err error) {
 		})
 		if !ok {
 			err = fmt.Errorf("kernel: sourced mirror is unavailable on %s", r.Where())
+			report.OtherError = exitFailure(err)
 		} else {
 			err = mirror.mirrorSourced(r, sourcedDesired)
 			// An earlier disarm may have failed. Until the check for stranded
@@ -2244,17 +2551,19 @@ func (r *Reconciler) reconcile() (err error) {
 					r.holdOwed = kept
 				}
 			}
+			report.OtherError = appendFailure(exitFailure(unverified), err)
 			err = errors.Join(unverified, err)
 		}
 	}
 	// a pass missing a rule or a hold would find its own fault, which err reports
 	if err == nil {
 		err = r.lookUp(network)
+		if err == nil {
+			err = r.observeSourced(sourcedDesired)
+		}
+		report.OtherError = exitFailure(err)
 	}
-	if err == nil {
-		err = r.observeSourced(sourcedDesired)
-	}
-	return err
+	return report, err
 }
 
 // observeSourced publishes a read-back answer, or lets the failed pass publish
@@ -2385,9 +2694,10 @@ func (r *Reconciler) audit() {
 // entry's listing failed. Where the view holds a down rule a stop left,
 // applyRulesDown stages and releases. A pass that cannot judge the mode
 // writes no rule here and reports what the view shows.
-func (r *Reconciler) applyRules(v *ruleView, own []netip.Prefix, exit exitView, judged bool) error {
+func (r *Reconciler) applyRules(v *ruleView, own []netip.Prefix, exit exitView, judged bool) (bool, error) {
 	if v == nil {
-		return nil
+		_, supportsRules := r.plat.(ruler)
+		return r.plat != nil && !supportsRules && r.rules == nil, nil
 	}
 	// broken with no write failed: the entry's listing failed and nothing was written since
 	if v.broken && !v.failed {
@@ -2402,25 +2712,37 @@ func (r *Reconciler) applyRules(v *ruleView, own []netip.Prefix, exit exitView, 
 			last = r.ownRules(*set)
 		}
 		r.reportRules(v, last)
-		return v.take()
+		return false, v.take()
 	}
 	derived := derivedRules(r.table.ID, r.rt.Overlay, own, exit)
 	r.derived.Store(&derived)
 	ruleSet := r.changeable(v, derived)
+	evaluated := true
 	if slices.ContainsFunc(v.rules, isDownRule) {
-		r.applyRulesDown(v, ruleSet)
+		evaluated = r.applyRulesDown(v, ruleSet)
 	} else {
 		r.converge(v, ruleSet)
 	}
-	return r.leaveRules(v, ruleSet)
+	evaluated = evaluated && !v.broken
+	if evaluated && len(v.errs) == 0 {
+		// Only down rules survive a clean prune outside ruleSet. releaseRules checks its reread for extras.
+		evaluated = !slices.ContainsFunc(v.rules, isDownRule)
+	}
+	return evaluated, r.leaveRules(v, ruleSet)
 }
 
 // applyRoutes removes before it installs, so a changed non-key attribute does
 // not collide with the old route under the exclusive-install policy. While the
 // pass asks for the switch, the rejects at the keys the listing finds free go
 // in first and a route of ours at a key of the switch's leaves last.
-func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family, rules *ruleView) error {
+// The first result reports whether the pass evaluated every required change, even if a write failed.
+func (r *Reconciler) applyRoutes(desired []Route, families []Family, input *routeInput, rules *ruleView) (bool, error) {
 	r.wanted = desired
+	var addressless []Family
+	if input != nil {
+		addressless = input.bare
+		input.pending = ""
+	}
 	// read once, so the scope of every route of the pass and its holes answer
 	// from one generation
 	var hosts hostTable
@@ -2433,9 +2755,22 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 	}
 	actual, err := r.plat.Routes()
 	if err != nil {
-		return fmt.Errorf("list routes: %w", err)
+		return false, fmt.Errorf("list routes: %w", err)
 	}
 	r.routesListed = true
+	evaluated := true
+	pending := func(reason string) {
+		evaluated = false
+		if input != nil && input.pending == "" {
+			input.pending = reason
+		}
+	}
+	if cover != nil && input != nil && !input.listed {
+		pending("tun addresses were not listed")
+	}
+	if hosts.unknown {
+		pending("host route selection is unknown")
+	}
 	// the listing read whether each add answered with an error landed
 	r.unanswered = nil
 	// an unsourced default carried them whatever address it named
@@ -2465,11 +2800,17 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 			unheld[route] = true
 		}
 	}
-	unmet := func(route Route) bool { return apart(route) || unheld[route] }
 	endpoints := r.endpoints()
 	// The halves go in after withheld has judged the whole members (see
 	// cutAround)
 	keys, rejected := r.splitKeys(desired)
+	bare := desired
+	displaced := map[Route]bool{}
+	recordPiece := func(piece Route) {
+		if piece.Cover || r.exitNeeds(piece, bare, rejected) {
+			displaced[piece] = true
+		}
+	}
 	// The splits and the cut are the last steps that make a route at one
 	// address, a half of a /31 or /127 overlay key or a piece at one address
 	// the tun holds among them, so each list they make leaves a route at such
@@ -2479,14 +2820,14 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 	// route is a host route.
 	cut := func(routes []Route) ([]Route, []Hole) {
 		pieces, holes := cutAround(routes, keys, rejected, r.keyer, scoped, hosts, func(routes []Route) ([]Route, []Hole) {
-			return cutHoles(routes, scoped, endpoints, hosts, r.rt.Overlay)
-		})
+			return cutHoles(routes, scoped, endpoints, hosts, r.rt.Overlay, recordPiece)
+		}, recordPiece)
 		for i := range holes {
 			holes[i].Pieces = slices.DeleteFunc(holes[i].Pieces, func(piece netip.Prefix) bool { return r.atOwnAddress(Route{Destination: piece}) })
 		}
 		return slices.DeleteFunc(pieces, r.atOwnAddress), holes
 	}
-	bare := desired
+	unmet := func(route Route) bool { return apart(route) || unheld[route] }
 	// After the capture grace check, which judges the zero route whole: a
 	// member holds no zero address, and CapturesTheMachine counts one by its
 	// length outside the overlay alone, which would pass the rest while that
@@ -2556,11 +2897,11 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 	// one of its keys to the host's routes: the rejects at the keys the
 	// listing found free go in ahead of every route write, and a route of ours
 	// at a key leaves after the adds, its halves holding its destinations until
-	// the reject takes the key (applyFallback). withheld judges it gone, as it
+	// the reject takes the key (standFallback). withheld judges it gone, as it
 	// leaves in this pass.
 	var open []netip.Prefix
 	if stager, ok := r.sw.(fallbackStager); ok && r.switchAsked {
-		if err := stager.stageFallback(); err != nil {
+		if err := r.stageRejects(stager); err != nil {
 			errs = append(errs, fmt.Errorf("write the kill switch ahead of the routes: %w", err))
 		}
 		open = unguarded(stager.unrejected(), actual)
@@ -2594,7 +2935,12 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 	}
 	var late []Route
 	for _, route := range del {
-		if holdBack(route, true) || exposes(route) {
+		if holdBack(route, true) {
+			evaluated = false
+			continue
+		}
+		if exposes(route) {
+			pending("route deletion would expose an unguarded switch key")
 			continue
 		}
 		if r.switchAsked && !route.Scoped && slices.Contains(rejected, route.Destination) {
@@ -2610,6 +2956,62 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 		}
 	}
 	heldRoutes := func() []Route { return slices.Collect(maps.Keys(held)) }
+	sample, _ := r.plat.(interface{ sampledAddrs() ([]netip.Prefix, bool) })
+	var bareCredit []Family
+	nonlocal := map[netip.Prefix]bool{}
+	hasFamily := func(addresses []netip.Prefix, family Family) bool {
+		return slices.ContainsFunc(addresses, func(address netip.Prefix) bool {
+			return familyOf(address.Addr()) == family
+		})
+	}
+	omissionReason := func(route Route, err error) string {
+		cause, _ := err.(routeOmission)
+		if route.Cover && cause != 0 {
+			return "a required cover member was skipped"
+		}
+		switch cause {
+		case omitBare, omitNonlocal, omitEquivalent:
+			if input == nil || !input.listed {
+				return "tun addresses were not listed"
+			}
+		default:
+			if !route.Cover && !r.exitNeeds(route, bare, rejected) {
+				return ""
+			}
+			return "another route holds the key " + route.Destination.String()
+		}
+		switch cause {
+		case omitBare:
+			family := familyOf(route.Destination.Addr())
+			if sample == nil || !slices.Contains(addressless, family) {
+				return "bare family evidence is unavailable"
+			}
+			if !slices.Contains(bareCredit, family) {
+				if hasFamily(r.tun, family) {
+					return "the tun holds an address in a family marked bare"
+				}
+				if hasFamily(r.addresses, family) {
+					return "a requested tun address is missing from a bare family"
+				}
+				bareCredit = append(bareCredit, family)
+			}
+		case omitNonlocal:
+			if !route.Source.IsValid() {
+				return "the skipped route has no source prefix"
+			}
+			inside := func(address netip.Prefix) bool { return route.Source.Contains(address.Addr()) }
+			if slices.ContainsFunc(r.tun, inside) {
+				return "a listed tun address falls inside the skipped source prefix"
+			}
+			if slices.ContainsFunc(r.addresses, inside) {
+				return "a requested tun address is missing from the skipped source prefix"
+			}
+			if scoped(route) {
+				nonlocal[route.Destination] = true
+			}
+		}
+		return ""
+	}
 	for i := 0; i < len(add); i++ {
 		route := add[i]
 		if route.Cover && withheld(route.Destination, heldRoutes(), apart) {
@@ -2617,10 +3019,12 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 			continue
 		}
 		if route.Cover && broken[familyOf(route.Destination.Addr())] {
+			pending("route cover is incomplete")
 			skipped++
 			continue
 		}
 		if holdBack(route, false) {
+			evaluated = false
 			continue
 		}
 		err := r.plat.AddRoute(route)
@@ -2628,6 +3032,11 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 			added++
 			held[route] = true
 		} else if errors.Is(err, errRouteSkipped) {
+			if evaluated {
+				if reason := omissionReason(route, err); reason != "" {
+					pending(reason)
+				}
+			}
 			skipped++
 			if r.refused.mark(route) {
 				r.refusedAnew = true
@@ -2665,7 +3074,11 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 		}
 		broke := broken[familyOf(route.Destination.Addr())]
 		replaced := wanted[route] && withheld(route.Destination, ordinary, apart)
-		if !broke && !replaced || exposes(route) {
+		if !broke && !replaced {
+			continue
+		}
+		if exposes(route) {
+			pending("route deletion would expose an unguarded switch key")
 			continue
 		}
 		if err := r.plat.DelRoute(route); err != nil {
@@ -2676,6 +3089,7 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 		if replaced {
 			desiredCount--
 		} else {
+			pending("route cover is incomplete")
 			skipped++
 		}
 		delete(held, route)
@@ -2694,6 +3108,7 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 	}
 	for _, route := range late {
 		if !covered(route) {
+			pending("route retained until its replacements cover the switch key")
 			held[route] = true
 			continue
 		}
@@ -2751,7 +3166,56 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 	}
 	r.reportCover(r.routePass.Cover)
 	r.reportUnderlay(holes, beneath)
-	return errors.Join(errs...)
+	if len(bareCredit) != 0 {
+		if assigned, sampled := sample.sampledAddrs(); sampled {
+			for _, family := range bareCredit {
+				if hasFamily(assigned, family) {
+					pending("a later tun listing contradicts a bare family")
+				}
+			}
+		}
+	}
+	// Handback can displace a piece after a skip, and cleanup can remove its holder.
+	if len(nonlocal) != 0 && missingDisplacedPiece(r.plat, displaced, nonlocal) {
+		pending("a skipped source displaced a required route")
+	}
+	return evaluated, errors.Join(errs...)
+}
+
+// exitNeeds reports a route without which the exit asked for does not carry the
+// host's traffic: one that counts as a default, one at a key of the switch, and
+// each part of whole's that the cuts and the splits made of such a route. With
+// no exit asked for there is none.
+func (r *Reconciler) exitNeeds(route Route, whole []Route, keys []netip.Prefix) bool {
+	if r.table.Mode() == nil {
+		return false
+	}
+	needs := func(route Route) bool { return r.captures(route) || slices.Contains(keys, route.Destination) }
+	if needs(route) {
+		return true
+	}
+	var of Route
+	for _, w := range whole {
+		if w == route {
+			return false
+		}
+		part := w
+		part.Destination = route.Destination
+		if part == route && encloses(w.Destination, route.Destination) && (!of.Destination.IsValid() || w.Destination.Bits() > of.Destination.Bits()) {
+			of = w
+		}
+	}
+	return of.Destination.IsValid() && needs(of)
+}
+
+func missingDisplacedPiece(plat platform, displaced map[Route]bool, nonlocal map[netip.Prefix]bool) bool {
+	holder, _ := plat.(interface{ holdsPiece(Route) bool })
+	for piece := range displaced {
+		if nonlocal[piece.Destination] && (holder == nil || !holder.holdsPiece(piece)) {
+			return true
+		}
+	}
+	return false
 }
 
 // reportUnderlay logs and records the endpoints a pass began or stopped
@@ -2906,7 +3370,8 @@ func (r *Reconciler) projected(snapshot []sadr.Route[*netstack.Peer], network pa
 		// Mode 3 declines every route that counts as well, and installs its
 		// own two defaults below in their place: what such a route covers
 		// would otherwise leave by an exit the path does not name.
-		if counts && (sourced || unreachable || !r.capture || exit || steered) {
+		// Declined defaults must not affect source selection or wildcard matching.
+		if counts && (sourced || unreachable || !r.capture || exit || steered || r.table.decline) {
 			continue
 		}
 		// This node's own prefix outside the overlay is a throw. Inside it,
@@ -3197,16 +3662,9 @@ func comparePrefixes(a, b netip.Prefix) int {
 	return cmp.Or(a.Addr().Compare(b.Addr()), cmp.Compare(a.Bits(), b.Bits()))
 }
 
-// compareSourceSpecificity orders the more specific source prefix first, which
-// is the tiebreaker RFC 9079 section 4 applies among equally specific
-// destinations, with an absent source last because it stands for every source.
-//
-// Ordering carries policy here rather than only presentation. darwin holds one
-// source per destination, so where two source-specific routes reach the same
-// destination the one this list offers first is the one installed and the
-// other is skipped. Ordering by address instead would hand that decision to
-// whichever exit happened to be numbered lower. Nothing on linux depends on
-// it, where both routes are installed and the FIB does the matching.
+// compareSourceSpecificity prefers the longer source at equal destinations
+// (RFC 9079 section 4). An existing scoped route or a previous refusal
+// tried first can give a wider source the slot on darwin.
 func compareSourceSpecificity(a, b netip.Prefix) int {
 	return cmp.Or(cmp.Compare(b.Bits(), a.Bits()), a.Addr().Compare(b.Addr()))
 }
@@ -3544,7 +4002,7 @@ func (r *Reconciler) withdraw(cause error) error {
 				slog.Warn("kernel found no kill switch to leave after "+failure+", "+then, "where", sw.form().where, "state", r.fallbackState)
 			}
 		} else {
-			if err := r.deleteSwitch(); err != nil {
+			if err := r.deleteSwitch(); err != nil && !errors.Is(err, errNoNFTables) {
 				errs = append(errs, fmt.Errorf("delete the kill switch, %s: %w", sw.form().where, err))
 			} else {
 				r.fallbackClear = true
@@ -3651,7 +4109,7 @@ func (r *Reconciler) waysPastRefusal() []any {
 	}
 	return []any{"detail", detail,
 		"fix", "remove the cause and start again, or start on a file without cap.table.sourced, which takes the switch over, " +
-			"or deletes it if the file asks for none. With RANet3 stopped: " + r.sw.form().fix}
+			"or deletes it if that start asks for none. With RANet3 stopped: " + r.sw.form().fix}
 }
 
 // leavesDownSet reports whether a withdrawal for cause leaves the down set: a

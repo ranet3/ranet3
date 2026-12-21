@@ -35,10 +35,19 @@ import (
 // missing switch is reported before the exit mode it would have carried.
 func refuseExitModeHere(cfg *config.Config) error {
 	if cfg.Cap.Exit != nil {
-		if err := kernel.RefuseFallback(*cfg.Cap.Exit); err != nil {
+		mode, err := cfg.ExitPolicy()
+		if err != nil {
 			return err
 		}
-		if err := kernel.RefuseExitMode(*cfg.Cap.Exit); err != nil {
+		// only the fallback diagnostic distinguishes omission from explicit "none"
+		probe := *mode
+		if cfg.Cap.Exit.Fallback == nil {
+			probe.Fallback = ""
+		}
+		if err := kernel.RefuseFallback(probe); err != nil {
+			return err
+		}
+		if err := kernel.RefuseExitMode(*mode); err != nil {
 			return err
 		}
 	}
@@ -71,8 +80,12 @@ func refuseForwardedHere(cfg *config.Config, tun string, network networkSource) 
 	if cfg.Cap.Exit == nil || network == nil {
 		return nil
 	}
+	mode, err := cfg.ExitPolicy()
+	if err != nil {
+		return err
+	}
 	state, _ := network.State()
-	return cfg.Cap.Exit.RefuseNamed(tun, state)
+	return mode.RefuseNamed(tun, state)
 }
 
 func checkTrustBase(cfg *config.Config) error {
@@ -512,15 +525,11 @@ func warnUnbordered(border *egress.Border, forwards func() (v4, v6 *bool)) {
 // hostForwarding is forwardingEnabled, which a test replaces to stand in for a host's settings
 var hostForwarding = forwardingEnabled
 
-// warnForwardedUnderExit says so where cap.exit runs on macOS and the host
-// forwards. The mode there is routes in the one table, so a forwarded packet
-// toward an exit follows them into the tun, which drops a source this node
-// does not own.
-//
-// a warning rather than a refusal, since forwarding moves under a running node
-// and a Mac running a VM forwards with nothing shared
-func warnForwardedUnderExit(cfg *config.Config, forwards func() (v4, v6 *bool), bus *events.Bus) {
-	if !forwardedFollowsTheMode || cfg.Cap.Exit == nil {
+// On macOS, forwarded traffic follows the host's active exit routes into
+// the tun, which drops packets from sources this node does not own.
+// Forwarding can change at runtime and a VM can enable it with nothing shared.
+func warnForwardedUnderExit(mode *kernel.ExitMode, forwards func() (v4, v6 *bool), bus *events.Bus) {
+	if !forwardedFollowsTheMode || mode == nil {
 		return
 	}
 	on := forwardedFamilies(forwards())

@@ -19,13 +19,9 @@ import (
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
-// switchCase is one pass's input on darwin's switch: the mode (0 for off, 2
-// or 3), the overlay, the mesh's routes, the destinations of its routes from
-// switchSource and of its holds, which the pass scopes, the host's routes the
-// selection reads, the underlay's endpoints and the tun's addresses, which
-// name the covered families
 type switchCase struct {
-	mode        int
+	exit        exitDraw
+	wantReading string
 	overlay     []schema.Prefix
 	mesh        []netip.Prefix
 	sourced     []netip.Prefix
@@ -35,12 +31,19 @@ type switchCase struct {
 	addresses   []netip.Prefix
 }
 
-// switchVia is the SID mode 3 steers its defaults to, and switchSource the
-// source of the mesh's source-specific routes
 var (
-	switchVia    = []schema.Addr{schema.MustAddr("3fff:0:0:e::46")}
-	switchSource = prefix("2001:db8::/48")
+	switchSID     = addr("3fff:0:0:e::46")
+	switchSIDHost = netip.PrefixFrom(switchSID, 128)
+	switchSource  = prefix("2001:db8::/48")
 )
+
+func switchExit(state int, spelling Fallback) exitDraw {
+	d := exitDraw{state: state, fallback: spelling}
+	if d.hasPath() {
+		d.source, d.sids = interpretedSource, []netip.Addr{switchSID}
+	}
+	return d
+}
 
 // keys is the keys of the switch's rejects and of c's overlay holds
 func (c switchCase) keys() []netip.Prefix {
@@ -67,7 +70,9 @@ func (c switchCase) holdsOf(ours []Route) []Route {
 
 func switchCases() hegel.Generator[switchCase] {
 	return hegel.Composite(func(tc hegel.TestCase) switchCase {
-		c := switchCase{mode: hegel.Draw(tc, hegel.SampledFrom([]int{0, 2, 2, 3}))}
+		state := hegel.Draw(tc, pbt.Spanning(sampleOff, sampleList))
+		spelling := fallbackSpellings[hegel.Draw(tc, pbt.Spanning(0, 1))]
+		c := switchCase{exit: switchExit(state, spelling)}
 		switch hegel.Draw(tc, pbt.Spanning(0, 3)) {
 		case 0:
 			c.addresses = coverAddresses[:1]
@@ -194,43 +199,57 @@ func switchCases() hegel.Generator[switchCase] {
 				c.endpoints = append(c.endpoints, addressIn(tc, overlay[hegel.Draw(tc, pbt.Spanning(0, len(overlay)-1))]))
 			}
 		}
+		if c.exit.hasPath() {
+			// Only the carrier draw can supply or withdraw the SID's exact route.
+			atSID := func(p netip.Prefix) bool { return p == switchSIDHost }
+			c.mesh = slices.DeleteFunc(c.mesh, atSID)
+			c.sourced = slices.DeleteFunc(c.sourced, atSID)
+			c.unreachable = slices.DeleteFunc(c.unreachable, atSID)
+			if hegel.Draw(tc, hegel.Booleans()) {
+				c.mesh = append(c.mesh, switchSIDHost)
+			}
+		}
 		return c
 	})
 }
 
-// exitMode is c's mode with the switch asked for where switched, by
-// fallback = "none" in mode 2 and by fallback unwritten in mode 3
-func (c switchCase) exitMode(switched bool) *ExitMode {
-	fallback := FallbackUplink
-	if switched {
-		fallback = FallbackNone
+func (c switchCase) choice(switched bool, change uint64) exitDraw {
+	d := c.exit
+	d.change = change
+	if !switched {
+		d.fallback = FallbackUplink
 	}
-	switch c.mode {
-	case 2:
-		return &ExitMode{Fallback: fallback}
-	case 3:
-		if switched {
-			return &ExitMode{Via: switchVia}
-		}
-		return &ExitMode{Via: switchVia, Fallback: fallback}
-	}
-	return nil
+	return d
 }
 
-// pass is a pass over c on rejectingKernel, the switch asked for where
-// switched in modes 2 and 3
+func (c switchCase) adopt(ht testing.TB, r *Reconciler, d exitDraw) {
+	ht.Helper()
+	if err := r.setTable(d.apply(r.table, nil), c.overlay, nil); err != nil {
+		ht.Fatalf("switch refused %+v: %v", d, err)
+	}
+	if !r.adopt() {
+		ht.Fatalf("switch did not adopt %+v", d)
+	}
+	d.check(ht, r.Table())
+}
+
 func (c switchCase) pass(t *testing.T, ht testing.TB, switched bool) (*Reconciler, *rejectingKernel) {
-	reconciler, table, k := rejectingHarness(t, c.exitMode(switched), c.addresses...)
+	d := c.choice(switched, 1)
+	reconciler, table, k := rejectingHarness(t, d.mode(nil), c.addresses...)
+	c.adopt(ht, reconciler, d)
 	c.run(ht, reconciler, table)
+	d.check(ht, reconciler.Table())
 	return reconciler, k
 }
 
 // reference is the routes of ours a pass over c with no switch asked for
 // leaves on the covering fake, which writes no overlay hold and splits nothing
 func (c switchCase) reference(t *testing.T, ht testing.TB) []Route {
-	reconciler, table, covering := coveredHarness(t, Table{}.WithMode(c.exitMode(false)), Runtime{Sessions: func() int { return 1 }}, c.addresses...)
+	d := c.choice(false, 1)
+	reconciler, table, covering := coveredHarness(t, d.apply(Table{}, nil), Runtime{Sessions: func() int { return 1 }}, c.addresses...)
 	reconciler.now = func() time.Time { return start }
 	c.run(ht, reconciler, table)
+	d.check(ht, reconciler.Table())
 	return covering.snapshot()
 }
 
@@ -240,7 +259,11 @@ func (c switchCase) run(ht testing.TB, reconciler *Reconciler, table *netstack.R
 	reconciler.rt.Selection = newFakeSelection(c.hosts...)
 	reconciler.rt.Underlay = func() []netip.Addr { return c.endpoints }
 	for _, destination := range c.mesh {
-		table.Set(netip.Prefix{}, destination, nil)
+		if destination == switchSIDHost && c.exit.hasPath() {
+			table.Set(netip.Prefix{}, destination, learned)
+		} else {
+			table.Set(netip.Prefix{}, destination, nil)
+		}
 	}
 	for _, destination := range c.sourced {
 		table.Set(switchSource, destination, nil)
@@ -248,20 +271,18 @@ func (c switchCase) run(ht testing.TB, reconciler *Reconciler, table *netstack.R
 	for _, destination := range c.unreachable {
 		table.Set(netip.Prefix{}, destination, netstack.Unreachable)
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		ht.Fatalf("the pass failed: %v", err)
 	}
 }
 
-// toggle runs a pass on reconciler with the switch asked for where switched
 func (c switchCase) toggle(ht testing.TB, reconciler *Reconciler, switched bool) {
-	if err := reconciler.setTable(reconciler.table.WithMode(c.exitMode(switched)), c.overlay, nil); err != nil {
-		ht.Fatal(err)
-	}
-	reconciler.adopt()
-	if err := reconciler.reconcile(); err != nil {
+	d := c.choice(switched, 2)
+	c.adopt(ht, reconciler, d)
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		ht.Fatalf("the pass toggling the switch to %v failed: %v", switched, err)
 	}
+	d.check(ht, reconciler.Table())
 }
 
 // probes are the addresses the property asks about, those outside the hole
@@ -278,6 +299,9 @@ func (c switchCase) probes() []netip.Addr {
 	}
 	for _, destination := range slices.Concat(c.mesh, c.sourced, c.unreachable) {
 		ends(destination)
+	}
+	if c.exit.hasPath() {
+		out = append(out, switchSID)
 	}
 	for _, r := range c.hosts {
 		ends(r.destination)
@@ -373,6 +397,54 @@ func keyOf(address netip.Addr) netip.Prefix {
 func TestSwitchKeepsTheTunsRoutesOffTheRejectsKeys(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		hegel.Draw(ht, switchCases()).check(t, ht)
+	})
+}
+
+func TestSwitchProtectsTheEnableAndReadsTheCarrier(t *testing.T) {
+	pbt.Check(t, func(ht *hegel.T) {
+		state := hegel.Draw(ht, pbt.Spanning(sampleAuto, sampleList))
+		spelling := fallbackSpellings[hegel.Draw(ht, pbt.Spanning(0, 1))]
+		c := switchCase{
+			exit:      switchExit(state, spelling),
+			overlay:   coverOverlay,
+			addresses: coverAddresses,
+			hosts:     []hostRoute{{destination: prefix("0.0.0.0/0"), index: 2}, {destination: prefix("::/0"), index: 2}},
+		}
+		c.check(t, ht)
+		if !c.exit.hasPath() {
+			return
+		}
+		plain := c.choice(false, 1)
+		r, table, k := rejectingHarness(t, plain.mode(nil), c.addresses...)
+		c.adopt(ht, r, plain)
+		c.run(ht, r, table)
+		c.mesh = []netip.Prefix{switchSIDHost}
+		c.wantReading = string(FallbackPassing)
+		c.check(t, ht)
+		probes := slices.DeleteFunc(c.probes(), func(a netip.Addr) bool { return !keyOf(a).IsValid() })
+		if len(probes) == 0 {
+			ht.Fatal("the enable has no protected probes")
+		}
+		strict := strictInForce(r)
+		writes := 0
+		stepped := stepping(k, probes, c.hosts, func() bool {
+			if !strict() {
+				return false
+			}
+			writes++
+			return true
+		})
+		r.use(stepped)
+		r.rules = nil
+		// The new peer forces route writes after the rejects stand.
+		table.Set(netip.Prefix{}, switchSIDHost, learned)
+		c.toggle(ht, r, true)
+		if writes == 0 || len(stepped.bare) != 0 {
+			ht.Fatalf("enable observed %d protected writes and bare steps %v", writes, stepped.bare)
+		}
+		if keys, _ := k.held(); !slices.Equal(keys, rejectKeys) || switchReads(r) != string(FallbackPassing) {
+			ht.Fatalf("covered path reads %s with rejects at %v, want passing at every key", switchReads(r), keys)
+		}
 	})
 }
 
@@ -472,13 +544,25 @@ func (c switchCase) check(t *testing.T, ht testing.TB) {
 		}
 		return out
 	}
-	asked := c.mode != 0
+	asked := c.exit.protects()
 	held, _ := k.held()
-	// the switch reads holding with no exit live and passing with one, never not holding
-	if asked && (!slices.Equal(held, rejectKeys) || switchReads(switched) != string(FallbackHolding) && switchReads(switched) != string(FallbackPassing)) {
-		ht.Fatalf("the switch reads %s with rejects at %v, want holding at each key\ncase %+v\nheld %v", switchReads(switched), held, c, k.snapshot())
+	if rejected, _ := plain.held(); len(rejected) != 0 {
+		ht.Fatalf("plain pass left rejects at %v", rejected)
 	}
-	if !asked && len(held) != 0 {
+	var reading string
+	if asked {
+		reading = switchReads(switched)
+		if !slices.Equal(held, rejectKeys) || reading != string(FallbackHolding) && reading != string(FallbackPassing) {
+			ht.Fatalf("the switch reads %s with rejects at %v, want protection at each key\ncase %+v\nheld %v", reading, held, c, k.snapshot())
+		}
+		want := c.wantReading
+		if c.exit.state == sampleHeld || c.exit.hasPath() && !slices.Contains(c.mesh, switchSIDHost) || c.exit.state == sampleAuto && len(c.mesh) == 0 {
+			want = string(FallbackHolding)
+		}
+		if want != "" && reading != want {
+			ht.Fatalf("the switch reads %s, want %s for %+v", reading, want, c)
+		}
+	} else if len(held) != 0 {
 		ht.Fatalf("with no switch asked for the fake holds rejects at %v", held)
 	}
 	ours := k.snapshot()
@@ -563,6 +647,9 @@ func (c switchCase) check(t *testing.T, ht testing.TB) {
 	c.toggle(ht, plainReconciler, true)
 	if len(stepped.bare) > 0 {
 		ht.Fatalf("turning the switch on left an address to the host's routes at %d steps, the first %s\ncase %+v", len(stepped.bare), stepped.bare[0], c)
+	}
+	if asked && switchReads(plainReconciler) != reading {
+		ht.Fatalf("enabling the switch reads %s, want %s", switchReads(plainReconciler), reading)
 	}
 	if after, _ := plain.held(); !slices.Equal(after, held) || !slices.Equal(plain.snapshot(), ours) {
 		ht.Fatalf("turning the switch on left rejects at %v and %v, want %v and %v\ncase %+v", after, plain.snapshot(), held, ours, c)

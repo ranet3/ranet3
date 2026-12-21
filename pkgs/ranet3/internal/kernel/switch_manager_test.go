@@ -196,6 +196,12 @@ func managedHarness(t *testing.T, mode *ExitMode, elsewhere bool) (*Reconciler, 
 	return newReconciler(tbl, rt, tbl.Assigned(nil), netstack.NewRouteTable(), k), k
 }
 
+// passOf runs one turn of r's loop for its error alone
+func passOf(r *Reconciler) error {
+	_, err := r.reconcileTurn()
+	return err
+}
+
 // stands is how many of standingSwitch the kernel holds
 func (k *managedKernel) stands() (rules int) {
 	for _, rule := range standingSwitch {
@@ -246,7 +252,7 @@ func TestReconcilerDeletesTheSwitchOnlyWhereItManagesIt(t *testing.T) {
 				}
 			}
 			for range 3 {
-				if err := r.reconcile(); err != nil {
+				if err := passOf(r); err != nil {
 					t.Fatal(err)
 				}
 				check("past a pass")
@@ -281,7 +287,7 @@ func TestReconcilerStopNamesNoSwitchOfAnotherProcess(t *testing.T) {
 func TestFailuresStopAnswersForASwitchItNoLongerManages(t *testing.T) {
 	for _, cause := range []error{ErrMeshFailed, ErrStartRefused} {
 		r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-		if err := r.reconcile(); err != nil || r.fallbackState == "" {
+		if err := passOf(r); err != nil || r.fallbackState == "" {
 			t.Fatalf("the pass was answered %v with the switch %q, want a state", err, r.fallbackState)
 		}
 		k.elsewhere = true
@@ -307,7 +313,7 @@ func TestFailuresStopAnswersForASwitchItNoLongerManages(t *testing.T) {
 func TestStopLeavesASwitchThatIsFreeAgainAsItEnds(t *testing.T) {
 	for _, cause := range []error{nil, errStopped, ErrMeshFailed, ErrStartRefused} {
 		r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-		if err := r.reconcile(); err != nil {
+		if err := passOf(r); err != nil {
 			t.Fatal(err)
 		}
 		k.elsewhere = true
@@ -369,7 +375,7 @@ func TestStopBesideAnOlderVersionsSwitchLeavesAll(t *testing.T) {
 		for _, cause := range []error{nil, errStopped, ErrMeshFailed, ErrStartRefused} {
 			t.Run(fmt.Sprintf("%s, stopped for %v", name, cause), func(t *testing.T) {
 				r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-				if err := r.reconcile(); err != nil {
+				if err := passOf(r); err != nil {
 					t.Fatal(err)
 				}
 				k.lost = true
@@ -392,7 +398,7 @@ func TestStopBesideAnOlderVersionsSwitchLeavesAll(t *testing.T) {
 func TestStopBesideAnOlderVersionsSwitchLeavesTheOneRuleLeft(t *testing.T) {
 	harness := func() (*Reconciler, *managedKernel) {
 		r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-		if err := r.reconcile(); err != nil {
+		if err := passOf(r); err != nil {
 			t.Fatal(err)
 		}
 		k.lost = true
@@ -433,7 +439,7 @@ func TestStopThatASourcedFailureEndsCallsNoOtherSwitchItsOwn(t *testing.T) {
 			}
 			r, k := managedHarness(t, mode, elsewhere)
 			if !elsewhere {
-				if err := r.reconcile(); err != nil {
+				if err := passOf(r); err != nil {
 					t.Fatal(err)
 				}
 				k.lost = true
@@ -463,7 +469,7 @@ func TestStopThatCannotReadWhoManagesTheSwitchCallsItNobodys(t *testing.T) {
 	for _, sourced := range []bool{false, true} {
 		for _, cause := range []error{nil, errStopped, ErrMeshFailed, ErrStartRefused} {
 			r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-			if err := r.reconcile(); err != nil {
+			if err := passOf(r); err != nil {
 				t.Fatal(err)
 			}
 			for _, rule := range k.switchRulesHeld() {
@@ -519,7 +525,7 @@ func TestStopLooksForTheRulesOfAnUnreadSwitchAgain(t *testing.T) {
 	}{{"a 5450 stood", true, false}, {"a 5450 came", false, true}, {"the read works again", false, false}} {
 		t.Run(c.name, func(t *testing.T) {
 			r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-			if err := r.reconcile(); err != nil {
+			if err := passOf(r); err != nil {
 				t.Fatal(err)
 			}
 			for _, rule := range k.switchRulesHeld() {
@@ -592,7 +598,7 @@ func TestStopNamesAnUnreadSwitchAheadOfItsSourcedErrors(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-			if err := r.reconcile(); err != nil {
+			if err := passOf(r); err != nil {
 				t.Fatal(err)
 			}
 			r.use(indebtedKernel{k})
@@ -618,14 +624,14 @@ func TestStopNamesAnUnreadSwitchAheadOfItsSourcedErrors(t *testing.T) {
 func TestReconcilerTriesAFailedClaimAgain(t *testing.T) {
 	r, k := managedHarness(t, &ExitMode{Fallback: FallbackUplink}, false)
 	k.failClaim = errors.New("the claim fails for the test")
-	if err := r.reconcile(); !errors.Is(err, k.failClaim) {
+	if err := passOf(r); !errors.Is(err, k.failClaim) {
 		t.Errorf("the pass whose claim fails returned %v, want the claim's error", err)
 	}
 	if k.fallback == nil || k.stands() != len(standingSwitch) {
 		t.Error("the pass whose claim fails took the switch")
 	}
 	k.failClaim = nil
-	if err := r.reconcile(); err != nil {
+	if err := passOf(r); err != nil {
 		t.Fatal(err)
 	}
 	if k.fallback != nil || k.stands() != 0 {
@@ -637,24 +643,24 @@ func TestReconcilerTriesAFailedClaimAgain(t *testing.T) {
 // the same. It leaves the switch and its rules, and the next pass that takes the switch ends well.
 func TestPassThatCannotTakeTheSwitchSaysWhy(t *testing.T) {
 	r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-	if err := r.reconcile(); err != nil {
+	if err := passOf(r); err != nil {
 		t.Fatal(err)
 	}
 	rules, chains := maps.Clone(k.rules), k.fallback
 	k.failTake = errors.New("the take fails for the test")
-	if err := r.reconcile(); !errors.Is(err, k.failTake) {
+	if err := passOf(r); !errors.Is(err, k.failTake) {
 		t.Errorf("the pass that cannot take the switch returned %v, want the take's error", err)
 	}
 	if !maps.Equal(k.rules, rules) || k.fallback != chains {
 		t.Errorf("the pass that cannot take the switch left the rules %v and the chains changed %v, want %v and the chains as they stood", k.rules, k.fallback != chains, rules)
 	}
 	k.failTake = nil
-	if err := r.reconcile(); err != nil || !k.managed || !maps.Equal(k.rules, rules) {
+	if err := passOf(r); err != nil || !k.managed || !maps.Equal(k.rules, rules) {
 		t.Errorf("the next pass returned %v with the switch managed %v and the rules %v, want it managed with %v", err, k.managed, k.rules, rules)
 	}
 }
 
-// A pass without cap.exit leaves 5405 and 5435, by which the host answers from its uplink's addresses, for as long as rules of a switch it
+// A pass in mode off leaves 5405 and 5435, by which the host answers from its uplink's addresses, for as long as rules of a switch it
 // leaves alone stand behind them, whose 5450 would refuse those answers. It deletes them once no such rule stands.
 func TestPassWithoutExitLeavesTheUplinksSourcesAheadOfASwitchItLeaves(t *testing.T) {
 	for name, leave := range map[string]func(*managedKernel){
@@ -665,7 +671,7 @@ func TestPassWithoutExitLeavesTheUplinksSourcesAheadOfASwitchItLeaves(t *testing
 	} {
 		t.Run(name, func(t *testing.T) {
 			exit, before := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-			if err := exit.reconcile(); err != nil {
+			if err := passOf(exit); err != nil {
 				t.Fatal(err)
 			}
 			r, k := managedHarness(t, nil, false)
@@ -681,7 +687,7 @@ func TestPassWithoutExitLeavesTheUplinksSourcesAheadOfASwitchItLeaves(t *testing
 			passes := func(when string, want map[Rule]bool) {
 				t.Helper()
 				for range 3 {
-					if err := r.reconcile(); err != nil {
+					if err := passOf(r); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -708,17 +714,211 @@ func TestPassWithoutExitLeavesTheUplinksSourcesAheadOfASwitchItLeaves(t *testing
 	}
 }
 
-// A pass whose delete finds that the switch lost its mark since the claim leaves the switch's rules with it, and so does the next pass
-func TestPassLeavesTheRulesOfASwitchItsDeleteLeaves(t *testing.T) {
+// The chains go last, as at a stop, so a pass whose delete finds that the switch lost its mark leaves them behind rules that went under
+// the claim ahead of them. The next pass leaves the rules the older version puts back.
+func TestPassLeavesASwitchThatLosesItsMarkAheadOfItsDelete(t *testing.T) {
 	r, k := managedHarness(t, &ExitMode{Fallback: FallbackUplink}, false)
 	k.unmarks = true
-	for n := 1; n <= 2; n++ {
-		if err := r.reconcile(); err != nil {
-			t.Fatal(err)
+	if err := passOf(r); err != nil {
+		t.Fatal(err)
+	}
+	if k.fallback == nil || k.stands() != 0 {
+		t.Errorf("the pass left the chains %v and %d of the switch's rules, want the chains alone", k.fallback != nil, k.stands())
+	}
+	for _, rule := range standingSwitch {
+		k.rules[rule] = true
+	}
+	if err := passOf(r); err != nil {
+		t.Fatal(err)
+	}
+	if k.fallback == nil || k.stands() != len(standingSwitch) {
+		t.Errorf("the next pass left the switch %v and %d of its rules, want it whole with %d", k.fallback != nil, k.stands(), len(standingSwitch))
+	}
+}
+
+// besideKernel is managedKernel beside an older version that runs already and knows nothing of who manages the switch. A pass of that
+// version lists the rules, writes the chains and then adds each rule of the switch its listing lacked. One that fails ahead of its rules
+// writes the chains alone.
+type besideKernel struct {
+	*managedKernel
+	// whole is the switch's rules the older version derives
+	whole []Rule
+	// lists and writes number the calls of this process ahead of which the older version lists the rules and writes the chains, and lists
+	// is 0 for a pass that never comes to its rules
+	lists, writes int
+	listed        []Rule
+	// calls is each call of this process that looks who manages the switch, lists the rules, or reads or changes the chains or a rule at
+	// 5450, the first numbered 1
+	calls []string
+}
+
+func (k *besideKernel) call(kind string) {
+	k.calls = append(k.calls, kind)
+	k.older(len(k.calls))
+}
+
+// older runs what the older version does ahead of call n
+func (k *besideKernel) older(n int) {
+	if n == k.lists {
+		k.listed = k.switchRulesHeld()
+	}
+	if n != k.writes {
+		return
+	}
+	k.fallback, k.lost = &fallbackSets{}, true
+	for _, rule := range k.whole {
+		if k.lists != 0 && !slices.Contains(k.listed, rule) {
+			k.rules[rule] = true
 		}
-		if k.fallback == nil || k.stands() != len(standingSwitch) {
-			t.Errorf("pass %d left the switch %v and %d of its rules, want it whole with %d", n, k.fallback != nil, k.stands(), len(standingSwitch))
+	}
+}
+
+func (k *besideKernel) claimSwitch(asked bool) (bool, error) {
+	if !asked {
+		k.call("look")
+	}
+	return k.managedKernel.claimSwitch(asked)
+}
+
+func (k *besideKernel) Rules() ([]Rule, error) {
+	k.call("list")
+	return k.managedKernel.Rules()
+}
+
+func (k *besideKernel) AddRule(rule Rule) error {
+	if rule.Priority == priorityRefused {
+		k.call("add")
+	}
+	return k.managedKernel.AddRule(rule)
+}
+
+func (k *besideKernel) DelRule(rule Rule) error {
+	if rule.Priority == priorityRefused {
+		k.call("delete")
+	}
+	return k.managedKernel.DelRule(rule)
+}
+
+func (k *besideKernel) readFallback(sets fallbackSets) (fallbackRead, error) {
+	k.call("read")
+	return k.managedKernel.readFallback(sets)
+}
+
+func (k *besideKernel) writeFallback(sets fallbackSets, remake bool) error {
+	k.call("write")
+	return k.managedKernel.writeFallback(sets, remake)
+}
+
+func (k *besideKernel) deleteFallback() error {
+	k.call("clear")
+	return k.managedKernel.deleteFallback()
+}
+
+// refusals is how many rules at 5450 of whole the kernel holds
+func (k *besideKernel) refusals() (rules int) {
+	for _, rule := range k.whole {
+		if rule.Priority == priorityRefused && k.rules[rule] {
+			rules++
 		}
+	}
+	return rules
+}
+
+// A pass that takes the switch away leaves an older version's chains without a refusal of the switch only where that version writes them
+// behind the pass's last look and does not put that refusal back behind the pass's last delete of it. That holds as well where the pass
+// keeps its own chains for a later one, while a reload is judged or a newer table waits. A reload refused behind such a pass adds none
+// beside the older chains, and no pass deletes them.
+func TestOlderChainsLackARefusalOnlyPastTheLastLook(t *testing.T) {
+	logged(t)
+	for name, how := range map[string]struct{ refused, waits bool }{
+		"a pass that asks for no switch":    {},
+		"a reload refused behind its pass":  {refused: true},
+		"a pass behind which a table waits": {waits: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			begin := func() (*Reconciler, *besideKernel) {
+				r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
+				if err := passOf(r); err != nil {
+					t.Fatal(err)
+				}
+				beside := &besideKernel{managedKernel: k, whole: k.switchRulesHeld()}
+				r.use(beside)
+				return r, beside
+			}
+			// play is the pass and, where its chains stay, the next one, under the file before where that puts it back. It gives the calls of the
+			// first
+			play := func(r *Reconciler, k *besideKernel) (int, error) {
+				before := r.table
+				if how.refused {
+					r.activeReload = make(chan error, 1)
+				}
+				r.table = before.WithMode(&ExitMode{Fallback: FallbackUplink}).Normalized()
+				if how.waits {
+					r.next.Store(&accepted{table: r.table})
+				}
+				err := passOf(r)
+				first := len(k.calls)
+				r.next.Store(nil)
+				if how.refused {
+					r.table = before
+				}
+				if how.refused || how.waits {
+					err = errors.Join(err, passOf(r))
+				}
+				return first, err
+			}
+			r, k := begin()
+			all := k.refusals()
+			first, err := play(r, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := k.calls
+			if (how.refused || how.waits) && slices.Contains(calls[:first], "clear") {
+				t.Fatalf("the first pass made the calls %q, want its own chains kept", calls[:first])
+			}
+			// ahead numbers the last call of kind among the first n, 0 where there is none
+			ahead := func(n int, kind string) int {
+				for n > 0 && calls[n-1] != kind {
+					n--
+				}
+				return n
+			}
+			look, listed := ahead(max(slices.Index(calls, "delete"), 0), "look"), slices.Index(calls, "list")+1
+			if all == 0 || listed == 0 || look <= listed {
+				t.Fatalf("beside %d refusals the pass made the calls %q, want a look between its listing of the rules and its first delete", all, calls)
+			}
+			// behind each delete the pass lists the rules again, and deletes a refusal that is back by then
+			deleted, relisted := ahead(first, "delete"), ahead(first, "list")
+			// the pass of the file before puts the refusals back where its own look finds no older chains
+			back := len(calls) + 1
+			if how.refused {
+				back = ahead(first+max(slices.Index(calls[first:], "add"), 0), "look")
+				if back <= first {
+					t.Fatalf("the pass of the file before made the calls %q, want a look ahead of the first refusal it adds", calls[first:])
+				}
+			}
+			for writes := 1; writes <= len(calls)+1; writes++ {
+				for lists := 0; lists <= writes; lists++ {
+					r, k := begin()
+					k.lists, k.writes = lists, writes
+					// a pass beside an older version's chains can fail
+					_, _ = play(r, k)
+					if writes > len(calls) {
+						k.older(writes)
+					}
+					added := lists > deleted && writes > relisted
+					want := writes > look && writes <= back && !added
+					if held := k.refusals(); (held < all) != want {
+						t.Errorf("an older version that lists the rules ahead of call %d and writes the chains ahead of call %d of %q left %d of %d refusals, want fewer %v",
+							lists, writes, calls, held, all, want)
+					}
+					if k.fallback == nil {
+						t.Errorf("the chains an older version wrote ahead of call %d of %q are gone", writes, calls)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -752,7 +952,7 @@ func TestPassLeavesTheRulesOfASwitchThatLostItsMark(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-			if err := r.reconcile(); err != nil {
+			if err := passOf(r); err != nil {
 				t.Fatal(err)
 			}
 			whole := k.switchRulesHeld()
@@ -775,7 +975,7 @@ func TestPassLeavesTheRulesOfASwitchThatLostItsMark(t *testing.T) {
 			}
 			want := k.switchRulesHeld()
 			for n := 1; n <= 3; n++ {
-				if err := r.reconcile(); !errors.Is(err, errLostMark) {
+				if err := passOf(r); !errors.Is(err, errLostMark) {
 					t.Errorf("pass %d beside the older switch was answered %v, want %v", n, err, errLostMark)
 				}
 				if got := k.switchRulesHeld(); !slices.Equal(got, want) {
@@ -788,7 +988,7 @@ func TestPassLeavesTheRulesOfASwitchThatLostItsMark(t *testing.T) {
 			}
 			k.fallback, k.lost, k.spoiled, k.failRules = nil, false, "", nil
 			for range 2 {
-				if err := r.reconcile(); err != nil {
+				if err := passOf(r); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -810,7 +1010,7 @@ func TestPassReadsTheMarkAgainAheadOfTheSwitchsRules(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-			if err := r.reconcile(); err != nil {
+			if err := passOf(r); err != nil {
 				t.Fatal(err)
 			}
 			whole, writes := k.switchRulesHeld(), k.fallbackWrites
@@ -821,7 +1021,7 @@ func TestPassReadsTheMarkAgainAheadOfTheSwitchsRules(t *testing.T) {
 			k.rules[stale], k.rules[other] = true, true
 			want := k.switchRulesHeld()
 			turn(k)
-			err := r.reconcile()
+			err := passOf(r)
 			if err == nil || !strings.Contains(err.Error(), "leave the kill switch's rules as they are") || !strings.Contains(err.Error(), "leave routes unchanged") {
 				t.Errorf("the pass was answered %v, want that it leaves the switch's rules and the routes", err)
 			}
@@ -829,7 +1029,7 @@ func TestPassReadsTheMarkAgainAheadOfTheSwitchsRules(t *testing.T) {
 				t.Errorf("the pass left the switch's rules %v and the stale rule of the mesh %v, want %v and none", got, k.rules[other], want)
 			}
 			k.failClaim, k.lost = nil, false
-			if err := r.reconcile(); err != nil {
+			if err := passOf(r); err != nil {
 				t.Fatal(err)
 			}
 			if got := k.switchRulesHeld(); !slices.Equal(got, whole) || k.fallbackWrites != writes {
@@ -854,7 +1054,7 @@ func TestPassPastAFailedReadOfTheMarkTakesTheWholeSwitch(t *testing.T) {
 		},
 		"the pass of a reload": func(t *testing.T) (*Reconciler, *managedKernel) {
 			r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-			if err := r.reconcile(); err != nil {
+			if err := passOf(r); err != nil {
 				t.Fatal(err)
 			}
 			r.table = r.table.WithMode(uplink).Normalized()
@@ -865,7 +1065,7 @@ func TestPassPastAFailedReadOfTheMarkTakesTheWholeSwitch(t *testing.T) {
 			for n := 1; ; n++ {
 				r, k := begin(t)
 				k.failClaim, k.mends, k.spared = unread, 1, n-1
-				_ = r.reconcile()
+				_ = passOf(r)
 				r.letSwitchGo()
 				if k.failClaim != nil {
 					if n < 4 {
@@ -873,7 +1073,7 @@ func TestPassPastAFailedReadOfTheMarkTakesTheWholeSwitch(t *testing.T) {
 					}
 					break
 				}
-				if err := r.reconcile(); err != nil {
+				if err := passOf(r); err != nil {
 					t.Errorf("the pass past the one whose read %d failed: %v", n, err)
 				}
 				r.letSwitchGo()
@@ -901,7 +1101,7 @@ func TestStopThatCannotReadWhoManagesTheSwitchLeavesItWhole(t *testing.T) {
 	} {
 		for _, cause := range []error{nil, errStopped, ErrMeshFailed} {
 			r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-			if err := r.reconcile(); err != nil {
+			if err := passOf(r); err != nil {
 				t.Fatal(err)
 			}
 			if c.alone {
@@ -946,7 +1146,7 @@ func TestStopThatCannotReadWhoManagesTheSwitchLeavesItWhole(t *testing.T) {
 // and the log names the rules
 func TestDownNodeLeavesAnOlderVersionsSwitch(t *testing.T) {
 	r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-	if err := errors.Join(r.reconcile(), r.withdraw(errStopped)); err != nil {
+	if err := errors.Join(passOf(r), r.withdraw(errStopped)); err != nil {
 		t.Fatal(err)
 	}
 	if k.fallback != nil || len(k.switchRulesHeld()) != 0 || !k.managed {
@@ -994,7 +1194,7 @@ func TestStopNamesTheSwitchsRulesItLeaves(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-			if err := r.reconcile(); err != nil {
+			if err := passOf(r); err != nil {
 				t.Fatal(err)
 			}
 			c.leave(k)
@@ -1031,7 +1231,7 @@ func TestStopNamesTheSwitchsRulesItLeaves(t *testing.T) {
 // names the rules
 func TestStopNamesTheRulesOfASwitchLeftSinceItLetItsOwnGo(t *testing.T) {
 	r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-	if err := errors.Join(r.reconcile(), r.withdraw(errStopped)); err != nil {
+	if err := errors.Join(passOf(r), r.withdraw(errStopped)); err != nil {
 		t.Fatal(err)
 	}
 	r.table = r.table.WithMode(&ExitMode{Fallback: FallbackUplink}).Normalized()
@@ -1059,7 +1259,7 @@ func TestStopNamesTheRulesOfASwitchLeftSinceItLetItsOwnGo(t *testing.T) {
 func TestStopBehindThePassThatLetTheSwitchGoLeavesOneLeftSince(t *testing.T) {
 	for _, cause := range []error{nil, errStopped, ErrMeshFailed, ErrStartRefused} {
 		r, k := managedHarness(t, &ExitMode{Fallback: FallbackUplink}, false)
-		if err := r.reconcile(); err != nil {
+		if err := passOf(r); err != nil {
 			t.Fatal(err)
 		}
 		if r.letSwitchGo(); k.managed || k.fallback != nil || k.stands() != 0 {
@@ -1111,7 +1311,7 @@ func TestStopThatLeavesEverythingCountsByItsListingAlone(t *testing.T) {
 				k.fallback = nil
 				maps.DeleteFunc(k.rules, func(rule Rule, _ bool) bool { return isSwitchRule(rule) })
 			}
-			if err := errors.Join(r.reconcile(), r.withdraw(errStopped)); err != nil {
+			if err := errors.Join(passOf(r), r.withdraw(errStopped)); err != nil {
 				t.Fatal(err)
 			}
 			if !c.asks {
@@ -1160,7 +1360,7 @@ func TestStopThatLeavesEverythingCountsByItsListingAlone(t *testing.T) {
 // A stop asks more than once who manages the switch, so one that is answered at its last try takes everything
 func TestStopAsksAgainWhoManagesTheSwitch(t *testing.T) {
 	r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-	if err := r.reconcile(); err != nil {
+	if err := passOf(r); err != nil {
 		t.Fatal(err)
 	}
 	k.failClaim, k.mends = errors.New("the claim fails for the test"), stopClaims-1
@@ -1223,7 +1423,7 @@ func reloadThatWaits(t *testing.T) (*Reconciler, *managedKernel) {
 	r, k := managedHarness(t, &ExitMode{Fallback: FallbackUplink}, false)
 	k.fallback = nil
 	clear(k.rules)
-	if err := r.reconcile(); err != nil {
+	if err := passOf(r); err != nil {
 		t.Fatal(err)
 	}
 	r.letSwitchGo()
@@ -1278,7 +1478,7 @@ func TestReloadTakenUpAsTheLoopEndsLeavesTheSwitchWhole(t *testing.T) {
 // and that version's next write
 func TestDownNodeLeavesAnOlderVersionsRulesWhileItsChainsAreGone(t *testing.T) {
 	r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
-	if err := errors.Join(r.reconcile(), r.withdraw(errStopped)); err != nil {
+	if err := errors.Join(passOf(r), r.withdraw(errStopped)); err != nil {
 		t.Fatal(err)
 	}
 	k.fallback, k.lost = &fallbackSets{}, true
@@ -1299,7 +1499,7 @@ func TestDownNodeLeavesAnOlderVersionsRulesWhileItsChainsAreGone(t *testing.T) {
 // for none deletes it with its rules
 func TestSwitchTakenOverByAFailedPassIsDeletedOnceNothingAsksForIt(t *testing.T) {
 	r, k := managedHarness(t, &ExitMode{Fallback: FallbackUplink}, false)
-	if err := r.reconcile(); err != nil || k.fallback != nil {
+	if err := passOf(r); err != nil || k.fallback != nil {
 		t.Fatalf("the first pass was answered %v and left the switch %v, want it deleted", err, k.fallback != nil)
 	}
 	k.fallback = &fallbackSets{}
@@ -1309,16 +1509,41 @@ func TestSwitchTakenOverByAFailedPassIsDeletedOnceNothingAsksForIt(t *testing.T)
 	none := r.table
 	r.table = r.table.WithMode(&ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}).Normalized()
 	k.failAddrs, k.failWrite = errors.New("the listing of the addresses fails for the test"), errors.New("the write of the switch fails for the test")
-	if err := r.reconcile(); !errors.Is(err, k.failAddrs) || !errors.Is(err, k.failWrite) || k.fallback == nil || k.fallbackWrites != 0 {
+	if err := passOf(r); !errors.Is(err, k.failAddrs) || !errors.Is(err, k.failWrite) || k.fallback == nil || k.fallbackWrites != 0 {
 		t.Fatalf("the pass that asks was answered %v with the switch there %v after %d writes, want both errors and no write", err, k.fallback != nil, k.fallbackWrites)
 	}
 	k.failAddrs, k.failWrite = nil, nil
 	r.table = none
-	if err := r.reconcile(); err != nil {
+	if err := passOf(r); err != nil {
 		t.Fatal(err)
 	}
 	if k.fallback != nil || k.stands() != 0 {
 		t.Errorf("the pass that asks for none again left the switch %v and %d of its rules, want neither", k.fallback != nil, k.stands())
+	}
+}
+
+// A pass under a writer's reservation keeps the switch the writer's final table took, and the release has a pass look again
+func TestReservationKeepsTheSwitchOfItsFinalTable(t *testing.T) {
+	r, k := managedHarness(t, &ExitMode{Fallback: FallbackUplink}, false)
+	release, _, err := r.ReserveTable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	asks := r.Table().WithMode(&ExitMode{Fallback: FallbackNone, LAN: exitPassLAN})
+	if _, err := r.PrepareFinalTable(asks, exitPassOverlay, nil); err != nil || !k.managed {
+		t.Fatalf("the final table was answered %v with the switch taken %v, want it taken", err, k.managed)
+	}
+	if r.letSwitchGo(); k.settled != 0 {
+		t.Error("a pass let the switch go ahead of the final table")
+	}
+	release()
+	select {
+	case <-r.reload:
+	default:
+		t.Error("the release woke no pass")
+	}
+	if r.letSwitchGo(); k.settled != 1 {
+		t.Errorf("behind the release the switch was let go %d times, want once", k.settled)
 	}
 }
 

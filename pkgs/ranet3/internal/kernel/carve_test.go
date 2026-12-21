@@ -125,7 +125,7 @@ func TestFallbackPassLooksEachCarveOutUpInMain(t *testing.T) {
 	peer := &netstack.Peer{ID: "example/peer"}
 	routes.Set(netip.Prefix{}, p("192.0.2.128/25"), peer)
 	routes.Set(netip.Prefix{}, p("3fff::/49"), peer)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	fake.mu.Lock()

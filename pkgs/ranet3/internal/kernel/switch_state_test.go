@@ -23,7 +23,7 @@ func switchedHarness(t *testing.T) (*Reconciler, *managedKernel) {
 	r, k := managedHarness(t, &ExitMode{Forward: []string{"docker0", "br-*"}, Fallback: FallbackNone, LAN: exitPassLAN}, false)
 	r.rt.Events = events.New()
 	r.src.(*netstack.RouteTable).Set(netip.Prefix{}, prefix("203.0.113.0/24"), netstack.Local)
-	if err := r.reconcile(); err != nil {
+	if err := passOf(r); err != nil {
 		t.Fatal(err)
 	}
 	if held := k.switchRulesHeld(); len(held) != 5 || !uplinkSources(k.fakeKernel) {
@@ -54,7 +54,7 @@ func TestSwitchDoesNotReadHoldingWithoutARefusalOfIt(t *testing.T) {
 		delete(k.rules, gone)
 		k.failAddRule[gone] = refused
 		for n := 1; n <= 2; n++ {
-			if err := r.reconcile(); !errors.Is(err, refused) {
+			if err := passOf(r); !errors.Is(err, refused) {
 				t.Errorf("pass %d without %s returned %v, want %v", n, gone, err, refused)
 			}
 			if status := r.Stats().Exit.Fallback; status.State != want || !strings.Contains(status.Fault, gone.String()) {
@@ -74,7 +74,7 @@ func TestSwitchDoesNotReadHoldingWithoutARefusalOfIt(t *testing.T) {
 			t.Errorf("without %s beside chains that hold a refused start says %q, want %q among it", gone, ways, refusedDetail)
 		}
 		delete(k.failAddRule, gone)
-		if err := r.reconcile(); err != nil {
+		if err := passOf(r); err != nil {
 			t.Fatal(err)
 		}
 		if status := r.Stats().Exit.Fallback; status.State != FallbackHolding || strings.Contains(status.Fault, gone.String()) {
@@ -95,14 +95,14 @@ func TestSwitchDoesNotReadHoldingWhereARefusalIsNotKnownToStand(t *testing.T) {
 	unlisted, refused, refusal := errors.New("the rules will not list"), errors.New("the kernel refuses the rule"), refusalOf(FamilyIPv6, linuxLoopback)
 	r, k := switchedHarness(t)
 	k.failRules = unlisted
-	if err := r.reconcile(); !errors.Is(err, unlisted) {
+	if err := passOf(r); !errors.Is(err, unlisted) {
 		t.Errorf("the pass returned %v, want %v", err, unlisted)
 	}
 	if status := r.Stats().Exit.Fallback; status.State != FallbackHolding {
 		t.Errorf("with each blind add landed the switch reads %s, %s, want %s", status.State, status.Fault, FallbackHolding)
 	}
 	k.failAddRule[refusal] = refused
-	if err := r.reconcile(); !errors.Is(err, unlisted) || !errors.Is(err, refused) {
+	if err := passOf(r); !errors.Is(err, unlisted) || !errors.Is(err, refused) {
 		t.Errorf("the pass returned %v, want %v and %v", err, unlisted, refused)
 	}
 	if status := r.Stats().Exit.Fallback; status.State != FallbackNotHolding || !strings.Contains(status.Fault, refusal.String()) {

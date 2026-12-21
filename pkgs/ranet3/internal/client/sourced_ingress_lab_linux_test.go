@@ -45,6 +45,10 @@ func TestTUNSourcedForwardedIngressDeliversAndWithdraws(t *testing.T) {
 			node.client.Close()
 		}
 	})
+	initialTable, startupErr := labStartupTable(here.client)
+	if startupErr != nil {
+		t.Fatalf("get sourced startup table: %v", startupErr)
+	}
 	uplink := pathUplink(t, here, pathUplinks[pathLeaf])
 	ends := [2][2]netip.Prefix{
 		{netip.MustParsePrefix("192.0.2.246/31"), gateway},
@@ -62,7 +66,7 @@ func TestTUNSourcedForwardedIngressDeliversAndWithdraws(t *testing.T) {
 	})
 	var routes *kernel.Reconciler
 	if err := here.ns.Do(func() (err error) {
-		routes, err = kernel.New(*here.cfg.ReconcilerTable(), here.client.KernelRuntime(), here.client.Mesh.Routes)
+		routes, err = kernel.New(initialTable, here.client.KernelRuntime(), here.client.Mesh.Routes)
 		return err
 	}); err != nil {
 		t.Fatalf("open sourced reconciler: %v", err)

@@ -227,7 +227,7 @@ func TestHolesLetEachEndpointPastTheMesh(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		c := hegel.Draw(ht, holeCases())
 		scoped := func(r Route) bool { return c.scoped[r] }
-		out, holes := cutHoles(c.desired, scoped, c.endpoints, c.table, nil)
+		out, holes := cutHoles(c.desired, scoped, c.endpoints, c.table, nil, nil)
 		var unscopedIn, unscopedOut []Route
 		for _, r := range c.desired {
 			if !scoped(r) {

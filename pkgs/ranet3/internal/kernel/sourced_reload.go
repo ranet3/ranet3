@@ -193,7 +193,7 @@ func (r *Reconciler) holdStopped(cause error) error {
 // left routes or pairs of its own in the kernel beside the restored table's
 var ErrUnrestored = errors.New("kernel: sourced reload failed and owned kernel state could not be restored")
 
-func (r *Reconciler) restoreSourcedReload(previous error) error {
+func (r *Reconciler) restoreSourcedReload(previous error) (ExitReport, error) {
 	if r.reloadPrevious.table.Sourced == nil && r.table.Sourced != nil {
 		r.sourcedCleanup = r.table.Sourced
 	}
@@ -216,13 +216,16 @@ func (r *Reconciler) restoreSourcedReload(previous error) error {
 	r.trigger = "reload restore"
 	// After a stop, only unexpected addresses still need checking against the snapshot.
 	running := r.enabled.Load()
+	var report ExitReport
 	var readErr error
 	if running {
-		passErr := r.reconcile()
+		var passErr error
+		report, passErr = r.reconcilePass()
 		if passErr != nil {
 			// The last withdrawal may be the next chance to protect the restored key.
 			r.holdOwed = true
 		}
+		report.OtherError = appendFailure(report.OtherError, restoreErr)
 		restoreErr = errors.Join(restoreErr, passErr)
 		readErr = r.verifySourcedReloadState(*state)
 	} else {
@@ -231,6 +234,8 @@ func (r *Reconciler) restoreSourcedReload(previous error) error {
 			r.mendSourced()
 			heldErr = r.observeSourced(nil)
 		}
+		report.Stopped = true
+		report.OtherError = appendFailure(exitFailure(restoreErr), heldErr)
 		restoreErr = errors.Join(restoreErr, heldErr)
 		readErr = r.addedSince(state)
 	}
@@ -238,6 +243,7 @@ func (r *Reconciler) restoreSourcedReload(previous error) error {
 	var named *strandedError
 	if restoreErr != nil && !errors.As(restoreErr, &named) {
 		if stranded := r.verifySourcedRestoration(); stranded != nil {
+			report.OtherError = appendFailure(report.OtherError, stranded)
 			restoreErr = errors.Join(restoreErr, stranded)
 		}
 	}
@@ -245,8 +251,11 @@ func (r *Reconciler) restoreSourcedReload(previous error) error {
 	if restoreErr != nil || readErr != nil {
 		// An unverified restoration must not admit peers.
 		if disarm, ok := r.plat.(interface{ disarmSourcedPeers(*Reconciler) error }); ok && r.table.Sourced != nil {
-			restoreErr = errors.Join(restoreErr, disarm.disarmSourcedPeers(r))
+			disarmErr := disarm.disarmSourcedPeers(r)
+			report.OtherError = appendFailure(report.OtherError, disarmErr)
+			restoreErr = errors.Join(restoreErr, disarmErr)
 		}
+		report.OtherError = appendFailure(report.OtherError, readErr)
 		causes := errors.Join(previous, restoreErr, readErr)
 		if conflict := r.SwitchConflict(); conflict != nil && errors.Is(restoreErr, conflict) && restoreErr.Error() == previous.Error() {
 			// the conflict over the kill switch alone failed the pass of either table, and is named once
@@ -263,12 +272,12 @@ func (r *Reconciler) restoreSourcedReload(previous error) error {
 			}
 			r.sourcedUnverified = state
 		}
-		return degraded
+		return report, degraded
 	}
 	if r.sourcedTentative != nil {
 		r.publishSourced(*r.sourcedTentative)
 	}
-	return previous
+	return report, previous
 }
 
 // cleanupSourcedKey retries only the key this reconciler installed before a refused reload.

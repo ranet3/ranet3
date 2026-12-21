@@ -6,9 +6,9 @@
 # goes to the TOML parser, .yaml, .yml and .json to the YAML one, and the keys
 # are the same under both.
 #
-# The top level says what this node is. Everything it does lives under cap, one
-# block per capability, and writing a block turns that capability on. A default
-# deployment writes node, auth, link and dial and stops.
+# The top level says what this node is. Everything it does lives under cap,
+# one block per capability. A default deployment writes node, auth, link
+# and dial and stops.
 #
 # An optional line starts with "# " followed by a key or a table header. Enable
 # one by removing the "# " and nothing else, together with the headers above
@@ -88,12 +88,13 @@ endpoints = [{ serial = "0", family = "ip4" }]
 # any other name there when it starts.
 # tun = "ranet0"
 
-# The largest packet a session carries inside ESP. The device runs at this
-# less the longest cap.segment steer list below or cap.exit via path, since a
-# steered packet carries its segment list inside the tunnel. Omitted it is
-# 1400, which a 1500 byte path carries over IPv4 and IPv6 alike. A value under
-# 1280 plus that list, or past 65470, the most one ESP-in-UDP datagram carries
-# over IPv4, is refused.
+# The largest packet a session carries inside ESP. The default is 1400,
+# which a 1500 byte path carries over IPv4 and IPv6 alike. The range is
+# 1280 to 65470, the most one ESP-in-UDP datagram carries over IPv4.
+# Every cap.segment steer list and every configured exit path, even an
+# unused one, must leave at least 1280 bytes after encapsulation. The device
+# MTU is link.mtu less the greatest segment overhead among the steer lists
+# and the selected exit path, if any.
 # mtu = 1400
 
 [dial]
@@ -194,30 +195,37 @@ to = ["example/gateway:0"]
 # overlay while a node is down", unless ranet3 disable reconciler stopped
 # the reconciler first. darwin installs no policy rule.
 
-# Use a mesh exit for this node's own traffic. Writing this block turns exit
-# mode on, on linux and macOS only. It needs overlay above and cap.table above,
-# even if that table has no keys. Do not enable this block on a node offering an
-# exit through cap.egress, a default under cap.route, or an egress segment.
+# This block lets the node choose a mesh exit for its own traffic. It needs
+# overlay and cap.table above, even if the table has no keys. Do not enable
+# it on a node offering an exit through cap.egress, a default under cap.route,
+# or an egress segment.
 # [cap.exit] # use-only
-# With no via, an unwritten fallback means "uplink": traffic no default of the
-# mesh's carries takes the host's own. "none" instead keeps the kill switch in
-# place whether the mesh has such a default or not. Either value may be written
-# explicitly.
+# While an exit is chosen or a saved choice is held, "none" keeps the kill
+# switch in place even if the exit is down. Omitting fallback means "none".
+# Only "uplink" allows fallback to the host's own default. Leave out inbound
+# and lan with "uplink".
 # fallback = "none"
 # forward = ["docker0"]              # linux only: forwarded traffic from these links follows exit mode
 # inbound = ["22/tcp"]               # linux only, with fallback = "none": services whose replies may leave by the uplink
 # lan = ["198.51.100.0/24"]         # with fallback = "none": connected LAN beyond the usual private ranges
-# via = ["3fff:b:0:206::3"]         # optional mode 3: SIDs in visit order, ending at another node's egress segment
 #
-# With via, an unwritten fallback means "none", not "uplink". To use the
-# host's default while the path is down, write fallback = "uplink". A via
-# path also needs an IPv6 overlay, an outer source from cap.segment source or
-# an IPv6 cap.table address inside overlay, and reachable SIDs whose last
-# entry is an exit's egress segment admitting that source and the inner sources.
-# A cap.exit block without via instead selects the mesh default of lowest
-# metric. On macOS forward and inbound are refused. On mobile and BSD the
-# whole block is refused. See the configuration reference's cap.exit section
-# for the kill switch and platform behavior.
+# The default applies only when there is no saved choice. Name a path or
+# write "auto" for the mesh default of lowest metric. With neither a default
+# nor a saved choice, no exit is chosen, and traffic leaves directly without a
+# kill switch, whatever fallback says. A saved clear has the same effect. An
+# invalid or unreadable saved choice is held.
+# paths = { Main = ["3fff:b:0:206::3"] }
+# default = "Main"
+#
+# Each path needs an IPv6 overlay and a usable IPv6 outer source inside it.
+# The node uses cap.segment source if set. Otherwise it takes the first IPv6
+# address inside overlay from cap.table addresses, in file order. List
+# reachable SIDs in visit order, ending at another node's egress segment
+# that admits the outer and inner sources.
+#
+# Only Linux and macOS support cap.exit. On macOS forward and inbound are
+# refused. On mobile and BSD the whole block is refused. See the configuration
+# reference's cap.exit section for the kill switch and platform behavior.
 
 # Segment routing, RFC 8986, performed in this process rather than by a kernel,
 # so steering works the same on every platform: darwin has no segment routing

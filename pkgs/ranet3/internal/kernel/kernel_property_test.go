@@ -45,9 +45,58 @@ func selectors(v6 bool) hegel.Generator[schema.Prefix] {
 	})
 }
 
-// capabilities draws a cap.table block with every field that Normalized fills
-// in or puts in order, a field left at the zero that stands for its default
-// included.
+const (
+	sampleOff = iota
+	sampleNone
+	sampleAuto
+	samplePath
+	sampleHeld
+	sampleList
+)
+
+// A draw keeps the spelling even when two spellings request the same protection.
+type exitDraw struct {
+	state    int
+	fallback Fallback
+	source   netip.Addr
+	sids     []netip.Addr
+	change   uint64
+}
+
+func (d exitDraw) enabled() bool  { return d.state != sampleOff && d.state != sampleNone }
+func (d exitDraw) declines() bool { return d.state == sampleNone || d.state == sampleHeld }
+func (d exitDraw) hasPath() bool  { return d.state == samplePath || d.state == sampleList }
+func (d exitDraw) protects() bool {
+	return d.enabled() && (d.fallback == "" || d.fallback == FallbackNone)
+}
+
+func (d exitDraw) mode(forward []string) *ExitMode {
+	if !d.enabled() {
+		return nil
+	}
+	return &ExitMode{Fallback: d.fallback, Forward: slices.Clone(forward)}
+}
+
+func (d exitDraw) apply(base Table, forward []string) Table {
+	return base.WithExit(d.mode(forward), d.source, slices.Clone(d.sids), d.declines(), d.change)
+}
+
+func (d exitDraw) check(ht testing.TB, table Table) {
+	ht.Helper()
+	if got := table.writesFallback(); got != d.protects() {
+		ht.Fatalf("state %d fallback %q requests protection %v, want %v", d.state, d.fallback, got, d.protects())
+	}
+	if mode := table.Mode(); (mode != nil) != d.enabled() || mode != nil && mode.Fallback != d.fallback {
+		ht.Fatalf("state %d fallback %q has mode %+v", d.state, d.fallback, mode)
+	}
+	if table.change != d.change || table.decline != d.declines() || table.steers() != d.hasPath() ||
+		table.path.source != d.source || !reflect.DeepEqual(table.path.sids, d.sids) {
+		ht.Fatalf("exit %+v became change %d decline %v steering %v from %s along %v", d, table.change, table.decline, table.steers(), table.path.source, table.path.sids)
+	}
+}
+
+var fallbackSpellings = []Fallback{"", FallbackNone, FallbackUplink}
+
 func capabilities() hegel.Generator[Table] {
 	assignable := hegel.Filter(hegel.IPAddresses(), func(address netip.Addr) bool { return !address.IsUnspecified() })
 	return hegel.Composite(func(tc hegel.TestCase) Table {
@@ -61,28 +110,52 @@ func capabilities() hegel.Generator[Table] {
 			address := hegel.Draw(tc, assignable)
 			table.Addresses = append(table.Addresses, schema.PrefixFrom(netip.PrefixFrom(address, hegel.Draw(tc, edges(1, address.BitLen())))))
 		}
-		// cap.exit's mode, off one time in three, its forward in any order and an entry written twice among them
-		if hegel.Draw(tc, hegel.Integers(0, 2)) > 0 {
-			var mode ExitMode
-			for range hegel.Draw(tc, hegel.Integers(0, 4)) {
-				mode.Forward = append(mode.Forward, hegel.Draw(tc, hegel.SampledFrom([]string{"docker*", "eth1", "br-?"})))
-			}
-			table = table.WithMode(&mode)
-		}
 		return table
 	})
 }
 
-// A capability as the reconciler runs it changes nothing when normalized
-// again. A reload normalizes whatever it is handed, so a form that moved when
-// normalized again would make one capability compare unequal to itself: in its
-// id or its proto, or where no reconciler runs to take the block, a reload
-// refused over nothing, which is a restart that drops every SA on the node.
 func TestNormalizedIsIdempotent(t *testing.T) {
+	if !(ExitMode{}).Refuses() || (Table{}).writesFallback() {
+		t.Fatal("an unwritten fallback must protect only a present mode")
+	}
 	pbt.Check(t, func(ht *hegel.T) {
-		normalized := hegel.Draw(ht, capabilities()).Normalized()
-		if again := normalized.Normalized(); !reflect.DeepEqual(again, normalized) {
-			ht.Fatalf("a capability normalized to\n%+v\nand then to\n%+v", normalized, again)
+		base := hegel.Draw(ht, capabilities())
+		names := []string{"br-?", "docker*", "eth1"}
+		forward := hegel.Draw(ht, hegel.Lists(hegel.SampledFrom(names)).MaxSize(4))
+		var ordered []string
+		for _, name := range names {
+			if slices.Contains(forward, name) {
+				ordered = append(ordered, name)
+			}
+		}
+		d := exitDraw{state: hegel.Draw(ht, pbt.Spanning(sampleOff, sampleList)), change: hegel.Draw(ht, edges[uint64](0, math.MaxUint64))}
+		if d.hasPath() {
+			d.source = reloadSource
+			d.sids = []netip.Addr{reloadSID, interpretedSID}
+			if hegel.Draw(ht, hegel.Booleans()) {
+				slices.Reverse(d.sids)
+			}
+		}
+		for _, spelling := range fallbackSpellings {
+			d.fallback = spelling
+			mode, sids := d.mode(forward), slices.Clone(d.sids)
+			input := base.WithExit(mode, d.source, sids, d.declines(), d.change)
+			if mode != nil {
+				mode.Fallback = "changed"
+				if len(mode.Forward) > 0 {
+					mode.Forward[0] = "changed"
+				}
+			}
+			slices.Reverse(sids)
+			normalized := input.Normalized()
+			d.check(ht, input)
+			d.check(ht, normalized)
+			if d.enabled() && (!slices.Equal(input.Mode().Forward, forward) || !reflect.DeepEqual(normalized.Mode().Forward, ordered)) {
+				ht.Fatalf("forward %v became %v on input and %v after normalization, want %v", forward, input.Mode().Forward, normalized.Mode().Forward, ordered)
+			}
+			if again := normalized.Normalized(); !reflect.DeepEqual(again, normalized) {
+				ht.Fatalf("a capability normalized to\n%+v\nand then to\n%+v", normalized, again)
+			}
 		}
 	})
 }
@@ -207,11 +280,26 @@ func reloadAddresses() hegel.Generator[[]schema.Prefix] {
 	})
 }
 
-// reloadSID is the one SID mode 3's via names, which the mesh every case shares resolves through its own /128 from reloadSource
 var reloadSID, reloadSource = addr("2001:db8:200::46"), addr("2001:db8::5")
 
-// reloads draws a cap.table block from a few values of every field, the id and the proto among them, so that a sequence keeps some and moves others
-// its mode is mode off, mode 2 with fallback unwritten or "uplink", or mode 3 along reloadSID under "uplink"
+func drawReloadExit(ht *hegel.T, change uint64) exitDraw {
+	choices := []exitDraw{
+		{state: sampleOff},
+		{state: sampleAuto},
+		{state: sampleAuto, fallback: FallbackUplink},
+		{state: samplePath, fallback: FallbackUplink, source: reloadSource, sids: []netip.Addr{reloadSID}},
+		{state: sampleNone},
+		{state: sampleHeld},
+		{state: sampleList, source: reloadSource, sids: []netip.Addr{reloadSID}},
+		{state: sampleAuto, fallback: FallbackNone},
+		{state: samplePath, source: reloadSource, sids: []netip.Addr{reloadSID}},
+		{state: sampleHeld, fallback: FallbackUplink},
+	}
+	d := choices[hegel.Draw(ht, pbt.Spanning(0, len(choices)-1))]
+	d.change = change
+	return d
+}
+
 func reloads() hegel.Generator[Table] {
 	return hegel.Composite(func(tc hegel.TestCase) Table {
 		table := Table{
@@ -221,14 +309,6 @@ func reloads() hegel.Generator[Table] {
 			Localize:  hegel.Draw(tc, hegel.Booleans()),
 			Reconcile: schema.Duration(hegel.Draw(tc, hegel.SampledFrom([]time.Duration{0, time.Second, time.Minute}))),
 			Grace:     schema.Duration(hegel.Draw(tc, hegel.SampledFrom([]time.Duration{0, MinGrace, time.Minute}))),
-		}
-		switch hegel.Draw(tc, pbt.Spanning(0, 3)) {
-		case 1:
-			table = table.WithMode(&ExitMode{})
-		case 2:
-			table = table.WithMode(&ExitMode{Fallback: FallbackUplink})
-		case 3:
-			table = table.WithMode(&ExitMode{Via: []schema.Addr{schema.AddrFrom(reloadSID)}, Fallback: FallbackUplink}).WithPathSource(reloadSource)
 		}
 		return table
 	})
@@ -293,14 +373,11 @@ func reloadHarness(t *testing.T, table Table, overlay []schema.Prefix, announced
 	return r, fake
 }
 
-// wantCovered fails the case unless kernel holds a member of a family exactly where covered names the family and the routes r
-// projects from the mesh hold a zero route of it, and no zero route of a family covered names as itself
+// reloadHarness has two learned roots, a live session and an exact peer route for every selected SID.
 func wantCovered(ht *hegel.T, r *Reconciler, kernel *fakeKernel, covered []Family, what string) {
-	toCover := map[Family]bool{}
-	for _, route := range r.desired(r.src.Snapshot(), r.readNetwork()) {
-		family := familyOf(route.Destination.Addr())
-		toCover[family] = toCover[family] || zeroRoute(route)
-	}
+	table := r.Table()
+	exit := slices.ContainsFunc(r.rt.Announced, func(p netip.Prefix) bool { return schema.CapturesTheMachine(p, r.rt.Overlay) })
+	root := len(table.path.sids) != 0 || !exit && !table.decline
 	members, zeros := map[Family]bool{}, map[Family]bool{}
 	for _, route := range kernel.snapshot() {
 		family := familyOf(route.Destination.Addr())
@@ -309,9 +386,9 @@ func wantCovered(ht *hegel.T, r *Reconciler, kernel *fakeKernel, covered []Famil
 	}
 	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
 		covers := slices.Contains(covered, family)
-		if members[family] != (covers && toCover[family]) || zeros[family] && covers {
+		if members[family] != (covers && root) || zeros[family] != (!covers && root) {
 			ht.Fatalf("%s the kernel holds %s members %v and its zero route %v, want it covered %v with a zero route to cover %v: %v",
-				what, family, members[family], zeros[family], covers, toCover[family], kernel.snapshot())
+				what, family, members[family], zeros[family], covers, root, kernel.snapshot())
 		}
 	}
 }
@@ -373,33 +450,105 @@ func meaningfulHere(t Table) bool {
 	return false
 }
 
-// the reconciler starts on a table New accepts here, one that validates and means something on this platform
-// a reload is taken when it validates, means something on this platform and keeps the id and the proto the reconciler started on
-// the pass after one it took leaves the kernel holding what a reconciler started on that capability, overlay and announcements holds
-// after its first pass
-// that includes the addresses another writer holds
-// on a covering platform it holds a family's zero routes as the cover's members exactly where coveredHere covers the family and
-// the routes projected from the mesh hold a zero route of it
-// on a link that keys an IPv4 address by its length, a link carrying IPv4 before and after that pass carries it throughout
-// one it refused changes nothing at all
+func checkCountedRoutes(ht testing.TB, routes []Route, overlay []schema.Prefix, want ...netip.Prefix) {
+	ht.Helper()
+	missing := slices.Clone(want)
+	for _, route := range routes {
+		if !schema.CapturesTheMachine(route.Destination, overlay) {
+			continue
+		}
+		i := slices.Index(missing, route.Destination)
+		if i < 0 || route.Source.IsValid() || route.Throw || route.Unreachable {
+			ht.Fatalf("unexpected counted route %+v, want unsourced unicast routes %v", route, want)
+		}
+		missing = slices.Delete(missing, i, i+1)
+	}
+	if len(missing) != 0 {
+		ht.Fatalf("missing counted routes %v among %v", missing, routes)
+	}
+}
+
+func TestReloadResolvesEveryPathFromItsCurrentSource(t *testing.T) {
+	pbt.Check(t, func(ht *hegel.T) {
+		spelling := fallbackSpellings[hegel.Draw(ht, pbt.Spanning(0, len(fallbackSpellings)-1))]
+		path := exitDraw{state: samplePath, fallback: spelling, source: reloadSource, sids: []netip.Addr{reloadSID}}
+		other := path
+		other.source = interpretedSource
+		longer := path
+		longer.state, longer.sids = sampleList, []netip.Addr{interpretedSID, reloadSID}
+		sequence := []exitDraw{longer, path, other, path, path, {state: sampleAuto}, {state: sampleHeld}, {state: sampleNone}, {state: sampleOff}}
+		sequence[0].change = 1
+		first := sequence[0].apply(Table{}, nil)
+		if err := first.Validate(); err != nil {
+			ht.Fatalf("valid initial path refused: %v", err)
+		}
+		r, routes, kernel := harness(t, first, Runtime{Sessions: func() int { return 1 }})
+		routes.Set(netip.Prefix{}, netip.PrefixFrom(interpretedSID, 128), learned)
+		routes.Set(netip.PrefixFrom(reloadSource, 128), netip.PrefixFrom(reloadSID, 128), learned)
+		split := prefix("128.0.0.0/1")
+		routes.Set(netip.Prefix{}, split, learned)
+		for i, d := range sequence {
+			d.change = uint64(i + 1)
+			if i > 0 {
+				next := d.apply(Table{}, nil)
+				if err := r.setTable(next, nil, nil); err != nil {
+					ht.Fatalf("valid exit %+v refused: %v", d, err)
+				}
+				if !r.adopt() {
+					ht.Fatalf("valid exit %+v was not adopted", d)
+				}
+			}
+			if _, err := r.reconcileTurn(); err != nil {
+				ht.Fatalf("pass for %+v failed: %v", d, err)
+			}
+			d.check(ht, r.Table())
+			sequence[0].check(ht, first)
+			switch {
+			case d.hasPath() && d.source == reloadSource:
+				checkCountedRoutes(ht, kernel.snapshot(), nil, prefix("0.0.0.0/0"), prefix("::/0"))
+			case d.state == sampleAuto || d.state == sampleOff:
+				checkCountedRoutes(ht, kernel.snapshot(), nil, split)
+			default:
+				checkCountedRoutes(ht, kernel.snapshot(), nil)
+			}
+		}
+	})
+}
+
 func TestReloadConvergesOnWhatAFreshReconcilerHolds(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
-		first := hegel.Draw(ht, reloads())
-		ht.Assume(first.Validate() == nil && meaningfulHere(first))
+		written := hegel.Draw(ht, reloads())
+		if runtime.GOOS == "darwin" {
+			written = inSpaceOf(ht, Table{}, written)
+		}
+		ht.Assume(written.Validate() == nil && meaningfulHere(written))
+		current := drawReloadExit(ht, 1)
+		first := current.apply(written, nil)
+		if err := first.Validate(); err != nil {
+			ht.Fatalf("valid initial exit %+v refused: %v", current, err)
+		}
 		foreign := hegel.Draw(ht, hegel.Lists(hegel.SampledFrom([]netip.Prefix{
 			prefix("203.0.113.9/32"), prefix("203.0.113.6/32"), prefix("2001:db8::5/96"),
 		})).MaxSize(2))
 		byLength, covering := hegel.Draw(ht, hegel.Booleans()), hegel.Draw(ht, hegel.Booleans())
-		r, kernel := reloadHarness(t, first, hegel.Draw(ht, reloadOverlays()), hegel.Draw(ht, announcements()), foreign, byLength, covering)
-		if err := r.reconcile(); err != nil {
+		initialOverlay, initialAnnouncements := hegel.Draw(ht, reloadOverlays()), hegel.Draw(ht, announcements())
+		r, kernel := reloadHarness(t, first, initialOverlay, initialAnnouncements, foreign, byLength, covering)
+		if _, err := r.reconcileTurn(); err != nil {
 			ht.Fatalf("the first pass on %+v: %v", first, err)
 		}
-		// the drawn reloads keep the id and the proto in most samples, so each is moved alone first
+		current.check(ht, r.Table())
+		var initialCover []Family
+		if covering {
+			initialCover = coveredHere(first, initialOverlay, initialAnnouncements, foreign)
+		}
+		wantCovered(ht, r, kernel, initialCover, "on the first pass")
 		moves := movedAlone(first)
 		for i := range len(moves) + hegel.Draw(ht, hegel.Integers(1, 4)) {
 			var next Table
 			var overlay []schema.Prefix
 			var announced []netip.Prefix
+			d := current
+			valid := true
 			if i < len(moves) {
 				next = moves[i]
 			} else {
@@ -407,11 +556,14 @@ func TestReloadConvergesOnWhatAFreshReconcilerHolds(t *testing.T) {
 				if hegel.Draw(ht, hegel.WeightedBooleans(3.0/4)) {
 					next = inSpaceOf(ht, first, next)
 				}
+				valid = next.Validate() == nil
+				d = drawReloadExit(ht, uint64(i+2))
+				next = d.apply(next, nil)
 			}
 			before, running := heldBy(kernel), r.Table()
 			err := r.setTable(next, overlay, announced)
 			keeps := next.Normalized().ID == first.Normalized().ID && next.Normalized().Proto == first.Normalized().Proto
-			takes := keeps && next.Validate() == nil && meaningfulHere(next)
+			takes := keeps && valid && meaningfulHere(next)
 			if (err == nil) != takes {
 				ht.Fatalf("a reload from %+v to %+v answered %v", first, next, err)
 			}
@@ -419,9 +571,10 @@ func TestReloadConvergesOnWhatAFreshReconcilerHolds(t *testing.T) {
 				if r.adopt() {
 					ht.Fatalf("the refused %+v was handed to the loop", next)
 				}
-				if err := r.reconcile(); err != nil {
+				if _, err := r.reconcileTurn(); err != nil {
 					ht.Fatalf("the pass after a refused reload: %v", err)
 				}
+				current.check(ht, r.Table())
 				if after := heldBy(kernel); !reflect.DeepEqual(after, before) || !reflect.DeepEqual(r.Table(), running) {
 					ht.Fatalf("the refused %+v moved the kernel from\n%+v\nto\n%+v", next, before, after)
 				}
@@ -431,7 +584,7 @@ func TestReloadConvergesOnWhatAFreshReconcilerHolds(t *testing.T) {
 				ht.Fatalf("the reload to %+v handed the loop nothing", next)
 			}
 			kernel.emptied = false
-			if err := r.reconcile(); err != nil {
+			if _, err := r.reconcileTurn(); err != nil {
 				ht.Fatalf("the pass after the reload to %+v: %v", next, err)
 			}
 			v4 := func(address netip.Prefix) bool { return address.Addr().Is4() }
@@ -442,11 +595,14 @@ func TestReloadConvergesOnWhatAFreshReconcilerHolds(t *testing.T) {
 			if covering {
 				covered = coveredHere(next, overlay, announced, foreign)
 			}
+			d.check(ht, r.Table())
+			current = d
 			wantCovered(ht, r, kernel, covered, fmt.Sprintf("after the reload to %+v over %v", next, overlay))
 			fresh, freshKernel := reloadHarness(t, next, overlay, announced, foreign, byLength, covering)
-			if err := fresh.reconcile(); err != nil {
+			if _, err := fresh.reconcileTurn(); err != nil {
 				ht.Fatalf("the first pass on %+v: %v", next, err)
 			}
+			d.check(ht, fresh.Table())
 			if got, want := heldBy(kernel), heldBy(freshKernel); !reflect.DeepEqual(got, want) {
 				ht.Fatalf("after the reload to %+v the kernel holds\n%+v\nand a reconciler started on it holds\n%+v", next, got, want)
 			}

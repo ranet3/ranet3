@@ -131,7 +131,7 @@ func TestFallbackReadsTheTableGoneOnlyWhereAFreshDumpConfirmsIt(t *testing.T) {
 			reconciler, _, _ := harness(t, Table{})
 			sw := &row.goneSwitch
 			reconciler.sw = sw
-			status, err := reconciler.applyFallback(fallbackSets{}, true)
+			status, err := reconciler.applyFallback(fallbackSets{})
 			said := strings.Count(logs.String(), goneLine)
 			if row.gone {
 				if err != nil || status == nil || status.State != FallbackHolding || sw.writes != 1 || said != 1 {
@@ -213,7 +213,7 @@ func TestNetlinkFallbackIsWrittenInThePassItsTableGoesIn(t *testing.T) {
 		}
 		return tables, err
 	}}
-	if status, err := reconciler.applyFallback(sets, true); err != nil || status == nil || status.State != FallbackHolding {
+	if status, err := reconciler.applyFallback(sets); err != nil || status == nil || status.State != FallbackHolding {
 		t.Fatalf("the pass the table went in reports %+v (%v), want holding", status, err)
 	}
 	if read, err := plat.readFallback(sets); read.fault != "" || err != nil {
@@ -241,7 +241,7 @@ func TestNetlinkFallbackLeavesATableMadeAgainBeforeTheFreshDumpToTheNextPass(t *
 		}
 		return tables, err
 	}}
-	status, err := reconciler.applyFallback(sets, true)
+	status, err := reconciler.applyFallback(sets)
 	if !errors.Is(err, unix.ENOENT) || status == nil || status.State != FallbackNotHolding {
 		t.Fatalf("the pass reports %+v (%v), want not holding with %v", status, err, unix.ENOENT)
 	}
@@ -254,7 +254,7 @@ func TestNetlinkFallbackLeavesATableMadeAgainBeforeTheFreshDumpToTheNextPass(t *
 	if err != nil || len(chains) != 0 {
 		t.Fatalf("after the failed pass the table holds chains %v (%v), want none", chains, err)
 	}
-	if status, err := reconciler.applyFallback(sets, true); err != nil || status == nil || status.State != FallbackHolding {
+	if status, err := reconciler.applyFallback(sets); err != nil || status == nil || status.State != FallbackHolding {
 		t.Errorf("the next pass reports %+v (%v), want holding", status, err)
 	}
 }
@@ -273,11 +273,11 @@ func TestNetlinkFallbackFailsThePassWhoseReadbackFindsItsTableGoneAgain(t *testi
 		}
 		return tables, err
 	}}
-	status, err := reconciler.applyFallback(sets, true)
+	status, err := reconciler.applyFallback(sets)
 	if dumps != 3 || !errors.Is(err, unix.ENOENT) || status == nil || status.State != FallbackNotHolding {
 		t.Fatalf("the pass reports %+v (%v) after %d dumps of the tables, want not holding with %v after 3", status, err, dumps, unix.ENOENT)
 	}
-	if status, err := reconciler.applyFallback(sets, true); err != nil || status == nil || status.State != FallbackHolding {
+	if status, err := reconciler.applyFallback(sets); err != nil || status == nil || status.State != FallbackHolding {
 		t.Errorf("the next pass reports %+v (%v), want holding", status, err)
 	}
 }
@@ -295,11 +295,11 @@ func TestNetlinkFallbackFailsThePassWhoseReadbackDumpsNoTable(t *testing.T) {
 		}
 		return nftables.Tables(conn, nftables.Table)
 	}}
-	status, err := reconciler.applyFallback(sets, true)
+	status, err := reconciler.applyFallback(sets)
 	if dumps != 2 || !errors.Is(err, unix.ENOENT) || status == nil || status.State != FallbackNotHolding {
 		t.Fatalf("the pass reports %+v (%v) after %d dumps of the tables, want not holding with %v after 2", status, err, dumps, unix.ENOENT)
 	}
-	if status, err := reconciler.applyFallback(sets, true); err != nil || status == nil || status.State != FallbackHolding {
+	if status, err := reconciler.applyFallback(sets); err != nil || status == nil || status.State != FallbackHolding {
 		t.Errorf("the next pass reports %+v (%v), want holding", status, err)
 	}
 }

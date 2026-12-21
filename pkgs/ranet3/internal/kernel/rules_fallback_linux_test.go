@@ -87,7 +87,7 @@ func TestNetlinkFallbackNoneEndsTheWalkAsTheRulesSay(t *testing.T) {
 		rt.Network = func() NetworkState { return network }
 		mode := &ExitMode{Forward: []string{forwarded}, Fallback: FallbackNone}
 		reconciler := newReconciler(tbl.WithMode(mode).Normalized(), rt, tbl.Assigned(nil), routes, plat)
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("with %s: %v", c.name, err)
 		}
 		checkFallbackNoneWalk(t, plat, uplink, forwarded, left, lan4, lan6)

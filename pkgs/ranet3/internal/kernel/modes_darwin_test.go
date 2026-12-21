@@ -33,7 +33,7 @@ var (
 
 // A reconciler on a test utun M with a live session and the endpoint
 // 192.0.2.9 holds 0.0.0.0/0, ::/0 and 128.0.0.0/1. Mode off puts all three in
-// scoped to M. A reload into mode 2 puts the two defaults in as the 16
+// scoped to M. Mode 2 with uplink fallback puts the defaults in as the 16
 // members unscoped, 128.0.0.0/1 among them as the real route in place of the
 // member at its key. Then an unbound lookup of each target answers M, a
 // lookup scoped to U, the interface the host's own default of the family
@@ -75,7 +75,7 @@ func TestDarwinModeMovesTheDefaultsThroughTheReconciler(t *testing.T) {
 	}
 	table := hostRows(t)
 
-	modeReload(t, rig, off.WithMode(&ExitMode{}))
+	modeReload(t, rig, off.WithMode(&ExitMode{Fallback: FallbackUplink}))
 	on := modePass(t, rig.reconcile, "mode 2")
 	want = []Route{modeRoute(modeHeld, false, false)}
 	for _, member := range members {
@@ -168,7 +168,7 @@ func TestDarwinRouteOfABareFamilyIsSkipped(t *testing.T) {
 
 	routes.Set(netip.Prefix{}, zero.Destination, nil)
 	for pass := range 2 {
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("pass %d: %v", pass, err)
 		}
 		if stats := reconciler.Stats(); stats.Installed != 0 || stats.Skipped != 1 {
@@ -182,7 +182,7 @@ func TestDarwinRouteOfABareFamilyIsSkipped(t *testing.T) {
 	if err := plat.AddAddr(prefix("2001:db8:ff::1/64")); err != nil {
 		t.Fatal(err)
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatalf("the pass after an IPv6 address: %v", err)
 	}
 	if stats := reconciler.Stats(); stats.Installed != 1 || stats.Skipped != 0 {
@@ -206,7 +206,7 @@ func modeReload(t *testing.T, rig *coverRig, next Table) {
 // leaving out the overlay's holds on lo0, which every mode holds alike
 func modePass(t *testing.T, reconciler *Reconciler, step string) []Route {
 	t.Helper()
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatalf("%s: %v", step, err)
 	}
 	routes, err := reconciler.plat.Routes()

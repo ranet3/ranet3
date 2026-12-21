@@ -59,7 +59,7 @@ func benchPass(b *testing.B, fill func(*netstack.RouteTable), change func(*netst
 	reconciler := newReconciler(tbl, rt, tbl.Assigned(rt.Announced), table, fake)
 	onCovering(reconciler, fake, coverAddresses...)
 	fill(table)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		b.Fatal(err)
 	}
 	adds, dels := fake.counts()
@@ -68,7 +68,7 @@ func benchPass(b *testing.B, fill func(*netstack.RouteTable), change func(*netst
 		if change != nil {
 			change(table, i)
 		}
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			b.Fatal(err)
 		}
 	}

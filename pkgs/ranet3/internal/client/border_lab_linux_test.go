@@ -152,7 +152,7 @@ func TestTUNBorderDropsAForgedSourceAtTheUplink(t *testing.T) {
 		segment := *cfg.Cap.Segment
 		segment.Local = append(slices.Clone(segment.Local), srv6.Segment{SID: schema.AddrFrom(other), Behavior: srv6.BehaviorEndDT46})
 		cfg.Cap.Segment = &segment
-		table, _, err := cfg.SegmentTables()
+		table, _, err := cfg.Segments().Tables(cfg.Overlay)
 		if err != nil {
 			t.Fatalf("build the owner's table: %v", err)
 		}
@@ -214,7 +214,8 @@ func TestTUNBorderDropsAForgedSourceAtTheUplink(t *testing.T) {
 // labSID whose inner packet the device received
 func meshCarrying(t *testing.T, c *Client) func() [2]bool {
 	t.Helper()
-	segments, steering, err := c.config().SegmentTables()
+	cfg := c.config()
+	segments, steering, err := cfg.Segments().Tables(cfg.Overlay)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +273,11 @@ func startBorderLab(t *testing.T, classes ...egress.Class) *borderLab {
 	}
 	var routes *kernel.Reconciler
 	if err := lab.exit.Do(func() (err error) {
-		if routes, err = kernel.New(*cfg.Cap.Table, lab.node.KernelRuntime(), lab.node.Mesh.Routes); err != nil {
+		initialTable, err := labStartupTable(lab.node)
+		if err != nil {
+			return err
+		}
+		if routes, err = kernel.New(initialTable, lab.node.KernelRuntime(), lab.node.Mesh.Routes); err != nil {
 			return err
 		}
 		lab.border, err = kernelexit.NewBorderFilter(cfg.Border(), lab.node.BorderRuntime())
