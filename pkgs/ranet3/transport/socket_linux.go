@@ -78,6 +78,11 @@ func (e *udpEndpoint) AddrPort() netip.AddrPort {
 	return netip.AddrPortFrom(addr.Unmap(), uint16(e.addr.Port))
 }
 
+func (e *udpEndpoint) Local() netip.Addr {
+	local, _ := netip.AddrFromSlice(e.source)
+	return local.Unmap()
+}
+
 func (e *udpEndpoint) zone() string { return e.addr.Zone }
 
 func (e *udpEndpoint) joinBuffers(on bool) { e.apart.Store(!on) }
