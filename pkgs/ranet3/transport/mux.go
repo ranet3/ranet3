@@ -75,8 +75,9 @@ const (
 	nonESPMarkerLen = 4
 	// natKeepaliveByte is the payload of a NAT keepalive, one octet of 0xff,
 	// RFC 3948 section 2.3: "The receiver SHOULD ignore a received
-	// NAT-keepalive packet". This end sends none. The protocol deviations page
-	// gives the reason under NAT traversal and ports.
+	// NAT-keepalive packet". This end keeps no mapping with them, for the reason
+	// the protocol deviations page gives under NAT traversal and ports, and
+	// sends them from Expected.Open alone.
 	natKeepaliveByte = 0xff
 )
 
@@ -166,6 +167,8 @@ type spiTables struct {
 	esp map[uint32]*Mux
 	// listen is nil until Listen opens the queue of IKE datagrams no mux claimed
 	listen chan Unclaimed
+	// expected holds what Expect returned and Close has not taken out
+	expected []*Expected
 }
 
 // Dropped is the datagrams received for a session that the hub dropped, by the
@@ -280,7 +283,7 @@ const (
 	refusedUnknownIKE
 	// refusedUnknownESP is an ESP datagram of an SPI no mux holds, or of any on an OverlayHub
 	refusedUnknownESP
-	// refusedUnclaimedFull is an IKE datagram no mux has claimed yet, for a full queue of a listening hub or of an OverlayHub
+	// refusedUnclaimedFull is an IKE datagram no mux has claimed yet, for a full queue of a listening hub, of an Expected or of an OverlayHub
 	refusedUnclaimedFull
 	// refusedTruncated is a datagram the kernel cut, or whose control message it cut, or one of zero length
 	refusedTruncated
@@ -290,6 +293,8 @@ const (
 	refusedEndpoint
 	// refusedOversize is an IKE packet of the mesh past the size this end sends into it
 	refusedOversize
+	// refusedTag is an IKE datagram from an expected source whose tag does not hold
+	refusedTag
 	refusalCount
 )
 
@@ -304,6 +309,7 @@ var RefusalCauses = [refusalCount]string{
 	refusedControl:       "control",
 	refusedEndpoint:      "endpoint",
 	refusedOversize:      "oversize",
+	refusedTag:           "tag",
 }
 
 // refusals holds a read's refusals by cause until addRefusals counts them and zeroes it, so a receiver may add to it across retries
@@ -635,6 +641,24 @@ func (h *Hub) readFailed(err error) {
 	h.fail(fmt.Errorf("transport: read: %w", err))
 }
 
+// takeUnclaimed copies raw, an IKE message no mux claimed, into the queue it belongs in, or answers false and the cause it is refused for
+// it is a function of its own to keep the receive loop small, the path of every ESP datagram, which never comes here
+func (h *Hub) takeUnclaimed(tables *spiTables, raw []byte, from Endpoint) (refusal, bool) {
+	queue, endpoint, cause := tables.queueOf(raw, from)
+	if queue == nil {
+		return cause, false
+	}
+	if len(queue) == cap(queue) {
+		return refusedUnclaimedFull, false
+	}
+	select {
+	case queue <- Unclaimed{Raw: append([]byte(nil), raw...), Endpoint: endpoint, Network: h.network.Load()}:
+		return 0, true
+	default:
+		return refusedUnclaimedFull, false
+	}
+}
+
 // receiveLoop demultiplexes what fn reads from socket until it fails, and then hands failed the error
 func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error)) {
 	// the receive batch is espSendBatch by design, and order below is sized and keyed by espSendBatch on that ground:
@@ -705,8 +729,8 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 				spi := uint64(raw[4])<<56 | uint64(raw[5])<<48 | uint64(raw[6])<<40 | uint64(raw[7])<<32 | uint64(raw[8])<<24 | uint64(raw[9])<<16 | uint64(raw[10])<<8 | uint64(raw[11])
 				if m := tables.ike[spi]; m != nil {
 					ikeDatagrams = append(ikeDatagrams, pendingIKE{mux: m, index: i})
-				} else if tables.listen != nil && eps[i] != nil {
-					// An SA no Mux owns yet, which only a listening hub keeps.
+				} else if (tables.listen != nil || len(tables.expected) != 0) && eps[i] != nil {
+					// An SA no Mux owns yet, which only a listening hub or an expected source keeps.
 					unclaimed = append(unclaimed, i)
 				} else {
 					refused.add(refusedUnknownIKE, 1)
@@ -824,20 +848,8 @@ func (h *Hub) receiveLoop(socket socketKind, fn receiveFunc, failed func(error))
 		// us, so anyone who can reach the port fills it, and dropped is the
 		// one signal that says this node is behind on receive.
 		for _, i := range unclaimed {
-			if len(tables.listen) == cap(tables.listen) {
-				refused.add(refusedUnclaimedFull, 1)
-				continue
-			}
-			raw := bufs[i][:sizes[i]]
-			datagram := Unclaimed{
-				Raw:      append([]byte(nil), raw[nonESPMarkerLen:]...),
-				Endpoint: eps[i],
-				Network:  h.network.Load(),
-			}
-			select {
-			case tables.listen <- datagram:
-			default:
-				refused.add(refusedUnclaimedFull, 1)
+			if cause, taken := h.takeUnclaimed(tables, bufs[i][nonESPMarkerLen:sizes[i]], eps[i]); !taken {
+				refused.add(cause, 1)
 			}
 		}
 		h.addRefusals(&refused)

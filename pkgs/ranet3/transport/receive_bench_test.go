@@ -188,3 +188,44 @@ func BenchmarkHubReceivesESPOfMuxes(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkHubReceivesUnclaimedIKE runs the hub's receive loop on the benchmark's goroutine over vectors of IKE datagrams that no mux claimed, one vector an op, as peers that dial or a flood send them
+// to a hub that listens, whose queue is read empty before each vector, and to one that refuses them
+func BenchmarkHubReceivesUnclaimedIKE(b *testing.B) {
+	for _, listening := range []bool{true, false} {
+		b.Run(map[bool]string{true: "listening", false: "not listening"}[listening], func(b *testing.B) {
+			network := NewMemoryNetwork()
+			p := network.hold(netip.Addr{})
+			hub := startHub(&memoryBind{network: network, port: p}, nil, p.port, Runtime{})
+			defer hub.Close()
+			var unclaimed <-chan Unclaimed
+			if listening {
+				unclaimed = hub.Listen()
+			}
+			datagram := make([]byte, benchDatagramSize)
+			binary.BigEndian.PutUint64(datagram[nonESPMarkerLen:], 1)
+			endpoint := newMemoryEndpoint(netip.MustParseAddrPort("198.51.100.7:4500"))
+			vectors, taken := 0, 0
+			receive := func(_ *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, _ []receiveRecord, _ *refusals) (int, error) {
+				for len(unclaimed) != 0 {
+					<-unclaimed
+					taken++
+				}
+				if vectors == b.N {
+					return 0, net.ErrClosed
+				}
+				vectors++
+				for i := range unclaimedQueueSize {
+					bufs[i], sizes[i], endpoints[i] = datagram, len(datagram), endpoint
+				}
+				return unclaimedQueueSize, nil
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			hub.receiveLoop(socketShared, receive, func(error) {})
+			if all := vectors * unclaimedQueueSize; taken+int(hub.Refused()) != all || listening != (taken == all) {
+				b.Fatalf("the responder took %d and the hub refused %d of %d datagrams", taken, hub.Refused(), all)
+			}
+		})
+	}
+}
