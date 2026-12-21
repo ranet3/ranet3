@@ -48,7 +48,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set Up Nix
-        uses: stepbrobd/atelier/.github/actions/atelier@2026.1211.0
+        uses: stepbrobd/atelier/.github/actions/atelier@2026.1221.0
         with:
           system: x86_64-linux
           reclaim: "false"
