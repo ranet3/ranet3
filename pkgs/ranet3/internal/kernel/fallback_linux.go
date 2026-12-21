@@ -713,8 +713,8 @@ func (p *netlinkPlatform) holdsFallback() (bool, error) {
 }
 
 // DeleteFallback deletes the switch an earlier instance left, for a start that
-// runs no reconciler to delete it, and leaves the table, which such a start
-// never held. A kernel without nf_tables holds none. A
+// runs no reconciler to delete it or comes up down, and leaves the table, which
+// such a start never held. A kernel without nf_tables holds none. A
 // start without CAP_NET_ADMIN, which nfnetlink refuses with EPERM, cannot
 // tell whether one is held, and warns as any other refusal. The overlay names
 // darwin's holds and nothing here, where the holds are routes of ranet3's

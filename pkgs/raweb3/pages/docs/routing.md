@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-21
+updated: 2026-12-22
 order: 45
 ---
 
@@ -1344,8 +1344,10 @@ before it reaches the switch.
   `"uplink"` or without `cap.exit` withdraw its chains and sets with the rules,
   and the table as [sharing a host](coexistence.md#the-nftables-table) gives. A
   start or a reload whose file asks for no switch deletes those an earlier
-  instance left.
-- A start that a refusal or `SIGINT` or `SIGTERM` ends before its build
+  instance left. A start that comes up
+  [down](control-socket.md#taking-a-node-off-the-mesh) deletes them before it
+  builds the antispoof filter.
+- Any other start that a refusal or `SIGINT` or `SIGTERM` ends before its build
   completes runs no pass, so it writes no chain and leaves those an earlier
   instance left, with the rules and routes of its protocol.
 - The stop a failed tun or
@@ -1358,19 +1360,20 @@ before it reaches the switch.
   `fallback = "none"` is in force, as it is in mode 3 unless `"uplink"` is
   written, it deletes no chain of the kill switch: chains that are there it
   leaves as found, with no rule behind them, whatever the last pass read or
-  wrote, and before any pass an earlier instance's. The chains alone then judge
-  what leaves, by main's routes and the sets the last pass wrote: what 5445 sent
-  to a carve-out or this node's own prefix leaves by the LAN's line or the own
-  prefixes' line, what the mesh's default or the steered defaults carried meets
-  the drop unless another line passes it, and a connect they refuse waits out
-  its retransmissions rather than meeting 5450's `ENETUNREACH`. Where no chain
-  is there the host's traffic leaves by its routes. It
-  [logs a warning](#watching-it) that says whether a listing found the chains,
-  found none, or failed, but where the chains were deleted or found absent since
-  the last pass that asked for them, as after `ranet3 down`,
-  `ranet3 disable reconciler` or a pass under `"uplink"`, the stop lists nothing
-  and logs nothing. Where the file in force asks for no switch it deletes the
-  chains as the stops above do. The daemon exits 1 for
+  wrote, and before any pass an earlier instance's. A `ranet3 down` or
+  `ranet3 disable reconciler` taken before it withdraws has it delete them as
+  those do. The chains alone then judge what leaves, by main's routes and the
+  sets the last pass wrote: what 5445 sent to a carve-out or this node's own
+  prefix leaves by the LAN's line or the own prefixes' line, what the mesh's
+  default or the steered defaults carried meets the drop unless another line
+  passes it, and a connect they refuse waits out its retransmissions rather than
+  meeting 5450's `ENETUNREACH`. Where no chain is there the host's traffic
+  leaves by its routes. It [logs a warning](#watching-it) that says whether a
+  listing found the chains, found none, or failed, but where the chains were
+  deleted or found absent since the last pass that asked for them, as after
+  `ranet3 down`, `ranet3 disable reconciler` or a pass under `"uplink"`, the
+  stop lists nothing and logs nothing. Where the file in force asks for no
+  switch it deletes the chains as the stops above do. The daemon exits 1 for
   [the supervisor's restart](service.md#restarts-and-the-network). While RANet3
   stays down, the operator deletes the chains left with
   `nft delete chain inet ranet3 routed`, `nft delete chain inet ranet3 fallback`
@@ -2610,14 +2613,15 @@ The switch's lifetime:
   later, and a stop leaves the rejects and the holds as `SIGKILL` does below.
 - The stop a failed tun or
   [an unread antispoof request](reloading.md#prepublication-failures) causes
-  leaves the rejects, as Linux's leaves its chains, and the daemon exits 1 for
+  leaves the rejects where Linux's leaves its chains, and the daemon exits 1 for
   [the supervisor's restart](service.md#restarts-and-the-network).
 - After `SIGKILL`, or another stop that withdraws nothing, the rejects and the
   holds stay, a hold beneath a route of the mesh's at a `/32` or `/128` prefix
   among them, and the utun goes with the process and its routes with it, so the
   Mac's unbound traffic is refused until RANet3 starts again. A start followed
-  by `ranet3 down` deletes them, and so does a start with no `cap.table`, the
-  holds at its configuration's prefixes. A hold at a prefix the next
+  by `ranet3 down` deletes them, and so does a start that comes up
+  [down](control-socket.md#taking-a-node-off-the-mesh) or has no `cap.table`,
+  the holds at its configuration's prefixes. A hold at a prefix the next
   configuration no longer holds stays, as
   [limits](design/limits.md#the-kill-switch-on-macos) gives.
 - With RANet3 stopped, the operator deletes each with `route -n delete`, such as
@@ -2794,7 +2798,7 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel is leaving any kill switch there after the mesh failed, which it could not list`                                                                       | warn  | under `fallback = "none"` the stop of a failed tun or an unread request could not list the switch and deleted none, with `where`, `state` and `err`                                                                                                                                                             |
 | `kernel's kill switch does not read back as written`                                                                                                           | warn  | the switch stopped reading back, with `where`, `fault` and `detail`, where the host's traffic goes meanwhile, once for each fault until it does                                                                                                                                                                 |
 | `kernel's kill switch table was deleted during its read, and the pass writes the switch again`                                                                 | warn  | on Linux a pass's read found the switch's table gone, as [the kill switch on Linux](#the-kill-switch-on-linux) gives, with `where` and `err`, once for each pass that finds it                                                                                                                                  |
-| `kernel could not delete a kill switch an earlier instance may have left, which keeps the host's traffic off the uplink until it is deleted`                   | warn  | a start or reload asking for no switch, or a start with no `cap.table`, failed to delete the switch, on macOS or the holds at its configuration's prefixes, with `where`, `err` and `fix`                                                                                                                       |
+| `kernel could not delete a kill switch an earlier instance may have left, which keeps the host's traffic off the uplink until it is deleted`                   | warn  | a start or reload asking for no switch, a start with no `cap.table` or one that comes up [down](control-socket.md#taking-a-node-off-the-mesh) failed to delete the switch, on macOS or the holds at its configuration's prefixes, with `where`, `err` and `fix`                                                 |
 | `kernel's first pass has not ended within the wait`                                                                                                            | warn  | under `fallback = "none"` or a sourced key the start waited `waited` for the reconciler's first pass, and then dials without it, or with a sourced key refuses the start                                                                                                                                        |
 | `kernel could not put back the cap.table before a refused reload`                                                                                              | warn  | [restoration](#sourced-routing-on-linux) failed or could not be verified, with the answer as `err`                                                                                                                                                                                                              |
 | `kernel could not read the DNS servers systemd-resolved queries through each link`                                                                             | warn  | status could not name the resolvers beyond the LAN, once until it can                                                                                                                                                                                                                                           |
