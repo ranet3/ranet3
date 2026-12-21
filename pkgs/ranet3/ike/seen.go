@@ -70,14 +70,14 @@ func (s *Session) announcement() []RawPayload {
 		return nil
 	}
 	// RFC 7296 section 3.12: "MUST define a Vendor ID payload to announce the ability to implement the extension"
-	return []RawPayload{{Type: PayloadV, Body: []byte(seenAddressVendor)}}
+	return []RawPayload{{Type: PayloadV, Body: []byte(peerAddressVendor)}}
 }
 
 func (s *Session) announcedIn(inner []RawPayload) bool {
-	return s.fragments && vendor(inner, seenAddressVendor)
+	return s.fragments && vendor(inner, peerAddressVendor)
 }
 
-// Announced reports whether both ends negotiated address observations in IKE_AUTH.
+// Announced reports whether both ends announced in IKE_AUTH that they answer address observations and copy COOKIE2.
 // Without mutual announcement, a question gets an INFORMATIONAL response without an observation.
 func (s *Session) Announced() bool { return s.announced }
 

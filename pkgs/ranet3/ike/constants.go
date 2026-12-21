@@ -57,8 +57,11 @@ const (
 
 	// seenAskInterval is the least time between two questions of one session to its peer of where this end's packets come from
 	seenAskInterval = 30 * time.Second
-	// seenAddressVendor is the Vendor ID payload's data an end sends in IKE_AUTH to say it asks and answers SEEN_ADDRESS
-	seenAddressVendor = "ranet3.com seen address"
+	// peerAddressVendor is the Vendor ID payload's data an end sends in IKE_AUTH to say it asks and answers SEEN_ADDRESS and copies COOKIE2
+	peerAddressVendor = "ranet3.com peer address"
+	// RFC 4555 section 4.2.5: "The data associated with this notification MUST be between 8 and 64 octets in length (inclusive)"
+	minCookie2Len = 8
+	maxCookie2Len = 64
 
 	// the peer's packets sent before it switched still arrive under the replaced Child SA
 	childRetireDelay = 5 * time.Second
@@ -93,7 +96,7 @@ const (
 	reassemblyMapSize   = 256
 	reassemblyEntrySize = 128
 	// authBudgetIPv4 and authBudgetIPv6 are the most octets of IDi data, IDr data, AUTH payload and SUPPORTED_AUTH_METHODS notification together an IKE_AUTH request holds whose fragments at the floor of its family a peer reassembles within reassemblyLimit, which TestAuthBudgetsAreExact holds to the octet
-	// a fragmented request must also leave room for the Vendor ID of seenAddressVendor
+	// a fragmented request must also leave room for the Vendor ID of peerAddressVendor
 	authBudgetIPv4 = 11356
 	authBudgetIPv6 = 13624
 	// RFC 7383 section 2.6: "It is RECOMMENDED that the reassembling timeout for the responder be equal to the time interval that the implementation waits before completely giving up when acting as the initiator of an exchange."
