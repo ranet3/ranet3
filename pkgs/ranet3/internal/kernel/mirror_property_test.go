@@ -336,7 +336,7 @@ func TestEachExitInputWithholdsALearnedDefault(t *testing.T) {
 		reconciler, table, fake := harness(t, Table{}, c.rt)
 		learnedDefault := Route{Destination: prefix("::/0"), Metric: defaultIPv6Metric}
 		table.Set(netip.Prefix{}, learnedDefault.Destination, learned)
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if !reconciler.capture {
@@ -424,7 +424,7 @@ func TestPassLeavesOutOnlyTheRoutesAtTheTunsAddressesWhereTheKernelRewritesThem(
 				table.Set(entry.source, entry.destination, entry.value)
 			}
 			// the error of a pass the fake refuses part of is left, and the routes it wrote are compared
-			_ = reconciler.reconcile()
+			_, _ = reconciler.reconcileTurn()
 			out := map[Route]bool{}
 			for _, route := range k.snapshot() {
 				out[route] = true

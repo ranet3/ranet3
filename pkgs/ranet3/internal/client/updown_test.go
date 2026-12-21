@@ -588,10 +588,14 @@ func restartNode(t *testing.T, node *loopbackNode) *Client {
 	if err != nil || !loaded.Applies {
 		t.Fatalf("signed restart trust: %+v, %v", loaded, err)
 	}
+	requested, _, err := prepareStartup(cfg, "")
+	if err != nil {
+		t.Fatalf("prepare restart: %v", err)
+	}
 	var restarted *Client
 	retryPort(t, "bind again", func() (err error) {
 		node.events = events.New()
-		restarted, err = newClient(cfg, keys[0], loaded.Index, netstack.NewRoutesOnly(), nil, node.events)
+		restarted, err = newClient(cfg, requested, keys[0], loaded.Index, netstack.NewRoutesOnly(), nil, node.events)
 		return err
 	})
 	setSignedServing(restarted, cfg, dir, loaded)

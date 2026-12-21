@@ -298,8 +298,8 @@ type switchArm struct {
 	unaddressed int
 	// unlisted is an arm whose cap.exit lan lists none of switchLAN, so no connected network, each public, counts as the LAN
 	unlisted bool
-	// via is an arm in mode 3 along switchSID with fallback unwritten, and uplink one in mode 3 with fallback = "uplink" written
-	via, uplink bool
+	// path is an arm in mode 3 along switchSID with fallback unwritten, and uplink one in mode 3 with fallback = "uplink" written
+	path, uplink bool
 	// other writes another program's chains and rules in the leaf's namespace and answers how to remove them
 	other func(t *testing.T, leaf *netnstest.Thread) func()
 	// matched is the families whose rule of the other program, rule 0 for IPv4 and rule 1 for IPv6, has to have seen traffic
@@ -410,13 +410,13 @@ func (lab *switchLab) switchStatus() string {
 	return string(exit.Fallback.State)
 }
 
-// switchSID is the egress segment mode 3's arms name in via, which the mesh routes to a peer while the path is up
+// switchSID is the one segment of the path mode 3's arms take, which the mesh routes to a peer while the path is up
 var switchSID = netip.MustParseAddr("3fff:0:0:e::46")
 
 // switchEntries gives d's mesh a peer inside the overlay, a subnet outside it, the defaults learned or, retracted, held unreachable,
 // and this node's own prefix, and answers the prefixes it set. In mode 3 the defaults stay learned, another exit's, and the path's
 // SID is learned or, retracted, held unreachable.
-func switchEntries(d *exitDaemon, state switchState, via bool) []netip.Prefix {
+func switchEntries(d *exitDaemon, state switchState, path bool) []netip.Prefix {
 	entries := map[string]*netstack.Peer{
 		"192.0.2.5/32": d.learned, "3fff::5/128": d.learned,
 		exitLabHost[4].subnet.String(): d.learned, exitLabHost[6].subnet.String(): d.learned,
@@ -425,9 +425,9 @@ func switchEntries(d *exitDaemon, state switchState, via bool) []netip.Prefix {
 	}
 	sid := netip.PrefixFrom(switchSID, switchSID.BitLen()).String()
 	switch {
-	case via && state == switchRetracted:
+	case path && state == switchRetracted:
 		entries[sid] = netstack.Unreachable
-	case via:
+	case path:
 		entries[sid] = d.learned
 	case state == switchRetracted:
 		entries["0.0.0.0/0"], entries["::/0"] = netstack.Unreachable, netstack.Unreachable
@@ -455,7 +455,7 @@ var switchLAN = func() []schema.Prefix {
 // switchMode hands d's reconciler cap.exit with fallback = "none", forward, inbound and lan listing switchLAN unless unlisted,
 // and cap.table less its addresses of the family unaddressed, 4 or 6, where it is not 0. In mode 3, along switchSID from the
 // tun's IPv6 overlay address, fallback is unwritten, or "uplink" with no inbound or lan where uplink says.
-func switchMode(t *testing.T, d *exitDaemon, forward, inbound []string, unaddressed int, unlisted, via, uplink bool) {
+func switchMode(t *testing.T, d *exitDaemon, forward, inbound []string, unaddressed int, unlisted, path, uplink bool) {
 	t.Helper()
 	cfg := d.node.config()
 	lan := switchLAN
@@ -466,20 +466,17 @@ func switchMode(t *testing.T, d *exitDaemon, forward, inbound []string, unaddres
 	switch {
 	case uplink:
 		mode.Fallback, mode.Inbound, mode.LAN = kernel.FallbackUplink, nil, nil
-	case via:
+	case path:
 		mode.Fallback = ""
 	}
-	if via {
-		mode.Via = []schema.Addr{schema.AddrFrom(switchSID)}
-	}
 	table := cfg.Cap.Table.WithMode(mode)
-	if via {
-		table = table.WithPathSource(rulesHost[6].own.Addr())
+	if path {
+		table = cfg.Cap.Table.WithExit(mode, rulesHost[6].own.Addr(), []netip.Addr{switchSID}, false, 0)
 	}
 	table.Addresses = slices.DeleteFunc(slices.Clone(table.Addresses), func(address schema.Prefix) bool {
 		return address.Addr().Is4() && unaddressed == 4 || address.Addr().Is6() && unaddressed == 6
 	})
-	if _, err := d.routes.SetTable(table, cfg.Overlay, nil); err != nil {
+	if err := d.offer(table, nil); err != nil {
 		t.Fatalf("hand the reconciler cap.exit with fallback none: %v", err)
 	}
 }
@@ -514,13 +511,13 @@ func (lab *switchLab) settle(t *testing.T, arm switchArm) {
 		return
 	}
 	d := lab.d
-	entries := switchEntries(d, arm.state, arm.via)
+	entries := switchEntries(d, arm.state, arm.path)
 	t.Cleanup(func() {
 		for _, prefix := range entries {
 			d.node.Mesh.Routes.Remove(netip.Prefix{}, prefix)
 		}
 	})
-	switchMode(t, d, arm.forward, arm.inbound, arm.unaddressed, arm.unlisted, arm.via, arm.uplink)
+	switchMode(t, d, arm.forward, arm.inbound, arm.unaddressed, arm.unlisted, arm.path, arm.uplink)
 	state := string(kernel.FallbackPassing)
 	switch {
 	case arm.uplink:
@@ -541,10 +538,10 @@ const switchHelperArm = "RANET3_SWITCH_LAB_ARM"
 // whether its lan lists none of switchLAN, whether it runs mode 3 and under fallback = "uplink", and the file it writes once its
 // switch passes, or under "uplink" once its path holds both steered defaults
 type switchHelped struct {
-	Forward, Inbound      []string
-	Unaddressed           int
-	Unlisted, Via, Uplink bool
-	Ready                 string
+	Forward, Inbound       []string
+	Unaddressed            int
+	Unlisted, Path, Uplink bool
+	Ready                  string
 }
 
 // crash stops the lab's own node, runs the arm's node and reconciler in a helper process with the defaults present until the switch
@@ -552,7 +549,7 @@ type switchHelped struct {
 func (lab *switchLab) crash(t *testing.T, arm switchArm) {
 	t.Helper()
 	lab.d.stop()
-	helped := switchHelped{Forward: arm.forward, Inbound: arm.inbound, Unaddressed: arm.unaddressed, Unlisted: arm.unlisted, Via: arm.via, Uplink: arm.uplink, Ready: filepath.Join(t.TempDir(), "ready")}
+	helped := switchHelped{Forward: arm.forward, Inbound: arm.inbound, Unaddressed: arm.unaddressed, Unlisted: arm.unlisted, Path: arm.path, Uplink: arm.uplink, Ready: filepath.Join(t.TempDir(), "ready")}
 	encoded, err := json.Marshal(helped)
 	if err != nil {
 		t.Fatal(err)
@@ -634,8 +631,8 @@ func TestKillSwitchLabCrashHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := startExitDaemon(t, netnstest.JoinThread(t, path))
-	switchEntries(d, switchPresent, helped.Via)
-	switchMode(t, d, helped.Forward, helped.Inbound, helped.Unaddressed, helped.Unlisted, helped.Via, helped.Uplink)
+	switchEntries(d, switchPresent, helped.Path)
+	switchMode(t, d, helped.Forward, helped.Inbound, helped.Unaddressed, helped.Unlisted, helped.Path, helped.Uplink)
 	waitFor(t, convergeBudget, "the switch to pass", func() bool {
 		stats := d.routes.Stats()
 		if helped.Uplink {
@@ -723,16 +720,16 @@ func (lab *switchLab) canary(t *testing.T, arm switchArm) {
 			}
 		}
 	}
-	switchMode(t, lab.d, arm.forward, arm.inbound, arm.unaddressed, arm.unlisted, arm.via, true)
+	switchMode(t, lab.d, arm.forward, arm.inbound, arm.unaddressed, arm.unlisted, arm.path, true)
 	restored := false
 	defer func() {
 		if !restored {
-			switchMode(t, lab.d, arm.forward, arm.inbound, arm.unaddressed, arm.unlisted, arm.via, false)
+			switchMode(t, lab.d, arm.forward, arm.inbound, arm.unaddressed, arm.unlisted, arm.path, false)
 		}
 	}()
 	waitFor(t, convergeBudget, "the canary's fallback to be off", func() bool { return lab.switchStatus() == "off" })
 	send(true)
-	switchMode(t, lab.d, arm.forward, arm.inbound, arm.unaddressed, arm.unlisted, arm.via, false)
+	switchMode(t, lab.d, arm.forward, arm.inbound, arm.unaddressed, arm.unlisted, arm.path, false)
 	restored = true
 	waitFor(t, convergeBudget, "the canary's fallback to pass again", func() bool { return lab.switchStatus() == string(kernel.FallbackPassing) })
 	send(false)
@@ -1599,18 +1596,18 @@ func TestTUNKillSwitchHoldsInModeThree(t *testing.T) {
 		}
 		t.Run(pathState(state)+", nothing forwarded, the service listed", func(t *testing.T) {
 			lab.run(t, switchArm{
-				state: state, via: true, inbound: listed, probes: slices.Concat(switchEntryHeld(switchSocketProbes(state)), switchUsability(linkLocal)), usability: true,
+				state: state, path: true, inbound: listed, probes: slices.Concat(switchEntryHeld(switchSocketProbes(state)), switchUsability(linkLocal)), usability: true,
 				flows: switchForwardedFlows(state, false), replies: switchReplies(true, true),
 			})
 		})
 		t.Run(pathState(state)+", forward naming the bridge, nothing listed", func(t *testing.T) {
-			lab.run(t, switchArm{state: state, via: true, forward: []string{exitBridge}, flows: switchForwardedFlows(state, true), replies: switchReplies(false, true)})
+			lab.run(t, switchArm{state: state, path: true, forward: []string{exitBridge}, flows: switchForwardedFlows(state, true), replies: switchReplies(false, true)})
 		})
 		t.Run(pathState(state)+", M2, a route chain marking unmarked packets at mangle - 5", func(t *testing.T) {
-			lab.run(t, switchArm{state: state, via: true, other: m2, probes: switchChainProbes(false), canary: []netip.Addr{switchAt(4).internet, switchAt(6).internet}})
+			lab.run(t, switchArm{state: state, path: true, other: m2, probes: switchChainProbes(false), canary: []netip.Addr{switchAt(4).internet, switchAt(6).internet}})
 		})
 		t.Run(pathState(state)+", fallback = \"uplink\" written", func(t *testing.T) {
-			lab.run(t, switchArm{state: state, via: true, uplink: true, probes: switchUplinkProbes(state)})
+			lab.run(t, switchArm{state: state, path: true, uplink: true, probes: switchUplinkProbes(state)})
 			if state == switchCrashed {
 				return
 			}

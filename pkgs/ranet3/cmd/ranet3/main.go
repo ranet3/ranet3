@@ -291,6 +291,8 @@ type daemon struct {
 	border                  *kernelexit.BorderFilter
 	exit                    egress.Exit
 	routes                  *kernel.Reconciler
+	initialSourced          bool
+	initialRefusal          bool
 }
 
 // assemble builds every part of the daemon that can refuse and hands the node
@@ -339,7 +341,7 @@ func (d *daemon) build(s stages, asked <-chan struct{}) (err error) {
 	// Refuse capacity and foreign ownership before the node or border can
 	// create a managed kernel object. The reconciler checks both again after
 	// construction to catch changes between the two reads.
-	if table := d.cfg.ReconcilerTable(); table != nil && table.Sourced != nil {
+	if table := d.cfg.WrittenTable(); table != nil && table.Sourced != nil {
 		if err := s.preflight(*table, d.cfg.Routes().Announced(), netstack.IntendedTUNName(d.cfg.Link.TUN)); err != nil {
 			return err
 		}
@@ -390,12 +392,26 @@ func (d *daemon) build(s stages, asked <-chan struct{}) (err error) {
 	// device externally writes no cap.table and gets none of this. The half
 	// the file could not say is the node's own to answer, so the node answers
 	// it (see client.KernelRuntime).
-	if table := d.cfg.ReconcilerTable(); table != nil {
+	table, err := d.node.StartupTable()
+	if err != nil {
+		return err
+	}
+	d.setInitialWait(table)
+	if table != nil {
 		if d.routes, err = s.kernel(*table, d.node.KernelRuntime(), d.border.Routes(d.node.Mesh.Routes)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (d *daemon) setInitialWait(table *kernel.Table) {
+	var mode *kernel.ExitMode
+	if table != nil {
+		mode = table.Mode()
+	}
+	d.initialSourced = table != nil && table.Sourced != nil
+	d.initialRefusal = mode != nil && mode.Refuses()
 }
 
 // close undoes what build built, with none of it run: the reconciler, the
@@ -519,7 +535,7 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 	}
 
 	var withdrawals sync.WaitGroup
-	var firstPass <-chan struct{}
+	var startup firstPassSource
 	if routes := d.routes; routes != nil {
 		withdrawals.Go(func() {
 			// This error is the withdrawal failing as often as it is the
@@ -534,9 +550,7 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 		// a platform that has no tables at all.
 		slog.Info(fmt.Sprintf("tun device %s ready with %d queues, reconciling its routes into %s",
 			mesh.Name, mesh.QueueCount(), routes.Where()))
-		if mode := d.cfg.ReconcilerTable().Mode(); routes.Table().Sourced != nil || mode != nil && mode.Refuses() {
-			firstPass = routes.FirstPass()
-		}
+		startup = routes
 	} else {
 		// no reconciler runs to delete a kill switch an earlier instance left, which holds the host's traffic whatever this file asks, or its overlay holds where they outlive it
 		kernel.DeleteFallback(d.cfg.Overlay)
@@ -544,18 +558,9 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 		slog.Info(fmt.Sprintf("tun device %s ready with %d queues, configure its addresses and kernel routes externally",
 			mesh.Name, mesh.QueueCount()))
 	}
-	dials := awaitFirstPass(ctx, firstPass, firstPassWait)
-	if dials && d.routes != nil && d.routes.Table().Sourced != nil {
-		select {
-		case <-firstPass:
-			if err := d.routes.FirstPassError(); err != nil {
-				fail("kernel", err)
-				dials = false
-			}
-		default:
-			fail("kernel", fmt.Errorf("sourced protection did not finish its first pass within %s", firstPassWait))
-			dials = false
-		}
+	dials, err := d.readyToDial(ctx, startup)
+	if err != nil {
+		fail("kernel", err)
 	}
 	// the exit's run, which returns only once the mesh has closed, so nothing
 	// that closes the mesh waits for it
@@ -640,6 +645,29 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 		return 1
 	}
 	return 0
+}
+
+type firstPassSource interface {
+	FirstPass() <-chan struct{}
+	FirstPassError() error
+}
+
+func (d *daemon) readyToDial(ctx context.Context, routes firstPassSource) (bool, error) {
+	var firstPass <-chan struct{}
+	if routes != nil && (d.initialSourced || d.initialRefusal) {
+		firstPass = routes.FirstPass()
+	}
+	dials := awaitFirstPass(ctx, firstPass, firstPassWait)
+	if !dials || routes == nil || !d.initialSourced {
+		return dials, nil
+	}
+	select {
+	case <-firstPass:
+		err := routes.FirstPassError()
+		return err == nil, err
+	default:
+		return false, fmt.Errorf("sourced protection did not finish its first pass within %s", firstPassWait)
+	}
 }
 
 // awaitFirstPass reports whether the start goes on to dial. firstPass is nil

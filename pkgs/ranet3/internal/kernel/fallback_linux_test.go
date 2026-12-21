@@ -239,7 +239,7 @@ func TestNetlinkFallbackMakesAgainASetItsCreateIsRefusedFor(t *testing.T) {
 	if !asked {
 		t.Fatal("the mode does not ask for the switch")
 	}
-	if status, err := reconciler.applyFallback(sets, true); err != nil || status == nil || status.State != FallbackHolding {
+	if status, err := reconciler.applyFallback(sets); err != nil || status == nil || status.State != FallbackHolding {
 		t.Fatalf("the switch's first pass reports %+v (%v), want holding", status, err)
 	}
 	another, err := nftables.Dial()
@@ -270,7 +270,7 @@ func TestNetlinkFallbackMakesAgainASetItsCreateIsRefusedFor(t *testing.T) {
 	if err := another.Batch([]nftables.Request{other.Create(unix.NFPROTO_INET), rule}); err != nil {
 		t.Fatalf("another writer's rule that looks forwarded up: %v", err)
 	}
-	status, err := reconciler.applyFallback(sets, true)
+	status, err := reconciler.applyFallback(sets)
 	if !errors.Is(err, unix.EBUSY) {
 		t.Errorf("the switch's pass while another writer's rule looks forwarded up: %v, want %v", err, unix.EBUSY)
 	}
@@ -280,7 +280,7 @@ func TestNetlinkFallbackMakesAgainASetItsCreateIsRefusedFor(t *testing.T) {
 	if err := another.Batch([]nftables.Request{other.Flush(unix.NFPROTO_INET), other.Delete(unix.NFPROTO_INET)}); err != nil {
 		t.Fatalf("another writer deletes its rule: %v", err)
 	}
-	if status, err := reconciler.applyFallback(sets, true); err != nil || status == nil || status.State != FallbackHolding {
+	if status, err := reconciler.applyFallback(sets); err != nil || status == nil || status.State != FallbackHolding {
 		t.Errorf("the switch's pass reports %+v (%v), want holding", status, err)
 	}
 	if read, err := plat.readFallback(sets); read.fault != "" || err != nil {
@@ -305,7 +305,7 @@ func TestNetlinkFallbackMakesAgainASetAnotherWriterMadeAnonymous(t *testing.T) {
 	if !asked {
 		t.Fatal("the mode does not ask for the switch")
 	}
-	if status, err := reconciler.applyFallback(sets, true); err != nil || status == nil || status.State != FallbackHolding {
+	if status, err := reconciler.applyFallback(sets); err != nil || status == nil || status.State != FallbackHolding {
 		t.Fatalf("the switch's first pass reports %+v (%v), want holding", status, err)
 	}
 	beyond, lan := netip.MustParseAddr("192.0.2.200"), netip.MustParseAddr("198.51.100.5")
@@ -342,7 +342,7 @@ func TestNetlinkFallbackMakesAgainASetAnotherWriterMadeAnonymous(t *testing.T) {
 	if read, err := plat.readFallback(sets); err != nil || read.fault == "" || read.remake {
 		t.Errorf("with lan4 made again the switch reads back as %+v (%v), want a fault that remakes nothing", read, err)
 	}
-	if status, err := reconciler.applyFallback(sets, true); err != nil || status == nil || status.State != FallbackHolding {
+	if status, err := reconciler.applyFallback(sets); err != nil || status == nil || status.State != FallbackHolding {
 		t.Errorf("the switch's pass reports %+v (%v), want holding", status, err)
 	}
 	if read, err := plat.readFallback(sets); read.fault != "" || err != nil {
@@ -372,7 +372,7 @@ func TestNetlinkFallbackLeavesAnonymousSetsToItsFlush(t *testing.T) {
 	if !asked {
 		t.Fatal("the mode does not ask for the switch")
 	}
-	if status, err := reconciler.applyFallback(sets, true); err != nil || status == nil || status.State != FallbackHolding {
+	if status, err := reconciler.applyFallback(sets); err != nil || status == nil || status.State != FallbackHolding {
 		t.Fatalf("the switch's first pass reports %+v (%v), want holding", status, err)
 	}
 	beyond, lan := netip.MustParseAddr("192.0.2.200"), netip.MustParseAddr("198.51.100.5")
@@ -428,7 +428,7 @@ func TestNetlinkFallbackLeavesAnonymousSetsToItsFlush(t *testing.T) {
 		t.Errorf("with those lines the switch reads back with %q (%v), want a fault", read.fault, err)
 	}
 	t.Logf("with those lines the switch reads back with %q", read.fault)
-	status, err := reconciler.applyFallback(sets, true)
+	status, err := reconciler.applyFallback(sets)
 	if err != nil || status == nil || status.State != FallbackHolding {
 		t.Errorf("the switch's pass reports %+v (%v), want holding", status, err)
 	}
@@ -486,7 +486,7 @@ func holdingSwitch(t *testing.T) (*netlinkPlatform, *Reconciler, fallbackSets) {
 	if !asked {
 		t.Fatal("the mode does not ask for the switch")
 	}
-	if status, err := reconciler.applyFallback(sets, true); err != nil || status == nil || status.State != FallbackHolding {
+	if status, err := reconciler.applyFallback(sets); err != nil || status == nil || status.State != FallbackHolding {
 		t.Fatalf("the switch's first pass reports %+v (%v), want holding", status, err)
 	}
 	if err := sendFrom(t, netip.MustParseAddr("192.0.2.200"), 9, ""); !errors.Is(err, unix.EPERM) {
@@ -540,7 +540,7 @@ func TestNetlinkFallbackReadsNoSetHeldByABindingChainItsFlushTakesOut(t *testing
 	if read, err := plat.readFallback(sets); err != nil || !strings.HasPrefix(read.fault, "its chain fallback holds [theirs;") {
 		t.Errorf("with the binding chain the switch reads back with %q (%v), want its chain fallback's foreign line", read.fault, err)
 	}
-	if status, err := reconciler.applyFallback(sets, true); err != nil || status == nil || status.State != FallbackHolding {
+	if status, err := reconciler.applyFallback(sets); err != nil || status == nil || status.State != FallbackHolding {
 		t.Errorf("the switch's pass reports %+v (%v), want holding", status, err)
 	}
 	if err := sendFrom(t, beyond, 9, ""); !errors.Is(err, unix.EPERM) {
@@ -586,7 +586,7 @@ func TestNetlinkFallbackMakesAgainAChainUnderItsNameItsFlushTakesOut(t *testing.
 			t.Errorf("%s: with the binding chain the switch reads back with %q (%v), want a fault", c.name, read.fault, err)
 		}
 		t.Logf("%s: with the binding chain the switch reads back with %q, remake %v", c.name, read.fault, read.remake)
-		if status, err := reconciler.applyFallback(sets, true); err != nil || status == nil || status.State != FallbackHolding {
+		if status, err := reconciler.applyFallback(sets); err != nil || status == nil || status.State != FallbackHolding {
 			t.Errorf("%s: the switch's pass reports %+v (%v), want holding", c.name, status, err)
 		}
 		if read, err := plat.readFallback(sets); read.fault != "" || err != nil {
@@ -627,7 +627,7 @@ func TestNetlinkFallbackReportsAChainUnderItsNameBoundFromALaterChain(t *testing
 	}
 	want := `its chain fallback reads back as type "" at hook -1, priority 0, policy -1, where a filter chain at hook 4, priority 2147483646, policy accept was written, and the write failed: operation not supported`
 	for i := range 2 {
-		status, err := reconciler.applyFallback(sets, true)
+		status, err := reconciler.applyFallback(sets)
 		if !errors.Is(err, unix.EOPNOTSUPP) || status == nil || status.State != FallbackNotHolding || status.Fault != want {
 			t.Errorf("the switch's pass %d reports %+v (%v), want not holding with %q", i+1, status, err, want)
 		}
@@ -665,7 +665,7 @@ func TestNetlinkFallbackLeavesASetAnotherWritersRuleSizedToItsPass(t *testing.T)
 	wide := sets
 	wide.lan4 = slices.Concat([]netip.Prefix{prefix("192.0.2.0/24")}, sets.lan4)
 	reconciler.installed = map[Route]bool{{Destination: prefix("0.0.0.0/0")}: true}
-	if status, err := reconciler.applyFallback(wide, true); err != nil || status == nil || status.State != FallbackPassing {
+	if status, err := reconciler.applyFallback(wide); err != nil || status == nil || status.State != FallbackPassing {
 		t.Fatalf("the pass with 192.0.2.0/24 among the LAN reports %+v (%v), want passing", status, err)
 	}
 	if err := sendFrom(t, beyond, 9, ""); err != nil {
@@ -687,7 +687,7 @@ func TestNetlinkFallbackLeavesASetAnotherWritersRuleSizedToItsPass(t *testing.T)
 	reconciler.installed = nil
 	held := `size 0 and comment "" were written, and chain other holds a rule using it, so it stays until that rule goes`
 	for i := range 2 {
-		status, err := reconciler.applyFallback(sets, true)
+		status, err := reconciler.applyFallback(sets)
 		sent := sendFrom(t, beyond, 9, "")
 		t.Logf("the switch's pass %d told to hold reports %+v (%v), and a datagram to 192.0.2.200 left with %v", i+1, status, err, sent)
 		if err != nil || status == nil || status.State != FallbackNotHolding || !strings.Contains(status.Fault, "size 65535") || !strings.HasSuffix(status.Fault, held) {
@@ -709,7 +709,7 @@ func TestNetlinkFallbackLeavesASetAnotherWritersRuleSizedToItsPass(t *testing.T)
 	if err := another.Batch([]nftables.Request{otherChain.Flush(unix.NFPROTO_INET), otherChain.Delete(unix.NFPROTO_INET)}); err != nil {
 		t.Fatalf("another writer deletes its rule: %v", err)
 	}
-	if status, err := reconciler.applyFallback(sets, true); err != nil || status == nil || status.State != FallbackHolding {
+	if status, err := reconciler.applyFallback(sets); err != nil || status == nil || status.State != FallbackHolding {
 		t.Errorf("once the rule is gone the switch's pass reports %+v (%v), want holding", status, err)
 	}
 	if read, err := plat.readFallback(sets); read.fault != "" || err != nil {
@@ -751,7 +751,7 @@ func TestNetlinkFallbackReportsTheHolderOfASetItCannotMakeAgain(t *testing.T) {
 	}
 	held := "and chain other holds a rule using it, so it stays until that rule goes, and the write failed: " + unix.EBUSY.Error()
 	for i := range 2 {
-		status, err := reconciler.applyFallback(sets, true)
+		status, err := reconciler.applyFallback(sets)
 		if !errors.Is(err, unix.EBUSY) || status == nil || status.State != FallbackNotHolding || !strings.HasSuffix(status.Fault, held) {
 			t.Errorf("the switch's pass %d reports %+v (%v), want not holding with %q", i+1, status, err, held)
 		}
@@ -762,7 +762,7 @@ func TestNetlinkFallbackReportsTheHolderOfASetItCannotMakeAgain(t *testing.T) {
 	if err := another.Batch([]nftables.Request{otherChain.Flush(unix.NFPROTO_INET), otherChain.Delete(unix.NFPROTO_INET)}); err != nil {
 		t.Fatalf("another writer deletes its rule: %v", err)
 	}
-	if status, err := reconciler.applyFallback(sets, true); err != nil || status == nil || status.State != FallbackHolding {
+	if status, err := reconciler.applyFallback(sets); err != nil || status == nil || status.State != FallbackHolding {
 		t.Errorf("once the rule is gone the switch's pass reports %+v (%v), want holding", status, err)
 	}
 	if read, err := plat.readFallback(sets); read.fault != "" || err != nil {
@@ -816,7 +816,7 @@ func TestNetlinkFallbackNamesTheHolderOfASetItCannotMakeAgainAheadOfAnEarlierSet
 	before := listing()
 	held := "and chain other holds a rule using it, so it stays until that rule goes, and the write failed: " + unix.EBUSY.Error()
 	for i := range 2 {
-		status, err := reconciler.applyFallback(sets, true)
+		status, err := reconciler.applyFallback(sets)
 		if !errors.Is(err, unix.EBUSY) || status == nil || status.State != FallbackNotHolding || !strings.Contains(status.Fault, "its set lan4 reads back") || !strings.HasSuffix(status.Fault, held) {
 			t.Errorf("the switch's pass %d reports %+v (%v), want not holding with lan4's fault and %q", i+1, status, err, held)
 		}
@@ -827,7 +827,7 @@ func TestNetlinkFallbackNamesTheHolderOfASetItCannotMakeAgainAheadOfAnEarlierSet
 	if err := another.Batch([]nftables.Request{otherChain.Flush(unix.NFPROTO_INET), otherChain.Delete(unix.NFPROTO_INET)}); err != nil {
 		t.Fatalf("another writer deletes its rule: %v", err)
 	}
-	if status, err := reconciler.applyFallback(sets, true); err != nil || status == nil || status.State != FallbackHolding {
+	if status, err := reconciler.applyFallback(sets); err != nil || status == nil || status.State != FallbackHolding {
 		t.Errorf("once the rule is gone the switch's pass reports %+v (%v), want holding", status, err)
 	}
 }
@@ -1546,14 +1546,8 @@ func TestNetlinkFallbackTableOutlivesTheStopOfAFailedMesh(t *testing.T) {
 	}
 }
 
-// The socket for the kill switch, its monitor and their goroutine are open
-// only while the switch is written: a platform built for mode off opens none,
-// one built for fallback = "none" opens them, a reload into it opens them at
-// its pass, a refused reload out of it leaves them and the switch, a reload out
-// of it deletes the switch and closes them, a stop deletes the switch and
-// closes them, a reload taken while stopped opens nothing, and the first pass
-// of a start under the mode opens them again. Nothing else writes in the
-// table here, so the switch's withdrawal takes the table with it.
+// The watch follows the switch even when the selected path is down. Only
+// the switch writes this table, so its withdrawal removes the table too.
 func TestNetlinkFallbackWatchIsOpenOnlyWhileTheModeWritesTheTable(t *testing.T) {
 	const device, uplink = "ranetsw0", "ranetup0"
 	plat := rootRulePlatform(t, device)
@@ -1576,18 +1570,19 @@ func TestNetlinkFallbackWatchIsOpenOnlyWhileTheModeWritesTheTable(t *testing.T) 
 	writeBatchRoute(t, conn, unix.RT_TABLE_MAIN, prefix("0.0.0.0/0"), batchHop{index: link.index})
 
 	off, rt := platformFor(device)
-	off.Addresses = prefixes(prefix("192.0.2.1/32"), prefix("3fff::1/128"))
+	source := prefix("3fff::1/128")
+	off.Addresses = prefixes(prefix("192.0.2.1/32"), source)
 	off = off.Normalized()
-	none := off.WithMode(&ExitMode{Fallback: FallbackNone, LAN: []schema.Prefix{schema.PrefixFrom(lan.Masked())}}).Normalized()
-	bare := off.WithMode(&ExitMode{}).Normalized()
-	uplinkMode := off.WithMode(&ExitMode{Fallback: FallbackUplink}).Normalized()
-	via := off.WithMode(&ExitMode{Via: []schema.Addr{schema.MustAddr("3fff:0:0:e::46")}}).Normalized()
+	none := &ExitMode{Fallback: FallbackNone, LAN: []schema.Prefix{schema.PrefixFrom(lan.Masked())}}
+	bare := &ExitMode{}
+	uplinkMode := &ExitMode{Fallback: FallbackUplink}
+	path := exitPath{source: source.Addr(), sids: []netip.Addr{netip.MustParseAddr("3fff:0:0:e::46")}}
 	rt.Overlay = exitPassOverlay
 	rt.Sessions = func() int { return 1 }
 	rt.Network = func() NetworkState {
 		return NetworkState{IPv4: NetworkFamily{Default: DefaultRoute{Interface: uplink}, Links: []Link{{Name: uplink, Prefixes: []netip.Prefix{lan}}}}}
 	}
-	built, err := newPlatform(none, rt)
+	built, err := newPlatform(off.WithMode(none).Normalized(), rt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1611,41 +1606,67 @@ func TestNetlinkFallbackWatchIsOpenOnlyWhileTheModeWritesTheTable(t *testing.T) 
 		_, held := tables[unix.NFPROTO_INET]
 		return held
 	}
-	moved := off
-	moved.ID++
 	r := newReconciler(off, rt, off.Assigned(nil), netstack.NewRouteTable(), plat)
-	for _, step := range []struct {
+	for i, step := range []struct {
 		name          string
-		table         Table
+		mode          *ExitMode
+		path          exitPath
+		decline       bool
+		moveID        bool
 		stopped, stop bool
 		open, held    bool
 	}{
-		{name: "mode off", table: off},
-		{name: "bare mode two", table: bare},
-		{name: "explicit uplink", table: uplinkMode},
-		{name: "a reload into fallback none", table: none, open: true, held: true},
-		{name: "a refused reload out of it", table: moved, open: true, held: true},
-		{name: "a reload out of it", table: off},
-		{name: "a reload into it again", table: none, open: true, held: true},
-		{name: "implicit none through via", table: via, open: true, held: true},
-		{name: "explicit uplink after via", table: uplinkMode},
-		{name: "implicit none again", table: via, open: true, held: true},
-		{name: "a stop under it", table: none, stop: true},
-		{name: "a reload out of it while stopped", table: off, stopped: true},
-		{name: "a reload into it while stopped", table: none, stopped: true},
-		{name: "a start under it", table: none, open: true, held: true},
-		{name: "a stop under it again", table: none, stop: true},
-		{name: "a start after a reload out of it", table: off},
+		{name: "mode off"},
+		{name: "auto with omitted fallback", mode: bare, open: true, held: true},
+		{name: "explicit uplink", mode: uplinkMode},
+		{name: "a reload into fallback none", mode: none, open: true, held: true},
+		{name: "a refused reload out of it", moveID: true, open: true, held: true},
+		{name: "a reload out of it"},
+		{name: "a reload into it again", mode: none, open: true, held: true},
+		{name: "direct none", decline: true},
+		{name: "held with omitted fallback", mode: bare, decline: true, open: true, held: true},
+		{name: "held with explicit uplink", mode: uplinkMode, decline: true},
+		{name: "list with omitted fallback", mode: bare, path: path, open: true, held: true},
+		{name: "list with explicit uplink", mode: uplinkMode, path: path},
+		{name: "path with omitted fallback", mode: bare, path: path, open: true, held: true},
+		{name: "explicit uplink after path", mode: uplinkMode},
+		{name: "path with omitted fallback again", mode: bare, path: path, open: true, held: true},
+		{name: "a stop under fallback none", mode: none, stop: true},
+		{name: "a reload out of it while stopped", stopped: true},
+		{name: "a reload into it while stopped", mode: none, stopped: true},
+		{name: "a start under it", mode: none, open: true, held: true},
+		{name: "a stop under it again", mode: none, stop: true},
+		{name: "a start after a reload out of it"},
 	} {
-		err := r.setTable(step.table, rt.Overlay, nil)
-		if refused := step.table.ID != off.ID; (err != nil) != refused {
-			t.Fatalf("%s: SetTable returned %v, want refused %v", step.name, err, refused)
+		wantChange := uint64(i + 1)
+		table := off.WithExit(step.mode, step.path.source, step.path.sids, step.decline, wantChange)
+		if step.moveID {
+			table.ID++
+			wantChange = r.table.change
 		}
-		// a stopped Run takes the reload, and the stopped pass it runs then writes nothing to the switch the stop cleared
-		r.adopt()
+		err := r.setTable(table, rt.Overlay, nil)
+		if (err != nil) != step.moveID {
+			t.Fatalf("%s: SetTable returned %v, want refused %v", step.name, err, step.moveID)
+		}
+		if err != nil && err.Error() != "kernel: cap.table id changed, restart to apply" {
+			t.Fatalf("%s refused for the wrong reason: %v", step.name, err)
+		}
+		// A stopped reconciler adopts the table without writing the switch until restart.
+		if adopted := r.adopt(); adopted == step.moveID || r.table.change != wantChange {
+			t.Fatalf("%s adopted %t with change %d, want %t with change %d", step.name, adopted, r.table.change, !step.moveID, wantChange)
+		}
+		if !step.moveID && r.table.decline != step.decline {
+			t.Fatalf("%s declines learned defaults %t, want %t", step.name, r.table.decline, step.decline)
+		}
 		if !step.stopped {
-			if err := r.reconcile(); err != nil {
+			if _, err := r.reconcileTurn(); err != nil {
 				t.Fatalf("%s: %v", step.name, err)
+			}
+			status := r.Stats().Path
+			if want := len(step.path.sids) != 0; (status != nil) != want {
+				t.Errorf("%s reports a path %t, want %t", step.name, status != nil, want)
+			} else if status != nil && (status.Source != path.source || !slices.Equal(status.SIDs, path.sids) || status.Down != path.sids[0]) {
+				t.Errorf("%s reports %+v, want source %s and sole SID %s down", step.name, status, path.source, path.sids[0])
 			}
 		}
 		if step.stop {
@@ -1670,13 +1691,10 @@ func TestNetlinkFallbackWatchIsOpenOnlyWhileTheModeWritesTheTable(t *testing.T) 
 	}
 }
 
-// A left switch of reject routes whose delete the kernel refuses with EINVAL,
-// wrapped or joined, is deleted by the next pass that does not ask for it and
-// by the withdrawal, since a routing socket's EINVAL says nothing of the
-// rejects, where for linux's chains EINVAL and EPROTONOSUPPORT read as a
-// kernel without nf_tables, which neither asks again, and any other refusal is
-// tried again
-func TestFallbackDeleteRefusedWithEINVALIsTriedAgainOutsideATable(t *testing.T) {
+// A left switch whose delete the kernel refuses, with EINVAL among them, is
+// deleted by the next pass that does not ask for it and by the withdrawal,
+// which ask a kernel without nf_tables no more
+func TestFallbackDeleteRefusedIsTriedAgainOnAKernelThatHoldsOne(t *testing.T) {
 	for name, c := range map[string]struct {
 		form fallbackForm
 		err  error
@@ -1684,11 +1702,59 @@ func TestFallbackDeleteRefusedWithEINVALIsTriedAgainOutsideATable(t *testing.T) 
 	}{
 		"rejects, EINVAL wrapped": {fakeRejectsForm, fmt.Errorf("delete the reject at 0.0.0.0/1: %w", unix.EINVAL), false},
 		"rejects, EINVAL joined":  {fakeRejectsForm, errors.Join(unix.EBUSY, fmt.Errorf("delete the reject at ::/1: %w", unix.EINVAL)), false},
-		"table, EINVAL":           {tableForm, fmt.Errorf("netlink receive: %w", unix.EINVAL), true},
-		"table, EPROTONOSUPPORT":  {tableForm, fmt.Errorf("netlink dial: %w", unix.EPROTONOSUPPORT), true},
+		"table, EINVAL":           {tableForm, fmt.Errorf("netlink receive: %w", unix.EINVAL), false},
 		"table, ENOBUFS":          {tableForm, fmt.Errorf("netlink receive: %w", unix.ENOBUFS), false},
+		"table, no nf_tables":     {tableForm, fmt.Errorf("%w: %w", errNoNFTables, unix.EINVAL), true},
 	} {
 		t.Run(name, func(t *testing.T) { deleteRefusedOnce(t, c.form, c.err, c.left) })
+	}
+}
+
+// Two answers alone read as a kernel without nf_tables
+func TestWithoutNFTablesTakesTwoAnswers(t *testing.T) {
+	refuse := func(err error) func() (*nftables.Conn, error) {
+		return func() (*nftables.Conn, error) { return nil, fmt.Errorf("netlink: %w", err) }
+	}
+	answer := func(err error) func(*nftables.Conn) (uint32, error) {
+		return func(*nftables.Conn) (uint32, error) { return 0, err }
+	}
+	for name, c := range map[string]struct {
+		dial       func() (*nftables.Conn, error)
+		generation func(*nftables.Conn) (uint32, error)
+		want       bool
+	}{
+		"no netfilter netlink":           {refuse(unix.EPROTONOSUPPORT), nil, true},
+		"no descriptor left":             {refuse(unix.EMFILE), nil, false},
+		"a socket refused with EINVAL":   {refuse(unix.EINVAL), nil, false},
+		"no nf_tables registered":        {nftables.Dial, answer(unix.EINVAL), true},
+		"a generation":                   {nftables.Dial, answer(nil), false},
+		"no CAP_NET_ADMIN":               {nftables.Dial, answer(unix.EPERM), false},
+		"no answer":                      {nftables.Dial, answer(unix.EAGAIN), false},
+		"EPROTONOSUPPORT on open socket": {nftables.Dial, answer(unix.EPROTONOSUPPORT), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := withoutNFTables(c.dial, c.generation); got != c.want {
+				t.Errorf("the answers read as a kernel without nf_tables %t, want %t", got, c.want)
+			}
+		})
+	}
+}
+
+// A kernel that has nf_tables keeps a delete's EINVAL a failure, and answers a
+// request of a subsystem it has not registered as one without nf_tables
+// answers GETGEN
+func TestDeleteFailureOnAKernelWithNFTables(t *testing.T) {
+	rootRulePlatform(t, "ranetnft0")
+	refused := fmt.Errorf("nftables: dump tables: %w", unix.EINVAL)
+	if err := deleteFailure(refused); err != refused {
+		t.Errorf("a delete refused with EINVAL beside nf_tables reads as %v, want %v", err, refused)
+	}
+	const unregistered = 0xff << 8
+	if !withoutNFTables(nftables.Dial, func(conn *nftables.Conn) (uint32, error) {
+		_, err := conn.Dump(unregistered, nftables.PutNfgenmsg(nil, unix.NFPROTO_UNSPEC))
+		return 0, err
+	}) {
+		t.Error("a subsystem the kernel has not registered does not read as missing")
 	}
 }
 
@@ -1797,7 +1863,7 @@ func TestNetlinkFallbackKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError(t *
 			}
 			flaggedTable(t, c.flags, c.live, held)
 
-			status, err := reconciler.applyFallback(sets, true)
+			status, err := reconciler.applyFallback(sets)
 			if !errors.Is(err, c.errno) || !strings.Contains(err.Error(), c.diagnosis) {
 				t.Errorf("the pass returned %v, want %v beside %q", err, c.errno, c.diagnosis)
 			}

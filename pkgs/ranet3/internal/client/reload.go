@@ -15,9 +15,11 @@ import (
 	"slices"
 	"time"
 
+	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/egress"
+	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/srv6"
@@ -84,15 +86,18 @@ func (c *Client) ReloadFrom(path string) error {
 // reloadFrom refuses a late request before reading the file. It returns
 // errReloadPending only if the wait ends with the proposal's answer unread.
 func (c *Client) reloadFrom(path string, origin TrustOrigin, asked time.Time) (err error) {
-	c.reloadMu.Lock()
+	release, err := c.admitTable(context.Background(), asked.Add(control.PassWait), "reload", "reload again", errAskedLate)
+	if err != nil {
+		if err == errAskedLate || err == errYielded {
+			err = fmt.Errorf("config: the reload of %s was not started: %w", path, err)
+			run := reloadRun{path: path, asked: asked.UTC()}
+			run.emit(c.events, err)
+		}
+		return err
+	}
 	defer c.reloadMu.Unlock()
-	if err := c.refuseWhileStopping("reload"); err != nil {
-		return err
-	}
-	if err := c.refuseWhilePending("reload again"); err != nil {
-		return err
-	}
-	run := &reloadRun{path: path, asked: asked.UTC()}
+	run := &reloadRun{path: path, asked: asked.UTC(), release: release}
+	defer c.releaseReload(run)
 	defer func() { run.emit(c.events, err) }()
 	wait, done, late := c.passBudget(asked)
 	if late != nil {
@@ -110,6 +115,7 @@ func (c *Client) reloadFrom(path string, origin TrustOrigin, asked time.Time) (e
 		c.refusedTrust(TrustResult{Record: c.loader, Refused: &TrustRefusal{Reason: "config error", At: time.Now().UTC()}})
 		return err
 	}
+	var selected exitSelection
 	var tun tunPlan
 	var validation membershipProblems
 	result, err := LoadTrust(cfg, c.trustDir, c.loader, oldView.held, &TrustChecks{
@@ -128,7 +134,7 @@ func (c *Client) reloadFrom(path string, origin TrustOrigin, asked time.Time) (e
 				return err
 			}
 			var err error
-			tun, err = c.planTUN(old, next)
+			selected, tun, err = c.previewFile(old, next)
 			return err
 		},
 		Members: func(index *trustdoc.Index) error {
@@ -153,47 +159,15 @@ func (c *Client) reloadFrom(path string, origin TrustOrigin, asked time.Time) (e
 		return fmt.Errorf("trust: reload refused: %s: %s", result.Row, result.Failure)
 	}
 	run.oldView, run.cfg, run.result, run.validation, run.tun = oldView, cfg, result, validation, tun
-	moved := !sameTable(old, cfg) || cfg.Cap.Table != nil && (!sameOverlay(old, cfg) || !sameExit(old, cfg) || !sameExitMode(old, cfg) || !sameExitPath(old, cfg) || cfg.Cap.Table.Sourced != nil && !sameSourcedInputs(old, cfg))
-	// The filter takes its request ahead of the table here and the one behind
-	// it in finish, which a reload left pending reaches only with the
-	// reconciler's answer.
-	leg, moved, err := c.borderAhead(old, cfg, moved)
-	run.border = leg
-	if err != nil {
-		run.stage = "reborder"
-		result.ApplyFailure(run.stage)
-		c.refusedTrust(result)
-		emitTrustEvents(c.events, result)
-		return c.stopUnread(err)
-	}
-	// Ordinary acceptance can leave the table queued for adoption.
-	if moved {
-		answer, err := c.retable(old, cfg)
-		if err == nil && answer != nil {
-			var left bool
-			if left, err = awaitPass(wait, answer); left {
-				c.hold(run, answer)
-				return fmt.Errorf("config: %w, since %w", errReloadPending, context.Cause(wait))
-			}
-			run.judged = err == nil
-		}
-		if err != nil {
-			return c.refuseTable(run, err)
-		}
-		run.retabled = true
+	if err := c.beginTable(run, selected); err != nil {
+		return err
 	}
 	return c.finish(run)
 }
 
-// finish requires reloadMu. A proposal with an answer channel needs
-// confirmation first, even if the caller has stopped waiting.
+// finish requires reloadMu and confirmation of the first table if it needs an answer.
 func (c *Client) finish(run *reloadRun) error {
-	old, cfg, oldView, result, tun := run.oldView.cfg, run.cfg, run.oldView, run.result, run.tun
-	x := result.Index
-	held := result.Prepared
-	if held == nil {
-		held = result.Held
-	}
+	old, cfg, result := run.oldView.cfg, run.cfg, run.result
 	if err := c.borderBehind(run.border, old, cfg, run.judged); err != nil {
 		// A request the filter refused before it took it puts the table back
 		// and, once the reconciler has answered for that, the filter. One it
@@ -216,42 +190,53 @@ func (c *Client) finish(run *reloadRun) error {
 		return c.owed(run, err)
 	}
 	c.rejoin(run.judged)
-	// a peer the trust document cannot support is skipped rather than refused
-	// or one stale entry would block every later reload
-	peers := effectivePeers(cfg, x)
 	warnReloadMembership(run.validation)
 
 	// A refused device write must not publish the new configuration: an
 	// identical retry must reach the write again, not treat it as applied.
-	if tun.to != tun.from {
-		previousSteering := c.Mesh.Steering()
-		previousMTU := c.Mesh.MTU()
-		if mtuErr := c.Mesh.SetMTU(tun.to, tun.steering); mtuErr != nil {
-			var restoreErr error
-			if current := c.Mesh.MTU(); previousMTU != 0 && current != 0 && current != previousMTU {
-				restoreErr = c.Mesh.SetMTU(previousMTU, previousSteering)
-				if restoreErr == nil && c.Mesh.MTU() != previousMTU {
-					restoreErr = errors.New("the old tun mtu did not read back")
-				}
-			}
-			c.Mesh.SetSteering(previousSteering)
-			back := c.wayBack(run)
-			if back != nil {
-				restoreErr = errors.Join(restoreErr, c.stopUnread(back))
-			}
-			c.tableApart = c.tableApart || run.retabled && (back != nil || run.back != nil)
-			run.tunMTU = c.Mesh.MTU()
-			run.stage = "tun mtu"
-			result.ApplyFailure(run.stage)
-			c.refusedTrust(result)
-			emitTrustEvents(c.events, result)
-			if restoreErr != nil {
-				mtuErr = fmt.Errorf("config: reload failed and the old policy could not be restored: %w", errors.Join(mtuErr, restoreErr))
-				c.keepRefused(run, mtuErr)
-			}
-			return c.owed(run, mtuErr)
+	delayed := run.table.final != nil
+	if mtuErr, restoreErr := c.moveDevice(run); mtuErr != nil {
+		return c.restorePolicy(run, "tun mtu", mtuErr, restoreErr)
+	}
+	if delayed {
+		offer := run.table.final
+		run.table.final = nil
+		answer, err := offer()
+		if err != nil {
+			return c.refuseFinal(run, err)
+		}
+		if err := c.awaitFinal(run, answer); err != nil {
+			return err
 		}
 	}
+	return c.publishReload(run, delayed)
+}
+
+// The caller holds reloadMu and the reload can no longer be refused.
+func (c *Client) commitReloadExit(run *reloadRun) {
+	selected := run.table.selected
+	hand := run.table.first != nil
+	c.steeringPending = owesSteering(run.oldView.cfg, run.cfg, selected.table != nil, hand, c.steeringPending)
+	c.tunBudget = run.tun.to
+	if hand {
+		c.acceptExit(selected)
+	} else {
+		c.requested = selected
+	}
+}
+
+// publishReload requires reloadMu. For a delayed offer, moveDevice already installed any new steering.
+func (c *Client) publishReload(run *reloadRun, delayed bool) error {
+	c.commitReloadExit(run)
+	old, cfg, oldView, result, tun := run.oldView.cfg, run.cfg, run.oldView, run.result, run.tun
+	x := result.Index
+	held := result.Prepared
+	if held == nil {
+		held = result.Held
+	}
+	// a peer the trust document cannot support is skipped rather than refused
+	// or one stale entry would block every later reload
+	peers := effectivePeers(cfg, x)
 	literals := !slices.Equal(oldView.index.Underlay(), x.Underlay())
 	c.sessions.publishAndRevoke(func() {
 		if tun.tables {
@@ -305,21 +290,54 @@ func (c *Client) finish(run *reloadRun) error {
 	if !sameOverlay(old, cfg) {
 		c.Mesh.SetOverlay(cfg.Overlay)
 	}
-	if tun.tables {
-		if tun.to == tun.from {
-			// The device keeps its MTU, so swapping the table is the whole change.
-			c.Mesh.SetSteering(tun.steering)
-		}
+	if tun.tables && tun.to == tun.from && !delayed {
+		c.Mesh.SetSteering(tun.steering)
 	}
 	// Every live session's search takes the new link.mtu and steering table.
 	c.sessions.relink(cfg.Link.SessionMTU(), tun.tables, tun.steering)
 	nodes := len(x.Nodes())
 	run.applied = changedCapabilities(old, cfg)
 	slog.Info(fmt.Sprintf("reloaded %s: %d peers, %d nodes in the trust document", run.path, len(peers), nodes))
+	warnExit(cfg, c.requested, c.record)
 	warnUnbordered(cfg.Border(), hostForwarding)
-	warnForwardedUnderExit(cfg, hostForwarding, c.events)
+	var mode *kernel.ExitMode
+	if table := run.table.selected.table; table != nil {
+		mode = table.Mode()
+	}
+	warnForwardedUnderExit(mode, hostForwarding, c.events)
 	warnCountedAdvertisements(cfg)
 	return nil
+}
+
+func (c *Client) restorePolicy(run *reloadRun, stage string, cause, restoreErr error) error {
+	back := c.wayBack(run)
+	if back != nil {
+		restoreErr = errors.Join(restoreErr, c.stopUnread(back))
+	}
+	c.tableApart = c.tableApart || run.retabled && (back != nil || run.back != nil)
+	if stage == "tun mtu" {
+		run.tunMTU = c.Mesh.MTU()
+	}
+	run.stage = stage
+	result := run.result
+	result.ApplyFailure(run.stage)
+	c.refusedTrust(result)
+	emitTrustEvents(c.events, result)
+	if restoreErr != nil {
+		cause = fmt.Errorf("config: reload failed and the old policy could not be restored: %w", errors.Join(cause, restoreErr))
+	}
+	if restoreErr != nil || stage == "retable" && c.tableApart {
+		c.keepRefused(run, cause)
+	}
+	return c.owed(run, cause)
+}
+
+func (c *Client) refuseFinal(run *reloadRun, cause error) error {
+	restoreErr := c.restoreDevice(run)
+	if errors.Is(cause, kernel.ErrUnrestored) {
+		c.tableApart = true
+	}
+	return c.restorePolicy(run, "retable", cause, restoreErr)
 }
 
 // resyncPeers requires reloadMu. A reload resumed during shutdown leaves the dialers to the stop.
@@ -332,26 +350,51 @@ func (c *Client) resyncPeers(run *reloadRun) {
 	}
 }
 
-// retable hands the reconciler next's cap.table and returns the answer the reconciler owes it, nil where it judges nothing
-// it refuses a move where no reconciler was handed over to take it
-func (c *Client) retable(old, next *config.Config) (<-chan error, error) {
-	set := c.reconcilerNow().Table
-	if set == nil {
-		moved := "cap.table"
-		switch {
-		case !sameTable(old, next):
-		case !sameOverlay(old, next):
-			moved = "overlay"
-		case !sameExitMode(old, next):
-			moved = "cap.exit"
-		case !sameExitPath(old, next):
-			moved = "cap.segment source"
-		default:
-			moved = "cap.route announce"
-		}
-		return nil, fmt.Errorf("config: %s changed and no reconciler is running to take it, restart to apply", moved)
+// The caller holds reloadMu and any table reservation.
+func (c *Client) beginTable(run *reloadRun, selected exitSelection) error {
+	old, next := run.oldView.cfg, run.cfg
+	var err error
+	if c.tableApart && old.Cap.Table == nil {
+		err = errors.New("client: table divergence without a served cap.table")
+	} else if err = c.record.beforeBlock(old, next, exitchoice.End); err == nil {
+		run.table, err = c.planReloadTable(old, next, selected, c.tableApart)
 	}
-	return set(*next.ReconcilerTable(), next.Overlay, next.Routes().Announced())
+	if err != nil {
+		run.stage = "retable"
+		run.result.ApplyFailure(run.stage)
+		c.refusedTrust(run.result)
+		emitTrustEvents(c.events, run.result)
+		return err
+	}
+
+	var hand bool
+	run.border, hand, err = c.borderAhead(old, next, run.table.first != nil)
+	if err != nil {
+		run.stage = "reborder"
+		run.result.ApplyFailure(run.stage)
+		c.refusedTrust(run.result)
+		emitTrustEvents(c.events, run.result)
+		return c.stopUnread(err)
+	}
+	if !hand {
+		return nil
+	}
+
+	// With a stable adapter, any replay forced by borderAhead already has a first table.
+	answer, err := c.reconcilerNow().Table(*run.table.first, next.Overlay, next.Routes().Announced())
+	if err == nil && answer != nil {
+		var left bool
+		if left, err = awaitPass(run.wait, answer); left {
+			c.hold(run, answer)
+			return fmt.Errorf("config: %w, since %w", errReloadPending, context.Cause(run.wait))
+		}
+		run.judged = err == nil
+	}
+	if err != nil {
+		return c.refuseTable(run, err)
+	}
+	run.retabled = true
+	return nil
 }
 
 // changedCapabilities names each capability a reload from old to next applied in place
@@ -387,7 +430,7 @@ func changedCapabilities(old, next *config.Config) []string {
 	if !sameTable(old, next) {
 		out = append(out, "cap.table")
 	}
-	if !sameExitMode(old, next) {
+	if !sameExitFile(old, next) {
 		out = append(out, "cap.exit")
 	}
 	if old.Link.Listen != next.Link.Listen {
@@ -402,43 +445,45 @@ func changedCapabilities(old, next *config.Config) []string {
 	return out
 }
 
-// tunPlan holds the changes a reload makes to the tun
+// tables and steering describe the first step, which can retain the installed default.
 type tunPlan struct {
-	// tables is set where cap.segment, the overlay or cap.exit via's path changed, and segments and steering are then the tables New would build
-	// steering is otherwise the table in force
 	tables   bool
 	segments *srv6.LocalTable
 	steering *srv6.SteerTable
-	// from and to are the device MTU before and after, link.mtu less the longest steering list
-	from, to int
+
+	from, to, final int
 }
 
-// planTUN builds what a reload from old to next changes on the tun, nothing where cap.segment, the overlay, cap.exit via's path and link.mtu stay
-// a move of the device's MTU is refused on a platform that sets the MTU only at the open
-func (c *Client) planTUN(old, next *config.Config) (tunPlan, error) {
-	// the local table admits only an outer source in the overlay, so a moved overlay rebuilds it
-	plan := tunPlan{tables: !sameSegments(old, next) || !sameOverlay(old, next) || !sameExitPath(old, next)}
-	if !plan.tables && old.Link.SessionMTU() == next.Link.SessionMTU() {
-		return plan, nil
-	}
-	plan.steering = c.Mesh.Steering()
-	if plan.tables {
-		segments, steering, err := next.SegmentTables()
+// from is the last committed device MTU. A pending exit change can keep it below what current allows.
+func planTUN(old, next *config.Config, selected exitSelection, current *srv6.SteerTable, from int, wait bool, check func() error) (tunPlan, error) {
+	largest := next.Link.SessionMTU()
+	plan := tunPlan{from: from}
+	if wait {
+		steering, waiting, final, err := selected.waitingTUN(current, largest)
 		if err != nil {
 			return tunPlan{}, err
 		}
-		plan.segments, plan.steering = segments, steering
+		plan.steering, plan.to, plan.final = steering, min(from, waiting), final
+	} else {
+		mtu, err := steeredMTU(largest, selected.steering)
+		if err != nil {
+			return tunPlan{}, err
+		}
+		plan.steering, plan.to, plan.final = selected.steering, mtu, mtu
 	}
-	var err error
-	if plan.from, err = steeredMTU(old.Link.SessionMTU(), c.Mesh.Steering()); err != nil {
-		return tunPlan{}, err
+
+	plan.tables = !sameSegments(old, next) || !sameOverlay(old, next) || !sameSteeringDefault(current, plan.steering)
+	if plan.tables {
+		plan.segments = selected.local
 	}
-	if plan.to, err = steeredMTU(next.Link.SessionMTU(), plan.steering); err != nil {
-		return tunPlan{}, err
+
+	target := plan.to
+	if target == from {
+		target = plan.final
 	}
-	if plan.to != plan.from {
-		if err := c.Mesh.CheckMTU(); err != nil {
-			return tunPlan{}, fmt.Errorf("config: tun mtu %d to %d: %w", plan.from, plan.to, err)
+	if target != from {
+		if err := check(); err != nil {
+			return tunPlan{}, fmt.Errorf("config: tun mtu %d to %d: %w", from, target, err)
 		}
 	}
 	return plan, nil
@@ -449,11 +494,16 @@ func sameSegments(old, next *config.Config) bool {
 	return reflect.DeepEqual(old.Segments().Normalized(), next.Segments().Normalized())
 }
 
-// sameExitPath compares cap.exit via's path and the outer source it is sent from, which the steering table's default is built from
-func sameExitPath(old, next *config.Config) bool {
-	oldSource, oldPath := old.ExitPath()
-	nextSource, nextPath := next.ExitPath()
-	return oldSource == nextSource && slices.Equal(oldPath, nextPath)
+func sameExitPath(a, b *srv6.SteerTable) bool {
+	left, right := a.Default(), b.Default()
+	if left == nil || right == nil {
+		return left == right
+	}
+	return left.Source == right.Source && slices.Equal(left.Path, right.Path)
+}
+
+func sameSteeringDefault(a, b *srv6.SteerTable) bool {
+	return a.RefusesDefault() == b.RefusesDefault() && sameExitPath(a, b)
 }
 
 // responderRun is one acceptPeers a responder start began, with what it reports once done is closed
@@ -885,23 +935,42 @@ func sameTable(old, next *config.Config) bool {
 		sortedPrefixes(next.Cap.Table.Assigned(next.Routes().Announced())))
 }
 
-// sameSourcedInputs compares the accepted table and announcements that SetTable
-// takes, including unsourced own prefixes that are not assigned to the tun.
+// Sourced checks include unsourced own prefixes that are not assigned to the tun.
 func sameSourcedInputs(old, next *config.Config) bool {
-	return reflect.DeepEqual(old.ReconcilerTable().Normalized(), next.ReconcilerTable().Normalized()) &&
+	return reflect.DeepEqual(old.WrittenTable().Normalized(), next.WrittenTable().Normalized()) &&
 		slices.Equal(sortedPrefixes(old.Routes().Announced()), sortedPrefixes(next.Routes().Announced()))
 }
 
-// sameExitMode reports that next runs cap.exit as old does, forward, inbound or lan written in another order being no change
-func sameExitMode(old, next *config.Config) bool {
-	normalize := func(m *kernel.ExitMode) *kernel.ExitMode {
-		if m == nil {
-			return nil
-		}
-		normalized := m.Normalized()
-		return &normalized
+func sameExitFile(old, next *config.Config) bool {
+	a, b := old.Cap.Exit, next.Cap.Exit
+	if a == nil || b == nil {
+		return a == b
 	}
-	return reflect.DeepEqual(normalize(old.Cap.Exit), normalize(next.Cap.Exit))
+	oldMode, oldErr := old.ExitPolicy()
+	nextMode, nextErr := next.ExitPolicy()
+	if oldErr != nil || nextErr != nil {
+		return false
+	}
+	return reflect.DeepEqual(a.Default, b.Default) &&
+		maps.EqualFunc(a.Paths, b.Paths, slices.Equal) &&
+		equalExitModes(oldMode, nextMode)
+}
+
+func sameExitPolicy(a, b exitSelection) bool {
+	if a.steering.RefusesDefault() != b.steering.RefusesDefault() {
+		return false
+	}
+	if a.table == nil || b.table == nil {
+		return a.table == b.table
+	}
+	return equalExitModes(a.table.Mode(), b.table.Mode())
+}
+
+func equalExitModes(a, b *kernel.ExitMode) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return reflect.DeepEqual(a.Normalized(), b.Normalized())
 }
 
 // sameExit reports that next makes this node an exit exactly where old does,

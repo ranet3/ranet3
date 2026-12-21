@@ -296,7 +296,7 @@ func TestNetlinkReloadRenumbersTheTunAndMovesTheRules(t *testing.T) {
 		if !r.adopt() {
 			t.Fatal("an accepted reload handed the loop nothing")
 		}
-		if err := r.reconcile(); err != nil {
+		if _, err := r.reconcileTurn(); err != nil {
 			t.Fatalf("the pass after the reload: %v", err)
 		}
 	}
@@ -327,7 +327,7 @@ func TestNetlinkReloadRenumbersTheTunAndMovesTheRules(t *testing.T) {
 			t.Errorf("%s: the rules are %v, want %v", step, got, want)
 		}
 	}
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatalf("the first pass: %v", err)
 	}
 	holds("the first pass", []netip.Prefix{first, second}, Route{Destination: prefix("10.0.0.0/8")}, before)
@@ -383,7 +383,7 @@ func TestNetlinkRouteOfAnOverlayPrefixWinsOverItsHold(t *testing.T) {
 		t.Fatalf("start the reconciler: %v", err)
 	}
 	t.Cleanup(func() { _ = r.plat.Close() })
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatalf("the first pass: %v", err)
 	}
 	routes, err := r.plat.Routes()
@@ -470,7 +470,7 @@ func TestNetlinkReloadRenumberingTheOnlyAddressKeepsAnotherWritersRoutes(t *test
 				t.Fatalf("start the reconciler: %v", err)
 			}
 			t.Cleanup(func() { _ = r.plat.Close() })
-			if err := r.reconcile(); err != nil {
+			if _, err := r.reconcileTurn(); err != nil {
 				t.Fatalf("the first pass: %v", err)
 			}
 			// one in the reconciler's table under another protocol, and one in main as networkd writes it

@@ -27,7 +27,8 @@ func (rewritingCover) rewritesOwnRoutes() {}
 func TestHandedPieceAtAnAddressOfTheTunsGoesInOnlyWhereTheKernelKeepsIt(t *testing.T) {
 	own := prefix("203.0.113.8/32")
 	for _, rewrites := range []bool{false, true} {
-		reconciler, table, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{}), nil, append(slices.Clone(coverAddresses), own)...)
+		reconciler, table, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), nil, append(slices.Clone(coverAddresses), own)...)
+		wantCoverFallback(t, reconciler, FallbackUplink, false)
 		if rewrites {
 			reconciler.use(rewritingCover{kernel})
 			reconciler.rules, reconciler.look = nil, nil
@@ -41,9 +42,10 @@ func TestHandedPieceAtAnAddressOfTheTunsGoesInOnlyWhereTheKernelKeepsIt(t *testi
 		table.Set(netip.Prefix{}, refused.Destination, nil)
 		kernel.failAdd[refused] = errRouteSkipped
 		for pass := range 2 {
-			if err := reconciler.reconcile(); err != nil {
+			if _, err := reconciler.reconcileTurn(); err != nil {
 				t.Fatalf("rewritten %v, pass %d: %v", rewrites, pass, err)
 			}
+			wantHalfPieces(t, kernel, netip.PrefixFrom(halfEndpoint, 1).Masked(), true, own)
 			if at := routesAt(kernel.fakeKernel, own.String()); (len(at) > 0) == rewrites {
 				t.Errorf("rewritten %v, pass %d: the kernel holds %v at the tun's %s: %v", rewrites, pass, at, own, kernel.snapshot())
 			}

@@ -67,7 +67,7 @@ func TestReconcilerTellsItsSourceWhatEachPassMayHaveLeftInTheKernel(t *testing.T
 	reconciler, src, fake := newToldReconciler(t, lan)
 	step := func(what string, want ...netip.Prefix) {
 		t.Helper()
-		_ = reconciler.reconcile()
+		_, _ = reconciler.reconcileTurn()
 		if got, _ := src.last(); !slices.Equal(got, want) {
 			t.Fatalf("%s: the source was told %v, want %v", what, got, want)
 		}
@@ -139,14 +139,14 @@ func TestReconcilerTellsItsSourceWhatEachPassMayHaveLeftInTheKernel(t *testing.T
 func TestPassWhoseListingFailsAfterAWithdrawalTellsWhatTheWithdrawalLeft(t *testing.T) {
 	lan, refused := prefix("198.51.100.32/27"), prefix("192.0.2.128/25")
 	reconciler, src, fake := newToldReconciler(t, lan)
-	_ = reconciler.reconcile()
+	_, _ = reconciler.reconcileTurn()
 	fake.mu.Lock()
 	for route := range fake.routes {
 		fake.failAdd[Route{Destination: refused, Metric: route.Metric}] = syscall.ENOBUFS
 	}
 	fake.mu.Unlock()
 	src.Set(netip.Prefix{}, refused, nil)
-	_ = reconciler.reconcile()
+	_, _ = reconciler.reconcileTurn()
 	if told, _ := src.last(); !slices.Equal(told, []netip.Prefix{refused, lan}) {
 		t.Fatalf("setup: a pass whose add the kernel answered with an error told %v, want %v and %v", told, refused, lan)
 	}
@@ -161,14 +161,14 @@ func TestPassWhoseListingFailsAfterAWithdrawalTellsWhatTheWithdrawalLeft(t *test
 	fake.mu.Lock()
 	fake.failList = syscall.EBUSY
 	fake.mu.Unlock()
-	_ = reconciler.reconcile()
+	_, _ = reconciler.reconcileTurn()
 	if told, _ := src.last(); told != nil {
 		t.Fatalf("a pass whose listing failed after the withdrawal told %v, want none, the record the withdrawal left", told)
 	}
 	fake.mu.Lock()
 	fake.failList = nil
 	fake.mu.Unlock()
-	_ = reconciler.reconcile()
+	_, _ = reconciler.reconcileTurn()
 	if told, _ := src.last(); told != nil {
 		t.Fatalf("a pass whose listing read the kernel told %v, want none", told)
 	}

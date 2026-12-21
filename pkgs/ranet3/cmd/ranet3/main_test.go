@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ranet3.com/pkgs/ranet3/control"
@@ -167,6 +169,145 @@ func TestStopBeginsBeforeItIsAnnounced(t *testing.T) {
 	}
 	if got := announced(); got != 1 {
 		t.Errorf("daemon.stopping was recorded %d times, want once", got)
+	}
+}
+
+type firstPassProbe struct {
+	table            kernel.Table
+	done             chan struct{}
+	err              error
+	requests, checks int
+}
+
+func (p *firstPassProbe) FirstPass() <-chan struct{} {
+	p.requests++
+	return p.done
+}
+
+func (p *firstPassProbe) FirstPassError() error {
+	p.checks++
+	select {
+	case <-p.done:
+		return p.err
+	default:
+		return errors.New("first pass result read before completion")
+	}
+}
+
+func TestFirstPassUsesTheInitialTable(t *testing.T) {
+	const (
+		delay = time.Second
+		limit = 10 * time.Second
+	)
+	failure := errors.New("first pass failed")
+	timeout := errors.New("sourced protection did not finish its first pass within 10s")
+	type result struct {
+		elapsed time.Duration
+		dials   bool
+		checks  int
+		err     error
+	}
+	type outcomes struct {
+		requests                           int
+		success, failure, stalled, stopped result
+	}
+	now := result{dials: true}
+	finished := result{elapsed: delay, dials: true}
+	stopped := result{elapsed: delay}
+	skip := outcomes{0, now, now, now, now}
+	wait := outcomes{1, finished, finished, result{elapsed: limit, dials: true}, stopped}
+	verify := outcomes{
+		requests: 1,
+		success:  result{elapsed: delay, dials: true, checks: 1},
+		failure:  result{elapsed: delay, checks: 1, err: failure},
+		stalled:  result{elapsed: limit, err: timeout},
+		stopped:  stopped,
+	}
+
+	plain := kernel.Table{}
+	sourced := kernel.Table{Sourced: new(kernel.Sourced)}
+	refuse := &kernel.ExitMode{Fallback: kernel.FallbackNone}
+	inactive := plain.WithExit(nil, netip.Addr{}, nil, true, 1)
+	uplink := plain.WithExit(&kernel.ExitMode{Fallback: kernel.FallbackUplink}, netip.Addr{}, nil, false, 1)
+	refusing := plain.WithExit(refuse, netip.Addr{}, nil, false, 1)
+	both := sourced.WithExit(refuse, netip.Addr{}, nil, false, 1)
+	for _, start := range []struct {
+		name             string
+		initial          *kernel.Table
+		next             kernel.Table
+		sourced, refusal bool
+		want             outcomes
+	}{
+		{"no reconciler", nil, plain, false, false, skip},
+		{"plain to both", &plain, both, false, false, skip},
+		{"inactive to refusing", &inactive, refusing, false, false, skip},
+		{"uplink to sourced", &uplink, sourced, false, false, skip},
+		{"refusing to sourced", &refusing, sourced, false, true, wait},
+		{"sourced to refusing", &sourced, refusing, true, false, verify},
+		{"both to plain", &both, plain, true, true, verify},
+	} {
+		for _, end := range []struct {
+			name string
+			want result
+		}{
+			{"success", start.want.success},
+			{"failure", start.want.failure},
+			{"stalled", start.want.stalled},
+			{"stop during pass", start.want.stopped},
+			{"stopped with pass complete", result{}},
+		} {
+			t.Run(start.name+"/"+end.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					var d daemon
+					p := firstPassProbe{done: make(chan struct{})}
+					var routes firstPassSource
+					var initial *kernel.Table
+					if start.initial != nil {
+						p.table = *start.initial
+						initial = &p.table
+						routes = &p
+					}
+					d.setInitialWait(initial)
+					p.table = start.next
+					if d.initialSourced != start.sourced || d.initialRefusal != start.refusal {
+						t.Fatalf("initial sourced %v, refusal %v, want %v, %v", d.initialSourced, d.initialRefusal, start.sourced, start.refusal)
+					}
+
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					switch end.name {
+					case "success", "failure":
+						if end.name == "failure" {
+							p.err = failure
+						}
+						defer time.AfterFunc(delay, func() { close(p.done) }).Stop()
+					case "stop during pass":
+						defer time.AfterFunc(delay, cancel).Stop()
+					case "stopped with pass complete":
+						cancel()
+						close(p.done)
+					}
+					began := time.Now()
+					dials, err := d.readyToDial(ctx, routes)
+					if elapsed := time.Since(began); elapsed != end.want.elapsed {
+						t.Errorf("first pass wait lasted %s, want %s", elapsed, end.want.elapsed)
+					}
+					if p.requests != start.want.requests || p.checks != end.want.checks {
+						t.Errorf("requested the channel %d times and checked the result %d times, want %d and %d", p.requests, p.checks, start.want.requests, end.want.checks)
+					}
+					if dials != end.want.dials {
+						t.Errorf("first pass decision allows dialing %v, want %v", dials, end.want.dials)
+					}
+					if end.want.err == timeout {
+						if err == nil || err.Error() != timeout.Error() {
+							t.Errorf("unfinished sourced pass returned %v, want %v", err, timeout)
+						}
+					} else if err != end.want.err {
+						t.Errorf("first pass decision returned %v, want %v", err, end.want.err)
+					}
+				})
+			})
+		}
 	}
 }
 

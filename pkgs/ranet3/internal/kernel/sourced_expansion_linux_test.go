@@ -19,7 +19,7 @@ import (
 func TestSourcedExpansionRefusedReloadKeepsRunningState(t *testing.T) {
 	r, table, fake := harness(t, Table{})
 	table.Set(netip.Prefix{}, prefix("2001:db8:70::/64"), nil)
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	before := fake.snapshot()

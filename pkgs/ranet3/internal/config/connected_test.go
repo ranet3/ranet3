@@ -12,6 +12,7 @@ import (
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/egress"
+	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/schema"
 )
@@ -45,14 +46,12 @@ func assigningExit(classes []egress.Class, addresses ...string) Config {
 	return c
 }
 
-// assigningLeaf is assigningExit advertising the LANs behind it,
-// 198.51.100.0/24 and 2001:db8:5::/48, in place of the defaults, in cap.exit's
-// mode under fallback none with those LANs as its lan
 func assigningLeaf(classes []egress.Class, addresses ...string) Config {
 	c := assigningExit(classes, addresses...)
 	lans := []schema.Prefix{schema.MustPrefix("198.51.100.0/24"), schema.MustPrefix("2001:db8:5::/48")}
 	c.Cap.Egress.Advertise = lans
-	c.Cap.Exit = &kernel.ExitMode{Fallback: kernel.FallbackNone, LAN: lans}
+	def, fallback := "auto", "none"
+	c.Cap.Exit = &exitchoice.File{Default: &def, Fallback: &fallback, LAN: lans}
 	return c
 }
 
@@ -65,8 +64,9 @@ func withAnnounced(c Config, assign bool, prefix string) Config {
 // The loader refuses an address cap.table assigns under a length shorter than
 // its own where an address of its network outside the overlay takes a none
 // class as the longest class covering it, naming the assigned prefix and the
-// class of the first such address, on an exit and in cap.exit's mode alike, in
-// each family. A full length, a network inside the overlay, one under no class
+// class of the first such address in each family. This holds on an exit and
+// on a leaf with cap.exit, with or without a default.
+// A full length, a network inside the overlay, one under no class
 // or under a class that translates, a longer class that translates, and a LAN
 // the node announces, advertises or keeps as cap.exit's lan outside the overlay
 // all load. A file holding such an address and an exemption outside the overlay
@@ -82,8 +82,8 @@ func TestAssignedNetworkOutsideTheOverlayUnderANoneClassIsRefused(t *testing.T) 
 	}{
 		{"refused: network inside a none class", assigningExit([]egress.Class{untranslatedFrom("198.51.100.0/25")}, "198.51.100.1/25"), "198.51.100.1/25", "198.51.100.0/25", ""},
 		{"refused: ipv6 network inside a none class", assigningExit([]egress.Class{untranslatedFrom("2001:db8:5::/64")}, "2001:db8:5::1/64"), "2001:db8:5::1/64", "2001:db8:5::/64", ""},
-		{"refused: network inside a none class in cap.exit's mode", assigningLeaf([]egress.Class{untranslatedFrom("198.51.100.0/24")}, "198.51.100.1/25"), "198.51.100.1/25", "198.51.100.0/24", ""},
-		{"refused: ipv6 network inside a none class in cap.exit's mode", assigningLeaf([]egress.Class{untranslatedFrom("2001:db8:5::/48")}, "2001:db8:5::1/64"), "2001:db8:5::1/64", "2001:db8:5::/48", ""},
+		{"refused: network inside a none class with cap.exit", assigningLeaf([]egress.Class{untranslatedFrom("198.51.100.0/24")}, "198.51.100.1/25"), "198.51.100.1/25", "198.51.100.0/24", ""},
+		{"refused: ipv6 network inside a none class with cap.exit", assigningLeaf([]egress.Class{untranslatedFrom("2001:db8:5::/48")}, "2001:db8:5::1/64"), "2001:db8:5::1/64", "2001:db8:5::/48", ""},
 		{"refused: announced prefix assigned", withAnnounced(assigningExit([]egress.Class{untranslatedFrom("198.51.100.0/25")}), true, "198.51.100.0/25"), "198.51.100.0/25", "198.51.100.0/25", ""},
 		{"refused: ipv6 announced prefix assigned", withAnnounced(assigningExit([]egress.Class{untranslatedFrom("2001:db8:5::/64")}), true, "2001:db8:5::/64"), "2001:db8:5::/64", "2001:db8:5::/64", ""},
 		{"refused: network half inside the overlay", assigningExit([]egress.Class{untranslatedFrom("192.0.2.0/23")}, "192.0.2.1/23"), "192.0.2.1/23", "192.0.2.0/23", ""},
@@ -117,7 +117,7 @@ func TestAssignedNetworkOutsideTheOverlayUnderANoneClassIsRefused(t *testing.T) 
 		{"loads: ipv6 announced prefix not assigned", withAnnounced(assigningExit([]egress.Class{untranslatedFrom("2001:db8:5::/64")}, "3fff::1/128"), false, "2001:db8:5::/64"), "", "", ""},
 		{"loads: advertised lan and cap.exit lan", assigningLeaf([]egress.Class{untranslatedFrom("198.51.100.0/24"), untranslatedFrom("2001:db8:5::/48")}, "192.0.2.1/24", "3fff::1/64"), "", "", ""},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		check := func(t *testing.T) {
 			err := c.node.Validate()
 			switch {
 			case c.other != "":
@@ -133,6 +133,15 @@ func TestAssignedNetworkOutsideTheOverlayUnderANoneClassIsRefused(t *testing.T) 
 			case !strings.Contains(err.Error(), fmt.Sprintf("cap.table assigns %s,", c.assigned)) || !strings.Contains(err.Error(), fmt.Sprintf("class %s,", c.class)):
 				t.Errorf("refused with %v, want %s and class %s named", err, c.assigned, c.class)
 			}
-		})
+		}
+		if c.node.Cap.Exit == nil {
+			t.Run(c.name, check)
+			continue
+		}
+		t.Run(c.name+"/default auto", check)
+		file := *c.node.Cap.Exit
+		file.Default = nil
+		c.node.Cap.Exit = &file
+		t.Run(c.name+"/no default", check)
 	}
 }

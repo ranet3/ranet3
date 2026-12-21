@@ -125,7 +125,7 @@ func TestFIBPlatformAsksTheOverlayAloneAndJudgesByRoute(t *testing.T) {
 		}, 0},
 	} {
 		k.answer = step.answer
-		if err := reconciler.reconcile(); (err != nil) != (step.taken != 0) {
+		if _, err := reconciler.reconcileTurn(); (err != nil) != (step.taken != 0) {
 			t.Fatalf("%s: pass error %v, want taken %d", step.name, err, step.taken)
 		}
 		lookups := reconciler.Stats().Lookups
@@ -175,7 +175,7 @@ func TestPassAsksIntoTheHoldPastTheTunsAddresses(t *testing.T) {
 		}
 		return endedAt("3fff:c::/32", Loopback, netip.IPv6Loopback(), true)
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	want := []RouteRead{{Destination: addr("192.0.2.2")}, {Destination: addr("3fff:c::2")}}

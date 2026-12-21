@@ -157,7 +157,7 @@ func (rig *holeRig) pass(t *testing.T, destinations ...string) {
 	for _, destination := range destinations {
 		rig.table.Set(netip.Prefix{}, prefix(destination), nil)
 	}
-	if err := rig.reconcile.reconcile(); err != nil {
+	if _, err := rig.reconcile.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 }

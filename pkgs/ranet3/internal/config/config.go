@@ -6,17 +6,13 @@
 //
 // The top level says what the node is: its name, the keys it authenticates
 // with, the socket it speaks on and the peers it dials. Everything it does
-// lives under cap, one block per capability, and the presence of a block is
-// what turns that capability on. A default deployment writes node, auth, link
-// and dial and nothing else.
+// lives under cap, one block per capability. A default deployment writes node,
+// auth, link and dial and nothing else.
 //
-// A capability block is defined by the package that implements it, carries its
-// own serialization tags and validates itself. See [babel.Routes],
-// [babel.Config], [kernel.Table], [srv6.Segments] and [ike.Crypto]. Nothing
-// here mirrors those definitions, so a field added to a capability reaches the
-// file, the control plane's wire form and the subsystem at once. What is left
-// here is the node's own facts and the checks that span two capabilities,
-// which is the one thing no capability can make for itself.
+// Capability blocks carry their own serialization tags. See [babel.Routes],
+// [babel.Config], [kernel.Table], [srv6.Segments], [ike.Crypto] and
+// [exitchoice.File]. This package checks the node's own facts and the
+// constraints that span capabilities.
 package config
 
 import (
@@ -44,6 +40,7 @@ import (
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/egress"
+	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/lan"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
@@ -130,7 +127,7 @@ type Link struct {
 	// the daemon refuses any other name there when it starts
 	TUN string `yaml:"tun,omitempty" json:"tun,omitempty" toml:"tun,omitempty"`
 	// MTU is the largest inner packet a session carries, the plaintext ESP seals
-	// the device runs at it less the longest cap.segment steer list, which a steered packet carries inside the tunnel
+	// the device MTU accounts for the longest list among cap.segment steer entries and the selected exit path
 	// zero takes netstack.DefaultMTU, see SessionMTU
 	MTU uint16 `yaml:"mtu,omitempty" json:"mtu,omitempty" toml:"mtu,omitempty"`
 }
@@ -169,9 +166,9 @@ type Dial struct {
 }
 
 // Caps is everything this node does. Every member is a pointer and every one
-// is absent by default. Writing a block turns its capability on, so there is no
-// enabled field to forget, except cap.antispoof, a protection that runs
-// wherever overlay is written and whose block only exempts.
+// is absent by default. Most blocks enable their capability. The antispoof
+// filter runs wherever overlay is written, and its block only exempts.
+// The exit block permits selection even without a default.
 type Caps struct {
 	Route   *babel.Routes  `yaml:"route,omitempty" json:"route,omitempty" toml:"route,omitempty"`
 	Transit *babel.Transit `yaml:"transit,omitempty" json:"transit,omitempty" toml:"transit,omitempty"`
@@ -182,18 +179,16 @@ type Caps struct {
 	Egress  *egress.Egress `yaml:"egress,omitempty" json:"egress,omitempty" toml:"egress,omitempty"`
 	// Antispoof exempts prefixes of the overlay from the filter that drops what arrives from outside the mesh carrying a mesh source
 	Antispoof *egress.Antispoof `yaml:"antispoof,omitempty" json:"antispoof,omitempty" toml:"antispoof,omitempty"`
-	// Exit makes the mesh's default this host's default, which the reconciler of cap.table runs, see ReconcilerTable
-	Exit *kernel.ExitMode `yaml:"exit,omitempty" json:"exit,omitempty" toml:"exit,omitempty"`
+	// Without a saved choice, only Default selects an exit.
+	Exit *exitchoice.File `yaml:"exit,omitempty" json:"exit,omitempty" toml:"exit,omitempty"`
 }
 
-// ReconcilerTable is cap.table with cap.exit's mode, which the reconciler runs together, nil without cap.table
-// in mode 3 it carries the outer source cap.exit via's path is sent from, which the reconciler resolves each SID from
-func (c *Config) ReconcilerTable() *kernel.Table {
+// WrittenTable returns the read-only base for sourced checks and the client's exit selection.
+func (c *Config) WrittenTable() *kernel.Table {
 	if c.Cap.Table == nil {
 		return nil
 	}
-	source, _ := c.ExitPath()
-	table := c.Cap.Table.WithMode(c.Cap.Exit).WithPathSource(source)
+	table := *c.Cap.Table
 	if table.Sourced != nil {
 		table = table.WithSourcedOwn(c.Routes().Announce, c.Advertised())
 	}
@@ -223,47 +218,6 @@ func (c *Config) Segments() srv6.Segments {
 		return srv6.Segments{}
 	}
 	return *c.Cap.Segment
-}
-
-// SegmentTables is cap.segment's two tables as the dataplane runs them, every
-// local SID admitting only an outer source in the overlay, and the
-// steering table holding cap.exit via's path as its default
-func (c *Config) SegmentTables() (*srv6.LocalTable, *srv6.SteerTable, error) {
-	local, steering, err := c.Segments().Tables(c.Overlay)
-	if err != nil {
-		return nil, nil, err
-	}
-	if source, path := c.ExitPath(); len(path) != 0 {
-		if steering, err = steering.WithDefault(source, path); err != nil {
-			return nil, nil, err
-		}
-	}
-	return local, steering, nil
-}
-
-// ExitPath is cap.exit via as the dataplane steers along it, nil in modes off
-// and 2, with the outer source it is sent from: cap.segment source where
-// written, else the first IPv6 address cap.table writes inside the overlay,
-// and invalid where neither gives one
-func (c *Config) ExitPath() (netip.Addr, []netip.Addr) {
-	if c.Cap.Exit == nil || len(c.Cap.Exit.Via) == 0 {
-		return netip.Addr{}, nil
-	}
-	path := make([]netip.Addr, 0, len(c.Cap.Exit.Via))
-	for _, sid := range c.Cap.Exit.Via {
-		path = append(path, sid.Addr)
-	}
-	if source := c.Segments().Source; source.IsValid() {
-		return source.Addr, path
-	}
-	if c.Cap.Table != nil {
-		for _, address := range c.Cap.Table.Addresses {
-			if address.Addr().Is6() && !address.Addr().Is4In6() && c.inOverlay(address.Addr()) {
-				return address.Addr(), path
-			}
-		}
-	}
-	return netip.Addr{}, path
 }
 
 // inOverlay reports an address inside the overlay
@@ -608,12 +562,7 @@ func blocksWritten(body []byte, c *Config) error {
 	return fillBlocks(document.Content[0], reflect.ValueOf(c).Elem(), "")
 }
 
-// fillBlocks walks the document beside the value it decoded to and allocates
-// every block a written key left nil, at whatever depth. It descends by the
-// yaml key rather than by field order, into every entry of a map as well, and
-// stops at a type that reads its own yaml, since such a type spells a scalar
-// and carries no block under it. It hands every other scalar to wholeNumber.
-// path is the key node stands under, which a refusal names.
+// An empty block still counts as written when the YAML decoder leaves its pointer nil.
 func fillBlocks(node *yaml.Node, target reflect.Value, path string) error {
 	node = schema.Followed(node)
 	if node.Tag == "!!null" && (path == "overlay" || refusesNull(target.Type())) {
@@ -623,9 +572,6 @@ func fillBlocks(node *yaml.Node, target reflect.Value, path string) error {
 		return nil
 	}
 	if target.Kind() == reflect.Pointer {
-		// A pointer to a scalar is left alone. An explicit null there asks for
-		// the default rather than for a zero, and TOML cannot write a key with
-		// no value at all, so there is no second spelling to agree with.
 		if target.Type().Elem().Kind() != reflect.Struct {
 			return wholeNumber(node, target.Type().Elem())
 		}
@@ -647,7 +593,22 @@ func fillBlocks(node *yaml.Node, target reflect.Value, path string) error {
 				return err
 			}
 			if field := fieldByKey(target, name); field.IsValid() {
-				if err := fillBlocks(node.Content[i+1], field, keyPath(path, name)); err != nil {
+				fieldPath := keyPath(path, name)
+				if target.Type() == reflect.TypeFor[exitchoice.File]() {
+					if schema.Followed(key).Tag == "!!merge" {
+						return mergeKeyError(key.Line)
+					}
+					value := schema.Followed(node.Content[i+1])
+					switch {
+					case (name == "default" || name == "fallback") && value.ShortTag() == "!!null":
+						return fmt.Errorf("line %d: %s is null", key.Line, fieldPath)
+					case name == "paths" && value.Kind == yaml.MappingNode:
+						if err := checkExitPathKeys(value, fieldPath); err != nil {
+							return err
+						}
+					}
+				}
+				if err := fillBlocks(node.Content[i+1], field, fieldPath); err != nil {
 					return err
 				}
 			}
@@ -657,8 +618,6 @@ func fillBlocks(node *yaml.Node, target reflect.Value, path string) error {
 			if err := refuseMerge(node.Content[i]); err != nil {
 				return err
 			}
-			// an entry is walked at a value of its own type for what it refuses
-			// a merge key inside it or an amount not written as a whole number
 			if err := fillBlocks(node.Content[i+1], reflect.New(target.Type().Elem()).Elem(), keyPath(path, schema.Followed(node.Content[i]).Value)); err != nil {
 				return err
 			}
@@ -681,12 +640,9 @@ func fillBlocks(node *yaml.Node, target reflect.Value, path string) error {
 	return nil
 }
 
-// refusesNull reports a field an explicit null cannot stand in for. yaml.v3
-// leaves such a field at its zero, so the file loads as one that wrote nothing
-// there or wrote the zero: a null fallback became the uplink's. That is every
-// scalar, by its kind or by its own decoder, and a map. A pointer takes null for
-// its default, a written block turns its capability on, and a null list is no
-// list
+// refusesNull covers scalars and maps. A null list is absent, and a null block
+// still counts as written. fillBlocks checks cap.exit default and fallback
+// separately because yaml.v3 leaves their pointers nil for a null value.
 func refusesNull(t reflect.Type) bool {
 	switch t.Kind() {
 	case reflect.Pointer, reflect.Slice, reflect.Interface:
@@ -697,14 +653,48 @@ func refusesNull(t reflect.Type) bool {
 	return true
 }
 
-// refuseMerge refuses a merge key rather than following it, as Announce refuses one
-// following it would copy the decoder's precedence between a merged key and a written one
-// and toml and json have no spelling for it
+// yaml.v3 can skip a null key or overwrite a path when two keys decode to the same name.
+func checkExitPathKeys(paths *yaml.Node, path string) error {
+	seen := make(map[string]bool, len(paths.Content)/2)
+	var nullName, duplicate error
+	for i := 0; i+1 < len(paths.Content); i += 2 {
+		key := paths.Content[i]
+		target := schema.Followed(key)
+		if target.Tag == "!!merge" {
+			return mergeKeyError(key.Line)
+		}
+		if nullName == nil && target.ShortTag() == "!!null" {
+			nullName = fmt.Errorf("line %d: %s has a null name", key.Line, path)
+		}
+		if nullName != nil || duplicate != nil {
+			continue
+		}
+		var name string
+		if err := key.Decode(&name); err != nil {
+			return err
+		}
+		if seen[name] {
+			duplicate = fmt.Errorf("line %d: %s repeats name %q", key.Line, path, name)
+			continue
+		}
+		seen[name] = true
+	}
+	if nullName != nil {
+		return nullName
+	}
+	return duplicate
+}
+
+// YAML merge precedence has no equivalent in TOML or JSON.
 func refuseMerge(key *yaml.Node) error {
 	if key.Tag == "!!merge" {
-		return fmt.Errorf("line %d: a merge key is refused, since toml and json have no spelling for one", key.Line)
+		return mergeKeyError(key.Line)
 	}
 	return nil
+}
+
+func mergeKeyError(line int) error {
+	return fmt.Errorf("line %d: a merge key is refused, since toml and json have no spelling for one", line)
 }
 
 // wholeNumber refuses a number the decode changed on its way into an integer field
@@ -781,10 +771,8 @@ func emptyDocument(node *yaml.Node) bool {
 	return child.Kind == yaml.ScalarNode && child.Tag == "!!null"
 }
 
-// Validate checks what this node says about itself, then asks each capability
-// to check itself, then makes the checks that span two capabilities. The split
-// is deliberate: what a policy rule may say belongs with the reconciler that
-// installs it, and repeating it here is how the two come to disagree.
+// Validate checks the node and its capabilities before checking how they interact.
+// A saved exit choice has no bearing on whether the file is valid.
 func (c *Config) Validate() error {
 	if path, written, found := notText(reflect.ValueOf(c).Elem(), ""); found {
 		return fmt.Errorf("config: %s %q is not valid UTF-8, which a toml or a json file cannot hold", path, written)
@@ -818,16 +806,17 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
-	if c.Cap.Exit != nil {
-		if err := c.Cap.Exit.Validate(); err != nil {
-			return err
-		}
+	if err := c.validateExitNeeds(); err != nil {
+		return err
+	}
+	if err := c.checkExitFile(c.Cap.Exit); err != nil {
+		return err
 	}
 	if c.Cap.Table != nil && c.Cap.Table.Sourced != nil {
 		if err := c.Cap.Table.Sourced.Refuse(c.sourcedLimits()); err != nil {
 			return err
 		}
-		if err := c.ReconcilerTable().RefuseSourcedExpansion(c.Routes().Announced()); err != nil {
+		if err := c.WrittenTable().RefuseSourcedExpansion(c.Routes().Announced()); err != nil {
 			return err
 		}
 	}
@@ -1117,22 +1106,12 @@ func (c *Config) validateConnected() error {
 	return nil
 }
 
-// validateExit refuses cap.exit without cap.table, whose reconciler makes the
-// mode, with rules on linux and routes on darwin. It refuses it without
-// overlay: linux's rules send the overlay to the mesh whatever the mode and keep
-// it out of the selectors that send a source by the uplink, and darwin judges by
-// it which families the mode covers. It refuses it on an exit, whose own
-// traffic and egress leave by its own uplink, and refuses a lan entry
-// overlapping the overlay and one schema.CapturesTheMachine counts.
+// A saved choice can activate an exit even when the file has no default.
 func (c *Config) validateExit() error {
 	if c.Cap.Exit == nil {
 		return nil
 	}
 	switch exit := c.ExitReason(c.Overlay); {
-	case c.Cap.Table == nil:
-		return errors.New("config: cap.exit is written and cap.table is absent, so no reconciler makes the mode")
-	case len(c.Overlay) == 0:
-		return errors.New("config: cap.exit is written and overlay is absent, so the mode cannot tell the mesh's addresses from the uplink's: write overlay with the prefixes the mesh numbers its nodes from")
 	case exit.Advertised.IsValid():
 		return exitRefused(fmt.Sprintf("cap.egress advertises %s", exit.Advertised))
 	case exit.Announced.IsValid():
@@ -1141,7 +1120,7 @@ func (c *Config) validateExit() error {
 		return exitRefused(fmt.Sprintf("cap.segment local %s delivers to egress", c.Segments().Egress()[0].SID))
 	}
 	overlay := c.Overlay
-	if err := schema.CheckPrefixes("config: cap.exit lan", c.Cap.Exit.LAN, func(prefix netip.Prefix) string {
+	return schema.CheckPrefixes("config: cap.exit lan", c.Cap.Exit.LAN, func(prefix netip.Prefix) string {
 		if at := slices.IndexFunc(overlay, func(entry schema.Prefix) bool { return entry.Overlaps(prefix) }); at >= 0 {
 			return fmt.Sprintf("overlaps overlay %s, whose destinations the mesh carries whatever the LAN holds", overlay[at])
 		}
@@ -1149,54 +1128,30 @@ func (c *Config) validateExit() error {
 			return "counts as capturing the machine, so it would let the host's traffic leave by the uplink as a default does"
 		}
 		return ""
-	}); err != nil {
-		return err
-	}
-	return c.validateVia()
+	})
 }
 
-// validateVia refuses a cap.exit via whose packets no SID admits, since RFC
-// 8754 section 5.1 has a SID drop an outer source from outside the domain, and
-// a path that starts or ends at a segment of this node's own
-func (c *Config) validateVia() error {
-	via := c.Cap.Exit.Via
-	if len(via) == 0 {
+// validateExitNeeds refuses cap.exit without the blocks its paths are checked by.
+func (c *Config) validateExitNeeds() error {
+	switch {
+	case c.Cap.Exit == nil:
 		return nil
-	}
-	if !slices.ContainsFunc(c.Overlay, func(prefix schema.Prefix) bool { return prefix.Addr().Is6() }) {
-		return errors.New("config: cap.exit via is written and overlay holds no IPv6 prefix, so every segment refuses the path's outer source, which is always IPv6")
-	}
-	// the mesh routes no packet of this node's to its own first segment, and its own last one would make it an exit
-	for _, segment := range c.Segments().Local {
-		if segment.SID.Addr == via[0].Addr || segment.SID.Addr == via[len(via)-1].Addr {
-			return fmt.Errorf("config: cap.exit via starts or ends at %s, a segment of this node's own cap.segment local, which acts only on a packet another node sends it", segment.SID)
-		}
-		for i := 1; i+1 < len(via); i++ {
-			if segment.SID.Addr == via[i].Addr && segment.Behavior != srv6.BehaviorEnd {
-				return fmt.Errorf("config: cap.exit via uses %s as a waypoint, but cap.segment local behavior %s does not forward to the next segment", segment.SID, segment.Behavior)
-			}
-		}
-	}
-	switch source, _ := c.ExitPath(); {
-	case !source.IsValid():
-		return errors.New("config: cap.exit via is written and neither cap.segment source nor an IPv6 cap.table address inside overlay gives the path an outer source: write cap.segment source")
-	case !c.inOverlay(source):
-		return fmt.Errorf("config: cap.segment source %s lies outside overlay, so every segment of cap.exit via refuses the path's packets by their outer source", source)
+	case c.Cap.Table == nil:
+		return errors.New("config: cap.exit is written and cap.table is absent, so no reconciler makes the mode")
+	case len(c.Overlay) == 0:
+		return errors.New("config: cap.exit is written and overlay is absent, so the mode cannot tell the mesh's addresses from the uplink's: write overlay with the prefixes the mesh numbers its nodes from")
 	}
 	return nil
 }
 
 func exitRefused(because string) error {
-	return fmt.Errorf("config: cap.exit sends this node's own traffic out through another exit, and this node is an exit (%s), whose own traffic and whose egress leave by its own uplink: remove cap.exit, or stop offering the exit", because)
+	return fmt.Errorf("config: cap.exit permits this node to use another exit, and this node is an exit (%s), whose own traffic and whose egress leave by its own uplink: remove cap.exit, or stop offering the exit", because)
 }
 
-// validateSteerTo refuses a cap.segment steer whose to counts as a default
-// under the overlay, the one predicate every other reader of a
-// default uses: steering the internet is cap.exit via's
 func (c *Config) validateSteerTo() error {
 	for _, entry := range c.Segments().Steer {
 		if entry.To.IsValid() && schema.CapturesTheMachine(entry.To.Prefix, c.Overlay) {
-			return fmt.Errorf("config: cap.segment steer to %s counts as a default, which is cap.exit via: write the path there", entry.To)
+			return fmt.Errorf("config: cap.segment steer to %s counts as a default, so name the path in cap.exit.paths", entry.To)
 		}
 	}
 	return nil
@@ -1238,11 +1193,9 @@ func (c *Config) sourcedLimits() kernel.SourcedLimits {
 	return limits
 }
 
-// validateSteeredMTU refuses a link.mtu the longest cap.segment steer list or cap.exit via path takes under the 1280 bytes IPv6 requires of every link
-// the device runs at link.mtu less that list
-// the daemon makes the device with the same call, so a file this takes is one the daemon starts on
+// checkExitPath checks each exit path's MTU independently of explicit steering.
 func (c *Config) validateSteeredMTU() error {
-	_, steering, err := c.SegmentTables()
+	_, steering, err := c.Segments().Tables(c.Overlay)
 	if err != nil {
 		return err
 	}

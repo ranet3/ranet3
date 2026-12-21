@@ -130,3 +130,13 @@ const (
 	// tableLeft is one its node left
 	tableLeft
 )
+
+const (
+	ExitSwitchHolding           ExitSwitch = "holding"
+	ExitSwitchPassing           ExitSwitch = "passing"
+	ExitSwitchNotHolding        ExitSwitch = "not holding"
+	ExitSwitchDeleted           ExitSwitch = "deleted"
+	ExitSwitchDeletionFailed    ExitSwitch = "deletion failed"
+	ExitSwitchKeptForNewerTable ExitSwitch = "kept for a newer table"
+	ExitSwitchNotAttempted      ExitSwitch = "not attempted"
+)

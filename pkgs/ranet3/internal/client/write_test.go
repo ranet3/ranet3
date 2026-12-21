@@ -152,41 +152,68 @@ func TestSubsystemRefusesWhatThisNodeDoesNotRun(t *testing.T) {
 	}
 }
 
-// steering is cap.segment steer's entries alone, so a node whose table holds cap.exit via's path and no entry refuses its stop by naming via
-// and a node holding both stops its entries and keeps the path
-func TestSteeringStopLeavesCapExitViaPath(t *testing.T) {
-	source, via := netip.MustParseAddr("3fff:b:0:100::1"), []netip.Addr{netip.MustParseAddr("3fff:b:0:206::1")}
-	pathOnly, err := (*srv6.SteerTable)(nil).WithDefault(source, via)
+func TestSteeringStopAffectsOnlyExplicitEntries(t *testing.T) {
+	source, path := netip.MustParseAddr("3fff:b:0:100::1"), []netip.Addr{netip.MustParseAddr("3fff:b:0:206::1")}
+	pathOnly, err := (*srv6.SteerTable)(nil).WithDefault(source, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bare := testClient(t)
-	setServingConfig(bare, &config.Config{})
-	bare.Mesh.SetSteering(pathOnly)
-	if _, err := bare.SetSubsystem(context.Background(), control.SubsystemSteering, false); err == nil {
-		t.Error("steering was stopped on a node holding cap.exit via's path and no steer entry")
-	} else if !strings.Contains(err.Error(), "cap.exit via") {
-		t.Errorf("the refusal reads %q, want it to name cap.exit via", err)
-	}
-	if !bare.Mesh.SteeringEnabled() || bare.disabledSubsystems() != nil {
-		t.Errorf("a refused stop left steering on %v and recorded %v", bare.Mesh.SteeringEnabled(), bare.disabledSubsystems())
+	for _, tc := range []struct {
+		name  string
+		table *srv6.SteerTable
+		want  string
+	}{
+		{"no policy", nil, "control: this node steers nothing, so there is nothing to stop: cap.segment configures no steer policy"},
+		{"exit path alone", pathOnly, "control: this node has no cap.segment steer policy to stop, and the exit path stays in place"},
+		{"default refusal alone", pathOnly.WithRefusal(), "control: this node has no cap.segment steer policy to stop, and the default exit refusal stays in place"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bare := testClient(t)
+			setServingConfig(bare, &config.Config{})
+			bare.Mesh.SetSteering(tc.table)
+			if _, err := bare.SetSubsystem(context.Background(), control.SubsystemSteering, false); err == nil || err.Error() != tc.want {
+				t.Errorf("the refusal reads %v, want %q", err, tc.want)
+			}
+			if !bare.Mesh.SteeringEnabled() || bare.disabledSubsystems() != nil {
+				t.Errorf("a refused stop left steering on %v and recorded %v", bare.Mesh.SteeringEnabled(), bare.disabledSubsystems())
+			}
+			if bare.Mesh.Steering() != tc.table {
+				t.Error("a refused stop replaced the steering table")
+			}
+		})
 	}
 
-	c := writable(t)
-	both, err := c.Mesh.Steering().WithDefault(source, via)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.Mesh.SetSteering(both)
-	if _, err := c.SetSubsystem(context.Background(), control.SubsystemSteering, false); err != nil {
-		t.Fatalf("a node holding a steer entry and cap.exit via's path refused the stop: %v", err)
-	}
-	if c.Mesh.SteeringEnabled() {
-		t.Error("steering was stopped and the mesh is still acting on its entries")
-	}
-	if got := c.Mesh.Steering().Default(); got == nil || !slices.Equal(got.Path, via) {
-		t.Errorf("the stop left the path %v, want %v", got, via)
-	}
+	t.Run("entry and exit path", func(t *testing.T) {
+		c := writable(t)
+		both, err := c.Mesh.Steering().WithDefault(source, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Mesh.SetSteering(both)
+		if _, err := c.SetSubsystem(context.Background(), control.SubsystemSteering, false); err != nil {
+			t.Fatalf("could not stop the steer entry beside an exit path: %v", err)
+		}
+		if c.Mesh.SteeringEnabled() {
+			t.Error("steering was stopped and the mesh is still acting on its entries")
+		}
+		if got := c.Mesh.Steering().Default(); got == nil || got.Source != source || !slices.Equal(got.Path, path) {
+			t.Errorf("the stop left the exit path %v, want %v from %v", got, path, source)
+		}
+	})
+
+	t.Run("entry and default refusal", func(t *testing.T) {
+		c := writable(t)
+		c.Mesh.SetSteering(c.Mesh.Steering().WithRefusal())
+		if _, err := c.SetSubsystem(context.Background(), control.SubsystemSteering, false); err != nil {
+			t.Fatalf("could not stop the steer entry beside a default refusal: %v", err)
+		}
+		if c.Mesh.SteeringEnabled() {
+			t.Error("steering was stopped and the mesh is still acting on its entries")
+		}
+		if got := c.Mesh.Steering(); !got.RefusesDefault() || got.Default() != nil {
+			t.Error("the stop did not preserve the default refusal")
+		}
+	})
 }
 
 // Stopping the responder leaves the sessions this node already holds alone,

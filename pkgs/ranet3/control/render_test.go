@@ -13,6 +13,70 @@ import (
 	"time"
 )
 
+func TestKernelExitPathJSON(t *testing.T) {
+	status := KernelStatus{Enabled: true}
+	if got, ok := marshaledFields(t, status)["exit_path"]; ok {
+		t.Errorf("exit_path = %s, want it omitted when no path is selected", got)
+	}
+
+	for _, test := range []struct {
+		path KernelExitPath
+		want string
+	}{
+		{
+			path: KernelExitPath{
+				SIDs: []string{"3fff::9", "3fff::2", "3fff::5"}, Source: "3fff::1",
+				State: "up", Installed: []string{},
+			},
+			want: `{"sids":["3fff::9","3fff::2","3fff::5"],"source":"3fff::1","state":"up","steered":0,"unrouted":0}`,
+		},
+		{
+			path: KernelExitPath{
+				SIDs: []string{"3fff::9", "3fff::2", "3fff::5"}, Source: "3fff::1",
+				State: "down", Down: "3fff::2", Verdict: "no route",
+				Installed: []string{"ipv6"}, Steered: 59, Unrouted: 7,
+			},
+			want: `{"sids":["3fff::9","3fff::2","3fff::5"],"source":"3fff::1","state":"down",` +
+				`"down":"3fff::2","verdict":"no route","installed":["ipv6"],"steered":59,"unrouted":7}`,
+		},
+		{
+			path: KernelExitPath{SIDs: []string{}},
+			want: `{"sids":[],"source":"","state":"","steered":0,"unrouted":0}`,
+		},
+	} {
+		status.ExitPath = &test.path
+		if got := string(marshaledFields(t, status)["exit_path"]); got != test.want {
+			t.Errorf("exit_path = %s, want %s", got, test.want)
+		}
+	}
+}
+
+func TestRoutePeerJSON(t *testing.T) {
+	fields := marshaledFields(t, Route{
+		Destination: netip.MustParsePrefix("2001:db8::/48"), Via: "example/exit@0",
+		Metric: 212, Candidates: 1,
+	})
+	if got := string(fields["via"]); got != `"example/exit@0"` {
+		t.Errorf("route via = %s, want %q", got, "example/exit@0")
+	}
+	if got, ok := fields["sids"]; ok {
+		t.Errorf("route has unexpected sids = %s", got)
+	}
+}
+
+func marshaledFields(t *testing.T, value any) map[string]json.RawMessage {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	return fields
+}
+
 // the column set is the promise the subcommands make
 // so a rename is a change an operator's scripts see
 // and it belongs in a diff that says so
@@ -758,15 +822,12 @@ func TestKernelLineNamesTheSwitchsState(t *testing.T) {
 	}
 }
 
-// The kernel line names cap.exit via's path with its outer source, whether it
-// is up or down at a SID with the table's answer, the families whose steered
-// default is installed and the path's own steered and unrouted counts, and says
-// nothing of a path outside mode 3
+// The kernel summary stays the same when the selected exit path goes down.
 func TestKernelLineNamesTheExitPath(t *testing.T) {
-	via := []string{"3fff:b:0:206::1", "3fff:b:0:306::3"}
+	sids := []string{"3fff:b:0:206::1", "3fff:b:0:306::3"}
 	for name, path := range map[string]*KernelExitPath{
-		"kernel-path-up":   {Via: via, Source: "3fff::2", State: "up", Installed: []string{"ipv4", "ipv6"}, Steered: 4210, Unrouted: 3},
-		"kernel-path-down": {Via: via, Source: "3fff::2", State: "down", Down: "3fff:b:0:306::3", Verdict: "no route", Steered: 4210, Unrouted: 17},
+		"kernel-path-up":   {SIDs: sids, Source: "3fff::2", State: "up", Installed: []string{"ipv4", "ipv6"}, Steered: 4210, Unrouted: 3},
+		"kernel-path-down": {SIDs: sids, Source: "3fff::2", State: "down", Down: "3fff:b:0:306::3", Verdict: "no route", Steered: 4210, Unrouted: 17},
 	} {
 		status := KernelStatus{Enabled: true, Where: "table 200 protocol 155", Table: 200, Protocol: 155, Installed: 6, ExitPath: path}
 		golden(t, name+".txt", []byte(kernelLine(status)+"\n"))
@@ -783,15 +844,73 @@ func TestKernelLineNamesTheExitPath(t *testing.T) {
 		}
 	}
 	if line := kernelDetailLine(KernelStatus{Enabled: true, Where: "table 200 protocol 155"}); strings.Contains(line, "path") {
-		t.Errorf("the kernel line reads %q outside mode 3, want no path clause", line)
+		t.Errorf("kernel line without a selected path reads %q, want no path clause", line)
 	}
+}
+
+func TestStatusKeepsExitPathInKernelDetail(t *testing.T) {
+	k := KernelStatus{Enabled: true, Where: "table 200 protocol 155", Installed: 6}
+	render := func() (string, string) {
+		t.Helper()
+		s := Status{Kernel: k}
+		var summary, detail strings.Builder
+		RenderStatus(&summary, s)
+		RenderStatusLong(&detail, s)
+		for line := range strings.SplitSeq(detail.String(), "\n") {
+			if strings.HasPrefix(line, "Kernel: "+k.Where+", ") {
+				return summary.String(), line
+			}
+		}
+		t.Fatalf("missing kernel detail in %q", detail.String())
+		return "", ""
+	}
+
+	summary, detail := render()
+	if !strings.Contains(summary, "not ready, 6 installed, 0 skipped, 0 refused while down, 0 writes owed") {
+		t.Fatalf("missing kernel counts in %q", summary)
+	}
+	if strings.Contains(summary, "exit path") || strings.Contains(detail, "path") {
+		t.Fatalf("status without a selected path mentions one in %q or %q", summary, detail)
+	}
+	check := func(clause string) {
+		t.Helper()
+		got, line := render()
+		if got != summary {
+			t.Errorf("exit path changed the summary from %q to %q", summary, got)
+		}
+		if want := detail + clause; line != want {
+			t.Errorf("kernel detail = %q, want %q", line, want)
+		}
+	}
+
+	p := &KernelExitPath{
+		SIDs:      []string{"3fff:b:0:406::4", "3fff:b:0:206::2", "3fff:b:0:106::1", "3fff:b:0:306::3"},
+		Source:    "3fff::9",
+		State:     "up",
+		Installed: []string{"ipv4", "ipv6"},
+		Steered:   73,
+		Unrouted:  2,
+	}
+	k.ExitPath = p
+	const path = ", exit path 3fff:b:0:406::4 3fff:b:0:206::2 3fff:b:0:106::1 3fff:b:0:306::3 from 3fff::9"
+	check(path + " up, steered defaults installed for IPv4 and IPv6, 73 steered, 2 unrouted")
+
+	p.State, p.Down, p.Verdict = "down", "3fff:b:0:206::2", "no route"
+	p.Installed = []string{"ipv6"}
+	p.Steered, p.Unrouted = 79, 5
+	check(path + " down at 3fff:b:0:206::2, no route, steered defaults installed for IPv6, 79 steered, 5 unrouted")
+
+	p.Verdict = "route withdrawn"
+	p.Installed = nil
+	p.Steered, p.Unrouted = 81, 7
+	check(path + " down at 3fff:b:0:206::2, route withdrawn, no steered default installed, 81 steered, 7 unrouted")
 }
 
 func TestKernelSummaryAndLongDetails(t *testing.T) {
 	k := KernelStatus{Enabled: true, Where: "table 200 protocol 155", Table: 200, Protocol: 155,
 		PassAt: time.Now().Add(-time.Second), Installed: 14, Skipped: 1, Held: 2,
 		Owed: []string{"install 3fff::/20"}, ExitPath: &KernelExitPath{
-			Via: []string{"3fff:b:0:206::1"}, Source: "3fff::2", State: "up",
+			SIDs: []string{"3fff:b:0:206::1"}, Source: "3fff::2", State: "up",
 			Steered: 8, Unrouted: 3,
 		}}
 	var summary, detail strings.Builder
@@ -801,7 +920,10 @@ func TestKernelSummaryAndLongDetails(t *testing.T) {
 		strings.Contains(summary.String(), "steered") || strings.Contains(summary.String(), "table 200") {
 		t.Fatalf("summary has missing counts or leaked detail: %s", summary.String())
 	}
-	for _, want := range []string{"table 200 protocol 155", "last pass 1 second ago", "exit path via", "8 steered, 3 unrouted"} {
+	for _, want := range []string{
+		"table 200 protocol 155", "last pass 1 second ago",
+		"exit path 3fff:b:0:206::1 from 3fff::2 up, no steered default installed, 8 steered, 3 unrouted",
+	} {
 		if !strings.Contains(detail.String(), want) {
 			t.Errorf("long status omitted %q: %s", want, detail.String())
 		}

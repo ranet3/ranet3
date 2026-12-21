@@ -192,11 +192,16 @@ func startExitDaemon(t *testing.T, leaf *netnstest.Thread) *exitDaemon {
 		d.node.Mesh.Routes.Set(netip.Prefix{}, family.own, netstack.Assigned)
 	}
 	if err := leaf.Do(func() (err error) {
+		initialTable, err := labStartupTable(d.node)
+		if err != nil {
+			return err
+		}
 		rt := d.node.KernelRuntime()
 		rt.Sessions = func() int { return 1 }
-		d.routes, err = kernel.New(*cfg.ReconcilerTable(), rt, d.node.Mesh.Routes)
+		d.routes, err = kernel.New(initialTable, rt, d.node.Mesh.Routes)
 		return err
 	}); err != nil {
+		d.node.Close()
 		t.Fatalf("build the reconciler: %v", err)
 	}
 	d.node.SetReconciler(Reconciler{Network: d.routes.NetworkChanged})
@@ -223,13 +228,13 @@ func startExitDaemon(t *testing.T, leaf *netnstest.Thread) *exitDaemon {
 	return d
 }
 
-// mode hands the reconciler the leaf's table running cap.exit with forward, mode off where on is false, and the announcements,
+// mode hands the reconciler the leaf's table running cap.exit with forward and fallback = "uplink", mode off where on is false, and the announcements,
 // and waits for a pass that took them, since the state a wait looks for may be the one the last table left
 func (d *exitDaemon) mode(t *testing.T, forward []string, on bool, announced []netip.Prefix) {
 	t.Helper()
 	var mode *kernel.ExitMode
 	if on {
-		mode = &kernel.ExitMode{Forward: forward}
+		mode = &kernel.ExitMode{Forward: forward, Fallback: kernel.FallbackUplink}
 	}
 	d.hand(t, d.node.config().Cap.Table.WithMode(mode), announced)
 }
@@ -253,11 +258,32 @@ func (d *exitDaemon) withoutOverlayAddress(t *testing.T, families ...int) {
 func (d *exitDaemon) hand(t *testing.T, table kernel.Table, announced []netip.Prefix) {
 	t.Helper()
 	before := d.reloaded()
-	if _, err := d.routes.SetTable(table, d.node.config().Overlay, announced); err != nil {
+	if err := d.offer(table, announced); err != nil {
 		t.Fatalf("hand the reconciler cap.table with cap.exit %+v: %v", table.Mode(), err)
 	}
 	d.table, d.announced = table, announced
 	waitFor(t, convergeBudget, "a pass under the table the reconciler was handed", func() bool { return d.reloaded() > before })
+}
+
+// offer hands the reconciler table under a reservation, once no pass is deleting the kill switch
+func (d *exitDaemon) offer(table kernel.Table, announced []netip.Prefix) error {
+	budget := time.After(convergeBudget)
+	for {
+		release, wait, err := d.routes.ReserveTable()
+		if err != nil {
+			return err
+		}
+		if wait == nil {
+			defer release()
+			_, err = d.routes.SetTable(table, d.node.config().Overlay, announced)
+			return err
+		}
+		select {
+		case <-wait:
+		case <-budget:
+			return errors.New("the kill switch's deletion did not end")
+		}
+	}
 }
 
 // reloaded numbers the last pass the reconciler ran after taking a table it was handed, 0 before the first

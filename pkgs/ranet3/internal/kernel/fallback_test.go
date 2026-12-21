@@ -24,12 +24,17 @@ import (
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
-// fallbackHarness is a reconciler on the fake in mode 2 under mode, on
-// exitPassHost with docker0, its own prefix 203.0.113.0/24 thrown
+func fallbackTestTable() Table {
+	return Table{Addresses: prefixes(prefix("192.0.2.1/32"), prefix("3fff::1/128"))}
+}
+
 func fallbackHarness(t *testing.T, mode *ExitMode) (*Reconciler, *fakeKernel) {
 	t.Helper()
-	network := &hostNetwork{state: exitPassHost("docker0")}
-	tbl := Table{Addresses: prefixes(prefix("192.0.2.1/32"), prefix("3fff::1/128"))}.WithMode(mode)
+	return fallbackTableHarness(t, fallbackTestTable().WithMode(mode), &hostNetwork{state: exitPassHost("docker0")})
+}
+
+func fallbackTableHarness(t *testing.T, tbl Table, network *hostNetwork) (*Reconciler, *fakeKernel) {
+	t.Helper()
 	reconciler, routes, fake := harness(t, tbl, Runtime{Interface: "ranet3", Overlay: exitPassOverlay, Network: network.read, Sessions: func() int { return 1 }})
 	routes.Set(netip.Prefix{}, prefix("203.0.113.0/24"), netstack.Local)
 	return reconciler, fake
@@ -54,7 +59,7 @@ func uplinkSources(fake *fakeKernel) bool {
 func TestFallbackTableFollowsTheMode(t *testing.T) {
 	none := &ExitMode{Forward: []string{"docker0"}, Fallback: FallbackNone, Inbound: []string{"22/tcp", "60000-61000/udp"}, LAN: exitPassLAN}
 	reconciler, fake := fallbackHarness(t, none)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	want := fallbackSets{
@@ -70,19 +75,21 @@ func TestFallbackTableFollowsTheMode(t *testing.T) {
 	if !uplinkSources(fake) {
 		t.Error("with the table reading back the pass left 5405 and 5435 out")
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if fake.fallbackWrites != 1 {
 		t.Errorf("a second pass over the same inputs wrote the table again, %d writes in all", fake.fallbackWrites)
 	}
 
-	if err := reconciler.setTable(reconciler.table.WithMode(&ExitMode{Forward: []string{"docker0"}, Fallback: FallbackUplink}), exitPassOverlay, nil); err != nil {
+	if err := reconciler.setTable(fallbackTestTable().WithMode(&ExitMode{Forward: []string{"docker0"}, Fallback: FallbackUplink}), exitPassOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
-	reconciler.adopt()
+	if !reconciler.adopt() {
+		t.Fatal("the reconciler did not adopt uplink")
+	}
 	for range 2 {
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -94,28 +101,85 @@ func TestFallbackTableFollowsTheMode(t *testing.T) {
 	}
 }
 
-// A bare cap.exit block and an explicit uplink do not ask for a switch,
-// while explicit none and a path with no written fallback ask for one.
 func TestFallbackSwitchIsOnlyAskedForUnderRefusingModes(t *testing.T) {
+	implicit := &ExitMode{}
+	none := &ExitMode{Fallback: FallbackNone}
+	uplink := &ExitMode{Fallback: FallbackUplink}
+	source := netip.MustParseAddr("3fff::1")
+	path := []netip.Addr{netip.MustParseAddr("3fff:0:0:e::46")}
+	list := []netip.Addr{netip.MustParseAddr("3fff:7::1"), netip.MustParseAddr("3fff:8::46")}
 	for _, c := range []struct {
-		name  string
-		mode  *ExitMode
-		asked bool
+		name    string
+		mode    *ExitMode
+		source  netip.Addr
+		sids    []netip.Addr
+		decline bool
+		asked   bool
 	}{
-		{name: "no cap.exit"},
-		{name: "bare cap.exit", mode: &ExitMode{}},
-		{name: "explicit uplink", mode: &ExitMode{Fallback: FallbackUplink}},
-		{name: "explicit none", mode: &ExitMode{Fallback: FallbackNone}, asked: true},
-		{name: "implicit none with a path", mode: &ExitMode{Via: []schema.Addr{schema.MustAddr("3fff:0:0:e::46")}}, asked: true},
+		{name: "off"},
+		{name: "none", decline: true},
+		{name: "auto unwritten", mode: implicit, asked: true},
+		{name: "auto none", mode: none, asked: true},
+		{name: "auto uplink", mode: uplink},
+		{name: "held unwritten", mode: implicit, decline: true, asked: true},
+		{name: "held none", mode: none, decline: true, asked: true},
+		{name: "held uplink", mode: uplink, decline: true},
+		{name: "path unwritten", mode: implicit, source: source, sids: path, asked: true},
+		{name: "path none", mode: none, source: source, sids: path, asked: true},
+		{name: "path uplink", mode: uplink, source: source, sids: path},
+		{name: "list unwritten", mode: implicit, source: source, sids: list, asked: true},
+		{name: "list none", mode: none, source: source, sids: list, asked: true},
+		{name: "list uplink", mode: uplink, source: source, sids: list},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			reconciler, fake := fallbackHarness(t, c.mode)
-			if err := reconciler.reconcile(); err != nil {
+			tbl := fallbackTestTable().WithExit(c.mode, c.source, c.sids, c.decline, 1)
+			check := func(phase string, r *Reconciler, fake *fakeKernel) {
+				t.Helper()
+				if _, err := r.reconcileTurn(); err != nil {
+					t.Fatal(err)
+				}
+				if held := fake.fallback != nil; held != c.asked {
+					t.Errorf("%s left a switch %v, want %v", phase, held, c.asked)
+				}
+				if r.table.decline != c.decline || r.table.change != 1 {
+					t.Errorf("%s has decline %v and change %d, want %v and 1", phase, r.table.decline, r.table.change, c.decline)
+				}
+				stats := r.Stats()
+				if (stats.Exit != nil) != (c.mode != nil) {
+					t.Errorf("%s reported exit %+v for mode %+v", phase, stats.Exit, c.mode)
+				}
+				if stats.Exit != nil {
+					status := stats.Exit.Fallback
+					if (status != nil) != c.asked || status != nil && status.State != FallbackHolding {
+						t.Errorf("%s reported fallback %+v, want a holding switch %v", phase, status, c.asked)
+					}
+				}
+				p := stats.Path
+				if (p != nil) != (len(c.sids) != 0) || p != nil && (p.Source != c.source || !slices.Equal(p.SIDs, c.sids)) {
+					t.Errorf("%s reported path %+v, want %v from %v", phase, p, c.sids, c.source)
+				}
+			}
+			r, fake := fallbackTableHarness(t, tbl, &hostNetwork{state: exitPassHost("docker0")})
+			check("the first pass", r, fake)
+
+			previous := none
+			if c.asked {
+				previous = uplink
+			}
+			r, fake = fallbackHarness(t, previous)
+			if _, err := r.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
-			if held := fake.fallback != nil; held != c.asked {
-				t.Errorf("the pass wrote a switch %v, want %v", held, c.asked)
+			if held := fake.fallback != nil; held == c.asked {
+				t.Fatalf("before reload the switch is present %v, want %v", held, !c.asked)
 			}
+			if err := r.setTable(tbl, exitPassOverlay, nil); err != nil {
+				t.Fatal(err)
+			}
+			if !r.adopt() {
+				t.Fatal("the reconciler did not adopt the exit change")
+			}
+			check("the reload pass", r, fake)
 		})
 	}
 }
@@ -131,7 +195,7 @@ func TestFallbackTableThatDoesNotReadBackLeavesTheUplinkSourcesOut(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			reconciler, fake := fallbackHarness(t, &ExitMode{Fallback: FallbackNone})
 			spoil(fake)
-			err := reconciler.reconcile()
+			_, err := reconciler.reconcileTurn()
 			if err == nil || !strings.Contains(err.Error(), "kernel: leave routes unchanged until exit refusal is installed") {
 				t.Errorf("the pass returned %v, want refusal before changing routes", err)
 			}
@@ -145,7 +209,7 @@ func TestFallbackTableThatDoesNotReadBackLeavesTheUplinkSourcesOut(t *testing.T)
 				t.Errorf("with the table not reading back the pass holds 5440 %v and 5445 or 5450 %v", catchAll(fake), fallbackRules(fake))
 			}
 			fake.spoiled, fake.failFallback = "", nil
-			if err := reconciler.reconcile(); err != nil {
+			if _, err := reconciler.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			if !uplinkSources(fake) {
@@ -158,10 +222,10 @@ func TestFallbackTableThatDoesNotReadBackLeavesTheUplinkSourcesOut(t *testing.T)
 // A start whose mode does not ask for the switch deletes one an earlier
 // instance left, once, and the withdrawal deletes the switch it wrote
 func TestFallbackTableLeftByAnEarlierInstanceGoesAtAStartNotAskingForIt(t *testing.T) {
-	reconciler, fake := fallbackHarness(t, &ExitMode{})
+	reconciler, fake := fallbackHarness(t, &ExitMode{Fallback: FallbackUplink})
 	fake.fallback = &fallbackSets{tun: "ranet3"}
 	for range 2 {
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -170,7 +234,7 @@ func TestFallbackTableLeftByAnEarlierInstanceGoesAtAStartNotAskingForIt(t *testi
 	}
 
 	reconciler, fake = fallbackHarness(t, &ExitMode{Fallback: FallbackNone})
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconciler.withdraw(nil); err != nil {
@@ -189,13 +253,13 @@ func TestFallbackTableWhoseDeleteFailedGoesAtTheWithdrawal(t *testing.T) {
 		left bool
 	}{
 		"a delete refused once":      {err: syscall.EBUSY},
-		"a kernel with no nf_tables": {err: syscall.EPROTONOSUPPORT, left: true},
+		"a kernel with no nf_tables": {err: errNoNFTables, left: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			reconciler, fake := fallbackHarness(t, &ExitMode{})
+			reconciler, fake := fallbackHarness(t, &ExitMode{Fallback: FallbackUplink})
 			fake.fallback = &fallbackSets{tun: "ranet3"}
 			fake.failFallback = c.err
-			if err := reconciler.reconcile(); err != nil {
+			if _, err := reconciler.reconcileTurn(); err != nil {
 				t.Fatal(err)
 			}
 			fake.failFallback = nil
@@ -206,6 +270,29 @@ func TestFallbackTableWhoseDeleteFailedGoesAtTheWithdrawal(t *testing.T) {
 				t.Errorf("after a delete that failed with %v the withdrawal left %+v, want a table left %v", c.err, fake.fallback, c.left)
 			}
 		})
+	}
+}
+
+// A kernel without nf_tables can hold no switch, so a stop has none left to delete, also as the first thing a reconciler does or behind
+// passes that asked for one. Any other refusal fails the stop.
+func TestStopWithoutNFTablesIsComplete(t *testing.T) {
+	missing := fmt.Errorf("%w: %w", errNoNFTables, syscall.EINVAL)
+	for _, passes := range []int{0, 1} {
+		for _, cause := range []error{errStopped, context.Canceled} {
+			for _, refusal := range []error{missing, syscall.EBUSY} {
+				reconciler, fake := fallbackHarness(t, &ExitMode{Fallback: FallbackNone})
+				fake.failFallback, fake.failWrite = refusal, refusal
+				for range passes {
+					if _, err := reconciler.reconcileTurn(); !errors.Is(err, refusal) {
+						t.Fatalf("the pass ended with %v, want %v", err, refusal)
+					}
+				}
+				err, complete := reconciler.withdraw(cause), errors.Is(refusal, errNoNFTables)
+				if complete && err != nil || !complete && !errors.Is(err, refusal) || reconciler.fallbackClear != complete {
+					t.Errorf("behind %d passes the stop for %q ended with %v and clear %t where the delete fails with %v", passes, cause, err, reconciler.fallbackClear, refusal)
+				}
+			}
+		}
 	}
 }
 
@@ -232,7 +319,7 @@ func TestFallbackFailedRewriteKeepsTheReadsFault(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			reconciler, fake := fallbackHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN})
 			c.spoil(fake)
-			err := reconciler.reconcile()
+			_, err := reconciler.reconcileTurn()
 			if !errors.Is(err, c.errno) || !strings.Contains(err.Error(), "write the kill switch, "+fakeTableForm.where+": "+c.want) {
 				t.Errorf("the pass returned %v, want %q wrapping %v", err, c.want, c.errno)
 			}
@@ -249,15 +336,15 @@ func TestFallbackFailedRewriteKeepsTheReadsFault(t *testing.T) {
 func deleteRefusedOnce(t *testing.T, form fallbackForm, err error, left bool) {
 	t.Helper()
 	for _, then := range []string{"a pass", "the withdrawal"} {
-		reconciler, fake := fallbackHarness(t, &ExitMode{})
+		reconciler, fake := fallbackHarness(t, &ExitMode{Fallback: FallbackUplink})
 		fake.switchForm = form
 		fake.fallback = &fallbackSets{tun: "ranet3"}
 		fake.failFallback = err
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		fake.failFallback = nil
-		next := reconciler.reconcile
+		next := func() error { _, err := reconciler.reconcileTurn(); return err }
 		if then == "the withdrawal" {
 			next = func() error { return reconciler.withdraw(nil) }
 		}
@@ -378,12 +465,12 @@ func TestFailedMeshsStopLeavesATableWhereTheSwitchIsAskedFor(t *testing.T) {
 		"before the first pass": {func(*Reconciler, *fakeKernel) {}, `""`},
 		"after a failed readback": {func(r *Reconciler, fake *fakeKernel) {
 			fake.failFallback = failed
-			_ = r.reconcile()
+			_, _ = r.reconcileTurn()
 			fake.failFallback = nil
 		}, `"not holding"`},
 		"after a failed rewrite": {func(r *Reconciler, fake *fakeKernel) {
 			fake.failWrite = failed
-			_ = r.reconcile()
+			_, _ = r.reconcileTurn()
 			fake.failWrite = nil
 		}, `"not holding"`},
 	} {
@@ -398,8 +485,12 @@ func TestFailedMeshsStopLeavesATableWhereTheSwitchIsAskedFor(t *testing.T) {
 						said := logged(t)
 						c.pass(reconciler, fake)
 						if !asked {
-							_ = reconciler.setTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), exitPassOverlay, nil)
-							reconciler.adopt()
+							if err := reconciler.setTable(fallbackTestTable().WithMode(&ExitMode{Fallback: FallbackUplink}), exitPassOverlay, nil); err != nil {
+								t.Fatal(err)
+							}
+							if !reconciler.adopt() {
+								t.Fatal("the reconciler did not adopt uplink before the mesh failed")
+							}
 						}
 						if !listed {
 							fake.failListing = failed
@@ -552,10 +643,9 @@ func arrived(t *testing.T, what string, reached <-chan struct{}) {
 	}
 }
 
-// In mode 3 with fallback unwritten, which is "none" there, a failed mesh's
-// stop leaves the switch as it does under fallback = "none"
 func TestFailedMeshsStopInModeThreeLeavesTheTable(t *testing.T) {
-	reconciler, fake := fallbackHarness(t, &ExitMode{Via: []schema.Addr{schema.MustAddr("3fff:0:0:e::46")}})
+	tbl := fallbackTestTable().WithExit(&ExitMode{}, netip.MustParseAddr("3fff::1"), []netip.Addr{netip.MustParseAddr("3fff:0:0:e::46")}, false, 1)
+	reconciler, fake := fallbackTableHarness(t, tbl, &hostNetwork{state: exitPassHost("docker0")})
 	fake.fallback = &fallbackSets{tun: "ranet3"}
 	said := logged(t)
 	if err := reconciler.withdraw(ErrMeshFailed); err != nil {
@@ -742,7 +832,7 @@ func TestFallbackStatusNamesEachPublicNetwork(t *testing.T) {
 		{exitPassLAN, nil},
 	} {
 		reconciler, _ := fallbackHarness(t, &ExitMode{Fallback: FallbackNone, LAN: c.lan})
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatal(err)
 		}
 		exit := reconciler.Stats().Exit
@@ -767,12 +857,15 @@ func (h *heldWrite) writeFallback(s fallbackSets, remake bool) error {
 	return h.fakeKernel.writeFallback(s, remake)
 }
 
-// FirstPass stays open while Run's first pass is inside the switch's write and
-// closes only once the switch is written, which the start waits on under
-// "none" before it dials a session
 func TestFallbackFirstPassEndsWithTheTableWritten(t *testing.T) {
+	t.Run("unwritten", func(t *testing.T) { checkFallbackFirstPass(t, "") })
+	t.Run("none", func(t *testing.T) { checkFallbackFirstPass(t, FallbackNone) })
+}
+
+func checkFallbackFirstPass(t *testing.T, fallback Fallback) {
+	t.Helper()
 	network := &hostNetwork{state: exitPassHost("docker0")}
-	tbl := Table{Addresses: prefixes(prefix("192.0.2.1/32"), prefix("3fff::1/128"))}.WithMode(&ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}).Normalized()
+	tbl := fallbackTestTable().WithMode(&ExitMode{Fallback: fallback, LAN: exitPassLAN}).Normalized()
 	rt := Runtime{Interface: "ranet3", Overlay: exitPassOverlay, Network: network.read, Sessions: func() int { return 1 }}
 	routes := netstack.NewRouteTable()
 	routes.Set(netip.Prefix{}, prefix("203.0.113.0/24"), netstack.Local)
@@ -826,7 +919,7 @@ func TestFallbackResolversLogAFailedReadOnceUntilOneSucceeds(t *testing.T) {
 	tbl := Table{Addresses: prefixes(prefix("192.0.2.1/32"), prefix("3fff::1/128"))}.WithMode(&ExitMode{Fallback: FallbackNone, LAN: exitPassLAN})
 	reconciler, _, _ := harness(t, tbl, Runtime{Interface: "ranet3", Overlay: exitPassOverlay, Network: network.read,
 		Resolvers: func() ([]LinkResolver, error) { return nil, failure }})
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	var said strings.Builder
@@ -885,7 +978,7 @@ func TestFallbackStatusNamesEachStateOnce(t *testing.T) {
 	fake.fallbackDropped = 5
 	status := func(want FallbackState) *FallbackStatus {
 		t.Helper()
-		if err := reconciler.reconcile(); err != nil && want != FallbackNotHolding {
+		if _, err := reconciler.reconcileTurn(); err != nil && want != FallbackNotHolding {
 			t.Fatal(err)
 		}
 		exit := reconciler.Stats().Exit
@@ -916,11 +1009,13 @@ func TestFallbackStatusNamesEachStateOnce(t *testing.T) {
 	fake.spoiled = ""
 	status(FallbackPassing)
 
-	if err := reconciler.setTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), exitPassOverlay, nil); err != nil {
+	if err := reconciler.setTable(fallbackTestTable().WithMode(&ExitMode{Fallback: FallbackUplink}), exitPassOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
-	reconciler.adopt()
-	if err := reconciler.reconcile(); err != nil {
+	if !reconciler.adopt() {
+		t.Fatal("the reconciler did not adopt uplink")
+	}
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if exit := reconciler.Stats().Exit; exit == nil || exit.Fallback != nil {
@@ -969,7 +1064,7 @@ func setFallback(t *testing.T, reconciler *Reconciler, mode *ExitMode, failing b
 		t.Fatal(err)
 	}
 	reconciler.adopt()
-	if err := reconciler.reconcile(); (err != nil) != failing {
+	if _, err := reconciler.reconcileTurn(); (err != nil) != failing {
 		t.Fatalf("a pass under %+v returned %v, want an error %t", mode, err, failing)
 	}
 }
@@ -981,7 +1076,7 @@ func TestFallbackDropsOutlastAReadThatFails(t *testing.T) {
 	var got []string
 	for _, failed := range []error{nil, errors.New("netlink: dump interrupted"), nil} {
 		fake.failFallback = failed
-		if err := reconciler.reconcile(); (err != nil) != (failed != nil) {
+		if _, err := reconciler.reconcileTurn(); (err != nil) != (failed != nil) {
 			t.Fatalf("a pass whose read failed with %v returned %v", failed, err)
 		}
 		got = append(got, dropsReported(reconciler))
@@ -1003,7 +1098,7 @@ func TestFallbackDropsOutlastAReadThatFails(t *testing.T) {
 // a withdrawal that cannot delete the switch leaves its drops in it, so a read that fails once the switch comes back keeps them
 func TestFallbackDropsOutlastAWithdrawalThatCannotDelete(t *testing.T) {
 	reconciler, fake, _ := droppedHarness(t)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	fake.failFallback = errors.New("netlink: dump interrupted")
@@ -1014,7 +1109,7 @@ func TestFallbackDropsOutlastAWithdrawalThatCannotDelete(t *testing.T) {
 	setFallback(t, reconciler, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, true)
 	got := []string{dropsReported(reconciler)}
 	fake.failFallback = nil
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	got = append(got, dropsReported(reconciler))
@@ -1026,7 +1121,7 @@ func TestFallbackDropsOutlastAWithdrawalThatCannotDelete(t *testing.T) {
 // a stop that cannot delete the switch leaves its drops in it, so a read that fails once the reconciler runs again keeps them
 func TestFallbackDropsOutlastAStopThatCannotDelete(t *testing.T) {
 	reconciler, fake, _ := droppedHarness(t)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	fake.failFallback = errors.New("netlink: dump interrupted")
@@ -1036,12 +1131,12 @@ func TestFallbackDropsOutlastAStopThatCannotDelete(t *testing.T) {
 	if fake.fallback == nil {
 		t.Fatal("a delete that failed took the table")
 	}
-	if err := reconciler.reconcile(); err == nil {
+	if _, err := reconciler.reconcileTurn(); err == nil {
 		t.Fatal("a pass whose read failed returned no error")
 	}
 	got := []string{dropsReported(reconciler)}
 	fake.failFallback = nil
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	got = append(got, dropsReported(reconciler))
@@ -1053,7 +1148,7 @@ func TestFallbackDropsOutlastAStopThatCannotDelete(t *testing.T) {
 // a stop deletes the switch, so a read that fails once the reconciler runs again has no drops to keep
 func TestFallbackDropsAreNoneOnceAStopDeletedTheTable(t *testing.T) {
 	reconciler, fake, _ := droppedHarness(t)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconciler.withdraw(nil); err != nil {
@@ -1063,7 +1158,7 @@ func TestFallbackDropsAreNoneOnceAStopDeletedTheTable(t *testing.T) {
 		t.Fatal("the stop left the table")
 	}
 	fake.failFallback = errors.New("netlink: dump interrupted")
-	if err := reconciler.reconcile(); err == nil {
+	if _, err := reconciler.reconcileTurn(); err == nil {
 		t.Fatal("a pass whose read failed returned no error")
 	}
 	if got, want := dropsReported(reconciler), "0 packets of 0 bytes, not holding"; got != want {
@@ -1075,7 +1170,7 @@ func TestFallbackDropsAreNoneOnceAStopDeletedTheTable(t *testing.T) {
 // so the series never reads 0 between the 5 the switch held before the restart and the 5 it holds after, and nothing rewrites the switch
 func TestFallbackDropsAreUnreadUntilAReadOfThisProcess(t *testing.T) {
 	first, fake, restart := droppedHarness(t)
-	if err := first.reconcile(); err != nil {
+	if _, err := first.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	writes := fake.fallbackWrites
@@ -1083,7 +1178,7 @@ func TestFallbackDropsAreUnreadUntilAReadOfThisProcess(t *testing.T) {
 	var got []string
 	for _, failed := range []error{errors.New("netlink: dump interrupted"), nil} {
 		fake.failFallback = failed
-		if err := second.reconcile(); (err != nil) != (failed != nil) {
+		if _, err := second.reconcileTurn(); (err != nil) != (failed != nil) {
 			t.Fatalf("a pass whose read failed with %v returned %v", failed, err)
 		}
 		got = append(got, dropsReported(second))

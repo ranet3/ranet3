@@ -83,7 +83,7 @@ func testPlatform(t *testing.T, tbl Table, rt Runtime) (*routePlatform, *fakeRou
 		covering: make(map[routeKey]bool),
 		occupied: make(map[routeKey]bool),
 		refused:  make(map[routeKey]bool),
-		ours:     make(map[ownKey]bool),
+		ours:     make(map[ownKey]ownEntry),
 		holds:    make(map[netip.Prefix]bool),
 		overlay:  rt.Overlay,
 		overlaid: keySet(overlayKeys(rt.Overlay)),

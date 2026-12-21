@@ -245,7 +245,11 @@ func TestNetlinkFollowsAnotherWritersAddressOnTheTun(t *testing.T) {
 
 		bus := events.New()
 		overlay := []schema.Prefix{schema.MustPrefix("192.0.2.0/24"), schema.MustPrefix("3fff::/20")}
-		r, err := New(Table{}.WithMode(&ExitMode{}), Runtime{Interface: device, Overlay: overlay, Events: bus, Sessions: func() int { return 1 }}, netstack.NewRouteTable())
+		table := Table{}.WithMode(&ExitMode{Fallback: FallbackUplink})
+		if table.writesFallback() {
+			t.Fatal("the address monitor requested a kill switch with uplink fallback")
+		}
+		r, err := New(table, Runtime{Interface: device, Overlay: overlay, Events: bus, Sessions: func() int { return 1 }}, netstack.NewRouteTable())
 		if err != nil {
 			t.Fatalf("start the reconciler: %v", err)
 		}
@@ -265,12 +269,12 @@ func TestNetlinkFollowsAnotherWritersAddressOnTheTun(t *testing.T) {
 			slices.Sort(out)
 			return out
 		}
-		trigger := func() string {
+		lastPass := func() (int, string) {
 			passes := bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "kernel.pass" }, 0)
 			if len(passes) == 0 {
-				return ""
+				return 0, ""
 			}
-			return passes[len(passes)-1].Attrs["trigger"]
+			return len(passes), passes[len(passes)-1].Attrs["trigger"]
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
@@ -281,7 +285,10 @@ func TestNetlinkFollowsAnotherWritersAddressOnTheTun(t *testing.T) {
 				t.Errorf("the reconciler stopped with %v", err)
 			}
 		})
-		waitFor(t, func() bool { return trigger() == "start" })
+		waitFor(t, func() bool {
+			_, trigger := lastPass()
+			return trigger == "start"
+		})
 		if got := catchAll(); len(got) != 0 {
 			t.Fatalf("with no overlay address on the tun the catch-all reads %v, want none", got)
 		}
@@ -302,11 +309,15 @@ func TestNetlinkFollowsAnotherWritersAddressOnTheTun(t *testing.T) {
 			if step.kind == unix.RTM_NEWADDR {
 				flags |= unix.NLM_F_CREATE | unix.NLM_F_EXCL
 			}
+			before, _ := lastPass()
 			if _, err := conn.execute(step.kind, flags, plat.addrMessage(step.address)); err != nil {
 				t.Fatalf("%s: %v", step.what, err)
 			}
 			changed := time.Now()
-			waitFor(t, func() bool { return slices.Equal(catchAll(), step.want) && trigger() == "kernel" })
+			waitFor(t, func() bool {
+				count, trigger := lastPass()
+				return count > before && trigger == "kernel" && slices.Equal(catchAll(), step.want)
+			})
 			if took := time.Since(changed); took > addressWakeBudget {
 				t.Errorf("%s: the catch-all followed in %s, want at most %s", step.what, took, addressWakeBudget)
 			}

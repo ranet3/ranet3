@@ -11,7 +11,7 @@ import (
 
 func segmentsFixtures() map[string]SegmentsInfo {
 	sid := netip.MustParseAddr
-	via := &SteerPolicy{Source: sid("3fff:b:0:100::1"), Path: []netip.Addr{sid("3fff:b:0:406::1")}, Overhead: 64}
+	exitPath := &SteerPolicy{Source: sid("3fff:b:0:100::1"), Path: []netip.Addr{sid("3fff:b:0:406::1")}, Overhead: 64}
 	steering := &Steering{Enabled: true, Overhead: 80, Policies: []SteerPolicy{
 		{From: netip.MustParsePrefix("192.0.2.1/32"), Source: sid("3fff:b:0:100::1"), Path: []netip.Addr{sid("3fff:b:0:206::1")}, Overhead: 64},
 		{From: netip.MustParsePrefix("3fff:a::/48"), To: netip.MustParsePrefix("2001:db8::/32"), Source: sid("3fff:b:0:100::1"),
@@ -30,11 +30,11 @@ func segmentsFixtures() map[string]SegmentsInfo {
 	stopped := full
 	stopped.Counters.Delivered = 0
 	stoppedSteering := *steering
-	stoppedSteering.Enabled, stoppedSteering.Via = false, via
+	stoppedSteering.Enabled, stoppedSteering.ExitPath = false, exitPath
 	stopped.Steering = &stoppedSteering
 	stopped.Segments = []LocalSegment{{SID: sid("3fff:b:0:200::3"), Behavior: "End.DT46", Deliver: "egress", Allow: full.Segments[2].Allow, Egress: &SegmentEgress{}}}
-	viaOnly := SegmentsInfo{Steering: &Steering{Enabled: true, Overhead: via.Overhead, Via: via}, Counters: SegmentCounters{Steered: 9}}
-	return map[string]SegmentsInfo{"segments": full, "segments-bare": {}, "segments-stopped": stopped, "segments-via": viaOnly}
+	pathOnly := SegmentsInfo{Steering: &Steering{Enabled: true, Overhead: exitPath.Overhead, ExitPath: exitPath}, Counters: SegmentCounters{Steered: 9}}
+	return map[string]SegmentsInfo{"segments": full, "segments-bare": {}, "segments-stopped": stopped, "segments-exit-path": pathOnly}
 }
 
 func TestSegmentsRenderAsTheGoldenFiles(t *testing.T) {
@@ -44,5 +44,5 @@ func TestSegmentsRenderAsTheGoldenFiles(t *testing.T) {
 		golden(t, name+".txt", []byte(out.String()))
 	}
 	goldenJSON(t, "segments.json", segmentsFixtures()["segments"])
-	goldenJSON(t, "segments-via.json", segmentsFixtures()["segments-via"])
+	goldenJSON(t, "segments-exit-path.json", segmentsFixtures()["segments-exit-path"])
 }

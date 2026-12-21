@@ -122,8 +122,8 @@ type RouteMesh struct {
 	Next string `json:"next,omitempty"`
 	MTU  int    `json:"mtu,omitempty"`
 	// Policy is the policy that steers a read, which sends it to the first
-	// segment of its path, and ExitPath is that policy being cap.exit via's
-	// path rather than a cap.segment steer entry
+	// segment of its path. ExitPath is true for the mesh's exit path and
+	// false for a cap.segment steer entry
 	Policy   *SteerPolicy `json:"policy,omitempty"`
 	ExitPath bool         `json:"exit_path,omitempty"`
 	// Matched is the table's entry for the destination, absent where the walk
@@ -373,7 +373,7 @@ func meshRows(info RouteInfo, m RouteMesh) [][]string {
 	rows := [][]string{{"Mesh", decision}}
 	switch p := m.Policy; {
 	case p != nil && m.ExitPath:
-		rows = append(rows, []string{"Steered", fmt.Sprintf("along cap.exit via's path, source %s, path %s", p.Source, pathText(*p))})
+		rows = append(rows, []string{"Steered", fmt.Sprintf("along the exit path, source %s, path %s", p.Source, pathText(*p))})
 	case p != nil:
 		rows = append(rows, []string{"Steered", fmt.Sprintf("by the policy %s, source %s, path %s", selectorText(*p), p.Source, pathText(*p))})
 	}

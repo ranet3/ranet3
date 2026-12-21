@@ -135,7 +135,7 @@ type routePlatform struct {
 	// the key is taken, not by whom, and a pass that repairs a partial apply
 	// re-adds a route this process installed moments earlier, which must not
 	// read as another program's.
-	ours map[ownKey]bool
+	ours map[ownKey]ownEntry
 
 	// addrs replaces the interface dump when set. The write side already goes
 	// through the rtSocket seam, but without the read side a test cannot reach the
@@ -201,7 +201,7 @@ func newPlatform(t Table, rt Runtime) (platform, error) {
 		covering: make(map[routeKey]bool),
 		occupied: make(map[routeKey]bool),
 		refused:  make(map[routeKey]bool),
-		ours:     make(map[ownKey]bool),
+		ours:     make(map[ownKey]ownEntry),
 		holds:    make(map[netip.Prefix]bool),
 		// the overlay of the start until a pass hands its own, so a stop
 		// before the first pass deletes the holds a crash left
@@ -297,7 +297,7 @@ func (p *routePlatform) ownedRoutes(rib []byte) ([]Route, error) {
 	// Rebuilt rather than added to, so a route another program took over
 	// between two passes stops being claimed as ours and is reported as held
 	// the next time an install of it is refused.
-	p.ours = make(map[ownKey]bool, len(p.ours))
+	p.ours = make(map[ownKey]ownEntry, len(p.ours))
 	p.loops = make(rejectRows, len(rejectKeys))
 	holds := make(map[netip.Prefix]bool, len(p.holds))
 	for _, message := range messages {
@@ -311,7 +311,15 @@ func (p *routePlatform) ownedRoutes(rib []byte) ([]Route, error) {
 		}
 		out = append(out, decoded)
 		key := routeKey{destination: decoded.Destination, scoped: decoded.Scoped}
-		p.ours[p.owned(decoded, key)] = true
+		own := p.owned(decoded, key)
+		_, duplicate := p.ours[own]
+		entry := ownEntry{unreachable: decoded.Unreachable}
+		if rm, ok := message.(*route.RouteMessage); ok && decoded.Scoped && !duplicate {
+			// A full-length mask and RTF_HOST decode to the same prefix.
+			gateway, ok := rm.Addrs[unix.RTAX_GATEWAY].(*route.LinkAddr)
+			entry.confirmed = ok && gateway.Index == p.index && own.host == (rm.Flags&unix.RTF_HOST != 0)
+		}
+		p.ours[own] = entry
 		stillHeld[key] = true
 		if decoded.Scoped {
 			stillScoped[decoded.Destination] = true
@@ -537,18 +545,15 @@ func routeAddr(address netip.Addr) route.Addr {
 
 func (p *routePlatform) AddRoute(r Route) error {
 	if r.Destination == limitedBroadcast {
-		// desired refuses this destination before the diff sees it, on both
-		// platforms. The backstop is here because the reason is this one's:
-		// decodeRoute drops it from every dump, so an install would succeed
-		// once and then be invisible, and every later pass would re-add it,
-		// get EEXIST, warn that another program holds a route this reconciler
-		// wrote itself, and never withdraw it.
-		return p.skipRoute(r, "the limited broadcast address is not a destination")
+		// A dump drops this destination, so a successful add could never be withdrawn.
+		p.warnSkipped(r, "the limited broadcast address is not a destination")
+		return errRouteSkipped
 	}
 	// an overlay hold leaves by lo0, which holds an address of each family
 	loop := p.heldApart(r)
 	if !loop && slices.Contains(p.bare, familyOf(r.Destination.Addr())) {
-		return p.skipRoute(r, "the tun holds no address of its family, and macOS routes a family only out of an interface holding one of its addresses")
+		p.warnSkipped(r, "the tun holds no address of its family, and macOS routes a family only out of an interface holding one of its addresses")
+		return omitBare
 	}
 	if r.Source.IsValid() {
 		ours, err := p.sourceIsOurs(r.Source)
@@ -556,36 +561,29 @@ func (p *routePlatform) AddRoute(r Route) error {
 			return err
 		}
 		if !ours {
-			// A source prefix that is not one of this interface's own
-			// addresses cannot be expressed: interface scope selects on the
-			// socket's bound address, so it can only stand in for "from an
-			// address of ours". Reported in its own words, because an operator
-			// reading the other message would look for a competing route and
-			// find none: an exit announcing a default from a prefix this node
-			// holds no address in is the ordinary case, one line per exit.
-			return p.skipRoute(r, "no address of ours falls inside the source prefix")
+			// Interface scope can only stand in for a source containing a local address.
+			p.warnSkipped(r, "no address of ours falls inside the source prefix")
+			return omitNonlocal
 		}
 	}
-	if p.scopeRoute(r) {
+	key := routeKey{destination: r.Destination, scoped: p.scopeRoute(r)}
+	own := p.owned(r, key)
+	if key.scoped {
 		if held, ok := p.scoped[r.Destination]; ok && held != r.Source {
-			// Interface scope is one route per destination per interface, so a
-			// second scoped route for the same destination has nowhere to go.
-			// That covers a second source prefix and an announced default
-			// competing with a source-specific route to the same destination.
-			// Skipping says so once. Installing would collide, and recording
-			// it would make the two take turns being reported as installed.
-			//
-			// Which one is held is not an accident of arrival:
-			// compareSourceSpecificity offers the most specific source first,
-			// so the one kept is the one RFC 9079 section 4 would select.
-			return p.skipSourceSpecific(r)
+			// A retained route or a previous refusal can put a wider source first.
+			// The mesh selects by source, but the scoped kernel route carries none.
+			p.warnSkipped(r, "the darwin FIB holds one source per destination")
+			if entry := p.ours[own]; entry.confirmed && entry.unreachable == r.Unreachable {
+				return omitEquivalent
+			}
+			return omitConflict
 		}
 	}
 	message, err := p.routeMessage(unix.RTM_ADD, r)
 	if err != nil {
 		return err
 	}
-	if p.scopeRoute(r) {
+	if key.scoped {
 		message.Flags |= unix.RTF_IFSCOPE
 	}
 	if r.Unreachable {
@@ -605,8 +603,7 @@ func (p *routePlatform) AddRoute(r Route) error {
 		if !errors.Is(err, unix.EEXIST) {
 			return err
 		}
-		key := routeKey{destination: r.Destination, scoped: p.scopeRoute(r)}
-		if p.ours[p.owned(r, key)] {
+		if _, ok := p.ours[own]; ok {
 			// Already installed out of this interface, so the key is taken by
 			// this reconciler and nothing is wrong. It is still reported as
 			// skipped, because this call installed nothing and a pass that
@@ -628,21 +625,15 @@ func (p *routePlatform) AddRoute(r Route) error {
 		}
 		return errRouteSkipped
 	}
-	installed := routeKey{destination: r.Destination, scoped: p.scopeRoute(r)}
-	// a key another program held when an earlier add of this pass was
-	// refused is this process's own now, so the next dump has to report it
-	delete(p.occupied, installed)
-	delete(p.refused, installed)
-	p.ours[p.owned(r, installed)] = true
-	// Recorded only after the write lands, and only for a route that actually
-	// carries the scope. An entry for a route that was never installed would
-	// make decodeRoute report an unscoped route as carrying a source it does
-	// not have, and the diff would then leave a plain route in place forever.
-	if p.scopeRoute(r) {
+	// A successful write supersedes any refusal of this key earlier in the pass.
+	delete(p.occupied, key)
+	delete(p.refused, key)
+	p.ours[own] = ownEntry{unreachable: r.Unreachable, confirmed: key.scoped}
+	if key.scoped {
 		p.scoped[r.Destination] = r.Source
 	}
 	if r.Cover {
-		p.covering[installed] = true
+		p.covering[key] = true
 	}
 	if loop {
 		p.holds[r.Destination] = true
@@ -788,10 +779,26 @@ type ownKey struct {
 	host bool
 }
 
+// Membership suffices for EEXIST. Only a confirmed scoped route can stand in for another source.
+type ownEntry struct {
+	unreachable bool
+	confirmed   bool
+}
+
 // owned is r's ownKey at key: a full-length route out of the tun goes in as a
 // host route (routeMessage)
 func (p *routePlatform) owned(r Route, key routeKey) ownKey {
 	return ownKey{routeKey: key, host: r.Destination.IsSingleIP() && !p.heldApart(r)}
+}
+
+// The cuts report scoped pieces even when the offer has Scoped unset.
+func (p *routePlatform) holdsPiece(piece Route) bool {
+	if _, ok := p.scoped[piece.Destination]; !ok {
+		return false
+	}
+	key := routeKey{destination: piece.Destination, scoped: true}
+	entry := p.ours[p.owned(piece, key)]
+	return entry.confirmed && entry.unreachable == piece.Unreachable
 }
 
 func (p *routePlatform) DelRoute(r Route) error {
@@ -815,29 +822,26 @@ func (p *routePlatform) DelRoute(r Route) error {
 		// be undeletable for the life of the process.
 		return nil
 	}
-	message, err := p.routeMessage(unix.RTM_DELETE, r)
-	if err != nil {
-		return err
-	}
-	// The kernel keys a scoped route separately from the unscoped route to the
-	// same destination, so the delete has to carry the flag the dump reported
-	// for this route. Re-deriving it from the destination would make every
-	// withdrawal of an unscoped default take out the scoped route instead and
-	// leave the unscoped one, which the next pass then tries to delete again.
-	if r.Scoped {
-		message.Flags |= unix.RTF_IFSCOPE
-	}
-	if err := p.sock.WriteRoute(message); err != nil && !gone(err) {
-		return err
-	}
-	// Dropped only once the route is gone, so a failed delete leaves the entry
-	// and the next pass decodes the route and tries again. The record follows
-	// the scope of the route that was withdrawn rather than the scope this
-	// backend would have chosen for it: an unscoped route to a destination
-	// that also holds a scoped one would otherwise wipe the scoped route's
-	// source, and the next pass would tear that route down and reinstall it.
+	// The installed scope can differ from the one a new offer would use.
 	withdrawn := routeKey{destination: r.Destination, scoped: r.Scoped}
-	delete(p.ours, p.owned(r, withdrawn))
+	own := p.owned(r, withdrawn)
+	message, err := p.routeMessage(unix.RTM_DELETE, r)
+	if err == nil {
+		if r.Scoped {
+			message.Flags |= unix.RTF_IFSCOPE
+		}
+		if err = p.sock.WriteRoute(message); err != nil && gone(err) {
+			err = nil
+		}
+	}
+	if err != nil {
+		if entry, ok := p.ours[own]; ok && r.Scoped {
+			entry.confirmed = false
+			p.ours[own] = entry
+		}
+		return err
+	}
+	delete(p.ours, own)
 	if r.Scoped {
 		delete(p.scoped, r.Destination)
 	} else if p.heldApart(r) {
@@ -848,24 +852,11 @@ func (p *routePlatform) DelRoute(r Route) error {
 	return nil
 }
 
-// skipRoute reports a route this backend will not install, once per route
-// rather than once per pass, naming why. errRouteSkipped rather than a failure
-// is deliberate: the reconciler would otherwise retry with backoff forever
-// over something no retry can fix, and the mesh's own table still forwards it.
-func (p *routePlatform) skipRoute(r Route, why string) error {
+func (p *routePlatform) warnSkipped(r Route, why string) {
 	if p.skipped.mark(Route{Destination: r.Destination, Source: r.Source}) {
 		slog.Warn("kernel is leaving a route uninstalled: "+why,
 			"destination", r.Destination, "source", r.Source)
 	}
-	return errRouteSkipped
-}
-
-// skipSourceSpecific is the case that reaches skipRoute most: the darwin FIB
-// holds one source per destination, so a second source or a plain route
-// competing with a source-specific one at the same destination cannot be
-// expressed at all.
-func (p *routePlatform) skipSourceSpecific(r Route) error {
-	return p.skipRoute(r, "the darwin FIB holds one source per destination")
 }
 
 // passAddrs is Addrs for one reconcile pass, read once however many routes
@@ -881,6 +872,10 @@ func (p *routePlatform) passAddrs() ([]netip.Prefix, error) {
 	}
 	p.assigned, p.assignedAt = assigned, true
 	return assigned, nil
+}
+
+func (p *routePlatform) sampledAddrs() ([]netip.Prefix, bool) {
+	return p.assigned, p.assignedAt
 }
 
 func (p *routePlatform) Addrs() ([]netip.Prefix, error) {

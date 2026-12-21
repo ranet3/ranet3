@@ -147,7 +147,7 @@ func TestPassCutsTheEndpointOutOfALongerMeshRoute(t *testing.T) {
 
 	plain, table, fake := coveredHarness(t, Table{}, Runtime{Underlay: underlay}, coverAddresses...)
 	table.Set(netip.Prefix{}, mesh.Destination, nil)
-	if err := plain.reconcile(); err != nil {
+	if _, err := plain.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if !fake.has(mesh) || len(plain.Stats().Holes) != 0 {
@@ -169,7 +169,7 @@ func TestUnderlayEventFollowsTheCutEndpoints(t *testing.T) {
 	table.Set(netip.Prefix{}, mesh.Destination, nil)
 	pass := func(step string) {
 		t.Helper()
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
 	}
@@ -178,7 +178,7 @@ func TestUnderlayEventFollowsTheCutEndpoints(t *testing.T) {
 	kernel.mu.Lock()
 	kernel.failList = errors.New("the dump is broken")
 	kernel.mu.Unlock()
-	if err := reconciler.reconcile(); err == nil {
+	if _, err := reconciler.reconcileTurn(); err == nil {
 		t.Fatal("a pass that could not list the routes reports no error")
 	}
 	kernel.mu.Lock()
@@ -220,7 +220,7 @@ func TestUnderlayEventFollowsTheRoutesBeneathTheHosts(t *testing.T) {
 	table.Set(netip.Prefix{}, inner, nil)
 	pass := func(step string, scoped bool) {
 		t.Helper()
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
 		for _, mesh := range []netip.Prefix{outer, inner} {
@@ -234,7 +234,7 @@ func TestUnderlayEventFollowsTheRoutesBeneathTheHosts(t *testing.T) {
 	kernel.mu.Lock()
 	kernel.failList = errors.New("the dump is broken")
 	kernel.mu.Unlock()
-	if err := reconciler.reconcile(); err == nil {
+	if _, err := reconciler.reconcileTurn(); err == nil {
 		t.Fatal("a pass that could not list the routes reports no error")
 	}
 	kernel.mu.Lock()
@@ -271,10 +271,11 @@ func TestPieceOfAMemberStaysAMember(t *testing.T) {
 		hostRoute{destination: prefix("0.0.0.0/1"), index: 2},
 		hostRoute{destination: prefix("0.0.0.0/0"), index: 3},
 	)
-	reconciler, _, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{}), nil, coverAddresses...)
+	reconciler, _, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), nil, coverAddresses...)
+	wantCoverFallback(t, reconciler, FallbackUplink, false)
 	reconciler.rt.Underlay = func() []netip.Addr { return []netip.Addr{endpoint} }
 	reconciler.rt.Selection = selection
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	half := prefix("128.0.0.0/1")
@@ -335,7 +336,8 @@ func TestReconcilerWithNoSelectionWakesForNoEndpoint(t *testing.T) {
 // zero routes
 func halfCut(t *testing.T, mesh ...netip.Prefix) (*Reconciler, *coveringKernel) {
 	t.Helper()
-	reconciler, table, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{}), nil, coverAddresses...)
+	reconciler, table, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), nil, coverAddresses...)
+	wantCoverFallback(t, reconciler, FallbackUplink, false)
 	reconciler.rt.Underlay = func() []netip.Addr { return []netip.Addr{halfEndpoint} }
 	reconciler.rt.Selection = newFakeSelection(
 		hostRoute{destination: prefix("0.0.0.0/1"), index: 2},
@@ -350,6 +352,23 @@ func halfCut(t *testing.T, mesh ...netip.Prefix) (*Reconciler, *coveringKernel) 
 // halfEndpoint is the endpoint halfCut cuts out of the member 128.0.0.0/1
 var halfEndpoint = netip.MustParseAddr("203.0.113.9")
 
+func wantHalfPieces(t *testing.T, kernel *coveringKernel, whole netip.Prefix, member bool, except ...netip.Prefix) {
+	t.Helper()
+	pieces := without(whole, hostPrefixes(halfEndpoint))
+	if want := halfEndpoint.BitLen() - whole.Bits(); len(pieces) != want {
+		t.Fatalf("%s cut around %s is %d pieces, want %d", whole, halfEndpoint, len(pieces), want)
+	}
+	held := unscopedAt(kernel.fakeKernel)
+	for _, piece := range pieces {
+		if slices.Contains(except, piece) {
+			continue
+		}
+		if r, ok := held[piece]; !ok || r.Cover != member {
+			t.Errorf("piece %s of %s is held as %+v (found %v), want an unscoped route with Cover = %v", piece, whole, r, ok, member)
+		}
+	}
+}
+
 // A mesh route the kernel refuses hands the members back, and the member
 // holding the endpoint goes back as its pieces, never whole, on this pass and
 // the next
@@ -358,12 +377,13 @@ func TestRefusedRouteHandsTheMemberHoldingAnEndpointBackCut(t *testing.T) {
 	reconciler, kernel := halfCut(t, refused.Destination)
 	kernel.failAdd[refused] = errRouteSkipped
 	for pass := range 2 {
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("pass %d: %v", pass, err)
 		}
 		if reconciler.Stats().Skipped == 0 {
 			t.Fatalf("pass %d skipped nothing, so no member was handed back", pass)
 		}
+		wantHalfPieces(t, kernel, netip.PrefixFrom(halfEndpoint, 1).Masked(), true)
 		for _, r := range kernel.snapshot() {
 			if r.Destination.Contains(halfEndpoint) && !r.Scoped {
 				t.Errorf("pass %d: %s, cover %v, holds %s unscoped: %v", pass, r.Destination, r.Cover, halfEndpoint, kernel.snapshot())
@@ -378,9 +398,10 @@ func TestRefusedRouteHandsTheMemberHoldingAnEndpointBackCut(t *testing.T) {
 func TestPieceOfARouteInsideAMemberKeepsItsOwnFields(t *testing.T) {
 	inner := prefix("203.0.113.0/24")
 	reconciler, kernel := halfCut(t, inner)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
+	wantHalfPieces(t, kernel, inner, false)
 	for _, r := range kernel.snapshot() {
 		if inner.Contains(r.Destination.Addr()) && r.Destination.Bits() > inner.Bits() && r.Cover {
 			t.Errorf("%s inside the mesh's %s went in as a member of the cover: %v", r.Destination, inner, kernel.snapshot())
@@ -402,7 +423,7 @@ func TestPassCutsAnEndpointWrittenMappedOrZoned(t *testing.T) {
 	for _, mesh := range cut {
 		table.Set(netip.Prefix{}, mesh, nil)
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	held := unscopedAt(kernel.fakeKernel)
@@ -477,12 +498,13 @@ func TestFullTunnelTakesEveryAddressOutsideTheOverlay(t *testing.T) {
 		{destination: prefix("::/1"), index: 2},
 		{destination: prefix("8000::/1"), index: 2},
 	}
-	reconciler, _, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{}), nil, coverAddresses...)
+	reconciler, _, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), nil, coverAddresses...)
+	wantCoverFallback(t, reconciler, FallbackUplink, false)
 	reconciler.rt.Selection = newFakeSelection(hosts...)
 	reconciler.use(darwinKeyed{kernel, hosts})
 	reconciler.rules = nil
 	for pass := range 2 {
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("pass %d: %v", pass, err)
 		}
 	}
@@ -490,7 +512,7 @@ func TestFullTunnelTakesEveryAddressOutsideTheOverlay(t *testing.T) {
 		t.Errorf("the passes leave the cover of %v and skip %d routes, want both families and none: %v", stats.Cover, stats.Skipped, kernel.snapshot())
 	}
 	for address, byHost := range map[string]bool{"198.51.100.1": true, "203.0.113.7": true, "2001:db8::1": true, "192.0.2.9": false, "3fff:c::9": false} {
-		if route, ok := unbound(hosts, kernel, netip.MustParseAddr(address)); ok != byHost {
+		if route, ok := unbound(hosts, kernel, netip.MustParseAddr(address)); !route.IsValid() || ok != byHost {
 			t.Errorf("an unbound lookup of %s ends at %s, the host's %v, want %v: %v", address, route, ok, byHost, kernel.snapshot())
 		}
 	}
@@ -525,13 +547,14 @@ func TestRealRouteAtAMemberKeyWithholdsTheMemberBeneathAHostRoute(t *testing.T) 
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			hosts := append([]hostRoute{{destination: prefix("0.0.0.0/0"), index: 3}}, c.hosts...)
-			reconciler, table, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{}), nil, coverAddresses...)
+			reconciler, table, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), nil, coverAddresses...)
+			wantCoverFallback(t, reconciler, FallbackUplink, false)
 			reconciler.rt.Selection = newFakeSelection(hosts...)
 			reconciler.use(darwinKeyed{kernel, hosts})
 			reconciler.rules = nil
 			table.Set(netip.Prefix{}, c.real, nil)
 			for pass := range 3 {
-				if err := reconciler.reconcile(); err != nil {
+				if _, err := reconciler.reconcileTurn(); err != nil {
 					t.Fatalf("pass %d: %v", pass, err)
 				}
 				if stats := reconciler.Stats(); stats.Skipped != 0 || !slices.Contains(stats.Cover, FamilyIPv4) {
@@ -571,7 +594,7 @@ func TestRouteCutAroundTheOverlayIsOneHole(t *testing.T) {
 	kernel := onCovering(reconciler, fake, coverAddresses...)
 	table.Set(netip.Prefix{}, mesh, nil)
 	table.Set(netip.Prefix{}, second, nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	pieces := slices.Concat(without(overlay[0], hostPrefixes(endpoints[0])), without(overlay[1], hostPrefixes(endpoints[1])))
@@ -625,7 +648,8 @@ func TestOverlaidIsTheOutermostPrefixesARouteHolds(t *testing.T) {
 // that installs it, so the cover goes in beside it in that pass
 func TestRealRouteBeneathAHostRouteWithholdsTheMemberInThePassItGoesIn(t *testing.T) {
 	hosts := []hostRoute{{destination: prefix("0.0.0.0/0"), index: 3}, {destination: prefix("0.0.0.0/1"), index: 2}}
-	reconciler, table, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{}), nil, coverAddresses...)
+	reconciler, table, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), nil, coverAddresses...)
+	wantCoverFallback(t, reconciler, FallbackUplink, false)
 	reconciler.rt.Selection = newFakeSelection(hosts...)
 	reconciler.use(darwinKeyed{kernel, hosts})
 	reconciler.rules = nil
@@ -633,7 +657,7 @@ func TestRealRouteBeneathAHostRouteWithholdsTheMemberInThePassItGoesIn(t *testin
 	table.Set(netip.Prefix{}, real.Destination, nil)
 	member := Route{Destination: prefix("1.0.0.0/8"), Cover: true, Scoped: true}
 	kernel.failAdd[real], kernel.failAdd[member] = errRouteSkipped, errRouteSkipped
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if slices.Contains(reconciler.Stats().Cover, FamilyIPv4) || kernel.has(real) {
@@ -641,7 +665,7 @@ func TestRealRouteBeneathAHostRouteWithholdsTheMemberInThePassItGoesIn(t *testin
 	}
 	delete(kernel.failAdd, real)
 	delete(kernel.failAdd, member)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if stats := reconciler.Stats(); stats.Skipped != 0 || !slices.Contains(stats.Cover, FamilyIPv4) || !kernel.has(real) {

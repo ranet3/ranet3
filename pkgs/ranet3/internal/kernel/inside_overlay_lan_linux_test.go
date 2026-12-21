@@ -61,7 +61,7 @@ func TestNetlinkOwnOverlayLANMainRouteWithdrawal(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.plat.Close() })
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	destination := netip.MustParseAddr("192.0.2.140")
@@ -74,7 +74,7 @@ func TestNetlinkOwnOverlayLANMainRouteWithdrawal(t *testing.T) {
 	if _, err := conn.execute(unix.RTM_DELROUTE, unix.NLM_F_ACK, removed); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := RouteGet(netip.Addr{}, destination, ""); !errors.Is(err, syscall.EHOSTUNREACH) {
