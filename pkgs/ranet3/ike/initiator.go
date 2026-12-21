@@ -260,6 +260,8 @@ type Session struct {
 	onTake        func(uint32)
 	onCancel      func(uint32) bool
 	trafficSeen   atomic.Pointer[trafficProof]
+	lastAnswer    atomic.Pointer[Answer]
+	answers       chan struct{}
 	childRekeying atomic.Bool
 	childRetry    childRetry
 	// serving is true while Run is draining the request queue. Nothing else
@@ -646,6 +648,7 @@ func newSession(mux *transport.Mux, hub *transport.Hub, current *ikeContext, tim
 		current:           current,
 		requests:          make(chan *localRequest, 1),
 		probes:            make(chan struct{}, 1),
+		answers:           make(chan struct{}, 1),
 		asked:             make(chan struct{}, 1),
 		childRekeyEnded:   make(chan struct{}, 1),
 		childSpent:        make(chan struct{}, 1),
@@ -1639,6 +1642,19 @@ func (s *Session) StartedAt() time.Time { return s.started }
 
 // InitialContact reports whether the peer's IKE_AUTH carried INITIAL_CONTACT
 func (s *Session) InitialContact() bool { return s.initialContact }
+
+// LastAnswer reports the latest response Run matched to a request of this end's, or the zero Answer before any
+// a refusal and a response whose payloads do not decode count
+func (s *Session) LastAnswer() Answer {
+	if a := s.lastAnswer.Load(); a != nil {
+		return *a
+	}
+	return Answer{}
+}
+
+// Answers wakes one reader to read LastAnswer, and wakes not yet read coalesce
+// the channel is never closed, so a reader also waits for the session's end
+func (s *Session) Answers() <-chan struct{} { return s.answers }
 
 // Idle is how long since the peer last proved it is still there, which is the
 // quantity dead peer detection acts on. It reports the session's whole age
