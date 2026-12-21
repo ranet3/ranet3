@@ -41,8 +41,9 @@ func openNetwork(host kernel.Host, mesh string, watcher kernel.Watcher) (network
 
 // followNetwork acts on each change of the host's network until ctx ends
 // the route reconciler is handed every change, since the rules of cap.exit follow the links, and the antispoof filter runs a pass for each, since its carve-outs do
-// where a default or an address moved, every socket connected to one peer closes, since it keeps a source the host may have lost or the route no longer picks
-// every session is then asked to prove its path now, and every dialer comes round at once
+// when a default or an address moves, the hub counts the change first, so earlier answers no longer establish NAT and earlier questions cannot update the observation
+// it then closes every socket connected to one peer, since each keeps a source the host may have lost or the route no longer picks
+// after the sockets close, the client asks each live session to prove its path, and every dialer comes round at once
 // a dialer that finds its session healthy stands down as it does after any wake
 // a link that comes or goes alone moves no session's path, so a container starting costs no probe
 func (c *Client) followNetwork(ctx context.Context) {

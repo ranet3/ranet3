@@ -1,0 +1,9 @@
+Path                 Peer             NAT      Seen as            From              Answered
+example/gateway:0@0  example/gateway  none     192.0.2.20:13000   192.0.2.20:13000  4s ago
+example/exit:1@0     example/exit     unknown  -                  -                 not asked, support was not negotiated
+example/relay:0@0    example/relay    behind   203.0.113.9:40112  192.0.2.33:13000  not asked, the last question went within the interval, last answer 25s ago
+example/router:0@0   example/router   unknown  -                  -                 not asked, a request was outstanding
+example/hub:0@0      example/hub      behind   -                  -                 never
+example/edge:0@0     example/edge     none     -                  -                 not asked, liveness checks were held back
+example/spoke:0@0    example/spoke    behind   -                  -                 not asked, the call was canceled or timed out
+example/border:0@0   example/border   unknown  -                  -                 not asked, the session ended
