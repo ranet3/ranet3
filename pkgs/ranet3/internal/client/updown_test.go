@@ -82,7 +82,7 @@ func downable(t *testing.T, dir string) (*Client, *switchRecord, *switchRecord) 
 		t.Fatal(err)
 	}
 	reconciler, translator := &switchRecord{flag: flagOf(c)}, &switchRecord{flag: flagOf(c)}
-	c.SetReconciler(Reconciler{Enable: func(on bool) error { reconciler.set(on); return nil }})
+	c.SetReconciler(Reconciler{Enable: func(_ context.Context, on bool) error { reconciler.set(on); return nil }})
 	c.SetExit(&fakeExit{enable: translator.set})
 	return c, reconciler, translator
 }
@@ -94,7 +94,7 @@ func TestUpRetainsDownFlagWhenSourcedEnableFails(t *testing.T) {
 	}
 	failure := errors.New("sourced refusal did not read back")
 	var calls []bool
-	c.SetReconciler(Reconciler{Enable: func(on bool) error {
+	c.SetReconciler(Reconciler{Enable: func(_ context.Context, on bool) error {
 		calls = append(calls, on)
 		if on {
 			return failure
@@ -122,7 +122,7 @@ func TestRefusedUpRetainsDurableDownWhenFlagCannotBeRestored(t *testing.T) {
 	}
 	since := c.Status().Down.Since
 	failure := errors.New("admission refused")
-	c.SetReconciler(Reconciler{Enable: func(on bool) error {
+	c.SetReconciler(Reconciler{Enable: func(_ context.Context, on bool) error {
 		if on {
 			c.stateDir = filepath.Join(dir, "missing", "state")
 			return failure
@@ -150,7 +150,7 @@ func TestDownRepairsMissingFlagAfterRefusedUp(t *testing.T) {
 	}
 	since := c.Status().Down.Since
 	failure := errors.New("sourced admission refused")
-	c.SetReconciler(Reconciler{Enable: func(on bool) error {
+	c.SetReconciler(Reconciler{Enable: func(_ context.Context, on bool) error {
 		if on {
 			if err := os.Remove(filepath.Join(dir, downFlag)); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
@@ -176,6 +176,56 @@ func TestDownRepairsMissingFlagAfterRefusedUp(t *testing.T) {
 	}
 	if status := restarted.Status().Down; status == nil || !status.Since.Equal(since) {
 		t.Errorf("restart after down reports %+v, want down since %s", status, since)
+	}
+}
+
+// a flag somebody removed while the pass ran is gone, which is all up asks of it
+// the start stands, so nothing is stopped again and a restart finds the node up
+func TestUpSucceedsWhereItsFlagWasRemovedDuringACommittedPass(t *testing.T) {
+	dir := t.TempDir()
+	c, reconciler, translator := downable(t, dir)
+	if _, err := c.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var removal error
+	c.SetReconciler(Reconciler{Enable: func(_ context.Context, on bool) error {
+		reconciler.set(on)
+		if on {
+			removal = os.Remove(filepath.Join(dir, downFlag))
+		}
+		return nil
+	}})
+	result, err := c.Up(context.Background())
+	if removal != nil {
+		t.Fatalf("the flag could not be removed during the pass: %v", removal)
+	}
+	if err != nil {
+		t.Fatalf("up whose flag was removed during its committed pass answered %v, want it to succeed", err)
+	}
+	if !strings.Contains(result.Detail, "back on the mesh") {
+		t.Errorf("up answered %+v, want the node back on the mesh", result)
+	}
+	if on, flagged := reconciler.calls(); !slices.Equal(on, []bool{false, false, true}) || !slices.Equal(flagged, []bool{true, true, true}) {
+		t.Errorf("the reconciler was told %v with the flag there %v, want one start with the flag still there and no stop after it", on, flagged)
+	}
+	if on, _ := translator.calls(); !slices.Equal(on, []bool{false, true}) {
+		t.Errorf("the exit was told %v, want one start and no stop after it", on)
+	}
+	c.dialersMu.Lock()
+	speaking := c.speakerRun
+	c.dialersMu.Unlock()
+	if speaking == nil || c.Status().Down != nil {
+		t.Errorf("up left the speaker %v and the status %+v, want the node on the mesh", speaking, c.Status().Down)
+	}
+	if _, err := os.Stat(flagOf(c)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the flag has status %v after up, want absent", err)
+	}
+	restarted := writable(t)
+	if err := restarted.SetStateDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if status := restarted.Status().Down; status != nil {
+		t.Errorf("a fresh read of the state directory reports %+v, want the node up", status)
 	}
 }
 

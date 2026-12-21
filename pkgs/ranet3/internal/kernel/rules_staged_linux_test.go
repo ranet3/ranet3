@@ -1168,12 +1168,12 @@ func stagedRun(t *testing.T, block stagedBlock) {
 	}
 	l.deleted = true
 	serve("the start that finds the running rules and the down set", keepsRunning, func() bool { return !r.Stats().At.IsZero() && downRulesNow() == 0 })
-	r.SetEnabled(false)
+	r.setEnabled(false)
 	serve("the down", func(string) {}, func() bool {
 		held := rulesNow(t)
 		return len(held) == len(downRules(stagedOverlay)) && !slices.ContainsFunc(downRules(stagedOverlay), func(rule Rule) bool { return !holding(held, rule) })
 	})
-	r.SetEnabled(true)
+	r.setEnabled(true)
 	l.deleted = false
 	serve("the up", func(write string) { l.sample(t, write) }, func() bool { return downRulesNow() == 0 && len(rulesNow(t)) == len(running) })
 	l.same(t, "after the up through Run", l.cells(), l.run)

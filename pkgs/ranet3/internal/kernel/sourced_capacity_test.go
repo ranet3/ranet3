@@ -77,7 +77,7 @@ func TestSourcedCapacityCountsAcceptedNetworksAndKeepsRefusedReload(t *testing.T
 	reconciler, _, fake := harness(t, Table{}, Runtime{Network: state})
 	oversize := base
 	oversize.Sourced = &Sourced{To: namedDestinations(5)}
-	if err := reconciler.SetTable(oversize, nil, nil); err == nil || !strings.Contains(err.Error(), "needs 5 destinations and 20 destination-source pairs, up to 91 IPv6 rules") {
+	if err := reconciler.setTable(oversize, nil, nil); err == nil || !strings.Contains(err.Error(), "needs 5 destinations and 20 destination-source pairs, up to 91 IPv6 rules") {
 		t.Fatalf("oversize reload: %v", err)
 	}
 	if reconciler.next.Load() != nil || reconciler.Table().Sourced != nil {
@@ -122,7 +122,7 @@ func TestAbsentSourcedKeyDoesNotReadNetworksAtStartOrReload(t *testing.T) {
 		t.Fatalf("keyless start: %v", err)
 	}
 	reconciler, _, _ := harness(t, Table{}, Runtime{Network: network})
-	if err := reconciler.SetTable(Table{}, nil, nil); err != nil {
+	if err := reconciler.setTable(Table{}, nil, nil); err != nil {
 		t.Fatalf("keyless reload: %v", err)
 	}
 }

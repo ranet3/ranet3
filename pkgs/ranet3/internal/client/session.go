@@ -251,8 +251,11 @@ type sessionSet struct {
 	// still in flight completes after closeAll has swept, and without this it
 	// would install a session nobody is left to tell the peer about.
 	shut bool
-	// hurried has closeAll end each session as close does, for a stop that already waited for a verb
+	// hurried has closeAll end each session as close does, for a stop that already waited for a verb and for a down that
+	// got the node once the stop had begun
 	hurried bool
+	// hurrying closes with hurried, which ends a leave under way at its grace, for a down the stop finds closing its sessions
+	hurrying chan struct{}
 
 	// close is closeSession, active is (*ike.Session).Active and rekey is
 	// (*ike.Session).RekeyChild in production. A test drives the
@@ -260,7 +263,7 @@ type sessionSet struct {
 	// replacing them.
 	// rekey is the form that fails where the session starts no exchange, so the verb can say so
 	close func(*ike.Session)
-	// leave is leaveSession in production, which closeAll alone calls and not once hurried, replaced the same way
+	// leave is leaveSession under hurrying in production, which closeAll alone calls and not once hurried, replaced the same way
 	leave  func(*ike.Session)
 	active func(*ike.Session) bool
 	rekey  func(*ike.Session) error
@@ -319,8 +322,8 @@ func newSessionSet() *sessionSet {
 	set := &sessionSet{
 		live:      make(map[string]*liveSession),
 		closing:   make(map[*liveSession]string),
+		hurrying:  make(chan struct{}),
 		close:     closeSession,
-		leave:     leaveSession,
 		active:    (*ike.Session).Active,
 		rekey:     (*ike.Session).RekeyChild,
 		rekeyWait: control.RekeyWait,
@@ -335,6 +338,7 @@ func newSessionSet() *sessionSet {
 		handshakes: make(map[*ike.Session]identity.Identity),
 	}
 	set.contact = set.initialContact
+	set.leave = func(sess *ike.Session) { leaveSession(sess, set.hurrying) }
 	return set
 }
 
@@ -502,26 +506,27 @@ func (s *sessionSet) forget(live *liveSession) {
 // the Delete was answered.
 // it waits deleteGrace and no more, since a new session's receive, a reload, a redial or a stop waits behind it
 // a Delete that still waits behind an earlier request then never goes, and the peer keeps the IKE SA until its own dead peer detection
-func closeSession(sess *ike.Session) { endSession(sess, nil) }
+func closeSession(sess *ike.Session) { endSession(sess, nil, nil) }
 
-// leaveSession is closeSession for a node that leaves the mesh and waited for no verb before, which waits past the grace as waitDelete gives
-// no new session ends this one at the peer, which without the Delete keeps it until its own dead peer detection
-func leaveSession(sess *ike.Session) { endSession(sess, sess.NextScheduledSend) }
+// leaveSession allows extra time for a Delete when no replacement session
+// will end the old one at the peer. A stop cuts only the wait past the grace.
+func leaveSession(sess *ike.Session, cut <-chan struct{}) {
+	endSession(sess, sess.NextScheduledSend, cut)
+}
 
-func endSession(sess *ike.Session, next func(until time.Time) (time.Time, bool)) {
-	waitDelete(sess.DeleteIKE, sess.Mux().Done(), next)
+func endSession(sess *ike.Session, next func(until time.Time) (time.Time, bool), cut <-chan struct{}) {
+	waitDelete(sess.DeleteIKE, sess.Mux().Done(), next, cut)
 	_ = sess.Mux().Close()
 	// as at the end of serveSession, no key under the mux's SPIs is reachable once it closed
 	sess.Mux().ReleaseESP()
 }
 
-// waitDelete runs del, a session's DeleteIKE, and waits deleteGrace for it to return, closed ending a del that failed
-// a nil next ends the wait there
+// waitDelete counts a failed Delete as finished only when the mux closes.
 // RFC 7296 section 2.4: "In this case, an IKE endpoint SHOULD send a Delete payload indicating that it has closed the IKE SA unless the other endpoint is no longer responding."
-// a Delete waits behind the request outstanding, and one that next reports, with a send left and fewer than 5 sends, shows nothing of the peer yet
-// so the wait goes on past the grace to that send and deleteAnswerMargin more, for its answer and the Delete's, where both fit in deleteWaitCap
-// a send that comes later could bring nothing inside the cap, and one past its fifth send has gone unanswered 5 times, so the close then ends at the grace without its Delete
-func waitDelete(del func() error, closed <-chan struct{}, next func(until time.Time) (time.Time, bool)) {
+// An outstanding request can hold the window until a retry or the end of
+// another Delete. Only the wait past the grace can be cut short, even while
+// the caller is still waiting for the schedule.
+func waitDelete(del func() error, closed <-chan struct{}, next func(until time.Time) (time.Time, bool), cut <-chan struct{}) {
 	done := make(chan struct{})
 	timer := time.NewTimer(deleteGrace)
 	defer timer.Stop()
@@ -540,15 +545,38 @@ func waitDelete(del func() error, closed <-chan struct{}, next func(until time.T
 		return
 	}
 	capped := time.Now().Add(deleteWaitCap)
-	at, ok := next(capped)
-	if !ok || at.Add(deleteAnswerMargin).After(capped) {
+	timer.Reset(time.Until(capped))
+	// The reader can still be waiting for nextSendMu when the Delete finishes,
+	// the wait is cut or the cap expires. NextScheduledSend uses no mux and
+	// the buffered reply needs no receiver.
+	type send struct {
+		at time.Time
+		ok bool
+	}
+	asked := make(chan send, 1)
+	go func() {
+		at, ok := next(capped)
+		asked <- send{at, ok}
+	}()
+	var sent send
+	select {
+	case sent = <-asked:
+	case <-done:
+		return
+	case <-timer.C:
+		return
+	case <-cut:
 		return
 	}
-	// a send Run makes late leaves its answer the margin as well
-	timer.Reset(min(max(time.Until(at), 0)+deleteAnswerMargin, time.Until(capped)))
+	if !sent.ok || sent.at.Add(deleteAnswerMargin).After(capped) {
+		return
+	}
+	// A late send still gets its answer margin up to the cap.
+	timer.Reset(min(max(time.Until(sent.at), 0)+deleteAnswerMargin, time.Until(capped)))
 	select {
 	case <-done:
 	case <-timer.C:
+	case <-cut:
 	}
 }
 
@@ -869,11 +897,14 @@ func (s *sessionSet) closeAll() []string {
 	return paths
 }
 
-// hurry has closeAll wait the grace alone from here on
+// hurry has closeAll wait the grace alone from here on, and ends the longer wait of each leave already under way
 func (s *sessionSet) hurry() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.hurried = true
+	if !s.hurried {
+		s.hurried = true
+		close(s.hurrying)
+	}
 }
 
 // open lets sessions into the set again after closeAll shut it, which up does before it starts anything that adopts one

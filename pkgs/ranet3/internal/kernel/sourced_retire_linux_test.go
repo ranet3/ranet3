@@ -62,8 +62,8 @@ func TestSourcedFilterRetiresRemovedDestinationAfterItsRulesReadBackGone(t *test
 	if !slices.Contains(sourcedFilterSpecs(t), removedPair) {
 		t.Fatal("the removed destination lost its lines while its refusal stood")
 	}
-	if err := lab.p.retireSourcedStanding(r); err != nil {
-		t.Fatal(err)
+	if kept, err := lab.p.retireSourcedStanding(r); err != nil || kept {
+		t.Fatalf("the retirement with no guard says a guard keeps refusals %t, and failed with %v", kept, err)
 	}
 	rules, err := lab.p.SourcedRules()
 	if err != nil {
@@ -83,8 +83,8 @@ func TestSourcedFilterKeepsRemovedDestinationWhileItsGuardStands(t *testing.T) {
 	if err := lab.p.AddRule(guard); err != nil {
 		t.Fatal(err)
 	}
-	if err := lab.p.retireSourcedStanding(r); err != nil {
-		t.Fatal(err)
+	if kept, err := lab.p.retireSourcedStanding(r); err != nil || !kept {
+		t.Fatalf("the retirement beside the guard says a guard keeps refusals %t, and failed with %v", kept, err)
 	}
 	if !slices.Contains(sourcedFilterSpecs(t), removedPair) {
 		t.Error("the removed destination lost its lines while its guard stood")

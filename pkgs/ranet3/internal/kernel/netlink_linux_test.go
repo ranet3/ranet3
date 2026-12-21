@@ -290,7 +290,7 @@ func TestNetlinkReloadRenumbersTheTunAndMovesTheRules(t *testing.T) {
 	plat := r.plat.(*netlinkPlatform)
 	step := func(next Table, overlay []schema.Prefix) {
 		t.Helper()
-		if err := r.SetTable(next, overlay, nil); err != nil {
+		if err := r.setTable(next, overlay, nil); err != nil {
 			t.Fatalf("the reload was refused: %v", err)
 		}
 		if !r.adopt() {

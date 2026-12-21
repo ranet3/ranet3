@@ -194,7 +194,7 @@ func TestDarwinRouteOfABareFamilyIsSkipped(t *testing.T) {
 // it taken before the next pass
 func modeReload(t *testing.T, rig *coverRig, next Table) {
 	t.Helper()
-	if err := rig.reconcile.SetTable(next, coverRigOverlay, nil); err != nil {
+	if err := rig.reconcile.setTable(next, coverRigOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !rig.reconcile.adopt() {

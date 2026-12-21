@@ -126,7 +126,7 @@ func reassign(t *testing.T, reconciler *Reconciler, addresses ...netip.Prefix) {
 	t.Helper()
 	next := reconciler.Table()
 	next.Addresses = prefixes(addresses...)
-	if err := reconciler.SetTable(next, reconciler.rt.Overlay, nil); err != nil {
+	if err := reconciler.setTable(next, reconciler.rt.Overlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !reconciler.adopt() {

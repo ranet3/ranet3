@@ -44,7 +44,7 @@ func TestReconcilerOfCountsTheDownAndDropsItForTheOperatorsStop(t *testing.T) {
 	}
 	r := ReconcilerOf(routes)
 	// a down's stop, before the first pass
-	r.Enable(false)
+	r.Enable(context.Background(), false)
 	ctx, cancel := context.WithCancel(context.Background())
 	runner := netnstest.JoinThread(t, ns.Path)
 	done := make(chan struct{})
@@ -64,7 +64,7 @@ func TestReconcilerOfCountsTheDownAndDropsItForTheOperatorsStop(t *testing.T) {
 		t.Fatal("ReconcilerOf left DropHold unset, so no operator's stop takes the down set")
 	}
 	r.DropHold()
-	r.Enable(false)
+	r.Enable(context.Background(), false)
 	waitFor(t, convergeBudget, "the operator's stop after DropHold to leave the reconciler's own record counting 0 overlay prefixes", settled(0))
 	if got := r.Status().Held; got != 0 {
 		t.Errorf("the operator's stop's status counts %d overlay prefixes refused, want 0", got)
