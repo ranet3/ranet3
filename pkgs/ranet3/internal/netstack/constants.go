@@ -154,6 +154,13 @@ const (
 	maxTraceClients = 64
 )
 
+const (
+	// demandSlots is the most destinations that can enter the queue of demands for one second its callers read
+	demandSlots = 1024
+	// demandQueue is how many destinations can wait for that queue's reader
+	demandQueue = 64
+)
+
 // linePad is the padding on each side of the ICMP limit's cap and the tracer, and after each of the limit's shards, 128 bytes less the 8 bytes a word is aligned to
 // 128 bytes are a cache line of Apple's M-series and the pair of 64-byte lines Intel's adjacent-line prefetcher fetches together
 // so none shares a line with another field on any target, wherever the allocator puts the Mesh, since every draw reads the cap and writes its shard
