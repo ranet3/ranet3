@@ -24,7 +24,7 @@ const (
 
 	// demandLife is how long a demand counts, for a change of the network and for an ask that waits
 	demandLife = time.Minute
-	// changeInterval is the least time between two attempts network changes start past the delay
+	// changeInterval is the least time between two attempts changes of the network start, which they do regardless of the delay after a failure
 	changeInterval = 10 * time.Second
 )
 
