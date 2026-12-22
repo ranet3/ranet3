@@ -73,8 +73,10 @@ func (d *direct) begin(ctx context.Context) {
 	usable, set := sync.OnceValue(func() bool { return d.host().Usable() }), d.client.sessions
 	set.mu.Lock()
 	defer set.mu.Unlock()
+	x := d.client.index()
 	next := d.table.Ask(d.now(), func(node identity.Identity) bool {
-		return !set.shut && !set.configured(node) && set.live[directPath(node, d.self())] == nil && usable()
+		// a change of the network asks for a demand that an older document allowed
+		return !set.shut && !set.configured(node) && set.live[directPath(node, d.self())] == nil && d.proves(x, node) && usable()
 	})
 	if next == nil {
 		return
@@ -121,7 +123,7 @@ func (d *direct) ask(ctx, attempt context.Context, a *directAttempt) {
 		return
 	}
 	set.mu.Lock()
-	a.exchange = exchange
+	a.exchange, a.local, a.remote = exchange, nil, nil
 	set.mu.Unlock()
 	d.working.Go(func() { d.await(ctx, attempt, a) })
 	pair, key, err := d.learn(exchanging, a)
@@ -131,8 +133,11 @@ func (d *direct) ask(ctx, attempt context.Context, a *directAttempt) {
 	}
 	dialing, done := context.WithTimeout(attempt, linkDial)
 	defer done()
-	sess, err := ike.InitiateContext(dialing, d.dialing(a, d.client.hub, local, remote, pair, &key))
+	cfg := d.dialing(a, d.client.hub, local, remote, pair, &key)
+	cfg.SourceHeld = func() bool { return d.sourceHeld(a) }
+	sess, err := ike.InitiateContext(dialing, cfg)
 	if err != nil {
+		d.refused(a, err)
 		slog.Debug("a dial on the link led to no session", "peer", a.Node, "err", err)
 		return
 	}
