@@ -28,6 +28,8 @@ type Peer struct {
 	mtu atomic.Int64
 	// sent is set once the sender hands the transport a data packet, and TakeSent clears it
 	sent atomic.Bool
+	// payload is set right after sent, and TakePayload clears it, so a reader of one takes nothing from the reader of the other
+	payload atomic.Bool
 	// apart says the transmit under way is of a turn whose packets share no message over reads, for JoinsReads
 	apart bool
 
@@ -124,6 +126,9 @@ func (p *Peer) JoinsReads() bool { return !p.apart }
 
 // TakeSent reports whether the sender handed the transport a data packet since the last call
 func (p *Peer) TakeSent() bool { return p.sent.Swap(false) }
+
+// TakePayload reports what TakeSent does since its own last call
+func (p *Peer) TakePayload() bool { return p.payload.Swap(false) }
 
 // Close stops the peer's ordered sender
 func (p *Peer) Close() {
@@ -768,6 +773,9 @@ func (p *Peer) senderLoop() {
 		}
 		if data && !p.sent.Load() {
 			p.sent.Store(true)
+		}
+		if data && !p.payload.Load() {
+			p.payload.Store(true)
 		}
 		for _, b := range ready {
 			lost := len(b.raw) - b.shed
