@@ -133,7 +133,7 @@ def workload(args, platform="namespace"):
     if args.case != "tcp":
         load = cpus["load"] if platform == "pair" else load_cpus(cpus["load"])[0]
         procs = int(os.environ.get("GOMAXPROCS", len(load)))
-        require(procs > 0, "invalid GOMAXPROCS")
+        require(0 < procs <= len(load), "GOMAXPROCS needs a sender CPU for each worker")
     return dict(case=args.case, platform=platform, diagnostic=args.diagnostic,
                 placement=cpus, gomaxprocs=procs, mtu=MTU, rate=args.pps,
                 seconds=args.duration, overload=args.overload, streams=args.streams, replay=args.replay_window,
@@ -471,8 +471,10 @@ def suite(work, daemon, collect, save=None):
                 values = {}
                 if kind == "overload":
                     check_overload(point)
-                    sent = point["total"]["sent"]
-                    trial(sent / seconds, seconds, "overload-control", "plain", sent)
+                    # A sender writes faster into a tunnel that drops than into the plain path, which only has to carry
+                    # what the tunnel delivered.
+                    delivered = point["total"]["unique"]
+                    trial(delivered / seconds, seconds, "overload-control", "plain", delivered)
                     # The probe can lose every reply here.
                     values = {"overload_pps": point["delivered_pps"], "overload_peer_ns": point["cpu_ns_per_packet"]["peer"]}
                 if kind == "fixed":

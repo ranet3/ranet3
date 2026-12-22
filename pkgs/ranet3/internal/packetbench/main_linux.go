@@ -117,7 +117,30 @@ func cpu() (int64, error) {
 	return r.Utime.Nano() + r.Stime.Nano(), err
 }
 
+// senderCPUs gives each worker a CPU of its own, since two that spin on one CPU take turns of a scheduler tick or more
+func senderCPUs(workers int) ([]int, error) {
+	var allowed unix.CPUSet
+	if err := unix.SchedGetaffinity(0, &allowed); err != nil {
+		return nil, err
+	}
+	if n := allowed.Count(); n < workers {
+		return nil, fmt.Errorf("%d sender threads need a CPU each, %d available", workers, n)
+	}
+	var cpus []int
+	for cpu := 0; len(cpus) < workers; cpu++ {
+		if allowed.IsSet(cpu) {
+			cpus = append(cpus, cpu)
+		}
+	}
+	return cpus, nil
+}
+
 func (l load) send(in *json.Decoder, out *json.Encoder) error {
+	workers := min(flows, runtime.GOMAXPROCS(0))
+	cpus, err := senderCPUs(workers)
+	if err != nil {
+		return err
+	}
 	payload := l.Size - 48
 	var all []*net.UDPConn
 	var sockets [flows][]*net.UDPConn
@@ -149,13 +172,20 @@ func (l load) send(in *json.Decoder, out *json.Encoder) error {
 	}
 	var group sync.WaitGroup
 	var failures [flows]error
-	workers := min(flows, runtime.GOMAXPROCS(0))
 	length := time.Duration(l.Seconds) * time.Second
 	end := start.Add(length)
 	var pacing [flows]schedule
 	for w := range workers {
 		pacing[w] = schedule{overload: l.Overload, last: start}
 		group.Go(func() {
+			// never unlocked, so the bound thread ends with the worker
+			runtime.LockOSThread()
+			var own unix.CPUSet
+			own.Set(cpus[w])
+			if err := unix.SchedSetaffinity(0, &own); err != nil {
+				failures[w] = err
+				return
+			}
 			buf := make([]byte, payload*l.Segments)
 			for k := w; k < l.Packets; k += flows * l.Segments {
 				for i := w; i < flows; i += workers {

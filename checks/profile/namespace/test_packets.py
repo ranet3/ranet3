@@ -197,6 +197,21 @@ class Arguments(unittest.TestCase):
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     results.workload(args)
 
+    def test_sender_cpus(self):
+        parser = argparse.ArgumentParser()
+        compare.arguments(parser)
+        args = parser.parse_args(["unused", "--packets", __file__])
+        args.case = "direct"
+        with patch.object(os, "sched_getaffinity", return_value=set(range(16)), create=True):
+            for platform, cpus in (("namespace", 2), ("pair", 4)):
+                for procs in (1, cpus):
+                    with patch.dict(os.environ, GOMAXPROCS=str(procs)):
+                        self.assertEqual(results.workload(args, platform)["gomaxprocs"], procs)
+                for procs in (0, cpus + 1):
+                    with self.subTest(platform=platform, procs=procs), patch.dict(os.environ, GOMAXPROCS=str(procs)), \
+                            self.assertRaisesRegex(ValueError, "GOMAXPROCS"):
+                        results.workload(args, platform)
+
     def test_pair_coverage(self):
         def covered(total, segments):
             return len({(seq // segments * 8 + flow) % 64 for flow in range(8)
@@ -657,8 +672,47 @@ class Sweep(unittest.TestCase):
                         results.suite(dict(WORK, case="sweep"), BINARY, collect)
                 else:
                     rates = results.suite(dict(WORK, case="sweep"), BINARY, collect)
-                    self.assertEqual(controls, [(2047.5, 2, 4095)] * 4)
+                    self.assertEqual(controls, [(2046.5, 2, 4093)] * 4)
                     self.assertEqual(rates["64/1/overload_pps"], 2046.5)
+
+    def test_plain_bottleneck(self):
+        # The sender writes 4096 packets into the tunnel in two seconds, and 3072 of them arrive.
+        for carried, limit, message in ((3072, None, None), (3071, "receiver", "plain path limited"),
+                                        (3071, "generator", "generator missed the requested rate")):
+            ids, saved = itertools.count(), []
+
+            def collect(expected):
+                p = trial(expected, next(ids))
+                flows = p["receiver"]["flows"]
+                excess = max(0, expected["packets"] - carried * expected["seconds"] // 2)
+                if expected["kind"] == "overload":
+                    for flow in flows:
+                        flow.update(unique=384, lost=128)
+                    p["after"]["client"]["counters"]["tun.tx.dropped"] = 1024
+                elif expected["kind"] == "search" and expected["rate"] > 1024:
+                    flows[0].update(unique=flows[0]["sent"] - 1, lost=1)
+                    p["after"]["client"]["counters"]["tun.tx.dropped"] = 1
+                elif expected["path"] == "plain":
+                    for i, flow in enumerate(flows):
+                        missing = (excess + 7 - i) // 8
+                        flow["unique"] -= missing
+                        if limit == "generator":
+                            flow["sent"] -= missing
+                            p["sender"]["sent"][i] -= missing
+                            p["sender"]["sent_in_window"] -= missing
+                        else:
+                            flow["lost"] = missing
+                            p["receiver"]["socket_after"] += missing
+                return p
+
+            with self.subTest(carried=carried, limit=limit):
+                if message:
+                    with self.assertRaisesRegex(Inconclusive, message):
+                        results.suite(dict(WORK, case="sweep"), BINARY, collect, saved.append)
+                    self.assertEqual(saved[-1]["kind"], "overload-control")
+                else:
+                    rates = results.suite(dict(WORK, case="sweep"), BINARY, collect, saved.append)
+                    self.assertEqual([rates[f"{size}/{n}/overload_pps"] for size in (64, 1400) for n in (1, 32)], [1536] * 4)
 
     def test_exact_cost(self):
         def cost(cpu):

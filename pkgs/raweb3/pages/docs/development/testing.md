@@ -863,10 +863,13 @@ pairs and need at least 1800 packets in a trial to reach each of them.
 
 Give `--load-affinity` at least two CPUs for namespace packet cases. The sender
 runs on the first half of the sorted list, the receiver on the rest. The harness
-records both workers' `GOMAXPROCS`, which defaults to the sender's CPU count. It
-reads each daemon's process CPU clock in nanoseconds across all threads. Two
-busy senders on two CPUs have little scheduling margin. A stall can exceed the
-lag bound even at a low requested rate. A separate four-worker run cannot
+records both workers' `GOMAXPROCS`, which defaults to the sender's CPU count.
+Each sender thread is bound to a CPU of its own. The harness refuses a larger
+`GOMAXPROCS` before the start, and `packetbench` ends with an error when it may
+use fewer CPUs than it has sender threads. The receiver is not bound. The
+harness reads each daemon's process CPU clock in nanoseconds across all threads.
+Two busy senders on two CPUs have little scheduling margin. A stall can exceed
+the lag bound even at a low requested rate. A separate four-worker run cannot
 establish that the two-worker layout holds the same rate.
 
 Each packet case compares plain and tunneled traffic at 64 and 1400 bytes with 1
@@ -890,10 +893,17 @@ Waiting until a write is due is no lag. Lag counts from the due time, or from
 the sender's last write if that came later, and at the end of the window always
 from the last write. More than 10 ms makes the point inconclusive. The achieved
 offered rate must exceed the delivered rate, with loss and a corresponding
-discard on the daemon path. Card or load socket drops invalidate the point. A
-plain control must deliver the same packet count over the same duration without
-loss or a shortfall. The control uses the count directly, including when the
-achieved rate is fractional.
+discard on the daemon path. Card or load socket drops invalidate the point.
+
+A plain control must then deliver as many packets as the tunnel delivered, over
+the same duration and without loss or a shortfall. Otherwise the sweep ends
+in 3. The control backs one claim: the generator, the link and the receiver
+carry at least that much, so they do not set the tunnel's delivery rate, and the
+loss counted on the daemon path is the tunnel's. It does not show that the plain
+path carries every packet the sender wrote into the tunnel, since a sender can
+write faster into a tunnel that drops than into the plain path. So the rate
+offered at overload and the share lost there are no result, only the rate
+delivered.
 
 A sweep steps down after a search or confirmation point with excessive lag or
 unsent packets. It retains the loss and drop counts for that point. Only loss or

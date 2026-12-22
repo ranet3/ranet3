@@ -9,12 +9,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
 	"runtime"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -203,12 +209,73 @@ func inject(t *testing.T, flow int, run uint32, length, count int) {
 	}
 }
 
+// boundThreads returns the threads of this process that are bound to one CPU, each with its CPU
+func boundThreads(t *testing.T) map[int]int {
+	t.Helper()
+	threads, err := os.ReadDir("/proc/self/task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := map[int]int{}
+	for _, thread := range threads {
+		id, err := strconv.Atoi(thread.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var set unix.CPUSet
+		if err := unix.SchedGetaffinity(id, &set); err != nil && !errors.Is(err, unix.ESRCH) {
+			t.Fatal(err)
+		}
+		if set.Count() != 1 {
+			continue
+		}
+		cpu := 0
+		for !set.IsSet(cpu) {
+			cpu++
+		}
+		bound[id] = cpu
+	}
+	return bound
+}
+
+func TestSenderCPUs(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(2))
+	a := netip.IPv6Loopback()
+	l := load{Run: 9, Packets: 64, Seconds: 1, Size: 64, Segments: 1, Pairs: []pair{{From: a, To: a}}}
+	refused := make(chan error)
+	go func() {
+		// the goroutine ends with its lock, and the narrowed thread with it
+		runtime.LockOSThread()
+		cpus, err := senderCPUs(1)
+		if err == nil {
+			var one unix.CPUSet
+			one.Set(cpus[0])
+			err = unix.SchedSetaffinity(0, &one)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+		if again, err := senderCPUs(1); err != nil || !slices.Equal(again, cpus) {
+			t.Errorf("one thread on %v: got %v, %v", cpus, again, err)
+		}
+		refused <- l.send(json.NewDecoder(strings.NewReader("")), json.NewEncoder(io.Discard))
+	}()
+	const want = "2 sender threads need a CPU each, 1 available"
+	if err := <-refused; err == nil || err.Error() != want {
+		t.Errorf("sent with %v, want %s", err, want)
+	}
+}
+
 func TestLoopback(t *testing.T) {
 	// the kernel gives a socket at most twice the buffer it asks for, so these never fit
 	const length = 60000
 	const foreign = 2*bufferSize/length + 1
 	// fewer workers than flows, as the harness runs them
-	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(2))
+	const workers = 2
+	if runtime.NumCPU() < workers {
+		t.Skip("each worker needs a CPU")
+	}
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(workers))
 	a := netip.IPv6Loopback()
 	for _, l := range []load{
 		{Packets: 4001, Size: 1400, Segments: maxSegments},
@@ -222,9 +289,33 @@ func TestLoopback(t *testing.T) {
 			start := time.Now().Add(startDelay).UnixNano()
 			var tx result
 			var rx arrivals
-			if err := errors.Join(receiver.in.Encode(start), sender.in.Encode(start), sender.out.Decode(&tx), <-sender.done,
+			if err := errors.Join(receiver.in.Encode(start), sender.in.Encode(start)); err != nil {
+				t.Fatal(err)
+			}
+			cpus := map[int]bool{}
+			for len(cpus) < workers && time.Now().UnixNano() < start {
+				for _, cpu := range boundThreads(t) {
+					cpus[cpu] = true
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if len(cpus) != workers {
+				t.Errorf("%d workers send on CPUs %v", workers, cpus)
+			}
+			if err := errors.Join(sender.out.Decode(&tx), <-sender.done,
 				receiver.in.Encode(tx.Sent), receiver.out.Decode(&rx), <-receiver.done); err != nil {
 				t.Fatal(err)
+			}
+			// the runtime never ends the main thread, and the others go shortly after their workers
+			for deadline := time.Now().Add(startDelay); ; time.Sleep(time.Millisecond) {
+				left := boundThreads(t)
+				if delete(left, os.Getpid()); len(left) == 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Errorf("threads %v outlive their workers", left)
+					break
+				}
 			}
 			var sent, unique, lost uint64
 			for i, flow := range rx.Flows {
