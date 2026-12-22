@@ -4,6 +4,7 @@
 package ike
 
 import (
+	"cmp"
 	"crypto/ed25519"
 	"crypto/mldsa"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/trust"
 )
 
@@ -43,6 +45,47 @@ func validSigners(keys []trust.DeviceSigner) error {
 		}
 	}
 	return nil
+}
+
+// Authority calls use with the keys this node may sign under toward peer and the keys that may authenticate peer, both as they are now, and returns its error
+// it lets neither change before use returned, and leaves both slices as they are after that
+type Authority func(peer identity.Identity, use func(local []trust.DeviceSigner, remote []trust.DeviceVerifier) error) error
+
+// errAuthorityUnused ends a handshake that an Authority gave neither keys nor an error
+var errAuthorityUnused = errors.New("ike: no keys were read for the AUTH")
+
+// with is a itself, whose nil error counts only where use ran and returned nil as well, and a nil Authority uses local and remote
+func (a Authority) with(peer identity.Identity, local []trust.DeviceSigner, remote []trust.DeviceVerifier, use func([]trust.DeviceSigner, []trust.DeviceVerifier) error) error {
+	if a == nil {
+		return use(local, remote)
+	}
+	used := errAuthorityUnused
+	err := a(peer, func(local []trust.DeviceSigner, remote []trust.DeviceVerifier) error {
+		used = use(local, remote)
+		return used
+	})
+	return cmp.Or(err, used)
+}
+
+// signedAuth is an AUTH payload body, the algorithm it was signed under and the keys of the peer's record the choice was made among, which also judge the peer's AUTH
+type signedAuth struct {
+	body      []byte
+	algorithm trust.DeviceAlgorithm
+	remote    []trust.DeviceVerifier
+}
+
+// sign makes this end's AUTH over octets under the key lists.signer picks, and a holds the keys still from the choice to the signature
+func (a Authority) sign(peer identity.Identity, local []trust.DeviceSigner, remote []trust.DeviceVerifier, lists Suites, announced []trust.DeviceAlgorithm, fragments bool, octets []byte) (signed signedAuth, err error) {
+	err = a.with(peer, local, remote, func(local []trust.DeviceSigner, remote []trust.DeviceVerifier) error {
+		signer, err := lists.signer(local, remote, announced, fragments)
+		if err != nil {
+			return err
+		}
+		body, err := BuildAuth(signer, octets)
+		signed = signedAuth{body: body, algorithm: signer.Algorithm, remote: remote}
+		return err
+	})
+	return signed, err
 }
 
 // algorithmName is how cap.crypto.ike.sig spells algorithm
