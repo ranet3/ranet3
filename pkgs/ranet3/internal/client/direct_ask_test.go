@@ -358,9 +358,8 @@ var directSteps = []directStep{
 const bareSize = 80
 
 const (
-	stepQuestion   = 6
-	stepLinkProved = 13
-	stepDelete     = 14
+	stepQuestion = 6
+	stepDelete   = 14
 )
 
 // is reports whether message is step of the attempt that by began
@@ -403,17 +402,15 @@ func TestLostMessageCostsTimeAlone(t *testing.T) {
 				synctest.Wait()
 				far.left(t)
 				begun := !every || i == stepDelete
-				// the end that answered has a session then that the other one gave up
-				alone := every && i == stepLinkProved
 				if begun {
 					paired(t, near, far)
-				} else if near.directWith(far.id) != nil || (far.directWith(near.id) != nil) != alone {
+				} else if near.directWith(far.id) != nil || far.directWith(near.id) != nil {
 					t.Error("a session is held")
 				}
 				if failed := near.failed(t, far); failed == begun {
 					t.Errorf("the end that asked counts a failure: %t", failed)
 				}
-				if failed := far.failed(t, near); failed != (!begun && i > stepQuestion && !alone) {
+				if failed := far.failed(t, near); failed != (!begun && i > stepQuestion) {
 					t.Errorf("the end that answered counts a failure: %t", failed)
 				}
 			}))

@@ -133,11 +133,20 @@ func (n *directNode) givesUp(t *testing.T, peer *directNode) {
 	t.Fatalf("%s has no attempt with %s", n.id, peer.id)
 }
 
-// left fails the test where anything of an attempt is still there
+// left fails the test where anything of an attempt is still there, or of a session that ended
 func (n *directNode) left(t *testing.T) {
 	t.Helper()
 	n.sessions.mu.Lock()
 	held := len(n.direct.attempts)
+	for _, session := range n.direct.peers {
+		closing := false
+		for live := range n.sessions.closing {
+			closing = closing || live.direct == session
+		}
+		if live := n.sessions.live[session.peer.ID]; !closing && (live == nil || live.direct != session) {
+			t.Errorf("%s still knows the peer of a session that ended", n.id)
+		}
+	}
 	n.sessions.mu.Unlock()
 	if contacts := n.contacts(); held != 0 || contacts != 0 {
 		t.Errorf("%s still holds %d attempts and %d handshakes", n.id, held, contacts)
