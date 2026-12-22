@@ -131,6 +131,10 @@ type ResponderConfig struct {
 	// nil leaves cookie answers uncounted
 	CookieAnswers *atomic.Uint64
 
+	// TaggedRequests counts the tagged IKE_SA_INIT requests Serve answered nothing, and belongs to the caller as CookieAnswers does
+	// nil leaves them uncounted
+	TaggedRequests *atomic.Uint64
+
 	// InitialContact decides whether the IKE_AUTH response carries INITIAL_CONTACT, asked once the Child SA of an authenticated request is selected, with the session and the endpoint IDi names
 	// nil sends none
 	InitialContact func(*Session, identity.Identity) bool
@@ -190,6 +194,8 @@ type Responder struct {
 	afterAdmission func()
 	// beforeReservation is nil outside tests, which pause a reservation split from its decision before it locks
 	beforeReservation func()
+	// openAttempt is nil outside tests, which stand in for the octet of an attempt where their network carries none
+	openAttempt func() error
 	// decodedRequest is nil outside tests, which observe ownership of the opening payloads
 	decodedRequest func(*Message)
 	// createdHalfOpen is nil outside tests, which observe the initial session and key allocations
@@ -276,7 +282,13 @@ func (r *Responder) Serve(ctx context.Context, onSession func(*Session, Accepted
 // a failure before the mux exists is answered statelessly or not at all
 // one after it closes the mux
 // so nothing survives a rejected exchange
-func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed) (_ *Session, _ Accepted, err error) {
+func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed) (*Session, Accepted, error) {
+	return r.answer(ctx, datagram, nil)
+}
+
+// answer is handshake for a request with tag, which an attempt read, or for one whose tag is nil and which has to come without any
+// an attempt's request holds a place of the Budget until answer returns, and comes under neither cookies nor KeyExchange
+func (r *Responder) answer(ctx context.Context, datagram transport.Unclaimed, tag *requestTag) (_ *Session, _ Accepted, err error) {
 	timeout := r.cfg.HandshakeTimeout
 	if timeout <= 0 {
 		timeout = handshakeTimeout
@@ -290,7 +302,7 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	}
 	header, err := decodeHeader(datagram.Raw)
 	if err == nil {
-		if higherVersion(r.cfg.Budget, r.cfg.Hub.SendIKETo, header, datagram.Endpoint) {
+		if higherVersion(r.cfg.Budget, func(raw []byte, to transport.Endpoint) error { return r.sendClear(tag, raw, to) }, header, datagram.Endpoint) {
 			return nil, Accepted{}, fmt.Errorf("ike: unclaimed request at major version %d", header.MajorVersion)
 		}
 		if header.MajorVersion == 2 && header.SPIResponder != 0 && header.ExchangeType != IKE_SA_INIT {
@@ -316,11 +328,17 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	if r.decodedRequest != nil {
 		r.decodedRequest(request)
 	}
+	if tag == nil && tagAt(request) >= 0 {
+		if r.cfg.TaggedRequests != nil {
+			r.cfg.TaggedRequests.Add(1)
+		}
+		return nil, Accepted{}, errTagged
+	}
 	spiI := header.SPIInitiator
 
 	// RFC 7296 section 2.5: "If the critical flag is set and the payload type is unrecognized, the message MUST be rejected and the response to the IKE request containing that payload MUST include a Notify payload UNSUPPORTED_CRITICAL_PAYLOAD, indicating an unsupported critical payload was included."
 	if unsupported, found := firstUnsupportedCritical(request.Payloads); found {
-		r.sendStatelessNotify(datagram, header, N_UNSUPPORTED_CRITICAL_PAYLOAD, []byte{byte(unsupported)})
+		r.sendStatelessNotify(datagram, header, N_UNSUPPORTED_CRITICAL_PAYLOAD, []byte{byte(unsupported)}, tag)
 		return nil, Accepted{}, fmt.Errorf("ike: IKE_SA_INIT request marks payload type %d critical", unsupported)
 	}
 	saPayload, kePayload, noncePayload := request.find(PayloadSA), request.find(PayloadKE), request.find(PayloadNonce)
@@ -337,21 +355,28 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 		return nil, Accepted{}, errInitialTooShort
 	}
 
-	// RFC 7296 section 2.6: "These attacks can be made less effective if a responder uses minimal CPU and commits no state to an SA until it knows the initiator can receive packets at the address from which it claims to be sending them."
-	if required, err := r.admit(request, ni, spiI, datagram.Endpoint); err != nil {
-		return nil, Accepted{}, err
-	} else if required {
-		return nil, Accepted{}, errCookieChallenge
-	}
-
-	source := datagram.Endpoint.AddrPort().Addr()
-	defer func() {
-		if err != nil {
-			r.leaveHalfOpen(source)
+	if tag != nil {
+		if !r.cfg.Budget.enter(halfOpenLimit) {
+			return nil, Accepted{}, errHalfOpenFull
 		}
-	}()
-	if r.cfg.KeyExchange != nil && !r.cfg.KeyExchange(source) {
-		return nil, Accepted{}, errKeyExchanges
+		defer r.cfg.Budget.leave()
+	} else {
+		// RFC 7296 section 2.6: "These attacks can be made less effective if a responder uses minimal CPU and commits no state to an SA until it knows the initiator can receive packets at the address from which it claims to be sending them."
+		if required, err := r.admit(request, ni, spiI, datagram.Endpoint); err != nil {
+			return nil, Accepted{}, err
+		} else if required {
+			return nil, Accepted{}, errCookieChallenge
+		}
+
+		source := datagram.Endpoint.AddrPort().Addr()
+		defer func() {
+			if err != nil {
+				r.leaveHalfOpen(source)
+			}
+		}()
+		if r.cfg.KeyExchange != nil && !r.cfg.KeyExchange(source) {
+			return nil, Accepted{}, errKeyExchanges
+		}
 	}
 
 	supportsIdentity, err := supportsSignatureHash(request.Payloads, HashIdentity)
@@ -362,7 +387,7 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 		// RFC 7296 section 3.10.1 on AUTHENTICATION_FAILED: "Sent in the response to an IKE_AUTH message when, for some reason, the authentication failed."
 		// and on NO_PROPOSAL_CHOSEN: "This can be sent in any case where the offered proposals (including but not limited to SA payload values, USE_TRANSPORT_MODE notify, IPCOMP_SUPPORTED notify) are not acceptable for the responder."
 		// an initiator that advertises no hash this end signs under offers nothing it can accept
-		r.sendStatelessNotify(datagram, header, N_NO_PROPOSAL_CHOSEN, nil)
+		r.sendStatelessNotify(datagram, header, N_NO_PROPOSAL_CHOSEN, nil, tag)
 		return nil, Accepted{}, fmt.Errorf("ike: initiator did not advertise Identity hash support")
 	}
 
@@ -382,16 +407,19 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	if err != nil {
 		if wrongGroup, ok := errors.AsType[*invalidKEError](err); ok {
 			// outside statelessErrors, as COOKIE is
-			_ = r.cfg.Hub.SendIKETo(statelessNotify(header, N_INVALID_KE_PAYLOAD, invalidKENotifyData(wrongGroup.group)), datagram.Endpoint)
+			sent := r.sendClear(tag, statelessNotify(header, N_INVALID_KE_PAYLOAD, invalidKENotifyData(wrongGroup.group)), datagram.Endpoint)
+			if errors.Is(sent, transport.ErrSourceRefused) {
+				return nil, Accepted{}, sent
+			}
 			return nil, Accepted{}, err
 		}
-		r.sendStatelessNotify(datagram, header, N_NO_PROPOSAL_CHOSEN, nil)
+		r.sendStatelessNotify(datagram, header, N_NO_PROPOSAL_CHOSEN, nil, tag)
 		return nil, Accepted{}, err
 	}
 
 	// RFC 7296 section 2.10: a nonce "MUST be at least half the key size of the negotiated pseudorandom function", known once the proposal is chosen
 	if !validNonceFor(ni, suite.PRFID) {
-		r.sendStatelessNotify(datagram, header, N_NO_PROPOSAL_CHOSEN, nil)
+		r.sendStatelessNotify(datagram, header, N_NO_PROPOSAL_CHOSEN, nil, tag)
 		return nil, Accepted{}, fmt.Errorf("ike: initiator nonce length %d is short for the negotiated PRF", len(ni))
 	}
 
@@ -448,9 +476,10 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	if err != nil {
 		return nil, Accepted{}, err
 	}
+	response = tag.answer(response)
 	// read before the response leaves, so the session starts before the peer can decide INITIAL_CONTACT, as StartedAt says
 	started := time.Now()
-	if err := mux.SendIKE(response); err != nil {
+	if err := tag.send(func() error { return mux.SendIKE(response) }); err != nil {
 		return nil, Accepted{}, err
 	}
 
@@ -466,7 +495,7 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	session := newSession(mux, r.cfg.Hub, current, r.cfg.RekeyTiming, r.cfg.Suites, fragments, r.cfg.pathMTU)
 	session.ownIKESPI(reservation)
 	reservation = nil
-	session.started, session.budget, session.sourceHeld = started, r.cfg.Budget, r.cfg.SourceHeld
+	session.started, session.budget, session.sourceHeld, session.attempt = started, r.cfg.Budget, r.cfg.SourceHeld, tag
 	if r.cfg.LinkExchange {
 		session.asLinkExchange()
 	}
@@ -665,6 +694,9 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 		s.stateMu.Lock()
 		buildErr = ctx.keep(ctx.authMID, &got.opened, sent)
 		s.stateMu.Unlock()
+		if buildErr == nil {
+			buildErr = s.endsAttempt()
+		}
 		if buildErr != nil {
 			return Accepted{}, false, buildErr
 		}
@@ -700,6 +732,9 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 	s.stateMu.Lock()
 	err = ctx.keep(ctx.authMID, &got.opened, sent)
 	s.stateMu.Unlock()
+	if err == nil {
+		err = s.endsAttempt()
+	}
 	if err != nil {
 		return Accepted{}, false, err
 	}
@@ -709,6 +744,16 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 	_, s.initialContact = findNotify(inner, N_INITIAL_CONTACT)
 	s.noteAnnounced(inner)
 	return Accepted{Peer: peerID, Local: localID, Key: peerKey}, true, nil
+}
+
+// endsAttempt asks right before the answer with this end's AUTH whether the attempt of s still runs, whatever a hook ahead of it waited for, and no AUTH leaves for an error
+// for nil its end holds back nothing any more, since from that answer on the peer may hold the IKE SA and this end keeps it as well
+func (s *Session) endsAttempt() error {
+	if err := s.attempt.over(); err != nil {
+		return err
+	}
+	s.attempt = nil
+	return nil
 }
 
 // authRequest is a request of the handshake that decrypted under the half-open SA's keys, an IKE_INTERMEDIATE or the first IKE_AUTH, and where its last datagram came from
@@ -749,7 +794,7 @@ func (s *Session) awaitAuthRequest(saInitRequest, saInitResponse []byte, announc
 			return nil, intAuth{}, fmt.Errorf("ike: waiting for IKE_AUTH: %w", err)
 		}
 		header, err := decodeHeader(raw)
-		if err == nil && higherVersion(s.budget, s.mux.SendIKETo, header, source) {
+		if err == nil && higherVersion(s.budget, s.sendIKETo, header, source) {
 			continue
 		}
 		if err != nil || header.MajorVersion != 2 || header.Length != uint32(len(raw)) ||
@@ -931,7 +976,7 @@ func (s *Session) answerInitRepeat(c *repeatCredits, request, response []byte, a
 	if !c.draw(from, s.moved(source), source, 1, len(response)-announced) {
 		return false, nil
 	}
-	if err := s.mux.SendIKETo(response, source); err != nil && !s.moved(source) {
+	if err := s.sendIKETo(response, source); err != nil && !s.moved(source) {
 		return true, err
 	}
 	return true, nil
@@ -1039,7 +1084,7 @@ var errStray = errors.New("ike: unclaimed message of an IKE SA this node does no
 var errCookieChallenge = errors.New("ike: cookie required")
 
 // noteHandshakeFailure reports a handshake that failed at warn, since it is the whole responder side of a peer that cannot connect, and rate limited, since anyone who can reach the port can drive it
-// an answer naming the group to use and a cookie challenge are steps of the negotiation, and a message of an IKE SA this node does not hold or from a source it answers nothing is no handshake, so none spends the source's report
+// an answer naming the group to use and a cookie challenge are steps of the negotiation, and a message of an IKE SA this node does not hold, from a source it answers nothing or of an attempt that is over is no handshake here, so none spends the source's report
 func (r *Responder) noteHandshakeFailure(endpoint transport.Endpoint, err error) {
 	if errors.Is(err, context.Canceled) {
 		return
@@ -1052,7 +1097,7 @@ func (r *Responder) noteHandshakeFailure(endpoint transport.Endpoint, err error)
 		slog.Debug("ike responder required a cookie", "peer", endpoint, "err", err)
 		return
 	}
-	if errors.Is(err, errStray) || errors.Is(err, errUnansweredSource) {
+	if errors.Is(err, errStray) || errors.Is(err, errUnansweredSource) || errors.Is(err, errTagged) {
 		slog.Debug("ike responder dropped a stray datagram", "peer", endpoint, "err", err)
 		return
 	}
@@ -1397,10 +1442,17 @@ func cookieValue(secret [cookieSecretLen]byte, version uint8, ni []byte, spiI ui
 
 // sendStatelessNotify answers an IKE_SA_INIT request we will not carry
 // forward, whose zero responder SPI the answer keeps since no SA was created.
-func (r *Responder) sendStatelessNotify(datagram transport.Unclaimed, request *Header, notify NotifyType, data []byte) {
-	if r.cfg.Budget.takeError() {
-		_ = r.cfg.Hub.SendIKETo(statelessNotify(request, notify, data), datagram.Endpoint)
+// one to a tagged request ends its attempt, so it needs no limit
+func (r *Responder) sendStatelessNotify(datagram transport.Unclaimed, request *Header, notify NotifyType, data []byte, tag *requestTag) {
+	if tag != nil || r.cfg.Budget.takeError() {
+		_ = r.sendClear(tag, statelessNotify(request, notify, data), datagram.Endpoint)
 	}
+}
+
+// sendClear sends raw, an answer in clear and from no IKE SA to a request with tag, which it tags, or to one without
+func (r *Responder) sendClear(tag *requestTag, raw []byte, to transport.Endpoint) error {
+	raw = tag.answer(raw)
+	return tag.send(func() error { return r.cfg.Hub.SendIKETo(raw, to) })
 }
 
 // selectIKEProposal answers an IKE_SA_INIT offer from lists

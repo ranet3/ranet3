@@ -72,26 +72,34 @@ func TestAuthorityLeavesASharedKeyUnused(t *testing.T) {
 	}
 }
 
-// a key stops counting between the IKE_SA_INIT and the AUTH it would sign or judge, since another record holds it now, and no AUTH leaves
-func TestKeyThatStopsCountingSignsAndJudgesNothing(t *testing.T) {
+// documentChange is a change of the documents at the two ends between the IKE_SA_INIT and the AUTH a key would sign or judge
+type documentChange struct {
+	name string
+	// near and far hold the keys of each end as the handshake starts
+	near, far []trust.DeviceSigner
+	change    func(dial, answer *document)
+	// sent is how many IKE_AUTH requests leave
+	sent int32
+}
+
+// documentChanges has a key stop counting at each end, since another record holds it now
+func documentChanges(t *testing.T) []documentChange {
 	near := []trust.DeviceSigner{fixedKey(t, trust.Ed25519, 1), fixedKey(t, trust.MLDSA87, 2)}
 	far := []trust.DeviceSigner{fixedKey(t, trust.Ed25519, 3), fixedKey(t, trust.MLDSA87, 4)}
 	another := fixedKey(t, trust.Ed25519, 5)
-	for _, test := range []struct {
-		name string
-		// near and far hold the keys of each end as the handshake starts
-		near, far []trust.DeviceSigner
-		change    func(dial, answer *document)
-		// sent is how many IKE_AUTH requests leave
-		sent int32
-	}{
+	return []documentChange{
 		{"the dialing end's own", near[:1], far, func(dial, _ *document) { dial.set(nil, far) }, 0},
 		{"the answering end's at the dialing end", near[:1], far[:1], func(dial, _ *document) { dial.set(near[:1], nil) }, 0},
 		{"the answering end's own", near, far[:1], func(_, answer *document) { answer.set(nil, near) }, 1},
 		{"the one that verified the dialing end", near, far, func(_, answer *document) { answer.set(far, near[1:]) }, 1},
 		{"the one that verified the dialing end, with another of its algorithm", near, far,
 			func(_, answer *document) { answer.set(far, []trust.DeviceSigner{another, near[1]}) }, 1},
-	} {
+	}
+}
+
+// a key that stops counting signs and judges nothing, and no AUTH leaves
+func TestKeyThatStopsCountingSignsAndJudgesNothing(t *testing.T) {
+	for _, test := range documentChanges(t) {
 		t.Run(test.name, bubble.Run(func(t *testing.T) {
 			cfg, h, dial, answer, sent := documentedPair(t, test.near, test.far, sigLists(false, trust.Ed25519, trust.MLDSA87))
 			cfg.RemotePort = relay(t, cfg.RemotePort, func(fromInitiator bool, header *Header, _ []byte) bool {
