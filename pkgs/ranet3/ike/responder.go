@@ -104,6 +104,18 @@ type ResponderConfig struct {
 	// nil records nothing
 	Events Recorder
 
+	// Answers reports whether a message from source that no IKE SA claims, a half-open one among them, draws any answer, asked ahead of all else
+	// nil answers every source
+	Answers func(source netip.Addr) bool
+
+	// KeyExchange reports whether source gets one more key exchange, and counts it, asked for each IKE_SA_INIT request once it has its half-open place
+	// nil bounds them by those places alone
+	KeyExchange func(source netip.Addr) bool
+
+	// Budget bounds this responder together with whoever else has it
+	// nil leaves it its own places and the limits of the process
+	Budget *Budget
+
 	// CookieAnswers belongs to the caller so the total can outlive this responder
 	// nil leaves cookie answers uncounted
 	CookieAnswers *atomic.Uint64
@@ -241,12 +253,15 @@ func (r *Responder) Serve(ctx context.Context, onSession func(*Session, Accepted
 					r.noteHandshakeFailure(datagram.Endpoint, err)
 					return
 				}
+				// the half-open place goes only now, so whatever onSession counts the session under takes over from it without a gap
+				defer r.leaveHalfOpen(datagram.Endpoint.AddrPort().Addr())
 				onSession(session, accepted)
 			})
 		}
 	}
 }
 
+// handshake keeps the half-open place of a session it returns, which the caller gives back
 // a failure before the mux exists is answered statelessly or not at all
 // one after it closes the mux
 // so nothing survives a rejected exchange
@@ -259,9 +274,12 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	if r.cfg.Answers != nil && !r.cfg.Answers(datagram.Endpoint.AddrPort().Addr()) {
+		return nil, Accepted{}, errUnansweredSource
+	}
 	header, err := decodeHeader(datagram.Raw)
 	if err == nil {
-		if higherVersion(r.cfg.Hub.SendIKETo, header, datagram.Endpoint) {
+		if higherVersion(r.cfg.Budget, r.cfg.Hub.SendIKETo, header, datagram.Endpoint) {
 			return nil, Accepted{}, fmt.Errorf("ike: unclaimed request at major version %d", header.MajorVersion)
 		}
 		if header.MajorVersion == 2 && header.SPIResponder != 0 && header.ExchangeType != IKE_SA_INIT {
@@ -316,7 +334,14 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	}
 
 	source := datagram.Endpoint.AddrPort().Addr()
-	defer r.leaveHalfOpen(source)
+	defer func() {
+		if err != nil {
+			r.leaveHalfOpen(source)
+		}
+	}()
+	if r.cfg.KeyExchange != nil && !r.cfg.KeyExchange(source) {
+		return nil, Accepted{}, errKeyExchanges
+	}
 
 	supportsIdentity, err := supportsSignatureHash(request.Payloads, HashIdentity)
 	if err != nil {
@@ -430,7 +455,7 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	session := newSession(mux, r.cfg.Hub, current, r.cfg.RekeyTiming, r.cfg.Suites, fragments, r.cfg.pathMTU)
 	session.ownIKESPI(reservation)
 	reservation = nil
-	session.started = started
+	session.started, session.budget = started, r.cfg.Budget
 	// the request's header carries no responder SPI yet
 	session.nat = natOf(request.Payloads, spiI, 0, arrivedAt(mux, datagram.Endpoint))
 	session.natGen = datagram.Network
@@ -709,7 +734,7 @@ func (s *Session) awaitAuthRequest(saInitRequest, saInitResponse []byte, announc
 			return nil, intAuth{}, fmt.Errorf("ike: waiting for IKE_AUTH: %w", err)
 		}
 		header, err := decodeHeader(raw)
-		if err == nil && higherVersion(s.mux.SendIKETo, header, source) {
+		if err == nil && higherVersion(s.budget, s.mux.SendIKETo, header, source) {
 			continue
 		}
 		if err != nil || header.MajorVersion != 2 || header.Length != uint32(len(raw)) ||
@@ -991,7 +1016,7 @@ var errStray = errors.New("ike: unclaimed message of an IKE SA this node does no
 var errCookieChallenge = errors.New("ike: cookie required")
 
 // noteHandshakeFailure reports a handshake that failed at warn, since it is the whole responder side of a peer that cannot connect, and rate limited, since anyone who can reach the port can drive it
-// an answer naming the group to use and a cookie challenge are steps of the negotiation, and a message of an IKE SA this node does not hold is no handshake, so none spends the source's report
+// an answer naming the group to use and a cookie challenge are steps of the negotiation, and a message of an IKE SA this node does not hold or from a source it answers nothing is no handshake, so none spends the source's report
 func (r *Responder) noteHandshakeFailure(endpoint transport.Endpoint, err error) {
 	if errors.Is(err, context.Canceled) {
 		return
@@ -1004,7 +1029,7 @@ func (r *Responder) noteHandshakeFailure(endpoint transport.Endpoint, err error)
 		slog.Debug("ike responder required a cookie", "peer", endpoint, "err", err)
 		return
 	}
-	if errors.Is(err, errStray) {
+	if errors.Is(err, errStray) || errors.Is(err, errUnansweredSource) {
 		slog.Debug("ike responder dropped a stray datagram", "peer", endpoint, "err", err)
 		return
 	}
@@ -1232,12 +1257,17 @@ func (r *Responder) enterHalfOpen(source netip.Addr) bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.enterHalfOpenLocked(source)
+	limit := halfOpenLimit
+	if r.cfg.Budget != nil {
+		limit -= halfOpenForAttempts
+	}
+	return r.enterHalfOpenLocked(source, limit, halfOpenPerSource)
 }
 
-// enterHalfOpenLocked requires r.mu held
-func (r *Responder) enterHalfOpenLocked(source netip.Addr) bool {
-	if r.halfOpen >= halfOpenLimit || r.halfOpenBySource[source] >= halfOpenPerSource {
+// enterHalfOpenLocked takes a place while fewer than limit are taken, those of the Budget all told, and fewer than perSource by source
+// it requires r.mu held
+func (r *Responder) enterHalfOpenLocked(source netip.Addr, limit, perSource int) bool {
+	if r.halfOpen >= limit || r.halfOpenBySource[source] >= perSource || !r.cfg.Budget.enter(limit) {
 		return false
 	}
 	if r.halfOpenBySource == nil {
@@ -1254,6 +1284,7 @@ func (r *Responder) leaveHalfOpen(source netip.Addr) {
 	// threshold and the cap together and nothing would ever bring it back.
 	if r.halfOpen > 0 {
 		r.halfOpen--
+		r.cfg.Budget.leave()
 	}
 	if r.halfOpenBySource[source] <= 1 {
 		delete(r.halfOpenBySource, source)
@@ -1264,8 +1295,10 @@ func (r *Responder) leaveHalfOpen(source netip.Addr) {
 }
 
 var (
-	errHalfOpenFull    = errors.New("ike: too many half-open SAs")
-	errInitialTooShort = errors.New("ike: IKE_SA_INIT request is shorter than a cookie answer")
+	errHalfOpenFull     = errors.New("ike: too many half-open SAs")
+	errInitialTooShort  = errors.New("ike: IKE_SA_INIT request is shorter than a cookie answer")
+	errUnansweredSource = errors.New("ike: a source this responder answers nothing")
+	errKeyExchanges     = errors.New("ike: too many key exchanges")
 )
 
 // admit reserves a half-open slot or requires a cookie
@@ -1274,9 +1307,6 @@ var (
 func (r *Responder) admit(request *Message, ni []byte, spiI uint64, endpoint transport.Endpoint) (bool, error) {
 	source := endpoint.AddrPort().Addr()
 	r.mu.Lock()
-	// the share one address may hold without a cookie stops an off-path spoofer spending a named peer's whole share while the node is idle
-	pressure := r.halfOpen >= cookieThreshold ||
-		r.halfOpenBySource[source] >= halfOpenPerSourceWithoutCookie
 	// the secret rotates on its age alone, so a node that takes IKE_SA_INITs without reaching pressure still rotates it
 	if time.Since(r.cookieRotated) > cookieLifetime {
 		var next [cookieSecretLen]byte
@@ -1289,9 +1319,8 @@ func (r *Responder) admit(request *Message, ni []byte, spiI uint64, endpoint tra
 		r.cookieVersion++
 		r.cookieRotated = time.Now()
 	}
-	if !pressure {
-		// below the cookie thresholds there is room under both hard caps
-		r.enterHalfOpenLocked(source)
+	// the share one address may hold without a cookie stops an off-path spoofer spending a named peer's whole share while the node is idle
+	if r.enterHalfOpenLocked(source, cookieThreshold, halfOpenPerSourceWithoutCookie) {
 		r.mu.Unlock()
 		if r.afterAdmission != nil {
 			r.afterAdmission()
@@ -1323,7 +1352,7 @@ func (r *Responder) admit(request *Message, ni []byte, spiI uint64, endpoint tra
 			}
 		}
 	}
-	if cookieReplies.take() {
+	if r.cfg.Budget.takeCookie() {
 		if err := r.cfg.Hub.SendIKETo(statelessNotify(&request.Header, N_COOKIE, expected), endpoint); err == nil && r.cfg.CookieAnswers != nil {
 			r.cfg.CookieAnswers.Add(1)
 		}
@@ -1346,7 +1375,7 @@ func cookieValue(secret [cookieSecretLen]byte, version uint8, ni []byte, spiI ui
 // sendStatelessNotify answers an IKE_SA_INIT request we will not carry
 // forward, whose zero responder SPI the answer keeps since no SA was created.
 func (r *Responder) sendStatelessNotify(datagram transport.Unclaimed, request *Header, notify NotifyType, data []byte) {
-	if statelessErrors.take() {
+	if r.cfg.Budget.takeError() {
 		_ = r.cfg.Hub.SendIKETo(statelessNotify(request, notify, data), datagram.Endpoint)
 	}
 }

@@ -59,6 +59,10 @@ type PeerConfig struct {
 	// nil sends none
 	InitialContact func(*Session, identity.Identity) bool
 
+	// Budget bounds the error notifies the session sends in the clear, together with whoever else has it
+	// nil leaves them the limit of the process
+	Budget *Budget
+
 	// pathMTU stands in for the mux's PathMTU, and nil reads the mux
 	pathMTU func() (int, error)
 }
@@ -141,7 +145,9 @@ type trafficProof struct {
 type Session struct {
 	mux *transport.Mux
 	// hub is the hub mux is on, which carries what the session sends on purpose once mux closed
-	hub     *transport.Hub
+	hub *transport.Hub
+	// budget is the Budget of the configuration the session came from
+	budget  *Budget
 	stateMu sync.RWMutex
 	current *ikeContext
 	old     *ikeContext
@@ -955,7 +961,7 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 
 		haveCookie, haveGroup := cookieForGroup, groupRetried
 		refused := false
-		respRaw, respFrom, err = sendRecv(mux, req, func(raw []byte) bool {
+		respRaw, respFrom, err = sendRecv(mux, cfg.Budget, req, func(raw []byte) bool {
 			m, err := DecodeMessage(raw)
 			if err != nil {
 				return false
@@ -1072,6 +1078,7 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	sess.ownIKESPI(reservation)
 	reservation = nil
 	sess.events, sess.local, sess.remote, sess.dialed = cfg.Events, cfg.Local, cfg.Remote, true
+	sess.budget = cfg.Budget
 	sess.nat = natOf(resp.Payloads, spiI, spiR, arrivedAt(mux, respFrom))
 	sess.natGen = network
 	certificates := resp.find(PayloadCERTREQ) != nil
