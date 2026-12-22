@@ -39,7 +39,9 @@ type selectionModel struct {
 	forward     *neighborState
 	forwardCost int
 	starved     map[starveRequest]bool
-	refreshed   []*neighborState
+	// starvedDirect is who else is asked for the sake of the direct links
+	starvedDirect map[starveRequest]bool
+	refreshed     []*neighborState
 }
 
 // chooseSelectable is the cheapest route, or held, which only a route cheaper by more than the margin on both metrics displaces
@@ -82,7 +84,7 @@ func (m *selectionModel) choose(rt *routeTable, feasible []selectable, selected,
 // modelSelection reads the table as it is before the pass and writes nothing to it
 // the neighbors of the test have no Hello history and no round trip, so a live link costs what its neighbor reported
 func modelSelection(rt *routeTable, key routeKey, entry *keyEntry, now time.Time) selectionModel {
-	m := selectionModel{smoothed: make(map[*neighborState]float64), starved: make(map[starveRequest]bool)}
+	m := selectionModel{smoothed: make(map[*neighborState]float64), starved: make(map[starveRequest]bool), starvedDirect: make(map[starveRequest]bool)}
 	for n, route := range entry.routes {
 		m.smoothed[n] = route.smoothed
 		cost := int(n.reportedCost) + int(route.rxMetric)
@@ -101,15 +103,29 @@ func modelSelection(rt *routeTable, key routeKey, entry *keyEntry, now time.Time
 	before := rt.forwarding(entry).neighbor
 	ordinary, forward := m.choose(rt, m.feasible, entry.selected.neighbor, before)
 	m.selected, m.cost, m.forward, m.forwardCost = ordinary.n, ordinary.cost, forward.n, forward.cost
-	if ordinary.n == nil && (entry.selected.neighbor != nil || before != nil && forward.n == nil) {
+	if ordinary.n == nil {
 		for _, n := range m.unfeasible {
 			route := entry.routes[n]
+			advertised := entry.selected.neighbor != nil && n.direct == nil
+			if !advertised && (before == nil || forward.n != nil) {
+				continue
+			}
 			// the reservation of the route that was selected goes with it, so its origin has no distance to ask past
 			source := rt.sources[sourceKey{route: key, routerID: route.routerID}]
 			if source == nil || source.reserved && entry.selected.neighbor != nil && route.routerID == entry.selected.routerID {
 				continue
 			}
-			m.starved[starveRequest{key: key, neighbor: n, routerID: route.routerID, seqno: rt.requestSeqno(key, route.advertised())}] = true
+			request := starveRequest{key: key, neighbor: n, routerID: route.routerID, seqno: rt.requestSeqno(key, route.advertised())}
+			if advertised {
+				m.starved[request] = true
+				continue
+			}
+			// the direct link that carried the packets, or the one to ask over
+			request.link = before
+			if before.direct == nil {
+				request.link = n
+			}
+			m.starvedDirect[request] = true
 		}
 	}
 	carries := []*neighborState{forward.n, ordinary.n}
@@ -268,12 +284,18 @@ func TestSelectionAgreesWithAModelThatJudgesEveryRoute(t *testing.T) {
 					fail(fmt.Sprintf("the unfeasible route of %s, direct %t, chosen were it feasible", n.peer.ID, n.direct != nil), got, want)
 				}
 			}
-			starved := make(map[starveRequest]bool)
-			for _, request := range rt.starved {
-				starved[request] = true
-			}
-			if len(rt.starved) != len(want.starved) || !maps.Equal(starved, want.starved) {
-				fail("the seqno requests", rt.starved, want.starved)
+			for _, asked := range []struct {
+				what string
+				got  []starveRequest
+				want map[starveRequest]bool
+			}{{"the seqno requests", rt.starved, want.starved}, {"the seqno requests for direct links", rt.starvedDirect, want.starvedDirect}} {
+				got := make(map[starveRequest]bool)
+				for _, request := range asked.got {
+					got[request] = true
+				}
+				if len(asked.got) != len(asked.want) || !maps.Equal(got, asked.want) {
+					fail(asked.what, asked.got, asked.want)
+				}
 			}
 			var refresh []refreshRequest
 			for _, n := range want.refreshed {
@@ -308,9 +330,9 @@ func TestSelectionAgreesWithAModelThatJudgesEveryRoute(t *testing.T) {
 			note(behind, has && forward.neighbor == selected.neighbor && slices.ContainsFunc(want.feasible, direct))
 			note(kept, forward.neighbor != nil && forward.neighbor.direct != nil && forward.neighbor == carried.neighbor &&
 				(has && selected.cost < forward.cost || slices.ContainsFunc(want.feasible, func(r selectable) bool { return direct(r) && r.cost < want.forwardCost })))
-			note(alone, before.neighbor == nil && len(want.starved) > 0)
+			note(alone, before.neighbor == nil && len(want.starvedDirect) > 0)
 			note(better, slices.ContainsFunc(want.unfeasible, func(n *neighborState) bool { return n.direct != nil && want.wouldWin(rt, key, entry, n) }))
-			rt.starved, rt.refresh = nil, nil
+			rt.starved, rt.starvedDirect, rt.refresh = nil, nil, nil
 		}
 	})
 	for what, times := range met {

@@ -5,6 +5,7 @@
 package babel
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -85,6 +86,8 @@ type starveRequest struct {
 	seqno    uint16
 	// once is a request the Speaker does not repeat
 	once bool
+	// link is the direct neighbor whose link the request is for, and nil where a node without one would make it too
+	link *neighborState
 }
 
 // refreshRequest is one Route Request the route table wants sent to the neighbor of a selected route
@@ -137,6 +140,8 @@ type routeTable struct {
 	// Both are drained by the Speaker, which owns all transmission.
 	dirty   map[routeKey]struct{}
 	starved []starveRequest
+	// starvedDirect lists the requests a node without a direct link would not make: to a direct neighbor, or to anyone once forwarding alone has starved
+	starvedDirect []starveRequest
 	// refresh collects the route requests of RFC 8966 section 3.8.2.3, at most one per selected key for each update its neighbor sent
 	refresh []refreshRequest
 	// tau is the hysteresis time constant of Appendix A.3. Zero keeps each
@@ -273,8 +278,8 @@ func (rt *routeTable) update(n *neighborState, key routeKey, adv advertisement, 
 		entry.routes[n] = route
 	}
 	direct := n.direct != nil && rt.direct[entry].neighbor == n
-	// Only the ordinary selection can start a retry here. For a direct
-	// route, selectRoute starts retries on loss of all feasible routes.
+	// The first request below is for the ordinary choice. One for a direct
+	// route follows the selection.
 	selected := entry.selected.neighbor == n
 	// The hold of section 3.5.4 starts when the route is retracted, and runs
 	// for the interval of the update it replaces. Reading the retraction's own
@@ -298,15 +303,15 @@ func (rt *routeTable) update(n *neighborState, key routeKey, adv advertisement, 
 	// it, so ask its origin for a sequence number that makes it usable again
 	// rather than waiting for the route to expire.
 	if !feasible && selected {
-		rt.starve(key, n, adv)
+		rt.starve(key, n, adv, nil)
 	}
 	rt.selectRoute(key, entry, now)
 	// Section 3.8.2.2 includes the displaced forwarding incumbent even
 	// when hysteresis would keep it from winning back the route.
 	if !feasible && !selected && (direct || rt.wouldWin(key, entry, n, now)) {
-		rt.starved = append(rt.starved, starveRequest{
-			key: key, neighbor: n, routerID: adv.routerID, seqno: rt.requestSeqno(key, adv), once: true,
-		})
+		// The last route may have been the direct one, and selectRoute asks nobody whose link has run out since the last pass.
+		lost := direct && rt.forwarding(entry).neighbor == nil
+		rt.ask(starveRequest{key: key, neighbor: n, routerID: adv.routerID, seqno: rt.requestSeqno(key, adv), once: !lost, link: n.ifDirect()})
 	}
 }
 
@@ -432,8 +437,9 @@ func (rt *routeTable) setAside(key routeKey, now time.Time) bool {
 
 // restore makes the offers for key, which this node no longer owns, that have
 // not expired its routes and runs selection on them at once, and reports
-// whether it selected one. With none selected, each unfeasible one is asked
-// for a seqno: this node has lost its own route, RFC 8966 section 3.8.2.1.
+// whether it selected one. With no ordinary one selected, each unfeasible one
+// is asked for a seqno: this node has lost its own route, RFC 8966 section
+// 3.8.2.1, and a direct one cannot stand for it.
 func (rt *routeTable) restore(key routeKey, now time.Time) bool {
 	routes := rt.offers[key]
 	delete(rt.offers, key)
@@ -444,15 +450,16 @@ func (rt *routeTable) restore(key routeKey, now time.Time) bool {
 	entry := &keyEntry{routes: routes}
 	rt.entries[key] = entry
 	rt.selectRoute(key, entry, now)
-	if rt.forwarding(entry).neighbor != nil {
+	if entry.selected.neighbor != nil {
 		return true
 	}
+	forwards := rt.forwarding(entry).neighbor != nil
 	for n, route := range routes {
-		if !rt.usable(key, route.advertised(), n) {
-			rt.starve(key, n, route.advertised())
+		if (n.direct == nil || !forwards) && !rt.usable(key, route.advertised(), n) {
+			rt.starve(key, n, route.advertised(), n.ifDirect())
 		}
 	}
-	return false
+	return forwards
 }
 
 // wouldWin reports whether selection would take n's route for key were it
@@ -661,9 +668,13 @@ func (rt *routeTable) selectRoute(key routeKey, entry *keyEntry, now time.Time) 
 		rt.refreshRoute(key, entry, selected.neighbor, now)
 	}
 	// RFC 8966 section 3.8.2.1 asks on starvation, not on every pass while starved
-	if selected.neighbor == nil && (previous.neighbor != nil || before.neighbor != nil && forward.neighbor == nil) {
+	if lost := before.neighbor != nil && forward.neighbor == nil; selected.neighbor == nil && (previous.neighbor != nil || lost) {
 		for _, n := range unfeasible {
-			rt.starve(key, n, entry.routes[n].advertised())
+			if previous.neighbor != nil && n.direct == nil {
+				rt.starve(key, n, entry.routes[n].advertised(), nil)
+			} else if lost {
+				rt.starve(key, n, entry.routes[n].advertised(), cmp.Or(before.neighbor.ifDirect(), n))
+			}
 		}
 	}
 	if anyDirect {
@@ -847,13 +858,19 @@ func (r *routeInfo) smooth(cost uint16, now time.Time, tau time.Duration) {
 // starve asks n's origin for a seqno past the distance the source table holds
 // for it. A route kept from before the table filled, whose origin the table
 // has no distance for, has no seqno to ask past.
-func (rt *routeTable) starve(key routeKey, n *neighborState, adv advertisement) {
+func (rt *routeTable) starve(key routeKey, n *neighborState, adv advertisement, link *neighborState) {
 	if rt.sources[sourceKey{route: key, routerID: adv.routerID}] == nil {
 		return
 	}
-	rt.starved = append(rt.starved, starveRequest{
-		key: key, neighbor: n, routerID: adv.routerID, seqno: rt.requestSeqno(key, adv),
-	})
+	rt.ask(starveRequest{key: key, neighbor: n, routerID: adv.routerID, seqno: rt.requestSeqno(key, adv), link: link})
+}
+
+func (rt *routeTable) ask(request starveRequest) {
+	if request.link != nil {
+		rt.starvedDirect = append(rt.starvedDirect, request)
+	} else {
+		rt.starved = append(rt.starved, request)
+	}
 }
 
 func (rt *routeTable) route(n *neighborState, key routeKey) *routeInfo {

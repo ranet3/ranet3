@@ -197,6 +197,7 @@ type Speaker struct {
 	owners       directOwners
 	detached     map[directPath]directHistory
 	handoff      HandoffStats
+	directAsks   directAsks
 	// A peer replacing its session keeps the same event interval.
 	directLimits map[string]*spacedLog
 	// passes counts what wakeForPacketLocked exists to keep down: one pass is
@@ -208,8 +209,8 @@ type Speaker struct {
 	// retryAt is when a pass that could not send everything it built tries
 	// again. See noteSendRetryLocked.
 	retryAt time.Time
-	// nextStarveRetry is the earliest starveRetries deadline, kept the way the
-	// route table keeps its own: deadlineLocked runs on the receive path, and
+	// nextStarveRetry is the earliest deadline in starveRetries and directAsks,
+	// kept the way the route table keeps its own: deadlineLocked runs on the receive path, and
 	// walking up to maxStarveRetries entries there would hand a neighbor that
 	// walk per packet. Only ever moved earlier between passes, so it can be
 	// early (one pass that finds nothing due) and never late.
@@ -317,6 +318,7 @@ func New(cfg Config, routes Routes, rt Runtime, mesh *netstack.Mesh) (*Speaker, 
 		extra: cfg.Cost.Extra, organization: rt.Organization,
 		mesh: mesh,
 
+		directAsks:     directAsks{asked: make(map[directAsked]map[[8]byte]askedSeqno), retries: make(map[routeKey]directRetries), lost: make(map[string]int)},
 		handoff:        HandoffStats{Signaled: make(map[string]uint64), RoutesRefused: make(map[string]uint64)},
 		neighbors:      make(map[string]*neighborState),
 		originate:      make(map[routeKey]struct{}),
@@ -472,6 +474,7 @@ func (s *Speaker) removePeer(n *neighborState) {
 			delete(s.askedSeqno, index)
 		}
 	}
+	maps.DeleteFunc(s.directAsks.asked, func(asked directAsked, _ map[[8]byte]askedSeqno) bool { return asked.neighbor == n })
 	now, clock := s.clock.read()
 	s.detachPeerLocked(n, now, clock)
 	s.wake()
@@ -832,7 +835,7 @@ func (s *Speaker) wakeForPacketLocked() {
 // the deadline Run sleeps to folds only a refresh time still ahead, so no timer
 // wakes Run for a refresh queued outside it.
 func (s *Speaker) pendingWorkLocked() bool {
-	return s.updatePending || len(s.routes.dirty) != 0 || len(s.routes.starved) != 0 || len(s.routes.refresh) != 0
+	return s.updatePending || len(s.routes.dirty) != 0 || len(s.routes.starved)+len(s.routes.starvedDirect) != 0 || len(s.routes.refresh) != 0
 }
 
 // noteSendRetryLocked schedules the retry for a pass that built something it
@@ -979,6 +982,8 @@ func (s *Speaker) Run(ctx context.Context) error {
 		actions = append(actions, s.starvedActions(now)...)
 		actions = append(actions, s.refreshActions()...)
 		actions = append(actions, s.retryStarvedLocked(now)...)
+		actions = append(actions, s.starvedDirectActions(now)...)
+		actions = append(actions, s.retryDirectLocked(now)...)
 		// Emitted before the deadline is computed: emitLocked is where a
 		// refused packet is learned about, and the retry it schedules for that is
 		// a term of the deadline. Recorded as sleepUntil before the lock goes,
@@ -1224,6 +1229,7 @@ func (s *Speaker) sweepRequestsLocked(now time.Time) {
 		}
 		s.noteRequestSweep(asked.at)
 	}
+	s.sweepDirectAsks(now)
 }
 
 // NeighborStat is one neighbor as an operator sees it: what `birdc show babel

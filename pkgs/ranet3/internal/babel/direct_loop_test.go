@@ -90,7 +90,9 @@ func (p *loopPair) step() {
 		}
 		actions = append(actions, s.starvedActions(now)...)
 		actions = append(actions, s.refreshActions()...)
-		send := s.emitLocked(append(actions, s.retryStarvedLocked(now)...))
+		actions = append(actions, s.retryStarvedLocked(now)...)
+		actions = append(actions, s.starvedDirectActions(now)...)
+		send := s.emitLocked(append(actions, s.retryDirectLocked(now)...))
 		restore()
 		s.mu.Unlock()
 		send()

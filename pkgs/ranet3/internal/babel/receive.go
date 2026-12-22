@@ -318,9 +318,14 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 		}
 		s.routes.recomputeNeighbor(n, now)
 	}
+	if n.direct != nil {
+		// Without the link no ordinary request would leave at this moment, so they all wait for the pass this packet wakes.
+		return actions, acked
+	}
 	// Requests are a direct consequence of what this packet said, so they leave
 	// with its replies. Triggered updates are aggregated by Run instead.
-	return append(actions, s.starvedActions(now)...), acked
+	actions = append(actions, s.starvedActions(now)...)
+	return append(actions, s.starvedDirectActions(now)...), acked
 }
 
 // routeReply implements RFC 8966 section 3.8.1.1: a wildcard request gets a

@@ -83,6 +83,8 @@ func BenchmarkRunLoopPass(b *testing.B) {
 				actions := s.triggeredActions(now)
 				actions = append(actions, s.starvedActions(now)...)
 				actions = append(actions, s.retryStarvedLocked(now)...)
+				actions = append(actions, s.starvedDirectActions(now)...)
+				actions = append(actions, s.retryDirectLocked(now)...)
 				_, _ = actions, s.deadlineLocked()
 				s.mu.Unlock()
 			}
@@ -208,6 +210,8 @@ func BenchmarkDirectNeighbor(b *testing.B) {
 					s.triggeredActions(now)
 					s.starvedActions(now)
 					s.retryStarvedLocked(now)
+					s.starvedDirectActions(now)
+					s.retryDirectLocked(now)
 					s.deadlineLocked()
 					s.mu.Unlock()
 				}
