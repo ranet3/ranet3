@@ -126,6 +126,10 @@ type directMesh struct {
 	mu      sync.Mutex
 	// lose says which messages get lost, and nil loses none
 	lose func(exchangeMessage) bool
+	// passed runs for each other message before it arrives, without the lock
+	passed func(exchangeMessage)
+	// flight is how long each message is on its way, and with 0 one arrives as it is sent
+	flight time.Duration
 	// moved is where the relay has the requests of the exchange type moves come from once it is valid, and it hands the node that asked the answers it gets there
 	// reached is where it has them go once that is valid
 	moved, asker, reached netip.Addr
@@ -156,7 +160,9 @@ type directNode struct {
 	network *directNetwork
 	// stops ends run and waits for it
 	stops func()
-	port  uint16
+	// demands takes each destination of the node's own traffic
+	demands chan netip.Addr
+	port    uint16
 	// links has the flags and the addresses of the node's interfaces, under mu
 	links map[string]fakeLink
 	mu    sync.Mutex
@@ -221,7 +227,7 @@ func newDirectMeshOn(t testing.TB, link *transport.MemoryNetwork, newHub func(no
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = hub.Close() })
-		n := &directNode{directSpec: spec, speaker: &fakeSpeaker{via: relayPath}, network: &directNetwork{}, port: uint16(hub.LocalAddr().(*net.UDPAddr).Port)}
+		n := &directNode{directSpec: spec, speaker: &fakeSpeaker{via: relayPath}, network: &directNetwork{}, demands: make(chan netip.Addr, 64), port: uint16(hub.LocalAddr().(*net.UDPAddr).Port)}
 		n.Client = &Client{Mesh: netstack.NewRoutesOnly(), hub: hub, ctx: t.Context(), events: events.New(), network: n.network, privateKeys: spec.keys, sessions: newSessionSet(), workers: 1, started: time.Now()}
 		n.sessions.events, n.sessions.trust = n.events, liveTrust{n.Client}
 		// a session of hold has no mux, and stays until the test takes it away
@@ -246,7 +252,7 @@ func newDirectMeshOn(t testing.TB, link *transport.MemoryNetwork, newHub func(no
 	}
 	m.sign(m.records()...)
 	for _, n := range m.nodes {
-		n.direct = newDirect(n.Client, n.speaker)
+		n.direct = newDirect(n.Client, n.speaker, n.demands)
 		n.direct.interfaceOf = n.interfaceOf
 		n.sessions.direct = n.direct
 		t.Cleanup(func() { _ = n.direct.close() })
@@ -337,15 +343,29 @@ func (m *directMesh) read(by *directNode, link bool, from, to netip.Addr, marked
 	return exchangeMessage{by, link, from, to, ike.ExchangeType(header[18]), header[19]&ike.FlagResponse != 0, binary.BigEndian.Uint32(header[20:]), binary.BigEndian.Uint64(header), len(header), time.Now()}
 }
 
+// messageFlight has a change that reaches both ends at once be in at each before a message it draws, and two requests that cross arrive before their answers, as between two hosts
+const messageFlight = 10 * time.Millisecond
+
 // pass records message and has it arrive, unless it gets lost
 func (m *directMesh) pass(message exchangeMessage, arrives func()) {
 	m.mu.Lock()
 	m.messages = append(m.messages, message)
-	lost := m.lose != nil && m.lose(message)
+	lost, passed, flight := m.lose != nil && m.lose(message), m.passed, m.flight
 	m.mu.Unlock()
-	if !lost {
+	if lost {
+		return
+	}
+	lands := func() {
+		if passed != nil {
+			passed(message)
+		}
 		arrives()
 	}
+	if flight == 0 {
+		lands()
+		return
+	}
+	time.AfterFunc(flight, lands)
 }
 
 // carry is the relay, which hands each packet to the node that holds its destination
@@ -388,6 +408,60 @@ func (m *directMesh) arrives(raw []byte) {
 		n.tun = append(n.tun, raw)
 		n.mu.Unlock()
 	}
+}
+
+// wire puts a socket for each of the first two nodes in between, at its first address on the link and the port its record then signs
+// what the two send each other there passes through both, and through lose
+func (m *directMesh) wire(t testing.TB) {
+	ends, sockets := m.nodes[:2], [2]*transport.MemoryConn{}
+	var forwarding sync.WaitGroup
+	for i, n := range ends {
+		socket, err := m.link.ListenUDP(n.linked()[0].Addr().AsSlice())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sockets[i] = socket
+	}
+	for i, n := range ends {
+		n.port = uint16(sockets[i].LocalAddr().(*net.UDPAddr).Port)
+		cfg := *n.config()
+		cfg.Link.Port = n.port
+		n.serving.Store(&servingState{cfg: &cfg, index: n.index()})
+	}
+	m.sign(m.records()...)
+	for i, to := range ends {
+		by, hub := ends[1-i], net.UDPAddrFromAddrPort(netip.AddrPortFrom(to.linked()[0].Addr(), uint16(to.hub.LocalAddr().(*net.UDPAddr).Port)))
+		forwarding.Go(func() {
+			buffer := make([]byte, 1<<16)
+			for {
+				count, _, err := sockets[i].ReadFromUDP(buffer)
+				if err != nil {
+					return
+				}
+				data := slices.Clone(buffer[:count])
+				arrives := func() { _, _ = sockets[1-i].WriteToUDP(data, hub) }
+				// the octet that opens the way is no message
+				if count <= ike.NonESPMarkerLen {
+					arrives()
+					continue
+				}
+				m.pass(m.read(by, true, by.linked()[0].Addr(), to.linked()[0].Addr(), data), arrives)
+			}
+		})
+	}
+	t.Cleanup(func() {
+		for _, socket := range sockets {
+			_ = socket.Close()
+		}
+		forwarding.Wait()
+	})
+}
+
+// sent is every message so far
+func (m *directMesh) sent() []exchangeMessage {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.messages)
 }
 
 // within runs f under the lock carry runs lose under

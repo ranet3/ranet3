@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -290,6 +291,42 @@ func TestAnswerSaysWhyItNamesNoPair(t *testing.T) {
 			far.left(t)
 			if failed := far.failed(t, near); failed != test.fails {
 				t.Errorf("the end that answered counts a failure: %t, want %t", failed, test.fails)
+			}
+		}))
+	}
+}
+
+// an end that reads its interface once more after it chose its address there, and finds it gone, counts no failure
+func TestInterfaceThatGoesAfterTheChoiceIsNoFailure(t *testing.T) {
+	for which, after := range []directStep{directSteps[stepQuestion+1], directSteps[stepQuestion]} {
+		t.Run([]string{"the end that asks", "the end that answers"}[which], bubble.Run(func(t *testing.T) {
+			m := newDirectMesh(t, nodeSpecs(2)...)
+			near, far, moves := m.nodes[0], m.nodes[1], m.nodes[which]
+			var arrived atomic.Bool
+			reads, interfaceOf := 0, moves.direct.interfaceOf
+			moves.direct.interfaceOf = func(name string) (*net.Interface, error) {
+				// one for the addresses of each family, and then that of the pair
+				if arrived.Load() {
+					if reads++; reads > 2 {
+						return nil, net.UnknownNetworkError(name)
+					}
+				}
+				return interfaceOf(name)
+			}
+			m.within(func() {
+				m.passed = func(message exchangeMessage) {
+					if after.is(message, near) {
+						arrived.Store(true)
+					}
+				}
+			})
+			m.runs(t)
+			near.wants(far.in6())
+			if reads != 3 || near.directWith(far.id) != nil {
+				t.Fatalf("the interface was read %d times, and a session is held: %t", reads, near.directWith(far.id) != nil)
+			}
+			if moves.failed(t, m.nodes[1-which]) {
+				t.Error("the end without its interface counts a failure")
 			}
 		}))
 	}
