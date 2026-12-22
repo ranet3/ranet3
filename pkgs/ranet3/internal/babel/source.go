@@ -62,6 +62,17 @@ func (rt *routeTable) feasible(key routeKey, adv advertisement, from string) boo
 		rt.originsBy[originShare{route: key, peer: from}] < maxOriginsPerPrefixPerNeighbor
 }
 
+// usable is feasible for a route of n. A direct route is never advertised, so it takes no place in the source
+// table and none of the bounds there is asked of it, only the distance.
+func (rt *routeTable) usable(key routeKey, adv advertisement, n *neighborState) bool {
+	if n.direct == nil {
+		return rt.feasible(key, adv, n.peer.ID)
+	}
+	rt.judged++
+	entry := rt.sources[sourceKey{route: key, routerID: adv.routerID}]
+	return adv.metric == MetricInfinity || entry == nil || entry.reserved || entry.better(adv.seqno, adv.metric)
+}
+
 // originRefusal names the bound a new origin for key from the neighbor from would pass, with its limit, and is empty where none would
 func (rt *routeTable) originRefusal(key routeKey, from string) (why string, limit int) {
 	switch {
