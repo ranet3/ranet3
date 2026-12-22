@@ -116,6 +116,10 @@ type ResponderConfig struct {
 	// nil bounds them by those places alone
 	KeyExchange func(source netip.Addr) bool
 
+	// SourceHeld reports whether the interface of the address the session keeps to holds it still, asked on the goroutine of Run once a send answers transport.ErrSourceRefused, and the session ends where it does not
+	// nil leaves such a send lost, as any other that fails at this host
+	SourceHeld func() bool
+
 	// Budget bounds this responder together with whoever else has it
 	// nil leaves it its own places and the limits of the process
 	Budget *Budget
@@ -459,7 +463,7 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	session := newSession(mux, r.cfg.Hub, current, r.cfg.RekeyTiming, r.cfg.Suites, fragments, r.cfg.pathMTU)
 	session.ownIKESPI(reservation)
 	reservation = nil
-	session.started, session.budget = started, r.cfg.Budget
+	session.started, session.budget, session.sourceHeld = started, r.cfg.Budget, r.cfg.SourceHeld
 	// the request's header carries no responder SPI yet
 	session.nat = natOf(request.Payloads, spiI, 0, arrivedAt(mux, datagram.Endpoint))
 	session.natGen = datagram.Network
@@ -941,6 +945,7 @@ func (s *Session) answerInitRepeat(c *repeatCredits, request, response []byte, a
 // those octets are counted on the wire, where an answer aimed at an address lands, and onWire counts a datagram of either side with its IP header, UDP header and non-ESP marker as path counts one
 // the answer goes within the datagrams that drew it, fragment 1 from the origin and the largest of the set from elsewhere, and its octets are counted as that send cuts it
 // it returns errFragmentLimit once a repeat's fragments pass reassemblyLimit, and nothing for a send that fails, so a repeat from an address that takes nothing never ends the IKE SA, and the peer repeats the request
+// an answer to the origin that the source the mux keeps is refused for ends the IKE SA where Run does not serve the session, and in Run where endWithoutSource says so, and tells nothing else of the path, since a replay draws it too
 func (s *Session) answerRepeat(ctx *ikeContext, raw []byte, m *Message, source transport.Endpoint) error {
 	_, err := s.repeatAnswer(ctx, raw, m, source, s.moved(source))
 	return err
@@ -997,8 +1002,15 @@ func (s *Session) repeatAnswer(ctx *ikeContext, raw []byte, m *Message, source t
 	if datagrams, octets := a.response.carried(size); !a.draw(from, s.moved(source), source, datagrams, octets) {
 		return false, nil
 	}
-	_, _ = s.sendCut(a.response, threshold, size, s.to(source))
-	return true, nil
+	_, err := s.sendCut(a.response, threshold, size, s.to(source))
+	switch {
+	case moved || !errors.Is(err, transport.ErrSourceRefused):
+		return true, nil
+	case s.serving.Load():
+		s.endWithoutSource(err)
+		return true, nil
+	}
+	return true, err
 }
 
 // contentDigest is the SHA-256 of what m carries, the type of its first inner payload and its inner payloads, which a repeat holds however it is cut
