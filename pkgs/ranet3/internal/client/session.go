@@ -21,6 +21,7 @@ import (
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/events"
+	"ranet3.com/pkgs/ranet3/internal/handoff"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/srv6"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
@@ -340,6 +341,8 @@ type liveSession struct {
 	closed chan struct{}
 	// unwound is whether serveSession has ended the session, under the set's mu
 	unwound bool
+	// direct is nil for a session of a configured dial, at either end
+	direct *directSession
 }
 
 // keptAgainst reports whether adopt keeps l against a session for its path that preferred tells whether both ends prefer
@@ -433,7 +436,28 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 	return s.take(path, &liveSession{session: sess, preferred: preferred, dialed: dialed, peer: remote, local: local, key: key, pmtu: pmtu, receiveDone: receiveDone}, contact, attach)
 }
 
+// configured reports whether a session with node that has not ended is held which is no direct one, on any path
+// mu is held
+func (s *sessionSet) configured(node identity.Identity) bool {
+	for _, live := range s.live {
+		if live.direct == nil && live.peer.Node() == node && !s.ended(live.session) {
+			return true
+		}
+	}
+	return false
+}
+
+// unfit is refuses for live, and says of a direct session also why its ends prove themselves no longer
+func (s *sessionSet) unfit(live *liveSession) error {
+	if err := s.refuses(live.session, live.peer, live.key); err != nil || live.direct == nil {
+		return err
+	}
+	a := live.direct.attempt
+	return s.direct.stands(s.direct.client.index(), live.session, live.peer.Node(), a.own, a.other)
+}
+
 // take is adoptFor for next, whose fields say what the set holds the session as
+// a direct session is refused beside a configured one with its node, and a configured one ends it, with any attempt at another
 func (s *sessionSet) take(path string, next *liveSession, contact time.Time, attach func() func()) (func(), bool) {
 	sess := next.session
 	s.mu.Lock()
@@ -446,11 +470,22 @@ func (s *sessionSet) take(path string, next *liveSession, contact time.Time, att
 		s.close(sess)
 		return func() {}, false
 	}
-	if err := s.refuses(sess, next.peer, next.key); err != nil {
+	if err := s.unfit(next); err != nil {
+		if next.direct != nil {
+			s.direct.stop(next.direct.attempt, byDocument)
+		}
 		s.mu.Unlock()
 		s.revoked(path, "handshake", sess, next.peer, err)
 		s.close(sess)
 		return func() {}, false
+	}
+	if next.direct != nil {
+		if err := s.direct.admit(next); err != nil {
+			s.mu.Unlock()
+			slog.Info(fmt.Sprintf("peer %s: %v, closing the session", path, err))
+			s.close(sess)
+			return func() {}, false
+		}
 	}
 	previous := s.live[path]
 	// contacted is whether sess's IKE_AUTH carried the peer's INITIAL_CONTACT and previous was adopted before sess started
@@ -480,7 +515,14 @@ func (s *sessionSet) take(path string, next *liveSession, contact time.Time, att
 	}
 	next.adopted = time.Now()
 	s.live[path] = next
+	var beside *liveSession
+	if s.direct != nil && next.direct == nil {
+		beside = s.direct.yield(next.peer.Node())
+	}
 	s.mu.Unlock()
+	if beside != nil {
+		s.finish(beside, s.close)
+	}
 	switch {
 	case !replaces:
 	case contacted:
@@ -496,6 +538,7 @@ func (s *sessionSet) take(path string, next *liveSession, contact time.Time, att
 		if current := s.live[path]; current != nil && current.session == sess {
 			delete(s.live, path)
 		}
+		s.direct.ended(next, handoff.Unused)
 		next.unwound = true
 		s.forget(next)
 		s.mu.Unlock()
@@ -507,6 +550,7 @@ func (s *sessionSet) take(path string, next *liveSession, contact time.Time, att
 
 // retire moves live, which holds path, from live to closing, under mu, and its caller lets go of mu and then has finish end it
 func (s *sessionSet) retire(path string, live *liveSession) {
+	s.direct.ended(live, handoff.Dropped)
 	delete(s.live, path)
 	live.closed = make(chan struct{})
 	s.closing[live] = path
@@ -909,6 +953,7 @@ func (s *sessionSet) closeAll() []string {
 	for path, live := range s.live {
 		paths = append(paths, path)
 		sessions = append(sessions, live.session)
+		s.direct.ended(live, handoff.Dropped)
 	}
 	leaving := slices.Collect(maps.Keys(s.closing))
 	s.mu.Unlock()

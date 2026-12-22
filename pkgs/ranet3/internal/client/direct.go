@@ -4,15 +4,19 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"slices"
+	"sync"
+	"time"
 
 	"ranet3.com/pkgs/ranet3/esp"
 	"ranet3.com/pkgs/ranet3/identity"
-	"ranet3.com/pkgs/ranet3/internal/babel"
+	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/handoff"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
@@ -22,24 +26,69 @@ import (
 
 // direct makes sessions over a link between this node and one its own traffic reaches through others
 // two such nodes tell each other their addresses there in an exchange, an IKE SA between their overlay addresses
+// an attempt is that exchange with the handshake on the link it leads to
 type direct struct {
 	client  *Client
 	speaker directSpeaker
 	// ipv4 and ipv6 carry the exchanges of each family in the mesh
 	ipv4, ipv6 *transport.OverlayHub
+	// transmit is send, which a test replaces
+	transmit func(to netip.Addr, raw []byte) error
 	// interfaceOf is net.InterfaceByName, which a test replaces
 	interfaceOf func(string) (*net.Interface, error)
+	// budget keeps what other nodes can draw from this one here apart from what configured dials need
+	budget *ike.Budget
+	// began is the origin of every time table and limit are given
+	began time.Time
+	// working is each exchange, attempt and session under way
+	working sync.WaitGroup
+
+	// the set's mu guards the rest
+	table    *handoff.Table
+	limit    handoff.Limit
+	attempts map[*handoff.Attempt]*directAttempt
 }
 
-// directSpeaker has the calls direct sessions make on the speaker
-type directSpeaker interface {
-	// HostRouteExcludingHandoff returns the host route to addr that needs no direct session, which is there while one is preferred as well
-	HostRouteExcludingHandoff(addr netip.Addr) (babel.RouteStat, bool)
+// stopReason is why an attempt ended ahead of its own outcome, and none of them is a failure
+type stopReason int
+
+const (
+	notStopped stopReason = iota
+	// byDocument has a trust document no longer let the two ends prove themselves
+	byDocument
+	// byLostAddress has this host lose the address of its end
+	byLostAddress
+	// byConfigured has a configured session with the node
+	byConfigured
+	// byCrossing has the attempt of the other end go on in its place
+	byCrossing
+	// byLeaving has this node leave the mesh
+	byLeaving
+)
+
+// directAttempt is an attempt, or an exchange that draws a refusal, until that exchange is closed
+// it begins with the exchange's first message, and until its peer proved itself it is no attempt of the table and has the peer's name from its address alone
+type directAttempt struct {
+	*handoff.Attempt
+	// end has the attempt give up and its exchange close
+	end context.CancelFunc
+	// why is the first thing that stopped it, and stays though the cause goes
+	why stopReason
+	// exchange is nil until the other end proved itself in it, and own and other are the overlay addresses of its ends
+	exchange   *ike.Session
+	own, other netip.Addr
+	// held is the session it led to
+	held *handoff.Session
+	// settled closes once the handshake on the link led to a session that the set took or refused, or to none
+	// it is nil until that handshake may come
+	settled chan struct{}
 }
 
 func newDirect(c *Client, speaker directSpeaker) *direct {
-	d := &direct{client: c, speaker: speaker, interfaceOf: net.InterfaceByName}
-	d.ipv4, d.ipv6 = transport.NewOverlayHub(transport.Overlay{Own: d.owns, Send: d.send}), transport.NewOverlayHub(transport.Overlay{Own: d.owns, Send: d.send})
+	d := &direct{client: c, speaker: speaker, interfaceOf: net.InterfaceByName, budget: ike.NewBudget(), began: time.Now(), attempts: make(map[*handoff.Attempt]*directAttempt)}
+	d.table, d.transmit = handoff.NewTable(d.self()), d.send
+	overlay := transport.Overlay{Own: d.owns, Send: func(to netip.Addr, raw []byte) error { return d.transmit(to, raw) }}
+	d.ipv4, d.ipv6 = transport.NewOverlayHub(overlay), transport.NewOverlayHub(overlay)
 	return d
 }
 
@@ -104,6 +153,203 @@ func (d *direct) send(to netip.Addr, raw []byte) error {
 		return err
 	}
 	return place.Send()
+}
+
+func (d *direct) now() time.Duration { return time.Since(d.began) }
+
+// run answers other nodes until ctx ends, which stops each attempt, and returns once each exchange, attempt and session of this node is over
+func (d *direct) run(ctx context.Context) error {
+	var responders []*ike.Responder
+	for family, hub := range map[ike.Family]*transport.OverlayHub{ike.IPv4: d.ipv4, ike.IPv6: d.ipv6} {
+		cfg := d.answering(hub.Hub, family)
+		cfg.HandshakeTimeout, cfg.LinkExchange, cfg.Answers = exchangeHandshake, true, d.answers
+		cfg.KeyExchange = func(from, to netip.Addr, end context.CancelFunc) *ike.HalfOpen {
+			return d.exchanges(ctx, from, to, end)
+		}
+		responder, err := ike.NewResponder(cfg)
+		if err != nil {
+			return err
+		}
+		responders = append(responders, responder)
+	}
+	for _, responder := range responders {
+		d.working.Go(func() {
+			// each handshake has its own say in who takes its session
+			_ = responder.Serve(ctx, nil)
+		})
+	}
+	<-ctx.Done()
+	set := d.client.sessions
+	set.mu.Lock()
+	d.shut()
+	set.mu.Unlock()
+	d.working.Wait()
+	// a hub that still listened would keep what comes from now on for the next run
+	d.ipv4.StopListening()
+	d.ipv6.StopListening()
+	return ctx.Err()
+}
+
+// authority is the Authority of each handshake of a, which keeps the trust document and a still while it signs
+// it gives keys toward the node the two overlay addresses lead to alone, and none once a stopped
+func (d *direct) authority(a *directAttempt) ike.Authority {
+	return func(peer identity.Identity, use func(local []trustdoc.DeviceSigner, remote []trustdoc.DeviceVerifier) error) error {
+		set := d.client.sessions
+		set.mu.Lock()
+		defer set.mu.Unlock()
+		if a.why != notStopped {
+			return errAttemptOver
+		}
+		if peer.Node() != a.Node {
+			return fmt.Errorf("the attempt is with %s and not with %s", a.Node, peer.Node())
+		}
+		x := d.client.index()
+		// the two were picked under a document that may have gone before a had them
+		if err := d.places(x, a.Node, a.own, a.other); err != nil {
+			d.stop(a, byDocument)
+			return err
+		}
+		return use(d.keys(x, a.Node))
+	}
+}
+
+// contact is the set's, for a handshake that may end with no adoption and no later one to clear its entry
+func (d *direct) contact(sess *ike.Session, peer identity.Identity) bool {
+	set := d.client.sessions
+	alone := set.contact(sess, peer)
+	// after the entry is in and outside the lock, since a mux that closed already runs this at once
+	sess.Mux().OnClose(func() {
+		set.mu.Lock()
+		defer set.mu.Unlock()
+		delete(set.handshakes, sess)
+	})
+	return alone
+}
+
+// event is ikeEvent at directPath
+func (d *direct) event(local, remote identity.Identity, kind string, attrs ...slog.Attr) {
+	d.client.ikeEvent(local.Node(), remote.Node(), kind, attrs...)
+}
+
+// stop ends a for why, unless something ended it before
+// no session of a is adopted after it, whatever becomes of the reason
+// the set's mu is held
+func (d *direct) stop(a *directAttempt, why stopReason) {
+	if a.why != notStopped {
+		return
+	}
+	a.why = why
+	// a refusal holds no place, and one that crossed left it to the other attempt
+	if a.Answer == handoff.Addresses && why != byCrossing {
+		d.table.Cancel(a.Node)
+	}
+	a.end()
+}
+
+// stands says why sess proves node no longer by x, whose exchange with this one is between own and other, and is nil while it does
+// the set's mu is held
+func (d *direct) stands(x *trustdoc.Index, sess *ike.Session, node identity.Identity, own, other netip.Addr) error {
+	local, remote := d.keys(x, node)
+	signed, _ := sess.Auth()
+	switch err := d.places(x, node, own, other); {
+	case err != nil:
+		return err
+	case !slices.ContainsFunc(remote, sess.PeerKey().Equal):
+		return fmt.Errorf("the trust document gives %s no key of its own that proved it", node)
+	case !slices.ContainsFunc(local, func(key trustdoc.DeviceSigner) bool { return key.Algorithm == signed }):
+		return errors.New("the trust document gives this node no key of its own that proved it")
+	}
+	return nil
+}
+
+// places says why an exchange between own and other is none of this node with node by x, and is nil where it is one
+func (d *direct) places(x *trustdoc.Index, node identity.Identity, own, other netip.Addr) error {
+	if owner, ok := ownerOf(x, other); !ok || owner != node {
+		return fmt.Errorf("the trust document does not give %s to %s", other, node)
+	}
+	if owner, ok := ownerOf(x, own); !ok || owner != d.self() {
+		return fmt.Errorf("the trust document does not give %s to this node", own)
+	}
+	return nil
+}
+
+// await runs the exchange of a until the other end, its lifetime or attempt ends it
+func (d *direct) await(ctx, attempt context.Context, a *directAttempt) {
+	if a.Answer != handoff.Addresses {
+		defer time.AfterFunc(questionWait, a.end).Stop()
+	}
+	over := make(chan struct{})
+	d.working.Go(func() {
+		defer close(over)
+		_ = a.exchange.Run(context.WithoutCancel(ctx))
+	})
+	select {
+	case <-over:
+	case <-attempt.Done():
+		d.leave(ctx, a.exchange)
+		<-over
+	}
+	a.end()
+	if a.settled != nil {
+		<-a.settled
+	}
+	d.release(a)
+}
+
+// leave closes an exchange with a Delete, or without one once ctx is over or the set shut, since a node off the mesh has no session left to carry it
+func (d *direct) leave(ctx context.Context, exchange *ike.Session) {
+	set := d.client.sessions
+	set.mu.Lock()
+	off := set.shut
+	set.mu.Unlock()
+	if !off && ctx.Err() == nil {
+		set.close(exchange)
+	}
+	discard(exchange)
+}
+
+func discard(sess *ike.Session) {
+	_ = sess.Mux().Close()
+	sess.Mux().ReleaseESP()
+}
+
+// release closes the exchange of a and then gives back what a held
+// it counts a failure where a led to nothing and nothing stopped it
+func (d *direct) release(a *directAttempt) {
+	if a.exchange != nil {
+		discard(a.exchange)
+	}
+	set := d.client.sessions
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	if a.why == notStopped {
+		d.table.Fail(a.Attempt, d.now())
+	}
+	d.table.Release(a.Attempt)
+	delete(d.attempts, a.Attempt)
+}
+
+// pair is chosen as the hub keeps to it, with the port the other end has there
+// a stops where the interface went since it was chosen
+// the set's mu is held
+func (d *direct) pair(a *directAttempt, chosen handoff.Pair, port uint16) (transport.Pair, error) {
+	iface, ok := linkInterface(d.interfaceOf, chosen.Link)
+	if !ok {
+		d.stop(a, byLostAddress)
+		return transport.Pair{}, fmt.Errorf("the link %s went", chosen.Link)
+	}
+	return transport.Pair{Local: chosen.Local, Interface: iface.Index, Remote: netip.AddrPortFrom(chosen.Remote, port)}, nil
+}
+
+// shut stops each attempt as this node goes
+// the set's mu is held
+func (d *direct) shut() {
+	if d == nil {
+		return
+	}
+	for _, a := range d.attempts {
+		d.stop(a, byLeaving)
+	}
 }
 
 func (d *direct) self() identity.Identity { return d.client.config().Node }
