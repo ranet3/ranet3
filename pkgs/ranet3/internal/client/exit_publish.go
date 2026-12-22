@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/srv6"
@@ -31,6 +32,8 @@ func waitingGrowth(plan tunPlan) *tunGrowth {
 type exitWaiting struct {
 	change uint64
 	cause  string
+	// drain says that the kernel has the change in and the tun is still drained
+	drain bool
 }
 
 // exitReported reports whether a reconciler has to say what it did with cfg's
@@ -53,14 +56,19 @@ func (c *Client) publishExit(read exitRead) {
 		return
 	}
 	if c.stopBegun.Load() || c.ctx.Err() != nil {
+		c.endDrain()
 		return
 	}
 	cfg := c.config()
 	if c.exitReported(cfg) && !read.settles && !read.emptied {
 		c.settled = false
+		c.endDrain()
 		if !c.owesGrowth() {
 			c.noteExitWaiting(read)
 		}
+		return
+	}
+	if c.awaitDrain(read.change) {
 		return
 	}
 	// A stop and a start have the tun take the same request again.
@@ -75,6 +83,7 @@ func (c *Client) publishExit(read exitRead) {
 		c.steer(steering)
 	}
 	c.settled, c.carries = read.settles, ""
+	c.led = c.led && !c.requested.unasked()
 	if growth := c.tunWaits.Load(); growth != nil {
 		if err := c.growTUN(growth.mtu, steering); err != nil {
 			if refusal := err.Error(); refusal != growth.refusal {
@@ -187,9 +196,12 @@ func (c *Client) followExit(ctx context.Context) {
 	for {
 		c.reloadMu.Lock()
 		read := c.readExit()
+		var drained <-chan struct{}
+		var late <-chan time.Time
 		// A pending reload planned its own move from the committed MTU.
 		if c.pending == nil {
 			c.publishExit(read)
+			drained, late = c.drain.signals()
 		}
 		if !c.steeringPending {
 			// Only a new request can owe from here, and a stop that finds the lock taken hurries the sessions.
@@ -201,6 +213,8 @@ func (c *Client) followExit(ctx context.Context) {
 			return
 		case <-read.replaced:
 		case <-read.changed:
+		case <-drained:
+		case <-late:
 		}
 	}
 }

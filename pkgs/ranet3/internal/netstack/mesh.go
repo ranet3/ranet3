@@ -24,8 +24,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
+	"os"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,6 +57,9 @@ type Mesh struct {
 	// linux, where NewNamed may attach to a tun by name, and a mesh with no
 	// device leave it false.
 	Created bool
+	// Attached says the device was there as the mesh opened it, or that the mesh
+	// could not tell, so routes from before can have led into it.
+	Attached bool
 
 	// dev is the tun, nil for a mesh with none, and each of its queues a lane
 	// a lane has a reader of its own, and write hands packets to the queue the lane names
@@ -72,6 +78,11 @@ type Mesh struct {
 	outboundReaderWG sync.WaitGroup
 	outboundWorkerWG sync.WaitGroup
 	writerWG         sync.WaitGroup
+
+	// readers is how many queues of the tun have a reader, draining the last drain asked of them, and gauge what it asks the kernel, nil on a device of a test's
+	readers  int
+	draining atomic.Pointer[drain]
+	gauge    tunGauge
 
 	// setMTU sets the MTU of the device named name, nil for a mesh with no device
 	// a field so a test can record when it runs against the steering table in force
@@ -280,6 +291,7 @@ func NewNamed(mtu int, name string, ownedOnly bool, events func(kind, peer strin
 		return nil, fmt.Errorf("netstack: create tun device: link.tun %q is a name darwin cannot create: its utun control makes %s, the next free unit, and %s followed by a unit number, and nothing else", name, utunName, utunName)
 	}
 	queueCount := max(1, runtime.GOMAXPROCS(0))
+	links, linksErr := net.Interfaces()
 	dev, actualName, err := createTUNQueues(name, mtu, queueCount)
 	if err != nil {
 		// wireguard-go hands back the utun control's errno without the name it was asked for
@@ -299,6 +311,7 @@ func NewNamed(mtu int, name string, ownedOnly bool, events func(kind, peer strin
 		Routes:    NewRouteTable(),
 		Name:      actualName,
 		Created:   utunNamesOnly,
+		Attached:  linksErr != nil || slices.ContainsFunc(links, func(link net.Interface) bool { return link.Name == actualName }),
 		setMTU:    setTUNMTU,
 		closed:    make(chan struct{}),
 		done:      make(chan struct{}),
@@ -306,6 +319,7 @@ func NewNamed(mtu int, name string, ownedOnly bool, events func(kind, peer strin
 		ownedOnly: ownedOnly,
 	}
 	m.setDevice(dev)
+	m.gauge = newTUNGauge(actualName, dev)
 	m.startSegmentReports()
 	m.startInboundWriters()
 	m.startOutboundPipeline()
@@ -386,6 +400,7 @@ func (m *Mesh) startOutboundPipeline() {
 		m.outboundWorkerWG.Add(1)
 		go m.outboundWorker()
 	}
+	m.readers = len(m.queues)
 	for _, queue := range m.queues {
 		m.outboundReaderWG.Add(1)
 		go m.outboundReader(queue)
@@ -442,7 +457,11 @@ func (m *Mesh) outboundReader(queue tun.Queue) {
 	// the reader keeps the answers rather than a batch, which the readers of every queue take in turn
 	// the kernel holds each flow to one queue at a time, so the answers are for the flows this queue reads
 	var answers keptAnswers
+	var drains drainer
 	for {
+		if d := m.draining.Load(); d != nil {
+			drains.meet(d, queue)
+		}
 		var b *outboundBatch
 		select {
 		case b = <-m.outboundFree:
@@ -458,6 +477,10 @@ func (m *Mesh) outboundReader(queue tun.Queue) {
 			m.noteTruncatedRead()
 		case errors.Is(err, tun.ErrInvalidFrame):
 			m.noteRefusedFrame(err)
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			m.outboundFree <- b
+			endWake(queue.File())
+			continue
 		default:
 			// any other error is the device gone, or closed by Close
 			m.outboundFree <- b
@@ -466,6 +489,7 @@ func (m *Mesh) outboundReader(queue tun.Queue) {
 		}
 		b.n, b.answers = n, &answers
 		m.classify(b)
+		drains.took(1)
 		if len(b.peerOrder) == 0 {
 			b.reset()
 			m.outboundFree <- b
@@ -1373,6 +1397,9 @@ func (m *Mesh) Close() {
 		m.inboundSendMu.Unlock()
 		m.closeLanes()
 		m.outboundReaderWG.Wait()
+		if m.gauge != nil {
+			m.gauge.close()
+		}
 		m.deliveryMu.Lock()
 		m.submitMu.Lock()
 		m.closing = true

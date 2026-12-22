@@ -6,6 +6,7 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -168,6 +169,8 @@ type exitMove struct {
 	waits bool
 	// unsettled says that a pass had failed since the exit before went in, so the tun does not carry on with it
 	unsettled bool
+	// since is the end of the move before, 0 where none is judged. What was sent from then on can still be in the tun as the change is asked for
+	since,
 	// turned is when the request had returned, with the tun on what it does until the change is settled
 	asked, turned, released,
 	// published is when the tun followed the change and a pass had verified it, and over when the next one was made ready
@@ -186,17 +189,19 @@ func (m exitMove) String() string {
 
 // check holds that no datagram left by the exit before the change once it was asked for, unless that is left for the uplink, none by the
 // new exit while the tun waited for it, and none past the tun where neither state leaves by the uplink. After the publication only the new
-// state's uplink carried, and it carried each kind of socket
+// state's uplink carried, and it carried each kind of socket. One sent right before the change left by either exit, whenever it did
 func (m exitMove) check(t *testing.T, seen []exitSeen) {
 	t.Helper()
 	wrong, after := map[string]int{}, map[exitKind]int{}
 	for _, s := range seen {
-		if s.sent < m.asked || s.sent >= m.over {
+		if s.sent < cmp.Or(m.since, m.asked) || s.sent >= m.over {
 			continue
 		}
 		when, kernel, tun := "after it was in", []exitState{m.to}, []exitState{m.to}
 		if s.sent >= m.published {
 			after[s.exitKind]++
+		} else if s.sent < m.asked {
+			when, kernel, tun = "right before it", []exitState{m.from}, []exitState{m.from, m.to}
 		} else {
 			when, kernel = "while it went in", append(kernel, m.from)
 			if m.waits && s.sent < m.released {
@@ -210,6 +215,10 @@ func (m exitMove) check(t *testing.T, seen []exitSeen) {
 		if (m.held || m.unsettled) && s.bound && s.sent < m.published {
 			// the other route's end leaves the family without a default until the next pass
 			allowed = append(allowed, m.to.bare)
+			if s.sent < m.asked {
+				// that route is there right before the change
+				allowed = append(allowed, m.from.bare)
+			}
 		}
 		if !slices.Contains(allowed, s.place) {
 			wrong[fmt.Sprintf("%s %s by %s, want %q", s.exitKind, when, s.place, allowed)]++
@@ -264,9 +273,10 @@ func (lab *pathLab) throughEachMove(t *testing.T, states []exitState, reaches fu
 	traffic := lab.traffic(t, sendTagged)
 	now := func() time.Duration { return time.Since(traffic.start) }
 	var moves []exitMove
+	end := now()
 	move := func(from, to exitState, held bool) {
 		t.Helper()
-		m := exitMove{from: from, to: to, held: held, waits: held && to.needs}
+		m := exitMove{from: from, to: to, held: held, waits: held && to.needs, since: end}
 		if held {
 			lab.foreign(t, "replace")
 			lab.wake()
@@ -295,7 +305,8 @@ func (lab *pathLab) throughEachMove(t *testing.T, states []exitState, reaches fu
 		m.published = now()
 		traffic.arrive(t, to, m.published)
 		// the next change finds nothing in the tun that was sent before
-		m.over = traffic.drained()
+		end = traffic.drained()
+		m.over = end
 		moves = append(moves, m)
 	}
 
@@ -408,6 +419,10 @@ type exitChain struct {
 	// the leaf's host left as in was before between was asked for
 	was, between, want exitState
 	how                string
+	// prior is the state in force from since until the first request, or until the down ahead of it. since is 0 where none is judged. What was
+	// sent from then on can still be in the tun as the request comes
+	prior exitState
+	since time.Duration
 	// first and turned are when each request had returned, with the tun on what it does until that is settled
 	// shown is when the client could read the first one's report, where it is unread until then
 	// second is when want was asked for, taken when a pass had run on its table, and released when nothing was in its way any more
@@ -429,8 +444,13 @@ func (c exitChain) check(t *testing.T, seen []exitSeen) {
 		var kernel, tun []exitState
 		when := ""
 		switch {
-		case s.sent < c.asked || s.sent >= c.over:
+		case s.sent < cmp.Or(c.since, c.asked) || s.sent >= c.over:
 			continue
+		case s.sent < c.asked:
+			when, kernel, tun = "right before the first request", []exitState{c.prior, c.was}, []exitState{c.prior, c.want}
+			if c.how == "unread" {
+				tun = append(tun, c.between)
+			}
 		case s.sent >= c.published:
 			when, kernel, tun = "after it was in", []exitState{c.want}, []exitState{c.want}
 		case s.sent < c.second:
@@ -440,7 +460,7 @@ func (c exitChain) check(t *testing.T, seen []exitSeen) {
 		default:
 			when, kernel = "behind a pass on the second request", []exitState{c.want}
 		}
-		if s.sent < c.first || s.sent < c.turned && c.was.leavesFor(c.between) {
+		if s.sent >= c.asked && (s.sent < c.first || s.sent < c.turned && c.was.leavesFor(c.between)) {
 			tun = append(tun, c.was)
 		}
 		if c.how == "unread" && s.sent >= c.shown && s.sent < c.published && (s.sent < c.turned || c.between.leavesFor(c.want)) {
@@ -451,7 +471,7 @@ func (c exitChain) check(t *testing.T, seen []exitSeen) {
 		}
 		allowed := leavesBy(s.exitKind, kernel, tun)
 		if s.bound && s.sent < c.published {
-			for _, state := range []exitState{c.was, c.between, c.want} {
+			for _, state := range []exitState{c.prior, c.was, c.between, c.want} {
 				if state.bound == leafUplink || state.bare == leafUplink {
 					allowed = append(allowed, leafUplink)
 				}
@@ -554,7 +574,7 @@ func chainMoves(t *testing.T, how string) {
 		}
 	}
 	var chains []exitChain
-	at := -1
+	at, end := -1, time.Duration(0)
 	for len(left) != 0 {
 		next := slices.IndexFunc(left, func(c chain) bool {
 			return at >= 0 && (c.was == at || c.was < 0 && reachesByReload(states[at], states[c.between]))
@@ -573,13 +593,13 @@ func chainMoves(t *testing.T, how string) {
 				if step != at {
 					lab.passOn(t, states[step])
 					settle(states[step])
-					at = step
+					at, end = step, traffic.drained()
 				}
 			}
 		}
 		c := left[next]
 		left = slices.Delete(left, next, next+1)
-		m := exitChain{was: states[at], between: states[c.between], want: states[c.want], how: how}
+		m := exitChain{was: states[at], between: states[c.between], want: states[c.want], how: how, prior: states[at], since: end}
 		switch how {
 		case "unread":
 			lab.reports.hold()
@@ -633,7 +653,8 @@ func chainMoves(t *testing.T, how string) {
 		}
 		m.published = now()
 		traffic.arrive(t, m.want, m.published)
-		m.over = traffic.drained()
+		end = traffic.drained()
+		m.over = end
 		chains, at = append(chains, m), c.want
 	}
 	checkChains(t, traffic, chains)
@@ -710,6 +731,189 @@ func (lab *pathLab) lostDefault() bool {
 func (lab *pathLab) awaitDefault(t *testing.T) {
 	t.Helper()
 	waitFor(t, convergeBudget, "b's default", func() bool { return !lab.lostDefault() })
+}
+
+// a is left for no exit at all while the leaf's kernel hands each datagram to the tun 200 ms late, by a reload, by one with a down right behind
+// it, and by one with a down and an up. What was sent for a before the change is still on its way as the client learns that the kernel leads
+// no more into the tun, and leaves by a or not at all, never by b, the mesh's own choice, which nobody asked for. The host sends nothing from
+// the overlay address, which mode off leads into the tun as well, so no more comes behind that
+func TestTUNExitLeftWithItsTrafficOnTheWay(t *testing.T) {
+	lab := startPathLab(t, pathSIDA)
+	leaf := lab.nodes[pathLeaf]
+	const late = 200 * time.Millisecond
+	off, a := exitStates()[0], exitStates()[3]
+	off.bound, a.bound = "", ""
+	verb := func(ask func(context.Context) (control.Result, error)) {
+		t.Helper()
+		if err := leaf.ns.Do(func() error { _, err := ask(context.Background()); return err }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := leaf.ns.Do(func() error {
+		out, err := exec.Command("tc", "qdisc", "replace", "dev", leaf.client.Mesh.Name, "root", "netem", "delay", late.String(), "limit", "10000").CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("delay what enters the tun: %w: %s", err, out)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lab.awaitDefault(t)
+	traffic := lab.traffic(t, func(e *exitTraffic, stop *atomic.Bool) error {
+		return sendKinds([]exitKind{{family: 4}, {family: 6}}, e, stop)
+	})
+	now := func() time.Duration { return time.Since(traffic.start) }
+	type change struct{ asked, followed time.Duration }
+	var changes []change
+	for range 3 {
+		for _, behind := range [][]func(context.Context) (control.Result, error){nil, {leaf.client.Down}, {leaf.client.Down, leaf.client.Up}} {
+			lab.reloadTo(t, a)
+			waitFor(t, convergeBudget, "a to be published", lab.published)
+			traffic.arrive(t, a, now())
+			c := change{asked: now()}
+			lab.reloadTo(t, off)
+			for _, ask := range behind {
+				verb(ask)
+			}
+			waitFor(t, convergeBudget, "the tun to follow the mesh", func() bool {
+				leaf.client.reloadMu.Lock()
+				defer leaf.client.reloadMu.Unlock()
+				return !leaf.client.steeringPending
+			})
+			c.followed = now()
+			changes = append(changes, c)
+			if len(behind) == 1 {
+				verb(leaf.client.Up)
+			}
+			waitFor(t, convergeBudget, "off to be published", lab.published)
+			traffic.arrive(t, off, now())
+		}
+	}
+	traffic.finish()
+	seen := traffic.all()
+	for _, s := range seen {
+		if s.place == "b" {
+			t.Errorf("a datagram of %s, sent %v after the start, left by b", s.exitKind, s.sent)
+		}
+	}
+	for i, c := range changes {
+		if took := c.followed - c.asked; took < late {
+			t.Errorf("change %d: the tun followed the mesh %v after it was asked, ahead of what was on its way for %v", i, took, late)
+		}
+	}
+	t.Logf("%d changes, the first in %v, %d datagrams reached an uplink", len(changes), (changes[0].followed - changes[0].asked).Round(time.Millisecond), len(seen))
+}
+
+// a is left for no exit at all while the leaf's kernel hands the tun nothing of what is queued for it, by a reload, behind which the tun carries
+// on with a, and by one with a down and an up behind it, from which on it refuses. It stays at that for as long as the kernel holds the queue,
+// and the status names what it waits for. Once the kernel lets the queue go, or the queue discipline is taken off, the tun follows the mesh,
+// and nothing the host sent until then leaves by b
+func TestTUNExitLeftWithItsTrafficHeldUp(t *testing.T) {
+	lab := startPathLab(t, pathSIDA)
+	leaf := lab.nodes[pathLeaf]
+	c := leaf.client
+	tc := func(verb string, args ...string) string {
+		t.Helper()
+		args = append([]string{"-s", "qdisc", verb, "dev", c.Mesh.Name}, args...)
+		var out []byte
+		if err := leaf.ns.Do(func() (err error) {
+			if out, err = exec.Command("tc", args...).CombinedOutput(); err != nil {
+				err = fmt.Errorf("tc %s: %w: %s", strings.Join(args, " "), err, out)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	release := []string{"change", "root", "plug", "release_indefinite"}
+	tc("replace", "root", "plug", "limit", "10000000")
+	tc(release[0], release[1:]...)
+	lab.awaitDefault(t)
+	traffic := lab.traffic(t, sendTagged)
+	now := func() time.Duration { return time.Since(traffic.start) }
+	off, a := exitStates()[0], exitStates()[3]
+	type change struct{ since, released time.Duration }
+	var changes []change
+	for _, way := range []struct {
+		refused bool
+		ends    []string
+	}{{false, release}, {true, []string{"del", "root"}}} {
+		lab.reloadTo(t, a)
+		waitFor(t, convergeBudget, "a to be published", lab.published)
+		m := change{since: now()}
+		traffic.arrive(t, a, now())
+		tc("change", "root", "plug", "block")
+		time.Sleep(50 * time.Millisecond)
+		lab.reloadTo(t, off)
+		if way.refused {
+			for _, ask := range []func(context.Context) (control.Result, error){c.Down, c.Up} {
+				if err := leaf.ns.Do(func() error { _, err := ask(context.Background()); return err }); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		drains := func() bool {
+			waits := c.exitWaits.Load()
+			return waits != nil && waits.drain
+		}
+		waitFor(t, 5*drainPatience, "the drain to be named", drains)
+		time.Sleep(2 * drainPatience)
+		if steering := c.Mesh.Steering(); !drains() || lab.followed() || leavesToMesh(steering) || steering.RefusesDefault() != way.refused {
+			t.Errorf("refused %v: the tun does not wait while the kernel holds what was sent for a", way.refused)
+		}
+		if held := tc("show"); strings.Contains(held, " 0p ") {
+			t.Fatalf("the kernel holds nothing: %s", held)
+		}
+		m.released = now()
+		tc(way.ends[0], way.ends[1:]...)
+		waitFor(t, convergeBudget, "the tun to follow the mesh", lab.published)
+		traffic.arrive(t, off, now())
+		changes = append(changes, m)
+	}
+	traffic.finish()
+	for _, s := range traffic.all() {
+		for i, m := range changes {
+			if s.place == "b" && s.sent > m.since && s.sent < m.released {
+				t.Errorf("change %d: a datagram of %s, sent %v ahead of the release, left by b", i+1, s.exitKind, m.released-s.sent)
+			}
+		}
+	}
+}
+
+// a start tells the rules of an exit, a held one among them, from those of a node without one and from what a clean stop leaves
+func TestTUNRulesTellAStartOfAnExit(t *testing.T) {
+	lab := startPathLab(t, pathSIDA)
+	leaf := lab.nodes[pathLeaf]
+	c := leaf.client
+	tells := func(when string, want bool) {
+		t.Helper()
+		var led bool
+		var ours int
+		if err := leaf.ns.Do(func() error {
+			rules, err := kernel.DumpRules()
+			for _, rule := range rules {
+				if rule.Protocol == kernel.DefaultProtocol {
+					ours++
+				}
+			}
+			led = c.ledBefore(c.config())
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if led != want || ours == 0 {
+			t.Errorf("%s: a start would count the tun as led into %t by %d rules, want %t", when, led, ours, want)
+		}
+	}
+	lab.awaitDefault(t)
+	for _, state := range exitStates() {
+		lab.reloadTo(t, state)
+		waitFor(t, convergeBudget, state.name+" to be published", lab.published)
+		tells(state.name, state.block != nil && state.name != "none")
+	}
+	lab.stopRoutes()
+	tells("a clean stop", false)
 }
 
 // the leaf's exit moves by reload between any 2 of its states

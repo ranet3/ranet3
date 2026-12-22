@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
@@ -42,6 +43,12 @@ func TestTUNSetsGSOMaxSegsToTheReadBatch(t *testing.T) {
 		{"multiqueue attach", "gsocap0", "gsocap0", func(t *testing.T, device string) {
 			persistTUN(t, device, unix.IFF_MULTI_QUEUE)
 		}},
+		{"multiqueue attach by an alternative name", "gsocapother", "gsocap0", func(t *testing.T, device string) {
+			persistTUN(t, device, unix.IFF_MULTI_QUEUE)
+			if out, err := exec.Command("ip", "link", "property", "add", "dev", device, "altname", "gsocapother").CombinedOutput(); err != nil {
+				t.Fatalf("name the device again: %v: %s", err, out)
+			}
+		}},
 		{"multiqueue attach at one core", "gsocap0", "gsocap0", func(t *testing.T, device string) {
 			persistTUN(t, device, unix.IFF_MULTI_QUEUE)
 			previous := runtime.GOMAXPROCS(1)
@@ -56,7 +63,8 @@ func TestTUNSetsGSOMaxSegsToTheReadBatch(t *testing.T) {
 		t.Run(path.name, func(t *testing.T) {
 			netnstest.EnterEmpty(t)
 			path.setup(t, path.device)
-			if _, err := net.InterfaceByName(path.device); err == nil {
+			_, missing := net.InterfaceByName(path.device)
+			if missing == nil {
 				t.Logf("gso_max_segs %d before the mesh attached", gsoMaxSegs(t, path.device))
 			}
 
@@ -67,6 +75,9 @@ func TestTUNSetsGSOMaxSegsToTheReadBatch(t *testing.T) {
 			t.Cleanup(m.Close)
 			if m.Name != path.device {
 				t.Fatalf("the mesh opened %q as %s, want %s", path.asked, m.Name, path.device)
+			}
+			if want := missing == nil; m.Attached != want {
+				t.Errorf("the mesh says %t of a device that was there before, want %t", m.Attached, want)
 			}
 			batch := m.dev.BatchSize()
 			if batch < 2 {
