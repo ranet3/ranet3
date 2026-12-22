@@ -320,6 +320,29 @@ func (h *PeerHandle) Unselect(loss LinkLoss) {
 	s.wake()
 }
 
+// HoldsOwnedRoute reports whether the neighbor's session brought a finite, unexpired route to a host its node owns, or an offer of one.
+// One that a hold or its cost keeps out of use counts, and a closed or replaced handle has none.
+func (h *PeerHandle) HoldsOwnedRoute() bool {
+	s, n := h.speaker, h.state
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := h.directLocked()
+	if d == nil {
+		return false
+	}
+	now := s.clock.now()
+	for key := range d.keys {
+		route := s.routes.route(n, key)
+		if route == nil {
+			route = s.routes.offers[key][n]
+		}
+		if route != nil && route.rxMetric != MetricInfinity && now.Before(route.expiresAt) {
+			return true
+		}
+	}
+	return false
+}
+
 // MarkLinkUp starts a fresh window of queued Hellos for this outage and has no effect outside a signaled wait.
 func (h *PeerHandle) MarkLinkUp() {
 	h.speaker.mu.Lock()
