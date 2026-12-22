@@ -256,6 +256,7 @@ func (r *Reconciler) restoreSourcedReload(previous error) (ExitReport, error) {
 			restoreErr = errors.Join(restoreErr, disarmErr)
 		}
 		report.OtherError = appendFailure(report.OtherError, readErr)
+		report.Left, r.sourcedLeft = exitFailure(errors.Join(restoreErr, readErr)), true
 		causes := errors.Join(previous, restoreErr, readErr)
 		if conflict := r.SwitchConflict(); conflict != nil && errors.Is(restoreErr, conflict) && restoreErr.Error() == previous.Error() {
 			// the conflict over the kill switch alone failed the pass of either table, and is named once

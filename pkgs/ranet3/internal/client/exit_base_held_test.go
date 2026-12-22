@@ -85,7 +85,7 @@ func TestExitBaseHeldMissingPath(t *testing.T) {
 			c.serving.Store(view)
 			replaced := make(chan struct{})
 			c.requested, c.record, c.replaced, c.exitChange = requested, record, replaced, issued
-			c.tunBudget, c.steeringPending = budget, true
+			c.tunBudget, c.steeringPending, c.settled = budget, true, true
 
 			selected, tun, err := c.previewFile(old, next)
 			if unsupported := c.Mesh.CheckMTU(); unsupported != nil && runtime.GOOS != "linux" && runtime.GOOS != "darwin" {

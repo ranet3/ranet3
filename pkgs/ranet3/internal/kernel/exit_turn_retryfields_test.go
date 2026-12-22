@@ -65,6 +65,10 @@ func TestExitTurnRetryfields(t *testing.T) {
 	other.OtherError = "cleanup failed"
 	check("other error", other, true)
 
+	left := clean
+	left.Left = "addresses not read"
+	check("something of a refused table left", left, true)
+
 	check("clean stopped", ExitReport{Stopped: true}, false)
 	check("failed stopped", ExitReport{Stopped: true, OtherError: "withdrawal failed"}, true)
 }

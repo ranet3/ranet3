@@ -128,28 +128,31 @@ func TestPreviewReasonMove(t *testing.T) {
 		c.Cap.Exit.Paths["east"][0].Addr = prepareExitMatrixAddr(2)
 	}
 
+	// Each edit that asks for another state of the exit has the tun refuse.
 	for _, tc := range []struct {
 		name   string
 		edits  []edit
 		reason string
 		apart  bool
+		same   bool
 	}{
-		{"equal", nil, "", false},
-		{"replay", nil, "", true},
-		{"alias", []edit{alias}, "", false},
-		{"source alone", []edit{source}, "cap.segment source", false},
-		{"path order", []edit{path}, "cap.exit", false},
-		{"policy alone", []edit{policy}, "cap.exit", false},
-		{"table alone", []edit{table}, "cap.table", false},
-		{"overlay alone", []edit{overlay}, "overlay", false},
-		{"role before source", []edit{role, source}, "cap.exit", false},
-		{"announcement alone", []edit{announce}, "cap.route announce", false},
-		{"source before announcement", []edit{source, announce}, "cap.segment source", false},
-		{"path before source", []edit{path, source, announce}, "cap.exit", false},
-		{"policy before source", []edit{policy, source, announce}, "cap.exit", false},
-		{"overlay before exit", []edit{overlay, policy, source, announce}, "overlay", false},
-		{"table before overlay", []edit{table, overlay, policy, source, announce}, "cap.table", false},
-		{"source while apart", []edit{source}, "cap.segment source", true},
+		{"equal", nil, "", false, true},
+		{"replay", nil, "", true, true},
+		{"alias", []edit{alias}, "", false, true},
+		{"source alone", []edit{source}, "cap.segment source", false, false},
+		{"path order", []edit{path}, "cap.exit", false, false},
+		{"policy alone", []edit{policy}, "cap.exit", false, false},
+		{"table alone", []edit{table}, "cap.table", false, true},
+		{"overlay alone", []edit{overlay}, "overlay", false, true},
+		{"role alone", []edit{role}, "cap.route announce", false, true},
+		{"source before role", []edit{role, source}, "cap.segment source", false, false},
+		{"announcement alone", []edit{announce}, "cap.route announce", false, true},
+		{"source before announcement", []edit{source, announce}, "cap.segment source", false, false},
+		{"path before source", []edit{path, source, announce}, "cap.exit", false, false},
+		{"policy before source", []edit{policy, source, announce}, "cap.exit", false, false},
+		{"overlay before exit", []edit{overlay, policy, source, announce}, "overlay", false, false},
+		{"table before overlay", []edit{table, overlay, policy, source, announce}, "cap.table", false, false},
+		{"source while apart", []edit{source}, "cap.segment source", true, false},
 	} {
 		for _, adapter := range []bool{false, true} {
 			name := "missing"
@@ -184,10 +187,13 @@ func TestPreviewReasonMove(t *testing.T) {
 					first[0] = prepareExitMatrixAddr(2)
 				}
 				p := tun.steering.Default()
-				if p == nil || p.Source != prepareExitMatrixAddr(9) || !slices.Equal(p.Path, first) || tun.steering.RefusesDefault() {
+				if tun.refuse != !tc.same || tun.steering.RefusesDefault() != tun.refuse {
+					t.Fatalf("the tun refuses %t ahead of the table and then steers to %v, want a refusal %t", tun.refuse, p, !tc.same)
+				}
+				if tc.same && (p == nil || p.Source != prepareExitMatrixAddr(9) || !slices.Equal(p.Path, first)) {
 					t.Fatalf("first default = %+v, want path %v with original source, move = %t", p, first, move)
 				}
-				tables := !move || !slices.Equal(wantOld.Overlay, wantNext.Overlay)
+				tables := !move || !tc.same || !slices.Equal(wantOld.Overlay, wantNext.Overlay)
 				if tun.tables != tables || tun.segments != nil || tun.from != from || tun.to != from || tun.final != from {
 					t.Fatalf("device = %+v, want tables = %t and unchanged size %d", tun, tables, from)
 				}

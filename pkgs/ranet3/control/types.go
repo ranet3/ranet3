@@ -315,11 +315,12 @@ type Status struct {
 	Disabled []Subsystem `json:"disabled,omitempty"`
 	// Down is present while somebody has taken this node off the mesh
 	Down *Down `json:"down,omitempty"`
-	// Reload is the reload the daemon keeps a record of past its answer, absent where it keeps none. The next reload ends
-	// it as it starts, unless a reload has left the reconciler's table or the antispoof filter apart from the file the
-	// node serves. It then stays until the reconciler confirms a later reload's table, or within that reload's wait the
-	// previous table it hands back, and the filter's request behind that table, where it needs one, has read back, or
-	// until a later reload records a state of its own in its place.
+	// Reload is the reload the daemon keeps a record of past its answer, absent where it keeps none. A later reload ends
+	// it once the reconciler has its table, or as it is applied where it hands over none, unless a reload has left the
+	// reconciler's table or the antispoof filter apart from the file the node serves. It then stays until the reconciler
+	// confirms a later reload's table, or within that reload's wait the previous table it hands back, and the filter's
+	// request behind that table, where it needs one, has read back, or until a later reload records a state of its own in
+	// its place.
 	Reload *ReloadStatus `json:"reload,omitempty"`
 }
 
@@ -625,12 +626,15 @@ type KernelExitPath struct {
 	Source string   `json:"source"`
 	// State is up while every SID resolves to a peer through its own /128, or
 	// for a SID after the first to this node, and down with the first SID that
-	// does not and how the mesh's table answered it
+	// does not and how the mesh's table answered it. It is waiting while they
+	// resolve and the tun does not steer to the path yet, and Verdict is then
+	// what the change waits for where a pass has said it
 	State     string   `json:"state"`
 	Down      string   `json:"down,omitempty"`
 	Verdict   string   `json:"verdict,omitempty"`
 	Installed []string `json:"installed,omitempty"`
-	// Steered and Unrouted are the path's part of segment_counters' totals
+	// Steered and Unrouted are the path's part of segment_counters' totals since
+	// the tun last took another path, zero while it steers to another one
 	Steered  uint64 `json:"steered"`
 	Unrouted uint64 `json:"unrouted"`
 }

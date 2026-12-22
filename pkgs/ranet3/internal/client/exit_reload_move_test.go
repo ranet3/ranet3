@@ -67,7 +67,7 @@ func TestReloadTableMove(t *testing.T) {
 			c.Cap.Table.Sourced.ID = c.Cap.Table.ID + 2
 		}, differences{table: true, inputs: true}, "cap.table"},
 		{"overlay", false, overlay, differences{overlay: true}, "overlay"},
-		{"own exit role", false, role, differences{role: true, inputs: true}, "cap.exit"},
+		{"own exit role", false, role, differences{role: true, inputs: true}, "cap.route announce"},
 		{"unsourced announcement", false, own, differences{inputs: true}, ""},
 		{"sourced announcement", true, own, differences{inputs: true}, "cap.route announce"},
 		{"ownership only", true, func(c *config.Config) {
@@ -88,7 +88,7 @@ func TestReloadTableMove(t *testing.T) {
 			c.Cap.Table.Reconcile = schema.Duration(kernel.DefaultReconcileInterval)
 			c.Cap.Table.Sourced.ID = c.Cap.Table.ID + 1
 		}, differences{}, ""},
-		{"role before announcements", true, role, differences{role: true, inputs: true}, "cap.exit"},
+		{"own exit role of a sourced table", true, role, differences{role: true, inputs: true}, "cap.route announce"},
 		{"overlay before role", true, func(c *config.Config) {
 			overlay(c)
 			role(c)

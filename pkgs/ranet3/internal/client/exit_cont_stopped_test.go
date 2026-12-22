@@ -43,7 +43,7 @@ func TestExitContStoppedRefusalLeavesReturnUnjudged(t *testing.T) {
 	node := c.c
 	node.reloadMu.Lock()
 	run, stop, done := c.first.run, c.first.stop, c.first.done
-	served := *node.requested.table
+	served := node.requested.table.WithExitChange(node.exitChange + 1)
 	pending := node.lateReload.Load()
 	since := pending.Since
 	node.reloadMu.Unlock()

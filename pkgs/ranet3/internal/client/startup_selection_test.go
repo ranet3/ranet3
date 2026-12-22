@@ -88,10 +88,16 @@ func TestStartupSelectionThroughTrust(t *testing.T) {
 			mesh := netstack.NewRoutesOnly()
 			mesh.SetSegments(requested.local)
 			mesh.SetSteering(requested.steering)
-			captured := mesh.Steering()
+			supplied := mesh.Steering()
 			c, err := newClient(cfg, requested, signer, index, mesh, nil, events.New())
 			if err != nil {
 				t.Fatal(err)
+			}
+			captured := mesh.Steering()
+			// A start refuses a default until a report settles it.
+			waits := test.table != nil
+			if waits {
+				test.steering = test.steering.WithRefusal()
 			}
 			hub, network := c.hub, c.network
 			t.Cleanup(func() {
@@ -114,8 +120,8 @@ func TestStartupSelectionThroughTrust(t *testing.T) {
 				c.reloadMu.Lock()
 				budget, pending := c.tunBudget, c.steeringPending
 				c.reloadMu.Unlock()
-				if budget != wantMTU || pending {
-					t.Fatalf("%s tunBudget = %d, steeringPending = %t, want %d, false", stage, budget, pending, wantMTU)
+				if budget != wantMTU || pending != waits {
+					t.Fatalf("%s tunBudget = %d, steeringPending = %t, want %d, %t", stage, budget, pending, wantMTU, waits)
 				}
 				if c.exitChange != test.change {
 					t.Fatalf("%s exit change = %d, want %d", stage, c.exitChange, test.change)
@@ -129,7 +135,7 @@ func TestStartupSelectionThroughTrust(t *testing.T) {
 				if c.requested.local != requested.local || c.requested.steering != requested.steering {
 					t.Fatalf("%s replaced the requested local or steering table", stage)
 				}
-				if c.Mesh != mesh || mesh.Steering() != captured || captured != requested.steering {
+				if c.Mesh != mesh || mesh.Steering() != captured || supplied != requested.steering || !waits && captured != supplied {
 					t.Fatalf("%s lost the steering installed before construction", stage)
 				}
 				if !reflect.DeepEqual(captured, test.steering) {
@@ -190,7 +196,7 @@ func TestStartupKeepsSuppliedMeshWhenRestoringPort(t *testing.T) {
 	if c.config() != cfg || c.config().Link.Port != 13000 {
 		t.Fatal("restoring the configured port lost the original configuration")
 	}
-	if c.Mesh != mesh || mesh.Steering() != steering || c.sessions.steering != steering {
+	if c.Mesh != mesh || !reflect.DeepEqual(mesh.Steering(), steering.WithRefusal()) || c.sessions.steering != mesh.Steering() {
 		t.Fatal("the plain configuration displaced the caller's steering")
 	}
 	want := kernel.Table{Proto: 99}.WithExit(nil, netip.Addr{}, nil, false, 1)

@@ -304,14 +304,15 @@ func orderRestoreRun(t *testing.T, tc orderRestoreCase) {
 			case tc.stand != nil:
 				// The failed pass still takes the trial's rules away, so nothing differs from the old policy.
 				want = ExitReport{Change: current.change, AskedKnown: true, Switch: ExitSwitchDeleted, OtherError: tc.stand.Error()}
+				want.Left = want.OtherError
 			case tc.retire != nil:
-				want.OtherError = tc.retire.Error()
+				want.OtherError, want.Left = tc.retire.Error(), tc.retire.Error()
 			case tc.write != nil:
 				report, _, _, _ := r.ExitReports()
-				if !slices.Contains(sw.calls, "write") || !strings.Contains(report.SwitchError, tc.write.Error()) {
+				if !slices.Contains(sw.calls, "write") || !strings.Contains(report.SwitchError, tc.write.Error()) || !strings.Contains(report.Left, tc.write.Error()) {
 					t.Fatalf("restored switch calls %v, report %+v, want failed write", sw.calls, report)
 				}
-				want.Switch, want.SwitchError = ExitSwitchNotHolding, report.SwitchError
+				want.Switch, want.SwitchError, want.Left = ExitSwitchNotHolding, report.SwitchError, report.Left
 				want.RoutesJudged = false
 				want.RouteError = "kernel: leave routes unchanged until exit refusal is installed"
 			}

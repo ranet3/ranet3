@@ -48,6 +48,9 @@ func reloadReserveEntryCheck(t *testing.T, reason string, socket bool) {
 		if reason == "pending" && calls == 1 {
 			return func() { releases.Add(1) }, nil, nil
 		}
+		if reason == "priority" {
+			return nil, make(chan struct{}), nil
+		}
 		return nil, nil, refused
 	}
 	c.SetReconciler(r)
@@ -78,10 +81,12 @@ func reloadReserveEntryCheck(t *testing.T, reason string, socket bool) {
 		c.MarkStopping()
 		want = errors.New("control: this node is stopping, so it cannot reload")
 	case "priority":
+		// With an exit asked for, a reload that finds the kill switch being deleted gives way at once.
+		c.requested.resolution.State = "none"
 		c.waitMu.Lock()
 		c.yields++
 		c.waitMu.Unlock()
-		priority = 1
+		wantCalls, priority = 1, 1
 		want = fmt.Errorf("config: the reload of %s was not started: %w", path, errYielded)
 	case "reserve":
 		wantCalls = 1

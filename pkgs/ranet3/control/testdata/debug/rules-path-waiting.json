@@ -1,0 +1,17 @@
+{
+  "table": 200,
+  "state": "waiting",
+  "verdict": "another route holds the key ::/0",
+  "routes": [
+    {
+      "family": "ipv4",
+      "to": "0.0.0.0/0",
+      "installed": true
+    },
+    {
+      "family": "ipv6",
+      "to": "::/0",
+      "installed": true
+    }
+  ]
+}

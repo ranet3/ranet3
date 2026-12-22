@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/control"
@@ -171,5 +172,117 @@ func TestBeginTableBorder(t *testing.T) {
 				t.Errorf("reload status = %+v, want %+v", status, prior)
 			}
 		})
+	}
+}
+
+// A node that stops ahead of the pass on a reload's table puts nothing back. The filter stays inside both overlays, and the refusal says that the
+// table was not judged.
+func TestBeginTableStoppedAheadOfThePass(t *testing.T) {
+	const unjudged = "config: this node stopped before the reconciler had judged the reload's cap.table"
+	detail := errors.New("the table before was not put back")
+	for name, answer := range map[string]error{
+		"stopping":                      kernel.ErrStopping,
+		"table left":                    kernel.ErrTableLeft,
+		"stopping with a further error": errors.Join(kernel.ErrStopping, detail),
+	} {
+		t.Run(name, func(t *testing.T) {
+			old, next := reloadTableFinalConfig("none", false), reloadTableFinalConfig("", true)
+			next.Cap.Table.ID = old.Cap.Table.ID
+			c, run, selected, check := beginPair(t, old, next, exitRecord{saved: &exitchoice.Choice{Kind: "path", Name: "west"}})
+			filter := &borderRecord{border: *old.Border()}
+			var f borderFilter = filter
+			c.border.Store(&f)
+			c.SetReconciler(Reconciler{
+				PrepareFinal: func(kernel.Table, []schema.Prefix, []netip.Prefix) (func() (<-chan error, error), error) {
+					return func() (<-chan error, error) { return nil, nil }, nil
+				},
+				Table: func(kernel.Table, []schema.Prefix, []netip.Prefix) (<-chan error, error) {
+					ready := make(chan error, 1)
+					ready <- answer
+					return ready, nil
+				},
+			})
+
+			c.reloadMu.Lock()
+			defer c.reloadMu.Unlock()
+			err := c.beginTable(run, selected)
+			check("")
+			if err == nil || !strings.HasPrefix(err.Error(), unjudged) || errors.Is(err, detail) != errors.Is(answer, detail) {
+				t.Errorf("the reload ended with %v, want that no pass judged its table", err)
+			}
+			if both := old.Border().Across(next.Overlay); filter.calls() != 1 || !sameBorder(filter.Capability(), both) {
+				t.Errorf("the filter was asked %d times and has %+v, want it once and across both overlays", filter.calls(), filter.Capability())
+			}
+			if !c.Mesh.Steering().RefusesDefault() || !c.steeringPending {
+				t.Error("the tun takes a default behind a table that no pass judged")
+			}
+			if c.overtaken != nil || c.tableApart || c.lateReload.Load() != nil || run.retabled || run.judged || c.pending != nil {
+				t.Errorf("the stop left overtaken %+v, tableApart %t, the status %+v, retabled %t and judged %t", c.overtaken, c.tableApart, c.lateReload.Load(), run.retabled, run.judged)
+			}
+		})
+	}
+}
+
+// A refused table that the reconciler never took or went back from leaves the tun as it was before the reload, also where that reconciler is
+// stopping and where the filter stays inside both overlays. Its drops are then still those of the served file.
+func TestBeginTableRefusedLeavesTheTun(t *testing.T) {
+	refused, stuck := errors.New("table refused"), errors.New("filter refused to go back")
+	for _, tc := range []struct {
+		name          string
+		offer, answer error
+		filter        error
+	}{
+		{name: "refused at the offer", offer: refused},
+		{name: "stopping at the offer", offer: kernel.ErrStopping},
+		{name: "refused by a pass", answer: refused},
+		{name: "refused by a pass and the filter stays", answer: refused, filter: stuck},
+	} {
+		for _, moves := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, the exit moves %t", tc.name, moves), func(t *testing.T) {
+				old, next := reloadTableFinalConfig("uplink", false), reloadTableFinalConfig("uplink", true)
+				next.Cap.Table.ID = old.Cap.Table.ID
+				if moves {
+					next.Cap.Exit.Default = new("west")
+				}
+				c, run, selected, check := beginPair(t, old, next, exitRecord{})
+				run.tun.refuse = moves
+				filter := &borderRecord{border: *old.Border()}
+				var f borderFilter = filter
+				c.border.Store(&f)
+				before := c.Mesh.Steering()
+				c.SetReconciler(Reconciler{Table: func(kernel.Table, []schema.Prefix, []netip.Prefix) (<-chan error, error) {
+					if got := c.Mesh.Steering().RefusesDefault(); got != moves {
+						t.Errorf("the tun refuses a default %t as the table is offered, want %t", got, moves)
+					}
+					filter.mu.Lock()
+					filter.refusal = tc.filter
+					filter.mu.Unlock()
+					if tc.offer != nil {
+						return nil, tc.offer
+					}
+					answer := make(chan error, 1)
+					answer <- tc.answer
+					return answer, nil
+				}})
+
+				c.reloadMu.Lock()
+				defer c.reloadMu.Unlock()
+				err := c.beginTable(run, selected)
+				check("retable")
+				if want := cmp.Or(tc.offer, tc.answer); !errors.Is(err, want) || !errors.Is(err, tc.filter) && tc.filter != nil {
+					t.Errorf("the reload ended with %v, want %v and %v", err, want, tc.filter)
+				}
+				if c.Mesh.Steering() != before || c.steeringPending {
+					t.Errorf("the tun refuses a default %t and waits for a report %t, want what it did before", c.Mesh.Steering().RefusesDefault(), c.steeringPending)
+				}
+				want := *old.Border()
+				if tc.filter != nil {
+					want = want.Across(next.Overlay)
+				}
+				if got := filter.Capability(); !sameBorder(got, want) || c.tableApart != (tc.filter != nil) {
+					t.Errorf("the filter has %+v and the table counts as apart %t, want %+v and %t", got, c.tableApart, want, tc.filter != nil)
+				}
+			})
+		}
 	}
 }

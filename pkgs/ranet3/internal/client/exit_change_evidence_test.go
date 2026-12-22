@@ -116,7 +116,7 @@ func TestExitChangeEvidenceHistory(t *testing.T) {
 	defer c.reloadMu.Unlock()
 
 	requested := current
-	check := func(step string, report kernel.ExitReport, last uint64, applied, verified bool) {
+	check := func(step string, report kernel.ExitReport, last uint64, want exitRead) {
 		t.Helper()
 		source.report, source.lastApplied = report, last
 		source.changed = make(chan struct{})
@@ -125,10 +125,8 @@ func TestExitChangeEvidenceHistory(t *testing.T) {
 		if calls := source.calls - before; calls != 1 {
 			t.Fatalf("%s read reports %d times, want once", step, calls)
 		}
-		want := exitRead{
-			change: requested, report: report, applied: applied, verified: verified,
-			replaced: c.replaced, changed: source.changed, finished: source.finished,
-		}
+		want.change, want.report = requested, report
+		want.replaced, want.changed, want.finished = c.replaced, source.changed, source.finished
 		if got != want {
 			t.Fatalf("%s got %+v, want %+v", step, got, want)
 		}
@@ -140,44 +138,53 @@ func TestExitChangeEvidenceHistory(t *testing.T) {
 	}
 	failed := good
 	failed.RouteError = "route failed"
-	check("first failure", failed, 0, false, false)
-	check("success overwritten before read", failed, current, true, false)
-	check("verified", good, current, true, true)
-	check("failed retry", failed, current, true, false)
-	check("recovered", good, current, true, true)
+	check("first failure", failed, 0, exitRead{})
+	check("success overwritten before read", failed, current, exitRead{applied: true})
+	check("verified", good, current, exitRead{applied: true, settles: true, verified: true})
+	check("failed retry", failed, current, exitRead{applied: true})
+	check("recovered", good, current, exitRead{applied: true, settles: true, verified: true})
 
 	unverified := good
 	unverified.SwitchError = "switch failed"
-	check("switch failure", unverified, current, true, false)
+	check("switch failure", unverified, current, exitRead{applied: true})
 	unverified.SwitchError, unverified.OtherError = "", "other failure"
-	check("other failure", unverified, current, true, false)
+	check("other failure", unverified, current, exitRead{applied: true, settles: true})
 
 	blocked := good
 	blocked.Blocked, blocked.AdoptionError = next, "refused"
-	check("other request refused", blocked, current, true, true)
+	check("other request refused", blocked, current, exitRead{applied: true, settles: true, verified: true})
 	blocked.Blocked = current
-	check("current request blocked", blocked, current, true, false)
+	check("current request blocked", blocked, current, exitRead{applied: true})
 	blocked.Blocked = 0
-	check("error without blocked request", blocked, current, true, false)
+	check("error without blocked request", blocked, current, exitRead{applied: true, settles: true})
 	blocked.Blocked, blocked.AdoptionError = next, ""
-	check("blocked request without error", blocked, current, true, false)
+	check("blocked request without error", blocked, current, exitRead{applied: true, settles: true})
 
-	check("missing application", good, 0, false, false)
-	check("different application", good, next, false, false)
+	check("missing application", good, 0, exitRead{settles: true})
+	check("different application", good, next, exitRead{settles: true})
 	other := good
 	other.Change = 0
-	check("unstamped report", other, current, true, false)
+	check("unstamped report", other, current, exitRead{applied: true})
 	other.Change = next
-	check("different report", other, current, true, false)
-	check("restored request", good, current, true, true)
+	check("different report", other, current, exitRead{applied: true})
+	check("restored request", good, current, exitRead{applied: true, settles: true, verified: true})
 
 	c.acceptExit(replacement)
 	requested = next
-	check("old success after replacement", good, current, false, false)
-	check("new report with old application", other, current, false, false)
-	check("old report with new application", good, next, true, false)
-	check("new success", other, next, true, true)
+	check("old success after replacement", good, current, exitRead{})
+	check("new report with old application", other, current, exitRead{settles: true})
+	check("old report with new application", good, next, exitRead{applied: true})
+	check("new success", other, next, exitRead{applied: true, settles: true, verified: true})
 	stopped := other
 	stopped.Stopped = true
-	check("stopped", stopped, next, true, false)
+	check("stopped", stopped, next, exitRead{applied: true, emptied: true})
+	stopped.OtherError = "a rule stayed"
+	check("stopped with something left", stopped, next, exitRead{applied: true})
+	stopped.OtherError = ""
+	stopped.Outdated = true
+	check("stopped before a start", stopped, next, exitRead{applied: true})
+	outdated := other
+	outdated.Outdated = true
+	check("success before a stop", outdated, next, exitRead{applied: true})
+	check("success behind it", other, next, exitRead{applied: true, settles: true, verified: true})
 }

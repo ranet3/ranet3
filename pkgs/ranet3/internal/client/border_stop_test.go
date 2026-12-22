@@ -20,6 +20,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/egress"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
+	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
@@ -98,7 +99,7 @@ func TestStopBehindAReloadThatMovesItsOverlayEndsInsideTheUnitsStopTime(t *testi
 			c.SetReconciler(Reconciler{Table: func(kernel.Table, []schema.Prefix, []netip.Prefix) (<-chan error, error) {
 				return answerOf(nil), nil
 			}})
-			c.requested, c.exitChange = requested, 1
+			c.Mesh, c.requested, c.exitChange = netstack.NewRoutesOnly(), requested, 1
 			run := &reloadRun{oldView: &servingState{cfg: old}, cfg: &next, wait: c.ctx, behindStop: c.stopBegun.Load()}
 			began := time.Now()
 			err := c.beginTable(run, selected)

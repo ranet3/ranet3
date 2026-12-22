@@ -251,6 +251,7 @@ func TestTUNExitTranslatesEachClassUnderTheDerivedRules(t *testing.T) {
 	}
 	translator := labTranslator(t, exit, node, bus)
 	node.SetBorder(border)
+	followsExit(t, node)
 	for _, owner := range []struct {
 		name string
 		run  func(context.Context) error

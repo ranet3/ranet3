@@ -23,7 +23,7 @@ const (
 )
 
 func TestAdmitRetry(t *testing.T) {
-	for _, name := range []string{"reserve", "second deletion", "pending", "cancel", "deadline", "priority", "already counted"} {
+	for _, name := range []string{"reserve", "second deletion", "pending", "cancel", "deadline", "priority"} {
 		t.Run(name, func(t *testing.T) { admitRetry(t, name) })
 	}
 }
@@ -40,18 +40,11 @@ func admitRetry(t *testing.T, name string) {
 		asked = asked.Add(admitRetryLeft - admitRetryVerbWait)
 		end, late = asked.Add(admitRetryVerbWait), errors.New("too late to change the exit")
 	}
-	waiting, yields := 1, 0
-	var want error
-	switch name {
-	case "already counted":
-		waiting, yields = 0, 1
-		c.waitMu.Lock()
-		c.yields++
-		c.waitMu.Unlock()
-		want = errYielded
-	case "priority":
+	waiting := 1
+	if name == "priority" {
 		waiting = 2
 	}
+	var want error
 
 	fresh, releases := 0, 0
 	write := func(ctx context.Context) error {
@@ -132,7 +125,7 @@ func admitRetry(t *testing.T, name string) {
 	if fresh != wantFresh || releases != wantReleases {
 		t.Errorf("new reserve calls and releases = %d and %d, want %d and %d", fresh, releases, wantFresh, wantReleases)
 	}
-	admitRetryCheck(t, c, pending, yields)
+	admitRetryCheck(t, c, pending)
 }
 
 func admitRetryWriters(t *testing.T, c *Client, waiting int,
@@ -163,9 +156,6 @@ func admitRetryWriters(t *testing.T, c *Client, waiting int,
 			t.Errorf("initial reconciler got %d calls, want %d", calls, waiting)
 		}
 	}()
-	if waiting == 0 {
-		return []error{write(context.Background())}
-	}
 
 	watch, stop := context.WithTimeout(context.Background(), admitRetryWatchdog)
 	defer stop()
@@ -203,7 +193,7 @@ func admitRetryWriters(t *testing.T, c *Client, waiting int,
 	return results
 }
 
-func admitRetryCheck(t *testing.T, c *Client, pending *pendingReload, yields int) {
+func admitRetryCheck(t *testing.T, c *Client, pending *pendingReload) {
 	t.Helper()
 	if !c.reloadMu.TryLock() {
 		t.Fatal("writer kept reloadMu")
@@ -213,8 +203,8 @@ func admitRetryCheck(t *testing.T, c *Client, pending *pendingReload, yields int
 		t.Fatal("writer kept waitMu")
 	}
 	defer c.waitMu.Unlock()
-	if c.waitCut != nil || c.yields != yields {
-		t.Errorf("pass wait registered = %t, yields = %d, want false and %d", c.waitCut != nil, c.yields, yields)
+	if c.waitCut != nil || c.yields != 0 {
+		t.Errorf("pass wait registered = %t, yields = %d, want neither", c.waitCut != nil, c.yields)
 	}
 	if c.pending != pending || c.lateReload.Load() != nil || c.exitChange != 0 {
 		t.Error("writer changed reload or exit state")

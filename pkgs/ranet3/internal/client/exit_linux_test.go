@@ -15,7 +15,6 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/schema"
-	"ranet3.com/pkgs/ranet3/srv6"
 )
 
 // exitLeafStart is a node running the reconciler and the border, which cap.exit needs
@@ -179,18 +178,6 @@ func TestReloadChangingFallbackInboundOrLANHandsTheReconcilerEachStep(t *testing
 	}
 }
 
-// finishOwedExit checks that a reload leaves the installed default in place until the reconciler has applied its table,
-// then installs the requested one by hand.
-func finishOwedExit(t *testing.T, c *Client, installed *srv6.SteerTable) {
-	t.Helper()
-	c.reloadMu.Lock()
-	defer c.reloadMu.Unlock()
-	if !c.steeringPending || !sameSteeringDefault(c.Mesh.Steering(), installed) {
-		t.Fatalf("the reload owes its exit = %t and installed %+v over %+v", c.steeringPending, c.Mesh.Steering().Default(), installed.Default())
-	}
-	c.Mesh.SetSteering(c.requested.steering)
-}
-
 // Reordering SIDs must replace the default path even when the MTU stays the same.
 func TestReloadOfTheDefaultExitPathSwapsTheDefaultPolicyAndTheMTU(t *testing.T) {
 	a, b := schema.MustAddr("3fff:b:0:306::3"), schema.MustAddr("3fff:b:0:206::1")
@@ -235,7 +222,6 @@ func TestReloadOfTheDefaultExitPathSwapsTheDefaultPolicyAndTheMTU(t *testing.T) 
 
 		writeConfig(t, path, &next)
 		check := recorder.before(t, c, bus)
-		installed := c.Mesh.Steering()
 		if err := c.ReloadFrom(path); err != nil {
 			t.Fatalf("a reload to default path %v was refused: %v", sids, err)
 		}
@@ -253,7 +239,6 @@ func TestReloadOfTheDefaultExitPathSwapsTheDefaultPolicyAndTheMTU(t *testing.T) 
 			t.Errorf("with default path %v the reconciler was handed %+v, want %+v", sids, got, want)
 		}
 
-		finishOwedExit(t, c, installed)
 		steering := c.Mesh.Steering()
 		policy := steering.Default()
 		if len(sids) == 0 {
@@ -303,7 +288,6 @@ func TestReloadOfTheOuterSourceAloneHandsTheReconcilerTheSource(t *testing.T) {
 		next.Cap.Segment = &segment
 		writeConfig(t, path, &next)
 		check := recorder.before(t, c, bus)
-		installed := c.Mesh.Steering()
 		if err := c.ReloadFrom(path); err != nil {
 			t.Fatalf("a reload writing cap.segment source %q was refused: %v", written, err)
 		}
@@ -321,7 +305,6 @@ func TestReloadOfTheOuterSourceAloneHandsTheReconcilerTheSource(t *testing.T) {
 		if !reflect.DeepEqual(table, wantTable) {
 			t.Fatalf("with cap.segment source %q the reconciler was handed %+v, want %+v", written, table, wantTable)
 		}
-		finishOwedExit(t, c, installed)
 		if policy := c.Mesh.Steering().Default(); policy == nil || policy.Source != want || !reflect.DeepEqual(policy.Path, sids) {
 			t.Errorf("with cap.segment source %q the mesh steers by default along %+v, want %v sent from %s", written, policy, sids, want)
 		}

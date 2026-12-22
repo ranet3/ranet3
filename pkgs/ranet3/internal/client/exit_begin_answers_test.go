@@ -169,8 +169,8 @@ func TestBeginTableAnswers(t *testing.T) {
 				}
 			}
 			failedRestore := errors.Is(tc.err, kernel.ErrUnrestored)
-			if c.tableApart != (tc.apart || failedRestore) {
-				t.Errorf("tableApart = %t", c.tableApart)
+			if c.tableApart != (tc.apart || failedRestore) || c.steeringPending != failedRestore {
+				t.Errorf("tableApart = %t, and the tun waits for the previous request %t", c.tableApart, c.steeringPending)
 			}
 			status := c.lateReload.Load()
 			if failedRestore {
