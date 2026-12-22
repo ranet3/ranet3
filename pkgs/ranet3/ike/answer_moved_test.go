@@ -27,10 +27,10 @@ func TestAnswerFitsTheRequestDownToTheSmallerFloorOfItsTwoAddresses(t *testing.T
 		from          netip.AddrPort
 		largest, want int
 	}{
-		{"IPv4 ahead of Run", over4, netip.AddrPort{}, 300, 544},
+		{"IPv4 to the stored address", over4, netip.AddrPort{}, 300, 544},
 		{"IPv4 from IPv4", over4, from4, 300, 544},
 		{"IPv4 from IPv6", over4, from6, 300, 544},
-		{"IPv6 ahead of Run", over6, netip.AddrPort{}, 300, 1228},
+		{"IPv6 to the stored address", over6, netip.AddrPort{}, 300, 1228},
 		{"IPv6 from IPv4", over6, from4, 300, 544},
 		{"IPv6 from IPv6", over6, from6, 300, 1228},
 		{"IPv4 from IPv6 in larger fragments", over4, from6, 900, 900},

@@ -196,6 +196,8 @@ type scripted struct {
 	got  [][]byte
 	// between, where it is set, runs before the last of a request's two or more datagrams goes
 	between func()
+	// to, where it is set, is where each request goes, and the mux's own endpoint where it is not
+	to transport.Endpoint
 }
 
 // openScripted runs IKE_SA_INIT with offer, a KE payload in X25519 and INTERMEDIATE_EXCHANGE_SUPPORTED where notify holds, its Notification Data data
@@ -213,6 +215,12 @@ func openScriptedWith(t *testing.T, h *responderHarness, offer []Proposal, extra
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { mux.Close() })
+	return openScriptedOn(t, h, mux, offer, extra, notify, data...)
+}
+
+// openScriptedOn is openScriptedWith on a mux of the test's
+func openScriptedOn(t *testing.T, h *responderHarness, mux *transport.Mux, offer []Proposal, extra []RawPayload, notify bool, data ...byte) (*scripted, NotifyType) {
+	t.Helper()
 	spiI := randUint64Nonzero()
 	if err := mux.RegisterIKE(spiI); err != nil {
 		t.Fatal(err)
@@ -286,7 +294,11 @@ func (s *scripted) send(exchange ExchangeType, mid uint32, inner []RawPayload) [
 		if i > 0 && i == len(s.sent)-1 && s.between != nil {
 			s.between()
 		}
-		if err := s.mux.SendIKE(datagram); err != nil {
+		send := s.mux.SendIKE
+		if s.to != nil {
+			send = func(b []byte) error { return s.mux.SendIKETo(b, s.to) }
+		}
+		if err := send(datagram); err != nil {
 			s.t.Fatal(err)
 		}
 	}
