@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-22
+updated: 2026-12-23
 order: 45
 ---
 
@@ -167,10 +167,11 @@ tun where it is an address `cap.table` assigns, and is otherwise dropped,
 answered or not as [transit](#transit) gives. Neither follows a covering route
 such as a default.
 
-With transit on, the node relays every route it selects to its other neighbors
-and forwards the packets they bring, as [transit](#transit) describes. With
-transit off, it advertises only the prefixes it originates, and still learns and
-installs every route. Transit is off unless the file writes
+With transit on, the node relays every route it selects to its other neighbors,
+except as [direct neighbors](#direct-neighbors) describes, and forwards the
+packets they bring, as [transit](#transit) describes. With transit off, it
+advertises only the prefixes it originates, and still learns and installs every
+route. Transit is off unless the file writes
 [`cap.transit`](configuration-reference.md), and a change to it takes a restart,
 as [reloading](reloading.md) lists.
 
@@ -199,16 +200,17 @@ that both be lower. Where no route is selected, or the selected one is gone,
 unfeasible or unreachable, the route with the lowest metric is selected at once.
 
 An unfeasible route is kept, though never selected. Selection reserves an
-origin's source-table share before the next key is considered. An update that
-names a new origin without capacity creates no route and retracts the one its
-neighbor held, and no seqno request asks about that origin. An existing origin
-offered by a neighbor with no free share stays unfeasible until room is freed.
-When only unfeasible routes remain, the speaker sends a seqno request. It
-repeats that request up to 4 times, 3, 3, 6 and 12 seconds apart. A route that
-would win selection if it were feasible draws 1 seqno request to its neighbor,
-not repeated. Once 2.5 intervals of the update that refreshed a selected route
-have passed with no other, the speaker asks that route's neighbor for the prefix
-with 1 unicast route request, once for each update (RFC 8966 section 3.8.2.3). A
+origin's source-table share before the next key is considered. An update from an
+ordinary neighbor that names a new origin without capacity creates no route and
+retracts the one its neighbor held, and no seqno request asks about that origin.
+An existing origin in the share of another neighbor, offered by an ordinary
+neighbor with no free share, stays unfeasible until room is freed. When only
+unfeasible routes remain, the speaker sends a seqno request. It repeats that
+request up to 4 times, 3, 3, 6 and 12 seconds apart. A route that would win
+selection if it were feasible draws 1 seqno request to its neighbor, not
+repeated. Once 2.5 intervals of the update that refreshed a selected route have
+passed with no other, the speaker asks that route's neighbor for the prefix with
+1 unicast route request, once for each update (RFC 8966 section 3.8.2.3). A
 route whose 2.5 intervals passed while it was not selected is asked for as soon
 as selection takes it. The speaker holds back a second request to a neighbor for
 the same prefix and origin inside 2 seconds, but not one for a newer seqno, and
@@ -243,6 +245,81 @@ not.
 | Route table and own keys with an offer | 16384 |
 | Origins of 1 prefix                    | 1024  |
 | Origins of 1 prefix from 1 neighbor    | 256   |
+
+## Direct neighbors
+
+The Babel speaker applies these rules only to a session registered as a direct
+link. Configured sessions keep the ordinary routing rules. The daemon opens no
+direct sessions, manually or automatically.
+
+A direct neighbor may announce an ordinary host route at metric 0 for an address
+that the current signed allocation gives to that peer alone. The most specific
+allocation decides. A shared allocation has no single owner. The speaker checks
+each update and withdraws a route or offer as soon as a new allocation removes
+that authority. Each direct neighbor may hold 64 routes, including offers for
+local destinations and retractions still held. A refresh uses the same place. A
+refusal of a replacement withdraws the previous claim. A direct route is never
+advertised, so it takes no place in the source table, and no limit of that table
+refuses it.
+
+The first matching reason counts in `ranet3_handoff_routes_refused_total`.
+
+| Reason            | Update                                               |
+| ----------------- | ---------------------------------------------------- |
+| `source_specific` | Has a source prefix                                  |
+| `default`         | Has a destination prefix of length 0                 |
+| `exit`            | Outside the signed overlay at metric 0               |
+| `outside`         | Outside the signed overlay at a higher finite metric |
+| `covering`        | Covers more than one address                         |
+| `third_party`     | Has a higher finite metric than 0                    |
+| `unbound`         | Lacks a unique allocation to this peer               |
+| `limit`           | Would exceed the neighbor's 64 routes                |
+
+Retractions still apply. The speaker advertises to the direct neighbor only its
+own ordinary host routes with a unique signed allocation to itself. For all
+other neighbors it selects routes as if the direct link were absent, including
+for split horizon, triggered updates and retractions. It makes this choice anew
+whenever the direct neighbor sends something about the prefix or its link
+changes, so the choice can move earlier than it would without the link. This
+keeps the lower metric of a direct route out of the feasibility distance for the
+transit path. It is a
+[protocol deviation](design/protocol-deviations.md#updates-and-requests). When
+either choice loses its last feasible route, the speaker sends the seqno
+requests [route selection](#route-selection) describes, 1 to a neighbor where
+both lose the same route. For the choice it tells other neighbors these are the
+requests and repeats it would send without the direct link, also while a direct
+route carries the packets. It keeps a separate account, with
+[limits](design/limits.md#babel-1) of its own, of the requests to a direct
+neighbor and of those it sends only because no route is left to carry the
+packets, and queues them behind everything else it sends at the same moment. So
+they delay no other request, take no place from one, and hold back none that
+another neighbor asks it to forward. An ordinary request of the last 2 seconds
+serves them too, while one of them never stands in for an ordinary request, so a
+neighbor can be asked for the same twice within that time.
+
+A Hello timeout holds the direct neighbor out of selection for 10 seconds.
+Another outage within 10 minutes doubles the hold, up to 160 seconds. After 10
+minutes without a new outage the next hold starts at 10 seconds. Hellos continue
+and the speaker keeps measuring the link. Ordinary route expiry, feasibility and
+hysteresis still apply.
+
+A local link loss or address removal starts the same hold immediately at the end
+that saw it. Selection also waits for evidence after link-up, however long that
+takes. The evidence is an answer to an IKE request first sent successfully since
+link-up, or an IHU that echoes the timestamp of one of the last 16 Hellos queued
+since link-up and arrives within 3 minutes of that Hello. The echo shows that
+the neighbor read that Hello, and says nothing of a Hello whose packet the
+session refused. A stale echo counts only where a Hello queued since link-up
+carries the same 32-bit timestamp, which repeats every 72 minutes. Another local
+loss notice clears the echo history. Until evidence arrives, repeated notices
+and timeouts share the first hold. The far end uses its own timers. Traffic may
+return to transit with per-hop protection at any time.
+
+A new session to the same peer on the same path takes over the hold, the wait
+for evidence and the length of the next hold. The speaker keeps them for a path
+with no session until 10 minutes after its last hold started, or for as long as
+it waits for evidence, and drops them once the trust document no longer lists
+the node.
 
 ## Retracted routes
 
