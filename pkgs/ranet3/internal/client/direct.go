@@ -19,6 +19,7 @@ import (
 	"ranet3.com/pkgs/ranet3/esp"
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
+	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/handoff"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
@@ -527,7 +528,7 @@ func (d *direct) networkChanged() {
 			gone = append(gone, live)
 		case direct.neighbor == nil || was == direct.down:
 		case direct.down:
-			direct.neighbor.Unselect()
+			direct.neighbor.Unselect(babel.LinkDown)
 		default:
 			direct.neighbor.MarkLinkUp()
 		}
