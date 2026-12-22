@@ -38,6 +38,7 @@ func (c *Client) rulesPass() (control.KernelStatus, []kernel.Lookup) {
 		status := r.Status()
 		lookups := r.Lookups()
 		if status.PassAt == r.Status().PassAt {
+			c.meetTUN(status.ExitPath)
 			return status, lookups
 		}
 	}

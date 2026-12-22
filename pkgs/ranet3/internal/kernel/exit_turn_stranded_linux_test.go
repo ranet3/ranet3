@@ -4,7 +4,9 @@
 package kernel
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -157,7 +159,7 @@ func turnStranded(t *testing.T, tc turnStrandedCase) {
 	}
 	if !errors.Is(err, refusal) || !errors.As(err, &named) || named.address != extra ||
 		!strings.Contains(err.Error(), "could not be restored") || strings.Count(err.Error(), reason) != 1 ||
-		strings.Count(got.OtherError, reason) != 1 || got.Stopped || got.Switch != ExitSwitchNotAttempted ||
+		strings.Count(got.OtherError, reason) != 1 || strings.Count(got.Left, reason) != 1 || got.Stopped || got.Switch != ExitSwitchNotAttempted ||
 		got.Asked || got.Verified(a.change, false) ||
 		strings.Contains(got.OtherError, refusal.Error()) || strings.Contains(got.RouteError, refusal.Error()) {
 		t.Fatalf("change %d returned %v and published %+v", c.change, err, got)
@@ -180,19 +182,239 @@ func turnStranded(t *testing.T, tc turnStrandedCase) {
 		wantOther = appendFailure(wantOther, errors.New("read ordinary routes before sourced reload: "+tc.read.Error()))
 		want := ExitReport{
 			Change: a.change, AskedKnown: a.Mode() == nil,
-			Switch: ExitSwitchNotAttempted, OtherError: wantOther,
+			Switch: ExitSwitchNotAttempted, OtherError: wantOther, Left: wantOther,
 		}
 		if got != want {
 			t.Fatalf("failed stand reported %+v, want %+v", got, want)
 		}
 	default:
 		wantReads = 0
-		restored.OtherError = reason
+		restored.OtherError, restored.Left = reason, reason
 		if got != restored {
 			t.Fatalf("pass that named the address reported %+v, want %+v", got, restored)
 		}
 	}
 	if n := ordinary.listed - reads; n != wantReads {
 		t.Fatalf("got %d address reads after snapshot readback, want %d", n, wantReads)
+	}
+}
+
+// unrestored runs a reconciler to a table refused with ErrUnrestored, which left extra on the tun, and has turn run one more pass on the
+// table before it and report.
+func unrestored(t *testing.T, extra netip.Prefix) (r *Reconciler, ordinary *fakeKernel, before Table, turn func() ExitReport) {
+	t.Helper()
+	r, ordinary, _, stop := sourcedTransactionHarness(t)
+	t.Cleanup(stop)
+	synctest.Wait()
+	before = r.Table()
+	before.change = 21
+	if err := <-owedTable(t, r, before); err != nil {
+		t.Fatal(err)
+	}
+	refusedWith(t, r, before, 22, extra)
+	return r, ordinary, before, func() ExitReport {
+		t.Helper()
+		r.Outdate()
+		synctest.Wait()
+		report, _, _, _ := r.ExitReports()
+		if report.Outdated || !report.Applied(before.change) || r.Table().change != before.change {
+			t.Fatalf("the turn reports %+v on the table %d, want %d applied", report, r.Table().change, before.change)
+		}
+		return report
+	}
+}
+
+// refusedWith hands over before with one more address, whose add fails and stays on the tun.
+func refusedWith(t *testing.T, r *Reconciler, before Table, change uint64, extra netip.Prefix) {
+	t.Helper()
+	p := r.plat.(interface {
+		strand(address *netip.Prefix)
+	})
+	refused := before
+	refused.change = change
+	refused.Addresses = append(slices.Clone(before.Addresses), prefixes(extra)...)
+	p.strand(&extra)
+	if err := <-owedTable(t, r, refused); !errors.Is(err, ErrUnrestored) {
+		t.Fatalf("the refused table returned %v, want %v", err, ErrUnrestored)
+	}
+	p.strand(nil)
+	synctest.Wait()
+}
+
+func (p *sourcedTransactionPlatform) strand(address *netip.Prefix) { p.strands.Store(address) }
+
+// takenLookups has another program's table answer each lookup.
+var takenLookups = &lookingKernel{answer: func(RouteRead) BatchAnswer {
+	return BatchAnswer{Route: MatchedRoute{Table: 254, NextHops: []NextHop{{Device: "eth0"}}}}
+}}
+
+// What a refused table left behind keeps each later pass on the table before it
+// from settling that, and the first pass once it is gone needs no other table,
+// also where another program takes a lookup. The report of a pass that was under
+// way as Outdate was called stays outdated.
+func TestExitTurnStrandedUntilItIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		extra := netip.MustParsePrefix("2001:db8:bb::1/128")
+		r, ordinary, before, turn := unrestored(t, extra)
+		for range 4 {
+			if report := turn(); report.Settles(before.change, false) || !strings.Contains(report.Left, extra.String()) {
+				t.Fatalf("with %s on the tun the turn reports %+v", extra, report)
+			}
+		}
+
+		under := holdPass(t, r, func() bool { return r.trigger == "network" })
+		networkWake(t, r)
+		turnHaltReached(t, under, "a pass")
+		_, _, changed, _ := r.ExitReports()
+		ordinary.byHand(extra, false)
+		r.look = takenLookups
+		r.Outdate()
+		next := holdPass(t, r, func() bool { return r.trigger != "network" })
+		close(under.release)
+		turnHaltReached(t, next, "the pass behind it")
+		select {
+		case <-changed:
+		default:
+			t.Fatal("the pass under way published nothing")
+		}
+		if report, _, _, _ := r.ExitReports(); !report.Outdated {
+			t.Fatalf("the pass under way reports %+v, want it outdated", report)
+		}
+		close(next.release)
+		synctest.Wait()
+		report, _, _, _ := r.ExitReports()
+		for range 3 {
+			if report.Outdated || !strings.Contains(report.OtherError, "is taken by") || report.Left != "" || !report.Settles(before.change, false) || report.Verified(before.change, false) {
+				t.Fatalf("with %s gone and a lookup taken the turn reports %+v", extra, report)
+			}
+			report = turn()
+		}
+		r.look = nil
+		if report := turn(); report.OtherError != "" || report.Verified(before.change, false) != (r.sw != nil) {
+			t.Fatalf("with %s gone the turn reports %+v", extra, report)
+		}
+	})
+}
+
+// leftPlatform fails the step of the mirror or that of the peers.
+type leftPlatform struct {
+	*sourcedTransactionPlatform
+	mirror, arm error
+}
+
+func (p *leftPlatform) mirrorSourced(r *Reconciler, routes []Route) error {
+	return cmp.Or(p.mirror, p.sourcedTransactionPlatform.mirrorSourced(r, routes))
+}
+
+func (p *leftPlatform) armSourced(r *Reconciler, routes []Route) error {
+	return cmp.Or(p.arm, p.sourcedTransactionPlatform.armSourced(r, routes))
+}
+
+// A refused table can have left what carries traffic until one pass has written
+// the mirror and found no address of it on the tun. No fault of a later step
+// says so, and none of a later pass, until a table is refused like that again.
+func TestExitLeftEndsWithTheFirstPassThatFindsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		extra, other := netip.MustParsePrefix("2001:db8:bb::1/128"), netip.MustParsePrefix("2001:db8:cc::1/128")
+		r, ordinary, before, turn := unrestored(t, extra)
+		p := &leftPlatform{sourcedTransactionPlatform: r.plat.(*sourcedTransactionPlatform)}
+		r.use(p)
+		// A lookup that stays taken keeps the reconciler from verifying the restoration as a whole.
+		r.look = takenLookups
+		left := func(when, want string) {
+			t.Helper()
+			report := turn()
+			if want == "" && report.Left != "" || !strings.Contains(report.Left, want) || report.Settles(before.change, false) != (want == "") || report.OtherError == "" {
+				t.Fatalf("%s the turn reports %+v, want %q left", when, report, want)
+			}
+		}
+		left("with the address on the tun", extra.String())
+		ordinary.byHand(extra, false)
+		p.mirror = errors.New("the mirror is not written")
+		left("with the address gone and the mirror not written", p.mirror.Error())
+		p.mirror, p.arm = nil, errors.New("no peer is armed")
+		left("with the mirror written and no peer armed", "")
+		p.mirror, p.arm = p.arm, nil
+		left("with the mirror failing later", "")
+		p.mirror = nil
+		ordinary.byHand(other, true)
+		left("with another program's address on the tun", "")
+		ordinary.byHand(other, false)
+		refusedWith(t, r, before, 23, extra)
+		left("with the address of the next refused table on the tun", extra.String())
+
+		stops := func(want bool) {
+			t.Helper()
+			_ = r.SetEnabled(t.Context(), false)
+			synctest.Wait()
+			if r.sourcedLeft != want {
+				t.Fatalf("a stop counts the refused table as left %t, want %t", r.sourcedLeft, want)
+			}
+		}
+		stops(true)
+		ordinary.byHand(extra, false)
+		stops(false)
+	})
+}
+
+// What a refused table left is asked for by the stop too, so a start behind it
+// settles nothing while that is there, and a sourced one does not take place.
+func TestExitLeftOutlastsAStopAndAStart(t *testing.T) {
+	for _, keyed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("a sourced key before it %t", keyed), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				extra := netip.MustParsePrefix("2001:db8:bb::1/128")
+				r, ordinary, _, stop := sourcedTransactionHarness(t)
+				t.Cleanup(stop)
+				synctest.Wait()
+				refused := r.Table()
+				before := refused
+				before.change = 21
+				if !keyed {
+					before.Sourced = nil
+				}
+				if err := <-owedTable(t, r, before); err != nil {
+					t.Fatal(err)
+				}
+				refused.change, refused.Addresses = 22, append(slices.Clone(refused.Addresses), prefixes(extra)...)
+				p := r.plat.(*sourcedTransactionPlatform)
+				p.strand(&extra)
+				if err := <-owedTable(t, r, refused); !errors.Is(err, ErrUnrestored) {
+					t.Fatalf("the refused table returned %v, want %v", err, ErrUnrestored)
+				}
+				p.strand(nil)
+				reads := func(when string, stopped bool, left string) {
+					t.Helper()
+					synctest.Wait()
+					report, _, _, _ := r.ExitReports()
+					named := report.Left
+					if stopped {
+						named = report.OtherError
+					}
+					if report.Outdated || report.Stopped != stopped || (left == "") != (named == "") || !strings.Contains(named, left) ||
+						report.Settles(before.change, false) != (!stopped && left == "") {
+						t.Fatalf("%s the turn reports %+v, want it stopped %t with %q left", when, report, stopped, left)
+					}
+				}
+				reads("behind the refusal", false, extra.String())
+				if err := r.SetEnabled(t.Context(), false); err != nil {
+					t.Fatal(err)
+				}
+				reads("behind the stop", true, extra.String())
+				if err := r.SetEnabled(t.Context(), true); (err != nil) != keyed || keyed && !strings.Contains(err.Error(), extra.String()) {
+					t.Fatalf("the start returned %v", err)
+				}
+				if keyed {
+					// The report of a start that is refused is outdated, and the stop's retry gives the next.
+					time.Sleep(time.Minute)
+				}
+				reads("behind the start", keyed, extra.String())
+				ordinary.byHand(extra, false)
+				if err := r.SetEnabled(t.Context(), true); err != nil {
+					t.Fatal(err)
+				}
+				reads("with the address gone", false, "")
+			})
+		})
 	}
 }

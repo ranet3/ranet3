@@ -124,11 +124,14 @@ func turnHalt(t *testing.T, withdrawal error) {
 				strings.Contains(got.OtherError, refusal.Error()) || strings.Contains(got.OtherError, "\n") {
 				t.Errorf("the stopped report has %q, want only the withdrawal failure", got.OtherError)
 			}
-			got.OtherError = ""
+			if got.Left != got.OtherError {
+				t.Errorf("the stopped report says the trial left %q, want the withdrawal failure", got.Left)
+			}
+			got.OtherError, got.Left = "", ""
 		} else if reply.Error() != refusal.Error() {
 			t.Errorf("a clean hold returned %v, want only %v", reply, refusal)
 		}
-		want := ExitReport{Change: confirmed.change, Stopped: true, Switch: ExitSwitchNotAttempted}
+		want := ExitReport{Change: confirmed.change, Outdated: true, Stopped: true, Switch: ExitSwitchNotAttempted}
 		if got != want || last != applied || r.Table().change != confirmed.change {
 			t.Errorf("after restoration got %+v, last applied %d and table %d, want %+v and last applied %d", got, last, r.Table().change, want, applied)
 		}

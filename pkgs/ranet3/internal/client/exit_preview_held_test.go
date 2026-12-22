@@ -116,6 +116,7 @@ func TestPreviewHeldFirstPublication(t *testing.T) {
 		installed *srv6.Policy
 		refusing  bool
 		pending   bool
+		settled   bool
 		low       bool
 		want      exitchoice.Resolution
 		mode      *kernel.ExitMode
@@ -132,8 +133,8 @@ func TestPreviewHeldFirstPublication(t *testing.T) {
 			want: missing, mode: block, tables: true, change: 10,
 		},
 		{
-			name: "unreadable record", record: unreadable, installed: other, pending: true,
-			want: failed, mode: block, tables: true, change: 7,
+			name: "unreadable record", record: unreadable, refusing: true, pending: true,
+			want: failed, mode: block, change: 7,
 		},
 		{
 			name: "low budget", record: named, installed: longer, pending: true, low: true,
@@ -141,14 +142,14 @@ func TestPreviewHeldFirstPublication(t *testing.T) {
 		},
 		{
 			name: "no installed default", record: named, pending: true,
-			want: missing, mode: block, tables: true, change: 10,
+			want: missing, mode: block, change: 10,
 		},
 		{
 			name: "already refusing", record: named, refusing: true, pending: true,
 			want: missing, mode: block, change: 10,
 		},
 		{
-			name: "explicit uplink", record: named, fallback: &uplink, installed: other, pending: true,
+			name: "explicit uplink", record: named, fallback: &uplink, installed: other, pending: true, settled: true,
 			want: missing, mode: allow, first: other, change: 10,
 		},
 		{
@@ -174,6 +175,7 @@ func TestPreviewHeldFirstPublication(t *testing.T) {
 				}
 			}
 			c.Mesh.SetSteering(current)
+			c.settled = tc.settled
 			final := next.Link.SessionMTU() - srv6.Overhead(1)
 			from := final
 			if tc.low {

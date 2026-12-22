@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
@@ -33,10 +32,10 @@ func TestExitBaseBudget(t *testing.T) {
 	low := srv6.MinimumIPv6MTU
 	final := low + srv6.Overhead(3) - srv6.Overhead(1)
 	for _, tc := range []struct {
-		name     string
-		from     int
-		disabled bool
-		to       int
+		name    string
+		from    int
+		unbound bool
+		to      int
 	}{
 		{"zero", 0, false, 0},
 		{"negative", -1, false, 0},
@@ -63,18 +62,16 @@ func TestExitBaseBudget(t *testing.T) {
 				t.Fatalf("device reported %d, want 0", got)
 			}
 
-			running := startedSubsystems()
-			running[control.SubsystemReconciler] = !tc.disabled
 			replaced := make(chan struct{})
 			view := &servingState{cfg: old}
 			c := &Client{
-				Mesh: mesh, running: running, record: record,
+				Mesh: mesh, running: startedSubsystems(), record: record,
 				requested: requested, replaced: replaced, exitChange: 11,
 				tunBudget: tc.from, steeringPending: true,
 			}
 			c.serving.Store(view)
 			var reports, reservations, offers, preparations int
-			c.SetReconciler(Reconciler{
+			r := Reconciler{
 				Reports: func() (kernel.ExitReport, uint64, <-chan struct{}, <-chan struct{}) {
 					reports++
 					var report kernel.ExitReport
@@ -92,7 +89,11 @@ func TestExitBaseBudget(t *testing.T) {
 					preparations++
 					return nil, nil
 				},
-			})
+			}
+			if tc.unbound {
+				r.Table = nil
+			}
+			c.SetReconciler(r)
 
 			c.reloadMu.Lock()
 			defer c.reloadMu.Unlock()
@@ -158,12 +159,12 @@ func TestExitBaseBudget(t *testing.T) {
 			}
 			devicePlanBudgetDefault(t, "selected", selected.steering, source, want.SIDs)
 			first := want.SIDs
-			if !tc.disabled {
+			if !tc.unbound {
 				first = current
 			}
 			devicePlanBudgetDefault(t, "first", tun.steering, source, first)
-			if tun.tables != tc.disabled || tun.segments != nil {
-				t.Errorf("tables = %t, segments = %v, want %t and no segments", tun.tables, tun.segments, tc.disabled)
+			if tun.tables != tc.unbound || tun.segments != nil {
+				t.Errorf("tables = %t, segments = %v, want %t and no segments", tun.tables, tun.segments, tc.unbound)
 			}
 		})
 	}

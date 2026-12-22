@@ -182,9 +182,7 @@ func (c *Client) applySubsystem(wait context.Context, name control.Subsystem, on
 		if !on && r.DropHold != nil {
 			r.DropHold()
 		}
-		if set := r.Enable; set != nil {
-			return set(wait, on)
-		}
+		return c.enableReconciler(wait, on)
 	case control.SubsystemSteering:
 		c.Mesh.SetSteeringEnabled(on)
 	}

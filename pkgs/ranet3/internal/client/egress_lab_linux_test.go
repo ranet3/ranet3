@@ -175,6 +175,7 @@ func TestTUNExitEgressesBothModesThroughItsOneTun(t *testing.T) {
 	}
 	translator := labTranslator(t, exit, node, bus)
 	node.SetBorder(border)
+	followsExit(t, node)
 	runs.Go(func() {
 		if err := routes.Run(ctx); err != nil {
 			t.Errorf("the reconciler: %v", err)

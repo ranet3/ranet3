@@ -172,17 +172,21 @@ func (c *Client) finish(run *reloadRun) error {
 		// A request the filter refused before it took it puts the table back
 		// and, once the reconciler has answered for that, the filter. One it
 		// took and the host did not read back moves the table no further.
-		var restoreErr error
+		restoreErr := c.restamp(run)
 		if run.retabled && !errors.Is(err, errUnread) {
-			if restoreErr = c.putBack(run.border, run); restoreErr != nil {
+			if restoreErr = errors.Join(restoreErr, c.putBack(run.border, run)); restoreErr != nil {
 				err = errors.Join(err, fmt.Errorf("config: restore after reload failure: %w", restoreErr))
 			}
 			c.tableApart = c.tableApart || restoreErr != nil || run.back != nil
 		}
 		err = c.stopUnread(err)
 		if restoreErr != nil {
+			if !run.returned {
+				c.overtake(run, err)
+			}
 			c.keepRefused(run, err)
 		}
+		c.endBack(run, restoreErr != nil)
 		run.stage = "reborder"
 		result.ApplyFailure(run.stage)
 		c.refusedTrust(result)
@@ -218,7 +222,9 @@ func (c *Client) commitReloadExit(run *reloadRun) {
 	hand := run.table.first != nil
 	c.steeringPending = owesSteering(run.oldView.cfg, run.cfg, selected.table != nil, hand, c.steeringPending)
 	c.tunBudget = run.tun.to
+	c.tunWaits.Store(waitingGrowth(run.tun))
 	if hand {
+		c.overtaken = nil
 		c.acceptExit(selected)
 	} else {
 		c.requested = selected
@@ -295,8 +301,12 @@ func (c *Client) publishReload(run *reloadRun, delayed bool) error {
 	}
 	// Every live session's search takes the new link.mtu and steering table.
 	c.sessions.relink(cfg.Link.SessionMTU(), tun.tables, tun.steering)
+	c.publishExit(c.readExit())
 	nodes := len(x.Nodes())
 	run.applied = changedCapabilities(old, cfg)
+	if c.tunWaits.Load() != nil {
+		run.applied = slices.DeleteFunc(run.applied, func(name string) bool { return name == "link.mtu" })
+	}
 	slog.Info(fmt.Sprintf("reloaded %s: %d peers, %d nodes in the trust document", run.path, len(peers), nodes))
 	warnExit(cfg, c.requested, c.record)
 	warnUnbordered(cfg.Border(), hostForwarding)
@@ -310,6 +320,7 @@ func (c *Client) publishReload(run *reloadRun, delayed bool) error {
 }
 
 func (c *Client) restorePolicy(run *reloadRun, stage string, cause, restoreErr error) error {
+	restoreErr = errors.Join(restoreErr, c.restamp(run))
 	back := c.wayBack(run)
 	if back != nil {
 		restoreErr = errors.Join(restoreErr, c.stopUnread(back))
@@ -326,6 +337,10 @@ func (c *Client) restorePolicy(run *reloadRun, stage string, cause, restoreErr e
 	if restoreErr != nil {
 		cause = fmt.Errorf("config: reload failed and the old policy could not be restored: %w", errors.Join(cause, restoreErr))
 	}
+	if back != nil && run.retabled && !run.returned {
+		c.overtake(run, cause)
+	}
+	c.endBack(run, restoreErr != nil)
 	if restoreErr != nil || stage == "retable" && c.tableApart {
 		c.keepRefused(run, cause)
 	}
@@ -357,7 +372,7 @@ func (c *Client) beginTable(run *reloadRun, selected exitSelection) error {
 	if c.tableApart && old.Cap.Table == nil {
 		err = errors.New("client: table divergence without a served cap.table")
 	} else if err = c.record.beforeBlock(old, next, exitchoice.End); err == nil {
-		run.table, err = c.planReloadTable(old, next, selected, c.tableApart)
+		run.table, err = c.planReloadTable(old, next, selected, c.handsAgain())
 	}
 	if err != nil {
 		run.stage = "retable"
@@ -380,6 +395,7 @@ func (c *Client) beginTable(run *reloadRun, selected exitSelection) error {
 		return nil
 	}
 
+	c.refuseAhead(run)
 	// With a stable adapter, any replay forced by borderAhead already has a first table.
 	answer, err := c.reconcilerNow().Table(*run.table.first, next.Overlay, next.Routes().Announced())
 	if err == nil && answer != nil {
@@ -388,7 +404,9 @@ func (c *Client) beginTable(run *reloadRun, selected exitSelection) error {
 			c.hold(run, answer)
 			return fmt.Errorf("config: %w, since %w", errReloadPending, context.Cause(run.wait))
 		}
-		run.judged = err == nil
+		if run.judged = err == nil; err != nil {
+			c.overtake(run, err)
+		}
 	}
 	if err != nil {
 		return c.refuseTable(run, err)
@@ -450,6 +468,10 @@ type tunPlan struct {
 	tables   bool
 	segments *srv6.LocalTable
 	steering *srv6.SteerTable
+	// refuse has the tun refuse a default before the table goes out, and
+	// carries is Client.carries from then on (planMove)
+	refuse  bool
+	carries string
 
 	from, to, final int
 }
@@ -964,6 +986,12 @@ func sameExitPolicy(a, b exitSelection) bool {
 		return a.table == b.table
 	}
 	return equalExitModes(a.table.Mode(), b.table.Mode())
+}
+
+// sameRequest reports that b asks for what a does, in the tun and in the table,
+// by whatever name or list.
+func sameRequest(a, b exitSelection) bool {
+	return sameExitPath(a.steering, b.steering) && sameExitPolicy(a, b)
 }
 
 func equalExitModes(a, b *kernel.ExitMode) bool {

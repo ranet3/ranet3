@@ -156,6 +156,45 @@ func TestExitReportJudgment(t *testing.T) {
 	}
 }
 
+// Where the switch is asked for, a change settles by its routes, its rules and
+// the whole switch, and else by its routes and rules, with nothing left of a
+// refused table. No other step counts.
+func TestExitReportSettlesByWhatTheChangeNeeds(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		edit            func(*ExitReport)
+		asked, notAsked bool
+	}{
+		{"the switch holds", func(*ExitReport) {}, true, true},
+		{"it passes", func(r *ExitReport) { r.Switch = ExitSwitchPassing }, true, true},
+		{"it does not hold", func(r *ExitReport) { r.Switch = ExitSwitchNotHolding }, false, true},
+		{"it was not attempted", func(r *ExitReport) { r.Switch = ExitSwitchNotAttempted }, false, true},
+		{"it was deleted", func(r *ExitReport) { r.Switch = ExitSwitchDeleted }, false, true},
+		{"it was kept for a newer table", func(r *ExitReport) { r.Switch = ExitSwitchKeptForNewerTable }, false, true},
+		{"its result is unknown", func(r *ExitReport) { r.Switch = "" }, false, true},
+		{"its write failed", func(r *ExitReport) { r.SwitchError = "refused" }, false, true},
+		{"the table asked for none", func(r *ExitReport) { r.Asked = false }, false, true},
+		{"what the table asked for is unknown", func(r *ExitReport) { r.AskedKnown = false }, false, true},
+		{"another step failed", func(r *ExitReport) { r.OtherError = "refused" }, true, true},
+		{"a refused table left something", func(r *ExitReport) { r.Left = "an address stayed" }, false, false},
+		{"another table could not be adopted", func(r *ExitReport) { r.Blocked, r.AdoptionError = 2, "refused" }, true, true},
+		{"its own table could not be adopted", func(r *ExitReport) { r.Blocked, r.AdoptionError = 1, "refused" }, false, false},
+		{"a route failed", func(r *ExitReport) { r.RouteError = "refused" }, false, false},
+		{"a rule failed", func(r *ExitReport) { r.RuleError = "refused" }, false, false},
+		{"the reconciler is stopped", func(r *ExitReport) { r.Stopped = true }, false, false},
+		{"it is another change", func(r *ExitReport) { r.Change = 2 }, false, false},
+	} {
+		r := ExitReport{
+			Change: 1, Judged: true, RoutesJudged: true, RulesJudged: true,
+			AskedKnown: true, Asked: true, Switch: ExitSwitchHolding,
+		}
+		tc.edit(&r)
+		if asked, notAsked := r.Settles(1, true), r.Settles(1, false); asked != tc.asked || notAsked != tc.notAsked {
+			t.Errorf("%s: the change settles %t with the switch asked for and %t without, want %t and %t", tc.name, asked, notAsked, tc.asked, tc.notAsked)
+		}
+	}
+}
+
 func TestExitReportFailure(t *testing.T) {
 	if got := exitFailure(nil); got != "" {
 		t.Errorf("exitFailure(nil) = %q, want empty text", got)

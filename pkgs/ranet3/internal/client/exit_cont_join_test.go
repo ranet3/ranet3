@@ -51,7 +51,7 @@ func TestExitContJoinAfterBothWithdrawalsLose(t *testing.T) {
 			node := c.c
 			node.reloadMu.Lock()
 			run, stop, done := c.first.run, c.first.stop, c.first.done
-			since, oldChange := run.asked, node.requested.table.ExitChange()
+			since, backChange := run.asked, node.exitChange+1
 			node.reloadMu.Unlock()
 
 			type outcome struct {
@@ -184,7 +184,7 @@ func TestExitContJoinAfterBothWithdrawalsLose(t *testing.T) {
 			c.unmoved(t)
 			s := c.reconciler
 			s.mu.Lock()
-			returned := len(s.tables) == 2 && s.tables[1].ExitChange() == oldChange
+			returned := len(s.tables) == 2 && s.tables[1].ExitChange() == backChange
 			s.mu.Unlock()
 			if !returned || restored != back || !apart {
 				t.Fatal("the refusal did not leave exactly one return of the old table unjudged")

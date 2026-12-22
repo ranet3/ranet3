@@ -97,6 +97,7 @@ type pathLab struct {
 	captures   map[int]int
 	neighbors  map[string]*netnstest.Thread
 	routes     *kernel.Reconciler
+	reports    lateReports
 	stopRoutes func()
 	stopW      func()
 	borders    map[int]*kernelexit.BorderFilter
@@ -160,12 +161,24 @@ func pathSpecs(via ...netip.Addr) []labSpec {
 	return []labSpec{leaf, a, b, w}
 }
 
-// startPathLab builds the lab with the leaf's named exit path, starts every node, each node's border, each exit's translator and the leaf's
-// reconciler, and waits for the leaf to resolve each SID and hold the steered defaults
+// startPathLab builds the lab with the leaf's named exit path and runs the leaf's reconciler, and waits for the leaf to resolve each SID
+// and hold the steered defaults
 func startPathLab(t *testing.T, via ...netip.Addr) *pathLab {
 	t.Helper()
+	lab := newPathLab(t, pathSpecs(via...))
+	leaf := lab.nodes[pathLeaf]
+	lab.startRoutes(t)
+	labRoutes(t, leaf, append([]netip.Addr{pathSIDA, pathSIDB, pathSIDW}, pathRouter[pathExitB][4], pathRouter[pathExitB][6])...)
+	lab.settle(t, true)
+	return lab
+}
+
+// newPathLab builds the lab from specs and starts every node, each node's border and each exit's translator, but not the leaf's reconciler,
+// which startRoutes runs
+func newPathLab(t *testing.T, specs []labSpec) *pathLab {
+	t.Helper()
 	lab := &pathLab{captures: map[int]int{}, neighbors: map[string]*netnstest.Thread{}, borders: map[int]*kernelexit.BorderFilter{}, exits: map[int]*kernelexit.Translator{}}
-	lab.nodes = startLab(t, pathSpecs(via...), pathLinks)
+	lab.nodes = startLab(t, specs, pathLinks)
 	leaf := lab.nodes[pathLeaf]
 	table, err := labStartupTable(leaf.client)
 	if err != nil {
@@ -200,24 +213,43 @@ func startPathLab(t *testing.T, via ...netip.Addr) *pathLab {
 	}
 
 	_, lab.stopW = run(t, lab.nodes[pathWaypoint].loopbackNode)
-	run(t, leaf.loopbackNode, lab.nodes[pathExitA].loopbackNode, lab.nodes[pathExitB].loopbackNode)
-	lab.startRoutes(t, table)
-	labRoutes(t, leaf, append([]netip.Addr{pathSIDA, pathSIDB, pathSIDW}, pathRouter[pathExitB][4], pathRouter[pathExitB][6])...)
-	lab.settle(t, true)
-	return lab
-}
-
-func (lab *pathLab) startRoutes(t *testing.T, table kernel.Table) {
-	t.Helper()
-	leaf := lab.nodes[pathLeaf]
+	run(t, lab.nodes[pathExitA].loopbackNode, lab.nodes[pathExitB].loopbackNode)
+	// the leaf's client has its reconciler from before it runs, as the command hands it over
 	if err := leaf.ns.Do(func() (err error) {
 		lab.routes, err = kernel.New(table, leaf.client.KernelRuntime(), leaf.client.Mesh.Routes)
 		return err
 	}); err != nil {
 		t.Fatalf("build the leaf's reconciler: %v", err)
 	}
-	routes := lab.routes
-	leaf.client.SetReconciler(ReconcilerOf(routes))
+	adapter := ReconcilerOf(lab.routes)
+	lab.reports.read = adapter.Reports
+	adapter.Reports = lab.reports.latest
+	leaf.client.SetReconciler(adapter)
+	lab.startLeaf(t)
+	return lab
+}
+
+// startLeaf runs the leaf's client in the leaf's namespace, as every thread of the daemon shares its one, since the client's own loop
+// writes the tun's MTU once the reconciler has applied a change of exit
+func (lab *pathLab) startLeaf(t *testing.T) {
+	t.Helper()
+	leaf := lab.nodes[pathLeaf]
+	ctx, cancel := context.WithCancel(context.Background())
+	runner := netnstest.JoinThread(t, leaf.ns.Path)
+	var runs sync.WaitGroup
+	runs.Go(func() {
+		if err := runner.Do(func() error { return leaf.client.Run(ctx) }); err != nil {
+			t.Errorf("the leaf's client: %v", err)
+		}
+	})
+	t.Cleanup(func() {
+		cancel()
+		runs.Wait()
+	})
+}
+
+func (lab *pathLab) startRoutes(t *testing.T) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	var runs sync.WaitGroup
 	lab.stopRoutes = sync.OnceFunc(func() {
@@ -227,9 +259,9 @@ func (lab *pathLab) startRoutes(t *testing.T, table kernel.Table) {
 	t.Cleanup(lab.stopRoutes)
 	// in the leaf's namespace, as every thread of the daemon shares its one, so the socket for the kill switch a reload's pass
 	// opens goes in it
-	runner := netnstest.JoinThread(t, leaf.ns.Path)
+	runner := netnstest.JoinThread(t, lab.nodes[pathLeaf].ns.Path)
 	runs.Go(func() {
-		if err := runner.Do(func() error { return routes.Run(ctx) }); err != nil {
+		if err := runner.Do(func() error { return lab.routes.Run(ctx) }); err != nil {
 			t.Errorf("the leaf's reconciler: %v", err)
 		}
 	})

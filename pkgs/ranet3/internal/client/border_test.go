@@ -621,7 +621,7 @@ func TestReloadRestoresTableAfterBorderRejectsHandoff(t *testing.T) {
 	}
 	if c.config() != old || !reflect.DeepEqual(border.Capability(), *old.Border()) ||
 		len(reconciler.tables) != 2 || !reflect.DeepEqual(reconciler.tables[0], proposed) ||
-		!reflect.DeepEqual(reconciler.tables[1], accepted) {
+		!reflect.DeepEqual(reconciler.tables[1], accepted.WithExitChange(accepted.ExitChange()+2)) {
 		t.Fatalf("failed filter handoff left new policy: tables %+v, config changed %v", reconciler.tables, c.config() != old)
 	}
 }

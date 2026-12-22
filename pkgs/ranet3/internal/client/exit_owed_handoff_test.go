@@ -122,7 +122,7 @@ func TestExitOwedHandoffRemoval(t *testing.T) {
 	defer c.reloadMu.Unlock()
 	c.record = record()
 	c.requested = prepare(cfg[0], c.record, accepted)
-	c.exitChange = issued
+	c.exitChange, c.settled = issued, true
 	c.Mesh.SetSteering(c.requested.steering)
 	c.tunBudget = cfg[0].Link.SessionMTU() - srv6.Overhead(2)
 
@@ -153,6 +153,8 @@ func TestExitOwedHandoffRemoval(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The settled path carries on, behind the second file without a block too.
+		wantTUN.carries = "path"
 		if wantTUN.to != low || wantTUN.final != next.Link.SessionMTU() || low >= wantTUN.final || delayed && low >= from {
 			t.Fatalf("change %d has no distinct waiting budget %d in %+v", stamp, low, wantTUN)
 		}
@@ -173,6 +175,7 @@ func TestExitOwedHandoffRemoval(t *testing.T) {
 			wantOffers = []kernel.Table{first, *want.table}
 		}
 		run := &reloadRun{oldView: view, cfg: next, tun: tun, table: table}
+		c.refuseAhead(run)
 		confirm(c.reconcilerNow().Table(*run.table.first, next.Overlay, next.Routes().Announced()))
 		run.retabled, run.judged = true, true
 		if delayed {

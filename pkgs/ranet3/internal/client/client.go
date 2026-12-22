@@ -185,6 +185,22 @@ type Client struct {
 	// still owed for requested, including deferred MTU growth.
 	tunBudget       int
 	steeringPending bool
+	// settled says that the last report the client read settles requested's
+	// change (kernel.ExitReport.Settles), its kill switch where it needs one
+	// included, with no request, stop or start since. carries is the state of the
+	// exit before requested where the tun still steers to that, and else empty
+	// (exit_refusal.go). noted is the last change the tun was noted as
+	// following. reloadMu guards all 3.
+	settled bool
+	carries string
+	noted   uint64
+	// tunWaits is the growth past tunBudget still owed, nil where none is. reloadMu orders its writers.
+	tunWaits atomic.Pointer[tunGrowth]
+	// overtaken is the last reload the reconciler refused, nil once it has taken
+	// or applied a table for requested since (overtake). reloadMu guards it.
+	overtaken *control.ReloadStatus
+	// exitWaits is why the tun does not follow requested yet, nil where it does or no pass has judged it. reloadMu orders its writers.
+	exitWaits atomic.Pointer[exitWaiting]
 	// reloadMu protects record, whose directory is fixed by New
 	record exitRecord
 	// pending is guarded by reloadMu through publication of the proposal
@@ -192,7 +208,8 @@ type Client struct {
 	// can still succeed if they change no state.
 	pending *pendingReload
 	// lateReload is the reload the status shows: one from the end of its wait on, or one refused inside its wait whose way
-	// back failed. The next reload ends it as it starts, unless tableApart holds.
+	// back failed or that cost the request before it its table (overtaken). The next reload ends it as it starts, unless
+	// tableApart holds.
 	lateReload atomic.Pointer[control.ReloadStatus]
 	// tableApart says a reload left the reconciler's table apart from the one of the file the node serves, or the
 	// antispoof filter on the overlays of such a table: its way back failed or is unanswered, the reconciler could not
@@ -521,6 +538,7 @@ func newClientWith(cfg *config.Config, requested exitSelection, privateKey trust
 		requested:  requested,
 		tunBudget:  tunBudget,
 		exitChange: initialExitChange(cfg),
+		noted:      initialExitChange(cfg),
 
 		borderNetwork: make(chan struct{}, 1),
 		borderRefusal: kernelexit.RefuseBorder,
@@ -531,6 +549,10 @@ func newClientWith(cfg *config.Config, requested exitSelection, privateKey trust
 	}
 	c.sessions.events = bus
 	c.sessions.trust = liveTrust{c}
+	if requested.table != nil {
+		c.steeringPending = true
+		mesh.SetSteering(mesh.Steering().WithRefusal())
+	}
 	c.sessions.steering = mesh.Steering()
 	c.dropReported.Store(-int64(espDropReportInterval))
 	c.serving.Store(&servingState{cfg: cfg, index: x})
@@ -577,7 +599,7 @@ func (c *Client) Run(ctx context.Context) (err error) {
 		c.peers.Go(func() { c.followNetwork(c.ctx) })
 	}
 	c.firstDial()
-	<-c.ctx.Done()
+	c.followExit(c.ctx)
 	// Done before the hub closes, so a dialer reads the session ending as
 	// this node stopping. See stopping.
 	_ = c.closeHubOnce()
@@ -613,6 +635,9 @@ func (c *Client) BeginStop() {
 		c.waitMu.Lock()
 		c.wakeTableWriters()
 		c.waitMu.Unlock()
+	}
+	if c.carries != "" {
+		c.unsettle()
 	}
 	ended := c.endPending()
 	c.reloadMu.Unlock()

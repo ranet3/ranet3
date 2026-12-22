@@ -32,8 +32,8 @@ func TestExitOwedEqual(t *testing.T) {
 	}{
 		{name: "unobserved", wait: true},
 		{name: "completed", complete: true},
-		{name: "disabled", disabled: true},
-		{name: "down", down: true},
+		{name: "disabled", disabled: true, wait: true},
+		{name: "down", down: true, wait: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const prior, current = 1, 2
@@ -91,7 +91,7 @@ func TestExitOwedEqual(t *testing.T) {
 				t.Fatal(err)
 			}
 			check(before, low, false)
-			steady := tunPlan{steering: want.steering, from: low, to: low, final: low}
+			steady := tunPlan{tables: true, segments: fresh.local, steering: want.entries.WithRefusal(), refuse: true, from: low, to: low, final: low}
 			if !reflect.DeepEqual(selected, fresh) || !reflect.DeepEqual(tun, steady) {
 				t.Fatalf("fallback change selected %+v with %+v, want %+v with %+v", selected, tun, fresh, steady)
 			}
@@ -106,6 +106,8 @@ func TestExitOwedEqual(t *testing.T) {
 				oldView: &servingState{cfg: old}, cfg: active, tun: tun, table: table,
 			})
 			check(want, low, true)
+			// The unchanged path is settled once a report has, and the request behind it asks for the same.
+			c.settled = tc.complete
 
 			signal = make(chan struct{})
 			c.replaced = signal
@@ -141,8 +143,7 @@ func TestExitOwedEqual(t *testing.T) {
 				}
 				// The pure sizing and commit checks do not require platform support.
 				selected = owedEqualSelection(t, larger, "west", 0)
-				running := !tc.disabled && !tc.down
-				tun, err = planTUN(active, larger, selected, c.Mesh.Steering(), low, running && owed, func() error { return nil })
+				tun, err = planTUN(active, larger, selected, c.Mesh.Steering(), low, owed, func() error { return nil })
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -167,11 +168,9 @@ func TestExitOwedEqual(t *testing.T) {
 }
 
 func TestExitOwedEqualHeld(t *testing.T) {
-	c := &Client{
-		Mesh:    netstack.NewRoutesOnly(),
-		running: map[control.Subsystem]bool{control.SubsystemReconciler: false},
-	}
-	c.SetReconciler(previewPendingReconciler(t, true))
+	c := &Client{Mesh: netstack.NewRoutesOnly()}
+	// Without a reconciler that takes tables the hold is direct.
+	c.SetReconciler(previewPendingReconciler(t, false))
 	c.reloadMu.Lock()
 	defer c.reloadMu.Unlock()
 
@@ -203,7 +202,7 @@ func TestExitOwedEqualHeld(t *testing.T) {
 		from: from, to: from, final: from,
 	}
 	if !reflect.DeepEqual(selected, want) || !reflect.DeepEqual(tun, direct) {
-		t.Fatalf("disabled held choice selected %+v with %+v, want %+v with %+v", selected, tun, want, direct)
+		t.Fatalf("direct held choice selected %+v with %+v, want %+v with %+v", selected, tun, want, direct)
 	}
 	if !reflect.DeepEqual(c.record, exitRecord{saved: &exitchoice.Choice{Kind: "path", Name: "missing"}}) ||
 		!reflect.DeepEqual(c.requested, prior) || c.exitChange != current || c.replaced != nil ||

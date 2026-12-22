@@ -14,6 +14,7 @@ import (
 
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
+	"ranet3.com/pkgs/ranet3/internal/netstack"
 )
 
 func beginPair(t *testing.T, old, next *config.Config, record exitRecord) (*Client, *reloadRun, exitSelection, func(stage string)) {
@@ -37,10 +38,12 @@ func beginPair(t *testing.T, old, next *config.Config, record exitRecord) (*Clie
 
 	replaced := make(chan struct{})
 	c := &Client{
+		Mesh:       netstack.NewRoutesOnly(),
 		requested:  requested,
 		replaced:   replaced,
 		exitChange: issued,
 		record:     record,
+		sessions:   newSessionSet(),
 		ctx:        context.Background(),
 		events:     events.New(),
 	}
@@ -56,6 +59,7 @@ func beginPair(t *testing.T, old, next *config.Config, record exitRecord) (*Clie
 			Events:  []TrustEvent{{Kind: "trust.accepted"}, {Kind: "trust.checked"}},
 		},
 	}
+	c.Mesh.SetSteering(requested.steering)
 	c.serving.Store(run.oldView)
 
 	want := requested
@@ -75,13 +79,17 @@ func beginPair(t *testing.T, old, next *config.Config, record exitRecord) (*Clie
 			got.local != requested.local || !reflect.DeepEqual(got, want) {
 			t.Error("reload changed the accepted exit selection")
 		}
-		if c.replaced != replaced {
-			t.Error("reload changed the replacement signal")
-		}
+		// A tun that has to read of the request again ends the signal.
+		signaled := false
 		select {
 		case <-replaced:
-			t.Error("reload closed the replacement signal")
+			signaled = true
 		default:
+		}
+		if owes := c.steeringPending; signaled != owes || c.replaced != replaced && !owes ||
+			c.Mesh.Steering().RefusesDefault() != (owes || requested.steering.RefusesDefault()) {
+			t.Errorf("reload closed the replacement signal %t, with the tun waiting for the request %t and refusing a default %t",
+				signaled, owes, c.Mesh.Steering().RefusesDefault())
 		}
 		if run.stage != stage {
 			t.Errorf("reload stage = %q, want %q", run.stage, stage)

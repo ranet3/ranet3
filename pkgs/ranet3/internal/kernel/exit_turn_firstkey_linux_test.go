@@ -53,7 +53,7 @@ func turnFirstkey(t *testing.T, fail bool) {
 			got, last, next, _ := r.ExitReports()
 			want := ExitReport{
 				Change: a.change, Judged: true, RoutesJudged: true, RulesJudged: true,
-				AskedKnown: true, Switch: ExitSwitchNotAttempted, OtherError: other,
+				AskedKnown: true, Switch: ExitSwitchNotAttempted, OtherError: other, Left: other,
 			}
 			if deleted {
 				want.Switch = ExitSwitchDeleted

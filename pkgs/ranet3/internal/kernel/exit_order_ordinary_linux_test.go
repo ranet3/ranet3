@@ -171,6 +171,7 @@ func orderOrdinaryRemoval(t *testing.T, trigger string) {
 	if r.clearDone == nil {
 		t.Fatal("removal ran outside the guard")
 	}
+	current.Outdated = trigger == "enable"
 	if got, applied, next, _ := r.ExitReports(); got != current || applied != last || next != changed {
 		t.Fatalf("published %+v with last applied %d during removal", got, applied)
 	}
