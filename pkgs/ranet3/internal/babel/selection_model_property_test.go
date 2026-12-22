@@ -35,8 +35,48 @@ type selectionModel struct {
 	smoothed   map[*neighborState]float64
 	selected   *neighborState
 	cost       int
-	starved    map[starveRequest]bool
-	refreshed  bool
+	// forward is the route that carries packets, the one selected or a direct one
+	forward     *neighborState
+	forwardCost int
+	starved     map[starveRequest]bool
+	refreshed   []*neighborState
+}
+
+// chooseSelectable is the cheapest route, or held, which only a route cheaper by more than the margin on both metrics displaces
+func chooseSelectable(rt *routeTable, routes []selectable, held *neighborState) selectable {
+	if len(routes) == 0 {
+		return selectable{}
+	}
+	chosen := slices.MinFunc(routes, func(a, b selectable) int {
+		return cmp.Or(cmp.Compare(a.cost, b.cost), cmp.Compare(a.n.peer.ID, b.n.peer.ID))
+	})
+	if at := slices.IndexFunc(routes, func(r selectable) bool { return r.n == held }); at >= 0 {
+		held := routes[at]
+		if chosen.cost >= held.cost || chosen.smoothed+float64(rt.margin) >= held.smoothed {
+			return held
+		}
+	}
+	return chosen
+}
+
+// choose is the choice among ordinary routes, and the one between it and the direct routes
+func (m *selectionModel) choose(rt *routeTable, feasible []selectable, selected, forward *neighborState) (selectable, selectable) {
+	var ordinary, direct []selectable
+	for _, r := range feasible {
+		if r.n.direct == nil {
+			ordinary = append(ordinary, r)
+		} else {
+			direct = append(direct, r)
+		}
+	}
+	chosen := chooseSelectable(rt, ordinary, selected)
+	if len(direct) == 0 {
+		return chosen, chosen
+	}
+	if chosen.n != nil {
+		direct = append(direct, chosen)
+	}
+	return chosen, chooseSelectable(rt, direct, forward)
 }
 
 // modelSelection reads the table as it is before the pass and writes nothing to it
@@ -52,48 +92,59 @@ func modelSelection(rt *routeTable, key routeKey, entry *keyEntry, now time.Time
 		sampled := *route
 		sampled.smooth(uint16(cost), now, rt.tau)
 		m.smoothed[n] = sampled.smoothed
-		if rt.feasible(key, route.advertised(), n.peer.ID) {
+		if rt.usable(key, route.advertised(), n) {
 			m.feasible = append(m.feasible, selectable{n, cost, sampled.smoothed})
 		} else {
 			m.unfeasible = append(m.unfeasible, n)
 		}
 	}
-	if len(m.feasible) == 0 {
-		if entry.selected.neighbor != nil {
-			for _, n := range m.unfeasible {
-				route := entry.routes[n]
-				// the reservation of the route that was selected goes with it, so its origin has no distance to ask past
-				source := rt.sources[sourceKey{route: key, routerID: route.routerID}]
-				if source == nil || source.reserved && route.routerID == entry.selected.routerID {
-					continue
-				}
-				m.starved[starveRequest{key: key, neighbor: n, routerID: route.routerID, seqno: rt.requestSeqno(key, route.advertised())}] = true
+	before := rt.forwarding(entry).neighbor
+	ordinary, forward := m.choose(rt, m.feasible, entry.selected.neighbor, before)
+	m.selected, m.cost, m.forward, m.forwardCost = ordinary.n, ordinary.cost, forward.n, forward.cost
+	if ordinary.n == nil && (entry.selected.neighbor != nil || before != nil && forward.n == nil) {
+		for _, n := range m.unfeasible {
+			route := entry.routes[n]
+			// the reservation of the route that was selected goes with it, so its origin has no distance to ask past
+			source := rt.sources[sourceKey{route: key, routerID: route.routerID}]
+			if source == nil || source.reserved && entry.selected.neighbor != nil && route.routerID == entry.selected.routerID {
+				continue
 			}
-		}
-		return m
-	}
-	chosen := slices.MinFunc(m.feasible, func(a, b selectable) int {
-		return cmp.Or(cmp.Compare(a.cost, b.cost), cmp.Compare(a.n.peer.ID, b.n.peer.ID))
-	})
-	if at := slices.IndexFunc(m.feasible, func(r selectable) bool { return r.n == entry.selected.neighbor }); at >= 0 {
-		held := m.feasible[at]
-		if chosen.cost >= held.cost || chosen.smoothed+float64(rt.margin) >= held.smoothed {
-			chosen = held
+			m.starved[starveRequest{key: key, neighbor: n, routerID: route.routerID, seqno: rt.requestSeqno(key, route.advertised())}] = true
 		}
 	}
-	m.selected, m.cost = chosen.n, chosen.cost
-	due := entry.routes[chosen.n].refreshAt
-	m.refreshed = !due.IsZero() && !now.Before(due)
+	carries := []*neighborState{forward.n, ordinary.n}
+	for _, n := range slices.Compact(carries) {
+		if n != nil && !entry.routes[n].refreshAt.IsZero() && !now.Before(entry.routes[n].refreshAt) {
+			m.refreshed = append(m.refreshed, n)
+		}
+	}
 	return m
+}
+
+// wouldWin is whether n's route would be chosen were it feasible, after the pass the model describes, whose reservations count
+func (m *selectionModel) wouldWin(rt *routeTable, key routeKey, entry *keyEntry, n *neighborState) bool {
+	var with []selectable
+	for other, route := range entry.routes {
+		cost := int(other.reportedCost) + int(route.rxMetric)
+		if other.alive && cost < int(MetricInfinity) && (other == n || rt.usable(key, route.advertised(), other)) {
+			with = append(with, selectable{other, cost, m.smoothed[other]})
+		}
+	}
+	ordinary, forward := m.choose(rt, with, m.selected, m.forward)
+	if n.direct == nil {
+		return ordinary.n == n
+	}
+	return forward.n == n
 }
 
 // oneOf is one of every, each as likely
 func oneOf[T any](rng *rand.Rand, every ...T) T { return every[rng.IntN(len(every))] }
 
 // TestSelectionAgreesWithAModelThatJudgesEveryRoute holds each selection of a
-// generated sequence against selectionModel: the neighbor selected and its
-// cost, the seqno requests of a selection lost to unfeasible routes, the route
-// request of a selected route that is due one, and every route's ms(R).
+// generated sequence against selectionModel: the neighbor selected and the one
+// that carries packets, their costs, the seqno requests of a selection lost to
+// unfeasible routes, the route request of a selected route that is due one,
+// every route's ms(R), and which unfeasible routes would be chosen.
 //
 // Between two selections the sequence redraws routes, links and the source
 // table without selecting: origins the neighbors share, sourced keys, seqnos on
@@ -111,8 +162,13 @@ func TestSelectionAgreesWithAModelThatJudgesEveryRoute(t *testing.T) {
 		heldBack   = "a cheaper feasible route held back by the margin"
 		tied       = "a selected route tied on cost with another"
 		emptied    = "a key whose last route went"
+		beside     = "a direct route that carries packets beside another selected one"
+		behind     = "a feasible direct route behind an ordinary one"
+		kept       = "a direct route kept by the margin"
+		alone      = "a direct route lost to unfeasible ones alone, with seqno requests"
+		better     = "an unfeasible direct route that would carry packets"
 	)
-	met := map[string]int{saved: 0, passedOver: 0, fellBack: 0, worse: 0, moved: 0, heldBack: 0, tied: 0, emptied: 0}
+	met := map[string]int{saved: 0, passedOver: 0, fellBack: 0, worse: 0, moved: 0, heldBack: 0, tied: 0, emptied: 0, beside: 0, behind: 0, kept: 0, alone: 0, better: 0}
 	keys := feasibilityKeys()
 	origins := [][8]byte{{1}, {2}, {3}}
 	pbt.Check(t, func(ht *hegel.T) {
@@ -122,6 +178,9 @@ func TestSelectionAgreesWithAModelThatJudgesEveryRoute(t *testing.T) {
 		for i := range neighbors {
 			neighbors[i] = &neighborState{peer: &netstack.Peer{ID: string(rune('a' + i))}}
 			makeNeighborReachable(neighbors[i])
+			if rng.IntN(4) == 0 {
+				neighbors[i].direct = &directLink{}
+			}
 		}
 		rt := newRouteTable(func(routeKey, routeSelection, *neighborState) {})
 		rt.tau, rt.margin, rt.updateExpiry = marginTau, oneOf[uint16](rng, 0, defaultMargin, 100), time.Minute
@@ -185,7 +244,7 @@ func TestSelectionAgreesWithAModelThatJudgesEveryRoute(t *testing.T) {
 				}
 			}
 
-			before, routes := entry.selected, len(entry.routes)
+			before, carried, routes := entry.selected, rt.forwarding(entry), len(entry.routes)
 			want := modelSelection(rt, key, entry, now)
 			judged := rt.judged
 			rt.selectRoute(key, entry, now)
@@ -199,6 +258,16 @@ func TestSelectionAgreesWithAModelThatJudgesEveryRoute(t *testing.T) {
 				fail("the selection", fmt.Sprintf("%s at cost %d", selectedID(entry), selected.cost),
 					fmt.Sprintf("%s at cost %d", selectedID(&keyEntry{selected: routeSelection{neighbor: want.selected}}), want.cost))
 			}
+			forward := rt.forwarding(entry)
+			if forward.neighbor != want.forward || int(forward.cost) != want.forwardCost {
+				fail("the route that carries packets", fmt.Sprintf("%s at cost %d", selectedID(&keyEntry{selected: forward}), forward.cost),
+					fmt.Sprintf("%s at cost %d", selectedID(&keyEntry{selected: routeSelection{neighbor: want.forward}}), want.forwardCost))
+			}
+			for _, n := range want.unfeasible {
+				if got, want := rt.wouldWin(key, entry, n, now), want.wouldWin(rt, key, entry, n); got != want {
+					fail(fmt.Sprintf("the unfeasible route of %s, direct %t, chosen were it feasible", n.peer.ID, n.direct != nil), got, want)
+				}
+			}
 			starved := make(map[starveRequest]bool)
 			for _, request := range rt.starved {
 				starved[request] = true
@@ -207,8 +276,8 @@ func TestSelectionAgreesWithAModelThatJudgesEveryRoute(t *testing.T) {
 				fail("the seqno requests", rt.starved, want.starved)
 			}
 			var refresh []refreshRequest
-			if want.refreshed {
-				refresh = []refreshRequest{{key: key, neighbor: want.selected}}
+			for _, n := range want.refreshed {
+				refresh = append(refresh, refreshRequest{key: key, neighbor: n})
 			}
 			if !slices.Equal(rt.refresh, refresh) {
 				fail("the route requests", rt.refresh, refresh)
@@ -234,6 +303,13 @@ func TestSelectionAgreesWithAModelThatJudgesEveryRoute(t *testing.T) {
 			note(heldBack, slices.ContainsFunc(want.feasible, func(r selectable) bool { return r.cost < want.cost }))
 			note(tied, slices.ContainsFunc(want.feasible, func(r selectable) bool { return r.n != want.selected && r.cost == want.cost }))
 			note(emptied, routes > 0 && rt.entries[key] == nil)
+			direct := func(r selectable) bool { return r.n.direct != nil }
+			note(beside, has && forward.neighbor.direct != nil)
+			note(behind, has && forward.neighbor == selected.neighbor && slices.ContainsFunc(want.feasible, direct))
+			note(kept, forward.neighbor != nil && forward.neighbor.direct != nil && forward.neighbor == carried.neighbor &&
+				(has && selected.cost < forward.cost || slices.ContainsFunc(want.feasible, func(r selectable) bool { return direct(r) && r.cost < want.forwardCost })))
+			note(alone, before.neighbor == nil && len(want.starved) > 0)
+			note(better, slices.ContainsFunc(want.unfeasible, func(n *neighborState) bool { return n.direct != nil && want.wouldWin(rt, key, entry, n) }))
 			rt.starved, rt.refresh = nil, nil
 		}
 	})
