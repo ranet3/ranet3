@@ -92,6 +92,62 @@ func TestTimeWaitIsAbortedOnlyForANewSynAfterItsFin(t *testing.T) {
 	}
 }
 
+// The SYN that ends a TIME_WAIT goes on into the stack, which answers it: a
+// leaf that sends it once has its SYN with ACK
+func TestSynThatEndsATimeWaitIsAnswered(t *testing.T) {
+	for _, family := range []struct {
+		name         string
+		leaf, server netip.Addr
+	}{{"ipv4", leaf4, server4}, {"ipv6", leaf6, server6}} {
+		t.Run(family.name, func(t *testing.T) {
+			r := newRelayHarness(t, nil)
+			h := &stackHarness{stack: r.x.stack, link: r.x.link}
+			leaf, server := netip.AddrPortFrom(family.leaf, 41400), netip.AddrPortFrom(family.server, 80)
+			h.inTimeWait(t, h.forward(), leaf, server, r.x.timeWait)
+			h.waitSent(t, "ACK to the leaf's FIN", func(p sent) bool {
+				return p.protocol == protoTCP && p.flags == tcpACK && p.ack == leafFIN+1 && netip.AddrPortFrom(p.dst, p.dstPort) == leaf
+			})
+			r.x.handle(r.lane, tcpSegment(leaf, server, leafFIN+2, 0, tcpSYN, nil))
+			if reused := r.x.counts.reused.Load(); reused != 1 {
+				t.Fatalf("the SYN ended %d endpoints in TIME_WAIT, want 1", reused)
+			}
+			h.waitSent(t, "SYN with ACK to the one SYN", func(p sent) bool {
+				return p.protocol == protoTCP && p.flags == tcpSYN|tcpACK && p.ack == leafFIN+3 && netip.AddrPortFrom(p.dst, p.dstPort) == leaf
+			})
+		})
+	}
+}
+
+// The relay dials the SYN that ends the TIME_WAIT of a connection it relayed
+// as a new connection, and relays that one too: a leaf that sends it once has
+// its SYN with ACK. The leaf's FIN and that SYN reach the stack as a lane hands
+// them on, past its judgment, which refuses the loopback the server is on.
+func TestRelayDialsTheSynThatEndsATimeWait(t *testing.T) {
+	h := newRelayHarness(t, nil)
+	allowLoopback(t, h.x.stack)
+	leaf, server := netip.AddrPortFrom(leaf4, 41410), tcpServer(t, netip.MustParseAddr("127.0.0.1"), sendsAndCloses)
+	c := h.open(t, leaf, server)
+	fin := tcpSegment(leaf, server, c.seq, h.stackFIN(t, c), tcpACK|tcpFIN, nil)
+	h.x.timeWait.see(h.x.stack, fin)
+	h.x.link.deliver(fin)
+	waitFor(t, "endpoint in TIME_WAIT", func() bool { return h.x.tcp.closed.waiting() == 1 })
+	isn := c.seq + 2
+	syn := tcpSegment(leaf, server, isn, 0, tcpSYN, nil)
+	if !h.x.timeWait.see(h.x.stack, syn) {
+		t.Fatal("the SYN ended no endpoint in TIME_WAIT")
+	}
+	h.x.link.deliver(syn)
+	synAck := h.waitLaid(t, "SYN with ACK to the one SYN", func(raw []byte) bool {
+		p, ok := parse(raw)
+		return ok && p.protocol == protoTCP && p.flags == tcpSYN|tcpACK && p.ack == isn+1 && netip.AddrPortFrom(p.dst, p.dstPort) == leaf
+	})
+	p, _ := parse(synAck)
+	second := &leafConn{leaf: leaf, server: server, seq: isn + 1, ack: p.seq + 1}
+	h.x.link.deliver(tcpSegment(leaf, server, second.seq, second.ack, tcpACK, nil))
+	h.closeAfter(t, second)
+	h.waitConnections(t, 0)
+}
+
 // A FIN outside the stack's receive window cannot authorize an abort of its
 // TIME_WAIT endpoint, even if a later SYN is after that unconsumed FIN.
 func TestTimeWaitDoesNotTrustAnUnconsumedFin(t *testing.T) {
