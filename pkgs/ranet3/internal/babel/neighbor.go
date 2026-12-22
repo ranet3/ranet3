@@ -125,6 +125,14 @@ func (n *neighborState) destination() netip.Addr {
 
 func deadTimeout(interval time.Duration) time.Duration { return interval * holdHalves / 2 }
 
+// ifDirect is n where its session is a direct link, and nil where it is not
+func (n *neighborState) ifDirect() *neighborState {
+	if n.direct == nil {
+		return nil
+	}
+	return n
+}
+
 // schedulePeriod is the interval n's scheduled Hellos go on where it has a schedule of its own, and zero where the speaker's timer sends them
 func (n *neighborState) schedulePeriod() time.Duration {
 	if n.holdPeriod != 0 {

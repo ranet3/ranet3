@@ -358,3 +358,145 @@ func (w *echoWindow) echoed(stamp, recv uint32, clock time.Duration) bool {
 		return sent > 0 && microsAt(sent) == stamp && validTimestampGap(clock-sent)
 	})
 }
+
+// directAsks accounts for the seqno requests that a node without a direct link would not make: those to a direct neighbor, and those for a loss of
+// forwarding alone. No ordinary request looks at it, so those are the ones of a node without a direct link.
+type directAsks struct {
+	// asked and the origins of retries hold maxDirectOrigins at most
+	asked   map[directAsked]map[[8]byte]askedSeqno
+	retries map[routeKey]directRetries
+	// lost counts the rows of retries by their link, maxDirectRoutes at most
+	lost map[string]int
+}
+
+// directRetries is a host that no route carries packets to since a direct neighbor lost it, the one with peer ID link
+type directRetries struct {
+	link    string
+	origins map[[8]byte]*starveRetry
+}
+
+type directAsked struct {
+	key      routeKey
+	neighbor *neighborState
+}
+
+func (a askedSeqno) over(now time.Time) bool { return !now.Before(a.at.Add(seqnoRequestSuppress)) }
+
+// starvedDirectActions builds the first requests, as starvedActions does. It comes after the ordinary ones of the same moment, which serve these too.
+func (s *Speaker) starvedDirectActions(now time.Time) []sendAction {
+	requests := s.routes.starvedDirect
+	s.routes.starvedDirect = nil
+	if len(requests) != 0 {
+		s.endDirectLosses(now)
+	}
+	var actions []sendAction
+	for _, request := range requests {
+		// The repeats go to everyone with a route, so a loss outlives the session of the neighbor to ask first.
+		if !request.once && !s.carried(request.key) {
+			s.rememberDirectLoss(request, now)
+		}
+		if n := request.neighbor; s.neighbors[n.peer.ID] == n {
+			actions = s.askDirect(actions, n, request.key, request.routerID, request.seqno, now)
+		}
+	}
+	return actions
+}
+
+// askDirect adds a request unless its neighbor was asked for as much less than seqnoRequestSuppress ago, on either account.
+func (s *Speaker) askDirect(actions []sendAction, n *neighborState, key routeKey, routerID [8]byte, seqno uint16, now time.Time) []sendAction {
+	origins := s.directAsks.asked[directAsked{key, n}]
+	if len(origins) >= maxDirectOrigins {
+		maps.DeleteFunc(origins, func(_ [8]byte, asked askedSeqno) bool { return asked.over(now) })
+	}
+	asked, known := origins[routerID]
+	ordinary := s.askedSeqno[askedKey{sourceKey{route: key, routerID: routerID}, n}]
+	if recentRequestCovers(asked.seqno, asked.at, seqno, now) || recentRequestCovers(ordinary.seqno, ordinary.at, seqno, now) ||
+		!known && len(origins) >= maxDirectOrigins {
+		return actions
+	}
+	if origins == nil {
+		origins = make(map[[8]byte]askedSeqno)
+		s.directAsks.asked[directAsked{key, n}] = origins
+	}
+	origins[routerID] = askedSeqno{at: now, seqno: seqno}
+	action := seqnoRequest(n, key, routerID, seqno)
+	action.priority = priorityDirect
+	return append(actions, action)
+}
+
+func (s *Speaker) sweepDirectAsks(now time.Time) {
+	for asked, origins := range s.directAsks.asked {
+		maps.DeleteFunc(origins, func(_ [8]byte, asked askedSeqno) bool { return asked.over(now) })
+		if len(origins) == 0 {
+			delete(s.directAsks.asked, asked)
+		}
+	}
+}
+
+// rememberDirectLoss has the request for a loss of forwarding repeated as rememberStarved has one for a loss of the ordinary selection. A host counts for the
+// neighbor that lost it first until its repeats end.
+func (s *Speaker) rememberDirectLoss(request starveRequest, now time.Time) {
+	host, known := s.directAsks.retries[request.key]
+	if !known {
+		host = directRetries{link: request.link.peer.ID, origins: make(map[[8]byte]*starveRetry)}
+		if s.directAsks.lost[host.link] >= maxDirectRoutes {
+			return
+		}
+		s.directAsks.retries[request.key] = host
+		s.directAsks.lost[host.link]++
+	}
+	if host.origins[request.routerID] == nil && len(host.origins) >= maxDirectOrigins {
+		return
+	}
+	retry := &starveRetry{seqno: request.seqno, nextAt: now.Add(seqnoRetryInitial)}
+	host.origins[request.routerID] = retry
+	s.nextStarveRetry = earlier(s.nextStarveRetry, retry.nextAt)
+}
+
+func (s *Speaker) forgetDirectLoss(key routeKey) {
+	link := s.directAsks.retries[key].link
+	delete(s.directAsks.retries, key)
+	if s.directAsks.lost[link]--; s.directAsks.lost[link] == 0 {
+		delete(s.directAsks.lost, link)
+	}
+}
+
+// carried reports whether a route carries packets to key or this node owns it, which ends the repeats for a loss of it.
+func (s *Speaker) carried(key routeKey) bool {
+	entry := s.routes.entries[key]
+	return entry != nil && s.routes.forwarding(entry).neighbor != nil || s.ownsLocked(key)
+}
+
+// endDirectLosses gives back the places of losses that are over, by carried or with the wait after the last repeat. It runs before a new loss is counted.
+func (s *Speaker) endDirectLosses(now time.Time) {
+	for key, host := range s.directAsks.retries {
+		maps.DeleteFunc(host.origins, func(_ [8]byte, retry *starveRetry) bool {
+			return retry.attempts >= seqnoRequestRetries && !now.Before(retry.nextAt)
+		})
+		if len(host.origins) == 0 || s.carried(key) {
+			s.forgetDirectLoss(key)
+		}
+	}
+}
+
+// retryDirectLocked asks everyone with a route again, direct or not, until forwarding has one that is feasible. A pass calls it after retryStarvedLocked,
+// which starts nextStarveRetry anew.
+func (s *Speaker) retryDirectLocked(now time.Time) []sendAction {
+	s.endDirectLosses(now)
+	var actions []sendAction
+	for key, host := range s.directAsks.retries {
+		for routerID, retry := range host.origins {
+			if !now.Before(retry.nextAt) {
+				retry.attempts++
+				retry.nextAt = now.Add(seqnoRetryInitial << (retry.attempts - 1))
+				for _, n := range s.neighbors {
+					if n.alive && s.routes.route(n, key) != nil {
+						actions = s.askDirect(actions, n, key, routerID, retry.seqno, now)
+					}
+				}
+			}
+			s.nextStarveRetry = earlier(s.nextStarveRetry, retry.nextAt)
+		}
+	}
+	return actions
+}
