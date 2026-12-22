@@ -28,6 +28,8 @@ func reloadFixtures() map[string]*ReloadStatus {
 		"refused": {Path: path, Since: reloadAsked, State: ReloadRefused, At: reloadEnded,
 			Error: "kernel: sourced reload failed and owned kernel state could not be restored:\r\nwrite the mirror: no buffer space available\n\nrestore routes:\rpermission denied"},
 		"applied": {Path: path, Since: reloadAsked, State: ReloadApplied, At: reloadEnded},
+		"applied-error": {Path: path, Since: reloadAsked, State: ReloadApplied, At: reloadEnded,
+			Error: "config: the reload is applied, but the saved exit choice did not end: exit choice not removed"},
 	}
 }
 
