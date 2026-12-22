@@ -39,6 +39,13 @@ func (c *Client) acceptExit(next exitSelection) {
 		c.noted = next.change()
 	}
 	c.requested = next
+	c.endDrain()
+	c.reread()
+}
+
+// reread has whoever waits on what readExit returned read again. The caller
+// holds reloadMu.
+func (c *Client) reread() {
 	if c.replaced != nil {
 		close(c.replaced)
 		c.replaced = nil
