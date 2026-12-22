@@ -63,7 +63,6 @@ MAIN = (
 PHONE = "TestUserspaceExitPassesTheSuiteUnderAndroidsProfile"
 FLOW = "TestFlowHoldsAtMostItsBoundsAtRestAndRelayed"
 EXTENSION = "TestEveryErrorOfADestinationReachesTheLeafsSocket/extension"
-JUMBOGRAM = "TestJumbogramReplyIsDroppedAsTruncated"
 # selected tests that open ICMP datagram sockets without letting the namespace allow them, so they run in a namespace of
 # their own that allows root's group, and the main namespace stays as the other tests need it
 ECHO = (
@@ -153,7 +152,7 @@ EGRESS_LOG = re.compile(
 )
 
 
-def accept_result(mode, names, missing, short_receive, status, out):
+def accept_result(mode, names, missing, status, out):
     lines = out.splitlines()
     while lines and lines[-1] == "":
         lines.pop()
@@ -162,7 +161,6 @@ def accept_result(mode, names, missing, short_receive, status, out):
     syns = {}
     results = {}
     summary = None
-    jumbo = None
     reason = 0
     phone_summary = False
     allowed = set(names) | ({PHONE} if mode == "main" else set())
@@ -173,19 +171,6 @@ def accept_result(mode, names, missing, short_receive, status, out):
         )
         if fence:
             assert number == 1 and fence[1] != fence[2], "unexpected namespace fence diagnostic"
-            continue
-        if jumbo:
-            if jumbo == "start" and re.fullmatch(
-                r"    udp_linux_test.go:\d+: no jumbogram counted truncated within 5s", line
-            ):
-                assert mode == "main" and short_receive == "checksum_error", "unsupported jumbogram failure"
-                jumbo = "timeout"
-                continue
-            match = re.fullmatch(r"--- (PASS|FAIL): " + JUMBOGRAM + r" \(\d+(?:\.\d+)?s\)", line)
-            assert match and match[1] == ("FAIL" if jumbo == "timeout" else "PASS"), \
-                f"unexpected jumbogram output at line {number}"
-            results[JUMBOGRAM] = match[1]
-            jumbo = None
             continue
         if summary is not None:
             raise AssertionError(f"unexpected trailer at line {number}")
@@ -203,8 +188,6 @@ def accept_result(mode, names, missing, short_receive, status, out):
             assert name.split("/", 1)[0] in allowed and name not in started, f"unexpected test start at line {number}"
             started.add(name)
             latest = name
-            if name == JUMBOGRAM:
-                jumbo = "start"
             continue
         match = re.fullmatch(r"\s*--- (PASS|SKIP|FAIL): (\S+) \(\d+(?:\.\d+)?s\)", line)
         if match:
@@ -233,24 +216,18 @@ def accept_result(mode, names, missing, short_receive, status, out):
                     syns.setdefault(latest, []).append(int(reconnect[1]))
             continue
         assert started - results.keys() and EGRESS_LOG.fullmatch(line), f"unexpected test output at line {number}"
-    assert jumbo is None and summary is not None and results.keys() == started, "incomplete test run"
+    assert summary is not None and results.keys() == started, "incomplete test run"
     assert phone_summary == (PHONE in results), "missing phone summary"
     expected_skips = ({EXTENSION} if mode == "main" and missing
                        and EXTENSION.split("/", 1)[0] in names else set())
     assert {name for name, kind in results.items() if kind == "SKIP"} == expected_skips, f"{mode} skipped a test"
     assert reason == len(expected_skips), "missing extension diagnostic"
-    not_covered = {JUMBOGRAM} if results.get(JUMBOGRAM) == "FAIL" else set()
-    assert {name for name, kind in results.items() if kind == "FAIL"} == not_covered
-    expected_passes = set(names) - not_covered
-    assert {name for name in names if results.get(name) == "PASS"} == expected_passes, \
-        f"{mode} did not pass all selected tests"
-    assert summary == ("FAIL" if not_covered else "PASS") and status == (1 if not_covered else 0), \
-        f"{mode} invocation exited with {status}"
+    assert {name for name in names if results.get(name) == "PASS"} == set(names), f"{mode} did not pass all selected tests"
+    assert summary == "PASS" and status == 0, f"{mode} invocation exited with {status}"
     for name in (f"{name}/{family}" for name in RECONNECTING if name in names for family in ("ipv4", "ipv6")):
         taken = syns.get(name, [])
         assert len(taken) == RECONNECTS and 2 * taken.count(1) >= RECONNECTS, \
             f"{name}: {taken.count(1)} of {len(taken)} reconnects took one SYN, want at least half of {RECONNECTS}"
-    return not_covered
 
 
 def check_inventory(listed, skipped):
@@ -263,14 +240,10 @@ def check_inventory(listed, skipped):
 
 
 def self_test_acceptance():
-    block = (f"=== RUN   {JUMBOGRAM}\n"
-             "    udp_linux_test.go:735: no jumbogram counted truncated within 5s\n"
-             f"--- FAIL: {JUMBOGRAM} (5.01s)\n")
-    plain = block + "FAIL\n"
-    later = block + "=== RUN   TestLater\n--- PASS: TestLater (0.01s)\nFAIL\n"
-    assert accept_result("main", (JUMBOGRAM,), [], "checksum_error", 1, plain) == {JUMBOGRAM}
-    assert accept_result("main", (JUMBOGRAM,), [], "checksum_error", 1, plain + "\n") == {JUMBOGRAM}
-    assert accept_result("main", (JUMBOGRAM, "TestLater"), [], "checksum_error", 1, later) == {JUMBOGRAM}
+    sooner = "=== RUN   TestSooner\n--- PASS: TestSooner (0.01s)\n"
+    later = "=== RUN   TestLater\n--- PASS: TestLater (0.01s)\n"
+    accept_result("main", ("TestSooner",), [], 0, sooner + "PASS\n\n")
+    accept_result("main", ("TestSooner", "TestLater"), [], 0, sooner + later + "PASS\n")
     listed = set(MAIN) | {PHONE, FLOW} | EXCLUDED.keys()
     check_inventory(listed, set(EXCLUDED))
     try:
@@ -279,17 +252,11 @@ def self_test_acceptance():
         pass
     else:
         raise AssertionError("accepted an unclaimed root test skip")
-    try:
-        accept_result("main", (JUMBOGRAM,), [], "checksum_error", 3, plain)
-    except AssertionError:
-        pass
-    else:
-        raise AssertionError("accepted a namespace comparison failure")
     echo = "".join(f"=== RUN   {name}\n--- PASS: {name} (0.01s)\n" for name in ECHO) + "PASS\n"
-    assert accept_result("echo", ECHO, [], "checksum_error", 0, echo) == set()
+    accept_result("echo", ECHO, [], 0, echo)
     fence = ("netnstest: the tests run in net:[123], a new network namespace, "
              "and the run started in net:[122]\n")
-    assert accept_result("echo", ECHO, [], "checksum_error", 0, fence + echo) == set()
+    accept_result("echo", ECHO, [], 0, fence + echo)
     for output in (
         fence.replace("net:[122]", "net:[123]") + echo,
         fence.replace("net:[123]", "net:[invalid]") + echo,
@@ -298,7 +265,7 @@ def self_test_acceptance():
         echo + fence,
     ):
         try:
-            accept_result("echo", ECHO, [], "checksum_error", 0, output)
+            accept_result("echo", ECHO, [], 0, output)
         except AssertionError:
             continue
         raise AssertionError("accepted an invalid namespace fence diagnostic")
@@ -307,7 +274,7 @@ def self_test_acceptance():
                            f"--- SKIP: {ECHO[0]} (0.00s)")
     for output, status in ((refused, 0), (echo, 1), (echo, 3), (f"=== RUN   {PHONE}\n--- PASS: {PHONE} (0.01s)\n" + echo, 0)):
         try:
-            accept_result("echo", ECHO, [], "checksum_error", status, output)
+            accept_result("echo", ECHO, [], status, output)
         except AssertionError:
             continue
         raise AssertionError("accepted an echo run with a skip, a fence or namespace comparison failure or an unselected test")
@@ -331,7 +298,7 @@ def self_test_acceptance():
             output += f"    timewait_linux_test.go:204: {start}{line.format(**usual | changed)}\n"
         output += "--- PASS: TestReconnect (0.01s)\nPASS\n"
         try:
-            accept_result("main", ("TestReconnect",), [], "checksum_error", 0, output)
+            accept_result("main", ("TestReconnect",), [], 0, output)
         except AssertionError:
             assert not accepted, f"refused a reconnect with {changed}"
             continue
@@ -346,31 +313,35 @@ def self_test_acceptance():
                     output += f"    timewait_linux_test.go:209: reconnect 0 port 43000: {line}\n" * count
             output += "".join(f"--- PASS: {test} (0.01s)\n" for test in (name, f"{name}/ipv4", f"{name}/ipv6")) + "PASS\n"
             try:
-                accept_result("main", (name,), [], "checksum_error", 0, output)
+                accept_result("main", (name,), [], 0, output)
             except AssertionError as error:
                 assert not accepted and str(error).startswith(f"{name}/{family}: {once} of "), \
                     f"refused {name}/{family} with {once} reconnects on one SYN and {twice} on two: {error}"
                 continue
             assert accepted, f"accepted {name}/{family} with {once} reconnects on one SYN and {twice} on two"
+    failed = later.replace("PASS", "FAIL")
     rejected = (
-        (block.replace("\n--- FAIL:", "\n    tcp_test.go:259: close: broken pipe\n--- FAIL:") + "FAIL\n", (JUMBOGRAM,)),
-        (later.replace("--- PASS: TestLater (0.01s)\n", "--- PASS: TestLater (0.01s)\nunexpected error\n"),
-         (JUMBOGRAM, "TestLater")),
-        (block + "=== RUN   TestLater\n--- FAIL: TestLater (0.01s)\nFAIL\n", (JUMBOGRAM, "TestLater")),
-        (block + "=== RUN   TestLater\n--- SKIP: TestLater (0.01s)\nFAIL\n", (JUMBOGRAM, "TestLater")),
-        (plain, (JUMBOGRAM, "TestLater")),
-        ("unexpected error\n" + plain, (JUMBOGRAM,)),
-        (plain + "unexpected error\n", (JUMBOGRAM,)),
+        (sooner + later + "PASS\n", 1),
+        (sooner + later + "PASS\n", 3),
+        (sooner + failed + "FAIL\n", 1),
+        (sooner + failed + "PASS\n", 0),
+        (sooner + later.replace("PASS", "SKIP") + "PASS\n", 0),
+        (sooner + later.replace("\n---", "\n    tcp_test.go:259: close: broken pipe\n---") + "PASS\n", 0),
+        (sooner + "unexpected error\n" + later + "PASS\n", 0),
+        (sooner + "PASS\n", 0),
+        ("unexpected error\n" + sooner + later + "PASS\n", 0),
+        (sooner + later + "PASS\nunexpected error\n", 0),
+        (sooner + later, 0),
     )
-    for output, names in rejected:
+    for output, status in rejected:
         try:
-            accept_result("main", names, [], "checksum_error", 1, output)
+            accept_result("main", ("TestSooner", "TestLater"), [], status, output)
         except AssertionError:
             continue
-        raise AssertionError("accepted an unexpected test output line")
+        raise AssertionError(f"accepted a run that exited with {status} and wrote {output!r}")
 
 
-def run_batch(mode, names, missing, short_receive, setup):
+def run_batch(mode, names, missing, setup):
     assert names, f"{mode} selects no test"
     pattern = "^(?:" + "|".join(re.escape(name) for name in names) + ")$"
     cmd = "unshare -n " + guest_command(
@@ -378,10 +349,11 @@ def run_batch(mode, names, missing, short_receive, setup):
     )
     status, out = machine.execute(cmd)
     print(out)
-    return accept_result(mode, names, missing, short_receive, status, out), out
+    accept_result(mode, names, missing, status, out)
+    return out
 
 
-def checked(mode, names, missing, short_receive):
+def checked(mode, names, missing):
     listed = machine.succeed(f"{shlex.quote(binary)} -test.list '.'").splitlines()
     assert PHONE in listed and FLOW in listed, "phone child or flow test is not listed"
     assert len(names) == len(set(names)), f"{mode} has duplicate selected names"
@@ -395,18 +367,14 @@ def checked(mode, names, missing, short_receive):
         )
         skipped = set(re.findall(r"^--- SKIP: (\S+) \(", output, re.M))
         check_inventory(set(listed), skipped)
-        not_covered, out = run_batch(
-            mode, tuple(name for name in names if name not in ECHO), missing, short_receive, "empty"
-        )
+        out = run_batch(mode, tuple(name for name in names if name not in ECHO), missing, "empty")
         assert len(re.findall(r"^\s*--- PASS: " + PHONE + r" \(", out, re.M)) == 1, \
             "phone child did not pass exactly once"
         if missing:
             print(f"NOT COVERED: {EXTENSION} (guest kernel lacks {', '.join(missing)})")
-        if JUMBOGRAM in not_covered:
-            print(f"NOT COVERED: {JUMBOGRAM} (guest kernel drops valid jumbograms on short receive and counts UDP checksum errors)")
-        run_batch("echo", tuple(name for name in names if name in ECHO), missing, short_receive, "echo")
+        run_batch("echo", tuple(name for name in names if name in ECHO), missing, "echo")
     else:
-        _, out = run_batch(mode, names, missing, short_receive, "empty")
+        out = run_batch(mode, names, missing, "empty")
         measured = re.findall(FLOW_COST_LINE, out)
         assert sorted(measured) == ["ipv4", "ipv6"], f"flow cost did not measure both families: {measured}"
 
@@ -430,7 +398,6 @@ try:
         assert status in (0, 1), f"check {path} exited with {status}"
         if status:
             missing.append(path)
-    short_receive = json.loads(machine.succeed("unshare -n " + guest_command("jumbogram_receive")))["short_receive"]
     empty = machine.succeed("unshare -n " + guest_command("snapshot"))
     machine.succeed(f"printf %s {shlex.quote(empty)} > /tmp/userspace-empty.json")
     for mode in ("main", "flow", "echo"):
@@ -439,7 +406,7 @@ try:
     failures = []
     for mode, names in (("main", MAIN), ("flow", (FLOW,))):
         try:
-            checked(mode, names, missing, short_receive)
+            checked(mode, names, missing)
         except AssertionError as error:
             failures.append(str(error))
     assert not failures, "userspace-exit mode failures:\n" + "\n".join(failures)
