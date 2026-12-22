@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/internal/packet"
 	"ranet3.com/pkgs/ranet3/transport"
 )
@@ -85,4 +86,17 @@ func (m *mesh) answered(exchange ExchangeType) []crossing {
 		return c.exchange == exchange
 	})
 	return of
+}
+
+// established is a setup of the scripted initiator with a responder at the far node, from one address to another, and the session it led to
+func (m *mesh) established(t *testing.T, from, to netip.Addr, events Recorder) (*scripted, *Session) {
+	t.Helper()
+	h := newConfiguredResponderHarness(t, map[identity.Identity]Family{identity.MustParse("testorg/server:1"): IPv4}, nil,
+		func(cfg *ResponderConfig) { cfg.Hub = m.far.Hub }, events)
+	s, refused := openScriptedOn(t, h, m.mux(from, to), ikeOffer(), nil, false)
+	if s == nil {
+		t.Fatalf("the responder refused the offer with notify %d", refused)
+	}
+	s.authenticate(1, 1)
+	return s, s.accepted(1, 0)
 }
