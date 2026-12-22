@@ -30,6 +30,7 @@ const (
 const (
 	LinkDown LinkLoss = iota
 	AddressRemoved
+	SessionForbidden
 )
 
 // defaultMargin is cap.babel.margin where the file leaves it out
