@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -33,6 +34,8 @@ type memoryPort struct {
 	port uint16
 	// local is a socket's address, and invalid for a hub
 	local netip.Addr
+	// held is the addresses of a hub's host beside those of its loopback, under the network's mu
+	held []netip.Addr
 	// queues are a hub's receive queues of IPv4 and IPv6, and a socket's one queue twice
 	queues [2]*memoryQueue
 	// closed is closed once the port is let go
@@ -88,10 +91,22 @@ func (n *MemoryNetwork) release(p *memoryPort) bool {
 	return true
 }
 
+// Hold gives the host of hub addresses in place of those it held, beside its loopback's, which it never loses
+// a send of a mux that keeps to any other address answers ErrSourceRefused
+func (n *MemoryNetwork) Hold(hub *Hub, addresses ...netip.Addr) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	hub.bind.(*memoryBind).port.held = slices.Clone(addresses)
+}
+
 // send refuses a send from a port let go with net.ErrClosed, then one to port zero with EINVAL, and drops data where nothing holds to's port
-func (n *MemoryNetwork) send(p *memoryPort, data []byte, to netip.AddrPort) error {
+// source is the address a pair keeps the send to, and invalid for any other
+func (n *MemoryNetwork) send(p *memoryPort, source netip.Addr, data []byte, to netip.AddrPort) error {
 	to = netip.AddrPortFrom(to.Addr().Unmap(), to.Port())
-	source := p.local
+	kept := source.IsValid()
+	if !kept {
+		source = p.local
+	}
 	if !source.IsValid() {
 		// the source linux chooses for a loopback destination
 		source = netip.IPv6Loopback()
@@ -107,6 +122,9 @@ func (n *MemoryNetwork) send(p *memoryPort, data []byte, to netip.AddrPort) erro
 	}
 	if to.Port() == 0 {
 		return syscall.EINVAL
+	}
+	if kept && !source.IsLoopback() && !slices.Contains(p.held, source) {
+		return ErrSourceRefused
 	}
 	receiver := n.ports[to.Port()]
 	if receiver == nil {
@@ -139,6 +157,8 @@ func (n *MemoryNetwork) take(p *memoryPort, q *memoryQueue, limit int) ([]memory
 type memoryEndpoint struct {
 	addr  netip.AddrPort
 	local netip.Addr
+	// kept has every send leave from local
+	kept bool
 }
 
 func (*memoryEndpoint) transportEndpoint()         {}
@@ -147,6 +167,7 @@ func (e *memoryEndpoint) AddrPort() netip.AddrPort { return e.addr }
 func (e *memoryEndpoint) Local() netip.Addr        { return e.local }
 func (e *memoryEndpoint) zone() string             { return e.addr.Addr().Zone() }
 func (e *memoryEndpoint) withoutSource() Endpoint  { return &memoryEndpoint{addr: e.addr} }
+func (e *memoryEndpoint) keeps() (Pair, bool)      { return Pair{Local: e.local}, e.kept }
 
 func (e *memoryEndpoint) sameDestination(other Endpoint) bool {
 	o, ok := other.(*memoryEndpoint)
@@ -171,10 +192,18 @@ func (b *memoryBind) ParseEndpoint(s string) (Endpoint, error) {
 	return newMemoryEndpoint(addr), nil
 }
 
+func (b *memoryBind) keep(p Pair) Endpoint {
+	return &memoryEndpoint{addr: p.Remote, local: p.Local, kept: true}
+}
+
 func (b *memoryBind) Send(packets [][]byte, endpoint Endpoint) error {
-	to := endpoint.(*memoryEndpoint).addr
+	e := endpoint.(*memoryEndpoint)
+	var source netip.Addr
+	if e.kept {
+		source = e.local
+	}
 	for _, packet := range packets {
-		if err := b.network.send(b.port, packet, to); err != nil {
+		if err := b.network.send(b.port, source, packet, e.addr); err != nil {
 			return err
 		}
 	}
@@ -353,7 +382,7 @@ func (c *MemoryConn) ReadFromUDP(b []byte) (int, *net.UDPAddr, error) {
 
 // WriteToUDP sends a copy of b to addr
 func (c *MemoryConn) WriteToUDP(b []byte, addr *net.UDPAddr) (int, error) {
-	if err := c.network.send(c.port, b, addr.AddrPort()); err != nil {
+	if err := c.network.send(c.port, netip.Addr{}, b, addr.AddrPort()); err != nil {
 		return 0, c.fail("write", err)
 	}
 	return len(b), nil
