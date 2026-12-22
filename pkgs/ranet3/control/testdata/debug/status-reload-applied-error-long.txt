@@ -1,0 +1,23 @@
+Node        example/gateway
+Reload      applied
+Version     v0.1.0
+Uptime      0s
+Port        13000
+Endpoints   192.0.2.10:13000 [2001:db8::10]:13000
+TUN         ranet3 MTU 1400 queues 4
+Role        transit
+Forwarding  IPv4 unknown IPv6 unknown
+Trust       no snapshot
+Kernel      off, 0 installed, 0 skipped, 0 refused while down, 0 writes owed
+Egress      off, this node carries no traffic for others
+Dialers     0 running
+Sessions    0
+Neighbors   0, 0 alive
+Routes      0 prefixes, 0 selected, 0 originated
+Originate   none
+Segments    off
+Steering    off
+Transit     0 forwarded, 0 delivered, 0 dropped
+ESP         0 in, 0 dropped by their sessions, 0 datagrams refused
+Reload: /etc/ranet3/config.yaml, asked 2026-10-12 21:04:05 UTC, applied 2026-10-12 21:04:47 UTC: config: the reload is applied, but the saved exit choice did not end: exit choice not removed
+Kernel: off, routes configured externally
