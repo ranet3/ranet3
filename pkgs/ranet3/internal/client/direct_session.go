@@ -69,9 +69,9 @@ type directHandle interface {
 	SetHelloInterval(interval time.Duration) error
 	// HoldsOwnedRoute reports whether the neighbor's session brought a route to an address its node owns that is finite and has not expired, in use or not
 	HoldsOwnedRoute() bool
-	// Unselect takes its routes out of use at once, for a link that is down or a session that a trust document or the lists in force forbid
+	// Unselect takes its routes out of use at once, after babel.LinkDown until the link proves itself again, and after babel.SessionForbidden until the session ends
 	// it may come after Close and touches nothing then
-	Unselect()
+	Unselect(loss babel.LinkLoss)
 	// MarkLinkUp has the neighbor's routes wait for a new sign of life on the link and not for its last loss
 	MarkLinkUp()
 }
@@ -123,7 +123,7 @@ func (d *direct) register(live *liveSession) bool {
 	if direct.neighbor == nil && (d.holds == nil || !d.holds(live.peer.Node())) {
 		direct.neighbor = d.speaker.AddDirectPeer(direct.peer, live.peer)
 		if direct.down {
-			direct.neighbor.Unselect()
+			direct.neighbor.Unselect(babel.LinkDown)
 		} else {
 			direct.neighbor.MarkLinkUp()
 		}
@@ -282,7 +282,7 @@ func (d *direct) silences(x *trustdoc.Index) {
 // the set's mu is held
 func (d *direct) revokes(live *liveSession) {
 	if live.direct != nil && live.direct.carries.Swap(false) {
-		live.direct.neighbor.Unselect()
+		live.direct.neighbor.Unselect(babel.SessionForbidden)
 	}
 }
 
