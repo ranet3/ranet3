@@ -830,6 +830,7 @@ func (s *sessionSet) sweepUnder(x *trustdoc.Index, publish func()) (closes func(
 	for live, path := range s.closing {
 		if err := s.unfit(live); err != nil {
 			leaving = append(leaving, refused{path, live, err})
+			s.direct.revokes(live)
 		}
 	}
 	for path, live := range s.live {
