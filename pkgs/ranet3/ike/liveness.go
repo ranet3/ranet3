@@ -1455,6 +1455,7 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 	if message == nil {
 		return false
 	}
+	message.from = source.AddrPort()
 	// a request in fragments is read in the window of its last fragment's arrival, which is now
 	if matching == nil && s.pastRetention(ctx) {
 		s.requestPastRetention(ctx, hdr, outer, message, nextPeerMID, source)

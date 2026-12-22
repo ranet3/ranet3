@@ -110,8 +110,10 @@ func (s *Session) knownMTU() (int, error) {
 // room is the threshold less an IP header without options, the UDP header and the non-ESP marker, which every IKE datagram of the transport carries whatever its port
 // RFC 7383 section 2.5.1: "Otherwise, for messages to be sent over IPv6, it is RECOMMENDED that a value of 1280 bytes as a maximum IP datagram size be used ([RFC2460]). For messages to be sent over IPv4, it is RECOMMENDED that a value of 576 bytes as a maximum IP datagram size be used."
 // the two are the floor, since IPv6 carries 1280 on every link and RFC 7383 section 2.5.1 says of 576 that "the value is large enough for the presented solution and small enough to avoid IP fragmentation in most situations"
-func (s *Session) floor() (threshold, room int) {
-	endpoint := s.mux.Endpoint().AddrPort()
+func (s *Session) floor() (threshold, room int) { return floorOf(s.mux.Endpoint().AddrPort()) }
+
+// floorOf is floor for a send to endpoint
+func floorOf(endpoint netip.AddrPort) (threshold, room int) {
 	threshold = 1280
 	if endpoint.Addr().Is4() {
 		threshold = 576
@@ -143,7 +145,7 @@ func (s *Session) Fragments() (bool, int) {
 }
 
 // transmission is a message this end sends, as the datagrams that carry it now
-// threshold is the one they were cut under, sends the sends of them a request's backoff scheduled, total their Total Fragments, zero for the message whole, and request the Total Fragments of the request the message answers, which a repeat of that request is read against
+// threshold is the one they were cut under, sends the sends of them a request's backoff scheduled, total their Total Fragments, zero for the message whole, request the Total Fragments of the request the message answers, which a repeat of that request is read against, and to the address the repeat that draws an answer again came from
 type transmission struct {
 	message   *outbound
 	datagrams [][]byte
@@ -151,16 +153,18 @@ type transmission struct {
 	sends     int
 	total     int
 	request   uint16
+	to        netip.AddrPort
 }
 
-// form is how a request came, the Total Fragments of its fragments and the octets of IKE message of the largest of their datagrams, both zero where it came whole
+// form is how a request came, the Total Fragments of its fragments and the octets of IKE message of the largest of their datagrams, both zero where it came whole, and the address it came from, zero for one ahead of Run
 type form struct {
 	total   uint16
 	largest int
+	from    netip.AddrPort
 }
 
 // transmit readies message for its first send, in fragments where both ends negotiated them and it does not fit the path or answers a request that came in fragments
-// request is the form of the request message answers, zero where that came whole or message answers none, and an answer to a request in fragments is cut to fit the largest of their datagrams where the path is wider
+// request is the form of the request message answers, zero where message answers none and with total and largest alone zero where that request came whole, and an answer to a request in fragments is cut to fit the largest of their datagrams where the path is wider
 // RFC 7383 section 2.4: "IKE fragmentation MUST NOT be used unless both peers have indicated their support for it."
 // RFC 7383 section 2.4: "If either peer has information that a part of the transaction is likely to be fragmented at the IP layer, causing interference with the IKE exchange, that peer SHOULD use IKE fragmentation."
 // RFC 7383 section 2.4: "IKE fragmentation SHOULD NOT be used in cases where IP-layer fragmentation of both the request and response messages is unlikely."
@@ -171,7 +175,7 @@ func (s *Session) transmit(message *outbound, request form) (*transmission, erro
 		return t, nil
 	}
 	threshold, room := s.path()
-	threshold, room = s.within(threshold, room, request.largest)
+	threshold, room = s.within(threshold, room, request.largest, request.from)
 	t.threshold = threshold
 	if len(message.whole) <= room && request.total == 0 {
 		return t, nil
@@ -182,11 +186,17 @@ func (s *Session) transmit(message *outbound, request form) (*transmission, erro
 	return t, nil
 }
 
-// within is threshold and its room lowered to a datagram of fit octets of IKE message from the peer, where that is smaller and fit is not zero, and never under the family's floor
+// within is threshold and its room lowered to a datagram of fit octets of IKE message from the peer, where that is smaller and fit is not zero
+// and never under the smaller family floor of the stored address and to, where the answer goes, zero for the stored one
+// RFC 7296 section 2.11 has an answer go where its request came from, so a peer that moved ahead of its request or of a repeat takes it at an address of another family than the stored one
 // RFC 7383 section 2.5.1: "The responder in the exchange may use the maximum size of the received IKE Fragment message IP datagrams as a threshold when constructing a fragmented response."
 // the peer's datagram is counted as the path counts one of this end's, with an IP header without options, the UDP header and the non-ESP marker around its IKE octets
-func (s *Session) within(threshold, room, fit int) (int, int) {
+func (s *Session) within(threshold, room, fit int, to netip.AddrPort) (int, int) {
 	_, floorRoom := s.floor()
+	if to.IsValid() {
+		_, lower := floorOf(to)
+		floorRoom = min(floorRoom, lower)
+	}
 	if bound := max(fit, floorRoom); fit > 0 && bound < room {
 		return threshold - room + bound, bound
 	}
@@ -263,7 +273,7 @@ func (s *Session) cutFor(t *transmission, fit int) (threshold, size int) {
 	if floor, floorRoom := s.floor(); !t.message.header.IsResponse() && t.sends >= stepDownSends && floor < min(threshold, t.threshold) {
 		threshold, room = floor, floorRoom
 	}
-	switch lower, inside := s.within(threshold, room, fit); {
+	switch lower, inside := s.within(threshold, room, fit, t.to); {
 	case inside < room && largest(t.datagrams) > inside:
 		threshold, room = lower, inside
 	case threshold >= t.threshold:
