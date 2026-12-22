@@ -89,6 +89,9 @@ func RenderStatus(w io.Writer, s Status) {
 	if note := kernelNote(s.Kernel); note != "" {
 		fmt.Fprintln(w, "Kernel: "+note)
 	}
+	if waiting := s.Kernel.SwitchWaiting; waiting != "" {
+		fmt.Fprintln(w, "Kernel: this host's unbound traffic is refused for a reloaded cap.table that is not in force yet: "+reloadLineBreaks.Replace(waiting))
+	}
 	if s.Reload != nil && (s.Reload.State != ReloadApplied || s.Reload.Error != "") {
 		fmt.Fprintln(w, "Reload: "+reloadNote(*s.Reload))
 	}
@@ -161,7 +164,7 @@ func kernelLine(k KernelStatus) string {
 	state := "off"
 	if k.Enabled {
 		state = "not ready"
-		if !k.Disabled && !k.Starting && !k.PassAt.IsZero() && k.Err == "" && !k.HeldUnknown &&
+		if !k.Disabled && !k.Starting && !k.PassAt.IsZero() && k.Err == "" && k.SwitchWaiting == "" && !k.HeldUnknown &&
 			len(k.Owed) == 0 && (k.Sourced == nil || k.Sourced.State == "active") {
 			state = "ready"
 		}
