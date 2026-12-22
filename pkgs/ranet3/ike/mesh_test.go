@@ -4,6 +4,7 @@
 package ike
 
 import (
+	"errors"
 	"net/netip"
 	"slices"
 	"sync"
@@ -23,7 +24,14 @@ type mesh struct {
 	mu sync.Mutex
 	// asked holds the messages the near node sent, and sent those of the far one
 	asked, sent []crossing
+	// rule, which setRule sets, says what becomes of a message: it arrives for a nil error, is lost for errLost, and its send answers any other
+	rule func(crossing) error
+	// tap, where it is set, takes the octets of each message as rule does
+	tap func(crossing, []byte)
 }
+
+// errLost has a rule of a mesh drop a message without a word
+var errLost = errors.New("lost in the mesh")
 
 // crossing is one IKE message in the mesh, whose size counts its IP and UDP headers
 type crossing struct {
@@ -54,7 +62,19 @@ func (m *mesh) node(own []netip.Addr, sent *[]crossing, peer **transport.Overlay
 			c := crossing{from: from, to: to, exchange: ExchangeType(message[18]), answer: message[19]&FlagResponse != 0, size: len(raw)}
 			m.mu.Lock()
 			*sent = append(*sent, c)
+			if m.tap != nil {
+				m.tap(c, message)
+			}
+			var err error
+			if m.rule != nil {
+				err = m.rule(c)
+			}
 			m.mu.Unlock()
+			if errors.Is(err, errLost) {
+				return nil
+			} else if err != nil {
+				return err
+			}
 			if !(*peer).Deliver(raw) {
 				m.t.Errorf("the node at %s left a packet to its tun", to)
 			}
@@ -64,6 +84,15 @@ func (m *mesh) node(own []netip.Addr, sent *[]crossing, peer **transport.Overlay
 	m.t.Cleanup(func() { _ = hub.Close() })
 	return hub
 }
+
+// within runs f under the lock that rule and tap run under, so f may read or set what they use
+func (m *mesh) within(f func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f()
+}
+
+func (m *mesh) setRule(rule func(crossing) error) { m.within(func() { m.rule = rule }) }
 
 // pairOf names one address of the near node and one of the far node
 func pairOf(from, to netip.Addr) transport.Pair {
