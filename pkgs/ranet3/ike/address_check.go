@@ -85,6 +85,7 @@ func (s *Session) adopt(endpoint transport.Endpoint, packet string) {
 // a copy of the peer's request that comes ahead of it is such a packet and comes from an address the peer may not be at, so a new address waits for a check
 // RFC 4555 section 3.7: "By default, the return routability check SHOULD be done before updating the IPsec SAs"
 // a request from the stored address that reached another address or interface of this host's names no new address of the peer's, so the session answers from there at once
+// nor does one from an address of the family a mux that keeps its source cannot send to, and such a mux names its own endpoint for it
 // Message IDs order the requests of one IKE SA alone, so one on a replaced IKE SA names a candidate only where none waits and drops none
 func (s *Session) followRequest(ctx *ikeContext, source transport.Endpoint, pending *pendingRequest) {
 	if !s.follows() {
@@ -98,6 +99,10 @@ func (s *Session) followRequest(ctx *ikeContext, source transport.Endpoint, pend
 		}
 		return
 	}
+	endpoint := s.mux.EndpointFor(source)
+	if transport.SamePeer(endpoint, s.mux.Endpoint()) {
+		return
+	}
 	waiting, check := s.candidate, pending.checking()
 	if waiting != nil && !current {
 		return
@@ -107,7 +112,7 @@ func (s *Session) followRequest(ctx *ikeContext, source transport.Endpoint, pend
 		return
 	}
 	seenGen, hubGen := s.networkGenerations()
-	s.candidate = &candidate{endpoint: s.mux.EndpointFor(source), seenGen: seenGen, hubGen: hubGen}
+	s.candidate = &candidate{endpoint: endpoint, seenGen: seenGen, hubGen: hubGen}
 	if named {
 		return
 	}
