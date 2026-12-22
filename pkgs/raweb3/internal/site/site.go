@@ -246,11 +246,11 @@ func (s *Site) Images() map[string]templ.Component {
 	return out
 }
 
-// Render renders every page of the site, the Markdown file of every docs page,
-// their list and their search index, the sitemap, robots.txt and the news feed
-// to the file each is served from. It fails where a link of the layouts, of
-// site.yaml or of the HTML in a page leads nowhere, which loading checks for
-// the markdown only.
+// Render renders every page of the site, the Markdown file of every page that
+// has one, the list of every page, the search index of the docs, the sitemap,
+// robots.txt and the news feed to the file each is served from. It fails where
+// a link of the layouts, of site.yaml or of the HTML in a page leads nowhere,
+// which loading checks for the markdown only.
 func (s *Site) Render(ctx context.Context) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	for file, page := range s.Pages() {
@@ -261,7 +261,7 @@ func (s *Site) Render(ctx context.Context) (map[string][]byte, error) {
 		out[file] = b.Bytes()
 	}
 	for _, p := range s.pages {
-		if p.layout != layoutDocs {
+		if !p.hasMarkdown() {
 			continue
 		}
 		b, err := s.markdown(p)

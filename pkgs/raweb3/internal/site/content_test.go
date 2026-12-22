@@ -54,6 +54,9 @@ func TestUnvettedUntilVettedOnOrAfterTheLastUpdate(t *testing.T) {
 // front is a frontmatter with every field a docs page needs.
 const front = "---\ntitle: T\ndescription: D\ncreated: 2026-10-01\nupdated: 2026-10-02\norder: 10\n---\n"
 
+// post is a frontmatter with every field a news post needs.
+const post = "---\ntitle: T\ndescription: D\ncreated: 2026-10-01\nupdated: 2026-10-02\nauthors: [A]\n---\n"
+
 const landing = "---\ntitle: T\ndescription: D\ncreated: 2026-10-01\nupdated: 2026-10-02\nlayout: bare\n---\n"
 
 const buildConfig = "title: Test\nurl: https://example.invalid\nmetas:\n  go-import: example.invalid git https://example.invalid/repo\n  go-source: a b c d\nanalytics:\n  src: https://example.invalid/stats\n  domain: example.invalid\ncta:\n  title: Contact\n  href: /\nfooter:\n  title: Test\n"
