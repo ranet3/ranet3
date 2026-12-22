@@ -89,7 +89,7 @@ func RenderStatus(w io.Writer, s Status) {
 	if note := kernelNote(s.Kernel); note != "" {
 		fmt.Fprintln(w, "Kernel: "+note)
 	}
-	if s.Reload != nil && s.Reload.State != ReloadApplied {
+	if s.Reload != nil && (s.Reload.State != ReloadApplied || s.Reload.Error != "") {
 		fmt.Fprintln(w, "Reload: "+reloadNote(*s.Reload))
 	}
 	if s.Border != nil && len(s.Border.Toward) != 0 {
@@ -212,7 +212,11 @@ func reloadNote(r ReloadStatus) string {
 	case ReloadRefused:
 		return note + ", refused " + ended + ": " + reloadLineBreaks.Replace(r.Error)
 	case ReloadApplied:
-		return note + ", applied " + ended
+		note += ", applied " + ended
+		if r.Error != "" {
+			note += ": " + reloadLineBreaks.Replace(r.Error)
+		}
+		return note
 	default:
 		return note
 	}
@@ -223,7 +227,7 @@ func reloadNote(r ReloadStatus) string {
 // detail and each distinct sourced answer.
 func RenderStatusLong(w io.Writer, s Status) {
 	RenderStatus(w, s)
-	if s.Reload != nil && s.Reload.State == ReloadApplied {
+	if s.Reload != nil && s.Reload.State == ReloadApplied && s.Reload.Error == "" {
 		fmt.Fprintln(w, "Reload: "+reloadNote(*s.Reload))
 	}
 	k := s.Kernel

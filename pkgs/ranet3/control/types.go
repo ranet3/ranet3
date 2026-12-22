@@ -333,7 +333,7 @@ type ReloadStatus struct {
 	State string `json:"state"`
 	// At is when the reload ended. It is absent for pending and restoring.
 	At time.Time `json:"at,omitzero"`
-	// Error is why the reload was refused
+	// Error is why the reload was refused, or what failed behind one that applied
 	Error string `json:"error,omitempty"`
 }
 
