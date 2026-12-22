@@ -139,10 +139,10 @@ func TestDirectRegistrationLifecycle(t *testing.T) {
 		wantHop(ht, s, key, h.state)
 		var holds, signals, answers []string
 		var release time.Time
-		var marked *PeerHandle
+		var marked, forbidden *PeerHandle
 		check := func() {
 			want := transit
-			if len(answers) == len(holds) && !now.Before(release) {
+			if h != forbidden && len(answers) == len(holds) && !now.Before(release) {
 				want = h.state
 			}
 			wantHop(ht, s, key, want)
@@ -156,7 +156,7 @@ func TestDirectRegistrationLifecycle(t *testing.T) {
 			*now = now.Add(time.Duration(delay) * time.Second)
 			s.sweepExpiredLocked(*now)
 			check()
-			action := hegel.Draw(ht, pbt.Spanning(0, 5))
+			action := hegel.Draw(ht, pbt.Spanning(0, 6))
 			if step == 0 {
 				action = 0
 			}
@@ -193,9 +193,14 @@ func TestDirectRegistrationLifecycle(t *testing.T) {
 				h = addDirectPath(ht, s, old.state.peer.ID, old.state.identity)
 				directUpdate(s, h.state, key, 0, *now)
 				old.Unselect(AddressRemoved)
+				old.Unselect(SessionForbidden)
 				old.MarkLinkUp()
 				old.Ready()
 				old.Close()
+			case 6:
+				h.Unselect(SessionForbidden)
+				signals = append(signals, "session_forbidden")
+				forbidden = h
 			}
 			check()
 		}

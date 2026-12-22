@@ -90,7 +90,7 @@ func (c *Client) Metrics(w io.Writer) {
 	fmt.Fprintf(w, "ranet3_handoff_holddowns_total %d\n", stats.Handoff.Holddowns)
 	fmt.Fprint(w, "# HELP ranet3_handoff_signaled_total Local loss notices on direct links.\n")
 	fmt.Fprint(w, "# TYPE ranet3_handoff_signaled_total counter\n")
-	for _, cause := range []string{"link_down", "address_removed"} {
+	for _, cause := range []string{"link_down", "address_removed", "session_forbidden"} {
 		fmt.Fprintf(w, "ranet3_handoff_signaled_total{cause=%q} %d\n", cause, stats.Handoff.Signaled[cause])
 	}
 	fmt.Fprint(w, "# HELP ranet3_handoff_routes_refused_total Updates refused on direct links.\n")
