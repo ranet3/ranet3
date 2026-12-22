@@ -114,6 +114,19 @@ func (p *netlinkPlatform) standSourced(r *Reconciler, network passNetwork) error
 			}
 		}
 	}
+	// The lookup of main for a wider destination than the key names takes routes of main that the key's own suppresses, ahead
+	// of the refusals.
+	for _, held := range v.rules {
+		rule, owned := sourcedStandingOwnedRule(held, p.table.Proto)
+		if !owned || held.Priority != prioritySourcedMain || held.From.IsValid() || slices.Contains(wanted, rule) {
+			continue
+		}
+		if slices.ContainsFunc(key.To, func(to schema.Prefix) bool { return held.To.Bits() < to.Bits() && held.To.Contains(to.Addr()) }) {
+			if err := v.remove(rule); err != nil {
+				return err
+			}
+		}
+	}
 	if err := p.applySourcedFilter(r.rt.Interface, key.To, sources, v.rules); err != nil {
 		return fmt.Errorf("install sourced forward refusal: %w", err)
 	}
