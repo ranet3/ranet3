@@ -982,20 +982,19 @@ lifetime, its answers to the peer's requests and then its own Delete.
 request retransmitted until it is answered or the IKE SA is deemed failed, and
 [section 2.3](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.3) has an
 end wait for the answer to each request before it sends the next. The Delete
-waits for the exchange already out, which takes its next send at the lifetime as
+waits for the exchange already out, which keeps its schedule as
 [limits](limits.md#ike) gives for an IKE SA that starts to close. That exchange
 gets the sends of a silent peer whatever traffic the peer keeps up: 5 over about
 62 seconds at the most for 1 cut, a request that fits its family's floor whole
 and one whose path already sits at the floor included, 7 over 68 seconds at the
 most for a request too large for the floor that the step to it from a larger
 threshold cuts again, and more where the path MTU falls, at most 20 counted
-sends, with a probe that cuts nothing adding sends it does not count. A Delete
-of an IKE SA gets the sends limits gives it. The IKE SA is then deemed failed.
-The peer's rekeys are answered `TEMPORARY_FAILURE`, and nothing else starts. A
-replaced IKE SA this end deletes carries that Delete, which section 2.8 makes
-the last request on the old SA, and takes its answer past the lifetime. When its
-sends go unanswered, the replaced IKE SA alone is deemed failed, since the new
-one holds its Child SAs.
+sends, a probe's included. A Delete of an IKE SA gets the sends limits gives it.
+The IKE SA is then deemed failed. The peer's rekeys are answered
+`TEMPORARY_FAILURE`, and nothing else starts. A replaced IKE SA this end deletes
+carries that Delete, which section 2.8 makes the last request on the old SA, and
+takes its answer past the lifetime. When its sends go unanswered, the replaced
+IKE SA alone is deemed failed, since the new one holds its Child SAs.
 
 An ESP batch that took a Child SA's keys before its lifetime finishes on them.
 The keys leave the dataplane at the lifetime, and the batch holds the set of SAs
@@ -1141,11 +1140,11 @@ requires. Each new cut also starts the retransmission waits over, as section
 [RFC 7296 section 2.4](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)
 says "retransmission times MUST increase exponentially". The sends of a request
 that RANet3 counts stay within 20 however it is cut, and a probe that cuts
-nothing resends it without counting it. A close cuts a wait short too: once the
-IKE SA starts to close, for any reason its lifetime included, the request
-outstanding then takes its next counted send at once, from its own budget, as
-[limits](limits.md#ike) gives. The RFC 7296 section 2.4 row on retransmission
-times, in the table at the top of this page, gives the reason.
+nothing sends nothing. A close sends nothing early either. Once the IKE SA
+starts to close, for any reason its lifetime included, the request outstanding
+keeps its schedule, as [limits](limits.md#ike) gives. The RFC 7296 section 2.4
+row on retransmission times, in the table at the top of this page, gives the
+reason.
 
 A responder takes section 2.5.1's "may use the maximum size of the received IKE
 Fragment message IP datagrams as a threshold when constructing a fragmented
