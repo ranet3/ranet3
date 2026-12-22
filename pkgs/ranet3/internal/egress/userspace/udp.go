@@ -1736,12 +1736,8 @@ func moved(checksum uint16, from, to []byte) uint16 {
 	return checksum
 }
 
-// expire ends each destination past its time, and each mapping left with none
-// whose own deadline is past too, so a mapping ends with the last of its
-// destinations and its hairpinned datagrams. It reads the relay's clock, which
-// set every deadline, and not the sweep's time, which may carry a wall reading
-// alone.
-func (u *udpRelay) expire(_ time.Time) {
+// A mapping lasts through its last destination and its hairpinned datagrams.
+func (u *udpRelay) expire() {
 	at := int64(u.elapsed())
 	u.mu.Lock()
 	defer u.mu.Unlock()

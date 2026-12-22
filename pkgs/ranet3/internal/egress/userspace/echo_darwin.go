@@ -163,21 +163,17 @@ func (s *icmpSocket) control(f func(fd int) error) error {
 	return err
 }
 
-// read hands each message socket reads to take, through a pooled buffer, until
-// the socket closes
 func (s *icmpSockets) read(socket *icmpSocket) {
 	defer s.readers.Done()
-	for {
+	readICMP(func() error {
 		buf := buffers[1].Get().(*[]byte)
 		n, from, err := socket.receive((*buf)[:cap(*buf)], true)
 		if err == nil {
 			s.take(socket, (*buf)[:n], from)
 		}
 		buffers[1].Put(buf)
-		if err != nil && (errors.Is(err, errEchoClosed) || !icmpErrno(err) && !errors.Is(err, syscall.EINTR)) {
-			return
-		}
-	}
+		return err
+	})
 }
 
 // receive reads one message into buf, waiting for one where wait is true,
