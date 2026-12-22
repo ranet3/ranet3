@@ -100,8 +100,7 @@ func TestAnswerToIKEAuthLeavesFromTheAddressItReached(t *testing.T) {
 	} {
 		t.Run(test.name, bubble.Run(func(t *testing.T) {
 			m := newMesh(t, []netip.Addr{near}, []netip.Addr{dialed, reached})
-			h := newConfiguredResponderHarness(t, map[identity.Identity]Family{identity.MustParse("testorg/server:1"): IPv4}, nil,
-				func(cfg *ResponderConfig) { cfg.Hub = m.far.Hub })
+			h := serveMesh(t, m, func(*ResponderConfig) {})
 			s, refused := openScriptedOn(t, h, m.mux(near, dialed), ikeOffer(), nil, false)
 			if s == nil {
 				t.Fatalf("the responder refused the offer with notify %d", refused)
@@ -147,8 +146,8 @@ func testAnswerAheadOfTheSessionFitsThePathOfTheOtherFamily(t *testing.T) {
 	near4, far4 := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
 	m := newMesh(t, []netip.Addr{near6, near4}, []netip.Addr{far6, far4})
 	signer := fixedKey(t, trust.MLDSA44, 1)
-	h := newConfiguredResponderHarness(t, map[identity.Identity]Family{identity.MustParse("testorg/server:1"): IPv4}, nil, func(cfg *ResponderConfig) {
-		cfg.Hub, cfg.LocalPrivateKeys = m.far.Hub, []trust.DeviceSigner{signer}
+	h := serveMesh(t, m, func(cfg *ResponderConfig) {
+		cfg.LocalPrivateKeys = []trust.DeviceSigner{signer}
 		cfg.Trust = enrolledToo{cfg.Trust, signer.Public()}
 	})
 	h.lists.Store(&Suites{kex: []kexEntry{entry1024}, sig: []trust.DeviceAlgorithm{trust.MLDSA44, trust.Ed25519}})
