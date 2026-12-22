@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-12-14
+updated: 2026-12-22
 order: 50
 ---
 
@@ -56,12 +56,12 @@ An exit does not advertise the `/1` halves in place of a `/0`. A half is longer
 than any `/0`, so wherever it is installed it wins over every `/0` exit by
 longest prefix, whatever the metric, and Babel no longer chooses among exits.
 The lower half, `0.0.0.0/1` or `::/1`, also contains its family's zero address,
-so a Mac under `cap.exit` without `via`, in a family the tun holds an overlay
-address of, installs it as the 7 members of the zero-free cover it contains,
-which leave that address to the host's own default. In mode 3 it declines the
-half, and in a family the tun holds no overlay address of it scopes the half to
-the tun, as [routing](routing.md#the-zero-free-cover-on-macos) gives. A node
-that does advertise both halves of a family is still listed by
+so a Mac in [mode 2](routing.md#choosing-the-exit), in a family the tun holds an
+overlay address of, installs it as the 7 members of the zero-free cover it
+contains, which leave that address to the host's own default. In mode 3 it
+declines the half, and in a family the tun holds no overlay address of it scopes
+the half to the tun, as [routing](routing.md#the-zero-free-cover-on-macos)
+gives. A node that does advertise both halves of a family is still listed by
 `ranet3 exit list`, as an exit for that family. It egresses as an exit does, and
 so does a node advertising a split such as four `/2`s, since each of those
 prefixes [counts as a default](routing.md#routes-that-count-as-a-default).
@@ -461,12 +461,13 @@ one, at load and on every reload, with the message
 loader, a reload and the reconciler read one rule for what makes a node an exit,
 so a file that loads never runs the mode on one.
 
-A host using an exit can ask with `cap.exit.fallback = "none"` for the kill
-switch, whose [state](routing.md#the-kill-switchs-state) says whether a route of
-the mesh takes the host's traffic.
-[The kill switch](routing.md#the-kill-switch-on-linux) lists in first-match
-order what the host's own and forwarded traffic can send out, including
-own-prefix sources on links outside `forward`, and gives the chains' lifetime.
+A host that [chooses an exit](routing.md#choosing-the-exit) runs the kill switch
+unless its file writes `cap.exit.fallback = "uplink"`. The switch's
+[state](routing.md#the-kill-switchs-state) says whether a route of the mesh
+takes the host's traffic. [The kill switch](routing.md#the-kill-switch-on-linux)
+lists in first-match order what the host's own and forwarded traffic can send
+out, including own-prefix sources on links outside `forward`, and gives the
+chains' lifetime.
 [The kill switch on macOS](routing.md#the-kill-switch-on-macos) gives the Mac's
 reject routes. An exit installs no default for its own traffic and refuses
 `cap.exit`, so no exit's egress meets the switch's chains.
@@ -1196,12 +1197,12 @@ exit by its segment list rather than by the default route Babel selects.
 [Segment routing](segment-routing.md#egress-segments) describes the segment and
 its `allow` list. This page covers what the exit does with the inner packet.
 
-A leaf chooses the exit for its own traffic with `cap.exit.via`, on macOS with
-`fallback = "uplink"` written, the SIDs of any waypoints and then this exit's
-egress segment, as [mode 3](routing.md#mode-3-on-linux) describes. For a leaf to
-use it, the exit writes the segment with `deliver = "egress"` and an `allow`
-that holds the leaf's outer source and every inner source it sends, and
-originates the SID's `/128` while it is ready, as below. A LAN reaches the
+A leaf names this exit as a path of its `cap.exit.paths`: the SIDs of any
+waypoints and then this exit's egress segment. It takes the path as its
+`default`, as [choosing the exit](routing.md#choosing-the-exit) describes. For a
+leaf to use the exit, the exit writes the segment with `deliver = "egress"` and
+an `allow` that holds the leaf's outer source and every inner source it sends,
+and originates the SID's `/128` while it is ready, as below. A LAN reaches the
 internet through the exit by a subnet router that announces the LAN and names
 its link in `forward`, and the exit's `allow` lists the LAN beside the router's
 overlay address, as

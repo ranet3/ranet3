@@ -4,7 +4,7 @@
 title: "Segment routing"
 description: "Segment routing and steering, done in this process rather than in the kernel."
 created: 2026-09-21
-updated: 2026-12-07
+updated: 2026-12-22
 order: 60
 ---
 
@@ -40,8 +40,8 @@ on with `cap.transit` off too. It takes no table. The spelling is the one
 unchanged.
 
 Other nodes reach a SID through the mesh, so this node announces a prefix
-covering it under `cap.route`, and an `End` SID's own `/128` where another
-node's `cap.exit.via` names it, as
+covering it under `cap.route`, and an `End` SID's own `/128` where a path of
+another node's `cap.exit.paths` names it, as
 [the configuration reference](configuration-reference.md#capexit) gives. A SID
 may not be an address `cap.table` assigns to the tun, `localize` included. The
 daemon refuses that at load, because every packet to that address would be taken
@@ -280,17 +280,17 @@ announced address through waypoints and out at a chosen exit.
 An entry naming neither `from` nor `to` is refused, because it would steer every
 packet this node sends. A `from` or `to` of length 0 is refused too, and so is a
 `to` that [counts as a default](routing.md#routes-that-count-as-a-default), such
-as `0.0.0.0/1` or `2000::/3`, since steering the internet is `cap.exit.via`'s.
-An entry whose prefixes are IPv4 steers IPv4 traffic, which travels inside an
-IPv6 outer header like any other.
+as `0.0.0.0/1` or `2000::/3`, since a path of `cap.exit.paths` steers the
+internet. An entry whose prefixes are IPv4 steers IPv4 traffic, which travels
+inside an IPv6 outer header like any other.
 
-[`cap.exit.via`](routing.md#mode-3-on-linux) is one more policy at this node as
-headend, beside the entries: a read off the tun that no entry takes, whose
-destination lies outside `overlay` and that the mesh's table answers through a
-route that counts as a default or through none, goes along `via` from the path's
-outer source. The headend cannot check another node's SIDs, since it keeps no
-list of them. That the last SID of a list is an `End.DT46` and the others `End`
-is the operator's to write, as
+The [chosen exit path](routing.md#mode-3-on-linux) is one more policy at this
+node as headend, beside the entries: a read off the tun that no entry takes,
+whose destination lies outside `overlay` and that the mesh's table answers
+through a route that counts as a default or through none, goes along the path
+from its outer source. The headend cannot check another node's SIDs, since it
+keeps no list of them. That the last SID of a list is an `End.DT46` and the
+others `End` is the operator's to write, as
 [RFC 8986 section 4.8](https://www.rfc-editor.org/rfc/rfc8986.html#section-4.8)
 asks. An exit refuses a packet that reaches its `End.DT46` with segments left,
 an `End` last refuses one with none left, each with the Parameter Problem
@@ -298,10 +298,10 @@ an `End` last refuses one with none left, each with the Parameter Problem
 sends the inner packet wherever that node's table does.
 
 `ranet3 disable steering` stops the steer entries, so a packet one would take
-goes by the route table, as on a node with no steer entry. It leaves
-`cap.exit.via`'s path, which removing `via` turns off. `ranet3 enable steering`
-turns the entries back on. Both are refused on a node that configures no steer
-entry, `cap.exit.via` or not.
+goes by the route table, as on a node with no steer entry. It leaves the chosen
+exit path, which a reload to another `default` changes. The entries come back
+with `ranet3 enable steering`. Both are refused on a node that configures no
+steer entry, whichever exit is chosen.
 
 Every steered packet carries its segment list inside the tunnel. The tun runs at
 `link.mtu` less the header of the longest list, as
@@ -328,12 +328,12 @@ rate limits below and the checks [local segments](#local-segments) describe.
 A packet a policy claims and this node cannot send is not sent by the ordinary
 route, which would put it out of another exit under a source that exit does not
 announce, a wrong path, not a degraded one. One too large to encapsulate is
-dropped, and one whose first segment has no route, or, along `cap.exit.via`, has
-no route of its own, is answered as one whose destination no entry holds, as
-[routing](routing.md#transit) gives, from its destination into the tun, within
-the ICMP rate limits. `status` and the scrape count the 2 reasons apart, and
-`status --long` or JSON `kernel.exit_path` carries `cap.exit.via`'s own steered
-and unrouted counts beside the totals, as
+dropped, and one whose first segment has no route, or, along the chosen exit
+path, has no route of its own, is answered as one whose destination no entry
+holds, as [routing](routing.md#transit) gives, from its destination into the
+tun, within the ICMP rate limits. `status` and the scrape count the 2 reasons
+apart, and `status --long` or JSON `kernel.exit_path` carries the exit path's
+own steered and unrouted counts beside the totals, as
 [the command line](cli.md#reading-state) gives. Neither counts against the
 segments this node answers for, because neither is anything a peer did.
 
@@ -481,16 +481,16 @@ is a packet a SID refused, counted among the dropped and never answered: a
 non-mapped outer source outside the overlay at any SID, or at an egress segment
 one of the reasons below. The Steering line lists the entries with the steered
 count, and the count for each reason a steered packet was lost once it is
-above 0. Those counts are the totals, `cap.exit.via`'s path among them, and a
-node whose one policy is that path reads `off` there. `status --long` or JSON
+above 0. Those counts are the totals, the exit path among them, and a node whose
+one policy is that path reads `off` there. `status --long` or JSON
 `kernel.exit_path` carries the path's own counts, as
 [the command line](cli.md#reading-state) gives. `ranet3 debug segments` shows
-each segment, each `cap.segment.steer` policy and `cap.exit.via`'s path field by
-field, `ranet3 debug route --peer` whether a segment admits the source of a
-packet arriving through a session, and `ranet3 debug trace` what the packets a
-segment acts on meet, as [debugging](development/debug.md) describes. A packet a
-segment answers shows there as an `answer` record, with its ICMP error and what
-became of it.
+each segment, each `cap.segment.steer` policy and the exit path field by field,
+`ranet3 debug route --peer` whether a segment admits the source of a packet
+arriving through a session, and `ranet3 debug trace` what the packets a segment
+acts on meet, as [debugging](development/debug.md) describes. A packet a segment
+answers shows there as an `answer` record, with its ICMP error and what became
+of it.
 
 An egress segment's packets are counted these ways besides the dropped count.
 Egressed is a packet handed to the exit. The
