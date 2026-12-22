@@ -113,6 +113,9 @@ func turnLateRun(t *testing.T, disarm, restore error) {
 	}
 	release()
 	changed := turnLateSettled(t, r, before, false, disarm, restore)
+	if got, _, _, _ := r.ExitReports(); got.Left != exitFailure(restore) {
+		t.Fatalf("the report says the withdrawn trial left %q, want %q", got.Left, exitFailure(restore))
+	}
 	reply := owedReply(t, r, "withdrawn trial", answer)
 	for _, cause := range []error{ErrTableLeft, disarm, restore} {
 		if cause != nil && !errors.Is(reply, cause) {
@@ -189,7 +192,7 @@ func turnLateSettled(t *testing.T, r *Reconciler, previous <-chan struct{}, clea
 	}
 	expected := ExitReport{
 		Change: turnLateA, Judged: true, RoutesJudged: true, RulesJudged: true,
-		AskedKnown: true, Switch: ExitSwitchNotAttempted, OtherError: report.OtherError,
+		AskedKnown: true, Switch: ExitSwitchNotAttempted, OtherError: report.OtherError, Left: report.Left,
 	}
 	if cleared {
 		expected.Switch = ExitSwitchDeleted

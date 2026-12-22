@@ -19,9 +19,19 @@ func (c *Client) wakeTableWriters() {
 // admitTable returns with reloadMu held on success. The caller may pass
 // release to a continuation. The last owner must call it exactly once
 // before unlocking reloadMu, even if it abandons the change with an answer unread.
+// A writer that waits for the reservation gives way to a down, a disable of the
+// reconciler or a stop. On a node without cap.exit only a stop that begins during
+// the wait refuses it. One that need not wait is admitted, and handExit gives way
+// by itself.
 func (c *Client) admitTable(ctx context.Context, end time.Time, stopping, pending string, late error) (release func(), err error) {
 	var interrupted <-chan struct{}
-	checkPriority := func(wait <-chan struct{}) error {
+	giveWay := func(wait <-chan struct{}) error {
+		if c.requested.off() {
+			interrupted = nil
+		}
+		if c.requested.off() || wait == nil && interrupted == nil {
+			return nil
+		}
 		c.waitMu.Lock()
 		defer c.waitMu.Unlock()
 		// A priority caller can finish before we regain reloadMu.
@@ -50,7 +60,7 @@ func (c *Client) admitTable(ctx context.Context, end time.Time, stopping, pendin
 		if !time.Now().Before(end) {
 			return nil, nil, late
 		}
-		if err := checkPriority(nil); err != nil {
+		if err := giveWay(nil); err != nil {
 			return nil, nil, err
 		}
 		if r := c.reconcilerNow(); r.Reserve != nil {
@@ -58,35 +68,20 @@ func (c *Client) admitTable(ctx context.Context, end time.Time, stopping, pendin
 		}
 		return func() {}, nil, nil
 	}
-	validate := func(wait <-chan struct{}) error {
-		// A successful writer is admitted at this sample. While we
-		// hold reloadMu, yields cannot decrease.
-		if !time.Now().Before(end) {
-			return late
-		}
-		if err := context.Cause(ctx); err != nil {
-			return err
-		}
-		if err := c.refuseWhileStopping(stopping); err != nil {
-			return err
-		}
-		return checkPriority(wait)
-	}
 
 	for {
 		c.reloadMu.Lock()
 		release, wait, err := reserve()
-		if err == nil {
-			err = validate(wait)
+		if err == nil && wait != nil {
+			err = giveWay(wait)
 		}
 		if err != nil {
-			if release != nil {
-				release()
-			}
 			c.reloadMu.Unlock()
 			return nil, err
 		}
 		if wait == nil {
+			// Whether the last change is settled decides how the next one goes in.
+			c.publishExit(c.readExit())
 			return release, nil
 		}
 		c.reloadMu.Unlock()

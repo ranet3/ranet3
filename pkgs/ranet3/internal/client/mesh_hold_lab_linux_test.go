@@ -255,6 +255,7 @@ func startHoldDaemon(t *testing.T, leaf *netnstest.Thread, dir string, live bool
 		d.node.Close()
 	})
 	t.Cleanup(d.stop)
+	followsExit(t, d.node)
 	runner := netnstest.JoinThread(t, leaf.Path)
 	runs.Go(func() {
 		if err := runner.Do(func() error { return d.routes.Run(ctx) }); err != nil {

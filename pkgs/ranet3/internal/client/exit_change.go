@@ -31,8 +31,13 @@ func (c *Client) issueExit() (uint64, error) {
 // carrying a fresh nonzero stamp. A verb commits after handoff. A reload
 // commits only after the final handoff and all required answers, when
 // nothing can still refuse it. Intermediate tables, restoration and changes
-// without a handoff leave the request intact.
+// without a handoff leave the request intact, but for the stamp that
+// restamp gives it.
 func (c *Client) acceptExit(next exitSelection) {
+	if c.requested.off() && next.off() && c.noted == c.requested.change() {
+		// The table of a node without cap.exit moves no exit, so the tun follows nothing new by it.
+		c.noted = next.change()
+	}
 	c.requested = next
 	if c.replaced != nil {
 		close(c.replaced)
@@ -45,6 +50,12 @@ type exitRead struct {
 	report   kernel.ExitReport
 	applied  bool
 	verified bool
+	// settles says that the report applied change, with nothing left of a
+	// refused table and the kill switch in where the request needs it. emptied
+	// says that the reconciler is stopped, and that a turn on change took out all
+	// it had written. No outdated report says either.
+	settles  bool
+	emptied  bool
 	replaced <-chan struct{}
 	changed  <-chan struct{}
 	finished <-chan struct{}
@@ -74,7 +85,12 @@ func (c *Client) readExit() exitRead {
 	var lastApplied uint64
 	read.report, lastApplied, read.changed, read.finished = reports()
 	read.applied = lastApplied == change
-	mode := table.Mode()
-	read.verified = read.applied && read.report.Verified(change, mode != nil && mode.Refuses())
+	if read.report.Outdated {
+		return read
+	}
+	switched := c.requested.switched()
+	read.settles = read.report.Settles(change, switched)
+	read.emptied = read.report.Stopped && read.report.Change == change && read.report.OtherError == ""
+	read.verified = read.applied && read.report.Verified(change, switched)
 	return read
 }

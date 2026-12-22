@@ -42,8 +42,9 @@ func TestExitBaseRunning(t *testing.T) {
 		down, disabled, unbound, wait bool
 	}{
 		{name: "running", wait: true},
-		{name: "down", down: true},
-		{name: "disabled", disabled: true},
+		// A stopped reconciler withdraws in its own time, and says when it has.
+		{name: "down", down: true, wait: true},
+		{name: "disabled", disabled: true, wait: true},
 		{name: "missing callback", unbound: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,13 +99,15 @@ func TestExitBaseRunning(t *testing.T) {
 				t.Errorf("selected %+v with table %+v, want %+v with %+v", selected.resolution, selected.table, want, table)
 			}
 			devicePlanBudgetDefault(t, "selected", selected.steering, source, after)
-			first, to := after, final
+			to := final
 			if tc.wait {
-				first, to = before, from
+				to = from
+				devicePlanBudgetDefault(t, "first", tun.steering, netip.Addr{}, nil)
+			} else {
+				devicePlanBudgetDefault(t, "first", tun.steering, source, after)
 			}
-			devicePlanBudgetDefault(t, "first", tun.steering, source, first)
-			if tun.tables == tc.wait || tun.segments != nil {
-				t.Errorf("tables = %t with segments %v, want %t without segments", tun.tables, tun.segments, !tc.wait)
+			if tun.refuse != tc.wait || !tun.tables || tun.segments != nil {
+				t.Errorf("refuses %t, tables = %t with segments %v, want %t and tables without segments", tun.refuse, tun.tables, tun.segments, tc.wait)
 			}
 			if tun.from != from || tun.to != to || tun.final != final {
 				t.Errorf("MTU = %d to %d then %d, want %d to %d then %d", tun.from, tun.to, tun.final, from, to, final)
