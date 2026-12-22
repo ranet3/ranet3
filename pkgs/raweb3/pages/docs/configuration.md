@@ -5,7 +5,7 @@
 title: "Configuration"
 description: "The configuration file: the node, its links, and the capabilities it turns on."
 created: 2026-08-17
-updated: 2026-12-14
+updated: 2026-12-22
 order: 30
 ---
 
@@ -141,17 +141,20 @@ addresses = ["203.0.113.10/32"]   # assigned to the tun
 ```
 
 A Linux node that sends its own traffic out through the mesh's exit adds
-`cap.exit`, and names in `forward` the links whose forwarded traffic goes the
-same way, such as a container bridge. Every other link keeps the routes it had.
-[Exit mode](routing.md#exit-mode-on-linux) lists the rules, and an exit refuses
-the block:
+`cap.exit` with `default = "auto"`, and names in `forward` the links whose
+forwarded traffic goes the same way, such as a container bridge. Every other
+link keeps the routes it had. [Exit mode](routing.md#exit-mode-on-linux) lists
+the rules, and an exit refuses the block:
 
 ```toml
 [cap.exit]
+default = "auto"                  # the exit the mesh selects
 forward = ["docker0", "br-*"]     # names, or patterns as path.Match reads them
 ```
 
-With `fallback = "none"` RANet3 writes
+Without `default` the node [chooses no exit](routing.md#choosing-the-exit) and
+has no kill switch, whatever `fallback` says. With one, and unless
+`fallback = "uplink"` is written, RANet3 writes
 [the kill switch](routing.md#the-kill-switch-on-linux), or on macOS
 [its rejects](routing.md#the-kill-switch-on-macos), whether or not a route of
 the mesh takes the host's traffic, which
@@ -163,18 +166,18 @@ ranges leave out:
 
 ```toml
 [cap.exit]
-fallback = "none"                 # "uplink" by default
+default = "auto"
+fallback = "none"                 # the default, "uplink" turns the switch off
 inbound = ["22/tcp", "60000-61000/udp"]
 lan = ["198.51.100.0/24"]         # a LAN at a public address
 ```
 
-With `via` the host's traffic leaves by one exit, the one whose egress segment
-the path names last, rather than by the mesh's default of lowest metric, as
-[mode 3](routing.md#mode-3-on-linux) describes. `fallback` is then `"none"`
-unless written. The exit's `allow` holds the leaf's IPv6 overlay address, the
-path's outer source, and any LAN the leaf forwards and announces, such as
-`198.51.100.128/28` here, which lies outside the overlay and so admits inner
-sources alone:
+With a path as `default` the host's traffic leaves by one exit, the one whose
+egress segment the path names last, rather than by the mesh's default of lowest
+metric, as [mode 3](routing.md#mode-3-on-linux) describes. The exit's `allow`
+holds the leaf's IPv6 overlay address, the path's outer source, and any LAN the
+leaf forwards and announces, such as `198.51.100.128/28` here, which lies
+outside the overlay and so admits inner sources alone:
 
 ```toml
 # the leaf, 203.0.113.10 and 3fff:a::10 on the tun
@@ -187,7 +190,8 @@ addresses = ["203.0.113.10/32", "3fff:a::10/128"]
 announce = ["203.0.113.10/32", "3fff:a::10/128", "198.51.100.128/28"]
 
 [cap.exit]
-via = ["2001:db8:0:6::3"]         # the exit's egress segment
+paths = { east = ["2001:db8:0:6::3"] } # the exit's egress segment
+default = "east"
 forward = ["lan0"]                # the LAN's link
 
 # the exit, under the same overlay
@@ -210,7 +214,7 @@ allow = ["3fff:a::10/128", "203.0.113.10/32", "198.51.100.128/28"]
 | `cap.crypto`    | The transforms, the replay window and the rekey timers                                                                                               |
 | `cap.egress`    | An exit node or a subnet router, translating sources on Linux, and an exit node alone on macOS                                                       |
 | `cap.antispoof` | Exemptions from the antispoof filter, which drops forged mesh traffic arriving from other interfaces and runs on Linux wherever `overlay` is written |
-| `cap.exit`      | Exit mode: this host's own traffic and its forwarded links out by the mesh's default or `via`'s exit, on Linux, and the host's own on macOS          |
+| `cap.exit`      | Exit mode: this host's own traffic and its forwarded links out by the mesh's default or a chosen path's exit, on Linux, and the host's own on macOS  |
 
 [Routing](routing.md), [segment routing](segment-routing.md),
 [exit nodes](exit-nodes.md) and [the antispoof filter](antispoof.md) describe
@@ -259,8 +263,8 @@ On Linux:
   `ranet3` exists.
 - Any other name is attached to when the device exists, and created when it does
   not. A device systemd-networkd made with `MultiQueue=yes` works.
-- The daemon opens 1 queue per CPU it may use, up to 256. Every device RANet3
-  creates is multiqueue.
+- The daemon opens 1 queue per CPU it may use, up to 256. A mesh device that
+  RANet3 creates is multiqueue.
 - Under a name other than `ranet3`, a second instance opens queues on the first
   instance's device. Give each instance a `link.tun` of its own.
 - A single-queue tun made by another tool is attached only when the daemon opens
