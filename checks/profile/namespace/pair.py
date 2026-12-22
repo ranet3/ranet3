@@ -99,10 +99,15 @@ def execute(args, path, build, group, work):
 
     def check_ends(data):
         for role, snap in data.items():
+            if "failure" in snap:
+                continue
             require(not snap.get("exited"), f"{role} daemon did not start")
             verify_inputs(snap, role, work, build["sha256"])
             require(snap["sessions"] in (0, 1) and snap["neighbors"] in (0, 1), "different topology")
-        return all(snap["sessions"] and snap["neighbors"] for snap in data.values())
+        for role, snap in data.items():
+            check_answer(role, snap)
+        if not all(snap["sessions"] and snap["neighbors"] for snap in data.values()):
+            raise Failure("pair did not converge")
 
     def observe():
         data = {role: json.loads(raw) for role, raw in collect("snapshot").items()}
@@ -140,8 +145,10 @@ def execute(args, path, build, group, work):
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             selection_error = error
         state = {role: json.loads(raw) for role, raw in collect("selection").items()}
-        if not check_ends(state):
-            record_failure(path, Failure("pair did not converge"))
+        try:
+            check_ends(state)
+        except Failure as error:
+            record_failure(path, error)
             return
         if selection_error:
             raise selection_error

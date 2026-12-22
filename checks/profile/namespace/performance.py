@@ -401,6 +401,11 @@ def sample_state(direction):
         )
 
 
+def tunnel_at_fault(label):
+    # The plain direction runs first, with the same server and the same client.
+    return work and label != "plain-bidir" and server.poll() is None
+
+
 def traffic(label, address, flags, collect_profile=False):
     print(
         f"Starting {label}: cores={args.cores}, streams={args.streams}, seconds={args.duration}",
@@ -444,11 +449,13 @@ def traffic(label, address, flags, collect_profile=False):
                 timeout=args.duration + 15,
             )
         except subprocess.TimeoutExpired as error:
-            if work and label != "plain-bidir":
+            if tunnel_at_fault(label):
                 raise results.Failure(f"{label} traffic did not end") from error
             raise
         (args.output / (label + ".json")).write_text(result.stdout)
         if result.returncode:
+            if tunnel_at_fault(label):
+                raise results.Failure(f"{label} traffic failed")
             raise RuntimeError(result.stdout)
         data = json.loads(result.stdout)
         summary = {
@@ -680,7 +687,7 @@ protocol babel {
             "bird",
             gateway=True,
         )
-    start(
+    server = start(
         (["taskset", "-c", args.load_affinity] if args.load_affinity else [])
         + [commands["iperf3"], "-s"],
         "iperf-server",
@@ -1034,19 +1041,22 @@ protocol babel {
             raise results.Failure("degraded tunnel")
         raise RuntimeError(f"degraded run: {json.dumps(degraded)}")
 except Exception as error:
-    if tunnel and not isinstance(error, ValueError):
+    unseen = False
+    if tunnel and not isinstance(error, (ValueError, results.Inconclusive)):
         # A neighbor or session lost on the way explains what failed.
         try:
             check_tunnel()
-        except Exception as cause:
+        except (results.Failure, results.Inconclusive) as cause:
             error = cause
+        except Exception:
+            unseen = True
     exited = [name for name, proc in daemons.items() if proc.poll() is not None]
     if work:
         if isinstance(error, ValueError):
             print(error, flush=True)
             raise SystemExit(2) from error
-        # The end of a daemon outranks what it left inconclusive.
-        if exited and not isinstance(error, results.Failure):
+        # The end of a daemon outranks what it left inconclusive, and names a failure after which nobody answers.
+        if exited and (unseen or not isinstance(error, results.Failure)):
             error = results.Failure(" and ".join(exited) + " daemon exited")
         status = results.record_failure(args.output, error)
         print(error, flush=True)

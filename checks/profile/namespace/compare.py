@@ -215,9 +215,13 @@ def tcp(path, trials, checkpoint, failure=None):
     return row
 
 
-def disturbance(path):
+def disturbance(path, failed):
+    looks = load(path) if path.exists() else []
+    # A single one compares with itself.
+    require(failed or len(looks) > 1, "tunnel not seen at the end")
     try:
-        check_disturbed(*load(path))
+        if looks:
+            check_disturbed(*looks)
     except Inconclusive as error:
         return outcome(error)
 
@@ -272,8 +276,7 @@ def replay(path, spec, arm, group, trials):
             verify_settings(snap, role, work, binary)
     require(failure or active is not None, "missing active daemons")
     if work["case"] == "tcp":
-        tunnel = path / "tunnel.json"
-        disturbed = disturbance(tunnel) if tunnel.exists() else None
+        disturbed = disturbance(path / "tunnel.json", failure)
         # The exit of a daemon outranks what it disturbed.
         same = failure == disturbed or failure and failure["status"] == 1 and (daemon_gone(failure) or not disturbed)
         require(same, "failure differs from the tunnel")

@@ -324,7 +324,8 @@ func TestLoopback(t *testing.T) {
 				}
 				sent, unique, lost = sent+flow.Sent, unique+flow.Unique, lost+flow.Lost
 			}
-			if unique == 0 || tx.Start != start || rx.Start != start || tx.Digest != rx.Digest {
+			// a worker that starts late sends nothing
+			if unique == 0 && tx.MaxLag <= maxLag || tx.Start != start || rx.Start != start || tx.Digest != rx.Digest {
 				t.Errorf("%d packets arrived, started at %d and %d, want %d", unique, tx.Start, rx.Start, start)
 			}
 			if l.Overload {

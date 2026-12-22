@@ -849,7 +849,8 @@ The default `--case tcp` compares cubic throughput outbound, inbound and in both
 directions. Each TCP arm reports the increase in `peer_send_dropped` at each
 end. An increase in `peer_send_failed` or `tun_reads_truncated` fails the arm,
 as does an ESP packet that a daemon drops on receipt, and a direction through
-the tunnel that delivers nothing or does not end in time. The extra BBR pair
+the tunnel that delivers nothing, that iperf3 gives up or that does not end in
+time. An iperf3 server that has exited makes the run invalid. The extra BBR pair
 reports rates and any arm failures separately. A failed arm still reports its
 drops, and in the BBR pair the rates it recorded before. Only the cubic
 rotations decide the result. Make BBR available before starting.
@@ -867,10 +868,13 @@ records both workers' `GOMAXPROCS`, which defaults to the sender's CPU count.
 Each sender thread is bound to a CPU of its own. The harness refuses a larger
 `GOMAXPROCS` before the start, and `packetbench` ends with an error when it may
 use fewer CPUs than it has sender threads. The receiver is not bound. The
-harness reads each daemon's process CPU clock in nanoseconds across all threads.
-Two busy senders on two CPUs have little scheduling margin. A stall can exceed
-the lag bound even at a low requested rate. A separate four-worker run cannot
-establish that the two-worker layout holds the same rate.
+binding has a cost. In a comparison over loopback it took away stalls of two
+scheduler ticks at 1 segment per write, but at 32 segments the sender's largest
+lag rose. That is the generator on one shared machine and says nothing about
+RANet3. The harness reads each daemon's process CPU clock in nanoseconds across
+all threads. Two busy senders on two CPUs have little scheduling margin. A stall
+can exceed the lag bound even at a low requested rate. A separate four-worker
+run cannot establish that the two-worker layout holds the same rate.
 
 Each packet case compares plain and tunneled traffic at 64 and 1400 bytes with 1
 and 32 segments per write. Each write due in the window can start up to 10 ms
@@ -883,9 +887,13 @@ the load's sockets also count packets of others, so their drops decide nothing
 there while every packet arrives. The load asks for socket buffers of 8 MiB,
 which `net.core.rmem_max` and `net.core.wmem_max` can cut without notice.
 
-An arm fails when the tunnel delivers nothing, when no ping or fewer than two
-status requests are answered during a fixed point, or when a daemon leaves a
-control request without an answer for 10 seconds.
+An arm fails when the tunnel delivers nothing although the sender kept to the
+lag bound, at overload and in the search too. Only where drops of the card or of
+the load's sockets can explain the whole loss there, with up to 128 packets for
+each, it stays open. An arm also fails when no ping or fewer than two status
+requests are answered during a fixed point, or when a daemon leaves a control
+request without an answer for 10 seconds. If the pings or status requests start
+with less than half a second of the trial left, the run is invalid.
 
 At overload only, a partial schedule can qualify. A sender that falls behind
 goes on without a pause until the window ends and leaves the rest unsent.
@@ -943,7 +951,9 @@ role in `configs`. The harness identifies the daemon through the control socket
 and checks its selected configuration, explicit replay window, runtime CPU limit
 and card GRO setting on each snapshot. If selection fails, a convergence failure
 counts against an arm only when both requested daemons are running with the
-requested settings. Use `compare.py --read` for these results too.
+requested settings. A daemon that leaves a control request unanswered then fails
+its arm, unless the settings of the other one are wrong. Use `compare.py --read`
+for these results too.
 
 Before the comparison, two independent base runs measure the absolute percent
 change of each proposed primary. A floor above 5% leaves that metric in the

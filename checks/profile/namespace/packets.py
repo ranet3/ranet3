@@ -61,7 +61,15 @@ def control(path, name, body=None, pid=None):
     return result, elapsed
 
 
+def time_left(end):
+    left = end - time.time_ns()
+    # Two status requests and some pings fit into it.
+    require(left >= 500_000_000, "probe missed traffic")
+    return left / 1e9
+
+
 def status_samples(path, end):
+    time_left(end)
     samples = []
     while time.time_ns() < end:
         _, elapsed = control(path, "status")
@@ -93,7 +101,7 @@ def metrics(text):
                 counters[f"{name}.{label}"] = counters.get(f"{name}.{label}", 0) + int(value)
             counters[name] = counters.get(name, 0) + float(value)
     for name in DROPS + ("esp_inbound_packets",):
-        # Without a neighbor the daemon has no series for the peer's sender.
+        # A session that ended took its neighbor and the series of its sender along.
         if name.startswith("peer_send_") and f"# TYPE ranet3_{name}_total counter" in text:
             counters.setdefault(name + "_total", 0)
         require(name + "_total" in counters, f"missing {name}")
@@ -171,7 +179,8 @@ def snapshot(run, card, tun=None, control_path=None, pid=None):
                 counters[key] = counters.get(key, 0) + link[direction][field]
         queues = json.loads(run(["tc", "-j", "-s", "qdisc", "show", "dev", dev]))
         key = kind + ".queue.dropped"
-        counters[key] = counters.get(key, 0) + sum(q["drops"] for q in queues)
+        # A multiqueue root counts the drops of its children again.
+        counters[key] = counters.get(key, 0) + sum(q["drops"] for q in queues if q.get("root") or q["kind"] in ("clsact", "ingress"))
     snmp = [line.split()[1:] for line in run(["cat", "/proc/net/snmp"]).splitlines() if line.startswith("Udp:")]
     udp = dict(zip(*snmp, strict=True))
     udp6 = dict(line.split() for line in run(["cat", "/proc/net/snmp6"]).splitlines())
@@ -221,8 +230,7 @@ def worker(command, load, expected, procs):
 
 
 def latency(ping, target, start, end):
-    left = (end - time.time_ns()) / 1e9
-    require(left > 0, "probe missed traffic")
+    left = time_left(end)
     # The deadline ends a probe that outlived this process.
     with subprocess.Popen([*ping, "-D", "-n", "-i", "0.1", "-w", str(math.ceil(left) + 1), str(target)],
                           stdout=subprocess.PIPE, text=True, env=dict(os.environ, LC_ALL="C")) as proc:

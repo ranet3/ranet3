@@ -14,8 +14,10 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import traceback
 import unittest
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -366,17 +368,82 @@ class Profiler(unittest.TestCase):
 
     def ended(self, error, peer=None, case="direct"):
         """Run the profiler until the start of its client raises error, with the status its peer has exited with by then."""
+        children = [MagicMock(pid=2**31 + i) for i in range(3)]
+        for child, status in zip(children, (None, None, peer), strict=True):
+            child.poll.return_value = status
+        ran = SimpleNamespace(returncode=0, stdout='[{"flags": ["UP"]}]')
+        return self.profiled([*children, error], lambda command, **kwargs: ran, case)
+
+    def arm(self, looks, plain=0, traffic=0, answer='{"end": {}}', broken=(), dropped=0, case="tcp"):
+        """Run a whole TCP arm. Each look at the tunnel takes the next of looks, an error or the state of both daemons.
+        plain and traffic are the exit codes or errors of iperf3 beside and through the tunnel, and answer is what it
+        prints there. The children named in broken have exited by then."""
+        children = {name: MagicMock(pid=2**31 + i, command=None) for i, name in enumerate(("namespace", "server", "peer", "client"))}
+        for child in children.values():
+            child.poll.return_value = None
+        looked, received, output = [], itertools.count(1), None
+
+        def launch(command, **kwargs):
+            nonlocal output
+            name = next(name for name, child in children.items() if not child.command)
+            children[name].command = command
+            if name in ("peer", "client"):
+                output = Path(command[command.index("--config") + 1]).parent
+                node = dict(org="testorg", name="client" if name == "client" else "server")
+                (output / f"{name}-state" / "babel.json").write_text(json.dumps(dict(node=node, router_id=name)))
+            return children[name]
+
+        def run(command, **kwargs):
+            if not any(part.endswith("/iperf3") for part in command) or "--version" in command:
+                return SimpleNamespace(returncode=0, stdout='[{"flags": ["UP"], "mtu": 1400}]')
+            code, text = plain, '{"end": {}}'
+            if "fd00:99::1" in command:
+                code, text = traffic, answer
+                for name in broken:
+                    children[name].poll.return_value = 9
+            if isinstance(code, Exception):
+                raise code
+            return SimpleNamespace(returncode=code, stdout=text)
+
+        def look(path, pid):
+            if path.parent.name == "peer-control":
+                looked.append(looks[len(looked)] if len(looked) < len(looks) else AssertionError("one look too many"))
+            if isinstance(looked[-1], Exception):
+                raise looked[-1]
+            return "", looked[-1][path.parent.name.removesuffix("-control")]
+
+        def scrape(url, timeout):
+            response = MagicMock()
+            count = next(received)
+            text = (f"ranet3_sessions 1\nranet3_babel_neighbor_up 1\nranet3_esp_inbound_packets_total {count}\n"
+                    f"ranet3_esp_inbound_dropped_total {dropped * count}\n")
+            response.__enter__.return_value.read.return_value = text.encode()
+            return response
+
+        def settings(inspect, card, path, pid):
+            return dict(config=results.digest(path.parent.parent / (path.parent.name.removesuffix("-control") + ".json")))
+
+        with patch.object(packets, "tunnel", look), patch.object(packets, "settings", settings), patch.object(results, "verify_settings"), \
+                patch.object(lab, "namespaces", lambda daemons: lab.targets(dict(client=os.getpid(), peer=children["namespace"].pid))), \
+                patch.object(urllib.request, "urlopen", scrape), patch.object(time, "sleep"):
+            raised, _, _ = self.profiled(launch, run, case)
+        self.assertEqual(looked, looks)
+        states, record = (json.loads((output / name).read_text()) if (output / name).exists() else None
+                          for name in ("tunnel.json", "failure.json"))
+        return raised, states, record
+
+    def profiled(self, launches, answer, case):
+        """Run the profiler with these launches and answers of its commands."""
         root = Path(tempfile.mkdtemp(prefix="packet-rate-"))
         (root / "iperf3").write_text("")
         (root / "org-pub.pem").write_text("\nkey\n")
         argv = [str(self.script), "--client", str(self.script), "--fixtures", str(root), "--output", str(root / "output"), "--peer", "ranet3",
-                "--case", case, "--peer-affinity", "1", "--load-affinity", "2,3"]
-        if case != "tcp":
+                "--peer-affinity", "1", "--load-affinity", "2,3"]
+        if case:
+            argv += ["--case", case]
+        if case not in ("tcp", None):
             argv += ["--packets", str(self.script)]
         mkdir, read_text, follow = Path.mkdir, Path.read_text, os.readlink
-        children = [MagicMock(pid=2**31 + i) for i in range(3)]
-        for child, status in zip(children, (None, None, peer), strict=True):
-            child.poll.return_value = status
 
         def make(path, *args, **kwargs):
             if str(path) != "/run/ranet3":
@@ -394,14 +461,14 @@ class Profiler(unittest.TestCase):
                 patch.object(os, "unshare", create=True), patch.object(os, "CLONE_NEWNS", 0, create=True), \
                 patch.object(shutil, "which", side_effect=lambda name: str(root / name)), \
                 patch.object(Path, "read_text", text), patch.object(Path, "mkdir", make), patch.object(Path, "samefile", return_value=True), \
-                patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout='[{"flags": ["UP"]}]')), \
-                patch.object(subprocess, "Popen", side_effect=[*children, error]) as launch, contextlib.redirect_stdout(io.StringIO()):
+                patch.object(subprocess, "run", side_effect=answer), \
+                patch.object(subprocess, "Popen", side_effect=launches) as launch, contextlib.redirect_stdout(io.StringIO()) as self.printed:
             try:
-                runpy.run_path(str(self.script))
+                raised, variables = None, runpy.run_path(str(self.script))
             except BaseException as ending:
                 raised = ending
-        variables = next(frame.f_globals for frame, _ in traceback.walk_tb(raised.__traceback__)
-                         if frame.f_code.co_filename == str(self.script))
+                variables = next(frame.f_globals for frame, _ in traceback.walk_tb(raised.__traceback__)
+                                 if frame.f_code.co_filename == str(self.script))
         return raised, variables, [call.args[0] for call in launch.call_args_list]
 
     def test_exit_code(self):
@@ -413,6 +480,7 @@ class Profiler(unittest.TestCase):
             with self.subTest(error=error, peer=peer):
                 raised, variables, _ = self.ended(error, peer)
                 self.assertEqual(raised.code, code)
+                self.assertEqual(self.printed.getvalue().splitlines()[-1], reason or str(error))
                 record = variables["args"].output / "failure.json"
                 self.assertEqual(json.loads(record.read_text()) if record.exists() else None,
                                  dict(status=code, reason=reason) if reason else None)
@@ -452,6 +520,49 @@ class Profiler(unittest.TestCase):
             with self.assertRaisesRegex(Inconclusive, "disturbed"):
                 variables["check_tunnel"]()
         self.assertEqual(json.loads((output / "tunnel.json").read_text()), [{"peer": state[1]} for state in (good, good, counted)])
+
+    def test_whole_arm(self):
+        def state(count=0):
+            return {name: dict(sessions=1, neighbors=1, counters={"ike.session.ended": count}) for name in ("peer", "client")}
+
+        lost = state() | {"client": dict(state()["client"], neighbors=0)}
+        hung, late = subprocess.TimeoutExpired("iperf3", 1), Failure("metrics request timed out")
+        ended, gone = "disturbed by neighbor or session events", "disturbed, client lost a session or neighbor"
+        failed, silent = "bidir traffic failed", "bidir traffic did not end"
+        for looks, status, reason, change in (
+                ([state(), state()], None, None, {}),
+                ([lost], 3, gone, {}),
+                ([state(), state(1)], 3, ended, {}),
+                ([state(), late, state()], 1, str(late), {}),
+                ([state(), late, state(1)], 3, ended, {}),
+                ([state(), state(), state()], 1, "degraded tunnel", dict(dropped=1)),
+                ([state(), state(1)], 3, ended, dict(dropped=1)),
+                ([state(), state()], 1, failed, dict(traffic=1)),
+                ([state(), state(1)], 3, ended, dict(traffic=1)),
+                ([state(), late], 1, str(late), dict(traffic=1)),
+                ([state(), ValueError("answer")], 1, failed, dict(traffic=1)),
+                ([state(), ConnectionRefusedError()], 1, failed, dict(traffic=1)),
+                ([state(), ConnectionRefusedError()], 1, "client daemon exited", dict(traffic=1, broken=["client"])),
+                ([state(), ValueError("answer")], 1, "client daemon exited", dict(traffic=1, broken=["client"])),
+                ([state(), state(1)], 1, "client daemon exited", dict(traffic=1, broken=["client"])),
+                ([state(), state()], 1, silent, dict(traffic=hung)),
+                ([state(), state(1)], 3, ended, dict(traffic=hung)),
+                ([state(), state()], RuntimeError, None, dict(traffic=1, broken=["server"])),
+                ([state(), state()], subprocess.TimeoutExpired, None, dict(traffic=hung, broken=["server"])),
+                ([state()], 2, None, dict(answer="nonsense")),
+                ([], None, None, dict(case=None)),
+                ([], RuntimeError, None, dict(case=None, traffic=1)),
+                ([state(), state()], RuntimeError, None, dict(plain=1)),
+                ([state(), state()], subprocess.TimeoutExpired, None, dict(plain=hung)),
+                ([state(), state(1)], 3, ended, dict(plain=1))):
+            with self.subTest(looks=looks, change=change):
+                raised, states, record = self.arm(looks, **change)
+                self.assertEqual(states or [], [look for look in looks if type(look) is dict])
+                self.assertEqual(record, dict(status=status, reason=reason) if reason else None)
+                if type(status) is type:
+                    self.assertIsInstance(raised, status)
+                else:
+                    self.assertEqual(raised and raised.code, status)
 
     def test_child_exit(self):
         root = Path(tempfile.mkdtemp(prefix="packet-rate-"))
@@ -1033,6 +1144,80 @@ class Sweep(unittest.TestCase):
                 results.suite(dict(WORK, case="sweep"), BINARY, collect, saved.append)
             self.assertEqual((saved[-1]["kind"], saved[-1]["total"]["unique"]), (kind, 0))
 
+    def test_nothing_after_overload(self):
+        # The overload point still delivers, and the tunnel never recovers from it. The last case also drops on the card.
+        for shortfall, card, kinds in ((0, 0, ["search"]), (1, 0, ["search", "search"]), (0, 1, ["search"])):
+            ids, saved = itertools.count(), []
+
+            def collect(expected):
+                p = trial(expected, next(ids))
+                flows = p["receiver"]["flows"]
+                if expected["kind"] == "overload":
+                    flows[0].update(unique=511, lost=1)
+                    p["after"]["client"]["counters"]["tun.tx.dropped"] = 1
+                elif expected["kind"] == "search":
+                    for flow in flows:
+                        flow.update(unique=0, lost=flow["sent"], late=0, reordered=0, pairs=0)
+                    p["sender"]["max_lag_ns"] = 10_000_001 if len(saved) < 4 + shortfall else 0
+                    p["after"]["peer"]["counters"]["card.rx.dropped"] = card
+                return p
+
+            with self.subTest(shortfall=shortfall, card=card), self.assertRaisesRegex(Failure, "^nothing delivered$"):
+                results.suite(dict(WORK, case="sweep"), BINARY, collect, saved.append)
+            self.assertEqual([point["kind"] for point in saved[4:]], kinds)
+
+    def test_explained_loss(self):
+        # A dropped buffer holds at most 128 packets, so 32 of them can explain why none of 4096 arrived.
+        # Drops of the daemon explain nothing, and nothing excuses a fixed point.
+        for kind, place, count in itertools.product(("overload", "search", "fixed"), ("card", "socket", "daemon"), (31, 32)):
+            explained = kind != "fixed" and place != "daemon" and count == 32
+            ids = itertools.count()
+
+            def collect(expected):
+                p = trial(expected, next(ids))
+                if expected["kind"] == "overload":
+                    flow = p["receiver"]["flows"][0]
+                    flow.update(unique=flow["sent"] - 1, lost=1)
+                    p["after"]["client"]["counters"]["tun.tx.dropped"] = 1
+                if expected["kind"] == kind:
+                    for flow in p["receiver"]["flows"]:
+                        flow.update(unique=0, lost=flow["sent"], late=0, reordered=0, pairs=0)
+                    drops = math.ceil(count * expected["packets"] / 4096)
+                    if place == "socket":
+                        p["receiver"]["socket_after"] += drops
+                    else:
+                        p["after"]["peer"]["counters"]["card.rx.dropped" if place == "card" else "receive_dropped_total"] = drops
+                return p
+
+            work = dict(WORK, case="rekey" if kind == "fixed" else "sweep", rate=4096, overload=8192)
+            with self.subTest(kind=kind, place=place, count=count), \
+                    self.assertRaisesRegex(*(Inconclusive, "overload|passing") if explained else (Failure, "^nothing delivered$")):
+                results.suite(work, BINARY, collect)
+
+    def test_late_probe(self):
+        # A launcher can take most of a short window to start.
+        with patch.object(packets.time, "time_ns", return_value=10**9), patch.object(packets.subprocess, "Popen", side_effect=AssertionError), \
+                patch.object(packets, "control", side_effect=AssertionError):
+            for request in (lambda: packets.latency(["ping"], "target", 0, 10**9 + 499_999_999),
+                            lambda: packets.status_samples("control.sock", 10**9 + 499_999_999)):
+                with self.assertRaisesRegex(ValueError, "missed traffic"):
+                    request()
+
+    def test_queue_drops(self):
+        # tc lists the children of a multiqueue root too, and the root counts their drops again.
+        tree = [dict(kind="mq", root=True, drops=5), dict(kind="fq_codel", parent=":1", drops=2), dict(kind="fq_codel", parent=":2", drops=3)]
+        link = dict(mtu=1400, stats64={way: dict(packets=1, dropped=0, errors=0, missed_errors=0) for way in ("rx", "tx")})
+        snmp = "Udp: InDatagrams OutDatagrams RcvbufErrors SndbufErrors InErrors\nUdp: 0 0 0 0 0\n"
+        snmp6 = "".join(f"Udp6{name} 0\n" for name in ("InDatagrams", "OutDatagrams", "RcvbufErrors", "SndbufErrors", "InErrors"))
+        for queues, expected in ((tree, 5), ([dict(kind="noqueue", root=True, drops=0), dict(kind="clsact", parent="ffff:fff1", drops=4)], 4)):
+            def command(argv):
+                if argv[0] == "cat":
+                    return snmp if argv[1].endswith("snmp") else snmp6
+                return json.dumps([link] if argv[0] == "ip" else queues)
+
+            with self.subTest(queues=queues):
+                self.assertEqual(packets.snapshot(command, "card")["counters"]["card.queue.dropped"], expected)
+
     def test_no_answers(self):
         for change, message in ((dict(replies=0, reply_ns=[], rtt_ns=[]), "no latency probe replies"),
                                 (dict(client_status_ns=[3]), "too few status answers")):
@@ -1095,6 +1280,10 @@ class Sweep(unittest.TestCase):
             with self.assertRaises(ValueError):
                 summarize(p, WORK, BINARY)
         p = trial()
+        p["before"]["client"]["gro"] = "on"
+        with self.assertRaisesRegex(ValueError, "GRO"):
+            summarize(p, WORK, BINARY)
+        p = trial()
         p["receiver"]["sha256"] = BINARY
         with self.assertRaises(ValueError):
             summarize(p, WORK, BINARY)
@@ -1102,6 +1291,38 @@ class Sweep(unittest.TestCase):
         p["rate"] += 1
         with self.assertRaises(Inconclusive):
             summarize(p, WORK, BINARY)
+
+    def test_daemon_counters(self):
+        # The plain path has no daemon, nor has the host behind an exit.
+        for path, role, needed in (("direct", "peer", True), ("plain", "peer", False), ("exit", "outside", False)):
+            p = trial()
+            p["path"] = path
+            for phase, count in (("before", 0), ("after", 1)):
+                p[phase].setdefault(role, snapshot()["peer"])["counters"]["card.rx.packets"] = count
+                for kind in results.EVENTS:
+                    del p[phase][role]["counters"][kind]
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "missing drop") if needed else contextlib.nullcontext():
+                summarize(p, WORK, BINARY)
+
+    def test_route_updates(self):
+        bed = object.__new__(lab.Lab)
+        bed.peer, bed.peer_config, bed.route, bed.socket = dict(cap=dict(route=dict(announce=[]))), "{}", "fd00::/64", str
+        bed.peer_path = Path(tempfile.mkdtemp(prefix="packet-rate-")) / "peer.json"
+        asked = []
+
+        def control(path, name, body=None):
+            asked.append(name)
+            if name == "reload":
+                return {}, 5
+            # The route follows its announcement only at the second request.
+            announced = "fd00::/64" in bed.peer_path.read_text()
+            return [dict(destination="fd00::/64", metric=96 if announced == (asked[-2] == "routes") else 65535)], 1
+
+        clock = itertools.count(0, 1_000_000)
+        with patch.object(lab, "control", control), patch.object(time, "time_ns", lambda: next(clock)), patch.object(time, "sleep"):
+            updates = bed.updates(0, 1)
+        self.assertEqual([(update["present"], update["answer_ns"]) for update in updates], [(True, 5), (False, 5)])
+        self.assertEqual(asked, ["reload", "routes", "routes"] * 2)
 
     def test_changes(self):
         p = trial()
@@ -1567,6 +1788,20 @@ class Evidence(Fixture):
                 code, result = compare.replay(path, spec, "candidate", "0", compare.Trials())
                 self.assertEqual((code, result if code else len(result)), (expected, reason if expected else 4))
 
+    def test_tcp_single_look(self):
+        # One look compares with itself, so only an arm that ended early may have no other.
+        spec = self.spec = dict(self.spec, workload=dict(WORK, case="tcp", gomaxprocs=None))
+        path = self.tcp_arm("0-candidate", itertools.count(1), "cubic")
+        (path / "tunnel.json").write_text(json.dumps([self.tunnel()]))
+        self.seal(path)
+        with self.assertRaisesRegex(ValueError, "tunnel"):
+            compare.replay(path, spec, "candidate", "0", compare.Trials())
+        lost = "disturbed, client lost a session or neighbor"
+        (path / "tunnel.json").write_text(json.dumps([self.tunnel(neighbors=0)]))
+        (path / "failure.json").write_text(json.dumps(dict(status=3, reason=lost)))
+        self.seal(path)
+        self.assertEqual(compare.replay(path, spec, "candidate", "0", compare.Trials()), (3, lost))
+
     def test_tcp_ended_counters(self):
         self.spec = dict(self.spec, workload=dict(WORK, case="tcp", gomaxprocs=None))
         path = self.tcp_arm("0-candidate", itertools.count(1), "cubic", failed=7)
@@ -1979,7 +2214,8 @@ class Pair(Fixture):
         paths.write_text(json.dumps(dict(plain=[], direct=[])))
         args = SimpleNamespace(paths=paths, sender="client", receiver="peer")
         stalled = {"failure": "status request timed out"}
-        for action, change, code in (("snapshot", {}, 1), ("snapshot", {"gro": "on"}, 2), ("status", {}, 1)):
+        for action, change, code in (("selection", {}, 1), ("selection", {"gro": "on"}, 2),
+                                     ("snapshot", {}, 1), ("snapshot", {"gro": "on"}, 2), ("status", {}, 1)):
             def launcher(command, **kwargs):
                 role, _, asked, *_ = command
                 if asked in ("select", "release"):
@@ -1989,7 +2225,7 @@ class Pair(Fixture):
                 if asked == action and role == "client":
                     return json.dumps(stalled)
                 snap = self.snapshot()[role]
-                return json.dumps([1, 2] if asked == "status" else snap | (change if asked == "snapshot" else {}))
+                return json.dumps([1, 2] if asked == "status" else snap | (change if asked == action else {}))
 
             def exercise(work, data, pairs, send, receive, observe, loaded):
                 observe()
@@ -2052,8 +2288,9 @@ class Pair(Fixture):
     def test_no_neighbors(self):
         text = "ranet3_sessions 0\n# TYPE ranet3_babel_neighbor_up gauge\n"
         self.assertEqual(packets.topology(text), dict(sessions=0, neighbors=0))
-        with self.assertRaises(ValueError):
-            packets.topology("ranet3_sessions 0\n")
+        for text in ("ranet3_sessions 0\n", "# TYPE ranet3_sessions gauge\nranet3_babel_neighbor_up 1\n"):
+            with self.assertRaises(ValueError):
+                packets.topology(text)
         own = ("peer_send_failed", "peer_send_dropped")
         text = "".join(f"# TYPE ranet3_{name}_total counter\n" + ("" if name in own else f"ranet3_{name}_total 3\n")
                        for name in (*results.DROPS, "esp_inbound_packets"))
@@ -2095,6 +2332,23 @@ class Pair(Fixture):
                 packets, "instance", return_value=[7, 9]) as lookup:
             self.assertEqual(pair.endpoint({"control": "control.sock"}, "instance"), {"instance": [7, 9]})
             lookup.assert_called_once_with(7)
+
+    def test_endpoint(self):
+        settings = dict(control="control.sock", card="card", tun="tun", packets=__file__, paths=__file__)
+        answers = dict(status=dict(tun="tun", mtu=1400), metrics="ranet3_sessions 1\nranet3_babel_neighbor_up 0\n")
+        with patch.object(pair.socket, "socket"), patch.object(packets, "peer_pid", return_value=7), \
+                patch.object(packets, "instance", return_value=[7, 9]), patch.object(packets, "settings", return_value=dict(gro="off")), \
+                patch.object(packets, "control", side_effect=lambda path, name, pid: (answers[name], 0)), \
+                patch.object(packets, "snapshot", return_value=dict(counters={})), patch.object(os, "sysconf", return_value=100), \
+                patch.object(Path, "read_text", return_value="cpu 1 2 3 4 5 6 7 8\n"), \
+                patch.object(os, "sched_getaffinity", return_value={3, 2}, create=True):
+            selected, seen = (pair.endpoint(settings, action) for action in ("selection", "snapshot"))
+            self.assertEqual({key: selected[key] for key in ("gro", "sessions", "neighbors", "mtu", "instance", "load")},
+                             dict(gro="off", sessions=1, neighbors=0, mtu=1400, instance=[7, 9], load=[2, 3]))
+            self.assertEqual((seen["counters"], seen["load"], "gro" in seen), ({"busy_ns": 19 * 10**7}, [2, 3], False))
+            answers["status"]["tun"] = "other"
+            with self.assertRaisesRegex(ValueError, "different tunnel"):
+                pair.endpoint(settings, "selection")
 
 
 if __name__ == "__main__":

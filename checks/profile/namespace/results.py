@@ -22,6 +22,7 @@ MAX_LAG_NS = 10_000_000  # One percent of the shortest window.
 MIN_DIVERSE = 8 * (7 * 32 + 1)  # Each flow starts eight writes of 32 packets, each for another pair.
 STEPS = 10
 MTU = 1400
+MAX_SEGMENTS = 128  # Linux takes no more in one segmented UDP write, so one drop takes no more packets along.
 
 
 class Inconclusive(Exception):
@@ -160,14 +161,16 @@ def lossy(point):
     return point["total"]["lost"] or any(not outside_daemon(key) for row in point["drops"].values() for key in row)
 
 
+def nothing_delivered(point):
+    total = point["total"]
+    outside = sum(count for row in point["drops"].values() for key, count in row.items() if outside_daemon(key))
+    return not total["unique"] and total["lost"] > MAX_SEGMENTS * outside
+
+
 def upper_limit(point):
     if point["shortfall"]:
         return "generator-limited"
-    if lossy(point):
-        return None
-    if point["total"]["repeated"]:
-        return "repeated packets"
-    return "disturbed"
+    return None if lossy(point) else "repeated packets"
 
 
 def search(measure, start):
@@ -290,10 +293,7 @@ def udp_errors(changes):
 
 def check_overload(point):
     causes = [key for row in point["drops"].values() for key in row]
-    outside = any(map(outside_daemon, causes))
-    if not point["total"]["unique"] and not outside:
-        raise Failure("nothing delivered")
-    if not point["total"]["lost"] or not causes or outside:
+    if not point["total"]["lost"] or not causes or any(map(outside_daemon, causes)):
         raise Inconclusive("overload did not establish loss on the daemon path")
 
 
@@ -466,6 +466,8 @@ def suite(work, daemon, collect, save=None):
                         save(point)
                 if route == "plain" and not point["passed"]:
                     raise Inconclusive("plain path limited the measurement")
+                if not point["shortfall"] and nothing_delivered(point):
+                    raise Failure("nothing delivered")
                 if kind == "fixed" and route != "rekey" and not point["passed"]:
                     raise Failure("loss or drops at fixed load")
                 values = {}
