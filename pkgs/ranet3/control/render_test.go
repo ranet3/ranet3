@@ -40,6 +40,14 @@ func TestKernelExitPathJSON(t *testing.T) {
 				`"down":"3fff::2","verdict":"no route","installed":["ipv6"],"steered":59,"unrouted":7}`,
 		},
 		{
+			path: KernelExitPath{
+				SIDs: []string{"3fff::5"}, Source: "3fff::1",
+				State: "waiting", Verdict: "another route holds the key ::/0",
+			},
+			want: `{"sids":["3fff::5"],"source":"3fff::1","state":"waiting",` +
+				`"verdict":"another route holds the key ::/0","steered":0,"unrouted":0}`,
+		},
+		{
 			path: KernelExitPath{SIDs: []string{}},
 			want: `{"sids":[],"source":"","state":"","steered":0,"unrouted":0}`,
 		},
@@ -904,6 +912,14 @@ func TestStatusKeepsExitPathInKernelDetail(t *testing.T) {
 	p.Installed = nil
 	p.Steered, p.Unrouted = 81, 7
 	check(path + " down at 3fff:b:0:206::2, route withdrawn, no steered default installed, 81 steered, 7 unrouted")
+
+	p.State, p.Down, p.Verdict = "waiting", "", ""
+	p.Installed = []string{"ipv4", "ipv6"}
+	p.Steered, p.Unrouted = 0, 0
+	check(path + " waiting, the tun does not steer to it yet, steered defaults installed for IPv4 and IPv6, 0 steered, 0 unrouted")
+
+	p.Verdict = "another route holds the key ::/0"
+	check(path + " waiting, the tun does not steer to it yet, another route holds the key ::/0, steered defaults installed for IPv4 and IPv6, 0 steered, 0 unrouted")
 }
 
 func TestKernelSummaryAndLongDetails(t *testing.T) {

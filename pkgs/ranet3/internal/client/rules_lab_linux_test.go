@@ -339,6 +339,7 @@ func TestTUNDerivedRulesSendEachSocketWhereModeOffSays(t *testing.T) {
 		node.Close()
 	})
 	t.Cleanup(stop)
+	followsExit(t, node)
 	runs.Go(func() {
 		if err := routes.Run(ctx); err != nil {
 			t.Errorf("the reconciler: %v", err)

@@ -80,7 +80,7 @@ func TestExitTurnHaltread(t *testing.T) {
 		}
 
 		got, last, _, _ := r.ExitReports()
-		want := ExitReport{Change: a.change, Stopped: true, Switch: ExitSwitchNotAttempted, OtherError: stranded.Error()}
+		want := ExitReport{Change: a.change, Outdated: true, Stopped: true, Switch: ExitSwitchNotAttempted, OtherError: stranded.Error(), Left: stranded.Error()}
 		if got != want {
 			t.Errorf("stopped restoration report %+v, want %+v", got, want)
 		}

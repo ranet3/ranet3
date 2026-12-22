@@ -48,7 +48,8 @@ func TestExitContInstant(t *testing.T) {
 			client.reloadMu.Lock()
 			run := c.first.run
 			wait, asked, proposed := run.wait, run.asked, run.cfg
-			previous := *client.requested.table
+			// The reload took the change after the previous one, and the way back has its own.
+			previous := client.requested.table.WithExitChange(client.exitChange + 1)
 			var restarted atomic.Bool
 			start := client.passes
 			client.passes = func() (context.Context, context.CancelFunc) {

@@ -64,7 +64,8 @@ func prepareExit(cfg *config.Config, saved *exitchoice.Choice, readErr error, ch
 	return selection, nil
 }
 
-// current must be the installed steering because a previous exit change may still be pending.
+// current is the installed steering, with a refusal in place of its default where the move refuses one ahead (planMove). Since a
+// previous change may still be pending, the requested one does not do.
 func (s exitSelection) waitingTUN(current *srv6.SteerTable, largest int) (steering *srv6.SteerTable, waitingMTU, finalMTU int, err error) {
 	finalMTU, err = steeredMTU(largest, s.steering)
 	if err != nil {
