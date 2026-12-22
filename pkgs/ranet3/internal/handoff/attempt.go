@@ -4,6 +4,7 @@
 package handoff
 
 import (
+	"cmp"
 	"maps"
 	"net/netip"
 	"slices"
@@ -42,14 +43,13 @@ type Attempt struct {
 	Node identity.Identity
 	// Destination is the last one demanded before this end asked, and invalid where the other end did.
 	Destination netip.Addr
-	// Turn counts the attempts this end began with the node that failed.
-	// The attempt dials entry Turn, modulo their number, of the node's signed addresses with Destination put first.
-	Turn   int
-	Answer Answer
+	Answer      Answer
 
 	// entry is nil where a full table refuses the exchange
 	entry *node
 	asked bool
+	// address is the one Pick chose, and invalid before
+	address netip.Addr
 	// questioned is whether the other end's question arrived
 	questioned bool
 	listed     []netip.Addr
@@ -101,7 +101,8 @@ type node struct {
 	// it follows a refusal, and the proof of an exchange whose place the other end can still hold
 	wait        time.Duration
 	destination netip.Addr
-	turn        int
+	// failed is the signed addresses of the node this end's attempts at failed since they last led to a session, the longest ago first
+	failed []netip.Addr
 	// recent is how long the last demand counts
 	recent time.Duration
 	// demand and change are when a demand and a network change ask, or never
@@ -248,7 +249,7 @@ func (t *Table) Ask(now time.Duration, ready func(identity.Identity) bool) *Atte
 		if change {
 			n.changed = now + changeInterval
 		}
-		a := &Attempt{Node: id, Destination: n.destination, Turn: n.turn, entry: n, asked: true}
+		a := &Attempt{Node: id, Destination: n.destination, entry: n, asked: true}
 		t.places[id] = a
 		return a
 	}
@@ -296,6 +297,30 @@ func (t *Table) Admit(id identity.Identity, configured bool, now time.Duration) 
 	return a, ended
 }
 
+// Pick returns the address of its node the exchange of a goes to, of those this host has a route to, of which there is at least one.
+// That is Destination and then the others in their order, and one whose attempt failed comes after each other, the longest ago first.
+// A failure counts for as long as there is a route to its address, and one that is back may come first again.
+func (t *Table) Pick(a *Attempt, routed []netip.Addr) netip.Addr {
+	n := a.entry
+	n.failed = slices.DeleteFunc(n.failed, func(failed netip.Addr) bool { return !slices.Contains(routed, failed) })
+	rank := func(address netip.Addr) int {
+		if at := slices.Index(n.failed, address); at >= 0 {
+			return at + 1
+		}
+		if address == a.Destination {
+			return -1
+		}
+		return 0
+	}
+	a.address = slices.MinFunc(routed, func(x, y netip.Addr) int { return cmp.Compare(rank(x), rank(y)) })
+	return a.address
+}
+
+// forget drops address from those that failed
+func (n *node) forget(address netip.Addr) {
+	n.failed = slices.DeleteFunc(n.failed, func(failed netip.Addr) bool { return failed == address })
+}
+
 // Refused ends an attempt the other end answered with ConfiguredSession or Busy.
 func (t *Table) Refused(a *Attempt, now time.Duration) {
 	if a.over {
@@ -315,8 +340,9 @@ func (t *Table) Fail(a *Attempt, now time.Duration) {
 		return
 	}
 	a.entry.holdoff.Fail(now)
-	if a.asked {
-		a.entry.turn++
+	if a.address.IsValid() {
+		a.entry.forget(a.address)
+		a.entry.failed = append(a.entry.failed, a.address)
 	}
 	if a.own.prefix.IsValid() {
 		a.entry.dialed = a.asked
@@ -335,6 +361,7 @@ func (t *Table) Adopt(a *Attempt, configured bool, now time.Duration) *Session {
 		return nil
 	}
 	a.entry.dialed = false
+	a.entry.forget(a.address)
 	a.entry.sessions++
 	return &Session{entry: a.entry, own: a.own.prefix.Addr(), began: now}
 }
@@ -379,7 +406,7 @@ func (t *Table) Release(a *Attempt) {
 
 // Change takes a change of the network.
 // It returns the attempts whose own address went, which end without a failure,
-// and has each node whose last demand counts asked once past its delay.
+// and has each node whose last demand counts asked once, regardless of its delay after a failure.
 // The caller ends the sessions on lost addresses first, since ready of Ask uses the ask up where one is held.
 func (t *Table) Change(h Host, now time.Duration) []*Attempt {
 	var ended []*Attempt
