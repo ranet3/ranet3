@@ -42,6 +42,11 @@ type direct struct {
 	transmit func(to netip.Addr, raw []byte) error
 	// interfaceOf is net.InterfaceByName, which a test replaces
 	interfaceOf func(string) (*net.Interface, error)
+	// holds reports whether something still holds back the registration of a session with node, and nil holds back none
+	// it runs under the set's mu
+	holds func(node identity.Identity) bool
+	// takePayload reports whether peer sent a packet that was neither Babel's nor an exchange's since the last call, and nil reports none
+	takePayload func(peer *netstack.Peer) bool
 	// budget keeps what other nodes can draw from this one here apart from what configured dials need
 	budget *ike.Budget
 	// began is the origin of every time table and limit are given
@@ -53,6 +58,8 @@ type direct struct {
 	table    *handoff.Table
 	limit    handoff.Limit
 	attempts map[*handoff.Attempt]*directAttempt
+	// peers has the session of each peer from its adoption to its end, whatever path the set holds it at by then
+	peers map[*netstack.Peer]*directSession
 }
 
 // stopReason is why an attempt ended ahead of its own outcome, and none of them is a failure
@@ -95,7 +102,7 @@ type directAttempt struct {
 }
 
 func newDirect(c *Client, speaker directSpeaker, demands <-chan netip.Addr) *direct {
-	d := &direct{client: c, speaker: speaker, demands: demands, wake: make(chan struct{}, 1), interfaceOf: net.InterfaceByName, budget: ike.NewBudget(), began: time.Now(), attempts: make(map[*handoff.Attempt]*directAttempt)}
+	d := &direct{client: c, speaker: speaker, demands: demands, wake: make(chan struct{}, 1), interfaceOf: net.InterfaceByName, budget: ike.NewBudget(), began: time.Now(), attempts: make(map[*handoff.Attempt]*directAttempt), peers: make(map[*netstack.Peer]*directSession)}
 	d.table, d.transmit = handoff.NewTable(d.self()), d.send
 	overlay := transport.Overlay{Own: d.owns, Send: d.pass}
 	d.ipv4, d.ipv6 = transport.NewOverlayHub(overlay), transport.NewOverlayHub(overlay)

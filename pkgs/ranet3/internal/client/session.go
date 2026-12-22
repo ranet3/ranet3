@@ -172,6 +172,7 @@ func (c *Client) inboundEmit(path string, noteTraffic func(), tunnel *tunnel, pe
 		noteTraffic = func() {}
 	}
 	direct := c.sessions.direct
+	over := direct.receives(peer)
 	var frames [][]byte
 	var ecn sessionECN
 	return func(results []inboundDecrypted, outer []inboundECN, hold netstack.Hold) {
@@ -201,6 +202,10 @@ func (c *Client) inboundEmit(path string, noteTraffic func(), tunnel *tunnel, pe
 				continue
 			}
 			if deliver && !c.speaker.Receive(peer, inner) && !direct.deliver(inner) {
+				if over != nil && !over.carries.Load() {
+					drops.note(i, &result, errUnregistered)
+					continue
+				}
 				// a SYN from the peer has its MSS lowered to what this session carries back to it
 				c.Mesh.ClampMSS(inner, mtu)
 				end := netstack.TUNHeadroom + len(inner)
@@ -217,6 +222,9 @@ func (c *Client) inboundEmit(path string, noteTraffic func(), tunnel *tunnel, pe
 		}
 		c.countInbound(len(results) - drops.count)
 		c.settleECN(&ecn, path)
+		if over != nil && len(frames) > 0 {
+			over.received.Store(true)
+		}
 		c.Mesh.DeliverInboundBatch(frames, mtu, peer, hold)
 		clear(frames)
 	}
@@ -538,7 +546,9 @@ func (s *sessionSet) take(path string, next *liveSession, contact time.Time, att
 		if current := s.live[path]; current != nil && current.session == sess {
 			delete(s.live, path)
 		}
-		s.direct.ended(next, handoff.Unused)
+		if next.direct != nil {
+			s.direct.ended(next, s.direct.alone(next))
+		}
 		next.unwound = true
 		s.forget(next)
 		s.mu.Unlock()

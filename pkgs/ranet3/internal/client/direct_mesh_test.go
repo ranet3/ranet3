@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -44,11 +45,15 @@ var (
 type fakeSpeaker struct {
 	mu  sync.Mutex
 	via string
+	// routeless has no direct neighbor bring a route
+	routeless bool
 	// lost holds the addresses without such a route
 	lost []netip.Addr
 	// direct holds the neighbor each direct path has now, and handles every one it had
 	direct  map[string]*fakeHandle
 	handles []*fakeHandle
+	// met runs for each new neighbor, without the lock, and nil has nothing come from one
+	met func(h *fakeHandle)
 }
 
 type fakeHandle struct {
@@ -56,7 +61,10 @@ type fakeHandle struct {
 	peer    *netstack.Peer
 	remote  identity.Identity
 	closed  bool
-	marks   int
+	// heard is whether routes of the node came
+	heard bool
+	marks int
+	hello time.Duration
 }
 
 func (s *fakeSpeaker) HostRouteExcludingHandoff(addr netip.Addr) (babel.RouteStat, bool) {
@@ -74,6 +82,9 @@ func (s *fakeSpeaker) AddDirectPeer(peer *netstack.Peer, remote identity.Identit
 	s.direct[peer.ID] = h
 	s.handles = append(s.handles, h)
 	s.mu.Unlock()
+	if s.met != nil {
+		s.met(h)
+	}
 	return h
 }
 
@@ -84,6 +95,19 @@ func (h *fakeHandle) Close() {
 	if h.speaker.direct[h.peer.ID] == h {
 		delete(h.speaker.direct, h.peer.ID)
 	}
+}
+
+func (h *fakeHandle) SetHelloInterval(interval time.Duration) error {
+	h.speaker.mu.Lock()
+	defer h.speaker.mu.Unlock()
+	h.hello = interval
+	return nil
+}
+
+func (h *fakeHandle) HoldsOwnedRoute() bool {
+	h.speaker.mu.Lock()
+	defer h.speaker.mu.Unlock()
+	return h.heard && !h.closed && !h.speaker.routeless
 }
 
 func (h *fakeHandle) MarkLinkUp() {
@@ -100,6 +124,13 @@ func (s *fakeSpeaker) registered() (handles []fakeHandle) {
 		handles = append(handles, *h)
 	}
 	return handles
+}
+
+// withdraws has no direct neighbor bring a route from now on
+func (s *fakeSpeaker) withdraws() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.routeless = true
 }
 
 // neighbors is the paths of the direct neighbors now
@@ -165,7 +196,9 @@ type directNode struct {
 	port    uint16
 	// links has the flags and the addresses of the node's interfaces, under mu
 	links map[string]fakeLink
-	mu    sync.Mutex
+	// sent is the mark takePayload reads and clears
+	sent atomic.Bool
+	mu   sync.Mutex
 	// tun holds the packets the relay brought that no exchange took
 	tun [][]byte
 }
@@ -249,16 +282,50 @@ func newDirectMeshOn(t testing.TB, link *transport.MemoryNetwork, newHub func(no
 		for _, text := range n.overlay {
 			m.holders[netip.MustParseAddr(text)] = n
 		}
+		n.speaker.met = func(h *fakeHandle) { m.met(n, h) }
 	}
 	m.sign(m.records()...)
 	for _, n := range m.nodes {
 		n.direct = newDirect(n.Client, n.speaker, n.demands)
 		n.direct.interfaceOf = n.interfaceOf
+		n.direct.takePayload = func(*netstack.Peer) bool { return n.sent.Swap(false) }
 		n.sessions.direct = n.direct
 		t.Cleanup(func() { _ = n.direct.close() })
 		n.hold(t, relayPath, func(sealed [][]byte) error { m.carry(sealed); return nil })
 	}
 	return m
+}
+
+// met has the routes of n and the node of its new neighbor h come to each other once each has the other as a neighbor, over a link that is up at both
+func (m *directMesh) met(n *directNode, h *fakeHandle) {
+	for _, other := range m.nodes {
+		if other.id != h.remote.Node() || !n.up() || !other.up() {
+			continue
+		}
+		other.speaker.mu.Lock()
+		back := other.speaker.direct[directPath(n.id, other.id)]
+		if back != nil {
+			back.heard = true
+		}
+		other.speaker.mu.Unlock()
+		if back != nil {
+			n.speaker.mu.Lock()
+			h.heard = true
+			n.speaker.mu.Unlock()
+		}
+	}
+}
+
+// up reports whether the node holds an address on an interface that is up
+func (n *directNode) up() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, link := range n.links {
+		if link.flags&net.FlagUp != 0 && len(link.addresses) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // records is that of each node in order, and the relay's
