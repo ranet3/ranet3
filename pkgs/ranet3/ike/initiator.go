@@ -70,6 +70,9 @@ type PeerConfig struct {
 	// nil leaves such a send lost, as any other that fails at this host
 	SourceHeld func() bool
 
+	// LinkExchange makes the session one that asks the peer for a link address with AskLink and does nothing else
+	LinkExchange bool
+
 	// Budget bounds the error notifies the session sends in the clear, together with whoever else has it
 	// nil leaves them the limit of the process
 	Budget *Budget
@@ -306,6 +309,8 @@ type Session struct {
 	initialContact bool
 	// announced is whether both ends announced peerAddressVendor in IKE_AUTH, which they do only with IKE fragmentation, written before the session is handed out
 	announced bool
+	// link is set for a link exchange, before its IKE_AUTH
+	link *linkExchange
 	// dialed is whether this end dialed the session, whatever end of its IKE SA a rekey made it since, written before the session is handed out
 	dialed bool
 	// seenMu guards nat and natGen, the hub's count when the handshake began or the question first went out
@@ -1104,6 +1109,9 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	reservation = nil
 	sess.events, sess.local, sess.remote, sess.dialed = cfg.Events, cfg.Local, cfg.Remote, true
 	sess.budget, sess.sourceHeld = cfg.Budget, cfg.SourceHeld
+	if cfg.LinkExchange {
+		sess.asLinkExchange()
+	}
 	sess.nat = natOf(resp.Payloads, spiI, spiR, arrivedAt(mux, respFrom))
 	sess.natGen = network
 	certificates := resp.find(PayloadCERTREQ) != nil
@@ -1545,7 +1553,7 @@ func (s *Session) doIKEAuth(cfg PeerConfig, sign func(octets []byte) (signedAuth
 	s.emit("ike.id.resolved", responder.attrs(idiBody)...)
 	s.authLocal, s.peerKey = signed.algorithm, peerKey
 	_, s.initialContact = findNotify(respInner, N_INITIAL_CONTACT)
-	s.announced = s.announcedIn(respInner)
+	s.noteAnnounced(respInner)
 
 	// RFC 7296 section 2.21.2: "a responder may include all the payloads associated with authentication (IDr, CERT, and AUTH) while sending error notifications for the piggybacked exchanges (FAILED_CP_REQUIRED, NO_PROPOSAL_CHOSEN, and so on), and the initiator MUST NOT fail the authentication because of this."
 	// section 3.10.1: "An implementation receiving a Notify payload with one of these types that it does not recognize in a response MUST assume that the corresponding request has failed entirely."
@@ -1759,4 +1767,9 @@ func allowPeerRekey(last *atomic.Int64, started time.Time, interval time.Duratio
 }
 
 // noteEstablished starts the liveness clock at the end of the handshake.
-func (s *Session) noteEstablished() { s.noteActive() }
+func (s *Session) noteEstablished() {
+	s.noteActive()
+	if s.link != nil {
+		s.link.began = time.Now()
+	}
+}
