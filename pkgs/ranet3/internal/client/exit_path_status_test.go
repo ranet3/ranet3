@@ -79,13 +79,13 @@ func TestStatusNamesNoPathUpThatTheTUNDoesNotSteerTo(t *testing.T) {
 		verdict  string
 	}{
 		{"the tun steers to it", steer(source, sid), "up", "", nil, "up", ""},
-		{"the tun steers to another one", steer(source, other), "up", "", &exitWaiting{2, cause}, "waiting", cause},
+		{"the tun steers to another one", steer(source, other), "up", "", &exitWaiting{change: 2, cause: cause}, "waiting", cause},
 		{"no pass has judged the change", steer(source, other), "up", "", nil, "waiting", ""},
 		{"the tun steers past it", steer(source, sid, other), "up", "", nil, "waiting", ""},
 		{"the tun steers to it from another source", steer(other, sid), "up", "", nil, "waiting", ""},
 		{"the tun refuses", (*srv6.SteerTable)(nil).WithRefusal(), "up", "", nil, "waiting", ""},
 		{"the tun has no default", nil, "up", "", nil, "waiting", ""},
-		{"a segment does not resolve either", steer(source, other), "down", sid.String(), &exitWaiting{2, cause}, "down", "held"},
+		{"a segment does not resolve either", steer(source, other), "down", sid.String(), &exitWaiting{change: 2, cause: cause}, "down", "held"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := reloadFixture(t)

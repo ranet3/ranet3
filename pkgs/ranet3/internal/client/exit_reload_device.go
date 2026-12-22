@@ -30,7 +30,9 @@ func (c *Client) moveDevice(run *reloadRun) (refused, restoreErr error) {
 	before := deviceBefore{steering: c.Mesh.Steering(), mtu: c.Mesh.MTU(), saved: true, resized: true}
 	if refused = c.Mesh.SetMTU(tun.to, tun.steering); refused != nil {
 		if current := c.Mesh.MTU(); before.mtu != 0 && current != 0 && current != before.mtu {
-			restoreErr = c.restoreDeviceMTU(before)
+			if restoreErr = c.restoreDeviceMTU(before); restoreErr != nil {
+				c.oweMTU()
+			}
 		}
 		c.Mesh.SetSteering(before.steering)
 		return refused, restoreErr
@@ -50,10 +52,29 @@ func (c *Client) restoreDevice(run *reloadRun) error {
 		if before.mtu == 0 {
 			before.mtu = run.tun.from
 		}
-		err = c.restoreDeviceMTU(before)
+		if err = c.restoreDeviceMTU(before); err != nil {
+			c.oweMTU()
+		}
 	}
 	c.Mesh.SetSteering(before.steering)
 	return err
+}
+
+// oweMTU has followExit ask the device again for the MTU that a refused change
+// could not put back. The next reload plans from what the device runs. The
+// caller holds reloadMu.
+func (c *Client) oweMTU() {
+	if c.requested.table == nil {
+		return
+	}
+	now := c.Mesh.MTU()
+	if now == 0 || now >= c.tunBudget {
+		return
+	}
+	// A growth that waited before is past that MTU.
+	c.tunWaits.CompareAndSwap(nil, &tunGrowth{mtu: c.tunBudget})
+	c.tunBudget, c.steeringPending = now, true
+	c.reread()
 }
 
 func (c *Client) restoreDeviceMTU(before deviceBefore) error {

@@ -46,6 +46,10 @@ func (s exitSelection) leads() bool {
 	return false
 }
 
+// catches reports a request whose rules send the host's default into the tun.
+// Those of a choice that is held do so too, though the tun then takes none.
+func (s exitSelection) catches() bool { return s.table != nil && s.table.Mode() != nil }
+
 // switched reports a request that needs the kill switch.
 func (s exitSelection) switched() bool {
 	if s.table == nil {
@@ -95,6 +99,7 @@ func (c *Client) planMove(old, next *config.Config, selected exitSelection, from
 func (c *Client) refuseAhead(run *reloadRun) {
 	run.handed, run.followed, run.carried = true, c.Mesh.Steering(), c.carries
 	c.settled, c.carries = false, run.tun.carries
+	c.led = c.led || run.table.selected.catches()
 	if run.tun.refuse {
 		c.Mesh.SetSteering(run.followed.WithRefusal())
 	}
@@ -110,9 +115,9 @@ func (c *Client) keepsTun(run *reloadRun) bool {
 // says that the kernel holds nothing of the refused table, and the tun then
 // steers as before it. Not so for an exit the previous request was to replace
 // and, where run changed the exit, for one that needs the kill switch, which the
-// refused table's pass can have left broken. There, and without gone, it refuses
-// a default until a report settles the previous request. The caller holds
-// reloadMu.
+// refused table's pass can have left broken, and where the tun has to be drained
+// first of what the refused table sent it. There, and without gone, it refuses a
+// default until a report settles the previous request. The caller holds reloadMu.
 func (c *Client) endRefusal(run *reloadRun, gone bool) {
 	if !run.handed {
 		return
@@ -121,7 +126,7 @@ func (c *Client) endRefusal(run *reloadRun, gone bool) {
 	switch same := sameRequest(c.requested, run.table.selected); {
 	case gone && c.keepsTun(run):
 		c.carries = run.carried
-	case gone && (same || run.carried == "") && !c.requested.switched():
+	case gone && (same || run.carried == "") && !c.requested.switched() && !c.drains():
 		c.carries = run.carried
 		c.Mesh.SetSteering(run.followed)
 	default:

@@ -41,7 +41,8 @@ func TestExitRecoverCombinedFinal(t *testing.T) {
 	reads := dev.reads
 	dev.set = func(int) error { return reverse }
 	err := c.refuseFinal(run, final)
-	if offers != 1 || dev.reads != reads || run.tunMTU != 0 {
+	// one read tells the size the device kept, from which it is asked again
+	if offers != 1 || dev.reads != reads+1 || run.tunMTU != 0 {
 		t.Fatalf("final refusal made %d offers and %d reads and reported MTU %d", offers, dev.reads-reads, run.tunMTU)
 	}
 	checkCombinedRefusal(t, f, "retable", err, final, reverse, offer)
