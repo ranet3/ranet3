@@ -17,10 +17,13 @@ sections below give the details.
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | RFC 7296 section 2.23, RFC 9242 section 3.2                                               | IKE starts on UDP port 500 and moves to 4500 behind a NAT, in the first `IKE_INTERMEDIATE` where one runs                                                                                                                 | IKE and ESP share `link.port` from the first message                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 1 port per node, with no transition to track                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | RFC 7296 section 2.23                                                                     | NAT detection hashes the real source address and port                                                                                                                                                                     | The source hash covers a random address, so it never matches                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | The peer always encapsulates ESP in UDP                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| RFC 7296 section 2.23                                                                     | Follow any validated packet when not behind a NAT, and none behind one                                                                                                                                                    | A session can follow certain authenticated IKE messages even behind a NAT. It never follows ESP packets                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | A server behind a forwarding router can keep a peer that moves. Under the RFC's rule the server would lose the peer until the peer dialed again. A dialing end loses little, since a packet from the peer's new address rarely gets through a NAT on the dialing end's side. The node dials again if the session fails. The initiator's handshake answers come before the IKE SA exists, and a dial sends to the endpoint it dials. Support for following validated ESP packets is scheduled. See [Endpoint updates](#endpoint-updates)                                                                        |
+| RFC 7296 section 2.23                                                                     | Follow any validated packet when not behind a NAT, and none behind one                                                                                                                                                    | A session can follow certain authenticated IKE messages even behind a NAT, to a new address of the peer's only after a check there. It never follows ESP packets                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | A server behind a forwarding router can keep a peer that moves. Under the RFC's rule the server would lose the peer until the peer dialed again. A dialing end loses little, since a packet from the peer's new address rarely gets through a NAT on the dialing end's side. The node dials again if the session fails. The initiator's handshake answers come before the IKE SA exists, and a dial sends to the endpoint it dials. Support for following validated ESP packets is scheduled. See [Endpoint updates](#endpoint-updates)                                                                        |
+| RFC 7296 section 2.23                                                                     | "SHOULD send all packets (including retransmission packets) to the IP address and port in the validated packet"                                                                                                           | After a request from a new address, only answers and copies of this end's requests go there. ESP and the stored endpoint wait until the peer answered a check at that address. An answer from a new address to any request but such a check moves nothing and draws no check                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | A copy of the peer's request that comes ahead of it is a validated packet too, and would draw the session's traffic to any address. RFC 4555 section 3.7 has such a check come first. A request can go to 2 addresses, and its answer does not say which of them it reached. A move takes 1 round trip more, or 2 behind another request. See [The check of a new address](#the-check-of-a-new-address)                                                                                                                                                                                                        |
+| RFC 4555 section 3.7                                                                      | The recipient of a `COOKIE2` "MUST copy the notification as-is to the response"                                                                                                                                           | The answer to a Delete of the IKE SA carries no copy                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | RFC 7296 section 1.4.1 has that answer empty, and the IKE SA whose addresses the check is about ends with it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | RFC 7296 section 2.23                                                                     | A host not behind a NAT "SHOULD send all packets (including retransmission packets) to the IP address and port in the validated packet" and "SHOULD store this as the new address and port combination for the SA"        | In the initiator's wait after `IKE_AUTH`, answers go to each request's source, but its own request, whether a Delete or an error notification, and its retransmissions keep the dialed endpoint                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Every path out of the wait ends in the mux's close. If the old NAT mapping is gone, a request that leaves the wait open is answered but this end's request is lost, so the peer keeps its IKE SA until its own liveness check ends it. A captured request delivered first from another address takes the answer there and, if it ends the wait, leaves the true peer's copy unanswered. After `IKE_AUTH` is refused, its unauthenticated key holder can aim one answer per fresh request at a spoofed source for the wait's two sends, about 6 seconds, with at most 8 extra octets of IKE message per request |
 | RFC 7296 section 2.11                                                                     | Answer from the address and port the request reached                                                                                                                                                                      | The kernel's choice once that address is gone or has no route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | No answer otherwise, see Answer addresses                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | RFC 7296 section 2.25.1                                                                   | Complete both colliding Child SA rekeys and keep 1                                                                                                                                                                        | The peer's rekey is answered `TEMPORARY_FAILURE`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | 1 Child SA per session                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| RFC 7296 section 2.25                                                                     | An end that receives `TEMPORARY_FAILURE` for several minutes "SHOULD conclude that the state information is out of sync and close the IKE SA"                                                                             | Only refused rekeys count toward the 5 minutes after which a session closes, not a refused liveness check or check of a new address                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Such a check changes no SA, so its refusal says nothing about the state of one, and it comes from a peer that is alive                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | RFC 7296 section 2.18                                                                     | An IKE SA rekey may choose a new PRF                                                                                                                                                                                      | The PRF stays, and a reload that drops it replaces the IKE SA                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | strongSwan expands keys with the old PRF                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | RFC 7296 section 4                                                                        | After `NO_ADDITIONAL_SAS`, delete the old SA and create a new one                                                                                                                                                         | Without a crossing peer rekey held, the old SA stays and the rekey is retried                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Deleting the old SA first leaves the session with no SA for the round trip a new one takes, while the old one carries traffic until a retry, the peer's rekey or the end of its lifetime replaces it, see Rekeying                                                                                                                                                                                                                                                                                                                                                                                             |
 | RFC 7296 section 2.25.2                                                                   | Answer as usual a rekey of an IKE SA this end is rekeying too                                                                                                                                                             | Past the IKE SA's lifetime it is answered `TEMPORARY_FAILURE`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Section 2.8: an SA past its lifetime is not used                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -35,8 +38,9 @@ sections below give the details.
 | RFC 7296 section 2.4                                                                      | Send a Delete for an IKE SA closed while the peer still answers                                                                                                                                                           | None when a Message ID space is spent, a message cannot be built, the peer's fragments of 1 message pass the reassembly limit, a newer IKE SA of the path carries the peer's `INITIAL_CONTACT`, or an earlier request still blocks the attempted Delete when the [wait](limits.md#ike) ends                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | A Delete needs a Message ID and the same encoding, RFC 7383 section 5 drops the connection, section 2.4 lets the recipient of the notice delete the other IKE SAs to the same identity, and a new session, a reload, a `redial`, a stop or the service manager waits behind such a close, see Closing SAs                                                                                                                                                                                                                                                                                                      |
 | RFC 7296 section 2.1                                                                      | A retransmission is bitwise identical to the original request                                                                                                                                                             | A request cut again for a smaller threshold is not                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | RFC 7383 section 2.5.2 has it refragmented, see IKE fragmentation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | RFC 7296 section 2.4                                                                      | Retransmission times increase exponentially                                                                                                                                                                               | Each new cut of a request starts them over, within the 20 sends of a request, a cut a probe sends included                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | RFC 7383 section 2.5.2 has the timers start over. No probe or close sends an unchanged cut early. See [IKE limits](limits.md#ike) for the wait behind a scheduled send.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| RFC 7296 section 2.4                                                                      | Retransmission times increase exponentially                                                                                                                                                                               | A request outstanding when the peer names a new address goes there once at once, for at most 4 new addresses                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | A peer that moved is not at the stored address, and the next send can be 32 seconds away, with the check of the new address waiting behind the request. To be looked at again once a session can have 2 requests outstanding, since the check would not wait then                                                                                                                                                                                                                                                                                                                                              |
 | RFC 7296 sections 2.11 and 2.23                                                           | Answer a request at the address and port it came from                                                                                                                                                                     | A repeat from another address, or from an origin that has not shown it receives there, draws the answer only within the bytes it sent, an `IKE_SA_INIT` answer's `SUPPORTED_AUTH_METHODS` notification aside, and the other addresses draw it at most 20 times an exchange together                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | A replayed request or fragment would aim answers at any address                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| RFC 7383 section 2.5.1                                                                    | Use the path MTU the sender knows for the fragments                                                                                                                                                                       | Never less than 1280 bytes over IPv6 or 576 over IPv4                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | The values the section gives where the path MTU is unknown                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| RFC 7383 section 2.5.1                                                                    | Use the path MTU the sender knows for the fragments                                                                                                                                                                       | No path MTU under 1280 bytes over IPv6 or 576 over IPv4 is taken                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | The values the section gives where the path MTU is unknown                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | RFC 7383 section 5                                                                        | Bound the decrypted content of the fragments held                                                                                                                                                                         | The fragments are bounded as the IKE messages they came in                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | They hold more than their content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | RFC 9593 section 3.1                                                                      | Where the initiator sends IDi or IDr in `IKE_INTERMEDIATE`, return the list of AUTH methods in the response (RECOMMENDED)                                                                                                 | The list goes in the `IKE_SA_INIT` response alone, and an ID in `IKE_INTERMEDIATE` is not read                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | The initiator already holds the list, which is the same for every initiator and always fits that response                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | RFC 7296 section 2.21.3                                                                   | Answer each erroneous request on an authenticated IKE SA with an error                                                                                                                                                    | A replaced IKE SA past its lifetime answers no request                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Section 2.8: an SA past its lifetime is not used                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -285,8 +289,8 @@ A strongSwan peer must therefore set `charon.port_nat_t` to the port the trust
 document lists for it. Otherwise it moves to port 4500 once it detects the NAT
 the mismatch reports, and nothing listens there. This profile remains usable
 when a NAT changes the observed source port: replies follow the observed source,
-and a fresh authenticated IKE request, or the authenticated answer to this
-node's own request, can update the stored peer endpoint. It is deliberately not
+and the stored peer endpoint follows it once the peer answered
+[a check](#the-check-of-a-new-address) there. It is deliberately not
 interoperable with an otherwise generic peer expecting standard RFC 7296 port
 selection or raw ESP.
 
@@ -305,9 +309,11 @@ on the request, as [`ranet3 debug nat`](../development/debug.md#commands) does.
 [RFC 7296 section 3.12](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.12)
 says, "Writers of documents who wish to extend this protocol MUST define a
 Vendor ID payload to announce the ability to implement the extension in the
-document." The Vendor ID holds the 23 ASCII octets `ranet3.com seen address`.
-Each end puts it in its `IKE_AUTH` message, the initiator in its request and the
-responder in the answer that sets up the session, only where both ends sent
+document." The Vendor ID holds the 23 ASCII octets `ranet3.com peer address`. It
+announces 2 abilities: to answer this question, and to copy the `COOKIE2` of
+[the check of a new address](#the-check-of-a-new-address). Each end puts it in
+its `IKE_AUTH` message, the initiator in its request and the responder in the
+answer that sets up the session, only where both ends sent
 `IKEV2_FRAGMENTATION_SUPPORTED` in `IKE_SA_INIT`
 ([RFC 7383 section 2.3](https://www.rfc-editor.org/rfc/rfc7383.html#section-2.3)).
 An `IKE_AUTH` message exchanged without negotiated fragmentation thereby carries
@@ -320,13 +326,13 @@ space for the 4-octet header and 23 octets of data reduces the alias allowance
 by 27 octets. On upgrade, RANet3 can refuse to start or reload if a previously
 valid configuration exceeds the new limit. See the
 [upgrade rule for `auth.aliases`](../configuration-reference.md#authaliases). A
-peer that does not negotiate fragmentation is never asked, so the ability needs
-IKE fragmentation at both ends. A node that dials always offers it, sending
-`IKEV2_FRAGMENTATION_SUPPORTED` in its `IKE_SA_INIT` request, and no setting
-turns the offer off. A node that answers accepts it, returning the notification,
-exactly where the request offered it. A session asks only where both ends sent
-the Vendor ID, and a Vendor ID it does not know is ignored, as section 3.12
-asks.
+peer that does not negotiate fragmentation is never asked and gets no `COOKIE2`,
+so both abilities need IKE fragmentation at both ends. A node that dials always
+offers it, sending `IKEV2_FRAGMENTATION_SUPPORTED` in its `IKE_SA_INIT` request,
+and no setting turns the offer off. A node that answers accepts it, returning
+the notification, exactly where the request offered it. A session asks only
+where both ends sent the Vendor ID, and a Vendor ID it does not know is ignored,
+as section 3.12 asks.
 
 The question is an `INFORMATIONAL` request on the session's IKE SA holding a
 `SEEN_ADDRESS` status notification with no SPI and no data. Its type, 49152, is
@@ -351,8 +357,8 @@ and a mismatch sets it to `behind`. This tells the asking end only whether it is
 behind a NAT. If the session accepts an observation without a local address, it
 still updates `seen` and emits `ike.seen`. It replaces any previous `NAT` result
 with `unknown`. The reported address neither moves an endpoint nor starts a
-session. The source of the authenticated packet carrying the answer can move the
-peer endpoint under the [usual rules](#endpoint-updates).
+session. Nor does the source of the answer move the session to another address
+of the peer's, as [endpoint updates](#endpoint-updates) gives.
 
 The question also checks liveness. [The IKE limits](limits.md#ike) give the
 interval between questions and say when the session holds a question back. Under
@@ -367,19 +373,34 @@ trigger another question. Run `ranet3 debug nat` to ask again.
 
 ## Endpoint updates
 
-A session in `Run` moves the stored peer endpoint to the address and port of an
-IKE message whose integrity protection validates and that is new, unless it came
-on a replaced IKE SA kept past this end's Delete or is a request on a replaced
-IKE SA that kept an answer for the peer's resends and arrived 2 minutes or more
-after this end replaced that SA, as [Rekeying](#rekeying) gives. A new message
-is a request at the Message ID the session expects next, or the answer to the
-one request this node has outstanding, which the answer then settles. A
-fragmented message moves it once whole, to where the fragment that completed it
-came from. A replayed request, an answer that matches no outstanding request and
-a message that does not validate move nothing. In the handshake, the responder
-moves to where the `IKE_AUTH` request came from once it validates. The answers
-the initiator reads move nothing, since the IKE SA they set up does not exist
-yet, and a dial sends each of its requests to the endpoint it dials.
+A session in `Run` learns where its peer is from an IKE message whose integrity
+protection validates and that is new, unless it came on a replaced IKE SA kept
+past this end's Delete or is a request on a replaced IKE SA that kept an answer
+for the peer's resends and arrived 2 minutes or more after this end replaced
+that SA, as [Rekeying](#rekeying) gives. A new message is a request at the
+Message ID the session expects next, or the answer to the one request this node
+has outstanding, which the answer then settles. A fragmented message counts once
+whole, from where the fragment that completed it came from. A replayed request,
+an answer that matches no outstanding request and a message that does not
+validate say nothing. What a new message does depends on its source:
+
+- A request from another address, port or IPv6 zone than the stored peer
+  endpoint's names a new address and moves nothing. The session moves once the
+  peer answered [a check](#the-check-of-a-new-address) there.
+- A request or an answer from the stored address, port and zone that reached
+  another address or interface of this node moves the session's own source there
+  at once, where its sends name one, as
+  [moving hosts](../platforms.md#moving-hosts) gives. It sends nothing to a new
+  address of the peer's, so there is nothing to check.
+- An answer from another address to any request but such a check moves nothing
+  and names nothing. A request can go to 2 addresses, and its answer does not
+  say which of them it reached. A peer that moved sends a request of its own.
+
+In the handshake, the responder moves to where the `IKE_AUTH` request came from
+once it validates, with no check. The answers the initiator reads move nothing,
+since the IKE SA they set up does not exist yet, and a dial sends each of its
+requests to the endpoint it dials.
+
 [RFC 7296 section 2.23](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.23)
 asks a host that is not behind a NAT to follow "a packet whose integrity
 protection validates", which takes in ESP packets as well, and says "A host
@@ -387,26 +408,23 @@ behind a NAT SHOULD NOT do this type of dynamic address update if a validated
 packet has different port and/or address values because it opens a possible DoS
 attack (such as allowing an attacker to break the connection with a single
 packet)." A node departs from both. An ESP packet from a new address moves
-nothing, but following validated ESP packets is scheduled. In `Run`, the IKE
-messages the first paragraph names move the endpoint of a session the peer
-opened whether or not the node is behind a NAT, so a server behind a forwarding
-router keeps a peer that changes networks. The dialing end follows only while it
-knows it is not behind a NAT (`none`). With `behind` or `unknown`, it keeps the
-peer endpoint and answers each request at its source. A later
-[accepted observation](#the-address-a-peer-sees) that sets `NAT` to `none` lets
-the dialing end follow subsequent messages. The dialing end decides whether to
-follow the answer's source before accepting any observation it carries. Incoming
-authenticated ESP traffic can keep the session alive even if a request on the
-current IKE SA, such as a liveness check or a rekey, goes unanswered. If the
-session times out under [the IKE limits](limits.md#ike), the node dials again.
-If a Delete for an IKE SA replaced by a rekey goes unanswered, only that
-exchange ends. The session continues over the new IKE SA. See
-[rekeying](#rekeying) for how long the old one stays. In `IKE_SA_INIT`, each end
-first checks whether it is behind a NAT, as described in
-[NAT traversal and ports](#nat-traversal-and-ports). Without the peer's
-`NAT_DETECTION_DESTINATION_IP` or a local address for the comparison, `NAT` is
-`unknown` and the dialing end keeps its peer endpoint. A change to the host's
-default or one of its addresses, as described in
+nothing, but following validated ESP packets is scheduled. In `Run`, a session
+the peer opened follows whether or not the node is behind a NAT, so a server
+behind a forwarding router keeps a peer that changes networks. The dialing end
+follows only while it knows it is not behind a NAT (`none`). With `behind` or
+`unknown`, it keeps the peer endpoint, checks no new address and answers each
+request at its source. A later [accepted observation](#the-address-a-peer-sees)
+that sets `NAT` to `none` lets the dialing end follow subsequent messages.
+Incoming authenticated ESP traffic can keep the session alive even if a request
+on the current IKE SA, such as a rekey, goes unanswered. If the session times
+out under [the IKE limits](limits.md#ike), the node dials again. If a Delete for
+an IKE SA replaced by a rekey goes unanswered, only that exchange ends. The
+session continues over the new IKE SA. See [rekeying](#rekeying) for how long
+the old one stays. In `IKE_SA_INIT`, each end first checks whether it is behind
+a NAT, as described in [NAT traversal and ports](#nat-traversal-and-ports).
+Without the peer's `NAT_DETECTION_DESTINATION_IP` or a local address for the
+comparison, `NAT` is `unknown` and the dialing end keeps its peer endpoint. A
+change to the host's default or one of its addresses, as described in
 [moving hosts](../platforms.md#moving-hosts), resets `NAT` to `unknown` for
 every session. The dialing end can follow again only after an
 [accepted observation](#the-address-a-peer-sees) sets `NAT` to `none`. If the
@@ -414,17 +432,148 @@ peer did not announce support for the question, the dialing end keeps its peer
 endpoint for the rest of the session. The session view's `NAT` column shows the
 result for this node in each session.
 
-If the session can follow, someone who captures a request or an answer and
-resends it from another address before the original arrives can move the
-session's sends to that address, and the original then moves nothing. The peer's
-next fresh request among the IKE messages the first paragraph names moves them
-back if it arrives before a copy of it resent the same way. When that request
-goes is the peer's own choice, with [the IKE limits](limits.md#ike) giving a
-RANet3 peer's times. Where such a copy arrives first, the sends go to the copy's
-address instead, so they stay off the peer's address for as long as a copy of
-each fresh request and answer the peer sends arrives before it. In `Run`, an end
-that follows under the rules above can learn the peer's new endpoint from one of
-the IKE messages the first paragraph names.
+### The check of a new address
+
+RFC 7296 section 2.23 also says a host that follows "SHOULD send all packets
+(including retransmission packets) to the IP address and port in the validated
+packet". Someone who copies a request of the peer's and gets it here ahead of
+the peer's own sends such a packet, from any address. So a node departs from
+that rule too. ESP, and Babel inside it, keeps the stored address until the peer
+answered a check at the new one. The path MTU search and the sockets connected
+to the peer keep it as long. ESP that arrives is taken from any address, and
+each answer goes to its request's source. The check is the one
+[RFC 4555 section 3.7](https://www.rfc-editor.org/rfc/rfc4555.html#section-3.7)
+gives for MOBIKE, where "By default, the return routability check SHOULD be done
+before updating the IPsec SAs". RANet3 takes nothing else from MOBIKE and does
+not announce it.
+
+The check is an `INFORMATIONAL` request on the current IKE SA. It goes to the
+new address alone, at 0 and 2 seconds, and its answer from there moves
+everything the session sends. Which address of this node the answer reaches does
+not matter. Toward a peer that sent the [Vendor ID](#the-address-a-peer-sees),
+the request holds a `COOKIE2` notification
+([RFC 4555 section 4.2.5](https://www.rfc-editor.org/rfc/rfc4555.html#section-4.2.5))
+with 16 octets drawn at random for it, which the peer copies into its answer.
+Toward any other peer it is empty, as a liveness check is.
+
+A session checks 1 address at a time, and the peer's newest request on the
+current IKE SA wins. A request on an IKE SA that a rekey replaced has no order
+against those, so it names an address only where none waits, and drops none. An
+address that waits is also dropped by an answer from the stored address to any
+request but a check, since the peer is still there.
+
+A check can move the session until the first of these:
+
+- its third send, due 6 seconds after the first
+- a fresh request on the current IKE SA from yet another address, which is
+  checked next
+- a fresh request on the current IKE SA from the stored address, which leaves no
+  address to check
+- a change of the host's default or one of its addresses, or, at a dialing end,
+  a `NAT` that is no longer `none`, which leaves none either
+- a rekey of the peer's that replaces the check's IKE SA, after which the
+  address is checked on the new one
+
+From then on the check goes on as any liveness check does. Its sends go to the
+stored address and, where a new address waits for a check, to that one as well.
+An answer from either ends it and moves nothing. With no answer at all, its IKE
+SA is deemed failed. Another check goes only after a fresh request that came
+once the last check could no longer move the session.
+
+The answer to a check is judged in this order:
+
+1. One that does not decode, or that holds `INVALID_SYNTAX`, ends the IKE SA, as
+   it does for any request.
+2. A `COOKIE2` with other data than the one sent, or with an SPI, closes the IKE
+   SA. RFC 4555 section 3.7 says "If the values do not match, the IKE_SA MUST be
+   closed."
+3. Any other error, one RANet3 does not know included, ends the check, which
+   moves nothing.
+4. An answer without the `COOKIE2` that was sent closes the IKE SA too. That is
+   a rule of this check, not of the RFC.
+5. While the check can move the session, an answer from another address than the
+   check's is dropped. It does not count as hearing the peer, and the check
+   stays outstanding.
+
+Where the check's IKE SA is the current one, closing it sends a Delete and ends
+the session. A replaced one ends alone.
+
+After an answer that holds `TEMPORARY_FAILURE`, whatever else in it ends the
+check or its IKE SA, the next check waits as long as [limits](limits.md#ike)
+gives, whatever address or IKE SA it would go to.
+[RFC 7296 section 2.25](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.25)
+says an end that receives it "MUST NOT immediately retry the operation".
+
+A session has 1 request outstanding, so a check waits behind another request.
+The peer still has to get that request. It goes to the new address once at once,
+which neither counts as one of its sends nor moves its schedule, and from then
+on each of its sends goes to both addresses. So do the sends of a request that
+starts while an address waits. One too large for a narrower path to the new
+address passes it once 2 of its scheduled sends under 1 cut went unanswered,
+since the next is cut for the smaller floor of the 2 addresses, as
+[IKE fragmentation](#ike-fragmentation) gives. A check waits, too:
+
+- while the session holds its liveness checks back, as
+  [`debug probe`](../development/debug.md#commands) lists
+- while a rekey of this node's is under way
+- after a rekey of the peer's, until the peer shows that it has the new IKE SA,
+  by its Delete of the replaced one or by any message on the new one. With a
+  peer that sends neither, that is as long as the replaced IKE SA keeps its
+  answer, about 9 minutes
+- for 1 queued request, where the last check moved nothing
+
+The check has these costs:
+
+- A move takes 1 round trip more than following at once would, or 2 behind
+  another request.
+- 1 copy of the request outstanding goes to a new address at once. Where that
+  copy or its answer is lost, the peer gets the request at its next scheduled
+  send, up to 32 seconds later, and the check waits as long.
+- Where both sends that can move the session are lost, or their answers are, the
+  move waits for the peer's next fresh request. When that goes is the peer's own
+  choice.
+- A peer whose answer to the first send always comes after the third has gone
+  out is never followed, though both ends show a live session. The session has
+  to be dialed again.
+- Where a dialing end's `NAT` changes from `none` during a check, the session
+  stays on the stored address. If the peer has left that address, the session
+  ends after about 1 minute and the node dials again.
+- A request someone copied costs the session nothing but a check, which the peer
+  answers at the stored address. Only the sends from the third on reach that
+  address, 4 of them where the node heard the peer after the fifth send, which
+  the sixth [needs](limits.md#ike), and 3 otherwise. Where 10 percent of the
+  packets are lost each way, all 4 fail about once in 770 checks, against once
+  in 21,000 for the 6 sends of a liveness check, and all 3 about once in 146,
+  against once in 4,000 for 5 sends. An idle peer sends a request about every 10
+  seconds, which the node hears after the fifth send, so copying every one of
+  them ends such a session about every 2 hours.
+
+A node copies each `COOKIE2` of an `INFORMATIONAL` request into its answer,
+whether or not the peer sent the Vendor ID. It copies the data and sends the
+Protocol ID and SPI Size as zero, as RFC 4555 section 4.2.5 sets both. It passes
+over a `COOKIE2` that has an SPI or whose data is not "between 8 and 64 octets
+in length", as it does any status notification it does not know. Only the answer
+to a Delete of the IKE SA holds no copy, since
+[RFC 7296 section 1.4.1](https://www.rfc-editor.org/rfc/rfc7296.html#section-1.4.1)
+has it empty.
+
+### What the check does not stop
+
+- A hostile peer that sent no Vendor ID can answer an empty check without
+  receiving it. Only a `COOKIE2` shows that the answer's sender read the check.
+- A hostile peer can send its `IKE_AUTH` request from a forged address, which
+  the responder takes without a check.
+- Someone who passes the check to the peer and the answer back is on the path,
+  as a NAT is.
+- Someone can move a peer that follows without a check of its own. One copy of
+  the peer's request that gets here first draws a check the peer has not seen.
+  Passed on from an address of the copier's, that check moves the peer's sends
+  there, where a peer that checks would ask first. The peer's data is then lost
+  until this node's next fresh request, about 10 to 20 seconds later, or until
+  the next rekey where the copier passes the data on.
+- Someone whose copy of each fresh request of a peer that moved gets here first
+  keeps this node from learning the peer's address for as long. Where the copies
+  come from the stored address, no check starts.
 
 ## Answer addresses
 
@@ -953,11 +1102,11 @@ in these places.
 
 [Section 2.5.1](https://www.rfc-editor.org/rfc/rfc7383.html#section-2.5.1) says
 "If the sender has information about the PMTU size, it SHOULD use it." A node
-reads the path MTU the host holds at each send, but never cuts for less than
-1280 bytes over IPv6 or 576 over IPv4, the values the same section recommends
-where the path MTU is unknown, though the host knows a smaller one. IPv6 carries
-1280 on every link, and the section says of 576 that "the value is large enough
-for the presented solution and small enough to avoid IP fragmentation in most
+reads the path MTU the host holds at each send, but takes none under 1280 bytes
+over IPv6 or 576 over IPv4, the values the same section recommends where the
+path MTU is unknown, though the host knows a smaller one. IPv6 carries 1280 on
+every link, and the section says of 576 that "the value is large enough for the
+presented solution and small enough to avoid IP fragmentation in most
 situations".
 
 [Section 5](https://www.rfc-editor.org/rfc/rfc7383.html#section-5) recommends
@@ -973,15 +1122,19 @@ and macOS RANet3 tries 2: the path MTU the host holds, read again at each send,
 and the family's floor once the schedule's sends under a larger threshold went
 unanswered twice, taken at the next send, the schedule's or a probe's, as
 [paths under 1280 bytes](limits.md#paths-under-1280-bytes) gives. Where the
-host's path MTU cannot be read, only the floor is tried. Each exchange starts
-from the path MTU the host reads, so a step carries nothing to the session's
-later exchanges, though the section has "In subsequent exchanges, the node
-should start with the current value of the fragmentation threshold", a sentence
-without a BCP 14 keyword. A later exchange on a path narrower than the host
-reads, whose hop drops larger datagrams and sends no ICMP message, steps down
-again after the same 2 unanswered sends. Each new cut is the original message
-cut again, with a larger Total Fragments, as the section asks, so a
-retransmission after it is not bitwise identical to the first send, which
+host's path MTU cannot be read, only the floor is tried. While a new address of
+the peer's [waits for a check](#the-check-of-a-new-address), a request goes to 2
+addresses, and the floor it steps to is the smaller one of the 2: 576 bytes
+where either is IPv4. A request that was at the IPv6 floor as the peer moved to
+IPv4 thereby steps once more. Each exchange starts from the path MTU the host
+reads, so a step carries nothing to the session's later exchanges, though the
+section has "In subsequent exchanges, the node should start with the current
+value of the fragmentation threshold", a sentence without a BCP 14 keyword. A
+later exchange on a path narrower than the host reads, whose hop drops larger
+datagrams and sends no ICMP message, steps down again after the same 2
+unanswered sends. Each new cut is the original message cut again, with a larger
+Total Fragments, as the section asks, so a retransmission after it is not
+bitwise identical to the first send, which
 [RFC 7296 section 2.1](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.1)
 requires. Each new cut also starts the retransmission waits over, as section
 2.5.2 requires ("the timers will start over"), where
@@ -997,18 +1150,20 @@ times, in the table at the top of this page, gives the reason.
 A responder takes section 2.5.1's "may use the maximum size of the received IKE
 Fragment message IP datagrams as a threshold when constructing a fragmented
 response", for the first answer to a request in fragments and for a kept answer
-a repeat draws again, never under the floor, with Total Fragments grown as
-section 2.5.2 asks. A repeat whole carries no size and leaves the answer as it
-stands, unless the path MTU the host reads fell below the threshold the answer
-was cut under, and the answer is then cut again for it with Total Fragments
-grown. An answer cut for a wider path to a request that came whole thus never
-shrinks for a repeat whole while that reading holds, and where a hop narrower
-than the path the host reads drops its datagrams and sends no ICMP message, the
-exchange runs to its budget. That stays because an answer no larger than a
-request that came whole goes in datagrams no larger than that request, which the
-hop carried, and with ML-KEM the request is at least as large as the answer in
-every exchange RANet3 runs. Elsewhere an answer passes its request by a few
-octets at most.
+a repeat draws again, with Total Fragments grown as section 2.5.2 asks. It never
+goes under the floor, which for an answer of a running session is the smaller
+one of the stored address and the address the answer goes to, so a peer that
+moved from IPv6 to IPv4 gets it within 576 bytes where its own fragments keep to
+that. A repeat whole carries no size and leaves the answer as it stands, unless
+the path MTU the host reads fell below the threshold the answer was cut under,
+and the answer is then cut again for it with Total Fragments grown. An answer
+cut for a wider path to a request that came whole thus never shrinks for a
+repeat whole while that reading holds, and where a hop narrower than the path
+the host reads drops its datagrams and sends no ICMP message, the exchange runs
+to its budget. That stays because an answer no larger than a request that came
+whole goes in datagrams no larger than that request, which the hop carried, and
+with ML-KEM the request is at least as large as the answer in every exchange
+RANet3 runs. Elsewhere an answer passes its request by a few octets at most.
 
 [RFC 7296 section 2.11](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.11)
 says an implementation "MUST respond to the address and port from which the
