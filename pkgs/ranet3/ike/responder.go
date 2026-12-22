@@ -960,6 +960,7 @@ func (s *Session) repeatAnswer(ctx *ikeContext, raw []byte, m *Message, source t
 		}
 		fit = message.largest
 	}
+	a.response.to = source.AddrPort()
 	threshold, size := s.cutFor(a.response, fit)
 	if datagrams, octets := a.response.carried(size); !a.draw(from, s.moved(source), source, datagrams, octets) {
 		return false, nil
