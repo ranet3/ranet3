@@ -5,7 +5,7 @@
 title: "Testing"
 description: "The unit and property tests, the fuzz targets, the root-only tests, the Nix checks and CI, the VM tests and the benchmarks."
 created: 2026-08-17
-updated: 2026-12-22
+updated: 2026-12-23
 order: 20
 ---
 
@@ -849,11 +849,15 @@ The default `--case tcp` compares cubic throughput outbound, inbound and in both
 directions. Each TCP arm reports the increase in `peer_send_dropped` at each
 end. An increase in `peer_send_failed` or `tun_reads_truncated` fails the arm,
 as does an ESP packet that a daemon drops on receipt, and a direction through
-the tunnel that delivers nothing, that iperf3 gives up or that does not end in
-time. An iperf3 server that has exited makes the run invalid. The extra BBR pair
-reports rates and any arm failures separately. A failed arm still reports its
-drops, and in the BBR pair the rates it recorded before. Only the cubic
-rotations decide the result. Make BBR available before starting.
+the tunnel that delivers nothing one way, that does not end in time or where
+iperf3 finds no way to the server. So does a daemon that leaves a request for
+its metrics or goroutines without an answer for 10 seconds, or one for a profile
+for 10 seconds longer than the profile covers. The run is invalid when the
+iperf3 client ends in any other way, when its server has exited and when the
+plain direction fails or delivers nothing one way. The extra BBR pair reports
+rates and any arm failures separately. A failed arm still reports its drops if
+it came to its last counters, and in the BBR pair the rates it recorded before.
+Only the cubic rotations decide the result. Make BBR available before starting.
 
 For packet cases, build `./internal/packetbench` in the Go module and pass its
 path with `--packets`. Use `--rate` in packets per second and `--duration` in
@@ -882,60 +886,80 @@ after its due time, even past the window's end. The offered rate counts
 successful writes by packet over the agreed duration. The sender separately
 records how many packets it started within the window, how many it left unsent
 and its largest lag. Fixed points and plain controls require every scheduled
-packet within the lag bound. A shortfall makes them inconclusive. The card and
-the load's sockets also count packets of others, so their drops decide nothing
-there while every packet arrives. The load asks for socket buffers of 8 MiB,
-which `net.core.rmem_max` and `net.core.wmem_max` can cut without notice.
+packet within the lag bound. A shortfall makes them inconclusive. Except in
+`rekey`, a packet lost at a fixed point fails the arm, whoever dropped it. A
+count of TUN frames that does not match the writes and pings of the point leaves
+it open if nothing else fails it. The card and the load's sockets also count
+packets of others, so their drops decide nothing there while every packet
+arrives. The load asks for socket buffers of 8 MiB, which `net.core.rmem_max`
+and `net.core.wmem_max` can cut without notice.
 
 An arm fails when the tunnel delivers nothing although the sender kept to the
-lag bound, at overload and in the search too. Only where drops of the card or of
-the load's sockets can explain the whole loss there, with up to 128 packets for
-each, it stays open. An arm also fails when no ping or fewer than two status
-requests are answered during a fixed point, or when a daemon leaves a control
-request without an answer for 10 seconds. If the pings or status requests start
-with less than half a second of the trial left, the run is invalid.
+lag bound, at overload and in the search too. Only where drops outside the
+daemons can explain the whole loss there, with up to 128 packets for each, it
+stays open. Those of the client's card on sending count for that, those of the
+peer's card on receipt and those of the receiving sockets, but no drop on the
+way back. Both ends of a virtual link count the same drops, so the larger count
+stands for both cards. On a physical pair it is their sum. An arm also fails
+when no ping or fewer than two status requests are answered during a fixed
+point, or when a daemon leaves a control request without an answer for 10
+seconds. If the pings or status requests start with less than half a second of
+the trial left, the run is invalid. It is invalid too when a write of the sender
+fails, even where the daemon took its route or its device away, a fault that
+fails a TCP arm.
 
 At overload only, a partial schedule can qualify. A sender that falls behind
 goes on without a pause until the window ends and leaves the rest unsent.
 Waiting until a write is due is no lag. Lag counts from the due time, or from
 the sender's last write if that came later, and at the end of the window always
-from the last write. More than 10 ms makes the point inconclusive. The achieved
-offered rate must exceed the delivered rate, with loss and a corresponding
-discard on the daemon path. Card or load socket drops invalidate the point.
-
-A plain control must then deliver as many packets as the tunnel delivered, over
-the same duration and without loss or a shortfall. Otherwise the sweep ends
-in 3. The control backs one claim: the generator, the link and the receiver
-carry at least that much, so they do not set the tunnel's delivery rate, and the
-loss counted on the daemon path is the tunnel's. It does not show that the plain
-path carries every packet the sender wrote into the tunnel, since a sender can
-write faster into a tunnel that drops than into the plain path. So the rate
-offered at overload and the share lost there are no result, only the rate
-delivered.
+from the last write. The report gives the rate delivered there as
+`overload_delivered_pps`, and it gets no verdict. Nothing shows whether the
+tunnel, the generator or the receiver set that rate, and it includes what
+arrives in the drain after the window. More than 10 ms of lag leaves the point
+without a value. The sweep goes on, and the comparison counts the arms without
+one under `not_measured`.
 
 A sweep steps down after a search or confirmation point with excessive lag or
 unsent packets. It retains the loss and drop counts for that point. Only loss or
 drops with all packets sent within the lag bound establish the upper end of a
-capacity bracket. A bracket limited by the generator ends in 3 and reports the
-last passing rate when there was one. Repeated packets alone cannot establish
-capacity. No rate below 1000 is tried. A sweep that still has no rate with three
-passing confirmations after ten steps down ends in 3.
+capacity bracket. A loss that drops outside the daemons can explain, by the rule
+above, does not, unless a daemon dropped packets there too. A bracket limited by
+the generator or by such a loss ends in 3 and reports the last passing rate when
+there was one. Repeated packets alone cannot establish capacity. No rate below
+1000 is tried. A sweep that still has no rate with three passing confirmations
+after ten steps down ends in 3. So does a tunnel that still delivers something
+after the overload point but loses packets at every rate. Its reason is
+`no passing rate`, and it can be a fault of the candidate.
 
 A neighbor timeout, neighbor loss or ended session makes a packet trial or a TCP
-arm disturbed and ends the measurement in 3, on a physical pair too. The same
-holds for a plain link that does not come up. A daemon that exits or restarts
-fails its arm, also where that disturbed the trial first. On a physical pair,
-settings found changed in the snapshots make the run invalid even then, if both
-ends returned one. An end whose snapshot fails counts as an exit if its daemon
-is gone or restarted, and the settings of the other end are not checked. If both
-daemons still run, the run is invalid, unless one of them left a control request
-unanswered.
+arm disturbed and ends the measurement in 3, on a physical pair too. In the
+namespaces the same holds for a plain link that does not come up. On a physical
+pair a link that is down while the candidate is selected fails its arm.
+
+Only a known fault of the candidate fails its arm. An error that the harness
+does not know makes the run invalid, and a count that does not add up leaves it
+open. Neither passes, so repeat the run. After a failure the harness looks at
+the daemons once more, and at the end of each arm it asks whether both still
+run. If that shows several causes, the first of these decides, in the run and in
+its replay: a daemon that has exited or restarted (1), an invalid run (2), a
+disturbance (3), a failure that nothing explains (1). On a physical pair a
+snapshot that does not come makes the run invalid too, unless a daemon is gone
+or left a control request unanswered. A machine that stalls for 10 seconds and
+an iperf3 process that a signal stops until the time is over look like a fault
+of the candidate and fail its arm. In `updates` and `shuffled-updates` a stall
+of half a second is enough, in `rekey` one of half the trial.
+
+In `updates` and `shuffled-updates` a route changes every half second. The arm
+fails when a change is still missing half a second after the reload. A change
+that is there but was seen only after its slot, because the harness wrote the
+configuration or looked late, leaves the arm open.
 
 Each role reports UDP receive and send buffer errors for diagnosis. Other
 receive errors exclude receive buffer overflows already counted in `InErrors`.
 These counters do not decide the result. A sender buffer error alongside a
-shortfall can indicate back-pressure. TCP drop counts and the available BBR
-results are reported even when a cubic arm fails.
+shortfall can indicate back-pressure. The drop counts of a TCP arm that came to
+its last counters and the available BBR results are reported even when a cubic
+arm fails.
 
 The receiver counts unique packets, including late arrivals during the drain,
 and reports the in-window rate separately. A flow's longest gap includes silence
@@ -968,11 +992,12 @@ report diagnostic floors without selecting primaries, running candidate arms or
 issuing a comparison verdict. The rate alone never selects this mode.
 
 - TCP starts with the three cubic directions.
-- `sweep` starts with confirmed lossless rate, receiver CPU per delivered packet
-  at fixed load and overload delivery rate.
+- `sweep` starts with confirmed lossless rate and receiver CPU per delivered
+  packet at fixed load.
 - `rekey` starts with rekey time, longest flow gap and receiver CPU per
   delivered packet. It also reports loss and the change in each drop counter for
-  each arm, even when revisions export different causes.
+  each arm, even when revisions export different causes. A 0 says nothing about
+  packets lost there.
 - Other packet cases start with receiver CPU per delivered packet at both sizes
   and the median client status request time.
 

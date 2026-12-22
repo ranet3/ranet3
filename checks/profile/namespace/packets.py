@@ -21,7 +21,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from results import DROPS, EVENTS, Failure, check_disturbed, digest, require, sources, suite
+from results import DROPS, EVENTS, Failure, check_disturbed, decide, digest, require, sources, suite
 
 
 def peer_pid(conn):
@@ -100,9 +100,10 @@ def metrics(text):
                 label = key.split('cause="' if 'cause="' in key else 'reason="')[1].split('"')[0]
                 counters[f"{name}.{label}"] = counters.get(f"{name}.{label}", 0) + int(value)
             counters[name] = counters.get(name, 0) + float(value)
+    alone = not re.search(r"^ranet3_babel_neighbor_up\b", text, re.M)
     for name in DROPS + ("esp_inbound_packets",):
         # A session that ended took its neighbor and the series of its sender along.
-        if name.startswith("peer_send_") and f"# TYPE ranet3_{name}_total counter" in text:
+        if alone and name.startswith("peer_send_") and f"# TYPE ranet3_{name}_total counter" in text:
             counters.setdefault(name + "_total", 0)
         require(name + "_total" in counters, f"missing {name}")
     return counters
@@ -160,6 +161,17 @@ def cpu_ns(pid):
     return time.clock_gettime_ns((~pid << 3) | 2)
 
 
+def steady(read):
+    # The kernel counts its own multicast packet when it sends it and the frame when the daemon reads it. Two readings that
+    # agree hold both or neither, unless the daemon stands still.
+    now = None
+    for _ in range(10):
+        last, now = now, read()
+        if now == last:
+            break
+    return now
+
+
 def snapshot(run, card, tun=None, control_path=None, pid=None):
     counters = {}
     data = {"counters": counters}
@@ -167,7 +179,15 @@ def snapshot(run, card, tun=None, control_path=None, pid=None):
     for kind, dev in [("card", name) for name in cards] + [("tun", tun)]:
         if not dev:
             continue
-        interface = json.loads(run(["ip", "-j", "-s", "-s", "link", "show", "dev", dev]))[0]
+        show = ["ip", "-j", "-s", "-s", "link", "show", "dev", dev]
+        if kind == "tun":
+            text, sent = steady(lambda: (run(show), run(["cat", f"/proc/net/dev_snmp6/{tun}"])))
+            ipv6 = dict(line.split() for line in sent.splitlines())
+            counters["tun.multicast"] = int(ipv6["Ip6OutMcastPkts"])
+            counters["tun.fragments"] = int(ipv6["Ip6FragCreates"])
+        else:
+            text = run(show)
+        interface = json.loads(text)[0]
         link = interface["stats64"]
         if kind == "card":
             counters["card.rx.missed"] = counters.get("card.rx.missed", 0) + link["rx"]["missed_errors"]
@@ -178,9 +198,11 @@ def snapshot(run, card, tun=None, control_path=None, pid=None):
                 key = f"{kind}.{direction}.{field}"
                 counters[key] = counters.get(key, 0) + link[direction][field]
         queues = json.loads(run(["tc", "-j", "-s", "qdisc", "show", "dev", dev]))
-        key = kind + ".queue.dropped"
         # A multiqueue root counts the drops of its children again.
-        counters[key] = counters.get(key, 0) + sum(q["drops"] for q in queues if q.get("root") or q["kind"] in ("clsact", "ingress"))
+        roots = [q["drops"] for q in queues if q.get("root")]
+        arriving = [q["drops"] for q in queues if q["kind"] in ("clsact", "ingress")]
+        for key, drops in ((kind + ".queue.dropped", roots), (kind + ".ingress.dropped", arriving)):
+            counters[key] = counters.get(key, 0) + sum(drops)
     snmp = [line.split()[1:] for line in run(["cat", "/proc/net/snmp"]).splitlines() if line.startswith("Udp:")]
     udp = dict(zip(*snmp, strict=True))
     udp6 = dict(line.split() for line in run(["cat", "/proc/net/snmp6"]).splitlines())
@@ -192,9 +214,6 @@ def snapshot(run, card, tun=None, control_path=None, pid=None):
         status, _ = control(control_path, "status", pid=pid)
         require(status["tun"] == tun and status["mtu"] == data["mtu"], "different tunnel settings")
         counters.update(metrics(text) | state.pop("counters"))
-        ipv6 = dict(line.split() for line in run(["cat", f"/proc/net/dev_snmp6/{tun}"]).splitlines())
-        counters["tun.multicast"] = int(ipv6["Ip6OutMcastPkts"])
-        counters["tun.fragments"] = int(ipv6["Ip6FragCreates"])
         data.update(state | settings(run, card, control_path, pid), instance=instance(pid))
         counters["daemon_cpu_ns"] = cpu_ns(pid)
     return data
@@ -274,14 +293,13 @@ def exercise(work, point, pairs, send, receive, observe, loaded):
             point["receiver"] = read_line(sink, 10)
             try:
                 point["loaded"] = probe.result()
-            except Exception:
-                check_disturbed(point["before"], observe())
-                raise
+            except Exception as error:
+                raise decide(error, lambda: check_disturbed(point["before"], observe()))
             point["after"] = observe()
     return point
 
 
-def record(output, work, daemon, measure):
+def record(output, work, daemon, measure, gone):
     with (output / "points.jsonl").open("x") as f:
         def collect(expected):
             require(sources() == work["sources"], "harness changed")
@@ -291,4 +309,6 @@ def record(output, work, daemon, measure):
             print(json.dumps(point, allow_nan=False, default=float), file=f, flush=True)
 
         rates = suite(work, daemon, collect, save)
+    # A daemon can exit after its last answer.
+    require(not gone(), "daemon gone at the end")
     (output / "rates.json").write_text(json.dumps(rates, allow_nan=False, default=float))

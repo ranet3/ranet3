@@ -34,11 +34,29 @@ class Failure(Exception):
 
 
 def outcome(error):
+    """The record of an arm that ends in this error. One that the harness does not know has none and is raised."""
+    if not isinstance(error, (Failure, Inconclusive)):
+        raise error
     return dict(status=1 if isinstance(error, Failure) else 3, reason=str(error))
 
 
+def decide(error, look=None, gone=lambda: None):
+    """The error that an arm ends in, for its run and its replay. A daemon that is gone comes first, then an invalid run or
+    an error that the harness does not know, then a disturbance, and a failure only if the look finds none of them."""
+    if look and isinstance(error, Failure):
+        try:
+            look()
+        except Failure:
+            pass
+        except Exception as found:
+            error = found
+    # A daemon can exit during the look.
+    reason = gone()
+    return Failure(reason) if reason else error
+
+
 def daemon_gone(failure):
-    return failure["status"] == 1 and failure["reason"].endswith((" daemon exited", " daemon restarted"))
+    return failure["reason"].endswith((" daemon exited", " daemon restarted"))
 
 
 def unrecorded(failure, path, first):
@@ -53,13 +71,13 @@ def unrecorded(failure, path, first):
     if path == "rekey":
         return status == 1 and reason in ("child did not change under load", "rekey did not complete")
     if path.endswith("updates"):
+        if reason == "route change seen after its slot":
+            return status == 3
         return status == 1 and reason in ("route change missed its slot", "reload did not complete")
     return False
 
 
 def record_failure(path, error):
-    if not isinstance(error, (Failure, Inconclusive)):
-        raise error
     record = outcome(error)
     (path / "failure.json").write_text(json.dumps(record))
     return record["status"]
@@ -142,11 +160,17 @@ def workload(args, platform="namespace"):
                 sources=sources(), gro=args.gro, pairs=64 if args.case in DIVERSE else 1)
 
 
+def tcp_rates(direction, report):
+    """The rate of each way. The sum would hide a silent way behind a faster one."""
+    ways = ("sum_received", "sum_received_bidir_reverse") if direction.endswith("bidir") else ("sum_received",)
+    return [report["end"][way]["bits_per_second"] for way in ways]
+
+
 def primary(case):
     if case == "tcp":
         return ["outbound", "inbound", "bidir"]
     if case == "sweep":
-        return ["64/1/lossless_pps", "64/1/peer_ns", "64/1/overload_pps"]
+        return ["64/1/lossless_pps", "64/1/peer_ns"]
     if case == "rekey":
         return ["64/1/rekey_ns", "64/1/gap_ns", "64/1/peer_ns"]
     return ["64/1/peer_ns", "1400/1/peer_ns", "64/1/client_status_p50_ns"]
@@ -156,21 +180,28 @@ def outside_daemon(counter):
     return counter == "socket" or counter.startswith("card.")
 
 
-def lossy(point):
+def dropped_by_daemon(point):
     # The card and the load's sockets also count packets that are not the measurement's.
-    return point["total"]["lost"] or any(not outside_daemon(key) for row in point["drops"].values() for key in row)
+    return any(not outside_daemon(key) for row in point["drops"].values() for key in row)
 
 
-def nothing_delivered(point):
-    total = point["total"]
-    outside = sum(count for row in point["drops"].values() for key, count in row.items() if outside_daemon(key))
-    return not total["unique"] and total["lost"] > MAX_SEGMENTS * outside
+def excused(lost, drops, platform):
+    """Whether drops outside the daemons, on the way from the client to the peer, can account for the whole loss."""
+    client, peer = drops["client"], drops["peer"]
+    sent = sum(client.get("card." + key, 0) for key in ("tx.dropped", "tx.errors", "queue.dropped"))
+    arrived = sum(peer.get("card." + key, 0) for key in ("rx.dropped", "rx.errors", "rx.missed", "ingress.dropped"))
+    # The sending end of a veth pair counts what the receiving one drops too. Two machines drop different packets.
+    link = max(sent, arrived) if platform == "namespace" else sent + arrived
+    return lost <= MAX_SEGMENTS * (link + peer.get("socket", 0))
 
 
 def upper_limit(point):
+    """Why this failed point is no upper limit of the tunnel, or None if it is one."""
     if point["shortfall"]:
         return "generator-limited"
-    return None if lossy(point) else "repeated packets"
+    if dropped_by_daemon(point) or not point["excused"]:
+        return None
+    return "loss outside the daemon" if point["total"]["lost"] else "repeated packets"
 
 
 def search(measure, start):
@@ -259,17 +290,20 @@ def verify_inputs(snap, role, work, daemon):
 
 
 def check_disturbed(*snapshots):
-    before, after = snapshots[0], snapshots[-1]
-    for role, snap in before.items():
-        if any(after[role]["counters"].get(kind, 0) > snap["counters"].get(kind, 0) for kind in EVENTS):
-            raise Inconclusive("disturbed by neighbor or session events")
+    lost = []
     for ends in snapshots:
         for role in sorted(ends.keys() - {"outside"}):
             expected = 2 if role == "transit" else 1
             counts = [ends[role][key] for key in ("sessions", "neighbors")]
             require(all(type(n) is int and 0 <= n <= expected for n in counts), "different topology")
             if min(counts) < expected:
-                raise Inconclusive(f"disturbed, {role} lost a session or neighbor")
+                lost.append(role)
+    before, after = snapshots[0], snapshots[-1]
+    for role, snap in before.items():
+        if any(after[role]["counters"].get(kind, 0) > snap["counters"].get(kind, 0) for kind in EVENTS):
+            raise Inconclusive("disturbed by neighbor or session events")
+    if lost:
+        raise Inconclusive(f"disturbed, {lost[0]} lost a session or neighbor")
 
 
 def drop_counter(name):
@@ -289,12 +323,6 @@ def udp_errors(changes):
             row[family + ".other_receive"] = max(0, counters[family + ".InErrors"] - received)
         errors[role] = row
     return errors
-
-
-def check_overload(point):
-    causes = [key for row in point["drops"].values() for key in row]
-    if not point["total"]["lost"] or not causes or any(map(outside_daemon, causes)):
-        raise Inconclusive("overload did not establish loss on the daemon path")
 
 
 def summarize(point, work, daemon):
@@ -337,7 +365,7 @@ def summarize(point, work, daemon):
         require(point[phase].keys() == roles, "wrong topology")
         for role, snapshot in point[phase].items():
             counters = snapshot["counters"]
-            required = {"card.rx.missed", "card.queue.dropped", "card.tx.dropped", "card.rx.dropped"}
+            required = {"card.rx.missed", "card.queue.dropped", "card.ingress.dropped", "card.tx.dropped", "card.rx.dropped"}
             required.update(f"{family}.{key}" for family in ("udp", "udp6")
                             for key in ("InDatagrams", "OutDatagrams", "RcvbufErrors", "SndbufErrors", "InErrors"))
             if not bare and role != "outside":
@@ -375,7 +403,7 @@ def summarize(point, work, daemon):
     point.update(total=total, unsent=requested - total["sent"], shortfall=shortfall,
                  offered_pps=Fraction(total["sent"], seconds), delivered_pps=Fraction(n, seconds), passed=False,
                  in_window_pps=Fraction(n - total["late"], seconds), drops=drops, events=events, cpu_ns_per_packet=cost,
-                 longest_flow_gap_ns=max(f["gap_ns"] for f in flows))
+                 excused=excused(total["lost"], drops, work["platform"]), longest_flow_gap_ns=max(f["gap_ns"] for f in flows))
     check_disturbed(point["before"], point["after"])
     if path == "forward":
         require(not n or changes["transit"]["forwarded_total"] > 0, "no forwarding observed")
@@ -398,16 +426,8 @@ def summarize(point, work, daemon):
                 loaded["replies"] == len(loaded["reply_ns"]) == len(loaded["rtt_ns"]), "incorrect probe count")
         start = point["start_ns"]
         require(all(start <= t < start + seconds * 10**9 for t in loaded["reply_ns"]), "probe outside traffic")
-        if point["kind"] == "fixed" and not shortfall:
-            # A segmented write reaches the TUN as one frame. Each ping adds one more. The kernel counts a frame as sent
-            # only once the daemon reads it.
-            frames = sum(math.ceil(v / point["segments"]) for v in tx["sent"])
-            offered = left["tun.tx.packets"] + left["tun.tx.dropped"] + left["tun.queue.dropped"]
-            data_frames = offered - left["tun.multicast"] - loaded["probe_sent"]
-            if data_frames != frames or left["tun.fragments"]:
-                raise Failure("sender TUN frame count differs from writes and probes")
-    point["passed"] = not (shortfall or total["repeated"] or lossy(point))
-    if shortfall and point["kind"] not in ("search", "confirm"):
+    point["passed"] = not (shortfall or total["repeated"] or total["lost"] or dropped_by_daemon(point))
+    if shortfall and point["kind"] not in ("search", "confirm", "overload"):
         raise Inconclusive(", ".join(shortfall))
     if path in DIVERSE and coverage != (1 << 64) - 1:
         raise Failure("not every address pair delivered traffic")
@@ -439,6 +459,13 @@ def scores(point, changes):
             require(event["present"] == (index % 2 == 0) and index * 500_000_000 <= event["observed_ns"] <
                     (index + 1) * 500_000_000, "unverified update")
         values["reload_p50_ns"] = statistics.median(e["answer_ns"] for e in updates)
+    # A segmented write reaches the TUN as one frame. Each ping adds one more. The kernel counts a frame as sent only once
+    # the daemon reads it, so a frame can fall outside the trial that wrote it.
+    tun = changes["client"]
+    frames = sum(math.ceil(v / point["segments"]) for v in point["sender"]["sent"])
+    offered = tun["tun.tx.packets"] + tun["tun.tx.dropped"] + tun["tun.queue.dropped"]
+    if offered - tun["tun.multicast"] - loaded["probe_sent"] != frames or tun["tun.fragments"]:
+        raise Inconclusive("sender TUN frame count differs from writes and probes")
     return values
 
 
@@ -452,9 +479,9 @@ def suite(work, daemon, collect, save=None):
             path = "direct" if case == "sweep" else case
             prefix = f"{size}/{segments}/"
 
-            def trial(rate, seconds, kind, route=path, packets=None):
+            def trial(rate, seconds, kind, route=path):
                 expected = dict(path=route, kind=kind, size=size, segments=segments, rate=rate, seconds=seconds,
-                                packets=rate * seconds if packets is None else packets)
+                                packets=rate * seconds)
                 point = collect(expected.copy())
                 require(expected.items() <= point.items(), "wrong trial or order")
                 require(point["run"] not in seen and 0 <= point["run"] < 2**32, "reused run identity")
@@ -466,22 +493,23 @@ def suite(work, daemon, collect, save=None):
                         save(point)
                 if route == "plain" and not point["passed"]:
                     raise Inconclusive("plain path limited the measurement")
-                if not point["shortfall"] and nothing_delivered(point):
-                    raise Failure("nothing delivered")
+                if not point["total"]["unique"] and not point["shortfall"]:
+                    if kind == "fixed" or not point["excused"]:
+                        raise Failure("nothing delivered")
+                    if kind == "overload":
+                        raise Inconclusive("nothing delivered, loss outside the daemon")
                 if kind == "fixed" and route != "rekey" and not point["passed"]:
                     raise Failure("loss or drops at fixed load")
                 values = {}
                 if kind == "overload":
-                    check_overload(point)
-                    # A sender writes faster into a tunnel that drops than into the plain path, which only has to carry
-                    # what the tunnel delivered.
-                    delivered = point["total"]["unique"]
-                    trial(delivered / seconds, seconds, "overload-control", "plain", delivered)
-                    # The probe can lose every reply here.
-                    values = {"overload_pps": point["delivered_pps"], "overload_peer_ns": point["cpu_ns_per_packet"]["peer"]}
+                    # The probe can lose every reply here. Nothing shows whether the tunnel, the generator or the receiver
+                    # sets this rate, so it decides nothing.
+                    values = {"overload_delivered_pps": point["delivered_pps"],
+                              "overload_peer_ns": point["cpu_ns_per_packet"]["peer"]}
+                    if point["shortfall"]:
+                        # A sender that paused measured nothing.
+                        values = dict.fromkeys(values)
                 if kind == "fixed":
-                    if not point["total"]["unique"]:
-                        raise Failure("nothing delivered")
                     values = scores(point, changes)
                 result.update({prefix + key: value for key, value in values.items()})
                 return point

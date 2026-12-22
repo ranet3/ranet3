@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -276,6 +277,10 @@ func TestLoopback(t *testing.T) {
 		t.Skip("each worker needs a CPU")
 	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(workers))
+	cpus, err := senderCPUs(workers)
+	if err != nil {
+		t.Fatal(err)
+	}
 	a := netip.IPv6Loopback()
 	for _, l := range []load{
 		{Packets: 4001, Size: 1400, Segments: maxSegments},
@@ -286,21 +291,25 @@ func TestLoopback(t *testing.T) {
 			receiver, sender := startEnd(t, l.receive), startEnd(t, l.send)
 			// they wait in the first socket until the receiver knows its start
 			inject(t, 0, l.Run+1, length, foreign)
+			before := boundThreads(t)
 			start := time.Now().Add(startDelay).UnixNano()
 			var tx result
 			var rx arrivals
 			if err := errors.Join(receiver.in.Encode(start), sender.in.Encode(start)); err != nil {
 				t.Fatal(err)
 			}
-			cpus := map[int]bool{}
-			for len(cpus) < workers && time.Now().UnixNano() < start {
-				for _, cpu := range boundThreads(t) {
-					cpus[cpu] = true
-				}
+			// each worker is a thread of its own, and all of them are bound at the same time
+			var senders map[int]int
+			for len(senders) < workers && time.Now().UnixNano() < start {
 				time.Sleep(time.Millisecond)
+				senders = boundThreads(t)
+				maps.DeleteFunc(senders, func(id, _ int) bool {
+					_, old := before[id]
+					return old
+				})
 			}
-			if len(cpus) != workers {
-				t.Errorf("%d workers send on CPUs %v", workers, cpus)
+			if got := slices.Sorted(maps.Values(senders)); !slices.Equal(got, cpus) {
+				t.Errorf("threads %v send, want one on each of CPUs %v", senders, cpus)
 			}
 			if err := errors.Join(sender.out.Decode(&tx), <-sender.done,
 				receiver.in.Encode(tx.Sent), receiver.out.Decode(&rx), <-receiver.done); err != nil {

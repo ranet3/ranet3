@@ -161,8 +161,11 @@ class Lab:
             if path == "rekey":
                 def active():
                     sessions, _ = control(self.socket("client"), "sessions")
-                    session, = (s for s in sessions if s["active"])
-                    return [session["local_spi"], session["remote_spi"]]
+                    current = [[s["local_spi"], s["remote_spi"]] for s in sessions if s["active"]]
+                    require(len(current) < 2, "different topology")
+                    if not current:
+                        raise Failure("rekey did not complete")
+                    return current[0]
 
                 old = active()
                 time.sleep(max(0, (start + seconds * 500_000_000 - time.time_ns()) / 1e9))
@@ -187,17 +190,21 @@ class Lab:
             if present:
                 peer["cap"]["route"]["announce"].append(str(self.route))
             self.peer_path.write_text(json.dumps(peer) if present else self.peer_config)
+            asked = time.time_ns()
             _, elapsed = control(self.socket("peer"), "reload", {})
             while True:
                 routes, _ = control(self.socket("client"), "routes")
                 seen = any(r["destination"] == str(self.route) and r["metric"] < 65535 for r in routes)
                 now = time.time_ns()
-                if now >= due + 500_000_000:
-                    raise Failure("route change missed its slot")
                 if seen == present:
-                    events.append(dict(present=seen, answer_ns=elapsed, observed_ns=now - start))
                     break
+                # The daemons have the whole half second, also when the file was written late.
+                if now >= asked + 500_000_000:
+                    raise Failure("route change missed its slot")
                 time.sleep(0.01)
+            if now >= due + 500_000_000:
+                raise Inconclusive("route change seen after its slot")
+            events.append(dict(present=seen, answer_ns=elapsed, observed_ns=now - start))
         return events
 
     def observe(self, plain):
@@ -218,7 +225,7 @@ class Lab:
             data["outside"] = snapshot(outside, "sink")
         return data
 
-    def measure(self, pid):
+    def measure(self, pid, gone):
         self.pids["client"] = pid
         for i, card in enumerate(("client0", "gateway0")):
             self.run(["ip", "addr", "add", f"{self.plain[i+1]}/64", "dev", card, "nodad"], gateway=bool(i))
@@ -252,4 +259,4 @@ class Lab:
             return exercise(self.work, data, plain if bare else pairs, send, receive, lambda: self.observe(bare),
                             lambda start, seconds: self.loaded(data["path"], start, seconds))
 
-        record(self.args.output, self.work, digest(self.args.client), point)
+        record(self.args.output, self.work, digest(self.args.client), point, gone)

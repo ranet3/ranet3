@@ -18,6 +18,7 @@ import hashlib
 import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -327,9 +328,20 @@ def suffix(name):
     return "" if name == "client" else "-" + name
 
 
+def fetch(url, seconds=0):
+    try:
+        with urllib.request.urlopen(url, timeout=seconds + 10) as response:
+            return response.read()
+    except OSError as error:
+        # With a case a daemon that stays silent fails its arm, as on its control socket.
+        if work and isinstance(getattr(error, "reason", error), TimeoutError):
+            name = url.split("?")[0].rsplit("/", 1)[1]
+            raise results.Failure(f"{name} request timed out") from error
+        raise
+
+
 def scrape(address):
-    with urllib.request.urlopen(f"http://{address}/metrics", timeout=5) as response:
-        return response.read().decode()
+    return fetch(f"http://{address}/metrics").decode()
 
 
 def parse_xfrm_stat(text):
@@ -370,21 +382,17 @@ def babel_state(text):
 
 def profile(direction, name, address):
     url = f"http://{address}/debug/pprof/profile?seconds={args.duration}"
-    with urllib.request.urlopen(url, timeout=args.duration + 10) as response:
-        (args.output / (direction + suffix(name) + ".pprof")).write_bytes(
-            response.read()
-        )
+    (args.output / (direction + suffix(name) + ".pprof")).write_bytes(
+        fetch(url, args.duration)
+    )
 
 
 def sample_state(direction):
     time.sleep(args.duration / 2)
     for name, address, metrics in instances:
-        with urllib.request.urlopen(
-            f"http://{address}/debug/pprof/goroutine?debug=2", timeout=5
-        ) as response:
-            (args.output / (direction + suffix(name) + "-goroutines.txt")).write_bytes(
-                response.read()
-            )
+        (args.output / (direction + suffix(name) + "-goroutines.txt")).write_bytes(
+            fetch(f"http://{address}/debug/pprof/goroutine?debug=2")
+        )
         if ranet_peer:
             (args.output / (direction + suffix(name) + "-metrics.txt")).write_text(
                 scrape(metrics)
@@ -401,9 +409,15 @@ def sample_state(direction):
         )
 
 
-def tunnel_at_fault(label):
-    # The plain direction runs first, with the same server and the same client.
-    return work and label != "plain-bidir" and server.poll() is None
+def unfinished(label, end, output=""):
+    """What an iperf3 client that did not finish means. The plain direction ran first, with the same server and the same
+    client, so it is the tunnel that lets one hang or find no way to the server. Any other end says nothing about it."""
+    error = re.search(r'"error":\s*"(.*)"', output)
+    detail = error[1] if error else output
+    lost = end == "did not end" or re.search("Network is unreachable|No route to host|Connection timed out", detail)
+    if work and label != "plain-bidir" and server.poll() is None and lost:
+        return results.Failure(f"{label} traffic {end}")
+    return ValueError(f"{label} traffic {end}: {detail}")
 
 
 def traffic(label, address, flags, collect_profile=False):
@@ -449,24 +463,20 @@ def traffic(label, address, flags, collect_profile=False):
                 timeout=args.duration + 15,
             )
         except subprocess.TimeoutExpired as error:
-            if tunnel_at_fault(label):
-                raise results.Failure(f"{label} traffic did not end") from error
-            raise
+            raise unfinished(label, "did not end") from error
         (args.output / (label + ".json")).write_text(result.stdout)
-        if result.returncode:
-            if tunnel_at_fault(label):
-                raise results.Failure(f"{label} traffic failed")
-            raise RuntimeError(result.stdout)
+        if result.returncode or '"error":' in result.stdout:
+            # Stopped by a signal that it catches, it says so in its report and ends in 0.
+            raise unfinished(label, "was killed" if result.returncode < 0 else "failed", result.stdout)
         data = json.loads(result.stdout)
+        if work and label == "plain-bidir":
+            results.require(all(results.tcp_rates(label, data)), "nothing delivered beside the tunnel")
         summary = {
             key: value
             for key, value in data.get("end", {}).items()
             if key.startswith("sum_")
         }
-        print(
-            json.dumps({"label": label, "end": summary, "error": data.get("error")}),
-            flush=True,
-        )
+        print(json.dumps({"label": label, "end": summary}), flush=True)
         for future in pending:
             future.result()
 
@@ -479,6 +489,11 @@ def check_tunnel():
                    for name, proc in daemons.items()})
     (args.output / "tunnel.json").write_text(json.dumps(tunnel))
     results.check_disturbed(*tunnel)
+
+
+def gone():
+    exited = [name for name, proc in daemons.items() if proc.poll() is not None]
+    return " and ".join(exited) + " daemon exited" if exited else None
 
 
 try:
@@ -886,7 +901,7 @@ protocol babel {
             for name, _, metrics in instances:
                 try:
                     text = scrape(metrics)
-                except OSError:
+                except (OSError, convergence):
                     return False
                 live[name] = {
                     metric: sample(text, metric)
@@ -953,7 +968,7 @@ protocol babel {
                             "wrong daemon configuration")
         (args.output / "active.json").write_text(json.dumps(active))
     if args.packets:
-        lab.measure(client_proc.pid)
+        lab.measure(client_proc.pid, gone)
         raise SystemExit(0)
 
     # The baselines the end-of-run checks subtract from. Taken for both arms,
@@ -1040,25 +1055,14 @@ protocol babel {
         if work:
             raise results.Failure("degraded tunnel")
         raise RuntimeError(f"degraded run: {json.dumps(degraded)}")
-except Exception as error:
-    unseen = False
-    if tunnel and not isinstance(error, (ValueError, results.Inconclusive)):
-        # A neighbor or session lost on the way explains what failed.
-        try:
-            check_tunnel()
-        except (results.Failure, results.Inconclusive) as cause:
-            error = cause
-        except Exception:
-            unseen = True
-    exited = [name for name, proc in daemons.items() if proc.poll() is not None]
     if work:
-        if isinstance(error, ValueError):
-            print(error, flush=True)
-            raise SystemExit(2) from error
-        # The end of a daemon outranks what it left inconclusive, and names a failure after which nobody answers.
-        if exited and (unseen or not isinstance(error, results.Failure)):
-            error = results.Failure(" and ".join(exited) + " daemon exited")
-        status = results.record_failure(args.output, error)
+        # A daemon can exit after its last answer.
+        results.require(not gone(), "daemon gone at the end")
+except Exception as error:
+    if work:
+        # The trials of a packet case look at the daemons themselves.
+        error = results.decide(error, check_tunnel if tunnel else None, gone)
+        status = 2 if isinstance(error, ValueError) else results.record_failure(args.output, error)
         print(error, flush=True)
         raise SystemExit(status) from error
     raise

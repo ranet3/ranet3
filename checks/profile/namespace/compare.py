@@ -20,15 +20,15 @@ ROOT = HERE.parents[2]
 if sys.flags.isolated:
     sys.path.insert(0, str(HERE))
 
-from results import (CASES, DIVERSE, MTU, Failure, Inconclusive, check_disturbed, daemon_gone, digest, fingerprint,
-                     delta, drop_counter, outcome, placement, primary, require, sources, suite, udp_errors, unrecorded,
-                     verify_forward, verify_load, verify_namespaces, verify_settings, workload)
+from results import (CASES, DIVERSE, MTU, Failure, Inconclusive, check_disturbed, daemon_gone, decide, digest, fingerprint,
+                     delta, drop_counter, outcome, placement, primary, require, sources, suite, tcp_rates, udp_errors,
+                     unrecorded, verify_forward, verify_load, verify_namespaces, verify_settings, workload)
 
 ARMS = ("base", "again", "candidate")
 DIRECTIONS = ("outbound", "inbound", "bidir")
 REGRESSION, INVALID, UNCLEAR, DIAGNOSTIC = 1, 2, 3, 4
 HIGHER_IS_WORSE = {
-    **dict.fromkeys((*DIRECTIONS, "plain-bidir", "lossless_pps", "delivered_pps", "overload_pps"), False),
+    **dict.fromkeys((*DIRECTIONS, "plain-bidir", "lossless_pps", "delivered_pps", "overload_delivered_pps"), False),
     **dict.fromkeys(("generator_ns", "sink_ns", "client_ns", "peer_ns", "transit_ns", "client_busy_ns",
                      "peer_busy_ns", "overload_peer_ns", "client_status_p50_ns", "peer_status_p50_ns",
                      "transit_status_p50_ns", "rtt_p50_ns", "reload_p50_ns", "rekey_ns", "gap_ns", "lost"), True),
@@ -110,10 +110,15 @@ def decision(rows, case, frozen, *, bbr=None, trials=None):
         require(name in HIGHER_IS_WORSE, f"unknown metric {key}")
         cost = HIGHER_IS_WORSE[name]
         samples = [{arm: row[arm][key] for arm in ARMS} for row in rows]
-        if key not in selected and any(v == 0 for sample in samples for v in sample.values()):
+        if any(v is None for sample in samples for v in sample.values()):
+            report[key] = {"not_measured": {arm: sum(sample[arm] is None for sample in samples) for arm in ARMS}}
+        elif key not in selected and any(v == 0 for sample in samples for v in sample.values()):
             report[key] = {"absolute_changes": [s["candidate"] - s["base"] for s in samples]}
         else:
             report[key] = judge(samples, cost)
+            if name.startswith("overload_"):
+                # Nothing shows what set this rate.
+                del report[key]["verdict"]
         report[key]["higher_is_worse"] = cost
     code = status({key: report[key] for key in selected}) if selected else UNCLEAR
     data = dict(**frozen, metrics=report, status=code,
@@ -174,22 +179,21 @@ def tcp(path, trials, checkpoint, failure=None):
         if failure and not (report.exists() and report.stat().st_size):
             continue
         data = load(report)
-        if failure and data.get("error"):
+        # Without its plain direction a run is invalid, and only the exit of a daemon comes before that.
+        excused = failure and (direction != "plain-bidir" or daemon_gone(failure))
+        if excused and data.get("error"):
             continue
         require(not data.get("error"), "traffic failed")
         start = data["start"]
         require(start["cookie"], "missing TCP run identity")
         trials.register(start["cookie"], start["timestamp"]["timesecs"])
-        end = data["end"]
-        rate = end["sum_received"]["bits_per_second"]
-        if direction.endswith("bidir"):
-            rate += end["sum_received_bidir_reverse"]["bits_per_second"]
-        if rate == 0 and (failure or direction != "plain-bidir"):
+        rates = tcp_rates(direction, data)
+        if 0 in rates and (excused or direction != "plain-bidir"):
             if not failure:
                 failures.append(f"nothing delivered {direction}")
             continue
-        require(rate > 0 and math.isfinite(rate), "invalid TCP rate")
-        row[direction] = rate
+        require(all(rate > 0 and math.isfinite(rate) for rate in rates), "invalid TCP rate")
+        row[direction] = sum(rates)
     for suffix in ("", "-peer"):
         files = [path / f"{phase}{suffix}-metrics.txt" for phase in ("converged", "final")]
         if failure and not all(file.exists() for file in files):
@@ -213,17 +217,6 @@ def tcp(path, trials, checkpoint, failure=None):
             raise (Inconclusive if failure and failure["status"] == UNCLEAR else Failure)(message)
         row["failure"] = message
     return row
-
-
-def disturbance(path, failed):
-    looks = load(path) if path.exists() else []
-    # A single one compares with itself.
-    require(failed or len(looks) > 1, "tunnel not seen at the end")
-    try:
-        if looks:
-            check_disturbed(*looks)
-    except Inconclusive as error:
-        return outcome(error)
 
 
 def receipt(path, spec):
@@ -275,11 +268,16 @@ def replay(path, spec, arm, group, trials):
         for role, snap in active.items():
             verify_settings(snap, role, work, binary)
     require(failure or active is not None, "missing active daemons")
+
+    def gone():
+        return failure["reason"] if failure and daemon_gone(failure) else None
+
     if work["case"] == "tcp":
-        disturbed = disturbance(path / "tunnel.json", failure)
-        # The exit of a daemon outranks what it disturbed.
-        same = failure == disturbed or failure and failure["status"] == 1 and (daemon_gone(failure) or not disturbed)
-        require(same, "failure differs from the tunnel")
+        looks = load(path / "tunnel.json") if (path / "tunnel.json").exists() else []
+        # A single one compares with itself.
+        require(failure or len(looks) > 1, "tunnel not seen at the end")
+        ended = decide(Failure(failure["reason"] if failure else None), lambda: looks and check_disturbed(*looks), gone)
+        require(failure == outcome(ended) if failure else isinstance(ended, Failure), "failure differs from the tunnel")
         try:
             return 0, tcp(path, trials, group == "bbr", failure)
         except Inconclusive as error:
@@ -289,20 +287,24 @@ def replay(path, spec, arm, group, trials):
         for line in (path / "points.jsonl").read_text().splitlines():
             point = json.loads(line)
             trials.register(point["run"], point["start_ns"])
+            points.append(point)
+            if "udp_errors" not in point:
+                # The trial failed an earlier check. Only the exit of a daemon comes before that.
+                require(gone(), "missing UDP errors")
+                continue
             changes = {role: delta(snap["counters"], point["after"][role]["counters"])
                        for role, snap in point["before"].items()}
             errors = udp_errors(changes)
             require(errors == point["udp_errors"], "different UDP errors")
             if any(any(row.values()) for row in errors.values()):
                 trials.udp.setdefault(path.name, {})[point["run"]] = errors
-            points.append(point)
     require(active is not None or not points, "missing active daemons")
     raw = iter(points)
 
     def collect(expected):
         point = next(raw, None)
         if point is None:
-            require(failure and (daemon_gone(failure) or unrecorded(failure, expected["path"], not points)), "missing trials")
+            require(failure and unrecorded(failure, expected["path"], not points), "missing trials")
             raise (Failure if failure["status"] == 1 else Inconclusive)(failure["reason"])
         for role, snap in point["before"].items():
             if role != "outside":
@@ -310,7 +312,7 @@ def replay(path, spec, arm, group, trials):
         return point
 
     def report(point):
-        if point["path"] == "rekey":
+        if point["path"] == "rekey" and "drops" in point:
             label = f"{point['size']}/{point['segments']}"
             changes = {}
             for role, snap in point["before"].items():
@@ -320,9 +322,9 @@ def replay(path, spec, arm, group, trials):
 
     try:
         calculated = suite(work, binary, collect, report)
-    except (Failure, Inconclusive) as error:
-        # The exit of a daemon can disturb the last trial, and the arm then records the exit.
-        same = failure == outcome(error) or failure and daemon_gone(failure) and isinstance(error, Inconclusive)
+        require(not gone(), "daemon gone at the end")
+    except (Failure, Inconclusive, ValueError) as error:
+        same = failure == outcome(decide(error, gone=gone))
         require(same and next(raw, None) is None and not (path / "rates.json").exists(), "failure differs from trials")
         return failure["status"], failure["reason"]
     displayed = {key: float(value) if isinstance(value, Fraction) else value for key, value in calculated.items()}

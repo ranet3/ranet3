@@ -29,7 +29,7 @@ if sys.flags.isolated:
 
 import compare
 import packets
-from results import Failure, digest, record_failure, require, sources, verify_inputs, workload
+from results import Failure, decide, digest, record_failure, require, sources, verify_inputs, workload
 
 
 def endpoint(settings, action, *args):
@@ -156,21 +156,26 @@ def execute(args, path, build, group, work):
         keys = ("sha256", "mtu", "placement", "config", "replay", "cores", "gro")
         active = {role: {k: snap[k] for k in keys} for role, snap in state.items()}
         (path / "active.json").write_text(json.dumps(active))
+
+        def gone():
+            fault = None
+            for role, launcher in ends.items():
+                try:
+                    current = json.loads(subprocess.check_output([*launcher, "instance"], timeout=75))
+                    if current.get("exited"):
+                        return f"{role} daemon exited"
+                    if instances[role] != current["instance"]:
+                        return f"{role} daemon restarted"
+                except Exception as error:
+                    # The other end can still show an exit, and that comes first.
+                    fault = error
+            if fault:
+                raise fault
+
         try:
-            packets.record(path, work, build["sha256"], point)
-        except ValueError:
-            raise
-        except Failure as error:
-            record_failure(path, error)
+            packets.record(path, work, build["sha256"], point, gone)
         except Exception as error:
-            # The end of a daemon outranks what it left inconclusive, but no failed validation.
-            for role, raw in collect("instance").items():
-                current = json.loads(raw)
-                if current.get("exited"):
-                    error = Failure(f"{role} daemon exited")
-                elif instances[role] != current["instance"]:
-                    error = Failure(f"{role} daemon restarted")
-            record_failure(path, error)
+            record_failure(path, decide(error, gone=gone))
     finally:
         # Selection can fail after one end has started its daemon.
         collect("release")
