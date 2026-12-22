@@ -25,6 +25,8 @@ var (
 	errYielded = errors.New("a down, a disable of the reconciler or the daemon's stop came first")
 	// errReloadPending is specific to leaving the wait for the proposed cap.table without taking the answer.
 	errReloadPending = errors.New("the reload is pending")
+	// errChoiceEnd is in the error of a reload that applied. The next reload without cap.exit tries the end again.
+	errChoiceEnd = errors.New("the reload is applied, but the saved exit choice did not end")
 	// errBackUnjudged joins the refusal when shutdown ends the wait without a restoration answer.
 	errBackUnjudged = errors.New("config: this node stopped before the reconciler had judged the cap.table before the reload")
 )
@@ -181,6 +183,8 @@ func (run *reloadRun) emit(bus *events.Bus, err error) {
 	switch {
 	case errors.Is(err, errReloadPending):
 		attrs = append(attrs, slog.String("state", control.ReloadPending))
+	case errors.Is(err, errChoiceEnd):
+		attrs = append(attrs, slog.String("state", control.ReloadApplied), slog.String("err", err.Error()))
 	case err != nil:
 		attrs = append(attrs, slog.String("err", err.Error()))
 		if run.stage != "" {
@@ -452,10 +456,14 @@ func refusedReload(run *reloadRun, err error) *control.ReloadStatus {
 func (c *Client) settle(run *reloadRun, err error) {
 	c.pending = nil
 	late := &control.ReloadStatus{Path: run.path, Since: run.asked, State: control.ReloadApplied, At: time.Now().UTC()}
-	if err != nil {
+	switch {
+	case errors.Is(err, errChoiceEnd):
+		late.Error = err.Error()
+		slog.Warn("reload that outlasted its wait for the reconciler is applied with an error", "path", run.path, "err", err)
+	case err != nil:
 		late.State, late.Error = control.ReloadRefused, err.Error()
 		slog.Warn("reload that outlasted its wait for the reconciler is refused", "path", run.path, "err", err)
-	} else {
+	default:
 		slog.Info(fmt.Sprintf("reload of %s that outlasted its wait for the reconciler is applied", run.path))
 	}
 	c.lateReload.Store(late)
