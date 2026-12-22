@@ -4,7 +4,7 @@
 title: "Reloading"
 description: "What a reload applies, how it can drop sessions, and what needs a restart."
 created: 2026-09-12
-updated: 2026-12-21
+updated: 2026-12-22
 order: 70
 ---
 
@@ -53,38 +53,38 @@ border readback failure, see
 [prepublication failures](#prepublication-failures). See
 [trust order](trust.md#order-and-refusals) for the trust effects.
 
-| Key                                                            | Reload                                   | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| -------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `node`                                                         | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `auth.keys`                                                    | refused when the key material changes    | New paths or a new order naming the same keys apply.                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `auth.trust`                                                   | applied                                  | The path and signed candidate, selected against the stored snapshot as [trust](trust.md#signed-documents-and-running-nodes) describes.                                                                                                                                                                                                                                                                                                                 |
-| `auth.authority`, `auth.revoked`                               | applied                                  | Eligible signers and compromised keys for the signed snapshot. The ordered loader checks authority and compromise changes against the held and offered snapshots. An empty authority list refuses at step 1. A refused reload can retain a step-9 compromise change.                                                                                                                                                                                   |
-| `auth.floor`                                                   | applied                                  | The least family of the signer of the snapshot served. A reload raising it applies only in the same load as an offered snapshot that meets it, and otherwise fails whole, keeping the old floor, store and serving snapshot. A reload lowering it applies.                                                                                                                                                                                             |
-| `auth.aliases.remote`, `auth.aliases.local`                    | applied                                  | To the handshakes after the reload, without changing an existing session's peer. A changed border whose [readback fails or times out](#prepublication-failures) closes the client. An empty table and none are the same.                                                                                                                                                                                                                               |
-| `link.port`                                                    | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `link.endpoints`                                               | refused                                  | Compared as a set, so a new order is no change.                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `link.listen`                                                  | applied                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `link.discover`                                                | applied                                  | On starts [LAN discovery](discovery.md) on eligible links. Off closes the discovery socket and drops its entries and cache. No session is moved or opened.                                                                                                                                                                                                                                                                                             |
-| `link.tun`                                                     | refused                                  | Compared as written. Writing the default name where the file left it out is a change.                                                                                                                                                                                                                                                                                                                                                                  |
-| `link.mtu`                                                     | applied                                  | An omitted `mtu` and `1400` are the same.                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `dial.all`, `dial.to`                                          | applied                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `cap.route.announce`                                           | applied                                  | Refused when it moves a mesh address of a family `cap.egress` translates, and off Linux when it announces a prefix that [counts as a default](routing.md#routes-that-count-as-a-default). A prefix it drops is retracted and held, as [routing](routing.md#retracted-routes) describes. On Linux a default it starts announcing makes the node an [exit](exit-nodes.md#an-exits-own-traffic) from the reconciler's next pass.                          |
-| `cap.transit`, written or removed                              | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `cap.babel` and every key under it                             | applied                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `cap.table`, written or removed                                | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `cap.table.id`, `cap.table.proto`                              | refused when its effective value changes |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `cap.table.reconcile`, `cap.table.grace`                       | applied                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `cap.table.addresses`, `cap.table.localize`                    | applied                                  | Refused when it moves a mesh address of a family `cap.egress` translates.                                                                                                                                                                                                                                                                                                                                                                              |
-| `cap.segment` and every key under it                           | applied                                  | Refused when it adds the first egress segment or removes the last.                                                                                                                                                                                                                                                                                                                                                                                     |
-| `cap.crypto.ike`, `cap.crypto.esp` and every key under them    | applied                                  | To each exchange after it. An SA holding a transform they leave out is rekeyed or replaced, as [`cap.crypto`](#capcrypto) says. A required `pq.kex` policy admits only the listed hybrids, and a required `pq.sig` policy only sessions whose AUTH payloads are of listed ML-DSA sets.                                                                                                                                                                 |
-| `cap.crypto.replay`, `cap.crypto.rekey` and every key under it | refused when its effective value changes |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `cap.egress`, written, removed, or any key under it            | refused when its effective value changes | A new order of `advertise` or `translate`, a class of `auto` from `0.0.0.0/0` or `::/0`, and `share` or `sweep` written as its default are no change.                                                                                                                                                                                                                                                                                                  |
-| `overlay`, written or removed                                  | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `overlay`, changed                                             | applied                                  | [The filter](antispoof.md#reloads) takes it in place, and the forwarding decision answers by the new overlay at once, every route judged again for whether it counts as a default. With `cap.table`, the reconciler's pass moves its rules at 5110 and its holds of the overlay, and the filter takes [up to 2 requests around the table's hand-over](#an-overlay-that-moves-under-captable). A new order is no change.                                |
-| `cap.antispoof` and every key under it                         | applied                                  | [The antispoof filter](antispoof.md#reloads) takes it in place.                                                                                                                                                                                                                                                                                                                                                                                        |
-| `cap.exit`, written, removed, or `forward`                     | applied                                  | The reconciler's next pass adds or removes [exit mode's](routing.md#exit-mode-on-linux) rules, or on macOS moves the routes into [the zero-free cover](routing.md#the-zero-free-cover-on-macos) and back, with no restart. Refused on an exit, off Linux and macOS, on macOS for `forward` and `inbound`, and where `forward` names the tun or a default's link. A new order of `forward` is no change.                                                |
-| `cap.exit.fallback`, `cap.exit.inbound`, `cap.exit.lan`        | applied                                  | The reconciler's next pass writes or deletes [the kill switch's](routing.md#the-kill-switch-on-linux) rules and chains, or on macOS [its rejects](routing.md#the-kill-switch-on-macos), or on Linux rewrites the switch's sets, in one pass. A reload to `"uplink"` or without `cap.exit` withdraws the switch. A new order or spelling of `inbound` that lists the same ports, or a new order of `lan`, is no change. Refused on macOS for `inbound`. |
-| `cap.exit.via`, written, changed or removed                    | applied                                  | The dataplane swaps its steering table. It sets the tun's MTU only if the [calculated MTU](#capsegment-and-linkmtu) changes. The next running pass with the new table installs or withdraws [mode 3's](routing.md#mode-3-on-linux) steered defaults and, with `fallback` unwritten, the kill switch. Nothing restarts.                                                                                                                                 |
+| Key                                                            | Reload                                   | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| -------------------------------------------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `node`                                                         | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `auth.keys`                                                    | refused when the key material changes    | New paths or a new order naming the same keys apply.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `auth.trust`                                                   | applied                                  | The path and signed candidate, selected against the stored snapshot as [trust](trust.md#signed-documents-and-running-nodes) describes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `auth.authority`, `auth.revoked`                               | applied                                  | Eligible signers and compromised keys for the signed snapshot. The ordered loader checks authority and compromise changes against the held and offered snapshots. An empty authority list refuses at step 1. A refused reload can retain a step-9 compromise change.                                                                                                                                                                                                                                                                                                                                                                     |
+| `auth.floor`                                                   | applied                                  | The least family of the signer of the snapshot served. A reload raising it applies only in the same load as an offered snapshot that meets it, and otherwise fails whole, keeping the old floor, store and serving snapshot. A reload lowering it applies.                                                                                                                                                                                                                                                                                                                                                                               |
+| `auth.aliases.remote`, `auth.aliases.local`                    | applied                                  | To the handshakes after the reload, without changing an existing session's peer. A changed border whose [readback fails or times out](#prepublication-failures) closes the client. An empty table and none are the same.                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `link.port`                                                    | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `link.endpoints`                                               | refused                                  | Compared as a set, so a new order is no change.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `link.listen`                                                  | applied                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `link.discover`                                                | applied                                  | On starts [LAN discovery](discovery.md) on eligible links. Off closes the discovery socket and drops its entries and cache. No session is moved or opened.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `link.tun`                                                     | refused                                  | Compared as written. Writing the default name where the file left it out is a change.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `link.mtu`                                                     | applied                                  | An omitted `mtu` and `1400` are the same.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `dial.all`, `dial.to`                                          | applied                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `cap.route.announce`                                           | applied                                  | Refused when it moves a mesh address of a family `cap.egress` translates, and off Linux when it announces a prefix that [counts as a default](routing.md#routes-that-count-as-a-default). A prefix it drops is retracted and held, as [routing](routing.md#retracted-routes) describes. On Linux a default it starts announcing makes the node an [exit](exit-nodes.md#an-exits-own-traffic) from the reconciler's next pass.                                                                                                                                                                                                            |
+| `cap.transit`, written or removed                              | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `cap.babel` and every key under it                             | applied                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `cap.table`, written or removed                                | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `cap.table.id`, `cap.table.proto`                              | refused when its effective value changes |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `cap.table.reconcile`, `cap.table.grace`                       | applied                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `cap.table.addresses`, `cap.table.localize`                    | applied                                  | Refused when it moves a mesh address of a family `cap.egress` translates.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `cap.segment` and every key under it                           | applied                                  | Refused when it adds the first egress segment or removes the last.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `cap.crypto.ike`, `cap.crypto.esp` and every key under them    | applied                                  | To each exchange after it. An SA holding a transform they leave out is rekeyed or replaced, as [`cap.crypto`](#capcrypto) says. A required `pq.kex` policy admits only the listed hybrids, and a required `pq.sig` policy only sessions whose AUTH payloads are of listed ML-DSA sets.                                                                                                                                                                                                                                                                                                                                                   |
+| `cap.crypto.replay`, `cap.crypto.rekey` and every key under it | refused when its effective value changes |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `cap.egress`, written, removed, or any key under it            | refused when its effective value changes | A new order of `advertise` or `translate`, a class of `auto` from `0.0.0.0/0` or `::/0`, and `share` or `sweep` written as its default are no change.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `overlay`, written or removed                                  | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `overlay`, changed                                             | applied                                  | [The filter](antispoof.md#reloads) takes it in place, and the forwarding decision answers by the new overlay at once, every route judged again for whether it counts as a default. With `cap.table`, the reconciler's pass moves its rules at 5110 and its holds of the overlay, and the filter takes [up to 2 requests around the table's hand-over](#an-overlay-that-moves-under-captable). A new order is no change.                                                                                                                                                                                                                  |
+| `cap.antispoof` and every key under it                         | applied                                  | [The antispoof filter](antispoof.md#reloads) takes it in place.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `cap.exit`, written, removed, or `forward`                     | applied                                  | The reconciler's next pass adds or removes [exit mode's](routing.md#exit-mode-on-linux) rules, or on macOS moves the routes into [the zero-free cover](routing.md#the-zero-free-cover-on-macos) and back, with no restart. A reload that removes the block ends a [saved choice](routing.md#choosing-the-exit). If that fails, the reload stays applied, answers with the error and records it, and the next reload or start without the block tries again. Refused on an exit, off Linux and macOS, on macOS for `forward` and `inbound`, and where `forward` names the tun or a default's link. A new order of `forward` is no change. |
+| `cap.exit.fallback`, `cap.exit.inbound`, `cap.exit.lan`        | applied                                  | The reconciler's next pass writes or deletes [the kill switch's](routing.md#the-kill-switch-on-linux) rules and chains, or on macOS [its rejects](routing.md#the-kill-switch-on-macos), or on Linux rewrites the switch's sets, in one pass. A reload to `"uplink"`, without `default` or without `cap.exit` withdraws the switch. A new order or spelling of `inbound` that lists the same ports, or a new order of `lan`, is no change. Refused on macOS for `inbound`.                                                                                                                                                                |
+| `cap.exit.default`, `cap.exit.paths`                           | applied                                  | The node [chooses its exit](routing.md#choosing-the-exit) again and hands the reconciler the table where the choice or its path changed. The next running pass installs or withdraws the exit's routes, rules and kill switch, and [the tun follows](#capsegment-and-linkmtu). A path that is not chosen can change with nothing to apply. Nothing restarts.                                                                                                                                                                                                                                                                             |
 
 See [sourced routing](routing.md#sourced-routing-on-linux) for initial admission
 and removal of `cap.table.sourced`. When both old and new keys exist, a
@@ -151,7 +151,11 @@ On a running node a socket reload needs a configured path, and `up` and `down`
 need a state directory. The node makes the following checks under the lock.
 
 - For `reload` and `SIGHUP` it checks for shutdown, then for a reload still
-  `pending` or `restoring`, then for time left.
+  `pending` or `restoring`, then for time left, then for a `down`, a
+  `disable reconciler` or the daemon's stop that waits for the lock. The last
+  check refuses the reload with
+  `a down, a disable of the reconciler or the daemon's stop came first` and
+  records no `daemon.reload`.
 - For `up` it checks for shutdown first. If the node is already up, the command
   then succeeds. A node that is down checks for an outstanding reload and then
   for time left, even if the reconciler is disabled.
@@ -172,12 +176,26 @@ daemon takes the answer. By then the daemon has handed the reconciler its
 the compromise list or written the snapshot the reload offers to the trust
 store, as [trust order](trust.md#order-and-refusals) gives.
 
-When the wait ends, the serving configuration and membership, the steering and
-the rules of the [antispoof filter](antispoof.md#reloads) have yet to change.
-Where the reload moves `overlay`, the filter already holds its none sets inside
-both overlays, as
+When the wait for the only table or the first of 2 ends, the serving
+configuration and membership, the steering and the rules of the
+[antispoof filter](antispoof.md#reloads) have yet to change. Where the reload
+moves `overlay`, the filter already holds its none sets inside both overlays, as
 [an overlay that moves under `cap.table`](#an-overlay-that-moves-under-captable)
 describes. The reconciler can already be changing the host's routes and rules.
+
+A reload that removes `cap.exit` or no longer asks for the kill switch hands the
+reconciler 2 tables. The first holds the rest of the new file with the exit and
+the kill switch in force before it. The filter's request behind it and the tun's
+new MTU and steering follow, as far as they
+[need not wait for the new exit](#capsegment-and-linkmtu). The second table,
+which has the new exit and releases the switch, goes last. The reload waits for
+each answer the reconciler owes it inside the same 10 seconds and can become
+pending on either table. A reload pending on its second table still serves the
+old configuration and membership. The filter already runs the new file's rules,
+inside the new overlay alone, and the tun already has that MTU and steering.
+Once the reconciler confirms the second table, nothing can refuse the reload any
+more. If it refuses that table, the daemon takes the
+[way back](#prepublication-failures) it takes after a refused tun MTU.
 
 The daemon logs
 `reload of <path> is pending after its wait for the reconciler ended` at `info`.
@@ -359,9 +377,9 @@ describes.
 A reload hands the reconciler `cap.table` when the normalized block changes or
 the addresses it assigns change. The latter include both `addresses` and what
 `localize` takes from `cap.route`. With `cap.table` present, the reload also
-hands it over for a change to `overlay`, the effective `cap.exit` or the path or
-outer source of `cap.exit.via`. It compares the old and new configurations under
-the new overlay and hands the block over if only one makes this node an
+hands it over for a change to `overlay`, the effective `cap.exit` or the chosen
+path or its outer source. It compares the old and new configurations under the
+new overlay and hands the block over if only one makes this node an
 [exit](exit-nodes.md#an-exits-own-traffic).
 
 With `cap.table.sourced` in the new block, the reload also compares the
@@ -447,12 +465,13 @@ steps where no earlier reload left the reconciler's table apart from the file
 the node serves. Where one did, the end of this section gives what changes, also
 for a filter that holds its own overlay alone.
 
-A reload left [pending](#a-pending-reload) stops between steps 2 and 3. The
-filter stays on both overlays until the daemon has the reconciler's answer, and
-`ranet3 status` shows the `Reload` row reading `pending` and the note below
-together. Step 3 runs once the reconciler confirms the table. Another reload, an
-`up`, a `down` and a start or stop of the reconciler in between ask the filter
-nothing.
+A reload left [pending](#a-pending-reload) on the table of step 2 stops between
+steps 2 and 3, and one left pending on a second table stops behind step 3, with
+the filter on the new overlay alone. Between the 2 steps the filter stays on
+both overlays until the daemon has the reconciler's answer, and `ranet3 status`
+shows the `Reload` row reading `pending` and the note below together. Step 3
+runs once the reconciler confirms the table. Another reload, an `up`, a `down`
+and a start or stop of the reconciler in between ask the filter nothing.
 
 A table the reconciler refuses puts the filter back as the reload found it, and
 the reload is refused with `stage=retable`. The filter stays on both overlays
@@ -547,19 +566,20 @@ no part of the [budget for pass waits](#a-pending-reload), which ends 10 seconds
 after the request whatever the filter took. The table adds up those 2 kinds of
 wait alone, the filter's and the passes', from the request on.
 
-| The reload                                               | waits for the filter and the passes |
-| -------------------------------------------------------- | ----------------------------------- |
-| got the node at once                                     | up to about 15 seconds              |
-| got the node at once, and the device refuses the tun MTU | up to about 25 seconds              |
-| waited for the node                                      | up to about 20 seconds              |
-| waited for the node, and the device refuses the tun MTU  | up to about 30 seconds              |
+| The reload                                                                                  | waits for the filter and the passes |
+| ------------------------------------------------------------------------------------------- | ----------------------------------- |
+| got the node at once                                                                        | up to about 15 seconds              |
+| got the node at once, and the device refuses the tun MTU or the reconciler the second table | up to about 25 seconds              |
+| waited for the node                                                                         | up to about 20 seconds              |
+| waited for the node, and the device refuses the tun MTU or the reconciler the second table  | up to about 30 seconds              |
 
 A reload that got the node at once makes its first request and waits for the
 reconciler inside the same 10 seconds, and its last request follows, so it waits
-no longer than a reload that leaves the overlay as it was. A refused tun MTU
-adds the 2 requests of the way back, whose wait for the previous table has what
-the budget left. A reload can wait up to 10 seconds for the node and still
-start. Its requests to the filter then begin where the budget is about to end.
+no longer than a reload that leaves the overlay as it was. A refused tun MTU, or
+a refused [second table](#a-pending-reload), adds the 2 requests of the way
+back, whose wait for the previous table has what the budget left. A reload can
+wait up to 10 seconds for the node and still start. Its requests to the filter
+then begin where the budget is about to end.
 
 These waits are not the whole reload. It also reads the files and the trust
 store and writes the device. One that publishes then closes the
@@ -575,15 +595,15 @@ it ended, and so does the `Reload` row where the way back failed.
 
 A `down`, a `disable reconciler` and the daemon's stop end the reload's wait for
 the reconciler and still wait for its requests to the filter, up to about 10
-seconds of them, and about 20 where the device refuses the tun MTU, and for the
-work above. Where they end the wait for the reload's own table, the reload is
-left `pending` behind its first request. Where they end the wait for the
-previous table on the way back, the reload has failed already: the filter is
-still asked for the old file's rules where it runs the new one's, the reload is
-refused, and its row reads `restoring` until the daemon has recorded the
-reconciler's answer or has stopped waiting for it. The way back of a pending
-reload whose wait the stop has already ended skips `restoring`, as
-[prepublication failures](#prepublication-failures) gives.
+seconds of them, and about 20 where the device refuses the tun MTU or the
+reconciler the second table, and for the work above. Where they end the wait for
+the reload's own table, the reload is left `pending` behind its first request.
+Where they end the wait for the previous table on the way back, the reload has
+failed already: the filter is still asked for the old file's rules where it runs
+the new one's, the reload is refused, and its row reads `restoring` until the
+daemon has recorded the reconciler's answer or has stopped waiting for it. The
+way back of a pending reload whose wait the stop has already ended skips
+`restoring`, as [prepublication failures](#prepublication-failures) gives.
 
 An `up`, an `enable reconciler` and the next reload end nothing and wait for the
 node. A reload, an `up` from down and a start of a disabled reconciler each
@@ -591,9 +611,10 @@ count 10 seconds from their own request, as
 [a pending reload](#a-pending-reload) gives. One that gets the node later than
 that is refused for lack of time and has to be asked again. A reload brings that
 about where it holds the node for longer, which the waits alone allow for about
-15 seconds, or 25 where the device refuses the tun MTU. On a node that is up,
-`up` answers that it is whenever it gets the node. While a reload is pending,
-the next reload and an `up` from down are refused at once.
+15 seconds, or 25 where the device refuses the tun MTU or the reconciler the
+second table. On a node that is up, `up` answers that it is whenever it gets the
+node. While a reload is pending, the next reload and an `up` from down are
+refused at once.
 
 ## `cap.babel`
 
@@ -629,12 +650,12 @@ A reload builds the tables a changed `cap.segment` describes, as a startup does,
 and installs them: the segments this node answers for and its steering. A packet
 already in flight is acted on under the table it met. The tun runs at `link.mtu`
 less the header the longest steer list puts in front of a packet. The tun keeps
-its MTU where that difference stays the same. Where the tun's MTU changes, a
-table whose longest list is longer than the one in force goes in after the tun
-moves. Any other table goes in before the tun moves. Either way, the tun's MTU
-plus the steering header in force stays within the larger of the old and the new
-`link.mtu`. A steering stopped with `ranet3 disable steering` stays stopped with
-the new table installed.
+its MTU where that difference stays the same. Where the reload itself moves the
+tun's MTU, a table whose longest list is longer than the one in force goes in
+after the tun moves. Any other table goes in before the tun moves. Either way,
+the tun's MTU plus the steering header in force stays within the larger of the
+old and the new `link.mtu`. A steering stopped with `ranet3 disable steering`
+stays stopped with the new table installed.
 
 The families the translator translates are fixed at startup, and a node with an
 egress segment translates both, whatever it advertises. A reload adding the
@@ -655,6 +676,20 @@ up toward a higher one, probing each size before its budget moves there. A
 session made after the reload searches within the new `link.mtu` from its start,
 and one under the floor stays there. [Path MTU](path-mtu.md) describes the
 search.
+
+With `cap.exit` in the old file or the new one, a running reconciler applies the
+table a reload hands it before the tun follows. Until a pass has applied that
+table and read back the kill switch it asks for, the tun takes no new exit path
+and its MTU does not grow, for a later change of `link.mtu` alone as well. A
+reload that changes the exit
+[interrupts the host's traffic](routing.md#how-a-change-goes-in) until then.
+Then the requested exit goes in first and the larger MTU after it, and the
+daemon records an [`exit.published`](development/debug.md#events). On a node
+that is down, or whose reconciler is disabled, both go in once the reconciler
+has taken the table and holds nothing it wrote. If the device refuses the larger
+MTU, the requested exit stays in force on the smaller one. The daemon asks the
+device again after each later pass, stopped passes included, so at least once
+every `cap.table.reconcile`, and refuses no later reload for it.
 
 ## `link.listen`
 
@@ -897,7 +932,7 @@ packets, and the error reads `config: antispoof readback failed, node stopped`.
 The rule covers both requests of
 [an overlay that moves under `cap.table`](#an-overlay-that-moves-under-captable),
 the border put back after a refused table, and each request of the way back
-after a refused tun MTU, the one that follows a table that
+after a refused tun MTU or second table, the one that follows a table that
 `could not be restored` among them. The last request of a way back that restores
 the table can ask for the very border the filter held before the reload, and a
 failed readback of it stops the node all the same, since the host proved none of
@@ -938,6 +973,32 @@ takes it, the way back ends there, as a reload does ahead of its table. The
 daemon does not ask for the previous table, the reconciler keeps the reload's,
 the filter stays as the reload left it, and the error says the old policy could
 not be restored. A node the way back stopped starts again from the file on disk.
+
+A reload that [changes the exit](routing.md#how-a-change-goes-in) has the tun
+refuse a default before the reconciler gets the new table. If that reload is
+refused, the tun goes back to what it did before. It does so at once where the
+reconciler did not take the table or has put the previous one back, but for 2
+cases: the previous exit asks for the kill switch, or the previous file has no
+`cap.exit` and the refused one asked for an exit. There, and where the
+reconciler did neither, it does so after a pass that applies the previous table
+again and reads its switch back, and without `cap.exit` once the tun has let go
+of what the host sent for the refused exit. Where the refused table
+`could not be restored`, that takes a pass that finds nothing of it left. If the
+reconciler did not take the previous table back, the tun refuses until a later
+reload has applied its own. A refused table can also
+[take the place](routing.md#how-a-change-goes-in) of an earlier change that no
+pass had put in.
+
+Where the reconciler refuses the [second table](#a-pending-reload) of a reload,
+the stage is `retable`. The daemon first puts back the tun MTU and the steering
+this reload changed, and then takes the table and the border back by the same
+steps. An old MTU that does not read back fails the way back, and the error says
+the old policy could not be restored. If the refusal itself says the table
+before it `could not be restored`, the reconciler's table counts as
+[apart from the served file](#an-overlay-that-moves-under-captable) until the
+way back or a later reload ends that. A refusal that comes after the reload's
+wait finds the budget spent, so the row mostly goes on as `restoring`.
+
 A start sets the tun MTU as it opens the device. Where the device refuses it
 there too, the start fails, and the service manager keeps trying until the file
 or the host changes.
@@ -965,12 +1026,12 @@ refusal includes if that return is still outstanding.
 A reload loads the file as a startup does. A file that fails to parse or names
 an unknown key is refused whole. The checks across blocks run again:
 
-- the longest `cap.segment` steer list or `cap.exit.via` path must leave the tun
-  at 1280 bytes or more
-- a `cap.segment` steer `to` must not count as a default, and `cap.exit.via`
-  needs an IPv6 prefix in `overlay` and an outer source inside it, as
-  [the configuration reference](configuration-reference.md#capexit) lists with
-  its other refusals
+- the longest `cap.segment` steer list or path of `cap.exit.paths` must leave
+  the tun at 1280 bytes or more
+- a `cap.segment` steer `to` must not count as a default, and a path of
+  `cap.exit.paths` needs an IPv6 prefix in `overlay` and an outer source inside
+  it, as [the configuration reference](configuration-reference.md#capexit) lists
+  with its other refusals
 - a `cap.segment.local` SID must not be an address `cap.table` assigns to the
   tun
 - a `cap.route` announcement must not equal a `cap.egress.advertise` prefix,

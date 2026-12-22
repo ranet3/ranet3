@@ -4,7 +4,7 @@
 title: "Platforms"
 description: "What differs between Linux, macOS and other platforms: the tun, the route reconciler, the underlay socket, the sockets connected to 1 peer, moving hosts and path MTU."
 created: 2026-09-21
-updated: 2026-12-20
+updated: 2026-12-22
 order: 100
 ---
 
@@ -40,8 +40,8 @@ changing the route behavior of an unkeyed node.
 | Local segments                                         | `End` and `End.DT46`, the outer source checked against the overlay                                                                                                                                                                                                       | `End` and `End.DT46`, the outer source checked against the overlay                                                                                                                                                                                             |
 | Entry chain                                            | chain `entry` at postrouting in `inet ranet3` on every node, with no key, as [the antispoof filter](antispoof.md#the-entry-chain) describes                                                                                                                              | none, the tun read's unowned-source check drops a source this node does not own toward every destination, a read [the rule on addresses no router forwards](routing.md#transit) drops or answers skips it, and a Mac with no `overlay` that forwards is warned |
 | `cap.exit`                                             | the policy rules 5405, 5435 and 5440 of [exit mode](routing.md#exit-mode-on-linux)                                                                                                                                                                                       | the routes of [the zero-free cover](routing.md#the-zero-free-cover-on-macos) in each family the tun holds an overlay address of, and `forward` and `inbound` refused, as [gaps on macOS](#gaps-on-macos) gives                                                 |
-| `cap.exit.fallback = "none"`                           | the rules 5445 and 5450 and the chains `fallback` at postrouting and `output` at output in the nftables table `inet ranet3`, of [the kill switch](routing.md#the-kill-switch-on-linux), which gives what each stop leaves of them                                        | 18 reject routes on `lo0` at the zero-free cover's keys, of [the kill switch on macOS](routing.md#the-kill-switch-on-macos), which gives what each stop leaves of them                                                                                         |
-| `cap.exit.via`                                         | two steered defaults out of the tun under exit mode's rules, and the dataplane's steer along the path, of [mode 3](routing.md#mode-3-on-linux)                                                                                                                           | the steered defaults as the zero-free cover, and the dataplane's steer along the path, with the kill switch unless `fallback = "uplink"` is written                                                                                                            |
+| a chosen exit, unless `cap.exit.fallback = "uplink"`   | the rules 5445 and 5450 and the chains `fallback` at postrouting and `output` at output in the nftables table `inet ranet3`, of [the kill switch](routing.md#the-kill-switch-on-linux), which gives what each stop leaves of them                                        | 18 reject routes on `lo0` at the zero-free cover's keys, of [the kill switch on macOS](routing.md#the-kill-switch-on-macos), which gives what each stop leaves of them                                                                                         |
+| a path as `cap.exit.default`                           | two steered defaults out of the tun under exit mode's rules, and the dataplane's steer along the path, of [mode 3](routing.md#mode-3-on-linux)                                                                                                                           | the steered defaults as the zero-free cover, and the dataplane's steer along the path, with the kill switch unless `fallback = "uplink"` is written                                                                                                            |
 | Network watch                                          | rtnetlink, with each link outside the mesh and its networks                                                                                                                                                                                                              | routing socket and kernel events, with each link outside the mesh and its networks                                                                                                                                                                             |
 | Don't fragment                                         | `IP_PMTUDISC_DO`, `IPV6_PMTUDISC_DO`                                                                                                                                                                                                                                     | `IP_DONTFRAG`, `IPV6_DONTFRAG`                                                                                                                                                                                                                                 |
 | Route MTU a path search takes                          | the route's MTU, including a path MTU the host learned                                                                                                                                                                                                                   | the MTU of the interface the session sends through                                                                                                                                                                                                             |
@@ -67,7 +67,8 @@ mesh, does not start with `overlay`, as
 [pf on macOS](coexistence.md#pf-on-macos) says. [Gaps on macOS](#gaps-on-macos)
 lists what `cap.exit` refuses there. Android and iOS refuse `cap.exit` at
 startup and on a reload, as
-`kernel: cap.exit is refused on android, where this build has no exit mode: remove cap.exit, and this host keeps its own default`.
+`kernel: cap.exit is refused on android, where this build has no exit mode: remove cap.exit, and this host keeps its own default`,
+or ahead of that for its kill switch, unless `fallback = "uplink"` is written.
 No reconciler runs there, and the platform's own setting holds the host's
 traffic to the tunnel: Android's always-on VPN with blocking, and iOS's
 include-all-networks, which only the user can turn on. The caller's credentials
@@ -178,8 +179,9 @@ defaults, 200 and 155. It installs nothing for an own prefix it originates
 outside the overlay, where Linux installs a throw route, so a lookup for one
 from a socket bound to no interface and no address of the utun ends as row D2 of
 [where a lookup ends on macOS](routing.md#where-a-lookup-ends-on-macos) gives.
-Its hold of each overlay prefix, and the kill switch under
-`cap.exit.fallback = "none"`, are reject routes on `lo0`, as
+Its hold of each overlay prefix, and
+[the kill switch](routing.md#choosing-the-exit) where it is asked for, are
+reject routes on `lo0`, as
 [the kill switch on macOS](routing.md#the-kill-switch-on-macos) gives.
 
 A route belongs to the reconciler when it leaves the utun with the shape RANet3
