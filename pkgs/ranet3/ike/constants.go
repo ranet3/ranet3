@@ -59,6 +59,16 @@ const (
 	seenAskInterval = 30 * time.Second
 	// peerAddressVendor is the Vendor ID payload's data an end sends in IKE_AUTH to say it asks and answers SEEN_ADDRESS and copies COOKIE2
 	peerAddressVendor = "ranet3.com peer address"
+	// linkAddressVendor takes its place in the IKE_AUTH of a link exchange, and is as long, since authBudgetIPv4 and authBudgetIPv6 count it
+	linkAddressVendor = "ranet3.com link address"
+	// maxListedLinks is the most link addresses one question lists
+	maxListedLinks = 4
+	// linkLifetime leaves 12 seconds for the attempt on the link after a question that comes with its third send
+	linkLifetime = 20 * time.Second
+	// linkCloseWait is one wait for the answer to the Delete of a link exchange
+	linkCloseWait = requestTimeout
+	// RFC 2104 section 3 asks for a key at least as long as the hash's output, and that of SHA2-384 is the longest of the PRFs offered
+	tagSecretLen = 48
 	// RFC 4555 section 4.2.5: "The data associated with this notification MUST be between 8 and 64 octets in length (inclusive)"
 	minCookie2Len = 8
 	maxCookie2Len = 64
@@ -175,6 +185,19 @@ const (
 	checkFatal
 	// checkElsewhere is an answer from another address than the one a check goes to, which ends nothing
 	checkElsewhere
+)
+
+const (
+	// LinkPair is an answer with a pair of link addresses, the first of the asking end
+	LinkPair LinkResult = iota
+	// LinkNoneShared is a list of which no address shares a link with one of the answering end
+	LinkNoneShared
+	// LinkConfiguredSession is a configured session the answering end holds with the asking one
+	LinkConfiguredSession
+	// LinkBusy is an answering end without a place for the attempt
+	LinkBusy
+	// LinkRefused is any other refusal, which says nothing of its reason
+	LinkRefused
 )
 
 const (
