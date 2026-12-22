@@ -58,7 +58,9 @@ type routeSelection struct {
 }
 
 type keyEntry struct {
-	routes   map[*neighborState]*routeInfo
+	routes map[*neighborState]*routeInfo
+	// selected excludes direct links so their costs never enter the advertised
+	// feasibility distance (RFC 8966 sections 3.5.1 and 3.7.3).
 	selected routeSelection
 	// settled is set by selectRoute when it selected a route and no route of
 	// the key, feasible or not, cost less than the selected one. Only a cheaper
@@ -105,6 +107,11 @@ func refreshAfter(hold time.Duration) time.Duration { return hold / holdHalves *
 // sends must pass through observe.
 type routeTable struct {
 	entries map[routeKey]*keyEntry
+	// Only keys forwarding over a direct link have a second selection.
+	direct map[*keyEntry]routeSelection
+	// directOnly is every key all of whose routes or offers are direct. One of them
+	// gives up its place in a full table to an ordinary key, see makeRoom.
+	directOnly map[routeKey]struct{}
 	// offers is, for each key this node owns, the route each neighbor offers
 	// for it, kept outside selection: while the key is owned none is selected,
 	// installed or advertised. Its keys and those of entries count together
@@ -151,7 +158,7 @@ type routeTable struct {
 	// weighed counts the route costs selection has weighed, the work a packet
 	// does under the speaker's lock, see weigh
 	weighed int
-	// judged counts the routes feasible has judged, map reads under the same lock
+	// judged counts the routes feasible and usable have judged, map reads under the same lock
 	judged int
 	// swept counts the keys wildcard retractions have read, see retractNeighbor
 	swept int
@@ -180,8 +187,8 @@ type routeTable struct {
 	// again, since its own entry ends nothing a neighbor was told.
 	held map[routeKey]struct{}
 
-	overfullWarning, originsWarning spacedLog
-	// refusedPrefixes and refusedOrigins count every refusal the two warnings speak for, see Stats.PrefixesRefused
+	overfullWarning, droppedWarning, originsWarning spacedLog
+	// refusedPrefixes and refusedOrigins count all that the warnings speak for, see Stats.PrefixesRefused
 	refusedPrefixes, refusedOrigins uint64
 	// log is the queue the Speaker's lines leave through as well, so the lines of both keep one order
 	log *logQueue
@@ -220,7 +227,7 @@ func (rt *routeTable) update(n *neighborState, key routeKey, adv advertisement, 
 	if adv.metric != MetricInfinity {
 		rt.noteFinite(n, key)
 	}
-	feasible := rt.feasible(key, adv, n.peer.ID)
+	feasible := rt.usable(key, adv, n)
 	// An unfeasible update has a distance recorded for its source, or was
 	// refused because the source table had no room for one. A refused update
 	// leaves no route from its neighbor: it creates none, and it retracts the
@@ -250,7 +257,7 @@ func (rt *routeTable) update(n *neighborState, key routeKey, adv advertisement, 
 			return
 		}
 		if entry == nil {
-			if rt.full() {
+			if !rt.makeRoom(n, now) {
 				// A peer chooses how many prefixes it sends, and each key
 				// costs a map of its own plus a trie node and a source entry.
 				// Without a ceiling one misbehaving or compromised neighbor
@@ -265,6 +272,9 @@ func (rt *routeTable) update(n *neighborState, key routeKey, adv advertisement, 
 		route = &routeInfo{}
 		entry.routes[n] = route
 	}
+	direct := n.direct != nil && rt.direct[entry].neighbor == n
+	// Only the ordinary selection can start a retry here. For a direct
+	// route, selectRoute starts retries on loss of all feasible routes.
 	selected := entry.selected.neighbor == n
 	// The hold of section 3.5.4 starts when the route is retracted, and runs
 	// for the interval of the update it replaces. Reading the retraction's own
@@ -291,25 +301,75 @@ func (rt *routeTable) update(n *neighborState, key routeKey, adv advertisement, 
 		rt.starve(key, n, adv)
 	}
 	rt.selectRoute(key, entry, now)
-	// Section 3.8.2.2 again: an unfeasible update from another neighbor whose
-	// route selection would take were it feasible draws one request, not
-	// repeated.
-	if !feasible && !selected && rt.wouldWin(key, entry, n, now) {
+	// Section 3.8.2.2 includes the displaced forwarding incumbent even
+	// when hysteresis would keep it from winning back the route.
+	if !feasible && !selected && (direct || rt.wouldWin(key, entry, n, now)) {
 		rt.starved = append(rt.starved, starveRequest{
 			key: key, neighbor: n, routerID: adv.routerID, seqno: rt.requestSeqno(key, adv), once: true,
 		})
 	}
 }
 
-func (rt *routeTable) full() bool { return len(rt.entries)+len(rt.offers) >= maxRouteKeys }
+// makeRoom reports whether the table takes one more key from n. A key known
+// over direct links alone makes way for an ordinary one, so that a direct link
+// never keeps this node from a prefix it would advertise without the link.
+func (rt *routeTable) makeRoom(n *neighborState, now time.Time) bool {
+	if len(rt.entries)+len(rt.offers) < maxRouteKeys {
+		return true
+	}
+	if n.direct != nil {
+		return false
+	}
+	for key := range rt.directOnly {
+		if entry := rt.entries[key]; entry != nil {
+			for d := range entry.routes {
+				rt.dropRoute(d, key, entry, now)
+			}
+		} else {
+			delete(rt.offers, key)
+			delete(rt.directOnly, key)
+		}
+		rt.refusedPrefixes++
+		if dropped, ok := rt.droppedWarning.due(now, refusalLogInterval); ok {
+			rt.log.say(slog.LevelWarn, "babel route table is full, dropping direct routes for ordinary ones",
+				"limit", maxRouteKeys, "dropped", key.dest, "dropped_since_last", dropped)
+		}
+		return true
+	}
+	return false
+}
+
+func directOnly(routes map[*neighborState]*routeInfo) bool {
+	for n := range routes {
+		if n.direct == nil {
+			return false
+		}
+	}
+	return len(routes) != 0
+}
+
+func (rt *routeTable) noteDirectOnly(key routeKey, only bool) {
+	if !only {
+		delete(rt.directOnly, key)
+		return
+	}
+	if rt.directOnly == nil {
+		rt.directOnly = make(map[routeKey]struct{})
+	}
+	rt.directOnly[key] = struct{}{}
+}
 
 // RFC 8966 section 3.5.3
 func (rt *routeTable) offer(n *neighborState, key routeKey, adv advertisement, hold time.Duration, now time.Time) {
 	offers := rt.offers[key]
 	if adv.metric == MetricInfinity {
+		if offers[n] == nil {
+			return // the key can be one this node does not own, with a route of n
+		}
 		if delete(offers, n); len(offers) == 0 {
 			delete(rt.offers, key)
 		}
+		rt.noteDirectOnly(key, directOnly(offers))
 		return
 	}
 	rt.noteFinite(n, key)
@@ -319,7 +379,7 @@ func (rt *routeTable) offer(n *neighborState, key routeKey, adv advertisement, h
 			return
 		}
 		if offers == nil {
-			if rt.full() {
+			if !rt.makeRoom(n, now) {
 				rt.overfull(key, now)
 				return
 			}
@@ -328,6 +388,7 @@ func (rt *routeTable) offer(n *neighborState, key routeKey, adv advertisement, h
 		}
 		route = &routeInfo{}
 		offers[n] = route
+		rt.noteDirectOnly(key, directOnly(offers))
 	}
 	route.routerID, route.seqno, route.rxMetric = adv.routerID, adv.seqno, adv.metric
 	route.hold, route.expiresAt = hold, now.Add(hold)
@@ -339,6 +400,7 @@ func (rt *routeTable) dropOffers(gone func(*neighborState, *routeInfo) bool) {
 		if maps.DeleteFunc(offers, gone); len(offers) == 0 {
 			delete(rt.offers, key)
 		}
+		rt.noteDirectOnly(key, directOnly(offers))
 	}
 }
 
@@ -362,7 +424,10 @@ func (rt *routeTable) setAside(key routeKey, now time.Time) bool {
 	}); len(entry.routes) != 0 {
 		rt.offers[key] = entry.routes
 	}
-	return sel.neighbor != nil
+	rt.noteDirectOnly(key, directOnly(entry.routes))
+	forward := rt.forwarding(entry)
+	rt.forgetDirect(entry)
+	return forward.neighbor != nil
 }
 
 // restore makes the offers for key, which this node no longer owns, that have
@@ -372,17 +437,18 @@ func (rt *routeTable) setAside(key routeKey, now time.Time) bool {
 func (rt *routeTable) restore(key routeKey, now time.Time) bool {
 	routes := rt.offers[key]
 	delete(rt.offers, key)
+	delete(rt.directOnly, key)
 	if maps.DeleteFunc(routes, func(_ *neighborState, route *routeInfo) bool { return !now.Before(route.expiresAt) }); len(routes) == 0 {
 		return false
 	}
 	entry := &keyEntry{routes: routes}
 	rt.entries[key] = entry
 	rt.selectRoute(key, entry, now)
-	if entry.selected.neighbor != nil {
+	if rt.forwarding(entry).neighbor != nil {
 		return true
 	}
 	for n, route := range routes {
-		if !rt.feasible(key, route.advertised(), n.peer.ID) {
+		if !rt.usable(key, route.advertised(), n) {
 			rt.starve(key, n, route.advertised())
 		}
 	}
@@ -399,25 +465,30 @@ func (rt *routeTable) wouldWin(key routeKey, entry *keyEntry, n *neighborState, 
 	if cost == MetricInfinity {
 		return false
 	}
-	best, bestCost, bestSmoothed := n, cost, route.smoothed
-	var incumbent *routeInfo
-	var incumbentCost uint16
+	// A direct route competes with the ordinary choice, and an ordinary one with no direct route.
+	choice, current := routeChoice{best: n, bestCost: cost, bestSmoothed: route.smoothed}, entry.selected.neighbor
+	var ordinary routeChoice
+	if n.direct != nil {
+		current = rt.forwarding(entry).neighbor
+	}
 	for other, candidate := range entry.routes {
-		if other == n {
+		if other == n || n.direct == nil && other.direct != nil {
 			continue
 		}
 		cost := rt.weigh(candidate, other, clock)
-		if cost == MetricInfinity || !rt.feasible(key, candidate.advertised(), other.peer.ID) {
+		if cost == MetricInfinity || !rt.usable(key, candidate.advertised(), other) {
 			continue
 		}
-		if other == entry.selected.neighbor {
-			incumbent, incumbentCost = candidate, cost
-		}
-		if goesBefore(other, cost, best, bestCost) {
-			best, bestCost, bestSmoothed = other, cost, candidate.smoothed
+		if n.direct != nil && other.direct == nil {
+			ordinary.consider(other, cost, candidate, entry.selected.neighbor)
+		} else {
+			choice.consider(other, cost, candidate, current)
 		}
 	}
-	return best == n && rt.wins(bestCost, bestSmoothed, incumbent, incumbentCost)
+	if selected := ordinary.choose(rt, entry); selected.neighbor != nil {
+		choice.consider(selected.neighbor, selected.cost, entry.routes[selected.neighbor], current)
+	}
+	return choice.choose(rt, entry).neighbor == n
 }
 
 // onlyCandidates reports whether every route entry holds for key is
@@ -425,7 +496,7 @@ func (rt *routeTable) wouldWin(key routeKey, entry *keyEntry, n *neighborState, 
 // take as soon as its link carries it.
 func (rt *routeTable) onlyCandidates(key routeKey, entry *keyEntry) bool {
 	for n, route := range entry.routes {
-		if rt.feasible(key, route.advertised(), n.peer.ID) {
+		if rt.usable(key, route.advertised(), n) {
 			return false
 		}
 	}
@@ -439,18 +510,77 @@ func goesBefore(n *neighborState, cost uint16, best *neighborState, bestCost uin
 	return best == nil || cost < bestCost || cost == bestCost && n.peer.ID < best.peer.ID
 }
 
+func (rt *routeTable) forwarding(entry *keyEntry) routeSelection {
+	if rt.direct != nil {
+		if selected, ok := rt.direct[entry]; ok {
+			return selected
+		}
+	}
+	return entry.selected
+}
+
+func (rt *routeTable) forgetDirect(entry *keyEntry) {
+	delete(rt.direct, entry)
+	if len(rt.direct) == 0 {
+		rt.direct = nil
+	}
+}
+
+// recheckDirect gives up the direct route in use when the advertisement just
+// observed has raised the distance past it, and reports whether it did. The
+// advertised route is always better than its own distance, so it can carry the
+// packets. The ordinary choice stays as it is, and it takes a pass to weigh
+// another direct route.
+func (rt *routeTable) recheckDirect(key routeKey) bool {
+	entry := rt.entries[key]
+	sel, ok := rt.direct[entry]
+	if !ok || rt.usable(key, entry.routes[sel.neighbor].advertised(), sel.neighbor) {
+		return false
+	}
+	rt.forgetDirect(entry)
+	rt.install(key, entry.selected, sel.neighbor)
+	return true
+}
+
+// Both choices use the same feasible candidates and hysteresis. Only the
+// forwarding choice can take a direct route (RFC 8966 section 3.6).
+type routeChoice struct {
+	best, incumbent         *neighborState
+	bestCost, incumbentCost uint16
+	bestSmoothed            float64
+	incumbentRoute          *routeInfo
+}
+
+func (c *routeChoice) consider(n *neighborState, cost uint16, route *routeInfo, current *neighborState) {
+	if n == current {
+		c.incumbent, c.incumbentCost, c.incumbentRoute = n, cost, route
+	}
+	if goesBefore(n, cost, c.best, c.bestCost) {
+		c.best, c.bestCost, c.bestSmoothed = n, cost, route.smoothed
+	}
+}
+
+func (c *routeChoice) choose(rt *routeTable, entry *keyEntry) routeSelection {
+	if c.best == nil {
+		return routeSelection{}
+	}
+	if c.incumbent != nil && c.incumbent != c.best && !rt.wins(c.bestCost, c.bestSmoothed, c.incumbentRoute, c.incumbentCost) {
+		return entry.selectionFor(c.incumbent, c.incumbentCost)
+	}
+	return entry.selectionFor(c.best, c.bestCost)
+}
+
 func (rt *routeTable) selectRoute(key routeKey, entry *keyEntry, now time.Time) {
-	var best, incumbent *neighborState
-	var incumbentRoute *routeInfo
-	var bestCost, incumbentCost uint16
-	var bestSmoothed float64
+	var ordinary, direct routeChoice
+	before := rt.forwarding(entry)
 	var unfeasible []*neighborState
-	flushed := false
+	flushed, anyDirect, anyOrdinary := false, false, false
 	// floor is the lowest finite cost of any route, feasible or not, which is
 	// what settled is read from
 	floor := MetricInfinity
 	clock := rt.holdClock()
 	for n, route := range entry.routes {
+		anyDirect = anyDirect || n.direct != nil
 		if !now.Before(route.expiresAt) {
 			// RFC 8966 section 3.5.3 expires a route to infinity before flushing it
 			if route.rxMetric == MetricInfinity {
@@ -461,6 +591,7 @@ func (rt *routeTable) selectRoute(key routeKey, entry *keyEntry, now time.Time) 
 			route.rxMetric = MetricInfinity
 			route.expiresAt = now.Add(route.hold)
 		}
+		anyOrdinary = anyOrdinary || n.direct == nil
 		// a retracted route still needs a wake to flush it when its hold runs out
 		rt.noteExpiry(route.expiresAt)
 		if now.Before(route.refreshAt) {
@@ -473,32 +604,37 @@ func (rt *routeTable) selectRoute(key routeKey, entry *keyEntry, now time.Time) 
 		}
 		floor = min(floor, cost)
 		route.smooth(cost, now, rt.tau)
-		// until a feasible route is found every route of finite cost leads and is judged, so unfeasible is whole where it is read
-		// after that a route that neither takes the lead nor is selected changes nothing, feasible or not
-		leads := goesBefore(n, cost, best, bestCost)
-		if !leads && n != entry.selected.neighbor {
+		if n.direct == nil && n != entry.selected.neighbor && !goesBefore(n, cost, ordinary.best, ordinary.bestCost) {
 			continue
 		}
-		if !rt.feasible(key, route.advertised(), n.peer.ID) {
-			// a stored route can turn unfeasible after receipt
+		if !rt.usable(key, route.advertised(), n) {
+			// A stored route can turn unfeasible after receipt.
 			unfeasible = append(unfeasible, n)
 			continue
 		}
-		if n == entry.selected.neighbor {
-			incumbent, incumbentRoute, incumbentCost = n, route, cost
-		}
-		if leads {
-			best, bestCost, bestSmoothed = n, cost, route.smoothed
+		if n.direct != nil {
+			direct.consider(n, cost, route, before.neighbor)
+		} else {
+			ordinary.consider(n, cost, route, entry.selected.neighbor)
 		}
 	}
 
-	var selected routeSelection
-	switch {
-	case best == nil:
-	case best == incumbent || rt.wins(bestCost, bestSmoothed, incumbentRoute, incumbentCost):
-		selected = entry.selectionFor(best, bestCost)
-	default:
-		selected = entry.selectionFor(incumbent, incumbentCost)
+	selected := ordinary.choose(rt, entry)
+	forward := selected
+	if direct.best != nil {
+		if selected.neighbor != nil {
+			direct.consider(selected.neighbor, selected.cost, entry.routes[selected.neighbor], before.neighbor)
+		}
+		forward = direct.choose(rt, entry)
+	}
+	if forward.neighbor != nil && forward.neighbor.direct != nil {
+		if rt.direct == nil {
+			rt.direct = make(map[*keyEntry]routeSelection)
+		}
+		rt.direct[entry] = forward
+		rt.refreshRoute(key, entry, forward.neighbor, now)
+	} else if before.neighbor != nil && before.neighbor.direct != nil {
+		rt.forgetDirect(entry)
 	}
 
 	previous := entry.selected
@@ -508,39 +644,50 @@ func (rt *routeTable) selectRoute(key routeKey, entry *keyEntry, now time.Time) 
 	if selected.neighbor != nil {
 		rt.reserveSource(key, selected.routerID, selected.neighbor.peer.ID)
 	}
-	// metric changes affect advertisements, not the forwarding entry
-	if selected.neighbor != previous.neighbor {
-		if selected.neighbor != nil {
+	if forward.neighbor != before.neighbor {
+		if forward.neighbor != nil {
 			// RFC 8966 section 3.5.4 ends the hold when a finite route is selected
 			delete(rt.held, key)
 		}
-		rt.install(key, selected, previous.neighbor)
+		rt.install(key, forward, before.neighbor)
 	}
 	if rt.significant(key, previous, selected, now) {
 		rt.dirty[key] = struct{}{}
 	}
 	entry.selected = selected
-	entry.settled = selected.neighbor != nil && floor >= selected.cost
+	entry.settled = direct.best == nil && selected.neighbor != nil && floor >= selected.cost
 	if selected.neighbor != nil {
 		entry.retractID, entry.retractSeqno = selected.routerID, selected.seqno
-		route := entry.routes[selected.neighbor]
-		if !route.refreshAt.IsZero() && !now.Before(route.refreshAt) {
-			rt.refresh = append(rt.refresh, refreshRequest{key: key, neighbor: selected.neighbor})
-			route.refreshAt = time.Time{}
-		}
+		rt.refreshRoute(key, entry, selected.neighbor, now)
 	}
 	// RFC 8966 section 3.8.2.1 asks on starvation, not on every pass while starved
-	if selected.neighbor == nil && previous.neighbor != nil {
+	if selected.neighbor == nil && (previous.neighbor != nil || before.neighbor != nil && forward.neighbor == nil) {
 		for _, n := range unfeasible {
 			rt.starve(key, n, entry.routes[n].advertised())
 		}
 	}
+	if anyDirect {
+		rt.noteDirectOnly(key, !anyOrdinary)
+		if !anyOrdinary {
+			// without a direct route the entry would be gone, and with it the origin to retract under
+			entry.retractID, entry.retractSeqno = [8]byte{}, 0
+		}
+	}
 	if len(entry.routes) == 0 {
 		delete(rt.entries, key)
+		delete(rt.directOnly, key)
 		rt.dirty[key] = struct{}{} // a flushed prefix may still need retracting
 		rt.lose(key, now)
 	} else if flushed {
 		rt.loseToCandidates(key, entry, now)
+	}
+}
+
+func (rt *routeTable) refreshRoute(key routeKey, entry *keyEntry, n *neighborState, now time.Time) {
+	route := entry.routes[n]
+	if !route.refreshAt.IsZero() && !now.Before(route.refreshAt) {
+		rt.refresh = append(rt.refresh, refreshRequest{key: key, neighbor: n})
+		route.refreshAt = time.Time{}
 	}
 }
 
@@ -550,7 +697,7 @@ func (rt *routeTable) selectRoute(key routeKey, entry *keyEntry, now time.Time) 
 // beside one is left alone until that route is flushed. The candidates are kept
 // to starve on, and the hold ends as the sweep ends it, through onlyCandidates.
 func (rt *routeTable) loseToCandidates(key routeKey, entry *keyEntry, now time.Time) {
-	if entry.selected.neighbor == nil && rt.onlyCandidates(key, entry) {
+	if rt.forwarding(entry).neighbor == nil && rt.onlyCandidates(key, entry) {
 		rt.lose(key, now)
 	}
 }
@@ -778,12 +925,16 @@ func (rt *routeTable) expireNeighbor(n *neighborState, now time.Time) {
 	rt.dropOffersOf(n)
 	for key, entry := range rt.entries {
 		if _, ok := entry.routes[n]; ok {
-			delete(entry.routes, n)
-			rt.selectRoute(key, entry, now)
-			if rt.entries[key] != nil {
-				rt.loseToCandidates(key, entry, now)
-			}
+			rt.dropRoute(n, key, entry, now)
 		}
+	}
+}
+
+func (rt *routeTable) dropRoute(n *neighborState, key routeKey, entry *keyEntry, now time.Time) {
+	delete(entry.routes, n)
+	rt.selectRoute(key, entry, now)
+	if rt.entries[key] != nil {
+		rt.loseToCandidates(key, entry, now)
 	}
 }
 

@@ -15,7 +15,8 @@ import (
 // Each authenticated ESP tunnel is a point-to-point Babel link. Speaker.mu
 // protects this state, its registration, and all routes learned through it.
 type neighborState struct {
-	peer *netstack.Peer
+	peer   *netstack.Peer
+	direct *directLink
 	// identity is who the session's IKE_AUTH proved the peer to be, and extra the amount cap.babel cost.extra charges it
 	identity             identity.Identity
 	extra                uint16
@@ -38,8 +39,7 @@ type neighborState struct {
 	multicastHistory helloHistory
 	nextHelloDue     time.Time
 
-	// RFC 9616 timestamps: echo their latest Hello in our IHU. Their reply
-	// may refer to an older local Hello, so local transmit history is unneeded.
+	// RFC 9616 echoes the latest received Hello in each IHU.
 	theirHelloTxTS uint32
 	theirHelloRxTS uint32
 	haveTheirHello bool
