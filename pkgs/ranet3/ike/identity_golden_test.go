@@ -322,7 +322,7 @@ func initiatorExchange(t *testing.T, x payloadExchange, events Recorder) ([]RawP
 			answer(from, request, nil)
 		}
 	})
-	authErr := s.completeIKEAuth(cfg, cfg.LocalPrivateKeys[0], nil, goldenMessage1, goldenMessage2, goldenNi, goldenNr, intAuth{})
+	authErr := s.completeIKEAuth(cfg, signedBy(cfg), nil, goldenMessage1, goldenMessage2, goldenNi, goldenNr, intAuth{})
 	return <-sent, authErr
 }
 
