@@ -514,7 +514,11 @@ type KernelStatus struct {
 	// It is absent when no path was selected.
 	ExitPath *KernelExitPath `json:"exit_path,omitempty"`
 	Sourced  *KernelSourced  `json:"sourced,omitempty"`
-	Err      string          `json:"err,omitempty"`
+	// SwitchWaiting is why a reloaded cap.table is not in force yet while
+	// rejects of its kill switch already refuse this host's unbound traffic,
+	// on macOS alone. It is absent where none do.
+	SwitchWaiting string `json:"switch_waiting,omitempty"`
+	Err           string `json:"err,omitempty"`
 }
 
 // KernelSourced is the last committed readback of the named destination policy.

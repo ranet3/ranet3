@@ -149,6 +149,7 @@ func kernelStatusOf(where string, table kernel.Table, stats kernel.Stats, enable
 		Cover:           familyNames(stats.Cover),
 		Exit:            kernelExit(stats.Exit),
 		ExitPath:        kernelExitPath(stats.Path),
+		SwitchWaiting:   stats.SwitchWaiting,
 		Err:             stats.Err,
 	}
 }

@@ -203,6 +203,26 @@ func TestKernelStatusCarriesTheWritesOwed(t *testing.T) {
 	}
 }
 
+// A table that waits for its kill switch leaves the last pass clean while the
+// rejects already written for it refuse traffic, so the Kernel row reads not
+// ready and a line under the rows says what is refused and why.
+func TestKernelStatusTellsOfTrafficRefusedForAWaitingTable(t *testing.T) {
+	table := kernel.Table{ID: kernel.DefaultTable, Proto: kernel.DefaultProtocol}
+	const line = "\nKernel: this host's unbound traffic is refused for a reloaded cap.table that is not in force yet: "
+	for _, waiting := range []string{"", "write the kill switch: first\nsecond"} {
+		stats := kernel.Stats{At: time.Now(), SwitchWaiting: waiting}
+		var out strings.Builder
+		control.RenderStatus(&out, control.Status{Kernel: kernelStatusOf("interface utun6", table, stats, true)})
+		want := waiting != ""
+		if got := strings.Contains(out.String(), line+"write the kill switch: first second\n"); got != want {
+			t.Errorf("waiting for %q the status tells of refused traffic %v, want %v:\n%s", waiting, got, want, out.String())
+		}
+		if got := strings.Contains(out.String(), "not ready, 0 installed"); got != want {
+			t.Errorf("waiting for %q the Kernel row reads not ready %v, want %v:\n%s", waiting, got, want, out.String())
+		}
+	}
+}
+
 // A start whose pass has not ended still holds the stopped pass's record. The
 // status answer says it is starting, which the Kernel row reads as not ready
 // with the reconciler not disabled, and keeps the stopped pass's time as the

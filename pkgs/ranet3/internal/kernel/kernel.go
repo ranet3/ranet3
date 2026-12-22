@@ -1037,7 +1037,11 @@ type Stats struct {
 	// failed release put and could not take back, which the next pass deletes
 	// first
 	Owed []string
-	Err  string
+	// SwitchWaiting is why a changed table is not in force yet while rejects
+	// of its kill switch already refuse the host's unbound traffic, empty
+	// where none do
+	SwitchWaiting string
+	Err           string
 	// Stopped says a stopped pass, a withdrawal, recorded this, which holds
 	// none of what a start asks for: a start reads it as no pass of its own
 	// until the pass it wakes replaces it
@@ -1569,7 +1573,7 @@ func (r *Reconciler) signalReload() {
 }
 
 // ErrStopping is SetTable's refusal once Run has begun its last withdrawal, which reads the capability it took before then
-var ErrStopping = errors.New("kernel: the reconciler is stopping, so it takes no reloaded cap.table")
+var ErrStopping = errors.New("kernel: the reconciler is stopping, so it takes no changed cap.table")
 
 // NetworkChanged wakes the loop for a pass over the host's network as Runtime.Network reads it now
 // the watch has already let the change settle, so the pass runs at once
@@ -1681,7 +1685,7 @@ func (r *Reconciler) adopt() bool {
 	}
 	if preflightErr != nil {
 		if !r.notTaken(next, preflightErr) {
-			slog.Warn("kernel refused a reloaded cap.table before adoption", "err", preflightErr)
+			slog.Warn("kernel refused a changed cap.table before adoption", "err", preflightErr)
 		}
 		return false
 	}
@@ -1690,7 +1694,11 @@ func (r *Reconciler) adopt() bool {
 		if !r.notTaken(next, err) {
 			r.unstood, r.unstoodChange = err, next.table.change
 			r.next.CompareAndSwap(nil, next)
-			slog.Warn("kernel keeps the cap.table in force until the kill switch of the reloaded one stands", "err", err)
+			until := "kernel keeps the cap.table in force until the kill switch of the changed one stands"
+			if r.switchWaiting() != "" {
+				until += ", and the rejects already written for it refuse the host's unbound traffic"
+			}
+			slog.Warn(until, "err", err)
 		}
 		return false
 	}
@@ -1717,7 +1725,7 @@ func (r *Reconciler) adopt() bool {
 	} else {
 		r.activeReload, r.judgedReload = next.done, next
 	}
-	slog.Info("kernel reconciler took a reloaded cap.table", "where", r.Where())
+	slog.Info("kernel reconciler took a changed cap.table", "where", r.Where())
 	return true
 }
 
@@ -1748,6 +1756,15 @@ func (r *Reconciler) standSwitch(next Table) error {
 		return fmt.Errorf("the kill switch read back holds neither a reject nor a route of ours at %v", open)
 	}
 	return nil
+}
+
+// switchWaiting is Stats.SwitchWaiting by the last listing and the writes since
+func (r *Reconciler) switchWaiting() string {
+	stager, ok := r.sw.(fallbackStager)
+	if !ok || r.unstood == nil || len(stager.unrejected()) == len(r.switchForm().keys) {
+		return ""
+	}
+	return r.unstood.Error()
 }
 
 // unguarded is each of keys at which no unscoped route of routes, the
@@ -2538,7 +2555,7 @@ func (r *Reconciler) recordPass(err error, took time.Duration) {
 		r.sourcedFailure(err)
 	}
 	stats := r.routePass
-	stats.At, stats.Lookups, stats.Exit = time.Now(), r.lookups, r.exitStatus
+	stats.At, stats.Lookups, stats.Exit, stats.SwitchWaiting = time.Now(), r.lookups, r.exitStatus, r.switchWaiting()
 	if err != nil {
 		stats.Err = err.Error()
 	}
