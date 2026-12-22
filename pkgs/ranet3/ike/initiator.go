@@ -66,6 +66,10 @@ type PeerConfig struct {
 	// nil sends none
 	InitialContact func(*Session, identity.Identity) bool
 
+	// SourceHeld reports whether the interface of the address the session keeps to holds it still, asked on the goroutine of Run once a send answers transport.ErrSourceRefused, and the session ends where it does not
+	// nil leaves such a send lost, as any other that fails at this host
+	SourceHeld func() bool
+
 	// Budget bounds the error notifies the session sends in the clear, together with whoever else has it
 	// nil leaves them the limit of the process
 	Budget *Budget
@@ -154,10 +158,12 @@ type Session struct {
 	// hub is the hub mux is on, which carries what the session sends on purpose once mux closed
 	hub *transport.Hub
 	// budget is the Budget of the configuration the session came from
-	budget  *Budget
-	stateMu sync.RWMutex
-	current *ikeContext
-	old     *ikeContext
+	budget *Budget
+	// sourceHeld is SourceHeld of the configuration the session came from
+	sourceHeld func() bool
+	stateMu    sync.RWMutex
+	current    *ikeContext
+	old        *ikeContext
 	// localSPIMu guards ownership against closure without Run and rekeys in flight
 	localSPIMu        sync.Mutex
 	localSPIs         []*localIKESPI
@@ -315,6 +321,8 @@ type Session struct {
 	seenGen   uint64
 	// contacted holds at most the one ending EndAtInitialContact asked for that Run has not acted on
 	contacted chan struct{}
+	// sourceLost holds at most the one ending EndAtLostSource asked for that Run has not acted on
+	sourceLost chan struct{}
 	// started fixes the origin lastActive is measured from. newSession writes
 	// it, and an answering end writes it again with the instant before its
 	// IKE_SA_INIT response left, both before the session is handed to anyone.
@@ -693,6 +701,7 @@ func newSession(mux *transport.Mux, hub *transport.Hub, current *ikeContext, tim
 		suites:            suites,
 		rechecks:          make(chan struct{}, 1),
 		contacted:         make(chan struct{}, 1),
+		sourceLost:        make(chan struct{}, 1),
 		fragments:         fragments,
 		pathMTU:           pathMTU,
 		timing:            timing,
@@ -1094,7 +1103,7 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	sess.ownIKESPI(reservation)
 	reservation = nil
 	sess.events, sess.local, sess.remote, sess.dialed = cfg.Events, cfg.Local, cfg.Remote, true
-	sess.budget = cfg.Budget
+	sess.budget, sess.sourceHeld = cfg.Budget, cfg.SourceHeld
 	sess.nat = natOf(resp.Payloads, spiI, spiR, arrivedAt(mux, respFrom))
 	sess.natGen = network
 	certificates := resp.find(PayloadCERTREQ) != nil

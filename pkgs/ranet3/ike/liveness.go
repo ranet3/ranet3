@@ -1051,6 +1051,11 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			s.tellClosed("initial contact", errInitialContact)
 			s.closeFor(errInitialContact)
 			continue
+		// no Delete could leave from the source that went
+		case <-s.sourceLost:
+			s.tellClosed("source lost", ErrSourceLost)
+			s.closeFor(ErrSourceLost)
+			continue
 		case err := <-replaced:
 			if err != nil {
 				return fmt.Errorf("%w, and its Delete failed: %v", replacedFor, err)
@@ -1391,6 +1396,14 @@ func (s *Session) counted(pending *pendingRequest, again, resetDeadline bool) {
 	}
 }
 
+// endWithoutSource ends the session where err refuses the source its mux keeps and this host holds that address no more
+// a link that is down for a moment or a route that is replaced refuses a source this host holds, so a refusal alone ends nothing
+func (s *Session) endWithoutSource(err error) {
+	if errors.Is(err, transport.ErrSourceRefused) && s.sourceHeld != nil && !s.sourceHeld() {
+		s.EndAtLostSource()
+	}
+}
+
 // noteSend warns at the first failed send of an outage and records when the outage starts and ends
 func (s *Session) noteSend(err error) {
 	if err == nil {
@@ -1401,6 +1414,7 @@ func (s *Session) noteSend(err error) {
 		}
 		return
 	}
+	s.endWithoutSource(err)
 	s.sendFailures++
 	if s.sendFailures > 1 {
 		slog.Debug("ike send failed again", "peer", s.mux.Endpoint(), "err", err, "failed", s.sendFailures)
@@ -2007,6 +2021,19 @@ func (s *Session) queuedDelete() *localRequest {
 func (s *Session) EndAtInitialContact() {
 	select {
 	case s.contacted <- struct{}{}:
+	default:
+	}
+}
+
+// ErrSourceLost ends a session once this host lost the address the session keeps to
+var ErrSourceLost = errors.New("ike: this host lost the address the session sends from")
+
+// EndAtLostSource has Run end the session without a Delete, for a caller that saw the interface of the address the session keeps to lose it
+// linux sends on from an address another interface took, so no send tells the session of that
+// it never blocks
+func (s *Session) EndAtLostSource() {
+	select {
+	case s.sourceLost <- struct{}{}:
 	default:
 	}
 }
