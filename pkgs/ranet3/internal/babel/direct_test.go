@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -19,7 +20,10 @@ import (
 	"ranet3.com/pkgs/ranet3/trust"
 )
 
-const directInterval = 5 * time.Minute
+const (
+	directInterval = 5 * time.Minute
+	directWrap     = (1 << 32) * time.Microsecond
+)
 
 func directIdentity(i int) identity.Identity {
 	return identity.MustParse(string(rune('a'+i)) + "/" + string(rune('a'+i)))
@@ -48,7 +52,7 @@ func directSpeaker(t tester) (*Speaker, *PeerHandle, *neighborState) {
 	}
 	peer := newHeldPeer(t, "direct", nil)
 	s.SetDirectOwners(directIdentity(0), signedOwners(t, 1))
-	h := s.addPeer(peer.Peer, directIdentity(1).At("0"), &directLink{})
+	h := s.AddDirectPeer(peer.Peer, directIdentity(1).At("0"))
 	t.Cleanup(h.Close)
 	r := s.AddPeer(newHeldPeer(t, "transit", nil).Peer, identity.Identity{})
 	t.Cleanup(r.Close)
@@ -82,6 +86,135 @@ func wantHop(t tester, s *Speaker, key routeKey, want *neighborState) {
 	} else if verdict != netstack.RoutePeer || peer != want.peer {
 		t.Fatalf("forwarding verdict %v, want peer %s", verdict, want.peer.ID)
 	}
+}
+
+func TestDirectImportRequiresOwnedHost(t *testing.T) {
+	s, h, _ := directSpeaker(t)
+	now := s.clock.now()
+	key := clockReadKey(1)
+	directUpdate(s, h.state, key, 0, now)
+	wantHop(t, s, key, h.state)
+	for _, refused := range []routeKey{clockReadKey(2), {dest: netip.PrefixFrom(key.dest.Addr(), 64).Masked()}} {
+		directUpdate(s, h.state, refused, 0, now)
+		if s.routes.route(h.state, refused) != nil {
+			t.Errorf("took unauthorized /%d", refused.dest.Bits())
+		}
+	}
+}
+
+func TestDirectTimeoutDelaysReturn(t *testing.T) {
+	directClock(t)
+	s, h, transit := directSpeaker(t)
+	now := s.clock.now()
+	key := clockReadKey(1)
+	directUpdate(s, transit, key, 96, now)
+	directUpdate(s, h.state, key, 0, now)
+	wantHop(t, s, key, h.state)
+	h.state.lastHelloHold -= time.Hour
+	s.sweepExpiredLocked(now)
+	wantHop(t, s, key, transit)
+	s.handlePacketLocked(h.state, s.linkLocal, recomputeHello(1, centis(directInterval), 96), now, nowMicros())
+	wantHop(t, s, key, transit)
+	s.sweepExpiredLocked(now.Add(10*time.Second - 1))
+	wantHop(t, s, key, transit)
+	s.sweepExpiredLocked(now.Add(10 * time.Second))
+	wantHop(t, s, key, h.state)
+}
+
+func TestDirectTimeoutBeforeRenewalAndBetweenPasses(t *testing.T) {
+	for _, expire := range []string{"hello", "both", "sweep"} {
+		t.Run(expire, func(t *testing.T) {
+			directClock(t)
+			s, h, transit := directSpeaker(t)
+			key := clockReadKey(1)
+			now := s.clock.now()
+			directUpdate(s, transit, key, 96, now)
+			directUpdate(s, h.state, key, 0, now)
+			h.state.lastHelloHold -= time.Hour
+			if expire != "hello" {
+				h.state.ihuHoldExpiry = 0
+			}
+			if expire == "sweep" {
+				s.sweepExpiredLocked(now)
+			}
+			s.handlePacketLocked(h.state, s.linkLocal, recomputeHello(1, centis(directInterval), 96), now, nowMicros())
+			wantHop(t, s, key, transit)
+			if s.Stats().Handoff.Holddowns != 1 || len(directEvents(s, "handoff.unselected", "cause")) != 0 {
+				t.Fatal("wrong silent loss records")
+			}
+			s.sweepExpiredLocked(now.Add(10 * time.Second))
+			wantHop(t, s, key, h.state)
+			h.state.lastHelloHold -= time.Hour
+			s.sweepExpiredLocked(now.Add(11 * time.Second))
+			if !slices.Equal(directEvents(s, "handoff.holddown", "duration"), []string{"10s", "20s"}) {
+				t.Fatal("a second timeout did not double the hold")
+			}
+		})
+	}
+}
+
+func renewDirect(s *Speaker, n *neighborState, seqno uint16) {
+	s.handlePacketLocked(n, s.linkLocal, recomputeHello(seqno, centis(directInterval), 96), wallNow(), nowMicros())
+}
+
+func TestDirectSignalAfterSilentLoss(t *testing.T) {
+	now := directClock(t)
+	s, h, transit := directSpeaker(t)
+	key := clockReadKey(1)
+	directUpdate(s, transit, key, 96, *now)
+	directUpdate(s, h.state, key, 0, *now)
+	h.state.lastHelloHold -= time.Hour
+	s.sweepExpiredLocked(*now)
+	wantDirectHolds(t, s, "10s")
+	*now = now.Add(2 * time.Second)
+	h.Unselect(LinkDown)
+	renewDirect(s, h.state, 1)
+	wantDirectHolds(t, s, "10s", "20s")
+	if !s.deadlineLocked().Equal(now.Add(20 * time.Second)) {
+		t.Fatal("signal did not start its own deadline after silent loss")
+	}
+	*now = now.Add(20 * time.Second)
+	s.sweepExpiredLocked(*now)
+	wantHop(t, s, key, transit)
+	wantDirectReady(t, s)
+	h.MarkLinkUp()
+	h.Ready()
+	wantHop(t, s, key, h.state)
+	wantDirectReady(t, s, "ike_answer")
+	wantDirectSignals(t, s, "link_down")
+}
+
+func TestDirectTimeoutAcrossReady(t *testing.T) {
+	now := directClock(t)
+	s, h, transit := directSpeaker(t)
+	key := clockReadKey(1)
+	directUpdate(s, transit, key, 96, *now)
+	directUpdate(s, h.state, key, 0, *now)
+	h.Unselect(LinkDown)
+	h.MarkLinkUp()
+	h.state.lastHelloHold -= time.Hour
+	directUpdate(s, h.state, key, 0, *now)
+	wantDirectHolds(t, s, "10s")
+	h.Ready()
+	wantDirectReady(t, s, "ike_answer")
+	s.sweepExpiredLocked(*now)
+	wantDirectHolds(t, s, "10s")
+	renewDirect(s, h.state, 1)
+	wantHop(t, s, key, transit)
+	*now = now.Add(2 * time.Second)
+	h.state.lastHelloHold -= time.Hour
+	s.sweepExpiredLocked(*now)
+	wantDirectHolds(t, s, "10s", "20s")
+	wantDirectSignals(t, s, "link_down")
+	if !s.deadlineLocked().Equal(now.Add(20 * time.Second)) {
+		t.Fatal("renewed link did not start a new deadline on timeout")
+	}
+	*now = now.Add(20 * time.Second)
+	s.sweepExpiredLocked(*now)
+	wantHop(t, s, key, transit)
+	renewDirect(s, h.state, 2)
+	wantHop(t, s, key, h.state)
+	wantDirectReady(t, s, "ike_answer")
 }
 
 // The session of the last ordinary route closes. A retraction then carries this node's own router-id whether a direct route is left or not, so the
@@ -168,8 +301,592 @@ func TestDirectChangesLeaveTheTransitIncumbentAndCheckFeasibility(t *testing.T) 
 	if got, ok := s.SelectedOrigin(key.dest); !ok || got != [8]byte{3} {
 		t.Fatal("selection stayed with the old origin")
 	}
-	directUpdate(s, h.state, key, MetricInfinity, now)
+	directUpdate(s, h.state, key, 1, now)
 	wantHop(t, s, key, transit)
+}
+
+func TestDirectReplacedHandleCannotChangeTheNewSession(t *testing.T) {
+	s, h, _ := directSpeaker(t)
+	replacement := s.AddDirectPeer(newHeldPeer(t, h.state.peer.ID, nil).Peer, h.state.identity)
+	defer replacement.Close()
+	h.Unselect(LinkDown)
+	h.MarkLinkUp()
+	h.Ready()
+	if s.Stats().Handoff.Holddowns != 0 {
+		t.Fatal("retired session started a hold")
+	}
+	makeNeighborReachable(replacement.state)
+	key := clockReadKey(1)
+	directUpdate(s, replacement.state, key, 0, s.clock.now())
+	wantHop(t, s, key, replacement.state)
+	if s.Stats().Selected != 1 || s.RouteDump()[0].Via != replacement.state.peer.ID {
+		t.Fatal("direct route missing from diagnostics")
+	}
+}
+
+func addDirectPath(t tester, s *Speaker, id string, remote identity.Identity) *PeerHandle {
+	t.Helper()
+	h := s.AddDirectPeer(newHeldPeer(t, id, nil).Peer, remote)
+	t.Cleanup(h.Close)
+	renewDirect(s, h.state, 1)
+	return h
+}
+
+func TestDirectTimeoutAtDetach(t *testing.T) {
+	for _, via := range []string{"close", "direct", "ordinary"} {
+		for _, loss := range []string{"hello", "ihu", "never up", "latched", "renewed", "swept", "waiting"} {
+			t.Run(via+"/"+loss, func(t *testing.T) {
+				now := directClock(t)
+				s, h, transit := directSpeaker(t)
+				if loss == "never up" {
+					h = s.AddDirectPeer(newHeldPeer(t, "cold", nil).Peer, h.state.identity)
+					t.Cleanup(h.Close)
+				}
+				n := h.state
+				key := clockReadKey(1)
+				directUpdate(s, transit, key, 96, *now)
+				if loss != "never up" {
+					directUpdate(s, n, key, 0, *now)
+					wantHop(t, s, key, n)
+				}
+				if loss == "waiting" {
+					h.Unselect(LinkDown)
+					h.MarkLinkUp()
+				}
+				if loss == "ihu" {
+					n.ihuHoldExpiry = 0
+				} else if loss != "never up" {
+					n.lastHelloHold -= time.Hour
+				}
+				switch loss {
+				case "latched", "renewed":
+					directUpdate(s, n, key, 0, *now)
+					if loss == "renewed" {
+						renewDirect(s, n, 1)
+						n.lastHelloHold -= time.Hour
+					}
+				case "swept":
+					s.sweepExpiredLocked(*now)
+				}
+				end := now.Add(10 * time.Second)
+				*now = now.Add(3 * time.Second)
+				detach := *now
+				switch via {
+				case "close":
+					h.Close()
+				case "ordinary":
+					o := s.AddPeer(newHeldPeer(t, n.peer.ID, nil).Peer, n.identity)
+					t.Cleanup(o.Close)
+				}
+				if via != "direct" {
+					*now = now.Add(time.Second)
+				}
+				r := addDirectPath(t, s, n.peer.ID, n.identity)
+				h.Close()
+				downs := 1
+				if loss == "never up" {
+					downs = 0
+				}
+				if got := len(directEvents(s, "babel.neighbor.down", "")); got != downs {
+					t.Fatalf("got %d neighbor downs, want %d", got, downs)
+				}
+				directUpdate(s, r.state, key, 0, *now)
+				wantDirectReady(t, s)
+				if loss == "waiting" {
+					wantDirectSignals(t, s, "link_down")
+				} else {
+					wantDirectSignals(t, s)
+				}
+				switch loss {
+				case "ihu", "never up":
+					wantDirectHolds(t, s)
+					wantHop(t, s, key, r.state)
+					return
+				case "hello":
+					end = detach.Add(10 * time.Second)
+					wantDirectHolds(t, s, "10s")
+				case "renewed":
+					end = detach.Add(20 * time.Second)
+					wantDirectHolds(t, s, "10s", "20s")
+				default:
+					wantDirectHolds(t, s, "10s")
+				}
+				wantHop(t, s, key, transit)
+				*now = end.Add(-1)
+				s.sweepExpiredLocked(*now)
+				wantHop(t, s, key, transit)
+				*now = end
+				s.sweepExpiredLocked(*now)
+				if loss == "waiting" {
+					wantHop(t, s, key, transit)
+					r.MarkLinkUp()
+					r.Ready()
+					wantDirectReady(t, s, "ike_answer")
+				}
+				wantHop(t, s, key, r.state)
+			})
+		}
+	}
+}
+
+func TestDirectReplacementKeepsOutage(t *testing.T) {
+	for _, via := range []string{"direct", "close", "ordinary", "ordinary close"} {
+		for _, evidence := range []string{"early", "waiting"} {
+			t.Run(via+"/"+evidence, func(t *testing.T) {
+				now := directClock(t)
+				start := *now
+				s, h, transit := directSpeaker(t)
+				key := clockReadKey(1)
+				id, remote := h.state.peer.ID, h.state.identity
+				directUpdate(s, transit, key, 96, *now)
+				directUpdate(s, h.state, key, 0, *now)
+				h.Unselect(LinkDown)
+				h.MarkLinkUp()
+				stamp := queueDirectHello(t, s, h.state)
+				*now = start.Add(time.Second)
+				var ready []string
+				if evidence == "early" {
+					h.Ready()
+					ready = []string{"ike_answer"}
+				}
+				*now = start.Add(2 * time.Second)
+				switch via {
+				case "close":
+					h.Close()
+				case "ordinary", "ordinary close":
+					o := s.AddPeer(newHeldPeer(t, id, nil).Peer, remote)
+					t.Cleanup(o.Close)
+					renewDirect(s, o.state, 1)
+					directUpdate(s, o.state, key, 32, *now)
+					o.Unselect(LinkDown)
+					o.MarkLinkUp()
+					o.Ready()
+					wantHop(t, s, key, o.state)
+					o.state.lastHelloHold -= time.Hour
+					s.sweepExpiredLocked(*now)
+					wantHop(t, s, key, transit)
+					renewDirect(s, o.state, 2)
+					wantHop(t, s, key, o.state)
+					if via == "ordinary close" {
+						o.Close()
+					}
+				}
+				*now = start.Add(5 * time.Second)
+				r := addDirectPath(t, s, id, remote.Node().At("1"))
+				h.Close()
+				wantHop(t, s, key, transit)
+				directUpdate(s, r.state, key, 0, *now)
+				wantHop(t, s, key, transit)
+				if due := s.deadlineLocked(); !due.Equal(start.Add(10 * time.Second)) {
+					t.Fatalf("replacement wakes at %s from loss, want 10s", due.Sub(start))
+				}
+				echoDirect(s, r.state, stamp)
+				r.Ready()
+				h.MarkLinkUp()
+				r.Ready()
+				wantDirectReady(t, s, ready...)
+				*now = start.Add(10*time.Second - 1)
+				s.sweepExpiredLocked(*now)
+				wantHop(t, s, key, transit)
+				*now = start.Add(10 * time.Second)
+				s.sweepExpiredLocked(*now)
+				if evidence == "waiting" {
+					wantHop(t, s, key, transit)
+					r.MarkLinkUp()
+					echoDirect(s, r.state, stamp)
+					h.Ready()
+					h.Unselect(AddressRemoved)
+					wantDirectReady(t, s)
+					wantHop(t, s, key, transit)
+					r.Ready()
+				}
+				wantHop(t, s, key, r.state)
+				wantDirectReady(t, s, "ike_answer")
+				wantDirectSignals(t, s, "link_down")
+				wantDirectHolds(t, s, "10s")
+				r.Unselect(AddressRemoved)
+				wantHop(t, s, key, transit)
+				wantDirectHolds(t, s, "10s", "20s")
+			})
+		}
+	}
+}
+
+func TestDirectReplacementAfterDeadlineBeforeSweep(t *testing.T) {
+	for _, state := range []string{"waiting", "ready"} {
+		t.Run(state, func(t *testing.T) {
+			now := directClock(t)
+			s, h, transit := directSpeaker(t)
+			key := clockReadKey(1)
+			directUpdate(s, transit, key, 96, *now)
+			h.Unselect(LinkDown)
+			h.MarkLinkUp()
+			if state == "ready" {
+				h.Ready()
+				*now = now.Add(11 * time.Second)
+			} else {
+				*now = now.Add(10 * time.Second)
+			}
+			r := addDirectPath(t, s, h.state.peer.ID, h.state.identity)
+			directUpdate(s, r.state, key, 0, *now)
+			if due := s.deadlineLocked(); !due.IsZero() && !due.After(*now) {
+				t.Fatal("replacement inherited an elapsed deadline")
+			}
+			if state == "waiting" {
+				r.Ready()
+				wantDirectReady(t, s)
+				wantHop(t, s, key, transit)
+				r.MarkLinkUp()
+				r.Ready()
+			}
+			wantHop(t, s, key, r.state)
+			wantDirectReady(t, s, "ike_answer")
+			wantDirectHolds(t, s, "10s")
+		})
+	}
+}
+
+func TestDirectRepeatedReplacementKeepsBackoff(t *testing.T) {
+	now := directClock(t)
+	s, h, transit := directSpeaker(t)
+	key := clockReadKey(1)
+	directUpdate(s, transit, key, 96, *now)
+	directUpdate(s, h.state, key, 0, *now)
+	var holds []string
+	for _, seconds := range []int{10, 20, 40, 80, 160, 160} {
+		start := *now
+		length := time.Duration(seconds) * time.Second
+		holds = append(holds, length.String())
+		h.Unselect(LinkDown)
+		h.MarkLinkUp()
+		h.Ready()
+		*now = start.Add(time.Second)
+		h = addDirectPath(t, s, h.state.peer.ID, h.state.identity)
+		directUpdate(s, h.state, key, 0, *now)
+		wantDirectHolds(t, s, holds...)
+		*now = start.Add(length - 1)
+		s.sweepExpiredLocked(*now)
+		wantHop(t, s, key, transit)
+		*now = start.Add(length)
+		s.sweepExpiredLocked(*now)
+		wantHop(t, s, key, h.state)
+	}
+}
+
+func TestDirectDetachedHistoryAtReset(t *testing.T) {
+	for _, gap := range []time.Duration{10*time.Minute - 1, 10 * time.Minute, 11 * time.Minute} {
+		for _, state := range []string{"waiting", "ready"} {
+			t.Run(state+"/"+gap.String(), func(t *testing.T) {
+				now := directClock(t)
+				start := *now
+				s, h, transit := directSpeaker(t)
+				key := clockReadKey(1)
+				h.Unselect(LinkDown)
+				*now = start.Add(time.Minute)
+				if state == "ready" {
+					h.MarkLinkUp()
+					h.Ready()
+				}
+				h.Close()
+				*now = start.Add(gap)
+				s.sweepExpiredLocked(*now)
+				r := addDirectPath(t, s, h.state.peer.ID, h.state.identity)
+				directUpdate(s, transit, key, 96, *now)
+				directUpdate(s, r.state, key, 0, *now)
+				if state == "waiting" {
+					wantHop(t, s, key, transit)
+					r.Unselect(AddressRemoved)
+					wantDirectHolds(t, s, "10s")
+					r.MarkLinkUp()
+					r.Ready()
+				}
+				wantHop(t, s, key, r.state)
+				wantDirectReady(t, s, "ike_answer")
+				r.Unselect(LinkDown)
+				length := 10 * time.Second
+				if gap < 10*time.Minute {
+					length = 20 * time.Second
+				}
+				wantDirectHolds(t, s, "10s", length.String())
+				r.MarkLinkUp()
+				r.Ready()
+				*now = now.Add(length - 1)
+				s.sweepExpiredLocked(*now)
+				wantHop(t, s, key, transit)
+				*now = now.Add(1)
+				s.sweepExpiredLocked(*now)
+				wantHop(t, s, key, r.state)
+			})
+		}
+	}
+}
+
+func directMembers(t *testing.T, hosts ...trust.HostAddress) *trust.Index {
+	t.Helper()
+	block := netip.PrefixFrom(clockReadKey(0).dest.Addr(), 112)
+	other := []trust.HostAddress{{Address: clockReadKey(3).dest.Addr().String()}}
+	for _, host := range hosts {
+		if host.Shared {
+			other = append(other, host)
+		}
+	}
+	index, err := trust.NewIndex(trust.Document{Overlay: []string{block.String()}, Nodes: []trust.Node{
+		{Name: directIdentity(1).String(), Endpoints: []trust.Endpoint{}, Addresses: hosts},
+		{Name: directIdentity(2).String(), Endpoints: []trust.Endpoint{}, Addresses: other},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return index
+}
+
+func TestDirectHistorySeparatesPathsAndNodes(t *testing.T) {
+	now := directClock(t)
+	s, a, transit := directSpeaker(t)
+	key, other := clockReadKey(1), clockReadKey(3)
+	s.SetDirectOwners(directIdentity(0), directMembers(t, trust.HostAddress{Address: key.dest.Addr().String()}))
+	id, remote := a.state.peer.ID, a.state.identity
+	directUpdate(s, transit, key, 96, *now)
+	directUpdate(s, a.state, key, 0, *now)
+	b := addDirectPath(t, s, "second", remote)
+	b.state.reportedCost = 128
+	directUpdate(s, b.state, key, 0, *now)
+	wantHop(t, s, key, a.state)
+	a.Unselect(LinkDown)
+	wantHop(t, s, key, b.state)
+	b.Unselect(LinkDown)
+	wantHop(t, s, key, transit)
+	c := addDirectPath(t, s, id, directIdentity(2))
+	directUpdate(s, c.state, other, 0, *now)
+	wantHop(t, s, other, c.state)
+	c.Unselect(LinkDown)
+	wantHop(t, s, other, nil)
+	wantDirectHolds(t, s, "10s", "10s", "10s")
+	b.Close()
+	*now = now.Add(11 * time.Second)
+	a = addDirectPath(t, s, id, remote)
+	directUpdate(s, a.state, key, 0, *now)
+	b = addDirectPath(t, s, "second", remote)
+	directUpdate(s, b.state, key, 0, *now)
+	s.sweepExpiredLocked(*now)
+	wantHop(t, s, key, transit)
+	a.MarkLinkUp()
+	a.Ready()
+	wantHop(t, s, key, a.state)
+	a.Unselect(LinkDown)
+	wantHop(t, s, key, transit)
+	b.MarkLinkUp()
+	b.Ready()
+	wantHop(t, s, key, b.state)
+	c = addDirectPath(t, s, id, directIdentity(2))
+	directUpdate(s, c.state, other, 0, *now)
+	wantHop(t, s, other, nil)
+	c.MarkLinkUp()
+	c.Ready()
+	wantHop(t, s, other, c.state)
+	wantDirectHolds(t, s, "10s", "10s", "10s", "20s")
+}
+
+func TestDirectHistoryFollowsListedNodes(t *testing.T) {
+	key := clockReadKey(1)
+	for _, change := range []struct {
+		name   string
+		index  *trust.Index
+		listed bool
+	}{
+		{"partial", directMembers(t, trust.HostAddress{Address: clockReadKey(4).dest.Addr().String()}), true},
+		{"empty", directMembers(t), true},
+		{"shared", directMembers(t, trust.HostAddress{Address: key.dest.Addr().String(), Shared: true}), true},
+		{"removed", signedOwners(t, 2), false},
+		{"nil", nil, false},
+	} {
+		for _, when := range []string{"detached", "close", "replace"} {
+			t.Run(change.name+"/"+when, func(t *testing.T) {
+				now := directClock(t)
+				s, h, transit := directSpeaker(t)
+				id, remote := h.state.peer.ID, h.state.identity
+				directUpdate(s, transit, key, 96, *now)
+				directUpdate(s, h.state, key, 0, *now)
+				h.Unselect(LinkDown)
+				if when == "detached" {
+					h.Close()
+				}
+				s.SetDirectOwners(directIdentity(0), change.index)
+				if when == "replace" {
+					h = addDirectPath(t, s, id, remote)
+				}
+				if when != "detached" {
+					directUpdate(s, h.state, key, 0, *now)
+					if s.routes.route(h.state, key) != nil {
+						t.Fatal("history admitted a host without an owner")
+					}
+					h.Close()
+				}
+				s.SetDirectOwners(directIdentity(0), signedOwners(t, 1))
+				r := addDirectPath(t, s, id, remote)
+				directUpdate(s, r.state, key, 0, *now)
+				if change.listed {
+					*now = now.Add(11 * time.Second)
+					s.sweepExpiredLocked(*now)
+					wantHop(t, s, key, transit)
+					r.MarkLinkUp()
+					r.Ready()
+					wantDirectReady(t, s, "ike_answer")
+				} else {
+					wantDirectReady(t, s)
+				}
+				wantHop(t, s, key, r.state)
+				wantDirectHolds(t, s, "10s")
+				r.Unselect(LinkDown)
+				if change.listed {
+					wantDirectHolds(t, s, "10s", "20s")
+				} else {
+					wantDirectHolds(t, s, "10s", "10s")
+				}
+			})
+		}
+	}
+}
+
+func TestDirectEvidenceAfterWithdrawal(t *testing.T) {
+	for _, action := range []string{"close", "replace", "restore"} {
+		t.Run(action, func(t *testing.T) {
+			now := directClock(t)
+			s, h, transit := directSpeaker(t)
+			key := clockReadKey(1)
+			id, remote := h.state.peer.ID, h.state.identity
+			directUpdate(s, transit, key, 96, *now)
+			directUpdate(s, h.state, key, 0, *now)
+			h.Unselect(LinkDown)
+			s.SetDirectOwners(directIdentity(0), nil)
+			*now = now.Add(time.Second)
+			if action == "restore" {
+				s.SetDirectOwners(directIdentity(0), signedOwners(t, 1))
+				directUpdate(s, h.state, key, 0, *now)
+				*now = now.Add(10 * time.Second)
+				s.sweepExpiredLocked(*now)
+				wantHop(t, s, key, transit)
+				h.MarkLinkUp()
+				h.Ready()
+				wantHop(t, s, key, h.state)
+				return
+			}
+			if action == "replace" {
+				h = addDirectPath(t, s, id, remote)
+			}
+			h.MarkLinkUp()
+			h.Ready()
+			if action == "close" {
+				wantDirectReady(t, s, "ike_answer")
+			} else {
+				wantDirectReady(t, s)
+			}
+			directUpdate(s, h.state, key, 0, *now)
+			wantHop(t, s, key, transit)
+			if s.routes.route(h.state, key) != nil {
+				t.Fatal("evidence restored a withdrawn allocation")
+			}
+			h.Close()
+			s.SetDirectOwners(directIdentity(0), signedOwners(t, 1))
+			r := addDirectPath(t, s, id, remote)
+			directUpdate(s, r.state, key, 0, *now)
+			wantHop(t, s, key, r.state)
+			r.Unselect(LinkDown)
+			wantDirectHolds(t, s, "10s", "10s")
+		})
+	}
+}
+
+func TestDirectFilterOrderAndLimit(t *testing.T) {
+	s, h, _ := directSpeaker(t)
+	now := s.clock.now()
+	key := clockReadKey(1)
+	block := netip.PrefixFrom(key.dest.Addr(), 112).Masked()
+	outside := routeKey{dest: netip.PrefixFrom(block.Addr(), 111).Masked()}
+	def := netip.PrefixFrom(block.Addr(), 0).Masked()
+	for _, tc := range []struct {
+		key    routeKey
+		metric uint16
+		reason string
+	}{
+		{routeKey{dest: def, source: block}, 0, "source_specific"},
+		{routeKey{dest: key.dest, source: block}, 0, "source_specific"},
+		{routeKey{dest: def}, 0, "default"},
+		{outside, 0, "exit"}, {outside, 1, "outside"},
+		{routeKey{dest: block}, 1, "covering"},
+		{clockReadKey(2), 1, "third_party"}, {key, 1, "third_party"},
+		{clockReadKey(2), 0, "unbound"}, {clockReadKey(0), 0, "unbound"},
+	} {
+		before := s.Stats().Handoff.RoutesRefused[tc.reason]
+		directUpdate(s, h.state, tc.key, tc.metric, now)
+		if s.Stats().Handoff.RoutesRefused[tc.reason] != before+1 || s.routes.route(h.state, tc.key) != nil {
+			t.Fatalf("expected refusal for %s", tc.reason)
+		}
+	}
+	s.SetAssigned([]netip.Addr{key.dest.Addr()})
+	directUpdate(s, h.state, key, 0, now)
+	for i := 3; i <= 66; i++ {
+		directUpdate(s, h.state, clockReadKey(i), 0, now)
+	}
+	if s.routes.route(h.state, clockReadKey(66)) != nil || len(s.routes.entries) != 63 || s.Stats().Handoff.RoutesRefused["limit"] != 1 {
+		t.Fatal("the 64 routes must include offers")
+	}
+	if len(directEvents(s, "handoff.route.limit", "")) != 1 {
+		t.Fatal("missing route limit event")
+	}
+	directUpdate(s, h.state, clockReadKey(3), 0, now.Add(time.Second))
+	if s.Stats().Handoff.RoutesRefused["limit"] != 1 {
+		t.Fatal("refresh refused at capacity")
+	}
+	directUpdate(s, h.state, key, MetricInfinity, now)
+	directUpdate(s, h.state, clockReadKey(66), 0, now)
+	wantHop(t, s, clockReadKey(66), h.state)
+	s.routes.retractNeighbor(h.state, now)
+	wantHop(t, s, clockReadKey(66), nil)
+	s.sweepExpiredLocked(now.Add(deadTimeout(directInterval)))
+	directUpdate(s, h.state, clockReadKey(67), 0, now.Add(deadTimeout(directInterval)))
+	wantHop(t, s, clockReadKey(67), h.state)
+}
+
+func TestDirectReloadWithdrawsRoutesAndOffersBeforeReturning(t *testing.T) {
+	s, h, transit := directSpeaker(t)
+	now := s.clock.now()
+	key, offered := clockReadKey(1), clockReadKey(3)
+	s.SetAssigned([]netip.Addr{offered.dest.Addr()})
+	directUpdate(s, h.state, offered, 0, now)
+	directUpdate(s, transit, key, 96, now)
+	sourced := routeKey{dest: key.dest, source: netip.PrefixFrom(key.dest.Addr(), 112).Masked()}
+	directUpdate(s, transit, sourced, 96, now)
+	directUpdate(s, h.state, sourced, 0, now)
+	directUpdate(s, h.state, key, 0, now)
+	if p, _, _ := s.mesh.Routes.Resolve(recomputePrefix(0).Addr(), key.dest.Addr()); p != h.state.peer {
+		t.Fatal("no direct route before reload")
+	}
+	if _, ok := s.OfferedOrigin(offered.dest); !ok {
+		t.Fatal("missing offer before reload")
+	}
+	index := signedOwners(t, 2)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.receive(h.state.peer, s.linkLocal, updatePacket(1, key, 0, directInterval), now, neighborHoldNow())
+	}()
+	s.SetDirectOwners(directIdentity(0), index)
+	for _, src := range []netip.Addr{recomputePrefix(0).Addr(), key.dest.Addr().Next()} {
+		if got, _, _ := s.mesh.Routes.Resolve(src, key.dest.Addr()); got != transit.peer {
+			t.Error("stale forwarding after a change of owner")
+		}
+	}
+	<-done
+	if _, ok := s.OfferedOrigin(offered.dest); ok {
+		t.Fatal("withdrawn offer still present at publication")
+	}
+	s.SetAssigned(nil)
+	directUpdate(s, h.state, key, 0, now)
+	wantHop(t, s, offered, nil)
+	if s.routes.route(h.state, key) != nil || len(directEvents(s, "handoff.unbound", "trigger")) != 2 {
+		t.Fatal("lost ownership left a route or missed a withdrawal")
+	}
 }
 
 // The advertised route and the direct one can share an origin, the direct one a sequence number behind. Advertising the
@@ -227,7 +944,7 @@ func TestDirectRouteEndsWhenAnAdvertisementPassesIt(t *testing.T) {
 // the first one was, and the next pass weighs that route and a second direct one.
 func TestAdvertisementPastTheDirectRouteLeavesTheOrdinaryChoiceAlone(t *testing.T) {
 	s, h, transit := directSpeaker(t)
-	second, other := s.addPeer(newHeldPeer(t, "second", nil).Peer, h.state.identity, &directLink{}), s.AddPeer(newHeldPeer(t, "other", nil).Peer, identity.Identity{})
+	second, other := s.AddDirectPeer(newHeldPeer(t, "second", nil).Peer, h.state.identity), s.AddPeer(newHeldPeer(t, "other", nil).Peer, identity.Identity{})
 	defer second.Close()
 	defer other.Close()
 	for _, n := range []*neighborState{second.state, other.state} {
@@ -454,10 +1171,7 @@ func TestDirectRouteNeedsNoShareOfTheSourceTable(t *testing.T) {
 				t.Fatalf("a new origin is refused as %q, want the share spent", why)
 			}
 
-			second := s.addPeer(newHeldPeer(t, "second", nil).Peer, h.state.identity, &directLink{})
-			t.Cleanup(second.Close)
-			makeNeighborReachable(second.state)
-			second.state.addr = s.linkLocal
+			second := addDirectPath(t, s, "second", h.state.identity)
 			for _, step := range []func(){
 				func() { directUpdate(s, second.state, host, 0, now) },
 				func() { directUpdate(s, transit, host, 96, now) },
@@ -536,6 +1250,29 @@ func directEvents(s *Speaker, kind, field string) []string {
 	return values
 }
 
+func wantDirectReady(t tester, s *Speaker, evidence ...string) {
+	t.Helper()
+	if got := directEvents(s, "handoff.ready", "evidence"); !slices.Equal(got, evidence) {
+		t.Fatalf("ready evidence %q, want %q", got, evidence)
+	}
+}
+
+func wantDirectHolds(t tester, s *Speaker, durations ...string) {
+	t.Helper()
+	got := directEvents(s, "handoff.holddown", "duration")
+	count := s.Stats().Handoff.Holddowns
+	if count != uint64(len(durations)) || !slices.Equal(got, durations) {
+		t.Fatalf("recorded %d holds %q, want %q", count, got, durations)
+	}
+}
+
+func wantDirectSignals(t tester, s *Speaker, causes ...string) {
+	t.Helper()
+	if got := directEvents(s, "handoff.unselected", "cause"); !slices.Equal(got, causes) {
+		t.Fatalf("loss causes %q, want %q", got, causes)
+	}
+}
+
 func directClock(t *testing.T) *time.Time {
 	now := time.Now()
 	oldWall, oldHold, oldLead := wallNow, neighborHoldNow, startLead
@@ -545,6 +1282,425 @@ func directClock(t *testing.T) *time.Time {
 	wallNow = func() time.Time { return now }
 	t.Cleanup(func() { wallNow, neighborHoldNow, startLead = oldWall, oldHold, oldLead })
 	return &now
+}
+
+func TestDirectOutageNeedsTimeAndEvidence(t *testing.T) {
+	now := directClock(t)
+	s, h, transit := directSpeaker(t)
+	key := clockReadKey(1)
+	directUpdate(s, transit, key, 96, *now)
+	directUpdate(s, h.state, key, 0, *now)
+	h.MarkLinkUp()
+	h.Unselect(LinkDown)
+	h.Ready()
+	wantDirectReady(t, s)
+	wantHop(t, s, key, transit)
+	if !s.deadlineLocked().Equal(now.Add(10 * time.Second)) {
+		t.Fatal("first hold has no wake at 10 seconds")
+	}
+	*now = now.Add(2 * time.Second)
+	h.MarkLinkUp()
+	h.Unselect(AddressRemoved)
+	h.Ready()
+	wantDirectReady(t, s)
+	h.MarkLinkUp()
+	h.Ready()
+	wantHop(t, s, key, transit)
+	*now = now.Add(8 * time.Second)
+	s.sweepExpiredLocked(*now)
+	wantHop(t, s, key, h.state)
+	h.Unselect(LinkDown)
+	*now = now.Add(80 * time.Second)
+	s.sweepExpiredLocked(*now)
+	wantHop(t, s, key, transit)
+	if due := s.deadlineLocked(); !due.IsZero() && !due.After(*now) {
+		t.Fatal("elapsed hold still wakes the speaker")
+	}
+	h.Ready()
+	wantDirectReady(t, s, "ike_answer")
+	wantHop(t, s, key, transit)
+	h.MarkLinkUp()
+	h.Ready()
+	wantHop(t, s, key, h.state)
+	h.Ready()
+	wantDirectSignals(t, s, "link_down", "address_removed", "link_down")
+	stats := s.Stats().Handoff
+	if stats.Holddowns != 2 || stats.Signaled["link_down"] != 2 || stats.Signaled["address_removed"] != 1 ||
+		!slices.Equal(directEvents(s, "handoff.ready", "evidence"), []string{"ike_answer", "ike_answer"}) ||
+		!slices.Equal(directEvents(s, "handoff.holddown", "duration"), []string{"10s", "20s"}) {
+		t.Fatalf("wrong outage records %+v", stats)
+	}
+}
+
+func queueDirectHello(t *testing.T, s *Speaker, n *neighborState) uint32 {
+	t.Helper()
+	action := s.helloAction(n, wallNow())
+	if place := s.reserveTo(n, multicastGroup, action.tlvs); place == nil || place.Send() != nil {
+		t.Fatal("could not queue Hello")
+	}
+	hello, err := DecodeHello(action.tlvs[0].Body)
+	if err != nil || !hello.HasTS {
+		t.Fatalf("queued Hello missing timestamp, decode error %v", err)
+	}
+	return hello.TxTS
+}
+
+func directEchoPacket(stamp uint32) []byte {
+	return EncodePacket([]RawTLV{EncodeIHU(IHU{Interval: centis(directInterval), RxCost: 96, HasTS: true, OriginTS: stamp})})
+}
+
+func echoDirect(s *Speaker, n *neighborState, stamp uint32) {
+	s.receive(n.peer, s.linkLocal, directEchoPacket(stamp), wallNow(), neighborHoldNow())
+}
+
+func TestDirectEchoWindowStartsAtLatestMark(t *testing.T) {
+	now := directClock(t)
+	at := 2 * time.Hour
+	neighborHoldNow = func() time.Duration { return at }
+	s, h, transit := directSpeaker(t)
+	key := clockReadKey(1)
+	directUpdate(s, transit, key, 96, *now)
+	h.Unselect(LinkDown)
+	h.MarkLinkUp()
+	old := queueDirectHello(t, s, h.state)
+	r := addDirectPath(t, s, h.state.peer.ID, h.state.identity)
+	directUpdate(s, r.state, key, 0, *now)
+	*now = now.Add(11 * time.Second)
+	s.sweepExpiredLocked(*now)
+	at += time.Second
+	unmarked := queueDirectHello(t, s, r.state)
+	echoDirect(s, r.state, unmarked)
+	r.MarkLinkUp()
+	at += time.Second
+	first := queueDirectHello(t, s, r.state)
+	r.MarkLinkUp()
+	at += time.Second
+	fresh := queueDirectHello(t, s, r.state)
+	echoDirect(s, r.state, old)
+	echoDirect(s, r.state, unmarked)
+	echoDirect(s, r.state, first)
+	echoDirect(s, h.state, fresh)
+	wantDirectReady(t, s)
+	wantHop(t, s, key, transit)
+	h.MarkLinkUp()
+	h.Close()
+	echoDirect(s, r.state, fresh)
+	wantDirectReady(t, s, "babel_echo")
+	wantHop(t, s, key, r.state)
+	wantDirectHolds(t, s, "10s")
+}
+
+func TestDirectEchoUsesReceiveSample(t *testing.T) {
+	for _, tc := range []struct {
+		age time.Duration
+		ok  bool
+	}{
+		{-1, false},
+		{0, true},
+		{3 * time.Minute, true},
+		{3*time.Minute + 1, false},
+		{directWrap, false},
+		{2*directWrap + time.Millisecond, false},
+	} {
+		t.Run(tc.age.String(), func(t *testing.T) {
+			now := directClock(t)
+			const sent = directWrap + 500*time.Nanosecond
+			neighborHoldNow = func() time.Duration { return sent }
+			s, h, transit := directSpeaker(t)
+			key := clockReadKey(1)
+			directUpdate(s, transit, key, 96, *now)
+			directUpdate(s, h.state, key, 0, *now)
+			h.Unselect(LinkDown)
+			h.MarkLinkUp()
+			stamp := queueDirectHello(t, s, h.state)
+			if stamp != 0 {
+				t.Fatalf("encoded timestamp %d, want zero at wrap", stamp)
+			}
+			*now = now.Add(11 * time.Second)
+			s.sweepExpiredLocked(*now)
+			wantHop(t, s, key, transit)
+			arrival := sent + tc.age
+			if tc.age >= directWrap {
+				neighborHoldNow = func() time.Duration { return arrival }
+				renewDirect(s, transit, 1)
+				renewDirect(s, h.state, 1)
+			}
+			reads := 0
+			neighborHoldNow = func() time.Duration {
+				reads++
+				return max(arrival, sent+4*time.Minute)
+			}
+			s.receive(h.state.peer, s.linkLocal, directEchoPacket(stamp), *now, arrival)
+			if reads != 0 {
+				t.Fatalf("receive sampled the hold clock %d more times", reads)
+			}
+			if tc.ok {
+				wantDirectReady(t, s, "babel_echo")
+				wantHop(t, s, key, h.state)
+			} else {
+				wantDirectReady(t, s)
+				wantHop(t, s, key, transit)
+			}
+		})
+	}
+}
+
+func TestDirectEchoChecksSeparateReceiveTimestamp(t *testing.T) {
+	now := directClock(t)
+	s, h, _ := directSpeaker(t)
+	h.Unselect(LinkDown)
+	h.MarkLinkUp()
+	stamp := queueDirectHello(t, s, h.state)
+	for _, recv := range []uint32{stamp - 1, stamp + uint32(3*time.Minute/time.Microsecond) + 1} {
+		s.handlePacketLocked(h.state, s.linkLocal, directEchoPacket(stamp), *now, recv)
+		wantDirectReady(t, s)
+	}
+	echoDirect(s, h.state, stamp)
+	wantDirectReady(t, s, "babel_echo")
+}
+
+func TestDirectEchoPreservesRTT(t *testing.T) {
+	for _, extra := range []time.Duration{0, directWrap} {
+		t.Run(extra.String(), func(t *testing.T) {
+			now := directClock(t)
+			at := directWrap - 5*time.Millisecond
+			neighborHoldNow = func() time.Duration { return at }
+			s, h, _ := directSpeaker(t)
+			h.Unselect(LinkDown)
+			h.MarkLinkUp()
+			stamp := queueDirectHello(t, s, h.state)
+			at += time.Millisecond
+			queueDirectHello(t, s, h.state)
+			at += extra + 9*time.Millisecond
+			payload := EncodePacket([]RawTLV{
+				EncodeIHU(IHU{Interval: centis(directInterval), RxCost: 96, HasTS: true, OriginTS: stamp, ReceiveTS: 1000}),
+				EncodeHello(Hello{Seqno: 1, Interval: centis(directInterval), HasTS: true, TxTS: 3000}),
+			})
+			s.receive(h.state.peer, s.linkLocal, payload, *now, at)
+			if !h.state.haveRTT || h.state.measuredRTT != 8*time.Millisecond {
+				t.Fatalf("measured RTT %s, want 8ms", h.state.measuredRTT)
+			}
+			if extra == 0 {
+				wantDirectReady(t, s, "babel_echo")
+			} else {
+				wantDirectReady(t, s)
+			}
+		})
+	}
+}
+
+func TestDirectHelloReservationPairsSamples(t *testing.T) {
+	for _, target := range []string{"first", "second"} {
+		t.Run(target, func(t *testing.T) {
+			now := directClock(t)
+			const first = 2*time.Hour + 500*time.Nanosecond
+			const second = first + time.Microsecond
+			s, h, _ := directSpeaker(t)
+			h.Unselect(LinkDown)
+			h.MarkLinkUp()
+			a := s.helloAction(h.state, *now)
+			b := s.helloAction(h.state, *now)
+			tlvs := append(a.tlvs, b.tlvs...)
+			reads := 0
+			neighborHoldNow = func() time.Duration {
+				reads++
+				return first + time.Duration(reads-1)*time.Microsecond
+			}
+			restore := s.routes.at(first - time.Second)
+			place := s.reserveTo(h.state, multicastGroup, tlvs)
+			restore()
+			if place == nil || place.Send() != nil {
+				t.Fatal("could not queue both Hellos")
+			}
+			if reads != 2 {
+				t.Fatalf("read the hold clock %d times for two Hellos", reads)
+			}
+			var stamps [2]uint32
+			for i, sent := range []time.Duration{first, second} {
+				hello, err := DecodeHello(tlvs[2*i].Body)
+				if err != nil || !hello.HasTS || hello.TxTS != uint32(sent/time.Microsecond) {
+					t.Fatalf("Hello %d has wrong timestamp, decode error %v", i, err)
+				}
+				stamps[i] = hello.TxTS
+			}
+			arrival := first + 3*time.Minute
+			neighborHoldNow = func() time.Duration { return arrival }
+			if target == "first" {
+				echoDirect(s, h.state, stamps[0])
+			} else {
+				arrival++
+				echoDirect(s, h.state, stamps[0])
+				wantDirectReady(t, s)
+				arrival = second + 3*time.Minute
+				echoDirect(s, h.state, stamps[1])
+			}
+			wantDirectReady(t, s, "babel_echo")
+		})
+	}
+}
+
+func TestDirectEchoNeedsQueuedHelloAfterLinkUp(t *testing.T) {
+	now := directClock(t)
+	at := directWrap - 2*time.Microsecond
+	neighborHoldNow = func() time.Duration { return at }
+	s, h, transit := directSpeaker(t)
+	queue := func() uint32 { return queueDirectHello(t, s, h.state) }
+	echo := func(n *neighborState, stamp uint32, timestamps bool) {
+		s.handlePacketLocked(n, s.linkLocal, EncodePacket([]RawTLV{EncodeIHU(IHU{Interval: centis(directInterval), RxCost: 96, HasTS: timestamps, OriginTS: stamp})}), *now, nowMicros())
+	}
+	stale := queue()
+	h.Unselect(LinkDown)
+	at += time.Microsecond
+	h.MarkLinkUp()
+	beforeWrap := queue()
+	h.Unselect(AddressRemoved)
+	echo(h.state, beforeWrap, true)
+	wantDirectReady(t, s)
+	h.MarkLinkUp()
+	at += time.Microsecond
+	first := queue()
+	echo(h.state, stale, true)
+	echo(h.state, beforeWrap, true)
+	echo(h.state, first, false)
+	echo(transit, first, true)
+	for range 16 {
+		at += time.Microsecond
+		queue()
+	}
+	echo(h.state, first, true)
+	if len(directEvents(s, "handoff.ready", "evidence")) != 0 {
+		t.Fatal("accepted a stale, missing or foreign echo")
+	}
+	h.state.lastHelloHold -= time.Hour
+	s.sweepExpiredLocked(*now)
+	echo(h.state, first+1, true)
+	echo(h.state, first+1, true)
+	if s.Stats().Handoff.Holddowns != 1 || !slices.Equal(directEvents(s, "handoff.ready", "evidence"), []string{"babel_echo"}) {
+		t.Fatal("timeout restarted the outage or lost the sixteenth stamp")
+	}
+	wantDirectSignals(t, s, "link_down", "address_removed")
+	h.Unselect(LinkDown)
+	at += directWrap
+	h.MarkLinkUp()
+	exact := queue()
+	echo(h.state, stale, true)
+	at += 3*time.Minute + time.Microsecond
+	echo(h.state, exact, true)
+	if len(directEvents(s, "handoff.ready", "evidence")) != 1 {
+		t.Fatal("accepted a previous wrap or a late echo")
+	}
+	at += directWrap - 3*time.Minute - time.Microsecond
+	echo(h.state, exact, true)
+	wantDirectReady(t, s, "babel_echo")
+	if fresh := queue(); fresh != exact {
+		t.Fatal("expected the new Hello to repeat the old wire timestamp")
+	}
+	echo(h.state, exact, true)
+	wantDirectReady(t, s, "babel_echo", "babel_echo")
+	wantDirectHolds(t, s, "10s", "20s")
+}
+
+func TestDirectEchoRestoresForwardingAtTheLaterDeadline(t *testing.T) {
+	for _, echo := range []time.Duration{9500 * time.Millisecond, 11 * time.Second} {
+		t.Run(echo.String(), func(t *testing.T) {
+			now := directClock(t)
+			at := 2 * time.Hour
+			neighborHoldNow = func() time.Duration { return at }
+			s, h, transit := directSpeaker(t)
+			key := clockReadKey(1)
+			directUpdate(s, transit, key, 96, *now)
+			directUpdate(s, h.state, key, 0, *now)
+			start := *now
+			h.Unselect(LinkDown)
+			*now = start.Add(2 * time.Second)
+			h.MarkLinkUp()
+			at += 2 * time.Second
+			stamp := queueDirectHello(t, s, h.state)
+			at += echo - 2*time.Second
+			*now = start.Add(echo)
+			s.sweepExpiredLocked(*now)
+			wantHop(t, s, key, transit)
+			echoDirect(s, h.state, stamp)
+			wantDirectReady(t, s, "babel_echo")
+			if echo < 10*time.Second {
+				wantHop(t, s, key, transit)
+				s.sweepExpiredLocked(start.Add(10 * time.Second))
+			}
+			wantHop(t, s, key, h.state)
+		})
+	}
+}
+
+func TestDirectRefusedHelloCannotProveReadiness(t *testing.T) {
+	directClock(t)
+	at := 2 * time.Hour
+	neighborHoldNow = func() time.Duration { return at }
+	s, _, _ := directSpeaker(t)
+	var refusing atomic.Bool
+	peer := refusablePeer(t, "refusing", &refusing)
+	h := s.AddDirectPeer(peer.Peer, directIdentity(1))
+	defer h.Close()
+	h.Unselect(LinkDown)
+	h.MarkLinkUp()
+	refusing.Store(true)
+	now := s.clock.now()
+	a := s.helloAction(h.state, now)
+	if s.reserveTo(h.state, multicastGroup, a.tlvs) != nil {
+		t.Fatal("expected reservation refusal")
+	}
+	hello, err := DecodeHello(a.tlvs[0].Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.handlePacketLocked(h.state, s.linkLocal, EncodePacket([]RawTLV{EncodeIHU(IHU{Interval: 100, RxCost: 96, HasTS: true, OriginTS: hello.TxTS})}), now, nowMicros())
+	if len(directEvents(s, "handoff.ready", "evidence")) != 0 {
+		t.Fatal("echo of refused Hello counted")
+	}
+	refusing.Store(false)
+	at += time.Microsecond
+	oldest := queueDirectHello(t, s, h.state)
+	for range 15 {
+		at += time.Microsecond
+		queueDirectHello(t, s, h.state)
+	}
+	at += time.Microsecond
+	refusing.Store(true)
+	a = s.helloAction(h.state, now)
+	if s.reserveTo(h.state, multicastGroup, a.tlvs) != nil {
+		t.Fatal("expected reservation refusal with a full history")
+	}
+	echoDirect(s, h.state, uint32(at/time.Microsecond))
+	wantDirectReady(t, s)
+	echoDirect(s, h.state, oldest)
+	wantDirectReady(t, s, "babel_echo")
+}
+
+func TestDirectFirstPacketAfterTimeoutWithdrawsEveryRoute(t *testing.T) {
+	directClock(t)
+	s, h, _ := directSpeaker(t)
+	now := s.clock.now()
+	key := clockReadKey(1)
+	directUpdate(s, h.state, key, 0, now)
+	wantHop(t, s, key, h.state)
+	h.state.lastHelloHold -= time.Hour
+	directUpdate(s, h.state, clockReadKey(3), 0, now)
+	wantHop(t, s, key, nil)
+}
+
+func TestDirectLossAsksRemainingCandidate(t *testing.T) {
+	s, h, transit := directSpeaker(t)
+	now := s.clock.now()
+	key := clockReadKey(1)
+	s.routes.observe(key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: 96}, transit.peer.ID, now)
+	directUpdate(s, h.state, key, 0, now)
+	directUpdate(s, transit, key, 96, now)
+	wantHop(t, s, key, h.state)
+	h.Unselect(LinkDown)
+	wantHop(t, s, key, nil)
+	requests := s.routes.takeStarved()
+	if len(requests) != 1 || requests[0].neighbor != transit || requests[0].seqno != 2 || requests[0].once {
+		t.Fatal("lost the only feasible route without asking transit for a fresh seqno")
+	}
 }
 
 func TestDirectRefreshKeepsBothPaths(t *testing.T) {
@@ -745,6 +1901,55 @@ func TestDirectSeqnoRequestRaisesOnce(t *testing.T) {
 		}
 	}
 	t.Fatal("missing raised update to the direct peer")
+}
+
+func TestDirectSeqnoRequestThroughReceive(t *testing.T) {
+	now := directClock(t)
+	s, transit, packets := captureSpeaker(t, Config{}, Runtime{RouterID: routerID("self"), Events: events.New()})
+	s.SetDirectOwners(directIdentity(0), signedOwners(t, 1))
+	direct := newHeldPeer(t, "direct", nil)
+	other := newHeldPeer(t, "other", nil)
+	h := s.AddDirectPeer(direct.Peer, directIdentity(1))
+	defer h.Close()
+	q := s.AddPeer(other.Peer, identity.Identity{})
+	defer q.Close()
+	for _, n := range []*neighborState{transit, h.state, q.state} {
+		makeNeighborReachable(n)
+	}
+	key := clockReadKey(2)
+	adv := advertisement{routerID: [8]byte{1}, seqno: 1, metric: 96}
+	if !s.Receive(transit.peer, buildPacket(transit.addr, s.linkLocal, EncodePacket(updateTLVs(key, adv, directInterval)))) {
+		t.Fatal("did not consume the ordinary update")
+	}
+	wantHop(t, s, key, transit)
+	s.updateActions(*now)
+	if _, advertised := q.state.advertised[key]; !advertised {
+		t.Fatal("ordinary peer lacks the learned advertisement")
+	}
+	request := SeqnoRequest{AE: AEIPv6, Prefix: key.dest, RouterID: adv.routerID, Seqno: 2, HopCount: 2}
+	payload := EncodePacket([]RawTLV{EncodeSeqnoRequest(request)})
+	from := netip.MustParseAddr("fe80::3")
+	if !s.Receive(direct.Peer, buildPacket(from, s.linkLocal, payload)) || h.state.addr != from ||
+		len(direct.sent(t)) != 0 || len(other.sent(t)) != 0 || len(packets.sent()) != 0 || len(s.pendingSeqno) != 0 || len(s.pendingByAsker) != 0 {
+		t.Fatal("direct request was not consumed silently")
+	}
+	if !s.Receive(other.Peer, buildPacket(netip.MustParseAddr("fe80::4"), s.linkLocal, payload)) {
+		t.Fatal("did not consume the ordinary request")
+	}
+	sent := packets.sent()
+	if len(sent) != 1 || len(direct.sent(t)) != 0 || len(other.sent(t)) != 0 {
+		t.Fatal("expected one packet to the selected neighbor alone")
+	}
+	raw, err := parsePacket(sent[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, dst := addresses(sent[0])
+	tlvs, err := DecodePacket(raw)
+	request.HopCount--
+	if err != nil || src != s.linkLocal || dst != transit.addr || len(tlvs) != 1 || !slices.Equal(seqnoRequestsFor(t, tlvs, key.dest), []SeqnoRequest{request}) {
+		t.Fatal("ordinary request was not forwarded as one unicast with one hop left")
+	}
 }
 
 func TestDirectSelectionsLiveOnlyWhileForwarding(t *testing.T) {
@@ -988,4 +2193,288 @@ func TestDirectOwnerReloadKeepsExistingWork(t *testing.T) {
 	if got := updatesFor(t, retry[0].tlvs, key.dest); len(got) != 1 || got[0].Metric != 0 {
 		t.Fatal("retry did not announce the local host")
 	}
+}
+
+func TestDirectOwnerReloadBeforePendingDump(t *testing.T) {
+	for _, change := range []string{"removed", "revoked", "restored"} {
+		t.Run(change, func(t *testing.T) {
+			now := directClock(t)
+			s, h, transit := directSpeaker(t)
+			key := clockReadKey(2)
+			origin := []OriginatedRoute{{Destination: key.dest}}
+			s.SetAssigned([]netip.Addr{key.dest.Addr()})
+			s.SetOriginated(origin)
+			s.updateActions(*now)
+			s.updatePending = false
+
+			// Only the first registration saw the host before origination stopped.
+			s.SetOriginated(nil)
+			second := addDirectPath(t, s, "second", h.state.identity).state
+			if change != "removed" {
+				s.SetOriginated(origin)
+			}
+			index := signedOwners(t, 1)
+			want := h.state
+			switch change {
+			case "revoked":
+				index = nil
+			case "restored":
+				want = second
+			}
+			s.SetDirectOwners(directIdentity(0), index)
+			if !s.updatePending {
+				t.Fatal("reload canceled the pending dump")
+			}
+			for _, n := range []*neighborState{h.state, second, transit} {
+				if _, owed := n.owed[key]; owed != (n == want) {
+					t.Fatalf("peer %s owes an update %t, want only %s", n.peer.ID, owed, want.peer.ID)
+				}
+			}
+			s.updateActions(*now)
+			s.updatePending = false
+			if len(s.triggeredActions(*now)) != 0 {
+				t.Fatal("export change triggered another update after the dump")
+			}
+		})
+	}
+}
+
+func TestDirectIHUExpiryDoesNotStartHold(t *testing.T) {
+	directClock(t)
+	for _, sweep := range []bool{false, true} {
+		s, h, transit := directSpeaker(t)
+		now := s.clock.now()
+		key := clockReadKey(1)
+		directUpdate(s, transit, key, 96, now)
+		directUpdate(s, h.state, key, 0, now)
+		h.state.ihuHoldExpiry = 0
+		if sweep {
+			s.sweepExpiredLocked(now)
+			wantHop(t, s, key, transit)
+		}
+		s.handlePacketLocked(h.state, s.linkLocal, EncodePacket([]RawTLV{EncodeIHU(IHU{Interval: centis(directInterval), RxCost: 96})}), now, nowMicros())
+		if s.Stats().Handoff.Holddowns != 0 {
+			t.Fatalf("IHU loss started a hold, sweep %t", sweep)
+		}
+		wantHop(t, s, key, h.state)
+	}
+}
+
+func TestDirectLimitCountsEveryRefusalAndSpacesEventsByPeer(t *testing.T) {
+	s, h, _ := directSpeaker(t)
+	other := s.AddDirectPeer(newHeldPeer(t, "other", nil).Peer, h.state.identity)
+	defer other.Close()
+	now := s.clock.now()
+	for _, n := range []*neighborState{h.state, other.state} {
+		for i := 3; i < 67; i++ {
+			directUpdate(s, n, clockReadKey(i), 0, now)
+		}
+	}
+	refuse := func(n *neighborState, elapsed time.Duration) {
+		directUpdate(s, n, clockReadKey(67), 0, now.Add(elapsed))
+	}
+	refuse(h.state, 0)
+	refuse(h.state, time.Second)
+	refuse(other.state, 2*time.Second)
+	refuse(h.state, time.Minute-1)
+	s.sweepExpiredLocked(now.Add(time.Minute))
+	refuse(h.state, time.Minute)
+	if got := s.Stats().Handoff.RoutesRefused["limit"]; got != 5 {
+		t.Fatalf("counted %d refusals, want 5", got)
+	}
+	if got := directEvents(s, "handoff.route.limit", "count"); !slices.Equal(got, []string{"1", "1", "3"}) {
+		t.Fatalf("limit event counts %q, want 1, 1, 3", got)
+	}
+}
+
+func TestDirectUnknownLossLeavesLinkAlone(t *testing.T) {
+	s, h, _ := directSpeaker(t)
+	key := clockReadKey(1)
+	directUpdate(s, h.state, key, 0, s.clock.now())
+	for _, loss := range []LinkLoss{AddressRemoved + 1, 255} {
+		h.Unselect(loss)
+	}
+	wantHop(t, s, key, h.state)
+	if got := s.Stats().Handoff; got.Holddowns != 0 || len(got.Signaled) != 0 || len(directEvents(s, "handoff.unselected", "cause")) != 0 {
+		t.Fatalf("invalid loss affected session: %+v", got)
+	}
+}
+
+func TestDirectReadyAfterDeadlineNeedsNoSweep(t *testing.T) {
+	now := directClock(t)
+	s, h, transit := directSpeaker(t)
+	key := clockReadKey(1)
+	directUpdate(s, transit, key, 96, *now)
+	directUpdate(s, h.state, key, 0, *now)
+	h.Unselect(LinkDown)
+	h.MarkLinkUp()
+	*now = now.Add(11 * time.Second)
+	wantHop(t, s, key, transit)
+	h.Ready()
+	wantHop(t, s, key, h.state)
+}
+
+func TestDirectRetractionsDoNotCountAsRefusals(t *testing.T) {
+	s, h, _ := directSpeaker(t)
+	now := s.clock.now()
+	key := clockReadKey(1)
+	directUpdate(s, h.state, key, 0, now)
+	wantHop(t, s, key, h.state)
+	directUpdate(s, h.state, key, MetricInfinity, now)
+	directUpdate(s, h.state, clockReadKey(2), MetricInfinity, now)
+	wantHop(t, s, key, nil)
+	if got := s.Stats().Handoff.RoutesRefused; len(got) != 0 {
+		t.Fatalf("counted retractions as refusals: %v", got)
+	}
+}
+
+func TestDirectLimitFollowsPeerAcrossSessions(t *testing.T) {
+	for _, closeFirst := range []bool{false, true} {
+		s, h, _ := directSpeaker(t)
+		now := s.clock.now()
+		fill := func(n *neighborState, at time.Time) {
+			for i := 3; i <= 67; i++ {
+				directUpdate(s, n, clockReadKey(i), 0, at)
+			}
+		}
+		fill(h.state, now)
+		if closeFirst {
+			h.Close()
+			s.sweepExpiredLocked(now.Add(time.Second))
+		}
+		r := s.AddDirectPeer(newHeldPeer(t, h.state.peer.ID, nil).Peer, h.state.identity)
+		t.Cleanup(r.Close)
+		fill(r.state, now.Add(time.Second))
+		directUpdate(s, r.state, clockReadKey(68), 0, now.Add(time.Minute))
+		if got := directEvents(s, "handoff.route.limit", "count"); !slices.Equal(got, []string{"1", "2"}) {
+			t.Fatalf("session change reset peer counts %q", got)
+		}
+		if s.Stats().Handoff.RoutesRefused["limit"] != 3 {
+			t.Fatal("lost a route refusal across session change")
+		}
+		r.Close()
+		s.sweepExpiredLocked(now.Add(2 * time.Minute))
+		if len(s.directLimits) != 0 {
+			t.Fatal("departed peer kept limit state past the interval")
+		}
+	}
+}
+
+func TestDirectDetachedHistoryExpiresOnSweep(t *testing.T) {
+	const reset = 10 * time.Minute
+	for _, tc := range []struct {
+		name string
+		age  time.Duration
+	}{
+		{"exact", reset},
+		{"late", reset + time.Nanosecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := directClock(t)
+			s, a, _ := directSpeaker(t)
+			w := addDirectPath(t, s, "waiting", a.state.identity)
+			node := a.state.identity.Node()
+			loss := *now
+			a.Unselect(LinkDown)
+			w.Unselect(LinkDown)
+			*now = loss.Add(time.Second)
+			a.MarkLinkUp()
+			a.Ready()
+			*now = loss.Add(2 * time.Second)
+			a.Close()
+			w.Close()
+
+			for _, age := range []time.Duration{reset - time.Nanosecond, tc.age} {
+				*now = loss.Add(age)
+				s.mu.Lock()
+				s.sweepExpiredLocked(*now)
+				resolved, kept := s.detached[directPath{a.state.peer.ID, node}]
+				waiting := s.detached[directPath{w.state.peer.ID, node}]
+				count := len(s.detached)
+				s.mu.Unlock()
+
+				want := 1
+				if age < reset {
+					want = 2
+					if !kept || resolved.waiting || !resolved.last.Equal(loss) || resolved.duration != 10*time.Second {
+						t.Fatal("resolved history missing or changed before reset")
+					}
+				} else if kept {
+					t.Fatal("resolved path A still detached after sweep")
+				}
+				if !waiting.waiting || !waiting.last.Equal(loss) || waiting.duration != 10*time.Second {
+					t.Fatalf("waiting history missing or changed at %s", age)
+				}
+				if count != want {
+					t.Fatalf("got %d detached paths at %s, want %d", count, age, want)
+				}
+			}
+		})
+	}
+}
+
+func TestDirectReadyAtUnsweptDeadline(t *testing.T) {
+	for _, when := range []string{"before", "exact"} {
+		t.Run(when, func(t *testing.T) {
+			now := directClock(t)
+			s, h, transit := directSpeaker(t)
+			key := clockReadKey(1)
+			directUpdate(s, transit, key, 96, *now)
+			directUpdate(s, h.state, key, 0, *now)
+			wantHop(t, s, key, h.state)
+
+			h.Unselect(LinkDown)
+			h.MarkLinkUp()
+			end := now.Add(10 * time.Second)
+			if when == "before" {
+				*now = end.Add(-time.Nanosecond)
+			} else {
+				*now = end
+			}
+			wantHop(t, s, key, transit)
+			wantDirectReady(t, s)
+			h.Ready()
+			wantDirectReady(t, s, "ike_answer")
+
+			if when == "before" {
+				wantHop(t, s, key, transit)
+				if !s.deadlineLocked().Equal(end) {
+					t.Fatal("early answer changed the hold deadline")
+				}
+			} else {
+				wantHop(t, s, key, h.state)
+				if due := s.deadlineLocked(); !due.IsZero() && !due.After(end) {
+					t.Fatal("elapsed hold still wakes the speaker")
+				}
+			}
+			wantDirectSignals(t, s, "link_down")
+			wantDirectHolds(t, s, "10s")
+		})
+	}
+}
+
+func TestDirectEchoRejectsEmptySlotEarlyAfterBoot(t *testing.T) {
+	now := directClock(t)
+	start := *now
+	neighborHoldNow = func() time.Duration { return time.Minute + now.Sub(start) }
+	s, h, transit := directSpeaker(t)
+	key := clockReadKey(1)
+	directUpdate(s, transit, key, 96, *now)
+	directUpdate(s, h.state, key, 0, *now)
+	wantHop(t, s, key, h.state)
+
+	h.Unselect(LinkDown)
+	*now = now.Add(11 * time.Second)
+	s.sweepExpiredLocked(*now)
+	wantHop(t, s, key, transit)
+
+	h.MarkLinkUp()
+	echoDirect(s, h.state, 0)
+	wantDirectReady(t, s)
+	wantHop(t, s, key, transit)
+
+	stamp := queueDirectHello(t, s, h.state)
+	echoDirect(s, h.state, stamp)
+	wantDirectReady(t, s, "babel_echo")
+	wantHop(t, s, key, h.state)
 }

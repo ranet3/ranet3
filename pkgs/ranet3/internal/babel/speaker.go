@@ -195,6 +195,10 @@ type Speaker struct {
 	// routeChanges counts the moves of a prefix off or onto a next hop, see Stats.RouteChanges
 	routeChanges uint64
 	owners       directOwners
+	detached     map[directPath]directHistory
+	handoff      HandoffStats
+	// A peer replacing its session keeps the same event interval.
+	directLimits map[string]*spacedLog
 	// passes counts what wakeForPacketLocked exists to keep down: one pass is
 	// a reselection of the whole route table. Kept because the decision is
 	// otherwise unobservable from outside (a test can watch the wake
@@ -313,6 +317,7 @@ func New(cfg Config, routes Routes, rt Runtime, mesh *netstack.Mesh) (*Speaker, 
 		extra: cfg.Cost.Extra, organization: rt.Organization,
 		mesh: mesh,
 
+		handoff:        HandoffStats{Signaled: make(map[string]uint64), RoutesRefused: make(map[string]uint64)},
 		neighbors:      make(map[string]*neighborState),
 		originate:      make(map[routeKey]struct{}),
 		assigned:       make(map[routeKey]struct{}),
@@ -413,18 +418,17 @@ func (s *Speaker) AddPeer(peer *netstack.Peer, remote identity.Identity) *PeerHa
 func (s *Speaker) addPeer(peer *netstack.Peer, remote identity.Identity, direct *directLink) *PeerHandle {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if old := s.neighbors[peer.ID]; old != nil {
-		// a live neighbor replaced with its session goes down here, since no sweep sees it again
-		if old.alive {
-			s.neighborDownLocked(old)
-		}
-		now, clock := s.clock.read()
-		restore := s.routes.at(clock)
-		s.routes.expireNeighbor(old, now)
-		restore()
-	}
 	n := &neighborState{peer: peer, identity: remote, direct: direct,
 		advertised: make(map[routeKey]struct{}), owed: make(map[routeKey]struct{})}
+	if old := s.neighbors[peer.ID]; old != nil || direct != nil {
+		now, clock := s.clock.read()
+		if old != nil {
+			s.detachPeerLocked(old, now, clock)
+		}
+		if direct != nil {
+			s.attachDirect(n, now)
+		}
+	}
 	s.chargeLocked(n)
 	s.neighbors[peer.ID] = n
 	// the newcomer alone lacks the table, and it goes as a triggered update to it alone
@@ -459,10 +463,6 @@ func (s *Speaker) removePeer(n *neighborState) {
 		return
 	}
 	delete(s.neighbors, n.peer.ID)
-	// a live neighbor leaving with its session goes down here, since no sweep sees it again
-	if n.alive {
-		s.neighborDownLocked(n)
-	}
 	// Dropping this neighbor's suppression entries with it keeps a retired
 	// neighborState from being pinned until the next sweep, and lets the next
 	// session for the same peer ask immediately rather than inheriting a
@@ -473,9 +473,19 @@ func (s *Speaker) removePeer(n *neighborState) {
 		}
 	}
 	now, clock := s.clock.read()
+	s.detachPeerLocked(n, now, clock)
+	s.wake()
+}
+
+func (s *Speaker) detachPeerLocked(n *neighborState, now time.Time, clock time.Duration) {
+	if n.direct != nil {
+		s.detachDirect(n, now, clock)
+	}
+	if n.alive {
+		s.neighborDownLocked(n)
+	}
 	defer s.routes.at(clock)()
 	s.routes.expireNeighbor(n, now)
-	s.wake()
 }
 
 // Receive consumes every packet whose fixed IPv6 header is followed directly by a UDP header to the Babel port or by a Fragment header, sent from a link-local address to the group or to this speaker, RFC 8966 section 4
@@ -855,6 +865,9 @@ func (s *Speaker) deadlineLocked() time.Time {
 	deadline = earlier(deadline, s.nextRequestSweep)
 	missFloor := s.lastSweep.Add(max(s.hello/missWakesPerHello, minMissWait))
 	for _, n := range s.neighbors {
+		if n.direct != nil {
+			deadline = earlier(deadline, n.direct.until)
+		}
 		if n.schedulePeriod() != 0 {
 			deadline = earlier(deadline, n.nextHello)
 		}
@@ -1083,7 +1096,11 @@ func (s *Speaker) sweepExpiredLocked(now time.Time) {
 		// neighbor going quiet writes zeros into its history on the way down
 		// rather than keeping the quality of its last Hello.
 		n.missHellos(now)
+		if d := n.direct; d != nil && !now.Before(d.until) {
+			d.until = time.Time{}
+		}
 		if n.alive && !n.isAlive(clock) {
+			s.directTimeout(n, now)
 			s.timeoutNeighborLocked(n)
 		}
 		if n.haveReportedCost && !freshNeighborDeadline(clock, n.ihuHoldExpiry) {
@@ -1093,6 +1110,16 @@ func (s *Speaker) sweepExpiredLocked(now time.Time) {
 			n.haveRTT = false
 		}
 		n.reassembly.expire(now)
+	}
+	for path, history := range s.detached {
+		if !history.keep(now) {
+			delete(s.detached, path)
+		}
+	}
+	for peer, refusals := range s.directLimits {
+		if n := s.neighbors[peer]; (n == nil || n.direct == nil) && now.Sub(refusals.said) >= refusalLogInterval {
+			delete(s.directLimits, peer)
+		}
 	}
 	// Unreachable neighbors keep their routes until the routes themselves expire.
 	s.routes.sweepExpired(now)
@@ -1244,6 +1271,7 @@ type NeighborStat struct {
 // takes the same lock the protocol runs under, so it is a point in time rather
 // than a set of independently sampled counters.
 type Stats struct {
+	Handoff   HandoffStats
 	Neighbors []NeighborStat
 	Selected  int
 	// Prefixes is every key this speaker knows, the ones RouteDump lists, so a
@@ -1273,6 +1301,7 @@ func (s *Speaker) Stats() Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stats := Stats{
+		Handoff:         s.handoff.snapshot(),
 		Neighbors:       make([]NeighborStat, 0, len(s.neighbors)),
 		Originated:      len(s.originate),
 		RouteChanges:    s.routeChanges,
