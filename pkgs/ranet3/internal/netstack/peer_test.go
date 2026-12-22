@@ -482,6 +482,40 @@ func TestSenderMarksTheDataItHandsTheTransport(t *testing.T) {
 	}
 }
 
+// TakeSent and TakePayload each report a data packet once, whichever is called first, and TakePayload no control packet
+func TestSentDataIsMarkedForEachOfItsReaders(t *testing.T) {
+	peer := NewPeer("peer", func(int) (BatchSealer, error) { return passThrough, nil }, func([][]byte) error { return nil }, nil)
+	t.Cleanup(peer.Close)
+	if err := sendOrDrop(peer, []byte("control"), 41); err != nil {
+		t.Fatal(err)
+	}
+	waitForBudget(t, peer)
+	if peer.TakePayload() {
+		t.Error("a control packet marked the peer as carrying payload")
+	}
+	marks := []struct {
+		name string
+		take func() bool
+	}{{"TakeSent", peer.TakeSent}, {"TakePayload", peer.TakePayload}}
+	for range 2 {
+		data := peer.reserveBatchNow(1, len("data"))
+		data.append([]byte("data"), 0)
+		if err := data.finish(); err != nil {
+			t.Fatal(err)
+		}
+		waitForBudget(t, peer)
+		for _, mark := range marks {
+			if !mark.take() {
+				t.Errorf("%s found no mark of a data packet the transport took", mark.name)
+			}
+			if mark.take() {
+				t.Errorf("the mark outlived the call of %s that took it", mark.name)
+			}
+		}
+		slices.Reverse(marks)
+	}
+}
+
 // a reservation takes its place and its sequence range in one section of its peer's reserveMu
 // so a second reservation on the peer, made while the first is parked in reserveFn, waits for the first
 // and the wire carries the first's sequence numbers before the second's, as their places order them
