@@ -117,14 +117,16 @@ func (l *link) deliver(raw []byte) bool {
 	return true
 }
 
-// WritePackets queues each packet for the pump, and drops and counts one past
-// the queue's bound, which it reports as a full device queue does. A stopped
-// link takes nothing, or only the TCP resets while it takes resets, and
-// reports a write it took nothing of as closed.
 func (l *link) WritePackets(pkts stack.PacketBufferList) (int, tcpip.Error) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	all := pkts.AsSlice()
+	// The stack advances RCV.NXT even when the stopped link drops its ACK.
+	if l.timeWait != nil {
+		for _, pkt := range all {
+			l.timeWait.acknowledge(pkt)
+		}
+	}
 	if l.stopped {
 		var taken []*stack.PacketBuffer
 		if l.resets {
@@ -151,9 +153,6 @@ func (l *link) WritePackets(pkts stack.PacketBufferList) (int, tcpip.Error) {
 			}
 			return n, nil
 		default:
-		}
-		if l.timeWait != nil {
-			l.timeWait.acknowledge(pkt)
 		}
 		size := int64(pkt.Size())
 		if l.held.Add(size) > l.limit {
