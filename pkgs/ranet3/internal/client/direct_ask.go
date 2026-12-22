@@ -1,0 +1,243 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"slices"
+	"sync"
+	"time"
+
+	"ranet3.com/pkgs/ranet3/identity"
+	"ranet3.com/pkgs/ranet3/ike"
+	"ranet3.com/pkgs/ranet3/transport"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
+)
+
+const (
+	// answerWait bounds an exchange from its first message to the answer at the end that asks, and linkDial that end's handshake on the link after it
+	answerWait = 10 * time.Second
+	linkDial   = 10 * time.Second
+)
+
+// asking begins an attempt whenever the table has one due, until ctx ends
+func (d *direct) asking(ctx context.Context) {
+	set, timer := d.client.sessions, time.NewTimer(0)
+	defer timer.Stop()
+	for ctx.Err() == nil {
+		set.mu.Lock()
+		at, waits := d.table.Next(d.now())
+		set.mu.Unlock()
+		if waits && at <= d.now() {
+			d.begin(ctx)
+			continue
+		}
+		timer.Stop()
+		if waits {
+			timer.Reset(at - d.now())
+		}
+		select {
+		case <-ctx.Done():
+		case destination := <-d.demands:
+			d.demand(destination)
+		case <-d.wake:
+		case <-timer.C:
+		}
+	}
+}
+
+// demand counts traffic of this host to destination, where one other node holds it alone and the two can prove themselves to each other
+func (d *direct) demand(destination netip.Addr) {
+	x := d.client.index()
+	owner, ok := ownerOf(x, destination)
+	if !ok || owner == d.self() || !d.proves(x, owner) {
+		return
+	}
+	set := d.client.sessions
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	// a document that came since may have dropped owner from the table, and the traffic comes again
+	if d.client.index() == x {
+		d.table.Demand(owner, destination, d.now())
+	}
+}
+
+// begin starts the next attempt that is due with a node no session is held with
+func (d *direct) begin(ctx context.Context) {
+	usable, set := d.host().Usable(), d.client.sessions
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	next := d.table.Ask(d.now(), func(node identity.Identity) bool {
+		return usable && !set.shut && !set.configured(node) && set.live[directPath(node, d.self())] == nil
+	})
+	if next == nil {
+		return
+	}
+	// the end of ctx comes to it through stop as well
+	attempt, end := context.WithCancel(context.WithoutCancel(ctx))
+	a := &directAttempt{Attempt: next, end: end, settled: make(chan struct{})}
+	d.attempts[next] = a
+	d.working.Go(func() { d.ask(ctx, attempt, a) })
+}
+
+// ask runs a at the end that asks, up to the end of the session it leads to
+func (d *direct) ask(ctx, attempt context.Context, a *directAttempt) {
+	settle := sync.OnceFunc(func() { close(a.settled); a.end() })
+	defer settle()
+	x := d.client.index()
+	local, here := endpointOf(x, d.self())
+	remote, there := endpointOf(x, a.Node)
+	routed := d.routed(x, a.Node)
+	set := d.client.sessions
+	set.mu.Lock()
+	switch {
+	case !here || !there:
+		d.stop(a, byForbidden)
+	case len(routed) == 0:
+		d.stop(a, byNoRoute)
+	default:
+		a.other = d.table.Pick(a.Attempt, routed)
+		a.own, _ = d.near(x, a.other)
+	}
+	own, other := a.own, a.other
+	set.mu.Unlock()
+	if !other.IsValid() {
+		d.release(a)
+		return
+	}
+	exchanging, done := context.WithTimeout(attempt, answerWait)
+	defer done()
+	exchange, err := ike.InitiateContext(exchanging, d.dialing(a, d.overlay(other), local, remote, transport.Pair{Local: own, Remote: netip.AddrPortFrom(other, transport.OverlayPort)}, nil))
+	if err != nil {
+		slog.Debug("no exchange with a node this host's traffic goes to", "peer", a.Node, "address", other, "err", err)
+		d.unrouted(a, err)
+		d.release(a)
+		return
+	}
+	set.mu.Lock()
+	a.exchange = exchange
+	set.mu.Unlock()
+	d.working.Go(func() { d.await(ctx, attempt, a) })
+	pair, key, err := d.learn(exchanging, a)
+	if err != nil {
+		slog.Debug("an exchange led to no address on a link", "peer", a.Node, "err", err)
+		return
+	}
+	dialing, done := context.WithTimeout(attempt, linkDial)
+	defer done()
+	sess, err := ike.InitiateContext(dialing, d.dialing(a, d.client.hub, local, remote, pair, &key))
+	if err != nil {
+		slog.Debug("a dial on the link led to no session", "peer", a.Node, "err", err)
+		return
+	}
+	d.serve(ctx, a, sess, local, remote, true, settle)
+}
+
+// routed is the addresses of node an exchange can go to, over an ordinary route and from an address of this node
+func (d *direct) routed(x *trustdoc.Index, node identity.Identity) []netip.Addr {
+	return slices.DeleteFunc(addressesOf(x, node), func(to netip.Addr) bool {
+		_, err := d.carrier(to)
+		_, ok := d.near(x, to)
+		return err != nil || !ok
+	})
+}
+
+// unrouted stops a where its exchange ended with err since a message found no route, whatever became of the route after one that left
+// IKE repeats a question whose send failed and in the end says of none why, so pass keeps that
+func (d *direct) unrouted(a *directAttempt, err error) {
+	set := d.client.sessions
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	if a.stranded || errors.Is(err, errNoRoute) {
+		d.stop(a, byNoRoute)
+	}
+}
+
+// near is the address of this node an exchange with the one at to comes from
+func (d *direct) near(x *trustdoc.Index, to netip.Addr) (netip.Addr, bool) {
+	mine := addressesOf(x, d.self())
+	at := slices.IndexFunc(mine, func(own netip.Addr) bool { return own.Is4() == to.Is4() })
+	if at < 0 {
+		return netip.Addr{}, false
+	}
+	return mine[at], true
+}
+
+// overlay is the hub of address's family
+func (d *direct) overlay(address netip.Addr) *transport.Hub {
+	if address.Is4() {
+		return d.ipv4.Hub
+	}
+	return d.ipv6.Hub
+}
+
+// dialing configures a handshake of a on hub, that of an exchange where tag is nil and else the one on the link
+func (d *direct) dialing(a *directAttempt, hub *transport.Hub, local, remote identity.Identity, pair transport.Pair, tag *ike.TagKey) ike.PeerConfig {
+	return ike.PeerConfig{
+		Hub:            hub,
+		Pair:           pair,
+		Local:          local,
+		Remote:         remote,
+		Authority:      d.authority(a),
+		RekeyTiming:    d.client.config().Crypto().Timing(),
+		Suites:         d.client.suites,
+		Events:         d.event,
+		Budget:         d.budget,
+		InitialContact: d.contact,
+		Tag:            tag,
+		LinkExchange:   tag == nil,
+	}
+}
+
+// learn asks the other end of a's exchange for its address on a link the two share, and returns the pair to dial there
+func (d *direct) learn(ctx context.Context, a *directAttempt) (transport.Pair, ike.TagKey, error) {
+	fail := func(err error) (transport.Pair, ike.TagKey, error) { return transport.Pair{}, ike.TagKey{}, err }
+	set, host := d.client.sessions, d.host()
+	set.mu.Lock()
+	addresses := d.table.List(a.Attempt, host, d.now())
+	if len(addresses) == 0 {
+		// there was one as the attempt began, and one that is over by now has its reason
+		d.stop(a, byLostAddress)
+	}
+	set.mu.Unlock()
+	if len(addresses) == 0 {
+		return fail(errAttemptOver)
+	}
+	listed, port := make([]netip.AddrPort, len(addresses)), d.client.config().Link.Port
+	for i, address := range addresses {
+		listed[i] = netip.AddrPortFrom(address, port)
+	}
+	answer, key, err := a.exchange.AskLink(ctx, listed)
+	if err != nil {
+		d.unrouted(a, err)
+		return fail(err)
+	}
+	host = d.host()
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	switch answer.Result {
+	case ike.LinkPair:
+	case ike.LinkConfiguredSession, ike.LinkBusy:
+		d.table.Refused(a.Attempt, d.now())
+		return fail(errors.New("the other end holds a session or an attempt already"))
+	default:
+		return fail(fmt.Errorf("the other end names no address, result %d", answer.Result))
+	}
+	if a.why != notStopped {
+		return fail(errAttemptOver)
+	}
+	if !signsAddress(d.client.index(), a.Node, answer.Answerer) {
+		return fail(fmt.Errorf("the trust document gives %s no endpoint with the port of %s", a.Node, answer.Answerer))
+	}
+	chosen, _, ok := d.table.Accept(a.Attempt, host, answer.Asker.Addr(), answer.Answerer.Addr(), d.now())
+	if !ok {
+		return fail(fmt.Errorf("no link of this host has %s and %s", answer.Asker, answer.Answerer))
+	}
+	pair, err := d.pair(a, chosen, answer.Answerer.Port())
+	return pair, key, err
+}
