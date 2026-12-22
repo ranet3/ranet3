@@ -96,8 +96,7 @@ func (d *direct) arrived(ctx context.Context, a *directAttempt, sess *ike.Sessio
 	set := d.client.sessions
 	set.mu.Lock()
 	delete(d.attempts, a.Attempt)
-	// its proof can have come from where the peer moved
-	a.exchange, a.other = sess, sess.Mux().Endpoint().AddrPort().Addr()
+	a.exchange, a.local, a.remote = sess, nil, nil
 	var taken *handoff.Attempt
 	var attempt context.Context
 	if a.why == notStopped && ctx.Err() == nil && d.stands(d.client.index(), sess, a.Node, a.own, a.other) == nil {
@@ -162,7 +161,7 @@ func (d *direct) answer(ctx, attempt context.Context, a *directAttempt, question
 		return refused
 	}
 	cfg := d.answering(d.client.hub, linkFamily(chosen))
-	cfg.Authority = d.authority(a)
+	cfg.Authority, cfg.SourceHeld = d.authority(a), func() bool { return d.sourceHeld(a) }
 	responder, err := ike.NewResponder(cfg)
 	if err != nil {
 		return refused
@@ -170,6 +169,7 @@ func (d *direct) answer(ctx, attempt context.Context, a *directAttempt, question
 	link, err := responder.Attempt(pair, question.Key)
 	if err != nil {
 		slog.Debug("no attempt on the link", "peer", a.Node, "err", err)
+		d.refused(a, err)
 		return refused
 	}
 	a.settled = make(chan struct{})
@@ -179,6 +179,7 @@ func (d *direct) answer(ctx, attempt context.Context, a *directAttempt, question
 		sess, accepted, err := link.Serve(attempt)
 		if err != nil {
 			slog.Debug("an attempt on the link led to no session", "peer", a.Node, "err", err)
+			d.refused(a, err)
 			return
 		}
 		d.serve(ctx, a, sess, accepted.Local, accepted.Peer, false, settle)
