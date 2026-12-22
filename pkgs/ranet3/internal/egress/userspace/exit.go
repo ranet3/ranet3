@@ -219,7 +219,7 @@ func newOn(clock tcpip.Clock, cfg egress.Egress, rt Runtime) (*Exit, error) {
 			return nil, fmt.Errorf("egress: cap.egress translates %s with none, and the exit this build carries opens its own sockets, which send from this host's addresses and never from a leaf's", class.From)
 		}
 	}
-	if cfg.Return {
+	if cfg.Return != nil {
 		return nil, errors.New("egress: cap.egress return is set, and the exit this build carries ends each connection a leaf opens and opens its own toward the server, so no connection comes in from an advertised prefix for it to translate")
 	}
 	for _, prefix := range cfg.Advertise {

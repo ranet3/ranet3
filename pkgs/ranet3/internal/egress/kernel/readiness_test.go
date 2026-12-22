@@ -218,6 +218,55 @@ func TestClassAddressTheHostDoesNotHoldHoldsItsFamilyNotReady(t *testing.T) {
 	}
 }
 
+// A family whose return names an address is ready only while the host holds it,
+// as it is for an address of a class. The reason names the key that names the
+// address, the classes' where both do
+func TestReturnAddressTheHostDoesNotHoldHoldsItsFamilyNotReady(t *testing.T) {
+	class4, return4, return6 := netip.MustParseAddr("198.51.100.7"), netip.MustParseAddr("192.0.2.9"), netip.MustParseAddr("2001:db8::9")
+	held := Answer{Route: Route{Type: "local", Hops: []Hop{{Device: "lo"}}}}
+	for _, test := range []struct {
+		name    string
+		to      []netip.Addr
+		address netip.Addr
+		key     string
+	}{
+		{"in IPv4", []netip.Addr{return4, return6}, return4, "cap.egress.return"},
+		{"in IPv6", []netip.Addr{return4, return6}, return6, "cap.egress.return"},
+		{"a class names as well", []netip.Addr{class4, return6}, class4, "cap.egress translate"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := egress.Egress{
+				Advertise: prefixes(t, "198.51.100.0/24", "::/0"),
+				Translate: []egress.Class{{From: schema.MustPrefix("0.0.0.0/0"), To: egress.Translation{Addr: class4}}},
+				Return:    &egress.Return{},
+			}
+			host := &lookupHost{answers: map[netip.Addr]Answer{read4: passingAnswer(), class4: held}}
+			for _, to := range test.to {
+				cfg.Return.To = append(cfg.Return.To, schema.AddrFrom(to))
+				host.answers[to] = held
+			}
+			host.answers[test.address] = Answer{Route: Route{Type: "unicast", Hops: []Hop{{Device: "eth0"}}}}
+			members := readMembers[:1]
+			tr := readingExit(t, cfg, host, &members, events.New())
+			if err := tr.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			want := "the lookup of " + test.address.String() + ", an address " + test.key + " names, found a route of type unicast, so this host does not hold it"
+			if stats := tr.lastPass(); stats.Ready4 == test.address.Is4() || stats.Ready6 == test.address.Is6() || stats.Unready != want {
+				t.Errorf("the pass reports ready %v and %v with the reason %q, want the family of %s alone not ready with %q",
+					stats.Ready4, stats.Ready6, stats.Unready, test.address, want)
+			}
+			host.answers[test.address] = held
+			if err := tr.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			if stats := tr.lastPass(); !stats.Ready4 || !stats.Ready6 || stats.Unready != "" {
+				t.Errorf("once the host holds %s the pass reports ready %v and %v with the reason %q, want both ready", test.address, stats.Ready4, stats.Ready6, stats.Unready)
+			}
+		})
+	}
+}
+
 // A failed IPv4 lookup names the setting of the device it arrived on that
 // refuses it, read from the host's tree whatever errno the kernel answered:
 // the tun's for a forward lookup and the uplink's for its reply, forwarding off

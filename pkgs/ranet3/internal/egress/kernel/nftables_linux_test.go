@@ -576,7 +576,7 @@ func TestOversizedInterfaceNameIsRefused(t *testing.T) {
 // on each way, out of the mesh under none by the pass
 func TestInformationDropTakesTypes15And16Alone(t *testing.T) {
 	for name, to := range map[string]egress.Translation{"none": {None: true}, "auto": {Auto: true}} {
-		cfg := egress.Egress{Return: true, Advertise: prefixes(t, "198.51.100.0/24"),
+		cfg := egress.Egress{Return: &egress.Return{}, Advertise: prefixes(t, "198.51.100.0/24"),
 			Translate: []egress.Class{{From: schema.MustPrefix("192.0.2.0/24"), To: to}}}
 		tr := translator(t, cfg, Runtime{MeshAddresses: []netip.Addr{netip.MustParseAddr("192.0.2.200")}}, &fakeBackend{})
 		requests, rules, sets := forwardButLimit(t, tr, egress.FamilyIPv4)
@@ -673,8 +673,9 @@ func TestEmptyAdvertiseNeedsAnEgressSegment(t *testing.T) {
 }
 
 // New refuses before it opens anything, so a capability whose return direction
-// cannot resolve a source fails with nothing to clean up. Only an address
-// class from every source settles it for a node with no mesh address.
+// cannot resolve a source fails with nothing to clean up. Only an address of
+// return or of a class from every source settles it for a node with no mesh
+// address.
 func TestNewRefusesAnUnresolvableReturnBeforeOpeningTheBackend(t *testing.T) {
 	for name, translate := range map[string][]egress.Class{
 		"no class":                      nil,
@@ -682,9 +683,9 @@ func TestNewRefusesAnUnresolvableReturnBeforeOpeningTheBackend(t *testing.T) {
 		"an address from fewer of them": {{From: schema.MustPrefix("192.0.2.0/24"), To: egress.Translation{Addr: netip.MustParseAddr("198.51.100.7")}}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cfg := egress.Egress{Return: true, Advertise: prefixes(t, "198.51.100.0/24"), Translate: translate}
+			cfg := egress.Egress{Return: &egress.Return{}, Advertise: prefixes(t, "198.51.100.0/24"), Translate: translate}
 			_, err := New(cfg, Runtime{Interface: "ranet0", Forwarding: func() (*bool, *bool) { return new(true), new(true) }})
-			if err == nil || !strings.Contains(err.Error(), "in cap.egress translate as the to of the class from 0.0.0.0/0") {
+			if err == nil || !strings.Contains(err.Error(), "so name one in cap.egress.return to") {
 				t.Fatalf("New returned %v, want a refusal naming the field that settles it", err)
 			}
 		})
@@ -702,7 +703,7 @@ func TestNewRefusesAnUnresolvableReturnBeforeOpeningTheBackend(t *testing.T) {
 // under none and out of it from a leaf behind a subnet router.
 func TestForwardChainTakesAChecksummedProtocolByItsFlow(t *testing.T) {
 	const established, related = 1 << 1, 1 << 2
-	returned := egress.Egress{Return: true, Advertise: prefixes(t, "198.51.100.0/24"),
+	returned := egress.Egress{Return: &egress.Return{}, Advertise: prefixes(t, "198.51.100.0/24"),
 		Translate: []egress.Class{{From: schema.MustPrefix("192.0.2.0/25"), To: egress.Translation{None: true}}}}
 	routed := egress.Egress{Advertise: prefixes(t, "198.51.100.0/24")}
 	inside := returned

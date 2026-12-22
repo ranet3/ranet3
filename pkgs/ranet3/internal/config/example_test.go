@@ -5,10 +5,12 @@ package config
 
 import (
 	"encoding/json"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,6 +107,8 @@ func profileExample(t *testing.T, name string, profile exampleProfile) (string, 
 
 // Each annotated choice is loaded with every compatible option, including an
 // exit node and a node using an exit. No optional line may escape both profiles.
+// The exit node writes return, which finds a source in each family it
+// advertises, without which a start refuses what a load takes.
 func TestShippedExamplesParse(t *testing.T) {
 	for name := range examples {
 		variants := map[string]string{"shipped": readExample(t, name, "")}
@@ -137,8 +141,17 @@ func TestShippedExamplesParse(t *testing.T) {
 						t.Fatal("shipped example enables the antispoof filter through overlay")
 					}
 				case "offering an exit":
-					if cfg.Cap.Egress == nil || cfg.Cap.Exit != nil {
-						t.Fatalf("offering profile has egress %v and exit mode %v", cfg.Cap.Egress, cfg.Cap.Exit)
+					if cfg.Cap.Egress == nil || cfg.Cap.Egress.Return == nil || cfg.Cap.Exit != nil {
+						t.Fatalf("offering profile has egress %+v, which has to write return, and exit mode %v", cfg.Cap.Egress, cfg.Cap.Exit)
+					}
+					var mesh []netip.Addr
+					for _, prefix := range slices.Concat(cfg.Routes().Announced(), cfg.Cap.Table.Assigned(nil)) {
+						if prefix.IsSingleIP() && !slices.Contains(mesh, prefix.Addr()) {
+							mesh = append(mesh, prefix.Addr())
+						}
+					}
+					if err := cfg.Cap.Egress.CheckReturn(mesh); err != nil {
+						t.Fatalf("a node offering the exit would not start with the mesh addresses %v: %v", mesh, err)
 					}
 				case "using an exit":
 					if cfg.Cap.Exit == nil || cfg.Cap.Egress != nil || cfg.Cap.Exit.Fallback != kernel.FallbackNone || len(cfg.Cap.Exit.Via) == 0 {

@@ -6,6 +6,7 @@ package egress
 import (
 	"encoding/json"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -51,8 +52,48 @@ func TestValidateRefusesWhatCannotBeTranslated(t *testing.T) {
 	}{
 		{
 			"a return with nothing advertised",
-			Egress{Return: true},
+			Egress{Return: &Return{}},
 			"no prefix to translate from",
+		},
+		{
+			"two addresses of return in one family",
+			Egress{Advertise: prefixes(t, "::/0"), Return: returnTo("2001:db8::7", "2001:db8::8")},
+			"egress: cap.egress.return to names 2001:db8::7 and 2001:db8::8, and it takes at most one ipv6 address",
+		},
+		{
+			"one address of return twice",
+			Egress{Advertise: prefixes(t, "::/0"), Return: returnTo("2001:db8::7", "2001:db8::7")},
+			"it takes at most one ipv6 address",
+		},
+		{
+			"an address of return in a family with nothing advertised",
+			Egress{Advertise: prefixes(t, "::/0"), Return: returnTo("2001:db8::7", "198.51.100.7")},
+			"egress: cap.egress.return to names 198.51.100.7 and cap.egress advertise holds no ipv4 prefix, so nothing is translated to it",
+		},
+		{
+			"an IPv4 address of return written as IPv6",
+			Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0"), Return: returnTo("::ffff:198.51.100.7")},
+			"egress: cap.egress.return to ::ffff:198.51.100.7 is an IPv4 address written as IPv6, so write it as 198.51.100.7",
+		},
+		{
+			"an address of return nothing replies to",
+			Egress{Advertise: prefixes(t, "0.0.0.0/0"), Return: returnTo("127.0.0.1")},
+			"egress: cap.egress.return to 127.0.0.1 is not an address a reply can be sent to",
+		},
+		{
+			"an address of return in class E",
+			Egress{Advertise: prefixes(t, "0.0.0.0/0"), Return: returnTo("240.0.0.1")},
+			"egress: cap.egress.return to names 240.0.0.1, a source the mesh forwards no packet from, so name another in cap.egress.return to",
+		},
+		{
+			"an address of return in network 0",
+			Egress{Advertise: prefixes(t, "0.0.0.0/0"), Return: returnTo("0.0.0.1")},
+			"egress: cap.egress.return to names 0.0.0.1, a source the mesh forwards no packet from, so name another in cap.egress.return to",
+		},
+		{
+			"an address of return carrying a zone",
+			Egress{Advertise: prefixes(t, "::/0"), Return: &Return{To: []schema.Addr{schema.AddrFrom(netip.MustParseAddr("2001:db8::7%eth0"))}}},
+			"egress: cap.egress.return to 2001:db8::7%eth0 carries a zone",
 		},
 		{
 			"a prefix with bits under its length",
@@ -338,7 +379,7 @@ func TestSourcelessHoldsExactlyWhereInvalidSourceDoes(t *testing.T) {
 // every flow out of this node's LAN appears as, and guessing it would change
 // under an unrelated edit to the address list.
 func TestReturnWithoutOneMeshAddressIsRefusedByName(t *testing.T) {
-	cfg := Egress{Return: true, Advertise: prefixes(t, "198.51.100.0/24")}
+	cfg := Egress{Return: &Return{}, Advertise: prefixes(t, "198.51.100.0/24")}
 	for _, one := range []struct {
 		name      string
 		addresses []netip.Addr
@@ -361,54 +402,114 @@ func TestReturnWithoutOneMeshAddressIsRefusedByName(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), one.want) {
 				t.Fatalf("refused with %v, want a message containing %q", err, one.want)
 			}
-			if err != nil && !strings.Contains(err.Error(), "in cap.egress translate as the to of the class from 0.0.0.0/0") {
-				t.Errorf("the refusal %q does not name the class that settles it", err)
+			if err != nil && !strings.HasSuffix(err.Error(), " in cap.egress.return to") {
+				t.Errorf("the refusal %q does not end in the key that settles it", err)
 			}
 		})
 	}
 }
 
-// Under a class of none from every source a node carrying no mesh address or
-// several is told to carry one, since naming the address as the to of that
-// class would undo its none
-func TestReturnUnderNoneFromEverySourceAsksForOneMeshAddress(t *testing.T) {
-	cfg := Egress{Return: true, Advertise: prefixes(t, "198.51.100.0/24"), Translate: []Class{class(t, "0.0.0.0/0", "none"), class(t, "198.51.100.0/24", "auto")}}
-	for _, one := range []struct {
-		addresses []netip.Addr
-		carries   string
+// The In direction translates to the address of return, else to that of its
+// family's class from every source, and to the one mesh address where neither
+// names one, whatever a narrower class names
+func TestReturnTakesItsAddressThenThatOfTheClassFromEverySource(t *testing.T) {
+	one := []netip.Addr{netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("3fff::2")}
+	several := append(slices.Clone(one), netip.MustParseAddr("192.0.2.3"))
+	named := []Class{class(t, "198.51.100.0/25", "198.51.100.9"), class(t, "0.0.0.0/0", "198.51.100.7")}
+	for _, c := range []struct {
+		name      string
+		ret       *Return
+		translate []Class
+		mesh      []netip.Addr
+		want      string
 	}{
-		{nil, "0"},
-		{[]netip.Addr{netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("192.0.2.3")}, "2"},
+		{"no class", &Return{}, nil, one, "192.0.2.2"},
+		{"an address from every source", &Return{}, named, several, "198.51.100.7"},
+		{"auto from every source", &Return{}, []Class{class(t, "0.0.0.0/0", "auto")}, one, "192.0.2.2"},
+		{"none from every source", &Return{}, []Class{class(t, "0.0.0.0/0", "none")}, one, "192.0.2.2"},
+		{"an address from a narrower prefix alone", &Return{}, []Class{class(t, "0.0.0.0/1", "198.51.100.7")}, one, "192.0.2.2"},
+		{"an address from every IPv6 source", &Return{}, []Class{class(t, "::/0", "2001:db8::7")}, one, "192.0.2.2"},
+		{"an address of return beside a class's", returnTo("192.0.2.3"), named, one, "192.0.2.3"},
+		{"an address of return under none and several mesh addresses", returnTo("192.0.2.3"), []Class{class(t, "0.0.0.0/0", "none")}, several, "192.0.2.3"},
+		{"an address of return and no mesh address", returnTo("198.51.100.8"), nil, nil, "198.51.100.8"},
+		{"an IPv6 address of return alone", returnTo("2001:db8::7"), nil, one, "192.0.2.2"},
+		{"an address of return in each family", returnTo("2001:db8::7", "192.0.2.3"), nil, several, "192.0.2.3"},
 	} {
-		want := "egress: return is set and the class from 0.0.0.0/0 is none, so this node translates to its own ipv4 mesh address, and it carries " + one.carries + " rather than one: give it exactly one through cap.route and cap.table"
-		if _, err := cfg.ReturnSource(FamilyIPv4, one.addresses); err == nil || err.Error() != want {
-			t.Errorf("with mesh addresses %v refused with %v, want %q", one.addresses, err, want)
+		cfg := Egress{Return: c.ret, Advertise: prefixes(t, "198.51.100.0/24"), Translate: c.translate}
+		if got, err := cfg.ReturnSource(FamilyIPv4, c.mesh); err != nil || got != netip.MustParseAddr(c.want) {
+			t.Errorf("with %s the In direction translates to %v (%v), want %s", c.name, got, err, c.want)
 		}
 	}
 }
 
-// The In direction translates to the address of its family's class from
-// every source, and to the one mesh address where that class is auto, none or
-// absent, whatever a narrower class names
-func TestReturnTakesTheAddressOfTheClassFromEverySource(t *testing.T) {
-	mesh := []netip.Addr{netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("3fff::2")}
-	for _, one := range []struct {
-		name      string
+// A class or a mesh address in class E is one the host can hold and packets out
+// of the mesh can leave under, so it is refused only where return would take it
+// into the mesh: a load refuses the class's and a start the mesh address, which
+// a load does not resolve
+func TestReturnIsRefusedASourceTheMeshForwardsNoPacketFrom(t *testing.T) {
+	for _, source := range []struct {
+		name, how string
 		translate []Class
-		want      string
+		check     func(Egress) error
 	}{
-		{"no class", nil, "192.0.2.2"},
-		{"an address from every source", []Class{class(t, "198.51.100.0/25", "198.51.100.9"), class(t, "0.0.0.0/0", "198.51.100.7")}, "198.51.100.7"},
-		{"auto from every source", []Class{class(t, "0.0.0.0/0", "auto")}, "192.0.2.2"},
-		{"none from every source", []Class{class(t, "0.0.0.0/0", "none")}, "192.0.2.2"},
-		{"an address from a narrower prefix alone", []Class{class(t, "0.0.0.0/1", "198.51.100.7")}, "192.0.2.2"},
-		{"an address from every IPv6 source", []Class{class(t, "::/0", "2001:db8::7")}, "192.0.2.2"},
+		{"the class from every source", "takes from cap.egress translate class 0.0.0.0/0 the address", []Class{class(t, "0.0.0.0/0", "240.0.0.7")}, Egress.Validate},
+		{"the one mesh address", "takes this node's one ipv4 mesh address", nil, func(e Egress) error {
+			return e.CheckReturn([]netip.Addr{netip.MustParseAddr("240.0.0.7")})
+		}},
 	} {
-		cfg := Egress{Return: true, Advertise: prefixes(t, "198.51.100.0/24"), Translate: one.translate}
-		if got, err := cfg.ReturnSource(FamilyIPv4, mesh); err != nil || got != netip.MustParseAddr(one.want) {
-			t.Errorf("with %s the In direction translates to %v (%v), want %s", one.name, got, err, one.want)
+		for _, one := range []struct {
+			name string
+			ret  *Return
+			want string
+		}{
+			{"no return", nil, ""},
+			{"an address in to", returnTo("198.51.100.7"), ""},
+			{"an empty return", &Return{}, "egress: cap.egress.return " + source.how + " 240.0.0.7, a source the mesh forwards no packet from, so name another in cap.egress.return to"},
+		} {
+			got := ""
+			if err := source.check(Egress{Advertise: prefixes(t, "0.0.0.0/0"), Translate: source.translate, Return: one.ret}); err != nil {
+				got = err.Error()
+			}
+			if got != one.want {
+				t.Errorf("%s in class E beside %s is refused with %q, want %q", source.name, one.name, got, one.want)
+			}
 		}
 	}
+}
+
+// The order the addresses of return are written in is no change, nor is an
+// empty list, while the block written empty is not the block left out
+func TestNormalizedReturnComparesByItsAddresses(t *testing.T) {
+	normalized := func(ret *Return) *Return { return Egress{Return: ret}.Normalized().Return }
+	for name, pair := range map[string][2]*Return{
+		"two orders":               {returnTo("2001:db8::7", "198.51.100.7"), returnTo("198.51.100.7", "2001:db8::7")},
+		"no list and an empty one": {{}, {To: []schema.Addr{}}},
+	} {
+		if a, b := normalized(pair[0]), normalized(pair[1]); !reflect.DeepEqual(a, b) {
+			t.Errorf("%s read as %+v and %+v, want one", name, a, b)
+		}
+	}
+	for name, pair := range map[string][2]*Return{
+		"off and empty":   {nil, {}},
+		"empty and named": {{}, returnTo("198.51.100.7")},
+		"another address": {returnTo("198.51.100.8"), returnTo("198.51.100.7")},
+	} {
+		if a, b := normalized(pair[0]), normalized(pair[1]); reflect.DeepEqual(a, b) {
+			t.Errorf("%s both read as %+v, want two", name, a)
+		}
+	}
+	written := returnTo("2001:db8::7", "198.51.100.7")
+	if normalized(written); !reflect.DeepEqual(written, returnTo("2001:db8::7", "198.51.100.7")) {
+		t.Errorf("Normalized reordered the list it was given to %+v", written)
+	}
+}
+
+func returnTo(addresses ...string) *Return {
+	out := &Return{}
+	for _, address := range addresses {
+		out.To = append(out.To, schema.MustAddr(address))
+	}
+	return out
 }
 
 // class is a class as a file writes it, its to read as the decoder reads one
@@ -436,7 +537,7 @@ func TestCapabilityRoundTripsThroughEverySerialization(t *testing.T) {
 		Advertise: prefixes(t, "0.0.0.0/0", "2001:db8:1::/48"),
 		// one of each spelling a to takes, so each crosses every encoder in this one case
 		Translate: []Class{class(t, "198.51.100.0/24", "none"), class(t, "0.0.0.0/0", "auto"), class(t, "::/0", "2001:db8::1")},
-		Return:    true,
+		Return:    returnTo("2001:db8::9", "198.51.100.9"),
 		Share:     1000,
 		Sweep:     schema.Duration(90 * time.Second),
 	}
@@ -493,7 +594,7 @@ func sameCapability(a, b Egress) bool {
 			return false
 		}
 	}
-	return slices.Equal(a.Translate, b.Translate) && a.Return == b.Return && a.Share == b.Share && a.Sweep == b.Sweep
+	return slices.Equal(a.Translate, b.Translate) && reflect.DeepEqual(a.Return, b.Return) && a.Share == b.Share && a.Sweep == b.Sweep
 }
 
 // An absent translate list asks for auto from every source, and reads back as

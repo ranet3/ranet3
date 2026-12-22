@@ -264,8 +264,8 @@ func waitSum(units uint64) string {
 // gauge and a label, because their difference is the alert: a prefix is
 // announced only while its family is ready, its chains, set and timeout
 // objects reading back as written, the kernel forwarding it, the host holding
-// every address its classes translate to and, where its lookups run, routing
-// a translated packet and its reply the way the translation needs, so
+// every address its classes and return name and, where its lookups run,
+// routing a translated packet and its reply the way the translation needs, so
 // announced below advertised is this node declining to attract traffic it
 // would drop, and no peer can see that from its own end.
 func (c *Client) renderEgress(w io.Writer) {

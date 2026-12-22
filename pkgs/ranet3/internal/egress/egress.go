@@ -44,14 +44,12 @@ type Egress struct {
 	// it, whether its packet came through an advertised prefix or an egress
 	// segment. See Class.
 	Translate []Class `yaml:"translate,omitempty" json:"translate,omitempty" toml:"translate,omitempty"`
-	// Return translates the other direction too: a packet arriving from one of
-	// the advertised prefixes and leaving through the mesh goes out under the
-	// address of its family's class from 0.0.0.0/0 or ::/0, or this node's own
-	// mesh address where that class is auto, none or absent. A subnet router
-	// needs it where the mesh has no route back to the LAN, which is every
-	// deployment that advertises a prefix the far end does not hold a route
-	// for. An exit node does not: nothing sits behind it to start a flow.
-	Return bool `yaml:"return,omitempty" json:"return,omitempty" toml:"return,omitempty"`
+	// Return translates the other direction too, a packet arriving from one of
+	// the advertised prefixes and leaving through the mesh. A subnet router
+	// needs it where the mesh has no route back to the LAN. An exit node does
+	// not: nothing sits behind it to start a flow. Writing the block, empty or
+	// not, turns it on, and nil is off.
+	Return *Return `yaml:"return,omitempty" json:"return,omitempty" toml:"return,omitempty"`
 	// Share is how many flows of one mesh source address under a class that
 	// translates the exit counts in each family, every protocol's (RFC 6888
 	// REQ-4), before it refuses that source's next new one. exit-nodes.md, "Each
@@ -68,18 +66,23 @@ type Egress struct {
 	Sweep schema.Duration `yaml:"sweep,omitempty" json:"sweep,omitempty" toml:"sweep,omitempty"`
 }
 
+// Return is the source of the In direction, which ReturnSource resolves
+type Return struct {
+	// To holds at most one address of each family
+	To []schema.Addr `yaml:"to,omitempty" json:"to,omitempty" toml:"to,omitempty"`
+}
+
 // Normalized is the capability as the translator runs it: the share and the
 // sweep the file left out filled in, an omitted list and an empty one the
-// same, the advertised prefixes and the classes each in one order, and a class
-// of auto from 0.0.0.0/0 or ::/0 left out, since leaving it out says the same. Two
-// configurations are compared through this rather than as they were written,
-// so neither such a class nor the order either list was written in is a
-// change, and neither costs a restart.
+// same, each list in one order, and a class of auto from 0.0.0.0/0 or ::/0 left
+// out, since leaving it out says the same. Two configurations are compared
+// through this rather than as they were written, so neither such a class nor
+// the order a list was written in is a change, and neither costs a restart.
 //
-// Neither order is meaningful. The advertised prefixes decide which prefixes
-// are announced and which families the rules cover (Translated), and both are
-// sets. The classes are taken by the longest From covering a
-// source, which Classes orders them by.
+// No order is meaningful. The advertised prefixes decide which prefixes are
+// announced and which families the rules cover (Translated), and both are sets.
+// The classes are taken by the longest From covering a source, which Classes
+// orders them by, and the addresses of return by their family.
 func (e Egress) Normalized() Egress {
 	if len(e.Advertise) == 0 {
 		e.Advertise = nil
@@ -100,6 +103,9 @@ func (e Egress) Normalized() Egress {
 	} else {
 		slices.SortFunc(e.Translate, func(a, b Class) int { return schema.ComparePrefix(a.From, b.From) })
 	}
+	if e.Return != nil {
+		e.Return = &Return{To: slices.SortedFunc(slices.Values(e.Return.To), func(a, b schema.Addr) int { return a.Compare(b.Addr) })}
+	}
 	return e
 }
 
@@ -109,7 +115,7 @@ func (e Egress) Normalized() Egress {
 // is an exit serving only the traffic steered to its egress segment, which
 // Serves judges, since whether a node has one is not in this block.
 func (e Egress) Validate() error {
-	if e.Return && len(e.Advertise) == 0 {
+	if e.Return != nil && len(e.Advertise) == 0 {
 		return errors.New("egress: cap.egress return is set and advertise is empty, so there is no prefix to translate from")
 	}
 	// a prefix with bits below its length is refused rather than masked, which would advertise a whole prefix where one address was written
@@ -135,6 +141,9 @@ func (e Egress) Validate() error {
 			return err
 		}
 	}
+	if err := e.checkNamedReturn(); err != nil {
+		return err
+	}
 	if e.Share > MaxShare {
 		return fmt.Errorf("egress: cap.egress share %d is past %d, the most entries the host's connection table can be set to hold, so it would refuse nothing",
 			e.Share, MaxShare)
@@ -144,6 +153,49 @@ func (e Egress) Validate() error {
 	}
 	if e.Sweep > 0 && e.Sweep.Duration() < schema.MinPassInterval {
 		return fmt.Errorf("egress: cap.egress sweep %s is shorter than %s", e.Sweep, schema.MinPassInterval)
+	}
+	return nil
+}
+
+// checkNamedReturn refuses an address of return no packet could leave under, or
+// one of a family another address or no advertised prefix is of, and one of
+// return or of a class that return would take and the mesh forwards nothing from
+func (e Egress) checkNamedReturn() error {
+	if e.Return == nil {
+		return nil
+	}
+	const name = "egress: cap.egress.return to"
+	held := map[uint8]schema.Addr{}
+	for _, to := range e.Return.To {
+		if err := checkSource(name, to.Addr); err != nil {
+			return err
+		}
+		family := AddressFamily(to.Addr)
+		if other, twice := held[family]; twice {
+			return fmt.Errorf("%s names %s and %s, and it takes at most one %s address", name, other, to, FamilyName(family))
+		}
+		held[family] = to
+		if !slices.Contains(e.families(), family) {
+			return fmt.Errorf("%s names %s and cap.egress advertise holds no %s prefix, so nothing is translated to it", name, to, FamilyName(family))
+		}
+	}
+	for _, family := range e.families() {
+		if source, how := e.namedReturn(family); source.IsValid() {
+			if err := checkForwarded(how, source); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkForwarded refuses a source of the In direction the mesh forwards no
+// packet from, by how return comes by it. Only what enters the mesh meets this:
+// a class can name such an address, which the host can hold, for packets out of
+// the mesh
+func checkForwarded(how string, source netip.Addr) error {
+	if sourceless(netip.PrefixFrom(source, source.BitLen())) {
+		return fmt.Errorf("egress: cap.egress.return %s %s, a source the mesh forwards no packet from, so name another in cap.egress.return to", how, source)
 	}
 	return nil
 }
@@ -206,8 +258,9 @@ func FamilyName(family uint8) string {
 }
 
 // CheckReturn refuses what New refuses of the In direction's source under the
-// families the capability advertises, such a family with no mesh address among
-// mesh or several to pick from where no class from every address names one
+// families the capability advertises: where neither return nor its class from
+// every address names one, such a family with no mesh address among mesh,
+// several to pick from, or one the mesh forwards nothing from
 func (e Egress) CheckReturn(mesh []netip.Addr) error {
 	for _, family := range e.families() {
 		if _, err := e.ReturnSource(family, mesh); err != nil {
@@ -218,46 +271,57 @@ func (e Egress) CheckReturn(mesh []netip.Addr) error {
 }
 
 // ReturnSource is the address the In direction translates to for one family:
-// the address of the family's class covering every source, or this node's own
-// mesh address of that family among mesh. A node with several is refused
-// rather than picked from, because the choice decides which address every flow
-// out of this node's LAN appears as and guessing it would change under an
-// unrelated edit to the address list.
+// the address of return, else that of the family's class covering every source,
+// else this node's own mesh address of that family among mesh. A node with
+// several is refused rather than picked from, because the choice decides which
+// address every flow out of this node's LAN appears as and guessing it would
+// change under an unrelated edit to the address list. A source the mesh
+// forwards nothing from is refused wherever it comes from.
 func (e Egress) ReturnSource(family uint8, mesh []netip.Addr) (netip.Addr, error) {
-	if !e.Return {
+	if e.Return == nil {
 		return netip.Addr{}, nil
 	}
+	source, how := e.namedReturn(family)
+	if !source.IsValid() {
+		switch candidates := MeshSources(family, mesh); len(candidates) {
+		case 1:
+			source, how = candidates[0], "takes this node's one "+FamilyName(family)+" mesh address"
+		case 0:
+			return netip.Addr{}, fmt.Errorf("egress: return is set and this node carries no %s mesh address to translate to, so name one in cap.egress.return to",
+				FamilyName(family))
+		default:
+			return netip.Addr{}, fmt.Errorf("egress: return is set and this node carries %d %s mesh addresses (%s), so name the one to translate to in cap.egress.return to",
+				len(candidates), FamilyName(family), joinAddrs(candidates))
+		}
+	}
+	if err := checkForwarded(how, source); err != nil {
+		return netip.Addr{}, err
+	}
+	return source, nil
+}
+
+// namedReturn is the address the file names for family's In direction and how
+// return comes by it, return's own or that of the family's class covering every
+// source, and invalid where neither names one
+func (e Egress) namedReturn(family uint8) (netip.Addr, string) {
+	for _, to := range e.Return.To {
+		if AddressFamily(to.Addr) == family {
+			return to.Addr, "to names"
+		}
+	}
 	every := everySource(family)
-	none := false
 	for _, class := range e.Translate {
-		if class.From.Prefix != every {
-			continue
+		if class.From.Prefix == every && class.To.Addr.IsValid() {
+			return class.To.Addr, "takes from cap.egress translate class " + every.String() + " the address"
 		}
-		if class.To.Addr.IsValid() {
-			return class.To.Addr, nil
-		}
-		none = class.To.None
 	}
-	switch candidates := MeshSources(family, mesh); {
-	case len(candidates) == 1:
-		return candidates[0], nil
-	case none:
-		// naming the address as the to of that class would undo its none
-		return netip.Addr{}, fmt.Errorf("egress: return is set and the class from %s is none, so this node translates to its own %s mesh address, and it carries %d rather than one: give it exactly one through cap.route and cap.table",
-			every, FamilyName(family), len(candidates))
-	case len(candidates) == 0:
-		return netip.Addr{}, fmt.Errorf("egress: return is set and this node carries no %s mesh address to translate to, so name one in cap.egress translate as the to of the class from %s",
-			FamilyName(family), every)
-	default:
-		return netip.Addr{}, fmt.Errorf("egress: return is set and this node carries %d %s mesh addresses (%s), so name the one to translate to in cap.egress translate as the to of the class from %s",
-			len(candidates), FamilyName(family), joinAddrs(candidates), every)
-	}
+	return netip.Addr{}, ""
 }
 
 // MeshSources is the addresses of family among mesh that a reply can be sent
-// to, in order and each once: the In direction's source where no class names
-// one, and the sources this node's own traffic out of another link leaves
-// from, each under its class
+// to, in order and each once: the In direction's source where neither return
+// nor a class names one, and the sources this node's own traffic out of
+// another link leaves from, each under its class
 func MeshSources(family uint8, mesh []netip.Addr) []netip.Addr {
 	var out []netip.Addr
 	for _, address := range mesh {

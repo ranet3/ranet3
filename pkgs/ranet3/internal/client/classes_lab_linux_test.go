@@ -183,7 +183,7 @@ func TestTUNExitTranslatesEachClassUnderTheDerivedRules(t *testing.T) {
 	}
 
 	cfg := labConfig(t)
-	cfg.Cap.Egress.Return = true
+	cfg.Cap.Egress.Return = &egress.Return{}
 	cfg.Cap.Egress.Translate = classesTranslate
 	for _, family := range classesFamilies {
 		cfg.Cap.Table.Addresses = append(cfg.Cap.Table.Addresses, schema.PrefixFrom(netip.PrefixFrom(family.mesh, family.mesh.BitLen())))

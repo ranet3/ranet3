@@ -360,7 +360,7 @@ func TestNewRefusesWhatTheExitCannotCarry(t *testing.T) {
 	none := exitConfig()
 	none.Translate = []egress.Class{{From: schema.MustPrefix("192.0.2.0/25"), To: egress.Translation{None: true}}}
 	withReturn := exitConfig()
-	withReturn.Return = true
+	withReturn.Return = &egress.Return{}
 	subnet := exitConfig()
 	subnet.Advertise = append(subnet.Advertise, schema.MustPrefix("198.51.100.0/24"))
 	noPrepare := rt

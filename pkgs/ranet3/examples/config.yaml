@@ -74,6 +74,7 @@ dial:
 #     alongside cap.exit. With no route block, this node announces nothing.
 #     announce:
 #       - "203.0.113.10/32"
+#       - "3fff:a::203:0:113:10/128"
 #       - { prefix: "::/0", from: "2001:db8:1::/48" } # offer-only
 #   Off when left out, and on when written, with no key under it.
 #   transit: {}
@@ -90,7 +91,7 @@ dial:
 #   table:
 #     id: 200
 #     proto: 155
-#     addresses: ["203.0.113.10/32"]
+#     addresses: ["203.0.113.10/32", "3fff:a::203:0:113:10/128"]
 #     localize: false
 #     reconcile: 30s
 #     grace: 10s                  # how long an announced default outlives the last live session, 1s floor
@@ -146,7 +147,7 @@ dial:
 #       - { from: "3fff:a::/32", to: none }
 #       - { from: "0.0.0.0/0", to: auto }
 #       - { from: "::/0", to: auto }
-#     return: true
+#     return: {}
 #     share: 4096
 #     sweep: 30s
 #   antispoof:                    # the filter runs wherever overlay is written, and this block only exempts prefixes inside it
