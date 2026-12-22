@@ -358,6 +358,26 @@ func TestPayloadNeedsARegistration(t *testing.T) {
 	})(t)
 }
 
+// a node that carries transit relays no packet its peer sent over a direct session
+func TestDirectSessionsRelayNothing(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		from, other := netip.MustParseAddr("2001:db8::2"), netip.MustParseAddr("2001:db8::9")
+		c := ecnNode(t)
+		c.Mesh = netstack.NewOnDevice(&routeTun{})
+		t.Cleanup(c.Mesh.Close)
+		c.Mesh.SetTransit(true)
+		live, session := receivesAt(t, c)
+		c.Mesh.Routes.Set(netip.Prefix{}, netip.PrefixFrom(other, other.BitLen()), live.direct.peer)
+		c.sessions.mu.Lock()
+		c.sessions.direct.register(live)
+		c.sessions.mu.Unlock()
+		session.receive(t, [][]byte{udpPacket(from, other, 9, 9, []byte("payload"))}, nil)
+		if got := c.Mesh.TransitCounters(); got != (netstack.TransitCounters{Refused: 1}) {
+			t.Errorf("the mesh counted %+v, want the packet refused", got)
+		}
+	})(t)
+}
+
 // a packet the mesh gets marks a direct session as used, and neither Babel's nor an exchange's does
 func TestPayloadAloneMarksASession(t *testing.T) {
 	own, from := netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("2001:db8::2")
