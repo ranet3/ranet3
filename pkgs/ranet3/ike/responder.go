@@ -112,9 +112,11 @@ type ResponderConfig struct {
 	// nil answers every source
 	Answers func(source netip.Addr) bool
 
-	// KeyExchange reports whether source gets one more key exchange, and counts it, asked for each IKE_SA_INIT request once it has its half-open place
+	// KeyExchange counts one more key exchange for the source at from and returns what the caller has to say in its handshake, or nil where that source gets none, asked for each IKE_SA_INIT request to the address to once it has its half-open place
+	// end ends the handshake until it is a session, with the Delete of one whose Child SA is refused, and does nothing after that or when it comes again
+	// it waits for nothing, so its caller can hold a lock that Failed takes
 	// nil bounds them by those places alone
-	KeyExchange func(source netip.Addr) bool
+	KeyExchange func(from, to netip.Addr, end context.CancelFunc) *HalfOpen
 
 	// SourceHeld reports whether the interface of the address the session keeps to holds it still, asked on the goroutine of Run once a send answers transport.ErrSourceRefused, and the session ends where it does not
 	// nil leaves such a send lost, as any other that fails at this host
@@ -143,6 +145,16 @@ type ResponderConfig struct {
 	pathMTU func() (int, error)
 }
 
+// HalfOpen gives the caller of a Responder its say in one handshake, and each nil field leaves that to the Responder
+type HalfOpen struct {
+	// Authority stands in for the one of the ResponderConfig
+	Authority Authority
+	// Accepted stands in for the onSession of Serve
+	Accepted func(*Session, Accepted)
+	// Failed is called once a handshake that made no session has closed its mux and removed the inbound SPI it registered there, and promises no more than that
+	Failed func()
+}
+
 // Accepted names both ends of an SA a peer opened to us. The local identity
 // is the endpoint the initiator's IDr named. Where IDr is absent or an ID
 // auth.aliases.local presents, it is our one endpoint of the family the
@@ -153,6 +165,8 @@ type Accepted struct {
 	Local identity.Identity
 	// Key verified the peer's AUTH
 	Key trust.DeviceVerifier
+	// take is the Accepted of its HalfOpen
+	take func(*Session, Accepted)
 }
 
 // Responder accepts IKE SAs that peers initiate to us on a shared hub. One
@@ -272,6 +286,10 @@ func (r *Responder) Serve(ctx context.Context, onSession func(*Session, Accepted
 				}
 				// the half-open place goes only now, so whatever onSession counts the session under takes over from it without a gap
 				defer r.leaveHalfOpen(datagram.Endpoint.AddrPort().Addr())
+				if accepted.take != nil {
+					accepted.take(session, accepted)
+					return
+				}
 				onSession(session, accepted)
 			})
 		}
@@ -293,8 +311,9 @@ func (r *Responder) answer(ctx context.Context, datagram transport.Unclaimed, ta
 	if timeout <= 0 {
 		timeout = handshakeTimeout
 	}
-	serveCtx := ctx
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	serveCtx, end := context.WithCancel(ctx)
+	defer end()
+	ctx, cancel := context.WithTimeout(serveCtx, timeout)
 	defer cancel()
 
 	if r.cfg.Answers != nil && !r.cfg.Answers(datagram.Endpoint.AddrPort().Addr()) {
@@ -355,6 +374,7 @@ func (r *Responder) answer(ctx context.Context, datagram transport.Unclaimed, ta
 		return nil, Accepted{}, errInitialTooShort
 	}
 
+	held := &HalfOpen{}
 	if tag != nil {
 		if !r.cfg.Budget.enter(halfOpenLimit) {
 			return nil, Accepted{}, errHalfOpenFull
@@ -374,8 +394,16 @@ func (r *Responder) answer(ctx context.Context, datagram transport.Unclaimed, ta
 				r.leaveHalfOpen(source)
 			}
 		}()
-		if r.cfg.KeyExchange != nil && !r.cfg.KeyExchange(source) {
-			return nil, Accepted{}, errKeyExchanges
+		if r.cfg.KeyExchange != nil {
+			if held = r.cfg.KeyExchange(source, datagram.Endpoint.Local(), end); held == nil {
+				return nil, Accepted{}, errKeyExchanges
+			}
+			// ahead of the mux, so it runs after that is closed
+			defer func() {
+				if err != nil && held.Failed != nil {
+					held.Failed()
+				}
+			}()
 		}
 	}
 
@@ -495,7 +523,7 @@ func (r *Responder) answer(ctx context.Context, datagram transport.Unclaimed, ta
 	session := newSession(mux, r.cfg.Hub, current, r.cfg.RekeyTiming, r.cfg.Suites, fragments, r.cfg.pathMTU)
 	session.ownIKESPI(reservation)
 	reservation = nil
-	session.started, session.budget, session.sourceHeld, session.attempt = started, r.cfg.Budget, r.cfg.SourceHeld, tag
+	session.started, session.budget, session.sourceHeld, session.attempt, session.authority = started, r.cfg.Budget, r.cfg.SourceHeld, tag, held.Authority
 	if r.cfg.LinkExchange {
 		session.asLinkExchange()
 	}
@@ -514,7 +542,7 @@ func (r *Responder) answer(ctx context.Context, datagram transport.Unclaimed, ta
 		if created {
 			// RFC 7296 section 1.2: "If creating the Child SA during the IKE_AUTH exchange fails for some reason, the IKE SA is still created as usual."
 			// an IKE SA carries nothing here without its Child SA, so the IKE SA goes with a Delete
-			// responder shutdown still ends the Delete, but the handshake deadline must not cut its retransmissions short
+			// responder shutdown and the end KeyExchange has still end the Delete, but the handshake deadline must not cut its retransmissions short
 			session.noteEstablished()
 			_ = session.run(serveCtx, err)
 		}
@@ -522,6 +550,7 @@ func (r *Responder) answer(ctx context.Context, datagram transport.Unclaimed, ta
 	}
 	session.events, session.local, session.remote = r.cfg.Events, accepted.Local, accepted.Peer
 	session.noteEstablished()
+	accepted.take = held.Accepted
 	return session, accepted, nil
 }
 
@@ -655,7 +684,11 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 		}
 	}
 	macedIDForR := prf(ctx.suite.PRFID, ctx.skpr, idrBody)
-	signed, err := r.cfg.Authority.sign(peerID, r.cfg.LocalPrivateKeys, peerKeys, lists, methods, s.fragments,
+	authority := r.cfg.Authority
+	if s.authority != nil {
+		authority, s.authority = s.authority, nil
+	}
+	signed, err := authority.sign(peerID, r.cfg.LocalPrivateKeys, peerKeys, lists, methods, s.fragments,
 		slices.Concat(realMessage2, ni, macedIDForR, chain.octets(ctx.authMID)))
 	if err != nil {
 		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
@@ -792,6 +825,9 @@ func (s *Session) awaitAuthRequest(saInitRequest, saInitResponse []byte, announc
 		raw, source, err := s.mux.RecvIKEFromUntil(deadline)
 		if err != nil {
 			return nil, intAuth{}, fmt.Errorf("ike: waiting for IKE_AUTH: %w", err)
+		}
+		if s.strays(source) {
+			continue
 		}
 		header, err := decodeHeader(raw)
 		if err == nil && higherVersion(s.budget, s.sendIKETo, header, source) {
@@ -961,6 +997,15 @@ func (s *Session) moved(source transport.Endpoint) bool {
 	return source.AddrPort() != s.mux.Endpoint().AddrPort()
 }
 
+// InitiatorSPI is the one each message of the session's IKE SA names first, drawn by the end that opened it
+func (s *Session) InitiatorSPI() uint64 { return s.currentContext().spiI }
+
+// strays reports whether a datagram from source, which names the address of this end it reached too, is outside a link exchange, whose two addresses are those of its first request
+// whoever takes such an exchange looked at these two alone
+func (s *Session) strays(source transport.Endpoint) bool {
+	return s.link != nil && (s.moved(source) || source.Local() != s.mux.Endpoint().Local())
+}
+
 // answerInitRepeat sends response, the IKE_SA_INIT answer, to source where raw repeats request octet for octet, through the account and draw of answerRepeat's rule, c holding the IKE_SA_INIT exchange's credits, and reports whether the answer went, whose send may have failed
 // a repeat comes in the clear, and below the cookie thresholds its source proved nothing it receives, so every address, the origin among them, draws the answer only within the octets of its repeats and draw's counts
 // announced is the octets of response's SUPPORTED_AUTH_METHODS notification, which no request carries, so draw charges every address the answer less those octets alone, and each other octet one for one
@@ -1006,7 +1051,7 @@ func (s *Session) answerRepeat(ctx *ikeContext, raw []byte, m *Message, source t
 // repeatAnswer is answerRepeat with source answered as an address other than the origin where moved holds, and reports whether the repeat drew the answer, whose send may have failed
 func (s *Session) repeatAnswer(ctx *ikeContext, raw []byte, m *Message, source transport.Endpoint, moved bool) (bool, error) {
 	a := &ctx.lastPeer
-	if a.response == nil {
+	if a.response == nil || s.strays(source) {
 		return false, nil
 	}
 	// ahead of the answer's cut and the path MTU read it takes, which draw would refuse the origin after
@@ -1366,7 +1411,7 @@ var (
 	errHalfOpenFull     = errors.New("ike: too many half-open SAs")
 	errInitialTooShort  = errors.New("ike: IKE_SA_INIT request is shorter than a cookie answer")
 	errUnansweredSource = errors.New("ike: a source this responder answers nothing")
-	errKeyExchanges     = errors.New("ike: too many key exchanges")
+	errKeyExchanges     = errors.New("ike: a key exchange the caller of this responder does not take")
 )
 
 // admit reserves a half-open slot or requires a cookie

@@ -316,6 +316,8 @@ type Session struct {
 	link *linkExchange
 	// attempt is the tag of the request that opened a handshake on the link, and nil once endsAttempt let the answer with this end's AUTH go
 	attempt *requestTag
+	// authority is that of the HalfOpen of a handshake answered, until its AUTH is made
+	authority Authority
 	// dialed is whether this end dialed the session, whatever end of its IKE SA a rekey made it since, written before the session is handed out
 	dialed bool
 	// seenMu guards nat and natGen, the hub's count when the handshake began or the question first went out
