@@ -14,7 +14,8 @@ import (
 
 // runGuestCheck runs before loopback setup in Main's fenced child. The command
 // inherits the checked origin marker, but not its own command marker, so the
-// test binary it starts runs in that namespace without starting another check.
+// test binary it starts runs in the namespace the command gives it without
+// starting another check. The command leaves this one as it is, or Main fails.
 func runGuestCheck() (int, bool) {
 	command, present := os.LookupEnv("USERSPACE_EXIT_VM")
 	if !present {
