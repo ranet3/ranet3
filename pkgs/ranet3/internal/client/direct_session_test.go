@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"runtime"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -393,18 +392,11 @@ func TestPayloadAloneMarksASession(t *testing.T) {
 func TestDirectSessionsHoldBoundedMemory(t *testing.T) {
 	// the runtime takes stacks in whole spans, so what one session alone seems to take varies by more than half
 	const count, most = 200, 256 << 10
-	measure := func() int64 {
-		var stats runtime.MemStats
-		runtime.GC()
-		runtime.GC()
-		runtime.ReadMemStats(&stats)
-		return int64(stats.HeapAlloc + stats.StackInuse)
-	}
 	bubble.Run(func(t *testing.T) {
 		m := newDirectMesh(t, nodeSpecs(1+count)...)
 		near := m.nodes[0]
 		m.runs(t)
-		before := measure()
+		before := heapHeld()
 		for _, n := range m.nodes[1:] {
 			near.wants(n.in6())
 		}
@@ -416,7 +408,7 @@ func TestDirectSessionsHoldBoundedMemory(t *testing.T) {
 		}
 		m.messages = nil
 		// both ends of each are in this process
-		each := (measure() - before) / (2 * count)
+		each := (heapHeld() - before) / (2 * count)
 		t.Logf("%d direct sessions take %d octets each at one end, %d in all there", count, each, each*count)
 		if each > most {
 			t.Errorf("one takes %d octets, want at most %d", each, most)
