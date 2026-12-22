@@ -18,6 +18,19 @@ const defaultPacketSize = srv6.MinimumIPv6MTU - ipv6HeaderLen - udpHeaderLen
 
 const encodeBodyCapacity = 128
 
+const (
+	maxDirectRoutes = 64
+	directHold      = 10 * time.Second
+	maxDirectHold   = 160 * time.Second
+	directReset     = 10 * time.Minute
+	echoHistory     = 16
+)
+
+const (
+	LinkDown LinkLoss = iota
+	AddressRemoved
+)
+
 // defaultMargin is cap.babel.margin where the file leaves it out
 const defaultMargin = 4
 

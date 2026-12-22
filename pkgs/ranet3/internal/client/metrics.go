@@ -85,6 +85,19 @@ func (c *Client) Metrics(w io.Writer) {
 	fmt.Fprint(w, "# HELP ranet3_babel_routes_originated Prefixes this node announces itself.\n")
 	fmt.Fprint(w, "# TYPE ranet3_babel_routes_originated gauge\n")
 	fmt.Fprintf(w, "ranet3_babel_routes_originated %d\n", stats.Originated)
+	fmt.Fprint(w, "# HELP ranet3_handoff_holddowns_total Holds started on direct links.\n")
+	fmt.Fprint(w, "# TYPE ranet3_handoff_holddowns_total counter\n")
+	fmt.Fprintf(w, "ranet3_handoff_holddowns_total %d\n", stats.Handoff.Holddowns)
+	fmt.Fprint(w, "# HELP ranet3_handoff_signaled_total Local loss notices on direct links.\n")
+	fmt.Fprint(w, "# TYPE ranet3_handoff_signaled_total counter\n")
+	for _, cause := range []string{"link_down", "address_removed"} {
+		fmt.Fprintf(w, "ranet3_handoff_signaled_total{cause=%q} %d\n", cause, stats.Handoff.Signaled[cause])
+	}
+	fmt.Fprint(w, "# HELP ranet3_handoff_routes_refused_total Updates refused on direct links.\n")
+	fmt.Fprint(w, "# TYPE ranet3_handoff_routes_refused_total counter\n")
+	for _, reason := range []string{"source_specific", "default", "exit", "outside", "covering", "third_party", "unbound", "limit"} {
+		fmt.Fprintf(w, "ranet3_handoff_routes_refused_total{reason=%q} %d\n", reason, stats.Handoff.RoutesRefused[reason])
+	}
 
 	fmt.Fprint(w, "# HELP ranet3_session_up Whether an IKE session is established for one path.\n")
 	fmt.Fprint(w, "# TYPE ranet3_session_up gauge\n")
