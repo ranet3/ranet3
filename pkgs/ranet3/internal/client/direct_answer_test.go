@@ -367,6 +367,117 @@ func TestQuestionAfterTheEndDrawsItsReason(t *testing.T) {
 	}
 }
 
+// a copy of a request draws the kept answer again between the two addresses of the first request, and nothing between any others, however many come
+func TestRepeatBetweenOtherAddressesDrawsNothing(t *testing.T) {
+	specs, ways := strayWays()
+	for name, way := range ways {
+		for which, kind := range map[string]ike.ExchangeType{"the proof": ike.IKE_AUTH, "the question": ike.INFORMATIONAL} {
+			t.Run(which+" "+name, bubble.Run(func(t *testing.T) {
+				m := newDirectMesh(t, specs...)
+				near, far := m.nodes[0], m.nodes[1]
+				var again func()
+				m.within(func() {
+					m.queue = func(message exchangeMessage, arrives func()) {
+						if message.by == near && message.kind == kind && !message.answer && again == nil {
+							again = arrives
+						}
+						arrives()
+					}
+				})
+				m.runs(t)
+				exchange := m.opened(t, near, far)
+				if kind == ike.INFORMATIONAL {
+					question(t, exchange, near.linked()...)
+				}
+				synctest.Wait()
+				m.stray(way, kind)
+				before := len(m.sent())
+				for range 8 {
+					again()
+					synctest.Wait()
+				}
+				if drew := len(m.sent()) - before; drew != 0 {
+					t.Errorf("eight copies drew %d messages", drew)
+				}
+				m.stray(strayWay{}, kind)
+				again()
+				synctest.Wait()
+				if drew := len(m.sent()) - before; drew != 1 {
+					t.Errorf("a copy between the two addresses drew %d messages, want the answer again", drew)
+				}
+			}))
+		}
+	}
+}
+
+// a question whose attempt ends once the pair is chosen draws the reason and no pair, since nobody would answer the dial
+func TestEndAfterTheChoiceDrawsNoPair(t *testing.T) {
+	for why, want := range map[stopReason]ike.LinkResult{byConfigured: ike.LinkConfiguredSession, byDocument: ike.LinkRefused} {
+		t.Run(fmt.Sprint(want), bubble.Run(func(t *testing.T) {
+			m := newDirectMesh(t, nodeSpecs(2)...)
+			near, far := m.nodes[0], m.nodes[1]
+			m.runs(t)
+			exchange := m.opened(t, near, far)
+			a := far.only(t)
+			reads, interfaceOf := 0, far.direct.interfaceOf
+			far.direct.interfaceOf = func(name string) (*net.Interface, error) {
+				// one for the addresses of each family, and then that of the pair, which comes under the set's mu
+				if reads++; reads == 3 {
+					far.direct.stop(a, why)
+				}
+				return interfaceOf(name)
+			}
+			if answer, _ := question(t, exchange, near.linked()...); answer != (ike.LinkAnswer{Result: want}) {
+				t.Errorf("the question drew %v, want %v", answer, want)
+			}
+			time.Sleep(3 * time.Second)
+			synctest.Wait()
+			far.left(t)
+		}))
+	}
+}
+
+// an AUTH leaves for no exchange that lost the node of one of its overlay addresses since its first request, though its ends have their keys
+func TestAnsweringEndSignsForNoAddressThatMoved(t *testing.T) {
+	for i, step := range directSteps[:stepProved] {
+		for of := range 2 {
+			for _, back := range []bool{false, true} {
+				// by the document in force as it arrives the first request draws its answer
+				if i == 0 && back {
+					continue
+				}
+				t.Run(fmt.Sprintf("%d, %s, the address of node %d, back at once %t", i, step.name, of+1, back), bubble.Run(func(t *testing.T) {
+					m := newDirectMesh(t, nodeSpecs(2)...)
+					near, far := m.nodes[0], m.nodes[1]
+					var reached atomic.Bool
+					signed, contact := 0, far.sessions.contact
+					far.sessions.contact = func(sess *ike.Session, peer identity.Identity) bool { signed++; return contact(sess, peer) }
+					m.within(func() {
+						m.passed = func(message exchangeMessage) {
+							if step.is(message, near) && reached.CompareAndSwap(false, true) {
+								records := m.records()
+								records[of].Addresses, records[2].Addresses = nil, records[of].Addresses
+								far.serves(signedIndex(t, records...))
+								if back {
+									far.serves(signedIndex(t, m.records()...))
+								}
+							}
+						}
+					})
+					m.runs(t)
+					near.wants(far.in6())
+					time.Sleep(15 * time.Second)
+					synctest.Wait()
+					if !reached.Load() || signed != 0 {
+						t.Errorf("the step was reached: %t, and the end that answers signed %d times", reached.Load(), signed)
+					}
+					far.left(t)
+				}))
+			}
+		}
+	}
+}
+
 // only an address one other node holds alone draws an answer, where that node and this one can prove themselves
 func TestSourceThatNamesNoNodeDrawsNothing(t *testing.T) {
 	for name, test := range map[string]struct {

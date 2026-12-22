@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -40,8 +41,11 @@ type direct struct {
 	ipv4, ipv6 *transport.OverlayHub
 	// transmit is send, which a test replaces
 	transmit func(to netip.Addr, raw []byte) error
-	// interfaceOf is net.InterfaceByName, which a test replaces
+	// interfaceOf is net.InterfaceByName and addressesAt (*net.Interface).Addrs, which a test replaces
 	interfaceOf func(string) (*net.Interface, error)
+	addressesAt func(*net.Interface) ([]net.Addr, error)
+	// oneHolder is whether a session loses an IPv4 address that a second interface of this host takes too, as on darwin, which then sends from either
+	oneHolder bool
 	// holds reports whether something still holds back the registration of a session with node, and nil holds back none
 	// it runs under the set's mu
 	holds func(node identity.Identity) bool
@@ -89,11 +93,16 @@ type directAttempt struct {
 	end context.CancelFunc
 	// why is the first thing that stopped it, and stays though the cause goes
 	why stopReason
+	// local and remote are the keys the handshake under way may use, and nil between two handshakes
+	local  []trustdoc.DeviceSigner
+	remote []trustdoc.DeviceVerifier
 	// exchange is nil until the other end proved itself in it, and own and other are the overlay addresses of its ends, invalid until they are picked
 	exchange   *ike.Session
 	own, other netip.Addr
 	// left is whether a send of the exchange's question succeeded, and stranded whether none did and the last one found no route
 	left, stranded bool
+	// link is the zero value until the two ends agreed on a pair
+	link directLink
 	// held is the session it led to
 	held *handoff.Session
 	// settled closes once the handshake on the link led to a session that the set took or refused, or to none
@@ -101,11 +110,30 @@ type directAttempt struct {
 	settled chan struct{}
 }
 
+// directLink is an interface of this host with the address a direct session keeps to there
+type directLink struct {
+	name    string
+	index   int
+	address netip.Addr
+}
+
+// linkState tells how much of a directLink this host still has
+type linkState int
+
+const (
+	linkUp linkState = iota
+	// linkDown is an interface that is down and keeps its address, as linux has it for IPv4
+	linkDown
+	// linkGone is an interface without the address
+	linkGone
+)
+
 func newDirect(c *Client, speaker directSpeaker, demands <-chan netip.Addr) *direct {
-	d := &direct{client: c, speaker: speaker, demands: demands, wake: make(chan struct{}, 1), interfaceOf: net.InterfaceByName, budget: ike.NewBudget(), began: time.Now(), attempts: make(map[*handoff.Attempt]*directAttempt), peers: make(map[*netstack.Peer]*directSession)}
+	d := &direct{client: c, speaker: speaker, demands: demands, wake: make(chan struct{}, 1), interfaceOf: net.InterfaceByName, addressesAt: (*net.Interface).Addrs, oneHolder: runtime.GOOS == "darwin", budget: ike.NewBudget(), began: time.Now(), attempts: make(map[*handoff.Attempt]*directAttempt), peers: make(map[*netstack.Peer]*directSession)}
 	d.table, d.transmit = handoff.NewTable(d.self()), d.send
 	overlay := transport.Overlay{Own: d.owns, Send: d.pass}
 	d.ipv4, d.ipv6 = transport.NewOverlayHub(overlay), transport.NewOverlayHub(overlay)
+	d.setOwners(c.index())
 	return d
 }
 
@@ -254,7 +282,8 @@ func (d *direct) authority(a *directAttempt) ike.Authority {
 			d.stop(a, byDocument)
 			return err
 		}
-		return use(d.keys(x, a.Node))
+		a.local, a.remote = d.keys(x, a.Node)
+		return use(a.local, a.remote)
 	}
 }
 
@@ -383,7 +412,26 @@ func (d *direct) look() {
 	}
 }
 
-// pair is chosen as the hub keeps to it, with the port the other end has there
+// forbids reports whether the trust document no longer lets the ends of a prove themselves
+// a key that goes ends no exchange proved under another one, but a handshake under way, which may use it
+// the set's mu is held
+func (d *direct) forbids(a *directAttempt) bool {
+	x := d.client.index()
+	local, remote := d.keys(x, a.Node)
+	switch {
+	case a.exchange != nil && d.stands(x, a.exchange, a.Node, a.own, a.other) != nil:
+		return true
+	case a.exchange == nil && (!d.proves(x, a.Node) || a.own.IsValid() && d.places(x, a.Node, a.own, a.other) != nil):
+		return true
+	case slices.ContainsFunc(a.local, func(used trustdoc.DeviceSigner) bool {
+		return !slices.ContainsFunc(local, func(key trustdoc.DeviceSigner) bool { return key.Public().Equal(used.Public()) })
+	}):
+		return true
+	}
+	return slices.ContainsFunc(a.remote, func(used trustdoc.DeviceVerifier) bool { return !slices.ContainsFunc(remote, used.Equal) })
+}
+
+// pair is chosen as the hub keeps to it, with the port the other end has there, and gives a its link
 // a stops where the interface went since it was chosen
 // the set's mu is held
 func (d *direct) pair(a *directAttempt, chosen handoff.Pair, port uint16) (transport.Pair, error) {
@@ -392,7 +440,139 @@ func (d *direct) pair(a *directAttempt, chosen handoff.Pair, port uint16) (trans
 		d.stop(a, byLostAddress)
 		return transport.Pair{}, fmt.Errorf("the link %s went", chosen.Link)
 	}
+	a.link = directLink{chosen.Link, iface.Index, chosen.Local}
 	return transport.Pair{Local: chosen.Local, Interface: iface.Index, Remote: netip.AddrPortFrom(chosen.Remote, port)}, nil
+}
+
+// stateOf reads link from the interface itself, since the network watch leaves out one that is down
+func (d *direct) stateOf(link directLink) linkState {
+	iface, err := d.interfaceOf(link.name)
+	if err != nil || iface.Index != link.index {
+		return linkGone
+	}
+	addresses, err := d.addressesAt(iface)
+	if err != nil || !slices.ContainsFunc(addresses, func(held net.Addr) bool {
+		prefix, err := netip.ParsePrefix(held.String())
+		return err == nil && prefix.Addr().Unmap() == link.address
+	}) {
+		return linkGone
+	}
+	if d.oneHolder && link.address.Is4() {
+		holders := 0
+		for _, other := range d.client.networkState().IPv4.Links {
+			if slices.ContainsFunc(other.Prefixes, func(prefix netip.Prefix) bool { return prefix.Addr() == link.address }) {
+				holders++
+			}
+		}
+		if holders > 1 {
+			return linkGone
+		}
+	}
+	if iface.Flags&net.FlagUp == 0 {
+		return linkDown
+	}
+	return linkUp
+}
+
+// sourceHeld is SourceHeld for the session of a, and what it finds gone has ended a or that session by the time it returns
+func (d *direct) sourceHeld(a *directAttempt) bool {
+	set := d.client.sessions
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	if d.stateOf(a.link) != linkGone {
+		return true
+	}
+	if a.held != nil {
+		d.table.End(a.held, handoff.Dropped, d.now())
+	} else {
+		d.stop(a, byLostAddress)
+	}
+	return false
+}
+
+// refused stops a where err is of a send this host refused because the address went
+// the state is read here, since a later look can find the address back
+func (d *direct) refused(a *directAttempt, err error) {
+	if errors.Is(err, transport.ErrSourceRefused) {
+		d.sourceHeld(a)
+	}
+}
+
+// networkChanged ends each session and attempt whose address this host lost, takes the routes over a link that is down out of use, and has the nodes this host's traffic goes to asked again, regardless of the delay after a failure
+func (d *direct) networkChanged() {
+	if d == nil {
+		return
+	}
+	set, host := d.client.sessions, d.host()
+	states := make(map[directLink]linkState)
+	state := func(link directLink) linkState {
+		if _, ok := states[link]; !ok {
+			states[link] = d.stateOf(link)
+		}
+		return states[link]
+	}
+	set.mu.Lock()
+	var gone []*liveSession
+	for path, live := range set.live {
+		direct := live.direct
+		if direct == nil {
+			continue
+		}
+		now := state(direct.attempt.link)
+		was := direct.down
+		direct.down = now == linkDown
+		switch {
+		case now == linkGone:
+			set.retire(path, live)
+			gone = append(gone, live)
+		case direct.neighbor == nil || was == direct.down:
+		case direct.down:
+			direct.neighbor.Unselect()
+		default:
+			direct.neighbor.MarkLinkUp()
+		}
+	}
+	// after the sessions, since one that is held uses up the ask of its node
+	for _, attempt := range d.table.Change(host, d.now()) {
+		if a := d.attempts[attempt]; a != nil {
+			d.stop(a, byLostAddress)
+		}
+	}
+	// the table knows an interface by its name, which another one can have by now
+	for _, a := range d.attempts {
+		if a.held == nil && a.link != (directLink{}) && state(a.link) == linkGone {
+			d.stop(a, byLostAddress)
+		}
+	}
+	set.mu.Unlock()
+	for _, live := range gone {
+		slog.Info(fmt.Sprintf("peer %s: this host lost %s, closing the session", directPath(live.peer, live.local), live.direct.attempt.link.address))
+		set.finish(live, (*ike.Session).EndAtLostSource)
+	}
+	d.look()
+}
+
+// setOwners has the speaker go by x ahead of everyone else, so that at no moment a direct session is the way to an address that x gives another node
+// the set's mu is held once sessions can be
+func (d *direct) setOwners(x *trustdoc.Index) {
+	if d != nil && x != nil {
+		d.speaker.SetDirectOwners(d.self(), x)
+	}
+}
+
+// published stops each attempt that the trust document now in force forbids, and forgets the nodes it no longer has
+// the set's mu is held
+func (d *direct) published() {
+	if d == nil {
+		return
+	}
+	for _, a := range d.attempts {
+		if d.forbids(a) {
+			d.stop(a, byDocument)
+		}
+	}
+	x := d.client.index()
+	d.table.Retain(func(node identity.Identity) bool { _, err := x.Keys(node); return err == nil })
 }
 
 // shut stops each attempt as this node goes

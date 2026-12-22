@@ -568,6 +568,7 @@ func (s *sessionSet) retire(path string, live *liveSession) {
 
 // finish ends a session retire moved, by end
 func (s *sessionSet) finish(live *liveSession, end func(*ike.Session)) {
+	s.direct.parts(live)
 	end(live.session)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -783,32 +784,40 @@ func (s *sessionSet) refuses(sess *ike.Session, remote identity.Identity, key tr
 	return sess.AuthUnmet()
 }
 
-// revoke closes every session refuses turns away, one naming no peer, whose peer's node the trust in force no longer admits under the key that verified it, or holding an SA pq required refuses
+// revoke closes every session unfit turns away, one naming no peer, whose peer's node the trust in force no longer admits under the key that verified it, or holding an SA pq required refuses
 // a live one closes as closeSession gives, and one whose close is under way already ends at once
 // a reload is the only moment this node learns a node left the mesh or took another key or that pq required is on, and the handshake check alone refuses only the next session
 func (s *sessionSet) revoke() { s.publishAndRevoke(nil) }
 
-// publishAndRevoke excludes adoption between publication and the revocation sweep
+// publishAndRevoke is publishUnder for a node without direct sessions
+func (s *sessionSet) publishAndRevoke(publish func()) { s.publishUnder(nil, publish) }
+
+// publishUnder excludes adoption between publication and the revocation sweep
+// x is the trust document publish puts in force, and nil where that stays
 // closes run after the lock is released because they may block on peer I/O
-func (s *sessionSet) publishAndRevoke(publish func()) {
+func (s *sessionSet) publishUnder(x *trustdoc.Index, publish func()) {
 	type refused struct {
 		path string
 		live *liveSession
 		err  error
 	}
 	s.mu.Lock()
+	s.direct.setOwners(x)
+	s.direct.silences(x)
 	if publish != nil {
 		publish()
 	}
+	s.direct.published()
 	var leaving, gone []refused
 	for live, path := range s.closing {
-		if err := s.refuses(live.session, live.peer, live.key); err != nil {
+		if err := s.unfit(live); err != nil {
 			leaving = append(leaving, refused{path, live, err})
 		}
 	}
 	for path, live := range s.live {
-		if err := s.refuses(live.session, live.peer, live.key); err != nil {
+		if err := s.unfit(live); err != nil {
 			gone = append(gone, refused{path, live, err})
+			s.direct.revokes(live)
 			s.retire(path, live)
 		}
 	}
@@ -966,6 +975,7 @@ func (s *sessionSet) closeAll() []string {
 		s.direct.ended(live, handoff.Dropped)
 	}
 	leaving := slices.Collect(maps.Keys(s.closing))
+	s.direct.shut()
 	s.mu.Unlock()
 	var closing sync.WaitGroup
 	for _, sess := range sessions {

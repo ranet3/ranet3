@@ -316,7 +316,7 @@ func receivesAt(t *testing.T, c *Client) (*liveSession, *ecnSession) {
 	return live, session
 }
 
-// what the mesh would get from a direct session is dropped and counted until its peer is a neighbor, and all else goes on
+// what the mesh would get from a direct session is dropped and counted until its peer is a neighbor, and again once a document forbids it, and all else goes on
 func TestPayloadNeedsARegistration(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		own, from := netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("2001:db8::2")
@@ -337,6 +337,7 @@ func TestPayloadNeedsARegistration(t *testing.T) {
 		}{
 			{"ahead of the registration", func() {}, false},
 			{"registered", func() { d.register(live) }, true},
+			{"forbidden", func() { d.revokes(live) }, false},
 		} {
 			c.sessions.mu.Lock()
 			state.change()

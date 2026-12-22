@@ -46,6 +46,7 @@ func openNetwork(host kernel.Host, mesh string, watcher kernel.Watcher) (network
 // after the sockets close, the client asks each live session to prove its path, and every dialer comes round at once
 // a dialer that finds its session healthy stands down as it does after any wake
 // a link that comes or goes alone moves no session's path, so a container starting costs no probe
+// direct sessions follow every change, since each keeps to one address of one link
 func (c *Client) followNetwork(ctx context.Context) {
 	failing := false
 	for {
@@ -63,6 +64,7 @@ func (c *Client) followNetwork(ctx context.Context) {
 				wake(change)
 			}
 			c.wakeBorder()
+			c.sessions.direct.networkChanged()
 			probed, woken := 0, 0
 			if slices.ContainsFunc(change.Families(), kernel.FamilyChange.PathMoved) {
 				c.hub.NetworkChanged()
