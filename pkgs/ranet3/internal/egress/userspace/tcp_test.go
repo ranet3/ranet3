@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
 	"syscall"
 	"testing"
@@ -59,6 +60,29 @@ func (r *fakeRequest) Complete(sendReset bool) { r.completed, r.reset = true, se
 // hostTTL stands in for a host's default TTL other than the relayedTTL the
 // exit starts at
 const hostTTL = 101
+
+func TestDialRetriesOnlyLocalPortErrors(t *testing.T) {
+	for _, c := range []struct {
+		call  string
+		errno syscall.Errno
+		retry bool
+	}{
+		{"bind", syscall.EACCES, true},
+		{"connect", syscall.EACCES, false},
+		{"setsockopt", syscall.EACCES, false},
+		{"connect", syscall.EADDRINUSE, true},
+		{"connect", syscall.EADDRNOTAVAIL, true},
+		{"connect", syscall.ECONNREFUSED, false},
+	} {
+		err := &net.OpError{Op: "dial", Err: os.NewSyscallError(c.call, c.errno)}
+		if retryDial(err) != c.retry {
+			t.Errorf("%v, want second port %t", err, c.retry)
+		}
+	}
+	if retryDial(nil) || retryDial(syscall.EACCES) {
+		t.Error("tried a second port without a port error")
+	}
+}
 
 // A failed dial is answered with the destination unreachable a server or
 // router raised about it, from that offender with its code and quoting the

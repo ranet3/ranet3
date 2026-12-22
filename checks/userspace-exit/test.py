@@ -38,6 +38,7 @@ MAIN = (
     "TestResetAfterBytesAndFINBeforeTheDialsQueueClosesIsWhatTheCloseReturns",
     "TestResetAfterTheCloseTookALiveErrnoIsWhatItReturns",
     "TestEndedConnectionWhoseCloseReturnsAPortTakenErrnoIsNotDialedAgain",
+    "TestProhibitedDialUsesOnePort",
     "TestAbortedTimeWaitResetIsDroppedByTheLeafInSynSent",
     "TestReconnectInTimeWaitCompletesBeforeItsSynTimesOut",
     "TestLeafDatagramsAreRelayedThroughPrepare",
@@ -388,7 +389,7 @@ if argv[1:] == ["selftest"]:
 start_machines()
 machine.wait_for_unit("multi-user.target")
 machine.wait_until_succeeds(guest_command("settled"), timeout=30)
-assert len(MAIN) == 52 and set(ECHO) | set(RECONNECTING) <= set(MAIN)
+assert len(MAIN) == 53 and set(ECHO) | set(RECONNECTING) <= set(MAIN)
 before = json.loads(machine.succeed(guest_command("snapshot")))
 try:
     machine.succeed("unshare -Urn true")
