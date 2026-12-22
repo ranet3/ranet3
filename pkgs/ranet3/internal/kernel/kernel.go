@@ -895,7 +895,7 @@ type Reconciler struct {
 
 	// enabled and wake are shared with callers. The loop alone owns stopped
 	// and uses it only for logging. A stopped pass can still repair the down set.
-	enabled atomic.Bool
+	enabled runState
 	wake    chan *enabling
 	stopped bool
 	// dropHold survives a failed or withdrawn enable.
@@ -920,6 +920,10 @@ type Reconciler struct {
 	// has no sourced key, and through the pass of a capability under judgment,
 	// until it is confirmed.
 	sourcedUnverified *sourcedReloadState
+	// sourcedLeft says that no pass or stop since the last ErrUnrestored has found the
+	// kernel without anything of the table refused with it. A pass looks by
+	// verifySourcedRestoration, a stop by observeSourced right before it clears this.
+	sourcedLeft bool
 	// A refused first key keeps its cleanup owner after the accepted table is restored.
 	sourcedCleanup *Sourced
 	// holdOwed says a withdrawal still owes the key in force its protection, or the retirement of what that key does not
@@ -947,7 +951,7 @@ type Reconciler struct {
 	// this needs no lock and a reader can never see half a pass.
 	stats atomic.Pointer[Stats]
 	// routePass holds the counts applyRoutes took, between that step and the
-	// record reconcile makes of the whole pass. Only the reconcile goroutine
+	// record reconcilePass makes of the whole pass. Only the reconcile goroutine
 	// touches it.
 	routePass Stats
 	// trigger names what woke the reconcile goroutine for the pass it runs, and belongs to that goroutine
@@ -1217,7 +1221,6 @@ func newReconciler(t Table, rt Runtime, addresses []netip.Prefix, src RouteSourc
 		changed := make(chan struct{}, 1)
 		r.sourcedChanged.Store(&changed)
 	}
-	r.enabled.Store(true)
 	r.inForce.Store(&t)
 	r.exitReports.Store(&exitSnapshot{changed: make(chan struct{})})
 	r.use(plat)
@@ -1836,7 +1839,7 @@ func (r *Reconciler) restoreReload() {
 }
 
 func passNeedsRetry(report ExitReport) bool {
-	if report.RouteError != "" || report.RuleError != "" || report.SwitchError != "" || report.OtherError != "" {
+	if report.RouteError != "" || report.RuleError != "" || report.SwitchError != "" || report.OtherError != "" || report.Left != "" {
 		return true
 	}
 	return !report.Stopped && (passIncomplete(report) ||
@@ -1894,10 +1897,11 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	for ctx.Err() == nil {
 		var report ExitReport
 		var firstErr error
+		run := r.enabled.word.Load()
 		reconciled := false
 		retryAfterReload := false
 		switch {
-		case !r.enabled.Load():
+		case !runs(run):
 			// Even while stopped, the down set can change on reload or need repair
 			// after another writer deletes a rule of it.
 			started := time.Now()
@@ -1926,7 +1930,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				if !r.stopped {
 					slog.Info("kernel reconciler stopped, its routes withdrawn", "where", r.Where())
 				}
-				r.stopped = true
+				r.stopped, r.sourcedLeft = true, false
 			}
 			report = ExitReport{Stopped: true, OtherError: exitFailure(err)}
 		default:
@@ -2015,7 +2019,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		if report.Switch == "" {
 			report.Switch = ExitSwitchNotAttempted
 		}
-		report.Change = r.table.change
+		report.Change, report.run = r.table.change, run
 		if r.unstoodChange != 0 {
 			report.Blocked = r.unstoodChange
 			report.AdoptionError = exitFailure(r.unstood)
@@ -2426,6 +2430,7 @@ func (r *Reconciler) reconcilePass() (report ExitReport, err error) {
 	report.RulesJudged, rulesErr = r.applyRules(rules, own, exit, judged)
 	report.RuleError = exitFailure(rulesErr)
 	err = errors.Join(addressErr, routesErr, rulesErr, fallbackErr)
+	unmirrored := err
 	if err == nil && r.table.Sourced != nil {
 		mirror, ok := r.plat.(interface {
 			mirrorSourced(*Reconciler, []Route) error
@@ -2435,9 +2440,11 @@ func (r *Reconciler) reconcilePass() (report ExitReport, err error) {
 		})
 		if !ok {
 			err = fmt.Errorf("kernel: sourced mirror is unavailable on %s", r.Where())
+			unmirrored = err
 			report.OtherError = exitFailure(err)
 		} else {
 			err = mirror.mirrorSourced(r, sourcedDesired)
+			unmirrored = err
 			// An earlier disarm may have failed. Until the check for stranded
 			// addresses passes, the reconciler must neither arm new pairs nor
 			// release guards. It can still retire obsolete refusals.
@@ -2461,6 +2468,19 @@ func (r *Reconciler) reconcilePass() (report ExitReport, err error) {
 			report.OtherError = appendFailure(exitFailure(unverified), err)
 			err = errors.Join(unverified, err)
 		}
+	}
+	// routes and rules are judged by themselves. A mirror that was not written
+	// can hold a refused table's routes, and the tun an address of it the
+	// reconciler has no claim on. What a fault of a later step can leave sends
+	// the tun nothing that only a default would carry, so a tun that refuses
+	// would not stop it
+	if r.sourcedLeft {
+		left := r.verifySourcedRestoration()
+		if left == nil && r.table.Sourced != nil {
+			left = unmirrored
+		}
+		report.Left = exitFailure(left)
+		r.sourcedLeft = left != nil
 	}
 	// a pass missing a rule or a hold would find its own fault, which err reports
 	if err == nil {

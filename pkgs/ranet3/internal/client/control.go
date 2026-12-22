@@ -151,10 +151,7 @@ func (c *Client) kernel() control.KernelStatus {
 		return control.KernelStatus{}
 	}
 	status := read()
-	if status.ExitPath != nil {
-		counts := c.Mesh.PathCounters()
-		status.ExitPath.Steered, status.ExitPath.Unrouted = counts.Steered, counts.Unrouted
-	}
+	c.meetTUN(status.ExitPath)
 	for _, lookup := range c.lookups() {
 		switch {
 		case !lookup.Taken:
@@ -177,6 +174,30 @@ func (c *Client) kernel() control.KernelStatus {
 		status.Exit = &exit
 	}
 	return status
+}
+
+// meetTUN puts what the tun does with path beside what the reconciler says of
+// it. A path that resolves but that the tun does not steer to yet carries
+// nothing, whatever the reconciler installed, so it waits and is not up.
+func (c *Client) meetTUN(path *control.KernelExitPath) {
+	if path == nil {
+		return
+	}
+	path.Steered, path.Unrouted = 0, 0
+	steered := c.Mesh.Steering().Default()
+	if steered != nil && steered.Source.String() == path.Source &&
+		slices.EqualFunc(steered.Path, path.SIDs, func(sid netip.Addr, text string) bool { return sid.String() == text }) {
+		counts := c.Mesh.PathCounters()
+		path.Steered, path.Unrouted = counts.Steered, counts.Unrouted
+		return
+	}
+	if path.State != "up" {
+		return
+	}
+	path.State = "waiting"
+	if waits := c.exitWaits.Load(); waits != nil {
+		path.Verdict = waits.cause
+	}
 }
 
 // kernelWithResolvers is kernel with the DNS servers beyond the switch's LAN

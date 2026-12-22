@@ -166,33 +166,63 @@ func TestAdmitClaimRefusal(t *testing.T) {
 		c.waitMu.Lock()
 		c.yields++
 		c.waitMu.Unlock()
-		return errYielded
+		return nil
 	}
 	for _, test := range []struct {
-		name           string
-		before, during admitClaimInterrupt
-		reserveErr     error
+		name       string
+		before     admitClaimInterrupt
+		reserveErr error
 	}{
 		{name: "already late", before: expire},
 		{name: "already canceled", before: withdraw},
 		{name: "already stopping", before: stop},
 		{name: "pending reload", before: hold},
-		{name: "priority already counted", before: priority},
 		{name: "reserve failed", reserveErr: kernel.ErrStopping},
-		{name: "deadline during reserve", during: expire},
-		{name: "canceled during reserve", during: withdraw},
-		{name: "marked during reserve", during: stop},
-		{name: "priority during reserve", during: priority},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				admitClaimCheck(t, test.before, test.during, test.reserveErr, late)
+				admitClaimCheck(t, test.before, test.reserveErr, late)
+			})
+		})
+	}
+	// A writer that waits for no deletion is admitted by the checks ahead of its reservation.
+	for name, during := range map[string]admitClaimInterrupt{
+		"deadline during reserve": expire,
+		"canceled during reserve": withdraw,
+		"marked during reserve":   stop,
+		"priority during reserve": priority,
+		"priority ahead of it":    nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var c Client
+				ctx, cancel := context.WithCancelCause(context.Background())
+				defer cancel(nil)
+				releases := 0
+				if during == nil {
+					_ = priority(&c, cancel)
+				}
+				r := admitClaimTable(t)
+				r.Reserve = func() (func(), <-chan struct{}, error) {
+					if during != nil {
+						_ = during(&c, cancel)
+					}
+					return func() { releases++ }, nil, nil
+				}
+				c.SetReconciler(r)
+				release, err := c.admitTable(ctx, time.Now().Add(admitClaimWait), admitClaimStopping, admitClaimPending, late)
+				if err != nil || release == nil || releases != 0 {
+					t.Fatalf("admission returned release %t and %v after %d releases", release != nil, err, releases)
+				}
+				admitClaimLocked(t, &c)
+				release()
+				c.reloadMu.Unlock()
 			})
 		})
 	}
 }
 
-func admitClaimCheck(t *testing.T, before, during admitClaimInterrupt, reserveErr, late error) {
+func admitClaimCheck(t *testing.T, before admitClaimInterrupt, reserveErr, late error) {
 	var c Client
 	const change = 1
 	c.exitChange = change
@@ -203,15 +233,10 @@ func admitClaimCheck(t *testing.T, before, during admitClaimInterrupt, reserveEr
 	end := time.Now().Add(admitClaimWait)
 	want := reserveErr
 	var stopped bool
-	var yields int
-	interrupt := func(f admitClaimInterrupt) {
-		want = f(&c, cancel)
-		stopped = c.stopBegun.Load()
-		yields = admitClaimLocked(t, &c)
-	}
 	if before != nil {
 		c.reloadMu.Lock()
-		interrupt(before)
+		want = before(&c, cancel)
+		stopped = c.stopBegun.Load()
 		c.reloadMu.Unlock()
 	}
 	held := c.pending
@@ -225,10 +250,7 @@ func admitClaimCheck(t *testing.T, before, during admitClaimInterrupt, reserveEr
 			if before != nil || calls > 1 {
 				t.Fatal("unexpected Reserve call")
 			}
-			if reserveErr != nil {
-				return nil, nil, reserveErr
-			}
-			interrupt(during)
+			return nil, nil, reserveErr
 		}
 		return func() {
 			admitClaimLocked(t, &c)
@@ -237,17 +259,14 @@ func admitClaimCheck(t *testing.T, before, during admitClaimInterrupt, reserveEr
 	}
 	c.SetReconciler(r)
 	release, err := c.admitTable(ctx, end, admitClaimStopping, admitClaimPending, late)
-	gotYields := admitClaimRefused(t, &c, release, err)
+	yields := admitClaimRefused(t, &c, release, err)
 	if before == nil && calls != 1 {
 		t.Fatalf("got %d Reserve calls, want 1", calls)
-	}
-	if during != nil && releases != 1 {
-		t.Errorf("got %d releases, want 1", releases)
 	}
 	if c.pending != held || c.lateReload.Load() != status || c.exitChange != change {
 		t.Error("refusal changed reload or exit state")
 	}
-	if c.stopBegun.Load() != stopped || gotYields != yields {
+	if c.stopBegun.Load() != stopped || yields != 0 {
 		t.Error("refusal changed stop or priority state")
 	}
 	if stopped || held != nil {
@@ -259,9 +278,6 @@ func admitClaimCheck(t *testing.T, before, during admitClaimInterrupt, reserveEr
 	if err != want {
 		t.Errorf("got %v, want %v", err, want)
 	}
-	c.waitMu.Lock()
-	c.yields -= yields
-	c.waitMu.Unlock()
 	fresh = true
 	calls, releases = 0, 0
 	admitClaimSuccess(t, &c, func() {

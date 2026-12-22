@@ -305,6 +305,8 @@ func TestRulesListTheSteeredDefaults(t *testing.T) {
 	for name, steered := range map[string]*SteeredDefaults{
 		"rules-path-up":   {Table: 200, State: "up", Routes: routes(true, true)},
 		"rules-path-down": {Table: 200, State: "down", Down: "3fff:b:0:306::3", Verdict: "held", Routes: routes(false, false)},
+		// installed for the path the tun does not steer to yet
+		"rules-path-waiting": {Table: 200, State: "waiting", Verdict: "another route holds the key ::/0", Routes: routes(true, true)},
 	} {
 		info.Steered = steered
 		var out strings.Builder

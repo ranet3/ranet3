@@ -173,6 +173,22 @@ type exitDaemon struct {
 	announced []netip.Prefix
 }
 
+// followsExit runs the loop that has c's tun follow the exit asked for, for a lab that runs no more of the client. A start refuses a default
+// until that loop has read the first pass, or has found no reconciler that takes tables
+func followsExit(t *testing.T, c *Client) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.followExit(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+}
+
 // startExitDaemon starts the rules lab's node in the leaf's namespace and its reconciler in mode off, a session counting as live throughout
 func startExitDaemon(t *testing.T, leaf *netnstest.Thread) *exitDaemon {
 	t.Helper()
@@ -217,6 +233,7 @@ func startExitDaemon(t *testing.T, leaf *netnstest.Thread) *exitDaemon {
 	}
 	d.stop = func() { d.stopFor(nil) }
 	t.Cleanup(d.stop)
+	followsExit(t, d.node)
 	// in the leaf's namespace, as every thread of the daemon shares its one, so the socket for the kill switch a reload's pass
 	// opens goes in it
 	runner := netnstest.JoinThread(t, leaf.Path)
