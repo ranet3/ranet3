@@ -82,6 +82,10 @@ type ResponderConfig struct {
 	// LocalPrivateKeys is every key this node signs under, of which each AUTH it answers with uses the one Suites.signer picks for the peer
 	LocalPrivateKeys []trust.DeviceSigner
 
+	// Authority stands in for LocalPrivateKeys, and for the keys of Trust as the AUTH this end answers with is made, where it has to hold the one that verified the initiator still
+	// nil uses the two as they are
+	Authority Authority
+
 	// Trust gives the keys of an initiator's record, asked after an IDi naming our own node is refused
 	Trust Trust
 
@@ -610,16 +614,16 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 			r.cfg.Events(localID, peerID, "ike.auth_methods.ignored", slog.String("from", source.String()))
 		}
 	}
-	signer, err := lists.signer(r.cfg.LocalPrivateKeys, peerKeys, methods, s.fragments)
-	if err != nil {
-		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
-	}
 	macedIDForR := prf(ctx.suite.PRFID, ctx.skpr, idrBody)
-	authBody, err := BuildAuth(signer, slices.Concat(realMessage2, ni, macedIDForR, chain.octets(ctx.authMID)))
+	signed, err := r.cfg.Authority.sign(peerID, r.cfg.LocalPrivateKeys, peerKeys, lists, methods, s.fragments,
+		slices.Concat(realMessage2, ni, macedIDForR, chain.octets(ctx.authMID)))
 	if err != nil {
 		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
-	s.authLocal, s.peerKey = signer.Algorithm, peerKey
+	if !slices.ContainsFunc(signed.remote, peerKey.Equal) {
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, fmt.Errorf("ike: the key that verified %s authenticates it no more", peerID))
+	}
+	s.authLocal, s.peerKey = signed.algorithm, peerKey
 
 	// RFC 7296 section 2.21.2: "If authentication has succeeded in the IKE_AUTH exchange, the IKE SA is established"
 	// and: "Specifically, a responder may include all the payloads associated with authentication (IDr, CERT, and AUTH) while sending error notifications for the piggybacked exchanges (FAILED_CP_REQUIRED, NO_PROPOSAL_CHOSEN, and so on), and the initiator MUST NOT fail the authentication because of this."
@@ -636,7 +640,7 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 		}
 		response, buildErr := s.response(ctx, ctx.authMID, IKE_AUTH, []RawPayload{
 			{Type: PayloadIDr, Body: idrBody},
-			{Type: PayloadAUTH, Body: authBody},
+			{Type: PayloadAUTH, Body: signed.body},
 			{Type: PayloadN, Body: EncodeNotify(Notify{Type: refusal})},
 		})
 		if buildErr != nil {
@@ -660,7 +664,7 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 	localSPI := make([]byte, 4)
 	binary.BigEndian.PutUint32(localSPI, child.sa.LocalSPI)
 	tsv4, tsv6 := FullRangeV4(), FullRangeV6()
-	answer := []RawPayload{{Type: PayloadIDr, Body: idrBody}, {Type: PayloadAUTH, Body: authBody}}
+	answer := []RawPayload{{Type: PayloadIDr, Body: idrBody}, {Type: PayloadAUTH, Body: signed.body}}
 	// RFC 7296 section 2.4: "The INITIAL_CONTACT notification, if sent, MUST be in the first IKE_AUTH request or response, not as a separate exchange afterwards"
 	if r.cfg.InitialContact != nil && r.cfg.InitialContact(s, peerID) {
 		answer = append(answer, RawPayload{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_INITIAL_CONTACT})})

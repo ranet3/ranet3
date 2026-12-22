@@ -590,3 +590,12 @@ func TestPeerAuthIsVerifiedWithTheRecordKeyOfItsAlgorithm(t *testing.T) {
 		})
 	}
 }
+
+// signedBy signs an AUTH under the first key of cfg, whatever the peer's record enrolls
+func signedBy(cfg PeerConfig) func(octets []byte) (signedAuth, error) {
+	return func(octets []byte) (signedAuth, error) {
+		signer := cfg.LocalPrivateKeys[0]
+		body, err := BuildAuth(signer, octets)
+		return signedAuth{body: body, algorithm: signer.Algorithm, remote: cfg.RemotePublicKeys}, err
+	}
+}

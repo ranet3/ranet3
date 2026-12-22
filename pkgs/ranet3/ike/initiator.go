@@ -35,6 +35,10 @@ type PeerConfig struct {
 	// RemotePublicKeys is every key the peer's record enrolls, of which the one of the algorithm its AUTH names must verify it
 	RemotePublicKeys []trust.DeviceVerifier
 
+	// Authority stands in for LocalPrivateKeys and RemotePublicKeys, asked before the dial and again as its AUTH is made
+	// nil uses the two as they are here
+	Authority Authority
+
 	// Aliases gives the ID this node sends as IDi and the one it asks for in IDr
 	// and the endpoint each ID the responder may send as IDr names, which has to be Remote
 	Aliases Aliases
@@ -862,7 +866,10 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	}
 	lists := current(cfg.Suites)
 	// a dial no AUTH this node may send can authenticate goes no further than its configuration
-	if _, err := lists.signer(cfg.LocalPrivateKeys, cfg.RemotePublicKeys, nil, true); err != nil {
+	if err := cfg.Authority.with(cfg.Remote, cfg.LocalPrivateKeys, cfg.RemotePublicKeys, func(local []trust.DeviceSigner, remote []trust.DeviceVerifier) error {
+		_, err := lists.signer(local, remote, nil, true)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	// read before IKE_SA_INIT so NAT reads report unknown if the hub count has changed since the handshake began
@@ -1090,10 +1097,8 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 		return nil, err
 	}
 	lists = sess.lists()
-	signer, err := lists.signer(cfg.LocalPrivateKeys, cfg.RemotePublicKeys, announced, sess.fragments)
-	if err != nil {
-		mux.Close()
-		return nil, err
+	sign := func(octets []byte) (signedAuth, error) {
+		return cfg.Authority.sign(cfg.Remote, cfg.LocalPrivateKeys, cfg.RemotePublicKeys, lists, announced, sess.fragments, octets)
 	}
 	// from IKE_AUTH on the responder may hold the SA
 	// so a cancel no longer closes the mux under the answer
@@ -1105,7 +1110,7 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	endWait := sync.OnceFunc(func() { time.AfterFunc(canceledAuthWait, func() { _ = mux.Close() }) })
 	stopWait := context.AfterFunc(ctx, endWait)
 	defer stopWait()
-	if err := sess.completeIKEAuth(cfg, signer, lists.Sig(), req, respRaw, ni, nr, chain); err != nil {
+	if err := sess.completeIKEAuth(cfg, sign, lists.Sig(), req, respRaw, ni, nr, chain); err != nil {
 		mux.Close()
 		return nil, err
 	}
@@ -1206,9 +1211,9 @@ func transformsOf(proposals []Proposal) []Transform {
 	return transforms
 }
 
-// methods is the list this end announces, of the configuration read that chose signer
-func (s *Session) completeIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods []trust.DeviceAlgorithm, realMessage1, realMessage2, ni, nr []byte, chain intAuth) error {
-	authenticated, err := s.doIKEAuth(cfg, signer, methods, realMessage1, realMessage2, ni, nr, chain)
+// sign makes this end's AUTH, and methods is the list this end announces, of the configuration read sign chooses by
+func (s *Session) completeIKEAuth(cfg PeerConfig, sign func(octets []byte) (signedAuth, error), methods []trust.DeviceAlgorithm, realMessage1, realMessage2, ni, nr []byte, chain intAuth) error {
+	authenticated, err := s.doIKEAuth(cfg, sign, methods, realMessage1, realMessage2, ni, nr, chain)
 	if err == nil {
 		return nil
 	}
@@ -1393,7 +1398,7 @@ func (s *Session) answerAgain(ctx *ikeContext, hdr *Header, raw []byte, m *Messa
 }
 
 // doIKEAuth reports true once it accepts the responder's AUTH and IDr in an answer carrying none of the notifies that leave the IKE SA uncreated, and returns an *authRefusal for a decrypted answer it refuses before then, other than one failed at the responder
-func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods []trust.DeviceAlgorithm, realMessage1, realMessage2, ni, nr []byte, chain intAuth) (bool, error) {
+func (s *Session) doIKEAuth(cfg PeerConfig, sign func(octets []byte) (signedAuth, error), methods []trust.DeviceAlgorithm, realMessage1, realMessage2, ni, nr []byte, chain intAuth) (bool, error) {
 	mySPI := newChildSPI(0)
 	spiBuf := make([]byte, 4)
 	binary.BigEndian.PutUint32(spiBuf, mySPI)
@@ -1417,6 +1422,11 @@ func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods [
 		if idiBody, err = encodeID(cfg.Local); err != nil {
 			return false, err
 		}
+	}
+	macedIDForI := prf(s.current.suite.PRFID, s.current.skpi, idiBody)
+	signed, err := sign(slices.Concat(realMessage1, nr, macedIDForI, chain.octets(s.current.authMID)))
+	if err != nil {
+		return false, err
 	}
 	inner := []RawPayload{{Type: PayloadIDi, Body: idiBody}}
 	// RFC 7296 section 1.2: "The optional payload IDr enables the initiator to specify to which of the responder's identities it wants to talk."
@@ -1444,17 +1454,10 @@ func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods [
 	// SUPPORTED_AUTH_METHODS goes here, after INITIAL_CONTACT
 	at := len(inner)
 
-	macedIDForI := prf(s.current.suite.PRFID, s.current.skpi, idiBody)
-	signedOctets := slices.Concat(realMessage1, nr, macedIDForI, chain.octets(s.current.authMID))
-	authBody, err := BuildAuth(signer, signedOctets)
-	if err != nil {
-		return false, err
-	}
-
 	offer := s.lists().espProposal(spiBuf)
 	tsv4, tsv6 := FullRangeV4(), FullRangeV6()
 	inner = append(inner,
-		RawPayload{Type: PayloadAUTH, Body: authBody},
+		RawPayload{Type: PayloadAUTH, Body: signed.body},
 		RawPayload{Type: PayloadSA, Body: EncodeSA([]Proposal{offer})},
 		RawPayload{Type: PayloadTSi, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
 		RawPayload{Type: PayloadTSr, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
@@ -1486,7 +1489,7 @@ func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods [
 	if failure, found := authFailure(respInner); found {
 		// the notify does not say what the responder refused, and the algorithm this end signed under may be it, so every AUTHENTICATION_FAILED names that
 		if failure == N_AUTHENTICATION_FAILED {
-			return false, fmt.Errorf("ike: IKE_AUTH rejected inside SK: notify type %d, answering this end's AUTH signed under %s", failure, algorithmName(signer.Algorithm))
+			return false, fmt.Errorf("ike: IKE_AUTH rejected inside SK: notify type %d, answering this end's AUTH signed under %s", failure, algorithmName(signed.algorithm))
 		}
 		return false, fmt.Errorf("ike: IKE_AUTH rejected inside SK: notify type %d", failure)
 	}
@@ -1506,7 +1509,7 @@ func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods [
 	}
 	macedIDForR := prf(s.current.suite.PRFID, s.current.skpr, idrRecv.Body)
 	responderSigned := slices.Concat(realMessage2, ni, macedIDForR, chain.octets(s.current.authMID))
-	peerKey, err := s.lists().verifier(cfg.RemotePublicKeys, authRecv.Body)
+	peerKey, err := s.lists().verifier(signed.remote, authRecv.Body)
 	if err != nil {
 		return false, refuse(N_AUTHENTICATION_FAILED, nil, err)
 	}
@@ -1522,7 +1525,7 @@ func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods [
 		return false, refuse(N_AUTHENTICATION_FAILED, nil, fmt.Errorf("ike: the responder's IDr names %s, and this node dialed %s", responder.endpoint, cfg.Remote))
 	}
 	s.emit("ike.id.resolved", responder.attrs(idiBody)...)
-	s.authLocal, s.peerKey = signer.Algorithm, peerKey
+	s.authLocal, s.peerKey = signed.algorithm, peerKey
 	_, s.initialContact = findNotify(respInner, N_INITIAL_CONTACT)
 	s.announced = s.announcedIn(respInner)
 
