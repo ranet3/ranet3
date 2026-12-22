@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-15
+updated: 2026-12-23
 order: 10
 ---
 
@@ -15,8 +15,9 @@ to. [Limits by area](#limits-by-area) lists the bounds in tables.
 ## Transit
 
 **A node carries transit where `cap.transit` allows it.** The Babel speaker
-re-advertises the routes it selects. Loop freedom comes from the source table
-and the feasibility condition of
+re-advertises the routes it selects, except as
+[direct neighbors](../routing.md#direct-neighbors) describes. Loop freedom comes
+from the source table and the feasibility condition of
 [RFC 8966 section 3.5.1](https://www.rfc-editor.org/rfc/rfc8966.html#section-3.5.1).
 A node that carries transit decrypts other nodes' packets from one session and
 encrypts them again onto the next, so it sees their plaintext.
@@ -1622,19 +1623,22 @@ counts, and is answered with `INVALID_SYNTAX`.
 
 ### Babel
 
-| Limit                                   | Value                                   | Past it                                                        |
-| --------------------------------------- | --------------------------------------- | -------------------------------------------------------------- |
-| Route table and own keys with an offer  | 16,384 destination and source pairs     | A route or offer for a new pair is refused, with a warning     |
-| Source table                            | 65,536 entries                          | Taken as a retraction, see [why](protocol-deviations.md#babel) |
-| Origins of 1 prefix                     | 1,024, of which 256 through 1 neighbor  | The same                                                       |
-| Source entries through 1 neighbor       | 8,192                                   | The same                                                       |
-| Control packets queued for 1 neighbor   | 256                                     | A periodic update that needs more packets is cut short         |
-| Full dumps for wildcard Route Requests  | 1 per update interval for each neighbor | A further wildcard request within the interval goes unanswered |
-| Seqno requests tracked                  | 4,096, of which 1,024 from 1 neighbor   | A request past either cap is not forwarded                     |
-| Updates between 2 wildcard retractions  | 128 finite ones from 1 neighbor         | The second one reads the whole table                           |
-| Passes for missed Multicast Hellos      | 4 per own Hello interval, 40 a second   | A further miss is counted at the next pass                     |
-| Log lines behind a slow log             | 4,096, and as many being written        | A line is dropped, and a warning and a metric count them       |
-| Wait for log lines as the speaker stops | 1 second                                | A process that exits loses the lines still waiting             |
+| Limit                                                                   | Value                                                                                                                                                            | Past it                                                                                                                                                                                   |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Route table and own keys with an offer                                  | 16,384 destination and source pairs                                                                                                                              | A route or offer for a new pair is refused, with a warning. One from an ordinary neighbor first takes the place of a pair known over [direct links](../routing.md#direct-neighbors) alone |
+| Source table                                                            | 65,536 entries                                                                                                                                                   | An update from an ordinary neighbor that names a new origin is taken as a retraction, see [why](protocol-deviations.md#babel)                                                             |
+| Origins of 1 prefix                                                     | 1,024, of which 256 through 1 neighbor                                                                                                                           | The same                                                                                                                                                                                  |
+| Source entries through 1 neighbor                                       | 8,192                                                                                                                                                            | The same                                                                                                                                                                                  |
+| Control packets queued for 1 neighbor                                   | 256                                                                                                                                                              | A periodic update that needs more packets is cut short                                                                                                                                    |
+| Full dumps for wildcard Route Requests                                  | 1 per update interval for each neighbor                                                                                                                          | A further wildcard request within the interval goes unanswered                                                                                                                            |
+| Seqno requests tracked                                                  | 4,096, of which 1,024 from 1 neighbor                                                                                                                            | A request past either cap is not forwarded                                                                                                                                                |
+| Seqno requests being repeated                                           | 4,096, of which 1,024 charged to 1 neighbor                                                                                                                      | The request is not repeated                                                                                                                                                               |
+| Seqno requests for [direct links](../routing.md#direct-neighbors) alone | 16 origins for each host and neighbor asked, each kept for 2 seconds. 16 for each host being repeated, and 64 such hosts for each direct neighbor that lost them | The request is not made, or not repeated                                                                                                                                                  |
+| Routes of 1 [direct neighbor](../routing.md#direct-neighbors)           | 64                                                                                                                                                               | A new route is refused and counted as `limit`                                                                                                                                             |
+| Updates between 2 wildcard retractions                                  | 128 finite ones from 1 neighbor                                                                                                                                  | The second one reads the whole table                                                                                                                                                      |
+| Passes for missed Multicast Hellos                                      | 4 per own Hello interval, 40 a second                                                                                                                            | A further miss is counted at the next pass                                                                                                                                                |
+| Log lines behind a slow log                                             | 4,096, and as many being written                                                                                                                                 | A line is dropped, and a warning and a metric count them                                                                                                                                  |
+| Wait for log lines as the speaker stops                                 | 1 second                                                                                                                                                         | A process that exits loses the lines still waiting                                                                                                                                        |
 
 The queue's 256 packets carry about 9,700 prefixes of length 64 from distinct
 origins, and more when prefixes share an origin. A larger table walks its routes
