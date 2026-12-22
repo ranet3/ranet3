@@ -36,19 +36,42 @@ import (
 // and that is not a failure
 // any other end it returns as a *servedEnd
 func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.ChildSA, local, remote identity.Identity, key trustdoc.DeviceVerifier, dialed bool) error {
+	path := identity.Path(remote, local)
+	return c.serve(ctx, sess, child, served{
+		path: path, dialed: dialed,
+		adopt: func(pmtu *pathDriver, dropped, receiveDone <-chan struct{}, attach func() func()) (func(), bool) {
+			return c.sessions.adopt(path, sess, local, remote, key, dialed, pmtu, dropped, receiveDone, attach)
+		},
+		register: func(peer *netstack.Peer) func() { return c.speaker.AddPeer(peer, remote).Close },
+	})
+}
+
+// served has the path and role of a session serve runs, and how the set and the speaker take it
+type served struct {
+	path   string
+	dialed bool
+	// adopt offers the session to the set, which runs attach under its lock where it takes it
+	// dropped closes once whoever serves the session is canceled, as liveSession has it
+	adopt func(pmtu *pathDriver, dropped, receiveDone <-chan struct{}, attach func() func()) (release func(), adopted bool)
+	// register makes the session's peer a neighbor of the speaker under that lock and returns what ends that
+	register func(*netstack.Peer) func()
+}
+
+// serve is serveSession for a session the set and the speaker take as its caller says
+func (c *Client) serve(ctx context.Context, sess *ike.Session, child ike.ChildSA, as served) error {
 	// a session's ESP keys live in its tunnel alone, which reads only from this mux
 	// so once the mux closed no key under its SPIs is reachable, and the hub may give each to another session
 	defer func() {
 		_ = sess.Mux().Close()
 		sess.Mux().ReleaseESP()
 	}()
-	sessionName := identity.Path(remote, local)
+	sessionName := as.path
 	sess.Mux().SetPeer(sessionName)
 	// read before adopt publishes the session
 	// after that a rekey may replace the Child SA
 	suite := sess.Suite()
 	slog.Info(fmt.Sprintf("peer %s: connected (SPI %08x/%08x)", sessionName, child.LocalSPI, child.RemoteSPI))
-	established := []slog.Attr{slog.String("role", ikeRole(dialed)),
+	established := []slog.Attr{slog.String("role", ikeRole(as.dialed)),
 		slog.String("spi_in", fmt.Sprintf("%08x", child.LocalSPI)), slog.String("spi_out", fmt.Sprintf("%08x", child.RemoteSPI)),
 		slog.String("ike", suite.IKE()), slog.String("esp", suite.ESP())}
 
@@ -65,7 +88,7 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 	peer := netstack.NewPeer(sessionName, tunnel.reserve, pmtu.transmit, c.events.Emit)
 	pmtu.peer = peer
 	// the mux closes before Peer.Close
-	// Peer.Close waits with no deadline for a sender that may be inside SendESPBatch on it
+	// Peer.Close waits its grace alone for a sender that may be inside SendESPBatch on it
 	defer func() {
 		_ = sess.Mux().Close()
 		peer.Close()
@@ -79,7 +102,7 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 	// dropped is whether tellDropped ended the session, set before told closes
 	var dropped bool
 	var stopTell func() bool
-	release, adopted := c.sessions.adopt(sessionName, sess, local, remote, key, dialed, pmtu, ctx.Done(), receiveDone, func() func() {
+	release, adopted := as.adopt(pmtu, ctx.Done(), receiveDone, func() func() {
 		// under the set's lock
 		// so a reload's sweep of the set either finds this session or stored the link.mtu and the steering table read here
 		pmtu.start(c.config().Link.SessionMTU(), c.sessions.steering, route)
@@ -88,7 +111,7 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 			defer close(told)
 			dropped = c.tellDropped(ctx, sessionName, sess)
 		})
-		return c.speaker.AddPeer(peer, remote).Close
+		return as.register(peer)
 	})
 	if !adopted {
 		release()
@@ -415,10 +438,16 @@ func (s *sessionSet) adopt(path string, sess *ike.Session, local, remote identit
 // adoptFor is adopt with the rule applied, and contact, where it is not zero, the start of sess, whose IKE_AUTH carried the peer's INITIAL_CONTACT
 // attach puts the peer on the mesh and has to hand back what takes it off again, never nil, and is itself nil for a session with no peer to put there
 func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed bool, contact time.Time, local, remote identity.Identity, key trustdoc.DeviceVerifier, pmtu *pathDriver, dropped, receiveDone <-chan struct{}, attach func() func()) (func(), bool) {
+	return s.take(path, &liveSession{session: sess, preferred: preferred, dialed: dialed, peer: remote, local: local, key: key, pmtu: pmtu, receiveDone: receiveDone, dropped: dropped}, contact, attach)
+}
+
+// take is adoptFor for next, whose fields say what the set holds the session as
+func (s *sessionSet) take(path string, next *liveSession, contact time.Time, attach func() func()) (func(), bool) {
+	sess := next.session
 	s.mu.Lock()
 	delete(s.handshakes, sess)
 	// A cancel comes ahead of leaveDropped, so either this finds it or leaveDropped finds the session in the set.
-	if s.shut || isClosed(dropped) {
+	if s.shut || isClosed(next.dropped) {
 		s.mu.Unlock()
 		// Told rather than dropped: this handshake finished after the node
 		// started going or its dialer or responder was canceled, and its peer
@@ -427,9 +456,9 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 		s.close(sess)
 		return func() {}, false
 	}
-	if err := s.refuses(sess, remote, key); err != nil {
+	if err := s.refuses(sess, next.peer, next.key); err != nil {
 		s.mu.Unlock()
-		s.revoked(path, "handshake", sess, remote, err)
+		s.revoked(path, "handshake", sess, next.peer, err)
 		s.close(sess)
 		return func() {}, false
 	}
@@ -438,7 +467,7 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 	// sess started here before the peer could decide the notice, and the peer decided it before any SA it still holds to this node passed its own IKE_AUTH, so such an SA was adopted here after sess started
 	// so previous is one the peer no longer holds, while a session adopted since comes from a dial that crossed the notice's and goes to the rule below
 	contacted := previous != nil && previous.session != sess && !contact.IsZero() && previous.adopted.Before(contact)
-	if previous != nil && previous.session != sess && !contacted && previous.keptAgainst(preferred) && !s.ended(previous.session) {
+	if previous != nil && previous.session != sess && !contacted && previous.keptAgainst(next.preferred) && !s.ended(previous.session) {
 		s.mu.Unlock()
 		slog.Info(fmt.Sprintf("peer %s: keeping the session the other end also prefers", path))
 		s.events.Emit("ike.session.resolved", path, slog.String("kept", "the session already held"))
@@ -451,16 +480,15 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 	// already replaced cannot take the babel neighbor away from the one that
 	// replaced it, which would leave the speaker holding a peer whose mux is
 	// closed and the adjacency down until that session unwound.
-	var detach func()
 	if attach != nil {
-		detach = sync.OnceFunc(attach())
+		next.detach = sync.OnceFunc(attach())
 	}
 	replaces := previous != nil && previous.session != sess
 	if replaces {
 		s.retire(path, previous)
 	}
-	adopted := &liveSession{session: sess, preferred: preferred, dialed: dialed, peer: remote, local: local, key: key, pmtu: pmtu, receiveDone: receiveDone, dropped: dropped, detach: detach, adopted: time.Now()}
-	s.live[path] = adopted
+	next.adopted = time.Now()
+	s.live[path] = next
 	s.mu.Unlock()
 	switch {
 	case !replaces:
@@ -477,10 +505,10 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 		if current := s.live[path]; current != nil && current.session == sess {
 			delete(s.live, path)
 		}
-		adopted.unwound = true
-		s.forget(adopted)
+		next.unwound = true
+		s.forget(next)
 		s.mu.Unlock()
-		adopted.leaveMesh()
+		next.leaveMesh()
 	}, true
 }
 
