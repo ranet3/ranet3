@@ -104,6 +104,16 @@ def guest_command(*args):
 FLOW_COST_LINE = (r"(ipv[46]): a flow carrying a mapping holds at rest \d+ bytes of heap and \d+ of stack, "
                   r"\d+ in all, and once its readers relayed \d+ and \d+, \d+ in all")
 TIME = r"\d+(?:\.\d+)?(?:ns|\u00b5s|ms|s)"
+# the leaf's kernel drops the exit's reset in SYN-SENT and sends its SYN again 2 jiffies later unless the exit has answered
+# the first. It does so once, and a third SYN waits for the initial timeout of 1 second, past the 900ms the test allows.
+SYNS = r"[12] SYNs"
+# an exit that never answers the first SYN completes each reconnect on the second, so in each family at least half of the
+# RECONNECTS that each of these tests makes have to take one SYN
+RECONNECTING = (
+    "TestAbortedTimeWaitResetIsDroppedByTheLeafInSynSent",
+    "TestReconnectInTimeWaitCompletesBeforeItsSynTimesOut",
+)
+RECONNECTS = 20
 GO_MESSAGES = {
     "carrier_linux_test.go": r"rig: carrier echo after " + TIME,
     "limit.go": (r"the spare address opened its \d+ flows 128 at a time in " + TIME
@@ -127,9 +137,9 @@ GO_MESSAGES = {
         r"endpoint TIME-WAIT " + TIME + r" after the close, leaf FIN seq \d+ \(seen true\), "
         r"new SYN seq \d+ after it true, endpoint at the SYN TIME-WAIT aborted true, "
         r"reset toward the leaf 1 with ack \d+ \(FIN plus one true\), "
-        r"|TIME_WAIT " + TIME + r" after the close, )second connection <nil> in " + TIME + r" with 1 SYNs"
+        r"|TIME_WAIT " + TIME + r" after the close, )second connection <nil> in " + TIME + r" with " + SYNS +
         r"|summary: 20 of 20 second connections completed within 900ms, "
-        r"20 on one SYN, 20 drew a reset acking the FIN plus one)"
+        r"(?:20|1\d) on one SYN, 20 drew a reset acking the FIN plus one)"
     ),
     "udp_read_linux_test.go": FLOW_COST_LINE,
 }
@@ -148,6 +158,8 @@ def accept_result(mode, names, missing, short_receive, status, out):
     while lines and lines[-1] == "":
         lines.pop()
     started = set()
+    latest = None
+    syns = {}
     results = {}
     summary = None
     jumbo = None
@@ -190,6 +202,7 @@ def accept_result(mode, names, missing, short_receive, status, out):
             name = match[1]
             assert name.split("/", 1)[0] in allowed and name not in started, f"unexpected test start at line {number}"
             started.add(name)
+            latest = name
             if name == JUMBOGRAM:
                 jumbo = "start"
             continue
@@ -215,6 +228,9 @@ def accept_result(mode, names, missing, short_receive, status, out):
             else:
                 assert started - results.keys() and source in GO_MESSAGES \
                     and re.fullmatch(GO_MESSAGES[source], message), f"unexpected test log at line {number}"
+                reconnect = re.search(r" with (\d+) SYNs$", message)
+                if reconnect:
+                    syns.setdefault(latest, []).append(int(reconnect[1]))
             continue
         assert started - results.keys() and EGRESS_LOG.fullmatch(line), f"unexpected test output at line {number}"
     assert jumbo is None and summary is not None and results.keys() == started, "incomplete test run"
@@ -230,6 +246,10 @@ def accept_result(mode, names, missing, short_receive, status, out):
         f"{mode} did not pass all selected tests"
     assert summary == ("FAIL" if not_covered else "PASS") and status == (1 if not_covered else 0), \
         f"{mode} invocation exited with {status}"
+    for name in (f"{name}/{family}" for name in RECONNECTING if name in names for family in ("ipv4", "ipv6")):
+        taken = syns.get(name, [])
+        assert len(taken) == RECONNECTS and 2 * taken.count(1) >= RECONNECTS, \
+            f"{name}: {taken.count(1)} of {len(taken)} reconnects took one SYN, want at least half of {RECONNECTS}"
     return not_covered
 
 
@@ -291,6 +311,47 @@ def self_test_acceptance():
         except AssertionError:
             continue
         raise AssertionError("accepted an echo run with a skip, a fence or namespace comparison failure or an unselected test")
+    reconnects = (
+        "TIME_WAIT 39\u00b5s after the close, second connection {result} in 9.34ms with {syns} SYNs",
+        "endpoint TIME-WAIT 14.761ms after the close, leaf FIN seq 7 (seen true), new SYN seq 9 after it true, "
+        "endpoint at the SYN TIME-WAIT aborted true, reset toward the leaf {resets} with ack 8 (FIN plus one true), "
+        "second connection {result} in 9.34ms with {syns} SYNs",
+        "summary: {completed} of 20 second connections completed within 900ms, {first} on one SYN, "
+        "20 drew a reset acking the FIN plus one",
+    )
+    usual = {"result": "<nil>", "syns": 1, "resets": 1, "completed": 20, "first": 20}
+    for changed, accepted in (
+        ({}, True), ({"syns": 2}, True), ({"first": 17}, True), ({"first": 10}, True), ({"first": 9}, False),
+        ({"first": 0}, False), ({"syns": 0}, False), ({"syns": 3}, False), ({"syns": 12}, False), ({"resets": 2}, False),
+        ({"result": "i/o timeout"}, False), ({"completed": 19}, False), ({"first": 21}, False),
+    ):
+        output = "=== RUN   TestReconnect\n"
+        for number, line in enumerate(reconnects):
+            start = "" if line.startswith("summary") else f"reconnect {number} port 43000: "
+            output += f"    timewait_linux_test.go:204: {start}{line.format(**usual | changed)}\n"
+        output += "--- PASS: TestReconnect (0.01s)\nPASS\n"
+        try:
+            accept_result("main", ("TestReconnect",), [], "checksum_error", 0, output)
+        except AssertionError:
+            assert not accepted, f"refused a reconnect with {changed}"
+            continue
+        assert accepted, f"accepted a reconnect with {changed}"
+    for once, twice, accepted in ((20, 0, True), (19, 1, True), (10, 10, True), (9, 11, False), (0, 20, False), (19, 0, False)):
+        for name, family in ((name, family) for name in RECONNECTING for family in ("ipv4", "ipv6")):
+            output = f"=== RUN   {name}\n"
+            for tried in ("ipv4", "ipv6"):
+                output += f"=== RUN   {name}/{tried}\n"
+                for syns, count in ((1, once), (2, twice)) if tried == family else ((1, RECONNECTS),):
+                    line = reconnects[0].format(**usual | {"syns": syns})
+                    output += f"    timewait_linux_test.go:209: reconnect 0 port 43000: {line}\n" * count
+            output += "".join(f"--- PASS: {test} (0.01s)\n" for test in (name, f"{name}/ipv4", f"{name}/ipv6")) + "PASS\n"
+            try:
+                accept_result("main", (name,), [], "checksum_error", 0, output)
+            except AssertionError as error:
+                assert not accepted and str(error).startswith(f"{name}/{family}: {once} of "), \
+                    f"refused {name}/{family} with {once} reconnects on one SYN and {twice} on two: {error}"
+                continue
+            assert accepted, f"accepted {name}/{family} with {once} reconnects on one SYN and {twice} on two"
     rejected = (
         (block.replace("\n--- FAIL:", "\n    tcp_test.go:259: close: broken pipe\n--- FAIL:") + "FAIL\n", (JUMBOGRAM,)),
         (later.replace("--- PASS: TestLater (0.01s)\n", "--- PASS: TestLater (0.01s)\nunexpected error\n"),
@@ -358,7 +419,7 @@ if argv[1:] == ["selftest"]:
 start_machines()
 machine.wait_for_unit("multi-user.target")
 machine.wait_until_succeeds(guest_command("settled"), timeout=30)
-assert len(MAIN) == 51 and set(ECHO) <= set(MAIN)
+assert len(MAIN) == 51 and set(ECHO) | set(RECONNECTING) <= set(MAIN)
 before = json.loads(machine.succeed(guest_command("snapshot")))
 try:
     machine.succeed("unshare -Urn true")
