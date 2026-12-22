@@ -70,11 +70,24 @@ func (s *Session) announcement() []RawPayload {
 		return nil
 	}
 	// RFC 7296 section 3.12: "MUST define a Vendor ID payload to announce the ability to implement the extension"
-	return []RawPayload{{Type: PayloadV, Body: []byte(peerAddressVendor)}}
+	return []RawPayload{{Type: PayloadV, Body: []byte(s.vendorID())}}
 }
 
-func (s *Session) announcedIn(inner []RawPayload) bool {
-	return s.fragments && vendor(inner, peerAddressVendor)
+func (s *Session) vendorID() string {
+	if s.link != nil {
+		return linkAddressVendor
+	}
+	return peerAddressVendor
+}
+
+// noteAnnounced keeps whether the peer's IKE_AUTH announces the one extension this end announced, which on a link exchange says nothing of address observations
+func (s *Session) noteAnnounced(inner []RawPayload) {
+	announced := s.fragments && vendor(inner, s.vendorID())
+	if s.link != nil {
+		s.link.announced = announced
+		return
+	}
+	s.announced = announced
 }
 
 // Announced reports whether both ends announced in IKE_AUTH that they answer address observations and copy COOKIE2.

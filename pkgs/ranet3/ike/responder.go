@@ -120,6 +120,9 @@ type ResponderConfig struct {
 	// nil leaves such a send lost, as any other that fails at this host
 	SourceHeld func() bool
 
+	// LinkExchange makes each session one that answers the peer's question for a link address through AnswerLink and does nothing else
+	LinkExchange bool
+
 	// Budget bounds this responder together with whoever else has it
 	// nil leaves it its own places and the limits of the process
 	Budget *Budget
@@ -464,6 +467,9 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	session.ownIKESPI(reservation)
 	reservation = nil
 	session.started, session.budget, session.sourceHeld = started, r.cfg.Budget, r.cfg.SourceHeld
+	if r.cfg.LinkExchange {
+		session.asLinkExchange()
+	}
 	// the request's header carries no responder SPI yet
 	session.nat = natOf(request.Payloads, spiI, 0, arrivedAt(mux, datagram.Endpoint))
 	session.natGen = datagram.Network
@@ -480,6 +486,7 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 			// RFC 7296 section 1.2: "If creating the Child SA during the IKE_AUTH exchange fails for some reason, the IKE SA is still created as usual."
 			// an IKE SA carries nothing here without its Child SA, so the IKE SA goes with a Delete
 			// responder shutdown still ends the Delete, but the handshake deadline must not cut its retransmissions short
+			session.noteEstablished()
 			_ = session.run(serveCtx, err)
 		}
 		return nil, Accepted{}, err
@@ -700,7 +707,7 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 		return Accepted{}, false, err
 	}
 	_, s.initialContact = findNotify(inner, N_INITIAL_CONTACT)
-	s.announced = s.announcedIn(inner)
+	s.noteAnnounced(inner)
 	return Accepted{Peer: peerID, Local: localID, Key: peerKey}, true, nil
 }
 
