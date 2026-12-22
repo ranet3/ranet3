@@ -27,7 +27,7 @@ func TestExitRecoverDevice(t *testing.T) {
 		reads  int
 	}{
 		{"restored", nil, 1430, 2},
-		{"reverse setter refused", errors.New("device refused the old size"), 1360, 1},
+		{"reverse setter refused", errors.New("device refused the old size"), 1360, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			answer := make(chan error, 1)
@@ -119,17 +119,30 @@ func TestExitRecoverDevice(t *testing.T) {
 				t.Errorf("got stage %q, tun MTU %d and applied %v", run.stage, run.tunMTU, run.applied)
 			}
 			view := c.serving.Load()
-			if view.cfg != old || c.tunBudget != budget || c.exitChange != 9 || !reflect.DeepEqual(c.record, record) {
-				t.Error("changed served configuration, managed size, counter or exit record")
+			if view.cfg != old || c.exitChange != 9 || !reflect.DeepEqual(c.record, record) {
+				t.Error("changed served configuration, counter or exit record")
+			}
+			// A size the device did not take back is asked for again, and the next reload plans from the one it runs.
+			waits := c.tunWaits.Load()
+			owed, managed := tc.setErr != nil, budget
+			if owed {
+				managed = tc.size
+			}
+			if c.tunBudget != managed || c.steeringPending != owed || (waits != nil) != owed || owed && *waits != (tunGrowth{mtu: budget}) {
+				t.Errorf("managed size %d with %+v owed %t, want %d and the old size owed %t", c.tunBudget, waits, c.steeringPending, managed, owed)
 			}
 			if c.requested.table != requested.table || !reflect.DeepEqual(c.requested, requested) ||
-				!reflect.DeepEqual(*c.requested.table, prior) || c.replaced != replaced {
+				!reflect.DeepEqual(*c.requested.table, prior) || tc.setErr == nil && c.replaced != replaced {
 				t.Error("replaced the accepted exit or its signal")
 			}
+			signaled := false
 			select {
 			case <-replaced:
-				t.Error("signaled exit replacement")
+				signaled = true
 			default:
+			}
+			if signaled != (tc.setErr != nil) {
+				t.Errorf("had the publisher read again %t with the old size owed %t", signaled, tc.setErr != nil)
 			}
 
 			result := view.result

@@ -17,6 +17,12 @@ const discoveryEventInterval = 10 * time.Second
 // discoveryBindRetryInterval schedules the next attempt after a failed bind.
 const discoveryBindRetryInterval = 10 * time.Second
 
+// drainPatience is how long a drain of the tun lasts before the log and the
+// status tell of it, and how often they look for another reason after that. It
+// ends in far less unless the link's qdisc never runs empty or the sealing
+// workers hold up a reader.
+const drainPatience = time.Second
+
 // seenWait allows for an ordinary retry if selection and handoff leave enough time.
 const seenWait = 3 * time.Second
 

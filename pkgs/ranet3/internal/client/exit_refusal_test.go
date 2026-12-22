@@ -106,14 +106,15 @@ func TestWhatTheTunDoesUntilEachMoveIsSettled(t *testing.T) {
 	}
 }
 
-// The refusal is in as the reconciler takes the table, and out again in the
-// call where it does not.
+// The refusal is in as the reconciler takes the table, and stays where it does
+// not, since the tun can hold what the host sent it meanwhile.
 func TestTunRefusesAsTheTableGoesOut(t *testing.T) {
 	west := map[string][]schema.Addr{"west": {{Addr: prepareExitMatrixAddr(2)}}}
 	old, next := prepareExitMatrixConfig(nil), prepareExitMatrixConfig(&exitchoice.File{Paths: west, Default: new("west")})
 	c, run, _, _ := beginPair(t, old, next, exitRecord{})
 	device, _ := restoreClient(t, c.requested.steering, old.Link.SessionMTU())
 	c.Mesh = device.Mesh
+	c.sessions = newSessionSet()
 	handed := 0
 	c.SetReconciler(Reconciler{Table: func(kernel.Table, []schema.Prefix, []netip.Prefix) (<-chan error, error) {
 		handed++
@@ -133,7 +134,7 @@ func TestTunRefusesAsTheTableGoesOut(t *testing.T) {
 	if err := c.beginTable(run, selected); err == nil || handed != 1 {
 		t.Fatalf("the table was handed over %d times and answered %v, want one refusal", handed, err)
 	}
-	if steering := c.Mesh.Steering(); steering.RefusesDefault() || steering.Default() != nil {
-		t.Error("the tun does not follow the mesh again after a table that was not taken")
+	if !c.Mesh.Steering().RefusesDefault() || !c.steeringPending {
+		t.Error("the tun follows the mesh again before a report says that the table before is still in")
 	}
 }
