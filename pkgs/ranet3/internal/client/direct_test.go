@@ -214,7 +214,7 @@ func TestSingleAddressesAndEndpointsOfARecord(t *testing.T) {
 
 // newDirectOf is the direct sessions of c under a speaker without a route, closed when the test ends
 func newDirectOf(t testing.TB, c *Client) *direct {
-	d := newDirect(c, &fakeSpeaker{})
+	d := newDirect(c, &fakeSpeaker{}, nil)
 	t.Cleanup(func() { _ = d.close() })
 	return d
 }
