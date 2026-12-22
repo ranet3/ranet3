@@ -812,6 +812,7 @@ func (s *sessionSet) publishUnder(x *trustdoc.Index, publish func()) {
 	for live, path := range s.closing {
 		if err := s.unfit(live); err != nil {
 			leaving = append(leaving, refused{path, live, err})
+			s.direct.revokes(live)
 		}
 	}
 	for path, live := range s.live {

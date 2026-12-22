@@ -17,6 +17,7 @@ import (
 
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
+	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/bubble"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/transport"
@@ -79,8 +80,8 @@ func TestSessionFollowsItsLink(t *testing.T) {
 				t.Errorf("the routes over the link are out of use: %t, and gone: %t", handle.down, handle.closed)
 			}
 			if test.stays && !test.uses {
-				if handle.downs != 1 {
-					t.Errorf("one loss of the link was told %d times", handle.downs)
+				if !slices.Equal(handle.losses, []babel.LinkLoss{babel.LinkDown}) {
+					t.Errorf("one loss of the link was told as %v", handle.losses)
 				}
 				m.setLinks(near, map[string]fakeLink{"lan": link(1, sharedLink, specs[0].link[0])})
 				near.direct.networkChanged()
@@ -93,6 +94,39 @@ func TestSessionFollowsItsLink(t *testing.T) {
 			}
 		}))
 	}
+}
+
+// a link that goes down while its session waits for the registration holds the routes back from the first one on
+func TestLinkLostAheadOfTheRegistrationIsTold(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		specs := nodeSpecs(2)
+		for i := range specs {
+			specs[i].link = specs[i].link[1:]
+		}
+		m := newDirectMesh(t, specs...)
+		near, far := m.nodes[0], m.nodes[1]
+		held := true
+		near.direct.holds = func(identity.Identity) bool { return held }
+		m.runs(t)
+		near.wants(far.in6())
+		paired(t, near, far)
+		up := near.links
+		m.setLinks(near, map[string]fakeLink{"lan": link(1, net.FlagBroadcast, near.link[0])})
+		near.direct.networkChanged()
+		near.sessions.mu.Lock()
+		held = false
+		near.sessions.mu.Unlock()
+		time.Sleep(registerPoll)
+		synctest.Wait()
+		if handles := near.speaker.registered(); len(handles) != 1 || !handles[0].down || handles[0].marks != 0 || !slices.Equal(handles[0].losses, []babel.LinkLoss{babel.LinkDown}) {
+			t.Fatalf("registered over a link that is down: %+v", handles)
+		}
+		m.setLinks(near, up)
+		near.direct.networkChanged()
+		if handle := near.speaker.registered()[0]; handle.down || handle.marks != 1 {
+			t.Error("the link is up again and its routes stay out of use")
+		}
+	})(t)
 }
 
 // a send the host refuses can come ahead of the network watch, and ends the session where its interface has the address no longer, without a failure
@@ -385,6 +419,13 @@ func TestDocumentEndsASessionItForbids(t *testing.T) {
 	}
 }
 
+// forbidsBySuites puts lists of cap.crypto in force at n that no session of these tests meets
+func (n *directNode) forbidsBySuites() {
+	cfg := *n.config()
+	cfg.Cap.Crypto = &ike.Crypto{IKE: ike.IKESuites{Kex: []string{"p384+mlkem1024"}, PQ: ike.PQPolicy{Kex: "required"}}}
+	n.serving.Store(&servingState{cfg: &cfg, index: n.index()})
+}
+
 // the routes over a session that a document or the lists of cap.crypto forbid are gone with it, though its close waits two seconds for a peer that answers nothing
 func TestReloadTakesTheRoutesAheadOfTheClose(t *testing.T) {
 	for name, reload := range map[string]func(*testing.T, *directMesh, *directNode){
@@ -392,9 +433,7 @@ func TestReloadTakesTheRoutesAheadOfTheClose(t *testing.T) {
 			near.serves(signedIndex(t, append(m.records(), signedRecord(t, directThird, m.nodes[1].keys, nil))...))
 		},
 		"the lists": func(_ *testing.T, _ *directMesh, near *directNode) {
-			cfg := *near.config()
-			cfg.Cap.Crypto = &ike.Crypto{IKE: ike.IKESuites{Kex: []string{"p384+mlkem1024"}, PQ: ike.PQPolicy{Kex: "required"}}}
-			near.serving.Store(&servingState{cfg: &cfg, index: near.index()})
+			near.forbidsBySuites()
 			near.sessions.revoke()
 		},
 	} {
@@ -405,8 +444,8 @@ func TestReloadTakesTheRoutesAheadOfTheClose(t *testing.T) {
 			done := make(chan struct{})
 			go func() { reload(t, m, near); close(done) }()
 			after(start, time.Second)
-			if handle := near.speaker.registered()[0]; !handle.down || !handle.closed || live.direct.carries.Load() {
-				t.Errorf("a second after the reload the routes are out of use: %t, the neighbor is closed: %t, and payload is taken: %t", handle.down, handle.closed, live.direct.carries.Load())
+			if handle := near.speaker.registered()[0]; !slices.Equal(handle.losses, []babel.LinkLoss{babel.SessionForbidden}) || !handle.closed || live.direct.carries.Load() {
+				t.Errorf("a second after the reload the speaker was told %v, the neighbor is closed: %t, and payload is taken: %t", handle.losses, handle.closed, live.direct.carries.Load())
 			}
 			select {
 			case <-done:
@@ -416,6 +455,25 @@ func TestReloadTakesTheRoutesAheadOfTheClose(t *testing.T) {
 			}
 		}))
 	}
+}
+
+// a session that the lists forbid is told to the speaker as such and takes no payload where another close has let go of it and not yet of its neighbor
+func TestListsStopASessionThatAlreadyCloses(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		_, near, far := directPair(t, 0)
+		live, done := near.directWith(far.id), make(chan struct{})
+		near.sessions.mu.Lock()
+		near.sessions.retire(directPath(far.id, near.id), live)
+		near.sessions.mu.Unlock()
+		near.forbidsBySuites()
+		go func() { near.sessions.revoke(); close(done) }()
+		synctest.Wait()
+		if losses := near.speaker.registered()[0].losses; !slices.Equal(losses, []babel.LinkLoss{babel.SessionForbidden}) || live.direct.carries.Load() {
+			t.Errorf("the speaker was told %v, and payload is taken: %t", losses, live.direct.carries.Load())
+		}
+		near.sessions.finish(live, near.sessions.close)
+		<-done
+	})(t)
 }
 
 // a session that a document forbids takes no payload and is no route from before that document is in force, one whose close waits already included, and one it leaves alone goes on
@@ -446,13 +504,13 @@ func TestDocumentStopsASessionAheadOfItsPublication(t *testing.T) {
 				x := signedIndex(t, records...)
 				near.sessions.publishUnder(x, func() {
 					_, waits := near.sessions.closing[live]
-					if handle := near.speaker.registered()[0]; waits != closes || live.direct.carries.Load() == forbids || handle.down != forbids {
+					if handle := near.speaker.registered()[0]; waits != closes || live.direct.carries.Load() == forbids || handle.down != (forbids || closes) {
 						t.Errorf("as the document comes into force the close waits: %t, payload is taken: %t, and the routes are out of use: %t", waits, live.direct.carries.Load(), handle.down)
 					}
 					setServingIndex(near.Client, x)
 				})
-				if handle := near.speaker.registered()[0]; forbids && handle.downs != 1 {
-					t.Errorf("the speaker heard of the end %d times", handle.downs)
+				if handle := near.speaker.registered()[0]; forbids && !slices.Equal(handle.losses, []babel.LinkLoss{babel.SessionForbidden}) {
+					t.Errorf("the speaker was told %v of the end", handle.losses)
 				}
 			}))
 		}
