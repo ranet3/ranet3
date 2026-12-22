@@ -4,28 +4,123 @@
 package babel
 
 import (
+	"log/slog"
+	"maps"
 	"net/netip"
+	"slices"
+	"time"
 
 	"ranet3.com/pkgs/ranet3/identity"
+	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/trust"
 )
 
 type directOwners struct {
-	local identity.Identity
-	index *trust.Index
+	local   identity.Identity
+	index   *trust.Index
+	overlay map[netip.Prefix]struct{}
+	nodes   map[identity.Identity]struct{}
 }
 
-type directLink struct{}
+type directPath struct {
+	peer string
+	node identity.Identity
+}
 
-// SetDirectOwners queues withdrawals before the new allocations are published.
+// Only the outage and its backoff survive a change of session.
+type directHistory struct {
+	last     time.Time
+	duration time.Duration
+	waiting  bool
+}
+
+func (h directHistory) keep(now time.Time) bool {
+	return h.waiting || !h.last.IsZero() && now.Sub(h.last) < directReset
+}
+
+type echoWindow struct {
+	marked bool
+	next   int
+	sent   [echoHistory]time.Duration
+}
+
+type directLink struct {
+	directHistory
+	echoWindow
+	// Includes offers and retracted routes until flushed. Stale keys are pruned on admission.
+	keys     map[routeKey]struct{}
+	until    time.Time
+	timedOut bool
+}
+
+type HandoffStats struct {
+	Holddowns               uint64
+	Signaled, RoutesRefused map[string]uint64
+}
+
+func (h HandoffStats) snapshot() HandoffStats {
+	h.Signaled = maps.Clone(h.Signaled)
+	h.RoutesRefused = maps.Clone(h.RoutesRefused)
+	return h
+}
+
+// AddDirectPeer applies the direct route policy from the session's first packet.
+// The caller authenticates remote, verifies current authorization and supplies the signed allocations through SetDirectOwners.
+// It assigns one stable peer.ID per path and must bound the total number of IDs for remote.Node() over each period of continuous signed membership, including serial changes.
+// A caller unable to enforce this bound must first provide explicit retirement of permanently discarded paths.
+//
+// The caller serializes Unselect, MarkLinkUp and Ready per handle and calls MarkLinkUp even when the link is already up at registration.
+// It discards outstanding evidence on Unselect, MarkLinkUp, replacement and close.
+func (s *Speaker) AddDirectPeer(peer *netstack.Peer, remote identity.Identity) *PeerHandle {
+	return s.addPeer(peer, remote, &directLink{keys: make(map[routeKey]struct{})})
+}
+
+// SetDirectOwners replaces the complete signed snapshot and withdraws routes and offers that lost their signed owner before returning.
+// A nil index withdraws all membership and must never stand in for a reload in progress.
+// Node membership does not authenticate a peer. The caller must retire revoked sessions before readmission.
+// The caller holds the session set lock, calls this method, then publishes after the speaker lock is released.
+// Never acquire republishMu under the speaker lock.
 func (s *Speaker) SetDirectOwners(local identity.Identity, index *trust.Index) {
 	owners := directOwners{local: local.Node(), index: index}
+	if index != nil {
+		owners.overlay = make(map[netip.Prefix]struct{}, len(index.Overlay()))
+		for _, prefix := range index.Overlay() {
+			owners.overlay[prefix] = struct{}{}
+		}
+		nodes := index.Nodes()
+		owners.nodes = make(map[identity.Identity]struct{}, len(nodes))
+		for _, node := range nodes {
+			owners.nodes[node] = struct{}{}
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.owners = owners
+	now, clock := s.clock.read()
+	defer s.routes.at(clock)()
+	for path, history := range s.detached {
+		if _, listed := owners.nodes[path.node]; !listed || !history.keep(now) {
+			delete(s.detached, path)
+		}
+	}
 	for _, n := range s.neighbors {
 		if n.direct == nil {
 			continue
+		}
+		for key := range n.direct.keys {
+			if owners.owns(n.identity, key.dest.Addr()) {
+				continue
+			}
+			delete(n.direct.keys, key)
+			switch {
+			case s.routes.offers[key][n] != nil:
+				s.routes.offer(n, key, advertisement{metric: MetricInfinity}, 0, now)
+			case s.routes.route(n, key) != nil:
+				s.routes.dropRoute(n, key, s.routes.entries[key], now)
+			default:
+				continue
+			}
+			s.events.Emit("handoff.unbound", n.peer.ID, slog.String("trigger", "allocation"), slog.String("route", describeRoute(key)))
 		}
 		for key := range n.advertised {
 			if _, originated := s.originate[key]; originated && owners.exports(key) {
@@ -57,6 +152,67 @@ func (o *directOwners) exports(key routeKey) bool {
 	return !key.source.IsValid() && key.dest.IsSingleIP() && o.owns(o.local, key.dest.Addr())
 }
 
+func (o *directOwners) inside(prefix netip.Prefix) bool {
+	// Bound the lookup by address width even for a large signed overlay.
+	for bits := prefix.Bits(); bits >= 0; bits-- {
+		if _, ok := o.overlay[netip.PrefixFrom(prefix.Addr(), bits).Masked()]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// RFC 8966 Appendix C permits discarding learned routes. Retractions always
+// reach the acquisition path, including when there is no space for a new key.
+func (s *Speaker) directRefusal(n *neighborState, key routeKey, metric uint16) string {
+	switch {
+	case key.source.IsValid():
+		return "source_specific"
+	case key.dest.Bits() == 0:
+		return "default"
+	case key.dest.IsSingleIP() && metric == 0 && s.owners.owns(n.identity, key.dest.Addr()):
+		// A signed allocation is inside the overlay by construction.
+	case !s.owners.inside(key.dest):
+		if metric == 0 {
+			return "exit"
+		}
+		return "outside"
+	case !key.dest.IsSingleIP():
+		return "covering"
+	case metric != 0:
+		return "third_party"
+	default:
+		return "unbound"
+	}
+	keys := n.direct.keys
+	if _, known := keys[key]; !known && len(keys) == maxDirectRoutes {
+		for k := range keys {
+			if s.routes.route(n, k) == nil && s.routes.offers[k][n] == nil {
+				delete(keys, k)
+			}
+		}
+		if len(keys) == maxDirectRoutes {
+			return "limit"
+		}
+	}
+	keys[key] = struct{}{}
+	return ""
+}
+
+func (s *Speaker) directLimit(peer string, now time.Time) {
+	if s.directLimits == nil {
+		s.directLimits = make(map[string]*spacedLog)
+	}
+	refusals := s.directLimits[peer]
+	if refusals == nil {
+		refusals = &spacedLog{}
+		s.directLimits[peer] = refusals
+	}
+	if count, due := refusals.due(now, refusalLogInterval); due {
+		s.events.Emit("handoff.route.limit", peer, slog.Int("limit", maxDirectRoutes), slog.Int("count", count))
+	}
+}
+
 // HostRouteExcludingHandoff returns the exact ordinary host route the exchange
 // can use without depending on a direct session, even while one is preferred.
 func (s *Speaker) HostRouteExcludingHandoff(addr netip.Addr) (RouteStat, bool) {
@@ -69,4 +225,136 @@ func (s *Speaker) HostRouteExcludingHandoff(addr netip.Addr) (RouteStat, bool) {
 	}
 	sel := entry.selected
 	return RouteStat{Destination: dest, Via: sel.neighbor.peer.ID, RouterID: sel.routerID, Seqno: sel.seqno, Metric: sel.cost}, true
+}
+
+func (s *Speaker) detachDirect(n *neighborState, now time.Time, clock time.Duration) {
+	if n.alive && !n.isAlive(clock) {
+		s.directTimeout(n, now)
+	}
+	path := directPath{n.peer.ID, n.identity.Node()}
+	if _, listed := s.owners.nodes[path.node]; !listed || !n.direct.keep(now) {
+		return
+	}
+	if s.detached == nil {
+		s.detached = make(map[directPath]directHistory)
+	}
+	s.detached[path] = n.direct.directHistory
+}
+
+func (s *Speaker) attachDirect(n *neighborState, now time.Time) {
+	path := directPath{n.peer.ID, n.identity.Node()}
+	history := s.detached[path]
+	delete(s.detached, path)
+	if !history.keep(now) {
+		return
+	}
+	n.direct.directHistory = history
+	if until := history.last.Add(history.duration); now.Before(until) {
+		n.direct.until = until
+	}
+}
+
+// LinkLoss identifies a confirmed local loss on the session's interface.
+type LinkLoss uint8
+
+func (s *Speaker) holdDirect(n *neighborState, now time.Time) {
+	d := n.direct
+	if d.waiting {
+		return
+	}
+	if d.last.IsZero() || now.Sub(d.last) >= directReset {
+		d.duration = directHold
+	} else {
+		d.duration = min(2*d.duration, maxDirectHold)
+	}
+	d.last, d.until = now, now.Add(d.duration)
+	s.handoff.Holddowns++
+	s.events.Emit("handoff.holddown", n.peer.ID, slog.Duration("duration", d.duration))
+}
+
+// A packet can detect a missed Hello hold before the next timer pass.
+func (s *Speaker) directTimeout(n *neighborState, now time.Time) {
+	if d := n.direct; d != nil && !d.timedOut {
+		d.timedOut = true
+		s.holdDirect(n, now)
+	}
+}
+
+func (h *PeerHandle) directLocked() *directLink {
+	if h.speaker.neighbors[h.state.peer.ID] != h.state {
+		return nil
+	}
+	return h.state.direct
+}
+
+// Unselect withdraws this end's direct routes immediately. Further notices
+// before readiness invalidate any echo evidence but share the same hold.
+func (h *PeerHandle) Unselect(loss LinkLoss) {
+	s, n := h.speaker, h.state
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := h.directLocked()
+	if d == nil {
+		return
+	}
+	causes := [...]string{"link_down", "address_removed"}
+	if int(loss) >= len(causes) {
+		return
+	}
+	cause := causes[loss]
+	s.handoff.Signaled[cause]++
+	s.events.Emit("handoff.unselected", n.peer.ID, slog.String("cause", cause))
+	now, clock := s.clock.read()
+	defer s.routes.at(clock)()
+	s.holdDirect(n, now)
+	d.waiting = true
+	d.echoWindow = echoWindow{}
+	s.routes.recomputeNeighbor(n, now)
+	s.wake()
+}
+
+// MarkLinkUp starts a fresh window of queued Hellos for this outage and has no effect outside a signaled wait.
+func (h *PeerHandle) MarkLinkUp() {
+	h.speaker.mu.Lock()
+	defer h.speaker.mu.Unlock()
+	if d := h.directLocked(); d != nil && d.waiting {
+		d.echoWindow = echoWindow{marked: true}
+	}
+}
+
+// Ready records an IKE answer only after MarkLinkUp. The hold must also have ended before selection may use this link.
+// The caller must verify the answer belongs to this handle's session and to a request first sent successfully after its latest mark.
+func (h *PeerHandle) Ready() {
+	s := h.speaker
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d := h.directLocked(); d != nil && d.waiting && d.marked {
+		now, clock := s.clock.read()
+		defer s.routes.at(clock)()
+		s.directReady(h.state, "ike_answer", now)
+		s.routes.recomputeNeighbor(h.state, now)
+		s.wake()
+	}
+}
+
+func (s *Speaker) directReady(n *neighborState, evidence string, now time.Time) {
+	d := n.direct
+	d.waiting = false
+	d.echoWindow = echoWindow{}
+	if !now.Before(d.until) {
+		d.until = time.Time{}
+	}
+	s.events.Emit("handoff.ready", n.peer.ID, slog.String("evidence", evidence))
+}
+
+func (w *echoWindow) queued(at time.Duration) {
+	w.sent[w.next] = at
+	w.next = (w.next + 1) % echoHistory
+}
+
+// A stale echo is indistinguishable from a fresh one only if a fresh Hello carries the same wire timestamp.
+func (w *echoWindow) echoed(stamp, recv uint32, clock time.Duration) bool {
+	return w.marked && validTimestampGap(microDelta(recv, stamp)) && slices.ContainsFunc(w.sent[:], func(sent time.Duration) bool {
+		return sent > 0 && microsAt(sent) == stamp && validTimestampGap(clock-sent)
+	})
 }
