@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-19
+updated: 2026-12-22
 order: 35
 ---
 
@@ -694,7 +694,10 @@ started a CREATE_CHILD_SA exchange. An attempt refused here before its request
 starts waits at the current delay without lengthening it. Only this end's
 installation of a Child SA starts the count again. A replacement the peer
 installs, or a restore, does not restart it, even when an earlier local
-attempt's failure arrives after the replacement.
+attempt's failure arrives after the replacement. The same 2 delays, with a count
+of their own, hold back the next
+[check of a peer's new address](design/protocol-deviations.md#the-check-of-a-new-address)
+after the peer refused one with `TEMPORARY_FAILURE`.
 
 | Key     | Value    | Default | Meaning       |
 | ------- | -------- | ------- | ------------- |
