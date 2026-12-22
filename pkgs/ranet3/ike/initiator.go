@@ -45,6 +45,9 @@ type PeerConfig struct {
 
 	RemoteAddr net.IP
 	RemotePort int // the peer's one port, which IKE and ESP alike use
+	// Pair names the address of this host the session sends from for as long as it lives, and the peer's address and port in place of RemoteAddr and RemotePort
+	// the zero Pair leaves the source of each send to the kernel
+	Pair transport.Pair
 	// Hub is required, and the session's mux is made on it
 	Hub *transport.Hub
 
@@ -874,7 +877,13 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	}
 	// read before IKE_SA_INIT so NAT reads report unknown if the hub count has changed since the handshake began
 	network := cfg.Hub.Network()
-	mux, err := cfg.Hub.NewMux(cfg.RemoteAddr, cfg.RemotePort)
+	var mux *transport.Mux
+	if cfg.Pair == (transport.Pair{}) {
+		mux, err = cfg.Hub.NewMux(cfg.RemoteAddr, cfg.RemotePort)
+	} else {
+		cfg.RemoteAddr, cfg.RemotePort = cfg.Pair.Remote.Addr().AsSlice(), int(cfg.Pair.Remote.Port())
+		mux, err = cfg.Hub.NewMuxFrom(cfg.Pair)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -9,63 +9,71 @@ import (
 	"sync"
 	"testing"
 
+	"ranet3.com/pkgs/ranet3/identity"
+	"ranet3.com/pkgs/ranet3/internal/bubble"
 	"ranet3.com/pkgs/ranet3/internal/packet"
 	"ranet3.com/pkgs/ranet3/transport"
 )
 
-// mesh is two nodes of a mesh and what the far one sent
+// mesh is two nodes of a mesh and what each sent
 type mesh struct {
 	t         testing.TB
 	near, far *transport.OverlayHub
 
-	mu   sync.Mutex
-	sent []crossing
+	mu sync.Mutex
+	// asked holds the messages the near node sent, and sent those of the far one
+	asked, sent []crossing
 }
 
 // crossing is one IKE message in the mesh, whose size counts its IP and UDP headers
 type crossing struct {
 	from, to netip.Addr
 	exchange ExchangeType
-	size     int
+	// answer is set for a response
+	answer bool
+	size   int
 }
 
 // newMesh joins a node that holds the addresses near to one that holds far
 func newMesh(t testing.TB, near, far []netip.Addr) *mesh {
 	t.Helper()
 	m := &mesh{t: t}
-	m.near = transport.NewOverlayHub(transport.Overlay{
-		Own: func(a netip.Addr) bool { return slices.Contains(near, a) },
-		Send: func(_ netip.Addr, raw []byte) error {
-			if !m.far.Deliver(raw) {
-				t.Error("the far node left a packet to its tun")
-			}
-			return nil
-		},
-	})
-	t.Cleanup(func() { _ = m.near.Close() })
-	m.far = transport.NewOverlayHub(transport.Overlay{
-		Own: func(a netip.Addr) bool { return slices.Contains(far, a) },
-		Send: func(_ netip.Addr, raw []byte) error {
-			from, to, version := packet.Addrs(raw)
-			header := map[byte]int{4: 20, 6: 40}[version] + 8 + NonESPMarkerLen
-			m.mu.Lock()
-			m.sent = append(m.sent, crossing{from: from, to: to, exchange: ExchangeType(raw[header+18]), size: len(raw)})
-			m.mu.Unlock()
-			if !m.near.Deliver(raw) {
-				t.Error("the near node left a packet to its tun")
-			}
-			return nil
-		},
-	})
-	t.Cleanup(func() { _ = m.far.Close() })
+	m.near = m.node(near, &m.asked, &m.far)
+	m.far = m.node(far, &m.sent, &m.near)
 	m.far.Listen()
 	return m
 }
 
-// mux opens a mux of the near node that sends from one address to another
+// node is a node that holds own, notes in sent what it sends and hands it to peer
+func (m *mesh) node(own []netip.Addr, sent *[]crossing, peer **transport.OverlayHub) *transport.OverlayHub {
+	hub := transport.NewOverlayHub(transport.Overlay{
+		Own: func(a netip.Addr) bool { return slices.Contains(own, a) },
+		Send: func(_ netip.Addr, raw []byte) error {
+			from, to, version := packet.Addrs(raw)
+			message := raw[map[byte]int{4: 20, 6: 40}[version]+8+NonESPMarkerLen:]
+			c := crossing{from: from, to: to, exchange: ExchangeType(message[18]), answer: message[19]&FlagResponse != 0, size: len(raw)}
+			m.mu.Lock()
+			*sent = append(*sent, c)
+			m.mu.Unlock()
+			if !(*peer).Deliver(raw) {
+				m.t.Errorf("the node at %s left a packet to its tun", to)
+			}
+			return nil
+		},
+	})
+	m.t.Cleanup(func() { _ = hub.Close() })
+	return hub
+}
+
+// pairOf names one address of the near node and one of the far node
+func pairOf(from, to netip.Addr) transport.Pair {
+	return transport.Pair{Local: from, Remote: netip.AddrPortFrom(to, transport.OverlayPort)}
+}
+
+// mux is a mux of the near node from one address to another
 func (m *mesh) mux(from, to netip.Addr) *transport.Mux {
 	m.t.Helper()
-	mux, err := m.near.NewMuxFrom(transport.Pair{Local: from, Remote: netip.AddrPortFrom(to, transport.OverlayPort)})
+	mux, err := m.near.NewMuxFrom(pairOf(from, to))
 	if err != nil {
 		m.t.Fatal(err)
 	}
@@ -87,6 +95,13 @@ func (m *mesh) answered(exchange ExchangeType) []crossing {
 	return of
 }
 
+// peerConfig is that of the near node's dial of h's responder at the far node, from one address to another
+func (m *mesh) peerConfig(h *responderHarness, from, to netip.Addr) PeerConfig {
+	cfg := h.peerConfig()
+	cfg.Hub, cfg.Pair, cfg.RemoteAddr, cfg.RemotePort = m.near.Hub, pairOf(from, to), nil, 0
+	return cfg
+}
+
 // established is a setup of the scripted initiator with a responder at the far node, from one address to another, and the session it led to
 func (m *mesh) established(t *testing.T, from, to netip.Addr, events Recorder) (*scripted, *Session) {
 	t.Helper()
@@ -97,4 +112,38 @@ func (m *mesh) established(t *testing.T, from, to netip.Addr, events Recorder) (
 	}
 	s.authenticate(1, 1)
 	return s, s.accepted(1, 0)
+}
+
+// a dial that names a pair sends each message from the pair's address, where the node holds another too, and to the peer's address and port of the pair alone
+func TestDialKeepsToThePairItNames(t *testing.T) {
+	for _, test := range []struct{ other, near, far, otherFar string }{
+		{"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"},
+		{"2001:db8::1", "2001:db8::2", "2001:db8::3", "2001:db8::4"},
+	} {
+		t.Run(test.near, bubble.Run(func(t *testing.T) {
+			near, far := netip.MustParseAddr(test.near), netip.MustParseAddr(test.far)
+			m := newMesh(t, []netip.Addr{netip.MustParseAddr(test.other), near}, []netip.Addr{far, netip.MustParseAddr(test.otherFar)})
+			client, server := identity.MustParse("testorg/client:2"), identity.MustParse("testorg/server:1")
+			if near.Is6() {
+				client = identity.MustParse("testorg/client:3")
+			}
+			h := newConfiguredResponderHarness(t, map[identity.Identity]Family{server: familyOf(near)}, nil, func(cfg *ResponderConfig) { cfg.Hub = m.far.Hub })
+			cfg := m.peerConfig(h, near, far)
+			cfg.Local = client
+			session, err := InitiateContext(t.Context(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Mux().Close()
+			defer (<-h.sessions).Mux().Close()
+			if session.NAT() != NATNone {
+				t.Errorf("the dial found itself %s, want no NAT", session.NAT())
+			}
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if len(m.asked) != 2 || slices.ContainsFunc(m.asked, func(c crossing) bool { return c.from != near || c.to != far }) {
+				t.Errorf("the dial sent %v, want two messages from %s to %s", m.asked, near, far)
+			}
+		}))
+	}
 }
