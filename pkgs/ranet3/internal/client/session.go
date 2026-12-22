@@ -170,6 +170,7 @@ func (c *Client) inboundEmit(path string, noteTraffic func(), tunnel *tunnel, pe
 	if tunnel.replayWindow == 0 {
 		noteTraffic = func() {}
 	}
+	direct := c.sessions.direct
 	var frames [][]byte
 	var ecn sessionECN
 	return func(results []inboundDecrypted, outer []inboundECN, hold netstack.Hold) {
@@ -198,7 +199,7 @@ func (c *Client) inboundEmit(path string, noteTraffic func(), tunnel *tunnel, pe
 				drops.note(i, &result, errECNDropped)
 				continue
 			}
-			if deliver && !c.speaker.Receive(peer, inner) {
+			if deliver && !c.speaker.Receive(peer, inner) && !direct.deliver(inner) {
 				// a SYN from the peer has its MSS lowered to what this session carries back to it
 				c.Mesh.ClampMSS(inner, mtu)
 				end := netstack.TUNHeadroom + len(inner)
@@ -302,6 +303,10 @@ type sessionSet struct {
 	cut func(*ike.Session)
 	// contact is initialContact in production, the decision both ike configs ask, replaced the same way
 	contact func(*ike.Session, identity.Identity) bool
+
+	// direct makes the sessions over a link with nodes this one reaches through others, and nil makes none
+	// it is set before the first session
+	direct *direct
 
 	// handshakes holds the peer's node of each handshake past its IKE_AUTH decision that adopt has not taken, under mu
 	handshakes map[*ike.Session]identity.Identity
