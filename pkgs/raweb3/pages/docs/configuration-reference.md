@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-19
+updated: 2026-12-22
 order: 35
 ---
 
@@ -301,9 +301,10 @@ handshake reads an ID.
   start when a device called `ranet3` exists. On macOS, `tun` takes only `utun`
   and `utunN`, and the daemon refuses any other name at startup.
 - The device runs at `mtu` less the header of the longest `cap.segment.steer`
-  list or `cap.exit.via` path, whichever is longer. A value that leaves the
-  device under 1280 bytes, or a value over 65470, is refused at load.
-  [Path MTU](path-mtu.md) describes how sessions use it.
+  list or of the [chosen exit path](routing.md#choosing-the-exit), whichever is
+  longer. A value that leaves the device under 1280 bytes with any list or any
+  path of `cap.exit.paths`, a path not chosen among them, or a value over 65470,
+  is refused at load. [Path MTU](path-mtu.md) describes how sessions use it.
 
 ## `dial`
 
@@ -593,18 +594,18 @@ traffic and any traffic the host forwards into the mesh.
 - A prefix of length 0, or with bits set below its length, is refused, and so is
   a `to` that [counts as a default](routing.md#routes-that-count-as-a-default),
   such as `0.0.0.0/1` or `2000::/3`:
-  `config: cap.segment steer to 0.0.0.0/1 counts as a default, which is cap.exit via: write the path there`.
+  `config: cap.segment steer to 0.0.0.0/1 counts as a default, so name the path in cap.exit.paths`.
 - An entry with no `source` and no `cap.segment.source` is refused.
 - The effective outer `source`, from the entry or `cap.segment.source`, must lie
   inside `overlay`. [Segment routing](segment-routing.md) explains why every SID
   refuses a packet from outside it.
 - `via` holds 1 to 16 segments. At the default `link.mtu` of 1400 bytes, a list
-  of more than 4 segments, here or in `cap.exit.via`, leaves the tun under 1280
-  bytes and is refused.
+  of more than 4 segments, here or in `cap.exit.paths`, leaves the tun under
+  1280 bytes and is refused.
 - 2 entries with the same `from` and `to` are refused.
 - A steered packet carries its list inside the tunnel. The tun's MTU is
   `link.mtu` less 40 bytes of outer header, 8 bytes of routing header, and 16
-  bytes per segment of the longest list, `cap.exit.via` among them.
+  bytes per segment of the longest list, the chosen exit path among them.
 - A packet whose first segment has no route is answered Destination Unreachable,
   as [routing](routing.md#transit) gives.
 
@@ -1152,34 +1153,38 @@ on by default, and its block only exempts.
 
 ## `cap.exit`
 
-Exit mode. Writing this block turns it on. The mesh's default of lowest metric,
-or with `via` the path to one exit, becomes this host's default, for its own
-traffic and for what it forwards from the links `forward` names. Linux and
-macOS. macOS takes every key but `forward` and `inbound`, which it refuses, as
-the last items here give. [Routing](routing.md#exit-mode-on-linux) lists the
-rules it adds on Linux,
+Exit mode. The block lets this node choose a mesh exit, and `default` names the
+one it takes: a path to one exit, or the mesh's default of lowest metric. That
+exit becomes this host's default, for its own traffic and for what it forwards
+from the links `forward` names. Without `default` and without a saved choice the
+node chooses none, and its traffic leaves by its own uplink with no kill switch,
+whatever `fallback` says. [Choosing the exit](routing.md#choosing-the-exit) says
+more. Linux and macOS. macOS takes every key but `forward` and `inbound`, which
+it refuses, as the last items here give.
+[Routing](routing.md#exit-mode-on-linux) lists the rules it adds on Linux,
 [the zero-free cover](routing.md#the-zero-free-cover-on-macos) the routes it
-installs on macOS, and [mode 3](routing.md#mode-3-on-linux) what `via` changes,
+installs on macOS, and [mode 3](routing.md#mode-3-on-linux) what a path changes,
 and [sharing a host](coexistence.md#exit-mode-beside-other-programs) what other
 programs' rules do beside them.
 
-| Key        | Value                | Default                         | Meaning                                                                                                                                                                  |
-| ---------- | -------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `forward`  | list of names        | none                            | Links whose forwarded traffic follows the mode as the host's does                                                                                                        |
-| `fallback` | `"uplink"`, `"none"` | `"uplink"`, `"none"` with `via` | Where the host's traffic that no route of the mesh takes leaves, what only a default would carry with `via` while the path is down among it. `"none"` is the kill switch |
-| `via`      | list of addresses    | none                            | The SIDs the host's internet traffic visits, an exit's egress segment last                                                                                               |
-| `inbound`  | list of services     | none                            | Under `"none"`, the services on the uplink's addresses that answer beyond the LAN, on flows opened to them                                                               |
-| `lan`      | list of prefixes     | none                            | Under `"none"`, the parts of connected networks beyond the private and link-local ranges that count as LAN                                                               |
+| Key        | Value                   | Default  | Meaning                                                                                                                                                                             |
+| ---------- | ----------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `forward`  | list of names           | none     | Links whose forwarded traffic follows the mode as the host's does                                                                                                                   |
+| `paths`    | table of lists          | none     | Named paths, each the SIDs the host's internet traffic visits, an exit's egress segment last                                                                                        |
+| `default`  | a path's name, `"auto"` | none     | The exit this node takes: that path, or with `"auto"` the mesh's default of lowest metric                                                                                           |
+| `fallback` | `"uplink"`, `"none"`    | `"none"` | Where the host's traffic that no route of the mesh takes leaves while an exit is chosen, what only a default would carry while a path is down among it. `"none"` is the kill switch |
+| `inbound`  | list of services        | none     | Under `"none"`, the services on the uplink's addresses that answer beyond the LAN, on flows opened to them                                                                          |
+| `lan`      | list of prefixes        | none     | Under `"none"`, the parts of connected networks beyond the private and link-local ranges that count as LAN                                                                          |
 
 - `fallback = "uplink"` sends the host's traffic by its own default wherever the
-  mesh's table holds none. `"none"` writes
-  [the kill switch](routing.md#the-kill-switch-on-linux), whether an exit is
-  live or not. Its section lists the lines that let the host's traffic leave by
-  a link outside the mesh, and gives the rules, the chains it writes, how the
-  kernel takes what each line reads, the switch's reach, and what each stop
-  leaves of it. On macOS the switch is reject routes on `lo0`, as
-  [the kill switch on macOS](routing.md#the-kill-switch-on-macos) gives with its
-  own list.
+  mesh's table holds none. `"none"`, written or not, puts in
+  [the kill switch](routing.md#the-kill-switch-on-linux) once an exit is chosen,
+  whether that exit is live or not. Its section lists the lines that let the
+  host's traffic leave by a link outside the mesh, and gives the rules, the
+  chains it writes, how the kernel takes what each line reads, the switch's
+  reach, and what each stop leaves of it. On macOS the switch is reject routes
+  on `lo0`, as [the kill switch on macOS](routing.md#the-kill-switch-on-macos)
+  gives with its own list.
 - [The kill switch's list](routing.md#the-kill-switch-on-linux) gives the LAN of
   each connected network. `lan` adds a network outside the overlay that the
   list's ranges leave out, such as
@@ -1197,12 +1202,12 @@ programs' rules do beside them.
   overlap or touch are joined, and the order does not matter.
 - A `fallback` other than `"uplink"` or `"none"` is refused:
   `kernel: cap.exit fallback "<value>" is neither "uplink" nor "none"`.
-- `inbound` without `fallback = "none"` is refused:
+- `inbound` beside `fallback = "uplink"` is refused:
   `kernel: cap.exit inbound lists the services that answer beyond the LAN while fallback = "none" refuses the rest, and fallback is not "none": write fallback = "none" or remove inbound`.
 - An `inbound` entry is refused when it is malformed, names port 0 or another
   protocol, runs downward, or is written twice under another spelling, such as
   `kernel: cap.exit inbound "8000-7000/tcp" runs from 8000 down to 7000: write the lower port first`.
-- `lan` without `fallback = "none"` is refused:
+- `lan` beside `fallback = "uplink"` is refused:
   `kernel: cap.exit lan lists the connected networks that count as the LAN while fallback = "none" refuses the rest, and fallback is not "none": write fallback = "none" or remove lan`.
 - A `lan` entry is refused when it is not a prefix, has bits set below its
   length, spells IPv4 as IPv6 or is written twice, as every list of prefixes is,
@@ -1218,20 +1223,22 @@ programs' rules do beside them.
   mode covers, as
   `config: cap.exit is written and overlay is absent, so the mode cannot tell the mesh's addresses from the uplink's: write overlay with the prefixes the mesh numbers its nodes from`.
 - The file is refused on an exit, with the reason it is one:
-  `config: cap.exit sends this node's own traffic out through another exit, and this node is an exit (cap.egress advertises 0.0.0.0/0), whose own traffic and whose egress leave by its own uplink: remove cap.exit, or stop offering the exit`.
+  `config: cap.exit permits this node to use another exit, and this node is an exit (cap.egress advertises 0.0.0.0/0), whose own traffic and whose egress leave by its own uplink: remove cap.exit, or stop offering the exit`.
   The other reasons read
   `cap.route announces <prefix>, which counts as a default` and
   `cap.segment local <sid> delivers to egress`.
   [Exit nodes](exit-nodes.md#an-exits-own-traffic) say why.
-- `via` makes the host's traffic for the internet leave by the one exit whose
-  egress segment it names last, through the waypoints before it, as
-  [mode 3](routing.md#mode-3-on-linux) describes. With `via` an unwritten
-  `fallback` is `"none"`, so the host's traffic stays off the uplink while the
-  path is down, and `inbound` and `lan` apply. Write `fallback = "uplink"` to
-  let it leave by the host's own default then.
+- `paths` holds each path under its name, such as
+  `paths = { east = ["2001:db8:0:6::3"] }`. A path makes the host's traffic for
+  the internet leave by the one exit whose egress segment it names last, through
+  the waypoints before it, as [mode 3](routing.md#mode-3-on-linux) describes.
+  [Choosing the exit](routing.md#choosing-the-exit) gives the names a path can
+  take.
+- `default` names a path of `paths`, or is `"auto"`. A name `paths` does not
+  hold is refused: `cap.exit: default "east": undefined path`.
 - The path is up only while this node reaches each segment of another node
   through the segment's own `/128`. An exit announces its egress segment's
-  `/128` while it is ready. The node of a waypoint's `End` that `via` names
+  `/128` while it is ready. The node of a waypoint's `End` that a path names
   announces that `/128` only where its [`cap.route`](#caproute) lists it, so
   list it there. The load cannot check this, since it does not know which node
   serves a segment.
@@ -1239,12 +1246,14 @@ programs' rules do beside them.
   IPv6 address of `cap.table` inside `overlay`. The exit's `allow` holds that
   source and every inner source the host sends, its overlay addresses and any
   LAN behind it, as [`cap.segment.local`](#capsegmentlocal) gives.
-- `via` is refused with more than 16 segments, a segment written twice, an
-  address that cannot be a SID, an IPv4 one or one [transit](routing.md#transit)
-  lists as one no router forwards, a first or last segment of this node's own
-  `cap.segment.local`, an `overlay` holding no IPv6 prefix, and with no outer
-  source or one outside the overlay, as
-  `config: cap.exit via is written and neither cap.segment source nor an IPv6 cap.table address inside overlay gives the path an outer source: write cap.segment source`.
+- Every path is checked, whichever is chosen. One is refused when it is empty,
+  with more than 16 segments, a segment written twice, an address that cannot be
+  a SID, an IPv4 one or one [transit](routing.md#transit) lists as one no router
+  forwards, a first or last segment of this node's own `cap.segment.local`, a
+  waypoint of its own that is no `End`, an `overlay` holding no IPv6 prefix, a
+  `link.mtu` too small for it, and with no outer source or one outside the
+  overlay, as
+  `cap.exit.paths["east"]: exit path needs cap.segment source or an IPv6 cap.table address inside overlay`.
   The loader cannot check that the last segment is an `End.DT46` and the others
   `End`, since it knows no other node's SIDs, as
   [segment routing](segment-routing.md#steering) says.
@@ -1266,9 +1275,9 @@ programs' rules do beside them.
   what a Mac that forwards under the mode is told.
 - Android and iOS refuse the block at startup and on a reload:
   `kernel: cap.exit is refused on <platform>, where this build has no exit mode: remove cap.exit, and this host keeps its own default`.
-  `fallback = "none"`, and `via` with `fallback` unwritten, which is `"none"`
-  then, are refused ahead of it, since no filter there keeps the host's traffic
-  off the uplink.
+  `fallback = "none"` and an unwritten `fallback`, which is `"none"` too, are
+  refused ahead of it, since no filter there keeps the host's traffic off the
+  uplink.
 
 ## Daemon flags
 

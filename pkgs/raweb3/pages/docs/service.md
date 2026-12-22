@@ -264,6 +264,8 @@ start without replacing its bytes.
 [Trust document and keys](trust.md#signed-documents-and-running-nodes) describes
 the selection, and [trust order](trust.md#order-and-refusals) the refusals.
 
+It holds `exit` where an [exit choice](routing.md#choosing-the-exit) is saved.
+
 It also holds `babel.json`, which keeps the node's Babel router id through
 restarts, crashes and reboots. A restarted node is then the speaker it was to
 the rest of the mesh, and its routes carry a seqno past every one it sent
