@@ -215,6 +215,10 @@ const (
 	// N_SEEN_ADDRESS is a status type of the private range in the IANA registry of IKEv2 Notify Message Status Types, 40960 to 65535, away from the range's start where other implementations number theirs
 	// only a peer whose IKE_AUTH carried peerAddressVendor is asked with it, and its meaning is read from such a peer alone
 	N_SEEN_ADDRESS NotifyType = 49152
+	// N_LINK_QUESTION and N_LINK_ANSWER are the question of a link exchange and its answer, beside N_SEEN_ADDRESS in that range
+	// only a peer whose IKE_AUTH carried linkAddressVendor is asked, and the types mean this between two such ends alone
+	N_LINK_QUESTION NotifyType = 49153
+	N_LINK_ANSWER   NotifyType = 49154
 )
 
 // HashIdentity is RFC 8420's hash algorithm ID for the SIGNATURE_HASH_ALGORITHMS
