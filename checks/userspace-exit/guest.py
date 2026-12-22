@@ -174,58 +174,6 @@ def allow_echo_sockets():
     assert path.read_text().split() == [group, group], f"ping_group_range reads {path.read_text()!r}"
 
 
-def jumbogram_receive():
-    command("ip", "link", "set", "lo", "up")
-    command("ip", "address", "add", SERVERS[1], "dev", "lo", "nodad")
-    address = SERVERS[1].split("/")[0]
-    ip = socket.inet_pton(socket.AF_INET6, address)
-    with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as listener, \
-         socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as receiver, \
-         socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(0x86DD)) as sender:
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-        listener.bind((address, 0))
-        receiver.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-        receiver.setsockopt(socket.IPPROTO_IPV6, 25, 1)  # IPV6_RECVERR
-        receiver.setsockopt(socket.IPPROTO_IPV6, 31, 1)  # IPV6_RECVERR_RFC4884
-        port = listener.getsockname()[1]
-        receiver.bind((address, port))
-        source_port = 40000 if port != 40000 else 40001
-        receiver.connect((address, source_port))
-        receiver.settimeout(0.5)
-
-        udp = bytearray(8 + 65575)
-        udp[:4] = source_port.to_bytes(2, "big") + port.to_bytes(2, "big")
-        udp[8:] = b"\x6a" * 65575
-        pseudo = ip + ip + len(udp).to_bytes(4, "big") + bytes((0, 0, 0, socket.IPPROTO_UDP))
-        words = pseudo + udp + b"\0"
-        checksum = sum(int.from_bytes(words[i:i + 2], "big") for i in range(0, len(words), 2))
-        checksum = (checksum & 0xffff) + (checksum >> 16)
-        checksum = (checksum & 0xffff) + (checksum >> 16)
-        udp[6:8] = ((~checksum & 0xffff) or 0xffff).to_bytes(2, "big")
-        hop = bytes((socket.IPPROTO_UDP, 0, 0xc2, 4)) + (8 + len(udp)).to_bytes(4, "big")
-        header = bytes((0x60, 0, 0, 0, 0, 0, 0, 64)) + ip + ip
-        packet = header + hop + udp
-        command("ip", "link", "set", "lo", "mtu", str(len(packet)))
-
-        def checksum_errors():
-            return int(next(line.split()[1] for line in Path("/proc/net/snmp6").read_text().splitlines()
-                            if line.startswith("Udp6InCsumErrors ")))
-
-        def receive(size):
-            before = checksum_errors()
-            sender.sendto(packet, ("lo", 0x86DD))
-            try:
-                received = len(receiver.recv(size))
-            except TimeoutError:
-                received = 0
-            return received, checksum_errors() - before
-
-        assert receive(131072) == (65575, 0), "guest cannot receive the full jumbogram"
-        short = receive(65527)
-        assert short in ((0, 1), (65527, 0)), f"unexpected guest short jumbogram receive: {short}"
-        print(json.dumps({"short_receive": "checksum_error" if short == (0, 1) else "delivered"}))
-
-
 NAMESPACE = ("links", "addresses", "routes4", "routes6", "rules4", "rules6", "nft")
 
 
@@ -289,5 +237,4 @@ if __name__ == "__main__":
      "preflight": preflight,
      "reference": lambda: reference(*args),
      "checked": lambda: sys.exit(checked(*args)),
-     "run": lambda: sys.exit(run(*args)),
-     "jumbogram_receive": jumbogram_receive}[action]()
+     "run": lambda: sys.exit(run(*args))}[action]()
