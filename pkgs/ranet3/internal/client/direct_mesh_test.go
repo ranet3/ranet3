@@ -67,9 +67,9 @@ type fakeHandle struct {
 	heard bool
 	marks int
 	hello time.Duration
-	// down is whether the routes are out of use, and downs how often they went
-	down  bool
-	downs int
+	// down is whether the routes are out of use, and losses each reason the handle was given, one after Close included
+	down   bool
+	losses []babel.LinkLoss
 }
 
 func (s *fakeSpeaker) HostRouteExcludingHandoff(addr netip.Addr) (babel.RouteStat, bool) {
@@ -96,7 +96,7 @@ func (s *fakeSpeaker) AddDirectPeer(peer *netstack.Peer, remote identity.Identit
 func (h *fakeHandle) Close() {
 	h.speaker.mu.Lock()
 	defer h.speaker.mu.Unlock()
-	h.closed = true
+	h.closed, h.down = true, true
 	if h.speaker.direct[h.peer.ID] == h {
 		delete(h.speaker.direct, h.peer.ID)
 	}
@@ -119,14 +119,14 @@ func (h *fakeHandle) MarkLinkUp() {
 	h.speaker.mu.Lock()
 	defer h.speaker.mu.Unlock()
 	h.marks++
-	h.down = false
+	h.down = h.closed
 }
 
-func (h *fakeHandle) Unselect() {
+func (h *fakeHandle) Unselect(loss babel.LinkLoss) {
 	h.speaker.mu.Lock()
 	defer h.speaker.mu.Unlock()
 	h.down = true
-	h.downs++
+	h.losses = append(h.losses, loss)
 }
 
 func (s *fakeSpeaker) SetDirectOwners(_ identity.Identity, x *trustdoc.Index) {
