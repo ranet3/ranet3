@@ -4,7 +4,7 @@
 title: "Reloading"
 description: "What a reload applies, how it can drop sessions, and what needs a restart."
 created: 2026-09-12
-updated: 2026-12-21
+updated: 2026-12-22
 order: 70
 ---
 
@@ -78,7 +78,7 @@ border readback failure, see
 | `cap.segment` and every key under it                           | applied                                  | Refused when it adds the first egress segment or removes the last.                                                                                                                                                                                                                                                                                                                                                                                     |
 | `cap.crypto.ike`, `cap.crypto.esp` and every key under them    | applied                                  | To each exchange after it. An SA holding a transform they leave out is rekeyed or replaced, as [`cap.crypto`](#capcrypto) says. A required `pq.kex` policy admits only the listed hybrids, and a required `pq.sig` policy only sessions whose AUTH payloads are of listed ML-DSA sets.                                                                                                                                                                 |
 | `cap.crypto.replay`, `cap.crypto.rekey` and every key under it | refused when its effective value changes |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `cap.egress`, written, removed, or any key under it            | refused when its effective value changes | A new order of `advertise` or `translate`, a class of `auto` from `0.0.0.0/0` or `::/0`, and `share` or `sweep` written as its default are no change.                                                                                                                                                                                                                                                                                                  |
+| `cap.egress`, written, removed, or any key under it            | refused when its effective value changes | A new order of `advertise`, `translate` or `return.to`, a class of `auto` from `0.0.0.0/0` or `::/0`, and `share` or `sweep` written as its default are no change.                                                                                                                                                                                                                                                                                     |
 | `overlay`, written or removed                                  | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `overlay`, changed                                             | applied                                  | [The filter](antispoof.md#reloads) takes it in place, and the forwarding decision answers by the new overlay at once, every route judged again for whether it counts as a default. With `cap.table`, the reconciler's pass moves its rules at 5110 and its holds of the overlay, and the filter takes [up to 2 requests around the table's hand-over](#an-overlay-that-moves-under-captable). A new order is no change.                                |
 | `cap.antispoof` and every key under it                         | applied                                  | [The antispoof filter](antispoof.md#reloads) takes it in place.                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -860,19 +860,16 @@ warning and the `exit.forwarding` event
 
 The daemon reads this node's global unicast and private mesh addresses of each
 family `cap.egress` translates once at startup, among the host prefixes
-`cap.route` announces and those `cap.table` assigns. Under `return`, the In
-direction translates to one of them where the class from `0.0.0.0/0` or `::/0`
-names no address. This node's own traffic from each leaves under that address's
-class. A reload that moves one is refused with
+`cap.route` announces and those `cap.table` assigns. The In direction translates
+to one of them where
+[`cap.egress.return`](configuration-reference.md#capegressreturn) settles on it.
+This node's own traffic from each leaves under that address's class. A reload
+that moves one is refused with
 `config: cap.route or cap.table moved a mesh address cap.egress translates under, restart to apply`.
-With `cap.egress.return` set, a reload that leaves none or more than 1 to pick
-from, in a family whose class from `0.0.0.0/0` or `::/0` names no address, is
-refused as a startup would be, and the refusal asks for the address as the `to`
-of that class in `cap.egress translate`, or, where that class is `none`, for
-exactly 1 mesh address through `cap.route` and `cap.table`. A reload that moves
-only other addresses is applied: one of a family the node does not translate, a
-link-local one, or one assigned under a prefix shorter than a host prefix,
-`203.0.113.7/24` for instance.
+One that leaves `cap.egress.return` no address to settle on is refused as a
+startup would be. A reload that moves only other addresses is applied: one of a
+family the node does not translate, a link-local one, or one assigned under a
+prefix shorter than a host prefix, `203.0.113.7/24` for instance.
 
 The rekey and replay settings are captured by a session when it is created.
 Applying them to new sessions alone would run 2 policies at once, so a change to
