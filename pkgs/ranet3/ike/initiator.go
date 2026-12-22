@@ -70,6 +70,9 @@ type PeerConfig struct {
 	// nil leaves such a send lost, as any other that fails at this host
 	SourceHeld func() bool
 
+	// Tag makes the dial one of an attempt on the link: its IKE_SA_INIT is tagged, and it takes no answer without a tag of the same key
+	Tag *TagKey
+
 	// LinkExchange makes the session one that asks the peer for a link address with AskLink and does nothing else
 	LinkExchange bool
 
@@ -311,6 +314,8 @@ type Session struct {
 	announced bool
 	// link is set for a link exchange, before its IKE_AUTH
 	link *linkExchange
+	// attempt is the tag of the request that opened a handshake on the link, and nil once endsAttempt let the answer with this end's AUTH go
+	attempt *requestTag
 	// dialed is whether this end dialed the session, whatever end of its IKE SA a rekey made it since, written before the session is handed out
 	dialed bool
 	// seenMu guards nat and natGen, the hub's count when the handshake began or the question first went out
@@ -988,10 +993,18 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 
 		m := &Message{Header: hdr, Payloads: payloads}
 		req = m.Encode()
+		if cfg.Tag != nil {
+			req = cfg.Tag.tagged(req, nil)
+		}
 
-		haveCookie, haveGroup := cookieForGroup, groupRetried
+		// RFC 7296 section 2.6 wants "all other payloads unchanged" beside a cookie, which a tag over the whole message cannot be, so a tagged dial takes none
+		haveCookie, haveGroup := cookieForGroup || cfg.Tag != nil, groupRetried
 		refused := false
 		respRaw, respFrom, err = sendRecv(mux, cfg.Budget, req, func(raw []byte) bool {
+			// IKE_AUTH tells this end's identity, so an answer the attempt's peer did not make for this request leads nowhere
+			if cfg.Tag != nil && cfg.Tag.read(raw, cfg.Tag.macIn(req)) != transport.TagValid {
+				return false
+			}
 			m, err := DecodeMessage(raw)
 			if err != nil {
 				return false

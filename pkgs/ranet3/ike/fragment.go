@@ -402,7 +402,11 @@ func (s *Session) sendTo(datagrams [][]byte, endpoint transport.Endpoint) error 
 }
 
 func (s *Session) to(endpoint transport.Endpoint) func([]byte) error {
-	return func(datagram []byte) error { return s.mux.SendIKETo(datagram, endpoint) }
+	return func(datagram []byte) error { return s.sendIKETo(datagram, endpoint) }
+}
+
+func (s *Session) sendIKETo(datagram []byte, endpoint transport.Endpoint) error {
+	return s.attempt.send(func() error { return s.mux.SendIKETo(datagram, endpoint) })
 }
 
 // sendEach sends every datagram whatever fails, since each fragment the peer gets is one it keeps
