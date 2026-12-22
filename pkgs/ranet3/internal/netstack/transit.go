@@ -33,7 +33,7 @@ const (
 	transitNoRoute
 	// transitHeld counts packets inside a prefix held unreachable, RFC 8966 section 3.5.4
 	transitHeld
-	// transitRefused counts packets for another node while cap.transit is off
+	// transitRefused counts packets for another node while cap.transit is off, or that came over a direct session
 	transitRefused
 	// transitInvalid counts a frame holding no whole IP packet, a read off the tun that is not exactly one, an IPv4 header failing RFC 1812 section 5.2.2's checks, IPv4 options RFC 791 cannot read
 	// and a read off the tun whose extension headers srv6.WalkEdge cannot finish, or the header of whose carried packet cannot be read
@@ -106,7 +106,8 @@ type transitState struct {
 }
 
 // SetTransit sets whether this node forwards packets between sessions, cap.transit
-// with it off a packet for another node is answered administratively prohibited, but for one an End.DT46 of this node delivers to the mesh
+// with it off a packet for another node is answered administratively prohibited, but for one an End.DT46 of this node delivers to the mesh, which goes on
+// and one that came over a direct session, which on or off is dropped with no answer
 func (m *Mesh) SetTransit(on bool) { m.transitOn.Store(on) }
 
 // SetOverlay sets the overlay as written, the mesh's own address space, nil for none
@@ -328,7 +329,7 @@ func (m *Mesh) ownOverlaySource(src, dst netip.Addr) bool {
 }
 
 // decide runs the forwarding decision over frames, in the order they came, each a packet a session delivered that no segment of this node took or an inner packet an End.DT46 delivering to the mesh took out of its outer header
-// granted marks the inner packets, which go on whatever cap.transit says, nil where there are none
+// granted marks the inner packets, which go on whatever cap.transit says and over whichever session they came, nil where there are none
 // from is the peer of the session they came through, nil for frames of no session, and hold covers their storage as DeliverInboundBatch's does
 // it returns the frames for the tun in the order they came, filtered in place, and hands egress the ones through a prefix cap.egress advertises that counts as a default
 // the frame, mapped-source, group and martian checks run first, then the table, RFC 1812 section 5.2.2's header check and the checks past it, for IPv6 as for IPv4
@@ -337,6 +338,9 @@ func (m *Mesh) ownOverlaySource(src, dst netip.Addr) bool {
 func (m *Mesh) decide(frames [][]byte, granted []bool, from *Peer, hold Hold) [][]byte {
 	trace := m.tracer.Load()
 	transit := m.transitOn.Load()
+	// while two nodes disagree on where an address is, one sends its packets over their direct session and the other's route leads back, so relaying them would have them circle
+	// each inner packet has used up a segment of the list its sender wrote, so those cannot
+	direct := from != nil && from.direct
 	var tally transitTally
 	var egressed [][]byte
 	defer func() {
@@ -491,9 +495,14 @@ func (m *Mesh) decide(frames [][]byte, granted []bool, from *Peer, hold Hold) []
 			}
 			continue
 		}
-		if !transit && (granted == nil || !granted[i]) {
+		if (direct || !transit) && (granted == nil || !granted[i]) {
 			m.dropTransit(&tally, transitRefused, src, dst)
-			if trace != nil {
+			if direct {
+				// a new connection can outlive the loss until the nodes agree, where an error can end it at once
+				if trace != nil {
+					trace.session(from, TraceDrop, transitRefused, raw)
+				}
+			} else if trace != nil {
 				trace.answered(m, from, transitRefused, answerProhibited, 0, raw, version)
 			} else {
 				m.answer(raw, version, answerProhibited, 0)

@@ -26,6 +26,8 @@ type Peer struct {
 	transmitBatchFn func(sealed [][]byte) error
 	// mtu is the largest inner packet the session carries, DefaultMTU until whoever builds the peer sets it
 	mtu atomic.Int64
+	// direct is whether the peer's session is a direct one, by SetDirect
+	direct bool
 	// sent is set once the sender hands the transport a data packet, and TakeSent clears it
 	sent atomic.Bool
 	// payload is set right after sent, and TakePayload clears it, so a reader of one takes nothing from the reader of the other
@@ -119,6 +121,10 @@ func (p *Peer) SetMTU(mtu int) { p.mtu.Store(int64(mtu)) }
 // MTU is the largest inner packet the peer's session carries
 // the mesh answers a packet past it, cuts it into fragments or drops it, rather than send it
 func (p *Peer) MTU() int { return int(p.mtu.Load()) }
+
+// SetDirect makes the peer's session a direct one, so the mesh relays nothing that came over it
+// its caller hands the mesh no packet of that session before
+func (p *Peer) SetDirect() { p.direct = true }
 
 // JoinsReads says whether the packets of the transmit under way may share messages over the reads they came from, which those of every second wakeTurn of a wake do not
 // only transmitBatchFn may ask, on the sender's goroutine, which alone writes the answer

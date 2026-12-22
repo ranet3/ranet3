@@ -48,6 +48,7 @@ func (m *Mesh) ExplainSegment(src, dst netip.Addr) (srv6.Admission, Explanation,
 // Explain names decide's action on raw, one packet a session delivers that no SID of this node takes
 // it calls decide's checks in decide's order, on the table, the overlay, cap.transit and the readiness as they are now
 // and spends no ICMP token, moves no counter, takes no forward batch, writes nothing and leaves raw as it is
+// it takes raw as one of a session that is no direct one, since decide relays nothing that came over a direct one
 // a packet to a SID of this node from a non-mapped source meets ExplainSegment's segment instead, so raw is never the inner packet an End.DT46 grants transit to, and a forward here needs cap.transit
 func (m *Mesh) Explain(raw []byte) Explanation {
 	var e Explanation
