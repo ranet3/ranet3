@@ -41,7 +41,6 @@ exclude = [
   "checks.aarch64-linux.netlink-egress",
   "checks.aarch64-linux.netlink-kill-switch",
   "checks.aarch64-linux.netlink-rest",
-  "checks.aarch64-linux.netlink-whole",
   "checks.aarch64-linux.start-bound",
   "checks.aarch64-linux.start-bound-teardown",
   "checks.aarch64-linux.walkthrough",

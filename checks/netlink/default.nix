@@ -421,16 +421,3 @@ let
     };
 in
 lib.mapAttrs part parts
-// {
-  whole = import ./whole.nix {
-    inherit
-      lib
-      iproute2
-      nftables
-      ranet3
-      testers
-      wireguard
-      writableTmpDirAsHomeHook
-      ;
-  };
-}
