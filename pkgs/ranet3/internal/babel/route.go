@@ -784,6 +784,9 @@ func (r *routeInfo) advertised() advertisement {
 // metric, strictly monotonic because linkCost is at least 1.
 // clock is the hold-clock reading linkCost judges the link at.
 func (r *routeInfo) cost(n *neighborState, clock time.Duration, cost CostParams) uint16 {
+	if d := n.direct; d != nil && (d.waiting || !d.until.IsZero()) {
+		return MetricInfinity
+	}
 	return saturatingAdd(n.linkCost(clock, cost), r.rxMetric)
 }
 
@@ -874,6 +877,14 @@ func (rt *routeTable) route(n *neighborState, key routeKey) *routeInfo {
 // node whose neighbors all offer the whole table, under the speaker's lock that
 // every session's receive path takes for each babel packet it delivers.
 func (rt *routeTable) recomputeNeighbor(n *neighborState, now time.Time) {
+	if n.direct != nil {
+		for key := range n.direct.keys {
+			if entry := rt.entries[key]; entry != nil && entry.routes[n] != nil {
+				rt.selectRoute(key, entry, now)
+			}
+		}
+		return
+	}
 	for key, entry := range rt.entries {
 		if route, ok := entry.routes[n]; ok && !rt.keepsSelection(key, entry, n, route, now) {
 			rt.selectRoute(key, entry, now)

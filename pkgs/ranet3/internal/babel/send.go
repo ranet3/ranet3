@@ -271,14 +271,21 @@ func coalesce(actions []sendAction) []sendAction {
 // order, or reports nil when the peer refuses it: its control budget has no
 // room, its SA no sequence range, or it is closing.
 func (s *Speaker) reserveTo(n *neighborState, destination netip.Addr, tlvs []RawTLV) *netstack.Place {
-	// Timestamp as the packet takes its place in the queue, rather than when
-	// the timer collected actions for potentially many peers.
+	// Stage all Hellos together so a refused reservation cannot evict an earlier timestamp.
+	var echoes echoWindow
+	if n.direct != nil && n.direct.marked {
+		echoes = n.direct.echoWindow
+	}
 	for i, tlv := range tlvs {
 		if tlv.Type == TLVHello {
 			h, err := DecodeHello(tlv.Body)
 			if err == nil {
-				h.TxTS, h.HasTS = nowMicros(), true
+				at := neighborHoldNow()
+				h.TxTS, h.HasTS = microsAt(at), true
 				tlvs[i] = EncodeHello(h)
+				if echoes.marked {
+					echoes.queued(at)
+				}
 			}
 		}
 	}
@@ -292,6 +299,9 @@ func (s *Speaker) reserveTo(n *neighborState, destination netip.Addr, tlvs []Raw
 		s.log.say(slog.LevelWarn, "babel send failed", "peer", n.peer.ID, "err", err)
 		return nil
 	default:
+		if echoes.marked {
+			n.direct.echoWindow = echoes
+		}
 		s.log.say(slog.LevelDebug, "babel queued packet", "peer", n.peer.ID, "tlvs", len(tlvs), "bytes", len(pkt))
 		return reserved
 	}
