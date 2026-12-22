@@ -14,7 +14,7 @@ import (
 // a packet that does not decode leaves n as it was, its address too
 // RFC 8966 section 4.2 has one with a wrong magic or version silently ignored, and one whose header or body runs past the packet's end, or with a TLV that runs past the body's end, cannot be framed
 // the caller reports the nonces once s.mu is released
-// recvTS is the packet's RFC 9616 receive timestamp, which nowMicros read as the packet came off the network stack
+// recvTS is the packet's RFC 9616 receive timestamp, taken from the hold clock before the speaker lock
 // the hold clock is read once for the whole packet: receive has set the reading it took with now, and holdClock reads one otherwise
 func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byte, now time.Time, recvTS uint32) (actions []sendAction, acked []uint16) {
 	clock := s.routes.holdClock()
@@ -23,6 +23,10 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 	if err != nil {
 		s.malformedLocked(src, err, now)
 		return nil, nil
+	}
+	expired := n.direct != nil && !n.direct.timedOut && n.alive && !n.isAlive(clock)
+	if expired {
+		s.directTimeout(n, now)
 	}
 	n.addr = src
 	var helloTxTS uint32
@@ -45,7 +49,7 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 	// babel packet here is sent from an IPv6 link-local address, which is the
 	// next hop an IPv6 prefix falls back to.
 	var haveIPv4NextHop bool
-	linkChanged, cameUp := false, false
+	linkChanged, cameUp := expired, false
 	// sample is the packet's last valid round trip once its IHU is read. A Hello
 	// behind it that drops the measurement from before starts the next from it,
 	// so the order of the two decides nothing. A packet carries one IHU for a
@@ -147,6 +151,9 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 				// refuses the identical rule on the Update TLV.
 				continue
 			}
+			if n.direct != nil && ihu.HasTS && n.direct.echoed(ihu.OriginTS, recvTS, clock) {
+				s.directReady(n, "babel_echo", now)
+			}
 			n.reportedCost, n.haveReportedCost = ihu.RxCost, true
 			n.ihuExpiry = now.Add(deadTimeout(time.Duration(ihu.Interval) * 10 * time.Millisecond))
 			n.ihuHoldExpiry = clock + deadTimeout(time.Duration(ihu.Interval)*10*time.Millisecond)
@@ -234,6 +241,16 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 				continue
 			}
 			key := routeKey{source: u.SourcePrefix, dest: dest}
+			if n.direct != nil && u.Metric != MetricInfinity && haveRouterID && routerID != s.routerID {
+				if reason := s.directRefusal(n, key, u.Metric); reason != "" {
+					s.handoff.RoutesRefused[reason]++
+					if reason == "limit" {
+						s.directLimit(n.peer.ID, now)
+					}
+					// A refused replacement withdraws the previous claim.
+					u.Metric = MetricInfinity
+				}
+			}
 			// RFC 8966 Appendix E has a stub that "always prefers the direct
 			// route to a directly attached prefix to a route learnt over the
 			// Babel protocol, even when the prefixes are the same", and this
@@ -296,6 +313,9 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 			tlvs: []RawTLV{EncodeRouteRequest(RouteRequest{AE: AEWildcard})}})
 	}
 	if linkChanged {
+		if n.direct != nil && n.isAlive(clock) {
+			n.direct.timedOut = false
+		}
 		s.routes.recomputeNeighbor(n, now)
 	}
 	// Requests are a direct consequence of what this packet said, so they leave
@@ -343,9 +363,7 @@ func (s *Speaker) routeReply(n *neighborState, request RouteRequest, now time.Ti
 	return []sendAction{{neighbor: n, dest: n.destination(), priority: priorityRequest, tlvs: tlvs, rollback: rollback}}
 }
 
-// seqnoReply implements RFC 8966 section 3.8.1.2: satisfy the request from a
-// locally originated prefix or from the selected route, and otherwise forward
-// it one hop along a route toward the origin.
+// Direct peers may request seqnos only for locally originated hosts that the current allocation permits us to export.
 func (s *Speaker) seqnoReply(n *neighborState, request SeqnoRequest, now time.Time) []sendAction {
 	key := routeKey{source: request.SourcePrefix, dest: request.Prefix}
 	_, local := s.originate[key]
