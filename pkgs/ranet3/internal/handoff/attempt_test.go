@@ -18,6 +18,9 @@ var (
 	emptyHost  = Host{Overlay: testOverlay}
 )
 
+// signedAddresses is the two single addresses of a node in the overlay
+var signedAddresses = []netip.Addr{netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("2001:db8::2")}
+
 // dial has a proved at now and gives it a pair
 func dial(t *testing.T, table *Table, a *Attempt, now time.Duration) {
 	t.Helper()
@@ -316,7 +319,7 @@ func TestWaitAfterRefusal(t *testing.T) {
 	begin(t, table, higher, 248*time.Second)
 }
 
-func TestNetworkChangeAsksPastTheDelay(t *testing.T) {
+func TestNetworkChangeAsksRegardlessOfTheDelay(t *testing.T) {
 	const demanded = 30 * time.Second
 	for _, tc := range []struct {
 		name string
@@ -733,8 +736,8 @@ func TestFullTableAsksTooEarly(t *testing.T) {
 		// waiting is how many refusals the other end has
 		waiting     int
 		asked, busy []int
-		// turn is that of the second attempt
-		turn int
+		// second is which of the two addresses the second attempt goes to
+		second int
 	}{
 		{"one Busy", 31, []int{60, 122, 184, 308, 556, 1052, 2044, 3244}, []int{60}, 0},
 		{"one failure", 32, []int{60, 122, 246, 494, 990, 1982, 3182}, nil, 1},
@@ -746,7 +749,8 @@ func TestFullTableAsksTooEarly(t *testing.T) {
 				a, _ := other.Admit(numbered(n), true, 59*time.Second)
 				waiting = append(waiting, a)
 			}
-			var asked, busy, turns []int
+			var asked, busy []int
+			var picked []netip.Addr
 			for now := time.Minute; now < 62*time.Minute; now += time.Second {
 				if now == 62*time.Second {
 					finish()
@@ -759,7 +763,7 @@ func TestFullTableAsksTooEarly(t *testing.T) {
 				if a == nil {
 					continue
 				}
-				asked, turns = append(asked, int(now/time.Second)), append(turns, a.Turn)
+				asked, picked = append(asked, int(now/time.Second)), append(picked, full.Pick(a, signedAddresses))
 				if arrived, _ := other.Admit(higher, false, now); arrived != nil {
 					full.List(a, officeHost, now)
 					if arrived.Answer == Busy {
@@ -770,8 +774,8 @@ func TestFullTableAsksTooEarly(t *testing.T) {
 				}
 				fail(full, a, now)
 			}
-			if !slices.Equal(asked, tc.asked) || !slices.Equal(busy, tc.busy) || turns[1] != tc.turn {
-				t.Fatalf("this end asks at %v with turns %v and is refused at %v, want %v and %v", asked, turns, busy, tc.asked, tc.busy)
+			if !slices.Equal(asked, tc.asked) || !slices.Equal(busy, tc.busy) || picked[1] != signedAddresses[tc.second] {
+				t.Fatalf("this end asks at %v, goes to %v and is refused at %v, want %v and %v", asked, picked, busy, tc.asked, tc.busy)
 			}
 		})
 	}
@@ -919,7 +923,8 @@ func TestEveryCallTakesTheNode(t *testing.T) {
 	}
 }
 
-func TestTurnCountsFailures(t *testing.T) {
+// the failure of an attempt moves this end on to another address of the node, and no other end of one does
+func TestFailureMovesOnToAnotherAddress(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// do ends a, which this end began at 0
@@ -953,11 +958,56 @@ func TestTurnCountsFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			table := NewTable(lower)
 			a := begin(t, table, higher, 0)
+			first := table.Pick(a, signedAddresses)
 			tc.do(t, table, a)
 			table.Release(a)
+			// one the other end began says nothing of an address
 			fail(table, answer(t, table, higher, time.Hour), time.Hour)
-			if next := begin(t, table, higher, 2*time.Hour); a.Turn != 0 || next.Turn != tc.want {
-				t.Fatalf("the attempts have turn %d and %d, want 0 and %d", a.Turn, next.Turn, tc.want)
+			if next := table.Pick(begin(t, table, higher, 2*time.Hour), signedAddresses); first != signedAddresses[0] || next != signedAddresses[tc.want] {
+				t.Fatalf("the attempts go to %s and %s, want %s and %s", first, next, signedAddresses[0], signedAddresses[tc.want])
+			}
+		})
+	}
+}
+
+// an address that failed waits for each other one, whatever the traffic goes to by then, for as long as there is a route to it and until it led to a session
+func TestAddressThatFailedComesLast(t *testing.T) {
+	a, b, c := netip.MustParseAddr("2001:db8::a"), netip.MustParseAddr("2001:db8::b"), netip.MustParseAddr("2001:db8::c")
+	every := []netip.Addr{a, b, c}
+	type step struct {
+		demanded netip.Addr
+		routed   []netip.Addr
+		picked   netip.Addr
+		// works is whether it leads to a session that carries payload
+		works bool
+	}
+	for name, steps := range map[string][]step{
+		"the same traffic":           {{a, every, a, false}, {a, every, b, false}, {a, every, c, false}, {a, every, a, false}, {a, every, b, false}},
+		"traffic to the second one":  {{b, every, b, false}, {b, every, a, false}},
+		"traffic that changes":       {{a, every, a, false}, {b, every, b, false}, {a, every, c, false}, {b, every, a, false}, {a, every, b, false}},
+		"traffic between two":        {{a, every[:2], a, false}, {b, every[:2], b, false}, {b, every[:2], a, false}, {a, every[:2], b, false}},
+		"traffic to an unrouted one": {{a, every[1:], b, false}, {a, every[1:], c, false}, {a, every, a, false}},
+		"a route that is back":       {{a, every, a, false}, {a, every[1:], b, false}, {a, every, a, false}, {a, every, c, false}},
+		"one that works again":       {{a, every, a, false}, {a, every, b, true}, {b, every, b, false}, {b, every, c, false}, {b, every, a, true}, {a, every, a, false}},
+		"one that works, a new one":  {{a, every[:2], a, false}, {a, every[:2], b, false}, {a, every[:2], a, true}, {a, every, a, false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			table := NewTable(lower)
+			for i, step := range steps {
+				// each delay is over and forgotten by then
+				now := time.Duration(i) * 3 * time.Hour
+				if want := table.Demand(higher, step.demanded, now); want != Asks {
+					t.Fatalf("demand %d draws %d", i, want)
+				}
+				attempt := table.Ask(now+dialedWait, always)
+				if picked := table.Pick(attempt, step.routed); picked != step.picked {
+					t.Fatalf("attempt %d goes to %s, want %s", i, picked, step.picked)
+				}
+				if step.works {
+					dial(t, table, attempt, now+dialedWait)
+					table.End(table.Adopt(attempt, false, now+dialedWait), Used, now+time.Hour)
+				}
+				fail(table, attempt, now+dialedWait)
 			}
 		})
 	}
