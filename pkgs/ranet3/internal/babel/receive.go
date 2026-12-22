@@ -348,10 +348,14 @@ func (s *Speaker) routeReply(n *neighborState, request RouteRequest, now time.Ti
 // it one hop along a route toward the origin.
 func (s *Speaker) seqnoReply(n *neighborState, request SeqnoRequest, now time.Time) []sendAction {
 	key := routeKey{source: request.SourcePrefix, dest: request.Prefix}
+	_, local := s.originate[key]
+	if n.direct != nil && (!local || !s.owners.exports(key)) {
+		return nil
+	}
 	if request.RouterID == s.routerID && s.seqnoRequestedLocked(n, key, request.Seqno, now) {
 		return nil
 	}
-	if _, local := s.originate[key]; local {
+	if local {
 		advertised, spent := s.advertiseTo(n, key, true, now)
 		return sendTLVs(n, key, advertised, spent)
 	}
@@ -397,7 +401,7 @@ func (s *Speaker) forwardTarget(key routeKey, from *neighborState) *neighborStat
 	}
 	var feasible, unfeasible *neighborState
 	for n, route := range entry.routes {
-		if n == from || route.rxMetric == MetricInfinity {
+		if n == from || n.direct != nil || route.rxMetric == MetricInfinity {
 			continue
 		}
 		// Break ties by peer ID: a request must not follow map iteration order.
