@@ -51,6 +51,8 @@ type directLink struct {
 	keys     map[routeKey]struct{}
 	until    time.Time
 	timedOut bool
+	// forbidden lasts until this registration ends, and the next one at the path does not inherit it.
+	forbidden bool
 }
 
 type HandoffStats struct {
@@ -254,7 +256,7 @@ func (s *Speaker) attachDirect(n *neighborState, now time.Time) {
 	}
 }
 
-// LinkLoss identifies a confirmed local loss on the session's interface.
+// LinkLoss is the reason for Unselect, a confirmed local loss on the session's interface or a trust document or configuration that forbids the session.
 type LinkLoss uint8
 
 func (s *Speaker) holdDirect(n *neighborState, now time.Time) {
@@ -289,6 +291,7 @@ func (h *PeerHandle) directLocked() *directLink {
 
 // Unselect withdraws this end's direct routes immediately. Further notices
 // before readiness invalidate any echo evidence but share the same hold.
+// SessionForbidden is no loss of the link. The link's hold and evidence stay as they are, and this handle's routes stay out of use until it closes.
 func (h *PeerHandle) Unselect(loss LinkLoss) {
 	s, n := h.speaker, h.state
 	s.mu.Lock()
@@ -297,7 +300,7 @@ func (h *PeerHandle) Unselect(loss LinkLoss) {
 	if d == nil {
 		return
 	}
-	causes := [...]string{"link_down", "address_removed"}
+	causes := [...]string{"link_down", "address_removed", "session_forbidden"}
 	if int(loss) >= len(causes) {
 		return
 	}
@@ -306,9 +309,13 @@ func (h *PeerHandle) Unselect(loss LinkLoss) {
 	s.events.Emit("handoff.unselected", n.peer.ID, slog.String("cause", cause))
 	now, clock := s.clock.read()
 	defer s.routes.at(clock)()
-	s.holdDirect(n, now)
-	d.waiting = true
-	d.echoWindow = echoWindow{}
+	if loss == SessionForbidden {
+		d.forbidden = true
+	} else {
+		s.holdDirect(n, now)
+		d.waiting = true
+		d.echoWindow = echoWindow{}
+	}
 	s.routes.recomputeNeighbor(n, now)
 	s.wake()
 }
