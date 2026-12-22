@@ -19,6 +19,7 @@ const defaultPacketSize = srv6.MinimumIPv6MTU - ipv6HeaderLen - udpHeaderLen
 const encodeBodyCapacity = 128
 
 const (
+	// maxDirectRoutes bounds the hosts one direct neighbor holds, and those it has lost that directAsks repeats a request for
 	maxDirectRoutes = 64
 	directHold      = 10 * time.Second
 	maxDirectHold   = 160 * time.Second
@@ -159,6 +160,12 @@ const (
 	maxStarveRetries            = 1 << 12
 	maxStarveRetriesPerNeighbor = 1 << 10
 )
+
+// maxDirectOrigins bounds the origins of one host that directAsks has one neighbor
+// asked about within seqnoRequestSuppress, and those it asks about again. Past
+// it a request is not made, or not repeated. A host has one direct neighbor, so
+// none uses up the places of another.
+const maxDirectOrigins = 16
 
 // seqnoRequestRetries and seqnoRetryInitial are how often and after how long
 // this node repeats a seqno request, since RFC 8966 section 3.8.2.1 says a node
