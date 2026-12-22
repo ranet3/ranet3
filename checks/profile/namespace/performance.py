@@ -620,7 +620,9 @@ protocol babel {
                         ],
                     },
                 ]
-            }
+            },
+            sort_keys=True,
+            separators=(",", ":"),
         )
     )
     trust = args.output / "trust.cose"
