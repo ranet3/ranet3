@@ -932,9 +932,9 @@ func TestDirectRouteEndsWhenAnAdvertisementPassesIt(t *testing.T) {
 			if route := entry.routes[sel.neighbor]; !s.routes.usable(key, route.advertised(), sel.neighbor) {
 				t.Errorf("forwards over %+v, which is no longer feasible", sel)
 			}
-			if after, _, _ := s.advertisementFor(key); after != before || len(s.routes.dirty) != 0 || len(s.routes.starved) != 0 {
+			if after, _, _ := s.advertisementFor(key); after != before || len(s.routes.dirty) != 0 || len(s.routes.starved)+len(s.routes.starvedDirect) != 0 {
 				t.Errorf("the change of next hop moved the advertised route from %+v to %+v, marked %d keys and queued %d requests",
-					before, after, len(s.routes.dirty), len(s.routes.starved))
+					before, after, len(s.routes.dirty), len(s.routes.starved)+len(s.routes.starvedDirect))
 			}
 		})
 	}
@@ -1186,8 +1186,8 @@ func TestDirectRouteNeedsNoShareOfTheSourceTable(t *testing.T) {
 			second.state.alive = false
 			s.SetAssigned([]netip.Addr{host.dest.Addr()})
 			s.SetAssigned(nil)
-			if s.routes.route(second.state, host) == nil || len(s.routes.starved) != 0 {
-				t.Errorf("the direct route is %+v beside the requests %+v, want it kept and none", s.routes.route(second.state, host), s.routes.starved)
+			if asked := slices.Concat(s.routes.starved, s.routes.starvedDirect); s.routes.route(second.state, host) == nil || len(asked) != 0 {
+				t.Errorf("the direct route is %+v beside the requests %+v, want it kept and none", s.routes.route(second.state, host), asked)
 			}
 		})
 	}
@@ -1697,7 +1697,7 @@ func TestDirectLossAsksRemainingCandidate(t *testing.T) {
 	wantHop(t, s, key, h.state)
 	h.Unselect(LinkDown)
 	wantHop(t, s, key, nil)
-	requests := s.routes.takeStarved()
+	requests := s.routes.starvedDirect
 	if len(requests) != 1 || requests[0].neighbor != transit || requests[0].seqno != 2 || requests[0].once {
 		t.Fatal("lost the only feasible route without asking transit for a fresh seqno")
 	}
@@ -1751,7 +1751,7 @@ func wantDirectSeqnoSilence(t *testing.T, s *Speaker, n *neighborState, request 
 	advertised, owed := len(n.advertised), len(n.owed)
 	actions := directSeqnoActions(t, s, n, request, now)
 	if len(actions) != 0 || len(s.pendingSeqno) != 0 || len(s.pendingByAsker) != 0 || !s.nextRequestSweep.IsZero() ||
-		len(s.starveRetries) != 0 {
+		len(s.starveRetries)+len(s.directAsks.retries) != 0 {
 		t.Fatalf("rejected request %+v left %d actions or pending requests", request, len(actions))
 	}
 	if s.pendingWorkLocked() || len(n.advertised) != advertised || len(n.owed) != owed ||
@@ -1986,7 +1986,7 @@ func TestDirectUnfeasibleUpdateDoesNotTriggerTransitAnswer(t *testing.T) {
 	send := func(n *neighborState, seqno, metric uint16) []sendAction {
 		adv := advertisement{routerID: [8]byte{1}, seqno: seqno, metric: metric}
 		actions, _ := s.handlePacketLocked(n, s.linkLocal, EncodePacket(updateTLVs(key, adv, directInterval)), now, nowMicros())
-		return actions
+		return append(actions, s.starvedDirectActions(now)...)
 	}
 	send(transit, 1, 96)
 	send(h.state, 1, 0)
@@ -2018,13 +2018,44 @@ func TestDirectUnfeasibleIncumbentWithinMarginStillDrawsOneRequest(t *testing.T)
 	s.advertiseTo(&neighborState{advertised: make(map[routeKey]struct{})}, key, false, now)
 	adv := advertisement{routerID: [8]byte{1}, seqno: 0}
 	actions, _ := s.handlePacketLocked(h.state, s.linkLocal, EncodePacket(updateTLVs(key, adv, directInterval)), now, nowMicros())
+	actions = append(actions, s.starvedDirectActions(now)...)
 	wantHop(t, s, key, transit)
 	if len(actions) != 1 || actions[0].neighbor != h.state {
 		t.Fatal("lost direct incumbent did not draw one unicast request")
 	}
-	if asks := seqnoRequestsFor(t, actions[0].tlvs, key.dest); len(asks) != 1 || asks[0].Seqno != 2 || len(s.starveRetries) != 0 {
+	if asks := seqnoRequestsFor(t, actions[0].tlvs, key.dest); len(asks) != 1 || asks[0].Seqno != 2 || len(s.starveRetries)+len(s.directAsks.retries) != 0 {
 		t.Fatal("expected a single request for the next seqno without a retry")
 	}
+}
+
+// A cheaper ordinary route that the margin holds back does not stand between the direct route and forwarding, so the request for the direct route goes out.
+func TestUnfeasibleDirectUpdateIsWeighedAgainstTheOrdinaryChoiceAlone(t *testing.T) {
+	s, h, transit := directSpeaker(t)
+	now := s.clock.now()
+	key := clockReadKey(1)
+	second := s.AddPeer(newHeldPeer(t, "second", nil).Peer, identity.Identity{})
+	t.Cleanup(second.Close)
+	makeNeighborReachable(second.state)
+	second.state.reportedCost = transit.reportedCost - 16
+	send := func(n *neighborState, seqno, metric uint16) []sendAction {
+		adv := advertisement{routerID: [8]byte{1}, seqno: seqno, metric: metric}
+		actions, _ := s.handlePacketLocked(n, s.linkLocal, EncodePacket(updateTLVs(key, adv, directInterval)), now, nowMicros())
+		return append(actions, s.starvedDirectActions(now)...)
+	}
+	s.routes.observe(key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: 96}, transit.peer.ID, now)
+	send(transit, 1, 40)
+	send(second.state, 1, 90)
+	send(second.state, 1, 2)
+	if got := s.routes.entries[key].selected.neighbor; got != transit {
+		t.Fatal("the margin did not hold back the route whose cost has just fallen")
+	}
+	actions := send(h.state, 0, 0)
+	wantHop(t, s, key, transit)
+	if len(actions) != 1 || actions[0].neighbor != h.state || len(seqnoRequestsFor(t, actions[0].tlvs, key.dest)) != 1 {
+		t.Fatal("an unfeasible direct update that would carry packets drew no request of its own")
+	}
+	send(h.state, 2, 0)
+	wantHop(t, s, key, h.state)
 }
 
 // The margin keeps a direct route that costs more than the ordinary one, until its own cost rises.
@@ -2059,11 +2090,12 @@ func TestDirectRecoveryEndsStarvationRetries(t *testing.T) {
 		}
 		wantHop(t, s, key, h.state)
 		directUpdate(s, h.state, key, 0, now)
-		if (len(s.starveRetries) > 0) == alternative {
-			t.Fatalf("wrong retry count %d with alternative %t", len(s.starveRetries), alternative)
+		s.starvedDirectActions(now)
+		if (len(s.directAsks.retries) > 0) == alternative || len(s.starveRetries) != 0 {
+			t.Fatalf("wrong retry count %d and %d with alternative %t", len(s.directAsks.retries), len(s.starveRetries), alternative)
 		}
 		s.routes.update(h.state, key, adv, directInterval, now)
-		if got := s.retryStarvedLocked(now.Add(seqnoRetryInitial)); len(got) != 0 || len(s.starveRetries) != 0 {
+		if got := s.retryDirectLocked(now.Add(seqnoRetryInitial)); len(got) != 0 || len(s.starveRetries)+len(s.directAsks.retries) != 0 {
 			t.Fatal("recovered direct route still asks for a seqno")
 		}
 	}

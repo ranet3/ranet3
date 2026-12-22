@@ -34,6 +34,9 @@ const (
 	// A dump is the largest action of a pass and the one that can wait for
 	// the next interval.
 	priorityDump
+	// A request that only a direct link causes takes no place from anything a
+	// node without one would send at the same moment, see directAsks.
+	priorityDirect
 )
 
 // tlvUndo gives back what one group of an action's TLVs consumed: the prefix
@@ -748,6 +751,10 @@ func (s *Speaker) seqnoRequestTo(n *neighborState, key routeKey, routerID [8]byt
 	// packet. Refusing to record one costs the suppression that stops it being
 	// relayed twice, not the request, which still goes out.
 	s.allowSeqnoRequest(sourceKey{route: key, routerID: routerID}, seqno, "", now)
+	return seqnoRequest(n, key, routerID, seqno)
+}
+
+func seqnoRequest(n *neighborState, key routeKey, routerID [8]byte, seqno uint16) sendAction {
 	return sendAction{neighbor: n, dest: n.destination(), priority: priorityRequest, tlvs: []RawTLV{EncodeSeqnoRequest(SeqnoRequest{
 		AE: aeFor(key.dest), Prefix: key.dest, SourcePrefix: key.source,
 		Seqno: seqno, HopCount: seqnoRequestHopCount, RouterID: routerID,
@@ -824,7 +831,7 @@ func (s *Speaker) retryStarvedLocked(now time.Time) []sendAction {
 	// and the writes that only ever moved it earlier.
 	s.nextStarveRetry = time.Time{}
 	for id, retry := range s.starveRetries {
-		if entry := s.routes.entries[retry.key]; entry != nil && s.routes.forwarding(entry).neighbor != nil {
+		if entry := s.routes.entries[retry.key]; entry != nil && entry.selected.neighbor != nil {
 			s.forgetStarved(id, retry)
 			continue
 		}
@@ -845,6 +852,9 @@ func (s *Speaker) retryStarvedLocked(now time.Time) []sendAction {
 		for _, n := range s.neighbors {
 			if !n.alive {
 				continue
+			}
+			if n.direct != nil {
+				continue // see retryDirectLocked
 			}
 			if s.routes.route(n, retry.key) == nil {
 				continue
