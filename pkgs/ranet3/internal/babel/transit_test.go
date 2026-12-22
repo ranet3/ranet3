@@ -280,7 +280,7 @@ func updatesFor(t *testing.T, tlvs []RawTLV, dest netip.Prefix) []Update {
 	return out
 }
 
-func seqnoRequestsFor(t *testing.T, tlvs []RawTLV, dest netip.Prefix) []SeqnoRequest {
+func seqnoRequestsFor(t tester, tlvs []RawTLV, dest netip.Prefix) []SeqnoRequest {
 	t.Helper()
 	var out []SeqnoRequest
 	for _, tlv := range tlvs {
