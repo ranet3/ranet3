@@ -156,7 +156,7 @@ type transmission struct {
 	to        netip.AddrPort
 }
 
-// form is how a request came, the Total Fragments of its fragments and the octets of IKE message of the largest of their datagrams, both zero where it came whole, and the address it came from, zero for one ahead of Run
+// form is how a request came, the Total Fragments of its fragments and the octets of IKE message of the largest of their datagrams, both zero where it came whole, and the address it came from
 type form struct {
 	total   uint16
 	largest int
