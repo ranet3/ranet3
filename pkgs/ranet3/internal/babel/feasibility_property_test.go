@@ -13,6 +13,7 @@ import (
 
 	"hegel.dev/go/hegel"
 
+	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/internal/pbt"
 )
 
@@ -269,10 +270,11 @@ func TestFeasibilityDistanceFollowsGeneratedObservations(t *testing.T) {
 }
 
 // A route for a recorded source needs a better distance, unless the source is only reserved, and where another neighbor owns the source also room in both shares of its own.
-// Each refuses alone, so the order they are asked in changes no answer.
+// Each refuses alone, so the order they are asked in changes no answer. A direct route needs the distance alone.
 func TestFeasibilityNeedsTheDistanceAndTheSharesOfAnotherOwnersSource(t *testing.T) {
 	const from = "a"
 	key, origin := feasibilityKeys()[0], [8]byte{1}
+	direct := &neighborState{peer: &netstack.Peer{ID: from}, direct: &directLink{}}
 	pbt.Check(t, func(ht *hegel.T) {
 		draw := func() uint16 { return hegel.Draw(ht, pbt.Spanning[uint16](0, 0xffff)) }
 		stored := sourceEntry{seqno: draw(), metric: draw()}
@@ -291,9 +293,14 @@ func TestFeasibilityNeedsTheDistanceAndTheSharesOfAnotherOwnersSource(t *testing
 							for _, metric := range metrics {
 								better := ahead > 0 && ahead < 1<<15 || ahead == 0 && metric < stored.metric
 								want := metric == MetricInfinity || room && (stored.reserved || better)
-								if got := rt.feasible(key, advertisement{routerID: origin, seqno: seqno, metric: metric}, from); got != want {
+								adv := advertisement{routerID: origin, seqno: seqno, metric: metric}
+								if got := rt.feasible(key, adv, from); got != want {
 									ht.Fatalf("a route of seqno %d and metric %d through %s, with %d sources and %d origins charged, against %+v is feasible %v, want %v",
 										seqno, metric, from, sources, origins, stored, got, want)
+								}
+								if got, want := rt.usable(key, adv, direct), metric == MetricInfinity || stored.reserved || better; got != want {
+									ht.Fatalf("a direct route of seqno %d and metric %d, with %d sources and %d origins charged, against %+v is usable %v, want %v",
+										seqno, metric, sources, origins, stored, got, want)
 								}
 							}
 						}
