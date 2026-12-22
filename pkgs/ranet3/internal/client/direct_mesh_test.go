@@ -52,6 +52,8 @@ type fakeSpeaker struct {
 	// direct holds the neighbor each direct path has now, and handles every one it had
 	direct  map[string]*fakeHandle
 	handles []*fakeHandle
+	// owners is the last index the speaker was given
+	owners *trustdoc.Index
 	// met runs for each new neighbor, without the lock, and nil has nothing come from one
 	met func(h *fakeHandle)
 }
@@ -65,6 +67,9 @@ type fakeHandle struct {
 	heard bool
 	marks int
 	hello time.Duration
+	// down is whether the routes are out of use, and downs how often they went
+	down  bool
+	downs int
 }
 
 func (s *fakeSpeaker) HostRouteExcludingHandoff(addr netip.Addr) (babel.RouteStat, bool) {
@@ -107,13 +112,27 @@ func (h *fakeHandle) SetHelloInterval(interval time.Duration) error {
 func (h *fakeHandle) HoldsOwnedRoute() bool {
 	h.speaker.mu.Lock()
 	defer h.speaker.mu.Unlock()
-	return h.heard && !h.closed && !h.speaker.routeless
+	return h.heard && !h.closed && !h.speaker.routeless && len(addressesOf(h.speaker.owners, h.remote)) > 0
 }
 
 func (h *fakeHandle) MarkLinkUp() {
 	h.speaker.mu.Lock()
 	defer h.speaker.mu.Unlock()
 	h.marks++
+	h.down = false
+}
+
+func (h *fakeHandle) Unselect() {
+	h.speaker.mu.Lock()
+	defer h.speaker.mu.Unlock()
+	h.down = true
+	h.downs++
+}
+
+func (s *fakeSpeaker) SetDirectOwners(_ identity.Identity, x *trustdoc.Index) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.owners = x
 }
 
 // registered is every direct neighbor there was, as it is now
@@ -161,6 +180,8 @@ type directMesh struct {
 	passed func(exchangeMessage)
 	// flight is how long each message is on its way, and with 0 one arrives as it is sent
 	flight time.Duration
+	// queue takes each message with what has it arrive, for a test that says when and whether it does
+	queue func(message exchangeMessage, arrives func())
 	// moved is where the relay has the requests of the exchange type moves come from once it is valid, and it hands the node that asked the answers it gets there
 	// reached is where it has them go once that is valid
 	moved, asker, reached netip.Addr
@@ -233,7 +254,7 @@ type fakeLink struct {
 	addresses []netip.Prefix
 }
 
-// interfaceOf is net.InterfaceByName for the node's interfaces
+// interfaceOf is net.InterfaceByName for the node's interfaces, and addressesAt its Addrs
 func (n *directNode) interfaceOf(name string) (*net.Interface, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -242,6 +263,15 @@ func (n *directNode) interfaceOf(name string) (*net.Interface, error) {
 		return nil, net.UnknownNetworkError(name)
 	}
 	return &net.Interface{Index: link.index, Name: name, Flags: link.flags}, nil
+}
+
+func (n *directNode) addressesAt(iface *net.Interface) (addresses []net.Addr, _ error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, prefix := range n.links[iface.Name].addresses {
+		addresses = append(addresses, &net.IPNet{IP: prefix.Addr().AsSlice(), Mask: net.CIDRMask(prefix.Bits(), prefix.Addr().BitLen())})
+	}
+	return addresses, nil
 }
 
 func newDirectMesh(t testing.TB, specs ...directSpec) *directMesh {
@@ -287,7 +317,7 @@ func newDirectMeshOn(t testing.TB, link *transport.MemoryNetwork, newHub func(no
 	m.sign(m.records()...)
 	for _, n := range m.nodes {
 		n.direct = newDirect(n.Client, n.speaker, n.demands)
-		n.direct.interfaceOf = n.interfaceOf
+		n.direct.interfaceOf, n.direct.addressesAt = n.interfaceOf, n.addressesAt
 		n.direct.takePayload = func(*netstack.Peer) bool { return n.sent.Swap(false) }
 		n.sessions.direct = n.direct
 		t.Cleanup(func() { _ = n.direct.close() })
@@ -346,7 +376,7 @@ func (m *directMesh) sign(records ...trustdoc.Node) {
 
 // serves has the node go by x, as a reload does
 func (n *directNode) serves(x *trustdoc.Index) {
-	n.sessions.publishAndRevoke(func() { setServingIndex(n.Client, x) })
+	n.sessions.publishUnder(x, func() { setServingIndex(n.Client, x) })
 }
 
 // setLink has the host of n hold addresses on the interface lan, each with the length of its network, and no others
@@ -413,26 +443,29 @@ func (m *directMesh) read(by *directNode, link bool, from, to netip.Addr, marked
 // messageFlight has a change that reaches both ends at once be in at each before a message it draws, and two requests that cross arrive before their answers, as between two hosts
 const messageFlight = 10 * time.Millisecond
 
-// pass records message and has it arrive, unless it gets lost
+// pass records message and has it arrive, unless it gets lost or waits in the queue
 func (m *directMesh) pass(message exchangeMessage, arrives func()) {
 	m.mu.Lock()
 	m.messages = append(m.messages, message)
-	lost, passed, flight := m.lose != nil && m.lose(message), m.passed, m.flight
+	lost, passed, queue, flight := m.lose != nil && m.lose(message), m.passed, m.queue, m.flight
 	m.mu.Unlock()
-	if lost {
-		return
-	}
-	lands := func() {
-		if passed != nil {
-			passed(message)
+	switch {
+	case lost:
+	case queue != nil:
+		queue(message, arrives)
+	default:
+		lands := func() {
+			if passed != nil {
+				passed(message)
+			}
+			arrives()
 		}
-		arrives()
+		if flight == 0 {
+			lands()
+			return
+		}
+		time.AfterFunc(flight, lands)
 	}
-	if flight == 0 {
-		lands()
-		return
-	}
-	time.AfterFunc(flight, lands)
 }
 
 // carry is the relay, which hands each packet to the node that holds its destination
@@ -522,6 +555,11 @@ func (m *directMesh) wire(t testing.TB) {
 		}
 		forwarding.Wait()
 	})
+}
+
+// silent has every message over the relay get lost from now on
+func (m *directMesh) silent() {
+	m.within(func() { m.lose = func(message exchangeMessage) bool { return !message.link } })
 }
 
 // sent is every message so far
@@ -733,4 +771,13 @@ func TestSessionHandsAnExchangeItsPacketsAlone(t *testing.T) {
 			}))
 		}
 	}
+}
+
+// bubbled is the stack of each goroutine of the caller's bubble
+// runtime.NumGoroutine counts one that is just ending as well, and the runtime's own while it runs a finalizer
+func bubbled() []string {
+	stacks := goroutines()
+	header := func(stack string) string { first, _, _ := strings.Cut(stack, "\n"); return first }
+	_, mine, _ := strings.Cut(header(stacks[0]), "synctest")
+	return slices.DeleteFunc(stacks, func(stack string) bool { return !strings.HasSuffix(header(stack), mine) })
 }
