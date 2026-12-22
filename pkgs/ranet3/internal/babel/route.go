@@ -795,7 +795,7 @@ func (r *routeInfo) advertised() advertisement {
 // metric, strictly monotonic because linkCost is at least 1.
 // clock is the hold-clock reading linkCost judges the link at.
 func (r *routeInfo) cost(n *neighborState, clock time.Duration, cost CostParams) uint16 {
-	if d := n.direct; d != nil && (d.waiting || !d.until.IsZero()) {
+	if d := n.direct; d != nil && (d.waiting || d.forbidden || !d.until.IsZero()) {
 		return MetricInfinity
 	}
 	return saturatingAdd(n.linkCost(clock, cost), r.rxMetric)

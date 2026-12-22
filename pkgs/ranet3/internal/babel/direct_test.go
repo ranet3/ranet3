@@ -2323,12 +2323,111 @@ func TestDirectUnknownLossLeavesLinkAlone(t *testing.T) {
 	s, h, _ := directSpeaker(t)
 	key := clockReadKey(1)
 	directUpdate(s, h.state, key, 0, s.clock.now())
-	for _, loss := range []LinkLoss{AddressRemoved + 1, 255} {
+	for _, loss := range []LinkLoss{SessionForbidden + 1, 255} {
 		h.Unselect(loss)
 	}
 	wantHop(t, s, key, h.state)
 	if got := s.Stats().Handoff; got.Holddowns != 0 || len(got.Signaled) != 0 || len(directEvents(s, "handoff.unselected", "cause")) != 0 {
 		t.Fatalf("invalid loss affected session: %+v", got)
+	}
+}
+
+func TestDirectForbiddenSessionEndsWithoutAHold(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		now := directClock(t)
+		s, h, transit := directSpeaker(t)
+		key := clockReadKey(1)
+		directUpdate(s, transit, key, 96, *now)
+		directUpdate(s, h.state, key, 0, *now)
+		wantHop(t, s, key, h.state)
+		h.Unselect(SessionForbidden)
+		wantHop(t, s, key, transit)
+
+		h.MarkLinkUp()
+		h.Ready()
+		renewDirect(s, h.state, 1)
+		directUpdate(s, h.state, key, 0, *now)
+		*now = now.Add(directHold)
+		s.sweepExpiredLocked(*now)
+		wantHop(t, s, key, transit)
+
+		if closed {
+			h.Close()
+		}
+		r := addDirectPath(t, s, h.state.peer.ID, h.state.identity)
+		directUpdate(s, r.state, key, 0, *now)
+		wantHop(t, s, key, r.state)
+		wantDirectHolds(t, s)
+		wantDirectReady(t, s)
+		wantDirectSignals(t, s, "session_forbidden")
+		if got := s.Stats().Handoff.Signaled; len(got) != 1 || got["session_forbidden"] != 1 {
+			t.Fatalf("counted losses %v", got)
+		}
+	}
+}
+
+func TestDirectHoldGoesOnThroughAForbiddenSession(t *testing.T) {
+	for _, answered := range []bool{false, true} {
+		for _, closed := range []bool{false, true} {
+			now := directClock(t)
+			start := *now
+			s, h, transit := directSpeaker(t)
+			key := clockReadKey(1)
+			directUpdate(s, transit, key, 96, *now)
+			directUpdate(s, h.state, key, 0, *now)
+			h.Unselect(LinkDown)
+			h.MarkLinkUp()
+			var ready []string
+			if answered {
+				h.Ready()
+				ready = []string{"ike_answer"}
+			}
+			*now = start.Add(2 * time.Second)
+			h.Unselect(SessionForbidden)
+			if closed {
+				h.Close()
+			}
+			r := addDirectPath(t, s, h.state.peer.ID, h.state.identity)
+			directUpdate(s, r.state, key, 0, *now)
+			*now = start.Add(directHold - 1)
+			s.sweepExpiredLocked(*now)
+			wantHop(t, s, key, transit)
+			*now = start.Add(directHold)
+			s.sweepExpiredLocked(*now)
+			if !answered {
+				wantHop(t, s, key, transit)
+				r.MarkLinkUp()
+				r.Ready()
+				ready = []string{"ike_answer"}
+			}
+			wantHop(t, s, key, r.state)
+			wantDirectReady(t, s, ready...)
+			wantDirectHolds(t, s, "10s")
+			r.Unselect(LinkDown)
+			wantDirectHolds(t, s, "10s", "20s")
+		}
+	}
+}
+
+func TestDirectLossAfterAForbiddenSessionStartsItsHold(t *testing.T) {
+	for _, loss := range []LinkLoss{LinkDown, AddressRemoved} {
+		now := directClock(t)
+		s, h, transit := directSpeaker(t)
+		key := clockReadKey(1)
+		directUpdate(s, transit, key, 96, *now)
+		directUpdate(s, h.state, key, 0, *now)
+		h.Unselect(SessionForbidden)
+		h.Unselect(loss)
+		wantDirectHolds(t, s, "10s")
+		h.Close()
+		r := addDirectPath(t, s, h.state.peer.ID, h.state.identity)
+		directUpdate(s, r.state, key, 0, *now)
+		*now = now.Add(directHold)
+		s.sweepExpiredLocked(*now)
+		wantHop(t, s, key, transit)
+		r.MarkLinkUp()
+		r.Ready()
+		wantHop(t, s, key, r.state)
 	}
 }
 
