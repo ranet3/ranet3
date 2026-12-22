@@ -111,7 +111,7 @@ func TestDirectSessionUsesTheLinksOtherHostsShare(t *testing.T) {
 			c := &Client{network: &fakeNetwork{current: network}, privateKeys: []trustdoc.DeviceSigner{key}, sessions: newSessionSet()}
 			cfg := &config.Config{Node: directSelf, Link: config.Link{Port: directPort}, Overlay: []schema.Prefix{schema.MustPrefix("3fff:f::/48")}}
 			c.serving.Store(&servingState{cfg: cfg, index: signedIndex(t, signedRecord(t, directSelf, []trustdoc.DeviceSigner{key}, nil, test.endpoints...))})
-			d := newDirect(c)
+			d := newDirectOf(t, c)
 			d.interfaceOf = interfaces
 			host := d.host()
 			if fmt.Sprint(host.IPv4) != fmt.Sprint(test.ipv4) || fmt.Sprint(host.IPv6) != fmt.Sprint(test.ipv6) {
@@ -159,7 +159,7 @@ func TestKeysOfOneRecordAloneCount(t *testing.T) {
 			x := signedIndex(t, records...)
 			c := &Client{privateKeys: test.self, sessions: newSessionSet()}
 			c.serving.Store(&servingState{cfg: &config.Config{Node: directSelf, Cap: config.Caps{Crypto: &ike.Crypto{IKE: ike.IKESuites{Sig: test.sig}}}}, index: x})
-			d := newDirect(c)
+			d := newDirectOf(t, c)
 			local, remote := d.keys(x, directPeer)
 			var signs, verifies []trustdoc.DeviceAlgorithm
 			for _, key := range local {
@@ -180,7 +180,7 @@ func TestKeysOfOneRecordAloneCount(t *testing.T) {
 	c := &Client{privateKeys: list(ed(3)), sessions: newSessionSet()}
 	x := signedIndex(t, signedRecord(t, directSelf, list(ed(1)), nil), signedRecord(t, directPeer, list(ed(2)), nil))
 	c.serving.Store(&servingState{cfg: &config.Config{Node: directSelf}, index: x})
-	if local, _ := newDirect(c).keys(x, directPeer); len(local) != 0 {
+	if local, _ := newDirectOf(t, c).keys(x, directPeer); len(local) != 0 {
 		t.Error("a key the record does not enroll counts")
 	}
 }
@@ -210,4 +210,11 @@ func TestSingleAddressesAndEndpointsOfARecord(t *testing.T) {
 			t.Errorf("the record signs the port of %s: %t, want %t", text, got, want)
 		}
 	}
+}
+
+// newDirectOf is the direct sessions of c under a speaker without a route, closed when the test ends
+func newDirectOf(t testing.TB, c *Client) *direct {
+	d := newDirect(c, &routeSpeaker{})
+	t.Cleanup(func() { _ = d.close() })
+	return d
 }
