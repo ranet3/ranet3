@@ -70,7 +70,7 @@ func TestKernelSendErrorRetriesIntermediate(t *testing.T) {
 		}()
 
 		sends := 0
-		raw, _, err := sendRecvWithin(mux, &transmission{datagrams: [][]byte{request}}, 2, nativeRetryTimeout,
+		raw, _, err := sendRecvWithin(mux, nil, &transmission{datagrams: [][]byte{request}}, 2, nativeRetryTimeout,
 			func(*transmission) (bool, error) {
 				sends++
 				if sends == 2 {
