@@ -69,6 +69,8 @@ const (
 	linkCloseWait = requestTimeout
 	// RFC 2104 section 3 asks for a key at least as long as the hash's output, and that of SHA2-384 is the longest of the PRFs offered
 	tagSecretLen = 48
+	// maxTaggedRequest bounds the octets of one MAC on the receive loop, and no request of any lists reaches it
+	maxTaggedRequest = 2 << 10
 	// RFC 4555 section 4.2.5: "The data associated with this notification MUST be between 8 and 64 octets in length (inclusive)"
 	minCookie2Len = 8
 	maxCookie2Len = 64

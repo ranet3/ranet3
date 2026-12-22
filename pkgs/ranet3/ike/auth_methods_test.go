@@ -46,7 +46,7 @@ func TestAuthMethodsAnnouncementAndMalformedFallback(t *testing.T) {
 	}
 }
 
-// an IKE_SA_INIT answer goes whole and always announces, so the largest one a configuration that loads draws has to fit the IPv4 floor, the smaller of the two
+// an IKE_SA_INIT answer goes whole and always announces, so the largest one a configuration that loads draws has to fit the IPv4 floor, the smaller of the two, with the tag of an attempt on the link as well
 // it is taken over every kex entry, cipher and PRF a list holds, with all four algorithms in the sig list, and over an offer that holds each ADDKE type and the integrity transform NONE, since the answer takes one transform of every type offered
 // RFC 9370 section 2.2.1: "On the other hand, if the initiator includes any ADDKE Transform Type in the proposal, the responder MUST select one of the algorithms proposed using this type."
 func TestLargestSAInitAnswerFitsTheIPv4Floor(t *testing.T) {
@@ -96,6 +96,7 @@ func TestLargestSAInitAnswerFitsTheIPv4Floor(t *testing.T) {
 					if announced := announcedIn(t, answer); announced != authMethodsLen(deviceAlgorithms) {
 						t.Fatalf("the answer to %s announces in %d octets, want %d", entry, announced, authMethodsLen(deviceAlgorithms))
 					}
+					answer = TagKey{prf: suite.PRFID}.tagged(answer, make([]byte, PRFOutputLen(suite.PRFID)))
 					if len(answer) > largest {
 						largest, of = len(answer), entry+" under "+cipher.name+" and "+prf.name
 					}
