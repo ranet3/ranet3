@@ -698,7 +698,8 @@ connections to the reads.
 | `ike.sa.closed`                           | a session decided to delete its IKE SA, and why                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `ike.sa.retired`                          | a replaced or redundant IKE SA the session held ended, and why                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `ike.suite.unlisted`                      | an SA runs a transform the lists left out, and its rekey or replacement                                                                                                                                                                                                                                                                                                                                                                                           |
-| `ike.endpoint.moved`                      | a session moved to the addresses of its peer's latest fresh request or answer                                                                                                                                                                                                                                                                                                                                                                                     |
+| `ike.endpoint.moved`                      | a session moved to its peer's new address once the peer answered a check there, or to the address of this node its peer's latest fresh request or answer reached                                                                                                                                                                                                                                                                                                  |
+| `ike.endpoint.check`                      | a session started to check a new address of its peer's, or the check could no longer move the session there                                                                                                                                                                                                                                                                                                                                                       |
 | `ike.send.failed`, `.recovered`           | a session's sends to its peer began to fail, and one went out again                                                                                                                                                                                                                                                                                                                                                                                               |
 | `ike.answer`                              | a session in `Run` matched the peer's response to a request of its own, also where the peer refused the request or the response's payloads did not decode                                                                                                                                                                                                                                                                                                         |
 | `ike.probe`                               | asked to prove its path, a session started a check, reported its request outstanding or its budget spent, or sent it cut again                                                                                                                                                                                                                                                                                                                                    |
@@ -843,7 +844,8 @@ Each kind carries these attributes:
 | `ike.sa.closed`                               | `sa`, which is `child` or `ike`, `reason`, `err`                                                                                                                                                                                                                                                           |
 | `ike.sa.retired`                              | `sa`, which is always `ike`, `spi`, `replaced`, `reason`, and `failure` where `reason` is `failed`                                                                                                                                                                                                         |
 | `ike.suite.unlisted`                          | `sa`, which is `child` or `ike`, `suite`, `action`                                                                                                                                                                                                                                                         |
-| `ike.endpoint.moved`                          | `endpoint`, `packet`, which is `request` or `response`                                                                                                                                                                                                                                                     |
+| `ike.endpoint.moved`                          | `endpoint`, `packet`, which is `request`, `response` or `check`                                                                                                                                                                                                                                            |
+| `ike.endpoint.check`                          | `endpoint`, `action`, which is `sent`, `unanswered` or `dropped`                                                                                                                                                                                                                                           |
 | `ike.send.failed`                             | `err`                                                                                                                                                                                                                                                                                                      |
 | `ike.send.recovered`                          | `failed`                                                                                                                                                                                                                                                                                                   |
 | `ike.answer`                                  | `exchange`, `message_id`, `first_out`                                                                                                                                                                                                                                                                      |
@@ -941,17 +943,19 @@ with no rekey replacing it, `sequence space` when the Child SA ran out of
 sequence numbers with none replacing it, `temporary failure` when the peer had
 answered this end's rekeys with `TEMPORARY_FAILURE` for 5 minutes with no rekey
 of the IKE SA or the Child SA completed by either end in between,
-`invalid syntax` when the peer answered a request of this end's on the current
-IKE SA with `INVALID_SYNTAX`, `fragment limit` when the peer's fragments of 1
-message passed the reassembly limit [limits](../design/limits.md#ike) gives,
-`initial contact` when a newer IKE SA of the session's path carried the peer's
-`INITIAL_CONTACT`, an end that records no `ike.session.resolved`, each of these
-3 ending it without a Delete as
-[closing SAs](../design/protocol-deviations.md#closing-sas) describes, and
-`local failure` when this node failed on its own side, as when its dataplane
-refused a change to a Child SA, and `collision expired` when the peer's SA of a
-crossing rekey reached its lifetime before this node settled that rekey. An IKE
-SA rekey of this node's that runs `IKE_FOLLOWUP_KE` adds 3 more:
+`cookie mismatch` when the peer answered
+[the check of its new address](../design/protocol-deviations.md#the-check-of-a-new-address)
+on the current IKE SA without the `COOKIE2` the check held, `invalid syntax`
+when the peer answered a request of this end's on the current IKE SA with
+`INVALID_SYNTAX`, `fragment limit` when the peer's fragments of 1 message passed
+the reassembly limit [limits](../design/limits.md#ike) gives, `initial contact`
+when a newer IKE SA of the session's path carried the peer's `INITIAL_CONTACT`,
+an end that records no `ike.session.resolved`, each of these 3 ending it without
+a Delete as [closing SAs](../design/protocol-deviations.md#closing-sas)
+describes, and `local failure` when this node failed on its own side, as when
+its dataplane refused a change to a Child SA, and `collision expired` when the
+peer's SA of a crossing rekey reached its lifetime before this node settled that
+rekey. An IKE SA rekey of this node's that runs `IKE_FOLLOWUP_KE` adds 3 more:
 `rekey answer refused` when this node refused the peer's answer that selected an
 additional key exchange or carried its link, `kex rejected` when the peer's
 ML-KEM ciphertext was refused, and `state not found` when 3 rekeys in a row drew
@@ -1049,13 +1053,15 @@ of it, `answered` for this node's Delete of it answered, `unanswered` for this
 node's Delete or other request on it deemed failed or refused, `displaced` when
 a later rekey took its place, `bound` when its hold ended short of its lifetime,
 `lifetime` when it reached its lifetime, and `failed` when a request of the
-peer's on it failed. Its `failure` then says how: `message id` for a request at
-the last Message ID, `request` for a request this node failed to handle,
-`answer` for one whose answer it could not keep, `fragments` for fragments of 1
-message past the reassembly limit [limits](../design/limits.md#ike) gives, and
-`syntax` for a request that did not decode or that this node answered
-`INVALID_SYNTAX`. The event writes no log line of its own. An SA a crossing
-makes current and the end of the session record none.
+peer's on it failed, or its answer to a check of its new address. Its `failure`
+then says how: `cookie` for such an answer without the `COOKIE2` the check held,
+`message id` for a request at the last Message ID, `request` for a request this
+node failed to handle, `answer` for one whose answer it could not keep,
+`fragments` for fragments of 1 message past the reassembly limit
+[limits](../design/limits.md#ike) gives, and `syntax` for a request that did not
+decode or that this node answered `INVALID_SYNTAX`. The event writes no log line
+of its own. An SA a crossing makes current and the end of the session record
+none.
 
 An `ike.rekey.repeat_answered` is recorded at most once for each answer an IKE
 SA keeps for the peer's resends of its rekey, a refusal of a crossing rekey
@@ -1117,7 +1123,8 @@ attempt handed its first datagram to the transport, after any lookup of the
 path's MTU. If no attempt sent even one datagram without a local error,
 `first_out` is Go's zero time, `0001-01-01T00:00:00Z`. All copies of a request
 share its `message_id`, so the response does not tell which copy the peer
-answered.
+answered. A response the session drops, as it drops one to a check of the peer's
+new address that comes from another address, records no `ike.answer`.
 
 A session records `ike.seen` for each observation it accepts in reply to
 [the question of the address a peer sees](../design/protocol-deviations.md#the-address-a-peer-sees).
@@ -1447,24 +1454,35 @@ organization's key changed.
 
 An `ike.endpoint.moved` is recorded only by a session that follows its peer's
 messages, which one this node dialed does only while its `NAT` is `none`, as
-[endpoint updates](../design/protocol-deviations.md#endpoint-updates) gives.
-Such a session records it when it takes a fresh message that comes from another
-peer address or port, or, if the peer opened the session, that reaches this node
-at an address other than the one the session's sends name. Its `packet` is
-`request` or `response`. In a session that names an interface, as it does on
-Linux and for an IPv6 link-local address on macOS, a fresh message arriving on
-another interface records it too, unless it came on a replaced IKE SA kept past
-this end's Delete, or is a request on a replaced IKE SA that kept an answer for
-the peer's resends 2 minutes or more after this end replaced it. Its `endpoint`
-names the peer's address and port, which in these two cases can be the same as
-before. A session whose sends fell back from an address that is gone names no
-address, and its next fresh message not of the 2 kinds that record nothing
-records an `ike.endpoint.moved` wherever it arrives. A session that fell back
-after the kernel refused its address with `EHOSTUNREACH` moves back to it,
-recording an `ike.endpoint.moved`, only at the first fresh message not of those
-2 kinds that comes 1 minute or more after the fallback, and one that fell back
-after any other refusal at its next such message that reaches the address, as
+[endpoint updates](../design/protocol-deviations.md#endpoint-updates) gives. Its
+`packet` is `check` where the peer answered
+[a check](../design/protocol-deviations.md#the-check-of-a-new-address) at the
+new address and port its `endpoint` names. Otherwise it is `request` or
+`response`, for a fresh message from the address and port the session already
+sends to that, if the peer opened the session, reaches this node at an address
+other than the one the session's sends name. In a session that names an
+interface, as it does on Linux and for an IPv6 link-local address on macOS, such
+a message arriving on another interface records it too, unless it came on a
+replaced IKE SA kept past this end's Delete, or is a request on a replaced IKE
+SA that kept an answer for the peer's resends 2 minutes or more after this end
+replaced it. In these two cases its `endpoint` names the same address and port
+of the peer as before. A session whose sends fell back from an address that is
+gone names no address, and its next fresh message from the peer's stored address
+and port, not of the 2 kinds that record nothing, records an
+`ike.endpoint.moved` wherever it arrives. A session that fell back after the
+kernel refused its address with `EHOSTUNREACH` moves back to it, recording an
+`ike.endpoint.moved`, only at the first such message that comes 1 minute or more
+after the fallback, and one that fell back after any other refusal at its next
+such message that reaches the address, as
 [moving hosts](../platforms.md#moving-hosts) describes.
+
+An `ike.endpoint.check` names the new address and port of the peer in its
+`endpoint`. Its `action` is `sent` at the start of the check. It is `unanswered`
+at the check's third send, from which on the check moves nothing, and `dropped`
+where that comes sooner, as when the peer sends from another address, the host's
+network changes or the peer refuses the check. A check records at most one of
+the 2, and one that moves the session records an `ike.endpoint.moved` in their
+place. Until the check starts, a new address records no event.
 
 A `transport.endpoint` event carries the peer's `endpoint` and the `errno` the
 kernel refused the send with. An `unpinned` event is recorded once for an
@@ -1481,7 +1499,8 @@ budget instead. On a socket that fragments, a segmented message refused with
 [platforms](../platforms.md#path-mtu) describes. An `ike.send.failed` carries
 the error of the first send that failed, and its `ike.send.recovered` how many
 failed before one went out. A reply to a retransmitted request counts toward
-neither, since a replay can come from any address.
+neither, since a replay can come from any address. Nor does a send to another
+address of the peer's than the one the session sends its data to.
 
 A `netstack.codel` event carries the `sojourn` of the batch that changed the
 state, how long that batch had waited since it was reserved, and the `target`. A

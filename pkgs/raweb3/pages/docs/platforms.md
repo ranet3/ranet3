@@ -316,17 +316,20 @@ A node keeps its sessions when its own addresses change, as a laptop's do when
 it moves from Wi-Fi to a dock or a DHCP lease renews, and when its peer's do. A
 followed request or answer is one whose source address and port the session
 accepts as the peer endpoint under the rules in
-[endpoint updates](design/protocol-deviations.md#endpoint-updates). In either
-role, the node selects the source of each reply as described in
+[endpoint updates](design/protocol-deviations.md#endpoint-updates). A request
+from a new address of the peer's is followed only once the peer answered
+[a check](design/protocol-deviations.md#the-check-of-a-new-address) there. In
+either role, the node selects the source of each reply as described in
 [answer addresses](design/protocol-deviations.md#answer-addresses). Beyond
 answering requests, a session this node dialed leaves the source address to the
 kernel. Its sends leave from whatever address the host holds at the time. A
 session a peer opened sends from the address the peer's latest followed request
 or answer arrived on, on Linux and macOS alike, and a followed request or answer
-that reaches another of this host's addresses moves it there. Once that address
-has gone and the kernel refuses a send from it, the session sends from the
-kernel's choice until a later followed request or answer moves it to the address
-that one arrived on.
+that reaches another of this host's addresses moves it there. After a check it
+sends from the address the peer's request reached, whichever one the answer to
+the check arrived on. Once that address has gone and the kernel refuses a send
+from it, the session sends from the kernel's choice until a later followed
+request or answer moves it to the address that one arrived on.
 
 The session falls back to the kernel's choice whenever the kernel refuses a send
 from the address with `ENETUNREACH`, `EHOSTUNREACH`, `EINVAL`, `ENODEV`,

@@ -1161,19 +1161,23 @@ goes whole. A request that goes unanswered twice under a threshold above its
 family's floor steps to the floor at its next send, the schedule's, or a probe's
 where the step cuts it again, as a move of the host's default or one of its
 addresses ([moving hosts](../platforms.md#moving-hosts)) or `ranet3 debug probe`
-asks for one, and stays there until its exchange ends. A request too large to go
-whole at the floor is cut for it at the step, and its waits start over. A
-request that fits the floor whole, such as a liveness check, only moves its
-threshold and keeps the sends and waits the [IKE limits](#ike) give it. The
-session's next exchange starts at the path's threshold again. A narrower hop
-that sends no ICMP message, or one beyond the interface on macOS, which reads
-only the interface's MTU, then delays each exchange whose request it drops by 6
-seconds instead of failing it. An answer never steps down by itself. It is cut
-for the path's threshold at each send, and within the largest datagram of the
-peer's request in fragments, or of the repeat that draws it again, where that is
-smaller, never under the floor. A responder behind such a hop thereby follows
-the initiator's step, and the first answer to a request in fragments already
-fits the datagrams that request came in.
+asks for one, and stays there until its exchange ends. While a
+[new address](protocol-deviations.md#the-check-of-a-new-address) of the peer's
+waits for a check, that floor is the smaller one of the 2 addresses the request
+goes to. A request too large to go whole at the floor is cut for it at the step,
+and its waits start over. A request that fits the floor whole, such as a
+liveness check, only moves its threshold and keeps the sends and waits the
+[IKE limits](#ike) give it. The session's next exchange starts at the path's
+threshold again. A narrower hop that sends no ICMP message, or one beyond the
+interface on macOS, which reads only the interface's MTU, then delays each
+exchange whose request it drops by 6 seconds instead of failing it. An answer
+never steps down by itself. It is cut for the path's threshold at each send, and
+within the largest datagram of the peer's request in fragments, or of the repeat
+that draws it again, where that is smaller, never under the floor, which for an
+answer of a running session is the smaller one of the peer's stored address and
+the address it goes to. A responder behind such a hop thereby follows the
+initiator's step, and the first answer to a request in fragments already fits
+the datagrams that request came in, or the floor where that is larger.
 
 ## One-sided kex reload
 
@@ -1257,7 +1261,7 @@ can configure are in
 | Wait after a dial the host has no route for                       | 10 seconds, doubling after each such dial in a row up to 1 minute                                                                                         | A dialer waits this long before it dials again, unless [woken](../platforms.md#moving-hosts)                                  |
 | Sends of the Delete that ends an IKE SA                           | 2, waiting 2 and 4 seconds after each                                                                                                                     | The IKE SA is deemed failed after 6 seconds                                                                                   |
 | SA lifetime                                                       | `cap.crypto.rekey.child` and `cap.crypto.rekey.ike`                                                                                                       | A Child SA goes unused and an IKE SA starts only its Delete, and with no rekey the IKE SA is deleted                          |
-| `TEMPORARY_FAILURE` answers on 1 IKE SA                           | 5 minutes with no rekey of either SA completed by either end                                                                                              | The IKE SA is deleted, and the session ends                                                                                   |
+| `TEMPORARY_FAILURE` answers to rekeys on 1 IKE SA                 | 5 minutes with no rekey of either SA completed by either end                                                                                              | The IKE SA is deleted, and the session ends                                                                                   |
 | Peer rekeys                                                       | 1 per second for each kind of SA                                                                                                                          | A faster rekey is answered `TEMPORARY_FAILURE`                                                                                |
 | Replaced Child SA awaiting the peer's Delete                      | up to 30 seconds, then this end deletes it                                                                                                                | Every Child SA rekey in either direction, and a peer's IKE SA rekey, is refused meanwhile                                     |
 | Replaced IKE SA awaiting the peer's Delete                        | up to 2 minutes after this end replaced it, and no longer than its lifetime, or as long as it keeps an answer for the peer's resends                      | It is dropped, and a later rekey of the current IKE SA, the peer's or this end's, drops it sooner                             |
@@ -1269,6 +1273,11 @@ can configure are in
 | Alias data, largest AUTH and `SUPPORTED_AUTH_METHODS`             | 11356 octets with an `ip4` endpoint, 13624 without, which a request reassembles within at the floor beside the 27 octets of its Vendor ID                 | The start or reload is refused                                                                                                |
 | Wait for the rest of a message's fragments                        | 62 seconds from the first fragment of its cut                                                                                                             | The fragments held are dropped                                                                                                |
 | Questions of the address a peer sees                              | 1 a session every 30 seconds, and none while a request of the session's is outstanding or its liveness checks are held back                               | The session is not asked. `debug nat` shows the last accepted observation, if any                                             |
+| Data of a `COOKIE2` copied into an answer                         | 8 to 64 octets (RFC 4555 section 4.2.5)                                                                                                                   | The `COOKIE2` is ignored, and the answer goes without a copy                                                                  |
+| New addresses of a peer                                           | 1 a session, with 1 check outstanding                                                                                                                     | The address of the peer's newest fresh request on the current IKE SA takes the place                                          |
+| Sends of a check to a peer's new address alone                    | 2, waiting 2 and 4 seconds after each                                                                                                                     | From the third on its sends go to the stored address too, and its answer moves nothing                                        |
+| Wait after a check of a new address drew `TEMPORARY_FAILURE`      | `first` of `cap.crypto.rekey.retry`, doubled for each in a row up to its `max`, drawn from the upper half                                                 | No check goes meanwhile. The newest address waits for it, and other requests go                                               |
+| Copies of a request outstanding to a peer's new address           | 1 at once for each new address, 4 a request, counted toward neither its sends nor its deadline                                                            | The address gets the request at its next scheduled send, up to 32 seconds later                                               |
 | Answers to the peer's repeats of 1 request                        | 20 from the origin, the session's stored peer endpoint defined below, and 20 from all other addresses together                                            | A further repeat from there draws nothing                                                                                     |
 | Other addresses repeating 1 request                               | 4, each with a credit of the bytes it sent repeating it                                                                                                   | A newcomer takes the place of the one heard from least recently                                                               |
 | Received IKE datagram                                             | 65,532 octets, after the non-ESP marker                                                                                                                   | The receive buffer cannot retain more                                                                                         |
@@ -1291,6 +1300,22 @@ rule.
 The 30 seconds between a session's questions run from the first send of its last
 question that left the host, so a question whose first attempt the host refused
 counts from its retry.
+
+[The check of a new address](protocol-deviations.md#the-check-of-a-new-address)
+has the sends of a liveness check, 5 or 6 by the table's rows. The first 2 go to
+the new address alone. Each later one goes to the stored address and, while an
+address waits for a check, to that one as well, so a check takes at most 10
+datagrams, or 11 where it could move nothing before its second send, beside the
+copies the table gives. Someone who copies an empty request of 89 octets, as an
+IPv4 packet, to an address draws there at most the answer and 6 sends of the
+check, 623 octets, or 767 where the check holds a `COOKIE2`. No ESP goes to an
+address the peer did not answer a check at. A request already outstanding goes
+to that address as well, whatever its size, by the 4 copies and by each of its
+scheduled sends, at most 20 where a hostile peer withholds the answer. A rekey
+that comes due behind a check waits 6 seconds and a round trip where the stored
+address answers the third send, 14 seconds and a round trip where that send or
+its answer is lost, and at most 64 seconds. Such a rekey can miss a `margin`
+near its minimum of 10 seconds, as it can behind any liveness check.
 
 A send the host refuses spends 1 of a request's sends in the rows above, and the
 next follows on the same schedule, so an exchange with a peer the host cannot
@@ -1565,10 +1590,12 @@ unanswered request that can take the longer schedule continues toward the
 retransmission deadline. A fresh authenticated IKE message counts at receipt,
 whether or not the session follows its address, but for the 2 kinds on a
 replaced IKE SA that [endpoint updates](protocol-deviations.md#endpoint-updates)
-excludes, and ESP counts when the session takes it in on its next pass, at most
-one liveness interval later while a request is outstanding and sooner if another
-event wakes the loop. ESP counts only while the Child SA's replay window is on,
-since with `cap.crypto.replay` at 0 a copy of a packet would pass as fresh, as
+excludes and an answer to a check of a new address that the session drops for
+its source, and ESP counts when the session takes it in on its next pass, at
+most one liveness interval later while a request is outstanding and sooner if
+another event wakes the loop. ESP counts only while the Child SA's replay window
+is on, since with `cap.crypto.replay` at 0 a copy of a packet would pass as
+fresh, as
 [RFC 7296 section 2.4](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)
 asks of proof. Only IKE then proves the peer, for the table's ESP figures as
 well. At the deadline, the latest such receipt or intake must be less than the
