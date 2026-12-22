@@ -16,6 +16,35 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/pbt"
 )
 
+func TestQuotedTCPNeedsEightBytesInsideBothLengths(t *testing.T) {
+	pbt.Check(t, func(ht *hegel.T) {
+		// Appending bytes outside the invoking packet cannot complete its quote.
+		options := hegel.Draw(ht, hegel.Integers(0, 8))
+		payload := make([]byte, 8*options+20)
+		next := byte(protoTCP)
+		if options != 0 {
+			next = 60
+			payload[0], payload[1] = protoTCP, byte(options-1)
+		}
+		raw := ip6(server6, leaf6, next, 64, payload)
+		need := 8*options + 8
+		for _, declared := range []int{0, need - 1, need, len(payload), 65535} {
+			binary.BigEndian.PutUint16(raw[4:6], uint16(declared))
+			for quoted := 0; quoted <= len(payload); quoted++ {
+				want := declared >= need && quoted >= need
+				from, to, ok := quotedTCP(raw[:40+quoted], true)
+				q, reason := readQuotedError(quotedMessage(1, 1, 0, raw, 40+quoted), true, other6, nil)
+				if ok != want || (reason == "") != want {
+					ht.Fatalf("%d option bytes, %d declared and %d quoted, leaf matched %t, dial matched %t", 8*options, declared, quoted, ok, reason == "")
+				}
+				if want && (from != server6 || to != leaf6 || q.from.Addr() != from || q.to.Addr() != to || !q.synKnown || len(q.prefix) != min(declared, quoted)-need) {
+					ht.Fatal("wrong TCP endpoints or prefix length")
+				}
+			}
+		}
+	})
+}
+
 // sentPacket is one datagram of a run a leaf sent one server: the packet,
 // where its UDP header starts, and its payload
 type sentPacket struct {

@@ -282,7 +282,7 @@ func leafTCPError(lane Lane, raw []byte) string {
 	if fragment {
 		return reasonLeafErrorFragment
 	}
-	from, to, ok := quotedTCP(message[8:], ipv6)
+	from, to, ok := quotedTCP(original(message, ipv6), ipv6)
 	switch {
 	case !ok:
 		return reasonLeafErrorQuote
@@ -294,14 +294,11 @@ func leafTCPError(lane Lane, raw []byte) string {
 	return ""
 }
 
-// quotedTCP is the source and destination quote names, the packet an ICMP
-// error quotes, where it reads whole down to the first 8 bytes of a TCP
-// header: an IPv4 header of version 4 at fragment offset 0, or an IPv6 header
-// past every extension header icmp6At walks, a fragment header at offset 0
-// among them, as gVisor steps over one to find the endpoint. false for any
-// other quote, which the stack is never handed.
+// The stack can match a TCP endpoint from the first eight transport bytes,
+// including those in a first fragment.
 func quotedTCP(quote []byte, ipv6 bool) (from, to netip.Addr, ok bool) {
 	if !ipv6 {
+		// IPv4 quotes can carry Total Length in the sender's native byte order.
 		if len(quote) < 20 || quote[0]>>4 != 4 {
 			return netip.Addr{}, netip.Addr{}, false
 		}
@@ -311,7 +308,8 @@ func quotedTCP(quote []byte, ipv6 bool) (from, to netip.Addr, ok bool) {
 		}
 		return netip.AddrFrom4([4]byte(quote[12:16])), netip.AddrFrom4([4]byte(quote[16:20])), true
 	}
-	if len(quote) < 40 || quote[0]>>4 != 6 {
+	quote = quotedIPv6(quote)
+	if quote == nil {
 		return netip.Addr{}, netip.Addr{}, false
 	}
 	if at, next, _, walked := icmp6At(quote); !walked || next != 6 || len(quote) < at+8 {

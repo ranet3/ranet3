@@ -46,33 +46,19 @@ func (q quotedError) quotesSYN(local netip.AddrPort, sequence uint32) bool {
 	return q.protocol == 6 && q.synKnown && q.from == local && q.syn == sequence
 }
 
-// readQuotedError reads message, one ICMP or ICMPv6 message from offender as
-// an ICMP socket of family ipv6 or IPv4 hands it past any IP header of its
-// own, and reports why it is no error the exit relays: an IPv4 destination
-// unreachable, time exceeded or parameter problem, or an ICMPv6 one of types 1
-// to 4, quoting a UDP or TCP datagram's addresses and ports whole, "" for one.
-//
-// It uses the quoted IPv4 total length only for the legacy too-big plateau:
-// XNU hands it in host byte order. It checks the quoted IPv4 header checksum
-// with that field written back in network order (RFC 5508
-// REQ-3 (a)), the one field XNU turns. A failed checksum still returns the
-// quoted tuple for ownership matching, but never permits relay. A too big
-// carries its next-hop MTU, or the RFC 1191 section 5 plateau below the quoted
-// IPv4 packet length where an older router sent zero. Where an RFC 4884
-// extension follows the quote, the quote ends where the message's length
-// attribute says (original).
+// XNU hands the quoted IPv4 total length in native order. Only the legacy
+// MTU plateau and the checksum use it. A bad checksum still leaves the
+// tuple for ownership matching, but never permits relay (RFC 5508 REQ-3).
 func readQuotedError(message []byte, ipv6 bool, offender netip.Addr, _ func(netip.Addr) int) (quotedError, string) {
 	var q quotedError
 	if len(message) < 8 {
 		return q, reasonNotOurs
 	}
 	q.offender, q.kind, q.code = offender, message[0], message[1]
-	quote := message[8:]
-	if n := original(message, ipv6); n > 0 {
-		quote = quote[:n]
-	}
+	quote := original(message, ipv6)
 	if ipv6 {
-		if q.kind < 1 || q.kind > 4 || len(quote) < 40 || quote[0]>>4 != 6 {
+		quote = quotedIPv6(quote)
+		if q.kind < 1 || q.kind > 4 || quote == nil {
 			return q, reasonNotOurs
 		}
 		at, protocol, _, ok := icmp6At(quote)
@@ -136,14 +122,20 @@ func readQuotedError(message []byte, ipv6 bool, offender netip.Addr, _ func(neti
 	return q, ""
 }
 
-// original is the length of message's original datagram field where an RFC
-// 4884 extension follows it, 0 where none does: the length attribute of an
-// IPv4 destination unreachable, time exceeded or parameter problem in 32-bit
-// words, or of an ICMPv6 destination unreachable or time exceeded in 64-bit
-// words (RFC 4884 sections 4.1 and 4.2), where it holds at least the 128
-// octets an extension pads the field to and the message holds it, as Linux's
-// ip_icmp_error_rfc4884 reads it
-func original(message []byte, ipv6 bool) int {
+// RFC 4443 section 3 allows a prefix. RFC 8200 section 3 counts extension
+// headers in the invoking packet's payload length.
+func quotedIPv6(quote []byte) []byte {
+	if len(quote) < 40 || quote[0]>>4 != 6 {
+		return nil
+	}
+	end := 40 + int(binary.BigEndian.Uint16(quote[4:6]))
+	return quote[:min(len(quote), end)]
+}
+
+// RFC 4884 section 4 counts the original datagram in 32-bit words for
+// IPv4 and 64-bit words for IPv6, padded to at least 128 octets.
+func original(message []byte, ipv6 bool) []byte {
+	quote := message[8:]
 	n := 0
 	switch {
 	case !ipv6 && (message[0] == 3 || message[0] == 11 || message[0] == 12):
@@ -151,10 +143,10 @@ func original(message []byte, ipv6 bool) int {
 	case ipv6 && (message[0] == 1 || message[0] == 3):
 		n = 8 * int(message[4])
 	}
-	if n < 128 || 8+n > len(message) {
-		return 0
+	if n < 128 || n > len(quote) {
+		return quote
 	}
-	return n
+	return quote[:n]
 }
 
 // relayQuoted relays q, an error about a UDP datagram, to the leaf of the

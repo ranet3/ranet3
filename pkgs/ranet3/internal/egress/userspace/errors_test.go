@@ -172,6 +172,34 @@ func TestLeafErrorReachesItsServerFromTheMapping(t *testing.T) {
 	}
 }
 
+func TestLeafUDPErrorNeedsEightBytesWithinTheIPv6Payload(t *testing.T) {
+	server := loopbackServer(t, netip.IPv6Loopback())
+	raw := &fakeRaw{}
+	h := newRelayHarness(t, func(rt *Runtime, _ *egress.Egress) { rt.Platform.Raw = raw })
+	leaf := netip.AddrPortFrom(leaf6, freeUDPPort(t, leaf6))
+	h.x.udp.take(udpDatagram(leaf, serverAt(server), []byte("request")), false)
+	readDatagramFrom(t, server, []byte("request"))
+	quote := make([]byte, 128)
+	copy(quote, udpDatagram(serverAt(server), leaf, nil))
+	extension := []byte{2 << 4, 0, 0, 0, 0, 8, 2, 1, 0, 0, 0, 1}
+	quote = append(quote, extension...)
+	for _, length := range []uint16{0, 7, 8} {
+		binary.BigEndian.PutUint16(quote[4:6], length)
+		refusal := tooBigFrom(leaf6, serverAt(server).Addr(), 1, 4, 128/8<<24, quote)
+		before := h.count(false, reasonMalformed)
+		prior := len(raw.sentSoFar())
+		h.x.udp.leafError(refusal)
+		sent := raw.sentSoFar()[prior:]
+		if length < 8 {
+			if len(sent) != 0 || h.count(false, reasonMalformed) != before+1 {
+				t.Errorf("matched a UDP header in %d declared bytes followed by padding and an extension", length)
+			}
+		} else if len(sent) != 1 || !bytes.HasSuffix(sent[0], extension) {
+			t.Fatal("the error with a complete UDP header did not carry its extension to the server")
+		}
+	}
+}
+
 // An ICMP error whose source is not the leaf its quote names, as another
 // leaf of the session would send one about a datagram it never received, is
 // dropped and counted as about no mapping, and nothing reaches the server
@@ -865,6 +893,11 @@ func TestLeafErrorReachesTheStackOnlyWithAQuoteReadToItsTCPHeader(t *testing.T) 
 	firstFragment := behind([]byte{protoTCP, 0, 0, 0, 0, 0, 0, 9, ipv6Fragment})
 	laterFragment := behind([]byte{protoTCP, 0, 0, 8, 0, 0, 0, 9, ipv6Fragment})
 	authentication := behind([]byte{protoTCP, 0, 0, 0, 0, 0, 1, 0, 51})
+	declared := func(raw []byte, length uint16) []byte {
+		quote := append([]byte(nil), raw...)
+		binary.BigEndian.PutUint16(quote[4:6], length)
+		return quote
+	}
 	version5 := append([]byte(nil), tcp4...)
 	version5[0] = 5<<4 | 5
 	stack4 := func(x *Exit) uint64 { return x.stack.Stats().ICMP.V4.PacketsReceived.DstUnreachable.Value() }
@@ -878,6 +911,12 @@ func TestLeafErrorReachesTheStackOnlyWithAQuoteReadToItsTCPHeader(t *testing.T) 
 		received func(*Exit) uint64
 		reason   string
 	}{
+		{"ipv6 empty payload", leaf6, 1280, declared(tcp6, 0), stack6, reasonLeafErrorQuote},
+		{"ipv6 short payload", leaf6, 1280, declared(tcp6, 7), stack6, reasonLeafErrorQuote},
+		{"ipv6 payload ends inside the fragment header", leaf6, 1280, declared(firstFragment, 7), stack6, reasonLeafErrorQuote},
+		{"ipv6 payload ends inside TCP", leaf6, 1280, declared(firstFragment, 15), stack6, reasonLeafErrorQuote},
+		{"ipv6 payload ends after the sequence number", leaf6, 1280, declared(firstFragment, 16), stack6, ""},
+		{"ipv6 quote ends after the sequence number", leaf6, 1280, firstFragment[:40+8+8], stack6, ""},
 		{"ipv6 first fragment from the leaf's session", leaf6, 1280, firstFragment, stack6, ""},
 		{"ipv6 first fragment from behind another first hop", other6, 1280, firstFragment, stack6, ""},
 		// an mtu of 0 stands for a port unreachable, which meets the session check
@@ -905,6 +944,13 @@ func TestLeafErrorReachesTheStackOnlyWithAQuoteReadToItsTCPHeader(t *testing.T) 
 			case c.mtu == 0:
 				kind, code = 1, 4
 			}
+			if c.from.Is6() {
+				q, reason := readQuotedError(quotedMessage(kind, code, c.mtu, c.quote, len(c.quote)), true, c.from, nil)
+				want := c.reason != reasonLeafErrorQuote
+				if (reason == "") != want || want && !q.quotesSYN(netip.AddrPortFrom(server6, 443), 7000) {
+					t.Errorf("ICMP socket read the quote as %q, want TCP match %t", reason, want)
+				}
+			}
 			before := c.received(h.x)
 			h.x.handle(h.lane, tooBigFrom(c.from, server, kind, code, c.mtu, c.quote))
 			reached := c.received(h.x) - before
@@ -918,6 +964,29 @@ func TestLeafErrorReachesTheStackOnlyWithAQuoteReadToItsTCPHeader(t *testing.T) 
 				t.Errorf("the stack read %d too bigs and %d were counted as %q, want none read and one counted", reached, h.count(false, c.reason), c.reason)
 			}
 		})
+	}
+}
+
+func TestICMPExtensionCannotCompleteAQuotedTCPHeader(t *testing.T) {
+	h := newRelayHarness(t, nil)
+	options := make([]byte, 128-40)
+	options[0], options[1] = protoTCP, byte(len(options)/8-1)
+	tcp := tcpSegment(netip.AddrPortFrom(server6, 443), netip.AddrPortFrom(leaf6, 40000), 7000, 1000, tcpACK, nil)
+	packet := ip6(server6, leaf6, 60, 64, append(options, tcp[40:]...))
+	for _, kind := range []byte{1, 3} {
+		for _, size := range []int{128, 136} {
+			quote := append(bytes.Clone(packet[:size]), 2<<4, 0, 0, 0, 0, 8, 2, 1, 0, 0, 0, 1)
+			raw := tooBigFrom(leaf6, server6, kind, 0, uint32(size/8)<<24, quote)
+			leaf := leafTCPError(h.lane, raw)
+			q, reason := readQuotedError(raw[40:], true, leaf6, nil)
+			if size == 128 {
+				if leaf != reasonLeafErrorQuote || reason != reasonNotOurs {
+					t.Errorf("ICMPv6 type %d used extension bytes as TCP, leaf %q, socket %q", kind, leaf, reason)
+				}
+			} else if leaf != "" || reason != "" || !q.quotesSYN(netip.AddrPortFrom(server6, 443), 7000) || len(q.prefix) != 0 {
+				t.Errorf("ICMPv6 type %d lost the TCP prefix or included extension bytes", kind)
+			}
+		}
 	}
 }
 
