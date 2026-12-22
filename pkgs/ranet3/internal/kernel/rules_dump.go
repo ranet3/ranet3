@@ -3,7 +3,11 @@
 
 package kernel
 
-import "net/netip"
+import (
+	"net/netip"
+
+	"ranet3.com/pkgs/ranet3/schema"
+)
 
 // DumpedRule is one policy rule as the kernel holds it, whoever wrote it: the
 // reconciler, networkd, the kernel's own three or an operator. Both readers
@@ -36,6 +40,15 @@ type DumpedRule struct {
 	Protocol uint8
 	// Unread is each selector the rule carries beyond the ones above
 	Unread Selectors
+}
+
+// CatchesDefault reports the shape of an exit's rule that sends what the host or
+// a link it forwards for has no route for into the mesh, whatever protocol it is
+// under. Every other lookup of the mesh names a source, a destination or main, or
+// suppresses a default.
+func (d DumpedRule) CatchesDefault() bool {
+	return d.Action == actionLookup.String() && d.IIF != "" && d.Table != uint32(schema.TableMain) &&
+		!d.From.IsValid() && !d.To.IsValid() && d.Suppress == Suppress{}
 }
 
 // Selectors is a set of what a rule may carry that DumpedRule holds no value

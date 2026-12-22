@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -36,6 +37,9 @@ type ruleState struct {
 	// leads says that the state's rules send the host's traffic into the tun, and kills that its kill switch stands
 	leads, kills bool
 }
+
+// catches reports a state whose rules send the host's default into the tun, a choice that is held among them.
+func (s ruleState) catches() bool { return s.leads || s.saved != nil }
 
 // direct reports a state whose traffic leaves by the uplink.
 func (s ruleState) direct() bool { return !s.leads && !s.kills }
@@ -111,7 +115,14 @@ type ruleTun struct {
 	number        int
 	settled, open bool
 	carries       *ruleState
+	// led says that a table that leads the host's default into the tun went out since the tun last followed the mesh with no exit asked for,
+	// and draining is the drain of the tun begun behind the report that settles asked, nil where none is under way
+	led      bool
+	draining *ruleDrain
 }
+
+// ruleDrain is a drain of the tun, over once every reader of it has met what was in its queue.
+type ruleDrain struct{ over bool }
 
 func (r ruleTun) by() string {
 	switch {
@@ -175,6 +186,10 @@ type ruleWalk struct {
 	handedBack  bool
 	refusedBack bool
 
+	// slow says that a drain takes until a step of its own from now on, and drains keeps the channel of each the client asked for
+	slow   bool
+	drains []chan struct{}
+
 	history []string
 	// wrong keeps the complaint of a table's hand-over or of a move of the device, and check fails with it
 	wrong string
@@ -188,7 +203,7 @@ func newRuleWalk(t *testing.T, start ruleState, fail func(string, ...any)) *rule
 	if start.leads {
 		w.k.leads[start.name] = true
 	}
-	w.rule = ruleTun{asked: start, number: 1, settled: true, open: true}
+	w.rule = ruleTun{asked: start, number: 1, settled: true, open: true, led: start.catches()}
 	w.dev.read = func() {
 		// What is left of a pending reload moves the device behind a stop too.
 		if by := w.by(); w.pending && by != "" && by != w.rule.by() {
@@ -212,6 +227,15 @@ func newRuleWalk(t *testing.T, start ruleState, fail func(string, ...any)) *rule
 	}
 	adapter.Outdate = func() { w.k.run++; w.outdate() }
 	w.c.SetReconciler(adapter)
+	w.c.drainTUN = func() (<-chan struct{}, func() error) {
+		over := make(chan struct{})
+		if w.slow {
+			w.drains = append(w.drains, over)
+		} else {
+			close(over)
+		}
+		return over, noFault
+	}
 	w.settle(1, w.edit(w.k.seen))
 	return w
 }
@@ -374,25 +398,63 @@ func (w *ruleWalk) publishTurn() {
 	w.settle(w.k.seen.table.change, w.edit(w.k.seen))
 }
 
-// reads is the client reading the last published report.
-func (r *ruleTun) reads(seen ruleTurn, since int) {
+// unasked reports a state that has the tun send a default by the mesh's own choice, though it names no exit.
+func (s ruleState) unasked() bool { return s.direct() && s.by == "the mesh" }
+
+// reads is the client reading the last published report. Without an exit asked for, what the tun still holds for the one before would
+// leave by the mesh's own choice, so a tun that comes to that waits for a drain that began behind the report. One that no exit led into
+// since it last did has none of that.
+func (r *ruleTun) reads(seen ruleTurn, since int, slow bool) {
 	counts := seen.began > since && seen.table.number == r.number && seen.good && !seen.bare && !seen.left
-	r.settled = counts && !seen.stopped
-	if counts {
-		r.open, r.carries = true, nil
+	if !counts {
+		r.settled, r.draining = false, nil
+		return
 	}
+	if r.asked.unasked() && r.led && r.by() != "the mesh" {
+		if r.draining == nil {
+			r.draining = &ruleDrain{over: !slow}
+		}
+		if !r.draining.over {
+			return
+		}
+	}
+	r.settled, r.open, r.carries, r.draining = !seen.stopped, true, nil, nil
+	r.led = r.led && !r.asked.unasked()
 }
 
 func (w *ruleWalk) reads() {
 	if !w.ended && !w.pending {
-		w.rule.reads(w.k.seen, w.since)
+		w.rule.reads(w.k.seen, w.since, w.slow)
+	}
+}
+
+// slows has each drain from now on last until drained, or none.
+func (w *ruleWalk) slows(on bool) {
+	if w.slow != on {
+		w.note("a drain of the tun lasts %t", on)
+		w.slow = on
+	}
+}
+
+// drained is every reader of the tun past what its queue held.
+func (w *ruleWalk) drained() {
+	if len(w.drains) == 0 {
+		return
+	}
+	w.note("the tun is drained")
+	for _, over := range w.drains {
+		close(over)
+	}
+	w.drains = nil
+	if w.rule.draining != nil {
+		w.rule.draining.over = true
 	}
 }
 
 // proposes is a request whose table is about to go out.
 func (r *ruleTun) proposes(next ruleState) {
 	settled := r.settled
-	r.settled = false
+	r.settled, r.draining, r.led = false, nil, r.led || next.catches()
 	switch {
 	case next.name == r.asked.name:
 	case settled && r.asked.leads && next.direct():
@@ -403,7 +465,7 @@ func (r *ruleTun) proposes(next ruleState) {
 }
 
 // closes is the end of a request whose table is not known to be back.
-func (r *ruleTun) closes() { r.settled, r.open, r.carries = false, false, nil }
+func (r *ruleTun) closes() { r.settled, r.open, r.carries, r.draining = false, false, nil, nil }
 
 // interrupted is a stop or a start.
 func (w *ruleWalk) interrupted() {
@@ -459,7 +521,7 @@ func (w *ruleWalk) refused(gone bool) {
 	same := w.proposed.name == w.before.asked.name
 	switch {
 	case same && (gone || w.handedBack && !w.refusedBack):
-	case gone && w.before.carries == nil && !w.before.asked.kills:
+	case gone && w.before.carries == nil && !w.before.asked.kills && !(w.before.asked.unasked() && w.rule.led):
 		w.rule.open, w.rule.carries = w.before.open, nil
 	default:
 		w.rule.open, w.rule.carries = false, nil
@@ -804,7 +866,11 @@ func (w *ruleWalk) check() {
 // step takes one step that draw decides on.
 func (w *ruleWalk) step(draw func(int) int) {
 	states := ruleStates()
-	switch n := draw(30); {
+	switch n := draw(35); {
+	case n >= 33:
+		w.slows(!w.slow)
+	case n >= 30:
+		w.drained()
 	case n >= 29:
 		w.clears()
 	case n >= 26:
@@ -857,6 +923,8 @@ func (w *ruleWalk) answer(n int) error {
 func (w *ruleWalk) comesTo(state ruleState) {
 	w.blocks(false)
 	w.clears()
+	w.slows(false)
+	w.drained()
 	for range 6 {
 		w.ends(true, nil)
 		w.publishes()
@@ -884,6 +952,7 @@ func ruleHistory(t *testing.T, draw func(int) int, steps int, fail func(string, 
 	w := newRuleWalk(t, states[draw(len(states))], fail)
 	w.history = []string{w.rule.asked.name}
 	w.check()
+	w.slows(draw(2) == 0)
 	for range steps {
 		w.step(draw)
 	}
@@ -906,7 +975,25 @@ func ruleHistory(t *testing.T, draw func(int) int, steps int, fail func(string, 
 func TestTunFollowsTheRuleThroughAnyHistory(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		draw := func(n int) int { return hegel.Draw(ht, hegel.Integers(0, n-1)) }
-		ruleHistory(t, draw, hegel.Draw(ht, pbt.Spanning(1, 24)), ht.Fatalf)
+		// A history that fails is tried again in thousands of shorter ones, and what one holds goes with its own test.
+		var ended any
+		whole := t.Run("history", func(t *testing.T) {
+			defer func() {
+				if ended = recover(); ended != nil {
+					if _, crashed := ended.(runtime.Error); crashed {
+						panic(ended)
+					}
+				}
+			}()
+			ruleHistory(t, draw, hegel.Draw(ht, pbt.Spanning(1, 24)), ht.Fatalf)
+		})
+		switch {
+		case ended != nil:
+			// hegel ends a case by a panic, which has to reach it
+			panic(ended)
+		case !whole:
+			ht.FailNow()
+		}
 	})
 }
 
@@ -955,6 +1042,11 @@ func TestTunFollowsTheRuleThroughNamedHistories(t *testing.T) {
 			asks(w, "off")
 			reads(w)
 		}, "", "the mesh"},
+		{"a pass puts in an exit, none reads it, and it is left", "off", func(w *ruleWalk) {
+			asks(w, "near")
+			turns(w, true)
+			asks(w, "none")
+		}, "near", ""},
 		{"a pass puts in off, and none reads it", "far", func(w *ruleWalk) {
 			asks(w, "off")
 			turns(w, true)
@@ -1145,6 +1237,89 @@ func TestTunFollowsTheRuleThroughNamedHistories(t *testing.T) {
 			w.publishes()
 			reads(w)
 		}, "", "near"},
+		{"a settled exit is left for no exit at all with the tun full", "near", func(w *ruleWalk) {
+			w.slows(true)
+			asks(w, "off")
+			turns(w, true)
+			reads(w)
+		}, "near", "the mesh"},
+		{"no exit at all goes down and comes up", "off", func(w *ruleWalk) {
+			w.slows(true)
+			for _, ask := range []func(){w.goesDown, w.goesUp} {
+				ask()
+				turns(w, true)
+				reads(w)
+			}
+		}, "the mesh", "the mesh"},
+		{"an exit is left for no exit at all, which goes down and comes up with the tun full", "near", func(w *ruleWalk) {
+			w.slows(true)
+			asks(w, "off")
+			for _, ask := range []func(){w.goesDown, w.goesUp} {
+				ask()
+				turns(w, true)
+				reads(w)
+			}
+		}, "", "the mesh"},
+		{"an exit is refused behind no exit at all with the tun full", "off", func(w *ruleWalk) {
+			w.slows(true)
+			w.asks(ruleStateOf("near"), ruleRefused, ruleOrdinary, false)
+			w.check()
+			w.publishes()
+			turns(w, true)
+			reads(w)
+		}, "", "the mesh"},
+		{"a drain counts for the request it began behind", "near", func(w *ruleWalk) {
+			w.slows(true)
+			asks(w, "off")
+			turns(w, true)
+			reads(w)
+			asks(w, "far")
+			asks(w, "off")
+			turns(w, true)
+			w.drained()
+			reads(w)
+		}, "", "the mesh"},
+		{"a failed pass ends the drain before it", "near", func(w *ruleWalk) {
+			w.slows(true)
+			asks(w, "off")
+			turns(w, true)
+			reads(w)
+			turns(w, false)
+			reads(w)
+			w.drained()
+			turns(w, true)
+			reads(w)
+		}, "near", "the mesh"},
+		{"a held choice is left with the tun full", "none", func(w *ruleWalk) {
+			asks(w, "held")
+			turns(w, true)
+			reads(w)
+			w.slows(true)
+			asks(w, "off")
+			turns(w, true)
+			reads(w)
+		}, "", "the mesh"},
+		{"a held choice under uplink is left with the tun full", "none", func(w *ruleWalk) {
+			asks(w, "held under uplink")
+			turns(w, true)
+			reads(w)
+			w.slows(true)
+			asks(w, "off")
+			turns(w, true)
+			reads(w)
+		}, "", "the mesh"},
+		{"auto needs no drain", "near", func(w *ruleWalk) {
+			w.slows(true)
+			asks(w, "auto")
+			turns(w, true)
+			reads(w)
+		}, "the mesh", "the mesh"},
+		{"an exit needs no drain", "off", func(w *ruleWalk) {
+			w.slows(true)
+			asks(w, "near")
+			turns(w, true)
+			reads(w)
+		}, "near", "near"},
 		{"the kill switch is late", "near", func(w *ruleWalk) {
 			w.blocks(true)
 			asks(w, "far")
@@ -1271,6 +1446,7 @@ func TestTunFollowsTheRuleThroughNamedHistories(t *testing.T) {
 				t.Fatalf("%s: the tun steers to %q, want %q", w.told(), got, tc.waits)
 			}
 			turns(w, true)
+			w.drained()
 			reads(w)
 			if w.pending {
 				t.Fatalf("%s: a reload is still pending", w.told())

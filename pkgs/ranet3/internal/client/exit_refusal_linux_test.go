@@ -174,7 +174,8 @@ func TestRefusedPathLeavesThePendingRequest(t *testing.T) {
 }
 
 // A reload whose table never went in, or that the reconciler refused and took
-// out again, leaves the tun as it was in the same call.
+// out again, leaves the tun refusing until the next report says that mode off
+// is still in.
 func TestRefusedTableLeavesTheTunInModeOff(t *testing.T) {
 	refused := errors.New("the reconciler refused the table")
 	p := aheadOf(t)
@@ -182,13 +183,22 @@ func TestRefusedTableLeavesTheTunInModeOff(t *testing.T) {
 	if err := p.fails(t, publishNear); !errors.Is(err, refused) {
 		t.Fatalf("the reload was refused with %v, want %v", err, refused)
 	}
-	p.want(t, "after a table that was not taken", aheadFollows)
+	refuses := publishWant{sids: publishRefuses, mtu: 1400, owed: true}
+	p.want(t, "after a table that was not taken", refuses)
+	p.publish()
+	p.want(t, "with the report from before it", refuses)
+	p.settle(p.stamp(), aheadOff)
+	p.publish()
+	p.want(t, "once the table before is known to be in", aheadFollows)
 
 	p = aheadOf(t)
 	answer := publishPending(t, p.publishCase, publishNear)
 	p.want(t, "while the reload is pending", publishWant{sids: publishRefuses, mtu: 1400})
 	answerReload(t, p.c, answer, refused)
-	p.want(t, "after the table was taken out again", aheadFollows)
+	p.want(t, "after the table was taken out again", refuses)
+	p.settle(p.stamp(), aheadOff)
+	p.publish()
+	p.want(t, "once the table before is known to be back", aheadFollows)
 	for i, got := range p.refused {
 		if !got {
 			t.Errorf("the tun let a default through as table %d was handed over", i+1)
@@ -334,8 +344,18 @@ func TestRefusedReloadNamesTheRequestItCost(t *testing.T) {
 func TestRefusedReloadRefusesADefaultUntilTheTableBeforeIsBack(t *testing.T) {
 	refused := errors.New("refused")
 	wider := func(next *config.Config) {
-		publishNear(next)
 		next.Overlay = append(slices.Clone(next.Overlay), schema.MustPrefix("198.51.100.0/24"))
+	}
+	starts := []struct {
+		name    string
+		exit    *exitchoice.File
+		asks    func(*config.Config)
+		clean   func(*kernel.ExitReport)
+		follows publishWant
+	}{
+		{"mode off", nil, publishNear, aheadBeside, aheadFollows},
+		// neither a drain of the tun nor a kill switch has this one wait
+		{"an exit without a kill switch", publishExitOf("near", "uplink", "near", "far"), publishFarUnderUplink, aheadOff, publishWant{sids: 1, mtu: 1336}},
 	}
 	for _, tc := range []struct {
 		name    string
@@ -346,7 +366,7 @@ func TestRefusedReloadRefusesADefaultUntilTheTableBeforeIsBack(t *testing.T) {
 		// handed counts the tables offered, the one before among them
 		handed int
 	}{
-		{"the device refuses the mtu", publishNear, func(_ *testing.T, p *aheadCase) {
+		{"the device refuses the mtu", func(*config.Config) {}, func(_ *testing.T, p *aheadCase) {
 			p.dev.set = func(int) error { return refused }
 		}, true, 2},
 		{"the filter refuses the request behind the table", wider, func(_ *testing.T, p *aheadCase) {
@@ -378,40 +398,44 @@ func TestRefusedReloadRefusesADefaultUntilTheTableBeforeIsBack(t *testing.T) {
 			p.dev.set = func(int) error { border.refusal = refused; return refused }
 		}, false, 1},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := aheadOf(t)
-			tc.prepare(t, p)
-			if err := p.fails(t, tc.change); !errors.Is(err, refused) {
-				t.Fatalf("the reload was refused with %v, want %v", err, refused)
-			}
-			p.dev.set = nil
-			if want := slices.Repeat([]bool{true}, tc.handed); !slices.Equal(p.refused, want) {
-				t.Fatalf("the tun refused a default as each table was handed over: %v, want %v", p.refused, want)
-			}
-			if last := p.leaf.tables[len(p.leaf.tables)-1].ExitChange(); tc.back != (last == p.stamp()) {
-				t.Fatalf("the last table carries the change %d and the node waits for %d, with the table before handed back %t", last, p.stamp(), tc.back)
-			}
-			waits := publishWant{sids: publishRefuses, mtu: 1400, owed: true}
-			p.want(t, "after the refusal", waits)
-			p.follow(t)
-			// the pass under way at the refusal began on the table before the reload, or on the refused one
-			p.decided(t, p.settle(1, aheadOff))
-			p.want(t, "after a report from before the reload", waits)
-			p.decided(t, p.settle(2, nil))
-			p.want(t, "after a pass on the refused table", waits)
-			held, late := p.c.exitWaits.Load(), p.c.lateReload.Load()
-			if tc.back != (held == nil) || !tc.back && (!strings.HasSuffix(held.cause, "the next reload hands over again") || late == nil || !strings.HasSuffix(late.Error, "the next reload hands over again")) {
-				t.Errorf("the change waits for %+v and the status keeps %+v, with its table handed back %t", held, late, tc.back)
-			}
-			if !tc.back {
-				p.c.border.Store(nil)
-				p.reload(t, func(*config.Config) {})
-				p.want(t, "with that table handed over again", waits)
-			}
-			// A filter or a table apart from the file is no reason to ask for more than the change needs.
-			p.decided(t, p.settle(p.stamp(), aheadBeside))
-			p.want(t, "once the table before is in force", aheadFollows)
-		})
+		for _, start := range starts {
+			t.Run(start.name+"/"+tc.name, func(t *testing.T) {
+				p := aheadFrom(t, start.exit)
+				p.settle(1, aheadOff)
+				p.want(t, "at the start", start.follows)
+				tc.prepare(t, p)
+				if err := p.fails(t, func(next *config.Config) { start.asks(next); tc.change(next) }); !errors.Is(err, refused) {
+					t.Fatalf("the reload was refused with %v, want %v", err, refused)
+				}
+				p.dev.set = nil
+				if want := slices.Repeat([]bool{true}, tc.handed); !slices.Equal(p.refused, want) {
+					t.Fatalf("the tun refused a default as each table was handed over: %v, want %v", p.refused, want)
+				}
+				if last := p.leaf.tables[len(p.leaf.tables)-1].ExitChange(); tc.back != (last == p.stamp()) {
+					t.Fatalf("the last table carries the change %d and the node waits for %d, with the table before handed back %t", last, p.stamp(), tc.back)
+				}
+				waits := publishWant{sids: publishRefuses, mtu: start.follows.mtu, owed: true}
+				p.want(t, "after the refusal", waits)
+				p.follow(t)
+				// the pass under way at the refusal began on the table before the reload, or on the refused one
+				p.decided(t, p.settle(1, aheadOff))
+				p.want(t, "after a report from before the reload", waits)
+				p.decided(t, p.settle(2, nil))
+				p.want(t, "after a pass on the refused table", waits)
+				held, late := p.c.exitWaits.Load(), p.c.lateReload.Load()
+				if tc.back != (held == nil) || !tc.back && (!strings.HasSuffix(held.cause, "the next reload hands over again") || late == nil || !strings.HasSuffix(late.Error, ", and the cap.table asked for before it is not in, which the next reload hands over again")) {
+					t.Errorf("the change waits for %+v and the status keeps %+v, with its table handed back %t", held, late, tc.back)
+				}
+				if !tc.back {
+					p.c.border.Store(nil)
+					p.reload(t, func(*config.Config) {})
+					p.want(t, "with that table handed over again", waits)
+				}
+				// A filter or a table apart from the file is no reason to ask for more than the change needs.
+				p.decided(t, p.settle(p.stamp(), start.clean))
+				p.want(t, "once the table before is in force", start.follows)
+			})
+		}
 	}
 }
 
@@ -419,26 +443,43 @@ func TestRefusedReloadRefusesADefaultUntilTheTableBeforeIsBack(t *testing.T) {
 // table before, which the reconciler keeps to. It answers ahead of that turn's
 // report, so the tun refuses until a later turn finds nothing of the refused one.
 func TestUnrestoredTableKeepsTheRefusal(t *testing.T) {
-	p := aheadOf(t)
-	answer := publishPending(t, p.publishCase, publishNear)
-	answerReload(t, p.c, answer, fmt.Errorf("%w: a route stayed", kernel.ErrUnrestored))
-	waits := publishWant{sids: publishRefuses, mtu: 1400, owed: true}
-	p.want(t, "with the report from before the reload", waits)
-	p.follow(t)
-	p.decided(t, p.settle(1, func(r *kernel.ExitReport) { aheadOff(r); r.Outdated = true }))
-	p.want(t, "with the report of a pass that was under way", waits)
-	for range 3 {
-		p.decided(t, p.settle(1, func(r *kernel.ExitReport) { aheadOff(r); r.Left = "an address stayed" }))
-		p.want(t, "while something of the refused table is left", waits)
+	for _, tc := range []struct {
+		name   string
+		exit   *exitchoice.File
+		change func(*config.Config)
+		// clean is the report of a turn that finds nothing of the refused table
+		clean   func(*kernel.ExitReport)
+		follows publishWant
+	}{
+		{"mode off", nil, publishNear, aheadBeside, aheadFollows},
+		// neither a drain of the tun nor a kill switch has this one wait
+		{"an exit without a kill switch", publishExitOf("near", "uplink", "near", "far"), publishFarUnderUplink, aheadOff, publishWant{sids: 1, mtu: 1336}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := aheadFrom(t, tc.exit)
+			p.settle(1, aheadOff)
+			p.want(t, "at the start", tc.follows)
+			answer := publishPending(t, p.publishCase, tc.change)
+			answerReload(t, p.c, answer, fmt.Errorf("%w: a route stayed", kernel.ErrUnrestored))
+			waits := publishWant{sids: publishRefuses, mtu: tc.follows.mtu, owed: true}
+			p.want(t, "with the report from before the reload", waits)
+			p.follow(t)
+			p.decided(t, p.settle(1, func(r *kernel.ExitReport) { aheadOff(r); r.Outdated = true }))
+			p.want(t, "with the report of a pass that was under way", waits)
+			for range 3 {
+				p.decided(t, p.settle(1, func(r *kernel.ExitReport) { aheadOff(r); r.Left = "an address stayed" }))
+				p.want(t, "while something of the refused table is left", waits)
+			}
+			if held := p.c.exitWaits.Load(); held == nil || held.cause != "an address stayed" {
+				t.Errorf("the change waits for %+v, want what the refused table left", held)
+			}
+			if n := len(p.leaf.tables); n != 1 {
+				t.Fatalf("the reconciler got %d tables, want the refused one alone", n)
+			}
+			p.decided(t, p.settle(1, tc.clean))
+			p.want(t, "once it is gone", tc.follows)
+		})
 	}
-	if held := p.c.exitWaits.Load(); held == nil || held.cause != "an address stayed" {
-		t.Errorf("the change waits for %+v, want what the refused table left", held)
-	}
-	if n := len(p.leaf.tables); n != 1 {
-		t.Fatalf("the reconciler got %d tables, want the refused one alone", n)
-	}
-	p.decided(t, p.settle(1, aheadBeside))
-	p.want(t, "once it is gone", aheadFollows)
 }
 
 // A refused reload that keeps the exit interrupts nothing where the state before
@@ -654,16 +695,31 @@ func TestDownAndDisableEndTheRefusal(t *testing.T) {
 // The daemon's stop leaves the table of a pending reload unjudged, so nothing
 // says that its defaults are out of the tun, and the tun refuses to its end.
 func TestStopKeepsTheRefusalOfAnUnjudgedReload(t *testing.T) {
-	p := aheadOf(t)
-	answer := publishPending(t, p.publishCase, publishNear)
-	within(t, "the stop", p.c.BeginStop)
-	record := pendingOf(p.c)
-	if record != nil {
-		answerReload(t, p.c, answer, kernel.ErrStopping)
+	for _, tc := range []struct {
+		name   string
+		exit   *exitchoice.File
+		change func(*config.Config)
+		mtu    int
+	}{
+		{"mode off", nil, publishNear, 1400},
+		// neither a drain of the tun nor a kill switch has this one wait
+		{"an exit without a kill switch", publishExitOf("near", "uplink", "near", "far"), publishFarUnderUplink, 1336},
+		{"an exit that the reload keeps", publishExitOf("near", "uplink", "near", "far"), publishEqual, 1336},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := aheadFrom(t, tc.exit)
+			p.settle(1, aheadOff)
+			answer := publishPending(t, p.publishCase, tc.change)
+			within(t, "the stop", p.c.BeginStop)
+			record := pendingOf(p.c)
+			if record != nil {
+				answerReload(t, p.c, answer, kernel.ErrStopping)
+			}
+			p.settle(1, aheadOff)
+			p.publish()
+			p.want(t, "after the stop", publishWant{sids: publishRefuses, mtu: tc.mtu, owed: true})
+		})
 	}
-	p.settle(1, aheadOff)
-	p.publish()
-	p.want(t, "after the stop", publishWant{sids: publishRefuses, mtu: 1400, owed: true})
 }
 
 // Nor does the tun of a node that stops go on under an exit that a refused

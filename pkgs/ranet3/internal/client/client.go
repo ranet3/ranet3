@@ -194,6 +194,13 @@ type Client struct {
 	settled bool
 	carries string
 	noted   uint64
+	// led says that the kernel can have sent the host's default into the tun since that last followed the mesh, by a table handed over or by
+	// what an earlier process left (ledBefore). drain is the tun's drain requested waits for once it is settled, nil where none is under
+	// way. reloadMu guards both.
+	led   bool
+	drain *tunDrain
+	// drainTUN replaces Mesh.Drain, which only a test does
+	drainTUN func() (over <-chan struct{}, fault func() error)
 	// tunWaits is the growth past tunBudget still owed, nil where none is. reloadMu orders its writers.
 	tunWaits atomic.Pointer[tunGrowth]
 	// overtaken is the last reload the reconciler refused, nil once it has taken
@@ -547,6 +554,7 @@ func newClientWith(cfg *config.Config, requested exitSelection, privateKey trust
 		sysctl:        Sysctl,
 		fallbackRead:  kernel.ReadFallback,
 	}
+	c.led = requested.catches() || c.ledBefore(cfg)
 	c.sessions.events = bus
 	c.sessions.trust = liveTrust{c}
 	if requested.table != nil {

@@ -78,7 +78,7 @@ func publishOf(t *testing.T, exit *exitchoice.File) *publishCase {
 	adapter.DropHold = func() {}
 	c.SetReconciler(adapter)
 	// A start refuses a default until a report settles it.
-	c.steeringPending = true
+	c.steeringPending, c.led = true, selected.catches()
 	device.Mesh.SetSteering(selected.steering.WithRefusal())
 	p.settle(1, nil)
 	p.publish()
@@ -223,6 +223,9 @@ func (p *publishCase) published() []map[string]string {
 }
 
 func publishFar(next *config.Config) { next.Cap.Exit = publishExitOf("far", "none", "near", "far") }
+func publishFarUnderUplink(next *config.Config) {
+	next.Cap.Exit = publishExitOf("far", "uplink", "near", "far")
+}
 func publishNear(next *config.Config) {
 	next.Cap.Exit = publishExitOf("near", "none", "near", "far")
 }
