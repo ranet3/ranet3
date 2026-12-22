@@ -469,6 +469,9 @@ func (s *Speaker) advertisementFor(key routeKey) (advertisement, *neighborState,
 // a packet that never leaves has to give back. See sendAction.rollback.
 func (s *Speaker) advertiseTo(n *neighborState, key routeKey, force bool, now time.Time) ([]RawTLV, bool) {
 	adv, nextHop, known := s.advertisementFor(key)
+	if n.direct != nil && (nextHop != nil || !s.owners.exports(key)) {
+		known = false
+	}
 	if !known {
 		adv = advertisement{routerID: s.routerID, seqno: s.originSeqno, metric: MetricInfinity}
 	}
@@ -506,6 +509,9 @@ func (s *Speaker) advertiseTo(n *neighborState, key routeKey, force bool, now ti
 		// the neighbor is recorded the same way, for the hold of a key that
 		// loses its last route before then.
 		s.routes.observe(key, adv, s.selectedPeer(key), now)
+		if s.routes.recheckDirect(key) {
+			s.wake()
+		}
 		s.routes.noteAdvertised(key, now)
 		n.advertised[key] = struct{}{}
 	}
@@ -808,7 +814,7 @@ func (s *Speaker) retryStarvedLocked(now time.Time) []sendAction {
 	// and the writes that only ever moved it earlier.
 	s.nextStarveRetry = time.Time{}
 	for id, retry := range s.starveRetries {
-		if entry := s.routes.entries[retry.key]; entry != nil && entry.selected.neighbor != nil {
+		if entry := s.routes.entries[retry.key]; entry != nil && s.routes.forwarding(entry).neighbor != nil {
 			s.forgetStarved(id, retry)
 			continue
 		}
