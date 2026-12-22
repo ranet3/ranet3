@@ -219,6 +219,8 @@ const (
 	// only a peer whose IKE_AUTH carried linkAddressVendor is asked, and the types mean this between two such ends alone
 	N_LINK_QUESTION NotifyType = 49153
 	N_LINK_ANSWER   NotifyType = 49154
+	// N_LINK_TAG ends an IKE_SA_INIT message between two ends that a link exchange gave a TagKey
+	N_LINK_TAG NotifyType = 49155
 )
 
 // HashIdentity is RFC 8420's hash algorithm ID for the SIGNATURE_HASH_ALGORITHMS

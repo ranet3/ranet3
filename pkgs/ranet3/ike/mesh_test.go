@@ -42,13 +42,20 @@ type crossing struct {
 	size   int
 }
 
-// newMesh joins a node that holds the addresses near to one that holds far
+// newMesh joins a node that holds the addresses near to one that holds far and listens
 func newMesh(t testing.TB, near, far []netip.Addr) *mesh {
+	t.Helper()
+	m := newQuietMesh(t, near, far)
+	m.far.Listen()
+	return m
+}
+
+// newQuietMesh is newMesh with nobody listening
+func newQuietMesh(t testing.TB, near, far []netip.Addr) *mesh {
 	t.Helper()
 	m := &mesh{t: t}
 	m.near = m.node(near, &m.asked, &m.far)
 	m.far = m.node(far, &m.sent, &m.near)
-	m.far.Listen()
 	return m
 }
 
@@ -93,6 +100,12 @@ func (m *mesh) within(f func()) {
 }
 
 func (m *mesh) setRule(rule func(crossing) error) { m.within(func() { m.rule = rule }) }
+
+// messages are those both nodes sent so far
+func (m *mesh) messages() (all []crossing) {
+	m.within(func() { all = slices.Concat(m.asked, m.sent) })
+	return all
+}
 
 // pairOf names one address of the near node and one of the far node
 func pairOf(from, to netip.Addr) transport.Pair {
