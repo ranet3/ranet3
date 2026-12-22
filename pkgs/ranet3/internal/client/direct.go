@@ -5,6 +5,7 @@ package client
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,6 +21,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/handoff"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
+	"ranet3.com/pkgs/ranet3/internal/packet"
 	"ranet3.com/pkgs/ranet3/transport"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
@@ -30,6 +32,10 @@ import (
 type direct struct {
 	client  *Client
 	speaker directSpeaker
+	// demands brings each destination that traffic of this host wants, again and again for as long as it does, and nil brings none
+	demands <-chan netip.Addr
+	// wake has asking look at the table again
+	wake chan struct{}
 	// ipv4 and ipv6 carry the exchanges of each family in the mesh
 	ipv4, ipv6 *transport.OverlayHub
 	// transmit is send, which a test replaces
@@ -64,30 +70,34 @@ const (
 	byCrossing
 	// byLeaving has this node leave the mesh
 	byLeaving
+	// byNoRoute has no ordinary route to the other end
+	byNoRoute
 )
 
 // directAttempt is an attempt, or an exchange that draws a refusal, until that exchange is closed
-// it begins with the exchange's first message, and until its peer proved itself it is no attempt of the table and has the peer's name from its address alone
+// at the end that answers it begins with the exchange's first message, and until its peer proved itself it is no attempt of the table and has the peer's name from its address alone
 type directAttempt struct {
 	*handoff.Attempt
 	// end has the attempt give up and its exchange close
 	end context.CancelFunc
 	// why is the first thing that stopped it, and stays though the cause goes
 	why stopReason
-	// exchange is nil until the other end proved itself in it, and own and other are the overlay addresses of its ends
+	// exchange is nil until the other end proved itself in it, and own and other are the overlay addresses of its ends, invalid until they are picked
 	exchange   *ike.Session
 	own, other netip.Addr
+	// left is whether a send of the exchange's question succeeded, and stranded whether none did and the last one found no route
+	left, stranded bool
 	// held is the session it led to
 	held *handoff.Session
 	// settled closes once the handshake on the link led to a session that the set took or refused, or to none
-	// it is nil until that handshake may come
+	// at the end that answers it is nil until that handshake may come
 	settled chan struct{}
 }
 
-func newDirect(c *Client, speaker directSpeaker) *direct {
-	d := &direct{client: c, speaker: speaker, interfaceOf: net.InterfaceByName, budget: ike.NewBudget(), began: time.Now(), attempts: make(map[*handoff.Attempt]*directAttempt)}
+func newDirect(c *Client, speaker directSpeaker, demands <-chan netip.Addr) *direct {
+	d := &direct{client: c, speaker: speaker, demands: demands, wake: make(chan struct{}, 1), interfaceOf: net.InterfaceByName, budget: ike.NewBudget(), began: time.Now(), attempts: make(map[*handoff.Attempt]*directAttempt)}
 	d.table, d.transmit = handoff.NewTable(d.self()), d.send
-	overlay := transport.Overlay{Own: d.owns, Send: func(to netip.Addr, raw []byte) error { return d.transmit(to, raw) }}
+	overlay := transport.Overlay{Own: d.owns, Send: d.pass}
 	d.ipv4, d.ipv6 = transport.NewOverlayHub(overlay), transport.NewOverlayHub(overlay)
 	return d
 }
@@ -113,6 +123,34 @@ func (d *direct) deliver(inner []byte) bool {
 
 // errNoRoute is why a packet of an exchange never left
 var errNoRoute = errors.New("no route")
+
+// pass has transmit take a packet of an exchange, and keeps for its attempt whether the question left
+// past the proof the question is the first request of an exchange this node opened, unless the lists of cap.crypto end it first, and nothing asks whether it left once that one is over
+func (d *direct) pass(to netip.Addr, raw []byte) error {
+	// read ahead of transmit, which can write over raw
+	from, _, _ := packet.Addrs(raw)
+	offset := 40
+	if to.Is4() {
+		offset = 20
+	}
+	// the IKE header, behind those of IP and UDP and the marker
+	header := raw[offset+8+ike.NonESPMarkerLen:]
+	spi, flags := binary.BigEndian.Uint64(header), header[19]
+	err := d.transmit(to, raw)
+	if flags&(ike.FlagInitiator|ike.FlagResponse) == ike.FlagInitiator {
+		set := d.client.sessions
+		set.mu.Lock()
+		defer set.mu.Unlock()
+		for _, a := range d.attempts {
+			// an older exchange between the two can still repeat its proof, under an SPI of its own
+			if a.exchange != nil && a.own == from && a.other == to && a.exchange.InitiatorSPI() == spi {
+				a.left = a.left || err == nil
+				a.stranded = !a.left && errors.Is(err, errNoRoute)
+			}
+		}
+	}
+	return err
+}
 
 // carrier is the session the ordinary route to an address leads over, since a direct one the route may prefer can be dead
 // the speaker keeps the routes of a session a moment longer than the set does
@@ -157,7 +195,7 @@ func (d *direct) send(to netip.Addr, raw []byte) error {
 
 func (d *direct) now() time.Duration { return time.Since(d.began) }
 
-// run answers other nodes until ctx ends, which stops each attempt, and returns once each exchange, attempt and session of this node is over
+// run answers other nodes and asks the ones demands lead to until ctx ends, which stops each attempt, and returns once each exchange, attempt and session of this node is over
 func (d *direct) run(ctx context.Context) error {
 	var responders []*ike.Responder
 	for family, hub := range map[ike.Family]*transport.OverlayHub{ike.IPv4: d.ipv4, ike.IPv6: d.ipv6} {
@@ -178,7 +216,7 @@ func (d *direct) run(ctx context.Context) error {
 			_ = responder.Serve(ctx, nil)
 		})
 	}
-	<-ctx.Done()
+	d.asking(ctx)
 	set := d.client.sessions
 	set.mu.Lock()
 	d.shut()
@@ -327,6 +365,15 @@ func (d *direct) release(a *directAttempt) {
 	}
 	d.table.Release(a.Attempt)
 	delete(d.attempts, a.Attempt)
+	d.look()
+}
+
+// look has asking look at the table again
+func (d *direct) look() {
+	select {
+	case d.wake <- struct{}{}:
+	default:
+	}
 }
 
 // pair is chosen as the hub keeps to it, with the port the other end has there
