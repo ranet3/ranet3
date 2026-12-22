@@ -76,6 +76,13 @@ type directHandle interface {
 	MarkLinkUp()
 }
 
+// babelSpeaker is the speaker of a node as its direct sessions call it
+type babelSpeaker struct{ *babel.Speaker }
+
+func (s babelSpeaker) AddDirectPeer(peer *netstack.Peer, remote identity.Identity) directHandle {
+	return s.Speaker.AddDirectPeer(peer, remote)
+}
+
 // directPath names the direct sessions of local with peer, whichever endpoints and family each has, so no configured session goes by it
 func directPath(peer, local identity.Identity) string {
 	return identity.Path(peer.Node(), local.Node())
