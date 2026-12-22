@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/internal/bubble"
 	"ranet3.com/pkgs/ranet3/transport"
+	"ranet3.com/pkgs/ranet3/trust"
 )
 
 // held is how many half-open SAs the sum of b counts
@@ -271,7 +274,7 @@ func TestSourceToAnswerNothingDrawsNothing(t *testing.T) {
 		m, events, exchanges := newMesh(t, []netip.Addr{near, stranger}, []netip.Addr{far}), &recorder{}, 0
 		h := serveMesh(t, m, func(cfg *ResponderConfig) {
 			cfg.Answers = func(source netip.Addr) bool { return source == near }
-			cfg.KeyExchange = func(netip.Addr) bool { exchanges++; return true }
+			cfg.KeyExchange = func(_, _ netip.Addr, _ context.CancelFunc) *HalfOpen { exchanges++; return &HalfOpen{} }
 		}, events.record)
 		request := encodeTestSAInit(t, 1, bytes.Repeat([]byte{7}, 32), ikeProposal(), nil)
 		refused := encodeTestSAInit(t, 2, bytes.Repeat([]byte{7}, 32), Proposal{Number: 1, Protocol: ProtoIKE, Transforms: []Transform{encrAES256, dhX25519}}, nil)
@@ -308,9 +311,11 @@ func TestEachRequestPastTheCookieCountsAsAKeyExchange(t *testing.T) {
 		m := newMesh(t, []netip.Addr{near}, []netip.Addr{far})
 		var asked []netip.Addr
 		h := serveMesh(t, m, func(cfg *ResponderConfig) {
-			cfg.KeyExchange = func(source netip.Addr) bool {
-				asked = append(asked, source)
-				return len(asked) <= 2
+			cfg.KeyExchange = func(from, to netip.Addr, _ context.CancelFunc) *HalfOpen {
+				if asked = append(asked, from); to != far || len(asked) > 2 {
+					return nil
+				}
+				return &HalfOpen{}
 			}
 		})
 		// the offer holds the responder's one group, and its KE payload is in another
@@ -354,6 +359,112 @@ func TestEachRequestPastTheCookieCountsAsAKeyExchange(t *testing.T) {
 			t.Errorf("a request past the limit drew %v and left %d half-open places taken, want none", got, held)
 		}
 	})(t)
+}
+
+// a caller has its own say in a handshake from the request on: it can end it ahead of its session, hears once nothing of it is left, and gets the session in place of Serve's
+// it can end it again and later than that, each time under the lock it hears of the end with
+func TestCallerHoldsAHandshakeFromItsRequestOn(t *testing.T) {
+	for name, test := range map[string]struct {
+		ends, childless, refuses bool
+	}{"ends it": {ends: true}, "ends the Delete of its refused Child SA": {ends: true, childless: true}, "has no key for it": {refuses: true}, "lets it lead to a session": {}} {
+		t.Run(name, bubble.Run(func(t *testing.T) {
+			near, far := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+			m, budget := newMesh(t, []netip.Addr{near}, []netip.Addr{far}), NewBudget()
+			var mu sync.Mutex
+			var spi uint64
+			m.within(func() {
+				m.tap = func(_ crossing, raw []byte) {
+					mu.Lock()
+					defer mu.Unlock()
+					spi = binary.BigEndian.Uint64(raw)
+				}
+			})
+			var end context.CancelFunc
+			var taken []*Session
+			failed := 0
+			ends := func() {
+				mu.Lock()
+				defer mu.Unlock()
+				end()
+				end()
+			}
+			h := serveMesh(t, m, func(cfg *ResponderConfig) {
+				cfg.Budget = budget
+				cfg.KeyExchange = func(from, to netip.Addr, cancel context.CancelFunc) *HalfOpen {
+					if from != near || to != far {
+						t.Errorf("the handshake goes from %s to %s", from, to)
+					}
+					end = cancel
+					held := &HalfOpen{Accepted: func(s *Session, _ Accepted) { taken = append(taken, s) }}
+					if test.refuses {
+						held.Authority = func(identity.Identity, func([]trust.DeviceSigner, []trust.DeviceVerifier) error) error {
+							return errors.New("no key for it")
+						}
+					}
+					held.Failed = func() {
+						mu.Lock()
+						defer mu.Unlock()
+						failed++
+						probe, err := m.far.NewMuxFrom(pairOf(far, near))
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer probe.Close()
+						if err := probe.RegisterIKE(spi); err != nil {
+							t.Errorf("the handshake holds its SPI still: %v", err)
+						}
+					}
+					return held
+				}
+			})
+			dial := m.peerConfig(h, near, far)
+			if test.ends {
+				m.setRule(func(c crossing) error {
+					if c.exchange == INFORMATIONAL || c.exchange != IKE_SA_INIT && !test.childless {
+						return errLost
+					}
+					return nil
+				})
+			}
+			if test.childless {
+				h.lists.Store(&Suites{espCipher: []Transform{encrAES256}})
+				dial.Suites = func() Suites { return Suites{espCipher: []Transform{encrAES128}} }
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			dialed := make(chan error, 1)
+			go func() {
+				s, err := InitiateContext(ctx, dial)
+				if err == nil {
+					defer s.Mux().Close()
+				}
+				dialed <- err
+			}()
+			synctest.Wait()
+			if test.ends {
+				if failed != 0 || budget.held() != 1 {
+					t.Fatalf("ahead of its end %d handshakes failed and %d are held", failed, budget.held())
+				}
+				ends()
+				synctest.Wait()
+			}
+			made := !test.ends && !test.refuses
+			ends()
+			synctest.Wait()
+			if failed != map[bool]int{false: 1}[made] || len(taken) != map[bool]int{true: 1}[made] || len(h.sessions) != 0 || budget.held() != 0 {
+				t.Errorf("%d handshakes failed, the caller got %d sessions and Serve's %d, and %d are held", failed, len(taken), len(h.sessions), budget.held())
+			}
+			if err := <-dialed; (err == nil) != made {
+				t.Errorf("the dial ended with %v", err)
+			}
+			for _, s := range taken {
+				if s.Mux().IsClosed() {
+					t.Error("the end of a handshake that was over ended its session")
+				}
+				_ = s.Mux().Close()
+			}
+		}))
+	}
 }
 
 // a session is half-open for the sum until the callback that takes it returned, so whatever that counts it under takes over without a gap
