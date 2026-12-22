@@ -4,7 +4,7 @@
 title: "Sharing a host"
 description: "Sharing a host with other routing daemons, firewalls and VPNs."
 created: 2026-09-12
-updated: 2026-12-14
+updated: 2026-12-22
 order: 110
 ---
 
@@ -48,9 +48,11 @@ keeps its own value.
 
 Installing is where a router daemon usually takes over from its neighbors, and
 this one does not. It asks for the route exclusively, and a key something else
-already holds is left alone and reported once. A replace compares neither the
-protocol nor the route type, so it would take the route from the writer that
-holds it. The reconciler sends one, to move the preferred source of its own
+already holds is left alone and reported once. A default route left out this way
+also keeps [a change of exit](routing.md#how-a-change-goes-in) waiting, and any
+other route does not. A replace compares neither the protocol nor the route
+type, so it would take the route from the writer that holds it. The reconciler
+sends one, to move the preferred source of its own
 [route at `::/0 from ::/128`](routing.md#a-send-with-no-source-in-mode-2). It
 asks for no create, so it fails where that route is gone. Where another writer
 deletes the route and writes its own there at the same metric, between the
@@ -389,7 +391,8 @@ rest, keep the chain's IPv4 check off that traffic.
 
 ### The kill switch beside other programs
 
-Under `cap.exit.fallback = "none"`
+Once an exit is [chosen](routing.md#choosing-the-exit), and unless
+`fallback = "uplink"` is written,
 [the kill switch](routing.md#the-kill-switch-on-linux) adds 5445 and 5450 to the
 second block and writes three chains in `inet ranet3`. At priority 2147483646,
 `fallback` filters at `postrouting`, `output` at `output` and `routed` at
@@ -533,11 +536,12 @@ socket bound to neither the utun nor an address on it only where
   [`cap.exit`](configuration-reference.md#capexit) leaves out. Such a route is
   one that [counts as a default](routing.md#routes-that-count-as-a-default).
 
-Under `cap.exit` without `via`, in each family the tun holds an overlay address
-of, every route outside the first 3 kinds is installed unscoped, so the Mac's
-own traffic takes the mesh's exit without every program binding first. In mode 3
-the reconciler declines every route that counts as a default but its steered
-defaults, as [routing](routing.md#the-zero-free-cover-on-macos) describes.
+In [mode 2](routing.md#choosing-the-exit), in each family the tun holds an
+overlay address of, every route outside the first 3 kinds is installed unscoped,
+so the Mac's own traffic takes the mesh's exit without every program binding
+first. In mode 3 the reconciler declines every route that counts as a default
+but its steered defaults, as [routing](routing.md#the-zero-free-cover-on-macos)
+describes.
 
 Tailscale makes the same split on the same host. Its exit-node default is scoped
 to its utun, and its `100.64.0.0/10` is not.
@@ -551,8 +555,8 @@ Mac takes. [Exit nodes](exit-nodes.md#what-to-advertise) says why an exit
 advertises the `/0` only.
 
 The daemon writes nothing outside its utun but reject routes on `lo0`, unscoped,
-via `127.0.0.1` or `::1`: the hold of each overlay prefix, and under
-`fallback = "none"` the 18 rejects of
+via `127.0.0.1` or `::1`: the hold of each overlay prefix, and where it is asked
+for the 18 rejects of
 [the kill switch on macOS](routing.md#the-kill-switch-on-macos). It owns a route
 of that shape at those keys alone, whoever wrote it, and since
 `route add -reject` writes the same shape, one of another program's at another
@@ -588,9 +592,10 @@ nothing on the host shows why.
 An install that collides with a route another program holds is reported once and
 left alone. macOS has no route replace, and the collision does not resolve
 itself. The route stays in the diff, and every pass attempts the install again
-without another report. A collision at a member of the zero-free cover keeps
-that family's whole cover out, as
-[routing](routing.md#the-zero-free-cover-on-macos) describes.
+without another report. A route the exit needs also keeps
+[a change of exit](routing.md#how-a-change-goes-in) waiting, and any other does
+not. A collision at a member of the zero-free cover keeps that family's whole
+cover out, as [routing](routing.md#the-zero-free-cover-on-macos) describes.
 
 The `kernel routes reconciled` line leaves such a route out of `added`. `status`
 and the scrape count it as skipped, the scrape as
@@ -912,12 +917,12 @@ On Linux the antispoof filter, kill switch, sourced filter and translator share
 alone also holds [the source guard](exit-nodes.md#the-nftables-chains) in
 `inet ranet3guard`, on a socket of its own:
 
-| Writer                                                                                     | Chains                                                                                                                                                                        | Sets and objects                                                                                                                                                                                                  |
-| ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [the antispoof filter](antispoof.md#where-it-runs), on every node                          | `entry`, filter at postrouting, priority 110, and with `overlay` `antispoof`, filter at prerouting, priority -450                                                             | the interval sets `carved4`, `carved6`, `owned4`, `owned6`, `none4` and `none6`                                                                                                                                   |
-| [the kill switch](routing.md#the-kill-switch-on-linux), under `cap.exit.fallback = "none"` | `fallback`, filter at postrouting, `output`, filter at output, and `routed`, filter at forward, all at priority 2147483646                                                    | the nine sets `forwarded`, `from4`, `from6`, `lan4`, `lan6`, `self4`, `self6`, `tcpports` and `udpports`                                                                                                          |
-| [the sourced filter](routing.md#sourced-routing-on-linux), under `cap.table.sourced`       | `sourced`, filter at forward, and `sourcedoutput`, filter at output, both at priority 2147483646, and the regular chain `sourcedcheck`, which both send a protected packet to | only anonymous sets, each going with the line that reads it                                                                                                                                                       |
-| [the translator](exit-nodes.md#the-nftables-chains), under `cap.egress`                    | `postrouting`, nat at postrouting, priority 99, `forward`, filter at forward, priority 0, the regular chain `forward6`, which `forward`'s first line sends IPv6 on to         | for each family it translates the set `flows4` or `flows6`, the interval set `untranslated4` or `untranslated6` and 3 timeout objects, `udp4`, `tcp4` and `icmp4` in IPv4, and `udp6`, `tcp6` and `icmp6` in IPv6 |
+| Writer                                                                                                | Chains                                                                                                                                                                        | Sets and objects                                                                                                                                                                                                  |
+| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [the antispoof filter](antispoof.md#where-it-runs), on every node                                     | `entry`, filter at postrouting, priority 110, and with `overlay` `antispoof`, filter at prerouting, priority -450                                                             | the interval sets `carved4`, `carved6`, `owned4`, `owned6`, `none4` and `none6`                                                                                                                                   |
+| [the kill switch](routing.md#the-kill-switch-on-linux) of a chosen exit, unless `fallback = "uplink"` | `fallback`, filter at postrouting, `output`, filter at output, and `routed`, filter at forward, all at priority 2147483646                                                    | the nine sets `forwarded`, `from4`, `from6`, `lan4`, `lan6`, `self4`, `self6`, `tcpports` and `udpports`                                                                                                          |
+| [the sourced filter](routing.md#sourced-routing-on-linux), under `cap.table.sourced`                  | `sourced`, filter at forward, and `sourcedoutput`, filter at output, both at priority 2147483646, and the regular chain `sourcedcheck`, which both send a protected packet to | only anonymous sets, each going with the line that reads it                                                                                                                                                       |
+| [the translator](exit-nodes.md#the-nftables-chains), under `cap.egress`                               | `postrouting`, nat at postrouting, priority 99, `forward`, filter at forward, priority 0, the regular chain `forward6`, which `forward`'s first line sends IPv6 on to         | for each family it translates the set `flows4` or `flows6`, the interval set `untranslated4` or `untranslated6` and 3 timeout objects, `udp4`, `tcp4` and `icmp4` in IPv4, and `udp6`, `tcp6` and `icmp6` in IPv6 |
 
 Each writer reads back, rewrites and deletes only what its names give, beyond
 [what goes of another writer's](#what-goes-of-another-writers). Another writer's
@@ -1167,12 +1172,12 @@ destination, so the checks below read what it passed.
   every check here, and one that is itself encapsulated is dropped and counted
   `nested`. [The limits](design/limits.md#transit) say what this costs a host's
   own tunnel.
-- A read toward an exit's default, or under
-  [`cap.exit.via`](routing.md#mode-3-on-linux) toward a destination outside the
-  overlay that no entry covers, from a source this node does not own is dropped
-  and counted `unowned_source`, the owned-source rule. Only this node's own
-  traffic leaves the mesh through its exits. On every platform but Linux the
-  rule takes more, as [the platforms](antispoof.md#platforms) say.
+- A read toward an exit's default, or in [mode 3](routing.md#mode-3-on-linux)
+  toward a destination outside the overlay that no entry covers, from a source
+  this node does not own is dropped and counted `unowned_source`, the
+  owned-source rule. Only this node's own traffic leaves the mesh through its
+  exits. On every platform but Linux the rule takes more, as
+  [the platforms](antispoof.md#platforms) say.
 
 [Exit mode](routing.md#exit-mode-on-linux) sends what a link `cap.exit.forward`
 names forwards into the tun toward the mesh's default, so the owned-source rule

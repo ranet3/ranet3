@@ -4,7 +4,7 @@
 title: "Command line"
 description: "Every RANet3 command and flag, the signals the daemon takes and the exit status of each command."
 created: 2026-10-16
-updated: 2026-12-21
+updated: 2026-12-22
 order: 75
 ---
 
@@ -101,8 +101,8 @@ exits 1. The page of each writer gives what a refusal leaves of it:
 `--control` names the socket to read, `/var/run/ranet3/control.sock` by default.
 `--json` prints JSON instead of the table. `status --long` keeps the same
 structured observation and prints the last kernel pass's location, age, owed and
-skipped details, Darwin cover and holds, taken lookups, exit and fallback,
-`cap.exit.via` steered and unrouted counts and the
+skipped details, Darwin cover and holds, taken lookups, exit and fallback, the
+exit path's steered and unrouted counts and the
 [sourced answer](routing.md#sourced-routing-on-linux). The short `Kernel` row
 prints `off`, `ready` or `not ready` and four fixed counts, including zero. The
 `Kernel:` note below the table identifies an abnormal state. JSON keeps the
@@ -141,9 +141,11 @@ fields under `kernel`.
   any unaddressed family, the kill switch's
   [state](routing.md#the-kill-switchs-state), its note or reason, and its drops
   if read, the LAN networks left out, unresolved endpoints and out-of-LAN
-  resolvers. Under `cap.exit.via` it names the path, outer source, state,
-  installed steered defaults and the path's own steered and unrouted counts.
-  JSON retains these fields under `kernel.exit` and `kernel.exit_path`.
+  resolvers. In [mode 3](routing.md#mode-3-on-linux) it names the path, outer
+  source, state, installed steered defaults and the path's own steered and
+  unrouted counts. The state is `up`, `down` with the segment that does not
+  resolve, or `waiting` while the tun does not steer to the path yet. JSON
+  retains these fields under `kernel.exit` and `kernel.exit_path`.
 - `down` withdraws [the kill switch's](routing.md#the-kill-switch-on-linux)
   rules and chains, or on macOS
   [its rejects](routing.md#the-kill-switch-on-macos), with the rest of the
