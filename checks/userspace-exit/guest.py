@@ -232,8 +232,10 @@ NAMESPACE = ("links", "addresses", "routes4", "routes6", "rules4", "rules6", "nf
 def checked(mode, binary, directory, pattern, empty_path, reference_path, setup):
     environment = dict(os.environ)
     assert "USERSPACE_EXIT_VM" not in environment, "userspace VM command is already set"
+    # the binary's fence fails a run that leaves the fence's namespace changed, as the tests change theirs, so they get
+    # one of their own, whose end state run() compares
     environment["USERSPACE_EXIT_VM"] = json.dumps([
-        sys.executable, __file__, "run", mode, binary, directory, pattern, empty_path, reference_path, setup,
+        "unshare", "-n", sys.executable, __file__, "run", mode, binary, directory, pattern, empty_path, reference_path, setup,
     ])
     return subprocess.run(
         [binary, "-test.run", pattern, "-test.count=1", "-test.v"],

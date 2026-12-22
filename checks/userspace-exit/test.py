@@ -285,12 +285,12 @@ def self_test_acceptance():
     refused = echo.replace(f"--- PASS: {ECHO[0]} (0.01s)",
                            f"    echo_linux_test.go:585: no echo socket for this process: permission denied\n"
                            f"--- SKIP: {ECHO[0]} (0.00s)")
-    for output, status in ((refused, 0), (echo, 3), (f"=== RUN   {PHONE}\n--- PASS: {PHONE} (0.01s)\n" + echo, 0)):
+    for output, status in ((refused, 0), (echo, 1), (echo, 3), (f"=== RUN   {PHONE}\n--- PASS: {PHONE} (0.01s)\n" + echo, 0)):
         try:
             accept_result("echo", ECHO, [], "checksum_error", status, output)
         except AssertionError:
             continue
-        raise AssertionError("accepted an echo run with a skip, a namespace comparison failure or an unselected test")
+        raise AssertionError("accepted an echo run with a skip, a fence or namespace comparison failure or an unselected test")
     rejected = (
         (block.replace("\n--- FAIL:", "\n    tcp_test.go:259: close: broken pipe\n--- FAIL:") + "FAIL\n", (JUMBOGRAM,)),
         (later.replace("--- PASS: TestLater (0.01s)\n", "--- PASS: TestLater (0.01s)\nunexpected error\n"),
