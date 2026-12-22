@@ -67,10 +67,10 @@ func TestExitTurnStop(t *testing.T) {
 			changed = next
 			return got
 		}
-		turnStopRunning := func(change uint64) {
+		turnStopRunning := func(change uint64, outdated bool) {
 			t.Helper()
 			want := ExitReport{
-				Change: change, Judged: true, RoutesJudged: true, RulesJudged: true,
+				Change: change, Outdated: outdated, Judged: true, RoutesJudged: true, RulesJudged: true,
 				AskedKnown: true, Switch: ExitSwitchDeleted,
 			}
 			got := turnStopReport(change)
@@ -125,7 +125,7 @@ func TestExitTurnStop(t *testing.T) {
 			}
 		}
 
-		turnStopRunning(first)
+		turnStopRunning(first, false)
 		k.list = list
 		turnStopTable(second)
 		synctest.Wait()
@@ -133,7 +133,7 @@ func TestExitTurnStop(t *testing.T) {
 			t.Fatal(err)
 		}
 		turnStopList(nil)
-		turnStopRunning(second)
+		turnStopRunning(second, true)
 
 		withdrawErr := errors.New("withdrawal listing failed")
 		turnStopList(withdrawErr)
@@ -153,13 +153,13 @@ func TestExitTurnStop(t *testing.T) {
 		enableErr := errors.New("enable listing failed")
 		turnStopEnable(enableErr)
 		got := turnStopReport(second)
-		if got.Change != third || got.Stopped || got.OtherError != "" || !strings.Contains(got.RouteError, enableErr.Error()) ||
+		if got.Change != third || !got.Outdated || got.Stopped || got.OtherError != "" || !strings.Contains(got.RouteError, enableErr.Error()) ||
 			!got.Judged || !got.AskedKnown || got.Asked || got.Switch != ExitSwitchDeleted || got.SwitchError != "" ||
 			got.Applied(third) || got.Verified(third, false) || got.Verified(third, true) {
 			t.Fatalf("failed enable report %+v", got)
 		}
 		turnStopEnable(nil)
-		turnStopRunning(third)
+		turnStopRunning(third, false)
 
 		if err := r.SetEnabled(ctx, false); err != nil {
 			t.Fatal(err)
@@ -169,10 +169,11 @@ func TestExitTurnStop(t *testing.T) {
 			t.Fatal(err)
 		}
 		turnStopList(nil)
+		want.Outdated = true
 		if got := turnStopReport(third); got != want {
 			t.Fatalf("re-enabled during withdrawal, got %+v, want %+v", got, want)
 		}
 		turnStopList(nil)
-		turnStopRunning(third)
+		turnStopRunning(third, false)
 	})
 }

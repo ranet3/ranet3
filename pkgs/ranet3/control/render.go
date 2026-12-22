@@ -347,11 +347,7 @@ func kernelDetailLine(k KernelStatus) string {
 	}
 	if p := k.ExitPath; p != nil {
 		fmt.Fprintf(&line, ", exit path %s from %s", strings.Join(p.SIDs, " "), p.Source)
-		if p.State == "down" {
-			fmt.Fprintf(&line, " down at %s, %s", p.Down, p.Verdict)
-		} else {
-			line.WriteString(" up")
-		}
+		line.WriteString(" " + exitPathState(p.State, p.Down, p.Verdict))
 		installed := "no steered default installed"
 		if len(p.Installed) > 0 {
 			labels := make([]string, len(p.Installed))
@@ -366,6 +362,16 @@ func kernelDetailLine(k KernelStatus) string {
 		line.WriteString(", " + k.Err)
 	}
 	return line.String()
+}
+
+func exitPathState(state, down, verdict string) string {
+	switch state {
+	case "down":
+		return fmt.Sprintf("down at %s, %s", down, verdict)
+	case "waiting":
+		return strings.TrimSuffix("waiting, the tun does not steer to it yet, "+verdict, ", ")
+	}
+	return "up"
 }
 
 // egressLine says "off" on a node that is neither an exit node nor a subnet

@@ -25,7 +25,7 @@ func TestExitContRestoreAfterFinalRefusal(t *testing.T) {
 			node.reloadMu.Lock()
 			run, stop, done := c.first.run, c.first.stop, c.first.done
 			since := run.asked
-			stamp := node.requested.table.ExitChange()
+			stamp := node.exitChange + 1
 			initial := node.lateReload.Load()
 			node.reloadMu.Unlock()
 
@@ -126,7 +126,7 @@ func TestExitContRestoreAfterFinalRefusal(t *testing.T) {
 			returned := len(r.tables) == 2 && r.tables[1].ExitChange() == stamp
 			r.mu.Unlock()
 			if !returned {
-				t.Fatal("the reconciler did not take the previous table exactly once with its original stamp")
+				t.Fatal("the reconciler did not take the previous table exactly once with a stamp of its own")
 			}
 			check(control.ReloadRestoring, refusal.Error(), 2, 0)
 			const waiting = "config: the daemon has not recorded a result for restoring the previous cap.table"

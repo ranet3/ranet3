@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"slices"
 
-	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 )
@@ -38,7 +37,7 @@ func reloadTableMove(old, next *config.Config, requested, selected exitSelection
 		moved = "cap.table"
 	case !sameOverlay(old, next):
 		moved = "overlay"
-	case !sameExit(old, next) || removed || !sameExitPolicy(requested, selected):
+	case removed || !sameExitPolicy(requested, selected):
 		moved = "cap.exit"
 	case !sameExitPath(requested.steering, selected.steering):
 		left, right := requested.steering.Default(), selected.steering.Default()
@@ -46,7 +45,8 @@ func reloadTableMove(old, next *config.Config, requested, selected exitSelection
 		if left != nil && right != nil && slices.Equal(left.Path, right.Path) {
 			moved = "cap.segment source"
 		}
-	case next.Cap.Table.Sourced != nil && !sameSourcedInputs(old, next):
+	case !sameExit(old, next) || next.Cap.Table.Sourced != nil && !sameSourcedInputs(old, next):
+		// The other keys that make a node an exit need a restart.
 		moved = "cap.route announce"
 	case apart && canOffer:
 		moved = "cap.table"
@@ -59,9 +59,7 @@ func (c *Client) previewFile(old, next *config.Config) (exitSelection, tunPlan, 
 	if c.tunBudget <= 0 {
 		return exitSelection{}, tunPlan{}, fmt.Errorf("config: committed tun mtu must be positive, got %d", c.tunBudget)
 	}
-	running := old.Cap.Table != nil && c.reconcilerNow().Table != nil &&
-		c.downSince.Load() == nil && c.subsystemRunning(control.SubsystemReconciler)
-	return c.previewReload(old, next, c.tunBudget, running, c.steeringPending, c.tableApart)
+	return c.previewReload(old, next, c.tunBudget, c.exitReported(old), c.steeringPending, c.handsAgain())
 }
 
 // The caller holds reloadMu and keeps table admission stable through commit.
@@ -80,20 +78,25 @@ func (c *Client) previewReload(old, next *config.Config, from int, running, pend
 		return exitSelection{}, tunPlan{}, err
 	}
 
-	current := c.Mesh.Steering()
 	wait := running && owesSteering(old, next, selected.table != nil, moved != "", pending)
-	tun, err := planTUN(old, next, selected, current, from, wait, c.Mesh.CheckMTU)
+	installed := c.Mesh.Steering()
+	var tun tunPlan
+	switch asked := selected; {
+	case old.Cap.Exit == nil && next.Cap.Exit == nil && installed.Default() == nil && c.carries == "":
+		// The refusal of a start or a stop waits on a node without an exit, and its
+		// MTU for nothing. A growth the device refused behind the exit before goes
+		// on waiting, so that no other reload is refused for it.
+		if wait && installed.RefusesDefault() {
+			asked.steering = asked.steering.WithRefusal()
+		}
+		tun, err = planTUN(old, next, asked, installed, from, wait && c.tunWaits.Load() != nil, c.Mesh.CheckMTU)
+	case moved != "":
+		tun, err = c.planMove(old, next, selected, from, wait)
+	default:
+		tun, err = planTUN(old, next, selected, installed, from, wait, c.Mesh.CheckMTU)
+	}
 	if err != nil {
 		return exitSelection{}, tunPlan{}, err
-	}
-	if wait && selected.resolution.State == "held" {
-		mode := selected.table.Mode()
-		if mode != nil && mode.Refuses() && !sameSteeringDefault(current, selected.steering) {
-			// The kill switch requires immediate refusal even at the waiting MTU.
-			tun.steering = selected.steering
-			tun.tables = true
-			tun.segments = selected.local
-		}
 	}
 	return selected, tun, nil
 }

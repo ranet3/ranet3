@@ -15,6 +15,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
+	"ranet3.com/pkgs/ranet3/srv6"
 )
 
 var (
@@ -143,8 +144,14 @@ type reloadRun struct {
 	border borderLeg
 	// behindStop says what is left of the reload began once the daemon's stop had, so it leaves the dialers to the stop
 	behindStop bool
+	// handed says that the reload's table went out, and followed and carried are the tun's steering and Client.carries before (refuseAhead)
+	handed   bool
+	followed *srv6.SteerTable
+	carried  string
 	// back carries the reconciler's answer to the cap.table before, which a refusal handed back and the reload's wait did not see
 	back <-chan error
+	// returned says that the reconciler took that table again, or has yet to answer for it
+	returned bool
 	// wait is the reload's budget for the reconciler's passes, ended once the reload has answered
 	wait context.Context
 	// applied and stage go into the event of the reload's end
@@ -202,6 +209,9 @@ func (c *Client) refuseTable(run *reloadRun, err error) error {
 			c.keepRefused(run, err)
 		}
 	}
+	gone := !errors.Is(err, kernel.ErrUnrestored) && unjudgedReload(true, err) == nil
+	c.endRefusal(run, gone)
+	c.outdate()
 	run.stage = "retable"
 	run.result.ApplyFailure(run.stage)
 	c.refusedTrust(run.result)
@@ -234,6 +244,7 @@ func (c *Client) awaitFinal(run *reloadRun, answer <-chan error) error {
 		return fmt.Errorf("config: %w, since %w", errReloadPending, context.Cause(run.wait))
 	}
 	if stopped := unjudgedReload(true, err); stopped != nil {
+		c.endRefusal(run, false)
 		return stopped
 	}
 	if err != nil {
@@ -305,7 +316,9 @@ func (c *Client) conclude(held *pendingReload, judged bool, err error) *pendingR
 			outcome = errors.Join(outcome, errBackUnjudged)
 		case err != nil:
 			outcome = errors.Join(outcome, fmt.Errorf("config: the cap.table before the reload could not be put back: %w", err))
+			c.overtake(run, outcome)
 		}
+		c.endRefusal(run, judged && err == nil)
 		c.events.Emit("daemon.reload", "", slog.String("path", run.path), slog.String("err", outcome.Error()), slog.String("stage", "retable back"))
 		c.settle(run, outcome)
 		return nil
@@ -314,9 +327,11 @@ func (c *Client) conclude(held *pendingReload, judged bool, err error) *pendingR
 	switch {
 	case stopped != nil:
 		err = stopped
+		c.endRefusal(run, false)
 	case err != nil && held.final:
 		err = c.refuseFinal(run, err)
 	case err != nil:
+		c.overtake(run, err)
 		err = c.refuseTable(run, err)
 	default:
 		// Shutdown cannot cancel the remaining reload steps after confirmation.
@@ -384,10 +399,16 @@ func (c *Client) retableBack(run *reloadRun) (judged bool, err error) {
 		return false, errors.New("client: no reconciler can take the previous cap.table")
 	}
 	answer, err := set(*table, served.Overlay, served.Routes().Announced())
-	if err != nil || answer == nil {
+	if err != nil {
 		return false, err
 	}
+	c.overtaken = nil
+	if answer == nil {
+		run.returned = true
+		return false, nil
+	}
 	left, err := awaitPass(run.wait, answer)
+	run.returned = left || err == nil
 	if left {
 		run.back = answer
 	}
@@ -402,6 +423,7 @@ func (c *Client) owed(run *reloadRun, refusal error) error {
 		return refusal
 	}
 	if c.pending != nil && c.pending.stopped {
+		c.endRefusal(run, false)
 		return errors.Join(refusal, errBackUnjudged)
 	}
 	c.keep(&pendingReload{run: run, answer: run.back, refusal: refusal})
@@ -418,7 +440,11 @@ func (c *Client) keepRefused(run *reloadRun, err error) {
 	if c.pending != nil || run.back != nil {
 		return
 	}
-	c.lateReload.Store(&control.ReloadStatus{Path: run.path, Since: run.asked, State: control.ReloadRefused, At: time.Now().UTC(), Error: err.Error()})
+	c.lateReload.Store(refusedReload(run, err))
+}
+
+func refusedReload(run *reloadRun, err error) *control.ReloadStatus {
+	return &control.ReloadStatus{Path: run.path, Since: run.asked, State: control.ReloadRefused, At: time.Now().UTC(), Error: err.Error()}
 }
 
 // settle ends the pending reload run with err as its outcome, which the status keeps as Client.lateReload gives
@@ -433,4 +459,6 @@ func (c *Client) settle(run *reloadRun, err error) {
 		slog.Info(fmt.Sprintf("reload of %s that outlasted its wait for the reconciler is applied", run.path))
 	}
 	c.lateReload.Store(late)
+	// What an earlier request owes waited for this reload to end.
+	c.publishExit(c.readExit())
 }

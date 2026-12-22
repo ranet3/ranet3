@@ -277,10 +277,7 @@ func RenderRules(w io.Writer, info RulesInfo) {
 		fmt.Fprint(w, "Lookups: none\n")
 	}
 	if steered := info.Steered; steered != nil {
-		state := "path up"
-		if steered.State == "down" {
-			state = fmt.Sprintf("path down at %s, %s", steered.Down, steered.Verdict)
-		}
+		state := "path " + exitPathState(steered.State, steered.Down, steered.Verdict)
 		rows := make([][]string, 0, len(steered.Routes))
 		for _, route := range steered.Routes {
 			installed := "not installed"

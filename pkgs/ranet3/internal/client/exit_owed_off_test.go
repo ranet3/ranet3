@@ -93,6 +93,11 @@ func TestExitOwedOffGrowth(t *testing.T) {
 				t.Fatalf("exit states = %q and %q, want %q", prior.resolution.State, fresh.resolution.State, state)
 			}
 			current, wantCurrent := requested.steering, prior.steering
+			refuses := tc.pending && !tc.path && !tc.noTable
+			if refuses {
+				// A node without an exit waits for the refusal's end alone.
+				current, wantCurrent = current.WithRefusal(), wantCurrent.WithRefusal()
+			}
 			if tc.path {
 				current = prepare(previewPendingConfig("west"), 1).steering
 				wantCurrent = previewPendingWant(t, previewPendingConfig("west")).steering
@@ -107,7 +112,10 @@ func TestExitOwedOffGrowth(t *testing.T) {
 			}
 			wantTUN := tunPlan{steering: fresh.steering, from: from, to: final, final: final}
 			if tc.owed {
-				wantTUN.steering, wantTUN.to = wantCurrent, from
+				wantTUN.steering = wantCurrent
+			}
+			if tc.owed && !refuses {
+				wantTUN.to = from
 			}
 			hand := tc.move || tc.apart
 			stamp, wantIssued := accepted, issued

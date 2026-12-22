@@ -254,7 +254,7 @@ func TestReloadReserveWaitRemainingBudget(t *testing.T) {
 		}
 		c.reloadMu.Lock()
 		c.waitMu.Lock()
-		if c.tableWriters == nil || c.waitCut != nil || c.pending != nil || c.config() != old ||
+		if c.waitCut != nil || c.pending != nil || c.config() != old ||
 			reconciler.handed() != 0 || len(following) != 0 {
 			t.Error("the reload did not wait for deletion before starting work")
 		}

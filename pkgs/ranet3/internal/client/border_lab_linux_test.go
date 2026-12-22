@@ -314,6 +314,7 @@ func startBorderLab(t *testing.T, classes ...egress.Class) *borderLab {
 		lab.node.Close()
 	})
 	t.Cleanup(lab.stop)
+	followsExit(t, lab.node)
 	waitFor(t, convergeBudget, "the mesh table covering the leaves", func() bool {
 		return labMeshRoute(t, lab.exit, labLeafPrefixes()[0]) && labMeshRoute(t, lab.exit, labLeafPrefixes()[1])
 	})
