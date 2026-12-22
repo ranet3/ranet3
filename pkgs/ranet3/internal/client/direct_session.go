@@ -128,6 +128,8 @@ func (d *direct) serve(ctx context.Context, a *directAttempt, sess *ike.Session,
 func (d *direct) register(live *liveSession) bool {
 	direct := live.direct
 	if direct.neighbor == nil && (d.holds == nil || !d.holds(live.peer.Node())) {
+		// carries lets the first packet through, so this comes ahead of it
+		direct.peer.SetDirect()
 		direct.neighbor = d.speaker.AddDirectPeer(direct.peer, live.peer)
 		if direct.down {
 			direct.neighbor.Unselect(babel.LinkDown)

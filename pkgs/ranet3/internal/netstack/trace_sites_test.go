@@ -171,6 +171,7 @@ var outcomeCases = func() []outcomeCase {
 		{"no route", transitNoRoute, throughDecide(nil, udp(6, transitSender, transitUnrouted, 100, false)), with(session(TraceAnswer, "no_route"), func(r *TraceRecord) { r.Answer, r.Outcome = "no_route", TraceSent })},
 		{"a hold", transitHeld, throughDecide(nil, udp(4, transitSender, transitHeldHost, 100, false)), with(session(TraceAnswer, "held"), func(r *TraceRecord) { r.Answer, r.Outcome = "host_unreachable", TraceSent })},
 		{"transit off", transitRefused, throughDecide(func(n *transitNode) { n.m.SetTransit(false) }, udp(6, transitSender, transitFar, 100, false)), with(session(TraceAnswer, "refused"), func(r *TraceRecord) { r.Answer, r.Outcome = "prohibited", TraceSent })},
+		{"a packet for another node over a direct session", transitRefused, throughDecide(func(n *transitNode) { n.fromPeer.SetDirect() }, udp(6, transitSender, transitFar, 100, false)), session(TraceDrop, "refused")},
 		{"a martian", transitMartian, throughDecide(nil, udpPacket(transitSender[4], segAddr("127.0.0.1"), 100, false)), session(TraceDrop, "martian")},
 		{"a link-local source", transitMartian, throughDecide(nil, udpPacket(segAddr("fe80::1"), transitFar[6], 100, false)), with(session(TraceAnswer, "martian"), func(r *TraceRecord) { r.Answer, r.Outcome = "beyond_scope", TraceSent })},
 		{"a source route", transitSourceRoute, throughDecide(nil, withOptions(udp(4, transitSender, transitFar, 100, false), looseRoute)), session(TraceDrop, "source_route")},
