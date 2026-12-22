@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/handoff"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 const (
@@ -40,7 +43,9 @@ type directSession struct {
 	peer    *netstack.Peer
 	// neighbor is nil until the session is registered, and the set's mu guards it
 	neighbor directHandle
-	// carries is whether payload its peer sends reaches the mesh, which begins with its registration
+	// down is whether its link was down at the last look, under the set's mu
+	down bool
+	// carries is whether payload its peer sends reaches the mesh, from its registration until a trust document forbids it
 	carries atomic.Bool
 	// received is whether the session brought such a packet since the last look, and used whether one passed at all, in either direction
 	received, used atomic.Bool
@@ -50,6 +55,8 @@ type directSession struct {
 type directSpeaker interface {
 	// HostRouteExcludingHandoff returns the host route to addr that needs no direct session, which is there while one is preferred as well
 	HostRouteExcludingHandoff(addr netip.Addr) (babel.RouteStat, bool)
+	// SetDirectOwners has the speaker take the addresses each node owns from x, and drops what routes that takes away before it returns
+	SetDirectOwners(local identity.Identity, x *trustdoc.Index)
 	// AddDirectPeer makes peer a neighbor that brings routes to the addresses remote's node owns alone
 	AddDirectPeer(peer *netstack.Peer, remote identity.Identity) directHandle
 }
@@ -62,6 +69,9 @@ type directHandle interface {
 	SetHelloInterval(interval time.Duration) error
 	// HoldsOwnedRoute reports whether the neighbor's session brought a route to an address its node owns that is finite and has not expired, in use or not
 	HoldsOwnedRoute() bool
+	// Unselect takes its routes out of use at once, for a link that is down or a session that a trust document or the lists in force forbid
+	// it may come after Close and touches nothing then
+	Unselect()
 	// MarkLinkUp has the neighbor's routes wait for a new sign of life on the link and not for its last loss
 	MarkLinkUp()
 }
@@ -112,7 +122,11 @@ func (d *direct) register(live *liveSession) bool {
 	direct := live.direct
 	if direct.neighbor == nil && (d.holds == nil || !d.holds(live.peer.Node())) {
 		direct.neighbor = d.speaker.AddDirectPeer(direct.peer, live.peer)
-		direct.neighbor.MarkLinkUp()
+		if direct.down {
+			direct.neighbor.Unselect()
+		} else {
+			direct.neighbor.MarkLinkUp()
+		}
 		direct.carries.Store(true)
 	}
 	return direct.neighbor != nil
@@ -217,7 +231,7 @@ func (d *direct) drop(path string, live *liveSession, how handoff.Ending) {
 var (
 	errConfiguredHeld = errors.New("a configured session with its node is held")
 	errAttemptOver    = errors.New("its attempt is over")
-	// errUnregistered is why payload of a direct session is dropped that is no neighbor yet
+	// errUnregistered is why payload of a direct session is dropped that is no neighbor yet or that a trust document forbids
 	errUnregistered = errors.New("a direct session that may not carry payload")
 )
 
@@ -243,6 +257,39 @@ func (d *direct) admit(live *liveSession) error {
 func (d *direct) ended(live *liveSession, how handoff.Ending) {
 	if live.direct != nil {
 		d.table.End(live.direct.attempt.held, how, d.now())
+	}
+}
+
+// silences has each session that x forbids carry nothing more in either direction, ahead of the publication of x, since neither a receive nor the choice of a route asks for the set's lock
+// one whose close is under way is among them, whose packets come until its mux closes
+// the set's mu is held
+func (d *direct) silences(x *trustdoc.Index) {
+	if d == nil || x == nil {
+		return
+	}
+	set := d.client.sessions
+	for _, live := range slices.Concat(slices.Collect(maps.Keys(set.closing)), slices.Collect(maps.Values(set.live))) {
+		if live.direct == nil {
+			continue
+		}
+		if a := live.direct.attempt; d.stands(x, live.session, live.peer.Node(), a.own, a.other) != nil {
+			d.revokes(live)
+		}
+	}
+}
+
+// revokes has live, which a trust document or the lists in force forbid, carry nothing more in either direction, and tells the speaker once
+// the set's mu is held
+func (d *direct) revokes(live *liveSession) {
+	if live.direct != nil && live.direct.carries.Swap(false) {
+		live.direct.neighbor.Unselect()
+	}
+}
+
+// parts ends the registration of live, which the set no longer holds, so that nothing takes a route over it while its close waits for the peer
+func (d *direct) parts(live *liveSession) {
+	if live.direct != nil && live.direct.neighbor != nil {
+		live.direct.neighbor.Close()
 	}
 }
 

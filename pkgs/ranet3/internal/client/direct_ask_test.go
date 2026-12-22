@@ -8,7 +8,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -122,6 +124,17 @@ func TestAttemptGoesThroughTheSessionOfTheOrdinaryRoute(t *testing.T) {
 	waitFor(t, convergeBudget, "the direct session", func() bool { return near.directWith(far.id) != nil && far.directWith(near.id) != nil })
 	paired(t, near, far)
 	waitFor(t, convergeBudget, "the end of the exchange", func() bool { return near.underWay() == 0 && far.underWay() == 0 })
+	// one that waits for its question gets its Delete as a document forbids it
+	exchange, err := near.asks(t.Context(), netip.MustParseAddr(near.overlay[1]), netip.MustParseAddr(far.overlay[1]), far.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	near.direct.networkChanged()
+	x := signedIndex(t, append(m.records(), signedRecord(t, directThird, near.keys, nil))...)
+	far.serves(x)
+	waitFor(t, convergeBudget, "the end of the session and the exchange", func() bool {
+		return near.directWith(far.id) == nil && far.directWith(near.id) == nil && far.underWay() == 0 && exchange.Mux().IsClosed()
+	})
 	for _, n := range m.nodes {
 		n.sessions.closeAll()
 	}
@@ -358,8 +371,10 @@ var directSteps = []directStep{
 const bareSize = 80
 
 const (
-	stepQuestion = 6
-	stepDelete   = 14
+	stepProved     = 5
+	stepQuestion   = 6
+	stepLinkProved = 13
+	stepDelete     = 14
 )
 
 // is reports whether message is step of the attempt that by began
@@ -418,17 +433,67 @@ func TestLostMessageCostsTimeAlone(t *testing.T) {
 	}
 }
 
-// a configured session stops an attempt at each step, before a further proof, an address or a dial at the end that knows of it, and counts as no failure there
+// what no longer lets the two ends prove themselves stops an attempt at each step, before a further proof, an address or a dial at the end that knows of it, and counts as no failure there
 func TestAttemptStopsWhereItsReasonGoes(t *testing.T) {
+	shared := func(of int) func(t *testing.T, m *directMesh) {
+		return func(t *testing.T, m *directMesh) {
+			m.sign(append(m.records(), signedRecord(t, directThird, m.nodes[of].keys, nil))...)
+		}
+	}
+	changed := func(change func(m *directMesh, records []trustdoc.Node) []trustdoc.Node) func(*testing.T, *directMesh) {
+		return func(_ *testing.T, m *directMesh) { m.sign(change(m, m.records())...) }
+	}
+	moved := func(of int) func(t *testing.T, m *directMesh) {
+		return changed(func(_ *directMesh, records []trustdoc.Node) []trustdoc.Node {
+			records[of].Addresses, records[2].Addresses = nil, records[of].Addresses
+			return records
+		})
+	}
 	for name, test := range map[string]struct {
 		change func(t *testing.T, m *directMesh)
 		// alone is whether only the end that asks knows of it, and told whether that end learns of it by the answer to its question
 		alone, told bool
+		// from is the first step it matters at
+		from int
 	}{
-		"the end that asks has a configured session":    {change: func(t *testing.T, m *directMesh) { m.nodes[0].configures(t, m.nodes[1]) }, alone: true},
+		"the key of the end that asks is another's too":    {change: shared(0)},
+		"the key of the end that answers is another's too": {change: shared(1)},
+		"the address of the end that asks moved":           {change: moved(0)},
+		"the address of the end that answers moved":        {change: moved(1)},
+		"the record of the end that answers went": {change: changed(func(_ *directMesh, records []trustdoc.Node) []trustdoc.Node {
+			return slices.Delete(records, 1, 2)
+		})},
+		// ahead of its proof that is an end that cannot prove itself
+		"the end that answers has another key": {change: changed(func(m *directMesh, records []trustdoc.Node) []trustdoc.Node {
+			records[1] = signedRecord(m.t, m.nodes[1].id, signersOf(3), m.nodes[1].overlay, records[1].Endpoints...)
+			return records
+		}), from: stepProved},
+		"the end that asks has a configured session": {change: func(t *testing.T, m *directMesh) { m.nodes[0].configures(t, m.nodes[1]) }, alone: true},
+		"the end that asks lost its address": {change: func(_ *testing.T, m *directMesh) {
+			m.setLinks(m.nodes[0], nil)
+			m.nodes[0].direct.networkChanged()
+		}, alone: true, from: stepQuestion + 2},
+		// an address that stays with it takes every send
+		"the link of the end that asks is down": {change: func(_ *testing.T, m *directMesh) {
+			m.setLinks(m.nodes[0], map[string]fakeLink{"lan": link(1, net.FlagBroadcast, m.nodes[0].link...)})
+			m.nodes[0].direct.networkChanged()
+		}, alone: true, from: stepQuestion + 2},
+		"the end that asks goes": {change: func(_ *testing.T, m *directMesh) {
+			set := m.nodes[0].sessions
+			go set.closeAll()
+			// its closes wait for the message this is called for
+			for shut := false; !shut; runtime.Gosched() {
+				set.mu.Lock()
+				shut = set.shut
+				set.mu.Unlock()
+			}
+		}, alone: true},
 		"the end that answers has a configured session": {change: func(t *testing.T, m *directMesh) { m.nodes[1].configures(t, m.nodes[0]) }, told: true},
 	} {
 		for i, step := range directSteps[:stepDelete] {
+			if i < test.from {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s, %d, %s", name, i, step.name), bubble.Run(func(t *testing.T) {
 				m := newDirectMesh(t, nodeSpecs(2)...)
 				m.wire(t)
@@ -787,6 +852,35 @@ func TestAskWithoutARouteIsNoFailure(t *testing.T) {
 			}
 		}))
 	}
+}
+
+// a change of the network has a node with recent traffic asked regardless of the delay after a failure, once for each change, at most once in 10 seconds, and at the earliest 22 seconds after its last exchange was proved
+func TestChangesOfTheNetworkAskWithinBounds(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		m, start := newDirectMesh(t, nodeSpecs(2)...), time.Now()
+		near, far := m.nodes[0], m.nodes[1]
+		// each exchange fails at once, for want of a link the two share
+		m.setLink(far, "203.0.113.2/24", "3fff:2::2/64")
+		m.runs(t)
+		near.wants(far.in6())
+		changes := func(at time.Duration) { after(start, at); near.direct.networkChanged(); synctest.Wait() }
+		// the exchange at 0 was proved, so the one for these comes at 22 seconds
+		changes(5 * time.Second)
+		changes(6 * time.Second)
+		after(start, 40*time.Second)
+		near.wants(far.in6())
+		// from here on the other node takes this one's AUTH for none, and no exchange is proved
+		records := m.records()
+		records[0] = signedRecord(t, near.id, signersOf(3), near.overlay, records[0].Endpoints...)
+		far.serves(signedIndex(t, records...))
+		changes(45 * time.Second)
+		changes(46 * time.Second)
+		changes(47 * time.Second)
+		after(start, 90*time.Second)
+		if begun, want := m.begun(near, start), []time.Duration{0, 22 * time.Second, 45 * time.Second, 55 * time.Second}; !slices.Equal(begun, want) {
+			t.Errorf("exchanges began at %v, want %v", begun, want)
+		}
+	})(t)
 }
 
 // the address with the traffic comes first, and each failure moves on to another one that this node has an address and an ordinary route for, whatever the traffic goes to by then
