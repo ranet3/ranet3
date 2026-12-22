@@ -207,6 +207,8 @@ func TestPreviewEntriesReload(t *testing.T) {
 			{"installed refusal", true, true, tc.tables},
 		} {
 			t.Run(tc.name+"/"+exit.name, func(t *testing.T) {
+				// Another source is another path.
+				moves := !exit.held && tc.source != 9
 				old, next := previewEntriesConfig(), previewEntriesConfig()
 				tc.edit(next)
 				if exit.already {
@@ -225,15 +227,17 @@ func TestPreviewEntriesReload(t *testing.T) {
 				if tun.from != mtu || tun.to != mtu || tun.final != mtu {
 					t.Errorf("MTUs = %d, %d, %d, want all %d", tun.from, tun.to, tun.final, mtu)
 				}
-				previewEntriesCheck(t, wantLocal, selected, tun, tc.changed, exit.tables)
+				previewEntriesCheck(t, wantLocal, selected, tun, tc.changed, exit.tables || moves)
 				if exit.held {
 					previewEntriesHeld(t, selected, tun)
 					return
 				}
-				if tun.steering.RefusesDefault() || selected.steering.RefusesDefault() {
-					t.Error("selected path acquired a refusal")
+				if tun.steering.RefusesDefault() != moves || tun.refuse != moves || selected.steering.RefusesDefault() {
+					t.Error("wrong refusal for a selected path")
 				}
-				waitingTUNEntriesPolicy(t, "first default", tun.steering.Default(), addr(9), addr(2))
+				if !moves {
+					waitingTUNEntriesPolicy(t, "first default", tun.steering.Default(), addr(9), addr(2))
+				}
 				waitingTUNEntriesPolicy(t, "final default", selected.steering.Default(), addr(tc.source), addr(2))
 			})
 		}
@@ -264,6 +268,7 @@ func TestPreviewEntriesBudget(t *testing.T) {
 				next.Cap.Table.Addresses = next.Cap.Table.Addresses[1:]
 				from = old.Link.SessionMTU() - srv6.Overhead(3)
 				final = next.Link.SessionMTU() - srv6.Overhead(2)
+				to = final
 			} else {
 				next.Cap.Segment.Steer = append(next.Cap.Segment.Steer, srv6.Steer{
 					To:     previewEntriesHost(16),

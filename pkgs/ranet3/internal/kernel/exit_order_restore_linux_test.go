@@ -276,14 +276,15 @@ func orderRestoreRun(t *testing.T, tc orderRestoreCase) {
 			switch {
 			case tc.stand != nil:
 				want = ExitReport{Change: current.change, AskedKnown: true, Switch: ExitSwitchNotAttempted, OtherError: tc.stand.Error() + "\nowned routes, rules, mirror or tun addresses differ from the old policy"}
+				want.Left = want.OtherError
 			case tc.retire != nil:
-				want.OtherError = tc.retire.Error()
+				want.OtherError, want.Left = tc.retire.Error(), tc.retire.Error()
 			case tc.write != nil:
 				report, _, _, _ := r.ExitReports()
-				if !slices.Contains(sw.calls, "write") || !strings.Contains(report.SwitchError, tc.write.Error()) {
+				if !slices.Contains(sw.calls, "write") || !strings.Contains(report.SwitchError, tc.write.Error()) || !strings.Contains(report.Left, tc.write.Error()) {
 					t.Fatalf("restored switch calls %v, report %+v, want failed write", sw.calls, report)
 				}
-				want.Switch, want.SwitchError = ExitSwitchNotHolding, report.SwitchError
+				want.Switch, want.SwitchError, want.Left = ExitSwitchNotHolding, report.SwitchError, report.Left
 				want.RoutesJudged = false
 				want.RouteError = "kernel: leave routes unchanged until exit refusal is installed"
 			}

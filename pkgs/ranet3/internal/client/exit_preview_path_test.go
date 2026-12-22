@@ -113,7 +113,7 @@ func TestPreviewPathReload(t *testing.T) {
 		{
 			name: "new name and path", installed: short, next: other, move: true,
 			from: shortMTU, nextMTU: largest,
-			running: previewPathStart{short, shortMTU, false},
+			running: previewPathStart{nil, shortMTU, true},
 			stopped: previewPathStart{other, shortMTU, true},
 		},
 		{
@@ -125,37 +125,37 @@ func TestPreviewPathReload(t *testing.T) {
 		{
 			name: "reordered", installed: long, next: reversed, move: true,
 			from: longMTU, nextMTU: largest,
-			running: previewPathStart{long, longMTU, false},
+			running: previewPathStart{nil, longMTU, true},
 			stopped: previewPathStart{reversed, longMTU, true},
 		},
 		{
 			name: "source only", installed: long, next: otherSource, move: true,
 			from: longMTU, nextMTU: largest,
-			running: previewPathStart{long, longMTU, false},
+			running: previewPathStart{nil, longMTU, true},
 			stopped: previewPathStart{otherSource, longMTU, true},
 		},
 		{
 			name: "longer", installed: short, next: long, move: true,
 			from: shortMTU, nextMTU: largest,
-			running: previewPathStart{short, longMTU, false},
+			running: previewPathStart{nil, longMTU, true},
 			stopped: previewPathStart{long, longMTU, true},
 		},
 		{
 			name: "shorter", installed: long, next: short, move: true,
 			from: longMTU, nextMTU: largest,
-			running: previewPathStart{long, longMTU, false},
+			running: previewPathStart{nil, longMTU, true},
 			stopped: previewPathStart{short, shortMTU, true},
 		},
 		{
 			name: "already below both sizes", installed: short, next: long, move: true,
 			from: low, nextMTU: largest,
-			running: previewPathStart{short, low, false},
+			running: previewPathStart{nil, low, true},
 			stopped: previewPathStart{long, longMTU, true},
 		},
 		{
-			name: "installed path fits exactly", installed: long, next: short, move: true,
+			name: "smaller link", installed: long, next: short, move: true,
 			from: longMTU, nextMTU: fit,
-			running: previewPathStart{long, srv6.MinimumIPv6MTU, false},
+			running: previewPathStart{nil, fit - shortCost, true},
 			stopped: previewPathStart{short, fit - shortCost, true},
 		},
 		{
@@ -167,7 +167,7 @@ func TestPreviewPathReload(t *testing.T) {
 		{
 			name: "replace unpublished longer path", installed: short, pending: longest, next: long, move: true,
 			from: low, nextMTU: largest,
-			running: previewPathStart{short, low, false},
+			running: previewPathStart{nil, low, true},
 			stopped: previewPathStart{long, longMTU, true},
 		},
 		{
@@ -179,7 +179,7 @@ func TestPreviewPathReload(t *testing.T) {
 		{
 			name: "replace with installed path", installed: long, pending: short, next: long, move: true,
 			from: longMTU, nextMTU: largest,
-			running: previewPathStart{long, longMTU, false},
+			running: previewPathStart{nil, longMTU, true},
 			stopped: previewPathStart{long, longMTU, false},
 		},
 	} {

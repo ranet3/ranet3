@@ -168,6 +168,7 @@ func TestExitTurnStopread(t *testing.T) {
 		if err := r.SetEnabled(ctx, false); err != nil {
 			t.Fatal(err)
 		}
+		running.Outdated = true
 		check(running, false, 1)
 		finishRead("disable", unix.EIO)
 		failed := ExitReport{Change: change, Stopped: true, Switch: ExitSwitchNotAttempted, OtherError: unix.EIO.Error()}

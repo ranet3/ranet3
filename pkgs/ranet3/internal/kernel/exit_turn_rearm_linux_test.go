@@ -212,7 +212,7 @@ func turnRearmCheck(t *testing.T, fail bool) {
 		t.Errorf("current change %d and last applied %d, want A (%d) for both", current, last, turnRearmA)
 	}
 	other := got.OtherError
-	want := ExitReport{Change: turnRearmA, AskedKnown: true, Switch: ExitSwitchNotAttempted, OtherError: other}
+	want := ExitReport{Change: turnRearmA, AskedKnown: true, Switch: ExitSwitchNotAttempted, OtherError: other, Left: other}
 	if got != want {
 		t.Errorf("settled report %+v, want %+v", got, want)
 	}

@@ -2700,3 +2700,59 @@ func TestStopBesideAJudgedPassThatFailsIsNoFailedRestoration(t *testing.T) {
 		})
 	}
 }
+
+// The queue holds one table, so a first key that is refused also costs a keyless
+// table no turn had taken yet. The report behind an Outdate tells: it counts and
+// is of the table before both.
+func TestRefusedFirstKeyCostsTheKeylessTableQueuedBeforeIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, _, _, stop := sourcedTransactionHarness(t)
+		t.Cleanup(stop)
+		synctest.Wait()
+		keyed := r.Table()
+		keyless := func(change uint64) Table {
+			table := keyed
+			table.Sourced, table.change = nil, change
+			return table
+		}
+		if err := handed(t, r, "the removal", keyless(1), handoverOverlay, nil); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+
+		hold := holdPass(t, r, func() bool { return r.trigger == "network" })
+		networkWake(t, r)
+		hold.reached(t)
+		if answer, err := r.SetTable(keyless(2), handoverOverlay, nil); err != nil || answer != nil {
+			t.Fatalf("the keyless table owes an answer %t with error %v, want neither", answer != nil, err)
+		}
+		refusal := errors.New("the trial fails")
+		stand := func() error {
+			if r.table.change == 3 {
+				return refusal
+			}
+			return nil
+		}
+		r.plat.(*sourcedTransactionPlatform).failStand.Store(&stand)
+		first := keyed
+		first.change = 3
+		answer, err := r.SetTable(first, handoverOverlay, nil)
+		if err != nil || answer == nil {
+			t.Fatalf("the first key got %v and %v, want an answer owed", answer, err)
+		}
+		close(hold.release)
+		if err := answered(t, "the first key", answer); !errors.Is(err, refusal) || errors.Is(err, ErrUnrestored) {
+			t.Fatalf("the first key was answered %v, want %v with the table before it restored", err, refusal)
+		}
+		synctest.Wait()
+		r.Outdate()
+		synctest.Wait()
+		for range 3 {
+			networkWake(t, r)
+			synctest.Wait()
+			if report, last, _, _ := r.ExitReports(); report.Outdated || !report.Applied(1) || last != 1 || r.Table().change != 1 {
+				t.Fatalf("the report is %+v with %d applied last and table %d in force, want one of table 1 that counts", report, last, r.Table().change)
+			}
+		}
+	})
+}

@@ -1344,6 +1344,8 @@ type labSpec struct {
 	dial []int
 	// change edits its configuration before it starts, nil for none
 	change func(*config.Config)
+	// saved is the exit choice it starts with, nil for none
+	saved *exitchoice.Choice
 	// forwards turns its kernel's forwarding of both families on, which is off where it is false
 	// whatever the namespace the lab starts in holds, which a new namespace takes its IPv4 settings from
 	forwards bool
@@ -1451,7 +1453,7 @@ func startLab(t *testing.T, specs []labSpec, links []labLink) []*labNode {
 
 	requested := make([]exitSelection, len(nodes))
 	for i, node := range nodes {
-		if requested[i], _, err = prepareStartup(node.cfg, ""); err != nil {
+		if requested[i], err = prepareExit(node.cfg, specs[i].saved, nil, initialExitChange(node.cfg)); err != nil {
 			t.Fatalf("prepare %s: %v", node.name, err)
 		}
 	}

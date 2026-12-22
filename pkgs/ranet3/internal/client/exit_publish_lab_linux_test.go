@@ -1,0 +1,459 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//go:build linux && !android
+
+package client
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os/exec"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"ranet3.com/pkgs/ranet3/internal/config"
+	"ranet3.com/pkgs/ranet3/internal/exitchoice"
+	"ranet3.com/pkgs/ranet3/internal/kernel"
+	"ranet3.com/pkgs/ranet3/internal/netnstest"
+	"ranet3.com/pkgs/ranet3/schema"
+)
+
+// change reloads the leaf with its configuration changed by change, waiting for no pass
+func (lab *pathLab) change(t *testing.T, change func(*config.Config)) {
+	t.Helper()
+	leaf := lab.nodes[pathLeaf]
+	cfg := *leaf.client.config()
+	if cfg.Cap.Exit != nil {
+		cfg.Cap.Exit = new(*cfg.Cap.Exit)
+	}
+	change(&cfg)
+	writeConfig(t, leaf.configPath, &cfg)
+	if err := leaf.ns.Do(func() error { return leaf.client.ReloadFrom(leaf.configPath) }); err != nil {
+		t.Fatalf("reload the leaf: %v", err)
+	}
+}
+
+// ip runs ip in the leaf's namespace and wakes the leaf's reconciler
+func (lab *pathLab) ip(t *testing.T, args ...string) {
+	t.Helper()
+	if err := lab.nodes[pathLeaf].ns.Do(func() error {
+		out, err := exec.Command("ip", args...).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("ip %s: %w: %s", strings.Join(args, " "), err, out)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lab.wake()
+}
+
+// wake has the leaf's reconciler run a pass
+func (lab *pathLab) wake() { lab.routes.NetworkChanged(kernel.NetworkChange{}) }
+
+// another program's route in the mesh's table at the key of one the mesh wants stays there, and the mesh leaves its own out
+// at the key of a route the exit does not need, b's router-id, a change of exit from a to b goes in as with no such route
+// at the key of the steered default of IPv6 a change back to a cannot, so the tun sends along neither, status gives a's path as waiting for that key,
+// and the log says so once, until the other route goes
+func TestTUNExitChangeBesideAnotherProgramsRoute(t *testing.T) {
+	lab := startPathLab(t, pathSIDA)
+	leaf := lab.nodes[pathLeaf]
+	written := capturedLog(t)
+	const says = "the tun waits for the reconciler to apply the exit asked for"
+	next := 0
+	lab.expect(t, &next, "a")
+	skipped := func(want string) {
+		t.Helper()
+		waitFor(t, convergeBudget, "a pass to skip the mesh's route at "+want, func() bool {
+			return leaf.client.Status().Kernel.Skipped == 1
+		})
+	}
+	// the metric the mesh's IPv6 routes carry, so the route is at the same key
+	foreign := func(verb string, route ...string) {
+		t.Helper()
+		lab.ip(t, slices.Concat([]string{"-6", "route", verb}, route, []string{"metric", "1024", "table", "200", "proto", "static"})...)
+	}
+
+	router := []string{pathRouter[pathExitB][6].String() + "/128", "dev", "lo"}
+	foreign("replace", router...)
+	skipped(router[0])
+	lab.reload(t, pathSIDB)
+	lab.expect(t, &next, "b")
+	if got := written.count(says); got != 0 {
+		t.Errorf("a change that needs no route at the other program's key was logged as waiting %d times", got)
+	}
+	foreign("del", router...)
+	waitFor(t, convergeBudget, "the mesh's route to take its key back", func() bool { return leaf.client.Status().Kernel.Skipped == 0 })
+
+	everything := []string{"unreachable", "default"}
+	foreign("replace", everything...)
+	skipped("::/0")
+	lab.change(t, func(cfg *config.Config) { cfg.Cap.Exit = labExitPath(*cfg.Cap.Exit, pathSIDA) })
+	const cause = "another route holds the key ::/0"
+	waitFor(t, convergeBudget, "status to say what a's path waits for", func() bool {
+		path := lab.path(t)
+		return slices.Equal(path.SIDs, []string{pathSIDA.String()}) && path.State == "waiting" && path.Verdict == cause
+	})
+	// the tun refuses what the other program's route or the switch does not
+	refusals := []string{"nowhere", string(rulesUnreachable), string(rulesSwitchRefused)}
+	for p, got := range lab.send(t, &next) {
+		if !slices.Contains(refusals, got) {
+			t.Errorf("while a's path waits, %s from a socket %s to %s met %s, want a refusal", p.protocol, p.probe.socket, p.probe.destination, got)
+		}
+	}
+	if got := written.lines(says); len(got) != 1 || !strings.Contains(got[0], cause) {
+		t.Errorf("the log says what the change waits for in %q, want one line naming %q", got, cause)
+	}
+	foreign("del", everything...)
+	waitFor(t, convergeBudget, "a's path up", func() bool { return lab.path(t).State == "up" })
+	lab.expect(t, &next, "a")
+}
+
+// exitMark opens the payload of each of the sender's datagrams, which goes on with its socket and when it was sent
+var exitMark = []byte("exit")
+
+// exitSeen is one of the sender's datagrams on the far end of an uplink, sent that long after the sender's start
+type exitSeen struct {
+	exitKind
+	sent  time.Duration
+	place string
+}
+
+// exitKind is a kind of socket the sender sends from
+type exitKind struct {
+	family int
+	// bound says that it is bound to the overlay address, and uplink that it is bound to the uplink's
+	bound, uplink bool
+}
+
+func (s exitKind) String() string {
+	switch {
+	case s.bound:
+		return fmt.Sprintf("IPv%d from the overlay address", s.family)
+	case s.uplink:
+		return fmt.Sprintf("IPv%d from the uplink's address", s.family)
+	}
+	return fmt.Sprintf("IPv%d unbound", s.family)
+}
+
+func (s exitKind) payload(start time.Time) []byte {
+	out := append(slices.Clone(exitMark), 0)
+	switch {
+	case s.bound:
+		out[len(exitMark)] = 1
+	case s.uplink:
+		out[len(exitMark)] = 2
+	}
+	return binary.BigEndian.AppendUint64(out, uint64(time.Since(start)))
+}
+
+func exitSentAt(raw []byte) (seen exitSeen, ok bool) {
+	header := 0
+	switch {
+	case len(raw) >= 20 && raw[0]>>4 == 4 && raw[9] == unix.IPPROTO_UDP:
+		header, seen.family = int(raw[0]&15)*4+8, 4
+	case len(raw) >= 40 && raw[0]>>4 == 6 && raw[6] == unix.IPPROTO_UDP:
+		header, seen.family = 48, 6
+	default:
+		return exitSeen{}, false
+	}
+	if len(raw) < header+len(exitMark)+9 || !bytes.HasPrefix(raw[header:], exitMark) {
+		return exitSeen{}, false
+	}
+	payload := raw[header+len(exitMark):]
+	seen.bound, seen.uplink, seen.sent = payload[0] == 1, payload[0] == 2, time.Duration(binary.BigEndian.Uint64(payload[1:]))
+	return seen, true
+}
+
+// exitTraffic records the datagrams the leaf's host sends without a pause and the uplink each one left by
+type exitTraffic struct {
+	start          time.Time
+	taken, refused atomic.Int64
+	// bursts counts how often sendTagged has sent one of each kind
+	bursts atomic.Int64
+	// finish ends the sender and the captures, once
+	finish func()
+
+	mu   sync.Mutex
+	seen []exitSeen
+}
+
+func (e *exitTraffic) count(err error) {
+	if err != nil {
+		e.refused.Add(1)
+	} else {
+		e.taken.Add(1)
+	}
+}
+
+func (e *exitTraffic) all() []exitSeen {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.seen)
+}
+
+// traffic runs send in the leaf's namespace until the test ends or finish is called, and reads the capture of each uplink meanwhile
+func (lab *pathLab) traffic(t *testing.T, send func(e *exitTraffic, stop *atomic.Bool) error) *exitTraffic {
+	t.Helper()
+	e := &exitTraffic{start: time.Now()}
+	var stopSending, stopReading atomic.Bool
+	var sending, reading sync.WaitGroup
+	for name, place := range map[string]int{"a": pathExitA, "b": pathExitB, "the leaf": pathLeaf} {
+		reading.Go(func() {
+			buf := make([]byte, 1<<16)
+			for {
+				n, _, err := unix.Recvfrom(lab.captures[place], buf, 0)
+				switch {
+				case errors.Is(err, unix.EINTR):
+				case errors.Is(err, unix.EAGAIN):
+					if stopReading.Load() {
+						return
+					}
+				case err != nil:
+					t.Errorf("read the capture of %s: %v", name, err)
+					return
+				default:
+					if seen, ok := exitSentAt(buf[:n]); ok {
+						seen.place = name
+						e.mu.Lock()
+						e.seen = append(e.seen, seen)
+						e.mu.Unlock()
+					}
+				}
+			}
+		})
+	}
+	runner := netnstest.JoinThread(t, lab.nodes[pathLeaf].ns.Path)
+	sending.Go(func() {
+		if err := runner.Do(func() error { return send(e, &stopSending) }); err != nil {
+			t.Errorf("the sender: %v", err)
+		}
+	})
+	e.finish = sync.OnceFunc(func() {
+		stopSending.Store(true)
+		sending.Wait()
+		stopReading.Store(true)
+		reading.Wait()
+	})
+	t.Cleanup(e.finish)
+	return e
+}
+
+// published says that the leaf's tun follows the exit asked for and the last pass verified its table
+func (lab *pathLab) published() bool {
+	c := lab.nodes[pathLeaf].client
+	c.reloadMu.Lock()
+	defer c.reloadMu.Unlock()
+	return c.pending == nil && !c.steeringPending && c.settled && c.readExit().verified
+}
+
+// sendMarked sends UDP of both families to the internet until stop: each burst from one unconnected and one connected socket held throughout,
+// and every fifth from a new one, unbound or bound to the overlay address in turn. It counts the sends the kernel took and those it refused
+func sendMarked(e *exitTraffic, stop *atomic.Bool) error {
+	send := func(kind exitKind, fd int, to unix.Sockaddr) {
+		var err error
+		if to == nil {
+			_, err = unix.Write(fd, kind.payload(e.start))
+		} else {
+			err = unix.Sendto(fd, kind.payload(e.start), 0, to)
+		}
+		e.count(err)
+	}
+	domain := map[int]int{4: unix.AF_INET, 6: unix.AF_INET6}
+	open := func(family int) (int, error) {
+		return unix.Socket(domain[family], unix.SOCK_DGRAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+	}
+	type socket struct {
+		kind exitKind
+		fd   int
+		to   unix.Sockaddr
+	}
+	var held []socket
+	defer func() {
+		for _, s := range held {
+			_ = unix.Close(s.fd)
+		}
+	}()
+	for _, family := range []int{4, 6} {
+		to := rulesSockaddr(pathInternet[family], rulesDiscard)
+		for _, connected := range []bool{false, true} {
+			fd, err := open(family)
+			if err != nil {
+				return err
+			}
+			s := socket{exitKind{family: family}, fd, to}
+			held = append(held, s)
+			if connected {
+				if err := unix.Connect(fd, to); err != nil {
+					return err
+				}
+				held[len(held)-1].to = nil
+			}
+		}
+	}
+	for burst := 0; !stop.Load(); burst++ {
+		for _, s := range held {
+			send(s.kind, s.fd, s.to)
+		}
+		if burst%5 == 0 {
+			for _, family := range []int{4, 6} {
+				fd, err := open(family)
+				if err != nil {
+					return err
+				}
+				kind := exitKind{family: family, bound: burst%10 == 0}
+				if kind.bound {
+					if err := unix.Bind(fd, rulesSockaddr(rulesHost[family].own.Addr(), 0)); err != nil {
+						_ = unix.Close(fd)
+						return err
+					}
+				}
+				send(kind, fd, rulesSockaddr(pathInternet[family], rulesDiscard))
+				_ = unix.Close(fd)
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return nil
+}
+
+// exitPhase is one change under the sender. A datagram sent before published may leave by the exit before the change or by the new one,
+// and one sent after it, until the next change is asked for, by the new one alone. Both are out of no uplink where want or was is empty
+type exitPhase struct {
+	name, was, want  string
+	asked, published time.Duration
+}
+
+// the leaf's host sends without a pause while its exit changes: from path to path, to a longer one and back, to a smaller link.mtu and a larger, to the mesh's own choice,
+// into a choice held and out of it, to direct egress and back, and to a path whose exit is gone and comes back
+// each datagram carries when it was sent, so none is judged by how long the mesh or a capture took to deliver it
+// none leaves by an uplink neither the exit before a change nor the new one uses, and none sent after the publication leaves by any but the new one's
+// the tun runs the MTU each change leaves room for once it is published, a larger one among them
+func TestTUNExitSenderThroughEachChange(t *testing.T) {
+	const steady = 500 * time.Millisecond
+	lab := startPathLab(t, pathSIDA)
+	leaf := lab.nodes[pathLeaf]
+	c := leaf.client
+	traffic := lab.traffic(t, sendMarked)
+	start := traffic.start
+	tun := func() (mtu int) {
+		t.Helper()
+		if err := leaf.ns.Do(func() error { mtu = linkMTU(t, c.Mesh.Name); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return mtu
+	}
+	var phases []exitPhase
+	was := "a"
+	step := func(name, want string, act func()) {
+		t.Helper()
+		phase := exitPhase{name: name, was: was, want: want, asked: time.Since(start)}
+		act()
+		waitFor(t, convergeBudget, name+" to be published", lab.published)
+		phase.published = time.Since(start)
+		phases, was = append(phases, phase), want
+		c.reloadMu.Lock()
+		size := c.tunBudget
+		c.reloadMu.Unlock()
+		if got := tun(); got != size {
+			t.Errorf("%s: the tun runs an MTU of %d once the change is published, want %d", name, got, size)
+		}
+		time.Sleep(steady)
+	}
+	paths := map[string][]schema.Addr{
+		"a":     {schema.AddrFrom(pathSIDA)},
+		"b":     {schema.AddrFrom(pathSIDB)},
+		"far-a": {schema.AddrFrom(pathSIDW), schema.AddrFrom(pathSIDA)},
+	}
+	pick := func(name string) func() {
+		return func() {
+			t.Helper()
+			lab.change(t, func(cfg *config.Config) {
+				cfg.Cap.Exit.Paths, cfg.Cap.Exit.Fallback, cfg.Cap.Exit.Default = paths, nil, &name
+			})
+		}
+	}
+	link := func(mtu int) func() {
+		return func() { t.Helper(); lab.change(t, func(cfg *config.Config) { cfg.Link.MTU = uint16(mtu) }) }
+	}
+	record := c.record
+	choose := func(saved *exitchoice.Choice) {
+		c.reloadMu.Lock()
+		defer c.reloadMu.Unlock()
+		c.record = record
+		c.record.saved = saved
+	}
+
+	step("a under its own name", "a", pick("a"))
+	step("a to b", "b", pick("b"))
+	step("b to a through the waypoint", "a", pick("far-a"))
+	waitFor(t, convergeBudget, "b's default to be the leaf's better", func() bool {
+		return slices.ContainsFunc(c.Mesh.Routes.Debug(), func(line string) bool {
+			return strings.HasPrefix(line, "0.0.0.0/0 via example/"+lab.nodes[pathExitB].name+":")
+		})
+	})
+	step("a path to the mesh's own choice", "b", pick("auto"))
+	step("the mesh's own choice to a", "a", pick("a"))
+	full := c.config().Link.SessionMTU()
+	step("a smaller link.mtu", "a", link(full-40))
+	smaller := tun()
+	step("a larger link.mtu", "a", link(full))
+	if larger := tun(); larger != smaller+40 {
+		t.Errorf("the tun grew from %d to %d with link.mtu 40 larger", smaller, larger)
+	}
+	choose(&exitchoice.Choice{Kind: "path", Name: "gone"})
+	step("a to a choice held", "", pick("a"))
+	choose(nil)
+	step("a choice held to b", "b", pick("b"))
+	step("b to direct egress", "the leaf", func() {
+		lab.change(t, func(cfg *config.Config) { cfg.Cap.Exit.Default, cfg.Cap.Exit.Fallback = nil, new("uplink") })
+	})
+	step("direct egress to a", "a", pick("a"))
+	lab.exits[pathExitB].SetEnabled(false)
+	waitFor(t, convergeBudget, "the leaf to lose b's SID", func() bool { return pathLost(leaf, pathSIDB) })
+	step("a to b while b is gone", "", pick("b"))
+	step("b is back", "b", func() {
+		lab.exits[pathExitB].SetEnabled(true)
+		labRoutes(t, leaf, pathSIDB)
+		waitFor(t, convergeBudget, "the path to b up", func() bool { return lab.path(t).State == "up" })
+	})
+	traffic.finish()
+	seen := traffic.all()
+	t.Logf("the kernel took %d sends and refused %d, and %d reached an uplink", traffic.taken.Load(), traffic.refused.Load(), len(seen))
+
+	for i, phase := range phases {
+		during, after := map[string]int{}, map[string]int{}
+		for _, s := range seen {
+			switch {
+			case s.sent < phase.asked || i+1 < len(phases) && s.sent >= phases[i+1].asked:
+			case s.sent < phase.published:
+				during[s.place]++
+			default:
+				after[s.place]++
+			}
+		}
+		t.Logf("%-32s published in %s, by uplink %v before that and %v after", phase.name, (phase.published - phase.asked).Round(time.Millisecond), during, after)
+		for place, n := range during {
+			if place != phase.was && place != phase.want {
+				t.Errorf("%s: %d datagrams sent while it went in left %s's uplink, want %q or %q", phase.name, n, place, phase.was, phase.want)
+			}
+		}
+		for place, n := range after {
+			if place != phase.want {
+				t.Errorf("%s: %d datagrams sent after its publication left %s's uplink, want %q", phase.name, n, place, phase.want)
+			}
+		}
+		if phase.want != "" && after[phase.want] == 0 {
+			t.Errorf("%s: nothing sent after its publication left %s's uplink, so this proves nothing", phase.name, phase.want)
+		}
+	}
+}

@@ -87,6 +87,8 @@ func (c *Client) admitTable(ctx context.Context, end time.Time, stopping, pendin
 			return nil, err
 		}
 		if wait == nil {
+			// Whether the last change is settled decides how the next one goes in.
+			c.publishExit(c.readExit())
 			return release, nil
 		}
 		c.reloadMu.Unlock()

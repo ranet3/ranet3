@@ -27,6 +27,8 @@ type Reconciler struct {
 	// A stop too late for the last withdrawal of a failed mesh answers with
 	// what that left.
 	Enable func(context.Context, bool) error
+	// Outdate has a new turn report on the table in force.
+	Outdate func()
 	// DropHold has its next stop, the operator's, take the down set a down leaves
 	DropHold func()
 	// Reserve excludes switch deletion by a running pass while active.
@@ -71,6 +73,7 @@ func ReconcilerOf(routes *kernel.Reconciler) Reconciler {
 		Status:          func() control.KernelStatus { return kernelStatus(routes) },
 		Reports:         routes.ExitReports,
 		Enable:          routes.SetEnabled,
+		Outdate:         routes.Outdate,
 		DropHold:        routes.DropHold,
 		Reserve:         routes.ReserveTable,
 		Table:           routes.SetTable,
@@ -200,7 +203,8 @@ func kernelExit(exit *kernel.ExitStatus) *control.KernelExit {
 }
 
 // kernelExitPath reports the selected path in packet order, or nil if none
-// is selected. The dataplane supplies the packet counts.
+// is selected. The dataplane supplies the packet counts and whether the tun
+// steers to it (Client.meetTUN).
 func kernelExitPath(path *kernel.PathStatus) *control.KernelExitPath {
 	if path == nil {
 		return nil

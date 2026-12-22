@@ -625,12 +625,15 @@ type KernelExitPath struct {
 	Source string   `json:"source"`
 	// State is up while every SID resolves to a peer through its own /128, or
 	// for a SID after the first to this node, and down with the first SID that
-	// does not and how the mesh's table answered it
+	// does not and how the mesh's table answered it. It is waiting while they
+	// resolve and the tun does not steer to the path yet, and Verdict is then
+	// what the change waits for where a pass has said it
 	State     string   `json:"state"`
 	Down      string   `json:"down,omitempty"`
 	Verdict   string   `json:"verdict,omitempty"`
 	Installed []string `json:"installed,omitempty"`
-	// Steered and Unrouted are the path's part of segment_counters' totals
+	// Steered and Unrouted are the path's part of segment_counters' totals,
+	// zero while the tun steers to another one
 	Steered  uint64 `json:"steered"`
 	Unrouted uint64 `json:"unrouted"`
 }

@@ -36,11 +36,18 @@ func TestPreviewPropertyPublication(t *testing.T) {
 	reverse := []netip.Addr{addr(3), addr(5)}
 	long := []netip.Addr{addr(4), addr(3), addr(2)}
 	paths := [][]netip.Addr{short, pair, reverse, long}
+	// off is a file without cap.exit, and no path a choice held
 	type request struct {
-		path, via []netip.Addr
-		uplink    bool
-		extra     int
+		path, via   []netip.Addr
+		off, uplink bool
+		extra       int
 	}
+	// A tun without a path or a refusal follows the mesh's own default.
+	type steers struct {
+		path    []netip.Addr
+		refuses bool
+	}
+	const waits, published = false, true
 	addresses := func(path []netip.Addr) []schema.Addr {
 		var out []schema.Addr
 		for _, sid := range path {
@@ -78,10 +85,14 @@ func TestPreviewPropertyPublication(t *testing.T) {
 		configure := func(r *request) *config.Config {
 			file := &exitchoice.File{}
 			if r.path != nil {
-				file.Paths = map[string][]schema.Addr{"west": addresses(r.path)}
+				// A node in mode off has no saved choice that could name the path.
+				file.Paths, file.Default = map[string][]schema.Addr{"west": addresses(r.path)}, new("west")
 			}
 			if r.uplink {
 				file.Fallback = new("uplink")
+			}
+			if r.off {
+				file = nil
 			}
 			cfg := prepareExitMatrixConfig(file)
 			if canResize {
@@ -102,17 +113,17 @@ func TestPreviewPropertyPublication(t *testing.T) {
 		old := configure(last)
 		record := exitRecord{saved: &exitchoice.Choice{Kind: "path", Name: "west"}}
 		c.record = record
-		initial, err := prepareExit(old, record.saved, nil, 1)
+		initial, err := prepareExit(old, record.saved, nil, 2)
 		if err != nil {
 			ht.Fatalf("startup: %v", err)
 		}
-		c.requested, c.exitChange = initial, 2
+		c.requested, c.exitChange, c.settled = initial, 2, true
 		c.Mesh.SetSteering(initial.steering)
-		current := last.path
-		from := old.Link.SessionMTU() - srv6.Overhead(max(len(current), len(last.via)))
-		pending := false
+		current := steers{path: last.path}
+		from := old.Link.SessionMTU() - srv6.Overhead(max(len(current.path), len(last.via)))
+		pending, carries := false, ""
 		step := 0
-		advance := func(r *request, apply bool) {
+		advance := func(r *request, now bool) {
 			step++
 			// Only a pending publication can delay a repeat without forced replay.
 			apart := r != last
@@ -140,24 +151,36 @@ func TestPreviewPropertyPublication(t *testing.T) {
 			}
 
 			state := "path"
-			first := current
-			if r.path == nil {
-				state = "held"
-				if !r.uplink {
-					first = nil
-				}
+			first, final := current, steers{path: r.path}
+			switch {
+			case r.off:
+				state = "off"
+			case r.path == nil:
+				state, final.refuses = "held", true
 			}
+			// Only a settled path that is left for the uplink carries on, and the same request again leaves the tun alone.
+			same := r.off == last.off && r.uplink == last.uplink && slices.Equal(r.path, last.path)
+			leaves := !pending && last.path != nil && (r.off || r.path == nil && r.uplink)
+			hands := apart && !(r.off && last.off && !pending)
+			switch {
+			case !hands:
+			case leaves:
+				carries = "path"
+			case !same:
+				carries, first = "", steers{refuses: true}
+			}
+			ahead := hands && first.refuses
 			if selected.table == nil || selected.table.ExitChange() != 0 || selected.resolution.State != state ||
 				!slices.Equal(selected.resolution.SIDs, r.path) {
 				ht.Fatalf("step %d expected unstamped %s via %v, got %+v", step, state, r.path, selected.resolution)
 			}
-			if mode := selected.table.Mode(); mode == nil || mode.Refuses() == r.uplink {
-				ht.Fatalf("step %d mode %v, want uplink %t", step, mode, r.uplink)
+			if mode := selected.table.Mode(); (mode == nil) != r.off || mode != nil && mode.Refuses() == r.uplink {
+				ht.Fatalf("step %d mode %v, want off %t and uplink %t", step, mode, r.off, r.uplink)
 			}
-			check := func(stage string, steering *srv6.SteerTable, path, via []netip.Addr) {
-				if !previewPropertyPolicy(steering.Default(), addr(9), path) || steering.RefusesDefault() != (path == nil) {
+			check := func(stage string, steering *srv6.SteerTable, want steers, via []netip.Addr) {
+				if !previewPropertyPolicy(steering.Default(), addr(9), want.path) || steering.RefusesDefault() != want.refuses {
 					ht.Fatalf("step %d %s default %v, refuses %t, want %v, refuses %t",
-						step, stage, steering.Default(), steering.RefusesDefault(), path, path == nil)
+						step, stage, steering.Default(), steering.RefusesDefault(), want.path, want.refuses)
 				}
 				if got := steering.Lookup(addr(10), addr(12)); !previewPropertyPolicy(got, addr(6), via) {
 					ht.Fatalf("step %d %s explicit rule %v, want via %v", step, stage, got, via)
@@ -165,20 +188,29 @@ func TestPreviewPropertyPublication(t *testing.T) {
 			}
 			check("installed", installed, current, last.via)
 			check("first", tun.steering, first, r.via)
-			check("final", selected.steering, r.path, r.via)
-			changed := !slices.Equal(last.via, r.via) || !slices.Equal(current, first)
+			check("final", selected.steering, final, r.via)
+			if tun.refuse != ahead || hands && tun.carries != carries {
+				ht.Fatalf("step %d refuses a default ahead of the table %t and carries %q, want %t and %q", step, tun.refuse, tun.carries, ahead, carries)
+			}
+			// A refusal ahead of the table is in before the plan's own step.
+			changed := !slices.Equal(last.via, r.via) || !reflect.DeepEqual(current.path, first.path) || !ahead && current.refuses != first.refuses
 			if tun.tables != changed || (tun.segments != nil) != changed ||
 				(changed && !reflect.DeepEqual(tun.segments, selected.local)) {
 				ht.Fatalf("step %d tables %t, want change %t with matching local segments", step, tun.tables, changed)
 			}
 
 			// Immediate refusal must preserve the budget for both paths.
-			currentCost := srv6.Overhead(max(len(current), len(r.via)))
+			currentCost := srv6.Overhead(max(len(current.path), len(r.via)))
+			if ahead {
+				currentCost = srv6.Overhead(len(r.via))
+			}
 			proposedCost := srv6.Overhead(max(len(r.path), len(r.via)))
 			if from+installed.Overhead() > old.Link.SessionMTU() {
 				ht.Fatalf("step %d installed packets exceed the old link MTU at %d", step, from)
 			}
-			if tun.from != from || tun.to < srv6.MinimumIPv6MTU || tun.to > from ||
+			// Without an exit there is no path to keep room for.
+			bare := r.off && last.off && current.path == nil && carries == ""
+			if tun.from != from || tun.to < srv6.MinimumIPv6MTU || !bare && tun.to > from || bare && tun.to != tun.final ||
 				tun.to+currentCost > largest || tun.to+proposedCost > largest || tun.final+proposedCost != largest ||
 				tun.to+tun.steering.Overhead() > largest || tun.final+selected.steering.Overhead() > largest {
 				ht.Fatalf("step %d unsafe sizes %d -> %d -> %d, from %d, costs %d and %d, limit %d",
@@ -193,25 +225,39 @@ func TestPreviewPropertyPublication(t *testing.T) {
 				selected.table = new(selected.table.WithExitChange(c.exitChange))
 				c.acceptExit(selected)
 			}
-			old, last, pending = next, r, !apply
+			old, last = next, r
+			c.settled, pending = now, !now
 			c.Mesh.SetSteering(tun.steering)
 			current, from = first, tun.to
-			if apply {
+			if now == published {
 				c.Mesh.SetSteering(selected.steering)
-				current, from = r.path, tun.final
+				current, from, carries = final, tun.final, ""
 			}
+			c.carries = carries
 		}
 
-		advance(&request{path: long, via: via}, false)
-		advance(&request{path: pair, via: via}, false)
-		advance(last, true)
-		advance(&request{path: reverse, via: via}, true)
-		advance(&request{path: reverse, via: via, extra: 1}, false)
-		advance(last, true)
-		advance(&request{via: via, uplink: true, extra: 1}, false)
-		advance(&request{via: via}, false)
-		advance(last, true)
-		advance(&request{path: short, via: long}, true)
+		advance(&request{path: long, via: via}, waits)
+		advance(&request{path: pair, via: via}, waits)
+		advance(last, published)
+		advance(&request{path: reverse, via: via}, published)
+		advance(&request{path: reverse, via: via, extra: 1}, waits)
+		advance(last, published)
+		advance(&request{via: via, uplink: true, extra: 1}, waits)
+		advance(&request{via: via}, waits)
+		advance(last, published)
+		advance(&request{path: short, via: long}, published)
+		advance(&request{off: true, via: via}, waits)
+		advance(&request{path: pair, via: via}, waits)
+		advance(&request{off: true, via: via}, published)
+		advance(&request{path: long, via: via}, waits)
+		advance(&request{off: true, via: via}, waits)
+		advance(&request{path: short, via: via}, published)
+		// The path left for mode off carries behind the same request again, and behind no other.
+		advance(&request{off: true, via: via}, waits)
+		advance(&request{off: true, via: via}, waits)
+		advance(&request{path: long, via: via}, waits)
+		advance(&request{path: long, via: via}, waits)
+		advance(last, published)
 
 		draw := func(n int) int { return hegel.Draw(ht, pbt.Spanning(0, n-1)) }
 		for range hegel.Draw(ht, pbt.Spanning(4, 12)) {
@@ -222,9 +268,18 @@ func TestPreviewPropertyPublication(t *testing.T) {
 					r.via = paths[draw(len(paths))]
 					r.extra = draw(srv6.Overhead(1) + 1)
 				}
-				if draw(3) != 0 {
+				// From mode off a reload reaches no hold, and a second file without the block changes no exit.
+				switch draw(4) {
+				case 0:
+					r.off = !last.off
+				case 1:
+				default:
 					r.path = paths[draw(len(paths))]
 				}
+				if last.off && r.path == nil {
+					r.path = paths[draw(len(paths))]
+				}
+				r.uplink = r.uplink && !r.off
 			}
 			advance(r, draw(2) == 1)
 		}
@@ -250,10 +305,12 @@ func TestPreviewPropertyInstalledLimit(t *testing.T) {
 		running bool
 		refuse  bool
 		clear   bool
+		pending bool
 	}{
-		{name: "exact fit", largest: limit, running: true},
-		{name: "one byte over", largest: limit - 1, running: true, refuse: true},
-		{name: "pending clear", largest: limit, running: true, clear: true},
+		{name: "exact fit", largest: limit, running: true, clear: true},
+		{name: "one byte over", largest: limit - 1, running: true, clear: true, refuse: true},
+		{name: "another path", largest: limit, running: true, refuse: true},
+		{name: "pending clear", largest: limit, running: true, clear: true, pending: true},
 		{name: "stopped", largest: limit - 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -262,7 +319,7 @@ func TestPreviewPropertyInstalledLimit(t *testing.T) {
 				Default: new("west"),
 			})
 			next.Link.MTU = uint16(tc.largest)
-			c := &Client{Mesh: netstack.NewRoutesOnly(), requested: initial, exitChange: 1}
+			c := &Client{Mesh: netstack.NewRoutesOnly(), requested: initial, exitChange: 1, settled: !tc.pending}
 			c.reloadMu.Lock()
 			defer c.reloadMu.Unlock()
 			c.Mesh.SetSteering(initial.steering)
@@ -271,15 +328,17 @@ func TestPreviewPropertyInstalledLimit(t *testing.T) {
 			finalPath := []netip.Addr{addr(2)}
 			if tc.clear {
 				c.record.saved = &exitchoice.Choice{Kind: "clear"}
+				finalPath, final = nil, tc.largest
+			}
+			if tc.pending {
 				requested, err := prepareExit(old, c.record.saved, nil, 2)
 				if err != nil {
 					t.Fatal(err)
 				}
 				c.requested, c.exitChange = requested, 2
-				finalPath, final = nil, tc.largest
 			}
 			issued := c.exitChange
-			selected, tun, err := c.previewReload(old, next, from, tc.running, tc.clear, false)
+			selected, tun, err := c.previewReload(old, next, from, tc.running, tc.pending, false)
 			if c.Mesh.Steering() != initial.steering || c.exitChange != issued {
 				t.Fatal("preview changed the installed steering or issued a change")
 			}

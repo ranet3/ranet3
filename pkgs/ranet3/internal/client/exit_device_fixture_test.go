@@ -20,10 +20,14 @@ type restoreTun struct {
 	writes      []int
 	seen        []*srv6.SteerTable
 	set         func(int) error
+	read        func()
 }
 
 func (d *restoreTun) MTU() (int, error) {
 	d.reads++
+	if d.read != nil {
+		d.read()
+	}
 	if d.unavailable {
 		return 0, errors.New("tun mtu unavailable")
 	}

@@ -253,6 +253,7 @@ func (r *Reconciler) restoreSourcedReload(previous error) (ExitReport, error) {
 			restoreErr = errors.Join(restoreErr, disarmErr)
 		}
 		report.OtherError = appendFailure(report.OtherError, readErr)
+		report.Left, r.sourcedLeft = exitFailure(errors.Join(restoreErr, readErr)), true
 		degraded := fmt.Errorf("%w: %w", ErrUnrestored, errors.Join(previous, restoreErr, readErr))
 		// The caller may have left before this error could reach it.
 		slog.Warn("kernel could not put back the cap.table before a refused reload", "err", degraded)

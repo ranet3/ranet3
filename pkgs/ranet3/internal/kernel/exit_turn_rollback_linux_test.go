@@ -143,6 +143,7 @@ func turnRollbackRun(t *testing.T, routeErr, readErr error) {
 		wantReply += "\n" + want.OtherError
 	}
 	if routeErr != nil || readErr != nil {
+		want.Left = strings.TrimPrefix(wantReply, trialErr.Error()+"\n")
 		wantReply = "kernel: sourced reload failed and owned kernel state could not be restored: " + wantReply
 	}
 	if reply == nil || reply.Error() != wantReply {
