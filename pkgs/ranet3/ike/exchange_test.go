@@ -93,7 +93,7 @@ func testClosedMuxEndsTheExchangeWithoutRetransmitting(t *testing.T) {
 	request := encodeTestMessage(t, Header{SPIInitiator: 123, ExchangeType: IKE_SA_INIT, Flags: FlagInitiator}, nil)
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := sendRecv(mux, request, nil)
+		_, _, err := sendRecv(mux, nil, request, nil)
 		done <- err
 	}()
 	buf := make([]byte, 4096)
@@ -162,7 +162,7 @@ func testSendRecvReportsTheBudgetItSpent(t *testing.T) {
 	}}).Encode()
 
 	start := time.Now()
-	_, _, err = sendRecvWithin(mux, &transmission{datagrams: [][]byte{request}}, 1, requestTimeout, nil, nil, nil)
+	_, _, err = sendRecvWithin(mux, nil, &transmission{datagrams: [][]byte{request}}, 1, requestTimeout, nil, nil, nil)
 	if err == nil {
 		t.Fatal("an unanswered exchange reported success")
 	}
@@ -210,7 +210,7 @@ func testSendRecvSendsAnUnansweredRequestAgain(t *testing.T) {
 		}
 	})
 
-	raw, _, err := sendRecvWithin(mux, &transmission{datagrams: [][]byte{request}}, 2, requestTimeout, nil, nil, nil)
+	raw, _, err := sendRecvWithin(mux, nil, &transmission{datagrams: [][]byte{request}}, 2, requestTimeout, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("a request whose first copy went unanswered failed: %v", err)
 	}
@@ -283,7 +283,7 @@ func testExchangeAnswersAHigherMajorVersionAndDropsIt(t *testing.T) {
 	})
 
 	var handed [][]byte
-	raw, _, err := sendRecvWithin(mux, &transmission{datagrams: [][]byte{request}}, maxRetransmits, requestTimeout, nil, nil, func(raw []byte, _ transport.Endpoint) bool { handed = append(handed, slices.Clone(raw)); return false })
+	raw, _, err := sendRecvWithin(mux, nil, &transmission{datagrams: [][]byte{request}}, maxRetransmits, requestTimeout, nil, nil, func(raw []byte, _ transport.Endpoint) bool { handed = append(handed, slices.Clone(raw)); return false })
 	if err != nil {
 		t.Fatalf("the exchange failed: %v", err)
 	}

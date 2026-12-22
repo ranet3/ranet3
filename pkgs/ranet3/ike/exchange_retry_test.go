@@ -32,7 +32,7 @@ func TestIntermediateSendErrorRetriesWithoutChangingMessageID(t *testing.T) {
 		}
 		sends := 0
 		started := time.Now()
-		raw, _, err := sendRecvWithin(s.mux, &transmission{datagrams: [][]byte{request}}, 2, requestTimeout,
+		raw, _, err := sendRecvWithin(s.mux, nil, &transmission{datagrams: [][]byte{request}}, 2, requestTimeout,
 			func(*transmission) (bool, error) {
 				sends++
 				if sends == 1 {
@@ -94,7 +94,7 @@ func TestSendErrorUsesBudgetOnlyForRoutingErrors(t *testing.T) {
 			}
 			request := encodeTestMessage(t, header, nil)
 			sends := 0
-			_, _, err = sendRecvWithin(mux, &transmission{datagrams: [][]byte{request}}, 2, requestTimeout,
+			_, _, err = sendRecvWithin(mux, nil, &transmission{datagrams: [][]byte{request}}, 2, requestTimeout,
 				func(*transmission) (bool, error) {
 					sends++
 					return false, &net.OpError{Op: "write", Net: "udp", Err: os.NewSyscallError("sendto", tc.err)}

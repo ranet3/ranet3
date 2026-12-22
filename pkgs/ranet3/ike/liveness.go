@@ -1458,7 +1458,7 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 	// a peer's rekey placed here displaces a retained IKE SA under stateMu, whose end is told once the lock is released
 	defer s.tellRetired()
 	hdr, err := decodeHeader(raw)
-	if err != nil || higherVersion(s.mux.SendIKETo, hdr, source) {
+	if err != nil || higherVersion(s.budget, s.mux.SendIKETo, hdr, source) {
 		return false
 	}
 	if hdr.MajorVersion != 2 || hdr.Length != uint32(len(raw)) {

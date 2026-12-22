@@ -2089,7 +2089,7 @@ func testSendRecvIgnoresUnauthenticatedErrorNotify(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		raw, _, err := sendRecv(mux, req, accept)
+		raw, _, err := sendRecv(mux, nil, req, accept)
 		done <- result{raw, err}
 	}()
 
@@ -2156,7 +2156,7 @@ func testSendRecvAcceptsNilAsAlwaysTrue(t *testing.T) {
 
 	done := make(chan []byte, 1)
 	go func() {
-		raw, _, err := sendRecv(mux, req, nil)
+		raw, _, err := sendRecv(mux, nil, req, nil)
 		if err != nil {
 			t.Errorf("sendRecv: %v", err)
 			return

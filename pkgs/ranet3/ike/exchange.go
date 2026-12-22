@@ -31,7 +31,7 @@ func (s *Session) encryptedExchange(ctx *ikeContext, req *transmission, attempts
 	var answer *opened
 	var limit error
 	resend := func(t *transmission) (bool, error) { return s.retransmit(t, s.mux.SendIKE) }
-	_, _, err = sendRecvWithin(s.mux, req, attempts, requestTimeout, resend, func(raw []byte) bool {
+	_, _, err = sendRecvWithin(s.mux, s.budget, req, attempts, requestTimeout, resend, func(raw []byte) bool {
 		m, err := DecodeMessage(raw)
 		if err != nil {
 			return false
@@ -54,13 +54,13 @@ func (s *Session) encryptedExchange(ctx *ikeContext, req *transmission, attempts
 
 // sendRecv sends req until a correlated response accept takes arrives, and a nil accept takes any, and returns it with where it came from
 // RFC 7815 section 2.1: "A minimal implementation can simply ignore those errors and retransmit its request until it times out, and if that happens, then the IKE SA (and Child SA) creation failed."
-func sendRecv(mux *transport.Mux, req []byte, accept func([]byte) bool) ([]byte, transport.Endpoint, error) {
-	return sendRecvWithin(mux, &transmission{datagrams: [][]byte{req}}, maxRetransmits, requestTimeout, nil, accept, nil)
+func sendRecv(mux *transport.Mux, budget *Budget, req []byte, accept func([]byte) bool) ([]byte, transport.Endpoint, error) {
+	return sendRecvWithin(mux, budget, &transmission{datagrams: [][]byte{req}}, maxRetransmits, requestTimeout, nil, accept, nil)
 }
 
 // sendRecvWithin is sendRecv within attempts sends whose backoff starts at timeout, and request, where it is set, takes each request the peer sends meanwhile with the address it came from and reports whether it settles the exchange
 // resend, where it is set, sends each attempt and reports whether it cut the request again, and the request otherwise goes as it is
-func sendRecvWithin(mux *transport.Mux, req *transmission, attempts int, timeout time.Duration, resend func(*transmission) (bool, error), accept func([]byte) bool, request func([]byte, transport.Endpoint) bool) ([]byte, transport.Endpoint, error) {
+func sendRecvWithin(mux *transport.Mux, budget *Budget, req *transmission, attempts int, timeout time.Duration, resend func(*transmission) (bool, error), accept func([]byte) bool, request func([]byte, transport.Endpoint) bool) ([]byte, transport.Endpoint, error) {
 	reqHdr, err := decodeHeader(req.datagrams[0])
 	if err != nil {
 		return nil, nil, err
@@ -99,7 +99,7 @@ func sendRecvWithin(mux *transport.Mux, req *transmission, attempts int, timeout
 				break
 			}
 			h, err := decodeHeader(raw)
-			if err != nil || higherVersion(mux.SendIKETo, h, source) {
+			if err != nil || higherVersion(budget, mux.SendIKETo, h, source) {
 				continue
 			}
 			if validResponseHeader(reqHdr, h, len(raw)) {
@@ -135,21 +135,21 @@ func validResponseHeader(request, response *Header, rawLen int) bool {
 	return response.SPIResponder == request.SPIResponder
 }
 
-// higherVersion reports whether header is at a major version above this end's, and answers a request among those at source
+// higherVersion reports whether header is at a major version above this end's, and answers a request among those at source where budget has an answer left
 // RFC 7296 section 2.5: "If an endpoint receives a message with a higher major version number, it MUST drop the message and SHOULD send an unauthenticated Notify message of type INVALID_MAJOR_VERSION containing the highest (closest) version number it supports."
 // the version the answer carries is that of its own header, 2.0
-func higherVersion(send func([]byte, transport.Endpoint) error, header *Header, source transport.Endpoint) bool {
+func higherVersion(budget *Budget, send func([]byte, transport.Endpoint) error, header *Header, source transport.Endpoint) bool {
 	if header.MajorVersion <= 2 {
 		return false
 	}
 	// RFC 7296 section 3.1: "An IKE endpoint MUST NOT generate a response to a message that is marked as being a response"
-	if !header.IsResponse() && statelessErrors.take() {
+	if !header.IsResponse() && budget.takeError() {
 		_ = send(statelessNotify(header, N_INVALID_MAJOR_VERSION, nil), source)
 	}
 	return true
 }
 
-// statelessErrors is the one limit on the error notifies this node sends in the clear, from no IKE SA, that end the exchange: INVALID_MAJOR_VERSION, UNSUPPORTED_CRITICAL_PAYLOAD and NO_PROPOSAL_CHOSEN
+// statelessErrors is the one limit, that of a Budget aside, on the error notifies this node sends in the clear, from no IKE SA, that end the exchange: INVALID_MAJOR_VERSION, UNSUPPORTED_CRITICAL_PAYLOAD and NO_PROPOSAL_CHOSEN
 // RFC 7296 section 2.21.4: "A node needs to limit the rate at which it will send messages in response to unprotected messages."
 // section 2.6.1: "There are two common reasons why the initiator may have to retry the IKE_SA_INIT exchange: the responder requests a cookie or wants a different Diffie-Hellman group than was included in the KEi payload."
 // COOKIE and INVALID_KE_PAYLOAD, the two answers an initiator retries after, are outside it, so one source that spends it cannot stop another's dial
