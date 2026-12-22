@@ -21,12 +21,81 @@ import (
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/esp"
 	"ranet3.com/pkgs/ranet3/ike"
+	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/egress"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/logtest"
 	"ranet3.com/pkgs/ranet3/transport"
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
+
+func TestMetricsCountDirectLinkLossAndRefusals(t *testing.T) {
+	c := testClient(t)
+	peer := sinkPeer(t, "direct")
+	id := c.serving.Load().index.Nodes()[0]
+	base := netip.IPv6Loopback()
+	block := netip.PrefixFrom(base, 112).Masked()
+	index, err := trustdoc.NewIndex(trustdoc.Document{Overlay: []string{block.String()}, Nodes: []trustdoc.Node{{
+		Name: id.String(), Endpoints: []trustdoc.Endpoint{}, Addresses: []trustdoc.HostAddress{{Address: block.String()}, {Address: base.String(), Shared: true}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.speaker.SetDirectOwners(id, index)
+	h := c.speaker.AddDirectPeer(peer, id)
+	t.Cleanup(h.Close)
+	want := func(series string, count int) {
+		t.Helper()
+		var out strings.Builder
+		c.Metrics(&out)
+		line := "ranet3_handoff_" + series + " " + strconv.Itoa(count)
+		if !strings.Contains(out.String(), "\n"+line+"\n") {
+			t.Errorf("missing metric %s", line)
+		}
+	}
+	h.Unselect(babel.LinkDown)
+	want("holddowns_total", 1)
+	want(`signaled_total{cause="link_down"}`, 1)
+	want(`signaled_total{cause="address_removed"}`, 0)
+	h.Unselect(babel.AddressRemoved)
+	h.Unselect(babel.AddressRemoved)
+	want(`signaled_total{cause="address_removed"}`, 2)
+	want("holddowns_total", 1)
+	update := func(dest, source netip.Prefix, metric uint16) {
+		t.Helper()
+		if !c.speaker.Receive(peer, babelPacket(babel.EncodeRouterID([8]byte{1}), babel.EncodeUpdate(babel.Update{
+			AE: babel.AEIPv6, Plen: dest.Bits(), Prefix: dest.Addr().AsSlice(), SourcePrefix: source, Seqno: 1, Metric: metric, Interval: 1000,
+		}))) {
+			t.Fatal("speaker did not consume update")
+		}
+	}
+	var none netip.Prefix
+	host := netip.PrefixFrom(base, 128)
+	outside := netip.PrefixFrom(base, 111).Masked()
+	for _, tc := range []struct {
+		reason       string
+		dest, source netip.Prefix
+		metric       uint16
+	}{
+		{"source_specific", host, block, 0}, {"default", netip.PrefixFrom(base, 0).Masked(), none, 0},
+		{"exit", outside, none, 0}, {"outside", outside, none, 1}, {"covering", block, none, 0},
+		{"third_party", host, none, 1}, {"unbound", host, none, 0},
+	} {
+		series := `routes_refused_total{reason="` + tc.reason + `"}`
+		want(series, 0)
+		update(tc.dest, tc.source, tc.metric)
+		want(series, 1)
+	}
+	addr := base.Next()
+	for range 64 {
+		update(netip.PrefixFrom(addr, 128), none, 0)
+		addr = addr.Next()
+	}
+	want(`routes_refused_total{reason="limit"}`, 0)
+	update(netip.PrefixFrom(addr, 128), none, 0)
+	want(`routes_refused_total{reason="limit"}`, 1)
+}
 
 // hubCountWait bounds each wait for the hub to count what was sent to it
 const hubCountWait = 10 * time.Second
