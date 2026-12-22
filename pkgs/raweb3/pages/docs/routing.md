@@ -978,13 +978,17 @@ roots. At either root an entry for the same destination with that `/1` as its
 original source wins.
 
 Before adding the lookups of main at 5401 the reconciler installs the refusals
-at 5404 and reads the IPv6 filter back as written. If it cannot list main's
-routes for D there or when retiring old rules, it tries to remove the forwarded
-lookups at 5401 and reports the error. To add a peer lookup at 5403 it needs the
-down set gone, the IPv6 rule at 5410 in place and the tun up. It checks for
-foreign occupants, reads back the jump at 5399 to 5410 for tun ingress with mark
-0, then checks the whole mirror. It admits a pair only where a nondefault peer
-route overlaps D and takes all or part of the supported source.
+at 5404 and reads the IPv6 filter back as written. With the refusals in, it
+takes out its lookup of main for a wider destination that the key does not name,
+which would find routes of main that the key refuses. So a reload to a narrower
+key refuses the rest of the wider one until the pass retires its rules, or for
+as long as the passes fail. If it cannot list main's routes for D there or when
+retiring old rules, it tries to remove the forwarded lookups at 5401 and reports
+the error. To add a peer lookup at 5403 it needs the down set gone, the IPv6
+rule at 5410 in place and the tun up. It checks for foreign occupants, reads
+back the jump at 5399 to 5410 for tun ingress with mark 0, then checks the whole
+mirror. It admits a pair only where a nondefault peer route overlaps D and takes
+all or part of the supported source.
 
 The read-back answer distinguishes `tunnel`, `main`, `refused`, `pending` and
 `unknown`. With the filter `held`, protection means a refusal at 5404 or a guard
