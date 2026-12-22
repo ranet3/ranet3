@@ -510,66 +510,68 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 	outer, source := got.outer, got.source
 	// RFC 7296 section 2.11: "MUST respond to the address and port from which the request was received."
 	// only an authenticated message moves where this end sends, and the decryption above authenticated this one whether or not its payloads parse
+	// and: "It MUST specify the address and port at which the request was received as the source address and port in the response."
+	// a mux that keeps its source stays on it here, so each answer below names source and does not go to the mux's own endpoint
 	s.mux.AdoptEndpoint(source)
 	inner, err := decodeMessagePlaintext(got.innerFirst, got.plaintext)
 	if err != nil {
 		// RFC 7296 section 2.21.2: "request messages that contain an unsupported critical payload, or where the whole message is malformed (rather than just bad payload contents), MUST be rejected in their entirety, and MUST only lead to an UNSUPPORTED_CRITICAL_PAYLOAD or INVALID_SYNTAX Notification sent as a response."
-		return Accepted{}, false, s.rejectAuth(got.form, N_INVALID_SYNTAX, nil, fmt.Errorf("ike: malformed IKE_AUTH request: %w", err))
+		return Accepted{}, false, s.rejectAuth(got, N_INVALID_SYNTAX, nil, fmt.Errorf("ike: malformed IKE_AUTH request: %w", err))
 	}
 
 	// RFC 7296 section 2.5: "In that Notify payload, the Notification Data contains the one-octet payload type."
 	if unsupported, found := firstUnsupportedCritical(outer.Payloads, inner); found {
-		return Accepted{}, false, s.rejectAuth(got.form, N_UNSUPPORTED_CRITICAL_PAYLOAD, []byte{byte(unsupported)},
+		return Accepted{}, false, s.rejectAuth(got, N_UNSUPPORTED_CRITICAL_PAYLOAD, []byte{byte(unsupported)},
 			fmt.Errorf("ike: IKE_AUTH request marks payload type %d critical", unsupported))
 	}
 
 	request := &Message{Header: outer.Header, Payloads: inner}
 	idiPayload, authPayload := request.find(PayloadIDi), request.find(PayloadAUTH)
 	if idiPayload == nil || authPayload == nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, fmt.Errorf("ike: IKE_AUTH request has no IDi or AUTH"))
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, fmt.Errorf("ike: IKE_AUTH request has no IDi or AUTH"))
 	}
 	aliases := r.aliases()
 	peer, err := aliases.resolve(idiPayload.Body)
 	if err != nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
 	peerID := peer.endpoint
 	// with a key its organization shares, another node of it could otherwise claim our name
 	for local := range r.cfg.Local {
 		if local.Node() == peerID.Node() {
-			return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, fmt.Errorf("ike: IDi names our own node %s", peerID.Node()))
+			return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, fmt.Errorf("ike: IDi names our own node %s", peerID.Node()))
 		}
 	}
 	peerKeys, peerFamily, err := r.cfg.Trust.Keys(peerID)
 	if err != nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
 	// one read of the lists judges the peer's AUTH and picks this end's
 	lists := s.lists()
 	peerKey, err := lists.verifier(peerKeys, authPayload.Body)
 	if err != nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
 	macedIDForI := prf(ctx.suite.PRFID, ctx.skpi, idiPayload.Body)
 	if err := VerifyAuth(peerKey, slices.Concat(realMessage1, nr, macedIDForI, chain.octets(ctx.authMID)), authPayload.Body); err != nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
 	// RFC 7296 section 3.5 has the identity "used for policy lookup" and "to perform access control decisions"
 	// an IDi naming an endpoint of another family names one that did not dial, as an endpoint dials in its own family alone
 	// the endpoint's family is compared, never an address the ID holds
 	arrived := familyOf(source.AddrPort().Addr())
 	if peerFamily != arrived {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil,
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil,
 			fmt.Errorf("ike: IDi names %s, an endpoint of the %s family, and the request arrived in %s", peerID, peerFamily, arrived))
 	}
 
 	presented, err := aliases.presented(peerID)
 	if err != nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
 	localID, idrBody, err := r.localIdentity(aliases, request.find(PayloadIDr), presented, arrived)
 	if err != nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
 	if r.cfg.Events != nil {
 		r.cfg.Events(localID, peerID, "ike.id.resolved", peer.attrs(idrBody)...)
@@ -585,12 +587,12 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 	}
 	signer, err := lists.signer(r.cfg.LocalPrivateKeys, peerKeys, methods, s.fragments)
 	if err != nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
 	macedIDForR := prf(ctx.suite.PRFID, ctx.skpr, idrBody)
 	authBody, err := BuildAuth(signer, slices.Concat(realMessage2, ni, macedIDForR, chain.octets(ctx.authMID)))
 	if err != nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
 	s.authLocal, s.peerKey = signer.Algorithm, peerKey
 
@@ -626,7 +628,7 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 		if buildErr != nil {
 			return Accepted{}, false, buildErr
 		}
-		_ = s.send(sent.datagrams)
+		_ = s.sendTo(sent.datagrams, source)
 		return Accepted{}, true, err
 	}
 
@@ -661,7 +663,7 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 	if err != nil {
 		return Accepted{}, false, err
 	}
-	if err := s.send(sent.datagrams); err != nil {
+	if err := s.sendTo(sent.datagrams, source); err != nil {
 		return Accepted{}, false, err
 	}
 	_, s.initialContact = findNotify(inner, N_INITIAL_CONTACT)
@@ -752,6 +754,7 @@ func (s *Session) awaitAuthRequest(saInitRequest, saInitResponse []byte, announc
 		if message == nil {
 			continue
 		}
+		message.from = source.AddrPort()
 		request := &authRequest{opened: *message, source: source, proven: !elsewhere && !s.moved(source)}
 		switch {
 		case header.ExchangeType == IKE_AUTH && answered == exchanges:
@@ -1046,15 +1049,14 @@ func (r *Responder) failureIsDue(endpoint transport.Endpoint) bool {
 }
 
 // rejectAuth answers a refused IKE_AUTH request inside the SK payload, which the initiator can decrypt, and returns cause unchanged
-// request is the form the request came in
 // an authentication failure tells the peer nothing of which of identity, key or signature failed
-func (s *Session) rejectAuth(request form, notify NotifyType, data []byte, cause error) error {
+func (s *Session) rejectAuth(request *authRequest, notify NotifyType, data []byte, cause error) error {
 	response, err := s.responseNotifyData(s.current, s.current.authMID, IKE_AUTH, notify, data)
 	if err != nil {
 		return cause
 	}
-	if sent, err := s.transmit(response, request); err == nil {
-		_ = s.send(sent.datagrams)
+	if sent, err := s.transmit(response, request.form); err == nil {
+		_ = s.sendTo(sent.datagrams, request.source)
 	}
 	return cause
 }
