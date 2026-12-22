@@ -129,6 +129,8 @@ const (
 	cookieThreshold = 32
 	// a cookie proves only return routability, so the half-open SAs are bounded with cookies too
 	halfOpenLimit = 256
+	// halfOpenForAttempts of them are out of reach of a responder with a Budget, so whoever fills its share leaves the attempts of that Budget theirs
+	halfOpenForAttempts = 32
 	// one address cannot hold every slot, and more mesh nodes than this restarting at once behind one NAT are refused
 	halfOpenPerSource = 16
 	// a peer with two local endpoints dials one address twice

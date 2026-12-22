@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ranet3.com/pkgs/ranet3/identity"
@@ -4611,6 +4612,7 @@ func TestHandshakeReturnsExactlyItsOwnHalfOpenPlace(t *testing.T) {
 		case <-time.After(answerBudget):
 			t.Fatal("the complete handshake was not accepted")
 		}
+		synctest.Wait()
 		check(1)
 		bad, err := DecodeMessage(encodeTestSAInit(t, 102, bytes.Repeat([]byte{7}, 32), ikeProposal(), nil))
 		if err != nil {
