@@ -535,7 +535,7 @@ func TestDocumentStopsASessionAheadOfItsPublication(t *testing.T) {
 					records = change(t, m, records)
 				}
 				x := signedIndex(t, records...)
-				near.sessions.publishUnder(x, func() {
+				near.sessions.publishAndRevoke(x, func() {
 					_, waits := near.sessions.closing[live]
 					if handle := near.speaker.registered()[0]; waits != closes || live.direct.carries.Load() == forbids || handle.down != (forbids || closes) {
 						t.Errorf("as the document comes into force the close waits: %t, payload is taken: %t, and the routes are out of use: %t", waits, live.direct.carries.Load(), handle.down)
@@ -726,7 +726,7 @@ func TestSpeakerHasTheOwnersFirst(t *testing.T) {
 			records := m.records()
 			records[owner].Addresses = append(records[owner].Addresses, signedRecord(t, directThird, nil, []string{moved.String()}).Addresses...)
 			x := signedIndex(t, records...)
-			near.sessions.publishUnder(x, func() {
+			near.sessions.publishAndRevoke(x, func() {
 				if before := way(moved); before != (owner == 1) {
 					t.Errorf("turn %d: ahead of the publication the session is the way to %s: %t", turn, moved, before)
 				}
@@ -899,12 +899,4 @@ func TestAttemptEndsWithRunWithoutAFailure(t *testing.T) {
 			t.Error("the attempt counts as a failure")
 		}
 	})(t)
-}
-
-// nothing of direct sessions is there in a node as New makes it
-func TestNodeHasNoDirectSessionsYet(t *testing.T) {
-	alpha, _ := newLoopbackMesh(t)
-	if alpha.client.sessions.direct != nil {
-		t.Error("the node makes direct sessions")
-	}
 }

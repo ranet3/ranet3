@@ -269,7 +269,7 @@ func TestForbiddenSessionStartsNoHoldOfTheSpeaker(t *testing.T) {
 	speaking(func(t *testing.T) {
 		m, near, far := speakingPair(t)
 		x := signedIndex(t, append(m.records(), signedRecord(t, directThird, far.keys, nil))...)
-		near.sessions.publishUnder(x, func() {
+		near.sessions.publishAndRevoke(x, func() {
 			near.goes(t, far.in6(), relayPath)
 			setServingIndex(near.Client, x)
 		})
@@ -340,7 +340,7 @@ func TestSpeakerRoutesByTheOwnersOfTheNextDocument(t *testing.T) {
 		}
 		for turn, owner := range []int{1, 2, 1, 0, 1, -1} {
 			x := owned(owner)
-			near.sessions.publishUnder(x, func() {
+			near.sessions.publishAndRevoke(x, func() {
 				if got := way(); got == direct {
 					t.Errorf("turn %d: ahead of the publication %s is reached over the direct session", turn, moved)
 				}

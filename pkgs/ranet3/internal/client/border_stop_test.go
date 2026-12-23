@@ -114,7 +114,7 @@ func TestStopBehindAReloadThatMovesItsOverlayEndsInsideTheUnitsStopTime(t *testi
 				t.Errorf("the reload's %d requests of the filter took %s, want each waited for, %s in all", test.requests, waited, least)
 			}
 			if err == nil && !test.mtu {
-				closes := c.sessions.sweep(func() {
+				closes := c.sessions.sweep(nil, func() {
 					c.sessions.trust = trustFunc(func(identity.Identity) (ed25519.PublicKey, error) { return nil, errors.New("no such node") })
 				})
 				awaitDropped := c.resyncPeers(run)

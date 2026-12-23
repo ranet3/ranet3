@@ -131,7 +131,7 @@ func TestReloadRevocationWaitsForReceiveCompletion(t *testing.T) {
 	set.close = func(*ike.Session) { close(closed) }
 	answered := make(chan struct{})
 	go func() {
-		set.publishAndRevoke(nil)
+		set.publishAndRevoke(nil, nil)
 		close(answered)
 	}()
 	select {
