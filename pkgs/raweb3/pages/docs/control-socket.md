@@ -4,7 +4,7 @@
 title: "Control socket"
 description: "Asking a running node questions, and the verbs that act on one."
 created: 2026-09-21
-updated: 2026-12-22
+updated: 2026-12-23
 order: 80
 ---
 
@@ -598,10 +598,9 @@ present and otherwise below `Node`. The `Reload:` note starts with
 followed by a space and the refusal.
 
 For `applied` and `refused` the note gives the end time and any refusal. Only
-`status --long` prints the note for `applied`. For an unknown state both views
-give the file and request time without implying an outcome or end time. Only the
-two text views replace each CRLF pair and each remaining CR or LF in the path
-and refusal with one space.
+`status --long` prints the note for `applied`. Only the two text views replace
+each CRLF pair and each remaining CR or LF in the path and refusal with one
+space.
 
 The daemon binds the socket while it starts. While the start waits for the key
 or the trust document, the socket answers at once, as
