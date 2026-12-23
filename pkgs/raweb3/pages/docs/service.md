@@ -551,9 +551,10 @@ builds. It leaves every other entry alone.
 
 The activation ends at this step where:
 
-- The lock `/var/db/ranet3-firewall-apps.lock` is there. An activation holds it
-  to its end, and one that was killed leaves it behind. Where no activation
-  runs, remove it with `sudo rmdir /var/db/ranet3-firewall-apps.lock`.
+- Another activation holds the lock `/var/db/ranet3-firewall.lock`. One that
+  ended or was killed holds it no longer.
+- The step cannot open or take the lock for another reason, which its message
+  gives. Where no activation runs, remove what is at that path.
 - The current build's entry is listed and not recorded. Remove it with
   `sudo /usr/libexec/ApplicationFirewall/socketfilterfw --remove <path>`, with
   the path `--listapps` prints.

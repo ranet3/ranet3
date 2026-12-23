@@ -13,7 +13,8 @@
 let
   cfg = config.networking.ranet3;
   ranet3 = lib.getExe cfg.package;
-  socketfilterfw = "/usr/libexec/ApplicationFirewall/socketfilterfw";
+  # without the lock of the firewall step, which a process it left behind would hold on
+  socketfilterfw = "/usr/libexec/ApplicationFirewall/socketfilterfw 9>&-";
   inherit (import ../common/daemon.nix { inherit lib cfg; })
     etcName
     configPath
@@ -108,12 +109,22 @@ in
     system.activationScripts.extraActivation.text = lib.mkIf cfg.openFirewall ''
       ranet3_record=/var/db/ranet3-firewall-apps
       ranet3_app=${lib.escapeShellArg ranet3}
-      ranet3_lock=/var/db/ranet3-firewall-apps.lock
-      if ! mkdir -m 700 "$ranet3_lock"; then
-        echo "ranet3: firewall custody is locked" >&2
+      # the kernel ends the lock with the process that holds it, so a killed activation leaves the file and no lock. The
+      # file is never removed, since 2 activations could then each lock a file of their own
+      ranet3_lock=/var/db/ranet3-firewall.lock
+      if ! (umask 077 && : >> "$ranet3_lock") || ! exec 9>> "$ranet3_lock"; then
+        echo "ranet3: cannot open the firewall lock $ranet3_lock, remove what is there and activate again" >&2
         exit 1
       fi
-      trap 'if [ -d "$ranet3_lock" ] && [ -O "$ranet3_lock" ]; then rmdir "$ranet3_lock"; fi' EXIT
+      ranet3_status=0
+      ${lib.getExe pkgs.flock} --nonblock 9 || ranet3_status=$?
+      if [ "$ranet3_status" = 1 ]; then
+        echo "ranet3: another activation holds the firewall lock $ranet3_lock, activate again once it has ended" >&2
+        exit 1
+      elif [ "$ranet3_status" != 0 ]; then
+        echo "ranet3: could not take the firewall lock $ranet3_lock, flock ended with $ranet3_status" >&2
+        exit 1
+      fi
       if [ -e "$ranet3_record" ] || [ -L "$ranet3_record" ]; then
         if [ ! -f "$ranet3_record" ] || [ -L "$ranet3_record" ] || [ ! -O "$ranet3_record" ] || [ "$(stat -c '%a' "$ranet3_record" 2>/dev/null || stat -f '%Lp' "$ranet3_record")" != 600 ]; then
           echo "ranet3: firewall custody record is not a private regular root-owned file" >&2
@@ -162,9 +173,12 @@ in
           exit 1
         fi
       else
+        # recorded first, so an activation that ends between the two leaves no entry it would refuse as another's. The
+        # umask ends with the subshell, since later steps make directories under /etc with the activation's own
+        if ! grep -Fxqs "$ranet3_app" "$ranet3_record"; then
+          (umask 077 && printf '%s\n' "$ranet3_app" >> "$ranet3_record") || exit 1
+        fi
         ${socketfilterfw} --add "$ranet3_app" || exit 1
-        # the umask ends with the subshell, since later steps make directories under /etc with the activation's own
-        (umask 077 && printf '%s\n' "$ranet3_app" >> "$ranet3_record") || exit 1
       fi
       ${socketfilterfw} --unblockapp "$ranet3_app" || exit 1
       while IFS= read -r ranet3_entry; do
@@ -175,6 +189,8 @@ in
       ranet3_next=$(mktemp "''${ranet3_record}.XXXXXX") || exit 1
       printf '%s\n' "$ranet3_app" > "$ranet3_next" || exit 1
       mv -f "$ranet3_next" "$ranet3_record"
+      # closed here, since a process a later step leaves behind would hold the lock on
+      exec 9>&-
     '';
   };
 }
