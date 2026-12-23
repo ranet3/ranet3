@@ -15,6 +15,8 @@ import (
 // PathDebugHandoff is the path of the direct sessions with other nodes and the attempts at them
 const PathDebugHandoff = PathDebug + "handoff"
 
+func init() { debugRead(PathDebugHandoff, "handoff", HandoffSource.DebugHandoff) }
+
 // the stages of a HandoffAttempt
 const (
 	// HandoffProof is the handshake of the exchange between two overlay addresses

@@ -22,17 +22,6 @@ import (
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
-const (
-	// routeWait is how long after its registration a session can stay without a route
-	// a lost first update comes again with the periodic one after 15 seconds by default
-	routeWait = 20 * time.Second
-	// directHello has a silent loss of the link found in 7 seconds, whatever interval the configuration has for other sessions
-	directHello = 2 * time.Second
-	// a session ends after idleReadings in a row, one each payloadEvery, found no payload, which is up to one payloadEvery past ten minutes without any
-	payloadEvery = time.Minute
-	idleReadings = 10
-)
-
 // directSession is the part of a direct session its liveSession holds
 type directSession struct {
 	attempt *directAttempt
@@ -179,7 +168,7 @@ func (d *direct) receives(peer *netstack.Peer) *directSession {
 
 // carried reports whether payload passed since its last call
 func (d *direct) carried(direct *directSession) bool {
-	sent := d.takePayload != nil && d.takePayload(direct.peer)
+	sent := d.takePayload(direct.peer)
 	carried := direct.received.Swap(false) || sent
 	if carried {
 		direct.used.Store(true)

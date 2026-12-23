@@ -87,6 +87,10 @@ type discoverySource struct{ fakeSource }
 
 func (discoverySource) DebugDiscovery() DiscoveryInfo { return DiscoveryInfo{} }
 
+type handoffSource struct{ fakeSource }
+
+func (handoffSource) DebugHandoff() []HandoffNode { return nil }
+
 // debugCall is how a test asks one debug path, of a source that serves it
 type debugCall struct {
 	src                 Source
@@ -115,6 +119,7 @@ func TestEveryDebugPathAnswersACallerOtherThanRoot(t *testing.T) {
 		PathDebugUpDown:   {src: upDownSource{}},
 	}
 	daemon[PathDebugDiscovery] = debugCall{src: discoverySource{}}
+	daemon[PathDebugHandoff] = debugCall{src: handoffSource{}}
 	paths := maps.Clone(daemon)
 	for path := range DebugPaths() {
 		switch _, listed := paths[path]; {

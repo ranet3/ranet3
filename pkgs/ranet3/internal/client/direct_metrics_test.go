@@ -17,7 +17,9 @@ import (
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/bubble"
+	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/handoff"
+	"ranet3.com/pkgs/ranet3/transport"
 )
 
 // a session that is forbidden counts under a cause of its own and starts no hold
@@ -34,6 +36,29 @@ func TestMetricsCountForbiddenDirectSessions(t *testing.T) {
 			}
 		}
 		h.Unselect(babel.SessionForbidden)
+	}
+}
+
+// a packet of an exchange that is refused counts with the datagrams the underlay's hub refuses, in the metrics and the status
+func TestRefusedPacketOfAnExchangeCounts(t *testing.T) {
+	c := testClient(t)
+	setServingConfig(c, &config.Config{Node: nodeSpec(1).id})
+	setServingIndex(c, signedIndex(t, signedRecord(t, nodeSpec(1).id, nodeSpec(1).keys, nodeSpec(1).overlay)))
+	before := c.Status().ESP.ReceiveRefused
+	for _, own := range nodeSpec(1).overlay {
+		to := netip.MustParseAddr(own)
+		from := to.Next()
+		if !c.sessions.direct.deliver(udpPacket(from, to, transport.OverlayPort, transport.OverlayPort, make([]byte, 1300))) {
+			t.Fatalf("the hub left the packet to %s", to)
+		}
+	}
+	var out strings.Builder
+	c.Metrics(&out)
+	if line := `ranet3_receive_refused_total{cause="oversize"} 2`; !strings.Contains(out.String(), "\n"+line+"\n") {
+		t.Errorf("missing metric %s", line)
+	}
+	if got := c.Status().ESP.ReceiveRefused; got != before+2 {
+		t.Errorf("the status has %d refused datagrams, want %d", got, before+2)
 	}
 }
 

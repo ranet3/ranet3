@@ -19,12 +19,6 @@ import (
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
-const (
-	// answerWait bounds an exchange from its first message to the answer at the end that asks, and linkDial that end's handshake on the link after it
-	answerWait = 10 * time.Second
-	linkDial   = 10 * time.Second
-)
-
 // asking begins an attempt whenever the table has one due, until ctx ends
 func (d *direct) asking(ctx context.Context) {
 	set, timer := d.client.sessions, time.NewTimer(0)
@@ -49,6 +43,13 @@ func (d *direct) asking(ctx context.Context) {
 		case <-timer.C:
 		}
 	}
+}
+
+// elsewhere reports whether the trust document gives address to another node
+func (c *Client) elsewhere(address netip.Addr) bool {
+	view := c.serving.Load()
+	owner, ok := view.index.Owner(address)
+	return ok && owner != view.cfg.Node
 }
 
 // demand counts traffic of this host to destination, where one other node holds it alone and the two can prove themselves to each other
