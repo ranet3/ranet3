@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-21
+updated: 2026-12-23
 order: 30
 ---
 
@@ -1161,8 +1161,10 @@ in `remote` the peer it is connected to. The `reason` of a
 sweep, `released` once the last session sending on it ended or moved, on macOS
 to another interface the selection named among them, `network` for a move of the
 host's default or one of its addresses, `failed` for a send or a read on it that
-failed, and `closed` when the transport closed. Neither an ICMP error an earlier
-datagram drew nor a refusal of the socket's segments counts as `failed`, as
+failed, and `closed` when the transport closed. A socket that closes for one of
+the first three is read empty before that, which its event waits for, 100
+milliseconds at most. Neither an ICMP error an earlier datagram drew nor a
+refusal of the socket's segments counts as `failed`, as
 [platforms](../platforms.md#sockets-connected-to-1-peer) describes. Each
 `failed` also counts in `ranet3_transport_pair_fallbacks_total`, and
 `ranet3_transport_pair_sockets` counts the sockets open, as
