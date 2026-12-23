@@ -597,12 +597,14 @@ The loader checks the rest of the configuration against the snapshot it would
 serve. A failing local node, key, endpoint or other membership check refuses the
 load, without publishing F. A valid older F leaves S serving while the rest of a
 valid reload applies, with a refusal diagnostic. An equal F keeps S, including
-its read time, and clears an earlier refusal. A conflicting digest at the same
-height, wrong previous digest or verified file of another mesh fails a reload
-whole. A foreign-mesh file also refuses a start while leaving S on disk. An
-absent or unverified F with a stored S can still allow a start on S, but fails a
-reload. Such a start does not wait for F and serves S until a reload reads F. It
-logs
+its read time, and clears an earlier refusal. Where S's signer is in neither K
+nor L, an equal F takes its place instead: height and digest stay, the signer
+and the read time are F's, and `trust.accepted` records it. A conflicting digest
+at the same height, wrong previous digest or verified file of another mesh fails
+a reload whole. A foreign-mesh file also refuses a start while leaving S on
+disk. An absent or unverified F with a stored S can still allow a start on S,
+but fails a reload. Such a start does not wait for F and serves S until a reload
+reads F. It logs
 `start serves the stored trust snapshot, since the trust file cannot be used` at
 warn, with the `path` of F, the [reason](#the-reason-of-a-refused-file) and the
 `height` and `digest` of S. A start refused by these rules has no running
@@ -626,7 +628,8 @@ excluded from F's authority selection even before its write becomes durable. A
 compromised stored signer with a nonzero recorded floor can recover under a
 verified file of the same mesh at or above the greater of that floor and its
 configured height. Otherwise D24 retains S where allowed and reports its floor,
-stored height, file-mesh and reset-readiness facts. A verified foreign-mesh
+stored height, file-mesh and reset-readiness facts. The status gives them as
+long as S serves, whatever row refuses a later load. A verified foreign-mesh
 offer at D24 refuses a start and fails reload. An entry expected to outlive a
 node's absence has no time-based expiry.
 
@@ -852,3 +855,13 @@ Nix store. The signed file and `trust.store` contain no private key, but can
 expose node names and addresses. The repository's `.gitignore` excludes
 `trust.cose` and root-level `.pem` files, not arbitrary copies at other paths.
 Do not commit a real signed document or state directory.
+
+A power loss or a kill during a write can leave a staging file in the same
+directory, which nothing reads or removes later. `.authority.key.*` in an admin
+state and `.<name>.*` beside the `--out` file of `key generate` can hold the
+whole private key, so delete them once `authority.key` or that file is in place.
+Where init stopped before `authority.key` was in place, remove the admin state
+as [Admin state](#admin-state) gives. If a key file already in use was lost,
+keep its staging file: it can be the last copy. `trust.store.tmp.*` and
+`trust.conflict.tmp.*` in the state directory hold no private key. Delete those
+while the daemon is stopped.

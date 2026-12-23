@@ -281,7 +281,7 @@ takes.
   `reset done: config <selected file>, store <state dir>/trust.store`
   diagnostic. A persistence failure prints `trust store write failed` before its
   diagnostic. Refusals and persistence failures use the path-bearing grammar in
-  [trust order](trust.md#order-and-refusals).
+  [signed documents and running nodes](trust.md#signed-documents-and-running-nodes).
 
 ## Acting on the node
 
