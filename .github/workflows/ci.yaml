@@ -22,3 +22,32 @@ jobs:
     with:
       # what a fork builds never reaches the cache
       push: ${{ github.event_name != 'pull_request' }}
+      # for branch test-atelier-2 alone, never for master: the free space of the file systems of / and /nix, each second
+      # from before the build to after the push
+      post-install: |
+        set -euo pipefail
+        [ -n "${INSTALLABLE:-}" ] || exit 0
+        mount | grep -E ' on (/|/nix) '
+        cat > "$RUNNER_TEMP/disk.sh" <<'EOF'
+        while :; do
+          df -Pk / /nix | awk -v now="$(date +%s)" 'NR > 1 { print now, $6, $1, $2, $4 }'
+          sleep 1
+        done
+        EOF
+        bash "$RUNNER_TEMP/disk.sh" > "$RUNNER_TEMP/disk.log" 2>&1 < /dev/null &
+      post-push: |
+        set -euo pipefail
+        awk '
+          NF != 5 { odd++; next }
+          { free = $5 / 1048576 }
+          !($2 in low) { start[$2] = $1; first[$2] = low[$2] = free; at[$2] = 0 }
+          free < low[$2] { low[$2] = free; at[$2] = $1 - start[$2] }
+          $2 in last && $1 - last[$2] > gap[$2] { gap[$2] = $1 - last[$2] }
+          { last[$2] = $1; end[$2] = free; size[$2] = $4 / 1048576; device[$2] = $3; count[$2]++ }
+          count[$2] % 30 == 1 { printf "sample %s %d s %.2f GiB free\n", $2, $1 - start[$2], free }
+          END {
+            for (m in low)
+              printf "disk %s device %s size %.2f GiB, free at start %.2f, lowest %.2f after %d s, at end %.2f after %d s, %d samples, longest gap %d s\n", m, device[m], size[m], first[m], low[m], at[m], end[m], last[m] - start[m], count[m], gap[m]
+            printf "disk lines not read %d\n", odd
+          }
+        ' "$RUNNER_TEMP/disk.log"
