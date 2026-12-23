@@ -166,12 +166,12 @@ first stop signal it reads asks for a clean shutdown. If it reads a second, it
 logs an error and exits 1 without waiting for the shutdown to finish.
 
 The running daemon marks the node as stopping before it asks the reconciler and
-the exit to stop. From then on the node refuses a reload, an `up`, a `redial` or
-a start of a disabled reconciler when it gets the lock. A node that stops itself
-after a failed [antispoof readback](reloading.md#prepublication-failures) is
-marked before it gives the lock back. Shutdown can interrupt a pass wait but
-still has to take the lock. It can wait behind a `down` requested even after the
-signal.
+the exit to stop. From then on the node refuses a reload, an `up`, a `redial`,
+an `exit use`, an `exit clear` or a start of a disabled reconciler when it gets
+the lock. A node that stops itself after a failed
+[antispoof readback](reloading.md#prepublication-failures) is marked before it
+gives the lock back. Shutdown can interrupt a pass wait but still has to take
+the lock. It can wait behind a `down` requested even after the signal.
 
 As it stops, the daemon waits until it has recorded the final event and status
 of a [pending reload](reloading.md#a-pending-reload), including one in
@@ -535,10 +535,11 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/org.nixos.ranet3.plist
 A reboot does it as well, since macOS clears `/var/run` as it starts and the
 daemon makes the directory afresh.
 
-The daemon keeps the flag `ranet3 down` writes, `trust.store` and `babel.json`,
-as [the state directory](#the-state-directory) describes each, in
-`/var/db/ranet3`, its default state directory on macOS, and makes the directory
-at mode 0700 the first time, which leaves the job no `--state-dir` to pass.
+The daemon keeps the flag `ranet3 down` writes, the exit `ranet3 exit use` saves
+in `exit`, `trust.store` and `babel.json`, as
+[the state directory](#the-state-directory) describes each, in `/var/db/ranet3`,
+its default state directory on macOS, and makes the directory at mode 0700 the
+first time, which leaves the job no `--state-dir` to pass.
 
 The module adds 2 activation steps. In `preActivation` it compares the job's
 plist with the copy in `/Library/LaunchDaemons`. A new build, or a change to
