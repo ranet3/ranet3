@@ -542,6 +542,30 @@ func TestDisableBesideAFailedMeshsStopNeverAnswersForASwitchLeft(t *testing.T) {
 	}
 }
 
+// A disable whose wait has ended still answers with the end of a failed mesh's
+// stop where that end is there. The select over the 2 picks either at random,
+// so each case asks endedTries times.
+func TestDisableTakesTheStopsEndThatIsThereAsItsWaitEnds(t *testing.T) {
+	const endedTries = 64
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	for fallback, answer := range map[Fallback]string{
+		FallbackUplink: "",
+		FallbackNone:   "kernel: this node is stopping after a failure: its kill switch still stands",
+	} {
+		t.Run(string(fallback), func(t *testing.T) {
+			reconciler, _ := fallbackHarness(t, &ExitMode{Fallback: fallback, LAN: exitPassLAN})
+			runThroughFirstPass(t, reconciler)(ErrMeshFailed)
+			for try := range endedTries {
+				err := reconciler.SetEnabled(gone, false)
+				if answer == "" && err != nil || answer != "" && (err == nil || !strings.HasPrefix(err.Error(), answer)) {
+					t.Fatalf("try %d: a disable behind the stop's end answered %v, want %q", try, err, answer)
+				}
+			}
+		})
+	}
+}
+
 // arrived waits for reached to close, failing t after waitBudget
 func arrived(t *testing.T, what string, reached <-chan struct{}) {
 	t.Helper()

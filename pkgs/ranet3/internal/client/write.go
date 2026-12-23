@@ -109,7 +109,7 @@ func (c *Client) setSubsystem(ctx context.Context, name control.Subsystem, on bo
 			return control.Result{}, err
 		}
 	}
-	wait := context.Background()
+	wait := ctx
 	if on && name == control.SubsystemReconciler && !c.running[name] {
 		if err := c.refuseWhileStopping("enable the reconciler"); err != nil {
 			return control.Result{}, err
@@ -175,9 +175,8 @@ func (c *Client) subsystemRuns(name control.Subsystem) error {
 }
 
 // applySubsystem leaves the responder to read running per handshake.
-// wait limits the caller's wait for a sourced start. A stop of the reconciler
-// waits only for the last withdrawal of a failed mesh, and its caller sets that
-// wait no limit.
+// wait limits the caller's wait for a sourced start, and for the last
+// withdrawal of a failed mesh, all that a stop of the reconciler waits for.
 func (c *Client) applySubsystem(wait context.Context, name control.Subsystem, on bool) error {
 	switch name {
 	case control.SubsystemReconciler:
