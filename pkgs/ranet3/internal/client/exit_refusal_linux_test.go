@@ -341,6 +341,125 @@ func TestRefusedReloadNamesTheRequestItCost(t *testing.T) {
 	}
 }
 
+// A node without cap.exit names the reload that cost it its table as any other does, since no pass will, whatever that reload asked for and
+// however late it was refused. With the table handed over again it follows no exit, so nothing tells of one.
+func TestRefusedReloadNamesTheTableItCostANodeWithoutAnExit(t *testing.T) {
+	const line = "the reconciler is not done with the cap.table asked for"
+	refused := errors.New("the trial fails")
+	for _, tc := range []struct {
+		name   string
+		change func(*config.Config)
+		late   bool
+		// waits says that the tun waits for a report on the request, as behind a reload that asked for an exit
+		waits bool
+	}{
+		{"a reload that asks for an exit", publishNear, false, true},
+		{"a reload that asks for an exit, refused late", publishNear, true, true},
+		{"a reload of cap.table alone", publishTable, false, false},
+		{"a reload of cap.table alone, refused late", publishTable, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := publishOf(t, nil)
+			first, before := p.stamp(), len(p.published())
+			// With the start settled the client reads no more reports by itself.
+			p.settle(first, aheadOff)
+			p.publish()
+			written := capturedLog(t)
+			p.follow(t)
+			p.reload(t, publishEqual)
+			refuseReload(t, p, tc.change, tc.late, refused)
+			p.decided(t, p.settle(first, func(r *kernel.ExitReport) { r.Outdated = true }))
+			lost := func() *control.ReloadStatus {
+				late := p.c.lateReload.Load()
+				if late == nil || late.State != control.ReloadRefused || late.Path != p.path || !strings.HasSuffix(late.Error, "the next reload hands over again") {
+					return nil
+				}
+				return late
+			}
+			if late := lost(); late != nil {
+				t.Errorf("behind a report from before the refusal the status keeps %+v", late)
+			}
+			p.settle(first, aheadOff)
+			waitFor(t, 5*time.Second, "the status to name the refused reload", func() bool { return lost() != nil })
+			p.settle(first, aheadOff)
+			p.publish()
+			if lines := written.lines(line); len(lines) != 1 || !strings.Contains(lines[0], tableLost+p.path) || lost() == nil {
+				t.Errorf("the log tells of the table in %q and the status keeps %+v, want one line that names the refused reload", lines, p.c.lateReload.Load())
+			}
+			if pending := p.c.requestedExit(nil).Pending; tc.waits != (pending != nil) || tc.waits && pending.Step != "next reload" {
+				t.Errorf("the status waits for %+v, want the next reload %t", pending, tc.waits)
+			}
+			next := *p.c.config()
+			next.Cap.Exit = nil
+			writeConfig(t, p.path, &next)
+			tables := len(p.leaf.tables)
+			if err := p.c.ReloadFrom(p.path); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(p.leaf.tables); got != tables+1 {
+				t.Fatalf("the next reload handed %d tables over, want one", got-tables)
+			}
+			p.settle(p.stamp(), aheadOff)
+			p.publish()
+			p.want(t, "with the table handed over again", publishWant{mtu: 1400})
+			if late := p.c.lateReload.Load(); late != nil {
+				t.Errorf("with the table handed over again the status keeps %+v", late)
+			}
+			if got, lines := len(p.published())-before, written.count("the tun follows the requested exit"); got != 0 || lines != 0 {
+				t.Errorf("the node recorded %d times and logged %d lines on an exit it follows", got, lines)
+			}
+			if lines := written.count("the tun waits for the reconciler"); lines != 0 {
+				t.Errorf("the log has %d lines on an exit the node waits for", lines)
+			}
+		})
+	}
+}
+
+// A tun that keeps its exit through a refused reload waits for nothing, and yet
+// the next report on the table before has to end what the refusal could have
+// cost. The next reload then hands over no table that its file leaves alone.
+func TestRefusedReloadThatKeepsTheExitIsForgottenWithTheNextReport(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused late %t", late), func(t *testing.T) {
+			p := publishOf(t, publishExitOf("near", "none", "near", "far"))
+			read := p.settle(p.stamp(), nil)
+			p.follow(t)
+			// From here on the client reads no more reports by itself.
+			p.decided(t, read)
+			refuseReload(t, p, publishTable, late, errors.New("the trial fails"))
+			p.decided(t, p.settle(p.stamp(), func(r *kernel.ExitReport) { r.Outdated = true }))
+			p.want(t, "behind the refusal", publishWant{sids: 1, mtu: 1336})
+			p.decided(t, p.settle(p.stamp(), nil))
+			tables := len(p.leaf.tables)
+			p.reload(t, func(*config.Config) {})
+			if got := len(p.leaf.tables); got != tables {
+				t.Fatalf("the next reload handed %d tables over, want none", got-tables)
+			}
+		})
+	}
+}
+
+// refuseReload has the reconciler refuse the table of a reload of change with
+// refusal, while that reload waits for it or, late, once it was left pending.
+func refuseReload(t *testing.T, p *publishCase, change func(*config.Config), late bool, refusal error) {
+	t.Helper()
+	if late {
+		answerReload(t, p.c, publishPending(t, p, change), refusal)
+		return
+	}
+	answer := make(chan error, 1)
+	answer <- refusal
+	p.leaf.mu.Lock()
+	p.leaf.answers = append(make([]chan error, len(p.leaf.tables)), answer)
+	p.leaf.mu.Unlock()
+	next := *p.c.config()
+	change(&next)
+	writeConfig(t, p.path, &next)
+	if err := p.c.ReloadFrom(p.path); !errors.Is(err, refusal) {
+		t.Fatalf("the reload ended with %v, want %v", err, refusal)
+	}
+}
+
 // Past the hand-over the refused table's defaults can stand in the kernel until
 // a later pass, and the reconciler's last report can be older than that table.
 // The tun refuses until a report on the table before, handed back, says that it
@@ -592,6 +711,12 @@ func TestRefusedReloadThatKeepsTheExit(t *testing.T) {
 					stands = publishWant{sids: publishRefuses, mtu: start.follows.mtu, owed: true}
 				}
 				p.want(t, "after the refusal", stands)
+				if exit := p.c.requestedExit(nil); !tc.keeps && (exit.Applied.Kind != control.ExitKindNone || exit.Traffic == control.ExitTrafficExit || exit.Verified || exit.Pending == nil) {
+					t.Errorf("the tun refuses and the status is %+v", exit)
+				}
+				if got := p.c.exitView().owed; got != stands.owed {
+					t.Errorf("a reader is told that the tun waits for its exit %t, want %t", got, stands.owed)
+				}
 				reads := func(change uint64, edit func(*kernel.ExitReport)) {
 					p.settle(change, func(r *kernel.ExitReport) {
 						if start.clean != nil {

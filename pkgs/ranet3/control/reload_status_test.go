@@ -37,7 +37,7 @@ func TestStatusOfAReloadThatOutlastedItsWaitRendersAsTheGoldenFiles(t *testing.T
 	for name, reload := range reloadFixtures() {
 		t.Run(name, func(t *testing.T) {
 			status := Status{Version: "v0.1.0", Node: "example/gateway", Port: 13000, Endpoints: []string{"192.0.2.10:13000", "[2001:db8::10]:13000"},
-				TUN: "ranet3", MTU: 1400, Queues: 4, Reload: reload}
+				TUN: "ranet3", MTU: 1400, Queues: 4, Reload: reload, Exit: ExitStatus{Traffic: ExitTrafficUplink}}
 			var out, long strings.Builder
 			RenderStatus(&out, status)
 			golden(t, "status-reload-"+name+".txt", []byte(out.String()))

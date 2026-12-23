@@ -53,6 +53,7 @@ func (c *Client) Status() control.Status {
 		Endpoints:    endpoints,
 		TUN:          c.Mesh.Name,
 		MTU:          c.Mesh.MTU(),
+		MTUWaiting:   c.waitingMTU(),
 		Queues:       c.Mesh.QueueCount(),
 		StartedAt:    c.started,
 		Uptime:       control.Duration(time.Since(c.started)),
@@ -65,6 +66,7 @@ func (c *Client) Status() control.Status {
 		ForwardsIPv6: forwardsV6,
 		Trust:        view.result.Status(cfg),
 		Kernel:       c.kernelWithResolvers(),
+		Exit:         c.requestedExit(c.Routes()),
 		Egress:       c.exitStatus(),
 		Border:       c.borderStatus(),
 		Counts: control.Counts{
@@ -195,7 +197,7 @@ func (c *Client) meetTUN(path *control.KernelExitPath) {
 		return
 	}
 	path.State = "waiting"
-	if waits := c.exitWaits.Load(); waits != nil {
+	if waits := c.exitWaits.Load(); waits != nil && waits.change == c.exitView().change() {
 		path.Verdict = waits.cause
 	}
 }

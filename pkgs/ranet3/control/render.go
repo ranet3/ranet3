@@ -54,6 +54,7 @@ func RenderStatus(w io.Writer, s Status) {
 		{"Forwarding", fmt.Sprintf("IPv4 %s IPv6 %s", onOffUnknown(s.ForwardsIPv4), onOffUnknown(s.ForwardsIPv6))},
 		{"Trust", trustLine(s.Trust)},
 		{"Kernel", kernelLine(s.Kernel)},
+		{"Exit", exitLine(s.Exit)},
 		{"Egress", egressLine(s.Egress)},
 		{"Dialers", fmt.Sprintf("%d running", s.Counts.Dialers)},
 		{"Sessions", fmt.Sprint(s.Counts.Sessions)},
@@ -88,6 +89,16 @@ func RenderStatus(w io.Writer, s Status) {
 	}
 	if note := kernelNote(s.Kernel); note != "" {
 		fmt.Fprintln(w, "Kernel: "+note)
+	}
+	for _, note := range exitNotes(s.Exit) {
+		fmt.Fprintln(w, "Exit: "+note)
+	}
+	if waiting := s.MTUWaiting; waiting != nil {
+		note := fmt.Sprintf("TUN: MTU %d waits until the reconciler has applied the requested exit", waiting.MTU)
+		if waiting.Error != "" {
+			note = fmt.Sprintf("TUN: MTU %d waits for the device, which refused it and is asked again at the next pass: %s", waiting.MTU, waiting.Error)
+		}
+		fmt.Fprintln(w, note)
 	}
 	if waiting := s.Kernel.SwitchWaiting; waiting != "" {
 		fmt.Fprintln(w, "Kernel: this host's unbound traffic is refused for a reloaded cap.table that is not in force yet: "+reloadLineBreaks.Replace(waiting))
@@ -824,7 +835,7 @@ func exitState(route Route) string {
 	case route.Via == "":
 		return "withdrawn"
 	}
-	return "selected"
+	return "selected by the mesh"
 }
 
 // RenderAddresses writes this node's mesh addresses, one per line and nothing

@@ -406,7 +406,7 @@ func (c *Client) retableBack(run *reloadRun) (judged bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	c.overtaken = nil
+	c.handedAgain()
 	if answer == nil {
 		run.returned = true
 		return false, nil

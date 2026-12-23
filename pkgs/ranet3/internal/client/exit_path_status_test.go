@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/control"
@@ -80,6 +81,7 @@ func TestStatusNamesNoPathUpThatTheTUNDoesNotSteerTo(t *testing.T) {
 	}{
 		{"the tun steers to it", steer(source, sid), "up", "", nil, "up", ""},
 		{"the tun steers to another one", steer(source, other), "up", "", &exitWaiting{change: 2, cause: cause}, "waiting", cause},
+		{"the tun waited for the change before", steer(source, other), "up", "", &exitWaiting{change: 1, cause: cause}, "waiting", ""},
 		{"no pass has judged the change", steer(source, other), "up", "", nil, "waiting", ""},
 		{"the tun steers past it", steer(source, sid, other), "up", "", nil, "waiting", ""},
 		{"the tun steers to it from another source", steer(other, sid), "up", "", nil, "waiting", ""},
@@ -90,6 +92,7 @@ func TestStatusNamesNoPathUpThatTheTUNDoesNotSteerTo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := reloadFixture(t)
 			c.Mesh.SetSteering(tc.steering)
+			c.exitNow.Store(&exitView{cfg: c.config(), requested: exitSelection{table: new(kernel.Table{}.WithExitChange(2))}})
 			c.exitWaits.Store(tc.waits)
 			c.SetReconciler(Reconciler{
 				Status: func() control.KernelStatus {
@@ -109,5 +112,20 @@ func TestStatusNamesNoPathUpThatTheTUNDoesNotSteerTo(t *testing.T) {
 				t.Errorf("debug rules gives the path as %+v, want %s with %q", got, tc.want, tc.verdict)
 			}
 		})
+	}
+}
+
+// The debug view reads the reconciler's word for a family that gets to the tun as that, and any other as the step that keeps it out.
+func TestDebugExitReadsTheReconcilersLeads(t *testing.T) {
+	for _, lead := range []kernel.ExitLead{kernel.ExitLeadTUN, kernel.ExitLeadNoRule, kernel.ExitLeadNoAddress, kernel.ExitLeadUnread} {
+		var out strings.Builder
+		control.RenderExitDebug(&out, control.ExitDebug{Report: &control.ExitReport{Judged: true, Leads: control.ExitLeads{IPv4: string(lead)}}})
+		want := "not led into the tun: " + string(lead)
+		if lead == kernel.ExitLeadTUN {
+			want = "IPv4 host traffic led into the tun"
+		}
+		if !strings.Contains(strings.ToLower(out.String()), strings.ToLower(want)) || strings.Contains(out.String(), "not led") != (lead != kernel.ExitLeadTUN) {
+			t.Errorf("the view shows the lead %q as %q, want %q", lead, out.String(), want)
+		}
 	}
 }

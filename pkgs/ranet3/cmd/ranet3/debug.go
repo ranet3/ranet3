@@ -104,7 +104,7 @@ is not 2xx.`,
 // a body is free text, so nothing is offered for it
 func completeRaw(_ *cobra.Command, args []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
 	paths := append([]string{
-		control.PathStatus, control.PathNeighbors, control.PathRoutes, control.PathSessions, control.PathPeers, control.PathMetrics,
+		control.PathStatus, control.PathNeighbors, control.PathRoutes, control.PathSessions, control.PathPeers, control.PathExit, control.PathMetrics,
 		control.PathDisable, control.PathEnable, control.PathRedial, control.PathRekey, control.PathReload, control.PathDown, control.PathUp,
 	}, slices.Sorted(control.DebugPaths())...)
 	var offered []string

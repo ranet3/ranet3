@@ -122,7 +122,7 @@ type RouteMesh struct {
 	Next string `json:"next,omitempty"`
 	MTU  int    `json:"mtu,omitempty"`
 	// Policy is the policy that steers a read, which sends it to the first
-	// segment of its path. ExitPath is true for the mesh's exit path and
+	// segment of its path. ExitPath is true for the chosen exit path and
 	// false for a cap.segment steer entry
 	Policy   *SteerPolicy `json:"policy,omitempty"`
 	ExitPath bool         `json:"exit_path,omitempty"`
