@@ -116,11 +116,11 @@ func loRefusals() []Rule {
 func lookalikeReload(t *testing.T, k *lookalikeKernel, lookalike, gone func()) (error, bool) {
 	t.Helper()
 	table := netstack.NewRouteTable()
-	r := newReconciler(Table{}.WithMode(&ExitMode{}).Normalized(), Runtime{Interface: "ranet0", Overlay: steeredOverlay, Sessions: func() int { return 1 }}, nil, table, k)
+	r := newReconciler(Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}).Normalized(), Runtime{Interface: "ranet0", Overlay: steeredOverlay, Sessions: func() int { return 1 }}, nil, table, k)
 	for _, entry := range learnedDefaults() {
 		table.Set(entry.source, entry.destination, entry.value)
 	}
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	old := countedHeld(k.fakeKernel, steeredOverlay)
@@ -135,7 +135,7 @@ func lookalikeReload(t *testing.T, k *lookalikeKernel, lookalike, gone func()) (
 	if !r.adopt() {
 		t.Fatal("the reload was not adopted")
 	}
-	met := r.reconcile()
+	_, met := r.reconcileTurn()
 	stood := k.stands()
 	if len(k.early) > 0 {
 		t.Errorf("the pass wrote %q while the broad 5450 did not stand", k.early)
@@ -145,7 +145,7 @@ func lookalikeReload(t *testing.T, k *lookalikeKernel, lookalike, gone func()) (
 	}
 	gone()
 	k.early = nil
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Errorf("the pass after the lookalike went: %v", err)
 	}
 	if len(k.early) > 0 {

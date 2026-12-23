@@ -107,7 +107,7 @@ func TestPruneStopsWhenDeleteChangesNoRule(t *testing.T) {
 	r := &Reconciler{rules: k, table: Table{ID: DefaultTable}}
 	v := &ruleView{r: r}
 	v.list()
-	err := r.applyRules(v, nil, exitView{}, true)
+	_, err := r.applyRules(v, nil, exitView{}, true)
 	if err == nil || !strings.Contains(err.Error(), "prune rule") || len(v.errs) != 1 ||
 		k.dels != 1 || k.reads != 2 || k.adds != 0 || !slices.Equal(k.ordered, append([]Rule{rule}, wanted...)) ||
 		v.removed != 0 || r.changed {

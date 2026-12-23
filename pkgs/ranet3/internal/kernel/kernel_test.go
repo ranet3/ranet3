@@ -423,7 +423,7 @@ func TestReconcileInstallsSnapshotRoutes(t *testing.T) {
 	table.Set(netip.Prefix{}, prefix("3fff:a::/36"), nil)
 	table.Set(prefix("3fff:a:1::/48"), prefix("::/0"), nil)
 
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	// every route goes in at the kernel's own default, which is 0 for IPv4
@@ -443,12 +443,12 @@ func TestReconcileRemovesWithdrawnRoutes(t *testing.T) {
 	reconciler, table, fake := harness(t, Table{})
 	table.Set(netip.Prefix{}, prefix("10.0.0.0/8"), nil)
 	table.Set(netip.Prefix{}, prefix("10.1.0.0/16"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 
 	table.Remove(netip.Prefix{}, prefix("10.1.0.0/16"))
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	if fake.has(Route{Destination: prefix("10.1.0.0/16")}) {
@@ -463,7 +463,7 @@ func TestReconcileLeavesUnchangedRoutesAlone(t *testing.T) {
 	reconciler, table, fake := harness(t, Table{})
 	table.Set(netip.Prefix{}, prefix("10.0.0.0/8"), nil)
 	table.Set(prefix("3fff:a:1::/48"), prefix("::/0"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	adds, dels := fake.counts()
@@ -472,7 +472,7 @@ func TestReconcileLeavesUnchangedRoutesAlone(t *testing.T) {
 	}
 
 	for range 3 {
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("reconcile: %v", err)
 		}
 	}
@@ -487,7 +487,7 @@ func TestReconcileKeepsSourceSpecificOutOfOrdinaryPolicyTable(t *testing.T) {
 	reconciler, table, fake := harness(t, Table{})
 	table.Set(netip.Prefix{}, prefix("3fff:a::/36"), nil)
 	table.Set(prefix("3fff:a:1::/48"), prefix("3fff:a::/36"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	want := []Route{{Destination: prefix("3fff:a::/36"), Metric: defaultIPv6Metric}}
@@ -497,7 +497,7 @@ func TestReconcileKeepsSourceSpecificOutOfOrdinaryPolicyTable(t *testing.T) {
 
 	// retracting only the source-specific entry must leave the ordinary one.
 	table.Remove(prefix("3fff:a:1::/48"), prefix("3fff:a::/36"))
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	if got := fake.snapshot(); !slices.Equal(got, want) {
@@ -514,7 +514,7 @@ func TestReconcileWritesTheKernelsDefaultPriority(t *testing.T) {
 	for _, entry := range overlay {
 		table.Set(netip.Prefix{}, entry.Prefix, nil)
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	want := []Route{
@@ -536,7 +536,7 @@ func TestReconcileSkipsSourceSpecificIPv4(t *testing.T) {
 	reconciler, table, fake := harness(t, Table{})
 	table.Set(prefix("10.1.0.0/16"), prefix("10.0.0.0/8"), nil)
 	table.Set(netip.Prefix{}, prefix("192.0.2.0/24"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	want := []Route{{Destination: prefix("192.0.2.0/24")}}
@@ -553,7 +553,7 @@ func TestReconcileNeverTouchesForeignRoutes(t *testing.T) {
 	fake.foreign[foreign] = true
 	table.Set(netip.Prefix{}, prefix("10.0.0.0/8"), nil)
 
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	if err := reconciler.withdraw(nil); err != nil {
@@ -573,7 +573,7 @@ func TestReconcileRepairsAfterFailedApply(t *testing.T) {
 	table.Set(netip.Prefix{}, prefix("10.0.0.0/8"), nil)
 	table.Set(netip.Prefix{}, prefix("10.1.0.0/16"), nil)
 
-	err := reconciler.reconcile()
+	_, err := reconciler.reconcileTurn()
 	if err == nil {
 		t.Fatal("a failed apply must be reported, not swallowed")
 	}
@@ -585,7 +585,7 @@ func TestReconcileRepairsAfterFailedApply(t *testing.T) {
 	}
 
 	delete(fake.failAdd, broken)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatalf("repairing reconcile: %v", err)
 	}
 	if !fake.has(broken) {
@@ -720,7 +720,7 @@ func TestReconcileCountsOnlyAppliedRoutes(t *testing.T) {
 	}
 	for pass := range 2 {
 		logs.Reset()
-		err := reconciler.reconcile()
+		_, err := reconciler.reconcileTurn()
 		if pass == 0 && (!errors.Is(err, syscall.EEXIST) || !errors.Is(err, syscall.EPERM)) {
 			t.Fatalf("reconcile returned %v, want both refused operations", err)
 		}
@@ -761,7 +761,7 @@ func TestReconcileSaysNothingAboutPassThatMovedNothing(t *testing.T) {
 	fake.failAdd[skipped] = errRouteSkipped
 	table.Set(skipped.Source, skipped.Destination, nil)
 	for pass := range 3 {
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("pass %d: an unrepresentable route triggered retry: %v", pass, err)
 		}
 	}
@@ -772,7 +772,7 @@ func TestReconcileSaysNothingAboutPassThatMovedNothing(t *testing.T) {
 	// The line is still there for a pass that does move something.
 	logs.Reset()
 	table.Set(netip.Prefix{}, prefix("198.51.100.0/24"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	var counts map[string]any
@@ -790,7 +790,7 @@ func TestReconcileReportsFailedDump(t *testing.T) {
 	reconciler, table, fake := harness(t, Table{})
 	table.Set(netip.Prefix{}, prefix("10.0.0.0/8"), nil)
 	fake.failList = errors.New("netlink says no")
-	if err := reconciler.reconcile(); err == nil {
+	if _, err := reconciler.reconcileTurn(); err == nil {
 		t.Fatal("a failed dump must be reported")
 	}
 	if adds, _ := fake.counts(); adds != 0 {
@@ -804,7 +804,7 @@ func TestApplyAddressesOnlyRemovesWhatItAdded(t *testing.T) {
 	reconciler, _, fake := harness(t, Table{Addresses: prefixes(operator, ours)})
 	fake.addrs[operator] = true
 
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	if !fake.addrs[ours] {
@@ -1014,14 +1014,14 @@ func TestSkippedRoutesAreNotCountedAndDoNotFailPass(t *testing.T) {
 		t.Fatalf("the occupied route was not among the desired ones: %v", r.desired(table.Snapshot(), r.readNetwork()))
 	}
 
-	if err := r.applyRoutes(r.desired(r.src.Snapshot(), r.readNetwork()), nil, nil, nil); err != nil {
+	if _, err := r.applyRoutes(r.desired(r.src.Snapshot(), r.readNetwork()), nil, nil, nil); err != nil {
 		t.Fatalf("a refused route failed the whole pass: %v", err)
 	}
 	if kernel.adds != 1 {
 		t.Fatalf("the kernel took %d routes, want 1", kernel.adds)
 	}
 	// Still wanted, so the next pass tries again rather than forgetting it.
-	if err := r.applyRoutes(r.desired(r.src.Snapshot(), r.readNetwork()), nil, nil, nil); err != nil {
+	if _, err := r.applyRoutes(r.desired(r.src.Snapshot(), r.readNetwork()), nil, nil, nil); err != nil {
 		t.Fatalf("second pass: %v", err)
 	}
 	if kernel.adds != 1 {
@@ -1042,12 +1042,12 @@ func TestRetractedPrefixIsHeldInKernelTable(t *testing.T) {
 	retracted := prefix("2001:db8:1::/48")
 	table.Set(netip.Prefix{}, covering, peer)
 	table.Set(netip.Prefix{}, retracted, peer)
-	if err := r.applyRoutes(r.desired(r.src.Snapshot(), r.readNetwork()), nil, nil, nil); err != nil {
+	if _, err := r.applyRoutes(r.desired(r.src.Snapshot(), r.readNetwork()), nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 
 	table.Set(netip.Prefix{}, retracted, netstack.Unreachable)
-	if err := r.applyRoutes(r.desired(r.src.Snapshot(), r.readNetwork()), nil, nil, nil); err != nil {
+	if _, err := r.applyRoutes(r.desired(r.src.Snapshot(), r.readNetwork()), nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	routes, err := kernel.Routes()
@@ -1085,7 +1085,7 @@ func TestRetractedPrefixIsHeldInKernelTable(t *testing.T) {
 	// And it goes when the hold is flushed, rather than staying an error route
 	// nothing announces.
 	table.Remove(netip.Prefix{}, retracted)
-	if err := r.applyRoutes(r.desired(r.src.Snapshot(), r.readNetwork()), nil, nil, nil); err != nil {
+	if _, err := r.applyRoutes(r.desired(r.src.Snapshot(), r.readNetwork()), nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	routes, err = kernel.Routes()
@@ -1119,7 +1119,7 @@ func TestLocalIsInstalledAsTheHoldInsideTheOverlayAndAsAThrowOutside(t *testing.
 		for _, key := range keys {
 			table.Set(key.source, key.destination, value)
 		}
-		if err := r.applyRoutes(r.desired(r.src.Snapshot(), r.readNetwork()), nil, nil, nil); err != nil {
+		if _, err := r.applyRoutes(r.desired(r.src.Snapshot(), r.readNetwork()), nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		return slices.DeleteFunc(kernel.snapshot(), func(route Route) bool {
@@ -1159,7 +1159,7 @@ func TestAssignedAddressIsLeftOutOfTheKernel(t *testing.T) {
 	table.Set(netip.Prefix{}, prefix("2001:db8:2::1/128"), netstack.Assigned)
 	table.Set(netip.Prefix{}, prefix("198.51.100.7/32"), netstack.Assigned)
 	table.Set(netip.Prefix{}, prefix("2001:db8:1::/48"), netstack.Local)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if got := fake.snapshot(); len(got) != 1 || got[0].Destination != prefix("2001:db8:1::/48") || !got[0].Throw {
@@ -1217,7 +1217,7 @@ func TestPrefixesTheMeshCannotCarryAreNotInstalled(t *testing.T) {
 			table.Set(netip.Prefix{}, p, peer)
 		}
 		for range 2 {
-			if err := r.applyRoutes(r.desired(r.src.Snapshot(), r.readNetwork()), nil, nil, nil); err != nil {
+			if _, err := r.applyRoutes(r.desired(r.src.Snapshot(), r.readNetwork()), nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1259,7 +1259,7 @@ func TestSourceSpecificIPv4RouteIsWarnedOfOncePerSource(t *testing.T) {
 		if pass < len(sources) {
 			table.Set(sources[pass], destination, peer)
 		}
-		if err := r.applyRoutes(r.desired(r.src.Snapshot(), r.readNetwork()), nil, nil, nil); err != nil {
+		if _, err := r.applyRoutes(r.desired(r.src.Snapshot(), r.readNetwork()), nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1400,7 +1400,7 @@ func TestStatsReportWhatThePassDidAndDidNotInstall(t *testing.T) {
 
 	table.Set(netip.Prefix{}, prefix("10.0.0.0/8"), nil)
 	table.Set(netip.Prefix{}, prefix("3fff:a::/36"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	first := reconciler.Stats()
@@ -1417,7 +1417,7 @@ func TestStatsReportWhatThePassDidAndDidNotInstall(t *testing.T) {
 	fake.failAdd[refused] = errRouteSkipped
 	table.Set(netip.Prefix{}, prefix("10.1.0.0/16"), nil)
 	table.Remove(netip.Prefix{}, prefix("10.0.0.0/8"))
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	second := reconciler.Stats()
@@ -1525,7 +1525,7 @@ func TestRulePassWithdrawsWhatItDoesNotDeriveAndPublishesWhatItDoes(t *testing.T
 	}
 	stale := Rule{Family: FamilyIPv4, To: schema.MustPrefix("10.0.0.0/8"), Table: 200, Priority: 100}
 	fake.rules[stale] = true
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	derived := derivedRules(DefaultTable, overlay, nil, exitView{})
@@ -1564,7 +1564,7 @@ func TestStatsCarryTheWholePassError(t *testing.T) {
 	reconciler, _, fake := harness(t, Table{})
 	fake.failRules = errors.New("no permission to read the rules")
 
-	if err := reconciler.reconcile(); err == nil {
+	if _, err := reconciler.reconcileTurn(); err == nil {
 		t.Fatal("a failing rule pass did not fail the pass")
 	}
 	stats := reconciler.Stats()
@@ -1583,7 +1583,7 @@ func TestFailingStepLeavesTheLaterStepsToRun(t *testing.T) {
 	reconciler, table, fake := harness(t, Table{Addresses: prefixes(prefix("203.0.113.5/32"))})
 	table.Set(netip.Prefix{}, route.Destination, nil)
 	fake.failAddrs = errors.New("the link refuses the address")
-	if err := reconciler.reconcile(); err == nil {
+	if _, err := reconciler.reconcileTurn(); err == nil {
 		t.Fatal("a failing address step did not fail the pass")
 	}
 	if !fake.has(route) {
@@ -1596,7 +1596,7 @@ func TestFailingStepLeavesTheLaterStepsToRun(t *testing.T) {
 	reconciler, table, fake = harness(t, Table{})
 	table.Set(netip.Prefix{}, route.Destination, nil)
 	fake.failAdd[route] = errors.New("netlink says no")
-	if err := reconciler.reconcile(); err == nil {
+	if _, err := reconciler.reconcileTurn(); err == nil {
 		t.Fatal("a failing route did not fail the pass")
 	}
 	if !fake.holdsDerived(reconciler) {
@@ -1610,7 +1610,7 @@ func TestFailingStepLeavesTheLaterStepsToRun(t *testing.T) {
 func TestFailingPassDoesNotRepublishTheLastGoodCounts(t *testing.T) {
 	reconciler, table, fake := harness(t, Table{})
 	table.Set(netip.Prefix{}, prefix("2001:db8::/32"), nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if got := reconciler.Stats(); got.Added == 0 {
@@ -1618,7 +1618,7 @@ func TestFailingPassDoesNotRepublishTheLastGoodCounts(t *testing.T) {
 	}
 
 	fake.failList = errors.New("the dump is broken")
-	if err := reconciler.reconcile(); err == nil {
+	if _, err := reconciler.reconcileTurn(); err == nil {
 		t.Fatal("a failing dump did not fail the pass")
 	}
 	switch got := reconciler.Stats(); {

@@ -58,7 +58,7 @@ func TestNetlinkCarvedHoldFindsAnotherProgramsRuleAhead(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconciler := newReconciler(tbl, rt, addresses, netstack.NewRouteTable(), plat)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatalf("with the links' own routes the pass failed: %v", err)
 	}
 	if lookups := reconciler.Stats().Lookups; len(lookups) != 2 || lookups[0].Taken || lookups[1].Taken {
@@ -70,7 +70,7 @@ func TestNetlinkCarvedHoldFindsAnotherProgramsRuleAhead(t *testing.T) {
 	}
 	ahead := otherRule{rule: Rule{Family: FamilyIPv4, To: schema.MustPrefix("198.51.100.0/24"), Priority: 1000, Table: 300}, action: unix.FR_ACT_TO_TBL, pref: true}
 	writeOtherRule(t, conn, unix.RTM_NEWRULE, ahead)
-	err = reconciler.reconcile()
+	_, err = reconciler.reconcileTurn()
 	lookups := reconciler.Stats().Lookups
 	if err == nil || !strings.Contains(err.Error(), "is taken by table 300 dev "+other) {
 		t.Errorf("with another program's rule ahead the pass returned %v, want the lookup taken by table 300", err)

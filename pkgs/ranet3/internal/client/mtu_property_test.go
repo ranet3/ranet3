@@ -56,7 +56,7 @@ func TestDeviceStartsAtLinkMTULessTheLongestSteeringList(t *testing.T) {
 			}
 			return
 		}
-		_, steering, err := cfg.SegmentTables()
+		_, steering, err := cfg.Segments().Tables(cfg.Overlay)
 		if err != nil {
 			tb.Fatalf("a file the loader took built no tables: %v", err)
 		}

@@ -420,7 +420,7 @@ func TestPendingReloadRefusedPastItsTableHandsTheTableBack(t *testing.T) {
 			}
 			last := held.reconciler.tables[1]
 			held.reconciler.mu.Unlock()
-			if want := held.old.ReconcilerTable().Reconcile; last.Reconcile != want {
+			if want := held.old.WrittenTable().Reconcile; last.Reconcile != want {
 				t.Fatalf("the last table has reconcile %s, want %s from the previous table", last.Reconcile, want)
 			}
 			if test.at == "later" {

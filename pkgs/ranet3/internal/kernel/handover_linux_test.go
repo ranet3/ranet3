@@ -130,7 +130,7 @@ func TestSetTableOwesAnAnswerOnlyUnderAKey(t *testing.T) {
 	defer stop()
 	keyed := r.Table()
 	removal := keylessOf(keyed, "2001:db8:c1::1/128")
-	answer, err := r.SetTable(removal, handoverOverlay, nil)
+	answer, err := r.handTable(removal, handoverOverlay, nil)
 	if err != nil || answer == nil {
 		t.Fatalf("the removal of the key in force was handed with the answer %v and %v, want an answer owed", answer, err)
 	}
@@ -140,7 +140,7 @@ func TestSetTableOwesAnAnswerOnlyUnderAKey(t *testing.T) {
 	// unjudged hands a change no key judges, which the next pass takes with no answer owed
 	unjudged := func(after, address string) {
 		t.Helper()
-		answer, err := r.SetTable(keylessOf(keyed, address), handoverOverlay, nil)
+		answer, err := r.handTable(keylessOf(keyed, address), handoverOverlay, nil)
 		if err != nil || answer != nil {
 			t.Fatalf("a change no key judges, handed after %s, got the answer %v and %v, want none owed", after, answer, err)
 		}
@@ -152,7 +152,7 @@ func TestSetTableOwesAnAnswerOnlyUnderAKey(t *testing.T) {
 	occupied := errors.New("the key's rules are another program's")
 	platform := r.plat.(*sourcedTransactionPlatform)
 	platform.failOccupancy.Store(&occupied)
-	answer, err = r.SetTable(keyed, handoverOverlay, nil)
+	answer, err = r.handTable(keyed, handoverOverlay, nil)
 	if err != nil || answer == nil {
 		t.Fatalf("a first key was handed with the answer %v and %v, want an answer owed", answer, err)
 	}
@@ -169,7 +169,7 @@ func TestSetTableOwesAnAnswerOnlyUnderAKey(t *testing.T) {
 	ordinary.mu.Lock()
 	ordinary.failAssign[other] = unix.EIO
 	ordinary.mu.Unlock()
-	answer, err = r.SetTable(failing, handoverOverlay, nil)
+	answer, err = r.handTable(failing, handoverOverlay, nil)
 	if err != nil || answer == nil {
 		t.Fatalf("a first key was handed with the answer %v and %v, want an answer owed", answer, err)
 	}
@@ -178,7 +178,7 @@ func TestSetTableOwesAnAnswerOnlyUnderAKey(t *testing.T) {
 	}
 	unjudged("a first key whose pass failed", "2001:db8:c5::1/128")
 
-	answer, err = r.SetTable(keyed, handoverOverlay, nil)
+	answer, err = r.handTable(keyed, handoverOverlay, nil)
 	if err != nil || answer == nil {
 		t.Fatalf("a first key was handed with the answer %v and %v, want an answer owed", answer, err)
 	}
@@ -339,7 +339,7 @@ func TestKeylessTableBehindAFailedJudgment(t *testing.T) {
 			platform := r.plat.(*sourcedTransactionPlatform)
 			hold := judging(t, r)
 			platform.listingAddrs.Store(platform.listing.Load())
-			first, err := r.SetTable(change, handoverOverlay, nil)
+			first, err := r.handTable(change, handoverOverlay, nil)
 			if err != nil || first == nil {
 				t.Fatalf("first change got %v and %v, want an answer owed", first, err)
 			}
@@ -349,7 +349,7 @@ func TestKeylessTableBehindAFailedJudgment(t *testing.T) {
 			}
 			next := keyless
 			next.Reconcile *= 2
-			second, err := r.SetTable(next, handoverOverlay, nil)
+			second, err := r.handTable(next, handoverOverlay, nil)
 			if err != nil || second == nil {
 				t.Fatalf("queued keyless change got %v and %v, want an answer owed", second, err)
 			}
@@ -392,16 +392,16 @@ func TestKeylessTableHandedWhileAFirstKeyIsJudgedOwesAnAnswer(t *testing.T) {
 				t.Fatalf("initial removal answered %v, want success", err)
 			}
 			hold := judging(t, r)
-			first, err := r.SetTable(keyed, handoverOverlay, nil)
+			first, err := r.handTable(keyed, handoverOverlay, nil)
 			if err != nil || first == nil {
 				t.Fatalf("the first key was handed with the answer %v and %v, want one answer owed", first, err)
 			}
 			hold.reached(t)
-			second, err := r.SetTable(keylessOf(keyed, "2001:db8:c2::1/128"), handoverOverlay, nil)
+			second, err := r.handTable(keylessOf(keyed, "2001:db8:c2::1/128"), handoverOverlay, nil)
 			if err != nil || second == nil {
 				t.Fatalf("a keyless capability handed while the first key is judged got the answer %v and %v, want one owed", second, err)
 			}
-			third, err := r.SetTable(keylessOf(keyed, "2001:db8:c3::1/128"), handoverOverlay, nil)
+			third, err := r.handTable(keylessOf(keyed, "2001:db8:c3::1/128"), handoverOverlay, nil)
 			if err != nil || third == nil {
 				t.Fatalf("the keyless capability that replaced it got the answer %v and %v, want one owed", third, err)
 			}
@@ -498,7 +498,7 @@ func stageTable(t *testing.T) (*Reconciler, *stagedKernel, Table, <-chan error) 
 	k := &stagedKernel{rejectingKernel: rejects}
 	r.use(k)
 	r.rules = nil
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	close(r.firstPass)
@@ -508,14 +508,14 @@ func stageTable(t *testing.T) (*Reconciler, *stagedKernel, Table, <-chan error) 
 	if old.Normalized().ID == 201 {
 		keyed.Sourced.ID = 202
 	}
-	first, err := r.SetTable(keyed, r.rt.Overlay, nil)
+	first, err := r.handTable(keyed, r.rt.Overlay, nil)
 	if err != nil || cap(first) != 1 {
 		t.Fatalf("first key got an answer of capacity %d and %v, want one buffered answer", cap(first), err)
 	}
 	next := old.WithMode(&ExitMode{Fallback: FallbackNone}).Normalized()
 	var answer <-chan error
 	taken := stageAdopt(t, r, &k.snapshot, "the first key's snapshot", func() {
-		answer, err = r.SetTable(next, r.rt.Overlay, nil)
+		answer, err = r.handTable(next, r.rt.Overlay, nil)
 		if err != nil || cap(answer) != 1 {
 			t.Fatalf("the keyless switch got an answer of capacity %d and %v, want one buffered answer", cap(answer), err)
 		}
@@ -556,7 +556,7 @@ func stageCleanup(t *testing.T, r *Reconciler, k *stagedKernel, dirty []netip.Pr
 	var err error
 	switch after {
 	case "pass":
-		err = r.reconcile()
+		_, err = r.reconcileTurn()
 	case "stop":
 		err = r.withdraw(context.Canceled)
 	case "mesh failure":
@@ -648,7 +648,7 @@ func TestKeylessTableWaitsForStagedSwitch(t *testing.T) {
 						next = keyed
 					}
 					var err error
-					newer, err = r.SetTable(next, movedOverlay, nil)
+					newer, err = r.handTable(next, movedOverlay, nil)
 					if err != nil || (newer != nil) != (test.after == "key") || newer == answer {
 						t.Fatalf("successor owed an answer %t with %v, want an answer only for a first key", newer != nil, err)
 					}
@@ -724,12 +724,12 @@ func TestKeylessTableBehindARemovalIsAnsweredAsItIsTaken(t *testing.T) {
 	t.Cleanup(stop)
 	keyed := r.Table()
 	hold := judging(t, r)
-	first, err := r.SetTable(keylessOf(keyed, "2001:db8:c1::1/128"), handoverOverlay, nil)
+	first, err := r.handTable(keylessOf(keyed, "2001:db8:c1::1/128"), handoverOverlay, nil)
 	if err != nil || first == nil {
 		t.Fatalf("the removal was handed with the answer %v and %v, want one answer owed", first, err)
 	}
 	hold.reached(t)
-	second, err := r.SetTable(keylessOf(keyed, "2001:db8:c2::1/128"), handoverOverlay, nil)
+	second, err := r.handTable(keylessOf(keyed, "2001:db8:c2::1/128"), handoverOverlay, nil)
 	if err != nil || second == nil {
 		t.Fatalf("a keyless capability handed under the key in force got the answer %v and %v, want one owed", second, err)
 	}
@@ -750,7 +750,7 @@ func TestKeylessTableBehindARemovalIsAnsweredAsItIsTaken(t *testing.T) {
 
 func owedTable(t *testing.T, r *Reconciler, table Table) <-chan error {
 	t.Helper()
-	answer, err := r.SetTable(table, handoverOverlay, nil)
+	answer, err := r.handTable(table, handoverOverlay, nil)
 	if err != nil || answer == nil {
 		t.Fatalf("SetTable returned a channel %t and error %v, want a channel and no error", answer != nil, err)
 	}
@@ -786,7 +786,7 @@ func TestLeaveTableForQueuedFirstKey(t *testing.T) {
 	hold.reached(t)
 	first = owedTable(t, r, keyed)
 	extra := netip.PrefixFrom(keyed.Addresses[0].Prefix.Addr().Next(), 128).String()
-	answer, err := r.SetTable(keylessOf(keyed, extra), handoverOverlay, nil)
+	answer, err := r.handTable(keylessOf(keyed, extra), handoverOverlay, nil)
 	if err != nil || answer != nil {
 		t.Fatalf("the keyless replacement got a channel %t and error %v, want neither", answer != nil, err)
 	}
@@ -814,7 +814,7 @@ func TestLeaveTableWithNewerOffer(t *testing.T) {
 			hold.reached(t)
 			other := keyed
 			other.Sourced = &Sourced{ID: 202, To: keyed.Sourced.To}
-			answer, err := r.SetTable(other, handoverOverlay, nil)
+			answer, err := r.handTable(other, handoverOverlay, nil)
 			if answer != nil || err == nil || !strings.Contains(err.Error(), "sourced id changed") {
 				t.Fatalf("the changed sourced ID got a channel %t and error %v, want no channel and a restart error", answer != nil, err)
 			}
@@ -945,7 +945,7 @@ func TestQueuedSourcedID(t *testing.T) {
 		})
 		queue := func(table Table, overlay []schema.Prefix) <-chan error {
 			t.Helper()
-			answer, err := r.SetTable(table, overlay, nil)
+			answer, err := r.handTable(table, overlay, nil)
 			if err != nil || answer == nil {
 				t.Fatalf("table %d got a channel %t and error %v, want a channel and no error", len(answers)+1, answer != nil, err)
 			}
@@ -1029,7 +1029,7 @@ func TestQueuedSourcedID(t *testing.T) {
 			t.Fatal("queued id change read a reload snapshot")
 		}
 		platform.failOccupancy.Store(nil)
-		if answer, err := r.SetTable(next, movedOverlay, nil); answer != nil || err == nil || err.Error() != refusal.Error() {
+		if answer, err := r.handTable(next, movedOverlay, nil); answer != nil || err == nil || err.Error() != refusal.Error() {
 			t.Fatalf("resubmission owed an answer %t and returned %v, want immediate %v", answer != nil, err, refusal)
 		}
 
@@ -1164,7 +1164,7 @@ func answered(t *testing.T, what string, answer <-chan error) error {
 // test where an answer owed does not come within waitBudget
 func handed(t *testing.T, r *Reconciler, what string, table Table, overlay []schema.Prefix, announced []netip.Prefix) error {
 	t.Helper()
-	answer, err := r.SetTable(table, overlay, announced)
+	answer, err := r.handTable(table, overlay, announced)
 	if err != nil || answer == nil {
 		return err
 	}
@@ -1210,7 +1210,7 @@ func keyRemoval(t *testing.T, r *Reconciler, conn *sourcedMirrorConn, stop func(
 		t.Fatalf("the key in force stands %d main rules, %d refusals and its filter %t, so the row shows nothing", main, refused, filtered)
 	}
 	cleared := r.plat.(*sourcedTransactionPlatform).cleared.Load()
-	answer, err := r.SetTable(keylessOf(keyed, "2001:db8:c1::1/128"), handoverOverlay, nil)
+	answer, err := r.handTable(keylessOf(keyed, "2001:db8:c1::1/128"), handoverOverlay, nil)
 	if err != nil || answer == nil {
 		stop()
 		t.Fatalf("the removal was handed with an answer owed %t and %v", answer != nil, err)
@@ -1511,7 +1511,7 @@ func TestRetirementThatFailsInAStartedPassStaysOwed(t *testing.T) {
 	next := keyed
 	next.Sourced = &Sourced{To: append(slices.Clone(keyed.Sourced.To), schema.PrefixFrom(added)), ID: keyed.Sourced.ID}
 	hold := judging(t, r)
-	answer, err := r.SetTable(next, handoverOverlay, nil)
+	answer, err := r.handTable(next, handoverOverlay, nil)
 	if err != nil || answer == nil {
 		t.Fatalf("the capability with one more destination was handed with an answer owed %t and %v", answer != nil, err)
 	}
@@ -1617,7 +1617,7 @@ func TestKeyTakenByAStoppedReconcilerGetsItsProtection(t *testing.T) {
 		t.Fatalf("after the removal the key %v is in force with %d main rules, %d refusals and its filter standing %t, so the row shows nothing",
 			r.Table().Sourced, main, refused, filtered)
 	}
-	back, err := r.SetTable(keyed, handoverOverlay, nil)
+	back, err := r.handTable(keyed, handoverOverlay, nil)
 	if err != nil || back == nil {
 		halt()
 		t.Fatalf("the keyed capability was handed back with an answer owed %t and %v", back != nil, err)
@@ -1666,7 +1666,7 @@ func TestStoppedPutBackRetiresTheStandingRulesOfARejectedDestination(t *testing.
 			next := keyed
 			next.Sourced = &Sourced{To: append(slices.Clone(keyed.Sourced.To), schema.PrefixFrom(added)), ID: keyed.Sourced.ID}
 			hold := judging(t, r)
-			answer, err := r.SetTable(next, handoverOverlay, nil)
+			answer, err := r.handTable(next, handoverOverlay, nil)
 			if err != nil || answer == nil {
 				halt()
 				t.Fatalf("the capability with one more destination was handed with an answer owed %t and %v", answer != nil, err)
@@ -1803,7 +1803,7 @@ func TestStoppedReconcilerRetiresTheRefusalsAGuardKeptOnceTheLookalikeGoes(t *te
 			// a selector the peer rule does not carry, so a delete of the peer rule matches this one too
 			lookalike.oif = r.rt.Interface
 			hold := judging(t, r)
-			answer, err := r.SetTable(next, handoverOverlay, nil)
+			answer, err := r.handTable(next, handoverOverlay, nil)
 			if err != nil || answer == nil {
 				t.Fatalf("the capability with one more destination was handed with an answer owed %t and %v", answer != nil, err)
 			}
@@ -1941,7 +1941,7 @@ func TestStoppedReconcilerRetiresTheFilterLinesAGuardKeptWithNoRefusal(t *testin
 				// the pass stands the destination's refusals and fails at its last step, the read of the status
 				platform.failStatusOnce = true
 			}
-			answer, err := r.SetTable(next, handoverOverlay, nil)
+			answer, err := r.handTable(next, handoverOverlay, nil)
 			if err != nil || answer == nil {
 				t.Fatalf("the capability with one more destination was handed with an answer owed %t and %v", answer != nil, err)
 			}
@@ -2015,7 +2015,7 @@ func TestFirstKeyLeftAfterItsPassSucceededPublishesNoStatus(t *testing.T) {
 	emitted := len(sourcedEventAttrs(bus))
 	hold := judging(t, r)
 	passes := r.plat.(*sourcedTransactionPlatform).passes.Load()
-	answer, err := r.SetTable(keyed, handoverOverlay, nil)
+	answer, err := r.handTable(keyed, handoverOverlay, nil)
 	if err != nil || answer == nil {
 		t.Fatalf("the first key was handed with an answer owed %t and %v", answer != nil, err)
 	}
@@ -2062,7 +2062,7 @@ func TestTableLeftBeforeTheLoopTakesItIsNotJudged(t *testing.T) {
 	hold := holdPass(t, r, func() bool { return true })
 	networkWake(t, r)
 	hold.reached(t)
-	answer, err := r.SetTable(before, movedOverlay, nil)
+	answer, err := r.handTable(before, movedOverlay, nil)
 	if err != nil || answer == nil {
 		close(hold.release)
 		halt()
@@ -2099,7 +2099,7 @@ func TestTableLeftDuringItsPassIsNeverConfirmed(t *testing.T) {
 		t.Cleanup(halt)
 		before := r.Table()
 		hold := judging(t, r)
-		answer, err := r.SetTable(before, movedOverlay, nil)
+		answer, err := r.handTable(before, movedOverlay, nil)
 		if err != nil || answer == nil {
 			halt()
 			t.Fatalf("the capability was handed with an answer owed %t and %v", answer != nil, err)
@@ -2122,7 +2122,7 @@ func TestTableLeftDuringItsPassIsNeverConfirmed(t *testing.T) {
 		r, ordinary, _, stop := sourcedTransactionHarness(t)
 		halt := sync.OnceFunc(stop)
 		t.Cleanup(halt)
-		answer, err := r.SetTable(r.Table(), movedOverlay, nil)
+		answer, err := r.handTable(r.Table(), movedOverlay, nil)
 		if err != nil || answer == nil {
 			halt()
 			t.Fatalf("the capability was handed with an answer owed %t and %v", answer != nil, err)
@@ -2154,7 +2154,7 @@ func TestStopBesideAJudgedPassThatStrandsAnAddressKeepsItNamed(t *testing.T) {
 			next.Addresses = []schema.Prefix{schema.PrefixFrom(stranded)}
 			r.plat.(*sourcedTransactionPlatform).strands.Store(&stranded)
 			hold := judging(t, r)
-			answer, err := r.SetTable(next, handoverOverlay, nil)
+			answer, err := r.handTable(next, handoverOverlay, nil)
 			if err != nil || answer == nil {
 				t.Fatalf("the capability was handed with an answer owed %t and %v", answer != nil, err)
 			}
@@ -2192,7 +2192,7 @@ func strandedBeside(t *testing.T, r *Reconciler, stranded netip.Prefix) {
 	first.Addresses = []schema.Prefix{schema.PrefixFrom(stranded)}
 	platform.strands.Store(&stranded)
 	hold := judging(t, r)
-	answer, err := r.SetTable(first, handoverOverlay, nil)
+	answer, err := r.handTable(first, handoverOverlay, nil)
 	if err != nil || answer == nil {
 		t.Fatalf("the capability that strands %s was handed with an answer owed %t and %v", stranded, answer != nil, err)
 	}
@@ -2253,7 +2253,7 @@ func TestTableLeftDuringItsPassKeepsAnEarlierStrandedAddressNamed(t *testing.T) 
 			}
 			emitted := len(sourcedEventAttrs(bus))
 			hold := judging(t, r)
-			answer, err := r.SetTable(next, handoverOverlay, nil)
+			answer, err := r.handTable(next, handoverOverlay, nil)
 			if err != nil || answer == nil {
 				t.Fatalf("the capability that lists %s was handed with an answer owed %t and %v", stranded, answer != nil, err)
 			}
@@ -2384,7 +2384,7 @@ func TestTableLeftDuringItsPassAdmitsNoPairIntoThePutBack(t *testing.T) {
 			next := r.Table()
 			next.Addresses = append(slices.Clone(next.Addresses), schema.PrefixFrom(stranded))
 			hold := judging(t, r)
-			answer, err := r.SetTable(next, handoverOverlay, nil)
+			answer, err := r.handTable(next, handoverOverlay, nil)
 			if err != nil || answer == nil {
 				t.Fatalf("the capability that lists %s was handed with an answer owed %t and %v", stranded, answer != nil, err)
 			}
@@ -2471,7 +2471,7 @@ func TestPutBackThatFailsNamesTheEarlierStrandedAddress(t *testing.T) {
 			next := r.Table()
 			next.Addresses = append(slices.Clone(next.Addresses), schema.PrefixFrom(stranded))
 			hold := judging(t, r)
-			answer, err := r.SetTable(next, handoverOverlay, nil)
+			answer, err := r.handTable(next, handoverOverlay, nil)
 			if err != nil || answer == nil {
 				t.Fatalf("the capability that lists %s was handed with an answer owed %t and %v", stranded, answer != nil, err)
 			}
@@ -2675,7 +2675,7 @@ func TestStopBesideAJudgedPassThatFailsIsNoFailedRestoration(t *testing.T) {
 			ordinary.failAssign[refused] = unix.EIO
 			ordinary.mu.Unlock()
 			hold := judging(t, r)
-			answer, err := r.SetTable(next, handoverOverlay, nil)
+			answer, err := r.handTable(next, handoverOverlay, nil)
 			if err != nil || answer == nil {
 				t.Fatalf("the capability was handed with an answer owed %t and %v", answer != nil, err)
 			}
@@ -2699,4 +2699,60 @@ func TestStopBesideAJudgedPassThatFailsIsNoFailedRestoration(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The queue holds one table, so a first key that is refused also costs a keyless
+// table no turn had taken yet. The report behind an Outdate tells: it counts and
+// is of the table before both.
+func TestRefusedFirstKeyCostsTheKeylessTableQueuedBeforeIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, _, _, stop := sourcedTransactionHarness(t)
+		t.Cleanup(stop)
+		synctest.Wait()
+		keyed := r.Table()
+		keyless := func(change uint64) Table {
+			table := keyed
+			table.Sourced, table.change = nil, change
+			return table
+		}
+		if err := handed(t, r, "the removal", keyless(1), handoverOverlay, nil); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+
+		hold := holdPass(t, r, func() bool { return r.trigger == "network" })
+		networkWake(t, r)
+		hold.reached(t)
+		if answer, err := r.handTable(keyless(2), handoverOverlay, nil); err != nil || answer != nil {
+			t.Fatalf("the keyless table owes an answer %t with error %v, want neither", answer != nil, err)
+		}
+		refusal := errors.New("the trial fails")
+		stand := func() error {
+			if r.table.change == 3 {
+				return refusal
+			}
+			return nil
+		}
+		r.plat.(*sourcedTransactionPlatform).failStand.Store(&stand)
+		first := keyed
+		first.change = 3
+		answer, err := r.handTable(first, handoverOverlay, nil)
+		if err != nil || answer == nil {
+			t.Fatalf("the first key got %v and %v, want an answer owed", answer, err)
+		}
+		close(hold.release)
+		if err := answered(t, "the first key", answer); !errors.Is(err, refusal) || errors.Is(err, ErrUnrestored) {
+			t.Fatalf("the first key was answered %v, want %v with the table before it restored", err, refusal)
+		}
+		synctest.Wait()
+		r.Outdate()
+		synctest.Wait()
+		for range 3 {
+			networkWake(t, r)
+			synctest.Wait()
+			if report, last, _, _ := r.ExitReports(); report.Outdated || !report.Applied(1) || last != 1 || r.Table().change != 1 {
+				t.Fatalf("the report is %+v with %d applied last and table %d in force, want one of table 1 that counts", report, last, r.Table().change)
+			}
+		}
+	})
 }

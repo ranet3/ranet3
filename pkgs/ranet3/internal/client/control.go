@@ -53,6 +53,7 @@ func (c *Client) Status() control.Status {
 		Endpoints:    endpoints,
 		TUN:          c.Mesh.Name,
 		MTU:          c.Mesh.MTU(),
+		MTUWaiting:   c.waitingMTU(),
 		Queues:       c.Mesh.QueueCount(),
 		StartedAt:    c.started,
 		Uptime:       control.Duration(time.Since(c.started)),
@@ -65,6 +66,7 @@ func (c *Client) Status() control.Status {
 		ForwardsIPv6: forwardsV6,
 		Trust:        view.result.Status(cfg),
 		Kernel:       c.kernelWithResolvers(),
+		Exit:         c.requestedExit(c.Routes()),
 		Egress:       c.exitStatus(),
 		Border:       c.borderStatus(),
 		Counts: control.Counts{
@@ -151,10 +153,7 @@ func (c *Client) kernel() control.KernelStatus {
 		return control.KernelStatus{}
 	}
 	status := read()
-	if status.ExitPath != nil {
-		counts := c.Mesh.PathCounters()
-		status.ExitPath.Steered, status.ExitPath.Unrouted = counts.Steered, counts.Unrouted
-	}
+	c.meetTUN(status.ExitPath)
 	for _, lookup := range c.lookups() {
 		switch {
 		case !lookup.Taken:
@@ -177,6 +176,37 @@ func (c *Client) kernel() control.KernelStatus {
 		status.Exit = &exit
 	}
 	return status
+}
+
+// meetTUN puts what the tun does with path beside what the reconciler says of
+// it. A path that resolves but that the tun does not steer to yet carries
+// nothing, whatever the reconciler installed, so it waits and is not up.
+func (c *Client) meetTUN(path *control.KernelExitPath) {
+	if path == nil {
+		return
+	}
+	path.Steered, path.Unrouted = 0, 0
+	if steersTo(c.Mesh.Steering(), path) {
+		counts := c.Mesh.PathCounters()
+		path.Steered, path.Unrouted = counts.Steered, counts.Unrouted
+		return
+	}
+	if path.State != "up" {
+		return
+	}
+	path.State = "waiting"
+	// The last pass can have run for another request than the one that waits.
+	view := c.exitView()
+	if waits := c.exitWaits.Load(); waits != nil && waits.change == view.change() && steersTo(view.requested.steering, path) {
+		path.Verdict = waits.cause
+	}
+}
+
+// steersTo reports whether path is steering's default.
+func steersTo(steering *srv6.SteerTable, path *control.KernelExitPath) bool {
+	selected := steering.Default()
+	return selected != nil && selected.Source.String() == path.Source &&
+		slices.EqualFunc(selected.Path, path.SIDs, func(sid netip.Addr, text string) bool { return sid.String() == text })
 }
 
 // kernelWithResolvers is kernel with the DNS servers beyond the switch's LAN

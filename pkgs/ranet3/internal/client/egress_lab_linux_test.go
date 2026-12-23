@@ -175,6 +175,7 @@ func TestTUNExitEgressesBothModesThroughItsOneTun(t *testing.T) {
 	}
 	translator := labTranslator(t, exit, node, bus)
 	node.SetBorder(border)
+	followsExit(t, node)
 	runs.Go(func() {
 		if err := routes.Run(ctx); err != nil {
 			t.Errorf("the reconciler: %v", err)
@@ -204,7 +205,10 @@ func TestTUNExitEgressesBothModesThroughItsOneTun(t *testing.T) {
 		if err := exit.Do(func() error {
 			links, err := net.Interfaces()
 			for _, link := range links {
-				names = append(names, link.Name)
+				// A loaded tunnel module keeps a link of its own in each namespace, which is down as the tun of a drain is.
+				if link.Flags&net.FlagUp != 0 || strings.HasPrefix(link.Name, "ranet3-wait") {
+					names = append(names, link.Name)
+				}
 			}
 			return err
 		}); err != nil {
@@ -212,7 +216,7 @@ func TestTUNExitEgressesBothModesThroughItsOneTun(t *testing.T) {
 		}
 		slices.Sort(names)
 		if want := []string{labTUN, "labx", "lo"}; !slices.Equal(names, want) {
-			t.Errorf("the exit holds the links %v, want %v, the tun, the uplink and the loopback alone", names, want)
+			t.Errorf("the exit has the links %v up or left of a drain, want %v, the tun, the uplink and the loopback alone", names, want)
 		}
 	})
 

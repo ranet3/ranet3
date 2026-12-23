@@ -54,6 +54,7 @@ func RenderStatus(w io.Writer, s Status) {
 		{"Forwarding", fmt.Sprintf("IPv4 %s IPv6 %s", onOffUnknown(s.ForwardsIPv4), onOffUnknown(s.ForwardsIPv6))},
 		{"Trust", trustLine(s.Trust)},
 		{"Kernel", kernelLine(s.Kernel)},
+		{"Exit", exitLine(s.Exit)},
 		{"Egress", egressLine(s.Egress)},
 		{"Dialers", fmt.Sprintf("%d running", s.Counts.Dialers)},
 		{"Sessions", fmt.Sprint(s.Counts.Sessions)},
@@ -89,7 +90,20 @@ func RenderStatus(w io.Writer, s Status) {
 	if note := kernelNote(s.Kernel); note != "" {
 		fmt.Fprintln(w, "Kernel: "+note)
 	}
-	if s.Reload != nil && s.Reload.State != ReloadApplied {
+	for _, note := range exitNotes(s.Exit) {
+		fmt.Fprintln(w, "Exit: "+note)
+	}
+	if waiting := s.MTUWaiting; waiting != nil {
+		note := fmt.Sprintf("TUN: MTU %d waits until the reconciler has applied the requested exit", waiting.MTU)
+		if waiting.Error != "" {
+			note = fmt.Sprintf("TUN: MTU %d waits for the device, which refused it and is asked again at the next pass: %s", waiting.MTU, waiting.Error)
+		}
+		fmt.Fprintln(w, note)
+	}
+	if waiting := s.Kernel.SwitchWaiting; waiting != "" {
+		fmt.Fprintln(w, "Kernel: this host's unbound traffic is refused for a changed cap.table that is not in force yet: "+reloadLineBreaks.Replace(waiting))
+	}
+	if s.Reload != nil && (s.Reload.State != ReloadApplied || s.Reload.Error != "") {
 		fmt.Fprintln(w, "Reload: "+reloadNote(*s.Reload))
 	}
 	if s.Border != nil && len(s.Border.Toward) != 0 {
@@ -161,7 +175,7 @@ func kernelLine(k KernelStatus) string {
 	state := "off"
 	if k.Enabled {
 		state = "not ready"
-		if !k.Disabled && !k.Starting && !k.PassAt.IsZero() && k.Err == "" && !k.HeldUnknown &&
+		if !k.Disabled && !k.Starting && !k.PassAt.IsZero() && k.Err == "" && k.SwitchWaiting == "" && !k.HeldUnknown &&
 			len(k.Owed) == 0 && (k.Sourced == nil || k.Sourced.State == "active") {
 			state = "ready"
 		}
@@ -212,7 +226,11 @@ func reloadNote(r ReloadStatus) string {
 	case ReloadRefused:
 		return note + ", refused " + ended + ": " + reloadLineBreaks.Replace(r.Error)
 	case ReloadApplied:
-		return note + ", applied " + ended
+		note += ", applied " + ended
+		if r.Error != "" {
+			note += ": " + reloadLineBreaks.Replace(r.Error)
+		}
+		return note
 	default:
 		return note
 	}
@@ -223,7 +241,7 @@ func reloadNote(r ReloadStatus) string {
 // detail and each distinct sourced answer.
 func RenderStatusLong(w io.Writer, s Status) {
 	RenderStatus(w, s)
-	if s.Reload != nil && s.Reload.State == ReloadApplied {
+	if s.Reload != nil && s.Reload.State == ReloadApplied && s.Reload.Error == "" {
 		fmt.Fprintln(w, "Reload: "+reloadNote(*s.Reload))
 	}
 	k := s.Kernel
@@ -346,12 +364,8 @@ func kernelDetailLine(k KernelStatus) string {
 		}
 	}
 	if p := k.ExitPath; p != nil {
-		fmt.Fprintf(&line, ", exit path via %s from %s", strings.Join(p.Via, " "), p.Source)
-		if p.State == "down" {
-			fmt.Fprintf(&line, " down at %s, %s", p.Down, p.Verdict)
-		} else {
-			line.WriteString(" up")
-		}
+		fmt.Fprintf(&line, ", exit path %s from %s", strings.Join(p.SIDs, " "), p.Source)
+		line.WriteString(" " + exitPathState(p.State, p.Down, p.Verdict))
 		installed := "no steered default installed"
 		if len(p.Installed) > 0 {
 			labels := make([]string, len(p.Installed))
@@ -366,6 +380,16 @@ func kernelDetailLine(k KernelStatus) string {
 		line.WriteString(", " + k.Err)
 	}
 	return line.String()
+}
+
+func exitPathState(state, down, verdict string) string {
+	switch state {
+	case "down":
+		return fmt.Sprintf("down at %s, %s", down, verdict)
+	case "waiting":
+		return strings.TrimSuffix("waiting, the tun does not steer to it yet, "+verdict, ", ")
+	}
+	return "up"
 }
 
 // egressLine says "off" on a node that is neither an exit node nor a subnet
@@ -653,10 +677,9 @@ func transitLine(c TransitCounters) string {
 	return line
 }
 
-// steeringLine says "off" on a node with no cap.segment steer entry, which is
-// most of them, rather than two zeroes a reader has to interpret as an
-// absence. A node whose one policy is cap.exit via's path reads "off" too,
-// its Kernel line carrying the path's counts.
+// steeringLine says "off" when there are no cap.segment steer policies,
+// even if an exit path is selected. The long Kernel line shows the path's
+// own counts.
 func steeringLine(s Status) string {
 	if len(s.Steering) == 0 {
 		return "off"
@@ -812,7 +835,7 @@ func exitState(route Route) string {
 	case route.Via == "":
 		return "withdrawn"
 	}
-	return "selected"
+	return "selected by the mesh"
 }
 
 // RenderAddresses writes this node's mesh addresses, one per line and nothing

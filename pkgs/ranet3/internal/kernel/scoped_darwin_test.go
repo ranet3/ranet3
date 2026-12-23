@@ -491,7 +491,7 @@ func installRoute(t *testing.T, on *routePlatform, r Route) {
 // since a delete finds a route by its key alone and the key of a withdrawn
 // route may be another writer's by the time a cleanup runs
 func deleteOwn(on *routePlatform, r Route) {
-	if on.ours[on.owned(r, routeKey{destination: r.Destination, scoped: r.Scoped})] {
+	if _, ok := on.ours[on.owned(r, routeKey{destination: r.Destination, scoped: r.Scoped})]; ok {
 		_ = on.DelRoute(r)
 	}
 }

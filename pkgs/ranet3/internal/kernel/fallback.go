@@ -12,7 +12,6 @@ import (
 	"reflect"
 	"slices"
 	"sync/atomic"
-	"syscall"
 
 	"ranet3.com/pkgs/ranet3/schema"
 )
@@ -235,15 +234,9 @@ func (r *Reconciler) fallbackFor(exit exitView, own []netip.Prefix) (fallbackSet
 	return exit.fallbackSetsOf(r.rt.Interface, r.rt.Overlay, mode.Services(), exit.carvedLAN(), own), true
 }
 
-// applyFallback writes the switch of sets where the pass asks for it,
-// rewriting it whenever it does not read back as written, and deletes one an
-// earlier pass or instance left where the pass does not ask for it. It
-// reports the switch as the pass leaves it, nil where the pass does not ask
-// for it. reconcile runs it after the route pass where the pass asks for the
-// switch and before it where the pass does not, so on darwin a route of ours
-// out of the tun never meets a reject at its key (see splitAtKeys).
-func (r *Reconciler) applyFallback(sets fallbackSets, asked bool) (*FallbackStatus, error) {
-	status, err := r.standFallback(sets, asked)
+// applyFallback is for a requested switch once no more route writes can follow in this pass.
+func (r *Reconciler) applyFallback(sets fallbackSets) (*FallbackStatus, error) {
+	status, err := r.standFallback(sets)
 	r.wordFallback(status)
 	return status, err
 }
@@ -261,33 +254,64 @@ func (r *Reconciler) wordFallback(status *FallbackStatus) {
 	r.reportFallbackState(status)
 }
 
-// standFallback is applyFallback but for the state of a switch that reads back,
-// which wordFallback gives it
-func (r *Reconciler) standFallback(sets fallbackSets, asked bool) (*FallbackStatus, error) {
+// guardedClear is for the running loop after it judges the switch
+// unnecessary and completes any required confirmation. Only the loop
+// takes or requeues next, so excluding acceptance keeps the slot empty.
+func (r *Reconciler) guardedClear() (ExitSwitch, string) {
+	r.ending.Lock()
+	if r.ended {
+		r.ending.Unlock()
+		return ExitSwitchNotAttempted, ""
+	}
+	if r.next.Load() != nil {
+		r.ending.Unlock()
+		return ExitSwitchKeptForNewerTable, ""
+	}
+	if r.tableReserved {
+		r.retryClear = true
+		r.ending.Unlock()
+		return ExitSwitchNotAttempted, ""
+	}
+	done := make(chan struct{})
+	r.clearDone = done
+	r.ending.Unlock()
+
+	defer func() {
+		r.ending.Lock()
+		r.clearDone = nil
+		close(done)
+		r.ending.Unlock()
+	}()
+	return r.clearFallback()
+}
+
+func (r *Reconciler) clearFallback() (ExitSwitch, string) {
+	r.reportFallbackState(nil)
+	sw := r.sw
+	if sw == nil {
+		return ExitSwitchNotAttempted, ""
+	}
+	if r.fallbackClear {
+		return ExitSwitchDeleted, ""
+	}
+	form := sw.form()
+	if err := sw.deleteFallback(); err != nil && !errors.Is(err, errNoNFTables) {
+		warnFallbackLeft(form, err)
+		return ExitSwitchDeletionFailed, exitFailure(err)
+	}
+	r.fallbackClear, r.fallbackDropped, r.fallbackBytes = true, 0, 0
+	return ExitSwitchDeleted, ""
+}
+
+// standFallback can precede route changes that would otherwise lose capture.
+// Only wordFallback can judge holding or passing against the resulting routes.
+func (r *Reconciler) standFallback(sets fallbackSets) (*FallbackStatus, error) {
 	sw := r.sw
 	if sw == nil {
 		r.reportFallbackState(nil)
 		return nil, nil
 	}
 	form := sw.form()
-	if !asked {
-		r.reportFallbackState(nil)
-		if r.fallbackClear {
-			return nil, nil
-		}
-		// a kernel without nf_tables holds no table, so for a switch of chains,
-		// whose form has no keys, that refusal is not tried again until a pass
-		// asks for the switch, and any other is
-		err := sw.deleteFallback()
-		r.fallbackClear = err == nil || form.keys == nil && withoutNFTables(err)
-		if r.fallbackClear {
-			r.fallbackDropped, r.fallbackBytes = 0, 0
-		}
-		if err != nil {
-			warnFallbackLeft(form, err)
-		}
-		return nil, nil
-	}
 	r.fallbackClear = false
 	var read fallbackRead
 	var err error
@@ -314,7 +338,7 @@ func (r *Reconciler) standFallback(sets fallbackSets, asked bool) (*FallbackStat
 	}
 	r.fallbackDropped, r.fallbackBytes = read.dropped, read.bytes
 	if err != nil {
-		read.fault = err.Error()
+		read.fault = exitFailure(err)
 		err = fmt.Errorf("write the kill switch, %s: %w", form.where, err)
 	}
 	// the record of a watch the read opened takes the read
@@ -439,12 +463,9 @@ func (r *Reconciler) FallbackResolvers() []LinkResolver {
 	return out
 }
 
-// withoutNFTables reports err as a kernel with no nf_tables to hold a table:
-// no netfilter netlink, or none of its nf_tables subsystem, which nfnetlink.c
-// answers with EINVAL
-func withoutNFTables(err error) bool {
-	return errors.Is(err, syscall.EPROTONOSUPPORT) || errors.Is(err, syscall.EINVAL)
-}
+// errNoNFTables is a failed delete of the switch on a kernel without
+// nf_tables, which holds no table and so no switch
+var errNoNFTables = errors.New("the kernel has no nf_tables")
 
 // reportFallbackState records the switch's state, nil where no pass asks for
 // it, with a line each time it or the switch's fault changes and an event each
@@ -515,7 +536,8 @@ type switcher interface {
 	writeFallback(sets fallbackSets, remake bool) error
 	// readFallback reads the switch back against what writeFallback writes for sets, the zero fallbackRead where the read fails
 	readFallback(fallbackSets) (fallbackRead, error)
-	// deleteFallback deletes the switch where one is held, whoever wrote it
+	// deleteFallback deletes the switch where one is held, whoever wrote it.
+	// An error leaves one that may stand, but for errNoNFTables.
 	deleteFallback() error
 	// holdsFallback is whether a listing finds the switch, whoever wrote it
 	holdsFallback() (bool, error)

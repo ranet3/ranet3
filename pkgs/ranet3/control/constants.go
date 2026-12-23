@@ -45,6 +45,8 @@ const (
 	VerbTimeout = requestTimeout + writeTimeout + time.Second
 	// RekeyWait lets a slow rekey finish in the background instead of holding the answer for every retransmission.
 	RekeyWait = 5 * time.Second
+	// ExitWait is how long a command that changes the exit may take from when it is asked.
+	ExitWait = 5 * time.Second
 	// PassWait bounds the wait for the first pass before dialing. A command's
 	// pass waits share one budget from the time of the request, including
 	// restoration. PassWait must stay below writeTimeout.
@@ -112,3 +114,56 @@ const (
 	// ReloadRefused records the final refusal even if restoration failed.
 	ReloadRefused = "refused"
 )
+
+// the kinds of an ExitChoice
+const (
+	// ExitKindOff is a node whose file writes no cap.exit
+	ExitKindOff = "off"
+	// ExitKindNone is direct egress, by exit clear or for want of a default
+	ExitKindNone = "none"
+	// ExitKindAuto is the exit the mesh selects
+	ExitKindAuto = "auto"
+	// ExitKindPath is an entry of cap.exit paths
+	ExitKindPath = "path"
+	// ExitKindList is the segments exit use --sids gave
+	ExitKindList = "list"
+	// ExitKindUnknown is a saved choice the node cannot read
+	ExitKindUnknown = "unknown"
+)
+
+const (
+	// ExitByChoice and ExitByDefault say whether the saved choice or cap.exit default names the requested exit
+	ExitByChoice  = "choice"
+	ExitByDefault = "default"
+	// ExitStoppedDown and ExitStoppedDisabled say why no pass of the reconciler takes the requested exit
+	ExitStoppedDown     = "down"
+	ExitStoppedDisabled = "disabled"
+	// ExitApplied is an exit change whose exit and kill switch the reconciler has verified
+	ExitApplied = "applied"
+	// ExitSaved is one that a node off the mesh or with its reconciler disabled takes once it runs again
+	ExitSaved = "saved"
+	// ExitWaits is one that the reconciler had not verified when the command's wait ended
+	ExitWaits = "pending"
+	// ExitReplaced is one whose choice a later command or reload replaced, ended or holds
+	ExitReplaced = "replaced"
+)
+
+// where the host's internet traffic goes
+const (
+	ExitTrafficExit    = "exit"
+	ExitTrafficRefused = "refused"
+	ExitTrafficUplink  = "uplink"
+)
+
+// The kill switch that stands, with nothing or with an exit to pass, the one
+// that is asked for and does not stand, and the one that is gone, as
+// [ExitStatus.Switch] names them
+const (
+	switchHolding    = "holding"
+	switchPassing    = "passing"
+	switchNotHolding = "not holding"
+	switchDeleted    = "deleted"
+)
+
+// leadTUN is the word of [ExitLeads] for a family whose traffic gets to the tun
+const leadTUN = "into the tun"

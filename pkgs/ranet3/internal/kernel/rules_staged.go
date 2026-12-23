@@ -318,8 +318,8 @@ func (r *Reconciler) noteDeleted(listed []Rule) {
 	r.warnedDeleted.end()
 }
 
-// refuses reports whether the configured mode refuses where its exit does not answer, fallback = "none", written or unwritten in
-// mode 3, which a pass reads whether or not it can judge the mode
+// refuses uses the mode in force even when a pass cannot list the tun's
+// addresses. An omitted fallback means "none" in every mode.
 func (r *Reconciler) refuses() bool {
 	mode := r.table.Mode()
 	return mode != nil && mode.Refuses()
@@ -468,17 +468,14 @@ func inStep(ruleSet []Rule, at startStep, refusing bool) []Rule {
 // applyRulesDown brings the rules to ruleSet in a view that holds a down rule. Where this reconciler's release committed since its
 // last stop, or the view holds the whole set, the node runs and a down rule left is a delete still owed: the pass brings the set
 // whole and deletes the down rules again (owe). Otherwise it stages (stage) and releases where it can (releaseRules).
-func (r *Reconciler) applyRulesDown(v *ruleView, ruleSet []Rule) {
+func (r *Reconciler) applyRulesDown(v *ruleView, ruleSet []Rule) bool {
 	refusing := r.refuses()
 	whole := !slices.ContainsFunc(ruleSet, func(rule Rule) bool { return !v.has(rule) })
 	if r.released || whole {
 		r.released = true
-		r.owe(v, ruleSet, refusing)
-		return
+		return r.owe(v, ruleSet, refusing)
 	}
-	if r.stage(v, ruleSet, refusing) {
-		r.releaseRules(v, ruleSet, refusing)
-	}
+	return r.stage(v, ruleSet, refusing) && r.releaseRules(v, ruleSet, refusing)
 }
 
 // converge deletes every rule of the view ruleSet does not hold but the down rules and adds what ruleSet holds that the view lacks
@@ -492,26 +489,29 @@ func (r *Reconciler) converge(v *ruleView, ruleSet []Rule) {
 // owe brings a running node's rules to ruleSet beside the down rules left: what ruleSet does not hold out, the rules a start
 // brings in before its commit point in, the down rules out (dropDownSet), and the rest of ruleSet in, in the release's order. Each
 // write that fails stays owed and the next pass writes it again, and nothing of the running set is taken down.
-func (r *Reconciler) owe(v *ruleView, ruleSet []Rule, refusing bool) {
+func (r *Reconciler) owe(v *ruleView, ruleSet []Rule, refusing bool) bool {
 	v.prune(func(rule Rule) bool { return slices.Contains(ruleSet, rule) })
 	for _, rule := range ruleSet {
 		if stepOf(rule.Priority, refusing) != stepLate {
 			v.add(rule)
 		}
 	}
-	r.dropDownSet(v)
+	complete := r.dropDownSet(v)
 	for _, rule := range inStep(ruleSet, stepLate, refusing) {
 		v.add(rule)
 	}
+	return complete
 }
 
 // dropDownSet deletes the down rules of the view, in each family the refusals and then the lookups of main, keeping a lookup whose
 // refusal's delete failed, so the refusal never stands alone where it would refuse the marked packet 5400 sends past the mesh
-func (r *Reconciler) dropDownSet(v *ruleView) {
+func (r *Reconciler) dropDownSet(v *ruleView) bool {
+	complete := true
 	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
 		var refused []schema.Prefix
 		for _, rule := range v.down(family) {
 			if rule.Priority == priorityDownMain && slices.Contains(refused, rule.To) {
+				complete = false
 				continue
 			}
 			if !v.del(rule) && rule.Priority == priorityDownRefused {
@@ -519,6 +519,7 @@ func (r *Reconciler) dropDownSet(v *ruleView) {
 			}
 		}
 	}
+	return complete
 }
 
 // stage writes, from a view holding a down rule, what stands beside the down set until the release: first the pairs as rePair
@@ -590,7 +591,7 @@ func (r *Reconciler) stage(v *ruleView, ruleSet []Rule, refusing bool) bool {
 // alone and the pass is retried. A rule whose take-back fails too stays beside the down set, owed in the status until a pass
 // deletes it, the next pass first (enterRules). After the commit point nothing is taken back: a down rule's delete or an add that
 // fails is owed, in the status, and every pass writes it again while the running rules stay (owe).
-func (r *Reconciler) releaseRules(v *ruleView, ruleSet []Rule, refusing bool) {
+func (r *Reconciler) releaseRules(v *ruleView, ruleSet []Rule, refusing bool) bool {
 	var put []Rule
 	for _, rule := range inStep(ruleSet, stepFirst, refusing) {
 		if v.has(rule) {
@@ -598,7 +599,7 @@ func (r *Reconciler) releaseRules(v *ruleView, ruleSet []Rule, refusing bool) {
 		}
 		if !v.add(rule) {
 			r.takeBack(v, put)
-			return
+			return false
 		}
 		put = append(put, rule)
 	}
@@ -610,20 +611,28 @@ func (r *Reconciler) releaseRules(v *ruleView, ruleSet []Rule, refusing bool) {
 		v.failed = true
 		r.takeBack(v, put)
 		v.reread()
-		return
+		return false
 	}
 	v.rules = reread
 	if missing := slices.DeleteFunc(slices.Clone(ruleSet), func(rule Rule) bool { return stepOf(rule.Priority, refusing) == stepLate || v.has(rule) }); len(missing) > 0 {
 		v.errs = append(v.errs, fmt.Errorf("the rules reread after the release's adds lack %s", ruleNames(missing)))
 		v.failed = true
 		r.takeBack(v, put)
-		return
+		return false
 	}
 	r.released = true
-	r.dropDownSet(v)
+	complete := r.dropDownSet(v)
 	for _, rule := range inStep(ruleSet, stepLate, refusing) {
 		v.add(rule)
 	}
+	if complete && len(v.errs) == 0 {
+		for _, rule := range v.rules {
+			if !slices.Contains(ruleSet, rule) {
+				return false
+			}
+		}
+	}
+	return complete
 }
 
 // takeBack deletes put, the rules a failed release added, in the reverse order. One whose delete fails stays beside the down set,

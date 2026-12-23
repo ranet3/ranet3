@@ -38,7 +38,7 @@ func overlayKeys(overlay []schema.Prefix) []netip.Prefix {
 // (halvesInside). A hold keyer writes apart from the tun is no route of the
 // tun's to cut and goes in beside the pieces, and the routes the cut and the
 // splits leave give way to it (givesWay).
-func cutAround(routes []Route, keys, rejected []netip.Prefix, keyer holdKeyer, scoped func(Route) bool, hosts hostTable, cut func([]Route) ([]Route, []Hole)) ([]Route, []Hole) {
+func cutAround(routes []Route, keys, rejected []netip.Prefix, keyer holdKeyer, scoped func(Route) bool, hosts hostTable, cut func([]Route) ([]Route, []Hole), displaced func(Route)) ([]Route, []Hole) {
 	var tun, held []Route
 	for _, r := range routes {
 		if keyer != nil && keyer.heldApart(r) {
@@ -47,9 +47,9 @@ func cutAround(routes []Route, keys, rejected []netip.Prefix, keyer holdKeyer, s
 			tun = append(tun, r)
 		}
 	}
-	whole := halvesInside(splitAtKeys(tun, keys, scoped), rejected, scoped, hosts)
+	whole := halvesInside(splitAtKeys(tun, keys, scoped, displaced), rejected, scoped, hosts, displaced)
 	pieces, holes := cut(whole)
-	return append(givesWay(splitAtKeys(pieces, keys, scoped), tun, held, scoped), held...), holes
+	return append(givesWay(splitAtKeys(pieces, keys, scoped, displaced), tun, held, scoped), held...), holes
 }
 
 // givesWay is routes but each unscoped one that lies at or inside a hold of
@@ -90,7 +90,7 @@ func givesWay(routes, tun, held []Route, scoped func(Route) bool) []Route {
 // its own key, the halves of a route at the key among them. A key a route of
 // hosts as long as that route or longer holds gets no halves, since that route
 // of the host's answers ahead of it there.
-func halvesInside(routes []Route, keys []netip.Prefix, scoped func(Route) bool, hosts hostTable) []Route {
+func halvesInside(routes []Route, keys []netip.Prefix, scoped func(Route) bool, hosts hostTable, displaced func(Route)) []Route {
 	key := func(r Route) routeKey { return routeKey{destination: r.Destination, scoped: scoped(r)} }
 	taken := make(map[routeKey]bool, len(routes))
 	for _, r := range routes {
@@ -114,9 +114,12 @@ func halvesInside(routes []Route, keys []netip.Prefix, scoped func(Route) bool, 
 		for _, half := range halves(at) {
 			piece := holder
 			piece.Destination = half
-			if !taken[key(piece)] {
-				taken[key(piece)] = true
+			k := key(piece)
+			if !taken[k] {
+				taken[k] = true
 				out = append(out, piece)
+			} else if k.scoped && displaced != nil {
+				displaced(piece)
 			}
 		}
 	}
@@ -134,7 +137,7 @@ func halvesInside(routes []Route, keys []netip.Prefix, scoped func(Route) bool, 
 // apart as a host route with no mask. A half gives way to a route at its own
 // key, and one key's halves go in once. desired holds no hold the platform
 // writes apart, the route at its key the halves make room for.
-func splitAtKeys(desired []Route, keys []netip.Prefix, scoped func(Route) bool) []Route {
+func splitAtKeys(desired []Route, keys []netip.Prefix, scoped func(Route) bool, displaced func(Route)) []Route {
 	at := func(r Route) bool { return !scoped(r) && slices.Contains(keys, r.Destination) }
 	if !slices.ContainsFunc(desired, at) {
 		return desired
@@ -163,10 +166,14 @@ func splitAtKeys(desired []Route, keys []netip.Prefix, scoped func(Route) bool) 
 		for _, half := range pieces {
 			piece := r
 			piece.Destination = half
-			if taken[key(piece)] {
+			k := key(piece)
+			if taken[k] {
+				if k.scoped && displaced != nil {
+					displaced(piece)
+				}
 				continue
 			}
-			taken[key(piece)] = true
+			taken[k] = true
 			out = append(out, piece)
 		}
 	}

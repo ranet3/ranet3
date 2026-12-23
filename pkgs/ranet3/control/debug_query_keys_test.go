@@ -67,6 +67,7 @@ func TestDebugPeerQueryRefusesRepeatedAndUnknownKeys(t *testing.T) {
 func TestDebugReadsWithoutQueriesRefuseUnexpectedKeys(t *testing.T) {
 	for path, source := range map[string]Source{
 		PathDebugEgress:   egressSource{},
+		PathDebugExit:     exitSource{},
 		PathDebugNetmon:   &netmonSource{},
 		PathDebugRules:    &rulesSource{},
 		PathDebugRuntime:  plainRuntime{},

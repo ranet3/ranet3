@@ -17,6 +17,12 @@ const discoveryEventInterval = 10 * time.Second
 // discoveryBindRetryInterval schedules the next attempt after a failed bind.
 const discoveryBindRetryInterval = 10 * time.Second
 
+// drainPatience is how long a drain of the tun lasts before the log and the
+// status tell of it, and how often they look for another reason after that. It
+// ends in far less unless the link's qdisc never runs empty or the sealing
+// workers hold up a reader.
+const drainPatience = time.Second
+
 // seenWait allows for an ordinary retry if selection and handoff leave enough time.
 const seenWait = 3 * time.Second
 
@@ -82,6 +88,13 @@ const (
 	// stateDirMode is the state directory's mode where the daemon makes it, which keeps it to the daemon's own user, as each file in it is
 	stateDirMode      = 0o700
 	trustConflictName = "trust.conflict"
+)
+
+// how the last write or removal of the saved exit choice ended where a crash can undo it
+const (
+	notRemoved        = "not removed"
+	durabilityUnknown = "removed, durability unknown"
+	savedUnknown      = "saved, durability unknown"
 )
 
 // signerNotListed is the status of a held snapshot whose signer neither auth.authority nor the compromised keys name, which

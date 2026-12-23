@@ -18,7 +18,7 @@ import (
 
 // This file is the runtime's side of the control socket's write path: the
 // verbs of control.Sink and the operational state they own, down and up
-// apart, which updown.go holds.
+// apart, which updown.go holds, and the exit verbs, which exit_verb.go holds.
 //
 // None of them touches the configuration, which keeps its two entry points,
 // the file and SIGHUP. What they act on is whether a subsystem the file
@@ -156,10 +156,12 @@ func (c *Client) subsystemRuns(name control.Subsystem) error {
 			return errors.New("control: this node reconciles no routes, so there is nothing to stop: it writes no cap.table block and its routes are configured outside it")
 		}
 	case control.SubsystemSteering:
-		// steering is cap.segment steer's entries alone, and cap.exit via's path outlasts their stop
 		if steering := c.Mesh.Steering(); len(steering.Entries()) == 0 {
 			if steering.Default() != nil {
-				return errors.New("control: this node configures no cap.segment steer policy, so there is nothing to stop: steering leaves cap.exit via's path, which removing via turns off")
+				return errors.New("control: this node has no cap.segment steer policy to stop, and the exit path stays in place")
+			}
+			if steering.RefusesDefault() {
+				return errors.New("control: this node has no cap.segment steer policy to stop, and the default exit refusal stays in place")
 			}
 			return errors.New("control: this node steers nothing, so there is nothing to stop: cap.segment configures no steer policy")
 		}
@@ -180,9 +182,7 @@ func (c *Client) applySubsystem(wait context.Context, name control.Subsystem, on
 		if !on && r.DropHold != nil {
 			r.DropHold()
 		}
-		if set := r.Enable; set != nil {
-			return set(wait, on)
-		}
+		return c.enableReconciler(wait, on)
 	case control.SubsystemSteering:
 		c.Mesh.SetSteeringEnabled(on)
 	}
@@ -361,6 +361,15 @@ func (c *Client) Reload(ctx context.Context) (result control.Result, err error) 
 	} else if err != nil {
 		return control.Result{}, err
 	}
-	return control.Result{Acted: []string{*path},
-		Detail: "Re-read " + *path + " and the trust document it names"}, nil
+	return control.Result{Acted: []string{*path}, Detail: "Re-read " + *path + " and the trust document it names" + mtuDetail(c.waitingMTU())}, nil
+}
+
+func mtuDetail(waiting *control.MTUWaiting) string {
+	switch {
+	case waiting == nil:
+		return ""
+	case waiting.Error != "":
+		return fmt.Sprintf(". The tun keeps its smaller MTU, since the device refused %d and is asked again at the next pass: %s", waiting.MTU, waiting.Error)
+	}
+	return fmt.Sprintf(". The tun takes its MTU of %d once the reconciler has applied the table", waiting.MTU)
 }

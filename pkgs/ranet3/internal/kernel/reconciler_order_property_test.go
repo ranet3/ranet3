@@ -578,7 +578,7 @@ func TestReconcilerPassOrderConvergesWithoutTakingForeignObjects(t *testing.T) {
 			priorLanded := len(m.landed)
 			priorAttempts := len(m.attempts)
 			beforeDown := maps.Clone(m.rules)
-			err := r.reconcile()
+			_, err := r.reconcileTurn()
 			m.generation, m.sampled = source.generation, source.sampled
 			if err != nil {
 				m.retryPending, m.wakePending = true, true
@@ -661,7 +661,7 @@ func TestReconcilerPassOrderConvergesWithoutTakingForeignObjects(t *testing.T) {
 			}
 			attempted := len(m.attempts)
 			landed := len(m.landed)
-			if err := r.reconcile(); err != nil {
+			if _, err := r.reconcileTurn(); err != nil {
 				ht.Fatalf("terminal clean pass: %v, trace %v", err, m.trace)
 			}
 			if len(m.landed) != landed {

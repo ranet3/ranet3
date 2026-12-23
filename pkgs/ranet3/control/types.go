@@ -30,14 +30,14 @@
 // The reads carry the mesh's topology and this node's counters and change
 // nothing at all. The writes in [Sink] stop and start a subsystem, drop the
 // sessions this node holds for one peer so its dialer opens them again,
-// replace a Child SA, re-read the configuration file, and take the node off
-// the mesh and put it back. None of them touches the configuration: the file
-// stays its only entry point. Down is the one verb whose state outlives the
-// process, as a flag in the daemon's state directory, because a node taken off
-// the mesh to be worked on has to stay off through the restarts and reboots
-// the work brings. The flag asks for nothing more than a file without peers,
-// link.listen, cap.table or cap.egress would, and none of the other verbs
-// holds state of its own past the process.
+// replace a Child SA, re-read the configuration file, take the node off the
+// mesh and put it back, and choose the exit this host's traffic leaves by.
+// None of them writes the configuration file. Two leave state that outlives
+// the process, each a file in the daemon's state directory. Down leaves a flag,
+// because a node taken off the mesh to be worked on has to stay off through
+// the restarts and reboots the work brings, and it asks for nothing more than
+// a file without peers, link.listen, cap.table or cap.egress would. The exit
+// verbs leave the choice, which outranks cap.exit default until it is ended.
 //
 // The socket's mode is the only check. Whoever can open the socket reads
 // every path and asks every verb, the paths under [PathDebug] included, so a
@@ -45,9 +45,10 @@
 // may use it" on the control socket page describes.
 //
 // Each verb acts on something the file already decides (cap.table,
-// cap.segment's steering, link.listen, the peers list, and the file itself),
-// and none adds what the file cannot express, such as a peer, a key or an
-// address. [Subsystem] is a closed set for the same reason.
+// cap.segment's steering, link.listen, the peers list, cap.exit, and the file
+// itself), and none adds a peer, a key or an address, with one exception:
+// UseExit takes segments the file does not name, on a node whose file writes
+// cap.exit. [Subsystem] is a closed set for the same reason.
 //
 // The two halves are told apart by method rather than by path. A read answers
 // GET and HEAD and nothing else, so a caller that reaches a write path with a
@@ -73,25 +74,27 @@ import (
 	"time"
 )
 
-// Paths the handler serves, named so the client and the server cannot drift.
-// The reads in the first group answer a GET and the verbs in the second a
-// POST. See the package doc for why the method rather than the prefix
-// separates them.
+// Control paths, named so the client and the server cannot drift.
+// The client uses GET for reads in the first group and POST for verbs in
+// the second. See the package doc for why the method separates them.
 const (
 	PathStatus    = "/v0/status"
 	PathNeighbors = "/v0/neighbors"
 	PathRoutes    = "/v0/routes"
 	PathSessions  = "/v0/sessions"
 	PathPeers     = "/v0/peers"
+	PathExit      = "/v0/exit"
 	PathMetrics   = "/v0/metrics"
 
-	PathDisable = "/v0/disable"
-	PathEnable  = "/v0/enable"
-	PathRedial  = "/v0/redial"
-	PathRekey   = "/v0/rekey"
-	PathReload  = "/v0/reload"
-	PathDown    = "/v0/down"
-	PathUp      = "/v0/up"
+	PathDisable   = "/v0/disable"
+	PathEnable    = "/v0/enable"
+	PathRedial    = "/v0/redial"
+	PathRekey     = "/v0/rekey"
+	PathReload    = "/v0/reload"
+	PathDown      = "/v0/down"
+	PathUp        = "/v0/up"
+	PathExitUse   = "/v0/exit/use"
+	PathExitClear = "/v0/exit/clear"
 )
 
 // Source is everything the control surface reads. The runtime implements it.
@@ -103,6 +106,9 @@ type Source interface {
 	Routes() []Route
 	Sessions() []Session
 	Peers() []Peer
+	// Exits reads the requested exit, the paths it can be chosen from and the
+	// defaults the mesh offers
+	Exits() ExitList
 	// Metrics writes the Prometheus text exposition format. It is served here
 	// as well as on the metrics listener, so a node can be scraped by hand
 	// without an operator having to bind a port to do it, and it is written
@@ -148,7 +154,7 @@ func SubsystemNames() []string {
 	return out
 }
 
-// Request is the body of a write. One shape serves every verb, and each verb
+// Request is the body for all verbs except UseExit. Each verb that uses it
 // reads the fields it needs and ignores the others. A member no field names is
 // refused. An empty body decodes as the zero value.
 type Request struct {
@@ -165,8 +171,15 @@ type Result struct {
 	Acted []string `json:"acted,omitempty"`
 	// Missed names what the verb asked of and did not reach, each with why
 	// the subcommand exits 1 on a result with any
-	Missed []Missed `json:"missed,omitempty"`
-	Detail string   `json:"detail"`
+	Missed []Missed    `json:"missed,omitempty"`
+	Detail string      `json:"detail"`
+	Exit   *ExitResult `json:"exit,omitempty"`
+}
+
+// ExitResult separates the state of an exit change from the durability of its record.
+type ExitResult struct {
+	State  string `json:"state"`
+	Record string `json:"record"`
 }
 
 // Missed is one entry a verb asked of that did not do what it asked, and why
@@ -215,6 +228,13 @@ type Sink interface {
 	// Up removes the flag and puts the node back on the mesh as a start would
 	// a subsystem somebody disabled stays disabled
 	Up(ctx context.Context) (Result, error)
+	// UseExit saves an exit and moves the node to it, waiting ExitWait at most
+	// from when it is asked. choice is nil for the file's default, and else of
+	// the kind path with a name, auto, or list with segments. It has been checked
+	// as written, not against the node's file.
+	UseExit(ctx context.Context, choice *ExitChoice) (Result, error)
+	// ClearExit does the same for direct egress
+	ClearExit(ctx context.Context) (Result, error)
 }
 
 // Duration is a time.Duration that reads as "4s" in JSON rather than as a
@@ -253,12 +273,16 @@ type Status struct {
 	Node string `json:"node"`
 	Port uint16 `json:"port"`
 	// Endpoints is this node's own local endpoints, "<serial>/<family>".
-	Endpoints []string  `json:"endpoints"`
-	TUN       string    `json:"tun"`
-	MTU       int       `json:"mtu"`
-	Queues    int       `json:"queues"`
-	StartedAt time.Time `json:"started_at"`
-	Uptime    Duration  `json:"uptime"`
+	Endpoints []string `json:"endpoints"`
+	TUN       string   `json:"tun"`
+	MTU       int      `json:"mtu"`
+	// MTUWaiting is the larger MTU the requested exit allows, absent where the
+	// tun runs it. It waits for the exit, and once its Error is set for the
+	// device alone.
+	MTUWaiting *MTUWaiting `json:"mtu_waiting,omitempty"`
+	Queues     int         `json:"queues"`
+	StartedAt  time.Time   `json:"started_at"`
+	Uptime     Duration    `json:"uptime"`
 	// Initiator is whether this node has a peer to dial, from dial.to or dial.all
 	Initiator bool `json:"initiator"`
 	// Responder, FullMesh and NoTransit are the settings that decide, with
@@ -274,6 +298,7 @@ type Status struct {
 	ForwardsIPv6 *bool        `json:"forwards_ipv6"`
 	Trust        *TrustStatus `json:"trust"`
 	Kernel       KernelStatus `json:"kernel"`
+	Exit         ExitStatus   `json:"exit"`
 	Egress       EgressStatus `json:"egress"`
 	// Border is absent on a node that runs no antispoof filter and writes no overlay
 	Border *BorderStatus `json:"antispoof,omitempty"`
@@ -289,9 +314,8 @@ type Status struct {
 	// segment its delivery and its allow list. It is absent on a
 	// node that configures no segment routing, which is most of them.
 	Segments []string `json:"segments,omitempty"`
-	// Steering is the cap.segment steer policies deciding which of this node's
-	// own packets go through a segment list, in the order they were written,
-	// cap.exit via's path not among them.
+	// Steering lists the cap.segment steer policies for this node's own
+	// packets in configuration order. It excludes the selected exit path.
 	Steering []string `json:"steering,omitempty"`
 	// SegmentCounters is always present, zeroes included. Omitting it while
 	// nothing had happened yet would read the same as a node with no segment
@@ -308,11 +332,12 @@ type Status struct {
 	Disabled []Subsystem `json:"disabled,omitempty"`
 	// Down is present while somebody has taken this node off the mesh
 	Down *Down `json:"down,omitempty"`
-	// Reload is the reload the daemon keeps a record of past its answer, absent where it keeps none. The next reload ends
-	// it as it starts, unless a reload has left the reconciler's table or the antispoof filter apart from the file the
-	// node serves. It then stays until the reconciler confirms a later reload's table, or within that reload's wait the
-	// previous table it hands back, and the filter's request behind that table, where it needs one, has read back, or
-	// until a later reload records a state of its own in its place.
+	// Reload is the reload the daemon keeps a record of past its answer, absent where it keeps none. A later reload ends
+	// it once the reconciler has its table, or as it is applied where it hands over none, unless a reload has left the
+	// reconciler's table or the antispoof filter apart from the file the node serves. It then stays until the reconciler
+	// confirms a later reload's table, or within that reload's wait the previous table it hands back, and the filter's
+	// request behind that table, where it needs one, has read back, or until a later reload records a state of its own in
+	// its place.
 	Reload *ReloadStatus `json:"reload,omitempty"`
 }
 
@@ -326,7 +351,7 @@ type ReloadStatus struct {
 	State string `json:"state"`
 	// At is when the reload ended. It is absent for pending and restoring.
 	At time.Time `json:"at,omitzero"`
-	// Error is why the reload was refused
+	// Error is why the reload was refused, or what failed behind one that applied
 	Error string `json:"error,omitempty"`
 }
 
@@ -349,7 +374,7 @@ type SegmentCounters struct {
 	// Steered counts this node's own packets a policy encapsulated, Unsteered
 	// the ones a policy claimed and could not, and Unrouted the ones it
 	// encapsulated toward a first segment the mesh had no route to, or,
-	// along cap.exit via's path, a first segment that has no route of its
+	// on the selected exit path, a first segment that has no route of its
 	// own. Both failures drop the packet, because a policy here selects an
 	// exit and the route it overrides puts the packet out of another node
 	// under a source that node does not announce.
@@ -372,7 +397,8 @@ type SegmentCounters struct {
 // TransitCounters counts the forwarding decision's outcomes since startup, those of the checks of a read off the tun, and an egress segment's drops of an inner packet to a multicast destination or the limited broadcast that its allow list let through, but a Not-ECT one that arrived under an outer CE
 // Forwarded counts the packets the decision handed to the next peer's send, and Delivered the ones written to the tun or handed to the exit,
 // and the reads off the tun written back into it to an address the tun holds
-// the fields from Expired to SessionMulticast count the packets a session delivered that were dropped, by reason, and Multicast to Looped the reads off the tun, which NoRoute, Held, Invalid and TooBig count as well
+// the fields from Expired to SessionMulticast count the packets a session delivered that were dropped, by reason, and Multicast to ExitDeclined the reads off the tun, which NoRoute, Held, Invalid and TooBig count as well
+// ExitDeclined counts reads the active default declines, even when no answer is sent
 // Answered, Unanswered and Unsent count the ICMP errors about dropped packets and reads, about an egress segment's inner packets of a family not ready and about the packets the userspace exit answers itself
 // Answered counts the errors sent, and Unanswered the packets whose error finds no address of its family to come from
 // counted before the rules that keep an error from answering a packet and before the rate limits
@@ -398,6 +424,7 @@ type TransitCounters struct {
 	UnownedSource    uint64 `json:"unowned_source"`
 	Nested           uint64 `json:"nested"`
 	Looped           uint64 `json:"looped"`
+	ExitDeclined     uint64 `json:"exit_declined"`
 	Answered         uint64 `json:"answered"`
 	Unanswered       uint64 `json:"unanswered"`
 	Unsent           uint64 `json:"unsent"`
@@ -409,7 +436,7 @@ type TransitDropReason struct {
 	count        func(TransitCounters) uint64
 }
 
-// TransitDropReasons are the reasons a packet is dropped, in the order of TransitCounters' fields from Expired to Looped
+// TransitDropReasons are the reasons a packet is dropped, in the order of TransitCounters' fields from Expired to ExitDeclined
 var TransitDropReasons = [...]TransitDropReason{
 	{"expired", "expired", func(c TransitCounters) uint64 { return c.Expired }},
 	{"no_route", "no route", func(c TransitCounters) uint64 { return c.NoRoute }},
@@ -429,6 +456,7 @@ var TransitDropReasons = [...]TransitDropReason{
 	{"unowned_source", "unowned source", func(c TransitCounters) uint64 { return c.UnownedSource }},
 	{"nested", "nested", func(c TransitCounters) uint64 { return c.Nested }},
 	{"looped", "looped", func(c TransitCounters) uint64 { return c.Looped }},
+	{"exit_declined", "exit declined", func(c TransitCounters) uint64 { return c.ExitDeclined }},
 }
 
 // Drops are TransitDropReasons with their counts in c
@@ -500,11 +528,15 @@ type KernelStatus struct {
 	Taken []KernelTaken `json:"taken,omitempty"`
 	// Exit is cap.exit's mode as the last pass ran it, absent in mode off
 	Exit *KernelExit `json:"exit,omitempty"`
-	// ExitPath is cap.exit via's path as the last pass judged it, absent
-	// outside mode 3
+	// ExitPath reports how the last pass judged the selected exit path.
+	// It is absent when no path was selected.
 	ExitPath *KernelExitPath `json:"exit_path,omitempty"`
 	Sourced  *KernelSourced  `json:"sourced,omitempty"`
-	Err      string          `json:"err,omitempty"`
+	// SwitchWaiting is why a changed cap.table is not in force yet while
+	// rejects of its kill switch already refuse this host's unbound traffic,
+	// on macOS alone. It is absent where none do.
+	SwitchWaiting string `json:"switch_waiting,omitempty"`
+	Err           string `json:"err,omitempty"`
 }
 
 // KernelSourced is the last committed readback of the named destination policy.
@@ -607,21 +639,24 @@ type KernelSkip struct {
 	Reason string `json:"reason"`
 }
 
-// KernelExitPath is cap.exit via's path: the SIDs in the order a packet visits
-// them, the outer source, whether every SID resolves to a peer through its own
-// /128, or for a SID after the first to this node, and the families whose
-// steered default the last pass left installed
+// KernelExitPath describes the selected exit path. The SIDs appear in
+// packet order. Source is the outer source address. Installed lists the
+// families with a steered default in place after the last pass.
 type KernelExitPath struct {
-	Via    []string `json:"via"`
+	SIDs   []string `json:"sids"`
 	Source string   `json:"source"`
 	// State is up while every SID resolves to a peer through its own /128, or
 	// for a SID after the first to this node, and down with the first SID that
-	// does not and how the mesh's table answered it
+	// does not and how the mesh's table answered it. It is waiting while they
+	// resolve and the tun does not steer to the path yet, and Verdict is then
+	// what the change waits for, where that asks for this path and a pass has
+	// said it
 	State     string   `json:"state"`
 	Down      string   `json:"down,omitempty"`
 	Verdict   string   `json:"verdict,omitempty"`
 	Installed []string `json:"installed,omitempty"`
-	// Steered and Unrouted are the path's part of segment_counters' totals
+	// Steered and Unrouted are the path's part of segment_counters' totals since
+	// the tun last took another path, zero while it steers to another one
 	Steered  uint64 `json:"steered"`
 	Unrouted uint64 `json:"unrouted"`
 }

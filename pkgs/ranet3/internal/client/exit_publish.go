@@ -1,0 +1,259 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+package client
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"ranet3.com/pkgs/ranet3/internal/config"
+	"ranet3.com/pkgs/ranet3/srv6"
+)
+
+// tunGrowth is the tun MTU the requested exit allows while the device still
+// runs a smaller one.
+type tunGrowth struct {
+	mtu     int
+	refusal string // the device's last refusal, empty before the first try
+}
+
+func waitingGrowth(plan tunPlan) *tunGrowth {
+	if plan.to == plan.final {
+		return nil
+	}
+	return &tunGrowth{mtu: plan.final}
+}
+
+// exitWaiting is why the tun does not follow the exit of change yet.
+type exitWaiting struct {
+	change uint64
+	cause  string
+	// drain says that the kernel has the change in and the tun is still drained
+	drain bool
+}
+
+// switchUnstood opens each cause that is the kill switch, and tableLost each
+// that is a refused reload (Client.noteLost).
+const (
+	switchUnstood = "the kill switch does not stand: "
+	tableLost     = "the refused reload of "
+)
+
+// exitReported reports whether a reconciler has to say what it did with cfg's
+// table before the tun can follow it. A stopped one has to as well, since it
+// withdraws the table before in its own time. The caller holds reloadMu.
+func (c *Client) exitReported(cfg *config.Config) bool {
+	return cfg.Cap.Table != nil && c.reconcilerNow().Table != nil
+}
+
+// publishExit installs the steering c.requested still owes, then the tun MTU
+// it allows. Only a report that settles that exact change lets a node with a
+// reconciler publish, or one of a stop that took everything out behind it. The
+// caller holds reloadMu, and a reload still pending is its own.
+func (c *Client) publishExit(read exitRead) {
+	if read.settles {
+		c.handedAgain()
+	}
+	if c.awaitsNone() && (read.emptied || !read.report.Outdated && read.report.InPlace(read.change, false)) {
+		c.exitLeft = false
+		defer c.noteExit()
+	}
+	if !c.steeringPending {
+		c.settled = read.settles
+		c.noteTableWaiting(read, c.noteLost(read))
+		return
+	}
+	if c.stopBegun.Load() || c.ctx.Err() != nil {
+		c.endDrain()
+		return
+	}
+	cfg := c.config()
+	if c.exitReported(cfg) && !read.settles && !read.emptied {
+		c.settled = false
+		c.endDrain()
+		if c.owesGrowth() {
+			c.noteTableWaiting(read, c.noteLost(read))
+		} else {
+			c.noteExitWaiting(read)
+		}
+		return
+	}
+	if c.awaitDrain(read.change) {
+		return
+	}
+	// A stop and a start have the tun take the same request again.
+	waited := c.exitWaits.Swap(nil) != nil
+	tell := c.noted != read.change || waited && !c.requested.off()
+	c.noted, c.refollows = read.change, false
+
+	defer c.noteExit()
+	steering := c.requested.steering
+	moved := !sameSteeringDefault(c.Mesh.Steering(), steering)
+	if moved {
+		// The committed MTU fits both tables, so a refused growth cannot keep the old exit.
+		c.steer(steering)
+	}
+	c.settled, c.carries = read.settles, ""
+	c.led = c.led && !c.requested.unasked()
+	if growth := c.tunWaits.Load(); growth != nil {
+		if err := c.growTUN(growth.mtu, steering); err != nil {
+			if refusal := err.Error(); refusal != growth.refusal {
+				c.tunWaits.Store(&tunGrowth{mtu: growth.mtu, refusal: refusal})
+				slog.Warn("the tun keeps its smaller mtu, retrying at the next pass", "mtu", c.tunBudget, "waiting", growth.mtu, "err", err)
+				c.notePublished(slog.Int("waiting", growth.mtu), slog.String("err", refusal))
+			}
+			return
+		}
+		c.tunBudget, moved, tell = growth.mtu, true, true
+		c.tunWaits.Store(nil)
+	}
+	c.steeringPending = false
+	if moved && tell {
+		slog.Info(fmt.Sprintf("the tun follows the requested exit at mtu %d", c.tunBudget))
+		c.notePublished()
+	}
+}
+
+// awaitsNone reports that nothing asks for an exit and that the kernel can still
+// hold something of one, which a report behind the one that settled the request
+// can be the first to have found gone. The caller holds reloadMu.
+func (c *Client) awaitsNone() bool { return c.exitLeft && c.requested.unasked() }
+
+// owesGrowth reports that the tun follows the request and lacks its larger MTU
+// alone. The caller holds reloadMu.
+func (c *Client) owesGrowth() bool {
+	return c.tunWaits.Load() != nil && !c.refollows && c.noted == c.requested.change() && sameSteeringDefault(c.Mesh.Steering(), c.requested.steering)
+}
+
+// noteExitWaiting logs each cause that keeps the tun from the requested exit
+// once, and keeps it for the status. A request without cap.exit waits for no
+// exit, so the log then tells of its cap.table. The caller holds reloadMu.
+func (c *Client) noteExitWaiting(read exitRead) {
+	next, off := exitWaiting{change: read.change, cause: c.noteLost(read)}, c.requested.off()
+	if off {
+		c.noteTableWaiting(read, next.cause)
+	} else if next.cause == "" {
+		next.cause = exitCause(read, c.requested.switched())
+	}
+	if next.cause == "" {
+		c.exitWaits.Store(nil)
+		return
+	}
+	if last := c.exitWaits.Swap(&next); !off && (last == nil || *last != next) {
+		slog.Warn("the tun waits for the reconciler to apply the exit asked for", "waiting", next.cause)
+	}
+}
+
+// noteTableWaiting logs once why the reconciler is not done with the change of
+// read where the request is without cap.exit. lost is noteLost's answer on read.
+// The caller holds reloadMu.
+func (c *Client) noteTableWaiting(read exitRead, lost string) {
+	next := exitWaiting{change: read.change, cause: cmp.Or(lost, unloggedCause(read))}
+	if next.cause == "" || !c.requested.off() || c.tableNoted == next {
+		return
+	}
+	c.tableNoted = next
+	slog.Warn("the reconciler is not done with the cap.table asked for", "waiting", next.cause)
+}
+
+// unloggedCause names the step of the change read asks for that the last turn
+// left undone where it failed at no route and no rule.
+func unloggedCause(read exitRead) string {
+	report := read.report
+	if report.Outdated || report.Stopped || report.Change != read.change || report.RouteError != "" || report.RuleError != "" {
+		return ""
+	}
+	return cmp.Or(report.RoutePending, report.Left)
+}
+
+// exitCause names what the last turn left undone of the change read asks for,
+// empty where no turn has judged that change. switched says that the change
+// needs the kill switch.
+func exitCause(read exitRead, switched bool) string {
+	report := read.report
+	if report.Outdated {
+		return ""
+	}
+	if read.change != 0 && report.Blocked == read.change {
+		return report.AdoptionError
+	}
+	if report.Stopped {
+		return report.OtherError
+	}
+	if report.Change != read.change {
+		return ""
+	}
+	cause := ""
+	if switched && report.SwitchError != "" {
+		// The pass can have left its routes alone for that.
+		cause = switchUnstood + report.SwitchError
+	}
+	cause = cmp.Or(cause, report.RouteError, report.RoutePending, report.RuleError)
+	if cause == "" && switched && report.Judged && !report.Stands() {
+		cause = switchUnstood + cmp.Or(report.OtherError, "no pass has read it back")
+	}
+	if !report.Judged {
+		cause = cmp.Or(cause, report.OtherError, report.SwitchError, report.AdoptionError)
+	}
+	if !report.RoutesJudged || !report.RulesJudged {
+		cause = cmp.Or(cause, report.OtherError)
+	}
+	return cmp.Or(cause, report.Left, "the last pass did not settle every route and rule")
+}
+
+func (c *Client) notePublished(attrs ...slog.Attr) {
+	c.events.Emit("exit.published", "", append([]slog.Attr{
+		slog.String("state", c.requested.resolution.State), slog.Int("mtu", c.tunBudget),
+	}, attrs...)...)
+}
+
+// growTUN puts the committed MTU back where the device moved and still
+// refused, since the next reload plans from it.
+func (c *Client) growTUN(mtu int, steering *srv6.SteerTable) error {
+	before := c.Mesh.MTU()
+	err := c.Mesh.SetMTU(mtu, steering)
+	if err == nil {
+		return nil
+	}
+	if now := c.Mesh.MTU(); before != 0 && now != 0 && now != before {
+		if backErr := c.restoreDeviceMTU(deviceBefore{steering: steering, mtu: c.tunBudget}); backErr != nil {
+			return fmt.Errorf("%w, and the mtu of %d did not come back: %w", err, c.tunBudget, backErr)
+		}
+	}
+	return err
+}
+
+// followExit finishes each publication a reload left waiting for the
+// reconciler, and notes when nothing of an exit is left, until ctx ends.
+func (c *Client) followExit(ctx context.Context) {
+	for {
+		c.reloadMu.Lock()
+		read := c.readExit()
+		var drained <-chan struct{}
+		var late <-chan time.Time
+		// A pending reload planned its own move from the committed MTU.
+		if c.pending == nil {
+			c.publishExit(read)
+			drained, late = c.drain.signals()
+		}
+		// Without cap.exit the tun waits for no table, and the log tells of one until it is in.
+		noted := read.settles || !c.requested.off()
+		if noted && !c.steeringPending && !c.awaitsNone() && c.overtaken == nil {
+			// Only a new request can owe from here, and a stop that finds the lock taken hurries the sessions.
+			read.changed = nil
+		}
+		c.reloadMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-read.replaced:
+		case <-read.changed:
+		case <-drained:
+		case <-late:
+		}
+	}
+}

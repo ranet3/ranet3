@@ -183,7 +183,17 @@ func tryLoopbackMesh(t *testing.T, bravoMesh *netstack.Mesh, keyed bool) (_, _ *
 		if err != nil || !loaded.Applies {
 			t.Fatalf("%s: signed initial trust: %+v, %v", node.name, loaded, err)
 		}
-		client, err := newClient(node.cfg, testSigner(keys[i]), loaded.Index, meshes[i], nil, node.events)
+		requested, _, err := prepareStartup(node.cfg, "")
+		if err != nil {
+			if i == 0 {
+				meshes[0].Close()
+			}
+			for _, built := range nodes[:i] {
+				built.client.Close()
+			}
+			t.Fatalf("%s: prepare startup: %v", node.name, err)
+		}
+		client, err := newClient(node.cfg, requested, testSigner(keys[i]), loaded.Index, meshes[i], nil, node.events)
 		if err != nil {
 			for _, built := range nodes[:i] {
 				built.client.Close()

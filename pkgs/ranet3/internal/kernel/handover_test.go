@@ -17,7 +17,7 @@ import (
 
 // A missing answer cannot count as a refusal, even when the caller expects an error.
 func (r *Reconciler) setTable(t Table, overlay []schema.Prefix, announced []netip.Prefix) error {
-	answer, err := r.SetTable(t, overlay, announced)
+	answer, err := r.handTable(t, overlay, announced)
 	if err != nil || answer == nil {
 		return err
 	}
@@ -29,6 +29,23 @@ func (r *Reconciler) setTable(t Table, overlay []schema.Prefix, announced []neti
 		return err
 	case <-time.After(waitBudget):
 		panic("no cap.table answer within " + waitBudget.String())
+	}
+}
+
+// handTable is SetTable behind a deletion of the kill switch, which the client waits for too. The loop deletes past the record and the answer
+// of a pass, so a test that read either can hand the next table over in between.
+func (r *Reconciler) handTable(t Table, overlay []schema.Prefix, announced []netip.Prefix) (<-chan error, error) {
+	for {
+		answer, err := r.SetTable(t, overlay, announced)
+		if err == nil || err.Error() != finalAdmissionDeleting {
+			return answer, err
+		}
+		r.ending.Lock()
+		deleted := r.clearDone
+		r.ending.Unlock()
+		if deleted != nil {
+			<-deleted
+		}
 	}
 }
 

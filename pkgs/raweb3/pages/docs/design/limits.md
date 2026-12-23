@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-21
+updated: 2026-12-23
 order: 10
 ---
 
@@ -115,11 +115,11 @@ destination it was read with, before the steer puts its segment list on. It is
 dropped as `forged` wherever any read would be, and on Linux a steered packet
 whose source this node does not own is otherwise dropped, as `unowned_source`,
 only where a route counting as a default covers that destination. A steer toward
-a destination no route covers has no owned-source check there but under
-[`cap.exit.via`](../routing.md#mode-3-on-linux), where a read toward such a
-destination outside the overlay is dropped from a source this node does not own,
-as [transit](../routing.md#transit) gives. On every other platform a steered
-packet whose source this node does not own is dropped as
+a destination no route covers has no owned-source check there but in
+[mode 3](../routing.md#mode-3-on-linux), where a read toward such a destination
+outside the overlay is dropped from a source this node does not own, as
+[transit](../routing.md#transit) gives. On every other platform a steered packet
+whose source this node does not own is dropped as
 [the platforms](../antispoof.md#platforms) say.
 
 ## The antispoof filter
@@ -502,17 +502,23 @@ prefixes, the host's or a forwarded link's, follows the mesh at 5430 where row
 L11 gives, and
 [what forwarded traffic meets](../coexistence.md#what-forwarded-traffic-meets)
 says what source a forwarded link's packet carries.
-[Mode 3](../routing.md#mode-3-on-linux) is mode 2 family by family, with `via`
-in place of the mesh's choice: in such a family 5440 is absent, so a lookup ends
-as above, at 5450 under the switch, mode 3's default, and by main under
-`fallback = "uplink"`, and a socket bound to an address of this node's own on
-`lo` meets 5430 and the steered default and leaves by `via`'s exit.
-`status --long` names the family, and a usable overlay address on the tun, from
-`cap.table` or another writer, brings mode 2's rules back on the pass it
+[Mode 3](../routing.md#mode-3-on-linux) is mode 2 family by family, with the
+path in place of the mesh's choice: in such a family 5440 is absent, so a lookup
+ends as above, at 5450 under the switch and by main under `fallback = "uplink"`,
+and a socket bound to an address of this node's own on `lo` meets 5430 and the
+steered default and leaves by the path's exit. `status --long` names the family,
+and a usable overlay address on the tun, from `cap.table` or another writer,
+brings mode 2's rules back on the pass it
 [wakes](../routing.md#when-a-pass-runs). Another program's rule ahead of 5440,
 such as Tailscale's at 5270 while it uses an exit node, takes the host's traffic
 first, as [sharing a host](../coexistence.md#exit-mode-beside-other-programs)
 measures.
+
+Another program's default route in the mesh's table is unknown to
+`ranet3 status` and `ranet3 exit list`, since the reconciler lists its own
+routes alone. Under `fallback = "uplink"` such a route into the tun takes the
+host's traffic of its family while the exit carries nothing, and the tun refuses
+it, yet both name the uplink.
 
 On macOS exit mode is the routes of
 [the zero-free cover](../routing.md#the-zero-free-cover-on-macos). Under
@@ -520,7 +526,7 @@ On macOS exit mode is the routes of
 traffic toward one leaves by the host's own default: before the first session is
 live, after `cap.table.grace`, while the mesh's defaults are retracted, in mode
 3 while a segment of the path is down, and after `SIGKILL`, since the cover goes
-with the utun. Under `fallback = "none"` it meets the rejects of
+with the utun. Under the kill switch it meets the rejects of
 [the kill switch on macOS](#the-kill-switch-on-macos) instead, with the costs
 that section gives. A family the tun holds no overlay address of is left out of
 the mode, its routes scoped to the utun as in mode off, so its traffic stays on
@@ -546,13 +552,13 @@ the cover into the utun as the host's own does, and the tun read drops it, since
 its source is not this node's, so a host the Mac forwards for loses what it
 sends toward an exit. This build has no rule that picks a forwarded packet's
 route by the link it arrived on, and
-[refuses `forward`](../platforms.md#gaps-on-macos). At the start and at each
-reload, where `net.inet.ip.forwarding` or `net.inet6.ip6.forwarding` reads 1
-under `cap.exit`, the daemon warns
+[refuses `forward`](../platforms.md#gaps-on-macos). At the start, at each reload
+and at each `ranet3 exit use`, where `net.inet.ip.forwarding` or
+`net.inet6.ip6.forwarding` reads 1 under `cap.exit`, the daemon warns
 `config: this node forwards IPv4 under cap.exit, and on macOS a forwarded packet toward an exit in a family the mode covers follows the mode into the tun, which drops a source this node does not own`,
 naming each family it forwards, and records an `exit.forwarding` event for each,
 as [debugging](../development/debug.md#events) lists. Forwarding switched on
-later is read at the next reload.
+later is read at the next of these.
 
 [The kill switch on Linux](../routing.md#the-kill-switch-on-linux),
 `fallback = "none"`, whose section lists the lines that let that traffic leave
@@ -678,10 +684,10 @@ has [its own](#the-kill-switch-on-macos).
 - A source-specific announcement of this node's, D from S, gets no 5445, so the
   host's own unmarked lookup to D the mesh's table passes on fails at 5450.
 
-[Mode 3](../routing.md#mode-3-on-linux) takes `fallback = "none"` when
-`fallback` is unwritten, so the switch's costs above are mode 3's by default,
-and `fallback = "uplink"` written gives mode 2's leaks while the path is down.
-Three more limits are mode 3's own:
+An unwritten `fallback` is `"none"`, so the switch's costs above are the default
+in mode 2 and [mode 3](../routing.md#mode-3-on-linux) alike. In mode 3
+`fallback = "uplink"` leaks as in mode 2 while the path is down. Three more
+limits are mode 3's own:
 
 - Every packet of the host that only a default would carry is encapsulated at
   this node, so the Time Exceeded and Parameter Problem a waypoint sends to the
@@ -705,8 +711,8 @@ The rule about the unspecified address follows the macOS kernel's fallback of a
 scoped lookup, which
 [the zero-free cover](../routing.md#the-zero-free-cover-on-macos) describes. A
 route out of the tun as small as `0.0.0.0/24` would take that fallback away, so
-under `cap.exit` without `via`, in a family the mode covers, such a route goes
-in as the zero-free cover's members it contains, and one inside
+in [mode 2](../routing.md#choosing-the-exit), in a family the mode covers, such
+a route goes in as the zero-free cover's members it contains, and one inside
 [the hole](../routing.md#the-zero-free-cover-on-macos), which contains none, not
 at all.
 

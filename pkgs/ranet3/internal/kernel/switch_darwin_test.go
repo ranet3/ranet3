@@ -184,7 +184,7 @@ func newKillRig(t *testing.T, options killRigOptions) *killRig {
 
 func (rig *killRig) pass(t *testing.T, step string) {
 	t.Helper()
-	if err := rig.reconcile.reconcile(); err != nil {
+	if _, err := rig.reconcile.reconcileTurn(); err != nil {
 		t.Fatalf("%s: %v", step, err)
 	}
 }
@@ -238,19 +238,20 @@ func TestDarwinSwitchCrashHelper(t *testing.T) {
 	time.Sleep(killHelperLife)
 }
 
-// A reconciler with a live session puts each zero route in as the halves of
-// its members out of M, both families' rejects and the holds on lo0, and
-// reports the switch passing: an unbound lookup of each target ends at a half
-// on M and an unbound datagram comes out of M. An unbound send to an overlay address no
-// route announces is refused at its hold. A link whose connected network is
-// a prefix of the overlay carves it, so no hold goes in there and that link
-// carries the prefix's traffic. Another program's route inside a hold reads as
-// taken and fails the pass, and its removal ends it. With the session gone past the capture's
-// grace no half is left, every unbound send beyond the connected networks is
-// refused with ENETUNREACH and the switch reports holding. The stop removes
-// the rejects and the holds.
+// Omitted fallback must protect both families through session loss just as
+// explicit "none" does.
 func TestDarwinSwitchPassesThenHolds(t *testing.T) {
 	requireNetTest(t)
+	t.Run("none", func(t *testing.T) {
+		testDarwinSwitchPassesThenHolds(t, killRigOptions{fallback: FallbackNone})
+	})
+	t.Run("omitted", func(t *testing.T) {
+		testDarwinSwitchPassesThenHolds(t, killRigOptions{})
+	})
+}
+
+func testDarwinSwitchPassesThenHolds(t *testing.T, options killRigOptions) {
+	t.Helper()
 	killLeavesTheHost(t, slices.Concat(overlayKeys(killOverlay), rejectKeys)...)
 	loopback := interfaceIndex(t, Loopback)
 	carved, _ := createFeth(t)
@@ -269,7 +270,12 @@ func TestDarwinSwitchPassesThenHolds(t *testing.T) {
 		IPv4: NetworkFamily{Links: []Link{{Name: carved, Prefixes: killCarved[:1]}}},
 		IPv6: NetworkFamily{Links: []Link{{Name: carved, Prefixes: killCarved[1:]}}},
 	}
-	rig := newKillRig(t, killRigOptions{fallback: FallbackNone, live: 1, network: func() NetworkState { return network }})
+	options.live = 1
+	options.network = func() NetworkState { return network }
+	rig := newKillRig(t, options)
+	if !rig.reconcile.Table().writesFallback() {
+		t.Fatal("the active exit mode did not request the kill switch")
+	}
 	rig.pass(t, "the first pass")
 	waitHoleDAD(t, rig.name)
 	held, carvedKeys := overlayKeys(killOverlay[:2]), overlayKeys(killOverlay[2:])
@@ -342,7 +348,7 @@ func TestDarwinSwitchPassesThenHolds(t *testing.T) {
 			}
 			taking = append(taking, inside)
 		}
-		if err := rig.reconcile.reconcile(); err == nil {
+		if _, err := rig.reconcile.reconcileTurn(); err == nil {
 			t.Fatal("the pass with another program's routes inside the holds reported success, want its taken lookups to fail it")
 		}
 		for _, lookup := range rig.reconcile.Stats().Lookups {

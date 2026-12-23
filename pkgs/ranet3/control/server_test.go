@@ -51,6 +51,10 @@ func (fakeSource) Peers() []Peer {
 	return []Peer{{Path: "example/gateway@0", Peer: "example/gateway", Generated: true}}
 }
 
+func (fakeSource) Exits() ExitList {
+	return ExitList{Paths: []ExitPath{{Name: "west", SIDs: []netip.Addr{netip.MustParseAddr("2001:db8:b:106::2")}}}}
+}
+
 func (fakeSource) Metrics(w io.Writer) {
 	io.WriteString(w, "ranet3_sessions 1\n")
 }
@@ -66,6 +70,7 @@ func TestHandlerServesEveryReadAsJSON(t *testing.T) {
 		PathRoutes:    `"destination":"2001:db8::/32"`,
 		PathSessions:  `"path":"example/gateway:0@0"`,
 		PathPeers:     `"generated":true`,
+		PathExit:      `"paths":[{"name":"west","sids":["2001:db8:b:106::2"]}]`,
 	} {
 		t.Run(path, func(t *testing.T) {
 			response, err := http.Get(server.URL + path)
@@ -661,7 +666,7 @@ func TestVerbPanicIsLoggedAndClosesOnlyItsRequest(t *testing.T) {
 	verbs := make(chan struct{}, 1)
 	var once sync.Once
 	mux := http.NewServeMux()
-	registerVerb(mux, PathReload, sink, writeTimeout, verbs, func(ctx context.Context, s Sink, _ Request) (Result, error) {
+	registerVerb(mux, PathReload, sink, writeTimeout, verbs, decodeRequest, func(ctx context.Context, s Sink, _ Request) (Result, error) {
 		once.Do(func() { panic("a verb's panic") })
 		return s.Reload(ctx)
 	})

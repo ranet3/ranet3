@@ -148,7 +148,7 @@ func TestSourcedDeliveryProjectsGatewayOutsideOrdinaryTable(t *testing.T) {
 	r.src = mesh
 	r.table.ownAnnounced = []netip.Prefix{source}
 	p.retable(r.table)
-	if err := r.reconcile(); err != nil {
+	if _, err := r.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

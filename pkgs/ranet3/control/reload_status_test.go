@@ -28,6 +28,8 @@ func reloadFixtures() map[string]*ReloadStatus {
 		"refused": {Path: path, Since: reloadAsked, State: ReloadRefused, At: reloadEnded,
 			Error: "kernel: sourced reload failed and owned kernel state could not be restored:\r\nwrite the mirror: no buffer space available\n\nrestore routes:\rpermission denied"},
 		"applied": {Path: path, Since: reloadAsked, State: ReloadApplied, At: reloadEnded},
+		"applied-error": {Path: path, Since: reloadAsked, State: ReloadApplied, At: reloadEnded,
+			Error: "config: the reload is applied, but the saved exit choice did not end: exit choice not removed"},
 	}
 }
 
@@ -35,7 +37,7 @@ func TestStatusOfAReloadThatOutlastedItsWaitRendersAsTheGoldenFiles(t *testing.T
 	for name, reload := range reloadFixtures() {
 		t.Run(name, func(t *testing.T) {
 			status := Status{Version: "v0.1.0", Node: "example/gateway", Port: 13000, Endpoints: []string{"192.0.2.10:13000", "[2001:db8::10]:13000"},
-				TUN: "ranet3", MTU: 1400, Queues: 4, Reload: reload}
+				TUN: "ranet3", MTU: 1400, Queues: 4, Reload: reload, Exit: ExitStatus{Traffic: ExitTrafficUplink}}
 			var out, long strings.Builder
 			RenderStatus(&out, status)
 			golden(t, "status-reload-"+name+".txt", []byte(out.String()))

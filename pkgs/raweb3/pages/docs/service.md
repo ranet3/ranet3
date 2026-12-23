@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-12-22
+updated: 2026-12-23
 order: 40
 ---
 
@@ -166,9 +166,10 @@ first stop signal it reads asks for a clean shutdown. If it reads a second, it
 logs an error and exits 1 without waiting for the shutdown to finish.
 
 The running daemon marks the node as stopping before it asks the reconciler and
-the exit to stop. From then on the node refuses a reload, an `up` or a `redial`
-when it gets the lock. Shutdown can interrupt a pass wait but still has to take
-the lock. It can wait behind a `down` requested even after the signal.
+the exit to stop. From then on the node refuses a reload, an `up`, a `redial`,
+an `exit use` or an `exit clear` when it gets the lock. Shutdown can interrupt a
+pass wait but still has to take the lock. It can wait behind a `down` requested
+even after the signal.
 
 On a normal stop request, the daemon waits until it has recorded the final event
 and status of a [pending reload](reloading.md#a-pending-reload), including one
@@ -263,6 +264,8 @@ configured height. Unlike the Babel state, an unreadable trust store refuses a
 start without replacing its bytes.
 [Trust document and keys](trust.md#signed-documents-and-running-nodes) describes
 the selection, and [trust order](trust.md#order-and-refusals) the refusals.
+
+It holds `exit` where an [exit choice](routing.md#choosing-the-exit) is saved.
 
 It also holds `babel.json`, which keeps the node's Babel router id through
 restarts, crashes and reboots. A restarted node is then the speaker it was to

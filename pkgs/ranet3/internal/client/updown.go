@@ -185,10 +185,8 @@ func (c *Client) IsDown() bool { return c.downSince.Load() != nil }
 // c.runningMu is held
 func (c *Client) applyInstalledLocked(wait context.Context) error {
 	up := c.downSince.Load() == nil
-	if set := c.reconcilerNow().Enable; set != nil {
-		if err := set(wait, up && c.running[control.SubsystemReconciler]); err != nil {
-			return err
-		}
+	if err := c.enableReconciler(wait, up && c.running[control.SubsystemReconciler]); err != nil {
+		return err
 	}
 	if exit := c.exit.Load(); exit != nil {
 		(*exit).SetEnabled(up)

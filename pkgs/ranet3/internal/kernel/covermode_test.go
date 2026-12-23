@@ -16,7 +16,6 @@ import (
 
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
-	"ranet3.com/pkgs/ranet3/schema"
 )
 
 var (
@@ -76,11 +75,11 @@ func TestCoveringPlatformCoversAZeroRouteInTheMode(t *testing.T) {
 		tbl     Table
 		covered []Family
 	}{
-		{"mode 2", Table{}.WithMode(&ExitMode{}), bothFamilies},
+		{"mode 2", Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), bothFamilies},
 		{"mode off", Table{}, nil},
 	} {
 		reconciler, _, kernel := modeCovering(t, c.tbl, nil, coverAddresses...)
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		wantZeroRoutes(t, c.name, kernel, c.covered...)
@@ -96,8 +95,8 @@ func TestCoveringPlatformCoversAZeroRouteInTheMode(t *testing.T) {
 // covers it too, with the event's edge back.
 func TestLeftOutFamilyKeepsModeOffsForm(t *testing.T) {
 	bus := events.New()
-	reconciler, _, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{}), bus, coverAddresses[0])
-	if err := reconciler.reconcile(); err != nil {
+	reconciler, _, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), bus, coverAddresses[0])
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	wantZeroRoutes(t, "the tun holding an IPv4 overlay address alone", kernel, FamilyIPv4)
@@ -108,7 +107,7 @@ func TestLeftOutFamilyKeepsModeOffsForm(t *testing.T) {
 		t.Errorf("the events read %v, want %v", got, want)
 	}
 	kernel.byHand(coverAddresses[1], true)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	wantZeroRoutes(t, "the pass after an IPv6 overlay address", kernel, bothFamilies...)
@@ -126,10 +125,10 @@ func TestLeftOutFamilyKeepsModeOffsForm(t *testing.T) {
 // holds nothing of it.
 func TestLeftOutFamilysRouteInsideTheHoleGoesInAsItself(t *testing.T) {
 	logs := captureKernelLogs(t)
-	reconciler, table, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{}), nil, coverAddresses[0], prefix("2001:db8:1::1/64"))
+	reconciler, table, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), nil, coverAddresses[0], prefix("2001:db8:1::1/64"))
 	inside := Route{Destination: prefix("::/16"), Metric: defaultIPv6Metric}
 	table.Set(netip.Prefix{}, inside.Destination, nil)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if !kernel.has(scopedAs(inside)) {
@@ -153,7 +152,7 @@ func TestPassHandsThePlatformTheBareFamilies(t *testing.T) {
 	reconciler, _, kernel := modeCovering(t, Table{}, nil, coverAddresses[0])
 	pass := func(what string, want ...Family) {
 		t.Helper()
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Errorf("%s: %v", what, err)
 		}
 		if !slices.Equal(kernel.bare, want) {
@@ -180,11 +179,11 @@ func TestPassHandsThePlatformTheBareFamilies(t *testing.T) {
 // listing's bare families.
 func TestFailedListingForTheTablesAddressFailsThePass(t *testing.T) {
 	reconciler, _, kernel := modeCovering(t, Table{Addresses: prefixes(prefix("192.0.2.1/32"))}, nil)
-	if err := reconciler.reconcile(); err != nil || !slices.Equal(kernel.bare, []Family{FamilyIPv6}) {
+	if _, err := reconciler.reconcileTurn(); err != nil || !slices.Equal(kernel.bare, []Family{FamilyIPv6}) {
 		t.Fatalf("the first pass answered %v and handed %v bare, want IPv6", err, kernel.bare)
 	}
 	kernel.failAddrs = errors.New("the link will not list")
-	if err := reconciler.reconcile(); err == nil || !strings.Contains(err.Error(), "list addresses") {
+	if _, err := reconciler.reconcileTurn(); err == nil || !strings.Contains(err.Error(), "list addresses") {
 		t.Errorf("a pass that could not list the tun answered %v, want the listing's error", err)
 	}
 	if !slices.Equal(kernel.bare, []Family{FamilyIPv6}) {
@@ -197,12 +196,12 @@ func TestFailedListingForTheTablesAddressFailsThePass(t *testing.T) {
 // cannot list them covers none.
 func TestFailedListingKeepsTheLastFamilies(t *testing.T) {
 	bus := events.New()
-	reconciler, _, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{}), bus, coverAddresses[0])
-	if err := reconciler.reconcile(); err != nil {
+	reconciler, _, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), bus, coverAddresses[0])
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	kernel.failAddrs = errors.New("the link will not list")
-	if err := reconciler.reconcile(); err == nil {
+	if _, err := reconciler.reconcileTurn(); err == nil {
 		t.Error("a pass that could not list the tun's addresses succeeded")
 	}
 	wantZeroRoutes(t, "a pass that could not list the tun's addresses", kernel, FamilyIPv4)
@@ -210,9 +209,9 @@ func TestFailedListingKeepsTheLastFamilies(t *testing.T) {
 		t.Errorf("the events read %v, want %v", got, want)
 	}
 
-	first, _, unlisted := modeCovering(t, Table{}.WithMode(&ExitMode{}), nil, coverAddresses...)
+	first, _, unlisted := modeCovering(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), nil, coverAddresses...)
 	unlisted.failAddrs = errors.New("the link will not list")
-	if err := first.reconcile(); err == nil {
+	if _, err := first.reconcileTurn(); err == nil {
 		t.Error("a first pass that could not list the tun's addresses succeeded")
 	}
 	wantZeroRoutes(t, "a first pass that could not list the tun's addresses", unlisted)
@@ -222,7 +221,7 @@ func TestFailedListingKeepsTheLastFamilies(t *testing.T) {
 // pass, and one out of it moves the zero route back and the members out.
 func TestReloadMovesTheZeroRouteIntoTheCoverAndBack(t *testing.T) {
 	reconciler, _, kernel := modeCovering(t, Table{}, nil, coverAddresses...)
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	wantZeroRoutes(t, "mode off", kernel)
@@ -231,7 +230,7 @@ func TestReloadMovesTheZeroRouteIntoTheCoverAndBack(t *testing.T) {
 		table   Table
 		covered []Family
 	}{
-		{"a reload into mode 2", Table{}.WithMode(&ExitMode{}), bothFamilies},
+		{"a reload into mode 2", Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), bothFamilies},
 		{"a reload back to mode off", Table{}, nil},
 	} {
 		if err := reconciler.setTable(step.table, coverOverlay, nil); err != nil {
@@ -240,7 +239,7 @@ func TestReloadMovesTheZeroRouteIntoTheCoverAndBack(t *testing.T) {
 		if !reconciler.adopt() {
 			t.Fatalf("%s: the reload was not adopted", step.name)
 		}
-		if err := reconciler.reconcile(); err != nil {
+		if _, err := reconciler.reconcileTurn(); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
 		wantZeroRoutes(t, step.name, kernel, step.covered...)
@@ -250,17 +249,72 @@ func TestReloadMovesTheZeroRouteIntoTheCoverAndBack(t *testing.T) {
 // Mode 3's steered defaults go in as the cover on a covering platform, and the
 // path's status counts both families installed.
 func TestSteeredDefaultsCountAsInstalledThroughTheCover(t *testing.T) {
-	mode := &ExitMode{Via: []schema.Addr{schema.AddrFrom(waypointSID), schema.AddrFrom(exitSID)}, Fallback: FallbackUplink}
-	reconciler, table, kernel := modeCovering(t, Table{}.WithMode(mode).WithPathSource(steeredSource), nil, coverAddresses...)
+	mode := &ExitMode{Fallback: FallbackUplink}
+	sids := []netip.Addr{waypointSID, exitSID}
+	tbl := Table{}.WithExit(mode, steeredSource, sids, false, 1)
+	reconciler, table, kernel := modeCovering(t, tbl, nil, coverAddresses...)
 	for _, entry := range []mirrorEntry{host(waypointSID, learned), host(exitSID, learned)} {
 		table.Set(entry.source, entry.destination, entry.value)
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	wantZeroRoutes(t, "mode 3 with the path up", kernel, bothFamilies...)
-	if path := reconciler.Stats().Path; path == nil || !slices.Equal(path.Installed, bothFamilies) {
-		t.Errorf("the path reads %+v, want both families installed", path)
+	if path := reconciler.Stats().Path; path == nil || path.Source != steeredSource || !slices.Equal(path.SIDs, sids) ||
+		path.Down.IsValid() || path.Verdict != "" || !slices.Equal(path.Installed, bothFamilies) {
+		t.Errorf("the path reads %+v, want %v from %s up with both families installed", path, sids, steeredSource)
+	}
+}
+
+func TestCoverMembershipFollowsPathReplacement(t *testing.T) {
+	mode := &ExitMode{Fallback: FallbackUplink}
+	reconciler, table, kernel := modeCovering(t, Table{}, nil, coverAddresses...)
+	for _, entry := range []mirrorEntry{host(waypointSID, netstack.Unreachable), host(exitSID, learned)} {
+		table.Set(entry.source, entry.destination, entry.value)
+	}
+	half := prefix("128.0.0.0/1")
+	table.Set(netip.Prefix{}, half, nil)
+	for i, step := range []struct {
+		name      string
+		sids      []netip.Addr
+		down      netip.Addr
+		verdict   string
+		installed []Family
+	}{
+		{"exit alone", []netip.Addr{exitSID}, netip.Addr{}, "", bothFamilies},
+		{"held waypoint", []netip.Addr{waypointSID, exitSID}, waypointSID, "held", nil},
+		{"waypoint removed", []netip.Addr{exitSID}, netip.Addr{}, "", bothFamilies},
+	} {
+		next := Table{}.WithExit(mode, steeredSource, step.sids, false, uint64(i+1))
+		if err := reconciler.setTable(next, coverOverlay, nil); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if !reconciler.adopt() {
+			t.Fatalf("%s: the reload was not adopted", step.name)
+		}
+		if _, err := reconciler.reconcileTurn(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if got, want := reconciler.CoverInstalled(half), len(step.installed) != 0; got != want {
+			t.Errorf("%s: CoverInstalled for the learned half returned %v, want %v", step.name, got, want)
+		}
+		stats := reconciler.Stats()
+		if path := stats.Path; path == nil || path.Source != steeredSource || !slices.Equal(path.SIDs, step.sids) ||
+			path.Down != step.down || path.Verdict != step.verdict || !slices.Equal(path.Installed, step.installed) {
+			t.Errorf("%s: path %+v, want %v from %s, down %v, verdict %q, installed %v", step.name, path, step.sids, steeredSource, step.down, step.verdict, step.installed)
+		}
+		if len(step.installed) != 0 {
+			wantZeroRoutes(t, step.name, kernel, step.installed...)
+			continue
+		}
+		if len(stats.Members) != 0 {
+			t.Errorf("%s: the pass reports cover members %v, want none", step.name, stats.Members)
+		}
+		for _, route := range kernel.snapshot() {
+			if route.Cover || route.Destination == half || route.Destination == zero4.Destination || route.Destination == zero6.Destination {
+				t.Errorf("%s: the kernel kept %v", step.name, route)
+			}
+		}
 	}
 }
 
@@ -275,29 +329,30 @@ func TestCoverInstalledNamesWhatThePassLeftIn(t *testing.T) {
 	plain, table, fake := harness(t, Table{}, Runtime{Overlay: coverOverlay, Sessions: func() int { return 1 }})
 	plain.now = func() time.Time { return start }
 	table.Set(prefix("2001:db8:1::/48"), upper, nil)
-	if err := plain.reconcile(); err != nil {
+	if _, err := plain.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(fake.snapshot(), func(r Route) bool { return r.Destination == upper }) || plain.CoverInstalled(upper) {
 		t.Errorf("with a source-specific %s held %v, a platform that does not cover names it a member %v", upper, fake.snapshot(), plain.CoverInstalled(upper))
 	}
 
-	mode := &ExitMode{Via: []schema.Addr{schema.AddrFrom(waypointSID), schema.AddrFrom(exitSID)}, Fallback: FallbackUplink}
-	steered, table, _ := modeCovering(t, Table{}.WithMode(mode).WithPathSource(steeredSource), nil, coverAddresses...)
+	mode := &ExitMode{Fallback: FallbackUplink}
+	tbl := Table{}.WithExit(mode, steeredSource, []netip.Addr{waypointSID, exitSID}, false, 1)
+	steered, table, _ := modeCovering(t, tbl, nil, coverAddresses...)
 	for _, entry := range []mirrorEntry{host(waypointSID, learned), host(exitSID, learned)} {
 		table.Set(entry.source, entry.destination, entry.value)
 	}
 	table.Set(netip.Prefix{}, half, nil)
-	if err := steered.reconcile(); err != nil {
+	if _, err := steered.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if !steered.CoverInstalled(half) {
 		t.Errorf("mode 3 beside the mesh's %s names no member there: %v", half, steered.Stats().Members)
 	}
 
-	covered, table, _ := modeCovering(t, Table{}.WithMode(&ExitMode{}), nil, coverAddresses...)
+	covered, table, _ := modeCovering(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), nil, coverAddresses...)
 	table.Set(netip.Prefix{}, half, nil)
-	if err := covered.reconcile(); err != nil {
+	if _, err := covered.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if covered.CoverInstalled(half) || !covered.CoverInstalled(prefix("64.0.0.0/2")) {
@@ -309,7 +364,7 @@ func TestCoverInstalledNamesWhatThePassLeftIn(t *testing.T) {
 	kernel.taken[taken] = errRouteSkipped
 	table.Set(netip.Prefix{}, zero4.Destination, nil)
 	table.Set(netip.Prefix{}, zero6.Destination, nil)
-	if err := refused.reconcile(); err != nil {
+	if _, err := refused.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	for ipv4, members := range zeroFreeCover {
@@ -325,12 +380,12 @@ func TestCoverInstalledNamesWhatThePassLeftIn(t *testing.T) {
 // place, so CoverInstalled goes on naming its members while the pass's counts
 // read nothing.
 func TestFailedRouteDumpKeepsTheMembersNamed(t *testing.T) {
-	reconciler, _, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{}), nil, coverAddresses...)
-	if err := reconciler.reconcile(); err != nil {
+	reconciler, _, kernel := modeCovering(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), nil, coverAddresses...)
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	kernel.failList = errors.New("the dump is broken")
-	if err := reconciler.reconcile(); err == nil {
+	if _, err := reconciler.reconcileTurn(); err == nil {
 		t.Fatal("a failing dump did not fail the pass")
 	}
 	if stats := reconciler.Stats(); stats.Installed != 0 || stats.Added != 0 {
@@ -352,7 +407,7 @@ func TestFailedRouteDumpKeepsTheMembersNamed(t *testing.T) {
 	if !reconciler.adopt() {
 		t.Fatal("the reload to mode off was not adopted")
 	}
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if members := reconciler.Stats().Members; len(members) != 0 {
@@ -363,10 +418,10 @@ func TestFailedRouteDumpKeepsTheMembersNamed(t *testing.T) {
 // A platform with no policy rules reports the mode's status all the same,
 // with the families the tun holds no overlay address of.
 func TestExitStatusIsReportedWithoutPolicyRules(t *testing.T) {
-	reconciler, _, fake := harness(t, Table{}.WithMode(&ExitMode{}), Runtime{Overlay: coverOverlay, Sessions: func() int { return 1 }})
+	reconciler, _, fake := harness(t, Table{}.WithMode(&ExitMode{Fallback: FallbackUplink}), Runtime{Overlay: coverOverlay, Sessions: func() int { return 1 }})
 	reconciler.rules = nil
 	fake.addrs[coverAddresses[0]] = true
-	if err := reconciler.reconcile(); err != nil {
+	if _, err := reconciler.reconcileTurn(); err != nil {
 		t.Fatal(err)
 	}
 	if status := reconciler.Stats().Exit; status == nil || !slices.Equal(status.Unaddressed, []Family{FamilyIPv6}) {

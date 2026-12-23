@@ -24,8 +24,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
+	"os"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,6 +57,9 @@ type Mesh struct {
 	// linux, where NewNamed may attach to a tun by name, and a mesh with no
 	// device leave it false.
 	Created bool
+	// Attached says the device was there as the mesh opened it, or that the mesh
+	// could not tell, so routes from before can have led into it.
+	Attached bool
 
 	// dev is the tun, nil for a mesh with none, and each of its queues a lane
 	// a lane has a reader of its own, and write hands packets to the queue the lane names
@@ -72,6 +78,12 @@ type Mesh struct {
 	outboundReaderWG sync.WaitGroup
 	outboundWorkerWG sync.WaitGroup
 	writerWG         sync.WaitGroup
+
+	// readers is how many queues of the tun have a reader, draining the last drain asked of them, and gauge what it asks the kernel, nil on a device of a test's
+	// and on every system but Linux and macOS
+	readers  int
+	draining atomic.Pointer[drain]
+	gauge    tunGauge
 
 	// setMTU sets the MTU of the device named name, nil for a mesh with no device
 	// a field so a test can record when it runs against the steering table in force
@@ -280,6 +292,7 @@ func NewNamed(mtu int, name string, ownedOnly bool, events func(kind, peer strin
 		return nil, fmt.Errorf("netstack: create tun device: link.tun %q is a name darwin cannot create: its utun control makes %s, the next free unit, and %s followed by a unit number, and nothing else", name, utunName, utunName)
 	}
 	queueCount := max(1, runtime.GOMAXPROCS(0))
+	links, linksErr := net.Interfaces()
 	dev, actualName, err := createTUNQueues(name, mtu, queueCount)
 	if err != nil {
 		// wireguard-go hands back the utun control's errno without the name it was asked for
@@ -299,6 +312,7 @@ func NewNamed(mtu int, name string, ownedOnly bool, events func(kind, peer strin
 		Routes:    NewRouteTable(),
 		Name:      actualName,
 		Created:   utunNamesOnly,
+		Attached:  linksErr != nil || slices.ContainsFunc(links, func(link net.Interface) bool { return link.Name == actualName }),
 		setMTU:    setTUNMTU,
 		closed:    make(chan struct{}),
 		done:      make(chan struct{}),
@@ -306,6 +320,7 @@ func NewNamed(mtu int, name string, ownedOnly bool, events func(kind, peer strin
 		ownedOnly: ownedOnly,
 	}
 	m.setDevice(dev)
+	m.gauge = newTUNGauge(actualName, dev)
 	m.startSegmentReports()
 	m.startInboundWriters()
 	m.startOutboundPipeline()
@@ -386,6 +401,7 @@ func (m *Mesh) startOutboundPipeline() {
 		m.outboundWorkerWG.Add(1)
 		go m.outboundWorker()
 	}
+	m.readers = len(m.queues)
 	for _, queue := range m.queues {
 		m.outboundReaderWG.Add(1)
 		go m.outboundReader(queue)
@@ -442,7 +458,11 @@ func (m *Mesh) outboundReader(queue tun.Queue) {
 	// the reader keeps the answers rather than a batch, which the readers of every queue take in turn
 	// the kernel holds each flow to one queue at a time, so the answers are for the flows this queue reads
 	var answers keptAnswers
+	var drains drainer
 	for {
+		if d := m.draining.Load(); d != nil {
+			drains.meet(d, queue)
+		}
 		var b *outboundBatch
 		select {
 		case b = <-m.outboundFree:
@@ -458,6 +478,10 @@ func (m *Mesh) outboundReader(queue tun.Queue) {
 			m.noteTruncatedRead()
 		case errors.Is(err, tun.ErrInvalidFrame):
 			m.noteRefusedFrame(err)
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			m.outboundFree <- b
+			endWake(queue.File())
+			continue
 		default:
 			// any other error is the device gone, or closed by Close
 			m.outboundFree <- b
@@ -466,6 +490,7 @@ func (m *Mesh) outboundReader(queue tun.Queue) {
 		}
 		b.n, b.answers = n, &answers
 		m.classify(b)
+		drains.took(1)
 		if len(b.peerOrder) == 0 {
 			b.reset()
 			m.outboundFree <- b
@@ -554,14 +579,23 @@ func (m *Mesh) classify(b *outboundBatch) {
 			}
 			continue
 		}
-		// a steered packet is routed by the segment it is going to rather than by the address it was read with
-		// and its record names the read's addresses and the first segment
-		// a read still refused here is held, and goes back into the tun rather than inside an outer packet onto a session, so no steer claims it
-		sent, segment, claims := raw, netip.Addr{}, steering
+		// A martian that reaches here is for an address the tun holds.
+		claims := steering
 		if refused {
 			claims = nil
 		}
-		if policy, path := m.steerPolicy(claims, src, dst, alongPath); policy != nil {
+		policy, path, declined := m.selectReadPolicy(claims, src, dst, verdict, match, alongPath)
+		if declined {
+			m.dropTransit(&tally, transitExitDeclined, src, dst)
+			if trace != nil {
+				trace.declinedRead(m, raw, verdict, match, src, dst)
+			} else {
+				m.answerDeclinedRead(raw, verdict, match, src, dst, (*Mesh).takeICMPToken)
+			}
+			continue
+		}
+		sent, segment := raw, netip.Addr{}
+		if policy != nil {
 			if b.steered[i], ok = m.steer(b.steered[i][:0], raw, policy); !ok {
 				tally.add(transitTooBig)
 				if trace != nil {
@@ -649,21 +683,35 @@ func (m *Mesh) classify(b *outboundBatch) {
 	}
 }
 
-// answerUnroutedRead answers raw, where an ICMP error may answer it and as src's bucket and the node's cap allow, a packet the host routed into the tun from src to dst, where the table, answering verdict and match, reaches dst by no route or holds it
-// the answer is the one unreachable gives, from dst, and goes back into the tun, the one link the packet came by, whatever src is
-// answer's reply route is a session's, and would send the answer to a host packet from an uplink address out through the mesh or nowhere
-// verdict is RouteNone or RouteHeld, or RouteLocal for a read the table answers as this node's own, its own default included, that the tun does not hold and the mesh could only hand back to the host
+// answerUnroutedRead takes RouteNone or RouteHeld, or RouteLocal when the tun does not hold dst
 // a steered read whose first segment firstUnrouted finds unrouted is answered as RouteNone, RFC 4443 section 3.1 having the originating node's IPv6 layer answer it
-// it draws through take, and reports the kind of the answer and its fate as answerTaking does
 func (m *Mesh) answerUnroutedRead(raw []byte, verdict Verdict, match Match, src, dst netip.Addr, take takeAnswer) (answerKind, TraceOutcome) {
 	kind := m.unreachable(verdict, match, dst)
-	out := buildAnswer(raw, raw[0]>>4, kind, 0, dst, m.AnswerTTL(), m.allowAnswer(take, src), m.answerPrefix(raw))
+	return kind, m.writeReadAnswer(raw, kind, src, dst, m.answerPrefix(raw), take)
+}
+
+// answerDeclinedRead uses the original match because reporting the drop can change the routes
+func (m *Mesh) answerDeclinedRead(raw []byte, verdict Verdict, match Match, src, dst netip.Addr, take takeAnswer) TraceOutcome {
+	// only a local entry establishes that the prefix base names no host
+	if verdict == RouteLocal && namesNoHost(dst, match.Bits) {
+		return TraceNotAnswerable
+	}
+	var route netip.Prefix
+	if dst.Is4() && verdict != RouteNone {
+		route = netip.PrefixFrom(dst, match.Bits).Masked()
+	}
+	return m.writeReadAnswer(raw, answerProhibited, src, dst, route, take)
+}
+
+// writeReadAnswer returns the error through the tun because a route back to an uplink source could lead through the mesh or nowhere
+func (m *Mesh) writeReadAnswer(raw []byte, kind answerKind, src, dst netip.Addr, route netip.Prefix, take takeAnswer) TraceOutcome {
+	out := buildAnswer(raw, raw[0]>>4, kind, 0, dst, m.AnswerTTL(), m.allowAnswer(take, src), route)
 	if out == nil {
-		return kind, TraceNotAnswerable
+		return TraceNotAnswerable
 	}
 	m.writeHostPacket(out)
 	m.noteAnswered(kind)
-	return kind, TraceSent
+	return TraceSent
 }
 
 // answerBeyondScopeRead is answerBeyondScope for raw, a read off the tun from src, an IPv6 link-local address, to dst
@@ -1350,6 +1398,9 @@ func (m *Mesh) Close() {
 		m.inboundSendMu.Unlock()
 		m.closeLanes()
 		m.outboundReaderWG.Wait()
+		if m.gauge != nil {
+			m.gauge.close()
+		}
 		m.deliveryMu.Lock()
 		m.submitMu.Lock()
 		m.closing = true

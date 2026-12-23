@@ -89,7 +89,7 @@ func TestNetlinkStopLeavesTheDownSetUnderItsProtocol(t *testing.T) {
 	routes.Set(netip.Prefix{}, prefix("3fff::7/128"), nil)
 	r := newReconciler(tbl.Normalized(), rt, nil, routes, plat)
 	// the tun is down, so the pass's routes fail, and the stop takes the rules the pass added
-	_ = r.reconcile()
+	_, _ = r.reconcileTurn()
 	if got := r.DerivedRules(); len(got) == 0 {
 		t.Fatal("the pass derived no rules, so the stop proves nothing")
 	}
@@ -253,7 +253,7 @@ func TestDownPairWriteThatFailsSendsNoHeldAddressByAShorterRouteOfMain(t *testin
 						k.rules[rule] = true
 					}
 					if s.running {
-						if err := r.reconcile(); err != nil {
+						if _, err := r.reconcileTurn(); err != nil {
 							t.Fatalf("the running pass: %v", err)
 						}
 					}
@@ -300,7 +300,8 @@ func TestDownPairWriteThatFailsSendsNoHeldAddressByAShorterRouteOfMain(t *testin
 							r.DropHold()
 							return r.withdraw(errStopped)
 						case "pass":
-							return r.reconcile()
+							_, err := r.reconcileTurn()
+							return err
 						case "shutdown":
 							cause := errors.New("the daemon stops")
 							return errors.Join(r.withdraw(cause), r.mendDownSet(cause))
@@ -443,7 +444,7 @@ func TestStagedStartDeletesA5110AheadOfTheMeshsRouteItRestsOn(t *testing.T) {
 				k.failAddRule[main5410(FamilyIPv4)] = busy
 			}
 			k.mu.Unlock()
-			_ = r.reconcile()
+			_, _ = r.reconcileTurn()
 			for _, p := range whole {
 				if lookup := (Rule{Family: familyOf(p.Addr()), Priority: priorityOverlay, To: schema.PrefixFrom(p), Table: tbl.ID}); !k.holdsAll([]Rule{lookup}) {
 					t.Fatalf("the start staged no %s on the mesh's route there: %v", lookup, k.rules)
@@ -467,10 +468,10 @@ func TestStagedStartDeletesA5110AheadOfTheMeshsRouteItRestsOn(t *testing.T) {
 			}
 			if c.blind {
 				k.failing(nil, busy, nil)
-				_ = r.reconcile()
+				_, _ = r.reconcileTurn()
 				k.failing(nil, nil, nil)
 			}
-			_ = r.reconcile()
+			_, _ = r.reconcileTurn()
 			k.after = nil
 			for _, p := range whole {
 				mesh := Route{Destination: p, Metric: routeMetric(p, false)}
@@ -554,7 +555,7 @@ func TestNetlinkLookupOfAnAssignedAddressAnUplinkHoldsMeetsTheUplink(t *testing.
 	settle := func(state string) {
 		var err error
 		for range 3 {
-			if err = r.reconcile(); err == nil {
+			if _, err = r.reconcileTurn(); err == nil {
 				return
 			}
 		}

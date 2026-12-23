@@ -10,7 +10,7 @@ import (
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
-// ::1 is refused as a block source, a steering entry's own source, a local SID, a segment of an entry and a segment of cap.exit via
+// ::1 is refused as a block source, a steering entry's own source, a local SID, a segment of an entry and a segment of the exit path
 // whether or not a packet would ever be sent from or to it, RFC 4291 section 2.5.3, each refusal's message whole, through Validate and the constructors alike
 // beside it ff0e::1 as a block source is refused, and an ordinary block source, entry and SID load
 func TestSegmentsRefuseLoopbackInEveryRole(t *testing.T) {
@@ -42,7 +42,7 @@ func TestSegmentsRefuseLoopbackInEveryRole(t *testing.T) {
 	if _, err := NewSteerTable([]Steer{{To: to, Via: []schema.Addr{ok}}}, lo); errorText(err) != "srv6: tunnel source ::1 cannot address a segment routed packet" {
 		t.Errorf("NewSteerTable says %v for a source of ::1", err)
 	}
-	if _, err := (*SteerTable)(nil).WithDefault(ok.Addr, []netip.Addr{lo.Addr}); errorText(err) != "cap.exit via: srv6: segment ::1 cannot address a segment routed packet" {
+	if _, err := (*SteerTable)(nil).WithDefault(ok.Addr, []netip.Addr{lo.Addr}); errorText(err) != "exit path: srv6: segment ::1 cannot address a segment routed packet" {
 		t.Errorf("WithDefault says %v for a path through ::1", err)
 	}
 }

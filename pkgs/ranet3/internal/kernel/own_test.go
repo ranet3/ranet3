@@ -93,7 +93,7 @@ func TestRouteAtAnAddressOfTheTunsGoesInOnlyWhereTheKernelKeepsIt(t *testing.T) 
 			said := logged(t)
 			reconciler, table, k := ownHarness(t, Table{}, rewrites, tun...)
 			table.Set(c.source, c.entry, c.value)
-			if err := reconciler.reconcile(); err != nil {
+			if _, err := reconciler.reconcileTurn(); err != nil {
 				t.Fatalf("%s, rewritten %v: %v", c.name, rewrites, err)
 			}
 			want := !rewrites || !c.own
@@ -122,7 +122,7 @@ func TestHoldAtAnAddressOfTheTunsFollowsTheTunsListing(t *testing.T) {
 	table.Set(netip.Prefix{}, theirs, netstack.Local)
 	step := func(what string, fails, wantAssigned, wantTheirs bool) {
 		t.Helper()
-		if err := reconciler.reconcile(); (err != nil) != fails {
+		if _, err := reconciler.reconcileTurn(); (err != nil) != fails {
 			t.Errorf("%s: the pass returned %v, want an error %v", what, err, fails)
 		}
 		for _, c := range []struct {
@@ -163,7 +163,7 @@ func TestHalfOfAnOverlayKeyAtAnAddressOfTheTunsGoesInOnlyWhereTheKernelKeepsIt(t
 			reconciler.rt.Overlay = append(slices.Clone(coverOverlay), prefixes(c.key)...)
 			table.Set(netip.Prefix{}, c.key, learned)
 			for pass := range 2 {
-				if err := reconciler.reconcile(); err != nil {
+				if _, err := reconciler.reconcileTurn(); err != nil {
 					t.Fatalf("%s, rewritten %v, pass %d: %v", c.key, rewrites, pass, err)
 				}
 				if stats := reconciler.Stats(); stats.Skipped != 0 || pass == 1 && stats.Added != 0 {
@@ -208,7 +208,7 @@ func TestOverlayPrefixAtAnAddressOfTheTunsKeepsItsHold(t *testing.T) {
 			reconciler, table, k := ownHarness(t, Table{}, rewrites, prefix("198.51.100.7/32"), coverAddresses[0], coverAddresses[1])
 			reconciler.rt.Overlay = append(slices.Clone(coverOverlay), prefixes(c.own)...)
 			table.Set(c.source, c.own, c.value)
-			if err := reconciler.reconcile(); err != nil {
+			if _, err := reconciler.reconcileTurn(); err != nil {
 				t.Fatalf("%s, rewritten %v: %v", c.name, rewrites, err)
 			}
 			if held, apart := holdAt(k, c.own); !held || !apart {
