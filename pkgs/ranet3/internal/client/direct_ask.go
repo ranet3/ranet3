@@ -82,7 +82,7 @@ func (d *direct) begin(ctx context.Context) {
 	}
 	// the end of ctx comes to it through stop as well
 	attempt, end := context.WithCancel(context.WithoutCancel(ctx))
-	a := &directAttempt{Attempt: next, end: end, settled: make(chan struct{})}
+	a := &directAttempt{Attempt: next, asks: true, end: end, settled: make(chan struct{})}
 	d.attempts[next] = a
 	d.working.Go(func() { d.ask(ctx, attempt, a) })
 }
@@ -105,6 +105,7 @@ func (d *direct) ask(ctx, attempt context.Context, a *directAttempt) {
 	default:
 		a.other = d.table.Pick(a.Attempt, routed)
 		a.own, _ = d.near(x, a.other)
+		d.starts(a)
 	}
 	own, other := a.own, a.other
 	set.mu.Unlock()
@@ -229,6 +230,7 @@ func (d *direct) learn(ctx context.Context, a *directAttempt) (transport.Pair, i
 	case ike.LinkPair:
 	case ike.LinkConfiguredSession, ike.LinkBusy:
 		d.table.Refused(a.Attempt, d.now())
+		d.stop(a, byRefusal)
 		return fail(errors.New("the other end holds a session or an attempt already"))
 	default:
 		return fail(fmt.Errorf("the other end names no address, result %d", answer.Result))
@@ -239,7 +241,10 @@ func (d *direct) learn(ctx context.Context, a *directAttempt) (transport.Pair, i
 	if !signsAddress(d.client.index(), a.Node, answer.Answerer) {
 		return fail(fmt.Errorf("the trust document gives %s no endpoint with the port of %s", a.Node, answer.Answerer))
 	}
-	chosen, _, ok := d.table.Accept(a.Attempt, host, answer.Asker.Addr(), answer.Answerer.Addr(), d.now())
+	chosen, lost, ok := d.table.Accept(a.Attempt, host, answer.Asker.Addr(), answer.Answerer.Addr(), d.now())
+	if lost {
+		d.stop(a, byLostAddress)
+	}
 	if !ok {
 		return fail(fmt.Errorf("no link of this host has %s and %s", answer.Asker, answer.Answerer))
 	}

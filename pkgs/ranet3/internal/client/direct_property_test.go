@@ -482,6 +482,12 @@ func TestAttemptsUnderEveryOrderOfChanges(t *testing.T) {
 				if len(n.direct.peers) != 0 || len(n.direct.attempts) != 0 {
 					c.Fatalf("%s holds %d sessions and %d attempts after its end", n.id, len(n.direct.peers), len(n.direct.attempts))
 				}
+				if started, ended := len(recorded(n.events, "handoff.attempt.started")), len(recorded(n.events, "handoff.attempt.ended")); started == 0 || started != ended {
+					c.Fatalf("%s has %d starts of attempts in its events and %d ends", n.id, started, ended)
+				}
+				if begun, ended := len(recorded(n.events, "ike.session.established")), len(recorded(n.events, "handoff.session.ended")); begun != ended {
+					c.Fatalf("%s has %d direct sessions in its events and %d ends", n.id, begun, ended)
+				}
 			}
 			if left := bubbled(); len(left) != before {
 				c.Fatalf("%d goroutines are left:\n%s\n", len(left)-before, strings.Join(left, "\n\n"))

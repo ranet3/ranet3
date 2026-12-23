@@ -74,7 +74,11 @@ func (d *direct) exchanges(ctx context.Context, from, to netip.Addr, end context
 	set.mu.Lock()
 	defer set.mu.Unlock()
 	owner, _ := ownerOf(d.client.index(), from)
-	if set.shut || !d.owns(to) || !d.answers(from) || !d.limit.Take(owner, d.now()) {
+	if set.shut || !d.owns(to) || !d.answers(from) {
+		return nil
+	}
+	if !d.limit.Take(owner, d.now()) {
+		d.counted.limited++
 		return nil
 	}
 	a := &directAttempt{Attempt: &handoff.Attempt{Node: owner, Answer: handoff.Busy}, end: end, own: to, other: from}
@@ -100,7 +104,10 @@ func (d *direct) arrived(ctx context.Context, a *directAttempt, sess *ike.Sessio
 	var taken *handoff.Attempt
 	var attempt context.Context
 	if a.why == notStopped && ctx.Err() == nil && d.stands(d.client.index(), sess, a.Node, a.own, a.other) == nil {
-		taken, _ = d.table.Admit(a.Node, set.configured(a.Node), d.now())
+		// with no refusal left the table takes none, and this node turned it away all the same
+		if taken, _ = d.table.Admit(a.Node, set.configured(a.Node), d.now()); taken == nil {
+			d.counted.results[resultTurnedAway]++
+		}
 	}
 	if taken != nil {
 		if taken.Answer == handoff.Addresses {
@@ -113,6 +120,9 @@ func (d *direct) arrived(ctx context.Context, a *directAttempt, sess *ike.Sessio
 		}
 		attempt, a.end = context.WithCancel(context.WithoutCancel(ctx))
 		a.Attempt, d.attempts[taken] = taken, a
+		if taken.Answer == handoff.Addresses {
+			d.starts(a)
+		}
 	}
 	set.mu.Unlock()
 	if taken == nil {
