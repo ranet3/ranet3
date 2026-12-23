@@ -4,7 +4,7 @@
 title: "Reloading"
 description: "What a reload applies, how it can drop sessions, and what needs a restart."
 created: 2026-09-12
-updated: 2026-12-22
+updated: 2026-12-23
 order: 70
 ---
 
@@ -30,7 +30,9 @@ requests differ during startup.
 If the reload returns an error to the `SIGHUP` handler, the daemon logs
 `reload failed` at `warn` with the reason in `err`. This includes a refusal for
 lack of time to start, a refusal because another reload is outstanding and a
-refusal returned with the reload already `restoring`. If the wait for the
+refusal returned with the reload already `restoring`. A reload that went in, but
+left behind the [saved exit choice](routing.md#choosing-the-exit) it was to
+remove, logs `reload applied with an error` instead. If the wait for the
 proposed table expires and leaves the [reload pending](#a-pending-reload), the
 handler gets no error. A pending reload skips that warning even if the reload
 later fails.
@@ -83,7 +85,7 @@ border readback failure, see
 | `overlay`, changed                                             | applied                                  | [The filter](antispoof.md#reloads) takes it in place, and the forwarding decision answers by the new overlay at once, every route judged again for whether it counts as a default. With `cap.table`, the reconciler's pass moves its rules at 5110 and its holds of the overlay, and the filter takes [up to 2 requests around the table's hand-over](#an-overlay-that-moves-under-captable). A new order is no change.                                                                                                                                                                                                                  |
 | `cap.antispoof` and every key under it                         | applied                                  | [The antispoof filter](antispoof.md#reloads) takes it in place.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `cap.exit`, written, removed, or `forward`                     | applied                                  | The reconciler's next pass adds or removes [exit mode's](routing.md#exit-mode-on-linux) rules, or on macOS moves the routes into [the zero-free cover](routing.md#the-zero-free-cover-on-macos) and back, with no restart. A reload that removes the block ends a [saved choice](routing.md#choosing-the-exit). If that fails, the reload stays applied, answers with the error and records it, and the next reload or start without the block tries again. Refused on an exit, off Linux and macOS, on macOS for `forward` and `inbound`, and where `forward` names the tun or a default's link. A new order of `forward` is no change. |
-| `cap.exit.fallback`, `cap.exit.inbound`, `cap.exit.lan`        | applied                                  | The reconciler's next pass writes or deletes [the kill switch's](routing.md#the-kill-switch-on-linux) rules and chains, or on macOS [its rejects](routing.md#the-kill-switch-on-macos), or on Linux rewrites the switch's sets, in one pass. A reload to `"uplink"`, without `default` or without `cap.exit` withdraws the switch. A new order or spelling of `inbound` that lists the same ports, or a new order of `lan`, is no change. Refused on macOS for `inbound`.                                                                                                                                                                |
+| `cap.exit.fallback`, `cap.exit.inbound`, `cap.exit.lan`        | applied                                  | The reconciler's next pass writes or deletes [the kill switch's](routing.md#the-kill-switch-on-linux) rules and chains, or on macOS [its rejects](routing.md#the-kill-switch-on-macos), or on Linux rewrites the switch's sets, in one pass. A reload to `"uplink"` or without `cap.exit` withdraws the switch, and so does one without `default` where no choice is saved. A new order or spelling of `inbound` that lists the same ports, or a new order of `lan`, is no change. Refused on macOS for `inbound`.                                                                                                                       |
 | `cap.exit.default`, `cap.exit.paths`                           | applied                                  | The node [chooses its exit](routing.md#choosing-the-exit) again and hands the reconciler the table where the choice or its path changed. The next running pass installs or withdraws the exit's routes, rules and kill switch, and [the tun follows](#capsegment-and-linkmtu). A path that is not chosen can change with nothing to apply. Nothing restarts.                                                                                                                                                                                                                                                                             |
 
 See [sourced routing](routing.md#sourced-routing-on-linux) for initial admission
@@ -137,8 +139,16 @@ A reload, an `up` from down and an `enable reconciler` that starts a disabled
 reconciler each have 10 seconds for pass waits from the time of the request. The
 reload's wait for the proposed table and any wait to put the previous table back
 share that budget. Time waiting for the node lock counts. The budget cannot
-interrupt that wait, bound the whole command or guarantee a reply. The pass
-wait's timeout error reads
+interrupt that wait, bound the whole command or guarantee a reply. A reload that
+finds the reconciler deleting the kill switch waits for that within the same 10
+seconds, and is refused and recorded with nothing started if they end first. On
+a node with `cap.exit` a `down`, a `disable reconciler` or the daemon's stop
+ends that wait too, and refuses the reload with
+`config: the reload of <path> was not started: a down, a disable of the reconciler or the daemon's stop came first`.
+A node without `cap.exit` can wait there too, such as during the first pass
+after a start, and only a stop of the daemon that begins during that wait
+refuses the reload, with `control: this node is stopping, so it cannot reload`.
+The pass wait's timeout error reads
 `the wait of 10 seconds for the reconciler's pass expired`.
 
 A `down` or `disable reconciler`, even a repeat, can cut a pass wait short
@@ -151,11 +161,8 @@ On a running node a socket reload needs a configured path, and `up` and `down`
 need a state directory. The node makes the following checks under the lock.
 
 - For `reload` and `SIGHUP` it checks for shutdown, then for a reload still
-  `pending` or `restoring`, then for time left, then for a `down`, a
-  `disable reconciler` or the daemon's stop that waits for the lock. The last
-  check refuses the reload with
-  `a down, a disable of the reconciler or the daemon's stop came first` and
-  records no `daemon.reload`.
+  `pending` or `restoring`, then for time left. The last check records the
+  refusal as a `daemon.reload`, and the first 2 record none.
 - For `up` it checks for shutdown first. If the node is already up, the command
   then succeeds. A node that is down checks for an outstanding reload and then
   for time left, even if the reconciler is disabled.
@@ -254,7 +261,10 @@ is then.
 When a reload that outlasted either wait ends, the daemon logs
 `reload of <path> that outlasted its wait for the reconciler is applied` at
 `info` or `reload that outlasted its wait for the reconciler is refused` at
-`warn` with `path` and `err`. See
+`warn` with `path` and `err`. Where the reload went in and left behind the
+[saved exit choice](routing.md#choosing-the-exit) it was to remove, the line is
+`reload that outlasted its wait for the reconciler is applied with an error`, at
+`warn` with the same two. See
 [the control socket](control-socket.md#acting-on-a-running-node) for the reply,
 the `Reload` row of `ranet3 status` and the JSON. See also [events](#events).
 
@@ -878,6 +888,11 @@ startup, the advertised ones and both beside an egress segment. A new block
 applied here would leave the host holding rules from a configuration nothing is
 running.
 
+A reload that writes `cap.exit` again is refused while the
+[saved choice](routing.md#choosing-the-exit) that ended with the block cannot be
+removed, or its removal may not survive a crash. Each such reload tries the
+removal first, and the refusal gives its error.
+
 `overlay` appearing or going is refused, and a changed `overlay` list and
 `cap.antispoof` reload in place, as [the antispoof filter](antispoof.md#reloads)
 gives. The reload also hands the new overlay to the
@@ -989,6 +1004,13 @@ reload has applied its own. A refused table can also
 [take the place](routing.md#how-a-change-goes-in) of an earlier change that no
 pass had put in.
 
+A refused reload that keeps the exit leaves the tun as it is, also while the
+return of the previous table is outstanding. Where the refused table
+`could not be restored`, or a step of the way back fails, the tun refuses a
+default from then on, on a node without `cap.exit` too. That ends as after a
+refused change of the exit: with a pass that applies the previous table again
+and finds nothing of the refused one left, or with a later reload.
+
 Where the reconciler refuses the [second table](#a-pending-reload) of a reload,
 the stage is `retable`. The daemon first puts back the tun MTU and the steering
 this reload changed, and then takes the table and the border back by the same
@@ -1013,8 +1035,9 @@ records one of its own, as
 gives. A reload whose table the reconciler refused keeps its row the same way
 where the old table `could not be restored` or the filter did not go back. Where
 the way back failed at the tun MTU alone, or the reload handed over no table,
-the row stays until the next reload starts, and past that start too while an
-earlier reload's table is still apart from the served file's.
+the row stays until the reconciler has taken a later reload's table or a later
+reload without one is applied, and past that too while an earlier reload's table
+is still apart from the served file's.
 
 If the daemon handed the reconciler a table, see
 [restoration](routing.md#sourced-routing-on-linux) for the return to the prior

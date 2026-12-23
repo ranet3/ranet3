@@ -1154,10 +1154,11 @@ on by default, and its block only exempts.
 ## `cap.exit`
 
 Exit mode. The block lets this node choose a mesh exit, and `default` names the
-one it takes: a path to one exit, or the mesh's default of lowest metric. That
+one it takes until [a command](control-socket.md#changing-the-exit) saves
+another choice: a path to one exit, or the mesh's default of lowest metric. That
 exit becomes this host's default, for its own traffic and for what it forwards
-from the links `forward` names. Without `default` and without a saved choice the
-node chooses none, and its traffic leaves by its own uplink with no kill switch,
+from the links `forward` names. With neither `default` nor a saved choice the
+node takes none, and its traffic leaves by its own uplink with no kill switch,
 whatever `fallback` says. [Choosing the exit](routing.md#choosing-the-exit) says
 more. Linux and macOS. macOS takes every key but `forward` and `inbound`, which
 it refuses, as the last items here give.
