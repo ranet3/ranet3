@@ -99,6 +99,33 @@ func TestOnlyAnEndThatFollowsMovesToAPeersNewAddress(t *testing.T) {
 	}
 }
 
+// the record of sends is about the endpoint, so an answer sent to the new address of a peer that moved ends an outage only at an end that follows there
+func TestAnswerToAMovedPeerCountsOnlyAtAnEndThatFollows(t *testing.T) {
+	for _, follows := range []bool{false, true} {
+		t.Run(map[bool]string{false: "stays", true: "follows"}[follows], bubble.Run(func(t *testing.T) {
+			p, _ := chainPeer(t, time.Now())
+			events := &recorder{}
+			s := newSession(p.session.mux, nil, p.old, RekeyTiming{}, p.session.suites, true, nil)
+			p.session = s
+			s.dialed, s.nat, s.events, s.sendFailures = true, NATBehind, events.record, 1
+			if follows {
+				s.nat = NATNone
+			}
+			runSession(t, s)
+			synctest.Wait()
+			movedRequest(p, listenPeer(t), 0)
+			synctest.Wait()
+			failures, recovered := 1, 0
+			if follows {
+				failures, recovered = 0, 1
+			}
+			if got := recordedKind(events, "ike.send.recovered"); s.sendFailures != failures || got != recovered {
+				t.Errorf("behind the answer at the new address %d failed sends are recorded and %d recoveries, want %d and %d", s.sendFailures, got, failures, recovered)
+			}
+		}))
+	}
+}
+
 func TestEndThatStaysAnswersAQuestionWithItsSource(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		p := followPeer(t, true, NATBehind)
