@@ -76,7 +76,7 @@ func (r *rows) icmpNotCarried(t *testing.T) {
 // leaf, neither of which reaches the mesh while off, as icmpNotCarried has
 // them reach it not at all while on
 func (r *running) icmpIntoWhileOff(t *testing.T, network Network, class Class) func(*testing.T) {
-	if r.stopped == nil || !r.cfg.Return {
+	if r.stopped == nil || r.cfg.Return == nil {
 		return func(*testing.T) {}
 	}
 	family := &rows{network: network, family: network.Family(false), class: class, exit: r}

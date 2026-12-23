@@ -82,6 +82,18 @@ func (c Class) classes(families ...Family) []egress.Class {
 	return out
 }
 
+// returns is the return beside c's classes, which under None names an address
+// other than the exit's own mesh address
+func (c Class) returns(families ...Family) *egress.Return {
+	out := &egress.Return{}
+	if c == None {
+		for _, family := range families {
+			out.To = append(out.To, schema.AddrFrom(family.Class))
+		}
+	}
+	return out
+}
+
 // seen is the address the server reads family's packets from under c
 func (c Class) seen(family Family) netip.Addr {
 	switch c {
@@ -662,7 +674,9 @@ func start(t *testing.T, network Network, arm Arm, class Class, flows uint32) *r
 	// the server's flows toward the leaf are then translated into the mesh, as a
 	// subnet router's LAN's are, which the idle timers read. A backend that
 	// terminates opens no flow toward the leaf, so it refuses return.
-	cfg.Return = !arm.Terminates
+	if !arm.Terminates {
+		cfg.Return = class.returns(network.Family(false), network.Family(true))
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("the capability is refused: %v", err)
 	}

@@ -43,14 +43,15 @@ var (
 		schema.MustPrefix("0.0.0.0/0"), schema.MustPrefix("192.0.2.0/24"),
 		schema.MustPrefix("::/0"), schema.MustPrefix("2001:db8::/32"), schema.MustPrefix("2001:db8:1::/48"), schema.MustPrefix("3fff::/20"),
 	}
-	meshPool = []netip.Addr{
+	returnPool = []schema.Addr{schema.MustAddr("198.51.100.8"), schema.MustAddr("2001:db8::8")}
+	meshPool   = []netip.Addr{
 		netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("198.51.100.200"), netip.MustParseAddr("169.254.0.1"),
 		netip.MustParseAddr("3fff::1"), netip.MustParseAddr("2001:db8:1::1"), netip.MustParseAddr("2001:db8:2::1"), netip.MustParseAddr("fe80::1"),
 	}
 )
 
 // exits draws an exit: a few prefixes of each family, a default among them,
-// return on or off, a chain of classes nested 0 to 5 deep and other classes,
+// return off or on with an address of a family or none, a chain of classes nested 0 to 5 deep and other classes,
 // each of any kind, a share of flows
 // left out or named, mesh addresses of each family, one now and then written
 // twice, and an egress segment or none. The empty advertise list and the
@@ -69,7 +70,11 @@ func exits() hegel.Generator[exit] {
 				}
 			}
 		}
-		cfg.Return = hegel.Draw(tc, hegel.Booleans())
+		if hegel.Draw(tc, hegel.Booleans()) {
+			cfg.Return = &egress.Return{To: slices.DeleteFunc(pbt.Subset(tc, returnPool, 0, len(returnPool)), func(to schema.Addr) bool {
+				return !slices.ContainsFunc(cfg.Advertise, func(prefix schema.Prefix) bool { return prefix.Addr().Is4() == to.Is4() })
+			})}
+		}
 		// the depth of the chain is drawn outright, so a class that translates
 		// inside another that translates inside one of none comes in every run,
 		// and so is a chain alternating none and auto from its shortest class,

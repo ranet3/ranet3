@@ -737,6 +737,36 @@ func classes() hegel.Generator[[]egress.Class] {
 	})
 }
 
+// returns draws cap.egress.return beside advertise: off, on with no address, or
+// on with one of a family advertise holds or of each, in either order, and now
+// and then one of a family drawn whatever advertise holds, which Validate
+// refuses by name where the family holds none or holds another address of
+// return. A quarter of the time an IPv6 address of return carries a zone, which
+// no file writes and Validate refuses
+func returns(advertise []schema.Prefix) hegel.Generator[*egress.Return] {
+	return hegel.Composite(func(tc hegel.TestCase) *egress.Return {
+		if hegel.Draw(tc, hegel.Booleans()) {
+			return nil
+		}
+		out := &egress.Return{}
+		first := hegel.Draw(tc, hegel.Booleans())
+		for _, v6 := range []bool{first, !first} {
+			advertised := slices.ContainsFunc(advertise, func(prefix schema.Prefix) bool { return prefix.Addr().Is6() == v6 })
+			if advertised && hegel.Draw(tc, hegel.Booleans()) {
+				out.To = append(out.To, schema.AddrFrom(hegel.Draw(tc, family(v6))))
+			}
+		}
+		if hegel.Draw(tc, hegel.WeightedBooleans(1.0/16)) {
+			out.To = append(out.To, schema.AddrFrom(hegel.Draw(tc, family(hegel.Draw(tc, hegel.Booleans())))))
+		}
+		at := slices.IndexFunc(out.To, func(to schema.Addr) bool { return to.Is6() })
+		if at >= 0 && hegel.Draw(tc, hegel.WeightedBooleans(1.0/4)) {
+			out.To[at] = schema.AddrFrom(out.To[at].WithZone(hegel.Draw(tc, names())))
+		}
+		return out
+	})
+}
+
 // exits draws cap.egress. An advertised prefix is written once, since a prefix
 // written twice is refused by name, and is drawn in the IPv4-mapped spelling
 // as readily as in any other, which is refused by name as well.
@@ -755,7 +785,7 @@ func exits() hegel.Generator[egress.Egress] {
 		return egress.Egress{
 			Advertise: advertise,
 			Translate: hegel.Draw(tc, classes()),
-			Return:    hegel.Draw(tc, hegel.Booleans()),
+			Return:    hegel.Draw(tc, returns(advertise)),
 			Share:     hegel.Draw(tc, unset(edges[uint32](1, egress.MaxShare))),
 			Sweep:     hegel.Draw(tc, unset(between(time.Second, time.Hour))),
 		}

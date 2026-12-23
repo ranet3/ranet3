@@ -593,8 +593,8 @@ func TestEachFamilysLimitIsTheShareTheCapabilityNames(t *testing.T) {
 }
 
 // A subnet router also translates the other way, under the one mesh address
-// this node holds, or the address its class from every source names, and
-// narrows that rule to the prefixes it claimed rather than to every packet
+// this node holds, or the address its class from every source or its return
+// names, and narrows that rule to the prefixes it claimed rather than to every packet
 // that happens to reach the mesh device. What it sends from that address
 // itself out of another link leaves under its class.
 func TestReturnDirectionTranslatesUnderTheMeshAddress(t *testing.T) {
@@ -602,23 +602,31 @@ func TestReturnDirectionTranslatesUnderTheMeshAddress(t *testing.T) {
 	for _, c := range []struct {
 		name      string
 		translate []egress.Class
+		to        []schema.Addr
 		want      []string
 	}{
-		{"under auto", nil, []string{
+		{"under auto", nil, nil, []string{
 			"out via ranet0 ipv4 masquerade",
 			"in via ranet0 ipv4 from 198.51.100.0/24 source 192.0.2.2",
 			"in via ranet0 ipv4 from 192.0.2.5/32 source 192.0.2.2",
 			"local via ranet0 ipv4 from 192.0.2.2/32 masquerade",
 		}},
-		{"under an address from every source", []egress.Class{{From: schema.MustPrefix("0.0.0.0/0"), To: egress.Translation{Addr: netip.MustParseAddr("198.51.100.7")}}}, []string{
+		{"under an address from every source", []egress.Class{{From: schema.MustPrefix("0.0.0.0/0"), To: egress.Translation{Addr: netip.MustParseAddr("198.51.100.7")}}}, nil, []string{
 			"out via ranet0 ipv4 source 198.51.100.7",
 			"in via ranet0 ipv4 from 198.51.100.0/24 source 198.51.100.7",
 			"in via ranet0 ipv4 from 192.0.2.5/32 source 198.51.100.7",
 			"local via ranet0 ipv4 from 192.0.2.2/32 source 198.51.100.7",
 		}},
+		{"under an address of return beside it", []egress.Class{{From: schema.MustPrefix("0.0.0.0/0"), To: egress.Translation{Addr: netip.MustParseAddr("198.51.100.7")}}},
+			[]schema.Addr{schema.MustAddr("192.0.2.9")}, []string{
+				"out via ranet0 ipv4 source 198.51.100.7",
+				"in via ranet0 ipv4 from 198.51.100.0/24 source 192.0.2.9",
+				"in via ranet0 ipv4 from 192.0.2.5/32 source 192.0.2.9",
+				"local via ranet0 ipv4 from 192.0.2.2/32 source 198.51.100.7",
+			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cfg := egress.Egress{Return: true, Advertise: prefixes(t, "198.51.100.0/24", "192.0.2.5/32"), Translate: c.translate}
+			cfg := egress.Egress{Return: &egress.Return{To: c.to}, Advertise: prefixes(t, "198.51.100.0/24", "192.0.2.5/32"), Translate: c.translate}
 			be := &fakeBackend{}
 			if err := translator(t, cfg, rt, be).reconcile(); err != nil {
 				t.Fatal(err)
@@ -634,7 +642,7 @@ func TestReturnDirectionTranslatesUnderTheMeshAddress(t *testing.T) {
 // carry it selects on the direction alone rather than on a mask no packet
 // fails.
 func TestReturnRuleForADefaultCarriesNoPrefixMatch(t *testing.T) {
-	cfg := egress.Egress{Return: true, Advertise: prefixes(t, "0.0.0.0/0")}
+	cfg := egress.Egress{Return: &egress.Return{}, Advertise: prefixes(t, "0.0.0.0/0")}
 	rt := Runtime{MeshAddresses: []netip.Addr{netip.MustParseAddr("192.0.2.2")}}
 	be := &fakeBackend{}
 	if err := translator(t, cfg, rt, be).reconcile(); err != nil {
@@ -655,7 +663,7 @@ func TestReturnRuleForADefaultCarriesNoPrefixMatch(t *testing.T) {
 // timeouts first, by a rule for UDP, for TCP and for the family's ICMP keyed as
 // it is.
 func TestReturnDirectionAttachesTheExitsTimeouts(t *testing.T) {
-	cfg := egress.Egress{Return: true, Advertise: prefixes(t, "198.51.100.0/24", "2001:db8:1::/48")}
+	cfg := egress.Egress{Return: &egress.Return{}, Advertise: prefixes(t, "198.51.100.0/24", "2001:db8:1::/48")}
 	rt := Runtime{MeshAddresses: []netip.Addr{netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("3fff::2")}}
 	be := &fakeBackend{}
 	if err := translator(t, cfg, rt, be).reconcile(); err != nil {
@@ -684,7 +692,7 @@ func TestReturnDirectionAttachesTheExitsTimeouts(t *testing.T) {
 // whatever they take, after the rules out of the mesh, the limit among them,
 // and Status counts what it drops with them
 func TestReturnDropsWhatNoFlowIsTrackedForIntoTheMesh(t *testing.T) {
-	cfg := egress.Egress{Return: true, Advertise: prefixes(t, "198.51.100.0/24", "0.0.0.0/0", "2001:db8:1::/48")}
+	cfg := egress.Egress{Return: &egress.Return{}, Advertise: prefixes(t, "198.51.100.0/24", "0.0.0.0/0", "2001:db8:1::/48")}
 	rt := Runtime{MeshAddresses: []netip.Addr{netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("3fff::2")}}
 	be := &fakeBackend{flows: 3}
 	tr := translator(t, cfg, rt, be)
@@ -737,7 +745,7 @@ func TestSIDOnlyExitTranslatesTheTunInBothFamilies(t *testing.T) {
 // a family it does not advertise is translated all the same, with no return rule however return is set
 func TestSteeredExitKeysOneRulePerFamilyOnTheTun(t *testing.T) {
 	cfg := egress.Egress{
-		Return:    true,
+		Return:    &egress.Return{},
 		Advertise: prefixes(t, "198.51.100.0/24"),
 		Translate: []egress.Class{{From: schema.MustPrefix("0.0.0.0/0"), To: egress.Translation{Addr: netip.MustParseAddr("198.51.100.7")}}},
 	}
@@ -771,7 +779,7 @@ func TestSteeredExitKeysOneRulePerFamilyOnTheTun(t *testing.T) {
 // never compares equal to its own readback, and the ruleset is rewritten on
 // every pass for the life of the node.
 func TestRulesAreGroupedByFamilyAsTheyAreReadBack(t *testing.T) {
-	cfg := egress.Egress{Return: true, Advertise: prefixes(t, "198.51.100.0/24", "2001:db8:1::/48")}
+	cfg := egress.Egress{Return: &egress.Return{}, Advertise: prefixes(t, "198.51.100.0/24", "2001:db8:1::/48")}
 	rt := Runtime{MeshAddresses: []netip.Addr{
 		netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("3fff::2"),
 	}}
@@ -1225,7 +1233,7 @@ func TestStopDropsWhereTheTranslationTranslates(t *testing.T) {
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cfg := egress.Egress{Advertise: prefixes(t, c.advertise...), Translate: c.translate, Return: true}
+			cfg := egress.Egress{Advertise: prefixes(t, c.advertise...), Translate: c.translate, Return: &egress.Return{}}
 			mesh := []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("3fff::1")}
 			tr := translator(t, cfg, Runtime{MeshAddresses: mesh}, &fakeBackend{})
 			running, stopped := tr.desired(), tr.stopped()
@@ -2951,7 +2959,7 @@ func TestCountsDoNotAttributeAMisplacedLineToItsComment(t *testing.T) {
 // are counted apart from those translated.
 func TestStatusIsTheLastPassWithTheRulesAsItsDetail(t *testing.T) {
 	cfg := egress.Egress{
-		Return:    true,
+		Return:    &egress.Return{},
 		Advertise: prefixes(t, "198.51.100.0/24", "::/0"),
 		Translate: []egress.Class{
 			{From: schema.MustPrefix("0.0.0.0/0"), To: egress.Translation{Addr: netip.MustParseAddr("198.51.100.7")}},

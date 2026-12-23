@@ -1450,7 +1450,7 @@ func fullConfig() Config {
 					{From: schema.MustPrefix("198.51.100.0/24"), To: egress.Translation{None: true}},
 					{From: schema.MustPrefix("3fff::/20"), To: egress.Translation{Auto: true}},
 				},
-				Return: true,
+				Return: &egress.Return{To: []schema.Addr{schema.MustAddr("3fff:a::7"), schema.MustAddr("198.51.100.9")}},
 				Share:  2048,
 				Sweep:  schema.Duration(45 * time.Second),
 			},

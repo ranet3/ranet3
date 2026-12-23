@@ -117,11 +117,12 @@ type Runtime struct {
 	// packets to the mesh device. Both families are then translated, since
 	// End.DT46 delivers either, whatever the advertised prefixes cover.
 	Steered bool
-	// MeshAddresses are the addresses this node carries on the mesh, which
-	// "auto" resolves to for the return direction. They have to be unique per
-	// node and routable within the mesh, which a mesh address already is. What
-	// this node sends from one of them out of another link leaves under that
-	// address's class.
+	// MeshAddresses are the addresses this node carries on the mesh. The return
+	// direction translates to the one of a family where neither return nor the
+	// family's class from every source names an address. They have to be unique
+	// per node and routable within the mesh, which a mesh address already is.
+	// What this node sends from one of them out of another link leaves under
+	// that address's class.
 	MeshAddresses []netip.Addr
 	// Forwarding reads each family's setting, nil where it cannot be read.
 	// internal/client owns the reading.
@@ -169,7 +170,7 @@ type Runtime struct {
 }
 
 // Direction says which way through this node a packet is going, which decides
-// both what the rule matches and what "auto" resolves to.
+// both what the rule matches and where its source comes from.
 type Direction uint8
 
 const (
@@ -178,8 +179,8 @@ const (
 	// this node's own routes would have used there.
 	Out Direction = iota
 	// In is a packet from behind this node, entering the mesh. The reply has
-	// to come back through the mesh, so the source is this node's mesh
-	// address.
+	// to come back through the mesh, so the source is the address
+	// egress.Egress.ReturnSource gives.
 	In
 	// Local is a packet this node sends from one of its own mesh addresses,
 	// leaving by another link, which takes its address's class's translation
@@ -732,7 +733,7 @@ func (t *Translator) statusOf(stats passStats) egress.Status {
 		Backend: "nftables", Where: t.where(),
 		Ready4: stats.Ready4, Ready6: stats.Ready6, Unready: stats.Unready, Skipped: stats.Skipped,
 		Advertise: advertise, Announced: stats.Announced,
-		Translate: t.cfg.Translate, Return: t.cfg.Return,
+		Translate: t.cfg.Translate, Return: t.cfg.Return != nil,
 		Share: t.cfg.SourceLimit(), Refused4: stats.Refused4, Refused6: stats.Refused6,
 		Dropped4: stats.Dropped4, Dropped6: stats.Dropped6,
 		PassAt: stats.At, Err: stats.Err,

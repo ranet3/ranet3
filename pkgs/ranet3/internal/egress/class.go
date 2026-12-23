@@ -33,13 +33,12 @@ type Translation struct {
 	None bool
 	// Auto is the address this node's own routes would have used for the
 	// packet, the only answer a deployment owning no address block has: the
-	// address of the link the packet leaves the mesh by. Under a class from
-	// 0.0.0.0/0 or ::/0, return translates to this node's own mesh address.
+	// address of the link the packet leaves the mesh by.
 	Auto bool
 	// Addr is an address written out, used unchanged, and under a class from
-	// 0.0.0.0/0 or ::/0 by return as well. It is how a fleet with an address
-	// block of its own has the replies come back to a chosen node rather than
-	// to whichever one a reply reaches.
+	// 0.0.0.0/0 or ::/0 also by a return naming no address of the family. It is
+	// how a fleet with an address block of its own has the replies come back to
+	// a chosen node rather than to whichever one a reply reaches.
 	Addr netip.Addr
 }
 
@@ -91,8 +90,6 @@ func (c Class) check() error {
 	switch {
 	case len(written) == 0:
 		return fmt.Errorf("%s names no to, which is none, auto or an address", name)
-	case to.Addr.Zone() != "":
-		return fmt.Errorf("%s to %s carries a zone, which a translated address cannot", name, to.Addr)
 	case len(written) > 1:
 		// A file writes one of the three, and a to carrying more is written as
 		// one of them and read back without the rest.
@@ -101,15 +98,28 @@ func (c Class) check() error {
 		return fmt.Errorf("%s to %s holds only sources a router forwards no packet from, so it translates nothing", name, to)
 	case !to.Addr.IsValid():
 		return nil
-	case to.Addr.Is4In6():
-		return fmt.Errorf("%s to %s is an IPv4 address written as IPv6, so write it as %s", name, to.Addr, to.Addr.Unmap())
-	case AddressFamily(to.Addr) != AddressFamily(c.From.Addr()):
+	}
+	if err := checkSource(name+" to", to.Addr); err != nil {
+		return err
+	}
+	if AddressFamily(to.Addr) != AddressFamily(c.From.Addr()) {
 		return fmt.Errorf("%s to %s is not of its from's family", name, to.Addr)
-	case !to.Addr.IsGlobalUnicast():
-		// A translated packet has to be answerable, and a loopback, multicast or
-		// unspecified source is one nothing replies to. A backend would install
-		// it, and the failure would show only as a flow that never completes.
-		return fmt.Errorf("%s to %s is not an address a reply can be sent to", name, to.Addr)
+	}
+	return nil
+}
+
+// checkSource refuses an address no translated packet can leave under, by the
+// key naming it. A loopback, multicast or unspecified source is one nothing
+// replies to, and a backend would install it, so the failure would show only
+// as a flow that never completes
+func checkSource(key string, address netip.Addr) error {
+	switch {
+	case address.Zone() != "":
+		return fmt.Errorf("%s %s carries a zone, which a translated address cannot", key, address)
+	case address.Is4In6():
+		return fmt.Errorf("%s %s is an IPv4 address written as IPv6, so write it as %s", key, address, address.Unmap())
+	case !address.IsGlobalUnicast():
+		return fmt.Errorf("%s %s is not an address a reply can be sent to", key, address)
 	}
 	return nil
 }

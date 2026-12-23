@@ -380,6 +380,9 @@ func Load(path string) (*Config, error) {
 }
 
 func decodeTOML(body []byte, c *Config) error {
+	if err := refuseReturnBoolean(toml.Unmarshal, body); err != nil {
+		return err
+	}
 	metadata, err := toml.Decode(string(body), c)
 	if err != nil {
 		return err
@@ -556,6 +559,9 @@ func decodesItselfTOML(t reflect.Type) bool {
 }
 
 func decodeYAML(body []byte, c *Config) error {
+	if err := refuseReturnBoolean(yaml.Unmarshal, body); err != nil {
+		return err
+	}
 	decoder := yaml.NewDecoder(strings.NewReader(string(body)))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(c); err != nil {

@@ -57,7 +57,7 @@ func TestNftablesRoundTripInNetworkNamespace(t *testing.T) {
 	netnstest.EnterEmpty(t)
 
 	cfg := egress.Egress{
-		Return:    true,
+		Return:    &egress.Return{},
 		Advertise: prefixes(t, "198.51.100.0/24", "2001:db8:1::/48", "0.0.0.0/0"),
 		Translate: []egress.Class{
 			{From: schema.MustPrefix("192.0.2.0/24"), To: egress.Translation{None: true}},
@@ -906,7 +906,10 @@ func TestNftablesRunsDownAndShutsDownInEffectWhetherOrNotTheKernelTakesTheLabel(
 			// read once Run has returned, which orders every write before it
 			var lines strings.Builder
 			logtest.SetDefault(t, slog.New(slog.NewTextHandler(&lines, nil)))
-			cfg := egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0"), Translate: manyClasses(c.classes), Return: !refused, Sweep: schema.Duration(lateSweep)}
+			cfg := egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0"), Translate: manyClasses(c.classes), Sweep: schema.Duration(lateSweep)}
+			if !refused {
+				cfg.Return = &egress.Return{}
+			}
 			done := make(chan struct{})
 			close(done)
 			rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard,

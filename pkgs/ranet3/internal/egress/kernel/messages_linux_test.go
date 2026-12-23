@@ -337,7 +337,7 @@ func TestTranslatorAndBorderMessagesKeepTheirBytes(t *testing.T) {
 		},
 	}
 	returned := classes
-	returned.Return = true
+	returned.Return = &egress.Return{}
 	for _, c := range []struct {
 		name string
 		cfg  egress.Egress

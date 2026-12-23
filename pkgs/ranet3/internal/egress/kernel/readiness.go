@@ -44,8 +44,8 @@ type forwardRead struct {
 }
 
 type familyReads struct {
-	// held is the addresses the family's classes translate to, and heldAt
-	// where the first of their lookups sits in the pass's batch
+	// held is the addresses the configuration has the family translate to, and
+	// heldAt where the first of their lookups sits in the pass's batch
 	held   []netip.Addr
 	heldAt int
 	source netip.Addr
@@ -81,7 +81,7 @@ func (t *Translator) judge(unwritten map[uint8]string, forwards map[uint8]*bool)
 			judged[family] = read
 			continue
 		}
-		reads := familyReads{held: t.classAddresses(family), heldAt: len(lookups)}
+		reads := familyReads{held: t.namedAddresses(family), heldAt: len(lookups)}
 		for _, address := range reads.held {
 			lookups = append(lookups, Lookup{Destination: address})
 		}
@@ -129,11 +129,18 @@ func (t *Translator) judge(unwritten map[uint8]string, forwards map[uint8]*bool)
 	return judged
 }
 
-func (t *Translator) classAddresses(family uint8) []netip.Addr {
+func (t *Translator) namedAddresses(family uint8) []netip.Addr {
 	var out []netip.Addr
 	for _, class := range t.cfg.Classes(family) {
 		if class.To.Addr.IsValid() {
 			out = append(out, class.To.Addr)
+		}
+	}
+	if t.cfg.Return != nil {
+		for _, to := range t.cfg.Return.To {
+			if egress.AddressFamily(to.Addr) == family {
+				out = append(out, to.Addr)
+			}
 		}
 	}
 	slices.SortFunc(out, netip.Addr.Compare)
@@ -141,22 +148,25 @@ func (t *Translator) classAddresses(family uint8) []netip.Addr {
 }
 
 // unheld is why a family is not ready while this host does not hold an address
-// its classes translate to, the first in order, and empty where it holds each.
+// a class or return names, the first in order, and empty where it holds each.
 // The kernel answers the lookup of an address it holds with the address's local
 // route, whatever the state of its link, and of a tentative IPv6 address with
 // another route until duplicate address detection has ended. A reply to an
 // address answered otherwise is not delivered here
 func (t *Translator) unheld(held []netip.Addr, answers []Answer) string {
-	for i, address := range held {
-		lookup := "the lookup of " + address.String() + ", an address cap.egress translate names,"
-		switch answer := answers[i]; {
-		case answer.Err != nil:
-			return lookup + " failed" + t.failure(address, "", answer.Err)
-		case answer.Route.Type != "local":
-			return lookup + " found a route of type " + answer.Route.Type + ", so this host does not hold it"
-		}
+	i := slices.IndexFunc(answers, func(answer Answer) bool { return answer.Err != nil || answer.Route.Type != "local" })
+	if i < 0 {
+		return ""
 	}
-	return ""
+	address, answer, key := held[i], answers[i], "cap.egress.return"
+	if slices.ContainsFunc(t.cfg.Translate, func(class egress.Class) bool { return class.To.Addr == address }) {
+		key = "cap.egress translate"
+	}
+	lookup := "the lookup of " + address.String() + ", an address " + key + " names,"
+	if answer.Err != nil {
+		return lookup + " failed" + t.failure(address, "", answer.Err)
+	}
+	return lookup + " found a route of type " + answer.Route.Type + ", so this host does not hold it"
 }
 
 // memberSource is the read address of the family's first member, by lowest

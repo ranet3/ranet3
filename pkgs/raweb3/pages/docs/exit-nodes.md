@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-12-14
+updated: 2026-12-22
 order: 50
 ---
 
@@ -41,7 +41,7 @@ advertise = ["198.51.100.0/24"] # an exit node writes ["0.0.0.0/0", "::/0"]
 #   { from = "3fff:a::/32", to = "none" },
 #   { from = "0.0.0.0/0", to = "198.51.100.7" },
 # ]
-# return = true                   # also translate into the mesh, for a subnet router
+# return = {}                     # also translate into the mesh, for a subnet router
 # share = 4096
 # sweep = "30s"
 ```
@@ -148,38 +148,32 @@ the mesh and into it under every class, `none` among them, ahead of every other
 rule. [Protocol deviations](design/protocol-deviations.md#exit-translation)
 gives the reasons and the packets the refusal leaves unanswered.
 
-The in rule translates to the address of its family's class from `0.0.0.0/0` or
-`::/0` where that class names one, and to this node's own mesh address where it
-is `auto`, `none` or absent. The translator picks that address once at startup,
-among the host prefixes (`/32`, `/128`) that `cap.route` announces and
-`cap.table` assigns, keeping global unicast and private addresses only. A
-deployment with its own address block writes the address out to pin the address
-return traffic comes back to. Writing out the address is the only way to make a
-reply land on a chosen node.
+The in rule translates to the address
+[`cap.egress.return`](configuration-reference.md#capegressreturn) settles for
+its family. A deployment with its own address block writes the address out, in a
+class or in `return`, to pin the address return traffic comes back to. Writing
+out the address is the only way to make a reply land on a chosen node.
 
-This node's own traffic from one of those mesh addresses, leaving by another
-link, takes that address's class's translation through a local rule, as a leaf's
-packet from the address would. The drop of a packet no flow is tracked for and
-the refusal of DCCP and UDP-Lite meet only the packets the node forwards, so its
-own packet no flow is tracked for leaves under the mesh address, and its own
-DCCP or UDP-Lite packet leaves translated, from Linux 6.17 for DCCP and 7.1 for
-UDP-Lite with its checksum stale, as
+This node's own traffic from one of its global unicast or private mesh
+addresses, among the host prefixes (`/32`, `/128`) that `cap.route` announces
+and `cap.table` assigns at startup, leaving by another link, takes that
+address's class's translation through a local rule, as a leaf's packet from the
+address would. The drop of a packet no flow is tracked for and the refusal of
+DCCP and UDP-Lite meet only the packets the node forwards, so its own packet no
+flow is tracked for leaves under the mesh address, and its own DCCP or UDP-Lite
+packet leaves translated, from Linux 6.17 for DCCP and 7.1 for UDP-Lite with its
+checksum stale, as
 [protocol deviations](design/protocol-deviations.md#exit-translation) lists. Its
 own traffic from any other address is the host's and meets no rule of the
 exit's.
 
-`return = true` translates the other direction as well, which a subnet router
-needs where the mesh holds no route back to the network behind it. An exit node
-does not, since nothing sits behind it to start a flow. An egress segment's
-packet arrives on the tun, so the in rule never matches it.
+`return` translates the other direction as well, which a subnet router needs
+where the mesh holds no route back to the network behind it. An exit node does
+not, since nothing sits behind it to start a flow. An egress segment's packet
+arrives on the tun, so the in rule never matches it.
 
-With `return` set and the family's class from `0.0.0.0/0` or `::/0` `auto`,
-`none` or absent, each advertised family needs exactly 1 candidate mesh address.
-A family with none or with several is refused at startup. Where that class is
-`auto` or absent, the error asks for the address as the `to` of the class from
-`0.0.0.0/0` or `::/0` in `cap.egress translate`, and where it is `none`, which
-such a `to` would undo, it asks for exactly 1 mesh address through `cap.route`
-and `cap.table`. A pick among several would set the source of every flow out of
+A node with several mesh addresses of a family is asked for the address rather
+than given one. A pick among several would set the source of every flow out of
 the LAN. A guess could change after an unrelated edit.
 
 ### `none`
@@ -587,11 +581,11 @@ among them, each at its hook, priority and policy, the family's sets, the
 elements of its set of untranslated sources among them, and timeout objects read
 back as written, in a table with no flags. Its separate
 [source guard](#the-nftables-chains) must also read back as written. The host
-forwards the family, holds every address its classes name, and, where its
-lookups run, the kernel routes a translated packet of the family and its reply
-the way the translation needs. Every node with `cap.egress` judges each family
-it translates on every pass, and both modes wait for the judgment: a packet
-through an advertised prefix waits for the families ready that the node
+forwards the family, holds every address its classes and `return` name, and,
+where its lookups run, the kernel routes a translated packet of the family and
+its reply the way the translation needs. Every node with `cap.egress` judges
+each family it translates on every pass, and both modes wait for the judgment: a
+packet through an advertised prefix waits for the families ready that the node
 announces, and an egress segment's packet for the families ready, as
 [what an exit carries out](#what-an-exit-carries-out) and
 [egress segments](#egress-segments) describe. A family this node does not
@@ -609,12 +603,12 @@ below are the kernel exit's.
 The kernel's routes are read from its own route lookups, all of a pass in 1
 batch through 1 netlink socket:
 
-- **The address lookup**, for each address the family's classes name: a lookup
-  of the address from no source and no device has to answer a route of type
-  `local`, the route the kernel keeps for each address it holds, on any link or
-  `lo` and whatever that link's state. A tentative IPv6 address answers another
-  route until duplicate address detection has ended. These run whether or not
-  the mesh routes a member of the family.
+- **The address lookup**, for each address the family's classes and `return`
+  name: a lookup of the address from no source and no device has to answer a
+  route of type `local`, the route the kernel keeps for each address it holds,
+  on any link or `lo` and whatever that link's state. A tentative IPv6 address
+  answers another route until duplicate address detection has ended. These run
+  whether or not the mesh routes a member of the family.
 - **The forward lookup**, for each prefix the family advertises, or for the
   family's default (`0.0.0.0/0` or `::/0`) where it advertises none beside an
   egress segment: a packet arriving on the tun from a member's address to the
@@ -659,23 +653,26 @@ middle address, the base with the bit after the length set, then its base plus
 address is [refused at load](configuration-reference.md#capegress).
 
 **The skip.** The forward and reply lookups of a family are skipped, and the
-family judged by its chains, its forwarding and its classes' addresses alone,
-where the mesh routes no member of it, as before any member is learned, in a
-mesh of 1, or with no `overlay` prefix of the family. `status` and the
-`egress.ready` event say what was skipped, such as
+family judged by its chains, its forwarding and its address lookups alone, where
+the mesh routes no member of it, as before any member is learned, in a mesh of
+1, or with no `overlay` prefix of the family. `status` and the `egress.ready`
+event say what was skipped, such as
 `lookup skipped, the mesh routes no other node's ipv6 prefix inside overlay`.
 
-**The reason** a family is not ready names the lookup, the prefix, the read
-address, the source and the device the packet arrived on, and what the kernel
-answered, such as
+**The reason** a family is not ready is its first fault, of its chains, its
+forwarding, its address lookups from the lowest address up, its forward lookups
+and its reply lookup, in this order. For a lookup it names the lookup, the
+prefix, the read address, the source and the device the packet arrived on, and
+what the kernel answered, such as
 `the lookup of 198.51.100.128 for 198.51.100.0/24 from 192.0.2.1 arriving on ranet3 failed: no route to host, with net.ipv4.conf.ranet3.forwarding at 0`
 or
 `the reply lookup of 3fff:20::1 for 2001:db8::/32 from 2001:db8:8000:: arriving on eth0 leaves by eth0 rather than ranet3`,
 and for an address lookup the address and the answer, such as
-`the lookup of 198.51.100.7, an address cap.egress translate names, found a route of type unicast, so this host does not hold it`.
-A failed IPv4 lookup names the setting of the device it arrived on that refuses
-it, the tun's for a forward lookup and the uplink's for a reply: the device's
-own `forwarding` at 0, or reverse path filtering, the larger of
+`the lookup of 198.51.100.7, an address cap.egress translate names, found a route of type unicast, so this host does not hold it`,
+with `cap.egress.return` in place of `cap.egress translate` for an address no
+class names. A failed IPv4 lookup names the setting of the device it arrived on
+that refuses it, the tun's for a forward lookup and the uplink's for a reply:
+the device's own `forwarding` at 0, or reverse path filtering, the larger of
 `net.ipv4.conf.all.rp_filter` and the device's own. The kernel answers these
 with errnos it answers for other causes too, `EHOSTUNREACH` for forwarding off
 and `EXDEV`, or `EINVAL` from Linux 6.13 on, for reverse path filtering, so the
@@ -1272,11 +1269,11 @@ whatever readiness says.
 ## Reloads, down and up
 
 A reload refuses a change to `cap.egress` with
-`config: cap.egress changed, restart to apply`. Reordering `advertise` or
-`translate`, writing a class of `auto` from `0.0.0.0/0` or `::/0`, and writing
-out the default `share` or `sweep` are not changes. A reload is also refused
-when `cap.route` or `cap.table` moves a mesh address of a family the translator
-translates, with
+`config: cap.egress changed, restart to apply`. Reordering `advertise`,
+`translate` or `return.to`, writing a class of `auto` from `0.0.0.0/0` or
+`::/0`, and writing out the default `share` or `sweep` are not changes. A reload
+is also refused when `cap.route` or `cap.table` moves a mesh address of a family
+the translator translates, with
 `config: cap.route or cap.table moved a mesh address cap.egress translates under, restart to apply`,
 since the in rules and the local rules were written from those addresses at
 startup. The first egress segment and the last are a restart, since the families

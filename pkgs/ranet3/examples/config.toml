@@ -118,7 +118,7 @@ to = ["example/gateway:0"]
 # alone. A prefix that counts as a default makes this node an exit. linux only,
 # refused elsewhere at the start and on a reload. cap.egress below announces
 # an exit's prefixes with no source. Do not enable a default alongside cap.exit.
-# announce = ["203.0.113.10/32"]
+# announce = ["203.0.113.10/32", "3fff:a::203:0:113:10/128"]
 
 # Relay the routes this node learns. A node that does carries other nodes'
 # packets in plaintext, each decrypted from one session and sealed again onto
@@ -174,7 +174,7 @@ to = ["example/gateway:0"]
 # [cap.table]
 # id = 200
 # proto = 155
-# addresses = ["203.0.113.10/32"]  # assigned to the device, removed at exit
+# addresses = ["203.0.113.10/32", "3fff:a::203:0:113:10/128"]  # assigned to the device, removed at exit
 # localize = false                 # also assign this node's nondefault locally announced prefixes as addresses on the tunnel interface
 # reconcile = "30s"
 # grace = "10s"                    # how long an announced default outlives the last live session, 1s floor
@@ -365,14 +365,13 @@ to = ["example/gateway:0"]
 # The address a translated packet leaves under, by class of its source: a
 # source takes the class of the longest from covering it, and one no class
 # covers takes auto. auto lets this node's own routes decide per packet, which
-# is the only answer a deployment owning no address block has: leaving the mesh
-# that is the address of the link the packet goes out by, and entering it, this
-# node's own mesh address. An address written out is used unchanged, in both
-# directions for a class from 0.0.0.0/0 or ::/0. none leaves a source as it
-# is, for a block the upstream routes back to the mesh on its own. Classes that
-# leave every source of a family under none are refused, since they would relay
-# every mesh source onto the upstream. An egress segment's packets, and this
-# node's own from its mesh addresses, take the same classes.
+# is the only answer a deployment owning no address block has: the address of
+# the link the packet goes out by. An address written out is used unchanged.
+# none leaves a source as it is, for a block the upstream routes back to the
+# mesh on its own. Classes that leave every source of a family under none are
+# refused, since they would relay every mesh source onto the upstream. An egress
+# segment's packets, and this node's own from its mesh addresses, take the same
+# classes.
 # translate = [
 #   { from = "3fff:a::/32", to = "none" },
 #   { from = "0.0.0.0/0", to = "auto" },
@@ -380,13 +379,15 @@ to = ["example/gateway:0"]
 # ]
 
 # Translate the other direction too, so a packet from one of the prefixes above
-# enters the mesh under this node's own mesh address. A subnet router needs it
+# enters the mesh under an address of this node's. A subnet router needs it
 # where the mesh holds no route back to the LAN. An exit node does not: nothing
-# sits behind it to start a flow. A node carrying more than one mesh address of
-# a family is refused rather than picked from, so name the one to use above, as
-# the to of the class from 0.0.0.0/0 or ::/0, or, where that class is none,
-# carry exactly one.
-# return = true
+# sits behind it to start a flow. Writing the table turns it on, empty or not.
+# Its to names the address, at most one of a family, as in
+# { to = ["203.0.113.10", "3fff:a::203:0:113:10"] }. A family it leaves out
+# enters under the address of its class from 0.0.0.0/0 or ::/0, or else under
+# this node's one mesh address, a host prefix cap.route announces or cap.table
+# assigns above. A node carrying none or several is refused at the start.
+# return = {}
 
 # The share of the flows one mesh source address under a class that translates
 # holds open through this node in each family, every protocol's: once the exit

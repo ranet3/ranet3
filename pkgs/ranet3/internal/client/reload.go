@@ -797,7 +797,7 @@ func sameOverlay(old, next *config.Config) bool {
 }
 
 // sameMeshSources refuses a reload that moves a mesh source of a family cap.egress translates, which the translator read once, at startup
-// they are the source the In direction translates to where no class names one, and those this node's own traffic out of another link leaves from under their class
+// they are the source the In direction translates to where neither cap.egress.return nor a class names one, and those this node's own traffic out of another link leaves from under their class
 // the capability and the families it translates are unchanged, since sameEgress and the egress segments' checks refuse a reload that changes them
 // so with the sources unchanged the return source resolves as it did at startup
 // a file whose addresses resolve no return source is refused as a restart on it would be, by the reason naming what settles it

@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-19
+updated: 2026-12-22
 order: 35
 ---
 
@@ -1011,16 +1011,16 @@ gives. An Android or iOS build refuses the block at startup.
 [Exit nodes](exit-nodes.md) describes the translation and the return path it
 needs.
 
-| Key         | Value            | Default | Meaning                                                             |
-| ----------- | ---------------- | ------- | ------------------------------------------------------------------- |
-| `advertise` | list of prefixes | none    | Prefixes this node offers to carry                                  |
-| `translate` | list of classes  | none    | What the source of a packet leaving the mesh becomes, by its source |
-| `return`    | boolean          | `false` | Also translate traffic from the advertised prefixes into the mesh   |
-| `share`     | integer          | `4096`  | The share of flows 1 translated source address holds in a family    |
-| `sweep`     | duration         | `"30s"` | Interval of the periodic pass                                       |
+| Key         | Value                     | Default | Meaning                                                             |
+| ----------- | ------------------------- | ------- | ------------------------------------------------------------------- |
+| `advertise` | list of prefixes          | none    | Prefixes this node offers to carry                                  |
+| `translate` | list of classes           | none    | What the source of a packet leaving the mesh becomes, by its source |
+| `return`    | [table](#capegressreturn) | none    | Also translate traffic from the advertised prefixes into the mesh   |
+| `share`     | integer                   | `4096`  | The share of flows 1 translated source address holds in a family    |
+| `sweep`     | duration                  | `"30s"` | Interval of the periodic pass                                       |
 
 - `advertise` is required unless the node has an egress segment, where it may be
-  empty or left out unless `return` is set. Such a node serves that segment
+  empty or left out unless `return` is written. Such a node serves that segment
   alone and attracts no route.
 - An exit advertises `0.0.0.0/0` and `::/0` only, for Linux and macOS clients
   alike. The `/1` halves would win over every `/0` exit by longest prefix, as
@@ -1036,7 +1036,7 @@ needs.
   address of a mesh member inside `overlay`. A node with no `overlay`, or whose
   mesh routes no other node's prefix of a family inside the overlay, skips that
   family's forward and reply lookups and judges it by its chains, its forwarding
-  and its classes' addresses alone, and `status` says so.
+  and the addresses its classes and `return` name alone, and `status` says so.
 - A node with an egress segment translates both families, whatever `advertise`
   holds.
 - An `advertise` prefix with bits set below its length, written as IPv4-mapped
@@ -1059,8 +1059,8 @@ needs.
   leaves by. The host's routes pick it for each packet. An address is used
   unchanged, and `none` leaves the source as the packet carries it, under the
   conditions [exit nodes](exit-nodes.md#none) lists.
-- A family whose classes name an address is ready only while the host holds that
-  address, on any link or `lo`, or on macOS as
+- A family whose classes or `return` name an address is ready only while the
+  host holds that address, on any link or `lo`, or on macOS as
   [exit nodes](exit-nodes.md#the-exit-on-macos) describes.
 - A `from` with bits set below its length, written as IPv4-mapped IPv6, or
   written twice is refused at load, and so is a class that names no `to`, an
@@ -1071,17 +1071,6 @@ needs.
   packet from which never reaches an exit. Classes that leave every other source
   of a family under `none` are refused, however they split it, since they would
   relay every mesh source onto the upstream untranslated.
-- For traffic entering the mesh, under `return`, the source is the address of
-  the family's class from `0.0.0.0/0` or `::/0` where that class names one, and
-  this node's mesh address where it is `auto`, `none` or absent. The daemon
-  picks that address once at startup, from the host prefixes `cap.route`
-  announces and `cap.table` assigns.
-- A subnet router needs `return` when the mesh has no route back to its LAN.
-  With `return`, each advertised family whose class from `0.0.0.0/0` or `::/0`
-  is `auto`, `none` or absent needs exactly 1 global unicast or private mesh
-  address of that family. The daemon refuses to start with none or with more
-  than 1, and asks for the address as that class's `to`, or, where that class is
-  `none`, for exactly 1 such mesh address through `cap.route` and `cap.table`.
 - `share` is
   [each source's share of the flows](exit-nodes.md#each-sources-share-of-the-flows)
   through this node, in each family, every protocol's together: once the exit
@@ -1110,6 +1099,56 @@ needs.
   them, as
   `config: cap.egress advertise 192.0.2.128/25 overlaps overlay 192.0.2.0/24, so the hosts behind this node arrive on a link outside the mesh with a mesh source and the antispoof filter drops them`.
   The exit defaults, `0.0.0.0/0` and `::/0`, are left out of the test.
+
+### `cap.egress.return`
+
+Translate the source of a packet that enters the mesh from an advertised prefix.
+A subnet router needs it when the mesh has no route back to its LAN. Only the
+kernel exit carries it.
+
+| Key  | Value             | Default | Meaning                                            |
+| ---- | ----------------- | ------- | -------------------------------------------------- |
+| `to` | list of addresses | none    | The source of these packets, at most 1 of a family |
+
+- Writing the table turns the translation on, with `to` or empty:
+  `[cap.egress.return]` or `return = {}` in TOML, `return: {}` or a bare
+  `return:` in YAML, `"return": {}` or `"return": null` in JSON. Without the key
+  it is off.
+- The source of a family's packets is the first of these that names one:
+  1. the family's address in `to`
+  2. the address of the family's class from `0.0.0.0/0` or `::/0` in `translate`
+  3. this node's one global unicast or private mesh address of the family, which
+     the daemon picks once at startup, from the host prefixes `cap.route`
+     announces and `cap.table` assigns
+- A node with no such mesh address of an advertised family, or with more than 1,
+  and with none named by `to` or that class, is refused at startup, and the
+  error asks for the address in `to`.
+- Name an address the host holds and the mesh routes to this node, since a reply
+  comes back to it. While the host does not hold it, its family is not
+  [ready](exit-nodes.md#readiness). `status` gives a family's first fault alone,
+  so of several missing addresses, those of its classes among them, it names the
+  lowest.
+- `to` is refused at load with 2 addresses of one family, one of a family
+  `advertise` holds no prefix of, one with a zone, one written as IPv4-mapped
+  IPv6, or one no reply can be sent to.
+- An address inside `0.0.0.0/8` or `240.0.0.0/4`, from which the mesh forwards
+  no packet, is refused wherever `return` would take it, from `to` or the class
+  at load and from the mesh address at startup, with an error that asks for
+  another in `to`. A class can name one where there is no `return`, or where
+  `to` names the family's address.
+
+A boolean is refused at load, with the line it stands on and
+`cap.egress.return is a table and no longer a boolean: write {} in place of true, and leave it out in place of false`.
+To change such a configuration:
+
+| Written          | Write instead |
+| ---------------- | ------------- |
+| `return = true`  | `return = {}` |
+| `return = false` | nothing       |
+
+`return = {}` translates to the address that `return = true` did. The exception
+is an address inside `0.0.0.0/8` or `240.0.0.0/4`: the boolean took it and the
+table is refused with it, so name another in `to`.
 
 ## `cap.antispoof`
 

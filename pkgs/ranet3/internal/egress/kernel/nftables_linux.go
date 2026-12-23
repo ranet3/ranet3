@@ -60,7 +60,7 @@ func New(cfg egress.Egress, rt Runtime) (*Translator, error) {
 		return nil, errors.New("egress: a forwarding reader is required")
 	}
 	// Resolved before the backend is opened, so a return direction with no
-	// mesh address to translate to is refused with nothing to clean up.
+	// address to translate to is refused with nothing to clean up.
 	if err := cfg.CheckReturn(rt.MeshAddresses); err != nil {
 		return nil, err
 	}

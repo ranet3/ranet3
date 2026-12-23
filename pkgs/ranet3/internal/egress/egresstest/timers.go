@@ -390,10 +390,10 @@ func (r *rows) ownMesh(t *testing.T) netip.Addr {
 }
 
 // returned is the address the leaf reads a flow into the mesh from under
-// return: the address of the family's class from every source, and the exit's
-// own mesh address where no such class names one
+// return: the address return names, else that of the family's class from every
+// source, and the exit's own mesh address where neither names one
 func (r *rows) returned(t *testing.T) netip.Addr {
-	if r.class == Address {
+	if r.class == Address || r.class == None {
 		return r.family.Class
 	}
 	return r.ownMesh(t)

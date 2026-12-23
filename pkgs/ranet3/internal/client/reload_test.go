@@ -916,14 +916,15 @@ func TestInitialTrustServingUsesTheStartDirectoryOnReload(t *testing.T) {
 	}
 }
 
-// a translator read the mesh addresses once, at startup, for the source return translates to where no class names one and for the rules of this node's own sources
+// a translator read the mesh addresses once, at startup, for the source return translates to where neither it nor a class names one and for the rules of this node's own sources
 // a reload is refused when the new addresses resolve no return source, by the reason a restart would give, or move a mesh source of a family it translates
 // it is applied when they leave every such source where it was
 func TestReloadRefusesMovingAMeshAddressCapEgressTranslatesUnder(t *testing.T) {
-	auto := &egress.Egress{Advertise: []schema.Prefix{schema.MustPrefix("198.51.100.0/24")}, Return: true}
-	written := &egress.Egress{Advertise: auto.Advertise, Return: true, Translate: []egress.Class{
+	auto := &egress.Egress{Advertise: []schema.Prefix{schema.MustPrefix("198.51.100.0/24")}, Return: &egress.Return{}}
+	written := &egress.Egress{Advertise: auto.Advertise, Return: &egress.Return{}, Translate: []egress.Class{
 		{From: schema.MustPrefix("0.0.0.0/0"), To: egress.Translation{Addr: netip.MustParseAddr("198.51.100.7")}},
 	}}
+	named := &egress.Egress{Advertise: auto.Advertise, Return: &egress.Return{To: []schema.Addr{schema.MustAddr("192.0.2.5")}}}
 	noReturn := &egress.Egress{Advertise: auto.Advertise}
 	assigning := func(list ...string) *kernel.Table {
 		table := &kernel.Table{}
@@ -937,7 +938,7 @@ func TestReloadRefusesMovingAMeshAddressCapEgressTranslatesUnder(t *testing.T) {
 	}
 	const (
 		moved      = "config: cap.route or cap.table moved a mesh address cap.egress translates under, restart to apply"
-		unresolved = "so name the one to translate to in cap.egress translate as the to of the class from 0.0.0.0/0"
+		unresolved = "so name the one to translate to in cap.egress.return to"
 	)
 	// one IPv4 mesh address and an auto source, a node that starts
 	start := node(auto, assigning("192.0.2.5/32"))
@@ -950,6 +951,9 @@ func TestReloadRefusesMovingAMeshAddressCapEgressTranslatesUnder(t *testing.T) {
 		"cap.route announcing a second": {start, node(auto, assigning("192.0.2.5/32"), "192.0.2.66/32"), unresolved},
 		"a written source beside another address renumbered": {
 			node(written, assigning("192.0.2.5/32", "192.0.2.7/32")), node(written, assigning("192.0.2.5/32", "192.0.2.8/32")), moved,
+		},
+		"an address of return beside another address renumbered": {
+			node(named, assigning("192.0.2.5/32", "192.0.2.7/32")), node(named, assigning("192.0.2.5/32", "192.0.2.8/32")), moved,
 		},
 		"no return": {node(noReturn, assigning("192.0.2.5/32")), node(noReturn, assigning("192.0.2.6/32")), moved},
 	} {
@@ -965,6 +969,9 @@ func TestReloadRefusesMovingAMeshAddressCapEgressTranslatesUnder(t *testing.T) {
 		"a range rather than an address":                     {start, node(auto, assigning("192.0.2.5/32", "192.0.2.128/25"))},
 		"the announced address no longer assigned as well": {
 			node(auto, &kernel.Table{Localize: true}, "192.0.2.5/32"), node(auto, &kernel.Table{}, "192.0.2.5/32"),
+		},
+		"an address of return among several left where they were": {
+			node(named, assigning("192.0.2.5/32", "192.0.2.7/32")), node(named, assigning("192.0.2.7/32", "192.0.2.5/32")),
 		},
 		"another sweep": {start, node(auto, &kernel.Table{Reconcile: schema.Duration(time.Minute), Addresses: start.Cap.Table.Addresses})},
 	} {

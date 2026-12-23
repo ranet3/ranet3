@@ -153,7 +153,7 @@ func (r *rows) untrackedInto(t *testing.T) {
 // the server sends the leaf, which no flow is tracked for, as while the
 // backend runs
 func (r *running) untrackedIntoWhileOff(t *testing.T, network Network, class Class) {
-	if r.stopped == nil || !r.cfg.Return {
+	if r.stopped == nil || r.cfg.Return == nil {
 		return
 	}
 	mark, sent := len(network.Back()), make([][]byte, 0, 2)

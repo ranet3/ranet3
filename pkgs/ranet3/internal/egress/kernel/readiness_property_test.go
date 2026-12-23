@@ -140,13 +140,21 @@ func heldAnswers() hegel.Generator[Answer] {
 	})
 }
 
-// modelClassAddresses is the addresses the classes of family translate to,
-// each once, in order
-func modelClassAddresses(cfg egress.Egress, family uint8) []netip.Addr {
-	var out []netip.Addr
+// modelNamedAddresses is the addresses the classes and the return of family
+// name, each once, in order
+func modelNamedAddresses(cfg egress.Egress, family uint8) []netip.Addr {
+	var named, out []netip.Addr
 	for _, class := range cfg.Translate {
-		if egress.AddressFamily(class.From.Addr()) == family && class.To.Addr.IsValid() && !slices.Contains(out, class.To.Addr) {
-			out = append(out, class.To.Addr)
+		named = append(named, class.To.Addr)
+	}
+	if cfg.Return != nil {
+		for _, to := range cfg.Return.To {
+			named = append(named, to.Addr)
+		}
+	}
+	for _, address := range named {
+		if address.IsValid() && egress.AddressFamily(address) == family && !slices.Contains(out, address) {
+			out = append(out, address)
 		}
 	}
 	slices.SortFunc(out, netip.Addr.Compare)
@@ -156,9 +164,13 @@ func modelClassAddresses(cfg egress.Egress, family uint8) []netip.Addr {
 // modelUnheld is the reason of the first of addresses the host does not hold,
 // whose lookup failed or found a route of a type other than local, and empty
 // where it holds each
-func modelUnheld(addresses []netip.Addr, held map[netip.Addr]Answer) string {
+func modelUnheld(cfg egress.Egress, addresses []netip.Addr, held map[netip.Addr]Answer) string {
 	for _, address := range addresses {
-		named := "the lookup of " + address.String() + ", an address cap.egress translate names,"
+		key := "cap.egress translate"
+		if !slices.ContainsFunc(cfg.Translate, func(class egress.Class) bool { return class.To.Addr == address }) {
+			key = "cap.egress.return"
+		}
+		named := "the lookup of " + address.String() + ", an address " + key + " names,"
 		switch answer := held[address]; {
 		case answer.Err != nil:
 			return named + " failed: " + answer.Err.Error()
@@ -301,16 +313,16 @@ func holdsReason(unready, why string) bool {
 // rule and forwarding drawn as the egress segments' property draws them, the
 // members drawn from a pool, none at all among them, each destination's
 // forward and reply answers drawn and so the answer to the lookup of each
-// address a class translates to, the batch now and then failing whole or
+// address a class or return names, the batch now and then failing whole or
 // answering short: a family is ready exactly when the model says, the lookups
 // handed to the batch are the model's, and the readiness kept for Status, the
 // prefixes announced and the pair and SID word handed to Ready move together.
-// A family the model reads no lookup for, with no address of a class and no
+// A family the model reads no lookup for, with no address named and no
 // member to read from, is judged by its rule and forwarding alone, and a pass
 // with no member of a family says it skipped that family's forward lookups.
 //
 // A family the lookups hold not ready gives the whole reason of the first
-// lookup the model finds failing, a class's address first, so a lookup judged
+// lookup the model finds failing, a named address first, so a lookup judged
 // wrongly shows even where a later one fails as well, as the reply does after a
 // forward route with no live hop, and so does a reason right in its first words
 // alone. The second pass of a pair runs over the host, the answers and the
@@ -372,7 +384,7 @@ func TestReadinessFollowsTheLookupsOverDrawnAnswers(t *testing.T) {
 				}
 				held = map[netip.Addr]Answer{}
 				for _, family := range []uint8{egress.FamilyIPv4, egress.FamilyIPv6} {
-					for _, address := range modelClassAddresses(cfg, family) {
+					for _, address := range modelNamedAddresses(cfg, family) {
 						held[address] = hegel.Draw(ht, heldAnswers())
 					}
 				}
@@ -405,14 +417,14 @@ func TestReadinessFollowsTheLookupsOverDrawnAnswers(t *testing.T) {
 				if !now.enabled || !(rt.Steered || advertised) || !written[family] || !forwards {
 					continue
 				}
-				addresses := modelClassAddresses(cfg, family)
+				addresses := modelNamedAddresses(cfg, family)
 				for _, address := range addresses {
 					wantAsked = append(wantAsked, Lookup{Destination: address})
 				}
 				lookups, prefixes := modelLookups(cfg, tun, members, family)
 				wantAsked = append(wantAsked, lookups...)
 				skipped[i] = len(lookups) == 0
-				failed := modelUnheld(addresses, held)
+				failed := modelUnheld(cfg, addresses, held)
 				if failed == "" && len(lookups) > 0 {
 					failed = modelFailure(lookups, prefixes, host, tun)
 				}

@@ -445,12 +445,12 @@ does not stop the daemon either. On Linux the lookups of
 of the family, and they then fail, so the exit holds each family the uplink
 carried not ready, and withdraws its egress SIDs, until the kernel routes the
 family out again. A family whose lookups are skipped is judged by its chain, its
-forwarding and the addresses its classes name, and stays ready unless one of
-those addresses went with the uplink. On macOS a family is ready only while a
-link outside the mesh reaches each prefix it advertises, or its default where it
-advertises none, as [readiness](exit-nodes.md#readiness) gives, so the exit
-holds each family the uplink alone carried not ready until a link reaches it
-again.
+forwarding and the addresses its classes and `return` name, and stays ready
+unless one of those addresses went with the uplink. On macOS a family is ready
+only while a link outside the mesh reaches each prefix it advertises, or its
+default where it advertises none, as [readiness](exit-nodes.md#readiness) gives,
+so the exit holds each family the uplink alone carried not ready until a link
+reaches it again.
 
 dhcpcd and NetworkManager are told to leave the tun alone. The module adds
 `ranet*` to `networking.dhcpcd.denyInterfaces`, and as an `interface-name:`
