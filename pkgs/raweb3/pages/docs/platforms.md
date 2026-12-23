@@ -4,7 +4,7 @@
 title: "Platforms"
 description: "What differs between Linux, macOS and other platforms: the tun, the route reconciler, the underlay socket, the sockets connected to 1 peer, moving hosts and path MTU."
 created: 2026-09-21
-updated: 2026-12-20
+updated: 2026-12-23
 order: 100
 ---
 
@@ -360,11 +360,13 @@ of the subclasses that can bring a link, take one away or move its addresses,
 `KEV_ND6_SUBCLASS`, since neither alone reports every change. 250 milliseconds
 after a notification it reads, for each family, the host's own default route,
 its interface and gateway, the global unicast addresses of the interfaces that
-are up, and each link that is up, the loopback among them, with its prefixes and
-point-to-point far ends. An IPv6 address counts once duplicate address detection
-ends, and never where detection found it duplicated. On Linux a far end counts
-as the network the kernel routes by it. On macOS a far end, and an IPv4 address
-on a point-to-point link or the loopback, count as hosts
+are up, and each link that is up, the loopback among them, with its index, its
+prefixes, its point-to-point far ends and whether it is a broadcast link. A link
+deleted and made again under its name counts as changed where its index is
+another. An IPv6 address counts once duplicate address detection ends, and never
+where detection found it duplicated. On Linux a far end counts as the network
+the kernel routes by it. On macOS a far end, and an IPv4 address on a
+point-to-point link or the loopback, count as hosts
 ([`in_ifinit`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/netinet/in.c#L1787)).
 The mesh's own device is left out of all three, so the reconciler's writes to
 its table and to the tun never count. When the default or an address differs
@@ -376,14 +378,12 @@ can tell this node whether it is behind a NAT. Incoming authenticated ESP
 traffic can keep the session alive even if the peer leaves the question
 unanswered. Every dialer that is waiting out its reconnect delay, or the wait
 after a dial the host had no route for, dials again. A change of links alone
-probes no session and wakes no dialer. On Linux it wakes the reconciler when
-`cap.exit` or [`cap.table.sourced`](routing.md#sourced-routing-on-linux) is
-active. Either change is recorded as a `network.changed` event naming what
-moved. A dialer that finds its session healthy stands down as it does after any
-wake, and so does one behind a
-[`preferred`](control-socket.md#requests-and-answers) session its own dial would
-not replace. A change the host shows nowhere, such as a captive portal that lets
-nothing through, needs `ranet3 redial --all` instead.
+probes no session and wakes no dialer. Either change wakes the reconciler, and
+is recorded as a `network.changed` event naming what moved. A dialer that finds
+its session healthy stands down as it does after any wake, and so does one
+behind a [`preferred`](control-socket.md#requests-and-answers) session its own
+dial would not replace. A change the host shows nowhere, such as a captive
+portal that lets nothing through, needs `ranet3 redial --all` instead.
 
 The watch also reads the host every 30 seconds whether or not a notification
 came, and acts only where the reading moved, which finds a change whose
