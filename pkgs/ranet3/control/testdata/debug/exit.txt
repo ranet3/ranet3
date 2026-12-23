@@ -8,7 +8,7 @@ Report     change 7 judged, kill switch passing, IPv4 host traffic not led into 
 Path east  2001:db8:b:206::3
 Path west  2001:db8:b:106::2 2001:db8:b:306::3
 ==
-This node takes no exit, and its internet traffic is refused. It holds a choice it cannot read: unreadable choice.
+This node takes no exit, and its internet traffic is refused. It holds a choice it cannot read: unreadable choice. Run ranet3 exit use or ranet3 exit clear to choose again.
 Requested  unknown
 Applied    none
 Change     3, 2 applied last

@@ -165,6 +165,7 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 			out.Default = *file.Default
 		}
 		out.Fallback = cmp.Or(deref(file.Fallback), string(kernel.FallbackNone))
+		out.Sourced = sourcedNow(view.cfg, view.requested, c.reconcilerNow())
 		switch {
 		case record.saved != nil || record.readErr != nil:
 			out.By, out.At = control.ExitByChoice, record.at
