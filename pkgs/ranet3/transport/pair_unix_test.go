@@ -49,7 +49,7 @@ func TestPairReadDropsOnContinuousICMP(t *testing.T) {
 			return 0, unix.ECONNREFUSED
 		}
 	}), func(err error) {
-		hub.dropPair(p, socket, err)
+		hub.readEnded(p, socket, err)
 		done <- err
 	})
 	select {
