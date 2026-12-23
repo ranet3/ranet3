@@ -76,7 +76,7 @@ func (c *Client) syncPeers() (stopped []*dialer) {
 // no longer allowed, replacing that SA requires a new handshake.
 // It refuses changes to what peers authenticated or what the dataplane is attached to.
 // ReloadFrom returns nil for a pending proposal and returns the refusal even if restoration is pending.
-// An error matching errChoiceEnd leaves the reload applied.
+// An error matching ErrChoiceEnd leaves the reload applied.
 func (c *Client) ReloadFrom(path string) error {
 	if err := c.reloadFrom(path, TrustOrigin{Trigger: "sighup"}, time.Now()); !errors.Is(err, errReloadPending) {
 		return err
@@ -318,7 +318,7 @@ func (c *Client) publishReload(run *reloadRun, delayed bool) error {
 	warnForwardedUnderExit(mode, hostForwarding, c.events)
 	warnCountedAdvertisements(cfg)
 	if _, err := c.record.afterFile(old, cfg, exitchoice.End); err != nil {
-		return fmt.Errorf("config: %w: %w", errChoiceEnd, err)
+		return fmt.Errorf("config: %w: %w", ErrChoiceEnd, err)
 	}
 	return nil
 }
