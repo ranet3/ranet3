@@ -389,16 +389,18 @@ datagram sent without a pin leaves as row D4 of
 gives, and one sent from its pin as row D5 gives, as
 [the underlay's interface](../routing.md#the-underlays-interface-on-macos) says.
 No datagram enters the utun. A route of the mesh holding an address the underlay
-sends to, a literal endpoint, the address a dialer last resolved and a live
-session's alike, goes in as the pieces of it around that address in the cases
-[where a lookup ends on macOS](../routing.md#where-a-lookup-ends-on-macos)
+sends to, a literal endpoint, the address a dialer last resolved, the public one
+an attempt at a [direct session](../routing.md#direct-sessions) goes to and a
+live session's alike, goes in as the pieces of it around that address in the
+cases [where a lookup ends on macOS](../routing.md#where-a-lookup-ends-on-macos)
 gives, in a pass a change of those addresses starts at once, as
 [when a pass runs](../routing.md#when-a-pass-runs) lists. A dialer's first
 datagram to a newly resolved address goes out before that pass has run and can
 be refused. The dial then fails, and the dialer dials again after its reconnect
-delay, by which time the pass has cut the address. The Mac's own traffic to such
-an address leaves by the host's route too, where on Linux it would take the
-mesh's.
+delay, by which time the pass has cut the address. An attempt sends its first
+datagram to a public address again for up to 3 seconds instead. The Mac's own
+traffic to such an address leaves by the host's route too, where on Linux it
+would take the mesh's.
 
 On macOS a datagram sent on the shared socket while another send on it is in
 flight can leave by the interface that other send names, or by the one an
@@ -1793,13 +1795,15 @@ them is taken from what configured dials and their answers have.
 | Exchanges being refused                                         | 32                                                | The exchange is closed without an answer to its question                                                        |
 | Nodes with a session, delay, wait or traffic of the last minute | 1,024                                             | No attempt with a further one, and an exchange of its is answered that this node is busy                        |
 | Requests for an exchange, by the overlay address they come from | 3 in 10 seconds for each node, 32 a second in all | The `IKE_SA_INIT` is dropped unanswered, and its sender retransmits                                             |
-| Half-open SAs of exchanges and attempts                         | 256, of which 32 for attempts on a link alone     | A further `IKE_SA_INIT` is dropped unanswered                                                                   |
+| Half-open SAs of exchanges and attempts                         | 256, of which 32 for attempts alone               | A further `IKE_SA_INIT` is dropped unanswered                                                                   |
 | Exchange up to the answer to its question                       | 10 seconds                                        | The attempt fails                                                                                               |
-| Handshake on the link                                           | 10 seconds at the end that dials                  | The attempt fails. The other end expects the dial until the exchange ends                                       |
+| Handshake between the 2 addresses                               | 10 seconds at the end that dials                  | The attempt fails. The other end expects the dial until the exchange ends                                       |
 | Lifetime of an exchange                                         | 20 seconds after `IKE_AUTH`, and 2 for its Delete | The IKE SA goes                                                                                                 |
 | Addresses a question lists                                      | 4                                                 | The others are not named                                                                                        |
+| Attempts at a public address with 1 node, in either role        | 12 within an hour while the daemon runs           | Links alone are tried until the first of them is an hour old                                                    |
+| Peers an attempt asks where this host is                        | 2 of each address family, for 3 seconds           | The attempt goes on with what a peer said since the network last changed, or without a public address           |
 | IKE datagrams from the mesh that wait to be read                | 128 for each address family, 160,256 octets       | The datagram is refused as `unclaimed_full`                                                                     |
-| Requests on a link that wait for an attempt                     | 16                                                | Refused as `unclaimed_full`, or with `link.listen` on counted in `ranet3_handoff_tagged_requests_total` instead |
+| Requests of a dial that wait for an attempt                     | 16                                                | Refused as `unclaimed_full`, or with `link.listen` on counted in `ranet3_handoff_tagged_requests_total` instead |
 | Destinations of traffic noted                                   | 1,024 a second, 64 of them waiting                | A destination is noted with a later packet. As long as another keeps its place, it draws a new one each minute  |
 | Hello interval on a direct session                              | 2 seconds, whatever `cap.babel.hello`             | A link lost without a sign on this host is found after 7 seconds                                                |
 
@@ -1809,9 +1813,39 @@ routes over each.
 
 - Two nodes with a configured session between them stay on it, on a link they
   share too.
-- A direct session needs addresses of one network at both ends. It passes no
-  NAT, and 2 nodes that see each other only in different prefixes stay on their
-  other path.
+- A direct session needs addresses of one network at both ends, or a public
+  address at each. A node learns its public address from a configured session
+  with a peer at one, in the same address family. Without such a peer, only the
+  node that asks can use a public address, and only one on a link of its own.
+  Two nodes stay on their other path where either has none to use, or is behind
+  a NAT that gives its host another port toward each address.
+- A public IPv4 address that the host holds itself is used where it stands on
+  the interface its packets leave by or, on Linux, on the loopback. One on any
+  other interface, such as a dummy one, leads to no session.
+- Each end counts the attempts at a public address by itself, in memory and by
+  the other node's name, and an attempt needs both. The 12 within an hour hold
+  for as long as the daemon runs, and one that starts again counts from 0. Where
+  only one of the two restarts, the other one still refuses what is past its own
+  count. Where both restart, or where the other end keeps no such count, each
+  start allows 12 more. There is no bound for an hour in which a daemon
+  restarts.
+- A node past its 12 still names the addresses on its links, since a link can
+  join the two. Where one of them is public and the other end restarted, that
+  end counts the attempt and sends 1 octet or more there before this one
+  refuses.
+- The count bounds what a node sends to a public address, not what it tells. As
+  long as it leaves an attempt, each question names this node's public address
+  to the other one, and one that leads to no such attempt does not count.
+- A node takes its public address from what its peers say. Where one it has a
+  configured session with says a wrong one, each node this one then attempts a
+  session with can try that address, up to 12 times within an hour each.
+- A node that tried a public address with 1,024 others within the last hour
+  tries none with a further one.
+- A session asks its peer once in 30 seconds where this host is. Where the
+  network changes within 30 seconds of a question, the next attempt can have no
+  public address to name. It then fails where no link joins the two, and the one
+  after it comes 62 seconds later or more, unless the network changes again. The
+  traffic stays on its path through the third node meanwhile.
 - An exchange goes only between 2 addresses that are each announced as an
   unsourced `/32` or `/128`. An address that lies only inside a wider announced
   prefix gets no direct session, whichever node asks.
@@ -1820,9 +1854,9 @@ routes over each.
   address in each family has no such route. With the first alone, only what this
   node asks can lead to one, and with the second alone, only what the others
   ask.
-- The half-open SA of an attempt on a link holds its place until the handshake
-  ends. That of an exchange holds it until this node has counted the exchange
-  under 1 of the first 2 limits or closed it.
+- The half-open SA of an attempt holds its place until the handshake ends. That
+  of an exchange holds it until this node has counted the exchange under 1 of
+  the first 2 limits or closed it.
 - The nodes on the path of an exchange read the headers of its IKE messages, and
   none of the addresses it names.
 - A node that asked this one and restarts within 10 seconds of that exchange, or
