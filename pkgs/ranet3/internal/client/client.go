@@ -163,7 +163,7 @@ type Client struct {
 	fallbackRead func() (kernel.FallbackDebug, error)
 	// unresolved is each endpoint name whose last lookup failed
 	unresolved names
-	// dialed is each running dialer's last resolved address
+	// dialed is each running dialer's last resolved address, and the one of each direct attempt that goes to a public one
 	dialed dialedAddresses
 
 	// running is the control socket's write path state: whether each named
@@ -335,8 +335,8 @@ func emitTrustEvents(bus *events.Bus, result TrustResult) {
 }
 
 // Underlay is every eligible literal endpoint address in the serving trust document this node could
-// have to reach and each running dialer's last resolved address, a name's
-// among them
+// have to reach, each running dialer's last resolved address, a name's
+// among them, and the public address of each direct attempt under way
 func (c *Client) Underlay() []netip.Addr {
 	return append(slices.Clone(c.index().Underlay()), c.dialed.list()...)
 }

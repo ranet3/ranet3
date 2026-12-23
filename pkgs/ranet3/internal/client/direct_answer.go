@@ -110,6 +110,7 @@ func (d *direct) arrived(ctx context.Context, a *directAttempt, sess *ike.Sessio
 			}
 		}
 		attempt, a.end = context.WithCancel(context.WithoutCancel(ctx))
+		a.running = attempt
 		a.Attempt, d.attempts[taken] = taken, a
 		if taken.Answer == handoff.Addresses {
 			d.starts(a)
@@ -120,17 +121,24 @@ func (d *direct) arrived(ctx context.Context, a *directAttempt, sess *ike.Sessio
 		discard(sess)
 		return
 	}
+	if taken.Answer == handoff.Addresses {
+		a.observed = d.observes(attempt)
+	}
 	sess.AnswerLink(func(question ike.LinkQuestion) ike.LinkAnswer { return d.answer(ctx, attempt, a, question) })
 	d.working.Go(func() { d.await(ctx, attempt, a) })
 }
 
-// answer picks a pair of link addresses for the question of a's exchange and expects the dial it leads to until attempt ends
+// answer picks a pair of link or public addresses for the question of a's exchange and expects the dial it leads to until attempt ends
 func (d *direct) answer(ctx, attempt context.Context, a *directAttempt, question ike.LinkQuestion) ike.LinkAnswer {
 	switch a.Answer {
 	case handoff.ConfiguredSession:
 		return ike.LinkAnswer{Result: ike.LinkConfiguredSession}
 	case handoff.Busy:
 		return ike.LinkAnswer{Result: ike.LinkBusy}
+	}
+	select {
+	case <-a.observed:
+	case <-attempt.Done():
 	}
 	refused := ike.LinkAnswer{Result: ike.LinkRefused}
 	host, set := d.host(), d.client.sessions
@@ -141,8 +149,9 @@ func (d *direct) answer(ctx, attempt context.Context, a *directAttempt, question
 	}
 	x := d.client.index()
 	listed := slices.DeleteFunc(slices.Clone(question.Listed), func(address netip.AddrPort) bool { return !signsAddress(x, a.Node, address) })
+	public := slices.DeleteFunc(slices.Clone(question.Listed), func(address netip.AddrPort) bool { return !nameable(x, host, a.Node, address) })
 	// the exchange follows its peer nowhere, not even to another address of its node
-	if question.From.Addr() != a.other || d.stands(x, a.exchange, a.Node, a.own, a.other) != nil || len(listed) == 0 {
+	if question.From.Addr() != a.other || d.stands(x, a.exchange, a.Node, a.own, a.other) != nil || len(listed)+len(public) == 0 {
 		set.mu.Unlock()
 		return refused
 	}
@@ -150,26 +159,33 @@ func (d *direct) answer(ctx, attempt context.Context, a *directAttempt, question
 	for i, address := range listed {
 		addresses[i] = address.Addr()
 	}
-	chosen, ok := d.table.Choose(a.Attempt, host, addresses)
+	chosen, ok := d.table.Meet(a.Attempt, host, addresses, public, d.now())
 	if !ok {
 		set.mu.Unlock()
 		return ike.LinkAnswer{Result: ike.LinkNoneShared}
 	}
-	remote := listed[slices.Index(addresses, chosen.Remote)]
+	own, remote := chosen.Own, chosen.Other
+	if !own.IsValid() {
+		own, remote = netip.AddrPortFrom(chosen.Local, d.client.config().Link.Port), listed[slices.Index(addresses, chosen.Remote)]
+	}
 	pair, err := d.pair(a, chosen, remote.Port())
 	set.mu.Unlock()
 	if err != nil {
 		return refused
 	}
-	cfg := d.answering(d.client.hub, linkFamily(chosen))
+	cfg := d.answering(d.client.hub, linkFamily(chosen.Pair))
 	cfg.Authority, cfg.SourceHeld, cfg.Excluded = d.authority(a), func() bool { return d.sourceHeld(a) }, d.excludesAt
 	responder, err := ike.NewResponder(cfg)
 	if err != nil {
 		return refused
 	}
-	link, err := responder.Attempt(pair, question.Key)
+	var link *ike.Attempt
+	err = d.insists(attempt, a, func() (err error) {
+		link, err = responder.Attempt(pair, question.Key)
+		return err
+	})
 	if err != nil {
-		slog.Debug("no attempt on the link", "peer", a.Node, "err", err)
+		slog.Debug("no attempt between the two addresses", "peer", a.Node, "err", err)
 		d.refused(a, err)
 		return refused
 	}
@@ -182,7 +198,7 @@ func (d *direct) answer(ctx, attempt context.Context, a *directAttempt, question
 		defer settle()
 		sess, accepted, err := link.Serve(attempt)
 		if err != nil {
-			slog.Debug("an attempt on the link led to no session", "peer", a.Node, "err", err)
+			slog.Debug("an attempt led to no session", "peer", a.Node, "err", err)
 			d.refused(a, err)
 			return
 		}
@@ -194,7 +210,7 @@ func (d *direct) answer(ctx, attempt context.Context, a *directAttempt, question
 	if a.why != notStopped {
 		return a.refusal()
 	}
-	return ike.LinkAnswer{Result: ike.LinkPair, Asker: remote, Answerer: netip.AddrPortFrom(chosen.Local, d.client.config().Link.Port)}
+	return ike.LinkAnswer{Result: ike.LinkPair, Asker: remote, Answerer: own}
 }
 
 // refusal is the answer to the question of a once something stopped it, of which a configured session alone is no failure at the end that asks

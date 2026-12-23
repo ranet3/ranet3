@@ -137,7 +137,7 @@ type Link struct {
 // DirectExcludeKey is the path of Direct.Exclude in the file
 const DirectExcludeKey = "link.direct.exclude"
 
-// Direct configures the sessions that traffic of this host opens with a node on a link the two share
+// Direct configures the sessions that traffic of this host opens with a node on a link the two share or between public addresses
 type Direct struct {
 	// Exclude names the interfaces no such session uses, by the rules of a name of cap.antispoof.interface
 	// an empty list is an omitted one, as with dial.to
