@@ -218,16 +218,16 @@ func (d *discovery) sync(now time.Time) {
 			}
 			return
 		}
-		d.wire = wire
-		d.reason = ""
 		for _, link := range d.links {
 			for id := range link.active {
-				if !wire.HasRecord(id) {
+				if key := wire.Key(id); key == nil || !key.Equal(d.wire.Key(id)) {
 					link.link.Drop(id)
 				}
 			}
 			d.observe(link, now)
 		}
+		d.wire = wire
+		d.reason = ""
 	}
 	if d.wire == nil {
 		return

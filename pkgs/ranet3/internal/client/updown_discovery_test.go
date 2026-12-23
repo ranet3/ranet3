@@ -606,7 +606,7 @@ func TestUpStartsDiscoveryOnceOnWhatIsInForce(t *testing.T) {
 			d := c.discovery
 			d.mu.Lock()
 			got, changed := n.traffic(), recorded(n.events, "discovery.changed")[changes:]
-			admits := d.wire != nil && d.wire.HasRecord(third)
+			admits := d.wire != nil && d.wire.Key(third) != nil
 			sent := 0
 			for _, link := range d.links {
 				sent += int(link.sent)

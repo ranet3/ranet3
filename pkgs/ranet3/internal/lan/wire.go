@@ -219,14 +219,14 @@ func ed25519Key(index *trust.Index, id identity.Identity) (ed25519.PublicKey, bo
 	return pub, ok
 }
 
-// HasRecord reports whether the wire admitted a node from the signed index.
-func (w *Wire) HasRecord(id identity.Identity) bool {
+// Key is the key the wire verifies a node's datagrams under, nil for a node it admits none of.
+func (w *Wire) Key(id identity.Identity) ed25519.PublicKey {
 	for _, record := range w.records {
 		if record.id == id {
-			return true
+			return record.key
 		}
 	}
-	return false
+	return nil
 }
 
 // The node name and ASCII ip4 are delimited by a fixed 44-octet Ed25519 SPKI DER.

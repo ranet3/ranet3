@@ -771,7 +771,7 @@ func TestDiscoveryIgnoresPeerWithOnlyMLDSAKey(t *testing.T) {
 	if d.wire == nil || len(d.links) != 1 {
 		t.Fatalf("an ML-DSA-only peer turned discovery off: %s", d.reason)
 	}
-	if d.wire.HasRecord(discoveryPeer) || !d.wire.HasRecord(discoverySelf) {
+	if d.wire.Key(discoveryPeer) != nil || d.wire.Key(discoverySelf) == nil {
 		t.Fatal("the wire admitted a peer with no Ed25519 key or lost its own record")
 	}
 	if got := d.entries(discoveryPeer, discoveryNow.Add(time.Second)); len(got) != 0 {
