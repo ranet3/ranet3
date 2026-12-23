@@ -956,7 +956,7 @@ func reloadFixture(t *testing.T) (*Client, string) {
 }
 
 // reloadFixtureOf is reloadFixture with its configuration changed by start before the client is built, so the speaker carries it
-func reloadFixtureOf(t *testing.T, start func(*config.Config)) (*Client, string) {
+func reloadFixtureOf(t testing.TB, start func(*config.Config)) (*Client, string) {
 	t.Helper()
 	cfg, privateKey, reg := runtimeFixture(t)
 	dir := t.TempDir()
@@ -1464,7 +1464,7 @@ func TestReloadAppliesTrustPeersAndOriginations(t *testing.T) {
 	}
 }
 
-func writeConfig(t *testing.T, path string, cfg *config.Config) {
+func writeConfig(t testing.TB, path string, cfg *config.Config) {
 	t.Helper()
 	body, err := yaml.Marshal(cfg)
 	if err != nil {
@@ -1475,7 +1475,7 @@ func writeConfig(t *testing.T, path string, cfg *config.Config) {
 	}
 }
 
-func writeKey(t *testing.T, path string, key ed25519.PrivateKey) {
+func writeKey(t testing.TB, path string, key ed25519.PrivateKey) {
 	t.Helper()
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {

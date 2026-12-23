@@ -85,7 +85,7 @@ func (s *reconcilerStandIn) handed() int {
 }
 
 // reloadOf is reloadFixtureOf with a stand-in reconciler and the client's bus
-func reloadOf(t *testing.T, start func(*config.Config)) (*Client, string, *reconcilerStandIn, *events.Bus) {
+func reloadOf(t testing.TB, start func(*config.Config)) (*Client, string, *reconcilerStandIn, *events.Bus) {
 	t.Helper()
 	c, path := reloadFixtureOf(t, start)
 	reconciler := &reconcilerStandIn{}
