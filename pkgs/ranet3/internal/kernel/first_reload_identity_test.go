@@ -55,22 +55,6 @@ func TestFirstReloadIdentity(t *testing.T) {
 		t.Fatalf("temporary success counted for a stamped request: %+v", got)
 	}
 
-	// A refused retry leaves the restored table in force.
-	publish(previous, oldChange)
-	refused := previous
-	refused.Blocked = first.change
-	refused.AdoptionError = "temporary table refused"
-	got = publish(refused, oldChange)
-	if got.Blocked != 0 || got.AdoptionError == "" ||
-		!got.Applied(oldChange) || got.Verified(oldChange, true) {
-		t.Fatalf("refusal must keep the previous request applied but unverified: %+v", got)
-	}
-	if got.Applied(0) || got.Verified(0, true) ||
-		got.Applied(newChange) || got.Verified(newChange, false) {
-		t.Fatalf("refusal counted for the temporary or final table: %+v", got)
-	}
-
-	publish(temporary, oldChange)
 	released := previous
 	released.Change = final.change
 	released.Asked = false

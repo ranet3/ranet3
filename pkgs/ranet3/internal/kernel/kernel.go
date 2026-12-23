@@ -2074,21 +2074,24 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			replied = nil
 		}
 		if r.activeReload != nil {
-			var disarmErr error
 			// Withdrawal can still win after a successful pass.
 			if firstErr == nil && !r.judgedReload.outcome.CompareAndSwap(tableTaken, tableConfirmed) {
 				firstErr = ErrTableLeft
 				// Only the withdrawn table's key names every pair this pass
 				// may have armed.
 				if disarm, ok := r.plat.(interface{ disarmSourcedPeers(*Reconciler) error }); ok && r.table.Sourced != nil {
-					if disarmErr = disarm.disarmSourcedPeers(r); disarmErr != nil {
-						firstErr = errors.Join(firstErr, disarmErr)
+					if disarmErr := disarm.disarmSourcedPeers(r); disarmErr != nil {
+						firstErr = errors.Join(firstErr, stillArmed{disarmErr})
 					}
 				}
 			}
 			if firstErr != nil {
+				var armed stillArmed
+				left := errors.As(firstErr, &armed)
 				report, firstErr = r.restoreSourcedReload(firstErr)
-				report.OtherError = appendFailure(report.OtherError, disarmErr)
+				if left {
+					report.OtherError, report.Doubt = appendFailure(report.OtherError, armed), true
+				}
 				ticker.Reset(r.table.Reconcile.Duration())
 			} else {
 				r.reloadPrevious = nil
@@ -2249,6 +2252,11 @@ func (r *Reconciler) settle(ctx context.Context, changed, notify <-chan struct{}
 	}
 }
 
+// stillArmed is the failure to take out the pairs that a trial may have armed.
+type stillArmed struct{ error }
+
+func (e stillArmed) Unwrap() error { return e.error }
+
 func appendFailure(text string, failure error) string {
 	if failure == nil {
 		return text
@@ -2333,9 +2341,10 @@ func (r *Reconciler) reconcilePass() (report ExitReport, err error) {
 	defer func() {
 		if err != nil && r.table.Sourced != nil {
 			if disarm, ok := r.plat.(interface{ disarmSourcedPeers(*Reconciler) error }); ok {
-				disarmErr := disarm.disarmSourcedPeers(r)
-				report.OtherError = appendFailure(report.OtherError, disarmErr)
-				err = errors.Join(err, disarmErr)
+				if disarmErr := disarm.disarmSourcedPeers(r); disarmErr != nil {
+					report.OtherError = appendFailure(report.OtherError, disarmErr)
+					err = errors.Join(err, stillArmed{disarmErr})
+				}
 			}
 		}
 		// the sourced part may have ended the pass ahead of the switch, which its table may ask for or have to take away, and a pass under
@@ -2395,6 +2404,7 @@ func (r *Reconciler) reconcilePass() (report ExitReport, err error) {
 	r.refuseBlind(rules)
 	held, listed, addressErr := r.applyAddresses()
 	report.OtherError = appendFailure(exitFailure(switchErr), addressErr)
+	report.Doubt = addressErr != nil && (!listed || r.table.Mode() != nil)
 	missingTun := false
 	if !listed {
 		_, covering := r.plat.(coverer)
@@ -4243,7 +4253,7 @@ func (r *Reconciler) withdrawRules(cause error, held []Rule, listErr error) (kep
 				slices.ContainsFunc(held, func(rule Rule) bool { return rule.Family == family && isDownRule(rule) && !slices.Contains(down, rule) })
 		}
 	}
-	var standing []Rule
+	standing := []Rule{}
 	for _, rule := range withdrawOrder(held) {
 		if leaves && isDownRule(rule) {
 			standing = append(standing, rule)

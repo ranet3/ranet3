@@ -99,7 +99,7 @@ func orderWithdrawnRun(t *testing.T, backend, stand bool) {
 		}
 		want := ExitReport{
 			Change: current.change, Judged: true, RoutesJudged: true, RulesJudged: true,
-			AskedKnown: true, Switch: result,
+			AskedKnown: true, Switch: result, StillDeleted: result != ExitSwitchDeleted && r.fallbackClear,
 		}
 		if report != want || last != current.change || next == changed || r.Table().change != current.change ||
 			!report.Applied(current.change) || report.Verified(current.change, false) != (result == ExitSwitchDeleted) {

@@ -1124,3 +1124,11 @@ func keySet(keys []netip.Prefix) map[netip.Prefix]bool {
 
 // scopes is scopeRoute as the diff reads it.
 func (p *routePlatform) scopes(r Route) bool { return p.scopeRoute(r) }
+
+// unscoped reports whether the FIB holds a route of ours at r's destination
+// outside interface scope, whatever scope r names, by the last dump and the
+// adds and deletes since.
+func (p *routePlatform) unscoped(r Route) bool {
+	_, held := p.ours[p.owned(r, routeKey{destination: r.Destination})]
+	return held
+}

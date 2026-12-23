@@ -777,7 +777,8 @@ func (r *Reconciler) leaveRules(v *ruleView, ruleSet []Rule) error {
 func (r *Reconciler) keepStanding(v *ruleView) {
 	r.standing = nil
 	if !v.broken {
-		r.standing = slices.Clone(v.rules)
+		// Nil says that the listing failed, so a listing of no rule is not kept as nil.
+		r.standing = append([]Rule{}, v.rules...)
 	}
 }
 
