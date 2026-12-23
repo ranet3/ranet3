@@ -172,6 +172,7 @@ let
         ;;
     esac
   '';
+  # the firewall step under the shell options nix-darwin ff0e21a4 sets at modules/system/activation-scripts.nix:88
   firewallActivation =
     config:
     writeShellScript "activate-firewall" (
@@ -182,7 +183,7 @@ let
           "/var/db/ranet3-firewall-apps"
         ]
         [ (lib.getExe firewallCtl) ''"$RANET3_ROOT/lock"'' ''"$RANET3_ROOT/owned"'' ]
-        config.system.activationScripts.extraActivation.text
+        ("set -e\nset -o pipefail\n" + config.system.activationScripts.extraActivation.text)
     );
   foreignApp = "${builtins.storeDir}/00000000000000000000000000000000-other/bin/other";
   priorApp = "${builtins.storeDir}/11111111111111111111111111111111-ranet3/bin/ranet3";
@@ -536,6 +537,32 @@ runCommand "ranet3-modules"
     same "a status-free listing has no writes" "$(cat "$RANET3_ROOT/firewall-calls")" "$(cat "$RANET3_ROOT/before-failure")"
     same "a status-free listing keeps custody" "$(cat "$RANET3_ROOT/owned")" "$firewallNextApp"
     same "a status-free listing keeps all entries" "$(cat "$RANET3_ROOT/apps")" "$(printf '%s\n%s\n%s' "$foreignApp" "$priorApp" "$firewallNextApp")"
+
+    # an entry is found whatever is listed after it. The other entries are more than a pipe holds, so a writer whose
+    # reader leaves at the match fails, and its pipeline with it
+    seq -f "${builtins.storeDir}/%032.0f-ranet3/bin/ranet3" 4000 > firewall-others
+    # listed <dir> <app> [<owned app>]: a host that lists the app first and other ranet3 entries after it
+    listed() {
+      mkdir "$1"
+      export RANET3_ROOT=$PWD/$1
+      cat <(echo "$2") firewall-others > "$RANET3_ROOT/apps"
+      touch "$RANET3_ROOT/firewall-calls"
+      if [ "$#" = 3 ]; then
+        (umask 077 && echo "$3" > "$RANET3_ROOT/owned")
+      fi
+    }
+    listed firewall-kept "$firewallOldApp" "$firewallOldApp"
+    "$firewallOldScript"
+    same "an owned entry with others after it is not added again" "$(cat "$RANET3_ROOT/firewall-calls")" "unblock $firewallOldApp"
+    listed firewall-updated "$firewallOldApp" "$firewallOldApp"
+    "$firewallNextScript"
+    same "an update removes its own entry with others after it" "$(grep '^remove ' "$RANET3_ROOT/firewall-calls" || true)" "remove $firewallOldApp"
+    listed firewall-unowned "$firewallOldApp"
+    if "$firewallOldScript"; then
+      echo "the unowned firewall entry with others after it was adopted" >&2
+      failed=1
+    fi
+    same "an unowned entry with others after it has no writes" "$(cat "$RANET3_ROOT/firewall-calls")" ""
 
     # networkd <case> <settings> <want>
     networkd() {

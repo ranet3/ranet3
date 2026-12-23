@@ -156,7 +156,8 @@ in
         exit 1
       fi
       ranet3_entries=$(printf '%s\n' "$ranet3_listing" | sed -n 's|^[0-9][0-9]* : \(${builtins.storeDir}/[^/ ]*/bin/${baseNameOf ranet3}\)[[:space:]]*$|\1|p')
-      if printf '%s\n' "$ranet3_entries" | grep -Fxq "$ranet3_app"; then
+      # matched without a pipe, whose writer fails once grep leaves at the match, and the activation runs with pipefail
+      if grep -Fxq "$ranet3_app" <<< "$ranet3_entries"; then
         if [ ! -f "$ranet3_record" ] || ! grep -Fxq "$ranet3_app" "$ranet3_record"; then
           echo "ranet3: the firewall entry already exists without custody" >&2
           exit 1
@@ -167,7 +168,7 @@ in
       fi
       ${socketfilterfw} --unblockapp "$ranet3_app" || exit 1
       while IFS= read -r ranet3_entry; do
-        if [ "$ranet3_entry" != "$ranet3_app" ] && printf '%s\n' "$ranet3_entries" | grep -Fxq "$ranet3_entry"; then
+        if [ "$ranet3_entry" != "$ranet3_app" ] && grep -Fxq "$ranet3_entry" <<< "$ranet3_entries"; then
           ${socketfilterfw} --remove "$ranet3_entry" || exit 1
         fi
       done < "$ranet3_record"
