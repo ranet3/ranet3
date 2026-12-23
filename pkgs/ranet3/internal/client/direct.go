@@ -29,9 +29,9 @@ import (
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
-// direct makes sessions over a link between this node and one its own traffic reaches through others
-// two such nodes tell each other their addresses there in an exchange, an IKE SA between their overlay addresses
-// an attempt is that exchange with the handshake on the link it leads to
+// direct makes sessions between this node and one its own traffic reaches through others, over a link or between public addresses
+// two such nodes tell each other their addresses in an exchange, an IKE SA between their overlay addresses
+// an attempt is that exchange with the handshake it leads to
 type direct struct {
 	client  *Client
 	speaker directSpeaker
@@ -97,6 +97,8 @@ type directAttempt struct {
 	// asks is whether this end began it, and began when it did, zero before starts
 	asks  bool
 	began time.Time
+	// running is the context it runs under, by which the public address it goes to is recorded, nil until it has a place
+	running context.Context
 	// end has the attempt give up and its exchange close
 	end context.CancelFunc
 	// why is the first thing that stopped it, and stays though the cause goes
@@ -109,11 +111,14 @@ type directAttempt struct {
 	own, other netip.Addr
 	// left is whether a send of the exchange's question succeeded, and stranded whether none did and the last one found no route
 	left, stranded bool
-	// link is the zero value until the two ends agreed on a pair
-	link directLink
+	// observed closes once peers said where this host is, or none did in time
+	observed <-chan struct{}
+	// link is the zero value until the two ends agreed on a pair, and outer stands in place of its address at the other end where no link joins the two
+	link  directLink
+	outer netip.AddrPort
 	// held is the session it led to
 	held *handoff.Session
-	// settled closes once the handshake on the link led to a session that the set took or refused, or to none
+	// settled closes once the handshake between the pair led to a session that the set took or refused, or to none
 	// at the end that answers it is nil until that handshake may come
 	settled chan struct{}
 }
@@ -401,6 +406,8 @@ func (d *direct) release(a *directAttempt) {
 	if a.exchange != nil {
 		discard(a.exchange)
 	}
+	// a session it led to is one of the live sends by now
+	d.client.forgetDialed(a.running)
 	set := d.client.sessions
 	set.mu.Lock()
 	defer set.mu.Unlock()
@@ -480,8 +487,8 @@ func (d *direct) forbids(a *directAttempt) bool {
 // pair is chosen as the hub keeps to it, with the port the other end has there, and gives a its link
 // a stops where the interface went or was excluded since it was chosen
 // the set's mu is held
-func (d *direct) pair(a *directAttempt, chosen handoff.Pair, port uint16) (transport.Pair, error) {
-	iface, ok := linkInterface(d.interfaceOf, chosen.Link)
+func (d *direct) pair(a *directAttempt, chosen handoff.Meeting, port uint16) (transport.Pair, error) {
+	iface, ok := d.interfaceFor(chosen.Link, chosen.Own.IsValid())
 	if !ok {
 		d.stop(a, byLostAddress)
 		return transport.Pair{}, fmt.Errorf("the link %s went", chosen.Link)
@@ -491,7 +498,15 @@ func (d *direct) pair(a *directAttempt, chosen handoff.Pair, port uint16) (trans
 		return transport.Pair{}, fmt.Errorf("%s matches the link %s", config.DirectExcludeKey, chosen.Link)
 	}
 	a.link = directLink{chosen.Link, iface.Index, chosen.Local}
-	return transport.Pair{Local: chosen.Local, Interface: iface.Index, Remote: netip.AddrPortFrom(chosen.Remote, port)}, nil
+	if chosen.Own.IsValid() {
+		d.meets(a, chosen)
+	}
+	pair := transport.Pair{Local: chosen.Local, Interface: iface.Index, Remote: netip.AddrPortFrom(chosen.Remote, port)}
+	// an address of the host itself, whose packets leave on linux by the interface of their route
+	if iface.Flags&net.FlagLoopback != 0 {
+		pair.Interface = 0
+	}
+	return pair, nil
 }
 
 // stateOf reads link from the interface itself, since the network watch leaves out one that is down
@@ -641,13 +656,20 @@ func (d *direct) self() identity.Identity { return d.client.config().Node }
 
 // host is the network of this host as an attempt reads it, without the interfaces link.direct.exclude matches, whose addresses stay among those held
 func (d *direct) host() handoff.Host {
-	view := d.client.serving.Load()
-	return without(d.whole(view), view.cfg.Link.Direct.Excludes)
+	network := d.client.networkState()
+	host := d.linked(network)
+	host.Outer = d.outers(host, network)
+	return host
 }
 
-// whole is host by view, with the interfaces link.direct.exclude matches, which count as holders of an address too
-func (d *direct) whole(view *servingState) handoff.Host {
-	network := d.client.networkState()
+// linked is host without the outer addresses, which take the set's mu
+func (d *direct) linked(network kernel.NetworkState) handoff.Host {
+	view := d.client.serving.Load()
+	return without(d.whole(view, network), view.cfg.Link.Direct.Excludes)
+}
+
+// whole is linked by view, with the interfaces link.direct.exclude matches, which count as holders of an address too
+func (d *direct) whole(view *servingState, network kernel.NetworkState) handoff.Host {
 	host := handoff.Host{
 		Held:    slices.Concat(network.IPv4.Addresses, network.IPv6.Addresses, assignedAddresses(view.cfg)),
 		Overlay: slices.Clone(view.index.Overlay()),
@@ -669,6 +691,7 @@ func (d *direct) whole(view *servingState) handoff.Host {
 		return out
 	}
 	host.IPv4, host.IPv6 = links("ip4", network.IPv4), links("ip6", network.IPv6)
+	host.Near = networksOf(network)
 	return host
 }
 
@@ -677,6 +700,7 @@ func without(host handoff.Host, excluded func(name string) bool) handoff.Host {
 	for _, family := range []*handoff.Family{&host.IPv4, &host.IPv6} {
 		family.Links = slices.DeleteFunc(slices.Clone(family.Links), func(link handoff.Link) bool { return excluded(link.Name) })
 	}
+	host.Outer = slices.DeleteFunc(slices.Clone(host.Outer), func(outer handoff.Outer) bool { return excluded(outer.Link) })
 	return host
 }
 
@@ -746,7 +770,7 @@ func ownerOf(x *trustdoc.Index, address netip.Addr) (identity.Identity, bool) {
 	return owner, ok && slices.Contains(addressesOf(x, owner), address)
 }
 
-// endpointOf is the identity node takes on the link and in the exchange before it, the first endpoint of its record, whatever its family
+// endpointOf is the identity node takes in an exchange and in the handshake it leads to, the first endpoint of its record, whatever its family
 func endpointOf(x *trustdoc.Index, node identity.Identity) (identity.Identity, bool) {
 	targets := x.Targets(node.Node())
 	if len(targets) == 0 {

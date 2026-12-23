@@ -64,10 +64,13 @@ func (c *Client) followNetwork(ctx context.Context) {
 				wake(change)
 			}
 			c.wakeBorder()
+			moved := slices.ContainsFunc(change.Families(), kernel.FamilyChange.PathMoved)
+			if moved {
+				c.hub.NetworkChanged()
+			}
 			c.sessions.direct.networkChanged()
 			probed, woken := 0, 0
-			if slices.ContainsFunc(change.Families(), kernel.FamilyChange.PathMoved) {
-				c.hub.NetworkChanged()
+			if moved {
 				probed = len(c.sessions.matching("", true, c.sessions.startProbe))
 				dialers := c.matchingDialers("", true)
 				c.wakeDialers(dialers)

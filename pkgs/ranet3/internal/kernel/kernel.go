@@ -260,8 +260,9 @@ type Runtime struct {
 	// own entries and reads this never.
 	OwnsDevice bool
 	// Underlay names the addresses this node's own transport has to keep
-	// reaching, the trust document's literal endpoints and each running
-	// dialer's last resolved address. A pass beside a Selection asks once,
+	// reaching, the trust document's literal endpoints, each running
+	// dialer's last resolved address and the public address of each direct
+	// attempt. A pass beside a Selection asks once,
 	// with Sends, and cuts each address out of the routes a datagram to it
 	// would not reach past, and EndpointsChanged wakes one where either may
 	// answer otherwise. linux opens no selection and keeps the underlay out

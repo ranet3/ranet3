@@ -16,6 +16,7 @@ import (
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/config"
+	"ranet3.com/pkgs/ranet3/internal/handoff"
 	"ranet3.com/pkgs/ranet3/transport"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
@@ -72,20 +73,23 @@ func (d *direct) demand(destination netip.Addr) {
 // begin starts the next attempt that is due with a node no session is held with
 func (d *direct) begin(ctx context.Context) {
 	// the links are read last and at most once, since a node is due each second beside a session, and many are at once after a change of the network
-	usable, set := sync.OnceValue(func() bool { return d.host().Usable() }), d.client.sessions
+	reaches, set := sync.OnceValue(func() bool {
+		host := d.linked(d.client.networkState())
+		return host.Usable() || len(d.observersLocked(host)) > 0
+	}), d.client.sessions
 	set.mu.Lock()
 	defer set.mu.Unlock()
 	x := d.client.index()
 	next := d.table.Ask(d.now(), func(node identity.Identity) bool {
 		// a change of the network asks for a demand that an older document allowed
-		return !set.shut && !set.configured(node) && set.live[directPath(node, d.self())] == nil && d.proves(x, node) && usable()
+		return !set.shut && !set.configured(node) && set.live[directPath(node, d.self())] == nil && d.proves(x, node) && reaches()
 	})
 	if next == nil {
 		return
 	}
 	// the end of ctx comes to it through stop as well
 	attempt, end := context.WithCancel(context.WithoutCancel(ctx))
-	a := &directAttempt{Attempt: next, asks: true, end: end, settled: make(chan struct{})}
+	a := &directAttempt{Attempt: next, asks: true, running: attempt, end: end, settled: make(chan struct{})}
 	d.attempts[next] = a
 	d.working.Go(func() { d.ask(ctx, attempt, a) })
 }
@@ -116,6 +120,7 @@ func (d *direct) ask(ctx, attempt context.Context, a *directAttempt) {
 		d.release(a)
 		return
 	}
+	a.observed = d.observes(attempt)
 	exchanging, done := context.WithTimeout(attempt, answerWait)
 	defer done()
 	exchange, err := ike.InitiateContext(exchanging, d.dialing(a, d.overlay(other), local, remote, transport.Pair{Local: own, Remote: netip.AddrPortFrom(other, transport.OverlayPort)}, nil))
@@ -133,17 +138,21 @@ func (d *direct) ask(ctx, attempt context.Context, a *directAttempt) {
 	d.working.Go(func() { d.await(ctx, attempt, a) })
 	pair, key, err := d.learn(exchanging, a)
 	if err != nil {
-		slog.Debug("an exchange led to no address on a link", "peer", a.Node, "err", err)
+		slog.Debug("an exchange led to no pair of addresses", "peer", a.Node, "err", err)
 		return
 	}
 	dialing, done := context.WithTimeout(attempt, linkDial)
 	defer done()
 	cfg := d.dialing(a, d.client.hub, local, remote, pair, &key)
 	cfg.SourceHeld = func() bool { return d.sourceHeld(a) }
-	sess, err := ike.InitiateContext(dialing, cfg)
+	var sess *ike.Session
+	err = d.insists(dialing, a, func() (err error) {
+		sess, err = ike.InitiateContext(dialing, cfg)
+		return err
+	})
 	if err != nil {
 		d.refused(a, err)
-		slog.Debug("a dial on the link led to no session", "peer", a.Node, "err", err)
+		slog.Debug("a dial led to no session", "peer", a.Node, "err", err)
 		return
 	}
 	d.serve(ctx, a, sess, local, remote, true, settle)
@@ -187,7 +196,7 @@ func (d *direct) overlay(address netip.Addr) *transport.Hub {
 	return d.ipv6.Hub
 }
 
-// dialing configures a handshake of a on hub, that of an exchange where tag is nil and else the one on the link
+// dialing configures a handshake of a on hub, that of an exchange where tag is nil and else the one it leads to
 func (d *direct) dialing(a *directAttempt, hub *transport.Hub, local, remote identity.Identity, pair transport.Pair, tag *ike.TagKey) ike.PeerConfig {
 	return ike.PeerConfig{
 		Hub:            hub,
@@ -205,14 +214,25 @@ func (d *direct) dialing(a *directAttempt, hub *transport.Hub, local, remote ide
 	}
 }
 
-// learn asks the other end of a's exchange for its address on a link the two share, and returns the pair to dial there
+// learn asks the other end of a's exchange for its address on a link the two share or else its public one, and returns the pair to dial there
 func (d *direct) learn(ctx context.Context, a *directAttempt) (transport.Pair, ike.TagKey, error) {
 	fail := func(err error) (transport.Pair, ike.TagKey, error) { return transport.Pair{}, ike.TagKey{}, err }
-	set, whole := d.client.sessions, d.whole(d.client.serving.Load())
+	select {
+	case <-a.observed:
+	case <-ctx.Done():
+		return fail(ctx.Err())
+	}
+	set, network := d.client.sessions, d.client.networkState()
+	whole := d.whole(d.client.serving.Load(), network)
+	whole.Outer = d.outers(whole, network)
 	set.mu.Lock()
 	// the list in force by now decides, and one that comes later finds the interfaces the question names
-	addresses := d.table.List(a.Attempt, without(whole, d.excludes), d.now())
-	if len(addresses) == 0 {
+	var listed []netip.AddrPort
+	for _, address := range d.table.List(a.Attempt, without(whole, d.excludes), d.now()) {
+		listed = append(listed, netip.AddrPortFrom(address, d.client.config().Link.Port))
+	}
+	listed = append(listed, a.ListPublic()...)
+	if len(listed) == 0 && len(d.observersLocked(whole)) == 0 {
 		// there was one as the attempt began, so it went or the list came since. An attempt that is over by now has its reason
 		why := byLostAddress
 		if whole.Usable() {
@@ -221,12 +241,8 @@ func (d *direct) learn(ctx context.Context, a *directAttempt) (transport.Pair, i
 		d.stop(a, why)
 	}
 	set.mu.Unlock()
-	if len(addresses) == 0 {
-		return fail(errAttemptOver)
-	}
-	listed, port := make([]netip.AddrPort, len(addresses)), d.client.config().Link.Port
-	for i, address := range addresses {
-		listed[i] = netip.AddrPortFrom(address, port)
+	if len(listed) == 0 {
+		return fail(errors.New("no address to name"))
 	}
 	answer, key, err := a.exchange.AskLink(ctx, listed)
 	if err != nil {
@@ -248,19 +264,24 @@ func (d *direct) learn(ctx context.Context, a *directAttempt) (transport.Pair, i
 	if a.why != notStopped {
 		return fail(errAttemptOver)
 	}
-	if !signsAddress(d.client.index(), a.Node, answer.Answerer) {
-		return fail(fmt.Errorf("the trust document gives %s no endpoint with the port of %s", a.Node, answer.Answerer))
-	}
 	if own := answer.Asker.Addr(); d.excludesHolder(own) {
 		d.stop(a, byForbidden)
 		return fail(fmt.Errorf("%s matches the interface that has %s", config.DirectExcludeKey, own))
 	}
-	chosen, lost, ok := d.table.Accept(a.Attempt, host, answer.Asker.Addr(), answer.Answerer.Addr(), d.now())
+	var chosen handoff.Meeting
+	var lost, ok bool
+	x := d.client.index()
+	if signsAddress(x, a.Node, answer.Answerer) {
+		chosen.Pair, lost, ok = d.table.Accept(a.Attempt, host, answer.Asker.Addr(), answer.Answerer.Addr(), d.now())
+	}
+	if !ok && !lost && nameable(x, host, a.Node, answer.Answerer) {
+		chosen, lost, ok = d.table.AcceptPublic(a.Attempt, host, answer.Asker, answer.Answerer, d.now())
+	}
 	if lost {
 		d.stop(a, byLostAddress)
 	}
 	if !ok {
-		return fail(fmt.Errorf("no link of this host has %s and %s", answer.Asker, answer.Answerer))
+		return fail(fmt.Errorf("%s may not name %s for %s", a.Node, answer.Answerer, answer.Asker))
 	}
 	pair, err := d.pair(a, chosen, answer.Answerer.Port())
 	return pair, key, err

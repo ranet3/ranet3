@@ -31,6 +31,7 @@ func (c *Client) DebugHandoff() []control.HandoffNode {
 	for node, kept := range d.table.Kept(d.now()) {
 		n := row(node)
 		n.Destination, n.Wait, n.Delay = kept.Destination, control.Duration(kept.Wait), control.Duration(kept.Delay)
+		n.Public.Attempts = kept.Public
 	}
 	for _, a := range d.attempts {
 		n := row(a.Node)
@@ -42,7 +43,7 @@ func (c *Client) DebugHandoff() []control.HandoffNode {
 		}
 		link, stat := live.direct.attempt.link, live.direct.neighbor.DirectStat()
 		row(live.peer.Node()).Session = &control.HandoffSession{
-			Path: path, Link: link.name, Address: link.address, Age: control.Duration(time.Since(live.adopted)), Down: live.direct.state == linkDown,
+			Path: path, Link: link.name, Address: link.address, Outer: live.direct.attempt.outer, Age: control.Duration(time.Since(live.adopted)), Down: live.direct.state == linkDown,
 			Hosts: stat.Hosts, InUse: stat.InUse, Hold: control.Duration(stat.Hold), Left: control.Duration(stat.Left), Waiting: stat.Waiting,
 		}
 	}
@@ -59,7 +60,7 @@ func (c *Client) DebugHandoff() []control.HandoffNode {
 // entry is a as the view has it
 // the set's mu is held
 func (a *directAttempt) entry() control.HandoffAttempt {
-	entry := control.HandoffAttempt{Role: ikeRole(a.asks), Own: a.own, Other: a.other, Link: a.link.name, Address: a.link.address}
+	entry := control.HandoffAttempt{Role: ikeRole(a.asks), Own: a.own, Other: a.other, Link: a.link.name, Address: a.link.address, Outer: a.outer}
 	if !a.began.IsZero() {
 		age := control.Duration(time.Since(a.began))
 		entry.Age = &age

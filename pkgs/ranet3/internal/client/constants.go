@@ -110,11 +110,20 @@ const (
 	// a session ends after idleReadings in a row, one each payloadEvery, found no payload, which is up to one payloadEvery past ten minutes without any
 	payloadEvery = time.Minute
 	idleReadings = 10
-	// answerWait bounds an exchange from its first message to the answer at the end that asks, and linkDial that end's handshake on the link after it
+	// answerWait bounds an exchange from its first message to the answer at the end that asks, and linkDial that end's handshake between the pair after it
 	answerWait = 10 * time.Second
 	linkDial   = 10 * time.Second
 	// exchangeHandshake bounds the handshake of an exchange at the end that answers
 	exchangeHandshake = 10 * time.Second
+	// outerObservers is how many peers of each family an attempt asks where this host is, and outerRetry how soon again where a session holds the question back
+	outerObservers = 2
+	outerRetry     = 100 * time.Millisecond
+	// cutWait is how long an end goes on with an attempt at a public address while this host refuses its first datagram, and cutRetry how soon it sends the next
+	// the pass that cuts the address out of the mesh's routes, which the attempt wakes, takes less
+	cutWait  = 3 * time.Second
+	cutRetry = 200 * time.Millisecond
+	// leastPublicPort is the first port that takes no privilege to hold
+	leastPublicPort = 1024
 	// questionWait bounds how long an exchange that draws a refusal waits for its question
 	// the lifetime of the IKE SA bounds every other exchange, and a second clock beside it could cut its Delete short
 	questionWait = 10 * time.Second

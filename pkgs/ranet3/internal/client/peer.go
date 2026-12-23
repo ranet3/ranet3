@@ -245,6 +245,7 @@ func (n *names) list() []string {
 }
 
 // dialedAddresses is each running dialer's last resolved address, safe for concurrent use
+// a direct attempt that goes to a public address is a dialer here
 // it is keyed by the context the dialer runs under, which is its own, so a dialer that ends drops its record and never that of the dialer replacing it
 type dialedAddresses struct {
 	mu sync.Mutex
