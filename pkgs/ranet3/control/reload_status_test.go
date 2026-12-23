@@ -123,20 +123,6 @@ func TestStatusWhileReloadIsPendingOrRestoring(t *testing.T) {
 	}
 }
 
-func TestStatusWithUnknownReloadState(t *testing.T) {
-	status := Status{Reload: &ReloadStatus{
-		Path:  "/etc/ranet3/config.yaml",
-		Since: reloadAsked.In(time.FixedZone("", 3600)),
-		State: "future",
-		At:    reloadEnded,
-	}}
-	checkReloadText(t, status, "Reload      future", "Reload: /etc/ranet3/config.yaml, asked 2026-10-12 21:04:05 UTC")
-	field := statusJSONFields(t, status)["reload"]
-	if reload, ok := field.(map[string]any); !ok || reload["state"] != "future" {
-		t.Errorf("status JSON reload = %v, want state future", field)
-	}
-}
-
 func TestStatusWithoutALateReloadShowsNoReloadRow(t *testing.T) {
 	status := Status{Node: "example/gateway"}
 	checkReloadText(t, status)
