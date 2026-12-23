@@ -929,9 +929,12 @@ func appendPublisherFile(path string, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	n, err := file.Write(raw)
-	if err == nil && n != len(raw) {
-		err = io.ErrShortWrite
+	info, err := file.Stat()
+	if err == nil {
+		if _, err = file.Write(raw); err != nil {
+			// a partial record would stop every later issuance
+			err = errors.Join(err, file.Truncate(info.Size()))
+		}
 	}
 	if err == nil {
 		err = file.Sync()
@@ -1099,7 +1102,8 @@ func (p *trustPublisher) nextHeight() uint64 {
 }
 
 func (p *trustPublisher) burnThrough(height uint64) error {
-	if height < p.journal.height || height > trust.MaxHeight {
+	// the height after a burn is 2 above it
+	if height < p.journal.height || height > trust.MaxHeight-2 {
 		return errors.New("publisher: burn height is outside the issuance range")
 	}
 	return p.record('b', height, p.verified.Digest)
