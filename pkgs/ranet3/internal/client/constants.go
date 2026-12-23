@@ -101,5 +101,30 @@ const (
 // only the store vouches for, since the store verifies its snapshot under the signer it records
 const signerNotListed = "signer not listed"
 
+const (
+	// routeWait is how long after its registration a session can stay without a route
+	// a lost first update comes again with the periodic one after 15 seconds by default
+	routeWait = 20 * time.Second
+	// directHello has a silent loss of the link found in 7 seconds, whatever interval the configuration has for other sessions
+	directHello = 2 * time.Second
+	// a session ends after idleReadings in a row, one each payloadEvery, found no payload, which is up to one payloadEvery past ten minutes without any
+	payloadEvery = time.Minute
+	idleReadings = 10
+	// answerWait bounds an exchange from its first message to the answer at the end that asks, and linkDial that end's handshake on the link after it
+	answerWait = 10 * time.Second
+	linkDial   = 10 * time.Second
+	// exchangeHandshake bounds the handshake of an exchange at the end that answers
+	exchangeHandshake = 10 * time.Second
+	// questionWait bounds how long an exchange that draws a refusal waits for its question
+	// the lifetime of the IKE SA bounds every other exchange, and a second clock beside it could cut its Delete short
+	questionWait = 10 * time.Second
+)
+
+const (
+	// resultSession is the result of an attempt that led to a session, and resultTurnedAway that of an exchange this node refused
+	resultSession    = "session"
+	resultTurnedAway = "turned_away"
+)
+
 // routeHopLimit is the hop limit of the packet debug route follows, the one linux and darwin send with by default
 const routeHopLimit = 64

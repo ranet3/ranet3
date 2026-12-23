@@ -336,7 +336,7 @@ func TestRevokeEndsExactlyTheRefusedOfTheLiveAndTheReplacedSessions(t *testing.T
 			}
 		}
 
-		set.publishAndRevoke(func() { set.trust = indexTrust{indexOf(ht, after)} })
+		set.publishAndRevoke(nil, func() { set.trust = indexTrust{indexOf(ht, after)} })
 		held, revocations := make(map[string]*ike.Session), 0
 		for path, live := range set.live {
 			held[path] = live.session

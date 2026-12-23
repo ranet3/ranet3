@@ -621,7 +621,7 @@ func TestStopAndTheVerbBeforeItEndInsideTheEarlierStopTime(t *testing.T) {
 		run := &reloadRun{behindStop: c.stopBegun.Load()}
 		// the changed filter reads back as its bound runs out
 		time.Sleep(borderReloadTimeout)
-		c.sessions.publishAndRevoke(func() {
+		c.sessions.publishAndRevoke(nil, func() {
 			c.sessions.trust = trustFunc(func(identity.Identity) (ed25519.PublicKey, error) { return nil, errors.New("no such node") })
 		})
 		c.resyncPeers(run)

@@ -48,7 +48,7 @@ type direct struct {
 	addressesAt func(*net.Interface) ([]net.Addr, error)
 	// oneHolder is whether a session loses an IPv4 address that a second interface of this host takes too, as on darwin, which then sends from either
 	oneHolder bool
-	// takePayload reports whether peer sent a packet that was neither Babel's nor an exchange's since the last call, and nil reports none
+	// takePayload is (*netstack.Peer).TakePayload, which a test replaces
 	takePayload func(peer *netstack.Peer) bool
 	// budget keeps what other nodes can draw from this one here apart from what configured dials need
 	budget *ike.Budget
@@ -136,7 +136,7 @@ const (
 )
 
 func newDirect(c *Client, speaker directSpeaker, demands <-chan netip.Addr) *direct {
-	d := &direct{client: c, speaker: speaker, demands: demands, wake: make(chan struct{}, 1), interfaceOf: net.InterfaceByName, addressesAt: (*net.Interface).Addrs, oneHolder: runtime.GOOS == "darwin", budget: ike.NewBudget(), began: time.Now(), attempts: make(map[*handoff.Attempt]*directAttempt), peers: make(map[*netstack.Peer]*directSession), counted: directCounts{results: make(map[string]uint64)}}
+	d := &direct{client: c, speaker: speaker, demands: demands, wake: make(chan struct{}, 1), interfaceOf: net.InterfaceByName, addressesAt: (*net.Interface).Addrs, takePayload: (*netstack.Peer).TakePayload, oneHolder: runtime.GOOS == "darwin", budget: ike.NewBudget(), began: time.Now(), attempts: make(map[*handoff.Attempt]*directAttempt), peers: make(map[*netstack.Peer]*directSession), counted: directCounts{results: make(map[string]uint64)}}
 	d.table, d.transmit = handoff.NewTable(d.self()), d.send
 	overlay := transport.Overlay{Own: d.owns, Send: d.pass}
 	d.ipv4, d.ipv6 = transport.NewOverlayHub(overlay), transport.NewOverlayHub(overlay)

@@ -672,6 +672,7 @@ func waitDelete(del func() error, closed <-chan struct{}, next func(until time.T
 // it without holding the lock every handshake and every teardown needs.
 type liveSessionView struct {
 	path        string
+	direct      bool
 	session     *ike.Session
 	preferred   bool
 	dialed      bool
@@ -687,7 +688,7 @@ func (s *sessionSet) snapshot() []liveSessionView {
 	defer s.mu.Unlock()
 	out := make([]liveSessionView, 0, len(s.live))
 	for path, live := range s.live {
-		out = append(out, liveSessionView{path: path, session: live.session, preferred: live.preferred, dialed: live.dialed, peer: live.peer, local: live.local, pmtu: live.pmtu})
+		out = append(out, liveSessionView{path: path, direct: live.direct != nil, session: live.session, preferred: live.preferred, dialed: live.dialed, peer: live.peer, local: live.local, pmtu: live.pmtu})
 	}
 	return out
 }
@@ -787,15 +788,12 @@ func (s *sessionSet) refuses(sess *ike.Session, remote identity.Identity, key tr
 // revoke closes every session unfit turns away, one naming no peer, whose peer's node the trust in force no longer admits under the key that verified it, or holding an SA pq required refuses
 // a live one closes as closeSession gives, and one whose close is under way already ends at once
 // a reload is the only moment this node learns a node left the mesh or took another key or that pq required is on, and the handshake check alone refuses only the next session
-func (s *sessionSet) revoke() { s.publishAndRevoke(nil) }
+func (s *sessionSet) revoke() { s.publishAndRevoke(nil, nil) }
 
-// publishAndRevoke is publishUnder for a node without direct sessions
-func (s *sessionSet) publishAndRevoke(publish func()) { s.publishUnder(nil, publish) }
-
-// publishUnder excludes adoption between publication and the revocation sweep
+// publishAndRevoke excludes adoption between publication and the revocation sweep
 // x is the trust document publish puts in force, and nil where that stays
 // closes run after the lock is released because they may block on peer I/O
-func (s *sessionSet) publishUnder(x *trustdoc.Index, publish func()) {
+func (s *sessionSet) publishAndRevoke(x *trustdoc.Index, publish func()) {
 	type refused struct {
 		path string
 		live *liveSession

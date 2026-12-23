@@ -29,6 +29,14 @@ func newDemands(wanted func(destination netip.Addr) bool) *demands {
 	return &demands{began: time.Now(), seed: maphash.MakeSeed(), wanted: wanted, queue: make(chan netip.Addr, demandQueue)}
 }
 
+// Demands is each destination wanted takes that this host sends to over a session, by a route that is no default and past every steer entry and exit path, as demands says
+// it is called once, and a mesh it was not called on notes none
+func (m *Mesh) Demands(wanted func(destination netip.Addr) bool) <-chan netip.Addr {
+	d := newDemands(wanted)
+	m.demands.Store(d)
+	return d.queue
+}
+
 // note puts destination into the queue where it is wanted, unless its slot was taken for this second or a later one
 // with the queue full it gives the slot back, so the next packet asks again within the second
 func (d *demands) note(destination netip.Addr) {

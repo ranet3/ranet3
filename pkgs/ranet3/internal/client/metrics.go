@@ -496,6 +496,34 @@ func unixOrZero(at time.Time) int64 {
 	return at.Unix()
 }
 
+// hubs is the underlay's and those of the exchanges in the mesh
+func (c *Client) hubs() []*transport.Hub {
+	hubs := []*transport.Hub{c.hub}
+	if d := c.sessions.direct; d != nil {
+		hubs = append(hubs, d.ipv4.Hub, d.ipv6.Hub)
+	}
+	return hubs
+}
+
+// refusals counts the datagrams all hubs refused by cause
+func (c *Client) refusals() (counts [len(transport.RefusalCauses)]uint64) {
+	for _, hub := range c.hubs() {
+		for i, count := range hub.Refusals() {
+			counts[i] += count
+		}
+	}
+	return counts
+}
+
+// receiveDropped counts the datagrams all hubs dropped, those of the exchanges carrying no ESP to drop
+func (c *Client) receiveDropped() control.ReceiveDropped {
+	dropped := c.hub.Dropped()
+	for _, hub := range c.hubs()[1:] {
+		dropped.IKEQueue += hub.Dropped().IKEQueue
+	}
+	return control.ReceiveDropped(dropped)
+}
+
 // renderReceiveCounters writes the three the hub keeps. They are separate
 // series on purpose: a rising dropped means this node is behind on receive,
 // which is the only signal there is for that, and its cause label names the check that dropped. A rising refused means somebody
@@ -507,13 +535,13 @@ func unixOrZero(at time.Time) int64 {
 func (c *Client) renderReceiveCounters(w io.Writer) {
 	fmt.Fprint(w, "# HELP ranet3_receive_dropped_total Inbound datagrams received for a session and dropped, by the check that dropped them.\n")
 	fmt.Fprint(w, "# TYPE ranet3_receive_dropped_total counter\n")
-	for _, drop := range control.ReceiveDropped(c.hub.Dropped()).Causes() {
+	for _, drop := range c.receiveDropped().Causes() {
 		fmt.Fprintf(w, "ranet3_receive_dropped_total{cause=%q} %d\n", drop.Label, drop.Datagrams)
 	}
 
 	fmt.Fprint(w, "# HELP ranet3_receive_refused_total Inbound datagrams nothing here wanted, by cause.\n")
 	fmt.Fprint(w, "# TYPE ranet3_receive_refused_total counter\n")
-	refusals := c.hub.Refusals()
+	refusals := c.refusals()
 	for i, cause := range transport.RefusalCauses {
 		fmt.Fprintf(w, "ranet3_receive_refused_total{cause=%q} %d\n", cause, refusals[i])
 	}

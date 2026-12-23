@@ -1340,6 +1340,8 @@ type labSpec struct {
 	announce []string
 	// hosts are the addresses its tun holds, beside a route to labOverlay through the tun where it holds any
 	hosts []netip.Prefix
+	// signs gives its record in the trust document a key no other record holds and its hosts as its addresses, where it has the lab's one key and no address otherwise
+	signs bool
 	// dial is the places of the nodes it dials, each at the end the link between the two gives it
 	dial []int
 	// change edits its configuration before it starts, nil for none
@@ -1376,6 +1378,7 @@ func startLab(t *testing.T, specs []labSpec, links []labLink) []*labNode {
 		t.Fatal(err)
 	}
 	key := publicKeyText(public)
+	keys := slices.Repeat([]ed25519.PrivateKey{private}, len(specs))
 	document := trustdoc.Document{Nodes: make([]trustdoc.Node, 0, len(specs))}
 	mesh := meshCounter.Add(1)
 	nodes := make([]*labNode, len(specs))
@@ -1398,7 +1401,19 @@ func startLab(t *testing.T, specs []labSpec, links []labLink) []*labNode {
 		}); err != nil {
 			t.Fatalf("set %s's forwarding: %v", nodes[i].name, err)
 		}
-		document.Nodes = append(document.Nodes, trustdoc.Node{Name: "example/" + nodes[i].name, Key: &key, Endpoints: []trustdoc.Endpoint{}})
+		record := trustdoc.Node{Name: "example/" + nodes[i].name, Key: &key, Endpoints: []trustdoc.Endpoint{}}
+		if specs[i].signs {
+			if public, keys[i], err = ed25519.GenerateKey(rand.Reader); err != nil {
+				t.Fatal(err)
+			}
+			own := publicKeyText(public)
+			record.Key = &own
+			for _, host := range specs[i].hosts {
+				record.Addresses = append(record.Addresses, trustdoc.HostAddress{Address: host.Addr().String()})
+			}
+			document.Overlay = []string{labOverlay[0].String(), labOverlay[1].String()}
+		}
+		document.Nodes = append(document.Nodes, record)
 	}
 	for _, link := range links {
 		for side, place := range link.places {
@@ -1409,12 +1424,13 @@ func startLab(t *testing.T, specs []labSpec, links []labLink) []*labNode {
 		}
 	}
 	dir := t.TempDir()
-	trustPath, keyPath := filepath.Join(dir, "trust.cose"), filepath.Join(dir, "key.pem")
+	trustPath := filepath.Join(dir, "trust.cose")
 	firstSignedRoster(t, trustPath, document)
-	writeKey(t, keyPath, private)
 
 	for i, spec := range specs {
 		node := nodes[i]
+		keyPath := filepath.Join(dir, node.name+".pem")
+		writeKey(t, keyPath, keys[i])
 		var body strings.Builder
 		fmt.Fprintf(&body, "node: example/%s\nauth:\n  keys: [%s]\n  trust: %s\n  authority: [%q]\nlink:\n  port: %d\n  endpoints:\n",
 			node.name, keyPath, trustPath, syntheticAuthority(t), labMeshPort)
@@ -1506,13 +1522,13 @@ func startLab(t *testing.T, specs []labSpec, links []labLink) []*labNode {
 			t.Fatal(err)
 		}
 		loaded, err := LoadTrust(node.cfg, stateDir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
-			return ValidateTrustReplacement(node.cfg, private, index)
+			return ValidateTrustReplacement(node.cfg, keys[i], index)
 		}})
 		if err != nil || !loaded.Applies {
 			t.Fatalf("%s: signed initial trust: %+v, %v", node.name, loaded, err)
 		}
 		if err := node.ns.Do(func() (err error) {
-			node.client, err = newClient(node.cfg, requested[i], testSigner(private), loaded.Index, meshes[i], nil, node.events)
+			node.client, err = newClient(node.cfg, requested[i], testSigner(keys[i]), loaded.Index, meshes[i], nil, node.events)
 			return err
 		}); err != nil {
 			for _, built := range nodes[:i] {
@@ -1522,6 +1538,7 @@ func startLab(t *testing.T, specs []labSpec, links []labLink) []*labNode {
 		}
 		setSignedServing(node.client, node.cfg, stateDir, loaded)
 		node.client.probeTimeout, node.client.confirmEvery = holeProbeTimeout, holeConfirm
+		readsLinksIn(node.ns, node.client)
 	}
 	return nodes
 }

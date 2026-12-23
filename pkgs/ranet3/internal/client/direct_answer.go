@@ -9,21 +9,12 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
-	"time"
 
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/handoff"
 	"ranet3.com/pkgs/ranet3/transport"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
-)
-
-const (
-	// exchangeHandshake bounds the handshake of an exchange at the end that answers
-	exchangeHandshake = 10 * time.Second
-	// questionWait bounds how long an exchange that draws a refusal waits for its question
-	// the lifetime of the IKE SA bounds every other exchange, and a second clock beside it could cut its Delete short
-	questionWait = 10 * time.Second
 )
 
 // answering configures a responder of this node at hub, whose requests come in family

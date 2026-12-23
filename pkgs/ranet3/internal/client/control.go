@@ -46,6 +46,10 @@ func (c *Client) Status() control.Status {
 	}
 	// the total is the causes' sum, read once, so the two never disagree
 	dropped := c.inboundDropCauses()
+	var refused uint64
+	for _, count := range c.refusals() {
+		refused += count
+	}
 	return control.Status{
 		Version:      version.String(),
 		Node:         cfg.Node.String(),
@@ -85,8 +89,8 @@ func (c *Client) Status() control.Status {
 			InboundDroppedByCause: dropped,
 			InboundCE:             c.inboundCE.Load(),
 			InboundECNUnused:      c.inboundECNUnused.Load(),
-			ReceiveDropped:        control.ReceiveDropped(c.hub.Dropped()),
-			ReceiveRefused:        c.hub.Refused(),
+			ReceiveDropped:        c.receiveDropped(),
+			ReceiveRefused:        refused,
 			Keepalives:            c.hub.Keepalives(),
 		},
 		Originate:       announced,
@@ -532,10 +536,11 @@ func (c *Client) Peers() []control.Peer {
 }
 
 // connected matches an unpinned dial by node because its session names the endpoint that answered
+// a direct session has the same endpoints as a dial and is none of it
 func connected(live []liveSessionView, d dial) bool {
 	node := d.peer.Node()
 	return slices.ContainsFunc(live, func(session liveSessionView) bool {
-		if session.local != d.localID {
+		if session.direct || session.local != d.localID {
 			return false
 		}
 		if d.peer != node {

@@ -383,7 +383,7 @@ func (m *directMesh) sign(records ...trustdoc.Node) {
 
 // serves has the node go by x, as a reload does
 func (n *directNode) serves(x *trustdoc.Index) {
-	n.sessions.publishUnder(x, func() { setServingIndex(n.Client, x) })
+	n.sessions.publishAndRevoke(x, func() { setServingIndex(n.Client, x) })
 }
 
 // setLink has the host of n hold addresses on the interface lan, each with the length of its network, and no others
@@ -765,7 +765,9 @@ func TestSessionHandsAnExchangeItsPacketsAlone(t *testing.T) {
 				setServingIndex(c, signedIndex(t, signedRecord(t, c.config().Node, keys, []string{own.String(), own4.String()}, bothFamilies()...)))
 				d := newDirectOf(t, c)
 				arrived := [...]<-chan transport.Unclaimed{d.ipv4.Listen(), d.ipv6.Listen()}
-				if makes {
+				made := c.sessions.direct
+				t.Cleanup(func() { c.sessions.direct = made })
+				if c.sessions.direct = nil; makes {
 					c.sessions.direct = d
 				}
 				newECNSession(t, c, "example/gateway:0@0", tunnelChild(1)).receive(t, [][]byte{raw}, nil)

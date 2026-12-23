@@ -15,12 +15,6 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/handoff"
 )
 
-const (
-	// resultSession is the result of an attempt that led to a session, and resultTurnedAway that of an exchange this node refused
-	resultSession    = "session"
-	resultTurnedAway = "turned_away"
-)
-
 var (
 	// stopResults has the result of an attempt for each reason, and for one nothing stopped that led to no session
 	stopResults = [...]string{notStopped: "failed", byForbidden: "forbidden", byLostAddress: "network", byConfigured: "configured_session", byCrossing: "crossed", byLeaving: "leaving", byNoRoute: "no_route", byRefusal: "refused"}
