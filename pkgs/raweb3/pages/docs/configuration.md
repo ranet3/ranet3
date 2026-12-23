@@ -152,9 +152,9 @@ default = "auto"                  # the exit the mesh selects
 forward = ["docker0", "br-*"]     # names, or patterns as path.Match reads them
 ```
 
-Without `default` the node [chooses no exit](routing.md#choosing-the-exit) and
-has no kill switch, whatever `fallback` says. With one, and unless
-`fallback = "uplink"` is written, RANet3 writes
+Without `default` the node [takes no exit](routing.md#choosing-the-exit) until
+`ranet3 exit use` names one, and has no kill switch, whatever `fallback` says.
+With one, and unless `fallback = "uplink"` is written, RANet3 writes
 [the kill switch](routing.md#the-kill-switch-on-linux), or on macOS
 [its rejects](routing.md#the-kill-switch-on-macos), whether or not a route of
 the mesh takes the host's traffic, which

@@ -166,12 +166,12 @@ first stop signal it reads asks for a clean shutdown. If it reads a second, it
 logs an error and exits 1 without waiting for the shutdown to finish.
 
 The running daemon marks the node as stopping before it asks the reconciler and
-the exit to stop. From then on the node refuses a reload, an `up`, a `redial` or
-a start of a disabled reconciler when it gets the lock. A node that stops itself
-after a failed [antispoof readback](reloading.md#prepublication-failures) is
-marked before it gives the lock back. Shutdown can interrupt a pass wait but
-still has to take the lock. It can wait behind a `down` requested even after the
-signal.
+the exit to stop. From then on the node refuses a reload, an `up`, a `redial`,
+an `exit use`, an `exit clear` or a start of a disabled reconciler when it gets
+the lock. A node that stops itself after a failed
+[antispoof readback](reloading.md#prepublication-failures) is marked before it
+gives the lock back. Shutdown can interrupt a pass wait but still has to take
+the lock. It can wait behind a `down` requested even after the signal.
 
 On a normal stop request, the daemon waits until it has recorded the final event
 and status of a [pending reload](reloading.md#a-pending-reload), including one
