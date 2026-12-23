@@ -152,7 +152,8 @@ func (c *Client) up(ctx context.Context, asked time.Time) (result control.Result
 	if applyErr != nil {
 		c.downSince.Store(since)
 		c.runningMu.Lock()
-		stopErr := c.applyInstalledLocked(wait)
+		// the start's wait may have ended, so the caller's own limits the wait for the last withdrawal, as a down's does
+		stopErr := c.applyInstalledLocked(ctx)
 		c.runningMu.Unlock()
 		c.leave()
 		return control.Result{}, errors.Join(fmt.Errorf("control: could not go up: %w", applyErr), stopErr)
