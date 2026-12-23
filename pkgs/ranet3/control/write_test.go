@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +26,8 @@ type writingSource struct {
 	on        bool
 	peer      string
 	all       bool
+	choice    *ExitChoice
+	exit      *ExitResult
 	verb      string
 	refuse    error
 }
@@ -58,11 +62,21 @@ func (s *writingSource) Up(context.Context) (Result, error) {
 	return s.answer("example/gateway:1@0")
 }
 
+func (s *writingSource) UseExit(_ context.Context, choice *ExitChoice) (Result, error) {
+	s.verb, s.choice = "exit use", choice
+	return s.answer("exit use")
+}
+
+func (s *writingSource) ClearExit(context.Context) (Result, error) {
+	s.verb = "exit clear"
+	return s.answer("clear")
+}
+
 func (s *writingSource) answer(acted string) (Result, error) {
 	if s.refuse != nil {
 		return Result{}, s.refuse
 	}
-	return Result{Acted: []string{acted}, Detail: "took " + s.verb}, nil
+	return Result{Acted: []string{acted}, Detail: "took " + s.verb, Exit: s.exit}, nil
 }
 
 // post sends one write and hands back the answer, so each test below reads as
@@ -134,6 +148,32 @@ func TestHandlerRoutesEveryVerb(t *testing.T) {
 		"up": {path: PathUp, body: "", check: func(t *testing.T, s *writingSource) {
 			if s.verb != "up" {
 				t.Errorf("up reached %+v", s)
+			}
+		}},
+		"exit use a path": {path: PathExitUse, body: `{"exit":"west"}`, check: func(t *testing.T, s *writingSource) {
+			if s.verb != "exit use" || !reflect.DeepEqual(s.choice, &ExitChoice{Kind: "path", Name: "west"}) {
+				t.Errorf("exit use of a path reached %+v", s)
+			}
+		}},
+		"exit use auto": {path: PathExitUse, body: `{"exit":"auto"}`, check: func(t *testing.T, s *writingSource) {
+			if s.verb != "exit use" || !reflect.DeepEqual(s.choice, &ExitChoice{Kind: "auto"}) {
+				t.Errorf("exit use auto reached %+v", s)
+			}
+		}},
+		"exit use default": {path: PathExitUse, body: `{"exit":"default"}`, check: func(t *testing.T, s *writingSource) {
+			if s.verb != "exit use" || s.choice != nil {
+				t.Errorf("exit use default reached %+v", s)
+			}
+		}},
+		"exit use a list": {path: PathExitUse, body: `{"sids":["2001:db8::2","2001:db8::1"]}`, check: func(t *testing.T, s *writingSource) {
+			want := []netip.Addr{netip.MustParseAddr("2001:db8::2"), netip.MustParseAddr("2001:db8::1")}
+			if s.verb != "exit use" || !reflect.DeepEqual(s.choice, &ExitChoice{Kind: "list", SIDs: want}) {
+				t.Errorf("exit use of a list reached %+v", s)
+			}
+		}},
+		"exit clear": {path: PathExitClear, body: "", check: func(t *testing.T, s *writingSource) {
+			if s.verb != "exit clear" {
+				t.Errorf("exit clear reached %+v", s)
 			}
 		}},
 	} {
@@ -248,7 +288,7 @@ func TestMethodSeparatesReadsFromWrites(t *testing.T) {
 func TestReadOnlySourceRefusesEveryVerb(t *testing.T) {
 	server := httptest.NewServer(Handler(fakeSource{}))
 	defer server.Close()
-	for _, path := range []string{PathDisable, PathEnable, PathRedial, PathRekey, PathReload, PathDown, PathUp} {
+	for _, path := range []string{PathDisable, PathEnable, PathRedial, PathRekey, PathReload, PathDown, PathUp, PathExitClear, PathExitUse} {
 		response := post(t, server.URL+path, "{}")
 		if response.StatusCode != http.StatusNotImplemented {
 			t.Errorf("%s answered %s on a read-only source, want 501", path, response.Status)

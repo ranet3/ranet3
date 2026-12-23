@@ -712,7 +712,8 @@ func stopInOrder(cancel context.CancelFunc, wait, stopBorder func()) {
 }
 
 // stopFor ends the run's context for a cause once refuse has set the node
-// refusing up, reload and redial, so none starts as the stop withdraws
+// refusing up, reload, redial and a change of exit, so none starts as the stop
+// withdraws
 func stopFor(refuse func(), cancel context.CancelCauseFunc) context.CancelCauseFunc {
 	return func(cause error) {
 		refuse()
@@ -720,10 +721,10 @@ func stopFor(refuse func(), cancel context.CancelCauseFunc) context.CancelCauseF
 	}
 }
 
-// announceStop has the node refuse up, reload and redial and wait out the
-// one running before daemon.stopping tells the stream, so a caller that reads
-// it meets the refusal. The subscriptions end as the stop starts rather than
-// at exit, so every stream writes its closing line while the process still has
+// announceStop has the node refuse what stopFor names and wait out the one
+// running before daemon.stopping tells the stream, so a caller that reads it
+// meets the refusal. The subscriptions end as the stop starts rather than at
+// exit, so every stream writes its closing line while the process still has
 // seconds to run.
 func announceStop(beginStop func(), bus *events.Bus) {
 	beginStop()

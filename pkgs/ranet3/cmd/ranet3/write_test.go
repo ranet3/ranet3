@@ -28,6 +28,8 @@ type writingStub struct {
 	last string
 	// missed goes in every answer the stub gives
 	missed []control.Missed
+	// exit takes the place of the exit an exit command is answered with
+	exit *control.ExitResult
 }
 
 // a stub that stopped matching the interface would leave every verb refused rather than fail to build
@@ -60,6 +62,28 @@ func (s *writingStub) Reload(context.Context) (control.Result, error) { return s
 func (s *writingStub) Down(context.Context) (control.Result, error) { return s.record("down") }
 
 func (s *writingStub) Up(context.Context) (control.Result, error) { return s.record("up") }
+
+func (s *writingStub) UseExit(_ context.Context, choice *control.ExitChoice) (control.Result, error) {
+	if choice == nil {
+		return s.recordExit("exit use default", "ended")
+	}
+	return s.recordExit(fmt.Sprintf("exit use %s %q %v", choice.Kind, choice.Name, choice.SIDs), "saved")
+}
+
+func (s *writingStub) ClearExit(context.Context) (control.Result, error) {
+	return s.recordExit("exit clear", "saved")
+}
+
+func (s *writingStub) recordExit(call, record string) (control.Result, error) {
+	result, err := s.record(call)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result.Exit = &control.ExitResult{State: control.ExitApplied, Record: record}
+	if s.exit != nil {
+		result.Exit = s.exit
+	}
+	return result, err
+}
 
 // Sessions names a peer the peers list does not. The completion unions the
 // two, and a peer that only dials this node has no entry in the peers list and
@@ -113,6 +137,12 @@ func TestVerbsReachTheDaemonAsTyped(t *testing.T) {
 		"reload":     {args: []string{"reload"}, want: "reload"},
 		"down":       {args: []string{"down"}, want: "down"},
 		"up":         {args: []string{"up"}, want: "up"},
+		"exit path":  {args: []string{"exit", "use", "west"}, want: `exit use path "west" []`},
+		"exit auto":  {args: []string{"exit", "use", "auto"}, want: `exit use auto "" []`},
+		"exit back":  {args: []string{"exit", "use", "default"}, want: "exit use default"},
+		"exit sids": {args: []string{"exit", "use", "--sids", "2001:db8:b:106::2,2001:db8:b:306::3"},
+			want: `exit use list "" [2001:db8:b:106::2 2001:db8:b:306::3]`},
+		"exit clear": {args: []string{"exit", "clear"}, want: "exit clear"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := execute(t, append(test.args, "--control", socket)...)
@@ -172,11 +202,19 @@ func TestVerbsRefuseWhatTheyCannotActOn(t *testing.T) {
 		"disable with two":          {args: []string{"disable", "steering", "responder"}, want: "accepts 1 arg(s), received 2"},
 		// The same sentence as the first, from the other validator: rekey
 		// decides on --all where disable takes a fixed count.
-		"rekey with neither":      {args: []string{"rekey"}, want: "accepts 1 arg(s), received 0"},
-		"rekey with both":         {args: []string{"rekey", "example/gateway", "--all"}, want: `ranet3 rekey takes no arguments, got "example/gateway"`},
-		"redial with neither":     {args: []string{"redial"}, want: "accepts 1 arg(s), received 0"},
-		"redial with both":        {args: []string{"redial", "example/gateway", "--all"}, want: `ranet3 redial takes no arguments, got "example/gateway"`},
-		"reload with an argument": {args: []string{"reload", "now"}, want: `ranet3 reload takes no arguments, got "now"`},
+		"rekey with neither":          {args: []string{"rekey"}, want: "accepts 1 arg(s), received 0"},
+		"rekey with both":             {args: []string{"rekey", "example/gateway", "--all"}, want: `ranet3 rekey takes no arguments, got "example/gateway"`},
+		"redial with neither":         {args: []string{"redial"}, want: "accepts 1 arg(s), received 0"},
+		"redial with both":            {args: []string{"redial", "example/gateway", "--all"}, want: `ranet3 redial takes no arguments, got "example/gateway"`},
+		"exit use with nothing":       {args: []string{"exit", "use"}, want: "exit use requires one operand or --sids"},
+		"exit use with two":           {args: []string{"exit", "use", "east", "west"}, want: "exit use requires one operand or --sids"},
+		"exit use with both":          {args: []string{"exit", "use", "east", "--sids", "2001:db8:b:106::2"}, want: "--sids takes no positional operand"},
+		"exit use of two lists":       {args: []string{"exit", "use", "--sids", "2001:db8:b:106::2", "--sids", "2001:db8:b:206::3"}, want: "--sids may appear only once"},
+		"exit use of no segment":      {args: []string{"exit", "use", "--sids", ""}, want: "--sids segment 1 is empty"},
+		"exit use of an IPv4 list":    {args: []string{"exit", "use", "--sids", "192.0.2.1"}, want: "sids[1] is not a usable IPv6 segment address"},
+		"exit use of a reserved name": {args: []string{"exit", "use", "none"}, want: "reserved name"},
+		"exit clear with a path":      {args: []string{"exit", "clear", "west"}, want: `ranet3 exit clear takes no arguments, got "west"`},
+		"reload with an argument":     {args: []string{"reload", "now"}, want: `ranet3 reload takes no arguments, got "now"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := execute(t, append(test.args, "--control", socket)...)
@@ -194,7 +232,7 @@ func TestVerbsRefuseWhatTheyCannotActOn(t *testing.T) {
 // change nothing made.
 func TestVerbsSayWhenNoDaemonAnswers(t *testing.T) {
 	gone := socketPath(t)
-	for _, args := range [][]string{{"disable", "steering"}, {"redial", "gateway"}, {"rekey", "--all"}, {"reload"}} {
+	for _, args := range [][]string{{"disable", "steering"}, {"redial", "gateway"}, {"rekey", "--all"}, {"reload"}, {"exit", "use", "west"}, {"exit", "clear"}, {"exit", "list"}} {
 		if _, err := execute(t, append(args, "--control", gone)...); err == nil {
 			t.Errorf("%v reported success against a socket nothing is serving", args)
 		} else if !strings.Contains(err.Error(), "daemon") {

@@ -50,6 +50,8 @@ type ExitStatus struct {
 	Default string    `json:"default,omitempty"`
 	// Held is why the node runs no exit in place of the one it was asked for
 	Held string `json:"held,omitempty"`
+	// Sourced is set under cap.table.sourced, where no command changes the exit
+	Sourced bool `json:"sourced,omitempty"`
 	// Pending is the step Requested still waits for, absent once it is verified.
 	// While Stopped is set it is the withdrawal, absent once that is complete.
 	Pending *ExitPending `json:"pending,omitempty"`
@@ -213,6 +215,12 @@ func (e ExitStatus) unguarded() bool {
 	return e.Requested.exits() && e.Fallback != "uplink" && e.Switch != switchHolding && e.Switch != switchPassing
 }
 
+// unswitched reports an exit in use without a kill switch where the fallback asks
+// for none
+func (e ExitStatus) unswitched() bool {
+	return e.Traffic == ExitTrafficExit && e.Fallback == "uplink" && (e.Switch == "" || e.Switch == switchDeleted)
+}
+
 func (e ExitStatus) withdrawn() bool { return e.Stopped != "" && e.Pending == nil }
 
 // awaits reports a stopped node that takes an exit once it runs again
@@ -298,14 +306,29 @@ func ExitText(e ExitStatus) []string {
 	add := func(line string) { lines = append(lines, line) }
 	switch {
 	case !e.inPlace():
-		add("This node " + e.now() + ". It " + e.asked() + ".")
+		line := "This node " + e.now() + ". It " + e.asked() + "."
+		if e.unswitched() {
+			line += e.switchText()
+		}
+		switch {
+		case e.Held == "":
+		case e.Sourced:
+			line += " Under cap.table.sourced no command changes that. A reload of a file without cap.exit ends the choice, and the next one can write the block again."
+		default:
+			line += " Run ranet3 exit use or ranet3 exit clear to choose again."
+		}
+		add(line)
 	case e.off():
 		add("This node writes no cap.exit, so it chooses no exit. Its host traffic leaves by its uplink. " +
 			"Traffic from its own prefixes takes the mesh's default where the mesh has one and this node is no exit itself.")
 	case e.unchosen():
 		add("This node sends its internet traffic by its own uplink, since cap.exit writes no default and no exit is chosen.")
-		if e.Fallback != "uplink" {
-			add("The fallback holds nothing until an exit is chosen.")
+		switch {
+		case e.Fallback == "uplink":
+		case e.Sourced:
+			add("The fallback holds nothing until cap.exit default names an exit, since no command changes the exit under cap.table.sourced.")
+		default:
+			add("The fallback holds nothing until ranet3 exit use chooses an exit. Run ranet3 exit clear to keep direct egress.")
 		}
 	case e.Requested.Kind == ExitKindNone:
 		add("This node sends its internet traffic by its own uplink, " + e.chosen() + ".")
@@ -348,10 +371,10 @@ func (e ExitStatus) leftOutText() string {
 
 func (e ExitStatus) switchText() string {
 	switch {
+	case e.unswitched():
+		return " No kill switch, since the fallback is the uplink."
 	case e.Pending != nil:
 		return ""
-	case e.Fallback == "uplink":
-		return " No kill switch, since the fallback is the uplink."
 	case e.Switch != "":
 		return " Kill switch " + e.Switch + "."
 	}
@@ -385,7 +408,7 @@ func (e ExitStatus) recordText() string {
 	text := "The choice is " + e.Record
 	switch {
 	case strings.HasPrefix(e.Record, "not"):
-		text += ", and the next reload or start without cap.exit tries again"
+		text += ", and the next reload or start without cap.exit tries again, as does a reload that writes it, which is refused while that fails"
 	case strings.HasPrefix(e.Record, "saved"):
 		text += ", so a crash can undo it"
 	default:
@@ -425,6 +448,9 @@ func exitNotes(e ExitStatus) []string {
 		add("no exit is chosen, so host traffic leaves by the uplink and fallback holds nothing")
 	case e.overrides():
 		add(e.Requested.text() + ", " + e.chosen())
+	}
+	if e.unswitched() {
+		add("no kill switch, since the fallback is the uplink")
 	}
 	if e.LeftOut != nil {
 		add(lower(e.leftOutText()))
