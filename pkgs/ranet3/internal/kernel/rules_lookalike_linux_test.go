@@ -129,7 +129,7 @@ func lookalikeReload(t *testing.T, k *lookalikeKernel, lookalike, gone func()) (
 	}
 	lookalike()
 	k.early = nil
-	if err := r.SetTable(modeThree(exitSID), steeredOverlay, nil); err != nil {
+	if err := r.setTable(modeThree(exitSID), steeredOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !r.adopt() {

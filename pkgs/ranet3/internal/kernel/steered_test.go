@@ -307,7 +307,7 @@ func TestReloadBetweenModesTwoAndThreeTakesOnePass(t *testing.T) {
 		{"mode 2 to mode 3", modeThree(waypointSID, exitSID), steered()},
 		{"mode 3 back to mode 2", two, learnedRoutes},
 	} {
-		if err := reconciler.SetTable(step.table, steeredOverlay, nil); err != nil {
+		if err := reconciler.setTable(step.table, steeredOverlay, nil); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
 		if !reconciler.adopt() {
@@ -379,7 +379,7 @@ func TestReloadProtectsCapturingDefaultsBeforeWithdrawal(t *testing.T) {
 			if step.unlisted {
 				k.failRules = unlisted
 			}
-			if err := r.SetTable(modeThree(exitSID), steeredOverlay, nil); err != nil {
+			if err := r.setTable(modeThree(exitSID), steeredOverlay, nil); err != nil {
 				t.Fatal(err)
 			}
 			if !r.adopt() {
@@ -463,7 +463,7 @@ func TestModeThreeRefusesUnlessFallbackSaysUplink(t *testing.T) {
 			table.Remove(netip.Prefix{}, netip.PrefixFrom(exitSID, 128))
 		}
 		step.table.Addresses = prefixes(prefix("192.0.2.1/32"), prefix("3fff::1/128"))
-		if err := reconciler.SetTable(step.table, steeredOverlay, nil); err != nil {
+		if err := reconciler.setTable(step.table, steeredOverlay, nil); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
 		reconciler.adopt()

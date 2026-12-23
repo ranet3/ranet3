@@ -721,7 +721,7 @@ func crossingDelete(t *testing.T, s *Session, remoteSPI uint32) []RawPayload {
 	ctx := s.currentContext()
 	response, err := s.handleRequest(ctx, &Header{ExchangeType: INFORMATIONAL, MessageID: 0}, nil, []RawPayload{
 		{Type: PayloadD, Body: EncodeDelete(Delete{Protocol: ProtoESP, SPIs: [][]byte{binary.BigEndian.AppendUint32(nil, remoteSPI)}})},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -970,7 +970,7 @@ func testEachChildSAAnswerDrawsItsOwnNonce(t *testing.T) {
 		mux, _ := lifecycleMuxes(t)
 		ctx := testContext()
 		s := &Session{mux: mux, current: ctx, child: child}
-		raw, err := s.handleRequest(ctx, &Header{ExchangeType: CREATE_CHILD_SA, MessageID: 5}, nil, childRekeyRequest(child.RemoteSPI))
+		raw, err := s.handleRequest(ctx, &Header{ExchangeType: CREATE_CHILD_SA, MessageID: 5}, nil, childRekeyRequest(child.RemoteSPI), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1006,7 +1006,7 @@ func testChildSARekeyTakesTheFullRangesBehindAFirstSelector(t *testing.T) {
 	request := childRekeyRequest(child.RemoteSPI)
 	findType(request, PayloadTSi).Body = packetFirstSelectors(net.IPv4(198, 51, 100, 43), 40000)
 	findType(request, PayloadTSr).Body = packetFirstSelectors(net.IPv4(203, 0, 113, 7), 443)
-	raw, err := s.handleRequest(ctx, &Header{ExchangeType: CREATE_CHILD_SA, MessageID: 5}, nil, request)
+	raw, err := s.handleRequest(ctx, &Header{ExchangeType: CREATE_CHILD_SA, MessageID: 5}, nil, request, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

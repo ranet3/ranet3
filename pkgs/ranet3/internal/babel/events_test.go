@@ -53,7 +53,7 @@ func TestSpeakerRecordsNeighborsAndSelections(t *testing.T) {
 
 // a live neighbor whose session another replaces, or whose session ends, is recorded going down, in the log as in the events
 func TestSpeakerRecordsANeighborLeavingWithItsSession(t *testing.T) {
-	var said strings.Builder
+	var said logBuffer
 	logtest.SetDefault(t, slog.New(slog.NewTextHandler(&said, nil)))
 	bus := events.New()
 	speaker, neighbor, _ := captureSpeaker(t, Config{}, Runtime{Events: bus})

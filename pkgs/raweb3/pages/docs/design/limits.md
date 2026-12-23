@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-15
+updated: 2026-12-21
 order: 10
 ---
 
@@ -161,6 +161,53 @@ one source gets no hold, since the reconciler installs no IPv4 route with a
 source, so only the filter's pass ends it there. While the filter's passes and
 the reconciler's both fail, it has no end. The order reaches the kernel's routes
 alone, and the tun read routes by the mesh's table as it is.
+
+**A filter left on 2 overlays lets go only behind a table the reconciler
+confirms.** A reload whose old table
+[could not be restored](../reloading.md#an-overlay-that-moves-under-captable),
+or whose way back failed at the table or went unanswered, leaves the filter
+holding its none sets inside both overlays and its `Reload` row in the status.
+One that left the overlay as it was leaves the filter on that overlay alone, and
+the filter then keeps that one the same way. A later reload lets go of what is
+held once the reconciler has confirmed that reload's table, or the previous
+table where the reload hands it back and the answer comes within its wait. The
+state ends once the filter's request behind that table, where it needs one, has
+read back. The reconciler owes that answer only where the offered table, the
+table in force or one it is still judging carries `cap.table.sourced`. It takes
+every other table before any pass ran, so the reload of a node with no key in
+either table cannot tell which routes the kernel still holds. The filter then
+stays on every overlay it held, and an address outside any one of them counts as
+outside the overlay for the none sets.
+[The entry chain](../antispoof.md#the-entry-chain) gives which of those
+addresses the sets leave out, another node's LAN held unreachable among them. A
+first `cap.table.sourced` that the reconciler refused and could not restore from
+ends there as well: the node serves the file without the key, so a reload that
+leaves the key out is owed no answer and releases nothing. So does a previous
+table without the key that the reconciler put back after the daemon had ended
+its wait. A reload whose table carries the key and which the reconciler confirms
+clears the state, the refused file offered again among them, and so does a
+restart. Until then each reload to another overlay adds that overlay to those
+the filter holds, with no bound on their number, unless the reconciler refuses
+its table and has the one before in place again, which puts the filter back on
+what it held. This reopens once the reconciler answers a table without the key
+as well, within a bound, and the reload waits for that answer.
+
+**An overlay moved with no key is let go of at the hand-over.** A reload that
+[moves `overlay` under `cap.table`](../reloading.md#an-overlay-that-moves-under-captable)
+holds the filter on both overlays until the reconciler has answered for the
+table. With no `cap.table.sourced` in either table the reconciler owes no
+answer, so the filter takes the new overlay alone once the table is handed over.
+The reconciler adopts that table later. One that brings the kill switch in waits
+until the switch stands, and a newer table handed over first takes its place.
+This goes for every such move and for the way back from one, unless an earlier
+reload left the reconciler's table apart from the served file. Then the limit
+above applies: the filter lets go of no overlay and keeps the one the move
+leaves as well. Until the reconciler adopts it, the none sets count an address
+the move brought into the overlay as inside it while the kernel's routes are
+still the earlier table's. The sets admit nothing the file moved to does not
+admit. Holding both overlays there would hold them for good, since no answer
+comes. This reopens with the limit above, once the reconciler answers a table
+without the key within a bound.
 
 **An address of a carve-out that no node announces belongs to the interface.**
 Inside a [carve-out](../antispoof.md#carve-outs) the mesh keeps only the
@@ -438,8 +485,8 @@ Wherever the mesh's table holds no default, traffic toward a default under
 link's, leaves by main under `fallback = "uplink"`, with no rule of RANet3's
 refusing it: before the first session is live, after `cap.table.grace`, while
 the mesh's defaults are retracted, and after the daemon is killed with `SIGKILL`
-and the tun goes with it, whose rules stay until the next start, while every
-stop that withdraws, a failure's included, withdraws them. A family the tun
+and the tun goes with it. The mode's rules stay until the next start. A
+successful withdrawal removes them even after a mesh failure. A family the tun
 holds no usable overlay address of, as
 [exit mode on Linux](../routing.md#exit-mode-on-linux) defines, is left out of
 the mode and runs mode off's rules whatever the mesh's table holds, with 5445
@@ -718,16 +765,18 @@ exit serving Macs advertises the `/0` only, as
 **While the down set of a Linux node stands, its overlay refuses an operator's
 route shorter than an overlay prefix no carve-out equals.** The down set of
 [the overlay while a node is down](../routing.md#the-overlay-while-a-node-is-down)
-stands from a stop until the next start releases it, unless
-`ranet3 disable reconciler` stopped the reconciler first or another writer
-deletes a rule of it after a stop of the daemon, as below, and lets main answer
+stands where a stop installed it until a start releases it, a disable takes it
+or another writer deletes a rule of it, as below. Each pair lets main answer
 only with a route as long as the prefix or longer. Where overlay prefixes nest,
 main's route as long as the shorter prefix answers an address in the longer one.
 A shorter reject route of main refuses with its own error. Another program's
 rule at a priority below 32765, or at 32765 added before the stop wrote the down
 set, still answers what 32764 leaves before the refusal does, and one added at
-32765 after it answers no overlay destination. `ranet3 disable reconciler`
-leaves no down set. A reboot clears the down set, so from the boot until the
+32765 after it answers no destination the refusal covers. The command
+`ranet3 disable reconciler` asks to withdraw the down set too, even one already
+in place. Each later stop asks the same until the reconciler starts again. The
+command does not wait for withdrawal. Where [withdrawal fails](#kernel-routes),
+rules can still stand. A reboot clears the down set, so from the boot until the
 next start an overlay destination leaves by the host's routes, main's default
 among them. A prefix a carve-out equals has no pair, and a carve-out's link lost
 after the network watch's last read before a stop of the daemon leaves its
@@ -839,7 +888,8 @@ next send reads it.
 it to.** It creates the device and brings it up. On Linux it attaches instead to
 an existing device that `link.tun` names, but never to one of the default name
 `ranet3`. An optional reconciler, `internal/kernel`, mirrors the learned routes
-into 1 routing table it owns, or on macOS into the single table that platform
+into its ordinary table on Linux and, under `cap.table.sourced`, into a separate
+table for the sourced mirror, or on macOS into the single table that platform
 has, and it can assign the configured addresses. On macOS in mode off it scopes
 the routes that would otherwise capture the host, and under `cap.exit` installs
 them as [the zero-free cover](../routing.md#the-zero-free-cover-on-macos) gives
@@ -1198,7 +1248,7 @@ can configure are in
 | Canceled dial's wait for its `IKE_AUTH` answer                    | 2 seconds                                                                                                                                                 | The dial ends, and a peer whose answer is late keeps its session until liveness fails                                         |
 | Sends of a request not cut again                                  | 5, waiting 2, 4, 8, 16 and 32 seconds after each                                                                                                          | The exchange fails after 62 seconds, and its IKE SA is deemed failed, unless one of the next 2 rows applies                   |
 | Sends while the peer's other traffic continues                    | 20, about 9 minutes in all                                                                                                                                | The exchange fails, and its IKE SA is deemed failed though the peer's ESP still arrives                                       |
-| Check or `INVALID_SPI` notify hearing the peer after its 5th send | 6, the sixth at the fifth's deadline, waiting 2 seconds after it                                                                                          | It fails after 64 seconds, 2 to 34 after the proof that earned the sixth send, and its IKE SA is deemed failed                |
+| A check, question or `INVALID_SPI` hearing the peer after 5 sends | 6, the sixth at the fifth's deadline, waiting 2 seconds after it                                                                                          | It fails after 64 seconds, 2 to 34 after the proof that earned the sixth send, and its IKE SA is deemed failed                |
 | Silence before a liveness check                                   | No exchange, and the check not [held back](../development/debug.md#commands): 10 seconds after authenticated IKE, 10 to 20 after ESP                      | The session sends a check, declaring a silent peer dead after 72 to 82 seconds of silence                                     |
 | Live session                                                      | 20 seconds since the peer's last authenticated IKE, 20 to 30 seconds since its last ESP                                                                   | The session no longer counts as live                                                                                          |
 | Reconnect delay                                                   | 10 seconds                                                                                                                                                | A dialer whose session ended waits this long before it dials again                                                            |
@@ -1215,8 +1265,9 @@ can configure are in
 | Replaced IKE SA past this end's lost Delete                       | the earlier of its lifetime and 2 minutes after the rekey, answering requests, or as long as it keeps an answer for the peer's resends                    | It is dropped, and a later rekey of the current IKE SA, the peer's or this end's, drops it sooner                             |
 | Messages in reassembly                                            | 1 for each direction of an IKE SA, beside the repeats below                                                                                               | A fragment of another message drops the fragments held                                                                        |
 | Fragments of 1 message in reassembly                              | 16 KiB of charged datagrams, descriptor capacity and map storage                                                                                          | The IKE SA ends, and a dial fails                                                                                             |
-| Alias data, largest AUTH and `SUPPORTED_AUTH_METHODS`             | 11383 octets with an `ip4` endpoint, 13651 without, which a request reassembles within at the floor                                                       | The start or reload is refused                                                                                                |
+| Alias data, largest AUTH and `SUPPORTED_AUTH_METHODS`             | 11356 octets with an `ip4` endpoint, 13624 without, which a request reassembles within at the floor beside the 27 octets of its Vendor ID                 | The start or reload is refused                                                                                                |
 | Wait for the rest of a message's fragments                        | 62 seconds from the first fragment of its cut                                                                                                             | The fragments held are dropped                                                                                                |
+| Questions of the address a peer sees                              | 1 a session every 30 seconds, and none while a request of the session's is outstanding or its liveness checks are held back                               | The session is not asked. `debug nat` shows the last accepted observation, if any                                             |
 | Answers to the peer's repeats of 1 request                        | 20 from the origin, the session's stored peer endpoint defined below, and 20 from all other addresses together                                            | A further repeat from there draws nothing                                                                                     |
 | Other addresses repeating 1 request                               | 4, each with a credit of the bytes it sent repeating it                                                                                                   | A newcomer takes the place of the one heard from least recently                                                               |
 | Received IKE datagram                                             | 65,532 octets, after the non-ESP marker                                                                                                                   | The receive buffer cannot retain more                                                                                         |
@@ -1224,6 +1275,21 @@ can configure are in
 
 The second row holds even for a request with a valid cookie. More than 16 nodes
 behind 1 NAT that restart at once therefore wait for their retransmissions.
+
+An `IKE_AUTH` request in fragments carries the Vendor ID of
+[the address a peer sees](protocol-deviations.md#the-address-a-peer-sees), 4
+octets of payload header and 23 of data. The alias row's budgets leave room for
+those 27 octets. A request between ends without negotiated fragmentation carries
+no Vendor ID. Between ends that negotiated it, a request small enough to go
+whole carries the Vendor ID too. The Vendor ID reduces the total allowance for
+aliases by 27 octets. After an upgrade, RANet3 can reject a previously valid
+configuration at startup or reload. See
+[`auth.aliases`](../configuration-reference.md#authaliases) for the upgrade
+rule.
+
+The 30 seconds between a session's questions run from the first send of its last
+question that left the host, so a question whose first attempt the host refused
+counts from its retry.
 
 A send the host refuses spends 1 of a request's sends in the rows above, and the
 next follows on the same schedule, so an exchange with a peer the host cannot
@@ -1495,13 +1561,13 @@ has retransmission times "increase exponentially", and a probe sends a request
 at once only where it goes cut again. After the fifth send of a cut, an
 unanswered request that can take the longer schedule continues toward the
 20-send limit only if authenticated traffic keeps the peer alive at the
-retransmission deadline. A fresh authenticated IKE message counts at receipt
-where the session follows it, as
-[endpoint updates](protocol-deviations.md#endpoint-updates) gives, and ESP
-counts when the session takes it in on its next pass, at most one liveness
-interval later while a request is outstanding and sooner if another event wakes
-the loop. ESP counts only while the Child SA's replay window is on, since with
-`cap.crypto.replay` at 0 a copy of a packet would pass as fresh, as
+retransmission deadline. A fresh authenticated IKE message counts at receipt,
+whether or not the session follows its address, but for the 2 kinds on a
+replaced IKE SA that [endpoint updates](protocol-deviations.md#endpoint-updates)
+excludes, and ESP counts when the session takes it in on its next pass, at most
+one liveness interval later while a request is outstanding and sooner if another
+event wakes the loop. ESP counts only while the Child SA's replay window is on,
+since with `cap.crypto.replay` at 0 a copy of a packet would pass as fresh, as
 [RFC 7296 section 2.4](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)
 asks of proof. Only IKE then proves the peer, for the table's ESP figures as
 well. At the deadline, the latest such receipt or intake must be less than the
@@ -1512,26 +1578,28 @@ old at the deadline. A steady flow with gaps shorter than one interval cannot
 end a request that can take the longer schedule on the silent peer's budget, but
 the 20-send limit and the IKE SA's lifetime still end it. The exchange holds the
 only outstanding request this end allows. Rekeys, Deletes and liveness checks
-wait until it ends. A liveness check, an `INVALID_SPI` notify and a Delete of an
-IKE SA never take the longer schedule, and neither does an exchange still
-outstanding when its IKE SA reaches its lifetime. A liveness check or an
-`INVALID_SPI` notify on the session's current IKE SA sends once more at its
-deadline where the peer proved alive on that IKE SA after its fifth send, by a
-fresh authenticated IKE message on it at its receipt or by ESP of its Child SAs
-at the time the session noted the packet, not when the loop took it in, under a
-replay window. A message on a replaced IKE SA the session still holds does not
-count. The check then waits 2 seconds, as a first send does, for the answer a
-peer that took an earlier send keeps. So it fails 64 seconds after its first
-send where no answer comes within those 2 seconds, a late or lost one included.
-That is 2 to 34 seconds after the proof that earned the send, and proof that
-arrives in that last wait earns no further send, so the session can end at any
-moment after it. It takes that send once, and not while the session holds its
-liveness checks back as [`debug probe`](../development/debug.md#commands) lists.
-A request on the session's current IKE SA waits behind the Delete of a replaced
-or redundant IKE SA for no more than the sends the table gives that Delete.
-Behind a liveness check left on an IKE SA the peer rekeyed, it waits for that
-check's 5 sends, up to 62 seconds, unless the peer's Delete of that IKE SA ends
-the check first.
+wait until it ends. A liveness check, a question of the address a peer sees, an
+`INVALID_SPI` notify and a Delete of an IKE SA never take the longer schedule,
+and neither does an exchange still outstanding when its IKE SA reaches its
+lifetime. A liveness check, a question or an `INVALID_SPI` notify on the
+session's current IKE SA sends once more at its deadline where the peer proved
+alive on that IKE SA after its fifth send, by a fresh authenticated IKE message
+on it at its receipt or by ESP of its Child SAs at the time the session noted
+the packet, not when the loop took it in, under a replay window. A message on a
+replaced IKE SA the session still holds does not count. The request then waits 2
+seconds, as a first send does, for the answer a peer that took an earlier send
+keeps. So it fails 64 seconds after its first send where no answer comes within
+those 2 seconds, a late or lost one included. That is 2 to 34 seconds after the
+proof that earned the send, and proof that arrives in that last wait earns no
+further send, so the session can end at any moment after it. It takes that send
+once, and not while the session holds its liveness checks back as
+[`debug probe`](../development/debug.md#commands) lists. A request on the
+session's current IKE SA waits behind the Delete of a replaced or redundant IKE
+SA for no more than the sends the table gives that Delete. Behind a liveness
+check or a question left on an IKE SA the peer rekeyed, it waits for that
+request to end. If no answer arrives, the request fails at most 62 seconds after
+its first send where the rekey came before any sixth send, and at most 64 where
+it came after one, unless the peer's Delete of that IKE SA ends it first.
 
 Every Delete of an IKE SA has the sends of the table's row for it, since a peer
 that took it has deleted the SA and ignores a resend, as
@@ -1552,51 +1620,67 @@ request but a Delete of an IKE SA and starts no liveness check, as
 stops at its next request, unless that request is its Delete of the IKE SA it
 replaced or of a redundant one, which still goes, since
 [RFC 7296 section 2.8](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.8)
-makes it the last request on that SA. The session's Delete follows that
-exchange's answer or end, or the rekey's Delete where one goes. A node closing a
-session waits up to 2 seconds for its Delete to be answered, and then closes the
-session either way. Only `down` and a shutdown wait longer, since the node
-leaves the mesh, and not a shutdown that first had to wait for a command under
-way, as [the service units](../service.md#the-nixos-unit) give. Where their
-Delete is unanswered with its second send still to come, they wait until that
-send and 1 second more, about 3 seconds. Where it still waits behind an exchange
-then, and that exchange has a send left and has gone out fewer than 5 times, the
-node waits on until that exchange's next scheduled send and 1 second more. Where
-it waits behind the rekey's Delete of the IKE SA it replaced or of a redundant
-one, the node waits until that Delete ends, 6 seconds after its first send, and
-1 second more, whether or not its second send went, since a peer that took it
-answers none of its resends and only its end lets the session's Delete go. Each
-of these waits is taken only where it ends within 5 seconds past the 2, which
-reaches the third send of an exchange whose first 2 were lost. Where the next
-send comes later, the node closes the session at the 2 seconds without its
-Delete.
+makes it the last request on that SA. The session's Delete can follow that
+exchange's answer or end, or the rekey's Delete where one goes. When the node
+closes a session it tries to send a Delete and allows 2 seconds of grace for the
+answer. Time behind another exchange counts.
+
+Only a `down` that takes the node off the mesh and a shutdown can extend the
+grace. They close live sessions in parallel and wait alongside them for closes
+already under way. Each new close can use up to 5 more seconds, including the
+time spent asking the session for its schedule. The 7 seconds apply per session
+and do not bound `down` or shutdown.
+
+To extend the wait, the node asks the session once at the end of the grace for
+the next scheduled send. For its own unanswered Delete that can be the second
+send. An earlier request blocking the Delete must have a send left and have gone
+out fewer than 5 times. The session checks that count only when the node asks
+for the schedule. If 5 sends have already gone unanswered, the node waits no
+longer, even if other peer traffic keeps the exchange alive. A fifth send during
+an extension does not cut it short. For a rekey's Delete of a replaced or
+redundant IKE SA, the session reports its scheduled end instead, 6 seconds after
+its first send, even if its second send already went. A peer that took that
+Delete ignores resends, so the window can stay busy until the exchange ends.
+
+The node extends the wait only if the scheduled send or end plus 1 second fits
+within the 5 extra seconds. If the scheduled time has passed when the node
+learns it, the margin starts then and lasts up to 1 second, subject to the same
+cap. With no qualifying time the wait ends. An extension can allow about 3
+seconds in all for a Delete sent at once or reach the third send of a request
+whose first 2 sends were lost. The margin allows for the earlier answer to free
+the window and for the Delete's answer. A late send or peer response does not
+restart the margin.
+
+Shutdown can interrupt the extension even while the node asks for the schedule.
+This happens if shutdown cannot take the command lock at once, if `down` takes
+it after shutdown begins or if a confirmed
+[pending reload](../reloading.md#a-pending-reload) resumes then. The grace still
+runs. Any wait already past it ends at once and later closes get only the grace.
+See [the service units](../service.md#the-nixos-unit).
+
 [RFC 7296 section 2.4](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)
-has an endpoint send a Delete "unless the other endpoint is no longer
-responding", and an exchange still on its schedule shows nothing of the peer
-yet. Its answer frees the window, and the Delete goes and is answered within
-that second. An exchange that has gone out 5 times unanswered, in its last wait
-or past its fifth send while the peer's traffic keeps it going, shows the peer
-no longer responding, and the node closes the session without its Delete. The
-sessions of a shutdown and of `down` close in parallel, so that closing them
-takes 7 seconds at most. Every other close has a new session, a reload, a
-`redial` or a stop waiting behind it and waits no longer than the 2 seconds: a
-replacement, a peer removed from the configuration, closed by the operator or
-revoked, and a handshake that finishes as the node stops. Where its Delete still
-waits behind an exchange then, the session closes without it. A RANet3 peer
-resolves a replacement by the rule both ends share and ends the old session
-itself, and after a restart this node's first IKE SA to it carries
-`INITIAL_CONTACT`, which ends the old one once the peer takes the new session.
-Otherwise a RANet3 peer with the default timers keeps an IKE SA closed without a
-Delete until its own liveness check fails, 72 to 82 seconds after it last heard
-this node, as the table gives. An independent peer keeps it as its configuration
-says, up to the SA's lifetime where it runs no liveness check, as after this
-node crashed. This node sends no `INVALID_IKE_SPI`. It reports `INVALID_SPI` for
-ESP on a closed SA's SPI only over another session to the same address of the
-peer that has no request of its own outstanding, from 10 seconds after the close
-and at most once every 10 seconds for the whole node. Once a Delete of the
-session's IKE SA has gone out, whoever sent it, the session starts no other
-request or liveness check on that IKE SA, and sends no Delete of its own when it
-then ends.
+says an endpoint SHOULD send a Delete unless the peer is no longer responding.
+An earlier request can still block the send when the wait ends, even for a
+responsive peer. Neither transmission nor an answer is assured. See
+[Closing SAs](protocol-deviations.md#closing-sas) for the deviation.
+
+Other closes allow only the grace because a new session, a reload, a `redial` or
+a stop waits behind them. This applies to a session that is replaced, removed
+from the configuration, closed by the operator or revoked, and to a handshake
+that finishes as the node stops. A RANet3 peer resolves a replacement by the
+rule both ends share and ends the old session itself, and after a restart this
+node's first IKE SA to it carries `INITIAL_CONTACT`, which ends the old one once
+the peer takes the new session. Otherwise a RANet3 peer with the default timers
+keeps an IKE SA closed without a Delete until its own liveness check fails, 72
+to 82 seconds after it last heard this node, as the table gives. An independent
+peer keeps it as its configuration says, up to the SA's lifetime where it runs
+no liveness check, as after this node crashed. This node sends no
+`INVALID_IKE_SPI`. It reports `INVALID_SPI` for ESP on a closed SA's SPI only
+over another session to the same address of the peer that has no request of its
+own outstanding, from 10 seconds after the close and at most once every 10
+seconds for the whole node. Once a Delete of the session's IKE SA has gone out,
+whoever sent it, the session starts no other request or liveness check on that
+IKE SA, and sends no Delete of its own when it then ends.
 
 An `INVALID_SYNTAX`, sent or received, ends the IKE SA it came on at once and
 without a Delete. On the session's current IKE SA the session ends, and the node
@@ -1787,11 +1871,11 @@ overlay holds have their own
 | Route                                                                                                                                 | What the reconciler does                                                                                                                                                                                |
 | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | An IPv4 source-specific route                                                                                                         | Never installs it, and warns once. The mesh's own table still applies it                                                                                                                                |
-| On Linux, a nondefault source-specific IPv6 route                                                                                     | Installs it only in an explicitly configured sourced table, never in the ordinary table                                                                                                                 |
+| On Linux, a nondefault IPv6 route with a source prefix longer than `::/0`                                                             | Installs it only in the separate table `cap.table.sourced` asks for, never in the ordinary table. Its `id` defaults to the ordinary table's plus 1 where that fits and is not reserved                  |
 | A prefix lying wholly in a range `overlay` refuses, such as a multicast, link-local or loopback prefix                                | Never installs it, and warns once. Each names a link, a group, the host or no host rather than a destination                                                                                            |
 | On macOS, a route of a family the utun holds no address of                                                                            | Installs none out of the utun, as [the host's own traffic](#routes-that-carry-the-hosts-own-traffic) gives                                                                                              |
 | On macOS, a hold around live routes of the mesh, as [holds around live routes](../routing.md#holds-around-live-routes-on-macos) gives | Cuts it into its pieces around them, up to 4,096 pieces in place of the holds a pass cuts, both families together, and `status --long` or JSON `kernel.holds_whole` counts those left whole in that run |
-| A route another program changed without a notification                                                                                | Repairs it at the next pass, every 30 seconds unless `cap.table.reconcile` says otherwise                                                                                                               |
+| A route another program changed without a notification                                                                                | While running, tries to repair it at the next pass. A sweep comes every 30 seconds unless `cap.table.reconcile` says otherwise                                                                          |
 
 The kernel's IPv4 table has no source-specific lookup. Installing such a route
 as an ordinary one would take traffic from every other source. The mesh's own
@@ -1800,37 +1884,83 @@ table applies it to packets the kernel sends into the tun.
 The [sourced mirror](../routing.md#sourced-routing-on-linux) reserves
 `16,384 * (max(2, N * max(1, C)) + 1)` route slots from configuration only,
 where N is the number of named destinations and C is the number of configured
-supported source prefixes. These are unsourced own announcements and assigned
-unicast IPv6 addresses. Nested prefixes count separately for policy rules. The
+supported source prefixes. These are this node's unsourced announcements except
+those it also advertises as an exit, and assigned addresses as `/128`s. They
+count once per global unicast IPv6 prefix, nested prefixes separately. The
 per-table reservation bound is 278,528 slots, derived from the mesh's 16,384-key
-limit and the 16-pair admission bound. The fixed two-root representation
+limit and the 16-pair admission bound.
+
+The [fixed two-root representation](../routing.md#sourced-routing-on-linux)
 actually needs at most 32,768 mirror rows and 16,384 temporary anchors, 49,152
-rows together. No runtime size refusal is needed. Kernel probes stream in
+rows together. Link and foreign routes add no slots. Kernel probes stream in
 batches of 16, not a Cartesian array.
 
 An oversized reservation fails load and reload with the named error
-`cap.table.sourced mirror expansion`. A refused reload keeps the running
-configuration and installed state. No partial expansion is published. Link or
-foreign FIB contents never enlarge the representation. Kernel-dependent
-ownership or lookup failures withdraw or guard complete pairs, and publish an
-unknown failing status rather than claiming restored delivery.
+`cap.table.sourced mirror expansion`. That check refuses a reload before it
+changes the running configuration or writes to the kernel. A separate check
+counts the host's IPv6 link prefixes among the sources too. It allows 16
+destinations and 16 destination-source pairs. The reconciler checks both counts
+at creation and on handover, and again when it first stands the sourced rules or
+stands them on an enable. Later link changes can take the count past 16 pairs
+without enlarging the reservation. Above 16 pairs the reconciler skips missing
+5403 peer rules. [Routing](../routing.md#sourced-routing-on-linux) gives the
+conditions for keeping one already in place.
+
+For N destinations and P pairs the admission estimate is `1 + 2 * N + 4 * P`
+IPv6 rules including guards, 97 at the limits. The estimate leaves out extra
+5401 rules for forwarded traffic where distinct routes of main qualify for the
+same pair. The installed count can exceed 97.
+
+A [reload](../reloading.md) can hand over even an unchanged `cap.table`. Excess
+slots, destinations or pairs can cause immediate refusal.
+
+A pass wait can end with kernel work still outstanding. See
+[A pending reload](../reloading.md#a-pending-reload) for the limits on waiting
+in a reload, `up` or `enable reconciler` and what can still change afterward.
+
+A [sourced change](../routing.md#sourced-routing-on-linux) can fail before
+adoption or on the pass that judges it. Even after selecting the previous table,
+the reconciler can fail to restore its policy or still owe the removal of a
+refused first key.
+
+A failed read or an extra tun address can leave
+[restoration](../routing.md#sourced-routing-on-linux) unverified and keep a
+later pass from arming pairs.
+
+Where ownership or a kernel lookup fails, the reconciler tries to withdraw or
+guard whole pairs. It probes a sourced answer only where a 5403 rule matches and
+the answer so far is not `unknown`. A failing sourced status with an unknown
+answer gives no assurance of restored delivery.
 
 A failed rule dump never authorizes first-match deletion, which could remove a
-foreign selector lookalike. Instead the daemon adds an exact 5402 refusal for
+foreign selector lookalike. The daemon tries an exact 5402 refusal instead for
 each recorded owned admission, including a peer write awaiting readback.
-Acknowledged guards block those pairs without broadening the refusal to
-unsupported sources or deleting foreign rules. Repeated read failures reuse that
-protection. Cleanup and positive readmission require successful rule and kernel
-lookup verification. A failed guard write is reported and retried, never treated
-as proof of refusal.
+Acknowledged guards block peer admission for those pairs at 5403. A 5401 lookup
+of main can still answer first. Repeated read failures reuse that protection. A
+failed guard write is reported and retried on later passes while still needed,
+never treated as proof of refusal.
 
 The same holds for every delete of a policy rule. Each reads the rules first,
 and is refused where it cannot read them or where the kernel would take another
 writer's rule for it. A refused delete leaves its rule in place and is reported.
-A withdrawal that cannot read the rules therefore leaves a down lookup whose
-refusal it cannot establish, which answers nothing its whole pair would not
-answer. The delete of a peer rule that stands behind another writer's lookalike
-is never tried, and the daemon adds the pair's 5402 refusal instead.
+Where the reconciler cannot safely withdraw sourced admission it stops before
+withdrawing the ordinary rules and routes. Where a foreign lookalike prevents
+deletion of a 5403 rule, a 5402 guard can let ordinary withdrawal proceed
+despite the error.
+
+A 5402 guard can outlast the source or destination that called for it. Even
+without a matching 5404 refusal, the filter can then cover more than 16 pairs.
+
+A stopped reconciler that owes protection can retire obsolete rules and filter
+lines only after it stands that protection and
+[withdrawal](../routing.md#sourced-routing-on-linux) succeeds. Even an explicit
+disable cannot clear the standing rules and filter if the rest of the withdrawal
+fails or an IPv6 guard of the same protocol remains.
+
+A withdrawal that cannot list the ordinary rules keeps both families' routes.
+Where the down set is incomplete or an ordinary rule delete fails, the affected
+family can keep its routes and remaining rules. Failure to add a 32765 refusal
+and to delete its 32764 lookup can leave the lookup with no refusal behind it.
 
 The budget of pieces is a quarter of the mesh's table at its limit, so a full
 table's kernel routes grow by a quarter at most. Without it, a peer's

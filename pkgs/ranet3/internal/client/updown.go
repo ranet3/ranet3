@@ -55,8 +55,12 @@ func (c *Client) Down(ctx context.Context) (result control.Result, err error) {
 	if c.stateDir == "" {
 		return control.Result{}, errNoStateDir
 	}
-	c.reloadMu.Lock()
+	c.lockAhead()
 	defer c.reloadMu.Unlock()
+	// a down that gets the node once the stop has begun stands between the stop and the node, so it closes as the stop would
+	if c.stopBegun.Load() {
+		c.sessions.hurry()
+	}
 	if since := c.downSince.Load(); since != nil {
 		_, flagErr := os.Stat(filepath.Join(c.stateDir, downFlag))
 		switch {
@@ -68,6 +72,12 @@ func (c *Client) Down(ctx context.Context) (result control.Result, err error) {
 		case flagErr != nil:
 			return control.Result{}, fmt.Errorf("control: the down flag could not be checked: %w", flagErr)
 		}
+		// the down before can have come too late for the stop of a failed mesh, which leaves the kill switch
+		if c.stopBegun.Load() {
+			if err := c.stopInstalled(ctx); err != nil {
+				return control.Result{}, err
+			}
+		}
 		return control.Result{Detail: "This node was already down, since " + stamp(*since)}, nil
 	}
 	since := time.Now().UTC()
@@ -76,13 +86,11 @@ func (c *Client) Down(ctx context.Context) (result control.Result, err error) {
 	}
 	c.syncStateDir()
 	c.downSince.Store(&since)
-	c.runningMu.Lock()
-	applyErr := c.applyInstalledLocked()
-	c.runningMu.Unlock()
+	stopErr := c.stopInstalled(ctx)
 	closed := c.leave()
 	c.noteMove(true, control.CauseRequest, since, len(closed))
-	if applyErr != nil {
-		return control.Result{}, fmt.Errorf("control: this node is down but its reconciler did not finish stopping: %w", applyErr)
+	if stopErr != nil {
+		return control.Result{}, stopErr
 	}
 	slog.Info(fmt.Sprintf("control: this node is down, %d session(s) closed", len(closed)))
 	return control.Result{Acted: closed,
@@ -91,7 +99,12 @@ func (c *Client) Down(ctx context.Context) (result control.Result, err error) {
 
 // Up removes the flag after sourced admission and puts the node back on the mesh, a subsystem somebody disabled staying disabled.
 // The node starts dialing only after that admission succeeds and the flag is gone.
-func (c *Client) Up(ctx context.Context) (result control.Result, err error) {
+func (c *Client) Up(ctx context.Context) (control.Result, error) {
+	return c.up(ctx, time.Now())
+}
+
+// up is Up asked at asked, from which its wait for the reconciler's pass counts
+func (c *Client) up(ctx context.Context, asked time.Time) (result control.Result, err error) {
 	defer func() { c.noteVerb(ctx, "up", "", control.Result{}, err) }()
 	if c.stateDir == "" {
 		return control.Result{}, errNoStateDir
@@ -105,6 +118,14 @@ func (c *Client) Up(ctx context.Context) (result control.Result, err error) {
 	if since == nil {
 		return control.Result{Detail: "This node was already up"}, nil
 	}
+	if err := c.refuseWhilePending("go up"); err != nil {
+		return control.Result{}, err
+	}
+	wait, done, late := c.passBudget(asked)
+	if late != nil {
+		return control.Result{}, fmt.Errorf("control: could not go up: %w", late)
+	}
+	defer done()
 	flag := filepath.Join(c.stateDir, downFlag)
 	if _, statErr := os.Stat(flag); errors.Is(statErr, fs.ErrNotExist) {
 		if err := writeDownFlag(c.stateDir, *since); err != nil {
@@ -118,10 +139,11 @@ func (c *Client) Up(ctx context.Context) (result control.Result, err error) {
 	c.sessions.open()
 	c.downSince.Store(nil)
 	c.runningMu.Lock()
-	applyErr := c.applyInstalledLocked()
+	applyErr := c.applyInstalledLocked(wait)
 	c.runningMu.Unlock()
 	if applyErr == nil {
-		if err := os.Remove(flag); err != nil {
+		// a flag somebody removed during the pass is gone, which is all up asks of it
+		if err := os.Remove(flag); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			applyErr = fmt.Errorf("control: the down flag could not be removed, so this node stays down: %w", err)
 		} else {
 			c.syncStateDir()
@@ -130,7 +152,7 @@ func (c *Client) Up(ctx context.Context) (result control.Result, err error) {
 	if applyErr != nil {
 		c.downSince.Store(since)
 		c.runningMu.Lock()
-		stopErr := c.applyInstalledLocked()
+		stopErr := c.applyInstalledLocked(wait)
 		c.runningMu.Unlock()
 		c.leave()
 		return control.Result{}, errors.Join(fmt.Errorf("control: could not go up: %w", applyErr), stopErr)
@@ -141,15 +163,30 @@ func (c *Client) Up(ctx context.Context) (result control.Result, err error) {
 	return control.Result{Detail: "This node is back on the mesh"}, nil
 }
 
+// stopInstalled hands a down node's reconciler and exit their stop
+func (c *Client) stopInstalled(ctx context.Context) error {
+	c.runningMu.Lock()
+	defer c.runningMu.Unlock()
+	if err := c.applyInstalledLocked(ctx); err != nil {
+		return fmt.Errorf("control: this node is down but its reconciler did not finish stopping: %w", err)
+	}
+	return nil
+}
+
+// IsDown reports whether the node is off the mesh, as one that starts from the flag is
+func (c *Client) IsDown() bool { return c.downSince.Load() != nil }
+
 // applyInstalledLocked hands the reconciler and the exit what the node's place on the mesh asks of them
-// a down node holds nothing in the host but the antispoof filter, the chains a kernel exit keeps while stopped, and the down set of a reconciler no disable stopped
+// a down node keeps the antispoof filter and can retain sourced protection
 // an up node holds what its file and the stopped set say
 // the filter stays, since a down node's kernel still forwards and its services still trust mesh sources
+// on a start, wait limits how long the caller waits for the reconciler's pass
+// the pass can outlast that wait, and a stop ignores it
 // c.runningMu is held
-func (c *Client) applyInstalledLocked() error {
+func (c *Client) applyInstalledLocked(wait context.Context) error {
 	up := c.downSince.Load() == nil
 	if set := c.reconcilerNow().Enable; set != nil {
-		if err := set(up && c.running[control.SubsystemReconciler]); err != nil {
+		if err := set(wait, up && c.running[control.SubsystemReconciler]); err != nil {
 			return err
 		}
 	}

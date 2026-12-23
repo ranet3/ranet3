@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/netip"
+	"os"
 	"reflect"
 	"runtime"
 	"slices"
@@ -47,7 +49,7 @@ type borderRecord struct {
 	pf *egress.BorderPF
 }
 
-func (b *borderRecord) SetConfig(cfg egress.Border) error {
+func (b *borderRecord) take(cfg egress.Border) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.handed++
@@ -59,7 +61,7 @@ func (b *borderRecord) SetConfig(cfg egress.Border) error {
 }
 
 func (b *borderRecord) Apply(ctx context.Context, cfg egress.Border) error {
-	if err := b.SetConfig(cfg); err != nil {
+	if err := b.take(cfg); err != nil {
 		return err
 	}
 	if !b.Stats().Ready {
@@ -106,8 +108,8 @@ func (b *borderRecord) Stats() egress.BorderStats {
 func (b *borderRecord) Debug() egress.BorderDebug { return b.debug }
 
 // passProbe is the antispoof filter as a reload drives it, deriving at each
-// SetConfig the sets a pass derives from the configuration handed, as the
-// pass the filter's SetConfig wakes may run before the reload stores the file
+// request the sets a pass derives from the configuration handed, as the
+// pass the filter's Apply wakes may run before the reload stores the file
 type passProbe struct {
 	*borderRecord
 	sets func(*egress.Border) egress.BorderSets
@@ -115,8 +117,8 @@ type passProbe struct {
 	seen []egress.BorderSets
 }
 
-func (p *passProbe) SetConfig(cfg egress.Border) error {
-	if err := p.borderRecord.SetConfig(cfg); err != nil {
+func (p *passProbe) take(cfg egress.Border) error {
+	if err := p.borderRecord.take(cfg); err != nil {
 		return err
 	}
 	p.mu.Lock()
@@ -126,13 +128,13 @@ func (p *passProbe) SetConfig(cfg egress.Border) error {
 }
 
 func (p *passProbe) Apply(ctx context.Context, cfg egress.Border) error {
-	if err := p.SetConfig(cfg); err != nil {
+	if err := p.take(cfg); err != nil {
 		return err
 	}
 	return ctx.Err()
 }
 
-// passes is the sets each pass a SetConfig woke derived, in order
+// passes is the sets each pass a request woke derived, in order
 func (p *passProbe) passes() []egress.BorderSets {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -284,7 +286,7 @@ func TestReloadMovesTheBorderInPlace(t *testing.T) {
 }
 
 // a reload growing the overlay onto a lease the host holds hands the filter
-// the overlay it carves from, so the pass its SetConfig wakes, which may run
+// the overlay it carves from, so the pass its Apply wakes, which may run
 // before the reload stores the file, carves the lease
 func TestReloadOntoACarvedLeaseHandsTheFilterTheOverlayItCarvesFrom(t *testing.T) {
 	c, path, _, _ := reloadOf(t, func(cfg *config.Config) { egressNode(cfg, egressSegment("3fff:b:0:106::3", "3fff:a::/32")) })
@@ -308,7 +310,7 @@ func TestReloadOntoACarvedLeaseHandsTheFilterTheOverlayItCarvesFrom(t *testing.T
 	}
 	for i, pass := range passes {
 		if !slices.Equal(pass.CarveOuts, want) {
-			t.Errorf("the pass SetConfig %d woke carves %v, want %v", i, pass.CarveOuts, want)
+			t.Errorf("the pass request %d woke carves %v, want %v", i, pass.CarveOuts, want)
 		}
 	}
 }
@@ -340,7 +342,7 @@ func TestReloadOfAnExemptionHandsTheFilterWhatItCarvesFrom(t *testing.T) {
 	}
 	for i, pass := range passes {
 		if !slices.Equal(pass.Carved, want) {
-			t.Errorf("the pass SetConfig %d woke carves %v, want %v", i, pass.Carved, want)
+			t.Errorf("the pass request %d woke carves %v, want %v", i, pass.Carved, want)
 		}
 	}
 }
@@ -426,7 +428,7 @@ func TestBorderSetsNameEveryLinkTheWatchReports(t *testing.T) {
 }
 
 // a reload that moves only what cap.route announces hands the filter this
-// node's own prefixes, so the pass its SetConfig wakes, which may run before
+// node's own prefixes, so the pass its Apply wakes, which may run before
 // the reload stores the file, carves a node address it announces inside an
 // exemption
 func TestReloadOfAnAnnouncementHandsTheFilterWhatItCarvesFrom(t *testing.T) {
@@ -452,7 +454,7 @@ func TestReloadOfAnAnnouncementHandsTheFilterWhatItCarvesFrom(t *testing.T) {
 	}
 	for i, pass := range passes {
 		if !slices.Equal(pass.Carved, want) {
-			t.Errorf("the pass SetConfig %d woke carves %v, want %v", i, pass.Carved, want)
+			t.Errorf("the pass request %d woke carves %v, want %v", i, pass.Carved, want)
 		}
 	}
 }
@@ -460,7 +462,7 @@ func TestReloadOfAnAnnouncementHandsTheFilterWhatItCarvesFrom(t *testing.T) {
 // a gateway announcing 203.0.113.64/26 and exempting it under eth1 carves
 // nothing of another node's 203.0.113.0/24 covering it. A reload that stops
 // announcing the range, and moves nothing else the filter holds, hands the
-// filter this node's own ranges, so the pass its SetConfig wakes carves the
+// filter this node's own ranges, so the pass its Apply wakes carves the
 // exemption as the other node's.
 func TestReloadDroppingAnOwnRangeHandsTheFilterWhatItCarvesFrom(t *testing.T) {
 	c, path, _, _ := reloadOf(t, func(cfg *config.Config) {
@@ -487,7 +489,7 @@ func TestReloadDroppingAnOwnRangeHandsTheFilterWhatItCarvesFrom(t *testing.T) {
 	}
 	for i, pass := range passes {
 		if !slices.Equal(pass.Carved, want) {
-			t.Errorf("the pass SetConfig %d woke carves %v, want %v", i, pass.Carved, want)
+			t.Errorf("the pass request %d woke carves %v, want %v", i, pass.Carved, want)
 		}
 	}
 }
@@ -617,6 +619,513 @@ func TestReloadRestoresTableAfterBorderRejectsHandoff(t *testing.T) {
 		len(reconciler.tables) != 2 || !reflect.DeepEqual(reconciler.tables[0], *next.ReconcilerTable()) ||
 		!reflect.DeepEqual(reconciler.tables[1], *old.ReconcilerTable()) {
 		t.Fatalf("failed filter handoff left new policy: tables %+v, config changed %v", reconciler.tables, c.config() != old)
+	}
+}
+
+// stepFilter is the antispoof filter as a reload drives it, listing each
+// request it takes in steps. From its request numbered unread on, where that
+// is set, its host reads nothing back, and it keeps the request.
+type stepFilter struct {
+	*borderRecord
+	// stepMu guards the rest, since what is left of a pending reload runs on a goroutine of its own
+	stepMu sync.Mutex
+	steps  []string
+	taken  int
+	unread int
+}
+
+func (f *stepFilter) Apply(ctx context.Context, cfg egress.Border) error {
+	if err := f.borderRecord.take(cfg); err != nil {
+		return err
+	}
+	f.stepMu.Lock()
+	defer f.stepMu.Unlock()
+	f.taken++
+	f.steps = append(f.steps, filterStep(cfg.Overlay, cfg.Toward...))
+	if f.unread != 0 && f.taken >= f.unread {
+		return errors.New("the antispoof filter did not read back the new policy")
+	}
+	return ctx.Err()
+}
+
+// note lists a step that is no request of the filter's
+func (f *stepFilter) note(step string) {
+	f.stepMu.Lock()
+	defer f.stepMu.Unlock()
+	f.steps = append(f.steps, step)
+}
+
+// took is the steps so far
+func (f *stepFilter) took() []string {
+	f.stepMu.Lock()
+	defer f.stepMu.Unlock()
+	return slices.Clone(f.steps)
+}
+
+// unreadFrom has the host read nothing back from the filter's request numbered n on
+func (f *stepFilter) unreadFrom(n int) {
+	f.stepMu.Lock()
+	defer f.stepMu.Unlock()
+	f.unread = n
+}
+
+// answerOf is an answer the reconciler owes a table, there as the table is handed
+func answerOf(err error) chan error {
+	answer := make(chan error, 1)
+	answer <- err
+	return answer
+}
+
+// filterStep names a request of the filter's by its overlay and each overlay it holds beside
+func filterStep(overlay []schema.Prefix, toward ...[]schema.Prefix) string {
+	return fmt.Sprintf("filter %v toward %v", kernel.SchemaPrefixes(overlay), towardPrefixes(egress.Border{Overlay: overlay, Toward: toward}))
+}
+
+// tableStep names a table handed to the reconciler by the overlay it came with
+func tableStep(overlay []schema.Prefix) string {
+	return fmt.Sprintf("table %v", kernel.SchemaPrefixes(overlay))
+}
+
+// stepNode is a node serving table under overlay, whose reload lists in its
+// filter's steps each request the filter and each table the reconciler takes
+func stepNode(t *testing.T, table *kernel.Table, overlay []schema.Prefix) (*Client, string, *reconcilerStandIn, *stepFilter) {
+	t.Helper()
+	c, path, reconciler, _ := reloadOf(t, func(cfg *config.Config) {
+		cfg.Cap.Table = table
+		cfg.Overlay = overlay
+	})
+	filter := &stepFilter{borderRecord: &borderRecord{border: *c.config().Border()}}
+	c.SetBorder(filter)
+	c.SetReconciler(Reconciler{Table: func(table kernel.Table, overlay []schema.Prefix, announced []netip.Prefix) (<-chan error, error) {
+		filter.note(tableStep(overlay))
+		return reconciler.setTable(table, overlay, announced)
+	}})
+	return c, path, reconciler, filter
+}
+
+// refuseTUNMTU has c's tun refuse every MTU with refusal, after refused has
+// run where it is set, and next ask for another MTU
+func refuseTUNMTU(t *testing.T, c *Client, next *config.Config, refusal error, refused func()) {
+	t.Helper()
+	c.Mesh = netstack.NewOnDeviceWithMTU(&routeTun{}, func(string, int) error {
+		if refused != nil {
+			refused()
+		}
+		return refusal
+	})
+	t.Cleanup(c.Mesh.Close)
+	next.Link.MTU = 2000
+}
+
+// a reload moving the overlay under the reconciler hands the filter both
+// overlays ahead of the table and the new policy after it. A table the
+// reconciler refuses and restores from hands the filter the old policy back,
+// one it cannot restore from leaves the filter both overlays, which the status
+// then shows and notes, and a refused tun MTU takes the same three steps back.
+// A table the reconciler refuses on that way back has the filter asked once
+// more, for the rules of the old file, which the node serves, with both
+// overlays held, whether or not the reconciler could restore from the refusal.
+// The status keeps a reload that left the reconciler's table apart from the
+// file the node serves, and no other.
+func TestReloadMovesTheOverlayAroundTheTable(t *testing.T) {
+	before, after := overlayOf("198.51.100.0/24"), overlayOf("198.51.100.0/24", "203.0.113.0/24")
+	both, moved := filterStep(before, after), tableStep(after)
+	refusal, mtu := errors.New("kernel: retable refused"), errors.New("tun mtu refused")
+	for name, test := range map[string]struct {
+		refusal, mtu error
+		// back is the reconciler's reply to each table after the tun refused the MTU
+		back   error
+		want   []string
+		toward int
+	}{
+		"applied":    {want: []string{both, moved, filterStep(after)}},
+		"refused":    {refusal: refusal, want: []string{both, moved, filterStep(before)}},
+		"unrestored": {refusal: errors.Join(refusal, kernel.ErrUnrestored), want: []string{both, moved}, toward: 1},
+		"tun mtu":    {mtu: mtu, want: []string{both, moved, filterStep(after), filterStep(after, before), tableStep(before), filterStep(before)}},
+		"tun mtu, refused back": {mtu: mtu, back: refusal, toward: 1,
+			want: []string{both, moved, filterStep(after), filterStep(after, before), tableStep(before), both}},
+		"tun mtu, unrestored back": {mtu: mtu, back: errors.Join(refusal, kernel.ErrUnrestored), toward: 1,
+			want: []string{both, moved, filterStep(after), filterStep(after, before), tableStep(before), both}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, path, reconciler, filter := stepNode(t, &kernel.Table{}, before)
+			old := c.config()
+			reconciler.refusal = test.refusal
+			next := *old
+			next.Overlay = after
+			want := test.refusal
+			if test.mtu != nil {
+				refuseTUNMTU(t, c, &next, test.mtu, func() { reconciler.refusal = test.back })
+				want = test.mtu
+			}
+			writeConfig(t, path, &next)
+			err := c.ReloadFrom(path)
+			if !errors.Is(err, want) || err != nil && strings.Contains(err.Error(), "the old policy could not be restored") != (test.back != nil) {
+				t.Fatalf("the reload answered %v, want %v and the old policy restored but where the way back answers %v", err, want, test.back)
+			}
+			if test.back != nil && !errors.Is(err, test.back) {
+				t.Fatalf("the reload answered %v, want the way back's %v in it", err, test.back)
+			}
+			if (c.config() == old) != (err != nil) {
+				t.Errorf("the reload answered %v and serves the old file %v", err, c.config() == old)
+			}
+			if c.ctx.Err() != nil {
+				t.Error("the reload stopped the node")
+			}
+			if !slices.Equal(filter.steps, test.want) {
+				t.Errorf("the reload took the steps\n%s\nwant\n%s", strings.Join(filter.steps, "\n"), strings.Join(test.want, "\n"))
+			}
+			status := c.Status()
+			var out strings.Builder
+			control.RenderStatus(&out, status)
+			noted := strings.Contains(out.String(), "\nAntispoof: the filter was last asked to hold its none sets inside 2 overlays\n")
+			if got := len(status.Border.Toward); got != test.toward || noted != (test.toward != 0) {
+				t.Errorf("the status shows the filter holding %d overlays beside its own, noted %v, want %d:\n%s", got, noted, test.toward, out.String())
+			}
+			if got := len(c.DebugRules().Border.Toward); got != test.toward {
+				t.Errorf("the rules view shows the filter holding %d overlays beside its own, want %d", got, test.toward)
+			}
+			if kept := status.Reload; (kept != nil) != (test.toward != 0) || kept != nil && (kept.State != control.ReloadRefused || kept.Error != err.Error()) {
+				t.Errorf("the status shows the reload as %+v, want it refused with %q only where the reconciler's table is left apart", kept, err)
+			}
+		})
+	}
+}
+
+// a filter that refuses the request ahead of the table before it took it has
+// the reload refused there: the reconciler is handed no table, the filter keeps
+// the policy it held and is asked nothing more, and the node serves the old
+// file on with no reload left in its status
+func TestReloadRefusedByTheFilterAheadOfTheTableHandsTheReconcilerNone(t *testing.T) {
+	before, after := overlayOf("198.51.100.0/24"), overlayOf("198.51.100.0/24", "203.0.113.0/24")
+	c, path, reconciler, filter := stepNode(t, &kernel.Table{}, before)
+	old := c.config()
+	refusal := errors.New("the antispoof filter refused the overlay")
+	filter.refusal = refusal
+	next := *old
+	next.Overlay = after
+	writeConfig(t, path, &next)
+	err := c.ReloadFrom(path)
+	if !errors.Is(err, refusal) || errors.Is(err, errUnread) {
+		t.Fatalf("the reload answered %v, want the filter's refusal %v and no request left unread", err, refusal)
+	}
+	if got := reconciler.handed(); got != 0 {
+		t.Errorf("the reconciler was handed %d tables behind a filter that refused the request ahead of them", got)
+	}
+	if steps := filter.took(); len(steps) != 0 || filter.calls() != 1 {
+		t.Errorf("the filter was asked %d times and the reload took the steps %v, want the one refused request and no step", filter.calls(), steps)
+	}
+	if got := filter.Capability(); !reflect.DeepEqual(got, *old.Border()) {
+		t.Errorf("the filter holds %+v, want the policy it held", got)
+	}
+	if c.config() != old || c.ctx.Err() != nil {
+		t.Errorf("the reload serves the old file %v and stopped the node %v, want the old file served", c.config() == old, c.ctx.Err() != nil)
+	}
+	if stage := lastReload(t, c.events)["stage"]; stage != "reborder" {
+		t.Errorf("the refused reload was recorded at stage %q, want reborder", stage)
+	}
+	if status := c.Status(); status.Reload != nil || len(status.Border.Toward) != 0 {
+		t.Errorf("the status shows the reload %+v and the filter holding %d overlays beside its own, want neither", status.Reload, len(status.Border.Toward))
+	}
+}
+
+// A reload refused past its table whose way back fails stays in the status as
+// refused, with the answer it gave, since the node then serves a file the
+// reconciler's table is not of. One whose way back succeeds leaves no reload
+// in the status. The record outlasts a next reload whose file does not load,
+// and ends with one whose table the reconciler judges and accepts.
+func TestReloadRefusedWithItsWayBackFailedStaysInTheStatus(t *testing.T) {
+	overlay := overlayOf("198.51.100.0/24")
+	lost, mtu, stuck := errors.New("kernel: the table before did not stand"), errors.New("tun mtu refused"), errors.New("the antispoof filter refused the exemptions")
+	for name, test := range map[string]struct {
+		// filter has the antispoof filter refuse its request behind the table, where the tun refuses the MTU otherwise
+		filter bool
+		// back is the reconciler's reply to the previous table
+		back error
+		want string
+	}{
+		"tun mtu, the table before back":    {},
+		"tun mtu, the table before refused": {back: lost, want: "the old policy could not be restored"},
+		"filter, the table before back":     {filter: true},
+		"filter, the table before refused":  {filter: true, back: lost, want: "config: restore after reload failure"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, path, reconciler, _ := reloadOf(t, func(cfg *config.Config) {
+				cfg.Cap.Table = &kernel.Table{}
+				cfg.Overlay = overlay
+			})
+			old := c.config()
+			border := &borderRecord{border: *old.Border()}
+			c.SetBorder(border)
+			next := *old
+			next.Cap.Table = &kernel.Table{Reconcile: schema.Duration(time.Minute)}
+			next.Cap.Antispoof = &egress.Antispoof{Exempt: overlayOf("198.51.100.128/25")}
+			reconciler.answers = []chan error{answerOf(nil), answerOf(test.back)}
+			first := mtu
+			if test.filter {
+				border.refusal, first = stuck, stuck
+			} else {
+				refuseTUNMTU(t, c, &next, mtu, nil)
+			}
+			writeConfig(t, path, &next)
+			err := c.ReloadFrom(path)
+			if !errors.Is(err, first) || test.back != nil && !errors.Is(err, test.back) || c.config() != old || reconciler.handed() != 2 {
+				t.Fatalf("the reload answered %v, serves the old file %t and handed the reconciler %d tables, want %v, the old file and both tables",
+					err, c.config() == old, reconciler.handed(), first)
+			}
+			status := c.Status()
+			var out strings.Builder
+			control.RenderStatus(&out, status)
+			if test.back == nil {
+				if status.Reload != nil || strings.Contains(out.String(), "\nReload") {
+					t.Fatalf("the status shows the reload whose way back succeeded as %+v:\n%s", status.Reload, out.String())
+				}
+				return
+			}
+			kept := status.Reload
+			if kept == nil || kept.State != control.ReloadRefused || kept.Path != path || kept.Since.IsZero() || kept.At.IsZero() || kept.Error != err.Error() {
+				t.Fatalf("the status shows the reload whose way back failed as %+v, want it refused with %q", kept, err)
+			}
+			if !strings.Contains(kept.Error, test.want) || !strings.Contains(kept.Error, lost.Error()) ||
+				!strings.Contains(out.String(), "\nReload: "+path) || !strings.Contains(out.String(), ", refused ") {
+				t.Errorf("the status gives the refusal as %q, want %q and %q in it, and notes it:\n%s", kept.Error, test.want, lost, out.String())
+			}
+			border.mu.Lock()
+			border.refusal = nil
+			border.mu.Unlock()
+			if err := os.WriteFile(path, []byte("overlay: ["), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.ReloadFrom(path); err == nil || !reflect.DeepEqual(c.Status().Reload, kept) || reconciler.handed() != 2 {
+				t.Fatalf("a reload of a file that does not load answered %v, left %+v in the status and the reconciler handed %d tables, want the record kept and no table",
+					err, c.Status().Reload, reconciler.handed())
+			}
+			reconciler.answers = append(reconciler.answers, answerOf(nil))
+			writeConfig(t, path, old)
+			if err := c.ReloadFrom(path); err != nil || c.Status().Reload != nil || reconciler.handed() != 3 {
+				t.Errorf("the next reload answered %v, left %+v in the status and the reconciler handed %d tables, want the old file's table handed over and the record ended",
+					err, c.Status().Reload, reconciler.handed())
+			}
+		})
+	}
+}
+
+// a way back from a refused tun MTU whose table the reconciler refuses still
+// puts the filter under the old file's exemptions where the overlay did not
+// move, since the node serves the old file, whether or not the reconciler
+// could restore from the refusal
+func TestReloadPutsTheFilterUnderTheServedFileAfterARefusedWayBack(t *testing.T) {
+	overlay := overlayOf("198.51.100.0/24")
+	refusal, mtu := errors.New("kernel: retable refused"), errors.New("tun mtu refused")
+	for name, back := range map[string]error{"restored": refusal, "unrestored": errors.Join(refusal, kernel.ErrUnrestored)} {
+		t.Run(name, func(t *testing.T) {
+			c, path, reconciler, filter := stepNode(t, &kernel.Table{}, overlay)
+			old := c.config()
+			next := *old
+			next.Cap.Table = &kernel.Table{Reconcile: schema.Duration(7 * time.Minute)}
+			next.Cap.Antispoof = &egress.Antispoof{Exempt: overlayOf("198.51.100.128/25")}
+			refuseTUNMTU(t, c, &next, mtu, func() { reconciler.refusal = back })
+			writeConfig(t, path, &next)
+			err := c.ReloadFrom(path)
+			if !errors.Is(err, mtu) || !errors.Is(err, back) {
+				t.Fatalf("the reload answered %v, want %v and %v in it", err, mtu, back)
+			}
+			if c.config() != old || c.ctx.Err() != nil {
+				t.Errorf("the reload serves the old file %v and stopped the node %v, want the old file served", c.config() == old, c.ctx.Err() != nil)
+			}
+			want := []string{tableStep(overlay), filterStep(overlay), tableStep(overlay), filterStep(overlay)}
+			if !slices.Equal(filter.steps, want) {
+				t.Errorf("the reload took the steps\n%s\nwant\n%s", strings.Join(filter.steps, "\n"), strings.Join(want, "\n"))
+			}
+			if got := filter.Capability(); !sameBorder(got, *old.Border()) {
+				t.Errorf("the filter exempts %v, want the old file's %v", got.Exemptions(), old.Border().Exemptions())
+			}
+		})
+	}
+}
+
+// A reload whose wait for the reconciler ends before the answer to its table
+// leaves the filter on both overlays, which the status shows beside the
+// pending reload. Another reload, a down and an up in that window ask the
+// filter nothing. The answer ends it: a table the reconciler confirms has the
+// filter take the new overlay alone, also where the reload found the filter on
+// both, one it refuses puts the policy before back, and one it could not
+// restore from asks nothing, as a stop that comes first does. A request the
+// host does not read back stops the node there as in a reload that waited, and
+// Run returns it unless the daemon's stop began first.
+func TestPendingReloadHoldsTheFilterOnBothOverlaysUntilItsAnswer(t *testing.T) {
+	before, after := overlayOf("192.0.2.0/24"), overlayOf("192.0.2.0/24", "198.51.100.0/24")
+	both := filterStep(before, after)
+	refusal := errors.New("kernel: retable refused")
+	const note = "\nAntispoof: the filter was last asked to hold its none sets inside 2 overlays\n"
+	// pending is a node whose reload is pending, with its filter: one that moves the overlay, or, where narrow is set, one
+	// that leaves it and finds the filter on both overlays, where an earlier reload left it with the reconciler's table
+	// apart from the served file's
+	pending := func(t *testing.T, narrow bool) (*heldReload, *stepFilter) {
+		t.Helper()
+		var filter *stepFilter
+		held := pendingReloadOf(t, func(c *Client, _ *reconcilerStandIn, next *config.Config) {
+			old := c.config()
+			old.Overlay = before
+			found := *old.Border()
+			next.Overlay = after
+			if narrow {
+				found, next.Overlay = found.Across(after), before
+				c.tableApart = true
+			}
+			filter = &stepFilter{borderRecord: &borderRecord{border: found}}
+			c.SetBorder(filter)
+			preparePendingVerbs(t, c)
+		})
+		return held, filter
+	}
+	shows := func(t *testing.T, c *Client, state string, toward int) {
+		t.Helper()
+		status := c.Status()
+		var out strings.Builder
+		control.RenderStatus(&out, status)
+		if status.Reload == nil || status.Reload.State != state || status.Border == nil || len(status.Border.Toward) != toward ||
+			strings.Contains(out.String(), note) != (toward != 0) || strings.Contains(out.String(), "\nReload: ") != (state != control.ReloadApplied) {
+			t.Errorf("the status shows the reload as %+v and the filter as %+v, want the reload %s and %d overlays held beside the filter's own, each with its note:\n%s",
+				status.Reload, status.Border, state, toward, out.String())
+		}
+	}
+	t.Run("confirmed behind another reload, a down and an up", func(t *testing.T) {
+		held, filter := pending(t, false)
+		shows(t, held.c, control.ReloadPending, 1)
+		held.checkBlockedVerbs(t, "still waits for the reconciler's decision on its cap.table to be recorded")
+		if got := filter.took(); !slices.Equal(got, []string{both}) {
+			t.Errorf("with the reload pending the filter took\n%s\nwant the request ahead of the table alone", strings.Join(got, "\n"))
+		}
+		shows(t, held.c, control.ReloadPending, 1)
+		held.confirm(t)
+		if got, want := filter.took(), []string{both, filterStep(after)}; !slices.Equal(got, want) {
+			t.Errorf("once the reconciler confirmed the filter had taken\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		shows(t, held.c, control.ReloadApplied, 0)
+	})
+	t.Run("left by a stop", func(t *testing.T) {
+		held, filter := pending(t, false)
+		record := pendingOf(held.c)
+		stopAsTheDaemon(t, held.c, held.c.events)
+		awaited(t, "the pending reload worker to finish", record.done)
+		if got := filter.took(); !slices.Equal(got, []string{both}) {
+			t.Errorf("behind the stop the filter took\n%s\nwant the request ahead of the table alone", strings.Join(got, "\n"))
+		}
+		held.refused(t, "this node stopped before the reconciler had judged the reload's cap.table")
+		shows(t, held.c, control.ReloadRefused, 1)
+	})
+	for name, test := range map[string]struct {
+		narrow bool
+		answer error
+		// unread is the filter's request from which the host reads nothing back, none where it is 0
+		unread int
+		// asked has the daemon's stop begin ahead of the answer
+		asked  bool
+		want   []string
+		state  string
+		toward int
+	}{
+		"refused":                              {answer: refusal, want: []string{both, filterStep(before)}, state: control.ReloadRefused},
+		"refused, its table not restored":      {answer: errors.Join(refusal, kernel.ErrUnrestored), want: []string{both}, state: control.ReloadRefused, toward: 1},
+		"confirmed on a filter found on both":  {narrow: true, want: []string{filterStep(before)}, state: control.ReloadApplied},
+		"confirmed, the request behind unread": {unread: 2, want: []string{both, filterStep(after)}, state: control.ReloadRefused},
+		"refused, the request back unread":     {answer: refusal, unread: 2, want: []string{both, filterStep(before)}, state: control.ReloadRefused},
+		"confirmed, unread behind a stop":      {unread: 2, asked: true, want: []string{both, filterStep(after)}, state: control.ReloadRefused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			held, filter := pending(t, test.narrow)
+			shows(t, held.c, control.ReloadPending, 1)
+			filter.unreadFrom(test.unread)
+			if test.asked {
+				held.c.MarkStopping()
+			}
+			answerReload(t, held.c, held.answer, test.answer)
+			attrs, left := nextReload(t, held.c, held.following)
+			if left {
+				t.Fatalf("the answered reload is still pending, recorded as %v", attrs)
+			}
+			if got := filter.took(); !slices.Equal(got, test.want) {
+				t.Errorf("the reload took the steps\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(test.want, "\n"))
+			}
+			if stopped := held.c.ctx.Err() != nil; stopped != (test.unread != 0) {
+				t.Errorf("the node is stopped %t, want that only behind a request its host did not read back", stopped)
+			}
+			if test.unread != 0 {
+				held.refused(t, errUnread.Error())
+				if got := held.reconciler.handed(); got != 1 {
+					t.Errorf("the reconciler was handed %d tables, want the reload's alone behind an unread request", got)
+				}
+				if err := held.c.Run(t.Context()); errors.Is(err, errUnread) == test.asked || test.asked && err != nil {
+					t.Errorf("Run answered %v, want the unread request unless the stop was asked for ahead of it, here %t", err, test.asked)
+				}
+				return
+			}
+			if test.answer != nil {
+				held.refused(t, test.answer.Error())
+			}
+			shows(t, held.c, test.state, test.toward)
+			if (held.c.config() == held.old) != (test.state == control.ReloadRefused) {
+				t.Errorf("the reload ended %s and the node serves the file before %t", test.state, held.c.config() == held.old)
+			}
+		})
+	}
+}
+
+// a request the filter took that its host did not read back stops the node at
+// whichever step of a reload it arose: ahead of the table, which the
+// reconciler is then never handed, after it, after a table the reconciler
+// refused, at either step back from a refused tun MTU, the last of which
+// asks for the very policy the reload began with, and at the request that
+// follows a table the reconciler could not restore from on that way back.
+// Run returns it, for the daemon to exit by.
+func TestReloadStopsTheNodeOnAFilterRequestItsHostDidNotReadBack(t *testing.T) {
+	before, after := overlayOf("198.51.100.0/24"), overlayOf("198.51.100.0/24", "203.0.113.0/24")
+	both, moved := filterStep(before, after), tableStep(after)
+	refusal, mtu := errors.New("kernel: retable refused"), errors.New("tun mtu refused")
+	for name, test := range map[string]struct {
+		unread       int
+		refusal, mtu error
+		// back is the reconciler's reply to each table after the tun refused the MTU
+		back error
+		want []string
+	}{
+		"ahead of the table":         {unread: 1, want: []string{both}},
+		"after the table":            {unread: 2, want: []string{both, moved, filterStep(after)}},
+		"after a refused table":      {unread: 2, refusal: refusal, want: []string{both, moved, filterStep(before)}},
+		"back ahead of the table":    {unread: 3, mtu: mtu, want: []string{both, moved, filterStep(after), filterStep(after, before)}},
+		"back to the policy it held": {unread: 4, mtu: mtu, want: []string{both, moved, filterStep(after), filterStep(after, before), tableStep(before), filterStep(before)}},
+		"back under the file it serves": {unread: 4, mtu: mtu, back: errors.Join(refusal, kernel.ErrUnrestored),
+			want: []string{both, moved, filterStep(after), filterStep(after, before), tableStep(before), both}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, path, reconciler, filter := stepNode(t, &kernel.Table{}, before)
+			old := c.config()
+			filter.unread, reconciler.refusal = test.unread, test.refusal
+			next := *old
+			next.Overlay = after
+			if test.mtu != nil {
+				refuseTUNMTU(t, c, &next, test.mtu, func() { reconciler.refusal = test.back })
+			}
+			writeConfig(t, path, &next)
+			err := c.ReloadFrom(path)
+			for _, part := range []error{errUnread, test.refusal, test.mtu, test.back} {
+				if part != nil && !errors.Is(err, part) {
+					t.Fatalf("the reload answered %v, want %v in it", err, part)
+				}
+			}
+			if c.ctx.Err() == nil {
+				t.Error("the node still serves under a filter request its host did not read back")
+			} else if err := c.Run(t.Context()); !errors.Is(err, errUnread) {
+				t.Errorf("Run answered %v, want the failure the daemon exits for", err)
+			}
+			if c.config() != old {
+				t.Error("the reload published the new file")
+			}
+			if !slices.Equal(filter.steps, test.want) {
+				t.Errorf("the reload took the steps\n%s\nwant\n%s", strings.Join(filter.steps, "\n"), strings.Join(test.want, "\n"))
+			}
+		})
 	}
 }
 

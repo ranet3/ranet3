@@ -753,7 +753,7 @@ func (*keyedKernel) retireSourced(*Reconciler, []Route, bool) error     { return
 func (*keyedKernel) mirrorSourced(*Reconciler, []Route) error           { return nil }
 func (*keyedKernel) armSourced(*Reconciler, []Route) error              { return nil }
 func (*keyedKernel) releaseSourcedGuards(*Reconciler) error             { return nil }
-func (*keyedKernel) retireSourcedStanding(*Reconciler) error            { return nil }
+func (*keyedKernel) retireSourcedStanding(*Reconciler) (bool, error)    { return false, nil }
 func (*keyedKernel) withdrawSourcedAdmission(*Reconciler) (bool, error) { return true, nil }
 func (k *keyedKernel) sourcedObserved(r *Reconciler, _ []Route) (SourcedStatus, error) {
 	k.restored = r.trigger == "reload restore"
@@ -805,7 +805,7 @@ func TestRefusedSourcedReloadRestoresBesideUnsourcedDefault(t *testing.T) {
 			waitFor(t, prefers(first.Addr()))
 			reload := reconciler.Table()
 			reload.Addresses = prefixes(append([]netip.Prefix{ownedAddresses[0], refused}, test.after...)...)
-			err := reconciler.SetTable(reload, exitPassOverlay, nil)
+			err := reconciler.setTable(reload, exitPassOverlay, nil)
 			if !errors.Is(err, unix.EIO) || strings.Contains(err.Error(), "could not be restored") {
 				t.Errorf("the reload returned %v, want the refused address alone", err)
 			}
@@ -866,7 +866,7 @@ func TestSourcedEnableStandsWhileAddressIsTentative(t *testing.T) {
 			told <- fmt.Errorf("the start: %w", err)
 			return
 		}
-		if err := h.reconciler.SetEnabled(false); err != nil {
+		if err := h.reconciler.setEnabled(false); err != nil {
 			told <- fmt.Errorf("the disable: %w", err)
 			return
 		}
@@ -879,7 +879,7 @@ func TestSourcedEnableStandsWhileAddressIsTentative(t *testing.T) {
 			told <- fmt.Errorf("the disable did not withdraw cleanly: %q", h.reconciler.Stats().Err)
 			return
 		}
-		if err := h.reconciler.SetEnabled(true); err != nil {
+		if err := h.reconciler.setEnabled(true); err != nil {
 			told <- fmt.Errorf("the enable: %w", err)
 			return
 		}

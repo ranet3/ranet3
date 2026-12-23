@@ -105,7 +105,23 @@ var sourcedSampleGap = func(gap int) {}
 // loop's hook saw, and a hold a test sets to stop a pass inside its read
 type sourcedReads struct {
 	last atomic.Pointer[sourcedRead]
-	hold atomic.Pointer[func()]
+	hold atomic.Pointer[sourcedReadHold]
+}
+
+type sourcedReadHold struct {
+	reading, release chan struct{}
+	once             sync.Once
+	before           *Stats
+}
+
+func (reads *sourcedReads) holdNext() *sourcedReadHold {
+	hold := &sourcedReadHold{reading: make(chan struct{}), release: make(chan struct{})}
+	reads.hold.Store(hold)
+	return hold
+}
+
+func (h *sourcedReadHold) changed(stats *Stats) bool {
+	return stats != h.before
 }
 
 // sourcedRead is the Stats pointer current at a filter read, nil where no pass
@@ -160,7 +176,15 @@ func trySourcedSample(r *Reconciler, since time.Time) (sourcedSample, bool) {
 // recordSourcedRead is the sourced loop's hook on a filter read of r, which
 // the interleaving test runs as a pass's read
 func recordSourcedRead(reads *sourcedReads, r *Reconciler) {
-	reads.last.Store(&sourcedRead{r.stats.Load()})
+	read := &sourcedRead{r.stats.Load()}
+	reads.last.Store(read)
+	if hold := reads.hold.Load(); hold != nil {
+		hold.once.Do(func() {
+			hold.before = read.stats
+			close(hold.reading)
+			<-hold.release
+		})
+	}
 }
 
 // sourcedReadSince is whether the last filter read of a pass of r saw stats
@@ -240,9 +264,6 @@ func sourcedLoopHere(t *testing.T, killSwitch bool, before func()) (*Reconciler,
 	t.Cleanup(func() { sourcedPassReads.Delete(r) })
 	p.sourcedFilterRead = func() SourcedFilter {
 		recordSourcedRead(reads, r)
-		if hold := reads.hold.Load(); hold != nil {
-			(*hold)()
-		}
 		return p.readSourcedFilter()
 	}
 	if before != nil {
@@ -634,12 +655,32 @@ func TestSourcedSampleTakesTheStatusAndTimeOfOnePass(t *testing.T) {
 	}
 }
 
-// A pass that another writer's flush of the filter's check wakes, held inside
-// its read of the filter, after the sourced loop's hook recorded the pass
-// time then stored and before the pass stores its own, leaves trySourcedSample
-// taking no sample for secondPassWindow. Once the pass stores its time the
-// sampler takes a sample holding that time, the status reading the filter held
-// and the kernel enforcing it.
+func TestSourcedReadHoldDistinguishesStoresBeforeAndDuringTheRead(t *testing.T) {
+	r, reads := &Reconciler{}, &sourcedReads{}
+	r.stats.Store(&Stats{At: time.Unix(1, 0)})
+	recordSourcedRead(reads, r)
+	hold := reads.holdNext()
+	defer close(hold.release)
+
+	// a pass already past its hook can finish before the next hook takes the hold
+	previous := &Stats{At: time.Unix(2, 0)}
+	r.stats.Store(previous)
+	go recordSourcedRead(reads, r)
+	select {
+	case <-hold.reading:
+	case <-time.After(waitBudget):
+		t.Fatal("the filter read did not take the hold")
+	}
+	if hold.changed(r.stats.Load()) {
+		t.Error("the previous pass's store counted as a store during the hold")
+	}
+	r.stats.Store(&Stats{At: previous.At})
+	if !hold.changed(r.stats.Load()) {
+		t.Error("a store during the hold went undetected")
+	}
+}
+
+// Even if the hook takes the hold before the flush, the held read reaches the kernel after release.
 func TestNetlinkSourcedSampleWaitsOutAPassThatReadTheFilter(t *testing.T) {
 	netnstest.RunIsolated(t, func(t *testing.T) {
 		r, _ := sourcedLoop(t, false, nil)
@@ -650,13 +691,10 @@ func TestNetlinkSourcedSampleWaitsOutAPassThatReadTheFilter(t *testing.T) {
 			t.Fatal("the sourced loop recorded no filter reads of its reconciler")
 		}
 		reads := recorded.(*sourcedReads)
-		reading, release := make(chan struct{}), make(chan struct{})
-		var once sync.Once
-		hold := func() { once.Do(func() { close(reading); <-release }) }
-		reads.hold.Store(&hold)
+		hold := reads.holdNext()
 		released := sync.OnceFunc(func() {
 			reads.hold.Store(nil)
-			close(release)
+			close(hold.release)
 		})
 		t.Cleanup(released)
 		another, err := nftables.Dial()
@@ -664,12 +702,11 @@ func TestNetlinkSourcedSampleWaitsOutAPassThatReadTheFilter(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = another.Close() })
-		before := r.stats.Load()
 		if err := another.Batch([]nftables.Request{sourcedCheck.Flush(unix.NFPROTO_INET)}); err != nil {
 			t.Fatalf("another writer's flush of the filter's check: %v", err)
 		}
 		select {
-		case <-reading:
+		case <-hold.reading:
 		case <-time.After(sourcedRestoreBudget):
 			t.Fatalf("no pass read the filter within %s of the flush", sourcedRestoreBudget)
 		}
@@ -678,8 +715,8 @@ func TestNetlinkSourcedSampleWaitsOutAPassThatReadTheFilter(t *testing.T) {
 				t.Fatalf("a sample was taken while a pass that read the filter had not stored its time: %s", s)
 			}
 		}
-		if r.stats.Load() != before {
-			t.Fatal("the held pass stored its time")
+		if hold.changed(r.stats.Load()) {
+			t.Fatal("a pass stored its time during the hold")
 		}
 		releasedAt := time.Now()
 		released()
@@ -689,7 +726,7 @@ func TestNetlinkSourcedSampleWaitsOutAPassThatReadTheFilter(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("the released pass stored no time within %s of the release", waitBudget)
 			}
-			if stored != before {
+			if hold.changed(stored) {
 				break
 			}
 		}

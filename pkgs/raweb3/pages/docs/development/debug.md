@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-15
+updated: 2026-12-21
 order: 30
 ---
 
@@ -34,13 +34,13 @@ for.
 
 A debug path takes the callers every other path takes, as
 [who may use it](../control-socket.md#who-may-use-it) says. Every debug path of
-the control socket but `probe` and `trace` answers with a snapshot, `events`
-only when asked without `follow`. `events` with `follow` answers with the
-recorded events and then with each later event as the node records it. No answer
-of a debug path of the control socket but `probe` and `trace` carries key
+the control socket but `probe`, `nat` and `trace` answers with a snapshot,
+`events` only when asked without `follow`. `events` with `follow` answers with
+the recorded events and then with each later event as the node records it. No
+answer of a debug path of the control socket but `probe` and `trace` carries key
 material. `probe` and `trace` return live results and are outside that promise.
 
-The daemon serves 14 debug paths:
+The daemon serves 15 debug paths:
 
 | Path                  | Commands                     |
 | --------------------- | ---------------------------- |
@@ -53,6 +53,7 @@ The daemon serves 14 debug paths:
 | `/v0/debug/route`     | `debug route`                |
 | `/v0/debug/rules`     | `debug rules`                |
 | `/v0/debug/runtime`   | `debug runtime`              |
+| `/v0/debug/nat`       | `debug nat`                  |
 | `/v0/debug/segments`  | `debug segments`             |
 | `/v0/debug/sender`    | `debug sender`               |
 | `/v0/debug/trust`     | `debug trust`                |
@@ -96,6 +97,7 @@ These commands take flags of their own:
 | -------------- | ---------------- | -------------------- | --------------------------------------------------------------------------------------- |
 | `debug socket` | `--timeout`      | by method            | how long the exchange with the daemon may take, a stream included                       |
 | `debug probe`  | `--all`          | off                  | probe every session instead of one peer's                                               |
+| `debug nat`    | `--all`          | off                  | ask in every session instead of one peer's                                              |
 | `debug events` | `-f`, `--follow` | off                  | print later events as they come                                                         |
 | `debug events` | `--for`          | 30 seconds           | how long `-f` follows                                                                   |
 | `debug events` | `--kind`         | every kind           | a kind, or the part of one before a dot, given up to 16 times                           |
@@ -201,34 +203,38 @@ The duration flags take the
   at the first segment that does not resolve and the mesh's answer, and each
   family's steered default `installed`, on macOS in a family the mode covers as
   its zero-free cover, or `not installed`. Then, on Linux, the
-  [antispoof filter's](../antispoof.md) chains and sets: when its last pass read
-  them and whether it is ready, then each chain, `antispoof` with `overlay` and
-  `entry`, with their requested hooks and priorities, each desired rule or
-  `not held` where it is absent, and each drop row's packet and byte counters
-  read now. A desired row takes the first held rule matching its chain and
-  comment or label, and every remaining held rule is listed separately, with
-  unnamed rules shown as `a rule with no comment`. Each set shows the elements
-  the last pass asked for. On macOS with `overlay` written it prints the pf
-  anchor's instead, chain `antispoof` by its direction, `in`, with no priority
-  and each rule read now, wildcard exemptions expanded over matching interfaces
-  the filter does not treat as inside, and shortened labels matching desired
-  rules expanded to their full spellings, the carved table, then the daemon's
-  reference status and the main ruleset's call into `com.apple/*` as the last
-  pass read them, and every reference `pfctl -s References` lists now by pid and
-  process name, as [the antispoof filter](../antispoof.md#watching-it) shows.
-  Android and iOS with `overlay` written print
-  `Antispoof filter, not enforced on android` there, naming the platform. Then,
-  under `cap.exit.fallback = "none"`, the kill switch's chains and sets in
-  `inet ranet3` as `Fallback` with its three chains, their hooks and priority
-  and the switch's state, each line with packets and bytes on its counted
-  accepts and drops, and each named set with what a lookup in it finds, or
-  `not held` where the kernel holds none of its chains. On macOS it is
-  `Fallback, rejects on lo0, holding`, or another state of the switch, and each
-  of [the rejects](../routing.md#the-kill-switch-on-macos) `lo0` holds, with no
-  count. The dump and the chains are each read now through a socket of their
-  own, so an operator who sends a test packet reads the counters of that moment,
-  and neither the reconciler's socket nor the filter's serves a reader. A
-  platform with no policy rules says so. A rule carrying a selector the view
+  [antispoof filter's](../antispoof.md) chains and sets. The age in
+  `read ... ago` is the age of the last published pass statistics. A pass can
+  fail before reading the host. Readiness reports whether the filter verified
+  its rules and sets and can change before the pass publishes its statistics.
+  Each additional overlay shows where the filter was asked to keep its none
+  sets, even while verification is pending. The command then lists each chain,
+  `antispoof` with `overlay` and `entry`, with their requested hooks and
+  priorities, each desired rule or `not held` where it is absent, and each drop
+  row's packet and byte counters read now. A desired row takes the first held
+  rule matching its chain and comment or label, and every remaining held rule is
+  listed separately, with unnamed rules shown as `a rule with no comment`. Each
+  set shows the elements the last pass asked for. On macOS with `overlay`
+  written it prints the pf anchor's instead, chain `antispoof` by its direction,
+  `in`, with no priority and each rule read now, wildcard exemptions expanded
+  over matching interfaces the filter does not treat as inside, and shortened
+  labels matching desired rules expanded to their full spellings, the carved
+  table, then the daemon's reference status and the main ruleset's call into
+  `com.apple/*` as the last pass read them, and every reference
+  `pfctl -s References` lists now by pid and process name, as
+  [the antispoof filter](../antispoof.md#watching-it) shows. Android and iOS
+  with `overlay` written print `Antispoof filter, not enforced on android`
+  there, naming the platform. Then, under `cap.exit.fallback = "none"`, the kill
+  switch's chains and sets in `inet ranet3` as `Fallback` with its three chains,
+  their hooks and priority and the switch's state, each line with packets and
+  bytes on its counted accepts and drops, and each named set with what a lookup
+  in it finds, or `not held` where the kernel holds none of its chains. On macOS
+  it is `Fallback, rejects on lo0, holding`, or another state of the switch, and
+  each of [the rejects](../routing.md#the-kill-switch-on-macos) `lo0` holds,
+  with no count. The dump and the chains are each read now through a socket of
+  their own, so an operator who sends a test packet reads the counters of that
+  moment, and neither the reconciler's socket nor the filter's serves a reader.
+  A platform with no policy rules says so. A rule carrying a selector the view
   keeps no value of, `uidrange`, `ipproto`, `sport`, `dport`, `dscp`,
   `flowlabel` or `tun_id`, or carrying `suppress_ifgroup`, shows that name among
   its selectors.
@@ -436,6 +442,43 @@ The duration flags take the
   other verbs. It completes to the peers the node dials and the nodes it holds a
   session with. The daemon refuses it while the node is down, and when no
   session matches.
+- `debug nat <peer>` and `debug nat --all` ask the sessions of one peer, or
+  every session, to ask their peers the address and port this node's packets
+  come from, as
+  [the address a peer sees](../design/protocol-deviations.md#the-address-a-peer-sees)
+  describes. Handing each session the question and waiting until every question
+  a session started is answered share one deadline, 3 seconds from the call. The
+  time the daemon takes to pick the sessions counts against it, but the deadline
+  cuts short neither that pick, which waits for the node's set of sessions, nor
+  the answer built after it, which looks up the path MTU of each session that
+  negotiated IKE fragmentation. The daemon then shows for each session matched
+  its path, its peer and its `NAT` status (`none`, `behind` or `unknown`, as in
+  `ranet3 sessions`). The status says whether this node is behind a NAT. It
+  gives no NAT status for the peer. `Seen as` shows the source address and port
+  from the last observation the session accepted. `From` shows the local address
+  and port that answer reached, if known. For a session that started a question,
+  the command shows that observation's age or `never`. A session asks only where
+  both ends sent the Vendor ID in `IKE_AUTH`, which they do only where both
+  support IKE fragmentation, so a peer that does not negotiate fragmentation is
+  never asked. [The IKE limits](../design/limits.md#ike) give the interval and
+  when the session holds a question back. A session that started no question
+  says `not asked` and why, with the age of that observation if any, and the
+  call waits for no answer from it. In JSON each session carries a `question`
+  whose `asked` says whether it started a question and whose `not_asked` gives
+  the reason otherwise. `unannounced` means the two ends did not negotiate the
+  ability in `IKE_AUTH`. `outstanding` means a request was outstanding, `held`
+  means liveness checks were held back, and `interval` means the last question
+  first went out less than one interval ago. `late` means the call was canceled
+  or reached its deadline before the session started a question. The session can
+  detect either condition after handoff. `ended` means the session ended. A
+  matched response without an
+  [accepted observation](../design/protocol-deviations.md#the-address-a-peer-sees)
+  leaves `seen` unchanged. The session can accept an observation after the wait.
+  Both `debug nat` and `ranet3 sessions` show the last accepted observation
+  until the session accepts another or ends. The command is an action, so it
+  takes a POST, and it is recorded as a `control.verb` like `debug probe`,
+  naming the sessions that started a question. It completes as `debug probe`
+  does, and the daemon refuses it in the same cases.
 - `debug updown` is whether the node is on the mesh and since when, the flag
   that keeps it off through a restart and whether the flag is there, and the
   last move between up and down with its cause, a request or the flag at start.
@@ -625,7 +668,7 @@ connections to the reads.
 | Kind                                      | When                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `daemon.started`, `daemon.stopping`       | the node is up, and its shutdown has begun                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `daemon.reload`                           | the file and trust document were read again, with what applied or the error                                                                                                                                                                                                                                                                                                                                                                                       |
+| `daemon.reload`                           | a reload reported success, refusal or a wait for the reconciler, or the wait to put the previous `cap.table` back ended                                                                                                                                                                                                                                                                                                                                           |
 | `trust.accepted`, `trust.refused`         | a verified snapshot was published, or an offered snapshot was refused                                                                                                                                                                                                                                                                                                                                                                                             |
 | `trust.persistence_failed`                | a store update failed at a named stage, independently of whether membership changed                                                                                                                                                                                                                                                                                                                                                                               |
 | `trust.evidence`, `trust.evidence_failed` | [Conflict evidence](../trust.md#order-and-refusals) was saved, or its persistence failed                                                                                                                                                                                                                                                                                                                                                                          |
@@ -633,7 +676,7 @@ connections to the reads.
 | `daemon.memory`                           | a reload weighed the node's heap past what a given Go memory limit leaves the userspace exit                                                                                                                                                                                                                                                                                                                                                                      |
 | `node.down`, `node.up`                    | the node went off the mesh or came back, by a request or from its flag                                                                                                                                                                                                                                                                                                                                                                                            |
 | `responder.changed`                       | a reload turned `link.listen` on or off, with the answered sessions closed                                                                                                                                                                                                                                                                                                                                                                                        |
-| `control.verb`                            | a verb over the socket, under each session or dialer it acted on or missed                                                                                                                                                                                                                                                                                                                                                                                        |
+| `control.verb`                            | a verb reached the node over the socket, recorded under each session or dialer it acted on or missed, or once without a peer, as for `reload`                                                                                                                                                                                                                                                                                                                     |
 | `control.trace.started`, `.ended`         | a trace of the forwarding decision opened, and closed                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `dial.attempt`, `dial.failed`             | a dialer sent a handshake, or ended short of a session                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `dial.woken`                              | a dialer was set going before its delay, as `redial` does                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -645,7 +688,7 @@ connections to the reads.
 | `ike.id.resolved`                         | a handshake took the peer's ID as naming the endpoint it authenticated as                                                                                                                                                                                                                                                                                                                                                                                         |
 | `ike.session.established`, `.ended`       | a session started serving, and stopped                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `ike.session.resolved`                    | the preferred rule resolved 2 sessions for 1 path to 1                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `ike.session.revoked`                     | the trust in force refused a session's peer and closed it with a Delete                                                                                                                                                                                                                                                                                                                                                                                           |
+| `ike.session.revoked`                     | the trust in force refused a session's peer and the node tried to send a Delete as it closed the session                                                                                                                                                                                                                                                                                                                                                          |
 | `ike.rekey.started`, `.completed`         | a local rekey started, or installed its replacement SA                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `ike.rekey.failed`                        | the replacement SA could not be installed                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `ike.rekey.retire_failed`                 | the replacement Child SA was installed, but retiring the old SA failed, and `err` says how                                                                                                                                                                                                                                                                                                                                                                        |
@@ -657,7 +700,9 @@ connections to the reads.
 | `ike.suite.unlisted`                      | an SA runs a transform the lists left out, and its rekey or replacement                                                                                                                                                                                                                                                                                                                                                                                           |
 | `ike.endpoint.moved`                      | a session moved to the addresses of its peer's latest fresh request or answer                                                                                                                                                                                                                                                                                                                                                                                     |
 | `ike.send.failed`, `.recovered`           | a session's sends to its peer began to fail, and one went out again                                                                                                                                                                                                                                                                                                                                                                                               |
+| `ike.answer`                              | a session in `Run` matched the peer's response to a request of its own, also where the peer refused the request or the response's payloads did not decode                                                                                                                                                                                                                                                                                                         |
 | `ike.probe`                               | asked to prove its path, a session started a check, reported its request outstanding or its budget spent, or sent it cut again                                                                                                                                                                                                                                                                                                                                    |
+| `ike.seen`                                | a session accepted the source address and port the peer saw and updated this node's NAT status                                                                                                                                                                                                                                                                                                                                                                    |
 | `ike.notify.invalid_spi`                  | a session told its peer of ESP on an SPI this node does not hold                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `ike.message.fragmented`                  | a session cut an IKE message into the fragments of RFC 7383                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `babel.neighbor.up`, `.down`              | a neighbor's Hellos started arriving, or stopped or its session ended                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -671,8 +716,8 @@ connections to the reads.
 | `babel.seqno.requested`                   | a seqno request naming this node's own router id arrived                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `babel.seqno.raised`                      | this node's own seqno rose, at a start of the speaker or for a request                                                                                                                                                                                                                                                                                                                                                                                            |
 | `babel.state.unsaved`, `.unreadable`      | a seqno limit could not be saved, or the state file not read at start                                                                                                                                                                                                                                                                                                                                                                                             |
-| `kernel.pass`                             | a reconciler pass that took a reload, changed, skipped anew or failed                                                                                                                                                                                                                                                                                                                                                                                             |
-| `kernel.sourced`                          | a committed sourced answer, count, protection or failure state changed, or the keyed policy was withdrawn, with state, named, supported, pairs, rules and limited                                                                                                                                                                                                                                                                                                 |
+| `kernel.pass`                             | a reconciler pass took a reloaded table, added or removed routes, made another change, skipped a route anew or failed                                                                                                                                                                                                                                                                                                                                             |
+| `kernel.sourced`                          | a sourced status appeared, changed or was withdrawn. Changes include an answer or its protection, the counts, `limited`, the state or error and the filter's state, error or line count. A change to the filter's count of packets refused alone records none                                                                                                                                                                                                     |
 | `kernel.cover`                            | a family's zero-free cover went into the kernel or came out, on macOS                                                                                                                                                                                                                                                                                                                                                                                             |
 | `kernel.underlay`                         | a cut endpoint or a route scoped beneath the host's came or went, on macOS                                                                                                                                                                                                                                                                                                                                                                                        |
 | `kernel.taken`                            | a reconciler lookup became taken or not, or a taken one changed its answer, on macOS the overlay's alone                                                                                                                                                                                                                                                                                                                                                          |
@@ -691,6 +736,7 @@ connections to the reads.
 | `antispoof.conflict`                      | another node's prefix or a copy of an own range came to overlap an exemption                                                                                                                                                                                                                                                                                                                                                                                      |
 | `antispoof.held`                          | the route source held a learned route back, a hold in its place, as two passes in a row ended, or released it                                                                                                                                                                                                                                                                                                                                                     |
 | `antispoof.kept`                          | the sets left out the addresses of a route no learned entry asks for as two passes ended, or no longer left them out for it                                                                                                                                                                                                                                                                                                                                       |
+| `antispoof.toward`                        | a request changed the overlays the filter is asked to hold its none sets inside beside its own, as a reload moved the overlay around the reconciler's table or released it, recorded ahead of the pass that reads the request back                                                                                                                                                                                                                                |
 | `antispoof.pf`                            | on macOS, a pass took a new reference on pf where pf no longer listed the daemon's, turning pf back on where it was off                                                                                                                                                                                                                                                                                                                                           |
 | `discovery.changed`                       | discovery's enabled state or closed reason changed, as at `ranet3 down` and `ranet3 up` where `link.discover` is on, and at a reload that changes `link.discover` while the node is down                                                                                                                                                                                                                                                                          |
 | `discovery.learned`, `.expired`           | a live entry appeared or changed its address or port, or was removed by expiry, link change, trust change, disabling discovery or `ranet3 down`                                                                                                                                                                                                                                                                                                                   |
@@ -760,13 +806,13 @@ Each kind carries these attributes:
 | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `daemon.started`                              | `version`, `config`                                                                                                                                                                                                                                                                                        |
 | `daemon.stopping`                             | none                                                                                                                                                                                                                                                                                                       |
-| `daemon.reload`                               | `path`, `applied`, `err`                                                                                                                                                                                                                                                                                   |
+| `daemon.reload`                               | `path`, with `applied` for changes named on success, `state` reading `pending` on [a pending reload](../reloading.md#a-pending-reload), or `err` on refusal, with `stage` and `tun_mtu` where they apply                                                                                                   |
 | `daemon.ttl`                                  | `ttl`, the TTL the answers keep, or `hop_limit`, the hop limit the exit's IPv6 replies keep, and `err`                                                                                                                                                                                                     |
 | `daemon.memory`                               | `limit`, Go's memory limit as given, `node`, the node's own heap as weighed, and `room`, what the limit leaves the node beside the exit's budget                                                                                                                                                           |
 | `node.down`                                   | `cause`, `since`, `closed`                                                                                                                                                                                                                                                                                 |
 | `node.up`                                     | `cause`                                                                                                                                                                                                                                                                                                    |
 | `responder.changed`                           | `listen`, `closed`                                                                                                                                                                                                                                                                                         |
-| `control.verb`                                | `verb`, `peer`, `uid`, `pid`, `err`, and `all` or `subsystem` for a verb that takes one                                                                                                                                                                                                                    |
+| `control.verb`                                | `verb`, `all` or `subsystem` for a verb that takes one, `peer` where named, `uid` and `pid` where the caller is known, `err` on failure or for a session missed                                                                                                                                            |
 | `control.trace.started`                       | `filter`, `rate`, `payload`, `uid`, `pid`                                                                                                                                                                                                                                                                  |
 | `control.trace.ended`                         | `reason`, `recorded`, `refused_rate`, `refused_queue`                                                                                                                                                                                                                                                      |
 | `dial.attempt`                                | `remote`                                                                                                                                                                                                                                                                                                   |
@@ -795,7 +841,9 @@ Each kind carries these attributes:
 | `ike.endpoint.moved`                          | `endpoint`, `packet`, which is `request` or `response`                                                                                                                                                                                                                                                     |
 | `ike.send.failed`                             | `err`                                                                                                                                                                                                                                                                                                      |
 | `ike.send.recovered`                          | `failed`                                                                                                                                                                                                                                                                                                   |
+| `ike.answer`                                  | `exchange`, `message_id`, `first_out`                                                                                                                                                                                                                                                                      |
 | `ike.probe`                                   | `action`, `message_id`                                                                                                                                                                                                                                                                                     |
+| `ike.seen`                                    | `address`, `local`, `nat`                                                                                                                                                                                                                                                                                  |
 | `ike.notify.invalid_spi`                      | `spi`                                                                                                                                                                                                                                                                                                      |
 | `ike.message.fragmented`                      | `exchange`, `message_id`, `fragments`, `threshold`                                                                                                                                                                                                                                                         |
 | `babel.neighbor.up`, `.down`                  | none                                                                                                                                                                                                                                                                                                       |
@@ -811,6 +859,7 @@ Each kind carries these attributes:
 | `babel.state.unsaved`                         | `limit`, `seqno`, `err`                                                                                                                                                                                                                                                                                    |
 | `babel.state.unreadable`                      | `file`, `err`                                                                                                                                                                                                                                                                                              |
 | `kernel.pass`                                 | `trigger`, `took`, `added`, `removed`, `skipped`, `installed`, on macOS `hold_pieces` and `holds_whole`, the pieces the pass's routes put in place of the holds it cut, a refused one among them, and the holds it left whole past what was left of [the budget](../design/limits.md#kernel-routes), `err` |
+| `kernel.sourced`                              | `state`, `named`, `supported`, `pairs`, `rules`, `limited` and `filter`, the filter's state (`held`, `absent`, `unknown` or empty). Withdrawal of the status gives `state=off`, all 4 counts 0, `limited=false` and no `filter`                                                                            |
 | `kernel.cover`                                | `family`, `installed`                                                                                                                                                                                                                                                                                      |
 | `kernel.underlay`                             | `cut` and `restored`, the addresses a pass began and stopped cutting out, `scoped` and `unscoped`, the routes it began and stopped scoping beneath the host's, `none` for none                                                                                                                             |
 | `kernel.taken`                                | `family`, `lookup` (`overlay` or `underlay`), `prefix` and `address` for an overlay lookup or `endpoint` with `source` and `interface` where the send carries them, `answer`, `taken`                                                                                                                      |
@@ -829,6 +878,7 @@ Each kind carries these attributes:
 | `antispoof.conflict`                          | `exemption`, `interface`, `prefix`, `own` (true for an own range), `carved` and `routed_via` where it is false, `router_id` (of the selected route, or of the offer where `own` is true)                                                                                                                   |
 | `antispoof.held`                              | `route` (the destination, then `from` and the source where it has one), `held` (true where held back, false at its release)                                                                                                                                                                                |
 | `antispoof.kept`                              | `route` (the route as the reconciler writes it), `kept` (true where its addresses are left out, false where the route keeps none out any more, in each case [the entry chain](../antispoof.md#the-entry-chain) gives)                                                                                      |
+| `antispoof.toward`                            | `overlays` (how many overlays the filter is asked to hold beside its own, 0 for its own alone), `toward` (the prefixes of each), of the request ahead of the pass that reads it back                                                                                                                       |
 | `antispoof.pf`                                | `token`, `pid`, of the reference the pass took, `pf_off` (true where pf was off, which the new reference turned back on, and false where another holder kept pf running, absent where `pfctl -s info` failed)                                                                                              |
 | `discovery.changed`                           | `enabled`, and `reason` when off                                                                                                                                                                                                                                                                           |
 | `discovery.learned`                           | `link`, `address`, `port`, with the node in `peer`                                                                                                                                                                                                                                                         |
@@ -858,7 +908,7 @@ Each kind carries these attributes:
 and `antispoof.pass` only when the step failed, and on a `control.verb` under a
 session the verb missed it is the reason the answer gives. The `trigger` of a
 `kernel.pass` is `start`, `sweep`, `retry`, `grace`, `disable`, `enable`,
-`reload`, `network` when the network watch delivered a change, `underlay` on
+`reload`, `reload restore`, `network` on a change from the watch, `underlay` on
 macOS when the selection found the host's routes changed or the addresses the
 underlay sends to changed, as [when a pass runs](../routing.md#when-a-pass-runs)
 lists, `mesh` or `kernel`. The `trigger` of an `egress.pass` is `start`,
@@ -1051,6 +1101,31 @@ peer's `IKE_FOLLOWUP_KE` for a dropped rekey is answered `STATE_NOT_FOUND`, or
 `TEMPORARY_FAILURE` where that exchange is the one that found this node's own
 rekey had won.
 
+In `ike.answer`, `first_out` is the RFC 3339 time of the first attempt that sent
+at least one datagram of the request without a local error, taken as that
+attempt handed its first datagram to the transport, after any lookup of the
+path's MTU. If no attempt sent even one datagram without a local error,
+`first_out` is Go's zero time, `0001-01-01T00:00:00Z`. All copies of a request
+share its `message_id`, so the response does not tell which copy the peer
+answered.
+
+A session records `ike.seen` for each observation it accepts in reply to
+[the question of the address a peer sees](../design/protocol-deviations.md#the-address-a-peer-sees).
+Its `address` is the address and port the peer saw the question come from, its
+`local` this node's address and port the answer reached, empty where the
+transport does not tell, and its `nat` what the session now holds, `none` where
+the two are the same, `behind` where they differ and `unknown` where `local` is
+empty. When `local` is empty, an accepted observation updates `seen` and
+replaces any previous `nat` result with `unknown`. In `Run`, the session records
+`ike.answer` for every matched response. If it accepts no observation, it leaves
+`seen` unchanged and records no `ike.seen`. The daemon logs an invalid
+observation as
+`ike the peer's answer to where this end's packets come from does not read` at
+warning level. It logs a stale observation from a question first sent before the
+host's last network change as
+`ike dropped an answer to a question sent before the host's network changed` at
+debug level.
+
 An `ike.message.fragmented` is recorded each time a session cuts an IKE message
 into fragments, a request cut again for a smaller threshold included, as
 [limits](../design/limits.md#paths-under-1280-bytes) describes. Its `exchange`
@@ -1105,31 +1180,130 @@ hold the IPv4 addresses that came and went. `ipv4_links_added` and
 `probed` counts the sessions asked to probe, and `woken` counts the dialers
 woken.
 
-A `daemon.reload` names in `applied` the capabilities the reload changed in
-place, and carries none when it changed only the trust document or the peers
-dialed. A `babel.config.applied` carries the `hello` and `update` intervals, the
+A `daemon.reload` names the configuration file in `path`. A socket request
+without a configured path records none. Neither does a reload refused because
+the node is stopping or another reload is outstanding. A refusal for lack of
+time to start records `path` and `err`. See [Reloading](../reloading.md) for
+what the daemon can apply and
+[A pending reload](../reloading.md#a-pending-reload) for the request checks.
+
+For a pending reload the node sets the status first, then emits the deferred
+`daemon.reload` before releasing the lock. The initial event names the file in
+`path` and reports `state=pending`. It carries neither `err` nor `applied`. Only
+this event carries `state`. For this request only a later successful completion
+can supply `applied`.
+
+If shutdown leaves the proposed table unjudged, the outcome records the stop in
+`err` without a `stage` or a `trust.refused` event for the stop. Both `err` and
+the refusal in status carry the same
+[stop reason and any accompanying errors](../reloading.md#a-pending-reload).
+
+On success, `applied` lists the blocks the reload changed in place, separated by
+commas without spaces. The names are `auth.aliases.local`,
+`auth.aliases.remote`, `cap.antispoof`, `cap.babel`, `cap.crypto.esp.cipher`,
+`cap.crypto.ike.cipher`, `cap.crypto.ike.kex`, `cap.crypto.ike.pq.kex`,
+`cap.crypto.ike.pq.sig`, `cap.crypto.ike.prf`, `cap.crypto.ike.sig`, `cap.exit`,
+`cap.route`, `cap.segment`, `cap.table`, `link.discover`, `link.listen`,
+`link.mtu` and `overlay`. A reload that changes only the trust document or the
+peers dialed omits `applied`.
+
+The reload compares the effective Babel settings and extra costs, the resolved
+crypto lists, the overlay prefixes in any order and the antispoof exemptions.
+For `cap.route` it compares the route block, including `announce`. For
+`cap.segment` and `cap.exit` it compares the normalized blocks, and for
+`link.mtu` the session MTU. It lists `cap.table` only for a change to the
+normalized block or the addresses it assigns, with `applied=cap.table` if that
+is the only change. Handing the reconciler the table for a change of overlay
+alone therefore leaves `cap.table` out. `cap.transit` is never listed, since a
+reload that would change it is refused.
+
+A failure to load the configuration or a step-1 refusal records `err` without a
+`trust.refused` or `trust.accepted` row event. Any trust events of the reload
+precede the `daemon.reload` that reports its outcome. A table change refused in
+the configuration checks has no `stage`. A failed handover of the new table or a
+negative judgment, early or late, gives `stage=retable`. A failure to apply the
+antispoof filter gives `stage=reborder` and a refused write of the tun's MTU
+`stage=tun mtu`. Only the last adds `tun_mtu`, and only where the MTU read back
+is positive. None of the 3 publishes the new membership or records
+`trust.accepted`. An error after publication leaves the accepted membership live
+and adds no prepublication stage.
+
+Where the node hands the previous table back, the refusal keeps `stage=reborder`
+or `stage=tun mtu`. Its `err` includes any error the node receives on handover
+or during the wait. If the wait ends without the daemon taking the answer and
+the node records `restoring`, `err` says the daemon has yet to record a result
+for the previous table. The status can start at `restoring` without a `pending`
+event.
+
+At the end of `restoring`, a `daemon.reload` carries `path`, `err` and
+`stage=retable back`. It keeps the original refusal even if restoration succeeds
+and adds any failure received or a stop without the answer. If shutdown has
+already marked the pending reload to end when the daemon would record
+`restoring`, the refusal itself reports the missing answer and no `retable back`
+follows.
+
+The node sets `restoring` before the event reporting a refusal with restoration
+outstanding. For a reload that outlasts either wait, it sets `applied` or
+`refused` after the last `daemon.reload`. See
+[shutdown](../service.md#the-nixos-unit) for when the event stream closes and
+[reload status](../control-socket.md#acting-on-a-running-node) for how the two
+text views fold line breaks in the path and refusal and how the socket and JSON
+preserve them.
+
+A `babel.config.applied` carries the `hello` and `update` intervals, the
 `quality`, the `rx` and `rtt_weight`, `rtt_min` and `rtt_max` cost and the
 switching `margin` the speaker now runs, and a `responder.changed` carries
-`listen` and, in `closed`, how many sessions this node had answered and closed
-with a Delete. A `kernel.pass` names what woke the reconciler in `trigger`, and
-the pass a reload causes reads `trigger=reload` and is recorded whether or not
-it moved anything. A reconciler stopped with `disable` runs its stopped pass
-when it takes a reload, which installs no running route or rule and reads
-`trigger=reload`, and the pass that installs the block once it is enabled again
-reads `trigger=enable`. The same holds for a reconciler `ranet3 down` stopped,
-until `ranet3 up`, whose stopped pass can also add rules of the down set, a
-reload's new pairs among them. Every other withdrawal such a stop runs records a
-`kernel.pass` only when it fails, and none records a `kernel.cover` or
-`kernel.underlay` for what it takes out. Such a stop records a `kernel.taken`
-with `taken=false` for each lookup the reconciler last found taken. The pass
-that puts the routes back records a `kernel.cover` or `kernel.underlay` only for
-what differs from the last pass before the stop.
+`listen` and, in `closed`, how many sessions this node had answered and closed.
+The node tries to send a Delete for each. The wait can end before it is sent.
 
-A step-1 refused reload records `daemon.reload` with its error, without
-fabricating a `trust.refused` or `trust.accepted` row event. A prepublication
-failure at `retable` or `reborder` gives that stage on `daemon.reload` and no
-accepted event. An error after publication leaves the accepted membership live
-and adds no prepublication stage.
+A `kernel.pass` names its `trigger`. A change to the overlay alone can wake a
+pass with `cap.table` set even if `applied` omits `cap.table`. An immediate
+refusal wakes none. A `daemon.reload` can report success before a pass runs or
+without a pass judging that table. See
+[sourced routing](../routing.md#sourced-routing-on-linux) for queued changes.
+
+A failed pass emits `kernel.pass` with `err`. Even without an error, a pass
+emits the event if it records a route addition or removal, marks a change,
+refuses a route anew or has the `reloaded` flag set. The reconciler sets
+`reloaded` when it takes a table, even if nothing moved. An offer alone does not
+set it.
+
+A wake for a reload sets `trigger=reload`. A pass can take the table on a retry
+with `trigger=retry`. Where the reconciler itself puts the previous table back,
+a running pass recorded for that work reads `trigger=reload restore`. A stopped
+restoration runs a withdrawal with no separate `kernel.pass`. A table handed
+back after `reborder` or `tun mtu` can wake another `reload` pass.
+
+[A pending reload](../reloading.md#a-pending-reload) describes when `up` and
+`enable` ask the reconciler to start. A wake to stop or start sets
+`trigger=disable` or `trigger=enable` as the reconciler finds itself disabled or
+enabled. A start withdrawn before the reconciler takes it gets no `enable` pass
+of its own. If the reconciler stays disabled, it can still run and record a
+stopped pass on that wake.
+
+A reconciler stopped with `disable` takes a reload in a stopped pass, which
+installs no running route or rule. Where `ranet3 down` stopped it, the pass can
+also add rules of the down set, a reload's new pairs among them.
+
+The reconciler records every stopped pass. The same conditions govern its
+`kernel.pass` event. A failed withdrawal in the stopped loop emits `kernel.pass`
+with `err`. The withdrawal's local count of deleted routes does not go into the
+pass's `removed` count. A successful withdrawal alone need not emit
+`kernel.pass`. The final withdrawal at shutdown runs outside the loop and
+records no pass.
+
+A withdrawal for `disable reconciler` or `down` records no `kernel.cover` or
+`kernel.underlay` for what it takes out. The stop records a `kernel.taken` with
+`taken=false` for each lookup the reconciler last found taken. The pass that
+puts the routes back records a `kernel.cover` or `kernel.underlay` only for what
+differs from the last pass before the stop.
+
+The pass that judges a table ends before confirmation. On confirmation the
+reconciler publishes the sourced status or withdraws it before answering the
+reload, which can still fail. Where the reconciler puts the previous table back,
+it discards the tentative answers. A `kernel.sourced` can then mark a change on
+restoration or a failure to restore. The event leaves out the answers, errors
+and filter line count, so 2 events can carry the same attributes.
 
 A `daemon.ttl` is recorded when a reload cannot read the host's default TTL,
 `net.ipv4.ip_default_ttl` on Linux or `net.inet.ip.ttl` on macOS. Its `ttl` is
@@ -1141,17 +1315,37 @@ starts and at each reload, and a read that fails records a `daemon.ttl` whose
 `hop_limit` is the hop limit the exit's IPv6 packets keep, 64 until a read
 succeeds.
 
-A `node.down` carries its `cause`, `request` for `ranet3 down` and `flag` for a
-daemon that found the flag when it started, and in `since` the moment the flag
-holds. One a request caused carries in `closed` how many sessions it closed with
-a Delete, and a `node.up` carries `cause=request`.
+A `node.down` carries `cause=request` when `ranet3 down` takes the node off the
+mesh and `cause=flag` when the daemon starts down. Its `since` gives the time in
+the flag. At startup, if the flag is empty or its timestamp is malformed,
+`since` gives the flag's modification time in UTC. Only a transition by request
+adds `closed`, the number of sessions closed. It says nothing about Delete
+delivery. A `node.up` carries `cause=request`. A repeated `down` or `up` records
+no move.
 
-A `control.verb` carries the caller's uid and pid, and in its `peer` attribute
-the peer as the verb named it, when it named one. The event's peer is the path
-of the session or dialer it was recorded under, which `--peer` takes by any name
-of that peer. A verb is recorded under each path its answer lists in `acted` or
-`missed`, and one that lists none, a refused one included, is recorded once
-without a peer.
+A failed flag write, check or repair puts `err` on `control.verb`. A directory
+sync warning goes to the log. The `down` command requests withdrawal only on a
+transition with a reconciler. For both `down` and `disable reconciler`, neither
+the command nor its `control.verb` reports a later withdrawal failure. Check the
+`Kernel:` note for the last pass's error and `ranet3 status --long` or
+`kernel.err` in status JSON for details.
+
+A `control.verb` carries the caller's uid and pid where known. Its `peer`
+attribute gives the peer as the caller named it, when it named one. The event's
+peer is the path of the session or dialer it was recorded under, which `--peer`
+takes by any name of that peer. A verb is recorded under each such path its
+answer lists in `acted` or `missed`, and `debug nat` under each session that
+started a question. A verb with no such path, a refused one included, is
+recorded once without a peer.
+
+A socket `reload` that reaches the running node records one `control.verb`
+without a peer. A synchronous refusal sets `err` even when it records no
+`daemon.reload`. A successful reply lists the file in `acted`. A pending reply
+lists it in `missed` even if the daemon has already applied or refused the
+reload by the time it records `control.verb`. Neither puts `err` on the event.
+The first `daemon.reload` for the request, where present, precedes the
+`control.verb`. A later one can come before or after it. A SIGHUP records no
+`control.verb`.
 
 A `control.trace.started` and a `control.trace.ended` record who read the
 packets the node handles. The first carries the trace's `filter` as one line,
@@ -1241,21 +1435,22 @@ one path. It carries the `peer`, the endpoint the peer authenticated as, such as
 `the trust document holds another key for example/gateway` when the
 organization's key changed.
 
-An `ike.endpoint.moved` is recorded when an established session takes a fresh
-message, as
-[endpoint updates](../design/protocol-deviations.md#endpoint-updates) gives,
-that comes from another peer address or port, or, in a session the peer opened,
-reaches this node at an address other than the one the session's sends name. Its
-`packet` is `request` or `response`. In a session that names an interface, as it
-does on Linux and for an IPv6 link-local address on macOS, a fresh message
-arriving on another interface records it too, unless it came on a replaced IKE
-SA kept past this end's Delete, or is a request on a replaced IKE SA that kept
-an answer for the peer's resends 2 minutes or more after this end replaced it.
-Its `endpoint` names the peer's address and port, which in these two cases can
-be the same as before. A session whose sends fell back from an address that is
-gone names no address, and its next fresh message not of the 2 kinds that record
-nothing records an `ike.endpoint.moved` wherever it arrives. A session that fell
-back after the kernel refused its address with `EHOSTUNREACH` moves back to it,
+An `ike.endpoint.moved` is recorded only by a session that follows its peer's
+messages, which one this node dialed does only while its `NAT` is `none`, as
+[endpoint updates](../design/protocol-deviations.md#endpoint-updates) gives.
+Such a session records it when it takes a fresh message that comes from another
+peer address or port, or, if the peer opened the session, that reaches this node
+at an address other than the one the session's sends name. Its `packet` is
+`request` or `response`. In a session that names an interface, as it does on
+Linux and for an IPv6 link-local address on macOS, a fresh message arriving on
+another interface records it too, unless it came on a replaced IKE SA kept past
+this end's Delete, or is a request on a replaced IKE SA that kept an answer for
+the peer's resends 2 minutes or more after this end replaced it. Its `endpoint`
+names the peer's address and port, which in these two cases can be the same as
+before. A session whose sends fell back from an address that is gone names no
+address, and its next fresh message not of the 2 kinds that record nothing
+records an `ike.endpoint.moved` wherever it arrives. A session that fell back
+after the kernel refused its address with `EHOSTUNREACH` moves back to it,
 recording an `ike.endpoint.moved`, only at the first fresh message not of those
 2 kinds that comes 1 minute or more after the fallback, and one that fell back
 after any other refusal at its next such message that reaches the address, as

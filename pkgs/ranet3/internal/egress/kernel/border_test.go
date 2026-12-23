@@ -356,6 +356,61 @@ func TestBorderApplyStopsWaitingWhenCanceled(t *testing.T) {
 	}
 }
 
+// A request that waits for its configuration is answered by a pass that read
+// the host back, also where a wake of the routes runs the pass and finds the
+// rules and the sets as the last pass read them, which reads nothing where no
+// request waits. A host whose read then fails has the request answered with
+// the failure.
+func TestBorderApplyIsAnsweredOnlyByAPassThatReadTheHostBack(t *testing.T) {
+	be := &fakeBorder{}
+	cfg := overlay(t, "192.0.2.0/24")
+	f, err := startBorderFilter(cfg, borderRuntime(nil), be)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		be.mu.Lock()
+		be.failRules = false
+		be.mu.Unlock()
+		_ = f.Close()
+	})
+	f.trigger = "routes"
+	reads := len(be.entries())
+	if err := f.reconcile(); err != nil || len(be.entries()) != reads {
+		t.Fatalf("a pass the routes woke with nothing changed and no request waiting answered %v and logged %v, want no read", err, be.entries()[reads:])
+	}
+	answered := make(chan error, 1)
+	go func() { answered <- f.Apply(context.Background(), *cfg) }()
+	for deadline := time.Now().Add(PassWait); ; time.Sleep(passPoll) {
+		f.waitMu.Lock()
+		waits := f.pending != nil
+		f.waitMu.Unlock()
+		if waits {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the request did not come to wait within %v", PassWait)
+		}
+	}
+	be.mu.Lock()
+	be.failRules = true
+	be.mu.Unlock()
+	// the wake of the routes runs ahead of the request's own
+	f.trigger = "routes"
+	passErr := f.reconcile()
+	select {
+	case err = <-answered:
+	case <-time.After(PassWait):
+		t.Fatalf("the pass answered %v and left the request waiting", passErr)
+	}
+	if err == nil || passErr == nil || !slices.Equal(be.entries()[reads:], []string{"rules"}) {
+		t.Fatalf("the request was answered %v by a pass that answered %v and logged %v, want the failure of the one read", err, passErr, be.entries()[reads:])
+	}
+	if f.Stats().Ready {
+		t.Error("the filter reads ready behind a read that failed")
+	}
+}
+
 // waitForPass waits for an antispoof.pass event woken by trigger
 func waitForPass(t *testing.T, bus *events.Bus, trigger string) {
 	t.Helper()
@@ -523,7 +578,7 @@ func TestBorderSetsReadAsNftablesSets(t *testing.T) {
 }
 
 // Each pass derives its sets from the configuration it writes the rules
-// from, the one the last SetConfig handed the filter, nil where overlay is
+// from, the one the last reload handed the filter, nil where overlay is
 // not written
 func TestBorderDerivesTheSetsFromTheConfigurationItRuns(t *testing.T) {
 	var read []*egress.Border
@@ -543,14 +598,14 @@ func TestBorderDerivesTheSetsFromTheConfigurationItRuns(t *testing.T) {
 	next := *overlay(t)
 	next.Antispoof = egress.Antispoof{Interface: map[string]egress.AntispoofInterface{"eth1": {Exempt: prefixes(t, "198.18.1.0/24")}}}
 	next.Own, next.Addresses = []netip.Prefix{netip.MustParsePrefix("198.18.1.0/25")}, []netip.Prefix{netip.MustParsePrefix("198.18.1.200/32")}
-	if err := f.SetConfig(next); err != nil {
+	if err := f.setConfig(&next); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.reconcile(); err != nil {
 		t.Fatal(err)
 	}
 	if len(read) != 2 || read[1] == nil || !reflect.DeepEqual(*read[1], next) {
-		t.Errorf("the pass after SetConfig derived the sets from %+v, want %+v", read, next)
+		t.Errorf("the pass after the reload derived the sets from %+v, want %+v", read, next)
 	}
 }
 
@@ -875,7 +930,7 @@ func TestBorderRefusesWhatWouldNotFilter(t *testing.T) {
 	} {
 		t.Run(one.name, func(t *testing.T) {
 			f := newBorderFilter(overlay(t), borderRuntime(nil), &fakeBorder{})
-			err := f.SetConfig(*one.cfg)
+			err := f.setConfig(one.cfg)
 			if err == nil || !strings.Contains(err.Error(), one.want) {
 				t.Fatalf("refused with %v, want a message containing %q", err, one.want)
 			}
@@ -1367,7 +1422,7 @@ func TestBorderReloadRewritesTheChainInPlace(t *testing.T) {
 	}
 	f.sweep = lateSweep
 	runBorder(t, f)
-	if err := f.SetConfig(*overlay(t, "192.0.2.0/24")); err != nil {
+	if err := f.setConfig(overlay(t, "192.0.2.0/24")); err != nil {
 		t.Fatal(err)
 	}
 	waitForPass(t, bus, "reload")
@@ -2268,7 +2323,7 @@ func TestExemptionNamingADeviceInsideWritesNoRule(t *testing.T) {
 	reloaded := *cfg
 	reloaded.Antispoof.Interface = maps.Clone(cfg.Antispoof.Interface)
 	reloaded.Antispoof.Interface["lo0"] = egress.AntispoofInterface{Exempt: prefixes(t, "192.0.2.112/28", "192.0.2.16/28")}
-	if err := f.SetConfig(reloaded); err != nil || said() != 3 || !strings.Contains(lines.String(), "interface=lo0 prefix=192.0.2.16/28") {
+	if err := f.setConfig(&reloaded); err != nil || said() != 3 || !strings.Contains(lines.String(), "interface=lo0 prefix=192.0.2.16/28") {
 		t.Errorf("a reload bringing in lo0's 192.0.2.16/28 warned %d times in all (%v), want once more:\n%s", said(), err, lines.String())
 	}
 

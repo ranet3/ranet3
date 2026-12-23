@@ -1328,12 +1328,12 @@ func testRequestsDuringThisEndsChainAreAnsweredAsUsual(t *testing.T) {
 func answeredAsUsual(t *testing.T, s *Session, ctx *ikeContext) {
 	t.Helper()
 	header := Header{SPIInitiator: ctx.spiI, SPIResponder: ctx.spiR, ExchangeType: INFORMATIONAL, MessageID: 1}
-	raw, err := s.handleRequest(ctx, &header, nil, nil)
+	raw, err := s.handleRequest(ctx, &header, nil, nil, nil)
 	if err != nil || len(sealedAnswer(t, ctx, raw.whole)) != 0 {
 		t.Errorf("an empty INFORMATIONAL was answered with %v, want an empty answer", err)
 	}
 	header.MessageID = 2
-	raw, err = s.handleRequest(ctx, &header, nil, []RawPayload{{Type: PayloadD, Body: EncodeDelete(Delete{Protocol: ProtoESP, SPIs: [][]byte{binary.BigEndian.AppendUint32(nil, 22)}})}})
+	raw, err = s.handleRequest(ctx, &header, nil, []RawPayload{{Type: PayloadD, Body: EncodeDelete(Delete{Protocol: ProtoESP, SPIs: [][]byte{binary.BigEndian.AppendUint32(nil, 22)}})}}, nil)
 	if err != nil {
 		t.Fatalf("a Delete of the Child SA ended the IKE SA: %v", err)
 	}
@@ -1652,7 +1652,7 @@ func TestInvalidSyntaxForAFollowupEndsTheIKESAWithoutADelete(t *testing.T) {
 func peerDeletes(t testing.TB, s *Session, ctx *ikeContext) {
 	t.Helper()
 	header := Header{SPIInitiator: ctx.spiI, SPIResponder: ctx.spiR, ExchangeType: INFORMATIONAL, MessageID: 1}
-	if _, err := s.handleRequest(ctx, &header, nil, deleteIKEPayloads()); err != nil {
+	if _, err := s.handleRequest(ctx, &header, nil, deleteIKEPayloads(), nil); err != nil {
 		t.Fatalf("the peer's Delete of the IKE SA ended the session: %v", err)
 	}
 }

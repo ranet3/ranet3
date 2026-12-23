@@ -107,6 +107,9 @@ func TestTUNSourcedReloadProtectsNewAnnouncedForwardedSource(t *testing.T) {
 	if err := node.ns.Do(func() error { return node.client.ReloadFrom(node.configPath) }); err != nil {
 		t.Fatalf("reload the new announcement: %v", err)
 	}
+	if late := node.client.Status().Reload; late != nil {
+		t.Fatalf("the reload outlasted its wait for the reconciler's pass: %+v", late)
+	}
 	send()
 	if got := pathToward(uplink, destination); got != 0 {
 		t.Errorf("%d datagrams from the newly announced source were forwarded out of the uplink after reload", got)

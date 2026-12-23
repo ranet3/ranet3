@@ -3,7 +3,11 @@
 
 package main
 
-import "time"
+import (
+	"time"
+
+	"ranet3.com/pkgs/ranet3/control"
+)
 
 const (
 	// defaultConfig is the file the daemon reads when --config names none, the conventional place for a host's own
@@ -14,10 +18,8 @@ const (
 	followFor = 30 * time.Second
 	// waitTimeout is how long debug wait waits by default, as long as a session takes to come up on a slow link
 	waitTimeout = 10 * time.Second
-	// firstPassWait bounds how long a start under fallback = "none" waits for the reconciler's first pass before it dials, long
-	// past a pass that writes the kill switch beside the routes, on linux its chains once beside the rules and on darwin up to
-	// 18 rejects, a route message each, so only a stalled pass dials first
-	firstPassWait = 10 * time.Second
+	// firstPassWait bounds the wait for the first pass before dialing with fallback = "none" or cap.table.sourced
+	firstPassWait = control.PassWait
 	// authPoll is how often the start looks again for a key or trust document it waits for
 	authPoll = 250 * time.Millisecond
 	// completionTimeout bounds a completion that asks the daemon, so a shell does not stall on one that is gone

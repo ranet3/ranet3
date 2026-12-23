@@ -88,6 +88,7 @@ func (c *Client) DebugRules() control.RulesInfo {
 	info.Steered = steeredDefaults(status)
 	if f := c.border.Load(); f != nil {
 		info.Border = borderTable((*f).Debug())
+		info.Border.Toward = towardPrefixes((*f).Capability())
 	} else if on := c.unenforcedOn(); on != "" {
 		info.Border = &control.BorderTable{UnenforcedOn: on}
 	}

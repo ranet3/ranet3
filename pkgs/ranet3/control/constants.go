@@ -9,6 +9,8 @@ import "time"
 // darwin has /var/run alone and linux resolves it to /run, so one path serves both
 const DefaultSocket = "/var/run/ranet3/control.sock"
 
+const PathDebugNAT = PathDebug + "nat"
+
 const (
 	// socketMode lets the daemon's group use the socket as well as its owner
 	// so an operator in the group needs no root, and the unit names that group
@@ -43,6 +45,10 @@ const (
 	VerbTimeout = requestTimeout + writeTimeout + time.Second
 	// RekeyWait lets a slow rekey finish in the background instead of holding the answer for every retransmission.
 	RekeyWait = 5 * time.Second
+	// PassWait bounds the wait for the first pass before dialing. A command's
+	// pass waits share one budget from the time of the request, including
+	// restoration. PassWait must stay below writeTimeout.
+	PassWait = 10 * time.Second
 	// maxStreams is how many streams a daemon holds open at once, leaving the rest of maxConnections to the reads
 	maxStreams = 4
 	// streamBudget is how long one stream write may wait on its reader before the stream is dropped
@@ -93,4 +99,16 @@ const (
 	TraceRateDefault = 1000
 	// TracePayloadMax is the most of its packet a record carries, the largest IPv4 packet and the largest IPv6 one but a jumbogram
 	TracePayloadMax = 65535
+)
+
+const (
+	// ReloadPending means the daemon has not yet recorded a result for the requested cap.table.
+	ReloadPending = "pending"
+	// ReloadRestoring means the daemon refused the reload but has not yet
+	// recorded the result of restoring the previous cap.table.
+	ReloadRestoring = "restoring"
+	// ReloadApplied is a reload the daemon applied once the reconciler had taken its cap.table
+	ReloadApplied = "applied"
+	// ReloadRefused records the final refusal even if restoration failed.
+	ReloadRefused = "refused"
 )

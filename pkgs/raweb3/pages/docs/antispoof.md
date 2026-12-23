@@ -4,7 +4,7 @@
 title: "The antispoof filter"
 description: "Dropping a mesh source that arrives from outside the mesh, carving an interface's own network out of the overlay, exempting what the operator names, and letting into the mesh only what this node owns."
 created: 2026-10-19
-updated: 2026-12-14
+updated: 2026-12-21
 order: 55
 ---
 
@@ -462,13 +462,18 @@ follow, whether a pass fails, a write lands late or the kernel refuses a route:
 A reload that takes addresses out of the overlay wakes the reconciler, and the
 source then hands a hold in place of each route it holds back. The sets keep an
 address the reload takes out of the overlay as the old overlay had it until the
-reload's first pass that writes them and reads them back. While the filter's
-passes fail, the routes to the LANs learned inside a `none` class since its last
-good pass wait, and the filter reads not ready. Every other route, every removal
-and every route of a node with no `none` class reach the kernel as before. A
-route the kernel makes itself lies outside both orders: the connected route of
-an address `cap.table` assigns under a shorter length than its own. The load
-refuses such an address in the cases
+reload's first pass that writes them and reads them back. Under `cap.table` that
+pass comes before the reconciler is handed the new overlay, and an address the
+reload brings into the overlay counts as inside it only after the hand-over:
+after the reconciler's confirmation where it owes the table an answer, and after
+the hand-over alone where it owes none, as
+[reloading](reloading.md#an-overlay-that-moves-under-captable) describes. While
+the filter's passes fail, the routes to the LANs learned inside a `none` class
+since its last good pass wait, and the filter reads not ready. Every other
+route, every removal and every route of a node with no `none` class reach the
+kernel as before. A route the kernel makes itself lies outside both orders: the
+connected route of an address `cap.table` assigns under a shorter length than
+its own. The load refuses such an address in the cases
 [`cap.table`](configuration-reference.md#captable) lists, so `none4` and `none6`
 hold no address outside the overlay that such a route covers. An address that an
 earlier instance left on a tun the operator created, such as one left by an
@@ -668,14 +673,16 @@ The lifetime of its chains and sets:
   `antispoof filter is leaving the chains it found`. A first pass that fails
   ends the start the same way, and one whose read fails leaves whatever is there
   and logs nothing beyond the start's refusal.
-- The stop a failed tun causes leaves them, as
-  [the kill switch's](routing.md#the-kill-switch-on-linux) stop leaves its
+- The stop a failed tun or
+  [an unread request](reloading.md#prepublication-failures) causes leaves them,
+  as [the kill switch's](routing.md#the-kill-switch-on-linux) stop leaves its
   chains, and logs
-  `antispoof filter is leaving its chains after the mesh failed`. `antispoof`
-  keeps dropping forged sources while the supervisor starts the daemon again,
-  `entry` passes every packet at its first line with the tun gone, and the next
-  start takes them over as above. While RANet3 stays down, the operator removes
-  the chains, and with them their drops, by
+  `antispoof filter is leaving its chains after the mesh failed`. After a failed
+  tun `antispoof` keeps dropping forged sources while the supervisor starts the
+  daemon again. After an unread request the host may hold other rules than the
+  file asks for. `entry` passes every packet at its first line with the tun
+  gone, and the next start takes them over as above. While RANet3 stays down,
+  the operator removes the chains, and with them their drops, by
   `nft delete chain inet ranet3 antispoof` and
   `nft delete chain inet ranet3 entry`, which leave the 6 sets for the next
   start to take over, or everything of the filter's, the kill switch's and the
@@ -750,13 +757,15 @@ The anchor's and the reference's lifetime:
   also where its readback fails, then gives the reference back and empties the
   record, which stops pf where no other program holds a reference. Each pfctl
   run is ended after 10 seconds, and a stop where every run hangs makes up to 6,
-  so it can outlast the 20 seconds launchd gives a stopping daemon under
+  so it can outlast the 30 seconds launchd gives a stopping daemon under
   [the nix-darwin module](service.md#nix-darwin) before it kills it, which
   leaves the anchor and the reference as a crash does, below.
-- The stop a failed tun causes leaves the anchor, the reference and its record,
-  and logs `antispoof filter is leaving its chains after the mesh failed`. pf
-  keeps the anchor's rules while the supervisor starts the daemon again, and the
-  next start takes both over, or gives both back where it has no `overlay`.
+- The stop a failed tun or
+  [an unread request](reloading.md#prepublication-failures) causes leaves the
+  anchor, the reference and its record, and logs
+  `antispoof filter is leaving its chains after the mesh failed`. pf keeps the
+  anchor's rules while the supervisor starts the daemon again, and the next
+  start takes both over, or gives both back where it has no `overlay`.
 - After a crash the anchor and the reference stay, and keep dropping forged
   sources. Its drops spare a utun that went with the process, so an overlay
   source on a utun another program opens under that unit passes until the next
@@ -937,7 +946,19 @@ carved sets from what the filter was handed, not the file the reload stores
 after, with the mesh's table and the host's links as they are then. A reload
 that moves only those ranges or addresses hands them on too. With `cap.table`,
 the reconciler's pass moves the policy rules and holds it derives from the
-overlay too, as [routing](routing.md#policy-rules-on-linux) lists them.
+overlay too, as [routing](routing.md#policy-rules-on-linux) lists them. A moved
+overlay then reaches the filter in 2 requests, where no earlier reload left the
+reconciler's table
+[apart from the served file](reloading.md#an-overlay-that-moves-under-captable).
+The first comes before the reconciler is handed the table and holds the none
+sets inside both overlays. The second lets go of the old overlay, behind the
+reconciler's confirmation where it owes the table an answer and behind the
+hand-over alone where it owes none. A table the reconciler could not put back,
+refused on the way back or has yet to answer for leaves the filter on both. From
+then on, and after a way back with the overlay unmoved that failed at the table
+or at the filter or went unanswered, the filter lets go of an overlay only
+behind a table the reconciler confirmed, as
+[reloading](reloading.md#an-overlay-that-moves-under-captable) describes.
 Reordering a list is no change.
 
 ## Watching it
@@ -950,7 +971,11 @@ A node with no `overlay` prints the table, chain `entry` and its drops alone,
 and a Mac prints no drops entering the mesh, since its anchor holds no entry
 chain. A filter whose chains are not read back reads `not installed`, with the
 reason, also where they are there and hold another writer's rule or sit in a
-dormant table.
+dormant table. While the filter is asked to hold its none sets inside another
+overlay beside its own, `status` adds the note
+`Antispoof: the filter was last asked to hold its none sets inside 2 overlays`
+and `ranet3 debug rules` a line for each, as
+[reloading](reloading.md#an-overlay-that-moves-under-captable) gives.
 
 `ranet3 debug rules` reads its chains' rules now, through a socket of its own,
 so an operator who sends a test packet reads the counters of that moment rather
@@ -1010,7 +1035,7 @@ anchor, its spelling past 63 bytes.
 | `antispoof no longer sees another router announce this node's range`                                                                                                                                                                                                          | info  | that conflict went, with `exemption`, `interface` and `prefix`                                                                                                                                            |
 | `antispoof leaves out an exemption naming a device inside the mesh, where no overlay or carved drop applies`                                                                                                                                                                  | warn  | the start or a reload brought in an exemption under the exact name of the mesh tun or the loopback link, which writes no rule, with `interface` and `prefix`                                              |
 | `antispoof filter withdrawn`                                                                                                                                                                                                                                                  | info  | its chains and sets are removed at shutdown, or by a start that ended in its build after making them                                                                                                      |
-| `antispoof filter is leaving its chains after the mesh failed`                                                                                                                                                                                                                | warn  | the stop a failed tun causes left its chains, with `where`                                                                                                                                                |
+| `antispoof filter is leaving its chains after the mesh failed`                                                                                                                                                                                                                | warn  | the stop a failed tun or an unread request causes left its chains, with `where`                                                                                                                           |
 | `antispoof filter is leaving the chains it found`                                                                                                                                                                                                                             | info  | a start that ended before its build completed left the chains its first pass's read found, with `where`. A read that failed logs only the start's refusal                                                 |
 | `nf_tables notification read failed, reconnecting`                                                                                                                                                                                                                            | warn  | a read of the filter's notification socket failed, with `table`, `chains` and `err`, and the monitor subscribes again, whose rejoin wakes a pass that reads what another writer changed meanwhile         |
 | `nf_tables notification subscription failed, retrying`                                                                                                                                                                                                                        | warn  | the monitor's subscription after a read error failed, with `table`, `chains` and `err`, and it tries again after twice the last wait, 5 seconds at most                                                   |
@@ -1023,8 +1048,8 @@ anchor, its spelling past 63 bytes.
 | `antispoof filter gave back the pf anchor and reference an earlier run left, since overlay is not written`                                                                                                                                                                    | info  | on macOS, a start without `overlay` found the record naming a reference pf still listed under its pid, emptied the anchor and gave it back, with `where`. One pfctl refused fails the start, naming it    |
 
 A stop of a filter that is ready, the one a failed tun causes among them, logs
-`antispoof filter not ready` at info. A stop of a filter that is not ready logs
-no such line.
+`antispoof filter not ready` at info. A stop of a filter that is not ready, as
+it often is after an unread request, logs no such line.
 
 A pass that rewrote its chains or a set, or failed, records an `antispoof.pass`
 event with `trigger`, `took`, `installed`, `wrote` and, on failure, `err`. A

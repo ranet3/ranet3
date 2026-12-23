@@ -976,7 +976,7 @@ func testExchangeStartsItsBackoffOverWhenItCutsTheRequestAgain(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = sendRecvWithin(mux, &transmission{datagrams: [][]byte{request}}, 2, requestTimeout, resend, nil, nil)
+		_, _, _ = sendRecvWithin(mux, &transmission{datagrams: [][]byte{request}}, 2, requestTimeout, resend, nil, nil)
 	}()
 	var sends []time.Time
 	for len(sends) < 3 {
@@ -1015,7 +1015,7 @@ func TestSplitAgainStartsNoRequestOverPastTheBusyBound(t *testing.T) {
 			}
 			return true, sendEach(mux.SendIKE, req.datagrams)
 		}
-		if _, err := sendRecvWithin(mux, &transmission{datagrams: [][]byte{request}}, maxRetransmits, unansweredRetransmit, resend, nil, nil); err == nil || sends != maxRetransmitsWhileBusy {
+		if _, _, err := sendRecvWithin(mux, &transmission{datagrams: [][]byte{request}}, maxRetransmits, unansweredRetransmit, resend, nil, nil); err == nil || sends != maxRetransmitsWhileBusy {
 			t.Errorf("an exchange whose every send cut the request again sent it %d times and ended with %v, want %d sends and a failure", sends, err, maxRetransmitsWhileBusy)
 		}
 	}))
@@ -1391,6 +1391,21 @@ func TestProbesCountNoSendTowardTheStepToTheFloor(t *testing.T) {
 			wantFits(t, pending.datagrams, floorRoom)
 		}))
 	}
+}
+
+func TestFloorRequestThatDoesNotFitTheFloorIsReadiedForThePath(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		s, _ := fragmentingSession(t, &recorder{})
+		s.pathMTU = pathMTUOf(1500)
+		_, key := modelKEM(t, ML_KEM_768)
+		pending, err := s.startRequest(&localRequest{exchange: IKE_FOLLOWUP_KE, inner: []RawPayload{{Type: PayloadKE, Body: EncodeKE(ML_KEM_768, key)}, linkPayload([]byte("link1"))}, floor: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pending.message.whole) <= floorRoom || pending.total != 0 || pending.threshold != 1500 {
+			t.Errorf("the request of %d octets went in %d fragments under %d, want it whole under 1500 and larger than the floor's room of %d", len(pending.message.whole), pending.total, pending.threshold, floorRoom)
+		}
+	})(t)
 }
 
 // a request sent stepDownSends times under a path MTU above its family's floor goes under the floor at its next send, and an answer resent as often goes under the path's threshold still

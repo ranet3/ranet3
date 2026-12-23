@@ -308,6 +308,26 @@ type Status struct {
 	Disabled []Subsystem `json:"disabled,omitempty"`
 	// Down is present while somebody has taken this node off the mesh
 	Down *Down `json:"down,omitempty"`
+	// Reload is the reload the daemon keeps a record of past its answer, absent where it keeps none. The next reload ends
+	// it as it starts, unless a reload has left the reconciler's table or the antispoof filter apart from the file the
+	// node serves. It then stays until the reconciler confirms a later reload's table, or within that reload's wait the
+	// previous table it hands back, and the filter's request behind that table, where it needs one, has read back, or
+	// until a later reload records a state of its own in its place.
+	Reload *ReloadStatus `json:"reload,omitempty"`
+}
+
+// ReloadStatus reports the last state the daemon recorded for a reload it keeps a record of.
+type ReloadStatus struct {
+	// Path is the configuration file the reload read
+	Path string `json:"path"`
+	// Since is when the reload was requested.
+	Since time.Time `json:"since"`
+	// State is one of the Reload words
+	State string `json:"state"`
+	// At is when the reload ended. It is absent for pending and restoring.
+	At time.Time `json:"at,omitzero"`
+	// Error is why the reload was refused
+	Error string `json:"error,omitempty"`
 }
 
 // Down is a node off the mesh, since when its flag says and for how long
@@ -814,13 +834,18 @@ type BorderStatus struct {
 	// its drop of an IPv4-mapped source where it holds one
 	Inside  []string       `json:"inside"`
 	Overlay []netip.Prefix `json:"overlay"`
+	// Toward lists the additional overlays the filter was asked to keep
+	// its none sets inside. The request can precede the
+	// pass that checks it. Readiness can change before the pass publishes
+	// its statistics. A pass can fail before reading the host.
+	Toward [][]netip.Prefix `json:"toward,omitempty"`
 	// Carved is each carve-out the antispoof chain accepts from its own link
 	Carved []BorderCarveOut `json:"carved,omitempty"`
-	// Ready is whether the last pass read the filter back as written, and
-	// Unready why it did not
+	// Ready reports whether the filter verified its rules and sets.
+	// Unready gives the reason when verification failed.
 	Ready   bool   `json:"ready"`
 	Unready string `json:"unready,omitempty"`
-	// PassAt is zero until the first pass has run
+	// PassAt dates the last published pass statistics, zero until then
 	PassAt    time.Time   `json:"pass_at,omitzero"`
 	Installed int         `json:"installed"`
 	Dropped   BorderDrops `json:"dropped"`
@@ -1077,6 +1102,32 @@ type Session struct {
 	Idle Duration `json:"idle"`
 	// InvalidSPIReports counts the INVALID_SPI notifies the session sent its peer about ESP on an SPI this node does not hold
 	InvalidSPIReports uint64 `json:"invalid_spi_reports"`
+	// NAT says whether this node is behind a NAT. At the handshake or on an accepted observation, a match means none, a mismatch means behind and no comparison means unknown.
+	// A network change or an accepted observation without a local address resets NAT to unknown.
+	NAT string `json:"nat"`
+	// Announced requires bilateral advertisement in IKE_AUTH and negotiated fragmentation.
+	Announced bool `json:"announced"`
+	// Seen is the last observation the session accepted from the peer, absent until the first
+	Seen *SeenAddress `json:"seen,omitempty"`
+	// Question describes this call alone and is absent outside debug nat.
+	Question *SeenQuestion `json:"question,omitempty"`
+}
+
+type SeenQuestion struct {
+	// Asked means the session started a question, even if its first send failed.
+	Asked bool `json:"asked"`
+	// NotAsked gives the reason code from development/debug.md when Asked is false
+	NotAsked string `json:"not_asked,omitempty"`
+}
+
+// SeenAddress is an accepted observation of the source address and port the peer saw on the question
+type SeenAddress struct {
+	// Address is the address and port the peer saw the question come from
+	Address netip.AddrPort `json:"address"`
+	// Local is the address and port the answer reached on this node, absent if the transport did not report them
+	Local netip.AddrPort `json:"local,omitzero"`
+	// Ago measures the time from receipt of the answer to this read.
+	Ago Duration `json:"ago"`
 }
 
 // Peer is one node this one dials, with its dialer's state. A responder-only

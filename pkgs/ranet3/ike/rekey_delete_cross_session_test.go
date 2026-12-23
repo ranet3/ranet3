@@ -42,7 +42,7 @@ func testDeleteWithForeignSessionSPIClosesOnlyItsOwnChildSA(t *testing.T) {
 
 	response, err := s.handleRequest(old, &Header{ExchangeType: INFORMATIONAL}, nil, []RawPayload{
 		{Type: PayloadD, Body: EncodeDelete(Delete{Protocol: ProtoESP, SPIs: [][]byte{binary.BigEndian.AppendUint32(nil, foreignSPI)}})},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

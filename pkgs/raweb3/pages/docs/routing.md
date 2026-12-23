@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-15
+updated: 2026-12-22
 order: 45
 ---
 
@@ -768,15 +768,16 @@ leaves straight to its own destination. Connected `kernel` routes and on-link
 routes installed by router advertisements still count for host output when
 present. Router-advertisement routes naming a router select gatewayed delivery,
 which the filter refuses for protected packets. A throw continues to the sourced
-policy. The status answer names the actual winning prefix and numeric protocol,
-including a more specific route within D. A held child remains held even when
-another part of its source and destination pair has a peer.
+policy. Where status names a route of main, it gives the winning prefix and
+numeric protocol from the listing, including a more specific route within D. A
+held child remains held even when another part of its source and destination
+pair has a peer.
 
 The keyed mirror preserves each original destination prefix and selects the
 longest destination before the longest source, as RFC 9079 requires. Wildcard
 sources become two fixed nonzero source roots. Other source prefixes stay whole.
 This avoids Linux's plain-sibling miss without deriving expansion from link
-state or foreign routes. Replacements withdraw positive pair admission, anchor
+state or foreign routes. Replacements withdraw or guard each pair lookup, anchor
 each old sourced destination, remove all source siblings, then remove the
 anchors before installing and checking the replacement. An entry in the sourced
 table is the daemon's only where the mirror could have written exactly that
@@ -784,36 +785,72 @@ entry, at a nondefault destination meeting one the key names, or one an earlier
 key named until its entries are retired. Startup and reload refuse any other
 route there, and no withdrawal deletes it.
 
-Nondefault sourced IPv6 entries never enter the ordinary mesh table, whether the
-key is on or off. Unsupported forwarded sources and unmarked tun ingress keep
-ordinary Form N route selection without a copied D/S route. The filter checks a
-packet arriving on the tun only when it belongs to a protected pair, a reply
-from D to a supported source among them, so unprotected tun ingress keeps its
-ordinary outcome. Default-counting entries keep their existing admission policy,
-which at `::/0` [leaves one out](#a-source-holding-the-unspecified-address)
-whose source holds the unspecified address but not every address of the tun.
+The ordinary mesh table omits nondefault IPv6 entries with a source longer than
+`::/0`, key on or off. Outside protection left from an earlier pass, unsupported
+forwarded sources and tun ingress with mark 0 at 5399 keep ordinary Form N route
+selection without a copied D/S route. The filter checks a packet arriving on the
+tun only for a protected pair, a reply from D to a supported source among them,
+so unprotected tun ingress keeps its ordinary outcome. Default-counting entries
+keep their existing admission policy, which at `::/0`
+[leaves one out](#a-source-holding-the-unspecified-address) whose source holds
+the unspecified address but not every address of the tun.
 
 An explicit source `::/0` and an absent source share the kernel's wildcard
-source selector. If both entries produce a route at one destination, the
-explicit source wins and only one route is emitted. Its hold cannot be bypassed
-by an unsourced peer. Entries excluded by table policy do not participate in
-this collision.
+source selector. The ordinary table and the mirror each select at most one
+eligible wildcard per destination. If both qualify, `::/0` wins, so an unsourced
+peer cannot bypass its hold. The mirror then expands the wildcard into two `/1`
+roots. At either root an entry for the same destination with that `/1` as its
+original source wins.
+
+Before adding the lookups of main at 5401 the reconciler installs the refusals
+at 5404 and reads the IPv6 filter back as written. If it cannot list main's
+routes for D there or when retiring old rules, it tries to remove the forwarded
+lookups at 5401 and reports the error. To add a peer lookup at 5403 it needs the
+down set gone, the IPv6 rule at 5410 in place and the tun up. It checks for
+foreign occupants, reads back the jump at 5399 to 5410 for tun ingress with mark
+0, then checks the whole mirror. It admits a pair only where a nondefault peer
+route overlaps D and takes all or part of the supported source.
 
 The read-back answer distinguishes `tunnel`, `main`, `refused`, `pending` and
-`unknown`. `pending` means a requested refusal has not read back and an older
-route may still answer, not confirmed carriage. Positive admission requires real
-kernel lookups across every source and destination decision region, from
-loopback and every up non-tun ingress. The lookups must select the keyed table
-and a live tun hop, the intended main exception, or refusal. Missing refusal,
-unreadable state or foreign occupancy withdraws or guards complete positive
-pairs, and reports `failing` with unknown answers. If rules cannot be read,
-exact pair guards use the recorded owned admissions, including writes awaiting
-readback. A tunnel answer describes kernel selection, not gateway or translator
-health. Native delivery checks exercise forward and return traffic separately.
-The initial admission refuses more than 16 named destinations or 16
-destination/source pairs before a kernel write, at startup, enable or reload. A
-later new source over that limit leaves earlier eligible pairs in place and
-reports `limited` without admitting the new peer. The destination and pair
+`unknown`. With the filter `held`, protection means a refusal at 5404 or a guard
+at 5402 read back. The lookup at 5401 can answer first without either. A guard
+refuses the pair ahead of 5403. A `tunnel` answer requires both a peer in the
+mesh and a route in the mirror that neither holds nor throws. A requested hold
+missing from the mirror can leave the answer `pending`, where an older route may
+still answer.
+
+To check admission the reconciler divides D and each supported source at the
+finer prefixes of rules ahead of 5401, main routes, the mirror and the routes it
+wants. It samples each resulting pair of sections with a matching 5403 and an
+answer other than `unknown`, from loopback and each other up interface but the
+tun. It asks no such lookup for the separate host answer.
+
+For `tunnel` the lookup must give unicast in the keyed table, with at least one
+hop and every hop live on the tun. For `main` it must give the expected prefix
+in main with no hop naming a router. For `refused` the check takes
+`ENETUNREACH`, `EHOSTUNREACH`, `EACCES` or `EINVAL`, an `unreachable`,
+`prohibit` or `blackhole` route, or the expected prefix in main with one or more
+hops, each naming a router. No lookup confirms `pending`. The probes do not
+check the protocol number, packet delivery in either direction or the health of
+a gateway or translator.
+
+A failed or incomplete batch or a disagreement fails the check. On that error, a
+failed read of the rules, mirror, main or ingress list, or a foreign route in
+the mirror, the reconciler tries to withdraw or guard the peer lookups. If the
+rules cannot be read, it tries exact guards for the admissions it recorded,
+including writes awaiting readback. A guard can fail too.
+
+Where an earlier rule might answer, even because its table could not be read, a
+`main` or `tunnel` answer can become `unknown`. A missing refusal with no guard
+or main answer also leaves `unknown`. An unknown answer makes the state
+`failing`. That alone returns no error from the check and disarms no pair.
+
+The reconciler enforces the [limits](design/limits.md#kernel-routes) on named
+destinations and destination/source pairs before writing sourced policy at
+startup, enable or reload. If a new source later puts the pass over the pair
+limit, no missing 5403 goes in. An eligible 5403 can stay armed only if the pass
+is unstaged, the down set is gone, the tun is up and the verified mirror has not
+changed. The pass can then report the state `limited`. The destination and pair
 limits do not bound installed main-route exceptions. A restart with that source
 already up can refuse admission again. `status --long` reports N named
 destinations, S supported source networks, P=N*S, the observed rule count R,
@@ -822,45 +859,201 @@ protection and each distinct answer. JSON keeps the numeric last stored
 current then: `status --long` prints `R unknown` and the error. The
 `kernel.sourced` event reports committed answer changes, not each packet.
 
-The IPv6 filter is installed and read back before positive sourced admission. A
-forwarded packet of a protected pair, either way, and the host's own packet to D
-that does not carry the underlay's mark 0x72, go to one check at packet time.
+A forwarded packet of a protected pair, either way, and the host's own packet to
+D that does not carry the underlay's mark 0x72, go to one check at packet time.
 The check passes a packet leaving by the tun or loopback, or by a route whose
 next hop is the packet's own destination, which only a route without a router
 gives. It drops every other packet, one whose route or output device cannot be
-read among them, and counts the drops. A route read never adds a delivery: a
-default that moves to a link changes nothing until a packet takes it, and then
-that packet is refused, including after an installed main route withdraws. The
-filter remains across failed passes and restores, and leaves only after sourced
-policy is fully disarmed. A destination or source a reload removes keeps its
-lines until its refusal and guard rules read back gone. A failed installation or
-readback does not admit 5401 or 5399. Under `fallback = "none"` a sourced start
-dials only past a first pass that read
+read among them, and counts the drops. A route read never adds a delivery. Even
+after an installed main route withdraws, the drop still takes a protected packet
+leaving through a router outside the tun and loopback.
+
+The filter starts with the named destinations and supported sources. It adds the
+destinations and sources of the refusals and guards that still read back as the
+reconciler's. It checks every combination both ways for forwarded packets. A
+retained destination pairs with a newly supported source, and a retained source
+with a new D. A guard keeps the host refusal for D and the refusal for its pair
+where they stand, and keeps the filter lines even where neither stands. If the
+filter cannot be installed or read back at the start of the pass, the pass adds
+no 5401 or 5399. Earlier rules can remain.
+
+Under `fallback = "none"` a sourced start dials only past a first pass that read
 [the kill switch](#the-kill-switch-on-linux) back as written, as the switch's
 lifetime gives. A stopped daemon or reboot before startup does not install a new
 filter. External boot or link isolation is an operator option, not a daemon
-guarantee. A clean stop or `down` leaves read-back held protection, while
-explicit disable and key removal withdraw it. A failing withdrawal remains
-visible as an unverified status instead of claiming that protection ended. This
-policy applies only to the named D and the supported sources, not to arbitrary
-destinations or non-Linux hosts.
+guarantee. This policy applies only to the named D and protected pairs on Linux,
+including the protection still standing from an earlier pass.
 
-Routed protected delivery is refused. A main route inside D, or a route to a
-sub-LAN inside a supported source, that names a router meets the check's drop
-for forwarded packets and host output alike, and no route read or configuration
-grants it. This stays until the coordinated managed control-plane design, or
-until a real supported deployment regresses and needs a minimal local remedy.
-`status --long` shows each such answer as
+A clean shutdown or a `ranet3 down` that takes the node off the mesh asks to
+withdraw peer admission and keep the standing rules at 5401 and 5404 and the
+filter unless the reconciler was explicitly disabled. Keeping them does not by
+itself verify protection. A stopped pass with a key checks the sourced state
+after a successful withdrawal. It can report `withdrawn` with protection still
+in place. The check runs even after an explicit disable clears the filter. A
+withdrawal that fails can leave the last answers out of date.
+
+With no key in force, withdrawal first tries any cleanup still due for a refused
+first key. With a key, it checks for an ambiguous lookalike of 5399. It tries to
+withdraw the pair lookups at 5403, then the jump at 5399, then the mirror,
+before the ordinary rules go.
+
+For an ambiguous 5403 it first adds and reads back a guard at 5402 and leaves
+any lookup a delete could not safely reach. A lookalike alone can still call for
+a guard where the key names the destination, or the previous key names it during
+a reload. Withdrawal takes the guard out only if neither the lookup nor a
+lookalike stands, both before and after it rereads the ordinary and sourced
+rules. It asks no route lookup for this. A running pass makes the same checks
+for a lookalike but can release a guard over an admitted lookup.
+
+A guard keeps any matching refusal and the pair's filter lines. It keeps the
+lines even if the refused table's pass wrote no refusal. A guard left by a
+running pass can still keep them after `ranet3 down`.
+
+Withdrawal stops before the ordinary rules if cleanup fails, 5399 is ambiguous
+or a delete at 5403 fails. A guarded lookalike at 5403 or a failed mirror delete
+can leave an error and still let ordinary withdrawal go on. An explicit disable
+clears the standing rules and filter only after the rest succeeds. Any IPv6 rule
+at 5402 under the reconciler's protocol blocks that clear, including a guard
+left after withdrawal. The lookups of main go before the refusals and the filter
+goes last.
+
+The reconciler checks each offer. A queued table can be superseded or refused
+before adoption. The queue is internal to the kernel reconciler. The daemon
+serializes reloads. See [A pending reload](reloading.md#a-pending-reload) for
+which offers need an answer and when the daemon refuses another `ranet3 reload`.
+
+For a queued table that needs an answer, the reconciler checks again against the
+table now in force before saving kernel state or checking occupancy. Another
+change may have put a key in force. If both tables now have keys with different
+normalized sourced IDs, the reconciler refuses the change and asks for a
+restart. It makes no writes, runs no judging pass and leaves the current table
+and its published answers intact.
+
+A removal can succeed or a first key can fail while an offer waits in the kernel
+queue. If the reconciler still owes an answer but neither table has a sourced
+key at adoption, it takes no new sourced snapshot and runs no judging pass. It
+still owes any cleanup or verification left by an earlier refusal. If adoption
+fails or the caller withdraws the offer before confirmation, the previous table
+stays in force. Otherwise the reconciler puts the new table in force before
+answering. Success confirms adoption alone and says nothing about installation.
+
+For a change with a key in either the current or the proposed table, the
+reconciler saves the tun addresses and which it owns, ordinary routes and rules,
+the mirror and the sourced rules. A failed read or a foreign route in the mirror
+refuses the change before adoption. A new or retained key must also pass the
+occupancy check. For removal it first checks for unread selectors on IPv6 rules
+of its protocol at the sourced priorities. If that fails the old table stays in
+force. Removal repeats the check, withdraws admission, checks again and clears
+the standing rules and filter, with readback before adoption.
+
+An error removing the key calls for restoration. After adoption the reconciler
+judges a keyed change in one pass, a withdrawal while stopped. If the pass fails
+or the caller withdraws the change before confirmation, the reconciler first
+tries to disarm any peers the pass armed, even if the pass succeeded. It
+discards any tentative sourced status from that pass.
+
+If the change introduced the first key, the reconciler tries to remove it and
+remembers any cleanup still due under that key. It then selects the previous
+table and tries to put its policy back, even if removal failed. Selecting a
+table does not establish that its protection stands.
+
+While running, the reconciler applies the previous table again. Even if that
+pass fails, it compares what it reads back with what it saved, including address
+ownership. It counts every copy of each entry regardless of order. It leaves out
+only mode 2's ordinary [route from `::/128`](#a-send-with-no-source-in-mode-2),
+which can wait for the next pass.
+
+If the reconciler is stopped when it judges a table or puts one back, it
+withdraws under that table, even if the stop came during the failed pass. After
+`ranet3 down` it first tries to restore the key's refusals, filter and main
+lookups. It withdraws even if that fails and retires obsolete rules and filter
+lines only if both steps succeed. With no key or after explicit disable it skips
+both restoration of that protection and retirement. A guard can defer retirement
+without error if it keeps an obsolete refusal or names a destination or source
+outside the current sets.
+
+When putting a table back while stopped, the reconciler starts observation only
+if withdrawal and any required protection and retirement succeed. It first
+checks the tun addresses against any earlier unverified snapshot. It then reads
+the sourced state unless that check failed or the restored table has no key.
+Even if observation failed or could not start, the reconciler next checks the
+tun addresses against the snapshot for the current reload.
+
+While stopped and on later passes, the reconciler compares only the tun
+addresses with saved state, even without a key. It looks for addresses the tun
+gained that the table does not assign, excluding IPv6 link-local unicast
+addresses. An unreadable listing or any such address fails the check. The error
+names the first such address the reconciler finds.
+
+After readback, if restoration itself failed without naming such an address, the
+reconciler checks any earlier unverified snapshot for one. It makes this extra
+check whether running or stopped, even if the failure prevented the usual check.
+
+If restoration fails or readback fails or differs, the answer says the state
+`could not be restored` and the sourced state reads `failing`. This includes
+failure to remove a key the reload added. The reconciler logs
+`kernel could not put back the cap.table before a refused reload` at `warn` with
+the answer as `err`, even if the caller has left or shutdown ends a pending
+reload without reading the answer.
+
+On that failure the reconciler tries to disarm the peers of the key in force. It
+keeps the first unverified snapshot and its failure, even if the previous table
+had no key. The failure lasts until a pass succeeds with no such address left or
+the daemon restarts. If the address check before admission fails, a running pass
+arms no pair and releases no guard but can still retire old refusals. A proposed
+table assigning the address can arm peers during its pass. Only confirmation
+lets that table clear the earlier failure.
+
+If a running pass to put a table back fails, the next pass tries again. Later
+stopped passes retry failed protection, withdrawal or retirement and any
+retirement a guard deferred. If shutdown comes first, the final withdrawal tries
+to put back any protection still due before withdrawing.
+
+See [A pending reload](reloading.md#a-pending-reload) for what can still be
+outstanding when a wait ends and [kernel routes](design/limits.md#kernel-routes)
+for what can prevent withdrawal.
+
+If `reborder` or the tun MTU change fails after the reconciler accepted a table,
+the daemon offers the previous table once as a new change, even during shutdown.
+After confirmed key removal this is a request to add the key. Only confirmation
+puts the key back in force. If the reconciler refuses, the table still has no
+key. The reload refusal includes that failure if the daemon receives it.
+
+Once the reconciler itself begins its last withdrawal it accepts no new table.
+It refuses a queued change awaiting judgment and puts the previous table back
+for one taken but left without a pass. If taking it removed the key, it tries to
+stand the old protection again unless explicitly disabled. It retries any work
+still due on withdrawal. An error in the final withdrawal is logged and fails
+shutdown. No pass follows to verify the result.
+
+See [A pending reload](reloading.md#a-pending-reload) for when a start by
+`ranet3 up` or `ranet3 enable reconciler` can be withdrawn or committed and
+[Taking a node off the mesh](control-socket.md#taking-a-node-off-the-mesh) for
+the down flag and disabled subsystems.
+
+Routed protected delivery is refused. Off the tun and loopback a router as next
+hop meets the drop for a forwarded packet of a protected pair, a reply to a
+sub-LAN inside a supported source among them, and for host output to D without
+the underlay's mark. No route read or configuration grants it. This stays until
+the coordinated managed control-plane design, or until a real supported
+deployment regresses and needs a minimal local remedy. For a protected pair with
+such a route to D, `status --long` can show
 `Sourced: D from S refused, protection true, main P protocol N`, where P is
 main's winning route through the router, and the line
 `Sourced: forward refusal held, L lines, N packets refused` counts the packets
 the check dropped. JSON carries them as a `sourced.answers` entry of kind
-`refused` with `main_prefix`, and as `sourced.filter`. A filter read that fails
-or finds the check absent reports `failing` with unknown answers. Another
-writer's change that wakes the filter, as
-[the nftables table](coexistence.md#the-nftables-table) gives, starts a pass,
-which writes the filter again where it does not read back as written. Until that
-pass ends the status reads what the pass before the change read.
+`refused` with `main_prefix`, and as `sourced.filter`. Where the filter does not
+read back `held`, the observation reports `failing` with every answer `unknown`.
+It sets protection to `false` on every answer. Here `false` does not mean that
+the refusal and guard were absent.
+
+Another writer's change can wake the reconciler for a pass, as
+[the nftables table](coexistence.md#the-nftables-table) gives. A pass that
+stands or retires sourced protection tries to rewrite a filter it reads as
+changed. An ordinary stopped pass can observe the change without repairing it.
+The status gives the last published answers. A proposed table's answers wait for
+confirmation. Where the previous table goes back, the reconciler discards the
+proposed table's answers.
 
 Direct delivery trusts the router advertisements of the link a packet leaves by:
 an advertisement can install an on-link route, on that link or another, that the
@@ -900,7 +1093,9 @@ mesh routes D to this node only for packets from S, so a reply to D from outside
 S would never come back through the mesh. With no `overlay`, no 5110 rule is
 installed. While a node is down the rules at 32764 and 32765 of
 [the overlay while a node is down](#the-overlay-while-a-node-is-down) stand in
-place of these, unless `ranet3 disable reconciler` stopped the reconciler.
+place of these ordinary rules after a successful withdrawal, unless
+`ranet3 disable reconciler` stopped the reconciler.
+[Sourced routing](#sourced-routing-on-linux) gives what stands beside them.
 
 #### Exit mode on Linux
 
@@ -1119,8 +1314,11 @@ without an earlier exception meet the counted drop. The separate
   and `from6` the source prefixes 5430 names, and `tcpports` and `udpports` the
   ranges `inbound` lists. The rules and sets come from one derivation each pass.
 
-The table carries no owner flag, so the kernel does not delete the chains with
-the process that wrote them:
+On Linux the table carries no owner flag, so the kernel does not delete the
+chains with the process that wrote them. The withdrawals below describe the
+ordinary rules and the kill switch. [Sourced routing](#sourced-routing-on-linux)
+can keep its own rules and filter, and a failure there can stop a withdrawal
+before it reaches the switch.
 
 - They are written by the reconciler's first pass, which the start waits up to
   10 s for before it dials a session, and again by each pass whose inputs moved,
@@ -1128,7 +1326,7 @@ the process that wrote them:
   addresses is logged as `kernel reconcile failed, retrying`. Without a sourced
   key it starts without the chains until a retry writes them. With a sourced
   key, even a pass that fails before ordinary route writes repairs the switch
-  independently, reports the sourced failure and disarms positive admission.
+  independently and reports the failure. It tries to disarm the pair lookups.
   With a sourced key the start dials only past a first pass that failed nothing
   and read the chains back as written, in either
   [state](#the-kill-switchs-state). A first pass that fails, one whose chains
@@ -1146,31 +1344,36 @@ the process that wrote them:
   `"uplink"` or without `cap.exit` withdraw its chains and sets with the rules,
   and the table as [sharing a host](coexistence.md#the-nftables-table) gives. A
   start or a reload whose file asks for no switch deletes those an earlier
-  instance left.
-- A start that a refusal or `SIGINT` or `SIGTERM` ends before its build
+  instance left. A start that comes up
+  [down](control-socket.md#taking-a-node-off-the-mesh) deletes them before it
+  builds the antispoof filter.
+- Any other start that a refusal or `SIGINT` or `SIGTERM` ends before its build
   completes runs no pass, so it writes no chain and leaves those an earlier
   instance left, with the rules and routes of its protocol.
-- The stop a failed tun causes withdraws the rules, routes and addresses, 5445
-  and mode 3's steered defaults among them, but it first adds
+- The stop a failed tun or
+  [an unread antispoof request](reloading.md#prepublication-failures) causes
+  withdraws the rules, routes and addresses, 5445 and mode 3's steered defaults
+  among them, but it first adds
   [the down set](#the-overlay-while-a-node-is-down) and leaves it, unless
   `ranet3 disable reconciler` stopped the reconciler. The antispoof filter's
   chains follow [its lifetime](antispoof.md#where-it-runs). Where
   `fallback = "none"` is in force, as it is in mode 3 unless `"uplink"` is
   written, it deletes no chain of the kill switch: chains that are there it
   leaves as found, with no rule behind them, whatever the last pass read or
-  wrote, and before any pass an earlier instance's. The chains alone then judge
-  what leaves, by main's routes and the sets the last pass wrote: what 5445 sent
-  to a carve-out or this node's own prefix leaves by the LAN's line or the own
-  prefixes' line, what the mesh's default or the steered defaults carried meets
-  the drop unless another line passes it, and a connect they refuse waits out
-  its retransmissions rather than meeting 5450's `ENETUNREACH`. Where no chain
-  is there the host's traffic leaves by its routes. It
-  [logs a warning](#watching-it) that says whether a listing found the chains,
-  found none, or failed, but where the chains were deleted or found absent since
-  the last pass that asked for them, as after `ranet3 down`,
-  `ranet3 disable reconciler` or a pass under `"uplink"`, the stop lists nothing
-  and logs nothing. Where the file in force asks for no switch it deletes the
-  chains as the stops above do. The daemon exits 1 for
+  wrote, and before any pass an earlier instance's. A `ranet3 down` or
+  `ranet3 disable reconciler` taken before it withdraws has it delete them as
+  those do. The chains alone then judge what leaves, by main's routes and the
+  sets the last pass wrote: what 5445 sent to a carve-out or this node's own
+  prefix leaves by the LAN's line or the own prefixes' line, what the mesh's
+  default or the steered defaults carried meets the drop unless another line
+  passes it, and a connect they refuse waits out its retransmissions rather than
+  meeting 5450's `ENETUNREACH`. Where no chain is there the host's traffic
+  leaves by its routes. It [logs a warning](#watching-it) that says whether a
+  listing found the chains, found none, or failed, but where the chains were
+  deleted or found absent since the last pass that asked for them, as after
+  `ranet3 down`, `ranet3 disable reconciler` or a pass under `"uplink"`, the
+  stop lists nothing and logs nothing. Where the file in force asks for no
+  switch it deletes the chains as the stops above do. The daemon exits 1 for
   [the supervisor's restart](service.md#restarts-and-the-network). While RANet3
   stays down, the operator deletes the chains left with
   `nft delete chain inet ranet3 routed`, `nft delete chain inet ranet3 fallback`
@@ -1303,8 +1506,8 @@ with `via` in place of the mesh's choice of default:
 
 #### Where a lookup ends on Linux
 
-These tables are where a lookup ends under the derived rules, and the other
-pages link here for it. They hold where `cap.table` is written and the
+These tables are where an ordinary lookup ends under the derived rules, and the
+other pages link here for it. They hold where `cap.table` is written and the
 reconciler is enabled, with every rule of the reconciler's last pass in place,
 no rule of another program in the policy database, and no route of another
 writer in `cap.table.id`'s table. Where a lookup ends while a node is down is
@@ -1354,8 +1557,9 @@ program's rule changes where a lookup ends, with the layouts measured.
   unmarked lookup carrying its own source.
 - The mesh's longest match is the longest ordinary route of `cap.table.id`
   covering the destination, a hold or a throw among them. Nondefault sourced
-  IPv6 entries are absent there. The explicit keyed path above preserves their
-  destination-first, then source-specific ordering.
+  IPv6 entries are absent there. The [sourced path](#sourced-routing-on-linux)
+  keeps their destination-first ordering and can answer ahead of the ordinary
+  rules below.
 - Within a table the first row that matches gives where the lookup ends. Each
   row holds for both families unless it names one.
 
@@ -1471,10 +1675,12 @@ A pass applies, in order, the addresses, the routes and the rules. It removes
 what the mesh no longer wants before it installs. A pass that applied all 3, and
 the kill switch where it asks for one, without error then asks the lookups
 [sharing a host](coexistence.md#another-programs-rules) describes, on macOS the
-overlay's alone. A pass that failed asks none, and it and a pass whose lookups
-failed keep the last answers. A lookup found taken fails the pass, as lookups
-that cannot be asked do. A failed delete of the switch is warned of and fails no
-pass.
+overlay's alone. A pass that failed earlier asks none, and it and a pass whose
+lookups failed keep the last answers. A lookup found taken fails the pass, as
+lookups that cannot be asked do. A failed delete of the switch warns without
+failing a running pass, but counts as an error on withdrawal.
+[Sourced routing](#sourced-routing-on-linux) gives the order for the mirror, its
+rules and its own lookups.
 
 - A change in the mesh, or a kernel notification, starts a pass 250 milliseconds
   later. Changes in that window join the same pass. On Linux the notifications
@@ -1493,10 +1699,10 @@ pass.
   [counts as a default](#routes-that-count-as-a-default), a pass runs one
   `cap.table.grace` after the most recent pass that found a session live, so
   those routes leave on time once no session is live.
-- A reload that changes `cap.table`, the addresses it assigns, `overlay` or
-  `cap.exit`, or whose `cap.route` announcements make this node an exit or stop
-  making it one, `ranet3 enable reconciler` and `ranet3 disable reconciler`
-  start a pass too.
+- An accepted [table change](reloading.md#captable) wakes the reconciler. So
+  does a start or stop of the reconciler. For repeated commands see
+  [`down`](control-socket.md#taking-a-node-off-the-mesh) and
+  [`disable reconciler`](control-socket.md#acting-on-a-running-node).
 - A change of a default or an address the network watch reads starts a pass.
   With `cap.exit` a change of links alone, a link coming, going or moving a
   prefix or a far end, starts one too, which on Linux expands `forward` again
@@ -1510,20 +1716,20 @@ pass.
   that ends after resolving, and a session that starts, ends or moves to another
   endpoint.
 
-`ranet3 disable reconciler` withdraws every route, address and rule the
-reconciler installed, 5450 and the down set among them on Linux, and deletes the
-kill switch, [its chains and sets](#the-kill-switch-on-linux) on Linux and
-[the rejects](#the-kill-switch-on-macos) on macOS, so the host's traffic leaves
-by the uplink until it is enabled again. `ranet3 enable reconciler` puts them
-back. Both are refused on a node with no `cap.table`.
+See [the control socket](control-socket.md#acting-on-a-running-node) for what
+`ranet3 disable reconciler` withdraws. A start by `ranet3 enable reconciler`
+applies the table in force, asynchronously where it has no sourced key. Both
+commands are refused on a node with no `cap.table`.
 
 ### The overlay while a node is down
 
-On Linux, `ranet3 down` and a stop of the daemon, a stop for the mesh's failure
-among them, first add 2 rules for each prefix of `overlay` but one a
-[carve-out](antispoof.md#carve-outs) equals, in its family and carrying
-`cap.table.proto`, unless `ranet3 disable reconciler` stopped the reconciler
-before them. These are the down set, where `<n>` is the prefix's length:
+On Linux, taking the node down with `ranet3 down` or stopping the daemon,
+including after a mesh failure, requests the down set unless
+`ranet3 disable reconciler` stopped the reconciler first. The down set goes in
+first in the ordinary withdrawal, which
+[sourced withdrawal](#sourced-routing-on-linux) can prevent. It has 2 rules for
+each prefix of `overlay` but one a [carve-out](antispoof.md#carve-outs) equals,
+in its family and carrying `cap.table.proto`. Here `<n>` is the prefix's length.
 
 | Priority | Rule                                                  | What it does                                                           |
 | -------- | ----------------------------------------------------- | ---------------------------------------------------------------------- |
@@ -1552,21 +1758,23 @@ nothing is written into main. An IPv4 socket bound to a device, by
 that device all the same, as it does while the node runs. An IPv6 socket bound
 to a device meets the refusal.
 
-Once the down set is in, the stop deletes the reconciler's other rules from the
-last priority to the first, and then its routes and addresses. Every rule that
-looks main up goes before 5110, so until 5110 goes a lookup to an overlay
-destination meets the mesh's table as it does while the node runs, and after it
-the down set. A destination outside `overlay` meets the rules not yet deleted
-and then main at 32766.
+Once the down set is in, the stop deletes the other ordinary rules from the last
+priority to the first, each `nop` just after its `goto`, and then the ordinary
+routes and addresses. Every ordinary rule of the running node that looks main up
+goes before 5110, so until 5110 goes a lookup to an overlay destination meets
+the mesh's table as it does while the node runs, and after it the down set. An
+ordinary lookup outside `overlay` meets the rules not yet deleted and then main
+at 32766.
 
-Where the add of a rule of the down set fails or one of the reconciler's rules
-cannot be deleted, the stop leaves that family's routes and each of its rules
-not yet deleted, and where the reconciler's rules cannot be listed it leaves
-both families', and its error says so. `ranet3 disable reconciler` leaves the
-same where a listing or a delete fails. A stopped reconciler tries again on its
-retry. A stop of the daemon runs the withdrawal once more, then lists the rules
-again and restores the missing down set, including rules another writer deleted
-in between. Each lookup goes in only while its refusal stands. If a refusal
+Where the down set lacks a rule or keeps an obsolete one, or an ordinary rule
+cannot be deleted, the stop leaves that family's ordinary routes and each of its
+ordinary rules not yet deleted. Its error names each family kept, both where the
+listing of ordinary rules fails. A `ranet3 disable reconciler` leaves the same
+where listing or deleting them fails. A stopped reconciler tries again on its
+retry. On its last withdrawal the reconciler tries again, then lists the rules
+and tries to mend the down set where asked, even if sourced withdrawal stopped
+it before the ordinary rules. This includes rules another writer deleted in
+between. Each lookup goes in only while its own refusal stands. If a refusal
 cannot be established, the stop deletes its lookup, including one already
 standing before the stop. That delete reads the rules first, as every delete of
 a rule does, and is refused where it cannot read them or where it would take
@@ -1583,14 +1791,14 @@ stays, apart from the routes through the tun, which go with it.
 
 While the reconciler is stopped, each of its passes, at each wake, the sweep,
 the retry, a verb, a reload and a change of the network or the endpoints among
-them, lists the rules and the routes again and writes what the stop asks now:
-the down set of the `overlay` in force, unless `ranet3 disable reconciler`
-stopped it, and nothing else of the reconciler's. Each such pass reads the
+them, tries withdrawal again. When it reaches the ordinary rules and routes it
+lists them again and asks only for the down set of the `overlay` in force,
+unless `ranet3 disable reconciler` stopped it. Each such pass reads the
 carve-outs from the links as the network watch last read them, so a link that
 comes or goes while the node is down moves the pair of each prefix it holds
-whole at the next pass. A down set another writer deletes while the node is down
-goes back in at the next pass, and a pass that finds the kernel as the stop asks
-writes nothing. After a stop of the daemon no pass runs, so a carve-out's link
+whole at the next pass that reaches it. A down set another writer deletes while
+the node is down goes back in at the next successful withdrawal that calls for
+the down set. After a stop of the daemon no pass runs, so a carve-out's link
 lost after the network watch's last read before the stop leaves its prefix to
 main's routes, main's default among them, until the next start, and a prefix
 that a link coming up after the stop covers by a shorter network stays refused
@@ -1705,11 +1913,11 @@ down sends it, where 5450 would refuse it. A process that starts after a pass
 whose deletes of the down set and whose adds after them all failed finds the
 down set and none of 5420, 5430 and 5440 beside it, and starts as after a stop.
 
-`ranet3 disable reconciler` withdraws the down set with the rest. It is the way
-to clear the down set from a running daemon. Every stop after it adds none until
-`ranet3 enable reconciler`. A reboot clears the down set. A `SIGKILL` adds none
-and leaves the kernel as that instant had it, a pass's or a stop's writes in
-part among them, but the routes the tun takes with it.
+A completed withdrawal after `ranet3 disable reconciler` clears the down set
+with the rest. No stop after it asks for one until `ranet3 enable reconciler`
+succeeds. A reboot clears the down set. A `SIGKILL` adds none and leaves the
+kernel as that instant had it, a pass's or a stop's writes in part among them,
+but the routes the tun takes with it.
 
 A start with no `cap.table` deletes no rule of the down set, only
 [the kill switch](#the-kill-switch-on-linux) an earlier instance left. It warns
@@ -1821,10 +2029,12 @@ shows its route, and `ranet3 whois` names the peer an address inside it takes.
 
 ### Ownership
 
-The reconciler reads back, deletes and withdraws only what it owns. On Linux it
-owns the routes in its own table that carry its protocol and leave by its tun,
-and its holds and throws there. It also owns the rules that carry its protocol
-and the addresses it added, and the chains `fallback` and `output` and their
+The reconciler deletes and withdraws only what it owns. For
+[sourced routing](#sourced-routing-on-linux) it checks a rule's full shape. The
+protocol alone cannot distinguish a foreign lookalike. On Linux it owns the
+routes in its own table that carry its protocol and leave by its tun, and its
+holds and throws there. It also owns the ordinary rules of its protocol and the
+addresses it added to the tun, and the chains `fallback` and `output` and their
 sets in the nftables table `inet ranet3` by their names, whoever wrote them,
 which it writes, reads back and deletes as
 [the kill switch](#the-kill-switch-on-linux) gives. On macOS it is the routes of
@@ -2401,15 +2611,17 @@ The switch's lifetime:
   [the dump of the routing table they read](design/limits.md#dataplane-and-sockets)
   fails, `ranet3 down`, `ranet3 disable reconciler` and the reload try again
   later, and a stop leaves the rejects and the holds as `SIGKILL` does below.
-- The stop a failed tun causes leaves the rejects, as Linux's leaves its chains,
-  and the daemon exits 1 for
+- The stop a failed tun or
+  [an unread antispoof request](reloading.md#prepublication-failures) causes
+  leaves the rejects where Linux's leaves its chains, and the daemon exits 1 for
   [the supervisor's restart](service.md#restarts-and-the-network).
 - After `SIGKILL`, or another stop that withdraws nothing, the rejects and the
   holds stay, a hold beneath a route of the mesh's at a `/32` or `/128` prefix
   among them, and the utun goes with the process and its routes with it, so the
   Mac's unbound traffic is refused until RANet3 starts again. A start followed
-  by `ranet3 down` deletes them, and so does a start with no `cap.table`, the
-  holds at its configuration's prefixes. A hold at a prefix the next
+  by `ranet3 down` deletes them, and so does a start that comes up
+  [down](control-socket.md#taking-a-node-off-the-mesh) or has no `cap.table`,
+  the holds at its configuration's prefixes. A hold at a prefix the next
   configuration no longer holds stays, as
   [limits](design/limits.md#the-kill-switch-on-macos) gives.
 - With RANet3 stopped, the operator deletes each with `route -n delete`, such as
@@ -2560,7 +2772,7 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel reconciler started`                                                                                                                                    | info  | the reconciler starts, naming where it writes                                                                                                                                                                                                                                                                   |
 | `kernel routes reconciled`                                                                                                                                     | info  | a pass added or removed a route                                                                                                                                                                                                                                                                                 |
 | `kernel changed the endpoints it cuts out of the mesh's routes or the routes it scopes beneath the host's`                                                     | info  | on macOS, a pass began or stopped cutting an address out or scoping a route beneath the host's, with `cut`, `restored`, `scoped` and `unscoped`, once for each change                                                                                                                                           |
-| `kernel reconciler withdrawn`                                                                                                                                  | info  | shutdown, `ranet3 down` or `ranet3 disable reconciler` removed the routes, addresses and rules, with `held`, the overlay prefixes whose pair of down rules stands after it, and a stopped reconciler's later pass where it wrote                                                                                |
+| `kernel reconciler withdrawn`                                                                                                                                  | info  | shutdown reached the end of withdrawal, even with errors, or a stopped pass withdrew an ordinary route or address or added or deleted an ordinary rule, with `held`, the count of overlay prefixes with both down rules where known                                                                             |
 | `kernel is not installing a route whose source holds the unspecified address but not every IPv6 address of the tun`                                            | warn  | a pass left a learned route out by [that rule](#a-source-holding-the-unspecified-address), with `destination`, `source` and `detail`, once while it stays out                                                                                                                                                   |
 | `kernel found rules an earlier instance left to hold overlay prefixes, which refuse each prefix whose 32765 rule stands until they are deleted`                | warn  | a start with no `cap.table` found rules of the down set of its `overlay` under protocol 155, with `rules` and `fix`                                                                                                                                                                                             |
 | `kernel found a rule of its own that another writer deleted`                                                                                                   | warn  | a pass or a stopped pass found missing a rule that the pass or stop before it left standing, with `rule`. It is not warned of again until a listing has shown the rule standing, so another delete after a pass put it back and before such a listing goes untold. The hold routes are put back with no warning |
@@ -2581,13 +2793,14 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel's kill switch holds the host's traffic that no route of the mesh takes`                                                                                | info  | the switch came to [hold](#the-kill-switchs-state), or holds again once it reads back, with `where`, the chains or the rejects on `lo0`, and `note`                                                                                                                                                             |
 | `kernel's kill switch passes the host's traffic that a route of the mesh takes into the tun`                                                                   | info  | the switch came to [pass](#the-kill-switchs-state), with `where` and `note`                                                                                                                                                                                                                                     |
 | `kernel's kill switch is no longer asked for`                                                                                                                  | info  | a reload or a withdrawal ended the switch, with `where`                                                                                                                                                                                                                                                         |
-| `kernel is leaving its kill switch after the mesh failed`                                                                                                      | warn  | under `fallback = "none"` a failed tun's stop left the switch it found, with `where` and the last pass's `state`, empty before one                                                                                                                                                                              |
-| `kernel found no kill switch to leave after the mesh failed, so the host's traffic leaves by its routes`                                                       | warn  | under `fallback = "none"` a failed tun's stop found no switch, with `where` and the last pass's `state`, empty before one                                                                                                                                                                                       |
-| `kernel is leaving any kill switch there after the mesh failed, which it could not list`                                                                       | warn  | under `fallback = "none"` a failed tun's stop could not list the switch and deleted none, with `where`, `state` and `err`                                                                                                                                                                                       |
+| `kernel is leaving its kill switch after the mesh failed`                                                                                                      | warn  | under `fallback = "none"` the stop of a failed tun or an unread request left the switch it found, with `where` and the last pass's `state`, empty before one                                                                                                                                                    |
+| `kernel found no kill switch to leave after the mesh failed, so the host's traffic leaves by its routes`                                                       | warn  | under `fallback = "none"` the stop of a failed tun or an unread request found no switch, with `where` and the last pass's `state`, empty before one                                                                                                                                                             |
+| `kernel is leaving any kill switch there after the mesh failed, which it could not list`                                                                       | warn  | under `fallback = "none"` the stop of a failed tun or an unread request could not list the switch and deleted none, with `where`, `state` and `err`                                                                                                                                                             |
 | `kernel's kill switch does not read back as written`                                                                                                           | warn  | the switch stopped reading back, with `where`, `fault` and `detail`, where the host's traffic goes meanwhile, once for each fault until it does                                                                                                                                                                 |
 | `kernel's kill switch table was deleted during its read, and the pass writes the switch again`                                                                 | warn  | on Linux a pass's read found the switch's table gone, as [the kill switch on Linux](#the-kill-switch-on-linux) gives, with `where` and `err`, once for each pass that finds it                                                                                                                                  |
-| `kernel could not delete a kill switch an earlier instance may have left, which keeps the host's traffic off the uplink until it is deleted`                   | warn  | a start or reload asking for no switch, or a start with no `cap.table`, failed to delete the switch, on macOS or the holds at its configuration's prefixes, with `where`, `err` and `fix`                                                                                                                       |
+| `kernel could not delete a kill switch an earlier instance may have left, which keeps the host's traffic off the uplink until it is deleted`                   | warn  | a start or reload asking for no switch, a start with no `cap.table` or one that comes up [down](control-socket.md#taking-a-node-off-the-mesh) failed to delete the switch, on macOS or the holds at its configuration's prefixes, with `where`, `err` and `fix`                                                 |
 | `kernel's first pass has not ended within the wait`                                                                                                            | warn  | under `fallback = "none"` or a sourced key the start waited `waited` for the reconciler's first pass, and then dials without it, or with a sourced key refuses the start                                                                                                                                        |
+| `kernel could not put back the cap.table before a refused reload`                                                                                              | warn  | [restoration](#sourced-routing-on-linux) failed or could not be verified, with the answer as `err`                                                                                                                                                                                                              |
 | `kernel could not read the DNS servers systemd-resolved queries through each link`                                                                             | warn  | status could not name the resolvers beyond the LAN, once until it can                                                                                                                                                                                                                                           |
 | `nf_tables notification read failed, reconnecting`                                                                                                             | warn  | a read of the switch's notification socket failed, with `table`, `chains` and `err`, and the monitor subscribes again, every pass reading the switch until it has, and its rejoin wakes a pass                                                                                                                  |
 | `nf_tables notification subscription failed, retrying`                                                                                                         | warn  | the monitor's subscription after a read error failed, with `table`, `chains` and `err`, and it tries again after twice the last wait, 5 seconds at most                                                                                                                                                         |

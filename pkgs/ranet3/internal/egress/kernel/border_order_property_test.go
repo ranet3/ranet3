@@ -153,9 +153,33 @@ func (b *orderFake) Apply(rules []BorderRule, sets borderSets) error {
 }
 
 // orderOverlays is the overlays a reload of the runs draws from: the runs'
-// overlay, and its second half alone, which leaves the overlay's first half,
-// a none class, outside it
-var orderOverlays = [][]schema.Prefix{orderOverlay, {schema.MustPrefix("203.0.113.128/25"), schema.MustPrefix("3fff::/20")}}
+// overlay, its second half alone, which leaves the overlay's first half, a
+// none class, outside it, and its first quarter alone, which leaves half of
+// that class outside it
+var orderOverlays = [][]schema.Prefix{
+	orderOverlay,
+	{schema.MustPrefix("203.0.113.128/25"), schema.MustPrefix("3fff::/20")},
+	{schema.MustPrefix("203.0.113.0/26"), schema.MustPrefix("3fff::/20")},
+}
+
+// orderAcross derives a pass's sets as orderSets does, its none sets narrowed
+// to each overlay the configuration holds beside its own, as the node narrows
+// them
+func orderAcross(classes []egress.Class, table *netstack.RouteTable) func(*egress.Border) egress.BorderSets {
+	return func(cfg *egress.Border) egress.BorderSets {
+		snapshot := table.Snapshot()
+		none := meshkernel.NoneDestinations(classes, snapshot, cfg.Overlay)
+		for _, toward := range cfg.Toward {
+			none = meshkernel.Without(none, meshkernel.Without(none, meshkernel.NoneDestinations(classes, snapshot, toward)))
+		}
+		return egress.BorderSets{None: none}
+	}
+}
+
+// orderAny reports whether orderLAN holds for destination and ranges under any of overlays
+func orderAny(destination netip.Prefix, ranges []egress.Range, overlays [][]schema.Prefix) bool {
+	return slices.ContainsFunc(overlays, func(overlay []schema.Prefix) bool { return orderLAN(destination, ranges, overlay) })
+}
 
 // orderLAN reports whether a learned entry to destination has an address
 // outside overlay that ranges hold, where the entry counts as no default
@@ -189,12 +213,14 @@ func orderSentinel(peer *netstack.Peer) bool {
 	return peer == netstack.Unreachable || peer == netstack.Local || peer == netstack.Assigned
 }
 
-// orderRoute is the kernel route a reconciler writes for entry, and whether it writes one
+// orderRoute is the kernel route a reconciler writes for entry, and whether it
+// writes one. The entry of orderEntries with a source counts as no default, and
+// on Linux the reconciler leaves such an entry out of the mesh's table.
 func orderRoute(entry sadr.Route[*netstack.Peer]) (meshkernel.Route, bool) {
-	if entry.Value == netstack.Local || entry.Value == netstack.Assigned {
+	if entry.Value == netstack.Local || entry.Value == netstack.Assigned || entry.Source.IsValid() {
 		return meshkernel.Route{}, false
 	}
-	return meshkernel.Route{Destination: entry.Destination.Masked(), Source: entry.Source, Unreachable: entry.Value == netstack.Unreachable}, true
+	return meshkernel.Route{Destination: entry.Destination.Masked(), Unreachable: entry.Value == netstack.Unreachable}, true
 }
 
 // orderShared is the addresses two prefixes both hold as a prefix, the
@@ -221,7 +247,8 @@ const (
 
 // The run is an exit with any subset of orderClasses, the empty one among
 // them. Its steps are changes to the mesh's table, reloads that move the
-// overlay, passes of the antispoof filter, and the two halves of a model
+// overlay, reloads that have the filter hold any of the overlays beside its
+// own, passes of the antispoof filter, and the two halves of a model
 // reconciler's pass, which reads the route source and then writes the
 // kernel's routes and tells the source what it left. A filter pass reads or
 // writes with a failure, a write that lands and fails, or a clean write, and
@@ -235,13 +262,23 @@ const (
 // error.
 //
 // After each step and the moment each write of the sets lands, no address
-// outside the overlay the sets were written under is at once admitted by the
+// outside an overlay the sets were written under is at once admitted by the
 // host's none sets, taken into the tun by a route in the kernel and held by a
-// learned entry of the mesh's table. Each family's none set holds that
-// family's ranges alone. The source never hands the reconciler a learned
-// entry whose own destination has an address outside the overlay that the
-// host's none sets hold. It always hands an entry with no address outside the
-// overlay in a none class, and every hold and entry of this node's own. It
+// learned entry of the mesh's table. The sets count as written under the
+// overlays of the pass whose write last landed, or of a later pass that
+// answered no error and found nothing to write. A pass that fails with nothing
+// landed leaves them as they were. Nor do the sets admit an address outside
+// such an overlay of an entry the table holds unreachable, where the table held
+// it so as that pass derived the sets. The entry's route takes no packet into
+// the tun, so the entry alone keeps the address out, whatever routes the kernel
+// holds. Once a reload let go of such an overlay, an address outside it counts
+// only where it is also outside an overlay the configuration holds: an address
+// inside each of those is a node's, and a none class that lets strangers to it
+// is the configuration's own policy. Each family's none set holds that family's
+// ranges alone. The source never hands the reconciler a learned entry whose own
+// destination has an address outside an overlay the configuration holds that
+// the host's none sets hold. It always hands an entry with no address outside
+// any of them in a none class, and every hold and entry of this node's own. It
 // hands the whole table after a pass that wrote and read its sets with no
 // change since, and holds nothing back once the filter is withdrawn. No real
 // reconciler runs, so no settle orders anything, and the order holds at any
@@ -255,16 +292,26 @@ func TestRoutesNeverHandAnEntryTheHostsNoneSetsLetStrangersTo(t *testing.T) {
 		drawn := hegel.Draw(ht, pbt.Spanning(0, 1<<len(orderClasses)-1))
 		none := orderNone(drawn)
 		rt := borderRuntime(nil)
-		rt.Sets = orderSets(orderDrawn(drawn), table)
+		// derived is the table as the last pass derived its sets from it, and
+		// settled the one of the pass written counts under
+		var derived, settled []sadr.Route[*netstack.Peer]
+		derive := orderAcross(orderDrawn(drawn), table)
+		rt.Sets = func(cfg *egress.Border) egress.BorderSets {
+			derived = table.Snapshot()
+			return derive(cfg)
+		}
 		f := newBorderFilter(&egress.Border{Overlay: orderOverlay}, rt, be)
 		var src *routeSource
 		// kernel is the routes the kernel holds, and read the snapshot a
 		// reconciler's pass read and has not yet written, nil before one
 		kernel := map[meshkernel.Route]bool{}
 		var read []sadr.Route[*netstack.Peer]
-		// overlay is the configuration's overlay, and written the overlay of
-		// the pass whose write of the sets last landed
-		overlay, written := orderOverlay, orderOverlay
+		// overlay is the configuration's overlay, toward each overlay it holds
+		// beside that, and written each overlay of the pass whose write of the
+		// sets last landed or that last found nothing to write
+		overlay, toward := orderOverlay, [][]schema.Prefix(nil)
+		overlays := func() [][]schema.Prefix { return append([][]schema.Prefix{overlay}, toward...) }
+		written := overlays()
 		check := func(when string) {
 			if src == nil {
 				return
@@ -274,22 +321,42 @@ func TestRoutesNeverHandAnEntryTheHostsNoneSetsLetStrangersTo(t *testing.T) {
 				ht.Fatalf("%s: the host's IPv4 none set holds %v and its IPv6 one %v", when, v4, v6)
 			}
 			held := append(v4, v6...)
-			for route := range kernel {
-				if route.Unreachable || schema.CapturesTheMachine(route.Destination.Masked(), written) {
-					continue
+			for _, under := range written {
+				// an address counts outside under, and once a reload let go of
+				// under only outside one of the overlays held now as well
+				outside := [][]schema.Prefix{under}
+				if !slices.ContainsFunc(overlays(), func(now []schema.Prefix) bool { return slices.Equal(now, under) }) {
+					outside = nil
+					for _, now := range overlays() {
+						outside = append(outside, slices.Concat(under, now))
+					}
 				}
-				for _, entry := range table.Snapshot() {
-					if orderSentinel(entry.Value) || schema.CapturesTheMachine(entry.Destination.Masked(), written) {
+				for route := range kernel {
+					if route.Unreachable || schema.CapturesTheMachine(route.Destination.Masked(), under) {
 						continue
 					}
-					if shared, ok := orderShared(route.Destination, entry.Destination); ok && orderLAN(shared, held, written) {
-						ht.Fatalf("%s: the host's none sets %v admit an address of %s, which the kernel's route %s takes into the tun toward the learned %s", when, held, shared, route, entry.Destination)
+					for _, entry := range table.Snapshot() {
+						if orderSentinel(entry.Value) || schema.CapturesTheMachine(entry.Destination.Masked(), under) {
+							continue
+						}
+						if shared, ok := orderShared(route.Destination, entry.Destination); ok && orderAny(shared, held, outside) {
+							ht.Fatalf("%s: the host's none sets %v admit an address of %s outside %v, which the kernel's route %s takes into the tun toward the learned %s", when, held, shared, under, route, entry.Destination)
+						}
+					}
+				}
+				for _, entry := range table.Snapshot() {
+					// a pass keeps out only what the table held as it derived the sets
+					if entry.Value != netstack.Unreachable || !slices.Contains(settled, entry) || schema.CapturesTheMachine(entry.Destination.Masked(), under) {
+						continue
+					}
+					if orderAny(entry.Destination, held, outside) {
+						ht.Fatalf("%s: the host's none sets %v admit an address outside %v of %s from %s, which the table holds unreachable and held so as they were derived", when, held, under, entry.Destination, entry.Source)
 					}
 				}
 			}
 			handed, _ := src.split()
 			for _, entry := range handed {
-				if !orderSentinel(entry.Value) && orderLAN(entry.Destination, held, overlay) {
+				if !orderSentinel(entry.Value) && orderAny(entry.Destination, held, overlays()) {
 					ht.Fatalf("%s: the source handed %s from %s via %s, which the host's none sets %v let strangers to", when, entry.Destination, entry.Source, entry.Value.ID, held)
 				}
 			}
@@ -297,7 +364,7 @@ func TestRoutesNeverHandAnEntryTheHostsNoneSetsLetStrangersTo(t *testing.T) {
 				if slices.Contains(handed, entry) {
 					continue
 				}
-				if orderSentinel(entry.Value) || !orderLAN(entry.Destination, none, overlay) {
+				if orderSentinel(entry.Value) || !orderAny(entry.Destination, none, overlays()) {
 					ht.Fatalf("%s: the source held back %s from %s via %s, which no none class takes", when, entry.Destination, entry.Source, entry.Value.ID)
 				}
 				hold := entry
@@ -354,8 +421,8 @@ func TestRoutesNeverHandAnEntryTheHostsNoneSetsLetStrangersTo(t *testing.T) {
 			return fmt.Sprintf("the reconciler wrote %d routes, outcome %d, the kernel holds %d", len(desired), outcome, len(kernel))
 		}
 		be.landed = func(what string) {
-			// no reload comes while a pass reads, so the pass wrote under the overlay now
-			written = overlay
+			// no reload comes while a pass reads, so the pass wrote under the overlays now
+			written, settled = overlays(), derived
 			check("the moment " + what + " landed")
 		}
 		change := func(i, value int) string {
@@ -394,6 +461,10 @@ func TestRoutesNeverHandAnEntryTheHostsNoneSetsLetStrangersTo(t *testing.T) {
 			}
 			f.trigger = "routes"
 			err := f.reconcile()
+			if err == nil {
+				// no reload comes while a pass runs, so it wrote or found the sets it wants under the overlays now
+				written, settled = overlays(), derived
+			}
 			// a pass that asks for what it read last reads nothing, and its change is not made
 			during := i >= 0 && be.during == nil
 			be.during = nil
@@ -403,7 +474,23 @@ func TestRoutesNeverHandAnEntryTheHostsNoneSetsLetStrangersTo(t *testing.T) {
 			}
 		}
 		for step := range hegel.Draw(ht, pbt.Spanning(1, 16)) {
-			switch hegel.Draw(ht, pbt.Spanning(0, 8)) {
+			switch hegel.Draw(ht, pbt.Spanning(0, 9)) {
+			case 9:
+				// a reload that has the filter hold any of the overlays beside its
+				// own, as one that moves the overlay around the reconciler's table
+				// does, and the pass it wakes
+				overlay, toward = orderOverlays[hegel.Draw(ht, pbt.Spanning(0, len(orderOverlays)-1))], nil
+				beside := hegel.Draw(ht, pbt.Spanning(1, 1<<len(orderOverlays)-1))
+				for i, other := range orderOverlays {
+					if beside&(1<<i) != 0 {
+						toward = append(toward, other)
+					}
+				}
+				if err := f.setConfig(&egress.Border{Overlay: overlay, Toward: toward}); err != nil {
+					ht.Fatalf("step %d: reload: %v", step, err)
+				}
+				check(fmt.Sprintf("step %d, a reload to the overlay %v beside %v", step, overlay, toward))
+				pass(step, orderOutcome(hegel.Draw(ht, pbt.Spanning(0, int(orderOutcomes)-1))), -1, 0)
 			case 8:
 				// a LAN inside a none class, gone with its route and the sets
 				// written again, learned while the filter's read fails, its hold
@@ -411,7 +498,7 @@ func TestRoutesNeverHandAnEntryTheHostsNoneSetsLetStrangersTo(t *testing.T) {
 				// out, and the route written and its delete refused once it goes
 				var lans []int
 				for i, e := range orderEntries {
-					if e.destination.Bits() > 0 && orderLAN(e.destination, none, overlay) {
+					if e.destination.Bits() > 0 && orderAny(e.destination, none, overlays()) {
 						lans = append(lans, i)
 					}
 				}
@@ -453,9 +540,10 @@ func TestRoutesNeverHandAnEntryTheHostsNoneSetsLetStrangersTo(t *testing.T) {
 			case 7:
 				// a reload that moves the overlay, and the pass it wakes
 				overlay = orderOverlays[hegel.Draw(ht, pbt.Spanning(0, len(orderOverlays)-1))]
-				if err := f.SetConfig(egress.Border{Overlay: overlay}); err != nil {
+				if err := f.setConfig(&egress.Border{Overlay: overlay}); err != nil {
 					ht.Fatalf("step %d: reload: %v", step, err)
 				}
+				toward = nil
 				check(fmt.Sprintf("step %d, a reload to the overlay %v", step, overlay))
 				pass(step, orderOutcome(hegel.Draw(ht, pbt.Spanning(0, int(orderOutcomes)-1))), -1, 0)
 			case 4:

@@ -326,3 +326,14 @@ func TestRulesReadTheRulesAndTheBorder(t *testing.T) {
 		t.Errorf("the rules view was answered %d %q", status, body)
 	}
 }
+
+// a filter last asked to hold the none sets inside a second overlay names that
+// overlay under its head line and in --json
+func TestRulesNameEachOverlayTheFilterHoldsTheNoneSetsInside(t *testing.T) {
+	border := rulesFixture().Border
+	border.Toward = [][]netip.Prefix{{netip.MustParsePrefix("203.0.113.0/25"), netip.MustParsePrefix("3fff:a::/36")}}
+	var out strings.Builder
+	RenderRules(&out, RulesInfo{Border: border})
+	golden(t, "rules-toward.txt", []byte(out.String()))
+	goldenJSON(t, "rules-toward.json", border)
+}

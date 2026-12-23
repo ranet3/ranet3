@@ -81,6 +81,8 @@ type Client struct {
 	workers  int
 	ctx      context.Context
 	cancel   context.CancelFunc
+	// fail cancels ctx for the failure Run returns, where nothing canceled it before
+	fail context.CancelCauseFunc
 
 	// dialers is one cancel per running peer loop, keyed by the same path name
 	// sessions uses, so a reload can start and stop them individually.
@@ -142,7 +144,7 @@ type Client struct {
 	border atomic.Pointer[borderFilter]
 	// borderNetwork carries one coalesced wake to the antispoof filter per change
 	// of the host's network, which moves the carve-outs. A reload wakes the
-	// filter through its SetConfig.
+	// filter through its Apply.
 	borderNetwork chan struct{}
 	// borderRefusal refuses an exemption's interface name that the antispoof
 	// filter's backend cannot write
@@ -174,6 +176,27 @@ type Client struct {
 	discovery  *discovery
 	// reloadMu runs one reload at a time, so the reconciler takes each cap.table in the order the node stores the files
 	reloadMu sync.Mutex
+	// pending is guarded by reloadMu through publication of the proposal
+	// or restoration outcome. It blocks reloads. Up and reconciler enable
+	// can still succeed if they change no state.
+	pending *pendingReload
+	// lateReload is the reload the status shows: one from the end of its wait on, or one refused inside its wait whose way
+	// back failed. The next reload ends it as it starts, unless tableApart holds.
+	lateReload atomic.Pointer[control.ReloadStatus]
+	// tableApart says a reload left the reconciler's table apart from the one of the file the node serves, or the
+	// antispoof filter on the overlays of such a table: its way back failed or is unanswered, the reconciler could not
+	// restore from a table it refused, or the filter did not go back behind one it refused. While it holds, each reload
+	// hands the reconciler its table whatever its file changes and lateReload stays. A table the reconciler judges and
+	// accepts ends both once the filter has let go behind it: a reload's own, or the served file's where the reload hands
+	// that back. One handed back and accepted past the reload's wait ends neither. reloadMu guards it.
+	tableApart bool
+	// waitMu guards waitCut and yields. A request to interrupt a pass wait
+	// counts in yields until the caller acquires reloadMu.
+	waitMu  sync.Mutex
+	waitCut func()
+	yields  int
+	// passes replaces the wait one call gives the reconciler's passes, which only a test does
+	passes func() (context.Context, context.CancelFunc)
 	// stopBegun is set once the daemon's stop has begun, ahead of reloadMu, and up, reload, redial and Run's first dial each
 	// read it once they hold reloadMu
 	stopBegun atomic.Bool
@@ -428,14 +451,14 @@ func newClientWith(cfg *config.Config, privateKey trustdoc.DeviceSigner, x *trus
 	}
 	routes, _ := hubRuntime.Selection.(underlayRoutes)
 	selection, _ := hubRuntime.Selection.(kernel.UnderlaySelection)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
 	c := &Client{
 		Mesh: mesh, privateKeys: []trustdoc.DeviceSigner{privateKey},
 		speaker: speaker, hub: hub, closeHub: closeHub, closeUnderlay: closeUnderlay, underlayRoutes: routes, selection: selection, underlaySelection: hubRuntime.Selection, prepare: hubRuntime.Prepare,
 		host:     host,
 		sessions: sessions,
 		workers:  max(1, runtime.GOMAXPROCS(0)),
-		ctx:      ctx, cancel: cancel,
+		ctx:      ctx, cancel: func() { cancel(nil) }, fail: cancel,
 		dialers: make(map[string]*dialer),
 		running: startedSubsystems(),
 		started: time.Now(),
@@ -471,7 +494,8 @@ func startDecision(mesh *netstack.Mesh, cfg *config.Config) {
 
 // Run is called once, and runs until ctx ends or Close is called. It returns
 // only after peer handshakes, IKE sessions, ESP workers and Babel timers have
-// stopped, including cancellation during dialing, and reports shutdown failures.
+// stopped, including cancellation during dialing, and reports shutdown failures
+// and the unread filter request the node stopped itself on (stopUnread).
 func (c *Client) Run(ctx context.Context) (err error) {
 	// Tell every peer before the sessions go, rather than leaving each of them
 	// sending ESP into an SPI we no longer accept until its own dead peer
@@ -483,7 +507,12 @@ func (c *Client) Run(ctx context.Context) (err error) {
 		c.cancel()
 	})
 	defer stop()
-	defer func() { err = c.Close() }()
+	defer func() {
+		err = c.Close()
+		if cause := context.Cause(c.ctx); errors.Is(cause, errUnread) {
+			err = errors.Join(cause, err)
+		}
+	}()
 	if ctx.Err() != nil {
 		c.cancel()
 	}
@@ -515,18 +544,21 @@ func (c *Client) firstDial() {
 // verb
 func (c *Client) MarkStopping() { c.stopBegun.Store(true) }
 
-// BeginStop refuses up, reload and redial from here on, then returns once one
-// that held reloadMu as the stop began has returned
-// a stop that waited for one closes its sessions at the grace alone, so the two together stay inside the time a service manager gives a stop
+// BeginStop interrupts a pass wait on contention and waits for a pending
+// reload's status and event. Shutdown alone cannot undo confirmation.
 func (c *Client) BeginStop() {
 	c.stopBegun.Store(true)
-	// a verb that takes the lock after this one reads the flag set above
 	if !c.reloadMu.TryLock() {
-		c.reloadMu.Lock()
-		// the verb has returned, so a down that was it closed its own sessions with the longer wait
+		// A down holding reloadMu may already be waiting past the grace period.
 		c.sessions.hurry()
+		c.lockAhead()
 	}
-	defer c.reloadMu.Unlock()
+	ended := c.endPending()
+	c.reloadMu.Unlock()
+	// The pending reload needs reloadMu to finish.
+	if ended != nil {
+		<-ended
+	}
 }
 
 // refuseWhileStopping is the answer up, reload and redial get once the daemon's stop has begun, and nil before
@@ -711,7 +743,6 @@ func (c *Client) moveMeshEgressLocked() {
 // command builds it, since it owns a table in the host's packet filter and
 // this owns the mesh.
 type borderFilter interface {
-	SetConfig(egress.Border) error
 	Apply(context.Context, egress.Border) error
 	Capability() egress.Border
 	Inside() []string
@@ -769,6 +800,9 @@ func (c *Client) borderSets(border *egress.Border) egress.BorderSets {
 		None:  kernel.NoneDestinations(classes, snapshot, overlay),
 	}
 	if border != nil {
+		for _, toward := range border.Toward {
+			sets.None = kernel.Without(sets.None, kernel.Without(sets.None, kernel.NoneDestinations(classes, snapshot, toward)))
+		}
 		network := c.networkState()
 		for _, family := range []kernel.NetworkFamily{network.IPv4, network.IPv6} {
 			for _, link := range family.Links {

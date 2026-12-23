@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/identity"
@@ -76,7 +77,12 @@ func (c *Client) noteVerb(ctx context.Context, verb, peer string, result control
 
 // SetSubsystem stops or starts one subsystem, reporting whether the state moved
 // and refusing a subsystem this node does not run.
-func (c *Client) SetSubsystem(ctx context.Context, name control.Subsystem, on bool) (_ control.Result, err error) {
+func (c *Client) SetSubsystem(ctx context.Context, name control.Subsystem, on bool) (control.Result, error) {
+	return c.setSubsystem(ctx, name, on, time.Now())
+}
+
+// setSubsystem is SetSubsystem asked at asked, from which a start of the reconciler counts its wait for the pass
+func (c *Client) setSubsystem(ctx context.Context, name control.Subsystem, on bool, asked time.Time) (_ control.Result, err error) {
 	verb := "disable"
 	if on {
 		verb = "enable"
@@ -86,7 +92,11 @@ func (c *Client) SetSubsystem(ctx context.Context, name control.Subsystem, on bo
 		return control.Result{}, fmt.Errorf("control: no subsystem is called %q, so nothing changed: this node runs %s",
 			name, strings.Join(control.SubsystemNames(), ", "))
 	}
-	c.reloadMu.Lock()
+	if name == control.SubsystemReconciler && !on {
+		c.lockAhead()
+	} else {
+		c.reloadMu.Lock()
+	}
 	defer c.reloadMu.Unlock()
 	c.runningMu.Lock()
 	defer c.runningMu.Unlock()
@@ -99,21 +109,33 @@ func (c *Client) SetSubsystem(ctx context.Context, name control.Subsystem, on bo
 			return control.Result{}, err
 		}
 	}
+	wait := context.Background()
+	if on && name == control.SubsystemReconciler && !c.running[name] {
+		if err := c.refuseWhilePending("enable the reconciler"); err != nil {
+			return control.Result{}, err
+		}
+		budget, done, late := c.passBudget(asked)
+		if late != nil {
+			return control.Result{}, fmt.Errorf("control: could not enable the reconciler: %w", late)
+		}
+		defer done()
+		wait = budget
+	}
 	if c.running[name] == on {
 		// a stopped reconciler asked to stop again is woken for a pass at once,
 		// which takes up a withdrawal still owed without waiting out its retry
 		if name == control.SubsystemReconciler && !on {
-			if err := c.applySubsystem(name, on); err != nil {
+			if err := c.applySubsystem(wait, name, on); err != nil {
 				return control.Result{}, err
 			}
 		}
 		return control.Result{Acted: []string{string(name)},
 			Detail: fmt.Sprintf("The %s was already %s", name, startedStopped(on))}, nil
 	}
-	// The effect before the record, under the lock a second write would have
-	// to take, so no reader is told a subsystem is stopped while it is still
-	// acting and two writes cannot interleave their two halves.
-	if err := c.applySubsystem(name, on); err != nil {
+	// runningMu covers the request and the record update on success.
+	// Withdrawing a sourced start during its pass leaves the record
+	// disabled. The pass can still write and leave withdrawal and cleanup due.
+	if err := c.applySubsystem(wait, name, on); err != nil {
 		return control.Result{}, err
 	}
 	c.running[name] = on
@@ -149,11 +171,9 @@ func (c *Client) subsystemRuns(name control.Subsystem) error {
 	return nil
 }
 
-// applySubsystem pushes the decision to whoever acts on it. Each subsystem
-// keeps its own flag where its hot path can read it without reaching back
-// through this lock, and the responder reads the record itself because it is
-// consulted once per handshake rather than once per packet.
-func (c *Client) applySubsystem(name control.Subsystem, on bool) error {
+// applySubsystem leaves the responder to read running per handshake.
+// wait limits the caller's wait for a sourced start. Stops ignore it.
+func (c *Client) applySubsystem(wait context.Context, name control.Subsystem, on bool) error {
 	switch name {
 	case control.SubsystemReconciler:
 		r := c.reconcilerNow()
@@ -161,7 +181,7 @@ func (c *Client) applySubsystem(name control.Subsystem, on bool) error {
 			r.DropHold()
 		}
 		if set := r.Enable; set != nil {
-			return set(on)
+			return set(wait, on)
 		}
 	case control.SubsystemSteering:
 		c.Mesh.SetSteeringEnabled(on)
@@ -320,8 +340,11 @@ func (c *Client) askSessions(verb, peer string, all bool, act func(liveSessionVi
 
 // Reload re-reads the configuration file and the trust document it names, as
 // SIGHUP does, so a supervisor is not the only way to ask.
-func (c *Client) Reload(ctx context.Context) (_ control.Result, err error) {
+// Reload lists the file under Missed (exit 1) only when it leaves the wait for the proposed cap.table without taking the answer.
+func (c *Client) Reload(ctx context.Context) (result control.Result, err error) {
+	// the file is no peer, and daemon.reload carries how the reload ended
 	defer func() { c.noteVerb(ctx, "reload", "", control.Result{}, err) }()
+	asked := time.Now()
 	path := c.configPath.Load()
 	if path == nil || *path == "" {
 		return control.Result{}, errors.New("control: this node was never told which file it was configured from, so there is nothing to re-read")
@@ -330,7 +353,12 @@ func (c *Client) Reload(ctx context.Context) (_ control.Result, err error) {
 	if caller, known := control.CallerOf(ctx); known {
 		origin.Caller = &caller
 	}
-	if err := c.reloadFrom(*path, origin); err != nil {
+	if err := c.reloadFrom(*path, origin, asked); errors.Is(err, errReloadPending) {
+		return control.Result{
+			Missed: []control.Missed{{Entry: *path, Reason: "the reload outlasted its wait for the reconciler"}},
+			Detail: "The reload of " + *path + " was pending when its wait ended. Check ranet3 status for the recorded outcome.",
+		}, nil
+	} else if err != nil {
 		return control.Result{}, err
 	}
 	return control.Result{Acted: []string{*path},

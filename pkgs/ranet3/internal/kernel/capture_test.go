@@ -421,7 +421,7 @@ func TestReconcileReadsTheOverlayItIsHanded(t *testing.T) {
 	if fake.has(wide) {
 		t.Fatal("3ff0::/14 outside the overlay installed with nothing live")
 	}
-	if err := reconciler.SetTable(Table{}, []schema.Prefix{schema.MustPrefix("3ff0::/12")}, nil); err != nil {
+	if err := reconciler.setTable(Table{}, []schema.Prefix{schema.MustPrefix("3ff0::/12")}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !reconciler.adopt() {
@@ -536,11 +536,11 @@ func TestModeNeedsASessionSource(t *testing.T) {
 			t.Errorf("New of the mode with a session source %v gave %v", sessions != nil, err)
 		}
 		reconciler, _, _ := harness(t, Table{}, Runtime{Sessions: sessions})
-		err = reconciler.SetTable(moded, nil, nil)
+		err = reconciler.setTable(moded, nil, nil)
 		if refused := err != nil && strings.Contains(err.Error(), "session source"); refused != (sessions == nil) {
 			t.Errorf("a reload into the mode with a session source %v gave %v", sessions != nil, err)
 		}
-		if err := reconciler.SetTable(Table{}, nil, nil); err != nil {
+		if err := reconciler.setTable(Table{}, nil, nil); err != nil {
 			t.Errorf("a reload into mode off with a session source %v gave %v", sessions != nil, err)
 		}
 	}

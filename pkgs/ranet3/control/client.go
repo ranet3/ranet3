@@ -133,26 +133,26 @@ func (c *Client) PeersWithin(ctx context.Context) ([]Peer, error) {
 // Disable and Enable stop and start one subsystem. Redial, Rekey, Reload, Down
 // and Up are the other verbs, written out for the same reason the reads are.
 func (c *Client) Disable(subsystem Subsystem) (Result, error) {
-	return c.call(PathDisable, Request{Subsystem: subsystem})
+	return call[Result](c, PathDisable, Request{Subsystem: subsystem})
 }
 
 func (c *Client) Enable(subsystem Subsystem) (Result, error) {
-	return c.call(PathEnable, Request{Subsystem: subsystem})
+	return call[Result](c, PathEnable, Request{Subsystem: subsystem})
 }
 
 func (c *Client) Redial(peer string, all bool) (Result, error) {
-	return c.call(PathRedial, Request{Peer: peer, All: all})
+	return call[Result](c, PathRedial, Request{Peer: peer, All: all})
 }
 
 func (c *Client) Rekey(peer string, all bool) (Result, error) {
-	return c.call(PathRekey, Request{Peer: peer, All: all})
+	return call[Result](c, PathRekey, Request{Peer: peer, All: all})
 }
 
-func (c *Client) Reload() (Result, error) { return c.call(PathReload, Request{}) }
+func (c *Client) Reload() (Result, error) { return call[Result](c, PathReload, Request{}) }
 
-func (c *Client) Down() (Result, error) { return c.call(PathDown, Request{}) }
+func (c *Client) Down() (Result, error) { return call[Result](c, PathDown, Request{}) }
 
-func (c *Client) Up() (Result, error) { return c.call(PathUp, Request{}) }
+func (c *Client) Up() (Result, error) { return call[Result](c, PathUp, Request{}) }
 
 // Metrics is the Prometheus text this node would serve on a metrics listener,
 // read over the socket instead so a scrape costs no bound port. It comes back
@@ -196,18 +196,19 @@ func readWithin[T any](ctx context.Context, c *Client, path string) (T, error) {
 	return decode[T](path, response)
 }
 
-func (c *Client) call(path string, request Request) (Result, error) {
+func call[T any](c *Client, path string, request Request) (T, error) {
+	var out T
 	body, err := json.Marshal(request)
 	if err != nil {
-		return Result{}, err
+		return out, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), VerbTimeout)
 	defer cancel()
 	response, err := c.exchange(ctx, http.MethodPost, path, "application/json", bytes.NewReader(body))
 	if err != nil {
-		return Result{}, err
+		return out, err
 	}
-	return decode[Result](path, response)
+	return decode[T](path, response)
 }
 
 func decode[T any](path string, response *http.Response) (T, error) {

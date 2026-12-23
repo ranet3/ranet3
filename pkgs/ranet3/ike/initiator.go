@@ -117,11 +117,7 @@ type ikeContext struct {
 	authMID uint32
 	sendIV  atomic.Uint64
 
-	// localMIDMu guards nextLocalMID across the whole allocate-send-consume
-	// step. Run allocates there on its own goroutine while a caller tearing
-	// the session down can be sending a Delete directly, and requestMu does
-	// not serialize the two: it orders callers queueing work for Run, not Run
-	// itself.
+	// localMIDMu serializes Message ID allocation through consumption between Run and a direct Delete
 	localMIDMu         sync.Mutex
 	nextLocalMID       uint32 // next Message ID we allocate for a local request
 	nextPeerMID        uint32 // next Message ID expected from a peer request
@@ -260,6 +256,8 @@ type Session struct {
 	onTake        func(uint32)
 	onCancel      func(uint32) bool
 	trafficSeen   atomic.Pointer[trafficProof]
+	lastAnswer    atomic.Pointer[Answer]
+	answers       chan struct{}
 	childRekeying atomic.Bool
 	childRetry    childRetry
 	// serving is true while Run is draining the request queue. Nothing else
@@ -276,6 +274,21 @@ type Session struct {
 	closed   chan struct{}
 	// initialContact is whether the peer's IKE_AUTH carried INITIAL_CONTACT, written before the session is handed out
 	initialContact bool
+	// announced is whether both ends announced seenAddressVendor in IKE_AUTH, which they do only with IKE fragmentation, written before the session is handed out
+	announced bool
+	// dialed is whether this end dialed the session, whatever end of its IKE SA a rekey made it since, written before the session is handed out
+	dialed bool
+	// seenMu guards nat and natGen, the hub's count when the handshake began or the question first went out
+	nat    NAT
+	natGen uint64
+	// Run owes a reply to every ask it takes, even if the caller cancels.
+	seenAsks chan seenAsk
+	// seenMu guards the last accepted observation, the channel closed on the next one, the first send time of the last question and the session's network generation
+	seenMu    sync.Mutex
+	seen      SeenAddress
+	seenNext  chan struct{}
+	seenAsked time.Time
+	seenGen   uint64
 	// contacted holds at most the one ending EndAtInitialContact asked for that Run has not acted on
 	contacted chan struct{}
 	// started fixes the origin lastActive is measured from. newSession writes
@@ -646,6 +659,9 @@ func newSession(mux *transport.Mux, hub *transport.Hub, current *ikeContext, tim
 		current:           current,
 		requests:          make(chan *localRequest, 1),
 		probes:            make(chan struct{}, 1),
+		answers:           make(chan struct{}, 1),
+		seenAsks:          make(chan seenAsk),
+		seenNext:          make(chan struct{}),
 		asked:             make(chan struct{}, 1),
 		childRekeyEnded:   make(chan struct{}, 1),
 		childSpent:        make(chan struct{}, 1),
@@ -832,6 +848,8 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	if _, err := lists.signer(cfg.LocalPrivateKeys, cfg.RemotePublicKeys, nil, true); err != nil {
 		return nil, err
 	}
+	// read before IKE_SA_INIT so NAT reads report unknown if the hub count has changed since the handshake began
+	network := cfg.Hub.Network()
 	mux, err := cfg.Hub.NewMux(cfg.RemoteAddr, cfg.RemotePort)
 	if err != nil {
 		return nil, err
@@ -858,12 +876,13 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	group := lists.kexEntries()[0].group
 
 	var (
-		req     []byte
-		respRaw []byte
-		resp    *Message
-		dh      *DHKeyPair
-		ni      []byte
-		offer   []Proposal
+		req      []byte
+		respRaw  []byte
+		respFrom transport.Endpoint
+		resp     *Message
+		dh       *DHKeyPair
+		ni       []byte
+		offer    []Proposal
 	)
 
 	// RFC 7296 section 2.6.1: "if the responder includes the KEi payloads in cookie calculation, it will reject the request by sending a new cookie."
@@ -925,7 +944,7 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 
 		haveCookie, haveGroup := cookieForGroup, groupRetried
 		refused := false
-		respRaw, err = sendRecv(mux, req, func(raw []byte) bool {
+		respRaw, respFrom, err = sendRecv(mux, req, func(raw []byte) bool {
 			m, err := DecodeMessage(raw)
 			if err != nil {
 				return false
@@ -1041,7 +1060,9 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	sess := newSession(mux, cfg.Hub, current, cfg.RekeyTiming, cfg.Suites, carriesNotify(resp, N_IKEV2_FRAGMENTATION_SUPPORTED), cfg.pathMTU)
 	sess.ownIKESPI(reservation)
 	reservation = nil
-	sess.events, sess.local, sess.remote = cfg.Events, cfg.Local, cfg.Remote
+	sess.events, sess.local, sess.remote, sess.dialed = cfg.Events, cfg.Local, cfg.Remote, true
+	sess.nat = natOf(resp.Payloads, spiI, spiR, arrivedAt(mux, respFrom))
+	sess.natGen = network
 	certificates := resp.find(PayloadCERTREQ) != nil
 	announced := announcedMethods(resp.Payloads, certificates)
 	// a cancel during IKE_INTERMEDIATE closes the mux under it, as one during IKE_SA_INIT does, since the responder holds a half-open SA alone
@@ -1414,6 +1435,7 @@ func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods [
 		RawPayload{Type: PayloadTSi, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
 		RawPayload{Type: PayloadTSr, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
 	)
+	inner = append(inner, s.announcement()...)
 	hdr := Header{SPIInitiator: s.current.spiI, SPIResponder: s.current.spiR, ExchangeType: IKE_AUTH, Flags: FlagInitiator, MessageID: s.current.authMID}
 	req, err := s.authRequest(hdr, inner, at, methods)
 	if err != nil {
@@ -1478,6 +1500,7 @@ func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods [
 	s.emit("ike.id.resolved", responder.attrs(idiBody)...)
 	s.authLocal, s.peerKey = signer.Algorithm, peerKey
 	_, s.initialContact = findNotify(respInner, N_INITIAL_CONTACT)
+	s.announced = s.announcedIn(respInner)
 
 	// RFC 7296 section 2.21.2: "a responder may include all the payloads associated with authentication (IDr, CERT, and AUTH) while sending error notifications for the piggybacked exchanges (FAILED_CP_REQUIRED, NO_PROPOSAL_CHOSEN, and so on), and the initiator MUST NOT fail the authentication because of this."
 	// section 3.10.1: "An implementation receiving a Notify payload with one of these types that it does not recognize in a response MUST assume that the corresponding request has failed entirely."
@@ -1639,6 +1662,19 @@ func (s *Session) StartedAt() time.Time { return s.started }
 
 // InitialContact reports whether the peer's IKE_AUTH carried INITIAL_CONTACT
 func (s *Session) InitialContact() bool { return s.initialContact }
+
+// LastAnswer reports the latest response Run matched to a request of this end's, or the zero Answer before any
+// a refusal and a response whose payloads do not decode count
+func (s *Session) LastAnswer() Answer {
+	if a := s.lastAnswer.Load(); a != nil {
+		return *a
+	}
+	return Answer{}
+}
+
+// Answers wakes one reader to read LastAnswer, and wakes not yet read coalesce
+// the channel is never closed, so a reader also waits for the session's end
+func (s *Session) Answers() <-chan struct{} { return s.answers }
 
 // Idle is how long since the peer last proved it is still there, which is the
 // quantity dead peer detection acts on. It reports the session's whole age

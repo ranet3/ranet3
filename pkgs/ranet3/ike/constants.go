@@ -55,6 +55,11 @@ const (
 	// activeDPDIntervals leaves one interval for the check to become due and one for its answer, as timed in the limits page's IKE section
 	activeDPDIntervals = 2
 
+	// seenAskInterval is the least time between two questions of one session to its peer of where this end's packets come from
+	seenAskInterval = 30 * time.Second
+	// seenAddressVendor is the Vendor ID payload's data an end sends in IKE_AUTH to say it asks and answers SEEN_ADDRESS
+	seenAddressVendor = "ranet3.com seen address"
+
 	// the peer's packets sent before it switched still arrive under the replaced Child SA
 	childRetireDelay = 5 * time.Second
 	// a replaced Child SA refuses every rekey until the peer's Delete, which RFC 7296 section 2.8 cannot make a peer send
@@ -88,8 +93,9 @@ const (
 	reassemblyMapSize   = 256
 	reassemblyEntrySize = 128
 	// authBudgetIPv4 and authBudgetIPv6 are the most octets of IDi data, IDr data, AUTH payload and SUPPORTED_AUTH_METHODS notification together an IKE_AUTH request holds whose fragments at the floor of its family a peer reassembles within reassemblyLimit, which TestAuthBudgetsAreExact holds to the octet
-	authBudgetIPv4 = 11383
-	authBudgetIPv6 = 13651
+	// a fragmented request must also leave room for the Vendor ID of seenAddressVendor
+	authBudgetIPv4 = 11356
+	authBudgetIPv6 = 13624
 	// RFC 7383 section 2.6: "It is RECOMMENDED that the reassembling timeout for the responder be equal to the time interval that the implementation waits before completely giving up when acting as the initiator of an exchange."
 	// and: "Implementations can use a shorter timeout to conserve memory."
 	// it is the sends of one cut, each new cut starting the queue over at its larger Total Fragments, and a half-open SA takes its fragments with it at handshakeTimeout, which comes first
@@ -130,4 +136,28 @@ const (
 	// anyone who reaches the port can fail a handshake
 	handshakeFailureSources = 256
 	handshakeFloor          = time.Second
+)
+
+const (
+	// NATUnknown means no current comparison is available
+	NATUnknown NAT = iota
+	// NATNone means the peer sees this end's own address and port
+	NATNone
+	// NATBehind means the peer sees a different address or port for this end
+	NATBehind
+)
+
+const (
+	// SeenUnannounced means at least one end did not announce SEEN_ADDRESS support in IKE_AUTH.
+	SeenUnannounced SeenNotAsked = "unannounced"
+	// SeenOutstanding is a request of the session's outstanding, which a question never waits behind
+	SeenOutstanding SeenNotAsked = "outstanding"
+	// SeenHeld is a session whose liveness checks are held back
+	SeenHeld SeenNotAsked = "held"
+	// SeenInterval is a session whose last question first went out within seenAskInterval
+	SeenInterval SeenNotAsked = "interval"
+	// SeenLate covers cancellation and a deadline reached by the time Run checks the handoff.
+	SeenLate SeenNotAsked = "late"
+	// SeenEnded is a session that ended before Run took the ask, or as it started the question
+	SeenEnded SeenNotAsked = "ended"
 )

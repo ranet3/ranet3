@@ -157,14 +157,14 @@ func TestExitModeCatchesAFamilysHostTrafficWhileTheTunHoldsItsAddress(t *testing
 		{"the pass after a reload to mode 2 with the IPv6 overlay address", with, []string{"ipv4 iif lo", "ipv6 iif lo"}},
 		{"the pass after a reload taking it off again", without, []string{"ipv4 iif lo"}},
 	} {
-		if err := reconciler.SetTable(step.table, exitPassOverlay, nil); err != nil {
+		if err := reconciler.setTable(step.table, exitPassOverlay, nil); err != nil {
 			t.Fatal(err)
 		}
 		awaitPass(t, last, step.what, "reload", holds(step.want...))
 	}
 	// the withdrawal's pass is the one recorded after the stop with nothing installed
 	before := reconciler.Stats().At
-	reconciler.SetEnabled(false)
+	reconciler.setEnabled(false)
 	waitFor(t, func() bool { stats := reconciler.Stats(); return stats.At.After(before) && stats.Installed == 0 })
 	if status := reconciler.Stats().Exit; status != nil {
 		t.Errorf("after the withdrawal the status reads %+v, want none", status)
@@ -378,7 +378,7 @@ func TestFallbackNoneAddsTheThrownPrefixesAndTheUnreachableRules(t *testing.T) {
 
 	// a family the tun holds no overlay address of runs mode off's rules with both
 	unaddressed := Table{Addresses: prefixes(prefix("3fff::1/128"))}
-	if err := reconciler.SetTable(unaddressed.WithMode(&ExitMode{Forward: []string{"docker0"}, Fallback: FallbackNone}), exitPassOverlay, nil); err != nil {
+	if err := reconciler.setTable(unaddressed.WithMode(&ExitMode{Forward: []string{"docker0"}, Fallback: FallbackNone}), exitPassOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	reconciler.adopt()
@@ -390,7 +390,7 @@ func TestFallbackNoneAddsTheThrownPrefixesAndTheUnreachableRules(t *testing.T) {
 		t.Errorf("with the tun holding no IPv4 overlay address the catch-all reads %v, want %v", got, want)
 	}
 
-	if err := reconciler.SetTable(tbl.WithMode(&ExitMode{Forward: []string{"docker0"}, Fallback: FallbackUplink}), exitPassOverlay, nil); err != nil {
+	if err := reconciler.setTable(tbl.WithMode(&ExitMode{Forward: []string{"docker0"}, Fallback: FallbackUplink}), exitPassOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	reconciler.adopt()
@@ -415,7 +415,7 @@ func TestReloadAddingAndRemovingTheModeChangesTheRules(t *testing.T) {
 		t.Fatalf("in mode off the reconciler holds %v and reports %+v", catchAll(fake), reconciler.Stats().Exit)
 	}
 
-	if err := reconciler.SetTable(tbl.WithMode(&ExitMode{Forward: []string{"docker0"}}), exitPassOverlay, nil); err != nil {
+	if err := reconciler.setTable(tbl.WithMode(&ExitMode{Forward: []string{"docker0"}}), exitPassOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !reconciler.adopt() {
@@ -430,7 +430,7 @@ func TestReloadAddingAndRemovingTheModeChangesTheRules(t *testing.T) {
 		t.Errorf("after adding cap.exit the reconciler holds no %s", uplink)
 	}
 
-	if err := reconciler.SetTable(tbl, exitPassOverlay, nil); err != nil {
+	if err := reconciler.setTable(tbl, exitPassOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	reconciler.adopt()

@@ -1637,7 +1637,7 @@ func TestNetlinkFallbackWatchIsOpenOnlyWhileTheModeWritesTheTable(t *testing.T) 
 		{name: "a stop under it again", table: none, stop: true},
 		{name: "a start after a reload out of it", table: off},
 	} {
-		err := r.SetTable(step.table, rt.Overlay, nil)
+		err := r.setTable(step.table, rt.Overlay, nil)
 		if refused := step.table.ID != off.ID; (err != nil) != refused {
 			t.Fatalf("%s: SetTable returned %v, want refused %v", step.name, err, refused)
 		}

@@ -201,7 +201,7 @@ func TestSourcedFirstPassReportsUninstalledProtection(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Error("first pass did not report its failure")
 	}
-	if err := r.SetEnabled(true); !errors.Is(err, unix.ENOBUFS) || r.Enabled() {
+	if err := r.setEnabled(true); !errors.Is(err, unix.ENOBUFS) || r.Enabled() {
 		t.Errorf("sourced enable did not report the next kernel failure: %v, enabled %v", err, r.Enabled())
 	}
 	cancel()
@@ -215,7 +215,7 @@ func TestSourcedFirstPassReportsUninstalledProtection(t *testing.T) {
 func TestSourcedReloadRefusesUntilFirstPassFinishes(t *testing.T) {
 	r, _, conn := sourcedStandingHarness(t)
 	before := conn.writes.Load()
-	if err := r.SetTable(r.Table(), nil, nil); err == nil {
+	if err := r.setTable(r.Table(), nil, nil); err == nil {
 		t.Fatal("keyed reload returned success before any reconciler pass")
 	}
 	if r.next.Load() != nil || r.activeReload != nil || conn.writes.Load() != before {
@@ -248,7 +248,7 @@ func TestSourcedReloadRefusesForeignSelectorWithoutPublishingOrWriting(t *testin
 	// Run follows a refused reload with an ordinary pass over the table in force,
 	// whose writes are not the reload's, so that pass waits until the count is read
 	src.armed.Store(true)
-	if err := r.SetTable(Table{}, nil, nil); err == nil || r.Table().Sourced == nil || plat.table.Sourced == nil {
+	if err := r.setTable(Table{}, nil, nil); err == nil || r.Table().Sourced == nil || plat.table.Sourced == nil {
 		t.Errorf("foreign sourced object was accepted by a removal reload: %v, table %v", err, r.Table().Sourced)
 	}
 	if got := conn.writes.Load(); got != before {

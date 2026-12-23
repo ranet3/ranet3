@@ -431,6 +431,9 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	session.ownIKESPI(reservation)
 	reservation = nil
 	session.started = started
+	// the request's header carries no responder SPI yet
+	session.nat = natOf(request.Payloads, spiI, 0, arrivedAt(mux, datagram.Endpoint))
+	session.natGen = datagram.Network
 	if r.createdHalfOpen != nil {
 		r.createdHalfOpen(session, keys)
 	}
@@ -635,11 +638,12 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 	if r.cfg.InitialContact != nil && r.cfg.InitialContact(s, peerID) {
 		answer = append(answer, RawPayload{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_INITIAL_CONTACT})})
 	}
-	response, err := s.response(ctx, ctx.authMID, IKE_AUTH, append(answer,
+	answer = append(answer,
 		RawPayload{Type: PayloadSA, Body: EncodeSA([]Proposal{child.proposal(localSPI)})},
 		RawPayload{Type: PayloadTSi, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
 		RawPayload{Type: PayloadTSr, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
-	))
+	)
+	response, err := s.response(ctx, ctx.authMID, IKE_AUTH, append(answer, s.announcement()...))
 	if err != nil {
 		return Accepted{}, false, err
 	}
@@ -661,6 +665,7 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 		return Accepted{}, false, err
 	}
 	_, s.initialContact = findNotify(inner, N_INITIAL_CONTACT)
+	s.announced = s.announcedIn(inner)
 	return Accepted{Peer: peerID, Local: localID, Key: peerKey}, true, nil
 }
 

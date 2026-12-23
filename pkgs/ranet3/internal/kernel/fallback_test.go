@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -76,7 +77,7 @@ func TestFallbackTableFollowsTheMode(t *testing.T) {
 		t.Errorf("a second pass over the same inputs wrote the table again, %d writes in all", fake.fallbackWrites)
 	}
 
-	if err := reconciler.SetTable(reconciler.table.WithMode(&ExitMode{Forward: []string{"docker0"}, Fallback: FallbackUplink}), exitPassOverlay, nil); err != nil {
+	if err := reconciler.setTable(reconciler.table.WithMode(&ExitMode{Forward: []string{"docker0"}, Fallback: FallbackUplink}), exitPassOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	reconciler.adopt()
@@ -397,7 +398,7 @@ func TestFailedMeshsStopLeavesATableWhereTheSwitchIsAskedFor(t *testing.T) {
 						said := logged(t)
 						c.pass(reconciler, fake)
 						if !asked {
-							_ = reconciler.SetTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), exitPassOverlay, nil)
+							_ = reconciler.setTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), exitPassOverlay, nil)
 							reconciler.adopt()
 						}
 						if !listed {
@@ -435,6 +436,119 @@ func TestFailedMeshsStopLeavesATableWhereTheSwitchIsAskedFor(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// stallingKernel is the fake whose listing of the routes and whose close each
+// run a stall first, where a test holds a pass or the stop
+type stallingKernel struct {
+	*fakeKernel
+	list, end func()
+}
+
+func (k stallingKernel) Routes() ([]Route, error) {
+	k.list()
+	return k.fakeKernel.Routes()
+}
+
+func (k stallingKernel) Close() error {
+	k.end()
+	return k.fakeKernel.Close()
+}
+
+// A disable, which a down asks for as well, never answers for a switch a
+// failed mesh's stop leaves. The stop deletes the switch where the disable came
+// ahead of its look there, during a pass still running among them. Behind that
+// look the disable waits for the stop's end and answers with what it left, and
+// so does each disable after it.
+func TestDisableBesideAFailedMeshsStopNeverAnswersForASwitchLeft(t *testing.T) {
+	const stands = "kernel: this node is stopping after a failure: its kill switch still stands, nftables table inet ranet3 chains fallback, output and routed"
+	failed := errors.New("no buffer space available")
+	for name, c := range map[string]struct {
+		// stopping has the disable meet the stop rather than a pass, and closing its close rather than its look at the switch
+		stopping, closing bool
+		fallback          Fallback
+		fault             func(*fakeKernel)
+		// answer is the disable's, empty for none, and left says the stop leaves the switch
+		answer string
+		left   bool
+	}{
+		"during a pass":                  {fallback: FallbackNone},
+		"ahead of the stop's look":       {stopping: true, fallback: FallbackNone},
+		"behind it":                      {stopping: true, closing: true, fallback: FallbackNone, answer: stands, left: true},
+		"behind it, no switch asked for": {stopping: true, closing: true, fallback: FallbackUplink},
+		"ahead of it, the delete refused": {stopping: true, fallback: FallbackNone, fault: func(fake *fakeKernel) { fake.failFallback = failed },
+			answer: "delete the kill switch, nftables table inet ranet3 chains fallback, output and routed: " + failed.Error(), left: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reconciler, fake := fallbackHarness(t, &ExitMode{Fallback: c.fallback, LAN: exitPassLAN})
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			var armed atomic.Bool
+			var once sync.Once
+			reached, release := make(chan struct{}), make(chan struct{})
+			stall := func(closing bool) func() {
+				return func() {
+					if armed.Load() && closing == c.closing && (ctx.Err() != nil) == c.stopping {
+						once.Do(func() { close(reached); <-release })
+					}
+				}
+			}
+			reconciler.use(stallingKernel{fake, stall(false), stall(true)})
+			ended := make(chan error, 1)
+			go func() { ended <- reconciler.Run(ctx) }()
+			arrived(t, "the first pass", reconciler.FirstPass())
+			armed.Store(true)
+			if c.stopping {
+				cancel(ErrMeshFailed)
+			} else {
+				reconciler.NetworkChanged(NetworkChange{})
+			}
+			arrived(t, "the stall", reached)
+			if c.fault != nil {
+				fake.mu.Lock()
+				c.fault(fake)
+				fake.mu.Unlock()
+			}
+			answered := make(chan error, 1)
+			go func() { answered <- reconciler.SetEnabled(context.Background(), false) }()
+			waitFor(t, func() bool { return !reconciler.Enabled() })
+			if c.stopping {
+				gone, leave := context.WithCancel(context.Background())
+				leave()
+				if err := reconciler.SetEnabled(gone, false); !errors.Is(err, context.Canceled) {
+					t.Errorf("a disable whose caller left ahead of the stop's end answered %v, want %v", err, context.Canceled)
+				}
+			} else {
+				if err := <-answered; err != nil {
+					t.Errorf("the disable during a pass answered %v", err)
+				}
+				answered <- nil
+				cancel(ErrMeshFailed)
+			}
+			close(release)
+			if err := <-ended; (err != nil) != (c.fault != nil) {
+				t.Errorf("the reconciler stopped with %v", err)
+			}
+			for _, err := range []error{<-answered, reconciler.SetEnabled(context.Background(), false)} {
+				if c.answer == "" && err != nil || c.answer != "" && (err == nil || !strings.Contains(err.Error(), c.answer)) {
+					t.Errorf("a disable answered %v, want %q", err, c.answer)
+				}
+			}
+			if left := fake.fallback != nil; left != c.left {
+				t.Errorf("the stop left the switch %t, want %t", left, c.left)
+			}
+		})
+	}
+}
+
+// arrived waits for reached to close, failing t after waitBudget
+func arrived(t *testing.T, what string, reached <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-reached:
+	case <-time.After(waitBudget):
+		t.Fatalf("%s did not come within %s", what, waitBudget)
 	}
 }
 
@@ -802,7 +916,7 @@ func TestFallbackStatusNamesEachStateOnce(t *testing.T) {
 	fake.spoiled = ""
 	status(FallbackPassing)
 
-	if err := reconciler.SetTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), exitPassOverlay, nil); err != nil {
+	if err := reconciler.setTable(reconciler.table.WithMode(&ExitMode{Fallback: FallbackUplink}), exitPassOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	reconciler.adopt()
@@ -851,7 +965,7 @@ func dropsReported(reconciler *Reconciler) string {
 // setFallback switches reconciler's mode to mode and runs a pass, which fails exactly where failing
 func setFallback(t *testing.T, reconciler *Reconciler, mode *ExitMode, failing bool) {
 	t.Helper()
-	if err := reconciler.SetTable(reconciler.table.WithMode(mode), exitPassOverlay, nil); err != nil {
+	if err := reconciler.setTable(reconciler.table.WithMode(mode), exitPassOverlay, nil); err != nil {
 		t.Fatal(err)
 	}
 	reconciler.adopt()

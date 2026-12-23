@@ -593,11 +593,43 @@ func TestReconcileRepairsAfterFailedApply(t *testing.T) {
 	}
 }
 
-func captureKernelLogs(t *testing.T) *bytes.Buffer {
+// capturedLogs holds the lines the default logger of a test wrote. A reconciler's loop may log while its test reads them, so
+// every write and every read takes one lock.
+type capturedLogs struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *capturedLogs) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *capturedLogs) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+// Bytes is a copy, which a later write does not change
+func (l *capturedLogs) Bytes() []byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return bytes.Clone(l.buf.Bytes())
+}
+
+func (l *capturedLogs) Reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buf.Reset()
+}
+
+func captureKernelLogs(t *testing.T) *capturedLogs {
 	t.Helper()
-	var logs bytes.Buffer
-	logtest.SetDefault(t, slog.New(slog.NewJSONHandler(&logs, nil)))
-	return &logs
+	logs := &capturedLogs{}
+	logtest.SetDefault(t, slog.New(slog.NewJSONHandler(logs, nil)))
+	return logs
 }
 
 // auditingKernel is the fake with a startup census
@@ -610,10 +642,11 @@ type auditingKernel struct {
 func (a *auditingKernel) foreignWriters() ([]string, error) { return a.writers, nil }
 
 // logRecord is the one record carrying msg among the logs captureKernelLogs collected, and nil when there is none
-func logRecord(t *testing.T, logs *bytes.Buffer, msg string) map[string]any {
+func logRecord(t *testing.T, logs *capturedLogs, msg string) map[string]any {
 	t.Helper()
 	var found map[string]any
-	for line := range strings.Lines(logs.String()) {
+	written := logs.String()
+	for line := range strings.Lines(written) {
 		var record map[string]any
 		if err := json.Unmarshal([]byte(line), &record); err != nil {
 			t.Fatalf("a log line is not a json record: %q", line)
@@ -622,7 +655,7 @@ func logRecord(t *testing.T, logs *bytes.Buffer, msg string) map[string]any {
 			continue
 		}
 		if found != nil {
-			t.Fatalf("%q was logged twice: %q", msg, logs.String())
+			t.Fatalf("%q was logged twice: %q", msg, written)
 		}
 		found = record
 	}
@@ -1614,7 +1647,7 @@ func TestStoppedReconcilerWithdrawsAndStartsAgain(t *testing.T) {
 	go func() { done <- reconciler.Run(ctx) }()
 	waitFor(t, func() bool { return fake.has(Route{Destination: prefix("10.0.0.0/8")}) })
 
-	reconciler.SetEnabled(false)
+	reconciler.setEnabled(false)
 	if reconciler.Enabled() {
 		t.Error("the reconciler reports itself as writing to the kernel after being stopped")
 	}
@@ -1644,7 +1677,7 @@ func TestStoppedReconcilerWithdrawsAndStartsAgain(t *testing.T) {
 	// diagnostic does not go on reporting the routes of the last pass that ran.
 	waitFor(t, func() bool { return reconciler.Stats().Installed == 0 })
 
-	reconciler.SetEnabled(true)
+	reconciler.setEnabled(true)
 	waitFor(t, func() bool { return fake.has(Route{Destination: prefix("10.0.0.0/8")}) })
 
 	cancel()
@@ -1715,7 +1748,7 @@ func TestStartKeepsTheStoppedRecordUntilItsPassEnds(t *testing.T) {
 		t.Fatal("the running pass recorded that it ran stopped")
 	}
 
-	r.SetEnabled(false)
+	r.setEnabled(false)
 	waitFor(t, func() bool { return len(k.snapshot()) == 0 && r.Stats().Installed == 0 })
 	if stopped := r.Stats(); !stopped.Stopped || stopped.Err != "" || stopped.HeldUnknown || len(stopped.Owed) != 0 {
 		t.Fatalf("the stopped pass recorded %+v, want a withdrawal that failed nothing and says it ran stopped", stopped)
@@ -1724,7 +1757,7 @@ func TestStartKeepsTheStoppedRecordUntilItsPassEnds(t *testing.T) {
 	k.holdMu.Lock()
 	k.hold = true
 	k.holdMu.Unlock()
-	r.SetEnabled(true)
+	r.setEnabled(true)
 	select {
 	case <-k.reached:
 	case <-time.After(waitBudget):
@@ -1760,7 +1793,7 @@ func TestStoppedReconcilerRetriesAWithdrawalThatFailed(t *testing.T) {
 	fake.mu.Lock()
 	fake.failDel[route] = syscall.EPERM
 	fake.mu.Unlock()
-	reconciler.SetEnabled(false)
+	reconciler.setEnabled(false)
 	waitFor(t, func() bool { return strings.Contains(reconciler.Stats().Err, "operation not permitted") })
 
 	fake.mu.Lock()
@@ -1821,7 +1854,7 @@ func TestRetryDoublesItsDelayUpToTheSweep(t *testing.T) {
 			fake.mu.Lock()
 			fake.failDel[route] = syscall.EPERM
 			fake.mu.Unlock()
-			reconciler.SetEnabled(false)
+			reconciler.setEnabled(false)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

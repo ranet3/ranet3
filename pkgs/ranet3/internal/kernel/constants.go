@@ -110,3 +110,23 @@ const (
 // them under this name, where Loopback names this host's loopback link as the
 // network watch reads it.
 const linuxLoopback = "lo"
+
+const (
+	enablePending int32 = iota
+	// enableTaken means the loop owes a reply even after withdrawal.
+	enableTaken
+	// enableAnswered means the result is final even if the reply is pending.
+	enableAnswered
+	enableWithdrawn
+)
+
+const (
+	// tableHanded is a capability the loop has not taken
+	tableHanded int32 = iota
+	// tableTaken still allows withdrawal during staging or judgment.
+	tableTaken
+	// tableConfirmed commits to success before publication and reply.
+	tableConfirmed
+	// tableLeft is one its node left
+	tableLeft
+)

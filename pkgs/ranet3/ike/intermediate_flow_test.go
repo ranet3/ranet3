@@ -1106,8 +1106,8 @@ type played struct {
 	key    ed25519.PrivateKey
 	// forge sends a response under another key ahead of each IKE_INTERMEDIATE response
 	forge bool
-	// extra is payloads the IKE_SA_INIT answer carries after the others
-	extra []RawPayload
+	// extra extends the IKE_SA_INIT response and authExtra extends the IKE_AUTH response.
+	extra, authExtra []RawPayload
 	// fragments answers IKE_SA_INIT with IKEV2_FRAGMENTATION_SUPPORTED, cut, where it is set, sends each response in IKE Fragment messages of that many octets of plaintext, and last is the datagrams of the last request read, carried the octets UDP carried the last of them in, its non-ESP marker among them
 	fragments   bool
 	fragmentSPI []byte
@@ -1347,13 +1347,13 @@ func (p *played) sendAuth(mid uint32, signed []byte) {
 	if signed == nil {
 		signed = p.model.signed(p.message2, p.model.ni, p.model.keys[4], playedIDr, mid)
 	}
-	p.send(p.model.keys[2], IKE_AUTH, mid, []RawPayload{
+	p.send(p.model.keys[2], IKE_AUTH, mid, append([]RawPayload{
 		{Type: PayloadIDr, Body: playedIDr},
 		{Type: PayloadAUTH, Body: testBuildAuth(p.key, signed)},
 		{Type: PayloadSA, Body: EncodeSA([]Proposal{{Number: 1, Protocol: ProtoESP, SPI: []byte{0, 0, 0, 9}, Transforms: []Transform{encrAES128, esnNone}}})},
 		{Type: PayloadTSi, Body: fullRangeSelectors()},
 		{Type: PayloadTSr, Body: fullRangeSelectors()},
-	})
+	}, p.authExtra...))
 }
 
 // ended is how the dial ended

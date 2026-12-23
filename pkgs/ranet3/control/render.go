@@ -75,6 +75,9 @@ func RenderStatus(w io.Writer, s Status) {
 	if len(s.Disabled) > 0 {
 		rows = append(rows, []string{"Disabled", disabledLine(s.Disabled)})
 	}
+	if s.Reload != nil {
+		rows = slices.Insert(rows, 1, []string{"Reload", s.Reload.State})
+	}
 	if s.Down != nil {
 		rows = slices.Insert(rows, 1, []string{"Down", downLine(*s.Down)})
 	}
@@ -85,6 +88,12 @@ func RenderStatus(w io.Writer, s Status) {
 	}
 	if note := kernelNote(s.Kernel); note != "" {
 		fmt.Fprintln(w, "Kernel: "+note)
+	}
+	if s.Reload != nil && s.Reload.State != ReloadApplied {
+		fmt.Fprintln(w, "Reload: "+reloadNote(*s.Reload))
+	}
+	if s.Border != nil && len(s.Border.Toward) != 0 {
+		fmt.Fprintf(w, "Antispoof: the filter was last asked to hold its none sets inside %d overlays\n", len(s.Border.Toward)+1)
 	}
 	if omitted := len(s.BabelNeighborsDown) - statusNeighborNotes; omitted > 0 {
 		fmt.Fprintf(w, "Sessions: %d more Babel neighbors down (see status --json)\n", omitted)
@@ -190,10 +199,33 @@ func kernelNote(k KernelStatus) string {
 	}
 }
 
+var reloadLineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
+
+func reloadNote(r ReloadStatus) string {
+	note := reloadLineBreaks.Replace(r.Path) + ", asked " + r.Since.UTC().Format(time.DateTime) + " UTC"
+	ended := r.At.UTC().Format(time.DateTime) + " UTC"
+	switch r.State {
+	case ReloadPending:
+		return note + ", no result recorded yet for the requested cap.table"
+	case ReloadRestoring:
+		return note + ", refused, no result recorded yet for restoring the previous cap.table: " + reloadLineBreaks.Replace(r.Error)
+	case ReloadRefused:
+		return note + ", refused " + ended + ": " + reloadLineBreaks.Replace(r.Error)
+	case ReloadApplied:
+		return note + ", applied " + ended
+	default:
+		return note
+	}
+}
+
 // RenderStatusLong prints the same observation as the summary, followed by
-// the reconciler's last-pass detail and each distinct sourced answer.
+// the line of a reload applied past its wait, the reconciler's last-pass
+// detail and each distinct sourced answer.
 func RenderStatusLong(w io.Writer, s Status) {
 	RenderStatus(w, s)
+	if s.Reload != nil && s.Reload.State == ReloadApplied {
+		fmt.Fprintln(w, "Reload: "+reloadNote(*s.Reload))
+	}
 	k := s.Kernel
 	fmt.Fprintln(w, "Kernel: "+kernelDetailLine(k))
 	if k.Sourced == nil {
@@ -814,9 +846,18 @@ func RenderSessions(w io.Writer, sessions []Session) {
 			shortDuration(time.Duration(s.Age)),
 			shortDuration(time.Duration(s.Idle)),
 			strconv.FormatUint(s.InvalidSPIReports, 10),
+			s.NAT,
+			seenAs(s.Seen),
 		})
 	}
-	table(w, []string{"Path", "Peer", "Remote", "End", "State", "SPI in/out", "IKE", "Auth", "Fragments", "ESP", "Age", "Idle", "Invalid SPI"}, rows)
+	table(w, []string{"Path", "Peer", "Remote", "End", "State", "SPI in/out", "IKE", "Auth", "Fragments", "ESP", "Age", "Idle", "Invalid SPI", "NAT", "Seen as"}, rows)
+}
+
+func seenAs(seen *SeenAddress) string {
+	if seen == nil {
+		return "-"
+	}
+	return seen.Address.String()
 }
 
 // fragments is the path's threshold, the largest IP datagram this end cuts a new IKE message to fit, as ike's Session.Fragments reports it, or no where its ends did not both say they support RFC 7383 fragmentation

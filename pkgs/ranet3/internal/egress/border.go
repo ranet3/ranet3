@@ -39,7 +39,14 @@ type AntispoofInterface struct {
 // what the exemptions take as this node's own. A pass derives every set it
 // carves from the one Border it runs.
 type Border struct {
-	Overlay   []schema.Prefix
+	Overlay []schema.Prefix
+	// Toward is each other overlay the route reconciler may run routes under,
+	// which a reload has the filter hold around a table it hands over. An
+	// address then counts as inside the overlay only where Overlay and every
+	// one of them hold it, for the none sets and for the routes the filter's
+	// route source holds back, so no route under any of them meets a none set
+	// holding its destination. Every rule and every other set stay Overlay's.
+	Toward    [][]schema.Prefix
 	Antispoof Antispoof
 	// Own is each range cap.route announces inside the overlay, which an
 	// exemption inside it admits
@@ -81,6 +88,7 @@ func (e Exemption) Names(link string) bool {
 // overlay prefix drops, so it meets the same verdict in any order.
 func (b Border) Normalized() Border {
 	b.Overlay = sortedPrefixes(b.Overlay)
+	b.Toward = b.Across(b.Toward...).Toward
 	b.Antispoof.Exempt = sortedPrefixes(b.Antispoof.Exempt)
 	if len(b.Antispoof.Interface) == 0 {
 		b.Antispoof.Interface = nil
@@ -91,6 +99,28 @@ func (b Border) Normalized() Border {
 		byName[name] = AntispoofInterface{Exempt: sortedPrefixes(entry.Exempt)}
 	}
 	b.Antispoof.Interface = byName
+	return b
+}
+
+// Overlays is each overlay an address must lie in to count as inside: Overlay,
+// then each of Toward
+func (b Border) Overlays() [][]schema.Prefix {
+	return append([][]schema.Prefix{b.Overlay}, b.Toward...)
+}
+
+// Across is b with Toward each of overlays that is not Overlay, once, each
+// list in one order and the lists in one order
+func (b Border) Across(overlays ...[]schema.Prefix) Border {
+	own := sortedPrefixes(b.Overlay)
+	b.Toward = nil
+	for _, overlay := range overlays {
+		overlay = sortedPrefixes(overlay)
+		if len(overlay) != 0 && !slices.Equal(overlay, own) {
+			b.Toward = append(b.Toward, overlay)
+		}
+	}
+	slices.SortFunc(b.Toward, func(x, y []schema.Prefix) int { return slices.CompareFunc(x, y, schema.ComparePrefix) })
+	b.Toward = slices.CompactFunc(b.Toward, func(x, y []schema.Prefix) bool { return slices.Equal(x, y) })
 	return b
 }
 

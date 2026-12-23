@@ -367,7 +367,8 @@ func (l *orderLab) awaitInstalled(what string, want int) {
 func (l *orderLab) passNow(what string) bool {
 	l.t.Helper()
 	since := time.Now()
-	if err := l.filter.SetConfig(l.filter.Capability()); err != nil {
+	held := l.filter.Capability()
+	if err := l.filter.setConfig(&held); err != nil {
 		l.t.Fatal(err)
 	}
 	for deadline := time.Now().Add(orderWait); !l.filter.Stats().At.After(since); time.Sleep(orderPoll) {
@@ -408,7 +409,7 @@ func (l *orderLab) learnRead(lan netip.Prefix, arm func(*orderBackend)) {
 	stall := &orderStall{entered: make(chan struct{}), open: make(chan struct{})}
 	defer close(stall.open)
 	l.source.stall.Store(stall)
-	if err := l.router.SetTable(l.table, l.overlay, nil); err != nil {
+	if _, err := l.router.SetTable(l.table, l.overlay, nil); err != nil {
 		l.t.Fatal(err)
 	}
 	select {
@@ -566,7 +567,8 @@ func TestTUNEntryRoutesEveryLANOfAnExitWithNoNoneClass(t *testing.T) {
 	lab := startOrderLab(t, nil)
 	lab.be.failRules.Store(orderFailing)
 	// a reload wakes a pass that reads, where a change of the table alone moves no set here
-	if err := lab.filter.SetConfig(lab.filter.Capability()); err != nil {
+	held := lab.filter.Capability()
+	if err := lab.filter.setConfig(&held); err != nil {
 		t.Fatal(err)
 	}
 	lan := netip.MustParsePrefix("198.51.100.16/28")
@@ -742,7 +744,7 @@ func TestTUNEntryTakesARouteOutAtAReloadThatMakesItALAN(t *testing.T) {
 	lab.awaitInstalled("the route inside the overlay", before+1)
 	lab.be.failRules.Store(orderFailing)
 	start := time.Now()
-	if err := lab.filter.SetConfig(egress.Border{Overlay: []schema.Prefix{schema.MustPrefix("203.0.113.0/26")}}); err != nil {
+	if err := lab.filter.setConfig(&egress.Border{Overlay: []schema.Prefix{schema.MustPrefix("203.0.113.0/26")}}); err != nil {
 		t.Fatal(err)
 	}
 	lab.awaitInstalled("the route after the reload", before)

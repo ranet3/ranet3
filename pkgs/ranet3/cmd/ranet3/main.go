@@ -145,7 +145,8 @@ wait answers on the socket, before the build ends. A refusal, or
 SIGINT or SIGTERM before the build ends, undoes what was built and starts
 nothing: the antispoof filter's chains go where the start made them, and
 stay where an earlier instance left them, as the kill switch and the
-egress translator's chains do.
+egress translator's chains do. A node that finds the down flag deletes
+that kill switch before it builds the antispoof filter.
 SIGHUP, SIGINT, SIGTERM and SIGUSR1 are taken from the start on, a second
 SIGINT or SIGTERM exits at once, and a SIGHUP or SIGUSR1 that comes before
 the node dials is acted on once it does.`,
@@ -366,6 +367,10 @@ func (d *daemon) build(s stages, asked <-chan struct{}) (err error) {
 	if err = d.node.SetStateDir(d.opts.stateDir); err != nil {
 		return err
 	}
+	// somebody asked a node that starts down to release the kill switch, and a refusal below would keep one an earlier run left
+	if d.node.IsDown() {
+		kernel.DeleteFallback(d.cfg.Overlay)
+	}
 	// The antispoof filter's chains are on before the reconciler routes
 	// anything into the tun, and go only once the reconciler has withdrawn
 	// those routes and the mesh has closed, so nothing forwards into the mesh
@@ -397,9 +402,9 @@ func (d *daemon) build(s stages, asked <-chan struct{}) (err error) {
 // exit and the antispoof filter close without a withdrawal, but for the
 // antispoof chains the first pass made, and then the node closes its tun and
 // the listeners close. What an earlier instance's antispoof filter, kill
-// switch and translator left stays. No close
-// reads another part, so the order sets nothing. It reports whether a close
-// failed.
+// switch and translator left stays, but for the switch on a node that starts
+// down. No close reads another part, so the order sets nothing. It reports
+// whether a close failed.
 func (d *daemon) close() (failed bool) {
 	if d.routes != nil {
 		failed = logged("kernel", d.routes.Close()) || failed
@@ -616,6 +621,8 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 		// Run dials nothing where the stop began since the wait ended
 		if err := d.node.Run(meshCtx); err != nil {
 			fail("client", err)
+			// a node that stopped itself keeps the kill switch, unless a stop somebody asked for ended ctx before this
+			stop(kernel.ErrMeshFailed)
 		}
 	}
 	// Whichever side stopped first, stop the other. A start that never dialed
