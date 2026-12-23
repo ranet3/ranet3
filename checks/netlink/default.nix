@@ -270,13 +270,18 @@ testers.runNixOSTest {
     passed: dict[str, set[str]] = {binary: set() for binary in binaries}
     skipped: dict[str, set[str]] = {binary: set() for binary in binaries}
 
-    def ran(command):
+    # a test binary run by hand has no time limit, so a test that never ends would keep the machine until its own limit of an hour,
+    # which names no test. At its limit here a binary prints the stack of each goroutine and fails, and each is short enough to
+    # come before that hour is over
+    minutes = {"netlink-tests": 15, "egress-tests": 20, "client-tests": 35}
+
+    def ran(command, limit=10):
         """runs command, a binary named as in binaries with its flags and maybe a namespace of its own, under -test.v in the binary's directory,
-        keeps each test and subtest it passed or skipped, and fails on a test it skipped that neither named nor lacking holds and
-        refusable does not hold with the refusal it printed"""
+        for limit minutes at most, keeps each test and subtest it passed or skipped, and fails on a test it skipped that neither
+        named nor lacking holds and refusable does not hold with the refusal it printed"""
         binary = next(name for name in binaries if re.search(rf"(^| ){name}( |$)", command))
         path, directory = binaries[binary]
-        out = machine.succeed(f"cd {directory} && {command.replace(binary, path + ' -test.v', 1)} 2>&1")
+        out = machine.succeed(f"cd {directory} && {command.replace(binary, f'{path} -test.v -test.timeout={limit}m', 1)} 2>&1")
         print(out)
         passed[binary].update(re.findall(r"^\s*--- PASS: (\S+)", out, re.M))
         for name in re.findall(r"^\s*--- SKIP: (\S+)", out, re.M):
@@ -291,7 +296,7 @@ testers.runNixOSTest {
         return re.findall(r"-test\.run '([^']*)'", command)[0]
 
     for binary in ["netlink-tests", "egress-tests", "nftables-tests", "suite-tests", "netstack-tests", "transport-tests", "netnstest-tests", "socket-tests"]:
-        ran(binary)
+        ran(binary, minutes.get(binary, 10))
     # tun-tests makes real tuns and cannot import ranet3's netnstest, so it runs in a network namespace unshare makes or
     # not at all, and the tuns it left are read there before the namespace goes with it
     ran("unshare -n sh -c ' tun-tests ; status=$? ; if ip -br link | grep wgt ; then echo a wireguard test tun outlived its test ; exit 1 ; fi ; exit $status'")
@@ -301,7 +306,7 @@ testers.runNixOSTest {
     # Go's resolver reads /etc/resolv.conf from whatever thread looks a name up, so each resolver test binds its own over it
     # in a mount namespace the whole process runs in, beside a network namespace for its nameserver on lo, and refuses init's
     resolvers = ["unshare -mn underlay-tests -test.run '^TestResolver'", "unshare -mn client-tests -test.run '^TestEndpointQueryFollowsTheOverlayInForceAcrossReloads$'"]
-    ran(f"client-tests -test.skip '{pattern(claims)}|{pattern(resolvers[1])}'")
+    ran(f"client-tests -test.skip '{pattern(claims)}|{pattern(resolvers[1])}'", minutes["client-tests"])
     ran(claims)
     # the daemon claims the process's namespace too
     ran("unshare -n daemon-tests")
