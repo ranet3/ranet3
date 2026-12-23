@@ -45,9 +45,4 @@
     gomod2nix.inputs.nixpkgs.follows = "nixpkgs";
     gomod2nix.inputs.flake-utils.follows = "utils";
   };
-
-  nixConfig = {
-    extra-substituters = [ "https://cache.ysun.co" ];
-    extra-trusted-public-keys = [ "cache.ysun.co-1:WxPYwT5g3kt9XhUhHPpNLZKI9HIOsVVAuqSHpok8Qt4=" ];
-  };
 }

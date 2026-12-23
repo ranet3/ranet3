@@ -1,14 +1,18 @@
 # SPDX-FileCopyrightText: 2026 Yifei Sun
 # SPDX-License-Identifier: FSL-1.1-ALv2
 
-substituters = ["https://cache.ysun.co"]
-trusted-public-keys = [
-  "cache.ysun.co-1:WxPYwT5g3kt9XhUhHPpNLZKI9HIOsVVAuqSHpok8Qt4=",
-]
+# for branch test-atelier-1 alone, never for master: five jobs, and no cache but the
+# official one, so each of them builds all that is the project's own
 
 systems = ["x86_64-linux", "aarch64-linux", "aarch64-darwin"]
 
-include = ["legacyPackages.*.**", "devShells.*.**", "checks.*.*", "formatter.*"]
+include = [
+  "checks.x86_64-linux.netlink",
+  "checks.x86_64-linux.integration-k3s",
+  "checks.x86_64-linux.go-test",
+  "checks.aarch64-linux.go-test",
+  "legacyPackages.aarch64-darwin.ranet3",
+]
 
 exclude = [
   "checks.x86_64-linux.userspace-exit",                      # partial pass: ICMP extension and jumbogram truncation NOT COVERED
