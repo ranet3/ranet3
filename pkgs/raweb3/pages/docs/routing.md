@@ -892,6 +892,19 @@ after a successful withdrawal. It can report `withdrawn` with protection still
 in place. The check runs even after an explicit disable clears the filter. A
 withdrawal that fails can leave the last answers out of date.
 
+While the daemon runs on a node that is down, a stopped pass with a key puts the
+filter back where another writer changed or removed it, on the wake that change
+gives. It writes no rule and no route for it. A write the host refuses fails the
+pass, which is retried, and the observation reports `failing` until a write
+succeeds. A refusal at 5404 deleted as well stays away until `ranet3 up` or a
+reload that hands the reconciler a changed table. Where an answer is `unknown`
+without it, the state stays `failing` with the filter back. After a start on
+such a node a filter an earlier run left is put back too, once a stopped pass
+has read it as the key in force writes it. Where the filter reads otherwise, or
+none is there, as after a reboot, no pass writes one until `ranet3 up` or a
+reload that hands the reconciler a changed table. After an explicit disable
+nothing is put back.
+
 With no key in force, withdrawal first tries any cleanup still due for a refused
 first key. With a key, it checks for an ambiguous lookalike of 5399. It tries to
 withdraw the pair lookups at 5403, then the jump at 5399, then the mirror,
@@ -1061,10 +1074,10 @@ the refusal and guard were absent.
 Another writer's change can wake the reconciler for a pass, as
 [the nftables table](coexistence.md#the-nftables-table) gives. A pass that
 stands or retires sourced protection tries to rewrite a filter it reads as
-changed. An ordinary stopped pass can observe the change without repairing it.
-The status gives the last published answers. A proposed table's answers wait for
-confirmation. Where the previous table goes back, the reconciler discards the
-proposed table's answers.
+changed. An ordinary stopped pass puts back the filter alone, as above, and can
+observe a changed rule without repairing it. The status gives the last published
+answers. A proposed table's answers wait for confirmation. Where the previous
+table goes back, the reconciler discards the proposed table's answers.
 
 Direct delivery trusts the router advertisements of the link a packet leaves by:
 an advertisement can install an on-link route, on that link or another, that the
@@ -2811,6 +2824,7 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel is leaving any kill switch there after the mesh failed, which it could not list`                                                                       | warn  | under `fallback = "none"` the stop of a failed tun or an unread request could not list the switch and deleted none, with `where`, `state` and `err`                                                                                                                                                             |
 | `kernel's kill switch does not read back as written`                                                                                                           | warn  | the switch stopped reading back, with `where`, `fault` and `detail`, where the host's traffic goes meanwhile, once for each fault until it does                                                                                                                                                                 |
 | `kernel's kill switch table was deleted during its read, and the pass writes the switch again`                                                                 | warn  | on Linux a pass's read found the switch's table gone, as [the kill switch on Linux](#the-kill-switch-on-linux) gives, with `where` and `err`, once for each pass that finds it                                                                                                                                  |
+| `kernel put back its sourced filter, which another writer had changed or removed`                                                                              | warn  | on Linux a pass on a node that is down wrote [the sourced filter](#sourced-routing-on-linux) again, with `fault`, how it read before, once each time                                                                                                                                                            |
 | `kernel could not delete a kill switch an earlier instance may have left, which keeps the host's traffic off the uplink until it is deleted`                   | warn  | a start or reload asking for no switch, a start with no `cap.table` or one that comes up [down](control-socket.md#taking-a-node-off-the-mesh) failed to delete the switch, on macOS or the holds at its configuration's prefixes, with `where`, `err` and `fix`                                                 |
 | `kernel's first pass has not ended within the wait`                                                                                                            | warn  | under `fallback = "none"` or a sourced key the start waited `waited` for the reconciler's first pass, and then dials without it, or with a sourced key refuses the start                                                                                                                                        |
 | `kernel could not put back the cap.table before a refused reload`                                                                                              | warn  | [restoration](#sourced-routing-on-linux) failed or could not be verified, with the answer as `err`                                                                                                                                                                                                              |
