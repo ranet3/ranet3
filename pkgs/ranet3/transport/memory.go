@@ -72,8 +72,15 @@ func memoryFamily(addr netip.Addr) int {
 func (n *MemoryNetwork) hold(local netip.Addr) *memoryPort {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	p := &memoryPort{port: n.next, local: local, closed: make(chan struct{})}
+	p := n.holdAt(local, n.next)
 	n.next++
+	return p
+}
+
+// holdAt is hold for port, which nothing holds
+// the network's mu is held
+func (n *MemoryNetwork) holdAt(local netip.Addr, port uint16) *memoryPort {
+	p := &memoryPort{port: port, local: local, closed: make(chan struct{})}
 	p.queues[0] = &memoryQueue{ready: make(chan struct{}, 1)}
 	p.queues[1] = p.queues[0]
 	if !local.IsValid() {
@@ -348,6 +355,16 @@ type MemoryConn struct {
 func (n *MemoryNetwork) ListenUDP(ip net.IP) (*MemoryConn, error) {
 	addr, _ := netip.AddrFromSlice(ip)
 	return &MemoryConn{network: n, port: n.hold(addr.Unmap()), moved: make(chan struct{})}, nil
+}
+
+// ListenUDPAt is ListenUDP at the port of address, below those the network draws
+func (n *MemoryNetwork) ListenUDPAt(address netip.AddrPort) (*MemoryConn, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.ports[address.Port()] != nil || address.Port() >= memoryPortFirst {
+		return nil, &net.OpError{Op: "listen", Net: "udp", Addr: net.UDPAddrFromAddrPort(address), Err: syscall.EADDRINUSE}
+	}
+	return &MemoryConn{network: n, port: n.holdAt(address.Addr().Unmap(), address.Port()), moved: make(chan struct{})}, nil
 }
 
 func (c *MemoryConn) LocalAddr() net.Addr {
