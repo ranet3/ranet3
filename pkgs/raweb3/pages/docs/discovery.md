@@ -4,7 +4,7 @@
 title: "LAN discovery"
 description: "Signed IPv4 link discovery, what it shows, and its limits."
 created: 2026-11-30
-updated: 2026-12-14
+updated: 2026-12-23
 order: 42
 ---
 
@@ -32,12 +32,14 @@ and ESP on `link.port`. That port cannot be 49472. Discovery is IPv4 only.
 An eligible link is up, outside the mesh, broadcast-capable, not loopback or
 point-to-point, and has an IPv4 prefix of length 30 or less in the network
 watch. The source of a send is the first address in that watch's sorted order
-among the eligible prefixes on that link. Each send names that link and source,
-uses TTL 255, and queries the limited broadcast address. An answer is unicast to
-the source address and port of an accepted query on the link where it arrived. A
-missing arrival TTL or interface and a packet that crossed a router are refused.
-A link that isolates its clients, a host firewall that blocks UDP 49472, or a
-link that drops broadcasts cannot carry this discovery.
+among the eligible prefixes on that link. On Linux each send names that link and
+that source. On macOS it names the source alone, since the kernel there ignores
+the source of a send that also names a link. Each send uses TTL 255, and a query
+goes to the limited broadcast address. An answer is unicast to the source
+address and port of an accepted query on the link where it arrived. A missing
+arrival TTL or interface and a packet that crossed a router are refused. A link
+that isolates its clients, a host firewall that blocks UDP 49472, or a link that
+drops broadcasts cannot carry this discovery.
 
 ## Schedule and entries
 
@@ -102,7 +104,7 @@ corrected configuration or trust document is reloaded. Its reason appears in
 [IKE-level limits](trust.md#node) of community peering.
 
 Discovery follows a newly selected signed document, discards entries whose node
-is no longer eligible, and forgets the old datagram cache. Turning it off closes
-its socket and drops all entries. Neither change alters an established session.
-No IPv6 discovery, isolated-client workaround, or roaming handoff is implemented
-here.
+is no longer eligible or has another Ed25519 key there, and forgets the old
+datagram cache. Turning it off closes its socket and drops all entries. Neither
+change alters an established session. No IPv6 discovery, isolated-client
+workaround, or roaming handoff is implemented here.

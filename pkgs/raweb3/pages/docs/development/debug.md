@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-21
+updated: 2026-12-23
 order: 30
 ---
 
@@ -163,9 +163,9 @@ The duration flags take the
   then `Read`, how long ago the watch last read the host whole, and while its
   reads fail `Read failing`, since when, how many failed and the last error,
   then the last change the watch acted on and what moved in it, the links after
-  it where one came, went or moved an address or a far end. A change of links
-  alone probes no session, and wakes the reconciler only under `cap.exit`. A
-  platform without a watch says so. Linux and macOS have a watch.
+  it where one came, went, was made anew under its name or moved an address or a
+  far end. A change of links alone probes no session, and wakes the reconciler.
+  A platform without a watch says so. Linux and macOS have a watch.
 - `debug rules` is every policy rule the kernel holds, whoever wrote it, in a
   table per family with its priority, its selectors, the table it names, shown
   as `0` for an `l3mdev` rule, which names no table, with any
@@ -1175,10 +1175,10 @@ and a change of links alone wakes none and probes no session. A
 hold the new IPv4 default and the one before it. `ipv4_added` and `ipv4_removed`
 hold the IPv4 addresses that came and went. `ipv4_links_added` and
 `ipv4_links_removed` name the links outside the mesh that came and went, and
-`ipv4_links_changed` those whose prefixes or far ends moved, which
-`debug netmon` lists in full. The `ipv6` attributes do the same for IPv6.
-`probed` counts the sessions asked to probe, and `woken` counts the dialers
-woken.
+`ipv4_links_changed` those made anew under their name or whose prefixes or far
+ends moved, which `debug netmon` lists in full. The `ipv6` attributes do the
+same for IPv6. `probed` counts the sessions asked to probe, and `woken` counts
+the dialers woken.
 
 A `daemon.reload` names the configuration file in `path`. A socket request
 without a configured path records none. Neither does a reload refused because
