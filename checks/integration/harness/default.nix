@@ -468,6 +468,11 @@ let
         interface = "eth1";
       };
     };
+  # the mesh's exit with no kill switch, which would refuse what the program beside ranet3 sends by the uplink
+  meshExit = {
+    default = "auto";
+    fallback = "uplink";
+  };
   # what each program beside ranet3 adds to the client, at its defaults
   besideClient = {
     docker = {
@@ -475,7 +480,9 @@ let
       imports = [ uplinkDefault ];
       virtualisation.docker.enable = true;
       virtualisation.memorySize = 1536;
-      specialisation.exit.configuration.networking.ranet3.settings.cap.exit.forward = [ "docker0" ];
+      specialisation.exit.configuration.networking.ranet3.settings.cap.exit = meshExit // {
+        forward = [ "docker0" ];
+      };
     };
     tailscale = {
       imports = [ uplinkDefault ];
@@ -483,7 +490,7 @@ let
         enable = true;
         useRoutingFeatures = "client";
       };
-      specialisation.exit.configuration.networking.ranet3.settings.cap.exit = { };
+      specialisation.exit.configuration.networking.ranet3.settings.cap.exit = meshExit;
     };
     k3s =
       { config, ... }:
