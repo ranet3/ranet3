@@ -73,9 +73,26 @@ type pendingRig struct {
 	started bool
 }
 
-func newPendingRig(ht *hegel.T) *pendingRig {
-	t := ht.T
-	r := &pendingRig{ht: ht, sweeps: [2]schema.Duration{schema.Duration(time.Minute), schema.Duration(2 * time.Minute)}, started: true}
+// pendingCase is one case as the fixtures that build its node see it
+// hegel's T passes Cleanup to the property's testing.T, which runs it once the property returns
+// so the node of every case would stay open until the last case ended, where this closes it as its own case ends
+type pendingCase struct {
+	*hegel.T
+	cleanups []func()
+}
+
+// Cleanup has f run as the case ends, the last registered first
+func (c *pendingCase) Cleanup(f func()) { c.cleanups = append(c.cleanups, f) }
+
+// end runs the case's cleanups, each one deferred so the rest still run when one panics
+func (c *pendingCase) end() {
+	for _, f := range c.cleanups {
+		defer f()
+	}
+}
+
+func newPendingRig(t *pendingCase) *pendingRig {
+	r := &pendingRig{ht: t.T, sweeps: [2]schema.Duration{schema.Duration(time.Minute), schema.Duration(2 * time.Minute)}, started: true}
 	c, path, _, bus := reloadOf(t, func(old *config.Config) { old.Cap.Table = &kernel.Table{Reconcile: r.sweeps[0]} })
 	r.c = c
 	for i, sweep := range r.sweeps {
@@ -85,7 +102,7 @@ func newPendingRig(ht *hegel.T) *pendingRig {
 		writeConfig(t, r.files[i], &next)
 	}
 	if err := c.SetStateDir(t.TempDir()); err != nil {
-		ht.Fatalf("%v", err)
+		t.Fatalf("%v", err)
 	}
 	c.SetReconciler(Reconciler{
 		Table: func(kernel.Table, []schema.Prefix, []netip.Prefix) (<-chan error, error) {
@@ -150,7 +167,9 @@ func (r *pendingRig) check(model pendingModel) string {
 // the status shows the reload as pending, applied or refused, from its answer until the next reload starts
 func TestPendingReloadAndTheVerbsAgreeWithTheirModel(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
-		r := newPendingRig(ht)
+		drawn := &pendingCase{T: ht}
+		defer drawn.end()
+		r := newPendingRig(drawn)
 		var model pendingModel
 		var done []string
 		for range hegel.Draw(ht, pbt.Spanning(1, pendingSteps)) {
