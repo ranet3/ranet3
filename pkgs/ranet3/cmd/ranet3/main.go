@@ -605,7 +605,10 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 		}
 		// a SIGHUP that came during the start is read here, once the node may dial
 		go read(ctx, signals.reload, func() {
-			if err := d.node.ReloadFrom(d.opts.configPath); err != nil {
+			switch err := d.node.ReloadFrom(d.opts.configPath); {
+			case errors.Is(err, client.ErrChoiceEnd):
+				slog.Warn("reload applied with an error", "err", err)
+			case err != nil:
 				slog.Warn("reload failed", "err", err)
 			}
 		})
