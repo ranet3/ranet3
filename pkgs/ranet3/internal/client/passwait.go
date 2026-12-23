@@ -20,9 +20,9 @@ import (
 
 var (
 	errPassWait  = fmt.Errorf("the wait of %s for the reconciler's pass expired", control.Spelled(control.PassWait))
-	errAskedLate = fmt.Errorf("the commands before this one held the node for %s, as long as this one waits from when it is asked, so it started nothing",
-		control.Spelled(control.PassWait))
-	errYielded = errors.New("a down, a disable of the reconciler or the daemon's stop came first")
+	errAskedLate = askedLate(control.PassWait)
+	errExitLate  = askedLate(control.ExitWait)
+	errYielded   = errors.New("a down, a disable of the reconciler or the daemon's stop came first")
 	// errReloadPending is specific to leaving the wait for the proposed cap.table without taking the answer.
 	errReloadPending = errors.New("the reload is pending")
 	// ErrChoiceEnd is in the error of a reload that applied. The next reload without cap.exit tries the end again.
@@ -30,6 +30,10 @@ var (
 	// errBackUnjudged joins the refusal when shutdown ends the wait without a restoration answer.
 	errBackUnjudged = errors.New("config: this node stopped before the reconciler had judged the cap.table before the reload")
 )
+
+func askedLate(wait time.Duration) error {
+	return fmt.Errorf("the commands before this one held the node for %s, as long as this one waits from when it is asked, so it started nothing", control.Spelled(wait))
+}
 
 // passBudget charges time spent waiting for reloadMu against control.PassWait.
 // The caller holds reloadMu until it calls done. A late caller starts nothing.

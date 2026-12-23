@@ -713,6 +713,125 @@ func TestExitStatusNamesTheDrainAChangeWaitsFor(t *testing.T) {
 	}
 }
 
+// While the kill switch that a choice needs is not confirmed the status says that the traffic is refused and names the switch, and it names
+// the exit as taken only behind a report of both. A choice that needs no switch waits for none. Each waits while a refused table left something.
+func TestExitStatusRefusesUntilTheKillSwitchStands(t *testing.T) {
+	offered := []control.Route{{Destination: netip.MustParsePrefix("::/0"), Via: "example/gateway:0@0"}, {Destination: netip.MustParsePrefix("0.0.0.0/0"), Via: "example/gateway:0@0"}}
+	list := schema.MustAddr("3fff:b:0:206::1").Addr
+	for name, choice := range map[string]*exitchoice.Choice{"far": exitAsked("far"), "auto, the exit the mesh selects": exitAsked("auto"), "the segments " + list.String(): exitAsked("", list)} {
+		for fallback, needs := range map[string]bool{"none": true, "uplink": false} {
+			t.Run(name+" under "+fallback, func(t *testing.T) {
+				v := verbOf(t, publishExitOf("near", fallback, "near", "far"))
+				if _, err := v.c.handExit(context.Background(), choice, time.Now().Add(control.ExitWait)); err != nil {
+					t.Fatal(err)
+				}
+				table := v.taken(t)
+				says := func(when, opens, ends string) {
+					t.Helper()
+					exit := v.c.requestedExit(offered)
+					for what, text := range map[string]string{"answer": strings.Join(control.ExitText(exit), " "), "status": statusExit(exit)} {
+						if what == "answer" && (!strings.HasPrefix(text, "This node "+opens) || !strings.HasSuffix(text, ends)) {
+							t.Errorf("%s the answer is %q, want it to open with %q and to end with %q", when, text, opens, ends)
+						}
+						if took := strings.Contains(text, "takes "+name); took && exit.Applied.Kind == control.ExitKindNone {
+							t.Errorf("%s the %s says %q while the tun refuses", when, what, text)
+						}
+					}
+				}
+				const refused = "takes no exit, and its internet traffic is refused. It was asked for "
+				in := func(r *kernel.ExitReport) { verifies(table)(r) }
+				taken := "takes " + name + ", chosen with ranet3 exit use"
+				const left = "an address of the refused table is still on the tun"
+				v.settle(table.ExitChange(), func(r *kernel.ExitReport) { in(r); r.Left = left })
+				v.publish()
+				says("beside what a refused table left", refused+name+", ", "The change is not in place yet, waiting for the reconciler's next pass: "+left+".")
+				if report := v.c.DebugExit().Report; report == nil || report.Left != left {
+					t.Errorf("the debug view gives a report beside what a refused table left as %+v", report)
+				}
+				if !needs {
+					v.settle(table.ExitChange(), in)
+					v.publish()
+					says("with the routes and rules in", taken, "No kill switch, since the fallback is the uplink.")
+					return
+				}
+				const cause = "chain output does not read back as written"
+				broken := func(r *kernel.ExitReport) { in(r); r.Switch, r.SwitchError = kernel.ExitSwitchNotHolding, cause }
+				for range 2 {
+					v.settle(table.ExitChange(), broken)
+					v.publish()
+					says("without the switch", refused+name+", ", "The change is not in place yet, waiting for the kill switch: "+cause+".")
+				}
+				v.settle(table.ExitChange(), func(r *kernel.ExitReport) {
+					broken(r)
+					r.RouteError = "kernel: leave routes unchanged until exit refusal is installed"
+				})
+				v.publish()
+				says("with the routes held back for the switch", refused+name+", ", "waiting for the kill switch: "+cause+".")
+				v.settle(table.ExitChange(), func(r *kernel.ExitReport) { in(r); r.Switch = kernel.ExitSwitchNotAttempted })
+				v.publish()
+				says("with a switch no pass came to", refused+name+", ", "waiting for the kill switch: no pass has read it back.")
+				v.settle(table.ExitChange(), in)
+				v.publish()
+				says("with the switch in", taken, " Kill switch passing.")
+
+				// the exit carries on without its switch, and the status says so
+				v.settle(table.ExitChange(), broken)
+				v.publish()
+				says("once the switch is gone", "still sends its internet traffic by "+name+", and its kill switch is not confirmed. It was asked for "+name+", ",
+					"The change is not in place yet, waiting for the kill switch: "+cause+".")
+				if exit := v.c.requestedExit(offered); exit.Verified || exit.Traffic != control.ExitTrafficExit {
+					t.Errorf("once the switch is gone the status is %+v", exit)
+				}
+				v.settle(table.ExitChange(), in)
+				v.publish()
+				says("with the switch back", taken, " Kill switch passing.")
+			})
+		}
+	}
+}
+
+// A reload has the tun refuse an exit that is in, and one the reconciler refused can cost a change its table. The status names the reload
+// in both, and a command's own table ends the second.
+func TestExitStatusNamesTheReloadTheChangeWaitsFor(t *testing.T) {
+	v := verbOf(t, publishExitOf("near", "none", "near", "far"))
+	answer := publishPending(t, v.publishCase, publishFar)
+	const refused = "This node takes no exit, and its internet traffic is refused. "
+	before := v.stamp()
+	for _, change := range []uint64{before + 1, before} {
+		v.settle(change, func(r *kernel.ExitReport) { r.Leads = ledBoth })
+		if text, want := v.text(), refused+"It was asked for near, the file's default. The change is not in place yet, waiting for the reload."; text != want {
+			t.Errorf("while the reload is pending and change %d reported the status says %q, want %q", change, text, want)
+		}
+	}
+	answerReload(t, v.c, answer, nil)
+	// what is still owed waits for a reload of the same exit as well
+	answer = publishPending(t, v.publishCase, publishTable)
+	v.settle(v.stamp(), func(r *kernel.ExitReport) { r.Leads = ledBoth })
+	if text := v.text(); !strings.HasPrefix(text, refused) || !strings.HasSuffix(text, " waiting for the reload.") {
+		t.Errorf("while the next reload is pending the status says %q", text)
+	}
+	v.settle(before, func(r *kernel.ExitReport) { r.Leads = ledBoth })
+	answerReload(t, v.c, answer, errors.New("the trial fails"))
+	v.settle(before, func(r *kernel.ExitReport) { r.Leads = ledBoth })
+	v.publish()
+	want := refused + "It was asked for far, the file's default. The change is not in place yet, waiting for the next reload: the refused reload of " + v.path +
+		" took the place of its cap.table, which the next reload hands over again."
+	if text := v.text(); text != want {
+		t.Errorf("behind the refused reload the status says %q, want %q", text, want)
+	}
+
+	next := v.use("far")
+	table := v.taken(t)
+	v.settle(before, func(r *kernel.ExitReport) { r.Leads = ledBoth })
+	v.publish()
+	if text := v.text(); !strings.HasSuffix(text, " The change is not in place yet, waiting for the reconciler's next pass.") {
+		t.Errorf("with a command's table handed over the status says %q", text)
+	}
+	v.settle(table.ExitChange(), verifies(table))
+	v.publish()
+	v.answered(t, next, control.ExitApplied, "saved")
+}
+
 // A node in mode off that a reload takes to an exit has the tun refuse as well, and its status says what for.
 func TestExitStatusOfModeOffNamesTheReloadThatRefuses(t *testing.T) {
 	p := aheadOf(t)
@@ -727,6 +846,54 @@ func TestExitStatusOfModeOffNamesTheReloadThatRefuses(t *testing.T) {
 	if exit := p.c.requestedExit(nil); exit.Pending != nil || exit.Applied.Kind != control.ExitKindOff {
 		t.Errorf("once the reload is refused the status is %+v, waiting for %+v", exit, exit.Pending)
 	}
+}
+
+// A report from before a stop, a start or a refused table tells of neither what is in now nor what is out.
+func TestExitStatusTakesNoOutdatedReportAsTheLastWord(t *testing.T) {
+	v := verbOf(t, publishExitOf("near", "none", "near", "far"))
+	v.outdate()
+	if exit := v.c.requestedExit(nil); exit.Verified || exit.Pending == nil || *exit.Pending != (control.ExitPending{Step: "reconciler's next pass"}) {
+		t.Errorf("behind an outdated report the status is %+v, waiting for %+v", exit, exit.Pending)
+	}
+	if report := v.c.DebugExit().Report; report == nil || !report.Outdated {
+		t.Errorf("the debug view gives an outdated report as %+v", report)
+	}
+	verb := func(ask func(context.Context) (control.Result, error)) {
+		t.Helper()
+		if _, err := ask(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	verb(v.c.Down)
+	if !v.c.DebugExit().Owed {
+		t.Error("ahead of the withdrawal the debug view has nothing owed")
+	}
+	v.settle(v.stamp(), stopped)
+	v.publish()
+	if text := v.text(); !strings.HasSuffix(text, " The kernel holds no exit and no kill switch.") || v.c.DebugExit().Owed {
+		t.Errorf("once the reconciler has withdrawn the status says %q", text)
+	}
+	verb(v.c.Up)
+	verb(v.c.Down)
+	if text := v.text(); !strings.HasSuffix(text, " It is down and has yet to withdraw the exit and its kill switch.") {
+		t.Errorf("behind the report of an earlier stop the status says %q", text)
+	}
+	answer := v.use("far")
+	table := v.taken(t)
+	v.settle(table.ExitChange(), func(r *kernel.ExitReport) { stopped(r); r.OtherError, r.Outdated = "a route stayed", true })
+	select {
+	case got := <-answer:
+		t.Fatalf("the command answered %+v behind an outdated report", got)
+	case <-time.After(publishQuiet):
+	}
+	v.settle(table.ExitChange(), stopped)
+	v.publish()
+	v.answered(t, answer, control.ExitSaved, "saved")
+}
+
+// exitNamed is exitAsked as the control socket gives it to the client
+func exitNamed(name string, sids ...netip.Addr) *control.ExitChoice {
+	return (*control.ExitChoice)(exitAsked(name, sids...))
 }
 
 // exitAsked is the choice exit use sends for a name or for segments
