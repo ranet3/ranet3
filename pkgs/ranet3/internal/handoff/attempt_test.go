@@ -1057,3 +1057,91 @@ func TestAttemptTakesTheLastDestination(t *testing.T) {
 		t.Fatalf("this end asks %+v, want destination %v", a, last)
 	}
 }
+
+func TestKeptTellsWaitAndDelay(t *testing.T) {
+	table := NewTable(lower)
+	if kept := table.Kept(0); len(kept) != 0 {
+		t.Fatalf("an empty table keeps %v", kept)
+	}
+	want := func(name string, now time.Duration, want ...Kept) {
+		t.Helper()
+		kept := table.Kept(now)
+		got, held := kept[higher]
+		if held != (len(want) == 1) || len(kept) != len(want) || held && got != want[0] {
+			t.Errorf("%s: kept %+v, want %+v", name, kept, want)
+		}
+	}
+	s := adopt(t, table, higher, 0)
+	want("a session", time.Hour, Kept{Destination: wanted})
+	if !table.End(s, Dropped, time.Hour) || table.End(s, Unused, time.Hour) {
+		t.Error("another end than the first one counts")
+	}
+	want("after its end", time.Hour)
+	a := begin(t, table, higher, 2*time.Hour)
+	want("an attempt", 3*time.Hour, Kept{Destination: wanted})
+	dial(t, table, a, 3*time.Hour)
+	fail(table, a, 3*time.Hour)
+	// the end that dialed waits dialedDelay longer
+	want("after a failure", 3*time.Hour+2*time.Second, Kept{Destination: wanted, Wait: 90 * time.Second, Delay: 62 * time.Second})
+	want("after its delay", 3*time.Hour+2*time.Minute, Kept{Destination: wanted, Delay: 62 * time.Second})
+	a = answer(t, table, higher, 3*time.Hour+2*time.Minute)
+	s = table.Adopt(a, false, 3*time.Hour+2*time.Minute)
+	table.Release(a)
+	want("a session past the hour the delay counts for", 4*time.Hour+time.Minute, Kept{Destination: wanted})
+	table.End(s, Used, 5*time.Hour)
+	want("after the end of that one", 5*time.Hour)
+}
+
+// the wait ends at the ask that is due, and where none is, as soon as a demand would ask
+func TestKeptWaitsForTheAskThatIsDue(t *testing.T) {
+	const failed = 12 * time.Second
+	failure := func(t *testing.T, table *Table) {
+		a := begin(t, table, higher, 0)
+		dial(t, table, a, 0)
+		fail(table, a, failed)
+	}
+	for name, tc := range map[string]struct {
+		do func(t *testing.T, table *Table)
+		// now is when the view is read, and wait what it says
+		now, wait time.Duration
+	}{
+		"a failure at the end that dialed":  {failure, 20 * time.Second, failed + firstDelay + dialedDelay - 20*time.Second},
+		"a network change after a failure":  {func(t *testing.T, table *Table) { failure(t, table); table.Change(officeHost, 30*time.Second) }, 30 * time.Second, 0},
+		"a change while the place can last": {func(t *testing.T, table *Table) { failure(t, table); table.Change(officeHost, 13*time.Second) }, 13 * time.Second, answeredPlace - 13*time.Second},
+		"a second change soon after the first": {func(t *testing.T, table *Table) {
+			failure(t, table)
+			table.Change(officeHost, 30*time.Second)
+			fail(table, checkAskAt(t, table, higher, 30*time.Second, 30*time.Second), 31*time.Second)
+			table.Change(officeHost, 33*time.Second)
+		}, 33 * time.Second, 30*time.Second + changeInterval - 33*time.Second},
+		"a change whose demand no longer counts": {func(t *testing.T, table *Table) {
+			failure(t, table)
+			table.Change(officeHost, demandLife)
+		}, demandLife, failed + firstDelay + dialedDelay - demandLife},
+		"a change after a refusal": {func(t *testing.T, table *Table) {
+			a := begin(t, table, higher, 0)
+			table.Refused(a, 0)
+			table.Release(a)
+			checkDemand(t, table, higher, 20*time.Second, Delayed)
+			table.Change(officeHost, 20*time.Second)
+		}, 20 * time.Second, refusedWait - 20*time.Second},
+		"a demand while each place is taken": {func(t *testing.T, table *Table) {
+			for n := range maxPlaces {
+				table.Release(admit(t, table, numbered(n), Addresses, 0))
+			}
+			checkDemand(t, table, higher, 0, Asks)
+		}, 4 * time.Second, leastPlace - 4*time.Second},
+		"return traffic of the end that dialed": {func(t *testing.T, table *Table) {
+			failure(t, table)
+			checkDemand(t, table, higher, 2*time.Minute, Asks)
+		}, 2*time.Minute + 4*time.Second, dialedWait - 4*time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			table := NewTable(lower)
+			tc.do(t, table)
+			if kept, ok := table.Kept(tc.now)[higher]; !ok || kept.Wait != tc.wait {
+				t.Errorf("at %v the table keeps %+v, want a wait of %v", tc.now, kept, tc.wait)
+			}
+		})
+	}
+}
