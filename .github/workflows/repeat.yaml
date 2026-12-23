@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# repeats chosen tests of pkgs/ranet3 on macOS under the race detector. A push to a branch test-repeat-* starts it from
+# that branch's own copy of this file, whose matrix names the tests, and ci.yaml leaves such a branch out
+name: Repeat
+
+on:
+  push:
+    branches: ["test-repeat-*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repeat-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  Darwin:
+    name: Darwin / ${{ matrix.package }}
+    runs-on: macos-latest
+    # a job past its limit ends cancelled and a step past its own fails the run, so the limits of the steps add up to less than the job's
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: client
+            tests: >-
+              TestExitModeInstallsACaptureOnlyOnceASessionIsLive
+              TestReloadAddingTheModeMovesTheDefaultIntoTheCoverAndBack
+              TestCoverGoesInForAFamilyTheHostHasNoDefaultIn
+              TestShutdownLeavesTheMachineAsItFoundIt
+              TestDownTakesTheMeshDeviceBareWithTheCover
+          - package: kernel
+            tests: >-
+              TestExitForeignKeyOnDarwin/prefix_of_the_mesh_from_a_source/another_source_holds_the_key
+              TestExitForeignKeyOnDarwin/default_from_a_source/another_source_holds_the_key
+    steps:
+      - name: Checkout
+        timeout-minutes: 5
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        timeout-minutes: 10
+        uses: nixos/nix-installer-action@v1.1.1
+      - name: Repeat
+        timeout-minutes: 45
+        env:
+          PACKAGE: ${{ matrix.package }}
+          TESTS: ${{ matrix.tests }}
+        run: >-
+          nix develop .#ranet3 --accept-flake-config --command
+          nix shell --inputs-from . nixpkgs#nushell --command
+          nu checks/repeat.nu events.json "$PACKAGE" 20 "$TESTS"
+      - name: Upload
+        if: ${{ !cancelled() && hashFiles('events.json') != '' }}
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          # the attempt, so a second one keeps the events of the first
+          name: events-${{ matrix.package }}-${{ github.run_attempt }}
+          path: events.json
+          if-no-files-found: error
