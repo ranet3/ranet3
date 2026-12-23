@@ -130,7 +130,13 @@ let
     networking.ranet3.openFirewall = true;
     networking.ranet3.package = daemonNext;
   };
+  # its files grow where a case holds the activation's own to 0 octets, and a call that finds the step's lock free is
+  # one more line among the calls
   firewallCtl = writeShellScriptBin "socketfilterfw" ''
+    ulimit -S -f "$(ulimit -H -f)"
+    if ${lib.getExe pkgs.flock} --nonblock "$RANET3_ROOT/lock" true; then
+      echo "$1 without the lock" >> "$RANET3_ROOT/firewall-calls"
+    fi
     case "$1" in
       --listapps)
         if [ "''${RANET3_LIST_FAIL:-no}" = yes ]; then
@@ -161,6 +167,11 @@ let
       --add)
         echo "$2" >> "$RANET3_ROOT/apps"
         echo "add $2" >> "$RANET3_ROOT/firewall-calls"
+        [ "''${RANET3_KILL:-no}" = no ] || kill -9 "$PPID"
+        if [ "''${RANET3_STAY:-no}" = yes ]; then
+          sleep infinity &
+          echo "$!" >> "$RANET3_ROOT/stayed"
+        fi
         ;;
       --unblockapp)
         [ "''${RANET3_UNBLOCK_FAIL:-no}" = no ] || exit 7
@@ -182,16 +193,26 @@ let
       lib.replaceStrings
         [
           "/usr/libexec/ApplicationFirewall/socketfilterfw"
-          "/var/db/ranet3-firewall-apps.lock"
+          "/var/db/ranet3-firewall.lock"
           "/var/db/ranet3-firewall-apps"
+          (lib.getExe pkgs.flock)
         ]
-        [ (lib.getExe firewallCtl) ''"$RANET3_ROOT/lock"'' ''"$RANET3_ROOT/owned"'' ]
+        [
+          (lib.getExe firewallCtl)
+          ''"$RANET3_ROOT/lock"''
+          ''"$RANET3_ROOT/owned"''
+          ''"''${RANET3_FLOCK:-${lib.getExe pkgs.flock}}"''
+        ]
         ''
           set -e
           set -o pipefail
           umask 0022
           ${config.system.activationScripts.extraActivation.text}
           umask > "$RANET3_ROOT/umask"
+          if [ "''${RANET3_STAY:-no}" = yes ]; then
+            sleep infinity &
+            echo "$!" >> "$RANET3_ROOT/stayed"
+          fi
         ''
     );
   foreignApp = "${builtins.storeDir}/00000000000000000000000000000000-other/bin/other";
@@ -332,7 +353,10 @@ let
 in
 runCommand "ranet3-modules"
   {
-    nativeBuildInputs = [ launchctl ];
+    nativeBuildInputs = [
+      launchctl
+      pkgs.flock
+    ];
     darwinScript = darwinDefault.launchd.daemons.ranet3.script;
     firewallOldScript = firewallActivation firewallOld;
     firewallNextScript = firewallActivation firewallNext;
@@ -508,6 +532,91 @@ runCommand "ranet3-modules"
     same "the mode of the record a failed unblock leaves" "$(stat -c %a "$RANET3_ROOT/owned")" 600
     "$firewallOldScript" || failed=1
     same "the activation after a failed unblock" "$(cat "$RANET3_ROOT/firewall-calls")" "$(printf 'add %s\nunblock %s' "$firewallOldApp" "$firewallOldApp")"
+
+    # stopped <case> <output> <status> <part>: a firewall step that ended the activation, said the part and wrote nothing
+    stopped() {
+      if [ "$3" = 0 ]; then
+        echo "$1 let activation continue" >&2
+        failed=1
+      fi
+      holds "the message of $1" "$2" "$4"
+      same "the firewall calls of $1" "$(cat "$RANET3_ROOT/firewall-calls")" ""
+    }
+    # empty <dir>: a host whose firewall lists nothing
+    empty() {
+      mkdir "$1"
+      export RANET3_ROOT=$PWD/$1
+      touch "$RANET3_ROOT/apps" "$RANET3_ROOT/firewall-calls"
+    }
+
+    # an activation killed right after the add leaves its record, and a lock file that nothing holds
+    empty firewall-killed
+    if RANET3_KILL=yes "$firewallOldScript"; then
+      echo "the killed activation continued" >&2
+      failed=1
+    fi
+    same "the entry a killed activation leaves" "$(cat "$RANET3_ROOT/apps")" "$firewallOldApp"
+    same "the mode of the lock" "$(stat -c %a "$RANET3_ROOT/lock")" 600
+    "$firewallOldScript" || failed=1
+    same "the activation after a killed one" "$(cat "$RANET3_ROOT/firewall-calls")" "$(printf 'add %s\nunblock %s' "$firewallOldApp" "$firewallOldApp")"
+
+    # a record that cannot be written ends the activation before it adds the entry
+    empty firewall-full
+    if (ulimit -S -f 0 && "$firewallOldScript"); then
+      echo "the unwritten record let activation continue" >&2
+      failed=1
+    fi
+    same "the entries where the record cannot be written" "$(cat "$RANET3_ROOT/apps")" ""
+    "$firewallOldScript" || failed=1
+    same "the entries of the activation after it" "$(cat "$RANET3_ROOT/apps")" "$firewallOldApp"
+
+    # a live process holds the lock, and a killed one does not
+    empty firewall-held
+    bash -c 'exec 8>> "$RANET3_ROOT/lock" && flock --nonblock 8 && touch "$RANET3_ROOT/ready" && exec sleep infinity' &
+    holder=$!
+    until [ -e "$RANET3_ROOT/ready" ]; do
+      kill -0 "$holder" || break
+      sleep 0.1
+    done
+    status=0
+    output=$("$firewallOldScript" 2>&1) || status=$?
+    stopped "a held lock" "$output" "$status" "another activation holds the firewall lock $RANET3_ROOT/lock"
+    kill -9 "$holder"
+    wait "$holder" || true
+    "$firewallOldScript" || failed=1
+    same "the entries once the lock's holder was killed" "$(cat "$RANET3_ROOT/apps")" "$firewallOldApp"
+
+    # a lock the step cannot open is not taken over
+    empty firewall-unopened
+    mkdir "$RANET3_ROOT/lock"
+    status=0
+    output=$("$firewallOldScript" 2>&1) || status=$?
+    stopped "a lock that is a directory" "$output" "$status" "cannot open the firewall lock $RANET3_ROOT/lock"
+
+    # a lock tool that fails is told from a held lock
+    empty firewall-untaken
+    status=0
+    output=$(RANET3_FLOCK=$PWD/no-flock "$firewallOldScript" 2>&1) || status=$?
+    stopped "a lock tool that cannot start" "$output" "$status" "could not take the firewall lock $RANET3_ROOT/lock, flock ended with 127"
+
+    # an activation that ended between its record and its add leaves a recorded entry that is not listed
+    empty firewall-recorded
+    (umask 077 && echo "$firewallOldApp" > "$RANET3_ROOT/owned")
+    if RANET3_UNBLOCK_FAIL=yes "$firewallOldScript"; then
+      echo "the failed unblock of a recorded entry let activation continue" >&2
+      failed=1
+    fi
+    same "the record of an entry added again" "$(cat "$RANET3_ROOT/owned")" "$firewallOldApp"
+    "$firewallOldScript" || failed=1
+    same "the calls for a recorded entry that is not listed" "$(cat "$RANET3_ROOT/firewall-calls")" "$(printf 'add %s\nunblock %s' "$firewallOldApp" "$firewallOldApp")"
+
+    # neither a process that socketfilterfw leaves behind nor one of a later step holds the lock
+    empty firewall-stayed
+    RANET3_STAY=yes "$firewallOldScript" || failed=1
+    status=0
+    output=$("$firewallOldScript" 2>&1) || status=$?
+    same "the activation beside processes an earlier one left" "$status $output" "0 "
+    same "the processes the earlier activation left" "$(xargs kill < "$RANET3_ROOT/stayed" && wc -l < "$RANET3_ROOT/stayed")" 2
 
     mkdir firewall-root
     export RANET3_ROOT=$PWD/firewall-root
