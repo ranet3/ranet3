@@ -114,7 +114,7 @@ func (p *netlinkPlatform) standSourced(r *Reconciler, network passNetwork) error
 			}
 		}
 	}
-	if err := p.applySourcedFilter(r.rt.Interface, key.To, sources, v.rules); err != nil {
+	if err := p.applySourcedFilter(r, sources, v.rules); err != nil {
 		return fmt.Errorf("install sourced forward refusal: %w", err)
 	}
 	installed, err := p.sourcedMain(key.To)
@@ -644,7 +644,7 @@ func (p *netlinkPlatform) retireSourcedStanding(r *Reconciler) (kept bool, err e
 		_, named := r.sourcedSources[held.From]
 		return sourcedOwnedGuard(held, p.table.Proto) && (!slices.Contains(to, held.To) || !named)
 	})
-	if err := p.applySourcedFilter(r.rt.Interface, r.table.Sourced.To, r.sourcedSources, v.rules); err != nil {
+	if err := p.applySourcedFilter(r, r.sourcedSources, v.rules); err != nil {
 		return false, fmt.Errorf("retire sourced forward refusal: %w", err)
 	}
 	return kept, nil
@@ -660,9 +660,18 @@ func sourcedOwnedGuard(rule DumpedRule, proto uint8) bool {
 // pass's sources, and for the destination and source of each refusal and
 // guard of the reconciler's that held reads, so a destination or source the
 // key or the network dropped keeps its lines until those rules read back gone
-func (p *netlinkPlatform) applySourcedFilter(tun string, destinations []schema.Prefix, sources map[netip.Prefix]struct{}, held []DumpedRule) error {
-	to := SchemaPrefixes(destinations)
-	from := slices.Collect(maps.Keys(sources))
+func (p *netlinkPlatform) applySourcedFilter(r *Reconciler, sources map[netip.Prefix]struct{}, held []DumpedRule) error {
+	to, from := p.sourcedFilterPrefixes(r.table.Sourced.To, sources, held)
+	if p.sourcedFilterApply != nil {
+		return p.sourcedFilterApply(r.rt.Interface, to, from)
+	}
+	return p.passSourcedFilter(r, sourcedFilter{to: to, from: from, tun: r.rt.Interface})
+}
+
+// sourcedFilterPrefixes is the destinations and sources applySourcedFilter stands the filter for
+func (p *netlinkPlatform) sourcedFilterPrefixes(destinations []schema.Prefix, sources map[netip.Prefix]struct{}, held []DumpedRule) (to, from []netip.Prefix) {
+	to = SchemaPrefixes(destinations)
+	from = slices.Collect(maps.Keys(sources))
 	for _, rule := range held {
 		var owned bool
 		switch rule.Priority {
@@ -683,10 +692,7 @@ func (p *netlinkPlatform) applySourcedFilter(tun string, destinations []schema.P
 	}
 	slices.SortFunc(to, comparePrefixes)
 	slices.SortFunc(from, comparePrefixes)
-	if p.sourcedFilterApply != nil {
-		return p.sourcedFilterApply(tun, to, from)
-	}
-	return p.standSourcedFilter(tun, to, from)
+	return to, from
 }
 
 // clearSourcedStanding is only called after the ordinary down set has left.

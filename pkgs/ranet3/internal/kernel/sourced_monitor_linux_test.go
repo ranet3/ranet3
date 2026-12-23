@@ -135,14 +135,14 @@ var sourcedPassReads sync.Map
 // sourcedStatusSample reads the pass, the status, the last filter read and the
 // pass again, and answers the status and the pass only where both reads of the
 // pass find the same one and, for a reconciler of the sourced loop, the filter
-// read did not see that pass stored. In the tests that sample, which never
-// reload, stop the reconciler under a key or enable it, every pass that
-// publishes a status reads the filter first, through that hook, and stores its
-// time after both. A status published after the pass answered stored its time
-// comes from the pass after it, which stores nothing before the second read of
-// the pass and whose filter read, ahead of the read of the status, saw the
-// pass answered. So the status answered is the one in force when the pass
-// answered with it stored its time.
+// read did not see that pass stored. A test that samples takes its last sample
+// of a reconciler before it reloads or enables it, and until then every pass
+// that publishes a status reads the filter first, through that hook, and
+// stores its time after both. A status published after the pass answered
+// stored its time comes from the pass after it, which stores nothing before
+// the second read of the pass and whose filter read, ahead of the read of the
+// status, saw the pass answered. So the status answered is the one in force
+// when the pass answered with it stored its time.
 func sourcedStatusSample(r *Reconciler) (SourcedStatus, *Stats, bool) {
 	stats := r.stats.Load()
 	sourcedSampleGap(1)
@@ -226,8 +226,20 @@ func sourcedLoop(t *testing.T, killSwitch bool, before func()) (*Reconciler, *ne
 // runs in, as the crash helper's does
 func sourcedLoopHere(t *testing.T, killSwitch bool, before func()) (*Reconciler, *netstack.RouteTable) {
 	t.Helper()
+	createTUN(t, sourcedLoopDevice)
+	r, mesh := newSourcedLoop(t, killSwitch)
+	if before != nil {
+		before()
+	}
+	runSourcedLoop(t, r)
+	return r, mesh
+}
+
+// newSourcedLoop is the reconciler of sourcedLoop and its mesh over the tun
+// that stands, its loop not started
+func newSourcedLoop(t *testing.T, killSwitch bool) (*Reconciler, *netstack.RouteTable) {
+	t.Helper()
 	const device = sourcedLoopDevice
-	createTUN(t, device)
 	source := prefix("2001:db8:40::/48")
 	host := netip.PrefixFrom(source.Addr().Next(), 128)
 	destination := schema.MustPrefix("2001:db8:64::/96")
@@ -266,15 +278,17 @@ func sourcedLoopHere(t *testing.T, killSwitch bool, before func()) (*Reconciler,
 		recordSourcedRead(reads, r)
 		return p.readSourcedFilter()
 	}
-	if before != nil {
-		before()
-	}
+	return r, mesh
+}
+
+// runSourcedLoop runs r's loop until the test ends or calls stop, a stop of
+// the daemon, and answers once its first pass has ended
+func runSourcedLoop(t *testing.T, r *Reconciler) (stop func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	ended := make(chan error, 1)
 	go func() { ended <- r.Run(ctx) }()
-	t.Cleanup(func() {
-		// a dropped hold has the loop's withdrawal clear the filter and its standing rules
-		r.DropHold()
+	stop = sync.OnceFunc(func() {
 		cancel()
 		select {
 		case err := <-ended:
@@ -285,12 +299,17 @@ func sourcedLoopHere(t *testing.T, killSwitch bool, before func()) (*Reconciler,
 			t.Error("the loop did not stop")
 		}
 	})
+	t.Cleanup(func() {
+		// a dropped hold has the loop's withdrawal clear the filter and its standing rules
+		r.DropHold()
+		stop()
+	})
 	select {
 	case <-r.FirstPass():
 	case <-time.After(waitBudget):
 		t.Fatal("the first pass did not end")
 	}
-	return r, mesh
+	return stop
 }
 
 // awaitSourced tries a sample of r each sourcedPoll until within past event,
@@ -533,7 +552,7 @@ func TestNetlinkSourcedFilterMonitorOpensAtTheFirstStandAndStopsAtClearAndClose(
 	to, from := []netip.Prefix{prefix("2001:db8:1::/64")}, []netip.Prefix{prefix("2001:db8:2::/64")}
 	stand := func() *sourcedWatch {
 		t.Helper()
-		if err := plat.standSourcedFilter(device, to, from); err != nil {
+		if _, err := plat.standSourcedFilter(sourcedFilter{to: to, from: from, tun: device}); err != nil {
 			t.Fatal(err)
 		}
 		if plat.sourcedWatch == nil {
@@ -581,7 +600,7 @@ func TestNetlinkSourcedFilterMonitorOpensAtTheFirstStandAndStopsAtClearAndClose(
 func TestNetlinkSourcedFilterClearWithdrawsTheFilterWhereItsWatchFailsToClose(t *testing.T) {
 	const device = "ranetwatch1"
 	plat := rootRulePlatform(t, device)
-	if err := plat.standSourcedFilter(device, []netip.Prefix{prefix("2001:db8:1::/64")}, []netip.Prefix{prefix("2001:db8:2::/64")}); err != nil {
+	if _, err := plat.standSourcedFilter(sourcedFilter{to: []netip.Prefix{prefix("2001:db8:1::/64")}, from: []netip.Prefix{prefix("2001:db8:2::/64")}, tun: device}); err != nil {
 		t.Fatal(err)
 	}
 	if enforcing, held := sourcedEnforced(); !enforcing {
