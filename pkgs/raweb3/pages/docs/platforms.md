@@ -4,7 +4,7 @@
 title: "Platforms"
 description: "What differs between Linux, macOS and other platforms: the tun, the route reconciler, the underlay socket, the sockets connected to 1 peer, moving hosts and path MTU."
 created: 2026-09-21
-updated: 2026-12-20
+updated: 2026-12-24
 order: 100
 ---
 
@@ -22,7 +22,7 @@ changing the route behavior of an unkeyed node.
 
 |                                                        | Linux                                                                                                                                                                                                                                                                    | macOS                                                                                                                                                                                                                                                          |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Kernel                                                 | Linux 4.20 or later, and 5.2 or later for `cap.egress`                                                                                                                                                                                                                   | no minimum checked                                                                                                                                                                                                                                             |
+| Kernel                                                 | Linux 4.20 or later, and 6.6 or later for `cap.egress`                                                                                                                                                                                                                   | no minimum checked                                                                                                                                                                                                                                             |
 | Tun                                                    | `ranet3`, or the device `link.tun` names                                                                                                                                                                                                                                 | `utun` for the next free unit, or `utunN`                                                                                                                                                                                                                      |
 | Tun queues                                             | 1 per CPU the Go runtime uses, up to 256                                                                                                                                                                                                                                 | 1                                                                                                                                                                                                                                                              |
 | Underlay sockets                                       | 1 per family, batched with `recvmmsg`, `UDP_GRO` and `UDP_SEGMENT`                                                                                                                                                                                                       | 1 per family, 1 datagram per call                                                                                                                                                                                                                              |
@@ -126,11 +126,13 @@ reconciler's rules, and a delete can never reach another writer's.
 systemd-networkd stamps `RTPROT_STATIC` on the rules it writes, so the 2 sets
 stay apart.
 
-An exit needs Linux 5.2 or later, the first to take a `nat` chain in an `inet`
-table
-([`d164385ec572`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=d164385ec572cbe3335a635ac308760e126d4ec0)),
-where [the translator](exit-nodes.md#the-nftables-chains) writes its translation
-beside the antispoof filter and the kill switch.
+An exit needs Linux 6.6 or later. With `cap.egress` the daemon compares the 2
+leading numbers of the host's kernel release at startup, so a vendor's suffix
+changes nothing, and refuses to start on an earlier one with
+`egress: cap.egress needs Linux 6.6 or later, and this host runs Linux 4.20.17`,
+naming the host's own release where this one names `4.20.17`. It also refuses to
+start where the release starts with no version or cannot be read. A node without
+`cap.egress` needs no more than every node does.
 
 3 more behaviors are Linux only:
 

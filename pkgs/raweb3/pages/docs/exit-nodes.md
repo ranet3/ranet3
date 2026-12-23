@@ -19,13 +19,14 @@ inner packets arrive on the same tun, and on macOS the userspace exit takes them
 as it takes a packet through an advertised prefix.
 
 `cap.egress` works on Linux and macOS. A Linux build carries the kernel exit
-most of this page describes, which translates in the host's kernel. A macOS
-build carries the userspace exit, which ends each TCP connection in a stack of
-its own and relays UDP and echo through the host's sockets, as
-[the exit on macOS](#the-exit-on-macos) gives. An Android or iOS build carries
-no exit, and the daemon refuses `cap.egress` at startup in words that name the
-platform, as [Platforms](platforms.md#at-a-glance) quotes them. Every build but
-Linux's refuses a `cap.route` entry that
+most of this page describes, which translates in the host's kernel and needs
+[Linux 6.6 or later](platforms.md#linux). A macOS build carries the userspace
+exit, which ends each TCP connection in a stack of its own and relays UDP and
+echo through the host's sockets, as [the exit on macOS](#the-exit-on-macos)
+gives. An Android or iOS build carries no exit, and the daemon refuses
+`cap.egress` at startup in words that name the platform, as
+[Platforms](platforms.md#at-a-glance) quotes them. Every build but Linux's
+refuses a `cap.route` entry that
 [counts as a default](routing.md#routes-that-count-as-a-default) at startup and
 on a reload, since its kernel would forward that traffic with no entry chain to
 pass the replies into the mesh. A node that accepted the configuration and
@@ -1088,18 +1089,10 @@ Before the first write the node asks the kernel whether it takes the owner-table
 flag, in a transaction on `inet ranet3guardprobe` that the kernel refuses either
 way, so that table never exists. The node asks until it has read an answer once.
 Until then nothing is written and the exit is not ready, and a table another
-program holds under that name keeps the kernel from answering. On kernels that
-accept the flag, another socket's `flush ruleset` leaves this table in place. On
-kernels that refuse the flag, the table is unowned and a flush can remove the
-protection. The node removes the unowned guard it made on clean close and
-replaces one left by an earlier crash at start. A crash on such a kernel can
-leave its rules installed, and so can a close where the kernel's answer to the
-guard's write was lost. The table stays until an exit starts there again or
-`nft delete table inet ranet3guard`. A network namespace has room for 1 exit: on
-kernels that accept the flag a second one stays not ready while the first runs,
-and on kernels that refuse it the two overwrite each other's guard. The one that
-made it last removes it as it closes, and the other makes it again at its next
-pass.
+program holds under that name keeps the kernel from answering. Another socket's
+`flush ruleset` leaves this table in place, and the kernel deletes it as the
+node closes its socket. A network namespace has room for 1 exit: a second one
+stays not ready while the first runs.
 
 The translator writes its chains in the nftables table `inet ranet3`, which
 [the antispoof filter](antispoof.md#where-it-runs) and
@@ -1687,25 +1680,6 @@ the packet it draws leaving by the uplink in each family that makes one, with
 `net.ipv4.icmp_ratemask` and `net.ipv6.icmp.ratemask` empty, since the kernel
 limits the rate of each type of error a family's mask names, and with IPv4's
 filter strict or off as each kind above gives.
-
-On Linux 5.2 to 6.1 an IPv6 redirect can carry a leaf's mesh address out to a
-remote end that is the host's neighbor on the uplink. Where such an end's reply,
-translated back to the leaf's mesh address, would leave by the uplink it came in
-by, through a gateway its route names by a link-local address, as a default
-route from a router advertisement does,
-[IPv6's forwarding sends that end a redirect](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/ipv6/ip6_output.c?id=v6.1#n569)
-ahead of the forward hook, addressed to it, naming the leaf's mesh address and
-carrying the reply. It
-[sends none where the host's route to that end has a gateway](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/ipv6/ndisc.c?id=v6.1#n1707).
-Those kernels
-[take a redirect for no error](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_proto_icmpv6.c?id=v6.1#n163)
-and
-[make it no entry](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_proto_icmpv6.c?id=v6.1#n104),
-so nf_nat leaves it as it is and it leaves by the uplink. Linux 6.2 and later
-[relate it to the flow's entry](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=7d7cfb48d81353e826493d24c7cec7360950968f),
-and
-[nf_nat drops a redirect related to a translated flow](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_nat_proto.c?id=940de590b839f71d6dc846160534bf202401b8b7#n838).
-This is as read in the kernel's source at those tags, and no run has shown it.
 
 ## Watching it
 
