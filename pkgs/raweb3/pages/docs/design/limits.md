@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-21
+updated: 2026-12-23
 order: 10
 ---
 
@@ -1281,11 +1281,9 @@ An `IKE_AUTH` request in fragments carries the Vendor ID of
 octets of payload header and 23 of data. The alias row's budgets leave room for
 those 27 octets. A request between ends without negotiated fragmentation carries
 no Vendor ID. Between ends that negotiated it, a request small enough to go
-whole carries the Vendor ID too. The Vendor ID reduces the total allowance for
-aliases by 27 octets. After an upgrade, RANet3 can reject a previously valid
-configuration at startup or reload. See
-[`auth.aliases`](../configuration-reference.md#authaliases) for the upgrade
-rule.
+whole carries the Vendor ID too.
+[`auth.aliases`](../configuration-reference.md#authaliases) gives what a start
+and a reload count against those budgets.
 
 The 30 seconds between a session's questions run from the first send of its last
 question that left the host, so a question whose first attempt the host refused
