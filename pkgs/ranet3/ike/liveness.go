@@ -47,8 +47,7 @@ type localRequest struct {
 	wentOut func(time.Time)
 	// claimed, where set, runs once the request holds its Message ID and before its first send, which may block on the socket, and never where the request does not start
 	claimed func()
-	// The floor shortcut needs negotiated fragmentation and a sealed request that fits the family floor.
-	// The fallback can block on a path lookup before claimed runs.
+	// floor marks a request that fits its family's floor whole under every cipher, so claimed runs before any path lookup, which may block
 	floor bool
 	// lateFrom, where set, is when the peer may have dropped the state the request needs, so a send from then on may reach a peer without it
 	lateFrom time.Time
