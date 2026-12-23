@@ -44,10 +44,8 @@ func TestOrderFirstHoldingCondition(t *testing.T) {
 		in   OrderInput
 		want Row
 	}{
-		{"first", OrderInput{Start: true, Offered: orderSnapshot(1, 1, mesh, nil)}, D2},
-		{"empty", OrderInput{Start: true}, D1},
-		{"unreadable before cap", OrderInput{Start: true, StoreUnreadable: true, CapRefused: true}, D14},
-		{"cap before overlap", OrderInput{Start: true, CapRefused: true, Overlap: true}, C1},
+		{"first", OrderInput{Offered: orderSnapshot(1, 1, mesh, nil)}, D2},
+		{"empty", OrderInput{}, D1},
 		{"overlap before config", OrderInput{Held: s, Overlap: true, ConfigChecksRefused: true}, D16},
 		{"config before order", OrderInput{Held: s, ConfigChecksRefused: true, Offered: orderSnapshot(5, 2, mesh, &parent)}, D19},
 		{"same copy", OrderInput{Held: s, HeldSignerEligible: true, Offered: orderSnapshot(4, 1, mesh, &parent)}, D3},
@@ -87,9 +85,9 @@ func TestOrderSignatureFloor(t *testing.T) {
 		in    OrderInput
 		want  Row
 	}{
-		{"classical first file", PostQuantum, OrderInput{Start: true, Offered: signedBy(classical, orderSnapshot(1, 1, mesh, nil))}, D26},
-		{"post-quantum first file", PostQuantum, OrderInput{Start: true, Offered: signedBy(pq, orderSnapshot(1, 1, mesh, nil))}, D2},
-		{"classical held alone", PostQuantum, OrderInput{Start: true, Held: signedBy(classical, s), HeldSignerEligible: true}, D25},
+		{"classical first file", PostQuantum, OrderInput{Offered: signedBy(classical, orderSnapshot(1, 1, mesh, nil))}, D26},
+		{"post-quantum first file", PostQuantum, OrderInput{Offered: signedBy(pq, orderSnapshot(1, 1, mesh, nil))}, D2},
+		{"classical held alone", PostQuantum, OrderInput{Held: signedBy(classical, s), HeldSignerEligible: true}, D25},
 		{"classical held retired alone", PostQuantum, OrderInput{Held: signedBy(classical, s)}, D25},
 		{"classical same copy", PostQuantum, OrderInput{Held: signedBy(pq, s), HeldSignerEligible: true, Offered: signedBy(classical, orderSnapshot(4, 1, mesh, &parent))}, D26},
 		{"classical same copy of retired", PostQuantum, OrderInput{Held: signedBy(pq, s), Offered: signedBy(classical, orderSnapshot(4, 1, mesh, &parent))}, D26},
@@ -103,7 +101,7 @@ func TestOrderSignatureFloor(t *testing.T) {
 		{"post-quantum other mesh than classical", PostQuantum, OrderInput{Held: signedBy(classical, s), HeldSignerEligible: true, Offered: signedBy(pq, orderSnapshot(5, 2, other, &parent))}, D25},
 		{"classical recovery", PostQuantum, OrderInput{Held: signedBy(pq, s), HeldSignerCompromised: true, Floor: 2, EntryHeight: 3, Offered: signedBy(classical, orderSnapshot(5, 2, mesh, &parent))}, D26},
 		{"post-quantum recovery of classical", PostQuantum, OrderInput{Held: signedBy(classical, s), HeldSignerCompromised: true, Floor: 2, EntryHeight: 3, Offered: signedBy(pq, orderSnapshot(5, 2, mesh, &parent))}, D9},
-		{"compromised classical held alone", PostQuantum, OrderInput{Start: true, Held: signedBy(classical, s), HeldSignerCompromised: true, Floor: 2}, D25},
+		{"compromised classical held alone", PostQuantum, OrderInput{Held: signedBy(classical, s), HeldSignerCompromised: true, Floor: 2}, D25},
 		{"configuration before floor", PostQuantum, OrderInput{Held: signedBy(classical, s), ConfigChecksRefused: true, Offered: signedBy(classical, orderSnapshot(5, 2, mesh, &parent))}, D19},
 		{"classical floor", Classical, OrderInput{Held: signedBy(pq, s), HeldSignerEligible: true, Offered: signedBy(classical, orderSnapshot(5, 2, mesh, &parent))}, D7},
 		{"no floor", 0, OrderInput{Held: signedBy(pq, s), HeldSignerEligible: true, Offered: signedBy(classical, orderSnapshot(4, 1, mesh, &parent))}, D3},

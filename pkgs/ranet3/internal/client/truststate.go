@@ -495,7 +495,7 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 			}
 		}
 	}
-	input := trustdoc.OrderInput{Start: start, Held: verifiedTrust(result.Held), Offered: verifiedTrust(result.Offered), HeldSignerEligible: eligibleSigner, HeldSignerCompromised: compromised, Floor: floor, EntryHeight: entryHeight, Overlap: overlap != nil, SignatureFloor: signatureFloor}
+	input := trustdoc.OrderInput{Held: verifiedTrust(result.Held), Offered: verifiedTrust(result.Offered), HeldSignerEligible: eligibleSigner, HeldSignerCompromised: compromised, Floor: floor, EntryHeight: entryHeight, Overlap: overlap != nil, SignatureFloor: signatureFloor}
 	if !input.Overlap {
 		err := checkTrustBase(cfg)
 		if err == nil && checks != nil && checks.Base != nil {
