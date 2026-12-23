@@ -158,6 +158,102 @@ func TestTrustAdminRepeatInit(t *testing.T) {
 	}
 }
 
+// init refuses what it can tell ahead before it creates the admin state, and leaves another mesh's publisher copy as it was
+func TestTrustAdminInitRefusesBeforeItCreates(t *testing.T) {
+	keyPath, input, public := trustSigningFixture(t)
+	admin, taken := t.TempDir(), t.TempDir()
+	if _, stderr, err := runTrustCommand("trust", "init", "--admin-dir", admin, "--mesh", "first", "--key", keyPath, "--backup", taken, input); err != nil {
+		t.Fatalf("init of the first mesh: %s %v", stderr, err)
+	}
+	copies := map[string][]byte{}
+	for _, name := range []string{"journal", "head"} {
+		raw, err := os.ReadFile(filepath.Join(taken, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		copies[name] = raw
+	}
+	// inits that stopped behind their own empty journal and in its first record sort behind the mesh that then took their backup
+	for name, size := range map[string]int{"stopped": 0, "torn": 9} {
+		if err := os.MkdirAll(filepath.Join(admin, name, "publisher"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(admin, name, "publisher", "journal"), copies["journal"][:size], 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(taken, link); err != nil {
+		t.Fatal(err)
+	}
+	holding := func(name string, raw []byte) string {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, name), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	const record = 41
+	journal, head := copies["journal"], copies["head"]
+	headAlone, journalAlone := holding("head", head), holding("journal", journal)
+	shorter, longer := holding("journal", journal[:record]), holding("journal", append(bytes.Clone(journal), journal[:record]...))
+	tornJournal, tornHead := holding("journal", journal[:9]), holding("head", head[:len(head)/2])
+	unreadable := t.TempDir()
+	if err := os.Mkdir(filepath.Join(unreadable, "journal"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ofFirst := func(backup string) string {
+		return "--backup " + backup + ": already holds the publisher copy of mesh first, so mesh %s needs a directory of its own\n"
+	}
+	ofNone := func(backup string) string {
+		return "--backup " + backup + ": already holds a publisher copy that matches no mesh read in " + admin + ", so mesh %s needs a directory of its own\n"
+	}
+	empty, delivered := holding("journal", nil), holding("1.cose", nil)
+	enrolling := filepath.Join(t.TempDir(), "enrolling.json")
+	if err := os.WriteFile(enrolling, []byte(`{"nodes":[{"endpoints":[],"key":"`+public+`","name":"example/gateway"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	overlap := enrolling + ": trust: authority key also belongs to node \"example/gateway\"\n"
+	for i, test := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"backup of another mesh", []string{"--key", keyPath, "--backup", taken, input}, ofFirst(taken)},
+		{"backup of another mesh through a link", []string{"--key", keyPath, "--backup", link, input}, ofFirst(link)},
+		{"first copy of another mesh", []string{"--key", keyPath, "--backup", filepath.Join(admin, "first", "publisher"), input}, ofFirst(filepath.Join(admin, "first", "publisher"))},
+		{"backup with a head alone", []string{"--key", keyPath, "--backup", headAlone, input}, ofFirst(headAlone)},
+		{"backup with a journal alone", []string{"--key", keyPath, "--backup", journalAlone, input}, ofFirst(journalAlone)},
+		{"backup with a shorter journal", []string{"--key", keyPath, "--backup", shorter, input}, ofFirst(shorter)},
+		{"backup with a longer journal", []string{"--key", keyPath, "--backup", longer, input}, ofFirst(longer)},
+		{"backup with a torn first record", []string{"--key", keyPath, "--backup", tornJournal, input}, ofNone(tornJournal)},
+		{"backup with a torn head", []string{"--key", keyPath, "--backup", tornHead, input}, ofNone(tornHead)},
+		{"backup with an empty journal", []string{"--key", keyPath, "--backup", empty, input}, ofNone(empty)},
+		{"backup with an unreadable journal", []string{"--key", keyPath, "--backup", unreadable, input},
+			"--backup " + unreadable + ": read journal: publisher: state is not a regular file\n"},
+		{"output directory with a first snapshot", []string{"--key", keyPath, "--backup", t.TempDir(), "--out-dir", delivered, input},
+			filepath.Join(delivered, "1.cose") + " exists, refusing to replace a mesh\n"},
+		{"document enrolling the signer", []string{"--key", keyPath, "--backup", t.TempDir(), enrolling}, overlap},
+		{"document enrolling another authority", []string{"--type", "ed25519", "--authority", public, "--backup", t.TempDir(), enrolling}, overlap},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mesh := fmt.Sprintf("next-%d", i)
+			out, stderr, err := runTrustCommand(append([]string{"trust", "init", "--admin-dir", admin, "--mesh", mesh}, test.args...)...)
+			if want := strings.Replace(test.want, "%s", mesh, 1); err == nil || out != "" || stderr != want {
+				t.Errorf("stdout %q, stderr %q, error %v, want %q", out, stderr, err, want)
+			}
+			if _, err := os.Lstat(filepath.Join(admin, mesh)); !os.IsNotExist(err) {
+				t.Errorf("a refused init left an admin state: %v", err)
+			}
+			for name, raw := range copies {
+				if kept, err := os.ReadFile(filepath.Join(taken, name)); err != nil || !bytes.Equal(kept, raw) {
+					t.Errorf("the first mesh's %s changed: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
 func TestTrustAdminInitInterrupted(t *testing.T) {
 	_, input, _ := trustSigningFixture(t)
 	// the writes init makes through its writer, in order
@@ -198,6 +294,177 @@ func TestTrustAdminInitInterrupted(t *testing.T) {
 			delivered, deliveredErr := os.ReadFile(first)
 			if err != nil || headErr != nil || deliveredErr != nil || !bytes.Equal(head, delivered) {
 				t.Fatalf("repeated init: stderr %q, error %v, head %v, delivery %v", stderr, err, headErr, deliveredErr)
+			}
+		})
+	}
+}
+
+// an init that stopped before its first record takes nothing from the mesh that uses its backup since, though the key and the
+// document are the same
+func TestTrustAdminStoppedInitTakesNoOtherMesh(t *testing.T) {
+	keyPath, input, _ := trustSigningFixture(t)
+	admin, backup := t.TempDir(), t.TempDir()
+	initMesh := func(mesh string) (string, string, error) {
+		return runTrustCommand("trust", "init", "--admin-dir", admin, "--mesh", mesh, "--key", keyPath, "--backup", backup, input)
+	}
+	if _, stderr, err := initMesh("stopped"); err != nil {
+		t.Fatalf("init: %s %v", stderr, err)
+	}
+	own, snapshot := filepath.Join(admin, "stopped", "publisher"), filepath.Join(admin, "stopped", "snapshots", "1.cose")
+	first, err := os.ReadFile(filepath.Join(own, "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(own, "head"), snapshot, filepath.Join(backup, "journal"), filepath.Join(backup, "head")} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, stderr, err := initMesh("home"); err != nil {
+		t.Fatalf("init of the mesh that takes the backup: %s %v", stderr, err)
+	}
+	// init stopped between the journals of its two copies, or in the first record, whose first 9 bytes are the same in every mesh
+	for _, size := range []int{0, 1, 9, 40} {
+		if err := os.WriteFile(filepath.Join(own, "journal"), first[:size], 0600); err != nil {
+			t.Fatal(err)
+		}
+		want := "publisher: issuance stopped, " + filepath.Join(own, "journal") + " holds no whole record\n"
+		if out, stderr, err := initMesh("stopped"); err == nil || out != "" || stderr != want {
+			t.Errorf("repeated init behind %d bytes: stdout %q, stderr %q, error %v", size, out, stderr, err)
+		}
+		if raw, err := os.ReadFile(filepath.Join(own, "journal")); err != nil || !bytes.Equal(raw, first[:size]) {
+			t.Errorf("the journal of %d bytes became one of %d: %v", size, len(raw), err)
+		}
+		for _, path := range []string{filepath.Join(own, "head"), snapshot} {
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				t.Errorf("the stopped mesh took %s from the other behind %d bytes: %v", path, size, err)
+			}
+		}
+	}
+}
+
+// a mesh whose own journal was lost goes on from its backup by the steps of "Publisher state" on the trust page, in their order, and
+// a node that holds the last delivered snapshot takes the next one
+func TestTrustAdminRestoresItsOwnJournal(t *testing.T) {
+	keyPath, input, public := trustSigningFixture(t)
+	key, err := trust.ParseAuthorityKey(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := publisherTestArgs(t)
+	directory := t.TempDir()
+	delivered := func(height int) string { return filepath.Join(directory, fmt.Sprintf("%d.cose", height)) }
+	if _, stderr, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--out", delivered(1), input); err != nil {
+		t.Fatalf("init: %s %v", stderr, err)
+	}
+	own, backup := publisherDirs(paths)[0], publisherDirs(paths)[1]
+	read := func(dir, name string) []byte {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	write := func(dir, name string, raw []byte) {
+		if err := os.WriteFile(filepath.Join(dir, name), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// the height and the mesh of a signed file, or neither where it is not there or does not verify
+	show := func(path string) (height int, mesh string) {
+		_, stderr, err := runTrustCommand("trust", "show", "--mesh", "--authority", public, path)
+		if err != nil {
+			return 0, ""
+		}
+		if _, err := fmt.Sscanf(stderr, "height %d\n", &height); err != nil {
+			t.Fatalf("trust show printed %q: %v", stderr, err)
+		}
+		_, mesh, _ = strings.Cut(stderr, "\nmesh ")
+		return height, mesh
+	}
+	journals, heads := map[int][]byte{1: read(own, "journal")}, map[int][]byte{1: read(own, "head")}
+	for height := 2; height <= 3; height++ {
+		if _, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", delivered(height-1), "--out", delivered(height), input); err != nil {
+			t.Fatalf("sign %d: %s %v", height, stderr, err)
+		}
+		journals[height], heads[height] = read(own, "journal"), read(own, "head")
+	}
+	for _, test := range []struct {
+		name string
+		// what is left of the head in the admin state, nil for no file
+		own []byte
+		// what the backup holds
+		journal, head []byte
+		last          int
+		want          string
+		row           trust.Row
+	}{
+		{"both files lost", nil, journals[3], heads[3], 3, "height 4\n", trust.D7},
+		{"both files lost and a backup one height behind", nil, journals[2], heads[2], 3, "height 5\n", trust.D8},
+		{"an empty head", []byte{}, journals[3], heads[3], 3, "height 4\n", trust.D7},
+		{"the same head", heads[3], journals[3], heads[3], 3, "height 4\n", trust.D7},
+		{"a head the backup was about to take", heads[3], journals[3][:len(journals[3])-journalRecordBytes], heads[2], 2, "height 3\n", trust.D7},
+		{"an older head", heads[2], journals[3], heads[3], 3, "height 4\n", trust.D7},
+		{"a head and a backup one height behind", heads[3], journals[2], heads[2], 3, "height 5\n", trust.D8},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			write(own, "journal", nil)
+			write(own, "head", test.own)
+			if test.own == nil {
+				if err := os.Remove(filepath.Join(own, "head")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(backup, "journal", test.journal)
+			write(backup, "head", test.head)
+			output := filepath.Join(t.TempDir(), "next.cose")
+			sign := func(args ...string) (string, error) {
+				_, stderr, err := runTrustAtPublisher(paths, append([]string{"trust", "sign", "--key", keyPath, "--out", output, input}, args...)...)
+				return stderr, err
+			}
+			parent := []string{"--previous", delivered(test.last)}
+			if stderr, err := sign(parent...); err == nil || stderr != "publisher: issuance stopped, "+filepath.Join(own, "journal")+" holds no whole record\n" {
+				t.Fatalf("sign over an empty journal: stderr %q, error %v", stderr, err)
+			}
+
+			last, mesh := show(delivered(test.last))
+			copied, copiedMesh := show(filepath.Join(backup, "head"))
+			left, _ := show(filepath.Join(own, "head"))
+			if last != test.last || copied == 0 || copiedMesh != mesh {
+				t.Fatalf("the backup is at height %d of mesh %q, the last delivered snapshot at %d of %q", copied, copiedMesh, last, mesh)
+			}
+			greatest := max(last, copied, left)
+			write(own, "journal", read(backup, "journal"))
+			const unverified, unmatched = "publisher: head does not verify: ", "publisher: head does not match issuance evidence\n"
+			if left == 0 && test.own != nil {
+				if stderr, err := sign(parent...); err == nil || !strings.HasPrefix(stderr, unverified) {
+					t.Fatalf("sign over what is left of a head: stderr %q, error %v", stderr, err)
+				}
+			}
+			copyHead := func() {
+				write(own, "head", read(backup, "head"))
+				if copied < greatest {
+					parent = []string{"--previous", filepath.Join(backup, "head"), "--burn-through", fmt.Sprint(greatest)}
+				}
+			}
+			if left == 0 {
+				copyHead()
+			}
+			stderr, err := sign(parent...)
+			if left != 0 && err != nil && stderr == unmatched {
+				copyHead()
+				stderr, err = sign(parent...)
+			}
+			if err != nil || !strings.HasPrefix(stderr, test.want) {
+				t.Fatalf("sign after the restore: stderr %q, error %v, want %q", stderr, err, test.want)
+			}
+			held, heldErr := trust.ReadSignedFile(delivered(test.last), []trust.AuthorityKey{key})
+			next, nextErr := trust.ReadSignedFile(output, []trust.AuthorityKey{key})
+			if heldErr != nil || nextErr != nil {
+				t.Fatal(heldErr, nextErr)
+			}
+			if row := trust.Order(trust.OrderInput{Held: &held, Offered: &next, HeldSignerEligible: true}); row != test.row {
+				t.Errorf("a node at height %d decides %s on height %d, want %s", test.last, row, next.Payload.Height, test.row)
 			}
 		})
 	}

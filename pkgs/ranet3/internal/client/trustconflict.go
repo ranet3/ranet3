@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"ranet3.com/pkgs/ranet3/internal/statefile"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
@@ -40,10 +41,20 @@ func (r *TrustResult) keepConflict(dir string, persistence trustPersistence) {
 	path := filepath.Join(dir, trustConflictName)
 	changed, err := retainTrustConflict(path, r.Held, r.Offered, persistence)
 	attrs := map[string]string{"path": path, "height": strconv.FormatUint(r.Offered.Verified.Payload.Height, 10)}
-	if err != nil {
+	switch {
+	case err != nil:
 		attrs["reason"] = err.Error()
 		r.Events = append(r.Events, TrustEvent{Kind: "trust.evidence_failed", Attrs: attrs})
-	} else if changed {
+		outcome := "not kept in " + path
+		var failure *statefile.ReplaceError
+		if errors.As(err, &failure) && failure.Renamed {
+			outcome = "in " + path + " not known durable"
+		}
+		r.Failure += ", evidence " + outcome + ": " + err.Error()
+	case changed:
 		r.Events = append(r.Events, TrustEvent{Kind: "trust.evidence", Attrs: attrs})
+		r.Failure += ", evidence written to " + path
+	default:
+		r.Failure += ", evidence at this height already in " + path
 	}
 }

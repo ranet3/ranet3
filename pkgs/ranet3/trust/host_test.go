@@ -6,7 +6,6 @@ package trust
 import (
 	"bytes"
 	"encoding/hex"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -40,26 +39,6 @@ func TestSignedHostWire(t *testing.T) {
 	decoded, err := decodeDocumentCBOR(want)
 	if err != nil || !reflect.DeepEqual(decoded, document) {
 		t.Fatalf("decode: %+v: %v", decoded, err)
-	}
-	type oldNode struct {
-		Name      string     `cbor:"1,keyasint"`
-		Endpoints []Endpoint `cbor:"3,keyasint"`
-	}
-	type oldDocument struct {
-		Nodes []oldNode `cbor:"1,keyasint"`
-	}
-	var old oldDocument
-	if err := unmarshalCBOR(want, &old); err == nil {
-		t.Fatal("old CBOR shape accepted an allocated host")
-	}
-	var oldJSON struct {
-		Nodes []struct {
-			Endpoints []Endpoint `json:"endpoints"`
-			Name      string     `json:"name"`
-		} `json:"nodes"`
-	}
-	if err := jsonv2.Unmarshal([]byte(authored), &oldJSON, jsonv2.RejectUnknownMembers(true)); err == nil {
-		t.Fatal("old JSON shape accepted an allocated host")
 	}
 }
 

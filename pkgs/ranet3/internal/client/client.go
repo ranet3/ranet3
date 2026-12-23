@@ -259,6 +259,11 @@ func (c *Client) refusedTrust(result TrustResult) {
 	if result.Refused == nil {
 		result.Refused = previous.result.Refused
 	}
+	// a load refused before it read any trust state changed nothing of what a reset waits for
+	if before := previous.result; before.Row == trustdoc.D24 && (result.Row == "" || result.Row == trustdoc.C1) {
+		result.Row, result.ResetReady, result.ResetWaits = before.Row, before.ResetReady, before.ResetWaits
+		result.FloorStatus, result.StoredHeightStatus, result.FileMeshStatus = before.FloorStatus, before.StoredHeightStatus, before.FileMeshStatus
+	}
 	if c.loader != nil && c.loader.FailureStage != "" && result.FailureStage == "" {
 		pending := notPersisted(c.loader.List, c.loader.Marker)
 		if len(pending) != 0 || c.loader.Marker != nil && !c.loader.Marker.Synced {

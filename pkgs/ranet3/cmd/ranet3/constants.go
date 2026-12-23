@@ -32,6 +32,8 @@ const (
 	waitUnwatched exitCode = 2
 	// writeMissed is a write's status when its answer lists an entry it did not reach, as a rekey lists a session that did not rekey
 	writeMissed exitCode = 1
+	// journalRecordBytes is the size of a record in a publisher's journal, which holds a state byte, a big-endian height and a payload digest
+	journalRecordBytes = 1 + 8 + 32
 )
 
 const signedOutputMode = 0600

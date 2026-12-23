@@ -4,7 +4,7 @@
 title: "Command line"
 description: "Every RANet3 command and flag, the signals the daemon takes and the exit status of each command."
 created: 2026-10-16
-updated: 2026-12-21
+updated: 2026-12-23
 order: 75
 ---
 
@@ -61,9 +61,9 @@ go tool pprof -http=:8081 'http://127.0.0.1:6060/debug/pprof/profile?seconds=30'
 
 The daemon takes each of these from the moment it starts building, just after it
 has parsed its command line, so from then on none ends it by its default action.
-Once it has read the file and bound the control socket, it waits for the key and
-the trust document the file names to exist, as
-[restarts and the network](service.md#restarts-and-the-network) describes. It
+Once it has read the file and bound the control socket, it waits for the key the
+file names to exist, and for the trust document unless it has a stored snapshot,
+as [restarts and the network](service.md#restarts-and-the-network) describes. It
 builds every part it can refuse before it runs any of them: the file, the
 control, pprof and metrics listeners, the tun, the state directory, the
 antispoof filter, the exit and the route reconciler. The tun, the node's

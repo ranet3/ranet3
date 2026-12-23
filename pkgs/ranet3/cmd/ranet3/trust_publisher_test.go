@@ -6,11 +6,17 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+
+	"ranet3.com/pkgs/ranet3/trust"
 )
 
 // publisherTestArgs selects a new admin state and backup directory, which
@@ -89,6 +95,115 @@ func TestTrustPublisherBurnAndStateLoss(t *testing.T) {
 	}
 	if _, _, err := runTrustCommand(args...); err == nil {
 		t.Fatal("issued without journal evidence")
+	}
+}
+
+// a burn that would leave the mesh no height to issue is refused before either journal records it
+func TestTrustPublisherBurnLeavesAHeightToIssue(t *testing.T) {
+	key, input, _ := trustSigningFixture(t)
+	paths := publisherTestArgs(t)
+	parent := filepath.Join(t.TempDir(), "parent.cose")
+	if _, _, err := runTrustAtPublisher(paths, "trust", "init", "--key", key, "--out", parent, input); err != nil {
+		t.Fatal(err)
+	}
+	journals := func() (raw [2][]byte) {
+		for i, dir := range publisherDirs(paths) {
+			var err error
+			if raw[i], err = os.ReadFile(filepath.Join(dir, "journal")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return raw
+	}
+	sign := func(bound uint64) (string, error) {
+		_, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", key, "--previous", parent, "--out", filepath.Join(t.TempDir(), "last.cose"), "--burn-through", fmt.Sprint(bound), input)
+		return stderr, err
+	}
+	before := journals()
+	if stderr, err := sign(trust.MaxHeight - 1); err == nil || stderr != "publisher: burn height is outside the issuance range\n" {
+		t.Errorf("burn of the height below the last: stderr %q, error %v", stderr, err)
+	}
+	for i, raw := range journals() {
+		if !bytes.Equal(raw, before[i]) {
+			t.Fatalf("a refused burn changed journal %d from %x to %x", i, before[i], raw)
+		}
+	}
+	if stderr, err := sign(trust.MaxHeight - 2); err != nil || !strings.HasPrefix(stderr, fmt.Sprintf("height %d\n", uint64(trust.MaxHeight))) {
+		t.Fatalf("burn that leaves the last height: stderr %q, error %v", stderr, err)
+	}
+}
+
+// an append that fails part way, here at a limit on the file's size in a process of its own, leaves no partial record in
+// the copy it fails in and a whole one in the copy before it. macOS counts the limit from the descriptor's offset, which is
+// 0 at every append, and refuses a cut to a length above it, so there only the first record of a copy can fail this way
+func TestTrustPublisherFailedAppendLeavesTheJournalsWhole(t *testing.T) {
+	const limited, limitedTo, record = "RANET3_TEST_LIMITED_JOURNALS", "RANET3_TEST_JOURNAL_LIMIT", 41
+	copies := func(root string) (dirs [2]string) {
+		return [2]string{filepath.Join(root, "first"), filepath.Join(root, "second")}
+	}
+	if root := os.Getenv(limited); root != "" {
+		var limit syscall.Rlimit
+		if _, err := fmt.Sscan(os.Getenv(limitedTo), &limit.Cur); err != nil {
+			t.Fatal(err)
+		}
+		limit.Max = limit.Cur
+		// a file with every whole record below the limit shows that it stops the next one part way
+		part := int(limit.Cur) % record
+		path := filepath.Join(root, "file")
+		if err := os.WriteFile(path, make([]byte, int(limit.Cur)-part), 0600); err != nil {
+			t.Fatal(err)
+		}
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := file.Write(make([]byte, record)); n != part || !errors.Is(err, syscall.EFBIG) {
+			t.Fatalf("an append at the limit wrote %d bytes, %v, want %d and an error", n, err, part)
+		}
+		p := &trustPublisher{dirs: copies(root)}
+		if err := p.record('p', 1, [32]byte{}); !errors.Is(err, syscall.EFBIG) || p.journal.height != 0 {
+			t.Fatalf("append past the limit: %v, journal %+v", err, p.journal)
+		}
+		return
+	}
+	for _, test := range []struct {
+		name          string
+		limit         int
+		before, after [2]int
+	}{
+		{"first record", record / 2, [2]int{0, 0}, [2]int{0, 0}},
+		{"first copy", 3 * record / 2, [2]int{record, 0}, [2]int{record, 0}},
+		{"second copy", 3 * record / 2, [2]int{0, record}, [2]int{record, record}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if runtime.GOOS == "darwin" && test.limit > record {
+				t.Skip("macOS counts the limit from offset 0, so an append of one record stays below it")
+			}
+			root := t.TempDir()
+			for i, dir := range copies(root) {
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "journal"), bytes.Repeat([]byte{1}, test.before[i]), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTrustPublisherFailedAppendLeavesTheJournalsWhole$", "-test.count=1")
+			child.Env = append(os.Environ(), limited+"="+root, limitedTo+"="+fmt.Sprint(test.limit))
+			if out, err := child.CombinedOutput(); err != nil {
+				t.Fatalf("limited append: %v\n%s", err, out)
+			}
+			for i, dir := range copies(root) {
+				raw, err := os.ReadFile(filepath.Join(dir, "journal"))
+				if err != nil || len(raw) != test.after[i] || !bytes.HasPrefix(raw, bytes.Repeat([]byte{1}, test.before[i])) {
+					t.Errorf("the %s copy has %d bytes, want %d: %v", filepath.Base(dir), len(raw), test.after[i], err)
+				}
+			}
+		})
 	}
 }
 

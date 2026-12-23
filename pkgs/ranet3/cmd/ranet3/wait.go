@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"ranet3.com/pkgs/ranet3/control"
+	"ranet3.com/pkgs/ranet3/internal/client"
 	"ranet3.com/pkgs/ranet3/internal/config"
 )
 
@@ -89,7 +90,7 @@ func (w *wait) look() (missing bool) {
 			if f.field == "auth.trust" {
 				// The node verifies the store and the offer together. A present
 				// but invalid store must refuse the start rather than wait.
-				if _, storeErr := os.Stat(w.store); !errors.Is(storeErr, fs.ErrNotExist) {
+				if client.DecidesFromStore(w.store) {
 					w.files[f] = false
 					continue
 				}

@@ -941,8 +941,12 @@ func TestDaemonWarnsOfTheReloadItRefuses(t *testing.T) {
 
 func TestDaemonRestartsFromStoredTrustWithoutUsableOffer(t *testing.T) {
 	claimNamespace(t)
-	for _, offer := range []string{"absent", "unverifiable"} {
+	for offer, reason := range map[string]string{
+		"absent":       "configured file absent",
+		"unverifiable": "trust: signed file is not a whole COSE_Sign1 envelope",
+	} {
 		t.Run(offer, func(t *testing.T) {
+			logged := logTo(t)
 			f := writeDaemon(t, leafCaps)
 			was := before(t)
 			var bus atomic.Pointer[events.Bus]
@@ -981,6 +985,11 @@ func TestDaemonRestartsFromStoredTrustWithoutUsableOffer(t *testing.T) {
 				}
 			})
 			waitTill(t, "stored-trust restart", func() bool { return recorded(&bus, "daemon.started") != 0 })
+			warning := fmt.Sprintf("level=WARN msg=\"start serves the stored trust snapshot, since the trust file cannot be used\" path=%s reason=%q ",
+				configuration.Auth.Trust, reason)
+			if got := strings.Count(logged.String(), warning); got != 1 {
+				t.Errorf("stored-trust restart logged %d lines with %s, want 1:\n%s", got, warning, logged.String())
+			}
 			status, err := control.Dial(f.opts.controlPath).Status()
 			if err != nil || status.Trust == nil || status.Trust.Height == nil || *status.Trust.Height != 1 {
 				t.Errorf("stored-trust restart status: %+v, %v", status.Trust, err)

@@ -144,6 +144,14 @@ func readTrustStore(path string) (trustdoc.StoreImage, []byte, bool, error) {
 	return image, raw, true, err
 }
 
+// DecidesFromStore reports whether a start without a signed file has its answer
+// in the trust store at path: it serves the snapshot the store holds, and it
+// refuses a store it cannot read. Compromised keys alone leave nothing to serve.
+func DecidesFromStore(path string) bool {
+	image, _, present, err := readTrustStore(path)
+	return err != nil || present && image.Verified != nil
+}
+
 func authorityKeys(cfg *config.Config) ([]trustdoc.AuthorityKey, error) {
 	keys := make([]trustdoc.AuthorityKey, 0, len(cfg.Auth.Authority))
 	for _, text := range cfg.Auth.Authority {
@@ -461,6 +469,7 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 			result.Failure = err.Error()
 		}
 	}
+	fileFailure := result.Failure
 	raiseFloors(list, entries, result.Offered, signatureFloor)
 	var floor, entryHeight uint64
 	var eligibleSigner, compromised bool
@@ -596,6 +605,9 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 	result.keepConflict(dir, persistence)
 	result.Applies = result.Row != trustdoc.D15 && !rowRefuses(result.Row, start, result.Held, result.Offered, floor, entryHeight) ||
 		start && result.Row == trustdoc.D15 && result.CanFallback && result.Held != nil
+	if start && result.Applies && result.Offered == nil {
+		warnStoredStart(cfg.Auth.Trust, fileFailure, result.Held)
+	}
 	served := result.Prepared
 	if served == nil {
 		served = result.Held
