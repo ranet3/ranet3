@@ -1768,6 +1768,51 @@ whole table. A peer that draws a new router id at each start adds a new origin
 for every prefix it announces each time it restarts. The caps sit far above what
 such restarts produce.
 
+### Direct sessions
+
+These bound what a node spends on
+[direct sessions](../routing.md#direct-sessions) with other nodes. Nothing of
+them is taken from what configured dials and their answers have.
+
+| Limit                                                           | Value                                             | Past it                                                                                                        |
+| --------------------------------------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Attempts under way, in either role                              | 32, and 1 with each other node                    | This node asks once a place is free, and answers another node that it is busy                                  |
+| Exchanges being refused                                         | 32                                                | The exchange is closed without an answer to its question                                                       |
+| Other nodes with a delay, a wait or traffic of the last minute  | 1,024                                             | No attempt with a further one, and an exchange of its is answered that this node is busy                       |
+| Requests for an exchange, by the overlay address they come from | 3 in 10 seconds for each node, 32 a second in all | The `IKE_SA_INIT` is dropped unanswered, and its sender retransmits                                            |
+| Half-open SAs of exchanges and attempts                         | 256, of which 32 for attempts on a link alone     | A further `IKE_SA_INIT` is dropped unanswered                                                                  |
+| Exchange up to the answer to its question                       | 10 seconds                                        | The attempt fails                                                                                              |
+| Handshake on the link                                           | 10 seconds                                        | The attempt fails                                                                                              |
+| Lifetime of an exchange                                         | 20 seconds after `IKE_AUTH`, and 2 for its Delete | The IKE SA goes                                                                                                |
+| Addresses a question lists                                      | 4                                                 | The others are not named                                                                                       |
+| IKE datagrams from the mesh that wait to be read                | 128 for each address family, 160,256 octets       | The datagram is refused as `unclaimed_full`                                                                    |
+| Requests on a link that wait for an attempt                     | 16                                                | The datagram is refused as `unclaimed_full`                                                                    |
+| Destinations of traffic noted                                   | 1,024 a second, 64 of them waiting                | A destination is noted with a later packet, in the next minute at the latest where another one keeps its place |
+| Hello interval on a direct session                              | 2 seconds, whatever `cap.babel.hello`             | A link lost without a sign on this host is found after 7 seconds                                               |
+
+The number of direct sessions has no bound but the number of nodes that have a
+key of their own. Each takes about 0.2 MB with 1 receive worker and 0.4 MB with
+8. The Babel speaker keeps at most 64 routes over each.
+
+- Two nodes with a configured session between them stay on it, on a link they
+  share too.
+- A direct session needs addresses of one network at both ends. It passes no
+  NAT, and 2 nodes that see each other only in different prefixes stay on their
+  other path.
+- The nodes on the path of an exchange read the headers of its IKE messages, and
+  none of the addresses it names.
+- A node that restarts within 10 seconds of its last exchange with a node gets
+  the answer that this one is busy, and asks it again after 62 seconds.
+- On macOS a direct session cannot start from an IPv4 address that 2 interfaces
+  hold, since a send on the socket all sessions share cannot name one of them.
+  After 2 failures the node prefers another of its addresses, where it has one.
+  A session ends as a second interface takes its IPv4 address.
+- On Linux a session on an IPv6 address keeps to its interface among the routes
+  of the lowest metric alone. Its source address holds in any case.
+- A UDP datagram from port 29584 to port 29584 of a node's own overlay address
+  that comes over a session is taken as one of an exchange. No application on
+  that host gets it.
+
 ### Dataplane and sockets
 
 | Limit                                                                                                                                                                                        | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Past it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
