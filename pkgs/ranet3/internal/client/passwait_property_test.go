@@ -73,8 +73,26 @@ type pendingRig struct {
 	started bool
 }
 
-func newPendingRig(ht *hegel.T) *pendingRig {
-	t := ht.T
+// pendingCase is the property's testing.T as the fixtures that build one case's node see it
+// that T runs a cleanup once the whole test ends, which would keep the node of every case open until then, where this
+// closes it as its case ends
+// a fixture fails the test and not the case, since hegel runs a failed case again and drops the message where it then passes
+type pendingCase struct {
+	*testing.T
+	cleanups []func()
+}
+
+// Cleanup has f run as the case ends, the last registered first
+func (c *pendingCase) Cleanup(f func()) { c.cleanups = append(c.cleanups, f) }
+
+// end runs the case's cleanups, each one deferred so the rest still run when one panics
+func (c *pendingCase) end() {
+	for _, f := range c.cleanups {
+		defer f()
+	}
+}
+
+func newPendingRig(ht *hegel.T, t *pendingCase) *pendingRig {
 	r := &pendingRig{ht: ht, sweeps: [2]schema.Duration{schema.Duration(time.Minute), schema.Duration(2 * time.Minute)}, started: true}
 	c, path, _, bus := reloadOf(t, func(old *config.Config) { old.Cap.Table = &kernel.Table{Reconcile: r.sweeps[0]} })
 	r.c = c
@@ -85,7 +103,7 @@ func newPendingRig(ht *hegel.T) *pendingRig {
 		writeConfig(t, r.files[i], &next)
 	}
 	if err := c.SetStateDir(t.TempDir()); err != nil {
-		ht.Fatalf("%v", err)
+		t.Fatalf("%v", err)
 	}
 	c.SetReconciler(Reconciler{
 		Table: func(kernel.Table, []schema.Prefix, []netip.Prefix) (<-chan error, error) {
@@ -150,7 +168,9 @@ func (r *pendingRig) check(model pendingModel) string {
 // the status shows the reload as pending, applied or refused, from its answer until the next reload starts
 func TestPendingReloadAndTheVerbsAgreeWithTheirModel(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
-		r := newPendingRig(ht)
+		fixtures := &pendingCase{T: ht.T}
+		defer fixtures.end()
+		r := newPendingRig(ht, fixtures)
 		var model pendingModel
 		var done []string
 		for range hegel.Draw(ht, pbt.Spanning(1, pendingSteps)) {
