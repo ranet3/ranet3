@@ -1,7 +1,9 @@
-Node             State               Link  Address    Age  Hosts in use  Hold                         Asks again in
-example/alpha    session             lan   192.0.2.1  3s   2 of 2        -                            -
-example/bravo    session, link down  lan   192.0.2.1  3s   0 of 1        12s of 20s, link not proved  -
-example/bravo-2  session             lan   192.0.2.1  3s   0 of 1        link not proved              -
-example/charlie  initiator, link     lan   192.0.2.1  3s   -             -                            3s
-example/charlie  responder, refusal  -     -          -    -             -                            3s
-example/delta    none                -     -          -    -             -                            1m30s
+Node               State               Link  Address                          Age  Hosts in use  Hold                         Asks again in  Public in 1h
+example/alpha      session             lan   192.0.2.1                        3s   2 of 2        -                            -              0
+example/bravo      session, link down  lan   192.0.2.1                        3s   0 of 1        12s of 20s, link not proved  -              0
+example/bravo-2    session             lan   192.0.2.1                        3s   0 of 1        link not proved              -              0
+example/charlie    initiator, link     lan   192.0.2.1                        3s   -             -                            3s             0
+example/charlie    responder, refusal  -     -                                -    -             -                            3s             0
+example/charlie-2  session             lan   192.0.2.65 as 203.0.113.9:40112  3s   1 of 1        -                            -              12
+example/charlie-3  responder, link     lan   192.0.2.65 as 203.0.113.9:40112  3s   -             -                            -              1
+example/delta      none                -     -                                -    -             -                            1m30s          0

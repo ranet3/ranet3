@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -21,9 +22,9 @@ func init() { debugRead(PathDebugHandoff, "handoff", HandoffSource.DebugHandoff)
 const (
 	// HandoffProof is the handshake of the exchange between two overlay addresses
 	HandoffProof = "proof"
-	// HandoffQuestion is the exchange from there until the two ends agree on a link
+	// HandoffQuestion is the exchange from there until the two ends agree on a pair of addresses
 	HandoffQuestion = "question"
-	// HandoffLink is the handshake on that link
+	// HandoffLink is the handshake between that pair, on a link or not
 	HandoffLink = "link"
 	// HandoffRefusal is an exchange this node refuses, which is no attempt
 	HandoffRefusal = "refusal"
@@ -34,7 +35,7 @@ const (
 // HandoffSource is a Source that makes direct sessions
 type HandoffSource interface{ DebugHandoff() []HandoffNode }
 
-// HandoffNode is another node with a direct session, an attempt, traffic of this host within the last minute or a wait, or with a failure or a lost address of this host within the last hour
+// HandoffNode is another node with a direct session, an attempt, traffic of this host within the last minute or a wait, or with a failure, a lost address of this host or an attempt at a public address within the last hour
 type HandoffNode struct {
 	Node string `json:"node"`
 	// Destination is the address of the node that traffic of this host last went to
@@ -43,10 +44,16 @@ type HandoffNode struct {
 	// a change of its network can end the wait after a failure, but not the one after a refusal or an exchange
 	Wait Duration `json:"wait"`
 	// Delay is how long the last failure has a node wait, which the next one doubles, and zero without one in the last hour
-	// the node that dialed on the link waits longer
+	// the node that dialed waits longer
 	Delay    Duration         `json:"delay"`
+	Public   HandoffPublic    `json:"public"`
 	Attempts []HandoffAttempt `json:"attempts,omitempty"`
 	Session  *HandoffSession  `json:"session,omitempty"`
+}
+
+type HandoffPublic struct {
+	// Attempts counts those of the last hour at a public address since this daemon started, in either role
+	Attempts int `json:"attempts"`
 }
 
 type HandoffAttempt struct {
@@ -58,9 +65,11 @@ type HandoffAttempt struct {
 	// Own and Other are the overlay addresses of the exchange
 	Own   netip.Addr `json:"own,omitzero"`
 	Other netip.Addr `json:"other,omitzero"`
-	// Link and Address are this end's on the link, once there is one
+	// Link and Address are the interface and the address this end has in the pair, once there is one
 	Link    string     `json:"link,omitempty"`
 	Address netip.Addr `json:"address,omitzero"`
+	// Outer is the address and port the other end has for this one where no link joins the two, and absent on a link
+	Outer netip.AddrPort `json:"outer,omitzero"`
 }
 
 type HandoffSession struct {
@@ -68,7 +77,9 @@ type HandoffSession struct {
 	Path    string     `json:"path"`
 	Link    string     `json:"link"`
 	Address netip.Addr `json:"address"`
-	Age     Duration   `json:"age"`
+	// Outer is as in HandoffAttempt
+	Outer netip.AddrPort `json:"outer,omitzero"`
+	Age   Duration       `json:"age"`
 	// Down is whether the link is down and keeps the address
 	Down bool `json:"down"`
 	// Hosts counts the addresses of the node with a route over the session, and InUse those this node sends to by it
@@ -88,16 +99,19 @@ func (c *Client) Handoff() ([]HandoffNode, error) { return read[[]HandoffNode](c
 func RenderHandoff(w io.Writer, nodes []HandoffNode) {
 	var rows [][]string
 	for _, n := range nodes {
-		row := func(state, link string, address netip.Addr, age, hosts, hold string) {
+		row := func(state, link string, address netip.Addr, outer netip.AddrPort, age, hosts, hold string) {
 			at := "-"
 			if address.IsValid() {
 				at = address.String()
+			}
+			if outer.IsValid() {
+				at += " as " + outer.String()
 			}
 			wait := "-"
 			if n.Wait > 0 {
 				wait = shortDuration(time.Duration(n.Wait))
 			}
-			rows = append(rows, []string{n.Node, state, cmp.Or(link, "-"), at, age, hosts, hold, wait})
+			rows = append(rows, []string{n.Node, state, cmp.Or(link, "-"), at, age, hosts, hold, wait, strconv.Itoa(n.Public.Attempts)})
 		}
 		if s := n.Session; s != nil {
 			state, hold := "session", "-"
@@ -110,18 +124,18 @@ func RenderHandoff(w io.Writer, nodes []HandoffNode) {
 			if s.Waiting {
 				hold = strings.TrimPrefix(hold+", link not proved", "-, ")
 			}
-			row(state, s.Link, s.Address, shortDuration(time.Duration(s.Age)), fmt.Sprintf("%d of %d", s.InUse, s.Hosts), hold)
+			row(state, s.Link, s.Address, s.Outer, shortDuration(time.Duration(s.Age)), fmt.Sprintf("%d of %d", s.InUse, s.Hosts), hold)
 		}
 		for _, a := range n.Attempts {
 			age := "-"
 			if a.Age != nil {
 				age = shortDuration(time.Duration(*a.Age))
 			}
-			row(a.Role+", "+a.Stage, a.Link, a.Address, age, "-", "-")
+			row(a.Role+", "+a.Stage, a.Link, a.Address, a.Outer, age, "-", "-")
 		}
 		if n.Session == nil && len(n.Attempts) == 0 {
-			row("none", "", netip.Addr{}, "-", "-", "-")
+			row("none", "", netip.Addr{}, netip.AddrPort{}, "-", "-", "-")
 		}
 	}
-	table(w, []string{"Node", "State", "Link", "Address", "Age", "Hosts in use", "Hold", "Asks again in"}, rows)
+	table(w, []string{"Node", "State", "Link", "Address", "Age", "Hosts in use", "Hold", "Asks again in", "Public in 1h"}, rows)
 }
