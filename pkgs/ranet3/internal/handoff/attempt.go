@@ -116,13 +116,13 @@ type node struct {
 
 func (n *node) hold(until time.Duration) { n.wait = max(n.wait, until) }
 
-// waits reports whether a demand at now comes too early
-func (n *node) waits(now time.Duration) bool {
+// waits is how long a demand still comes too early
+func (n *node) waits(now time.Duration) time.Duration {
 	delayed := now
 	if n.dialed {
 		delayed -= dialedDelay
 	}
-	return now < n.wait || n.holdoff.Remaining(delayed) > 0 || n.absent.Remaining(now) > 0
+	return max(n.wait-now, n.holdoff.Remaining(delayed), n.absent.Remaining(now))
 }
 
 // due is when this end asks, or never
@@ -188,7 +188,7 @@ func (t *Table) Demand(id identity.Identity, destination netip.Addr, now time.Du
 	switch {
 	case t.places[id] != nil:
 		return UnderWay
-	case n.waits(now):
+	case n.waits(now) > 0:
 		return Delayed
 	case n.demand != never:
 	case n.dialed:
@@ -366,16 +366,16 @@ func (t *Table) Adopt(a *Attempt, configured bool, now time.Duration) *Session {
 	return &Session{entry: a.entry, own: a.own.prefix.Addr(), began: now}
 }
 
-// End takes the end of s, and only the first one of each session counts.
-func (t *Table) End(s *Session, how Ending, now time.Duration) {
+// End takes the end of s and reports whether it is the first one, which alone counts.
+func (t *Table) End(s *Session, how Ending, now time.Duration) bool {
 	n := s.entry
 	if n == nil {
-		return
+		return false
 	}
 	s.entry = nil
 	n.sessions--
 	if how == Dropped {
-		return
+		return true
 	}
 	n.demand = never
 	if n.holdoff.End(now, now-s.began, how == Used) {
@@ -383,6 +383,7 @@ func (t *Table) End(s *Session, how Ending, now time.Duration) {
 	} else {
 		n.failures.add(s.own)
 	}
+	return true
 }
 
 // Cancel ends the attempt with id without a failure and returns it, or nil where none is under way.
@@ -426,4 +427,31 @@ func (t *Table) Change(h Host, now time.Duration) []*Attempt {
 // Retain drops the entry of every node member does not name.
 func (t *Table) Retain(member func(identity.Identity) bool) {
 	maps.DeleteFunc(t.nodes, func(id identity.Identity, _ *node) bool { return !member(id) })
+}
+
+// Kept is the state of one node in the table.
+type Kept struct {
+	// Destination is the last one demanded, and invalid where none was.
+	Destination netip.Addr
+	// Wait is how long this end still asks the node nothing.
+	Wait time.Duration
+	// Delay is the last one after a failure, which the next failure doubles.
+	Delay time.Duration
+}
+
+// Kept returns each node with an attempt, a session, a demand that counts or a wait.
+func (t *Table) Kept(now time.Duration) map[identity.Identity]Kept {
+	t.clear(now)
+	kept := make(map[identity.Identity]Kept)
+	for id, n := range t.nodes {
+		if t.places[id] == nil && n.idle(now) {
+			continue
+		}
+		k := Kept{Destination: n.destination, Wait: max(0, n.waits(now))}
+		if n.holdoff.live(now) {
+			k.Delay = n.holdoff.delay
+		}
+		kept[id] = k
+	}
+	return kept
 }

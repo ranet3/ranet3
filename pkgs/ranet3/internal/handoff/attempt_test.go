@@ -1057,3 +1057,37 @@ func TestAttemptTakesTheLastDestination(t *testing.T) {
 		t.Fatalf("this end asks %+v, want destination %v", a, last)
 	}
 }
+
+func TestKeptTellsWaitAndDelay(t *testing.T) {
+	table := NewTable(lower)
+	if kept := table.Kept(0); len(kept) != 0 {
+		t.Fatalf("an empty table keeps %v", kept)
+	}
+	want := func(name string, now time.Duration, want ...Kept) {
+		t.Helper()
+		kept := table.Kept(now)
+		got, held := kept[higher]
+		if held != (len(want) == 1) || len(kept) != len(want) || held && got != want[0] {
+			t.Errorf("%s: kept %+v, want %+v", name, kept, want)
+		}
+	}
+	s := adopt(t, table, higher, 0)
+	want("a session", time.Hour, Kept{Destination: wanted})
+	if !table.End(s, Dropped, time.Hour) || table.End(s, Unused, time.Hour) {
+		t.Error("another end than the first one counts")
+	}
+	want("after its end", time.Hour)
+	a := begin(t, table, higher, 2*time.Hour)
+	want("an attempt", 3*time.Hour, Kept{Destination: wanted})
+	dial(t, table, a, 3*time.Hour)
+	fail(table, a, 3*time.Hour)
+	// the end that dialed waits dialedDelay longer
+	want("after a failure", 3*time.Hour+2*time.Second, Kept{Destination: wanted, Wait: 90 * time.Second, Delay: 62 * time.Second})
+	want("after its delay", 3*time.Hour+2*time.Minute, Kept{Destination: wanted, Delay: 62 * time.Second})
+	a = answer(t, table, higher, 3*time.Hour+2*time.Minute)
+	s = table.Adopt(a, false, 3*time.Hour+2*time.Minute)
+	table.Release(a)
+	want("a session past the hour the delay counts for", 4*time.Hour+time.Minute, Kept{Destination: wanted})
+	table.End(s, Used, 5*time.Hour)
+	want("after the end of that one", 5*time.Hour)
+}
