@@ -9,8 +9,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -276,15 +278,36 @@ func (lab *pathLab) settle(t *testing.T, up bool) {
 }
 
 // pathUplink joins node to a far host of its own over a veth pair whose ends ends gives, routes node's defaults of each family through the far host,
-// and returns a capture of the far host's end, where whatever node sends out of its uplink arrives
+// and returns a capture of the far host's end, where whatever node sends out of its uplink arrives. The node knows the far host's hardware
+// address for good, since one lost request for it would hold back what a lab counts for a second
 func pathUplink(t *testing.T, node *labNode, ends [2][2]netip.Prefix) int {
 	t.Helper()
 	near, far := fmt.Sprintf("u%c", 'a'+pathPlace(node)), fmt.Sprintf("f%c", 'a'+pathPlace(node))
 	host := vethHost(t, node.ns, near, far, ends)
 	hostDefaults(t, node.ns, near, ends[1][0].Addr(), ends[1][1].Addr())
 	var capture int
-	if err := host.Do(func() (err error) { capture, err = openCapture(far, labRetry); return err }); err != nil {
+	var hardware string
+	if err := host.Do(func() error {
+		link, err := net.InterfaceByName(far)
+		if err != nil {
+			return err
+		}
+		hardware = link.HardwareAddr.String()
+		capture, err = openCapture(far, labRetry)
+		return err
+	}); err != nil {
 		t.Fatalf("capture the far end of %s's uplink: %v", node.name, err)
+	}
+	for _, gateway := range ends[1] {
+		if err := node.ns.Do(func() error {
+			out, err := exec.Command("ip", "neigh", "replace", gateway.Addr().String(), "lladdr", hardware, "dev", near, "nud", "permanent").CombinedOutput()
+			if err != nil {
+				return fmt.Errorf("%w: %s", err, out)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("give %s the hardware address of %s: %v", node.name, gateway.Addr(), err)
+		}
 	}
 	t.Cleanup(func() { _ = unix.Close(capture) })
 	return capture
