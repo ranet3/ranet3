@@ -59,11 +59,44 @@ func (r *exitRecord) afterFile(old, next *config.Config, end func(string) (bool,
 	return r.settleEnd(old.Cap.Exit == nil, end)
 }
 
+// choose saves choice, or ends the saved one where choice is nil. An error
+// leaves the record as it was.
+func (r *exitRecord) choose(choice *exitchoice.Choice, at time.Time, save func(string, exitchoice.Choice, time.Time) (bool, error), end func(string) (bool, error)) (string, error) {
+	if choice == nil {
+		removed, err := end(r.dir)
+		if !removed {
+			return "", fmt.Errorf("the saved choice is %s: %w", notRemoved, err)
+		}
+		*r = exitRecord{dir: r.dir}
+		if err != nil {
+			r.outcome, r.cause = durabilityUnknown, err.Error()
+			return r.outcome, nil
+		}
+		return "ended", nil
+	}
+	written, err := save(r.dir, *choice, at)
+	if !written {
+		return "", fmt.Errorf("the choice is not saved: %w", err)
+	}
+	*r = exitRecord{dir: r.dir, saved: choice, at: at}
+	if err != nil {
+		r.outcome, r.cause = savedUnknown, err.Error()
+		return r.outcome, nil
+	}
+	return "saved", nil
+}
+
+// note logs how choose ended for choice, and why it may not hold.
+func (r *exitRecord) note(outcome string, choice *exitchoice.Choice) {
+	said := "control: the exit choice is " + outcome
+	if r.cause == "" {
+		slog.Info(said, "exit", choiceText(choice))
+		return
+	}
+	slog.Warn(said, "exit", choiceText(choice), "err", r.cause)
+}
+
 func (r *exitRecord) settleEnd(retryOnly bool, end func(string) (bool, error)) (string, error) {
-	const (
-		notRemoved        = "not removed"
-		durabilityUnknown = "removed, durability unknown"
-	)
 	// A directory sync can still be due after the record is gone.
 	if r.dir == "" || (retryOnly && r.outcome != notRemoved && r.outcome != durabilityUnknown) {
 		return "", nil

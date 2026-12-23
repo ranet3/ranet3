@@ -94,7 +94,8 @@ func (c *Client) admitTable(ctx context.Context, end time.Time, stopping, pendin
 		case <-ctx.Done():
 			err = context.Cause(ctx)
 		case <-timer.C:
-			err = late
+			// Reserve has a writer wait for that alone.
+			err = errClearLate
 		}
 		timer.Stop()
 		if err != nil {
