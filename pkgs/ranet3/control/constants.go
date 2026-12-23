@@ -45,6 +45,8 @@ const (
 	VerbTimeout = requestTimeout + writeTimeout + time.Second
 	// RekeyWait lets a slow rekey finish in the background instead of holding the answer for every retransmission.
 	RekeyWait = 5 * time.Second
+	// ExitWait is how long a command that changes the exit may take from when it is asked.
+	ExitWait = 5 * time.Second
 	// PassWait bounds the wait for the first pass before dialing. A command's
 	// pass waits share one budget from the time of the request, including
 	// restoration. PassWait must stay below writeTimeout.
@@ -136,6 +138,14 @@ const (
 	// ExitStoppedDown and ExitStoppedDisabled say why no pass of the reconciler takes the requested exit
 	ExitStoppedDown     = "down"
 	ExitStoppedDisabled = "disabled"
+	// ExitApplied is an exit change whose exit and kill switch the reconciler has verified
+	ExitApplied = "applied"
+	// ExitSaved is one that a node off the mesh or with its reconciler disabled takes once it runs again
+	ExitSaved = "saved"
+	// ExitWaits is one that the reconciler had not verified when the command's wait ended
+	ExitWaits = "pending"
+	// ExitReplaced is one whose choice a later command or reload replaced, ended or holds
+	ExitReplaced = "replaced"
 )
 
 // where the host's internet traffic goes
