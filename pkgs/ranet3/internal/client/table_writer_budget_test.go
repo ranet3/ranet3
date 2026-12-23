@@ -181,7 +181,8 @@ func admitBudgetWait(t *testing.T, test admitBudgetCase) {
 	finishFirst()
 	stalled(2)
 
-	want, when := test.late, end
+	// the deletion outlasts the wait, and no command before this one
+	want, when := errClearLate, end
 	if test.cause != nil {
 		want, when = test.cause, time.Now()
 		cancel(test.cause)

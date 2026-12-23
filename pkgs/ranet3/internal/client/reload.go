@@ -89,7 +89,7 @@ func (c *Client) ReloadFrom(path string) error {
 func (c *Client) reloadFrom(path string, origin TrustOrigin, asked time.Time) (err error) {
 	release, err := c.admitTable(context.Background(), asked.Add(control.PassWait), "reload", "reload again", errAskedLate)
 	if err != nil {
-		if err == errAskedLate || err == errYielded {
+		if err == errAskedLate || err == errClearLate || err == errYielded {
 			err = fmt.Errorf("config: the reload of %s was not started: %w", path, err)
 			run := reloadRun{path: path, asked: asked.UTC()}
 			run.emit(c.events, err)
